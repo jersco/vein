@@ -110,6 +110,62 @@ test "a button row says its value and grows with it, and a stepper steps by 5" {
     assert p.equals(app.kcal, 112i64, "the last step stops at the limit")
 }
 
+priv struct Bare { system: sui.System = sui.System {} }
+
+impl ui.App<RowsMsg> for Bare {
+    fn draw(s: Self, mut v: ui.View<RowsMsg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("own", ui.Box { w: .Fixed(e.theme.size.stepper_w) }) { mut v =>
+            sui.stepper_with(mut v, e, "s", "", 5, 0, 9, sui.StepSpec { name: "Minutes" }) { n => .Kcal(n) }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<RowsMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: RowsMsg, mut cmds: ui.Cmds<RowsMsg>) { let _ = msg }
+}
+
+test "a stepper with no words is the minus and plus alone, as wide as they are" {
+    let p = testing.phone<RowsMsg>()
+    let app = Bare { system: p.system }
+    p.show(mut app)
+    let width = p.system.env(sui.Theme {}).theme.size.stepper_w
+    let more = p.rect("Increment Minutes")
+    assert p.check(p.rect("Decrement Minutes").x < 1.0 && more.x + more.w <= width + 1.0, "ends at ${(more.x + more.w).to_u64()}")
+}
+
+/// A sheet with another to come over it: covered first, so it can be measured, then with the other there.
+priv struct Piled { system: sui.System = sui.System {}, step: i64 = 0 }
+
+impl ui.App<RowsMsg> for Piled {
+    fn draw(s: Self, mut v: ui.View<RowsMsg>) {
+        let e = s.system.env(sui.Theme {})
+        v.stack("root", ui.Box.fill()) { mut v =>
+            sui.sheet(mut v, e, "under", true, sui.SheetBar { detent: .Large, done: "", covered: s.step > 0 }, { _t => .Kcal(0) }) { mut v =>
+                sui.button(mut v, e, "open", "Under", sui.ButtonSpec {}, .Kcal(s.step + 1))
+            }
+            sui.sheet(mut v, e, "over", s.step > 1, sui.SheetBar { detent: .Large, done: "", stacked: true }, { _t => .Kcal(1) }) { mut v =>
+                sui.button(mut v, e, "close", "Over", sui.ButtonSpec {}, .Kcal(0))
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<RowsMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: RowsMsg, mut cmds: ui.Cmds<RowsMsg>) { if msg is .Kcal(n) { s.step = n } }
+}
+
+test "a covered sheet draws back to show behind the one stacked on it" {
+    let p = testing.phone<RowsMsg>()
+    let app = Piled { system: p.system }
+    p.show(mut app)
+    let alone = p.rect("Under")
+    assert p.tap(mut app, "Under")
+    let back = p.rect("Under")
+    assert p.check(back.x > alone.x + 15.0, "drawn back to ${back.x.to_u64()}")
+    assert p.tap(mut app, "Under")
+    let over = p.rect("Over")
+    assert p.check(over.y > alone.y + 5.0 && over.x == alone.x, "the one on top stands lower, at full width")
+    assert p.tap(mut app, "Over")
+    assert p.check(p.rect("Under").x < alone.x + 1.0, "back again")
+}
+
 priv struct Charts { system: sui.System = sui.System {} }
 
 impl ui.App<Msg> for Charts {

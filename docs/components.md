@@ -40,6 +40,8 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
 - A `.Medium` sheet is glass where the theme has it. `solid: true` hides what is behind it.
 - A body that opens with a large title of its own gives the bar `collapses: 44.0`: the bar shows `title` only once
   the body has scrolled that far.
+- A sheet over a sheet: give the one on top `stacked: true`, and the one under it `covered: true` while it is there.
+  The top one stands a little lower with no grabber, and the one under draws back and darkens behind it.
 - **A title of your own in a sheet**, such as a running clock that opens a menu: `sui.headed_sheet`. Here the bar's
   middle is any view, and its foot stays under the scrolling body.
 
@@ -120,7 +122,7 @@ nothing for it. With Reduce Motion on, values jump instead.
 |---|---|
 | `toggle` | Drag the knob, or tap |
 | `slider` | Follows from where you grab it, stretches a little past its ends with a knock, ticks at each step |
-| `stepper` | Hold to repeat, faster after a while, until its limit |
+| `stepper` | Hold to repeat, faster after a while, until its limit; with no words, the minus and plus alone |
 | `picker_segmented`, `tab_view`, `color_picker`, `rating` | Slide along the choices |
 | `menu`, `context_menu` | Slide over the rows and let go, also with the finger that opened it |
 | `date_picker` | Swipe between months |
@@ -133,7 +135,8 @@ nothing for it. With Reduce Motion on, values jump instead.
 `sui.growing_lines(mut v, e, text, width, most)` works out and `sui.growing_height(e, lines)` turns into points.
 
 `sui.rich` is one paragraph of runs that differ, wrapped to a width: bold, italic, code, colors, `underline` and
-`struck`. A screen reader reads it as one text.
+`struck`. A screen reader reads it as one text. As in Apple's own text, the second of two lines is not left with one
+short word alone: a word is taken down to it.
 
 ```blood
 let ink = e.color(.Primary)
@@ -145,8 +148,8 @@ Rows in a `section` slide to their new places when others come or go. The page f
 Draw `alert`, `confirmation_dialog`, `menu` and `popover` in every draw and pass whether they are open. Inside an `if`
 they cannot animate away.
 
-An alert's two buttons sit side by side, and are stacked when their words do not fit. Stacked, the one that cancels
-is at the bottom. Its title is in the headings
+An alert's two buttons sit side by side, the one that cancels on the left, and are stacked when their words do not
+fit. Stacked, that one is at the bottom. Its title is in the headings
 design, or in `Type.alert_design`: `sui.Type { headings: .Serif, alert_design: .Some(.System) }`.
 
 ## Gestures of your own

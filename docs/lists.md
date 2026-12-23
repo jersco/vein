@@ -153,6 +153,8 @@ Titles and footers stay on screen while their rows are in view (`sticky: false` 
 - **To a row:** `scroll_to: .Some(sui.ScrollTo { row: 500, turn: s.turn })`. Raise `turn` to ask again.
 - **A chat:** `stays_at_end: true` opens at the last row and stays there as rows arrive, unless the person has scrolled
   up. Older rows added above do not move what is on screen.
+  Where something floats over the foot of the page (a box over a `layered_sheet`), `under` is the points of the
+  page below the list that it covers, so that the last row stays above it.
 
 ## Looks
 

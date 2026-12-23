@@ -10,14 +10,14 @@ pub enum Detent { Medium, Large, Both, Fit }
 /// With `icons` the two are round buttons with a cross and a check mark, the check filled with the tint, and `cancel`
 /// and `done` are only what VoiceOver says. `subtitle` is a second, smaller line under the title. A `grouped` sheet
 /// holds a list in cards, and is solid even at half height, where another is glass, as a `solid` one is. `more` is a
-/// second button beside done. A `stacked` sheet leaves the one under it in sight. `floats` is how tall what floats
+/// second button beside done. A `stacked` sheet leaves the one under it in sight, and that one says `covered` while it does: it draws back at its sides and is shaded, so the two read as a pile. `floats` is how tall what floats
 /// over the end of the body is, for a `layered_sheet`: the body scrolls on under it, and far enough to clear it.
 /// `cancel_symbol` makes `cancel` a round button with that symbol ("chevron.down" for a sheet that is only put aside).
 /// A `prominent` done is a capsule filled with the tint, and `disabled` leaves it in sight, faint, and dead. A body that
 /// opens with a large title of its own gives `collapses`, how far it scrolls until that has left: then the bar shows
 /// `title`, and stands a shade lighter over what went under it.
 @derive(Eq)
-pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0 }
+pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0, pub covered: bool = false }
 
 /// `Dismiss` is Cancel, a tap outside or a pull down.
 @derive(Copy, Eq)
@@ -107,7 +107,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
     // Half of a phone on its side is too little to use.
     let half = !(bar.detent is .Large) && screen > 420.0
     let wide = v.width() > 700.0 && screen > 500.0
-    let tall = if wide { std.num.min<f32>(screen - e.look.safe.top - e.look.safe.bottom - 48.0, if half { 620.0 } else { 860.0 }) } else { screen - e.look.safe.top - if bar.stacked { 10.0 } else { e.theme.size.sheet_top } }
+    let tall = if wide { std.num.min<f32>(screen - e.look.safe.top - e.look.safe.bottom - 48.0, if half { 620.0 } else { 860.0 }) } else { screen - e.look.safe.top - e.theme.size.sheet_top - if bar.stacked { 10.0 } else { 0.0 } }
     let part = if half && wide { 1.0 } else if half { ui.clamp01(1.0 - grown.x) } else { 0.0 }
     let medium = part > 0.02
     let (gw, gh) = (e.theme.size.grabber_w, e.theme.size.grabber_h)
@@ -119,11 +119,15 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
     let side: f32 = if wide { (v.width() - most) / 2.0 } else { 8.0 * part }
     let below: f32 = if wide { (screen - h) / 2.0 } else { side }
     let away = (1.0 - up) * (h + below)
+    // Under another sheet it draws back at its sides.
+    let back = ui.clamp01(v.spring("${key}.covered", if bar.covered && open { 1.0 } else { 0.0 }, e.theme.motion.sheet))
+    let pulled: f32 = if wide { 0.0 } else { 16.0 * back }
     let layer = v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
-        // Over another sheet the page is dimmed already.
-        dim(mut v, e.shade(if bar.stacked { up * 0.5 } else { up }), screen - h - below, taps[0].clone())
-        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: side, top: ui.nonneg_f32(screen - h - below + away), right: side, bottom: 0.0 } }) { mut v =>
+        // Over another sheet the page is dimmed already, and the one under shades itself.
+        dim(mut v, e.shade(if bar.stacked { 0.0 } else { up }), screen - h - below, taps[0].clone())
+        let place = ui.Insets { left: side + pulled, top: ui.nonneg_f32(screen - h - below + away), right: side + pulled, bottom: 0.0 }
+        v.col("place", ui.Box { h: .Fill, pad: place }) { mut v =>
             let r = e.theme.shape.panel
             // The lower corners follow the screen's own.
             let radii: ui.CornerRadii = if wide { ui.CornerRadii.new(r, r, r, r) } else if medium { ui.CornerRadii.new(r, r, if r > 20.0 { 52.0 } else { r }, if r > 20.0 { 52.0 } else { r }) } else { ui.CornerRadii.new(r, r, 0.0, 0.0) }
@@ -149,8 +153,8 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                 if sheet_pan(mut v, e, at, grown, open, h, tall - screen * 0.516, half && !wide && bar.detent is .Both) { v.answer(taps[0].clone()) }
                 let grab = if e.theme.colors.grabber is .Some(tone) { e.of(tone) } else { e.color(.Primary).with_alpha(if e.look.dark { 0.3 } else { 0.24 }) }
                 v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
-                    // A sheet over a sheet has no grabber, as iOS shows none.
-                    if !bar.stacked { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
+                    // A sheet over a sheet has no grabber, and neither does the one under it, as iOS shows none.
+                    if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
                     v.decorative()
                 }
                 if !bare { v.stack("bar", ui.Box { h: .Fixed(e.theme.size.sheet_bar), pad: ui.Insets { left: 15.0 + e.look.safe.left, top: 5.8, right: 15.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
@@ -189,6 +193,14 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                     }
                 }
                 v.col("foot", ui.Box {}) { mut v => foot(mut v) }
+            }
+        }
+        if back > 0.001 {
+            v.col("veil", ui.Box { h: .Fill, pad: place }) { mut v =>
+                let r = e.theme.shape.panel
+                let st = v.style(ui.Style { bg: .Some(e.shade(back * 0.55)), radii: .Some(ui.CornerRadii.new(r, r, 0.0, 0.0)), transition: .Snap, pad: ui.Insets.zero() })
+                v.rect("shade", ui.Box { h: .Fixed(h), style: st })
+                v.decorative()
             }
         }
     }
@@ -241,7 +253,8 @@ priv fn bar_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, k: f3
     let (h, size) = (e.theme.size.icon_button * k, e.theme.text.body * k)
     let base = e.ringed(floating(e, p, e.theme.glass.swell, e.theme.shape.bar, centered(16.0, h, size * e.theme.text.scale), e.type_at(size, face, .Center)))
     // One that can't be used keeps its glass and greys its words, as a toolbar's does.
-    let look = ui.Style { color: .Some(e.color(if off { .Tertiary } else { .Primary })), ..base }
+    // Faint ink of the text's own color, whatever a theme's tertiary is for its words.
+    let look = ui.Style { color: .Some(if off { e.color(.Primary).with_alpha(0.33) } else { e.color(.Primary) }), ..base }
     if off { unavailable(mut v, key, words, look, h) } else { v.button_box(key, words, .Hug, .Fixed(h), v.style(look), move msg) }
 }
 
@@ -318,8 +331,8 @@ priv fn layer_style<Msg>(mut v: ui.View<Msg>, open: bool, shade: ui.Color) -> ui
     v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(shade), transition: .Snap, pad: ui.Insets.zero() })
 }
 
-/// A question in the middle of the screen. Two actions sit side by side when their words fit, more are stacked, and a
-/// stack ends with Cancel. `send` gets the index.
+/// A question in the middle of the screen. Two actions sit side by side when their words fit, Cancel on the left; more
+/// are stacked, and a stack ends with Cancel. `send` gets the index.
 /// Keep drawing it with `open: false`, so that it can leave.
 pub fn alert<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg) {
     let e = around.tuned(.Alert)
@@ -344,7 +357,10 @@ pub fn alert<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title:
                 let face = e.type_at(e.pt(e.theme.text.body), ui.FACE_MEDIUM, .Center)
                 if actions.len() == 2 && v.measure_text(actions[0].words, face) <= room && v.measure_text(actions[1].words, face) <= room {
                     let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
-                    v.grid("actions", ui.Box { gap: 8.0 }, cols) { mut v => for i in 0..2u64 { choice_button(mut v, e, i, open, actions[i], send(i)) } }
+                    // The one that cancels is on the left, however they were given.
+                    let left: u64 = if actions[1].role is .Cancel { 1 } else { 0 }
+                    let order: [u64; 2] = [left, 1 - left]
+                    v.grid("actions", ui.Box { gap: 8.0 }, cols) { mut v => for i in order { choice_button(mut v, e, i, open, actions[i], send(i)) } }
                 } else {
                     v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
                         for last in [false, true] { for i in 0..actions.len() { if (actions[i].role is .Cancel) == last { choice_button(mut v, e, i, open, actions[i], send(i)) } } }

@@ -17,10 +17,9 @@ priv struct RichPiece { words: str, run: u64, lead: f32, width: f32 }
 pub fn rich<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f32, width: f32, gap: f32) {
     let pt = e.pt(size)
     let lines: Vec<Vec<RichPiece>> = []
-    let line: Vec<RichPiece> = []
-    // Words with no space between them, across runs, stay on one line together.
+    // The words since the last line end. Words with no space between them, across runs, are one.
+    let words: Vec<Vec<RichPiece>> = []
     let word: Vec<RichPiece> = []
-    let x = 0.0f32
     let spaced = false
     let all = ""
     for r in 0..runs.len() {
@@ -30,15 +29,17 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f3
         let rows = std.text.split(runs[r].words, "\n")
         for n in 0..rows.len() {
             if n > 0 {
-                rich_place(mut lines, mut line, mut word, mut x, width)
-                lines.push(line.clone())
-                line.clear()
-                x = 0.0
+                if word.len() > 0 { words.push(word.clone()); word.clear() }
+                if words.len() == 0 { lines.push([]) } else { rich_lay(mut lines, words.clone(), width) }
+                words.clear()
                 spaced = false
             }
             let parts = std.text.split(rows[n], " ")
             for i in 0..parts.len() {
-                if i > 0 { rich_place(mut lines, mut line, mut word, mut x, width); spaced = true }
+                if i > 0 {
+                    if word.len() > 0 { words.push(word.clone()); word.clear() }
+                    spaced = true
+                }
                 if parts[i] == "" { continue }
                 let w = v.measure_text(parts[i].clone(), font)
                 word.push(RichPiece { words: parts[i].clone(), run: r, lead: if word.len() == 0 && spaced { space } else { 0.0 }, width: w })
@@ -46,8 +47,8 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f3
             }
         }
     }
-    rich_place(mut lines, mut line, mut word, mut x, width)
-    if line.len() > 0 { lines.push(line.clone()) }
+    if word.len() > 0 { words.push(word.clone()) }
+    if words.len() > 0 { rich_lay(mut lines, words, width) }
     let high = pt * 1.193
     let total = high * lines.len().to_f64().to_f32() + gap * ui.nonneg_f32(lines.len().to_f64().to_f32() - 1.0)
     v.stack(key, ui.Box { h: .Fixed(total) }) { mut v =>
@@ -80,29 +81,54 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f3
     }
 }
 
-/// Puts the word that was gathered on the line, or on a new one when it does not fit, joined to the words of its run.
-priv fn rich_place(mut lines: Vec<Vec<RichPiece>>, mut line: Vec<RichPiece>, mut word: Vec<RichPiece>, mut x: f32, width: f32) {
-    if word.len() == 0 { return }
-    let wide = 0.0f32
-    for p in word { wide += p.lead + p.width }
-    if line.len() > 0 && x + wide > width + 0.5 {
-        lines.push(line.clone())
-        line.clear()
-        x = 0.0
-        word[0].lead = 0.0
-        wide = 0.0
-        for p in word { wide += p.width }
+/// Which word starts each line of a paragraph `width` wide, from how wide each word is and the space before it. As in
+/// Apple's apps, the second of two lines is not left with one short word: `letters` is how many the last word has.
+pub fn rich_starts(wides: Vec<f32>, spaces: Vec<f32>, letters: u64, width: f32) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let x = 0.0f32
+    let n = wides.len()
+    for i in 0..n {
+        if i > starts[starts.len() - 1] && x + spaces[i] + wides[i] > width + 0.5 { starts.push(i); x = wides[i] } else { x += spaces[i] + wides[i] }
     }
-    x += wide
-    for p in word {
-        let n = line.len()
-        if n > 0 && line[n - 1].run == p.run {
-            if p.lead > 0.0 { line[n - 1].words.push(" ") }
-            line[n - 1].words.push(p.words)
-            line[n - 1].width += p.lead + p.width
-        } else {
-            line.push(p.clone())
+    if starts.len() == 2 && starts[1] + 1 == n && starts[1] >= 2 {
+        let both = wides[n - 2] + spaces[n - 1] + wides[n - 1]
+        let first = 0.0f32
+        for i in 0..n - 2 { first += spaces[i] + wides[i] }
+        if ui.engine.moves_down(first, spaces[n - 1], wides[n - 1], both, letters, width) { starts[1] = n - 2 }
+    }
+    starts
+}
+
+/// Breaks a paragraph's words into lines, joining the words of one run on each.
+priv fn rich_lay(mut lines: Vec<Vec<RichPiece>>, words: Vec<Vec<RichPiece>>, width: f32) {
+    let wides: Vec<f32> = []
+    let spaces: Vec<f32> = []
+    for w in words {
+        let wide = 0.0f32
+        for p in w { wide += p.width }
+        wides.push(wide)
+        spaces.push(w[0].lead)
+    }
+    let letters = 0u64
+    for p in words[words.len() - 1] { for _ in p.words.chars() { letters += 1 } }
+    let starts = rich_starts(wides, spaces, letters, width)
+    for at in 0..starts.len() {
+        let to = if at + 1 < starts.len() { starts[at + 1] } else { words.len() }
+        let line: Vec<RichPiece> = []
+        for i in starts[at]..to {
+            for j in 0..words[i].len() {
+                let p = words[i][j].clone()
+                if i == starts[at] && j == 0 { p.lead = 0.0 }
+                let n = line.len()
+                if n > 0 && line[n - 1].run == p.run {
+                    if p.lead > 0.0 { line[n - 1].words.push(" ") }
+                    line[n - 1].words.push(p.words)
+                    line[n - 1].width += p.lead + p.width
+                } else {
+                    line.push(p)
+                }
+            }
         }
+        lines.push(line)
     }
-    word.clear()
 }
