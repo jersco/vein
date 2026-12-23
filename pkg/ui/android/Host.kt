@@ -36,6 +36,8 @@ internal object Host {
     /** What is behind each piece of glass, when that changed. */
     @JvmStatic external fun glass(): ByteArray?
     @JvmStatic external fun picture(slot: Int, bitmap: Bitmap?): Boolean
+    /** The same for what a Canvas drew. */
+    @JvmStatic external fun copy(slot: Int, bitmap: Bitmap): Boolean
     @JvmStatic external fun texture(): Int
     @JvmStatic external fun untexture(texture: Int)
     @JvmStatic external fun take(slot: Int, texture: Int, matrix: FloatArray, w: Int, h: Int)

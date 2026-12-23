@@ -1081,6 +1081,7 @@ struct Glass {
     float stain, solid;
     float low;     // to its lower side
     float held;    // 1 for the lens of a control
+    float under;   // how deep it is inside the same shape 6 points further down
     float2 away;   // how much further from its middle it shows what is behind it, at this point
     float4 fill, ink;
 };
@@ -1107,6 +1108,9 @@ static inline Glass glass_of(device const QuadInst &q, float2 pt, float aa) {
     g.alpha = clamp(float(q.border.w), 0.0f, 1.0f);
     g.thick = min(half_sz.x, half_sz.y);
     g.low = half_sz.y - p.y;
+    float turn = min(rad, g.thick);
+    float2 below = abs(p - float2(0.0f, 6.0f)) - (half_sz - turn);
+    g.under = turn - length(max(below, float2(0.0f))) - min(max(below.x, below.y), 0.0f);
     // Small glass is thinner: its edge is narrower and bends less.
     g.bezel = clamp(float(q.border.x), 0.5f, max(g.thick * 0.6666667f, 0.5f));
     // Except the lens of a control, whose edge is always the same.
@@ -1142,6 +1146,7 @@ static inline Glass glass_of(device const QuadInst &q, float2 pt, float aa) {
 static inline Glass thinned(Glass g, float most) {
     float part = saturate(g.alpha / max(most, 1e-3f));
     g.d += (1.0f - part) * g.thick;
+    g.under -= (1.0f - part) * g.thick;
     g.shade *= part;
     g.alpha = most;
     return g;
@@ -1173,6 +1178,7 @@ static inline Glass melted(Glass a, Glass b, float melt) {
     g.solid = mix(a.solid, b.solid, h);
     g.held = mix(a.held, b.held, h);
     g.low = mix(a.low, b.low, h);
+    g.under = mix(a.under, b.under, h);
     g.away = mix(a.away, b.away, h);
     g.fill = mix(a.fill, b.fill, h);
     g.ink = mix(a.ink, b.ink, h);
@@ -1218,11 +1224,23 @@ static inline float3 liquid(Glass q, float2 pt, float2 viewport, Behind b) {
     // A lens over a control catches less in the dark.
     float lit = (max(0.41f - 0.34f * inset, 0.0f) + max(0.11f * exp(-inset / 2.7f) - 0.004f, 0.0f)) * facing(n);
     float base = saturate(dot(c, LUMA));
-    c += q.ink.rgb * lit * (c * (1.0f + 0.6f * q.held) + 0.73f - 0.6f * q.held);
+    c += q.ink.rgb * (lit * q.held) * (c * 1.6f + 0.13f);
     float l = saturate(dot(c, LUMA));
     float curve = 4.0f * q.bow * l * (1.0f - l);
     float3 pane = q.fill.rgb + (1.0f - q.fill.a) * l + curve + (c - l) * (q.vivid * (1.0f - min(3.0f * q.bow, 0.35f) * l));
-    pane -= 0.027f * min(q.lens, 1.0f) * dot(q.fill.rgb, LUMA) * exp(-inset / 6.0f);
+    // A soft shade falls into it from above, a little from the sides and not from below: that of its own shape, 6 points
+    // further down. So the middle, where words are, is its lightest part.
+    float past = q.under - 3.0f, bright = dot(pane, LUMA);
+    float fall = past < 0.0f ? 1.0f + 0.089f * past : pow(max(1.0f - past * past / 144.0f, 0.0f), 1.5f);
+    pane -= (0.004f + 0.015f * bright) * max(fall, 0.0f) * saturate(q.low / 16.0f) * min(q.lens, 1.0f) * (1.0f - q.held);
+    // The light on its edge is about as strong over anything, less on large dark glass, and fades where the glass is white.
+    // Large light glass also catches some along its lower side, which reaches further in.
+    float night = 1.0f - saturate((dot(q.fill.rgb, LUMA) - 0.13f) / 0.39f), large = saturate((q.thick - 35.0f) / 32.0f);
+    float line = max(1.18f - 0.98f * inset, 0.0f);
+    float glow = (line + 0.44f * exp(-inset / 1.5f)) * facing(n) * (0.05f + 0.09f * saturate(2.2f * bright)) * (1.0f - 0.3f * night * large)
+        + large * (1.0f - night) * max(n.y, 0.0f) * (0.2f * line + 0.05f * exp(-inset / 11.0f));
+    glow *= saturate((1.0f - bright) / 0.06f) * (1.0f - q.held);
+    pane = sqrt(max(pane * pane + q.ink.rgb * glow, float3(0.0f)));
     if (q.solid > 0.0f) {
         float pale = max(-q.stain, 0.0f), deep = max(q.stain, 0.0f);
         // White stays white.

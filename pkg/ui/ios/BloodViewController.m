@@ -258,7 +258,7 @@ extern void blood_native_start(uint64_t host);
 
 double blood_native_now(void) { return NSDate.date.timeIntervalSince1970; }
 double blood_native_zone(void) { return NSTimeZone.localTimeZone.secondsFromGMT; }
-bool blood_native_over(void) { return true; }
+uint32_t blood_native_over(void) { return 1; }
 
 static BloodSurface *__weak shown;
 

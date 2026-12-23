@@ -232,7 +232,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             holder.surface.setFrameRate(most, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
         }
         finger = false
-        if (again) native.pictures.reload()
+        if (again) { native.pictures.reload(); native.views.reload() }
         down = full - covered
         sendTraits(4)
         redraw()
@@ -395,14 +395,18 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private val sizes = HashMap<Int, Pair<Int, Int>>()
     private val grew = LinkedHashMap<Int, Pair<Int, Int>>()
     private var newest = 0
+    private var changed = false
     /** A frame of a moving picture arrived. It goes on screen together with everything else that moves. */
     fun fresh(slot: Int, w: Int, h: Int) { if (sizes[slot] != w to h) grew[slot] = w to h; newest = slot; wake() }
+    /** The picture of an Android view changed. */
+    fun copied() { changed = true; wake() }
     fun forget(slot: Int) { sizes -= slot; grew -= slot; if (newest == slot) newest = 0 }
     private fun showFresh() {
         for ((slot, size) in grew.toList()) { if (!send(PictureCame, slot or Later, size.first, size.second)) return; sizes[slot] = size; grew -= slot }
         val slot = newest; val size = sizes[slot]
         newest = 0
         if (size != null) send(PictureCame, slot or Later, size.first, size.second)
+        if (changed) { changed = false; send(PictureCame, Later, 1, 1) }
     }
 
     // MARK: Fingers and mice

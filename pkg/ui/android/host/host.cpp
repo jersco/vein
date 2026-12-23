@@ -191,7 +191,7 @@ SEEN uint64_t blood_ui_set_ime_cursor(uint64_t, const uint8_t *c, uint64_t n) {
 SEEN void blood_native_call(uint64_t, uint64_t id, const uint8_t *name, size_t n, const uint8_t *args, size_t size) { auto e = env(); e->CallStaticVoidMethod(host, onCall, (jlong)id, Bytes(e, name, n).a, Bytes(e, args, size).a); }
 SEEN double blood_native_now() { timespec t; clock_gettime(CLOCK_REALTIME, &t); return (double)t.tv_sec + (double)t.tv_nsec / 1e9; }
 // Blood's own drawing is above the window, so nothing of Android's can lie on it.
-SEEN bool blood_native_over() { return false; }
+SEEN uint32_t blood_native_over() { return 2; }
 SEEN double blood_native_zone() { time_t t = time(nullptr); tm l; localtime_r(&t, &l); return (double)l.tm_gmtoff; }
 }
 
@@ -298,6 +298,27 @@ JAVA(jboolean, picture)(JNIEnv *e, jclass, jint slot, jobject bitmap) {
     if (AndroidBitmap_getInfo(e, bitmap, &info) || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || AndroidBitmap_lockPixels(e, bitmap, &pixels)) return false;
     renderer.picture((uint32_t)slot, (const uint8_t *)pixels, (int)info.width, (int)info.height);
     AndroidBitmap_unlockPixels(e, bitmap);
+    return true;
+}
+/// What Android drew, whose colors are multiplied with its alpha.
+JAVA(jboolean, copy)(JNIEnv *e, jclass, jint slot, jobject bitmap) {
+    if (surface == EGL_NO_SURFACE) return false;
+    AndroidBitmapInfo info;
+    void *pixels = nullptr;
+    if (AndroidBitmap_getInfo(e, bitmap, &info) || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || AndroidBitmap_lockPixels(e, bitmap, &pixels)) return false;
+    std::vector<uint8_t> plain((size_t)info.width * info.height * 4);
+    for (uint32_t y = 0; y < info.height; y++) {
+        const uint8_t *from = (const uint8_t *)pixels + (size_t)y * info.stride;
+        uint8_t *to = plain.data() + (size_t)y * info.width * 4;
+        for (uint32_t x = 0; x < info.width * 4; x += 4) {
+            const uint32_t a = from[x + 3];
+            if (!a) continue;
+            for (int k = 0; k < 3; k++) to[x + k] = (uint8_t)std::min(255u, (from[x + k] * 255u + a / 2) / a);
+            to[x + 3] = (uint8_t)a;
+        }
+    }
+    AndroidBitmap_unlockPixels(e, bitmap);
+    renderer.picture((uint32_t)slot, plain.data(), (int)info.width, (int)info.height);
     return true;
 }
 /// A texture for a camera or a video decoder to fill.
