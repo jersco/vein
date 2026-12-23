@@ -78,6 +78,7 @@ export class BloodView {
             blood_native_call: (_, id, name, size, args, room) => this.native.asked(id, words(name, size), new Uint8Array(this.memory.buffer, args >>> 0, room >>> 0).slice()),
             blood_native_now: () => Date.now() / 1000,
             blood_native_zone: () => -new Date().getTimezoneOffset() * 60,
+            blood_native_over: () => 1,
             blood_ui_a11y_update: (_, nodes, count, _removed, _n, bytes) => { this.describe(nodes >>> 0, count >>> 0, bytes >>> 0); return 1n },
             // Kind 2 is for whoever is building the app.
             blood_ui_a11y_announce: (_, p, n, kind) => {

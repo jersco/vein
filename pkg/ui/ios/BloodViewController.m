@@ -32,6 +32,7 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @property(nonatomic) UiMetal *renderer;
 @property(nonatomic) NSURL *snapshotURL;
 @property(nonatomic) CADisplayLink *link;
+@property(nonatomic) BOOL together; // This frame goes on screen with what UIKit moves.
 @property(nonatomic) UITextField *input;
 @property(nonatomic) NSUInteger editorBytes;
 @property(nonatomic) NSDictionary<NSNumber *, UIAccessibilityElement *> *elements;
@@ -154,7 +155,9 @@ uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, cons
     const uint64_t known_flags = 1uLL | 6uLL | (uint64_t)UI_PRESENT_OFFSCREEN | (uint64_t)UI_PRESENT_SYNC_TX;
     if (!s || (flags & ~known_flags) != 0uLL || sidebar || (nq | nt | ni | nr | nl | nc) > UINT32_MAX) return 0;
     bool offscreen = (flags & UI_PRESENT_OFFSCREEN) != 0uLL;
-    bool sync_tx = ((flags & UI_PRESENT_SYNC_TX) != 0uLL) && [NSThread isMainThread];
+    // UIKit's own views move with the transaction, a refresh after a frame of Metal's by itself: with such a view on
+    // screen the two go up together.
+    bool sync_tx = ((flags & UI_PRESENT_SYNC_TX) != 0uLL || s.together) && [NSThread isMainThread];
     // Extend a solid root behind the safe area.
     if (!offscreen && nq && q[0].fill[3] == 1 && q[0].rect[2] >= s.size.width && q[0].rect[3] >= s.size.height) {
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -255,6 +258,7 @@ extern void blood_native_start(uint64_t host);
 
 double blood_native_now(void) { return NSDate.date.timeIntervalSince1970; }
 double blood_native_zone(void) { return NSTimeZone.localTimeZone.secondsFromGMT; }
+bool blood_native_over(void) { return true; }
 
 static BloodSurface *__weak shown;
 
@@ -263,6 +267,7 @@ void blood_native_scroll(CGPoint at, CGFloat dy) {
     [shown send:Scroll mods:(uint32_t)MAX(0, at.x) << 16 | (uint32_t)MAX(0, at.y) a:0 b:(int32_t)lrint(dy * 16) text:nil];
 }
 extern bool blood_native_covers(double x, double y);
+extern bool blood_native_shows(void);
 
 bool blood_native_deliver(uint64_t host, uint64_t id, const uint8_t *packet, size_t size) {
     BloodSurface *s = shown;
@@ -644,8 +649,11 @@ static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
     _inFlight = YES;
     [active setObject:self forKey:key];
     CFTimeInterval began = CACurrentMediaTime(), waited = blood_waited_for_screen;
+    _together = blood_native_shows();
+    if (_together) [CATransaction begin];
     uint32_t requests = code.event(handle, kind, mods, a, b, (uint64_t)(CACurrentMediaTime() * 1e9),
                                    UIAccessibilityIsReduceMotionEnabled(), text.bytes, text.length);
+    if (_together) [CATransaction commit];
     waited = blood_waited_for_screen - waited;
     [self timed:CACurrentMediaTime() - began - waited waited:waited kind:kind];
     // Closing the keyboard resizes the surface, which cancels a press. Close it on the release.

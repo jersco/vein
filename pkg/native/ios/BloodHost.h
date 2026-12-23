@@ -6,7 +6,7 @@
 extern NSURL *_Nullable BloodLaunchURL;
 // Gives a view an answer. False if it cannot take one now: it is off screen or in the middle of a frame.
 bool blood_native_deliver(uint64_t host, uint64_t id, const uint8_t *packet, size_t size);
-// The view Blood draws in, or nil. It covers the native views, which it leaves holes for.
+// The view Blood draws in, or nil. It covers the native views, which it leaves holes for, but for those on top.
 UIView *_Nullable blood_native_surface(void);
 // Scrolls what is under a point, as a finger moving by `dy` would.
 void blood_native_scroll(CGPoint at, CGFloat dy);

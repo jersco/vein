@@ -36,3 +36,51 @@ test "a growing field takes what is typed and grows with it, as far as it may" {
     p.write(mut app, "a long line of many small words that has to go round to the next one and the one after it and more")
     assert p.sees("3 lines")
 }
+
+priv struct OnGlass { system: sui.System = sui.System {}, asks: bool = false }
+
+impl ui.App<Msg> for OnGlass {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.stack("app", ui.Box.fill()) { mut v =>
+            v.col("box", ui.Box { w: .Fixed(200.0) }) { mut v =>
+                sui.growing_field(mut v, e, "say", "Reply", "", 1, { move x => .Draft(move x) }, .Some(e.theme.colors.card))
+            }
+            let actions = [sui.Action { words: "OK" }]
+            sui.alert(mut v, e, "ask", s.asks, "Sure?", "", actions) { _i => .Draft("") }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { let _ = msg }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Does what the phone's bridge does after a frame, and says whether the field is on top in the next one.
+priv fn told(mut p: testing.Phone<Msg>, mut app: OnGlass, able: bool) -> bool {
+    let all = p.w.native_places()
+    p.w.settle_natives(all, able)
+    p.frame(mut app)
+    p.w.slab.v.natives[0].over
+}
+
+/// Whether Blood itself drew the field's words. A screen reader still reads the phone's own field.
+priv fn drawn(p: testing.Phone<Msg>) -> bool { (std.text.from_utf8_slice(p.w.slab.v.decl.bytes.view_of()) ?? "").contains("Reply") }
+
+test "a field on glass lies on top of the drawing until something covers it, and then its words are drawn" {
+    let p = testing.phone<Msg>()
+    let app = OnGlass { system: p.system }
+    p.show(mut app)
+    assert !told(mut p, mut app, false)
+    assert told(mut p, mut app, true)
+    assert told(mut p, mut app, true)
+    app.asks = true
+    p.w.invalidate()
+    let _ = p.settle(mut app)
+    assert !drawn(p)
+    assert !told(mut p, mut app, true)
+    assert drawn(p)
+    app.asks = false
+    p.w.invalidate()
+    let _ = p.settle(mut app)
+    assert told(mut p, mut app, true)
+    assert !drawn(p)
+}

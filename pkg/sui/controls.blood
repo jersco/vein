@@ -1,10 +1,15 @@
 /// Toggle, Slider, Stepper, Picker, TextField, ProgressView and Gauge.
 namespace sui
 
-/// `send` gets the new setting. Tap the row, or drag the switch. With `labels_hidden` the switch is drawn alone, for a
-/// row that has its own words; `words` is still what VoiceOver says.
+/// `send` gets the new setting. Tap the row, or drag the switch. With `labels_hidden` the switch is drawn alone, no
+/// wider than itself, for a row that has its own words; `words` is still what VoiceOver says.
 pub fn toggle<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool = false) {
     let e = around.tuned(.Toggle)
+    if !labels_hidden { switch_cell(mut v, e, key, words, on, send, false) }
+    else { v.col(key, ui.Box { w: .Fixed(e.theme.size.switch_w) }) { mut v => switch_cell(mut v, e, "bare", words, on, send, true) } }
+}
+
+priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool) {
     let id = v.scope_id().child(key).child("row").child("action")
     let dragged: Option<bool> = .None
     let row = e
@@ -493,8 +498,8 @@ pub fn growing_height(e: Env, lines: u64) -> f32 { e.pt(e.theme.text.body) * e.t
 
 /// SwiftUI's `TextField(axis: .vertical)`, as a chat's box has it: words with no box behind them, `lines` lines high
 /// (`growing_lines` says how many the words need), which scrolls past that. Return starts a new line. The words reach the
-/// sides of the field and stand 12 points under its top. `send` gets the whole new text. `behind` is the color under the
-/// words: the phone's own view cannot show what Blood draws there, so on glass or a card give it that color. Left out,
+/// sides of the field and stand 12 points under its top. `send` gets the whole new text. On glass or a card give `behind`,
+/// the color under the words. Only Android shows it: on an iPhone and the web what Blood draws there shows. Left out,
 /// what is under the screen shows. With `begins` the keyboard comes up with the field.
 /// `sends` names the Return key Send, for a box that takes a line break as sending.
 ///
@@ -502,7 +507,7 @@ pub fn growing_height(e: Env, lines: u64) -> f32 { e.pt(e.theme.text.body) * e.t
 /// let n = sui.growing_lines(mut v, e, s.draft, w, 5)
 /// sui.growing_field(mut v, e, "say", "Reply", s.draft, n) { move x => .Draft(move x) }
 /// // On a card:
-/// sui.growing_field(mut v, e, "note", "Add a note", s.note, n, behind: .Some(e.theme.colors.card)) { move x => .Note(move x) }
+/// sui.growing_field(mut v, e, "note", "Add a note", s.note, n, { move x => .Note(move x) }, .Some(e.theme.colors.card))
 /// ```
 pub fn growing_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg, behind: Option<Tone> = .None, begins: bool = false, sends: bool = false) {
     let e = around.tuned(.Field)
@@ -511,7 +516,17 @@ pub fn growing_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str,
     a = e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint)
     a = e.pack(move a, behind ?? Tone { light: 0u32, dark: 0u32, light_a: 0.0, dark_a: 0.0 }).num(0.0).flag(e.is_disabled()).flag(begins).flag(sends)
     let h = growing_height(e, lines)
-    native.view(mut v, key, "text.editor", move a, .Fill, .Fixed(h), 0.0) { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }
+    v.stack("${key}.held", ui.Box { h: .Fixed(h) }) { mut v =>
+        native.view(mut v, key, "text.editor", move a, .Fill, .Fixed(h), 0.0, { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }, behind is .Some(_))
+        // Under a menu or a sheet the words are Blood's own, so that glass over them blurs them.
+        if !v.native_covered(key) { return }
+        let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+        v.col("shown", ui.Box { h: .Fixed(h), style: cut, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            let ink = v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.body) * e.theme.text.scale, ui.FACE_REGULAR, .Left), color: .Some(e.of(if value == "" { c.tertiary } else { c.primary })) })
+            v.text_box("words", if value == "" { hint } else { value }, .Fill, .Hug, ink)
+        }
+    }
 }
 
 /// SwiftUI's `SecureField`. The password manager can fill it in, or suggest a strong password when it is `new`.

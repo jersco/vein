@@ -130,6 +130,7 @@ nothing for it. With Reduce Motion on, values jump instead.
 | `list`, `swipe_row`, `reorder`, `pager`, `wheel` | Swipe, lift and drop, page, spin |
 | `line_chart`, `bar_chart` | Slide along to read values |
 | `track_chart` | Smooth lines over a few labelled steps, one marked as today; a line may stop early |
+| `under_finger` | The value under a finger sliding sideways, to hand a chart as its `mark` (`track_chart`, `Spark`) and say under it |
 
 `sui.growing_field` is a chat's box: no fill behind the words, as high as they need up to a count of lines, which
 `sui.growing_lines(mut v, e, text, width, most)` works out and `sui.growing_height(e, lines)` turns into points.
@@ -147,6 +148,12 @@ Rows in a `section` slide to their new places when others come or go. The page f
 
 Draw `alert`, `confirmation_dialog`, `menu` and `popover` in every draw and pass whether they are open. Inside an `if`
 they cannot animate away.
+
+`sui.prompt` is an alert with a line to write in, such as a name for what is being kept:
+`sui.prompt(mut v, e, "name", s.naming, "Save as a meal", "", "Meal name", s.name, actions, { x => .Name(move x) }) { i => .Named(i) }`.
+
+A sheet with `kept: true` in its bar is left only by its buttons: a tap outside does nothing and a pull springs back, as
+with SwiftUI's `interactiveDismissDisabled`. For what would be lost, such as something not yet saved.
 
 An alert's two buttons sit side by side, the one that cancels on the left, and are stacked when their words do not
 fit. Stacked, that one is at the bottom. Its title is in the headings

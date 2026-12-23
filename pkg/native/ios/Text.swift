@@ -26,7 +26,7 @@ private struct Echo {
 
 private final class TextEditor: NativeView, UITextViewDelegate {
     private let input = UITextView(), hint = UILabel()
-    private var echo = Echo(), begins = false
+    private var echo = Echo(), begins = false, behind = UIColor.clear
     override var passesScroll: Bool { true }
 
     override init(frame: CGRect) {
@@ -50,7 +50,8 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         input.textColor = r.color()
         hint.textColor = r.color()
         input.tintColor = r.color()
-        backgroundColor = r.color()
+        behind = r.color()
+        overChanged()
         let side = r.num()
         input.textContainerInset = UIEdgeInsets(top: 12, left: side, bottom: 12, right: side)
         input.isEditable = !r.flag()
@@ -62,6 +63,8 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         hint.isHidden = !input.text.isEmpty
         setNeedsLayout()
     }
+    /// On top, what Blood draws under the words shows. Behind, its color stands in for that.
+    override func overChanged() { backgroundColor = isOver ? .clear : behind }
     override func layoutSubviews() {
         super.layoutSubviews()
         input.frame = bounds
@@ -78,6 +81,14 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         DispatchQueue.main.async { [weak self] in self?.input.becomeFirstResponder() }
     }
     func textViewDidBeginEditing(_ view: UITextView) { say("focus") }
+    /// Where Return sends, the line break typed by itself is the app's news and never the field's text: with nothing
+    /// to send, the app's words would not change and the break would stay.
+    func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard view.returnKeyType == .send, text == "\n" else { return true }
+        let typed = (view.text as NSString).replacingCharacters(in: range, with: text)
+        say("text") { $0.text(typed) }
+        return false
+    }
     func textViewDidChange(_ view: UITextView) {
         hint.isHidden = !view.text.isEmpty
         setNeedsLayout()

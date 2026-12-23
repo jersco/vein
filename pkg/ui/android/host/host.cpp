@@ -190,6 +190,8 @@ SEEN uint64_t blood_ui_set_ime_cursor(uint64_t, const uint8_t *c, uint64_t n) {
 }
 SEEN void blood_native_call(uint64_t, uint64_t id, const uint8_t *name, size_t n, const uint8_t *args, size_t size) { auto e = env(); e->CallStaticVoidMethod(host, onCall, (jlong)id, Bytes(e, name, n).a, Bytes(e, args, size).a); }
 SEEN double blood_native_now() { timespec t; clock_gettime(CLOCK_REALTIME, &t); return (double)t.tv_sec + (double)t.tv_nsec / 1e9; }
+// Blood's own drawing is above the window, so nothing of Android's can lie on it.
+SEEN bool blood_native_over() { return false; }
 SEEN double blood_native_zone() { time_t t = time(nullptr); tm l; localtime_r(&t, &l); return (double)l.tm_gmtoff; }
 }
 

@@ -152,6 +152,10 @@ if down > 0.0 { sui.drive(mut v, "more", .Disclosure, ui.clamp01(down / 120.0)) 
 sui.disclosure_group(mut v, e, "more", "More", s.open, .Open(!s.open)) { mut v => ... }
 ```
 
+A scroll view can also be moved from inside it, for a drag held near the edge of a page. `v.autoscroll(speed)` moves
+it by `speed` points a second for as long as draws ask, and says how far down it is, so the dragged thing can be
+kept under the finger.
+
 For a number from a finger, see "Gestures of your own" in [components.md](components.md).
 
 ### Your own numbers, and what comes after

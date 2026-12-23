@@ -5,6 +5,11 @@ import UIKit
     fileprivate(set) var key: UInt64 = 0
     /// Whether a drag on it scrolls the Blood page around it. Views that scroll or pan by themselves say false.
     var passesScroll: Bool { false }
+    /// Whether it lies on top of Blood's drawing now, so that what is under its clear parts shows. `native.view` asks for
+    /// it with `over`. While something covers it, it is behind, where only the screen's own background shows.
+    fileprivate(set) var isOver = false { didSet { if isOver != oldValue { overChanged() } } }
+    /// `isOver` is another now: a view that is clear on top puts a color of its own under itself when it goes behind.
+    func overChanged() {}
 
     /// Reads what `native.view` packed: once after `init`, and again whenever it changes.
     func update(_ args: PacketReader) {}
@@ -15,16 +20,22 @@ import UIKit
     }
 }
 
-/// Keeps UIKit views where Blood's layout wants them, behind its own drawing.
+/// What a view on top is cut to. Only the view takes touches, not the place around it.
+private final class Clip: UIView {
+    override func point(inside p: CGPoint, with event: UIEvent?) -> Bool { subviews.contains { $0.frame.contains(p) } }
+}
+
+/// Keeps UIKit views where Blood's layout wants them, behind its own drawing or on top of it.
 @MainActor final class NativeViews: NSObject {
     static let shared = NativeViews()
     @MainActor private final class Entry {
-        let view: NativeView, clip = UIView(), kind: String
+        let view: NativeView, clip = Clip(), kind: String
         var args = Data(), covers: [CGRect] = [], seen = false
         init(view: NativeView, kind: String) { self.view = view; self.kind = kind }
     }
     private var entries: [UInt64: Entry] = [:]
     private var order: [UInt64] = []
+    /// Where Blood's own view is: rectangles are in its points.
     private let layer = UIView()
 
     override private init() {
@@ -40,22 +51,28 @@ import UIKit
         for e in entries.values { e.seen = false }
         order = []
         let n = r.int()
-        if n > 0, layer.superview !== surface.superview { surface.superview?.insertSubview(layer, belowSubview: surface) }
+        guard let root = surface.superview else { return }
+        if n > 0, layer.superview !== root { root.insertSubview(layer, belowSubview: surface) }
         layer.frame = surface.frame
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for _ in 0..<n {
             let key = UInt64(bitPattern: Int64(r.int())), kind = r.text(), args = r.data()
-            let at = rect(), bounds = rect(), radius = r.num(), visible = r.flag(), covers = r.list(rect)
+            let at = rect(), bounds = rect(), radius = r.num(), visible = r.flag(), over = r.flag(), covers = r.list(rect)
             guard let e = entry(key, kind) else { continue }
             e.seen = true
             e.covers = covers
+            // Neighbours of Blood's own view: only so can one change places with it and keep the keyboard.
+            if e.view.isOver != over || e.clip.superview !== root {
+                if over { root.insertSubview(e.clip, aboveSubview: surface) } else { root.insertSubview(e.clip, belowSubview: surface) }
+                e.view.isOver = over
+            }
             order.append(key)
             // An all-zero clip is none.
             let clip = bounds == .zero ? layer.bounds : bounds.intersection(layer.bounds)
             e.clip.isHidden = !visible || clip.isNull || clip.isEmpty
             if !e.clip.isHidden {
-                e.clip.frame = clip
+                e.clip.frame = clip.offsetBy(dx: layer.frame.minX, dy: layer.frame.minY)
                 e.view.frame = at.offsetBy(dx: -clip.minX, dy: -clip.minY)
                 e.view.layer.cornerRadius = min(radius, min(at.width, at.height) / 2)
             }
@@ -79,7 +96,6 @@ import UIKit
         let e = Entry(view: view, kind: kind)
         e.clip.clipsToBounds = true
         e.clip.addSubview(view)
-        layer.addSubview(e.clip)
         if view.passesScroll { view.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(pan))) }
         entries[key] = e
         return e
@@ -91,11 +107,14 @@ import UIKit
         if dy != 0 { blood_native_scroll(g.location(in: layer), dy) }
     }
 
+    fileprivate var shows: Bool { entries.values.contains { !$0.clip.isHidden } }
+
     /// Whether a touch at `p` belongs to a native view rather than to Blood.
     fileprivate func covers(_ p: CGPoint) -> Bool {
         order.contains { key in
-            guard let e = entries[key], !e.clip.isHidden, e.clip.frame.contains(p) else { return false }
-            return e.view.frame.offsetBy(dx: e.clip.frame.minX, dy: e.clip.frame.minY).contains(p) && !e.covers.contains { $0.contains(p) }
+            guard let e = entries[key], !e.clip.isHidden else { return false }
+            let clip = e.clip.convert(e.clip.bounds, to: layer)
+            return clip.contains(p) && e.view.frame.offsetBy(dx: clip.minX, dy: clip.minY).contains(p) && !e.covers.contains { $0.contains(p) }
         }
     }
 
@@ -110,6 +129,10 @@ import UIKit
 private extension UIView {
     var holdsFirstResponder: Bool { isFirstResponder || subviews.contains { $0.holdsFirstResponder } }
 }
+
+/// Whether any native view is on screen.
+@_cdecl("blood_native_shows")
+public func blood_native_shows() -> Bool { MainActor.assumeIsolated { NativeViews.shared.shows } }
 
 @_cdecl("blood_native_covers")
 public func blood_native_covers(_ x: Double, _ y: Double) -> Bool { MainActor.assumeIsolated { NativeViews.shared.covers(CGPoint(x: x, y: y)) } }

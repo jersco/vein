@@ -20,10 +20,14 @@ struct Room { id: ui.Id, size: ui.Size, draw: u64 }
 /// Whether a scroll view is past `y`, for `View.scrolled`.
 struct Passed { id: ui.Id, y: f32, past: bool, draw: u64, follow: bool = false, at: f32 = 0.0 }
 
+/// How far a scroll view still has to be moved for `View.autoscroll`, and when a draw last asked.
+struct Nudge { id: ui.Id, at: u64, by: f32 = 0.0 }
+
 pub struct LazyBook {
     items: Vec<ui.engine.LazyList> = []
     rooms: Vec<ui.engine.Room> = []
     passed: Vec<ui.engine.Passed> = []
+    nudges: Vec<ui.engine.Nudge> = []
     lists: Vec<ui.engine.ListState> = []
     /// What lists still have to tell the app, and the one a draw is telling it now.
     notices: Vec<ui.engine.ListNotice> = []
@@ -55,6 +59,24 @@ fn look<Msg>(mut w: ui.Scene<Msg>) -> bool {
         if past != w.slab.v.lazies.passed[k].past { w.slab.v.lazies.passed[k].past = past; again = true }
     }
     again
+}
+
+/// Moves the scroll views `autoscroll` asked for, kept within their content. True when one moved.
+fn nudge<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let moved = false
+    for k in 0..w.slab.v.lazies.nudges.len() {
+        let by = w.slab.v.lazies.nudges[k].by
+        if by == 0.0 { continue }
+        w.slab.v.lazies.nudges[k].by = 0.0
+        let id = w.slab.v.lazies.nudges[k].id
+        let .Some(node) = w.slab.v.decl.find(id) else { continue }
+        let o = node.to_u64()
+        let tall = ui.engine.scroll_viewport_h(w.slab.v.decl, o, w.slab.laid.target[o])
+        let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, o, w.slab.laid.target) - tall)
+        if w.eph.scroll_by(id, by, limit, w.now_ns) { moved = true }
+    }
+    if moved { w.scroll_moved = true }
+    moved
 }
 
 /// Lists off screen keep what they measured until this many others are newer.
@@ -160,7 +182,8 @@ namespace ui
 /// Has the next step draw again when a `View.lazy` list lacks rows that are on screen. Call it after a step and,
 /// when it is true, step once more. `ui.ios` does.
 pub fn Scene.settle_lazy<Msg>(mut w: ui.Scene<Msg>) -> bool {
-    let looked = ui.engine.look(mut w)
+    let nudged = w.slab.v.lazies.nudges.len() > 0 && ui.engine.nudge(mut w)
+    let looked = ui.engine.look(mut w) || nudged
     let rows = w.slab.v.lazies.items.len() > 0 && ui.engine.settle(mut w)
     let lists = w.slab.v.lazies.lists.len() > 0 && ui.engine.settle_lists(mut w)
     if !looked && !rows && !lists { return false }
@@ -220,12 +243,42 @@ pub fn View.scroll_offset<Msg>(mut v: ui.View<Msg>, key: str) -> f32 {
     v.memo.recording = .None
     v.memo_poisoned = true
     let id = v.scope_id().child(key)
+    offset_of(mut v, id)
+}
+
+priv fn offset_of<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> f32 {
     v.lazies.draw += 1
     let draw = v.lazies.draw
     for p in mut v.lazies.passed { if p.id == id && p.follow { p.draw = draw; return p.at } }
     if v.lazies.passed.len() >= 32 { v.lazies.passed.retain { p => p.draw + 1024 > draw } }
     v.lazies.passed.push(ui.engine.Passed { id, y: 0.0, past: false, draw, follow: true })
     0.0
+}
+
+/// Moves the scroll view the open container is inside by `speed` points a second, down when positive, for as long as
+/// draws ask, and says how far down it is: for a drag held near the edge of a page. Ask with 0 to only learn where it
+/// is, which does not keep the screen drawing. 0 outside a scroll view.
+pub fn View.autoscroll<Msg>(mut v: ui.View<Msg>, speed: f32) -> f32 {
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let k = v.open.len()
+    while k > 0 && !(v.decl.kind[v.open[k - 1].to_u64()] is ui.engine.Kind.Scroll) { k -= 1 }
+    if k == 0 { return 0.0 }
+    let id = v.decl.id[v.open[k - 1].to_u64()]
+    if speed != 0.0 && std.f32.is_finite(speed) {
+        v.keep_drawing()
+        let now = v.now_ns
+        let known = false
+        for n in mut v.lazies.nudges {
+            if n.id != id { continue }
+            // No more than a thirtieth of a second's worth at once, after a pause.
+            n.by += speed * std.num.min<f32>(((now - n.at).to_f64() / 1_000_000_000.0).to_f32(), 1.0 / 30.0)
+            n.at = now
+            known = true
+        }
+        if !known { v.lazies.nudges.push(ui.engine.Nudge { id, at: now }) }
+    }
+    offset_of(mut v, id)
 }
 
 /// `count` rows inside a `scroll`, of which only those near the screen are declared. `guess` is about how high a row

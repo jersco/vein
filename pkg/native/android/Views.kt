@@ -26,7 +26,7 @@ abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
 
 /** Keeps Android's views where Blood's layout wants them, behind its own drawing. */
 internal class Views(private val native: Native) {
-    private class Entry(val view: NativeView, val clip: FrameLayout, val kind: String) { var args: ByteArray? = null; var covers = emptyList<RectF>(); var seen = false; var at = RectF(); var bounds = RectF(); var radius = 0f }
+    private class Entry(val view: NativeView, val clip: FrameLayout, val kind: String) { var args: ByteArray? = null; var covers = emptyList<RectF>(); var seen = false; var shown = false; var at = RectF(); var bounds = RectF(); var radius = 0f }
     private val entries = LinkedHashMap<Long, Entry>()
 
     fun place(r: Reads) {
@@ -34,7 +34,7 @@ internal class Views(private val native: Native) {
         fun rect(): RectF { val x = r.num().toFloat(); val y = r.num().toFloat(); return RectF(x, y, x + r.num().toFloat(), y + r.num().toFloat()) }
         for (e in entries.values) e.seen = false
         for (i in 0 until r.int()) {
-            val key = r.long(); val kind = r.text(); val args = r.data(); val at = rect(); val clip = rect(); val radius = r.num().toFloat(); val visible = r.flag(); val covers = r.list(::rect)
+            val key = r.long(); val kind = r.text(); val args = r.data(); val at = rect(); val clip = rect(); val radius = r.num().toFloat(); val visible = r.flag(); r.flag(); val covers = r.list(::rect)
             val e = entry(key, kind) ?: continue
             e.seen = true
             e.covers = covers
@@ -43,7 +43,11 @@ internal class Views(private val native: Native) {
             val screen = RectF(0f, 0f, host.across, host.down)
             e.bounds = if (clip.left == 0f && clip.top == 0f && clip.isEmpty) screen else RectF(clip).also { if (!it.intersect(screen)) it.setEmpty() }
             val shown = visible && !e.bounds.isEmpty
-            e.clip.visibility = if (shown) View.VISIBLE else View.INVISIBLE
+            e.shown = shown
+            // Android takes the keyboard from a view it hides, and does not give it back. A view that is out of sight for a moment,
+            // as when the keyboard has just made the window shorter, keeps it: it is only clear.
+            e.clip.alpha = if (shown) 1f else 0f
+            e.clip.visibility = if (shown || e.view.hasFocus()) View.VISIBLE else View.INVISIBLE
             if (shown) {
                 val s = host.scale
                 fun size(v: View, w: Float, h: Float) { val pw = Math.round(w * s); val ph = Math.round(h * s); if (v.layoutParams.width != pw || v.layoutParams.height != ph) v.layoutParams = v.layoutParams.apply { width = pw; height = ph } }
@@ -80,7 +84,7 @@ internal class Views(private val native: Native) {
         return e
     }
 
-    private fun under(p: At) = entries.values.lastOrNull { e -> e.clip.visibility == View.VISIBLE && e.bounds.contains(p.x, p.y) && e.at.contains(p.x, p.y) && e.covers.none { it.contains(p.x, p.y) } }
+    private fun under(p: At) = entries.values.lastOrNull { e -> e.shown && e.bounds.contains(p.x, p.y) && e.at.contains(p.x, p.y) && e.covers.none { it.contains(p.x, p.y) } }
     /** Whether a touch at `p` belongs to one of these views rather than to Blood. */
     fun covers(p: At) = under(p) != null
     /** Whether a drag that starts at `p` scrolls the page: the view there has nothing left to scroll that way. */

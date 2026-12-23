@@ -70,8 +70,8 @@ class Module {
     /** Answers `module.name`. The function may wait. Answer with `call.reply` or `call.fail`, or throw. */
     on(name, body) { this.functions[name] = body }
     /**
-     * Makes the views `native.view` asks for. `make(view)` returns `{ element, update(args), gone() }`. `update` runs once at
-     * the start and again whenever the arguments change. `view.say(event, fill)` tells the app something.
+     * Makes the views `native.view` asks for. `make(view)` returns `{ element, update(args), over(on), gone() }`. `update` runs once at
+     * the start and again whenever the arguments change. `over` says whether it lies on top of Blood's drawing now. `view.say(event, fill)` tells the app something.
      */
     view(kind, make) { this.views[kind] = make }
     /**
@@ -317,16 +317,18 @@ export function choose(options) {
 
 // MARK: Views
 
-/** Keeps the page's own elements where Blood's layout wants them, behind its own drawing. */
+/** Keeps the page's own elements where Blood's layout wants them, behind its own drawing or on top of it. */
 class Views {
     constructor(native) { this.native = native; this.entries = new Map(); this.holes = '' }
     place(r) {
         const { host } = this.native, rect = () => ({ x: r.num(), y: r.num(), w: r.num(), h: r.num() }), seen = new Set(), open = []
         for (let n = r.int(); n > 0; n--) {
-            const key = BigInt.asUintN(64, r.big()), kind = r.text(), args = r.data(), at = rect(), clip = rect(), radius = r.num(), visible = r.flag(), covers = r.list(rect)
+            const key = BigInt.asUintN(64, r.big()), kind = r.text(), args = r.data(), at = rect(), clip = rect(), radius = r.num(), visible = r.flag(), over = r.flag(), covers = r.list(rect)
             const e = this.entry(key, kind)
             if (!e) continue
             seen.add(key)
+            // On top it is above the canvas and the glass that takes touches, which has a hole there anyway.
+            if (e.over !== over) { e.over = over; e.clip.style.zIndex = over ? 1 : 'auto'; e.view.over?.(over) }
             // An all-zero clip is none.
             const all = !clip.x && !clip.y && !clip.w && !clip.h, x = all ? 0 : Math.max(0, clip.x), y = all ? 0 : Math.max(0, clip.y)
             const w = (all ? host.width : Math.min(host.width, clip.x + clip.w)) - x, h = (all ? host.height : Math.min(host.height, clip.y + clip.h)) - y
@@ -354,8 +356,8 @@ class Views {
         const [name, part] = kind.split(/\.(.*)/s), make = this.native.module(name)?.views[part]
         if (!make) { if (!this.warned) { this.warned = true; console.error(`Blood: no view "${kind}" for the web. Does its module have a "js" file?`) } return null }
         const clip = document.createElement('div'), box = document.createElement('div')
-        clip.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;'
-        box.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;'
+        clip.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;pointer-events:none;'
+        box.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;pointer-events:auto;'
         const { host } = this.native, view = make({ say: (event, fill) => this.native.deliver(key, 'view', event, fill), box })
         if (view.element) box.append(view.element)
         clip.append(box)
@@ -411,13 +413,16 @@ function textModule(m) {
     m.view('editor', ({ say }) => {
         const e = field('textarea', 'line-height:1.21;'), echo = new Echo()
         e.dataset.scrolls = ''
-        let begins = false
+        let begins = false, on = false, behind = ''
+        const back = () => { e.style.backgroundColor = on ? 'transparent' : behind }
         wire(e, say, echo)
-        return { element: e, update(r) {
+        return { element: e, over(x) { on = x; back() }, update(r) {
             const text = r.text()
             e.placeholder = r.text()
             e.setAttribute('aria-label', e.placeholder)
             look(e, r)
+            behind = e.style.backgroundColor
+            back()
             e.style.padding = `12px ${r.num()}px`
             e.readOnly = r.flag()
             const begin = r.flag()

@@ -15,9 +15,10 @@ pub enum Detent { Medium, Large, Both, Fit }
 /// `cancel_symbol` makes `cancel` a round button with that symbol ("chevron.down" for a sheet that is only put aside).
 /// A `prominent` done is a capsule filled with the tint, and `disabled` leaves it in sight, faint, and dead. A body that
 /// opens with a large title of its own gives `collapses`, how far it scrolls until that has left: then the bar shows
-/// `title`, and stands a shade lighter over what went under it.
+/// `title`, and stands a shade lighter over what went under it. A `kept` sheet is left only by its buttons: a tap outside
+/// does nothing, and a pull gives a little and lets go (SwiftUI's `interactiveDismissDisabled`).
 @derive(Eq)
-pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0, pub covered: bool = false }
+pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0, pub kept: bool = false, pub covered: bool = false }
 
 /// `Dismiss` is Cancel, a tap outside or a pull down.
 @derive(Copy, Eq)
@@ -34,9 +35,10 @@ priv fn Env.shade(e: Env, shown: f32) -> ui.Color { let c = e.of(e.theme.colors.
 
 /// Darkens the screen and catches taps outside a panel, and the Escape key. VoiceOver gets its own Dismiss button, only `above`
 /// points high, because one that covered the panel would hide the panel's controls from it.
-priv fn dim<Msg: std.Clone>(mut v: ui.View<Msg>, color: ui.Color, above: f32, move msg: Msg) {
+priv fn dim<Msg: std.Clone>(mut v: ui.View<Msg>, color: ui.Color, above: f32, move msg: Msg, kept: bool = false) {
     let st = v.style(ui.Style { bg: .Some(color), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
     v.rect("dim", ui.Box { h: .Fill, style: st })
+    if kept { v.decorative(); return }
     v.on_click(msg.clone())
     v.decorative()
     v.key(.Escape, ui.Mods {}, msg.clone())
@@ -125,7 +127,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
     let layer = v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
         // Over another sheet the page is dimmed already, and the one under shades itself.
-        dim(mut v, e.shade(if bar.stacked { 0.0 } else { up }), screen - h - below, taps[0].clone())
+        dim(mut v, e.shade(if bar.stacked { 0.0 } else { up }), screen - h - below, taps[0].clone(), bar.kept)
         let place = ui.Insets { left: side + pulled, top: ui.nonneg_f32(screen - h - below + away), right: side + pulled, bottom: 0.0 }
         v.col("place", ui.Box { h: .Fill, pad: place }) { mut v =>
             let r = e.theme.shape.panel
@@ -150,7 +152,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                         v.decorative()
                     }
                 }
-                if sheet_pan(mut v, e, at, grown, open, h, tall - screen * 0.516, half && !wide && bar.detent is .Both) { v.answer(taps[0].clone()) }
+                if sheet_pan(mut v, e, at, grown, open, h, tall - screen * 0.516, half && !wide && bar.detent is .Both, bar.kept) { v.answer(taps[0].clone()) }
                 let grab = if e.theme.colors.grabber is .Some(tone) { e.of(tone) } else { e.color(.Primary).with_alpha(if e.look.dark { 0.3 } else { 0.24 }) }
                 v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
                     // A sheet over a sheet has no grabber, and neither does the one under it, as iOS shows none.
@@ -207,7 +209,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
 }
 
 /// Follows a pull on the sheet. True when it was pulled away.
-priv fn sheet_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, grown: ui.Slide, open: bool, h: f32, more: f32, grows: bool) -> bool {
+priv fn sheet_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, grown: ui.Slide, open: bool, h: f32, more: f32, grows: bool, kept: bool) -> bool {
     let drag = v.pan(.Down)
     if drag is .None && grows && (grown.x < 0.5 || grown.held) { drag = v.pan(.Vertical) }
     let .Some(ev) = drag else {
@@ -219,10 +221,11 @@ priv fn sheet_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, grown: ui.Slid
     let left = if grows { ev.my - (grown.x - big) * more } else { ev.my }
     let x = at.x - left / h
     if x > 1.0 { x = 1.0 + (x - 1.0) * 0.4 }
+    if kept && x < 1.0 { x = 1.0 - (1.0 - x) * 0.2 }
     v.slide_hold(at, x, 0.0 - ev.vy / h)
     if grows { v.slide_hold(grown, big, 0.0 - ev.vy / more) }
     if !(ev.kind is .End | .Cancel) { return false }
-    let away = ev.kind is .End && x - ev.vy / h * 0.2 < 0.55 && ev.vy > -50.0
+    let away = !kept && ev.kind is .End && x - ev.vy / h * 0.2 < 0.55 && ev.vy > -50.0
     v.slide_to(at, if away { 0.0 } else { 1.0 }, e.theme.motion.sheet)
     if grows { v.slide_to(grown, if big - ev.vy / more * 0.2 > 0.5 { 1.0 } else { 0.0 }, e.theme.motion.sheet) }
     away
@@ -334,7 +337,19 @@ priv fn layer_style<Msg>(mut v: ui.View<Msg>, open: bool, shade: ui.Color) -> ui
 /// A question in the middle of the screen. Two actions sit side by side when their words fit, Cancel on the left; more
 /// are stacked, and a stack ends with Cancel. `send` gets the index.
 /// Keep drawing it with `open: false`, so that it can leave.
-pub fn alert<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg) {
+pub fn alert<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg) {
+    // Nothing is written in an alert, so what writing would send is never sent.
+    let unsent = send(0)
+    asking(mut v, around, key, open, title, message, actions, { i => send(i) }, "", .None, { move _x => unsent.clone() })
+}
+
+/// An alert with a line to write in, such as a name for what is being kept: SwiftUI's `TextField` in an `.alert`.
+/// `write` gets the whole new text on every change.
+pub fn prompt<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, hint: str, value: str, actions: [Action], write: |move str| -> Msg, send: |u64| -> Msg) {
+    asking(mut v, around, key, open, title, message, actions, { i => send(i) }, hint, .Some(value.clone()), { move x => write(move x) })
+}
+
+priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg, hint: str, line: Option<str>, write: |move str| -> Msg) {
     let e = around.tuned(.Alert)
     let p = presence(mut v, key, open, e.theme.motion.alert)
     if !open && !(p > 0.01) { return }
@@ -352,6 +367,11 @@ pub fn alert<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title:
                     let heading = e.type_of(e.theme.text.alert_design ?? e.theme.text.headings, e.pt(e.theme.text.headline), ui.FACE_SEMIBOLD, .Left)
                     v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: heading, color: .Some(e.color(.Primary)) }))
                     if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(if e.theme.glass.on { e.of(e.theme.colors.panel_words) } else { e.color(.Secondary) }) })) }
+                }
+                // On its way out the line is gone: nothing is left to write in.
+                if open && line is .Some(_) {
+                    let value: str = line.clone() ?? ""
+                    text_field(mut v, e, "field", hint, value) { move x => write(move x) }
                 }
                 let room = (e.theme.size.alert_w - 40.0) * 0.5 - 24.0
                 let face = e.type_at(e.pt(e.theme.text.body), ui.FACE_MEDIUM, .Center)

@@ -75,6 +75,31 @@ priv fn scrub<Msg>(mut v: ui.View<Msg>, count: u64, w: f32, bars: bool) -> Optio
     if on.x < 0.0 || on.x.to_u64() >= count { .None } else { .Some(on.x.to_u64()) }
 }
 
+/// The value under a finger sliding sideways over what this is called in, for a chart that takes a `mark`: the nearest
+/// of `places`, points from the left edge, and `.None` with no finger on it. Call it in the column that holds the chart
+/// and what is said under it, and both can show the value.
+///
+/// ```blood
+/// v.col("week", ui.Box {}) { mut v =>
+///     let at = sui.under_finger(mut v, [(i.to_f32() + 0.5) * v.width() / 7.0 for i in 0..7u64])
+///     sui.track_chart(mut v, e, "chart", "This week", tracks, days, .Some(today), 120.0, at)
+///     if at is .Some(i) { v.text("read", "${days[i]}: ${totals[i]}", style) }
+/// }
+/// ```
+pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32]) -> Option<u64> {
+    let on = v.slide("under_finger", -1.0)
+    if v.pan(.Sideways) is .Some(ev) {
+        if ev.kind is .End | .Cancel || places.len() == 0 { v.slide_set(on, -1.0) } else {
+            let x = ev.x - ev.rect.x
+            let near: u64 = 0
+            for i in 1..places.len() { if std.f32.abs(places[i] - x) < std.f32.abs(places[near] - x) { near = i } }
+            if near.to_f32() != on.x { v.feel(.Tick) }
+            v.slide_set(on, near.to_f32())
+        }
+    }
+    if on.x < 0.0 || on.x.to_u64() >= places.len() { .None } else { .Some(on.x.to_u64()) }
+}
+
 /// The frame of a chart: lines across with numbers on the right, `labels` spread below, and the value being read on top.
 /// `values` holds the lines one after the other, `count` values each, and `names` what they are called.
 @inline
@@ -258,14 +283,15 @@ pub struct Track { pub values: Vec<f32>, pub ink: Ink = .Tint, pub dots: Vec<u64
 
 /// Lines over the same few steps, such as this week against last, with nothing round them but the labels. Each label
 /// has a column of its own and a line runs through the middle of them, smoothly and never past its values. `today`
-/// shades that column, says its label in bold and rings the first line's end. `words` is what VoiceOver reads.
+/// shades that column, says its label in bold and rings the first line's end. `words` is what VoiceOver reads. `mark`
+/// draws a rule through one column and a dot on each line there, for the value under a finger (`under_finger`).
 ///
 /// ```blood
 /// sui.track_chart(mut v, e, "week", "This week against last", [
 ///     sui.Track { values: s.now.clone(), area: true, dots: s.days.clone() },
 ///     sui.Track { values: s.before.clone(), ink: .Secondary }], ["Sun", "Mon", "Tue"], .Some(1), 180.0)
 /// ```
-pub fn track_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, tracks: [Track], labels: [str], today: Option<u64>, height: f32) {
+pub fn track_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, tracks: [Track], labels: [str], today: Option<u64>, height: f32, mark: Option<u64> = .None) {
     let count = labels.len()
     if count == 0 { return }
     let most: f32 = 0.0
@@ -293,6 +319,10 @@ pub fn track_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, track
                 // Room above the highest value for its ring.
                 let top: f32 = 14.0
                 let rise = grown * (size.h - top) / most
+                if mark is .Some(i) && i < count {
+                    let x = (i.to_f32() + 0.5) * slot
+                    g.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, size.h), ui.canvas.StrokeStyle { width: 1.0, ink: e.color(.Tertiary) })
+                }
                 // The first line is drawn last, over the others.
                 let k = tracks.len()
                 while k > 0 {
@@ -323,7 +353,11 @@ pub fn track_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, track
                         }
                     }
                     for i in t.dots { if i < n { g.circle(placed(i, t.values[i], slot, size.h, rise), if t.faint { 3.0 } else { 4.0 }, ink) } }
-                    if k == 0 && today.is_some() && n > 0 {
+                    if mark is .Some(i) && i < n {
+                        let p = placed(i, t.values[i], slot, size.h, rise)
+                        g.circle(p, 8.0, back)
+                        g.circle(p, 5.0, ink)
+                    } else if k == 0 && mark.is_none() && today.is_some() && n > 0 {
                         let end = placed(n - 1, t.values[n - 1], slot, size.h, rise)
                         g.circle(end, 9.0, back)
                         g.circle(end, 6.0, ink)
@@ -406,6 +440,8 @@ pub struct Spark {
     /// The line is faint at its start and whole at its end, and the shade comes in over the first third: a trend
     /// whose past matters less, or one without a hard edge under its first value.
     pub fade: bool = false
+    /// One value to point at, with a rule through it and a dot: the one under a finger (`under_finger`).
+    pub mark: Option<u64> = .None
 }
 
 /// `sparkline` with a curve, a shade, an end dot and a goal line, each on its own.
@@ -434,6 +470,8 @@ pub fn sparkline_at<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], a
     let edge = if !spec.dot { 0.0 } else if spec.ring { spec.width + 5.5 } else { spec.width + 2.0 }
     let placed_by_hand = at.len() == values.len() && at.len() > 1 && at[at.len() - 1] > at[0]
     let along: Vec<f32> = if placed_by_hand { [(x - at[0]) / (at[at.len() - 1] - at[0]) for x in at] } else { even(values.len()) }
+    // Where the marked value stands: how far along, and its own height.
+    let marked: Option<(f32, f32)> = if spec.mark is .Some(i) && i < along.len() { .Some((along[i], values[i])) } else { .None }
     let (xs, points) = if !spec.smooth {
         (along, [x for x in values])
     } else if placed_by_hand {
@@ -476,7 +514,12 @@ pub fn sparkline_at<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], a
                 let ink = if spec.fade { ui.Color.mix_srgb(ground, c, 0.5 + 0.5 * xs[k]) } else { c }
                 g.line(spot[k - 1], spot[k], ui.canvas.StrokeStyle { width: spec.width, ink, caps: ui.CAP_ROUND })
             }
-            if spec.dot && n > 0 {
+            if marked is .Some(m) {
+                let p = ui.canvas.Pt.new(edge + m.0 * size.w, edge + size.h - (m.1 - low) / (high - low) * size.h)
+                g.line(ui.canvas.Pt.new(p.x, 0.0), ui.canvas.Pt.new(p.x, h), ui.canvas.StrokeStyle { width: 1.0, ink: faint.with_alpha(0.5) })
+                g.circle(p, spec.width + 4.5, ground)
+                g.circle(p, spec.width + 2.5, c)
+            } else if spec.dot && n > 0 {
                 let end = spot[n - 1]
                 if spec.ring {
                     g.circle(ui.canvas.Pt.new(end.x, end.y + 1.0), spec.width + 5.5, c.with_alpha(0.12))

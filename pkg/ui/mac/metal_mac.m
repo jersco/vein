@@ -6799,8 +6799,13 @@ uint64_t ui_metal_render_frame(
                 uint64_t t_sc0 = tracing ? now_ns(m) : 0uLL;
                 [cb waitUntilScheduled];
                 if (tracing) tf.ph[TRACE_PH_SCHED] = trace_ns_to_us(trace_ns_diff(now_ns(m), t_sc0));
+#if TARGET_OS_SIMULATOR
+                // The simulator shows a drawable at once, `presentsWithTransaction` or not: hand it over after the commit.
+                dispatch_async(dispatch_get_main_queue(), ^{ [drawable present]; if (ov_drawable) [ov_drawable present]; });
+#else
                 [drawable present];
                 if (ov_drawable) [ov_drawable present];
+#endif
             } else {
                 [cb presentDrawable:drawable];
                 if (ov_drawable) [cb presentDrawable:ov_drawable];
