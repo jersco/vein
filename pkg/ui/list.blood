@@ -151,6 +151,11 @@ pub struct ListPlan {
     pub scrolled: bool = false
 }
 
+/// Asked for as the item of a jump, it is the end of the list, wherever that comes to be.
+pub const LIST_END: u64 = 0xffffffffffffffffu64
+/// How long after a jump the page is still taken to its row, which a page that is still growing may not reach yet.
+const AIM_NS: u64 = 1_000_000_000u64
+
 /// What `View.list_place` needs to know.
 pub struct ListQuery {
     pub shape: ListShape
@@ -171,6 +176,8 @@ pub struct ListQuery {
     pub near_end: Option<(f32, u64)> = .None
     /// Start at the end and stay there as items come in, unless the finger has gone back up.
     pub stays_at_end: bool = false
+    /// Points, and a code to post once the end goes further than that below the screen, and another once it is back.
+    pub beyond: Option<(f32, u64, u64)> = .None
 }
 
 /// Where a dragged row is and would go.
@@ -230,6 +237,9 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
         if now_key != s.key { changed = true }
     }
     let ready = v.lazies.lists[k].draws > 1
+    // Items that move only because a guess was put right are there at once: sliding there, they would lie over one
+    // another on the way. A move already under way goes on.
+    let learned = v.lazies.lists[k].learned
 
     // Rows that come or go above the screen must not move what is being looked at.
     let from = v.lazies.lists[k].from
@@ -339,11 +349,12 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
                 if at >= d.to { top += d.h }
             }
         }
-        let slot = ui.engine.ListSlot { key: ky, at, top, h, off: ui.motion.Track.rest(0.0), came: ui.motion.Track.rest(1.0), lift: ui.motion.Track.rest(0.0) }
+        let slot = ui.engine.ListSlot { key: ky, at, top, h, born: v.lazies.lists[k].draws, off: ui.motion.Track.rest(0.0), came: ui.motion.Track.rest(1.0), lift: ui.motion.Track.rest(0.0) }
         let old: Option<u64> = .None
         for i in 0..v.lazies.lists[k].live.len() { if v.lazies.lists[k].live[i].key == ky { old = .Some(i); break } }
         if old is .Some(i) {
             let was = v.lazies.lists[k].live[i]
+            slot.born = was.born
             slot.off = was.off
             slot.came = was.came
             slot.lift = was.lift
@@ -351,6 +362,7 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
             let moved_by = top - (was.top + shift)
             if dragged && drag is .Some(d) && !d.dropped {
                 slot.off.snap(0.0)
+            } else if learned {
             } else if std.f32.abs(moved_by) > 0.01 && !still && ready {
                 let p = was.off.sample(now)
                 slot.off.start_from(ui.motion.Pose { x: p.x - moved_by, v: p.v }, 0.0, .Spring(q.springs.make_room.enter), now)
@@ -399,10 +411,12 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
         }
         v.lazies.lists[k].keep(live, first, end, q.shape.items)
         v.lazies.lists[k].near_end = q.near_end
+        v.lazies.lists[k].beyond = q.beyond
         v.lazies.lists[k].stays = q.stays_at_end
         v.lazies.lists[k].covered_end = q.covered.bottom
         v.lazies.lists[k].drawn = from
         v.lazies.lists[k].moved = 0.0
+        v.lazies.lists[k].learned = false
         v.lazies.lists[k].follow = q.follow || stuck_top is .Some(_) || stuck_bottom is .Some(_)
     }
     plan.total = v.lazies.lists[k].total.sample(now).x
@@ -517,12 +531,17 @@ priv const KEPT_LISTS: u64 = 16
 @derive(Copy)
 struct ListNotice { list: ui.Id, code: u64, key: u64 }
 
+/// A first draw and the ones that may follow it in the same frame.
+const SETTLING_DRAWS: u64 = 4
+
 struct ListSlot {
     key: u64
     at: u64
     /// Where layout puts it, in the list's points, and how high it is.
     top: f32
     h: f32
+    /// The draw that first placed it.
+    born: u64
     /// How far it is drawn from there.
     off: ui.motion.Track
     came: ui.motion.Track
@@ -566,7 +585,15 @@ struct ListState {
     jump_at: f32 = 0.0
     jump_turn: u64 = 0
     jumping: bool = false
+    /// The item a jump goes to, where it was when the jump set out, and until when the page is still taken there
+    /// after the spring is done. `aim_from` is where the screen was left: a finger that moves it ends the jump.
+    jump_row: u64 = 0
+    jump_want: f32 = 0.0
+    aim_until: u64 = 0
+    aim_from: f32 = 0.0
     near_end: Option<(f32, u64)> = .None
+    beyond: Option<(f32, u64, u64)> = .None
+    far: bool = false
     /// Whether to follow the end, whether it does at the moment, where the screen was left, and what bars cover there.
     stays: bool = false
     at_end: bool = true
@@ -576,6 +603,8 @@ struct ListState {
     asked: u64 = 0
     draws: u64 = 0
     seen: u64 = 0
+    /// An item turned out to have another height than guessed, and the items have not been placed since.
+    learned: bool = false
 }
 
 /// Takes in the shape of the list: how many items there are and how high each is thought to be.
@@ -647,23 +676,38 @@ fn ListState.advance(mut s: ListState, now: u64, shape: ui.ListShape, jump: Opti
         let by = (near_end * near_end - near_top * near_top) * EDGE_SPEED * dt
         s.due += std.num.max<f32>(0.0 - ui.nonneg_f32(s.from), std.num.min<f32>(by, most))
     }
-    if jump is .Some((at, turn)) && turn != s.jump_turn && at < s.count && s.draws > 0 {
+    if jump is .Some((at, turn)) && turn != s.jump_turn && (at < s.count || at == ui.LIST_END) && s.draws > 0 {
         s.jump_turn = turn
-        let want = ui.engine.points(s.rows.top(at))
+        s.jump_row = at
+        // A jump away from the end is the screen moving off it.
+        s.at_end = at == ui.LIST_END
+        let want = s.top_wanted(covered)
+        s.jump_want = want
         // Far away, the way there is cut short: the rows in between would be drawn for nothing.
         let start = std.num.max<f32>(want - s.tall, std.num.min<f32>(s.from, want + s.tall))
-        s.due += start - s.from
         s.jump = ui.motion.Track.rest(start)
         if still { s.jump.snap(want) } else { s.jump.start_from(ui.motion.Pose { x: start, v: 0.0 }, want, .Spring(token.enter), now) }
-        s.jump_at = start
+        s.aim_from = s.from
+        s.aim_until = 0
         s.jumping = true
     }
+    // The page is moved to where the spring says, not by what the spring moved: what a short page did not take is
+    // still owed. The row may move under it as the rows above are measured.
     if s.jumping {
-        let x = s.jump.sample(now).x
-        s.due += x - s.jump_at
-        s.jump_at = x
-        if !s.jump.is_active(now) { s.jumping = false }
+        s.due = s.jump.sample(now).x + (s.top_wanted(covered) - s.jump_want) - s.from
+        if !s.jump.is_active(now) { s.jumping = false; s.aim_until = now + ui.AIM_NS }
+    } else if s.aim_until > 0 {
+        let gap = s.top_wanted(covered) - s.from
+        if std.f32.abs(gap) > 0.5 { s.due = gap }
+        if now >= s.aim_until { s.aim_until = 0 }
     }
+}
+
+/// Where the screen's top is to be for the jump under way.
+fn ListState.top_wanted(s: ListState, covered: ui.Insets) -> f32 {
+    if s.jump_row == ui.LIST_END { return ui.engine.points(s.rows.top(s.count)) - s.tall + covered.bottom }
+    // Under a bar that covers the screen's top, not behind it.
+    ui.engine.points(s.rows.top(std.num.min<u64>(s.jump_row, s.count))) - covered.top
 }
 
 fn ListState.busy(s: ListState) -> bool { s.jumping || (s.drag is .Some(d) && !d.dropped) }
@@ -702,8 +746,18 @@ fn settle_lists<Msg>(mut w: ui.Scene<Msg>) -> bool {
         let view = w.slab.laid.target[o]
         let tall = ui.engine.scroll_viewport_h(w.slab.v.decl, o, view)
         if !(tall > 0.0) { continue }
-        let due = w.slab.v.lazies.lists[k].due
         let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, o, w.slab.laid.target) - tall)
+        // A screen that is not where a jump left it was moved by a finger, which ends the jump.
+        if w.slab.v.lazies.lists[k].jumping || w.slab.v.lazies.lists[k].aim_until > 0 {
+            let left = w.eph.scroll_of(scroll) - (list.y - view.y)
+            let was = w.slab.v.lazies.lists[k].aim_from
+            if std.f32.abs(left - was) > 2.0 && w.eph.scroll_of(scroll) < limit - 0.5 && w.eph.scroll_of(scroll) > 0.5 {
+                w.slab.v.lazies.lists[k].jumping = false
+                w.slab.v.lazies.lists[k].aim_until = 0
+                w.slab.v.lazies.lists[k].due = 0.0
+            }
+        }
+        let due = w.slab.v.lazies.lists[k].due
         if due != 0.0 {
             let _ = w.eph.scroll_by(scroll, due, limit, w.now_ns)
             w.slab.v.lazies.lists[k].due = 0.0
@@ -750,6 +804,8 @@ fn settle_lists<Msg>(mut w: ui.Scene<Msg>) -> bool {
                 if slot.at >= w.slab.v.lazies.lists[k].rows.len() { continue }
                 let was = w.slab.v.lazies.lists[k].rows.height(slot.at)
                 if h == was { continue }
+                // A row is first laid out in the room guessed for the list, so a tall one is found out in a few draws.
+                if w.slab.v.lazies.lists[k].draws <= slot.born + SETTLING_DRAWS { w.slab.v.lazies.lists[k].learned = true }
                 // Rows above the screen that turn out higher would push the rest down.
                 if ui.engine.points(w.slab.v.lazies.lists[k].rows.top(slot.at) + was) <= from { shift += ui.engine.points(h - was) }
                 let _ = w.slab.v.lazies.lists[k].rows.set(slot.at, h)
@@ -774,6 +830,16 @@ fn settle_lists<Msg>(mut w: ui.Scene<Msg>) -> bool {
         let far = std.num.min<u64>(w.slab.v.lazies.lists[k].rows.seek(ui.engine.height_units(ui.nonneg_f32(from + tall))).row + 1, count)
         let drawn = w.slab.v.lazies.lists[k].drawn
         if from + tall >= 0.0 && from <= ui.engine.points(w.slab.v.lazies.lists[k].rows.total()) && (near < w.slab.v.lazies.lists[k].first || far > w.slab.v.lazies.lists[k].end) { again = true }
+        w.slab.v.lazies.lists[k].aim_from = w.slab.v.lazies.lists[k].from
+        // Not while heights are still being found out: the page has not got to where it is going.
+        if !off && w.slab.v.lazies.lists[k].beyond is .Some((px, away, back)) {
+            let far = ui.engine.points(w.slab.v.lazies.lists[k].rows.total()) - (from + tall - w.slab.v.lazies.lists[k].covered_end) > px
+            if far != w.slab.v.lazies.lists[k].far {
+                w.slab.v.lazies.lists[k].far = far
+                w.slab.v.lazies.notices.push(ui.engine.ListNotice { list: id, code: if far { away } else { back }, key: 0 })
+                again = true
+            }
+        }
         if w.slab.v.lazies.lists[k].follow && std.f32.abs(from + shift - drawn) > 0.5 { again = true }
     }
     again

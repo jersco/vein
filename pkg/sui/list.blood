@@ -62,6 +62,12 @@ pub struct RowLook {
     pub line_left: Option<f32> = .None
     pub line_right: Option<f32> = .None
     pub line_color: Option<Tone> = .None
+    /// False lets what a row draws reach past it, such as the shadow of a card inside it. Rows that swipe or are
+    /// cards of their own want to be cut off at their edges.
+    pub clips: bool = true
+    /// False paints nothing behind a row, so that the shadow of the row next to it is not painted over. A row that
+    /// swipes or is lifted still takes `bg` while it is off its place.
+    pub filled: bool = true
     /// A row that is being dragged.
     pub lift_scale: f32 = 1.03
     pub lift_corner: f32 = 12.0
@@ -88,6 +94,8 @@ pub struct ListMotion {
 /// Scroll until row `row` is at the top: change `turn` to ask again.
 @derive(Copy)
 pub struct ScrollTo { pub row: u64 = 0, pub turn: u64 = 0 }
+/// The `row` of a `ScrollTo` that means the end of the list.
+pub const END: u64 = 0xffffffffffffffffu64
 
 /// What a list is like. Only `count`, or `sections`, has to be given.
 pub struct ListSpec {
@@ -131,6 +139,9 @@ pub struct ListSpec {
     /// Points of the page below the list's end that something floats over, as a chat's box does. A list that stays
     /// at its end stops that far above the foot of the view.
     pub under: f32 = 0.0
+    /// Sends `.Away(true)` once the end of the list goes more than this many points below what shows, and
+    /// `.Away(false)` once it is back: for a button that goes there. 0 sends neither.
+    pub away: f32 = 0.0
     /// Report each stage of a swipe or a drag as `.Stage`.
     pub stages: bool = false
 }
@@ -215,15 +226,20 @@ pub enum ListEvent {
     More
     /// A leaving row is gone.
     Gone { key: u64 }
+    /// The end of the list went far below the screen, or came back (`ListSpec.away`).
+    Away(bool)
     Stage { key: u64, what: Gesture, stage: Stage }
 }
 
 priv const TOLD_MORE: u64 = 1
 priv const TOLD_GONE: u64 = 2
+priv const TOLD_AWAY: u64 = 3
+priv const TOLD_BACK: u64 = 4
 priv const TOLD_STAGE: u64 = 100
 
 priv fn told_event(code: u64, key: u64) -> ListEvent {
     if code == TOLD_MORE { return .More }
+    if code == TOLD_AWAY || code == TOLD_BACK { return .Away(code == TOLD_AWAY) }
     if code == TOLD_GONE { return .Gone { key } }
     let n = code - TOLD_STAGE
     let what: Gesture = if n / 10 == 0 { .Swipe } else { .Drag }
@@ -463,7 +479,8 @@ priv fn list_query(spec: ListSpec, shape: ui.ListShape, f: ListFrame) -> ui.List
         follow: f.open, covered: ui.Insets { left: 0.0, top: f.above, right: 0.0, bottom: f.below + spec.under }
         stays_at_end: spec.stays_at_end
         near_end: if spec.more > 0 && shape.rows > 0 { .Some((spec.more.to_f32() * f.row_h, TOLD_MORE)) } else { .None }
-        jump: if spec.scroll_to is .Some(s) && shape.rows > 0 { .Some((shape.at_of_row(std.num.min<u64>(s.row, shape.rows - 1)), s.turn)) } else { .None }
+        beyond: if spec.away > 0.0 { .Some((spec.away, TOLD_AWAY, TOLD_BACK)) } else { .None }
+        jump: if spec.scroll_to is .Some(s) && shape.rows > 0 { .Some((if s.row == END { ui.LIST_END } else { shape.at_of_row(std.num.min<u64>(s.row, shape.rows - 1)) }, s.turn)) } else { .None }
     }
 }
 
@@ -509,9 +526,9 @@ priv fn list_look<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, look: RowLoo
     let hidden = v.style(ui.Style { clip_children: leaving, pad: ui.Insets.zero() })
     let gap = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if is_row { look.gap } else { 0.0 } } })
     let radii = v.style(ui.Style {
-        bg: if is_row { .Some(card) } else { .None }, corners: e.corners(std.num.max<f32>(top_r, bottom_r)), radius: std.num.max<f32>(top_r, bottom_r)
+        bg: if is_row && (look.filled || lifted > 0.0) { .Some(card) } else { .None }, corners: e.corners(std.num.max<f32>(top_r, bottom_r)), radius: std.num.max<f32>(top_r, bottom_r)
         radii: .Some(ui.CornerRadii.new(top_r, top_r, bottom_r, bottom_r))
-        clip_children: shade == 0.0 && is_row, shadow_blur: if shade > 0.0 { look.lift_blur } else { 0.0 }, shadow_dy: if shade > 0.0 { look.lift_dy } else { 0.0 }, shadow_alpha: look.lift_shadow * shade
+        clip_children: look.clips && shade == 0.0 && is_row, shadow_blur: if shade > 0.0 { look.lift_blur } else { 0.0 }, shadow_dy: if shade > 0.0 { look.lift_dy } else { 0.0 }, shadow_alpha: look.lift_shadow * shade
         transition: .Snap, pad: ui.Insets.zero()
     })
     ListFace { look, outer, fade, hidden, gap, card: radii, line: is_row && look.line && look.gap == 0.0 && item.in_group != 0 && lifted == 0.0 }

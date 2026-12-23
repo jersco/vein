@@ -10,6 +10,7 @@ final class PhoneModule: Module {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(inactive), name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(keyboardMoves), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         center.addObserver(self, selector: #selector(opened), name: Notification.Name("BloodOpenURL"), object: nil)
 
         // After "started".
@@ -98,6 +99,11 @@ final class PhoneModule: Module {
             guard let url = URL(string: link), await UIApplication.shared.open(url) else { throw Failure(.unavailable, "Nothing on this phone opens \(link).") }
         })
         on("settings") { _ in UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
+        on("hideKeyboard") { [unowned self] _ in screen?.view.window?.endEditing(true) }
+        on("dragHidesKeyboard") { [unowned self] call in
+            drag.view?.removeGestureRecognizer(drag)
+            if call.args.flag() { screen?.view.window?.addGestureRecognizer(drag) }
+        }
         on("awake") { UIApplication.shared.isIdleTimerDisabled = $0.args.flag() }
         on("review") { [unowned self] _ in
             if let scene = screen?.view.window?.windowScene { AppStore.requestReview(in: scene) }
@@ -124,7 +130,34 @@ final class PhoneModule: Module {
     #else
     private static var level: Double { Double(UIDevice.current.batteryLevel) }
     #endif
+    /// Where the keyboard begins, on the screen: below it all while there is none.
+    private var keyboardTop = CGFloat.greatestFiniteMagnitude
+    @objc private func keyboardMoves(_ note: Notification) {
+        if let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect { keyboardTop = frame.minY }
+    }
+
+    /// Watches beside the app's own touches, and takes none from them.
+    private lazy var drag: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(dragged))
+        pan.cancelsTouchesInView = false
+        pan.delegate = self
+        return pan
+    }()
+    @objc private func dragged(_ pan: UIPanGestureRecognizer) {
+        guard let window = pan.view as? UIWindow, pan.velocity(in: window).y > 0,
+              window.convert(pan.location(in: window), to: window.screen.coordinateSpace).y >= keyboardTop else { return }
+        window.endEditing(true)
+    }
+
     @objc private func active() { emit("active") }
     @objc private func inactive() { emit("inactive") }
     @objc private func opened(_ note: Notification) { if let url = note.object as? URL { emit("opened") { $0.text(url.absoluteString) } } }
+}
+
+extension PhoneModule: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer) -> Bool { true }
+    // A finger dragged over what is being written selects or scrolls it.
+    func gestureRecognizer(_: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        !sequence(first: touch.view, next: { $0?.superview }).contains { $0 is UITextInput }
+    }
 }

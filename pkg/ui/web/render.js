@@ -252,9 +252,14 @@ export class Renderer {
         for (const b of Object.values(this.batches)) for (const k of b.ranges.keys()) bands.add(k)
         this.probes = []
         for (const k of [...bands].sort((x, y) => x - y)) {
-            const glass = this.frosted.get(k)
-            if (glass) this.lay(glass)
+            const { hides } = this, under = hides && k < hides.key
+            // Glass looks 52 points around itself.
+            if (under && hides.y <= 0) continue
+            const glass = this.frosted.get(k)?.filter((g) => !under || g.rect[1] - g.pad <= hides.y + 8)
+            if (glass?.length) this.lay(glass)
+            if (under) { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, Math.min(Math.ceil((hides.y + 60) * h / this.height), h)) }
             this.band(k)
+            if (under) gl.disable(gl.SCISSOR_TEST)
         }
         gl.disable(gl.BLEND)
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -288,11 +293,13 @@ export class Renderer {
         }
     }
 
-    /** Finds the quads that are not simply painted: holes for views of the page, and glass, by key. */
+    /** Finds the quads that are not simply painted: holes for views of the page, and glass, by key. And `hides`: an opaque page
+     *  or sheet over the screen's whole width. From `y` down nothing with a lower key shows. */
     findSpecial() {
         const { quad } = this.batches
         this.frosted = new Map()
         this.holes = new Set()
+        this.hides = null
         if (!quad.count) return
         // What was uploaded, in drawing order.
         const data = quad.data
@@ -303,6 +310,11 @@ export class Renderer {
             for (let i = start; i < start + n; i++) {
                 const at = i * 20, all = ints[at + 8], kind = all & 255, flags = ints[at + 9]
                 if (kind === 1) { this.holes.add(i); continue }
+                if (kind === 0 && key && !(flags & 32) && floats[at] <= 0 && floats[at] + floats[at + 2] >= this.width && half(halves[i * 40 + 31]) >= 0.9999 && !(half(halves[i * 40 + 24]) > 0.01 && half(halves[i * 40 + 35]) > 0.001)) {
+                    const [tl, tr, br, bl] = four(i * 40 + 20), y = Math.max(floats[at + 1] + Math.max(tl, tr), 0), foot = floats[at + 1] + floats[at + 3] - Math.max(br, bl)
+                    const [cx, cy, cw, ch] = floats.subarray(at + 4, at + 8), whole = (!cw && !ch) || (cx <= 0 && cx + cw >= this.width && cy <= y && cy + ch >= this.height)
+                    if (whole && foot >= this.height && y < this.height * 0.9 && (!this.hides || y < this.hides.y || (y === this.hides.y && key > this.hides.key))) this.hides = { key, y }
+                }
                 const alpha = half(halves[i * 40 + 27])
                 if (!(flags & 16) || (kind === 0 && half(halves[i * 40 + 31]) >= 0.996) || !(alpha > 0.004) || !(floats[at + 2] >= 1) || !(floats[at + 3] >= 1) || found++ >= 32) continue
                 const border = four(i * 40 + 24), shadow = four(i * 40 + 36)

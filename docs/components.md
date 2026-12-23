@@ -42,6 +42,11 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   the body has scrolled that far.
 - A sheet over a sheet: give the one on top `stacked: true`, and the one under it `covered: true` while it is there.
   The top one stands a little lower with no grabber, and the one under draws back and darkens behind it.
+- **A head over the page**: `layered_sheet` puts `head` above a page that scrolls under it, a box over its foot and
+  menus in `over`. With `hangs: 98.0`, the points the head is high, it hangs over the page instead: the page starts
+  below it and passes under it and the grabber. A list in such a page gives the same height plus 10.5 as `pin_top`, so
+  that `scroll_to` lands below the head. A screen reader still comes to the head first. For another part that is
+  declared late only to be drawn on top, `v.reads_first()`, called first in its box, does the same.
 - **A title of your own in a sheet**, such as a running clock that opens a menu: `sui.headed_sheet`. Here the bar's
   middle is any view, and its foot stays under the scrolling body.
 
@@ -145,6 +150,10 @@ sui.rich(mut v, e, "left", [sui.Run { words: "You have ", color: ink }, sui.Run 
 ```
 
 Rows in a `section` slide to their new places when others come or go. The page follows the keyboard as it moves.
+
+An open `menu` stays with the control it opened from: when the keyboard goes and a bar at the foot comes down, so
+does the menu. `v.anchored(key, rect)` gives the same to a panel of your own: pass it the control's place as it was
+touched in every draw while the panel is open, get its place now, and call `v.unanchor(key)` once it is closed.
 
 Draw `alert`, `confirmation_dialog`, `menu` and `popover` in every draw and pass whether they are open. Inside an `if`
 they cannot animate away.

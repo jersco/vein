@@ -445,6 +445,10 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     /** A finger leaves nothing highlighted. A mouse stays where it is. */
     private fun leave() = point(Move, if (mouse) previous else At(-1f, -1f))
 
+    /** `phone.drag_hides_keyboard`: a finger dragged down into the keyboard puts it away. */
+    var dragHidesKeyboard = false
+    private var draggedAt = 0f
+
     /** Touches on Android's own views, where Blood leaves holes for them. */
     private var theirs = false; private var passing = false
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
@@ -455,8 +459,14 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             passing = false
             origin = p; previous = p; latest = p
             if (theirs) return super.dispatchTouchEvent(e)
-            // A tap beside a native text view closes its keyboard.
-            if (mirrored == 0L && native.views.typing()) { requestFocus(); keyboard.hideSoftInputFromWindow(windowToken, 0) }
+            // A tap beside a native text view closes its keyboard, unless it is on something to press: a button keeps it.
+            if (mirrored == 0L && native.views.typing() && !pressable(p)) { requestFocus(); keyboard.hideSoftInputFromWindow(windowToken, 0) }
+        }
+        if (dragHidesKeyboard && covered > 0 && e.actionMasked == MotionEvent.ACTION_MOVE) {
+            val y = e.y / scale
+            // Only a finger that comes down from the page: one that began on the keyboard never reaches this view.
+            if (y >= down && y > draggedAt && origin.y < down) { requestFocus(); keyboard.hideSoftInputFromWindow(windowToken, 0) }
+            draggedAt = y
         }
         if (theirs) {
             val p = place(e, 0)
@@ -490,8 +500,11 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         return true
     }
     private val MotionEvent.eventTimeNanos get() = if (Build.VERSION.SDK_INT >= 34) getEventTimeNanos() else eventTime * 1_000_000
+    /** Whether something to press is there, by what a screen reader is told: a button, a field or a switch. */
+    private fun pressable(p: At) = nodes.any { it.role in 7..9 && p.x >= it.x && p.x < it.x + it.w && p.y >= it.y && p.y < it.y + it.h }
     private fun began(e: MotionEvent) {
-        if (mirrored == 0L && !isFocused) requestFocus()
+        // Taking the focus from a native text view would close its keyboard.
+        if (mirrored == 0L && !isFocused && !native.views.typing()) requestFocus()
         pointer = e.getPointerId(0)
         finger = true
         hover = null

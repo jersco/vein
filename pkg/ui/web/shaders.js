@@ -53,6 +53,12 @@ bool within(float at, float start, float size) {
     if (at >= start && at < start + size) return true;
     return size > 0.0 && size * scale < 1.0 && at >= start && at < start + 1.0 / scale;
 }
+// The same within 0.0005 and without exp(), for a sum that needs many.
+float quick_erf(float x) {
+    float a = abs(x), d = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + a * 0.078108)));
+    d *= d;
+    return sign(x) * (1.0 - 1.0 / (d * d));
+}
 // Gaussian shadow of a rounded box: exact across, and summed in six slices down where the corners reach. Six stay
 // within 0.015 of the true blur for any radius and sigma, with no step where a corner begins.
 float shadow_rounded_box(vec2 p, vec2 half_size, float r, float sigma, bool sharp) {
@@ -71,11 +77,13 @@ float shadow_rounded_box(vec2 p, vec2 half_size, float r, float sigma, bool shar
     float from = clamp(-3.0 * s, qa.y - half_size.y, qa.y + half_size.y);
     float slice = (clamp(3.0 * s, qa.y - half_size.y, qa.y + half_size.y) - from) / 6.0;
     float sum = 0.0;
+    // The far side of anything but a small box is out of the blur's reach.
+    bool wide = half_size.x - rad + qa.x > 3.0 * s;
     for (int i = 0; i < 6; i++) {
         float t = from + (float(i) + 0.5) * slice;
         float c = max(abs(qa.y - t) - (half_size.y - rad), 0.0);
         float across = half_size.x - rad + sqrt(max(rad * rad - c * c, 0.0));
-        sum += exp(-t * t * inv_s * inv_s) * (poly_erf((across - qa.x) * inv_s) + poly_erf((across + qa.x) * inv_s));
+        sum += exp(-t * t * inv_s * inv_s) * (quick_erf((across - qa.x) * inv_s) + (wide ? 1.0 : quick_erf((across + qa.x) * inv_s)));
     }
     return sat(sum * slice * 0.19947114 / s);
 }
@@ -114,7 +122,7 @@ void main() {
     kind = uvec2(i_kind.x & 255u, i_kind.y);
     round = vec4(0.0); clip = min(i_clip, vec4(9e8));
     if ((i_kind.y & 32u) != 0u) { clip = clip_part(i_kind.y >> 16u, 0); round = clip_part(i_kind.y >> 16u, 1); }
-    float pad = kind.x == 0u && shadow.x > 0.01 && shadow.w > 0.001 ? shadow.x * 2.4 + abs(shadow.y) + 2.0 : 1.5;
+    float pad = kind.x == 0u && shadow.x > 0.01 && shadow.w > 0.001 ? shadow.x * 0.5 * clamp(sqrt(2.0 * log(max(250.0 * shadow.w, 1.0))), 1.0, 3.6) + abs(shadow.y) + 2.0 : 1.5;
     put(rect.xy - pad + corner() * (rect.zw + 2.0 * pad));
 }`,
     fragment: fragment + shapes + `
@@ -289,7 +297,19 @@ void main() {
     clip_by(i_meta.x);
     float pad = end.z + 2.0;
     vec2 lo, hi;
-    if (meta.z == 2u) { lo = ctrl.xy - end.x - pad; hi = ctrl.xy + end.x + pad; }
+    if (meta.z == 2u) {
+        // Only the part of the circle that is drawn: its two ends, and every side of the circle it passes.
+        float sweep = ctrl.w - ctrl.z, a = ctrl.z + sweep * arc.x, b = ctrl.z + sweep * arc.y, from = min(a, b), to = max(a, b);
+        vec2 e0 = vec2(cos(from), sin(from)), e1 = vec2(cos(to), sin(to));
+        lo = min(e0, e1); hi = max(e0, e1);
+        for (int k = 0; k < 4; k++) {
+            float side = float(k) * 1.5707963;
+            if (side + 6.2831853 * ceil((from - side) / 6.2831853) > to) continue;
+            vec2 at = k == 0 ? vec2(1, 0) : k == 1 ? vec2(0, 1) : k == 2 ? vec2(-1, 0) : vec2(0, -1);
+            lo = min(lo, at); hi = max(hi, at);
+        }
+        lo = ctrl.xy + lo * end.x - pad; hi = ctrl.xy + hi * end.x + pad;
+    }
     else { lo = min(ctrl.xy, min(ctrl.zw, end.xy)) - pad; hi = max(ctrl.xy, max(ctrl.zw, end.xy)) + pad; }
     put(mix(lo, hi, corner()));
 }`,
@@ -698,7 +718,7 @@ vec3 liquid(Glass q, vec2 pt) {
         // It gets darker, not duller.
         float own = dot(q.fill.rgb, LUMA);
         vec3 color = mix(max(q.fill.rgb - own * deep * (1.0 - base), vec3(0.0)), vec3(0.8), pale * base);
-        pane = mix(pane, color + q.ink.rgb * lit * (0.82 * q.fill.rgb + 0.04), q.solid);
+        pane = mix(pane, color + q.ink.rgb * lit * (0.55 * q.fill.rgb + max(0.54 - 0.93 * own, 0.0)), q.solid);
     }
     // The rim of a control's lens throws a soft shade into it from above, deepest 9.5 points in.
     float deep_in = max(inset - 9.5, 0.0) * 0.2;

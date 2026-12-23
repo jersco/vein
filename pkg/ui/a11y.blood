@@ -85,6 +85,8 @@ pub const SELECTABLE: u8 = 16u8
 pub const READ_ONLY: u8 = 32u8
 /// Its value goes up and down (`View.adjusts`).
 pub const ADJUSTABLE: u8 = 64u8
+/// The node was read ahead of where it was declared (`View.reads_first`): a touch finds it before what is under it.
+pub const ON_TOP: u8 = 128u8
 
 namespace ui.engine
 
@@ -718,7 +720,12 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     let saw_voice = false
     let disabled_until: u64 = 0
     let m: u64 = 0
+    // The part that is read first: where its nodes begin and end among those given out, and where it ends in `decl`.
+    let early_from: u64 = 0
+    let early_to: u64 = 0
+    let early_until: u64 = 0
     for i in 0..decl.len() {
+        if early_until != 0u64 && i == early_until { early_to = a.curr.nodes.len(); early_until = 0u64 }
         let k = decl.kind[i]
         let is_switch = false
         let is_dialog = false
@@ -737,6 +744,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 is_switch = is_switch || mk.is_switch
                 is_dialog = is_dialog || mk.is_dialog
                 is_heading = is_heading || mk.is_heading
+                if mk.reads_first { early_from = a.curr.nodes.len(); early_until = decl.end[i].to_u64() }
                 if mk.field_label is .Some(_) { field_label = mk.field_label }
                 flags = flags | mk.flags
                 if mk.value_len > 0u32 {
@@ -853,6 +861,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             }
         }
     }
+    if early_until != 0u64 { early_to = a.curr.nodes.len() }
+    if early_to > early_from { read_first(mut a.curr, early_from, early_to) }
     if !voice.is_none() && !saw_voice {
         if a.was.find(voice) is .Some(value) && value < a.was.nodes.len() {
             let s = a.was.nodes[value]
@@ -869,6 +879,19 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     }
     seal(mut a.curr)
     vis
+}
+
+/// Moves the nodes `from..to`, a whole part with what is in it, to just after the node that holds it.
+priv fn read_first(mut t: ui.engine.SemTree, from: u64, to: u64) {
+    let holder = t.nodes[from].parent
+    let at = 0u64
+    for i in 0..from { if t.ids[i] == holder { at = i + 1u64 } }
+    let ids: Vec<ui.Id> = []
+    let nodes: Vec<ui.engine.Sem> = []
+    for i in from..to { ids.push(t.ids[i]); nodes.push(t.nodes[i]) }
+    for i in at..from { ids.push(t.ids[i]); nodes.push(t.nodes[i]) }
+    for k in 0..to - from { nodes[k].flags = nodes[k].flags | ui.ON_TOP }
+    for k in 0..to - at { t.ids[at + k] = ids[k]; t.nodes[at + k] = nodes[k] }
 }
 
 /// The nodes of `curr` new or changed since `was`, and the ids `was` had that `curr` lost.
@@ -942,8 +965,9 @@ fn mark_signature(decl: Decl) -> u64 {
             | (if mark.draggable { 32u64 } else { 0u64 })
             | (if mark.input_handler { 64u64 } else { 0u64 })
             | (if mark.is_heading { 128u64 } else { 0u64 })
+            | (if mark.reads_first { 256u64 } else { 0u64 })
         h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
-        h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
+        h = (h ^ ((mark.flags.to_u64() << 9u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
         if mark.field_label is .Some((lat, llen)) {
             h = (h ^ llen.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
             if llen != 0u32 {

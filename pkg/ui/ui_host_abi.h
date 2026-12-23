@@ -134,6 +134,7 @@
 #define UI_A11Y_FLAG_SELECTABLE 16u
 #define UI_A11Y_FLAG_READ_ONLY 32u
 #define UI_A11Y_FLAG_ADJUSTABLE 64u
+#define UI_A11Y_FLAG_ON_TOP 128u
 
 // Per-window UTF-8 IME preedit/commit staging buffer capacity in bytes (matches pkg/ui/ui_ime.h).
 #ifndef UI_IME_BUF_CAP

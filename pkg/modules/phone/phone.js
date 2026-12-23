@@ -14,6 +14,11 @@ export default (m) => {
         const system = navigator.userAgentData?.platform || (/iPhone|iPad/.test(agent) ? 'iOS' : /Android/.test(agent) ? 'Android' : /Mac/.test(agent) ? 'macOS' : /Win/.test(agent) ? 'Windows' : 'Linux')
         call.reply('about', (w) => w.text(more?.model || system).text(`${name} ${parseInt(browser?.[2]) || ''} on ${system}`).text(m.config.version).text(String(m.config.build)).text(locale.language).text(new Intl.Locale(navigator.language).region ?? locale.region ?? '').text(Intl.DateTimeFormat().resolvedOptions().timeZone))
     })
+    m.on('hideKeyboard', () => {
+        const e = document.activeElement
+        // Not the unseen input behind Blood's own fields: they let go by losing Blood's focus.
+        if (e?.matches('textarea,input') && e.style.opacity !== '0') e.blur()
+    })
     m.on('now', (call) => call.reply('now', (w) => w.int(Math.floor(Date.now() / 1000))))
     m.on('clock', (call) => {
         const here = new Intl.Locale(navigator.language).maximize()
@@ -69,5 +74,7 @@ export default (m) => {
     const hold = async () => { if (awake && !document.hidden) lock = await navigator.wakeLock?.request('screen').catch(() => null) }
     document.addEventListener('visibilitychange', hold)
     m.on('awake', async (call) => { awake = call.args.flag(); if (awake) await hold(); else { await lock?.release(); lock = null } })
+    // A finger cannot be dragged over a browser's page into its keyboard.
+    m.on('dragHidesKeyboard', () => {})
     m.on('review', () => {})
 }

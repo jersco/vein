@@ -20,7 +20,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `speech` | Turns what someone says into words while they say it, with how loud it is |
 | `motion` | Tilt and steps |
 | `haptics`, `clipboard`, `share` | Taps you can feel, copy and paste, the share sheet |
-| `phone` | Model, battery, network, links that open the app, reviews. The time, its zone, and how people there write dates |
+| `phone` | Model, battery, network, links that open the app, reviews. The time, its zone, and how people there write dates. Putting the keyboard away (`phone.hide_keyboard`): a tap on a button leaves it up. A finger dragged down into it (`phone.drag_hides_keyboard`) |
 
 ## Calling one
 

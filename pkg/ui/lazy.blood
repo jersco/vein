@@ -20,6 +20,10 @@ struct Room { id: ui.Id, size: ui.Size, draw: u64 }
 /// Whether a scroll view is past `y`, for `View.scrolled`.
 struct Passed { id: ui.Id, y: f32, past: bool, draw: u64, follow: bool = false, at: f32 = 0.0 }
 
+/// A control something opened from, for `View.anchored`: its place then, which control that was (none when no control
+/// was there), and its place now.
+struct Anchor { id: ui.Id, from: ui.Rect, of: ui.Id, now: ui.Rect, sought: bool = false }
+
 /// How far a scroll view still has to be moved for `View.autoscroll`, and when a draw last asked.
 struct Nudge { id: ui.Id, at: u64, by: f32 = 0.0 }
 
@@ -28,6 +32,7 @@ pub struct LazyBook {
     rooms: Vec<ui.engine.Room> = []
     passed: Vec<ui.engine.Passed> = []
     nudges: Vec<ui.engine.Nudge> = []
+    anchors: Vec<ui.engine.Anchor> = []
     lists: Vec<ui.engine.ListState> = []
     /// What lists still have to tell the app, and the one a draw is telling it now.
     notices: Vec<ui.engine.ListNotice> = []
@@ -58,8 +63,32 @@ fn look<Msg>(mut w: ui.Scene<Msg>) -> bool {
         let past = offset > w.slab.v.lazies.passed[k].y
         if past != w.slab.v.lazies.passed[k].past { w.slab.v.lazies.passed[k].past = past; again = true }
     }
+    for k in 0..w.slab.v.lazies.anchors.len() {
+        if !w.slab.v.lazies.anchors[k].sought {
+            // The first layout after it opened still has the control where it was touched.
+            w.slab.v.lazies.anchors[k].sought = true
+            // Not the hits: what just opened covers them.
+            let from = w.slab.v.lazies.anchors[k].from
+            // By its middle: a control still gives under the press, and is a little smaller than it was touched.
+            let best: f32 = 0.0
+            for u in 0..std.num.min<u64>(w.slab.shown.id.len(), w.slab.shown.presented.len()) {
+                let r = w.slab.shown.presented[u]
+                if std.f32.abs(r.x + r.w * 0.5 - from.x - from.w * 0.5) > 1.0 || std.f32.abs(r.y + r.h * 0.5 - from.y - from.h * 0.5) > 1.0 { continue }
+                if std.f32.abs(r.w - from.w) > from.w * 0.2 || std.f32.abs(r.h - from.h) > from.h * 0.2 { continue }
+                if !w.slab.v.lazies.anchors[k].of.is_none() && apart(r, from) >= best { continue }
+                best = apart(r, from)
+                w.slab.v.lazies.anchors[k].of = w.slab.shown.id[u]
+            }
+        }
+        if w.rect_of(w.slab.v.lazies.anchors[k].of) is .Some(r) && apart(r, w.slab.v.lazies.anchors[k].now) > 0.5 {
+            w.slab.v.lazies.anchors[k].now = r
+            again = true
+        }
+    }
     again
 }
+
+fn apart(a: ui.Rect, b: ui.Rect) -> f32 { std.f32.abs(a.x - b.x) + std.f32.abs(a.y - b.y) + std.f32.abs(a.w - b.w) + std.f32.abs(a.h - b.h) }
 
 /// Moves the scroll views `autoscroll` asked for, kept within their content. True when one moved.
 fn nudge<Msg>(mut w: ui.Scene<Msg>) -> bool {
@@ -193,6 +222,27 @@ pub fn Scene.settle_lazy<Msg>(mut w: ui.Scene<Msg>) -> bool {
         w.pending = w.pending.join(.Rebuild { cause: .Motion })
     }
     true
+}
+
+/// Where the control at `from` is now: `from` is the place of a control when it was touched, such as
+/// `sui.System.pressed`, and what opened there, like a menu, goes where the control goes. `key` names what is open;
+/// ask in every draw while it is, and call `unanchor` once it is not.
+pub fn View.anchored<Msg>(mut v: ui.View<Msg>, key: str, from: ui.Rect) -> ui.Rect {
+    let id = v.scope_id().child(key)
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    for a in mut v.lazies.anchors {
+        if a.id != id { continue }
+        if ui.engine.apart(a.from, from) > 0.0 { a.from = from; a.now = from; a.of = ui.Id.none(); a.sought = false }
+        return a.now
+    }
+    v.lazies.anchors.push(ui.engine.Anchor { id, from, of: ui.Id.none(), now: from })
+    from
+}
+
+pub fn View.unanchor<Msg>(mut v: ui.View<Msg>, key: str) {
+    let id = v.scope_id().child(key)
+    v.lazies.anchors.retain { a => a.id != id }
 }
 
 /// How big the innermost open container turned out, or `guess` before its first layout. The frame is laid out again

@@ -42,6 +42,7 @@ The three closures:
 | `Select { row, key }` | A tap in edit mode |
 | `Tap { row, key }` | A tap, with `tap: true` |
 | `More` | `more` rows or fewer are left below the screen |
+| `Away(far)` | the end went more than `away` points below the screen, or came back |
 | `Gone { key }` | A leaving row has finished leaving |
 | `Stage { key, what, stage }` | With `stages: true`: a swipe or drag started, crossed, was released, settled |
 
@@ -150,7 +151,11 @@ Titles and footers stay on screen while their rows are in view (`sticky: false` 
   rows.
 - **Pull to refresh** belongs to the screen: `refresh` in the `sui.Bar` of `navigation`.
 - **Empty:** `empty`, `empty_symbol` and `empty_hint`, or `own_empty: true` to draw part `.Empty` yourself.
-- **To a row:** `scroll_to: .Some(sui.ScrollTo { row: 500, turn: s.turn })`. Raise `turn` to ask again.
+- **To a row:** `scroll_to: .Some(sui.ScrollTo { row: 500, turn: s.turn })`. Raise `turn` to ask again. A page that is
+  still growing may not reach that far yet: it goes on there for a second more, unless a finger moves it. `row: sui.END`
+  is the end of the list.
+- **Far from the end:** `away: 240.0` sends `.Away(true)` once the end is more than 240 points below the screen and
+  `.Away(false)` once it is back, for a button that goes there with `row: sui.END`.
 - **A chat:** `stays_at_end: true` opens at the last row and stays there as rows arrive, unless the person has scrolled
   up. Older rows added above do not move what is on screen.
   Where something floats over the foot of the page (a box over a `layered_sheet`), `under` is the points of the
@@ -161,7 +166,8 @@ Titles and footers stay on screen while their rows are in view (`sticky: false` 
 `Theme.rows` is a `sui.RowLook` for every list in the app, `ListSpec.look` for one list and `RowSpec.look` for one row.
 Each replaces the one before **as a whole**, so give all you want to differ. It has the background and pressed color,
 corner, inset, the gap between rows (with one, every row is a card), least height, the separator line and its insets,
-and the scale, corner and shadow of a lifted row.
+and the scale, corner and shadow of a lifted row. A row is painted with `bg`; `filled: false` paints nothing behind it, for rows of cards whose soft shadows would otherwise be painted over by the row after. A row is cut off at its edges; `clips: false` lets what it draws
+reach past them, such as the shadow of a card inside a plain row.
 
 ```blood
 pub fn cards() -> sui.RowLook {

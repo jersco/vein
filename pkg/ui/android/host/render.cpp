@@ -362,8 +362,16 @@ void Renderer::present(const Frame &a) {
     bands.erase(std::unique(bands.begin(), bands.end()), bands.end());
     probes.clear();
     for (uint32_t k : bands) {
-        if (auto g = frosted.find(k); g != frosted.end()) lay(g->second);
+        const bool under = k < hidesKey;
+        if (under && hidesY <= 0) continue;
+        if (auto g = frosted.find(k); g != frosted.end()) {
+            if (under) std::erase_if(g->second, [&](const Glass &one) { return one.rect[1] - one.pad > hidesY + 8; });
+            if (!g->second.empty()) lay(g->second);
+        }
+        // Glass looks 52 points around itself.
+        if (under) { glEnable(GL_SCISSOR_TEST); glScissor(0, 0, w, std::min((int)ceilf((hidesY + 60) * (float)h / height), h)); }
         band(k);
+        if (under) glDisable(GL_SCISSOR_TEST);
     }
     glDisable(GL_BLEND);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -391,15 +399,25 @@ void Renderer::loadClips() {
     for (int y = 0; y < rows && clipCount; y++) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, std::min(256, (int)clipCount - y * 256) * 2, 1, GL_RGBA, GL_FLOAT, clipData.data() + y * 2048);
 }
 
-/// Finds the quads that are not simply painted: holes for Android's own views, and glass, by key.
+/// Finds the quads that are not simply painted: holes for Android's own views, and glass, by key. And an opaque page or sheet
+/// over the screen's whole width: from `hidesY` down nothing with a key below `hidesKey` shows.
 void Renderer::findSpecial() {
     frosted.clear();
     holes.clear();
+    hidesKey = 0;
     int n = 0;
     for (auto &[key, r] : quad.ranges) for (uint32_t i = r.first; i < r.first + r.second; i++) {
         const uint8_t *q = quad.data + (size_t)i * 80;
         const uint32_t all = u32(q, 32), kind = all & 255, flags = u32(q, 36);
         if (kind == 1) { holes.push_back(i); continue; }
+        const float x = f32(q, 0), top = f32(q, 4);
+        if (kind == 0 && key && !(flags & 32) && x <= 0 && x + f32(q, 8) >= width && half(q, 62) >= 0.9999f && !(half(q, 48) > 0.01f && half(q, 70) > 0.001f)) {
+            float round[4], clip[4];
+            halves(q, 40, round); memcpy(clip, q + 16, 16);
+            const float y = std::max(top + std::max(round[0], round[1]), 0.f), foot = top + f32(q, 12) - std::max(round[2], round[3]);
+            const bool whole = (clip[2] == 0 && clip[3] == 0) || (clip[0] <= 0 && clip[0] + clip[2] >= width && clip[1] <= y && clip[1] + clip[3] >= height);
+            if (whole && foot >= height && y < height * 0.9f && (!hidesKey || y < hidesY || (y == hidesY && key > hidesKey))) { hidesKey = key; hidesY = y; }
+        }
         const float alpha = half(q, 54);
         if (!(flags & 16) || (kind == 0 && half(q, 62) >= 0.996f) || !(alpha > 0.004f) || !(f32(q, 8) >= 1) || !(f32(q, 12) >= 1) || n++ >= 32) continue;
         Glass g{};

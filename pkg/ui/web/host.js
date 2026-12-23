@@ -369,9 +369,11 @@ export class BloodView {
 
     began(e) {
         if (this.finger || e.button > 0) return
-        // The input keeps the focus, and with it the keyboard, until Blood says otherwise.
+        // The input keeps the focus, and with it the keyboard, until Blood says otherwise. So does a native text field
+        // while the press is on something to press.
         e.preventDefault()
-        if (document.activeElement !== this.input) this.touch.focus({ preventScroll: true })
+        const writing = document.activeElement !== this.input && /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName)
+        if (document.activeElement !== this.input && !(writing && this.pressable(this.place(e)))) this.touch.focus({ preventScroll: true })
         this.touch.setPointerCapture?.(e.pointerId)
         this.finger = e
         this.hover = null
@@ -502,6 +504,9 @@ export class BloodView {
         this.scroll(dy)
         if (this.pastEnd) this.over = true
     }
+
+    /** Whether something to press is there, by what a screen reader is told: a button, a field or a switch. */
+    pressable(p) { return this.nodes.some((n) => n.role >= 7 && n.role <= 9 && p.x >= n.x && p.x < n.x + n.w && p.y >= n.y && p.y < n.y + n.h) }
 
     /** The hand over what can be pressed, as on any page. */
     pointer(p) {

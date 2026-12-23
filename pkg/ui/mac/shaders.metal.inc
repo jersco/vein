@@ -129,6 +129,13 @@ static inline float poly_erf(float x) {
     return s * y;
 }
 
+// The same within 0.0005 and without exp(), for a sum that needs many.
+static inline float quick_erf(float x) {
+    float a = abs(x), d = 1.0f + a * (0.278393f + a * (0.230389f + a * (0.000972f + a * 0.078108f)));
+    d *= d;
+    return sign(x) * (1.0f - 1.0f / (d * d));
+}
+
 // Gaussian shadow of a rounded box: exact across, and summed in six slices down where the corners reach. Six stay
 // within 0.015 of the true blur for any radius and sigma, with no step where a corner begins.
 static inline float shadow_rounded_box(float2 p, float2 half_size, float r, float sigma, bool sharp) {
@@ -149,11 +156,13 @@ static inline float shadow_rounded_box(float2 p, float2 half_size, float r, floa
     float from = clamp(-3.0f * s, qa.y - half_size.y, qa.y + half_size.y);
     float slice = (clamp(3.0f * s, qa.y - half_size.y, qa.y + half_size.y) - from) / 6.0f;
     float sum = 0.0f;
+    // The far side of anything but a small box is out of the blur's reach.
+    bool wide = half_size.x - rad + qa.x > 3.0f * s;
     for (int i = 0; i < 6; i++) {
         float t = from + (float(i) + 0.5f) * slice;
         float c = max(abs(qa.y - t) - (half_size.y - rad), 0.0f);
         float across = half_size.x - rad + sqrt(max(rad * rad - c * c, 0.0f));
-        sum += exp(-t * t * inv_s * inv_s) * (poly_erf((across - qa.x) * inv_s) + poly_erf((across + qa.x) * inv_s));
+        sum += exp(-t * t * inv_s * inv_s) * (quick_erf((across - qa.x) * inv_s) + (wide ? 1.0f : quick_erf((across + qa.x) * inv_s)));
     }
     return clamp(sum * slice * 0.19947114f / s, 0.0f, 1.0f);
 }
@@ -209,6 +218,9 @@ static inline bool within(float at, float start, float size, float scale) {
     return size > 0.0f && size * scale < 1.0f && at >= start && at < start + 1.0f / scale;
 }
 
+// How many times its deviation a shadow of opacity `a` can be seen: until less than half a step of a screen's color is left.
+static inline float shadow_reach(float a) { return clamp(sqrt(2.0f * log(max(250.0f * a, 1.0f))), 1.0f, 3.6f); }
+
 vertex QuadVOut quad_vs(
     uint vid [[vertex_id]],
     uint iid [[instance_id]],
@@ -219,7 +231,7 @@ vertex QuadVOut quad_vs(
     float blur = float(q.shadow.x);
     float dy   = float(q.shadow.y);
     // Only a plain rect casts a shadow: a glass quad keeps its rim light in the shadow lanes.
-    float pad  = (q.kind == 0u && blur > 0.01f && float(q.shadow.w) > 0.001f) ? (blur * 2.4f + abs(dy) + 2.0f) : 1.5f;
+    float pad  = (q.kind == 0u && blur > 0.01f && float(q.shadow.w) > 0.001f) ? (blur * 0.5f * shadow_reach(float(q.shadow.w)) + abs(dy) + 2.0f) : 1.5f;
 
     float x0 = q.rect.x - pad;
     float y0 = q.rect.y - pad;
@@ -695,10 +707,23 @@ vertex StrokeVOut stroke_vs(
     float2 lo;
     float2 hi;
     if (s.meta.w == 2u) {
+        // Only the part of the circle that is drawn: its two ends, and every side of the circle it passes.
         float2 c = s.ctrl.xy;
-        float r = float(s.end_w.x) + pad;
-        lo = c - r;
-        hi = c + r;
+        float r = float(s.end_w.x), sweep = s.ctrl.w - s.ctrl.z;
+        float a = s.ctrl.z + sweep * float(s.arc.x), b = s.ctrl.z + sweep * float(s.arc.y);
+        float from = min(a, b), to = max(a, b);
+        float2 e0 = float2(cos(from), sin(from)), e1 = float2(cos(to), sin(to));
+        lo = min(e0, e1);
+        hi = max(e0, e1);
+        for (int k = 0; k < 4; k++) {
+            float side = float(k) * 1.5707963f;
+            if (side + 6.2831853f * ceil((from - side) / 6.2831853f) > to) continue;
+            float2 at = k == 0 ? float2(1.0f, 0.0f) : k == 1 ? float2(0.0f, 1.0f) : k == 2 ? float2(-1.0f, 0.0f) : float2(0.0f, -1.0f);
+            lo = min(lo, at);
+            hi = max(hi, at);
+        }
+        lo = c + lo * r - pad;
+        hi = c + hi * r + pad;
     } else {
         float2 p0 = s.ctrl.xy;
         float2 p1 = s.ctrl.zw;
@@ -1248,7 +1273,7 @@ static inline float3 liquid(Glass q, float2 pt, float2 viewport, Behind b) {
         // It gets darker, not duller.
         float own = dot(q.fill.rgb, LUMA);
         float3 color = mix(max(q.fill.rgb - own * deep * (1.0f - base), float3(0.0f)), float3(0.8f), pale * base);
-        pane = mix(pane, color + q.ink.rgb * lit * (0.82f * q.fill.rgb + 0.04f), q.solid);
+        pane = mix(pane, color + q.ink.rgb * lit * (0.55f * q.fill.rgb + max(0.54f - 0.93f * own, 0.0f)), q.solid);
     }
     // The rim of a control's lens throws a soft shade into it from above, deepest 9.5 points in.
     float deep_in = max(inset - 9.5f, 0.0f) * 0.2f;
@@ -1265,6 +1290,8 @@ kernel void glass_probe(
     device float *out         [[buffer(1)]],
     texture2d<float> wide     [[texture(0)]]
 ) {
+    // One that nobody sees.
+    if (!(rects[i].z > 0.0f)) return;
     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float sum = 0.0f;
     for (uint k = 0u; k < 32u; k++) {

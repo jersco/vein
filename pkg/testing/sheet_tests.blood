@@ -93,3 +93,48 @@ test "an alert's two buttons sit side by side with Cancel on the left, and are s
     let (above, below) = (q.rect("Discard workout"), q.rect("Keep"))
     assert below.y > above.y + above.h * 0.5
 }
+
+pub enum Held { Sheet(sui.SheetTap), Agree }
+
+pub struct Notice { system: sui.System = sui.System {}, kept: bool = false, open: bool = true, dismissed: u64 = 0 }
+
+impl ui.App<Held> for Notice {
+    fn draw(s: Self, mut v: ui.View<Held>) {
+        let e = s.system.env(sui.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            sui.sheet(mut v, e, "notice", s.open, sui.SheetBar { done: "", detent: .Large, kept: s.kept }, { t => .Sheet(t) }) { mut v =>
+                sui.button(mut v, e, "agree", "Agree", sui.ButtonSpec {}, .Agree)
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Held, mut _cmds: ui.Cmds<Held>) {
+        match msg {
+            .Sheet(_) => { s.dismissed += 1; s.open = false }
+            .Agree => s.open = false
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Held>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a pull puts a sheet away, but not a kept one, which only its own button closes" {
+    let p = testing.phone<Held>()
+    let app = Notice { system: p.system }
+    assert p.swipe(mut app, "Agree", .Down, 600.0)
+    p.wait(mut app, 1.0)
+    assert p.check(p.gone("Agree") && app.dismissed == 1, "pulled away")
+
+    let q = testing.phone<Held>()
+    let held = Notice { system: q.system, kept: true }
+    q.show(mut held)
+    let at = q.rect("Agree")
+    assert q.swipe(mut held, "Agree", .Down, 600.0)
+    q.wait(mut held, 1.0)
+    assert q.check(held.dismissed == 0 && held.open && q.sees("Agree"), "still up")
+    assert q.check(q.rect("Agree").y == at.y, "and back where it was, ${q.rect("Agree").y} against ${at.y}")
+    q.tap_at(mut held, 20.0, 20.0)
+    q.wait(mut held, 0.5)
+    assert q.check(held.dismissed == 0 && q.gone("Dismiss"), "nor by a tap outside")
+    assert q.tap(mut held, "Agree")
+    q.wait(mut held, 1.0)
+    assert q.gone("Agree")
+}

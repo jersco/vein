@@ -74,6 +74,8 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @interface BloodElement : UIAccessibilityElement
 @property(nonatomic) uint64_t node;
 @property(nonatomic) BOOL field;
+@property(nonatomic) BOOL onTop; // read ahead of what it covers
+@property(nonatomic) BOOL pressable; // a button, a switch or a field
 @end
 
 // `field`: what the system's own text field is to VoiceOver.
@@ -213,6 +215,8 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         e.accessibilityValue = span(p, n, node->value_at, node->value_len);
         e.accessibilityTraits = a11yTraitsForNode(node, node->role == UI_A11Y_ROLE_TEXT_FIELD ? s.input.accessibilityTraits : 0);
         e.field = node->role == UI_A11Y_ROLE_TEXT_FIELD;
+        e.pressable = node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH || node->role == UI_A11Y_ROLE_TEXT_FIELD;
+        e.onTop = (node->flags & UI_A11Y_FLAG_ON_TOP) != 0;
         e.accessibilityFrameInContainerSpace = frame;
         next[key] = e;
         [ordered addObject:e];
@@ -298,6 +302,9 @@ bool blood_native_frame(uint64_t host, uint32_t slot, CVPixelBufferRef frame) {
 static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
 
 #if BLOOD_BENCH
+@interface BloodSurface (Bench)
+- (void)again;
+@end
 #include "BloodBench.inc"
 #endif
 
@@ -312,11 +319,19 @@ static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
 + (Class)layerClass { return CAMetalLayer.class; }
 - (BOOL)canBecomeFirstResponder { return YES; }
 // A touch on a native view goes through the hole to it.
-// What lies on top comes last: a tab bar covers the list below it.
+// What lies on top comes last (a tab bar covers the list below it), except what says it is on top and is read first.
 - (id)accessibilityHitTest:(CGPoint)p withEvent:(UIEvent *)event {
     if (blood_native_covers(p.x, p.y)) return [super accessibilityHitTest:p withEvent:event];
-    for (BloodElement *e in self.accessibilityElements.reverseObjectEnumerator) if (CGRectContainsPoint(e.accessibilityFrameInContainerSpace, p)) return e;
+    for (int top = 1; top >= 0; top--)
+        for (BloodElement *e in self.accessibilityElements.reverseObjectEnumerator)
+            if (e.onTop == (top == 1) && CGRectContainsPoint(e.accessibilityFrameInContainerSpace, p)) return e;
     return nil;
+}
+// Whether something to press is there, by what a screen reader is told.
+- (BOOL)pressableAt:(CGPoint)p {
+    for (BloodElement *e in self.accessibilityElements)
+        if (e.pressable && CGRectContainsPoint(e.accessibilityFrameInContainerSpace, p)) return YES;
+    return NO;
 }
 - (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event { return [super pointInside:p withEvent:event] && !blood_native_covers(p.x, p.y); }
 
@@ -702,6 +717,11 @@ static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
     return YES;
 }
 
+#if BLOOD_BENCH
+// Draws the same page once more.
+- (void)again { [self send:Resize mods:0 a:fixed(_size.width) b:fixed(_size.height) text:nil]; }
+#endif
+
 // Launched with `-BLOOD_TIMES 1`, logs how long events took: the app's draw, layout and drawing commands together.
 // With 2, also every one over 4 ms, by the kind of event.
 - (void)timed:(CFTimeInterval)took waited:(CFTimeInterval)waited kind:(uint32_t)kind {
@@ -935,8 +955,8 @@ static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
         return;
     }
     if (_sliding || !_dragging || end.y != _previous.y) [self track:_finger];
-    // A tap beside a native text view closes its keyboard.
-    if (!_dragging && !_input.isFirstResponder) [self.window endEditing:YES];
+    // A tap beside a native text view closes its keyboard, unless it is on something to press: a button keeps it.
+    if (!_dragging && !_input.isFirstResponder && ![self pressableAt:end]) [self.window endEditing:YES];
     if (!_dragging && !_caught) [self point:Up at:end];
     _finger = nil;
     if (_mouse) _previous = end;

@@ -11,6 +11,7 @@
 - (CGPoint)locationInView:(UIView *)view { (void)view; return _at; }
 @end
 
+extern uint32_t ui_bench_leave, ui_bench_tell, ui_bench_count[4];
 static double benchCPU, benchWait; // Milliseconds since the last refresh.
 static void bench_event(double took, double waited) { benchCPU += took * 1000; benchWait += waited * 1000; }
 
@@ -53,7 +54,7 @@ static void bench_event(double took, double waited) { benchCPU += took * 1000; b
     bench->_began = CACurrentMediaTime();
     bench->_lasts = 1.5;
 }
-- (void)clear { _cpu = [NSMutableArray new]; _gpu = [NSMutableArray new]; _shown = [NSMutableArray new]; _waited = 0; }
+- (void)clear { _cpu = [NSMutableArray new]; _gpu = [NSMutableArray new]; _shown = [NSMutableArray new]; _waited = 0; memset(ui_bench_count, 0, sizeof(ui_bench_count)); }
 
 - (void)tick:(CADisplayLink *)link {
     if (benchCPU > 0) [_cpu addObject:@(benchCPU)];
@@ -85,7 +86,8 @@ static void bench_event(double took, double waited) { benchCPU += took * 1000; b
     exit(0);
 }
 
-// "wait MS", "tap LABEL", "drag X Y DX DY MS" which lets go in motion, and "pull LABEL DX DY MS", which stops first.
+// "leave N" draws without a part, see ui_bench_leave, "tell" lists what the next picture holds, "open LINK" as if a link had been tapped, "wait MS", "tap LABEL", "drag X Y DX DY MS" which lets go in motion, and
+// "pull LABEL DX DY MS", which stops first.
 - (void)take:(NSString *)step {
     NSScanner *scan = [NSScanner scannerWithString:step];
     NSString *verb = nil;
@@ -93,6 +95,13 @@ static void bench_event(double took, double waited) { benchCPU += took * 1000; b
     _began = CACurrentMediaTime();
     _lasts = _still = 0;
     if ([verb isEqualToString:@"wait"]) { double ms = 0; [scan scanDouble:&ms]; _lasts = ms / 1000; return; }
+    if ([verb isEqualToString:@"open"]) {
+        NSString *link = [[step substringFromIndex:scan.scanLocation] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        [NSNotificationCenter.defaultCenter postNotificationName:@"BloodOpenURL" object:[NSURL URLWithString:link]];
+        return;
+    }
+    if ([verb isEqualToString:@"leave"]) { int bits = 0; [scan scanInt:&bits]; ui_bench_leave = (uint32_t)bits; [_surface again]; return; }
+    if ([verb isEqualToString:@"tell"]) { ui_bench_tell = 1; return; }
     double v[5] = { 0 };
     if ([verb isEqualToString:@"drag"]) {
         for (int i = 0; i < 5; i++) [scan scanDouble:&v[i]];
@@ -136,7 +145,8 @@ static NSDictionary *spread(NSArray<NSNumber *> *all) {
         kept++;
         late += (int)MAX(lround(d / refresh) - 1, 0);
     }
-    NSDictionary *all = @{ @"name": name, @"cpu": spread(_cpu), @"gpu": spread(_gpu), @"held": spread(held), @"frames": @(kept), @"late": @(late),
+    double pictures = MAX(ui_bench_count[0], 1u);
+    NSDictionary *all = @{ @"name": name, @"passes": @(ui_bench_count[1] / pictures), @"glass": @(ui_bench_count[2] / pictures), @"blurred": @(ui_bench_count[3] / pictures), @"cpu": spread(_cpu), @"gpu": spread(_gpu), @"held": spread(held), @"frames": @(kept), @"late": @(late),
                            @"rests": @(resting), @"waited": @(_waited), @"refresh": @(refresh * 1000),
                            @"heat": @(NSProcessInfo.processInfo.thermalState), @"saver": @(NSProcessInfo.processInfo.lowPowerModeEnabled) };
     NSData *line = [NSJSONSerialization dataWithJSONObject:all options:0 error:NULL];

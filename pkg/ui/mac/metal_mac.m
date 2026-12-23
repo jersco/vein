@@ -5503,6 +5503,17 @@ typedef struct {
     const UiLayerBands *bands;
 } LayerCursor;
 
+#if BLOOD_BENCH
+// `vein measure` leaves out one part of a picture at a time to see what it costs, and counts what is in one.
+// 1: the blur behind glass and the passes it needs, 2: glass, 4: soft shadows, 8: shapes, 16: words and icons, 32: only the blur.
+uint32_t ui_bench_leave = 0;
+uint32_t ui_bench_tell = 0;           // tells once what is in a picture
+uint32_t ui_bench_count[4] = { 0 };   // pictures, passes ended for glass, pieces of glass, percent of the screen blurred
+#define LEFT_OUT(bit) (ui_bench_leave & (bit))
+#else
+#define LEFT_OUT(bit) false
+#endif
+
 // Draws the bands from..to, `to` excluded.
 static void draw_bands(
     UiMetal *m,
@@ -5516,6 +5527,7 @@ static void draw_bands(
     uint32_t to
 ) {
     if (from >= to) return;
+    if (LEFT_OUT(8u)) c->qe = c->qi;
     const InstanceSlot *slot = &m->slots[ri];
     const QuadInst *qdst = slot->quads.items;
     const TriInst *tdst = slot->tris.items;
@@ -5551,6 +5563,7 @@ static void draw_bands(
             if (end > c->si) draw_strokes(m, psos->state[PIPE_STROKE], enc, ri, c->si, end - c->si, u);
             if (end > c->si) c->si = end;
         }
+        if (LEFT_OUT(16u)) continue;
         if (c->bands->icons.count[b] > 0u) draw_icons_range(m, psos->state[PIPE_ICON], enc, ri, c->bands->icons.start[b], c->bands->icons.count[b], u);
         if (c->bands->glyphs.count[b] > 0u) draw_glyphs_range(m, psos->state[PIPE_GLYPH], enc, ri, c->bands->glyphs.start[b], c->bands->glyphs.count[b], u);
     }
@@ -5563,12 +5576,15 @@ static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture
     [enc setFragmentBytes:px length:sizeof(px) atIndex:4];
 }
 
+#define GLASS_REACH 52.0f
+
 // The parts of the screen around `count` glass quads. The widest blur reaches about 48 points. Parts that overlap
 // become one, so that a bar at the top and one at the bottom don't cost the whole screen between them.
-static uint32_t glass_areas(const UiMetal *m, const FrostUniforms *f, uint32_t count, GlassArea out[MAX_AREAS]) {
-    const float reach = 52.0f, w = (float)m->width_pt, h = (float)m->height_pt;
+static uint32_t glass_areas(const UiMetal *m, const FrostUniforms *f, const bool *unseen, uint32_t count, GlassArea out[MAX_AREAS]) {
+    const float reach = GLASS_REACH, w = (float)m->width_pt, h = (float)m->height_pt;
     uint32_t n = 0u;
     for (uint32_t i = 0; i < count; i++) {
+        if (unseen[i]) continue;
         GlassArea a = { f[i].rect[0] - reach, f[i].rect[1] - reach, f[i].rect[0] + f[i].rect[2] + reach, f[i].rect[1] + f[i].rect[3] + reach };
         a = (GlassArea){ fmaxf(a.x0, 0.0f), fmaxf(a.y0, 0.0f), fminf(a.x1, w), fminf(a.y1, h) };
         if (!(a.x1 > a.x0) || !(a.y1 > a.y0)) continue;
@@ -5596,14 +5612,14 @@ static float wide_step(const UiLastFrame *f, uint32_t first, uint32_t count) {
 static float wide_blur(float step) { return 2.0f * sqrtf(6.4f + step * step * 2.856f); }
 
 // Averages the wide blur behind each of `n` quads from `first` on. The frame's completion handler reads the result.
-static void encode_probe(UiMetal *m, id<MTLComputeCommandEncoder> ce, id<MTLComputePipelineState> probe, const UiLastFrame *f, uint32_t first, uint32_t n) {
+static void encode_probe(UiMetal *m, id<MTLComputeCommandEncoder> ce, id<MTLComputePipelineState> probe, const UiLastFrame *f, const bool *unseen, uint32_t first, uint32_t n) {
     bool any = false;
     float rects[MAX_FROSTED][4];
     float w = (float)MAX(m->width_pt, 1u), h = (float)MAX(m->height_pt, 1u);
     for (uint32_t k = 0; k < n; k++) {
         const FrostUniforms *g = &f->frost[first + k];
         any |= f->glass[first + k].slot != 0u;
-        rects[k][0] = g->rect[0] / w; rects[k][1] = g->rect[1] / h; rects[k][2] = g->rect[2] / w; rects[k][3] = g->rect[3] / h;
+        rects[k][0] = g->rect[0] / w; rects[k][1] = g->rect[1] / h; rects[k][2] = unseen[first + k] ? 0.0f : g->rect[2] / w; rects[k][3] = g->rect[3] / h;
     }
     if (!any || !m->glass_light[f->ri]) return;
     [ce setComputePipelineState:probe];
@@ -5613,12 +5629,149 @@ static void encode_probe(UiMetal *m, id<MTLComputeCommandEncoder> ce, id<MTLComp
     [ce dispatchThreadgroups:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
 }
 
+// What a frame can save. A page or sheet that covers the screen's whole width and is opaque hides what was drawn before it
+// from `hides_y` down, so only the strip above is drawn. And a piece of glass blurs in one go with one before it when
+// nothing drawn between the two is near it: every blur ends the pass, which is most of what glass costs on a phone.
+typedef struct {
+    uint32_t hides_key; float hides_y;      // 0: nothing hides anything
+    bool unseen[MAX_FROSTED];
+    uint32_t shares[MAX_FROSTED];           // at the first piece of a band: how many pieces from here on are blurred now, 0 when they were already
+} FramePlan;
+#define DRAW_KEY(layer, band) (((layer) << 16) | (band))
+#define ALL_BANDS (UI_MAX_DRAW_BAND + 1u)
+
+static inline uint32_t quad_key(const UiLastFrame *f, const QuadInst *quads, uint32_t i) { return DRAW_KEY(i >= f->ov_q_start ? 1u : 0u, ui_draw_band(quads[i].flags)); }
+static inline bool apart(GlassArea a, GlassArea b) { return b.x0 >= a.x1 || a.x0 >= b.x1 || b.y0 >= a.y1 || a.y0 >= b.y1; }
+static inline GlassArea grown(const FrostUniforms *g, float by) { return (GlassArea){ g->rect[0] - by, g->rect[1] - by, g->rect[0] + g->rect[2] + by, g->rect[1] + g->rect[3] + by }; }
+static inline GlassArea cut(GlassArea a, blood_f32x4 clip) {
+    if (clip[2] == 0.0f && clip[3] == 0.0f) return a;
+    return (GlassArea){ fmaxf(a.x0, clip[0]), fmaxf(a.y0, clip[1]), fminf(a.x1, clip[0] + clip[2]), fminf(a.y1, clip[1] + clip[3]) };
+}
+
+// Whether something that lies at `it` changes what the glass that looks at `near` sees. What lies on glass of the same
+// blur doesn't count: glass doesn't show the glass beside it.
+static bool touches(GlassArea it, GlassArea near, const UiLastFrame *f, const FramePlan *plan, uint32_t first, uint32_t end) {
+    if (!(it.x1 > it.x0) || !(it.y1 > it.y0) || apart(it, near)) return false;
+    for (uint32_t k = first; k < end; k++) {
+        GlassArea g = grown(&f->frost[k], 2.0f);
+        if (!plan->unseen[k] && it.x0 >= g.x0 && it.y0 >= g.y0 && it.x1 <= g.x1 && it.y1 <= g.y1) return false;
+    }
+    return true;
+}
+
+// Whether anything drawn from the band of piece `first` on, up to that of piece `at`, is near the pieces `at`..`at + n`.
+static bool drawn_between(const UiMetal *m, const UiLastFrame *f, const FramePlan *plan, uint32_t first, uint32_t at, uint32_t n) {
+    const InstanceSlot *slot = &m->slots[f->ri];
+    const QuadInst *quads = slot->quads.items;
+    const ClipRect *clips = slot->clips.items;
+    uint32_t from = quad_key(f, quads, f->frost_quad[first]), to = quad_key(f, quads, f->frost_quad[at]);
+    float inv = 1.0f / fmaxf(m->scale, 0.01f);
+    for (uint32_t p = at; p < at + n; p++) {
+        if (plan->unseen[p]) continue;
+        GlassArea near = grown(&f->frost[p], GLASS_REACH);
+        for (uint32_t k = first; k < at; k++) if (!plan->unseen[k] && !apart(grown(&f->frost[k], 2.0f), grown(&f->frost[p], 0.0f))) return true;
+        for (uint32_t i = 0; i < f->ov_q_start + f->ov_q_count; i++) {
+            uint32_t key = quad_key(f, quads, i);
+            if (key < from || key >= to) continue;
+            const QuadInst *q = &quads[i];
+            // Glass itself is among the pieces.
+            if (q->kind == 6u) continue;
+            float soft = q->kind == 0u && (float)q->shadow[3] > 0.001f ? (float)q->shadow[0] * 1.2f + fabsf((float)q->shadow[1]) : 0.0f;
+            GlassArea it = { q->rect[0] - soft, q->rect[1] - soft, q->rect[0] + q->rect[2] + soft, q->rect[1] + q->rect[3] + soft };
+            uint32_t c = q->flags >> 16;
+            it = cut(it, (q->flags & 32u) == 0u ? q->clip : clips[c].rect);
+            if (touches(it, near, f, plan, first, at)) return true;
+        }
+        for (uint32_t layer = from >> 16; layer <= to >> 16; layer++) {
+            const UiLayerBands *bands = layer ? &slot->ov_bands : &slot->base_bands;
+            // A layer of one band keeps no ranges.
+            UiLayerBands whole = { 0 };
+            if ((layer ? f->ov_max_band : f->base_max_band) == 0u) {
+                whole.icons.start[0] = layer ? f->ov_ic_start : 0u; whole.icons.count[0] = layer ? f->ov_ic_count : f->base_ic_count;
+                whole.glyphs.start[0] = layer ? f->ov_g_start : 0u; whole.glyphs.count[0] = layer ? f->ov_g_count : f->base_g_count;
+                bands = &whole;
+            }
+            uint32_t b0 = layer == from >> 16 ? from & 0xFFFFu : 0u, b1 = layer == to >> 16 ? to & 0xFFFFu : ALL_BANDS;
+            for (uint32_t b = b0; b < b1; b++) for (int icons = 0; icons < 2; icons++) {
+                const UiBandRanges *range = icons ? &bands->icons : &bands->glyphs;
+                const GlyphInst *g = (const GlyphInst *)(icons ? slot->icons.items : slot->glyphs.items) + range->start[b];
+                for (uint32_t i = range->count[b]; i > 0u; i--, g++) {
+                    float w = fabsf((float)g->size[0]), h = fabsf((float)g->size[1]);
+                    if (touches((GlassArea){ g->pos[0] * inv, g->pos[1] * inv, (g->pos[0] + w) * inv, (g->pos[1] + h) * inv }, near, f, plan, first, at)) return true;
+                }
+            }
+        }
+        const ImageInst *images = slot->images.items;
+        for (uint32_t i = 0; i < f->base_i_count + f->ov_i_count; i++) {
+            uint32_t key = DRAW_KEY(i >= f->base_i_count ? 1u : 0u, ui_draw_band(images[i].flags));
+            blood_f32x4 q = images[i].rect;
+            if (key >= from && key < to && touches((GlassArea){ q[0], q[1], q[0] + q[2], q[1] + q[3] }, near, f, plan, first, at)) return true;
+        }
+        const TriInst *tris = slot->tris.items;
+        for (uint32_t i = 0; i < f->base_t_count + f->ov_t_count; i++) {
+            uint32_t key = DRAW_KEY(i >= f->base_t_count ? 1u : 0u, ui_tri_band(&tris[i]));
+            const TriInst *t = &tris[i];
+            if (key >= from && key < to && touches((GlassArea){ fminf(t->a[0], fminf(t->b[0], t->c[0])), fminf(t->a[1], fminf(t->b[1], t->c[1])),
+                fmaxf(t->a[0], fmaxf(t->b[0], t->c[0])), fmaxf(t->a[1], fmaxf(t->b[1], t->c[1])) }, near, f, plan, first, at)) return true;
+        }
+        const StrokeInst *strokes = slot->strokes.items;
+        for (uint32_t i = 0; i < f->ov_s_start + f->ov_s_count; i++) {
+            uint32_t key = DRAW_KEY(i >= f->ov_s_start ? 1u : 0u, ui_stroke_band(&strokes[i]));
+            if (key < from || key >= to) continue;
+            const StrokeInst *l = &strokes[i];
+            float half = l->end_w[2] + 1.0f;
+            GlassArea it;
+            if (l->meta[3] == 2u) { half += l->end_w[0]; it = (GlassArea){ l->ctrl[0] - half, l->ctrl[1] - half, l->ctrl[0] + half, l->ctrl[1] + half }; }
+            else it = (GlassArea){ fminf(l->ctrl[0], fminf(l->ctrl[2], l->end_w[0])) - half, fminf(l->ctrl[1], fminf(l->ctrl[3], l->end_w[1])) - half,
+                fmaxf(l->ctrl[0], fmaxf(l->ctrl[2], l->end_w[0])) + half, fmaxf(l->ctrl[1], fmaxf(l->ctrl[3], l->end_w[1])) + half };
+            if (touches(it, near, f, plan, first, at)) return true;
+        }
+    }
+    return false;
+}
+
+static void plan_frame(const UiMetal *m, const UiLastFrame *f, bool frost, bool hides, FramePlan *plan) {
+    memset(plan, 0, sizeof(*plan));
+    const QuadInst *quads = m->slots[f->ri].quads.items;
+    float w = (float)m->width_pt, h = (float)m->height_pt;
+    if (!quads || LEFT_OUT(64u)) { hides = false; frost = false; }
+    for (uint32_t i = 0; hides && i < f->ov_q_start + f->ov_q_count; i++) {
+        const QuadInst *q = &quads[i];
+        if (q->kind != 0u || (float)q->fill[3] < 0.9999f || q->rect[0] > 0.0f || q->rect[0] + q->rect[2] < w || (q->flags & 32u) != 0u) continue;
+        if ((float)q->border[0] > 0.01f && (float)q->second_ink[3] > 0.001f) continue;
+        float top = fmaxf((float)q->radii[0], (float)q->radii[1]), foot = fmaxf((float)q->radii[2], (float)q->radii[3]);
+        float y0 = q->rect[1] + top, y1 = q->rect[1] + q->rect[3] - foot;
+        bool cut_off = (q->clip[2] != 0.0f || q->clip[3] != 0.0f) && (q->clip[0] > 0.0f || q->clip[0] + q->clip[2] < w || q->clip[1] > y0 || q->clip[1] + q->clip[3] < h);
+        uint32_t key = quad_key(f, quads, i);
+        if (cut_off || y1 < h || y0 > h * 0.9f || key == 0u) continue;
+        if (!plan->hides_key || y0 <= plan->hides_y) { plan->hides_key = key; plan->hides_y = fmaxf(y0, 0.0f); }
+    }
+    for (uint32_t i = 0; i < f->frost_n; i++) {
+        plan->unseen[i] = plan->hides_key && quad_key(f, quads, f->frost_quad[i]) < plan->hides_key &&
+            (plan->hides_y <= 0.0f || f->frost[i].rect[1] - f->frost[i].pad[0] > plan->hides_y + 8.0f);
+    }
+    if (!frost) for (uint32_t i = 0; i < f->frost_n; i++) plan->unseen[i] = false;
+    uint32_t blur = 0u, prior = UINT32_MAX;
+    for (uint32_t i = 0; i < f->frost_n;) {
+        uint32_t key = quad_key(f, quads, f->frost_quad[i]), n = 1u;
+        while (i + n < f->frost_n && quad_key(f, quads, f->frost_quad[i + n]) == key) n++;
+        bool any = false;
+        for (uint32_t k = i; k < i + n; k++) any |= !plan->unseen[k];
+        if (any) {
+            if (frost && prior != UINT32_MAX && !drawn_between(m, f, plan, blur, i, n)) plan->shares[blur] = i + n - blur;
+            else { blur = i; plan->shares[i] = n; }
+            prior = i;
+        }
+        i += n;
+    }
+}
+
 // Copies what has been drawn around `count` glass quads from `first` on and blurs it, lightly into blur_light and
 // widely into blur_tex_b. All in one pass: starting one costs more than the few pixels in it.
-static bool encode_behind(UiMetal *m, id<MTLCommandBuffer> cb, const UiMetalPipelines *psos, id<MTLTexture> target, const UiLastFrame *f, uint32_t first, uint32_t count) {
+static bool encode_behind(UiMetal *m, id<MTLCommandBuffer> cb, const UiMetalPipelines *psos, id<MTLTexture> target, const UiLastFrame *f, const FramePlan *plan, uint32_t first, uint32_t count) {
     if (!ensure_blur_textures(m) || !ensure_behind_texture(m, target)) return false;
     GlassArea areas[MAX_AREAS];
-    uint32_t n = glass_areas(m, &f->frost[first], count, areas);
+    uint32_t n = glass_areas(m, &f->frost[first], &plan->unseen[first], count, areas);
     if (!n) return false;
     id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
     if (!be) return false;
@@ -5641,7 +5794,7 @@ static bool encode_behind(UiMetal *m, id<MTLCommandBuffer> cb, const UiMetalPipe
     float wide = wide_step(f, first, count);
     encode_glass_step(m, ce, m->blur_light, m->blur_tex_a, wide * sx, 0.0f, areas, n);
     encode_glass_step(m, ce, m->blur_tex_a, m->blur_tex_b, 0.0f, wide * sy, areas, n);
-    encode_probe(m, ce, psos->glass[GLASS_PROBE], f, first, count);
+    encode_probe(m, ce, psos->glass[GLASS_PROBE], f, plan->unseen, first, count);
     [ce endEncoding];
     return true;
 }
@@ -5682,32 +5835,74 @@ void ui_metal_glass_night(UiMetal *m, bool night) { if (m) atomic_store(&m->asyn
 uint8_t ui_metal_glass_clock(UiMetal *m) { return m ? ui_metal_glass(m, atomic_load(&m->async_state->glass_clock)) & 3u : 0u; }
 uint8_t ui_metal_glass(UiMetal *m, uint32_t slot) { return m && slot < GLASS_SLOTS ? atomic_load(&m->async_state->glass[slot]) : 0u; }
 
+// What is drawn before the page or sheet that hides it shows only above it, and as far below its edge as glass looks.
+static void show_part(id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, const UiMetal *m, const FramePlan *plan, uint32_t key) {
+    NSUInteger rows = target.height;
+    if (plan->hides_key && key < plan->hides_key) rows = MIN(rows, (NSUInteger)ceilf((plan->hides_y + GLASS_REACH + 8.0f) * (float)rows / (float)MAX(m->height_pt, 1u)));
+    [enc setScissorRect:(MTLScissorRect){ 0, 0, target.width, MAX(rows, 1u) }];
+}
+
+static void draw_shown(UiMetal *m, id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, uint32_t ri, const FrameUniforms *u, const UiMetalPipelines *psos,
+                       const UiMaterialPipelines *mats, LayerCursor *c, uint32_t from, uint32_t to, const FramePlan *plan, uint32_t layer) {
+    uint32_t split = plan->hides_key >> 16 > layer ? ALL_BANDS : plan->hides_key >> 16 == layer ? plan->hides_key & 0xFFFFu : 0u;
+    if (from < split) {
+        uint32_t end = MIN(to, split);
+        show_part(enc, target, m, plan, DRAW_KEY(layer, from));
+        // The items in between are passed over when none of them shows.
+        draw_bands(m, enc, ri, u, psos, mats, c, from, end);
+        from = end;
+    }
+    if (from >= to) return;
+    show_part(enc, target, m, plan, DRAW_KEY(layer, from));
+    draw_bands(m, enc, ri, u, psos, mats, c, from, to);
+}
+
 // Draws one layer. Before each band that holds glass, the pass ends, what is on screen so far is blurred,
 // and a new pass lays the glass over it. So glass sees everything painted before it, other glass included.
 static id<MTLRenderCommandEncoder> draw_layer(
     UiMetal *m, id<MTLCommandBuffer> cb, id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, const UiLastFrame *f,
-    const FrameUniforms *u, const UiMetalPipelines *psos, const UiMaterialPipelines *mats, LayerCursor c, bool frost
+    const FrameUniforms *u, const UiMetalPipelines *psos, const UiMaterialPipelines *mats, LayerCursor c, bool frost, const FramePlan *plan, uint32_t layer
 ) {
     uint32_t ri = f->ri, from = 0u;
+    // The first piece of the blur that is on hand, and how many it was made for.
+    uint32_t blur = 0u, shared = 0u;
+    if (plan->hides_key >> 16 > layer && plan->hides_y <= 0.0f) return enc;
     const QuadInst *quads = m->slots[ri].quads.items;
+    bool blurred = m->soft_tex != nil;
     uint32_t i = 0u;
     while (frost && i < f->frost_n && f->frost_quad[i] < c.qi) i++;
     const uint32_t q_end = c.qe;
     while (frost && i < f->frost_n && f->frost_quad[i] < q_end) {
         uint32_t band = ui_draw_band(quads[f->frost_quad[i]].flags), n = 1u;
         while (i + n < f->frost_n && f->frost_quad[i + n] < q_end && ui_draw_band(quads[f->frost_quad[i + n]].flags) == band) n++;
-        if (band > from) draw_bands(m, enc, ri, u, psos, mats, &c, from, band);
+        bool any = false;
+        for (uint32_t k = i; k < i + n; k++) any |= !plan->unseen[k];
+        if (!any) { i += n; continue; }
+        if (band > from) draw_shown(m, enc, target, ri, u, psos, mats, &c, from, band, plan, layer);
         from = band;
-        [enc endEncoding];
-        bool blurred = encode_behind(m, cb, psos, target, f, i, n);
-        MTLRenderPassDescriptor *next = [MTLRenderPassDescriptor renderPassDescriptor];
-        next.colorAttachments[0].texture = target;
-        next.colorAttachments[0].loadAction = MTLLoadActionLoad;
-        next.colorAttachments[0].storeAction = MTLStoreActionStore;
-        enc = [cb renderCommandEncoderWithDescriptor:next];
-        if (!enc) return nil;
-        bind_target_px(enc, target);
-        if (blurred && m->slots[ri].quads.buffer && m->slots[ri].clips.buffer) {
+        if (plan->shares[i]) { blur = i; shared = plan->shares[i]; }
+        else for (blur = i; blur > 0u && !plan->shares[blur];) { blur--; shared = plan->shares[blur]; }
+#if BLOOD_BENCH
+        ui_bench_count[2] += n;
+        if (plan->shares[i]) ui_bench_count[1]++;
+        GlassArea seen[MAX_AREAS];
+        if (plan->shares[i]) for (uint32_t k = glass_areas(m, &f->frost[i], &plan->unseen[i], shared, seen); k > 0u; k--) {
+            GlassArea a = seen[k - 1u];
+            ui_bench_count[3] += (uint32_t)(100.0f * (a.x1 - a.x0) * (a.y1 - a.y0) / (float)MAX(m->width_pt * m->height_pt, 1u));
+        }
+#endif
+        if (plan->shares[i] && !LEFT_OUT(1u)) {
+            [enc endEncoding];
+            blurred = LEFT_OUT(32u) ? m->soft_tex != nil : encode_behind(m, cb, psos, target, f, plan, i, shared);
+            MTLRenderPassDescriptor *next = [MTLRenderPassDescriptor renderPassDescriptor];
+            next.colorAttachments[0].texture = target;
+            next.colorAttachments[0].loadAction = MTLLoadActionLoad;
+            next.colorAttachments[0].storeAction = MTLStoreActionStore;
+            enc = [cb renderCommandEncoderWithDescriptor:next];
+            if (!enc) return nil;
+            bind_target_px(enc, target);
+        } else if (LEFT_OUT(1u)) blurred = m->soft_tex != nil;
+        if (blurred && !LEFT_OUT(2u) && m->slots[ri].quads.buffer && m->slots[ri].clips.buffer) {
             [enc setRenderPipelineState:psos->state[PIPE_FROST]];
             [enc setFragmentTexture:m->blur_tex_b atIndex:0];
             [enc setFragmentTexture:m->blur_light atIndex:1];
@@ -5715,11 +5910,13 @@ static id<MTLRenderCommandEncoder> draw_layer(
             [enc setFragmentTexture:m->soft_tex atIndex:3];
             [enc setFragmentBuffer:m->slots[ri].quads.buffer offset:0 atIndex:1];
             [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
+            show_part(enc, target, m, plan, DRAW_KEY(layer, band));
             for (uint32_t k = i; k < i + n; k++) {
+                if (plan->unseen[k] && !f->glass[k].group) continue;
                 uint32_t quad_ix = f->frost_quad[k];
                 uint16_t group = f->glass[k].group;
                 FrostUniforms one = f->frost[k];
-                one.pad[1] = wide_blur(wide_step(f, i, n));
+                one.pad[1] = wide_blur(wide_step(f, blur, shared));
                 MeldUniforms meld = { .n = 0u };
                 if (group) {
                     // The first piece draws the whole group, over the box around it.
@@ -5751,7 +5948,7 @@ static id<MTLRenderCommandEncoder> draw_layer(
         }
         i += n;
     }
-    draw_bands(m, enc, ri, u, psos, mats, &c, from, UI_MAX_DRAW_BAND + 1u);
+    draw_shown(m, enc, target, ri, u, psos, mats, &c, from, ALL_BANDS, plan, layer);
     return enc;
 }
 
@@ -5767,6 +5964,43 @@ static bool encode_frame_passes(
     uint32_t ri = f->ri;
     if (!target_tex) return false;
     FrameUniforms u = f->uniforms;
+#if BLOOD_BENCH
+    ui_bench_count[0]++;
+    if (ui_bench_tell) {
+        ui_bench_tell = 0;
+        const QuadInst *all = m->slots[ri].quads.items;
+        double screen = (double)m->width_pt * m->height_pt, filled = 0, shaded = 0;
+        for (uint32_t i = 0; i < f->ov_q_start + f->ov_q_count; i++) {
+            const QuadInst *q = &all[i];
+            bool soft = q->kind == 0u && (float)q->shadow[3] > 0.001f && (float)q->shadow[0] > 0.01f;
+            double grow = soft ? 2 * ((float)q->shadow[0] * 2.4 + fabsf((float)q->shadow[1]) + 2) : 3;
+            double x0 = fmax(q->rect[0] - grow / 2, 0), x1 = fmin(q->rect[0] + q->rect[2] + grow / 2, m->width_pt), y0 = fmax(q->rect[1] - grow / 2, 0), y1 = fmin(q->rect[1] + q->rect[3] + grow / 2, m->height_pt);
+            double area = fmax(x1 - x0, 0) * fmax(y1 - y0, 0) / screen;
+            filled += area;
+            if (soft) shaded += area;
+            bool glass = false;
+            for (uint32_t k = 0; k < f->frost_n; k++) glass |= f->frost_quad[k] == i;
+            if (glass || area > 0.15) fprintf(stderr, "BENCH_TELL %s %s band %u kind %u at %.0f,%.0f %.0fx%.0f fill %.2f shadow %.1f/%.2f blur %.1f\n", i < f->ov_q_start ? "base" : "over", glass ? "GLASS" : "shape", ui_draw_band(q->flags), q->kind,
+                q->rect[0], q->rect[1], q->rect[2], q->rect[3], (float)q->fill[3], (float)q->shadow[0], (float)q->shadow[3], (float)q->border[2]);
+        }
+        const StrokeInst *lines = m->slots[ri].strokes.items;
+        double traced = 0;
+        for (uint32_t i = 0; i < f->ov_s_start + f->ov_s_count; i++) {
+            const StrokeInst *l = &lines[i];
+            double pad = 2 * (l->end_w[2] + 2), w = l->meta[3] == 2u ? 2 * l->end_w[0] : fmax(fmax(l->ctrl[0], l->ctrl[2]), l->end_w[0]) - fmin(fmin(l->ctrl[0], l->ctrl[2]), l->end_w[0]);
+            double h = l->meta[3] == 2u ? w : fmax(fmax(l->ctrl[1], l->ctrl[3]), l->end_w[1]) - fmin(fmin(l->ctrl[1], l->ctrl[3]), l->end_w[1]);
+            traced += (w + pad) * (h + pad) / screen;
+            if (i % 12u == 0u) fprintf(stderr, "BENCH_TELL stroke %u: %s %.1f,%.1f %.2f,%.2f end %.1f,%.1f half %.2f\n", i, l->meta[3] == 2u ? "arc" : "curve", l->ctrl[0], l->ctrl[1], l->ctrl[2], l->ctrl[3], l->end_w[0], l->end_w[1], l->end_w[2]);
+        }
+        fprintf(stderr, "BENCH_TELL strokes cover %.1f screens\n", traced);
+        fprintf(stderr, "BENCH_TELL %u shapes cover %.1f screens, %.1f of them with shadow; %u glyphs %u icons %u strokes %u images\n", f->ov_q_start + f->ov_q_count, filled, shaded,
+            f->base_g_count + f->ov_g_count, f->base_ic_count + f->ov_ic_count, f->base_s_count + f->ov_s_count, f->base_i_count + f->ov_i_count);
+    }
+    if (LEFT_OUT(4u)) {
+        QuadInst *all = m->slots[ri].quads.items;
+        for (uint32_t i = 0; i < f->ov_q_start + f->ov_q_count; i++) if (all[i].kind == 0u) all[i].shadow[3] = 0;
+    }
+#endif
 
     UiMetalPipelines psos = {0};
     UiMaterialPipelines mats = {0};
@@ -5780,6 +6014,8 @@ static bool encode_frame_passes(
         pthread_mutex_unlock(&m->pso_mu);
     }
 
+    FramePlan plan;
+    plan_frame(m, f, frost, !split_overlay && !skip_overlay, &plan);
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     rpd.colorAttachments[0].texture = target_tex;
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -5794,7 +6030,7 @@ static bool encode_frame_passes(
     enc = draw_layer(m, cb, enc, target_tex, f, &u, &psos, &mats, (LayerCursor){
         0u, f->base_q_end, 0u, f->base_t_count, 0u, f->base_i_count, 0u, f->base_s_count,
         0u, f->base_ic_count, 0u, f->base_g_count, f->base_max_band, f->base_band_mask, &m->slots[ri].base_bands
-    }, frost);
+    }, frost, &plan, 0u);
     if (!enc) return false;
     if (split_overlay) {
         [enc endEncoding];
@@ -5816,7 +6052,7 @@ static bool encode_frame_passes(
             f->ov_s_start, f->ov_s_start + f->ov_s_count,
             f->ov_ic_start, f->ov_ic_count, f->ov_g_start, f->ov_g_count,
             f->ov_max_band, f->ov_band_mask, &m->slots[ri].ov_bands
-        }, frost);
+        }, frost, &plan, 1u);
         if (!enc) return false;
     }
     [enc endEncoding];
@@ -6176,7 +6412,10 @@ uint64_t ui_metal_render_frame(
         // Three frames may be in flight; the fourth upload waits here for one to finish, but only
         // for FRAME_WAIT_NS: a GPU that has not completed a frame since then must not wedge the
         // render thread, so the frame is dropped and counted instead.
-        if (dispatch_semaphore_wait(m->inflight, dispatch_time(DISPATCH_TIME_NOW, (int64_t)FRAME_WAIT_NS)) != 0) {
+        CFTimeInterval full = CACurrentMediaTime();
+        bool free = dispatch_semaphore_wait(m->inflight, dispatch_time(DISPATCH_TIME_NOW, (int64_t)FRAME_WAIT_NS)) == 0;
+        blood_waited_for_screen += CACurrentMediaTime() - full;
+        if (!free) {
             m->dropped_frames++;
             if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr0, 0uLL, TRACE_PH_PERMIT, 0u, &tf);
             finish_onscreen_drop(m, use_offscreen);

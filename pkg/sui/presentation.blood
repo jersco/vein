@@ -18,7 +18,7 @@ pub enum Detent { Medium, Large, Both, Fit }
 /// `title`, and stands a shade lighter over what went under it. A `kept` sheet is left only by its buttons: a tap outside
 /// does nothing, and a pull gives a little and lets go (SwiftUI's `interactiveDismissDisabled`).
 @derive(Eq)
-pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0, pub kept: bool = false, pub covered: bool = false }
+pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0, pub kept: bool = false, pub covered: bool = false, pub hangs: f32 = 0.0 }
 
 /// `Dismiss` is Cancel, a tap outside or a pull down.
 @derive(Copy, Eq)
@@ -154,10 +154,14 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                 }
                 if sheet_pan(mut v, e, at, grown, open, h, tall - screen * 0.516, half && !wide && bar.detent is .Both, bar.kept) { v.answer(taps[0].clone()) }
                 let grab = if e.theme.colors.grabber is .Some(tone) { e.of(tone) } else { e.color(.Primary).with_alpha(if e.look.dark { 0.3 } else { 0.24 }) }
-                v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
-                    // A sheet over a sheet has no grabber, and neither does the one under it, as iOS shows none.
-                    if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
-                    v.decorative()
+                // A head that hangs over the page is drawn after it, with the grabber, so that the page passes under both.
+                let hung = bar.hangs > 0.0
+                if !hung {
+                    v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
+                        // A sheet over a sheet has no grabber, and neither does the one under it, as iOS shows none.
+                        if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
+                        v.decorative()
+                    }
                 }
                 if !bare { v.stack("bar", ui.Box { h: .Fixed(e.theme.size.sheet_bar), pad: ui.Insets { left: 15.0 + e.look.safe.left, top: 5.8, right: 15.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
                     let words = v.style(ui.Style { opacity: named, transition: .Snap, pad: ui.Insets.zero() })
@@ -178,9 +182,26 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                         else if bar.done != "" { bar_button(mut v, done, "done", bar.done, k, ui.FACE_SEMIBOLD, taps[1].clone()) }
                     }
                 } }
-                v.col("head", ui.Box {}) { mut v => head(mut v) }
+                // Two passes, so that `head` has one place to be drawn from: ahead of the page, or after it and back
+                // at the top of the sheet, over the page.
+                for pass in 0..2u64 {
+                if pass == (if hung { 1u64 } else { 0u64 }) {
+                    v.col("head", ui.Box { h: if hung { .Fixed(0.0) } else { .Hug } }) { mut v =>
+                        if hung {
+                            // Drawn after the page to lie over it, and still what a screen reader comes to first.
+                            v.reads_first()
+                            v.shift(0.0, 0.0 - h)
+                            v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
+                                if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
+                                v.decorative()
+                            }
+                        }
+                        head(mut v)
+                    }
+                }
+                if pass == 0 {
                 let under = if bar.floats > 0.0 { bar.floats } else { e.look.safe.bottom }
-                let inner = v.style(ui.Style { pad: ui.Insets { left: 16.0 + e.look.safe.left, top: e.theme.size.sheet_inset, right: 16.0 + e.look.safe.right, bottom: 16.0 + under } })
+                let inner = v.style(ui.Style { pad: ui.Insets { left: 16.0 + e.look.safe.left, top: e.theme.size.sheet_inset + if hung { 5.5 + gh + bar.hangs } else { 0.0 }, right: 16.0 + e.look.safe.right, bottom: 16.0 + under } })
                 v.stack("main", ui.Box { h: .Fill }) { mut v =>
                     v.scroll("body", ui.Box { h: .Fill, gap: 8.0, style: inner }) { mut v =>
                         v.col("fit", ui.Box { gap: 8.0 }) { mut v => body(mut v) }
@@ -195,6 +216,8 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                     }
                 }
                 v.col("foot", ui.Box {}) { mut v => foot(mut v) }
+                }
+                }
             }
         }
         if back > 0.001 {
@@ -516,7 +539,7 @@ priv fn slid_down<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> (Opti
 }
 
 /// A menu over `from`. `checked` puts a checkmark on one choice, for `picker_menu`.
-/// `.None` for `from` hides it. `send` gets the index, or `.None` for a tap outside. A finger can also slide over the
+/// `.None` for `from` hides it, and while it is open it goes where the control at `from` goes. `send` gets the index, or `.None` for a tap outside. A finger can also slide over the
 /// choices and let go on one, even the finger whose holding opened the menu.
 pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, send: |Option<u64>| -> Msg) {
     choices(mut v, e, key, from, actions, checked, .Over) { i => send(i) }
@@ -542,7 +565,10 @@ pub fn menu_beside<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: 
 priv fn choices<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, place: Place, send: |Option<u64>| -> Msg) {
     let cover = !(place is .Beside)
     let e = around.tuned(.Menu)
-    let near = kept(mut v, key, from)
+    // The control it opened from may move under it, as when the keyboard goes: the menu goes along.
+    let at: Option<ui.Rect> = .None
+    if from is .Some(r) { at = .Some(v.anchored(key, r)) } else { v.unanchor(key) }
+    let near = kept(mut v, key, at)
     // The row of a `picker_menu` has its choice at the end, and the menu goes over that.
     if checked is .Some(_) && near.w > 250.0 { near = ui.Rect { x: near.x + near.w - e.theme.space.inset - 90.0, w: 90.0, ..near } }
     let open = from is .Some(_)

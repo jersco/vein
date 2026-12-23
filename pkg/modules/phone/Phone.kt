@@ -83,6 +83,12 @@ class PhoneModule : Module() {
             try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) } catch (_: android.content.ActivityNotFoundException) { throw Failure("unavailable", "Nothing on this phone opens $link.") }
         }
         on("settings") { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))) }
+        on("hideKeyboard") {
+            // The view takes the focus from a text view, which would keep the keyboard up.
+            native.view.requestFocus()
+            activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(native.view.windowToken, 0)
+        }
+        on("dragHidesKeyboard") { native.view.dragHidesKeyboard = it.args.flag() }
         on("awake") { native.awake(it.args.flag()) }
         // Android's own question for a review comes with a library from Google. The app's page in the store is the plain way.
         on("review") { try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${activity.packageName}"))) } catch (_: android.content.ActivityNotFoundException) {} }

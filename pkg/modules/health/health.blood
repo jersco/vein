@@ -51,8 +51,12 @@ pub struct Value { pub at: f64, pub value: f64 }
 /// One night's stretch. `stage` is "bed", "awake", "core", "deep", "rem" or "asleep".
 pub struct Sleep { pub from: f64, pub to: f64, pub stage: str }
 
-/// A workout from any app or a watch. `sport` is "running", "strength", "cycling" and so on, or "other".
-pub struct Workout { pub id: str, pub sport: str, pub from: f64, pub to: f64, pub kcal: f64, pub meters: f64, pub app: str }
+/// A single value as an app or a device wrote it. `id` stays the same each time it is read.
+pub struct Entry { pub id: str, pub at: f64, pub value: f64 }
+
+/// A workout from any app or a watch. `sport` is "running", "strength", "cycling" and so on, or "other". What was not
+/// measured is 0. `seconds` leaves out the pauses; the heart rates are the average and the highest.
+pub struct Workout { pub id: str, pub sport: str, pub from: f64, pub to: f64, pub kcal: f64, pub meters: f64, pub app: str, pub seconds: f64 = 0.0, pub heart: f64 = 0.0, pub heart_most: f64 = 0.0 }
 
 pub enum Event {
     /// Whether this device has Health at all.
@@ -63,6 +67,8 @@ pub enum Event {
     Today { kind: Kind, value: f64 }
     /// One value for each day, oldest first.
     Daily { kind: Kind, days: Vec<Value> }
+    /// The single values, newest first.
+    Entries { kind: Kind, all: Vec<Entry> }
     Latest { kind: Kind, value: Option<Value> }
     Slept(Vec<Sleep>)
     Trained(Vec<Workout>)
@@ -72,7 +78,7 @@ pub enum Event {
     Failed(native.Error)
 }
 
-/// Whether there is a Health to ask: an iPhone has one, a browser and a Mac do not.
+/// Whether there is a Health to ask: an iPhone has one, a browser and a Mac do not. A build that was signed without Health says no too.
 pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "health.here", native.Args.new()) }
 /// Asks to read some kinds and write others, and to read sleep and workouts. Ask only for what the screen in front needs.
 pub fn ask<Msg>(mut c: ui.Cmds<Msg>, read: [Kind], write: [Kind], sleep: bool, workouts: bool = false) -> u64 {
@@ -83,7 +89,10 @@ pub fn ask<Msg>(mut c: ui.Cmds<Msg>, read: [Kind], write: [Kind], sleep: bool, w
     native.call(mut c, "health.ask", a.flag(sleep).flag(workouts))
 }
 pub fn today<Msg>(mut c: ui.Cmds<Msg>, k: Kind) -> u64 { native.call(mut c, "health.today", native.Args.new().int(k.number())) }
-pub fn daily<Msg>(mut c: ui.Cmds<Msg>, k: Kind, days: i64) -> u64 { native.call(mut c, "health.daily", native.Args.new().int(k.number()).int(days)) }
+/// `others` leaves out what this app saved itself.
+pub fn daily<Msg>(mut c: ui.Cmds<Msg>, k: Kind, days: i64, others: bool = false) -> u64 { native.call(mut c, "health.daily", native.Args.new().int(k.number()).int(days).flag(others)) }
+/// Every single value of the last `days` days, for kinds that are measured now and then, such as weight.
+pub fn entries<Msg>(mut c: ui.Cmds<Msg>, k: Kind, days: i64, others: bool = false) -> u64 { native.call(mut c, "health.entries", native.Args.new().int(k.number()).int(days).flag(others)) }
 pub fn latest<Msg>(mut c: ui.Cmds<Msg>, k: Kind) -> u64 { native.call(mut c, "health.latest", native.Args.new().int(k.number())) }
 /// Sleep over the last `days` days.
 pub fn sleep<Msg>(mut c: ui.Cmds<Msg>, days: i64) -> u64 { native.call(mut c, "health.sleep", native.Args.new().int(days)) }
@@ -103,7 +112,7 @@ pub fn heard(mut r: native.Reply) -> Option<Event> {
     if r.event == "here" { return .Some(.Here(r.flag())) }
     if r.event == "trained" {
         let all: Vec<Workout> = []
-        for _ in 0..r.count() { all.push(Workout { id: r.text(), sport: r.text(), from: r.num(), to: r.num(), kcal: r.num(), meters: r.num(), app: r.text() }) }
+        for _ in 0..r.count() { all.push(Workout { id: r.text(), sport: r.text(), from: r.num(), to: r.num(), kcal: r.num(), meters: r.num(), app: r.text(), seconds: r.num(), heart: r.num(), heart_most: r.num() }) }
         return .Some(.Trained(all))
     }
     if r.event == "slept" {
@@ -118,6 +127,11 @@ pub fn heard(mut r: native.Reply) -> Option<Event> {
             let days: Vec<Value> = []
             for _ in 0..r.count() { days.push(value(mut r)) }
             .Daily { kind, days }
+        }
+        "entries" => {
+            let all: Vec<Entry> = []
+            for _ in 0..r.count() { all.push(Entry { id: r.text(), at: r.num(), value: r.num() }) }
+            .Entries { kind, all }
         }
         "latest" => .Latest { kind, value: if r.flag() { .Some(value(mut r)) } else { .None } }
         "saved" => .Saved(kind)
