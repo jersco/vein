@@ -411,6 +411,7 @@ function textModule(m) {
     m.view('editor', ({ say }) => {
         const e = field('textarea', 'line-height:1.21;'), echo = new Echo()
         e.dataset.scrolls = ''
+        let begins = false
         wire(e, say, echo)
         return { element: e, update(r) {
             const text = r.text()
@@ -419,6 +420,10 @@ function textModule(m) {
             look(e, r)
             e.style.padding = `12px ${r.num()}px`
             e.readOnly = r.flag()
+            const begin = r.flag()
+            if (begin && !begins) setTimeout(() => e.focus({ preventScroll: true }), 0)
+            begins = begin
+            e.enterKeyHint = r.flag() ? 'send' : ''
             put(e, text, echo)
         } }
     })

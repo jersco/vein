@@ -1,0 +1,108 @@
+/// A paragraph whose words differ in weight, slant or color, some underlined or struck through.
+namespace sui
+
+/// A stretch of words drawn one way. `face` is `ui.FACE_REGULAR` to `ui.FACE_BOLD`, `ui.FACE_ITALIC` added to one of
+/// them, or `ui.FACE_MONO`. A "\n" in the words starts a new line.
+pub struct Run { pub words: str, pub color: ui.Color, pub face: u8 = ui.FACE_REGULAR, pub underline: bool = false, pub struck: bool = false }
+
+/// Words that are drawn together: one run's, on one line. `lead` is the space before them.
+priv struct RichPiece { words: str, run: u64, lead: f32, width: f32 }
+
+/// Wraps the runs as one paragraph `width` wide, in text `size` points high with `gap` more between its lines. A
+/// screen reader reads it as one text.
+///
+/// ```blood
+/// sui.rich(mut v, e, "reply", [sui.Run { words: "You have ", color: e.color(.Primary) }, sui.Run { words: "560 kcal", color: e.color(.Primary), face: ui.FACE_BOLD }, sui.Run { words: " left.", color: e.color(.Primary) }], 17.0, v.width() - 32.0, 3.0)
+/// ```
+pub fn rich<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f32, width: f32, gap: f32) {
+    let pt = e.pt(size)
+    let lines: Vec<Vec<RichPiece>> = []
+    let line: Vec<RichPiece> = []
+    // Words with no space between them, across runs, stay on one line together.
+    let word: Vec<RichPiece> = []
+    let x = 0.0f32
+    let spaced = false
+    let all = ""
+    for r in 0..runs.len() {
+        let font = ui.Font.sized(pt, runs[r].face)
+        let space = v.measure_text("n n", font) - v.measure_text("nn", font)
+        all.push(runs[r].words)
+        let rows = std.text.split(runs[r].words, "\n")
+        for n in 0..rows.len() {
+            if n > 0 {
+                rich_place(mut lines, mut line, mut word, mut x, width)
+                lines.push(line.clone())
+                line.clear()
+                x = 0.0
+                spaced = false
+            }
+            let parts = std.text.split(rows[n], " ")
+            for i in 0..parts.len() {
+                if i > 0 { rich_place(mut lines, mut line, mut word, mut x, width); spaced = true }
+                if parts[i] == "" { continue }
+                let w = v.measure_text(parts[i].clone(), font)
+                word.push(RichPiece { words: parts[i].clone(), run: r, lead: if word.len() == 0 && spaced { space } else { 0.0 }, width: w })
+                spaced = false
+            }
+        }
+    }
+    rich_place(mut lines, mut line, mut word, mut x, width)
+    if line.len() > 0 { lines.push(line.clone()) }
+    let high = pt * 1.193
+    let total = high * lines.len().to_f64().to_f32() + gap * ui.nonneg_f32(lines.len().to_f64().to_f32() - 1.0)
+    v.stack(key, ui.Box { h: .Fixed(total) }) { mut v =>
+        v.col("lines", ui.Box { gap }) { mut v =>
+            for i in 0..lines.len() {
+                v.row_ix(i, ui.Box { h: .Fixed(high), align: .Start }) { mut v =>
+                    for j in 0..lines[i].len() {
+                        let p = lines[i][j].clone()
+                        let look = runs[p.run].clone()
+                        if p.lead > 0.0 { v.row_ix(j + lines[i].len(), ui.Box { w: .Fixed(p.lead), h: .Fixed(1.0) }) { mut _v => () } }
+                        v.col_ix(j, ui.Box { w: .Fixed(p.width), h: .Fixed(high) }) { mut v =>
+                            let st = v.style(ui.Style { font: ui.Font.sized(pt, look.face), color: .Some(look.color), pad: ui.Insets.zero() })
+                            v.text("w", p.words, st)
+                            if look.underline { shape(mut v, "under", .Fill, .Fixed(1.0), look.color.with_alpha(0.5), .Rounded, 0.0) }
+                            // Through the middle of the small letters.
+                            if look.struck {
+                                v.col("struck", ui.Box { h: .Fixed(1.0) }) { mut v =>
+                                    v.shift(0.0, 0.0 - high * 0.45)
+                                    shape(mut v, "line", .Fill, .Fixed(1.0), look.color, .Rounded, 0.0)
+                                }
+                            }
+                        }
+                    }
+                    v.decorative()
+                }
+            }
+        }
+        let unseen = v.style(ui.Style { font: ui.Font.sized(pt, ui.FACE_REGULAR), color: .Some(e.color(.Primary).with_alpha(0.0)), pad: ui.Insets.zero() })
+        v.text_box("said", all, .Fill, .Fill, unseen)
+    }
+}
+
+/// Puts the word that was gathered on the line, or on a new one when it does not fit, joined to the words of its run.
+priv fn rich_place(mut lines: Vec<Vec<RichPiece>>, mut line: Vec<RichPiece>, mut word: Vec<RichPiece>, mut x: f32, width: f32) {
+    if word.len() == 0 { return }
+    let wide = 0.0f32
+    for p in word { wide += p.lead + p.width }
+    if line.len() > 0 && x + wide > width + 0.5 {
+        lines.push(line.clone())
+        line.clear()
+        x = 0.0
+        word[0].lead = 0.0
+        wide = 0.0
+        for p in word { wide += p.width }
+    }
+    x += wide
+    for p in word {
+        let n = line.len()
+        if n > 0 && line[n - 1].run == p.run {
+            if p.lead > 0.0 { line[n - 1].words.push(" ") }
+            line[n - 1].words.push(p.words)
+            line[n - 1].width += p.lead + p.width
+        } else {
+            line.push(p.clone())
+        }
+    }
+    word.clear()
+}

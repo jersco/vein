@@ -1,15 +1,18 @@
 /// Toggle, Slider, Stepper, Picker, TextField, ProgressView and Gauge.
 namespace sui
 
-/// `send` gets the new setting. Tap the row, or drag the switch.
-pub fn toggle<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg) {
+/// `send` gets the new setting. Tap the row, or drag the switch. With `labels_hidden` the switch is drawn alone, for a
+/// row that has its own words; `words` is still what VoiceOver says.
+pub fn toggle<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool = false) {
     let e = around.tuned(.Toggle)
     let id = v.scope_id().child(key).child("row").child("action")
     let dragged: Option<bool> = .None
     let row = e
     tap_cell(mut v, row, key, words, 0.0, .Switch(on), send(!on)) { mut v =>
-        span(mut v, e, "label", words, .Body, .Primary)
-        spacer(mut v)
+        if !labels_hidden {
+            span(mut v, e, "label", words, .Body, .Primary)
+            spacer(mut v)
+        }
         v.col("switch", ui.Box { w: .Fixed(e.theme.size.switch_w), h: .Fill, justify: .Center }) { mut v =>
             let s = e.theme.size
             // How far the knob goes, between margins that are the same all around it.
@@ -459,6 +462,55 @@ pub fn text_editor<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, v
     typed(mut v, e, key, "text.editor", hint, value, size * 1.21 * lines.to_f32() + 24.0, false) { move x => send(move x) }
 }
 
+/// How many lines `value` wraps to in `width` points, in the body font: at least one, at most `most`.
+pub fn growing_lines<Msg>(mut v: ui.View<Msg>, e: Env, value: str, width: f32, most: u64) -> u64 {
+    let font = e.type_at(e.pt(e.theme.text.body), ui.FACE_REGULAR, .Left)
+    let space = v.measure_text(" ", font)
+    let lines = 0u64
+    for paragraph in std.text.split(value, "\n") {
+        lines += 1
+        let used = 0.0f32
+        for word in std.text.split(paragraph, " ") {
+            let w = v.measure_text(word, font)
+            let next = if used == 0.0 { w } else { used + space + w }
+            if next <= width { used = next; continue }
+            // A word that is wider than the line is cut where the line ends.
+            if used > 0.0 { lines += 1 }
+            let rest = w
+            while rest > width && width > 0.0 { rest -= width; lines += 1 }
+            used = rest
+            if lines >= most { return most }
+        }
+    }
+    std.num.max<u64>(std.num.min<u64>(lines, most), 1)
+}
+
+/// How high a `growing_field` of `lines` lines is: the lines and 12 points above and below them.
+pub fn growing_height(e: Env, lines: u64) -> f32 { e.pt(e.theme.text.body) * e.theme.text.scale * 1.193 * lines.to_f32() + 24.0 }
+
+/// SwiftUI's `TextField(axis: .vertical)`, as a chat's box has it: words with no box behind them, `lines` lines high
+/// (`growing_lines` says how many the words need), which scrolls past that. Return starts a new line. The words reach the
+/// sides of the field and stand 12 points under its top. `send` gets the whole new text. `behind` is the color under the
+/// words: the phone's own view cannot show what Blood draws there, so on glass or a card give it that color. Left out,
+/// what is under the screen shows. With `begins` the keyboard comes up with the field.
+/// `sends` names the Return key Send, for a box that takes a line break as sending.
+///
+/// ```blood
+/// let n = sui.growing_lines(mut v, e, s.draft, w, 5)
+/// sui.growing_field(mut v, e, "say", "Reply", s.draft, n) { move x => .Draft(move x) }
+/// // On a card:
+/// sui.growing_field(mut v, e, "note", "Add a note", s.note, n, behind: .Some(e.theme.colors.card)) { move x => .Note(move x) }
+/// ```
+pub fn growing_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg, behind: Option<Tone> = .None, begins: bool = false, sends: bool = false) {
+    let e = around.tuned(.Field)
+    let c = e.theme.colors
+    let a = native.Args.new().text(value).text(hint).num((e.pt(e.theme.text.body) * e.theme.text.scale).to_f64())
+    a = e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint)
+    a = e.pack(move a, behind ?? Tone { light: 0u32, dark: 0u32, light_a: 0.0, dark_a: 0.0 }).num(0.0).flag(e.is_disabled()).flag(begins).flag(sends)
+    let h = growing_height(e, lines)
+    native.view(mut v, key, "text.editor", move a, .Fill, .Fixed(h), 0.0) { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }
+}
+
 /// SwiftUI's `SecureField`. The password manager can fill it in, or suggest a strong password when it is `new`.
 pub fn secure_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, new: bool, send: |move str| -> Msg) {
     let e = around.tuned(.Field)
@@ -471,7 +523,7 @@ priv fn typed<Msg>(mut v: ui.View<Msg>, e: Env, key: str, kind: str, hint: str, 
     let (rows, lined) = row_place(v)
     let a = native.Args.new().text(value).text(hint).num((e.pt(e.theme.text.body) * e.theme.text.scale).to_f64())
     a = e.pack(e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint), c.card)
-    a = a.num(if rows { e.theme.space.inset.to_f64() } else { 12.0 }).flag(flag)
+    a = a.num(if rows { e.theme.space.inset.to_f64() } else { 12.0 }).flag(flag).flag(false).flag(false)
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>
         if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.inset }) }

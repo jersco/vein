@@ -26,7 +26,7 @@ private struct Echo {
 
 private final class TextEditor: NativeView, UITextViewDelegate {
     private let input = UITextView(), hint = UILabel()
-    private var echo = Echo()
+    private var echo = Echo(), begins = false
     override var passesScroll: Bool { true }
 
     override init(frame: CGRect) {
@@ -54,6 +54,10 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         let side = r.num()
         input.textContainerInset = UIEdgeInsets(top: 12, left: side, bottom: 12, right: side)
         input.isEditable = !r.flag()
+        let begin = r.flag()
+        if begin != begins { begins = begin; takeKeyboard() }
+        let key: UIReturnKeyType = r.flag() ? .send : .default
+        if input.returnKeyType != key { input.returnKeyType = key; input.reloadInputViews() }
         if echo.isNew(text), text != input.text, input.markedTextRange == nil { input.text = text }
         hint.isHidden = !input.text.isEmpty
         setNeedsLayout()
@@ -66,6 +70,12 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         hint.frame = CGRect(origin: CGPoint(x: pad.left, y: pad.top), size: size)
         // A text that fits leaves the drag to the page.
         input.isScrollEnabled = input.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height > bounds.height + 1
+    }
+    override func didMoveToWindow() { super.didMoveToWindow(); takeKeyboard() }
+    /// Once it is on screen: a view that is not cannot have the keyboard.
+    private func takeKeyboard() {
+        guard begins, window != nil else { return }
+        DispatchQueue.main.async { [weak self] in self?.input.becomeFirstResponder() }
     }
     func textViewDidBeginEditing(_ view: UITextView) { say("focus") }
     func textViewDidChange(_ view: UITextView) {

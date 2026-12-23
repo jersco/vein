@@ -16,7 +16,8 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `store` | In-app purchases and subscriptions |
 | `biometrics` | Face ID and Touch ID |
 | `people` | Contacts and calendar |
-| `sound` | Play, record, speak |
+| `sound` | Play, record, read aloud |
+| `speech` | Turns what someone says into words while they say it, with how loud it is |
 | `motion` | Tilt and steps |
 | `haptics`, `clipboard`, `share` | Taps you can feel, copy and paste, the share sheet |
 | `phone` | Model, battery, network, links that open the app, reviews. The time, its zone, and how people there write dates |
@@ -45,6 +46,20 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
   and `words` you can show.
 - `gallery/device.blood` uses nearly all of them.
 
+## Sending a picture
+
+`photos.pick` and `photos.take` answer `Picked` with the pictures as they are, which can be large and, from an iPhone's
+library, HEIC. `photos.jpeg` makes an upright JPEG copy no longer than you say on its longer side, and answers `Picked`
+with it. In a test, `p.fake("photos.jpeg", testing.picked(["tmp:photos/small.jpg"]))`.
+
+```blood
+pub enum Msg { Add, Photos(photos.Event) }
+
+// in `update`
+.Add => { let _ = photos.pick(mut cmds, 1) }
+.Photos(e) => if e is .Picked(all) && all.len() > 0 { if s.copying { s.picture = all[0].path.clone(); s.copying = false } else { let _ = photos.jpeg(mut cmds, all[0].path.clone(), 1600); s.copying = true } }
+```
+
 ## Time and place
 
 `phone.watch_clock(mut cmds)` sends `phone.Event.Time(clock)` now, at every minute, and when the zone changes. Keep the
@@ -54,6 +69,22 @@ whether people there use kilograms, and `day_first` whether they write "23 Decem
 
 For someone who wants less motion, `s.system.look.calm` is true. Components mind it by themselves. Use it for what your app
 moves on its own, such as a tour whose pages turn.
+
+## Listening
+
+`speech.listen(mut cmds, "")` turns what someone says into words. `Level` comes about thirty times a second, for a wave or
+dots. `Words` holds everything heard so far: `settled` stays, `unsure` may still change. `speech.finish` lets the last words
+settle and `Ended` follows; `native.stop` drops it at once.
+
+A simulator has no one to listen to. Say in `app.json` what it should hear:
+
+```json
+"speech": "Two eggs, toast and an orange"
+```
+
+Builds made for development hear that, one word after the other, and ask for no permission. A build for the App Store or
+Google Play listens to the microphone. In a test, answer `speech.listen` with `testing.spoken("…")`, `testing.loud` and
+`testing.silent`.
 
 ## Selling, and practicing it
 

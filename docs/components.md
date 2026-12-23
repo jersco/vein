@@ -11,7 +11,7 @@ library. To see them, run the Gallery.
 | Buttons | `button`, `button_row`, `icon_button`, `chip` |
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
 | Dates and times | `date_picker`, `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
-| Typing | `text_field`, `text_editor`, `secure_field`, `search_field` |
+| Typing | `text_field`, `text_editor`, `growing_field`, `secure_field`, `search_field` |
 | Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `toast` |
 | Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row` |
 | Showing | `text`, `span`, `label`, `labeled_content`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `content_unavailable`, `linked_text` (a sentence with links in it) |
@@ -38,6 +38,8 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
 - A `SheetBar` can put a sheet aside with a symbol (`cancel_symbol: "chevron.down"`), and have a filled confirm
   (`prominent: true`) that is faint and dead until it can be used (`disabled: true`).
 - A `.Medium` sheet is glass where the theme has it. `solid: true` hides what is behind it.
+- A body that opens with a large title of its own gives the bar `collapses: 44.0`: the bar shows `title` only once
+  the body has scrolled that far.
 - **A title of your own in a sheet**, such as a running clock that opens a menu: `sui.headed_sheet`. Here the bar's
   middle is any view, and its foot stays under the scrolling body.
 
@@ -126,6 +128,17 @@ nothing for it. With Reduce Motion on, values jump instead.
 | `list`, `swipe_row`, `reorder`, `pager`, `wheel` | Swipe, lift and drop, page, spin |
 | `line_chart`, `bar_chart` | Slide along to read values |
 | `track_chart` | Smooth lines over a few labelled steps, one marked as today; a line may stop early |
+
+`sui.growing_field` is a chat's box: no fill behind the words, as high as they need up to a count of lines, which
+`sui.growing_lines(mut v, e, text, width, most)` works out and `sui.growing_height(e, lines)` turns into points.
+
+`sui.rich` is one paragraph of runs that differ, wrapped to a width: bold, italic, code, colors, `underline` and
+`struck`. A screen reader reads it as one text.
+
+```blood
+let ink = e.color(.Primary)
+sui.rich(mut v, e, "left", [sui.Run { words: "You have ", color: ink }, sui.Run { words: "560 kcal", color: ink, face: ui.FACE_BOLD }, sui.Run { words: " left.", color: ink }], 17.0, v.width() - 32.0, 3.0)
+```
 
 Rows in a `section` slide to their new places when others come or go. The page follows the keyboard as it moves.
 

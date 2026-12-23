@@ -294,7 +294,7 @@ test "a slow and a failing answer" {
 ```
 
 `testing.http(200, "{...}")`, `offline()`, `place(lat, lon)`, `notifications(false)`, `photo(path)`, `picked(paths)`,
-`failure(module, code, words)` and, for any other module, `answer(module, event, args)`. A third argument makes a
+`loud(decibels)`, `spoken(settled, unsure)` and `silent()` for speech, `failure(module, code, words)` and, for any other module, `answer(module, event, args)`. A third argument makes a
 fake fit only calls with that text in them. `p.answer(mut app, "http.send", testing.http(500, ""))` answers a call that is
 waiting, and `p.asked("http.send")` counts the calls.
 

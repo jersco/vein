@@ -33,6 +33,38 @@ class PhotosModule : Module() {
                 } catch (e: Exception) { call.fail(e) }
             }
         }
+        on("jpeg") { call ->
+            val from = call.args.text()
+            val longest = maxOf(1, call.args.int())
+            work(call) {
+                val at = files.at(from).path
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(at, bounds)
+                var step = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (step * 2) >= longest) step *= 2
+                val read = BitmapFactory.decodeFile(at, BitmapFactory.Options().apply { inSampleSize = step }) ?: throw Failure("failed", "That picture can't be read.")
+                val turn = try { ExifInterface(at).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) } catch (_: java.io.IOException) { 1 }
+                val scale = minOf(1f, longest.toFloat() / maxOf(read.width, read.height))
+                val upright = android.graphics.Matrix().apply {
+                    postScale(scale, scale)
+                    when (turn) {
+                        2 -> postScale(-1f, 1f)
+                        3 -> postRotate(180f)
+                        4 -> postScale(1f, -1f)
+                        5 -> { postRotate(90f); postScale(-1f, 1f) }
+                        6 -> postRotate(90f)
+                        7 -> { postRotate(270f); postScale(-1f, 1f) }
+                        8 -> postRotate(270f)
+                    }
+                }
+                val made = android.graphics.Bitmap.createBitmap(read, 0, 0, read.width, read.height, upright, true)
+                val out = java.io.ByteArrayOutputStream()
+                made.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                val path = "tmp:photos/${UUID.randomUUID()}.jpg"
+                files.write(path, out.toByteArray())
+                tell(call, listOf(path))
+            }
+        }
     }
     private fun tell(call: Call, paths: List<String>) {
         val sizes = paths.map {

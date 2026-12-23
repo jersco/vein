@@ -83,7 +83,7 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 
 | Module | Mac | Web |
 |---|---|---|
-| `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `video`, `web`, `maps`, `camera`, `location` | Yes | Yes. A page embeds only if its site allows it. Codes are read only in Chrome and Edge |
+| `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `speech`, `video`, `web`, `maps`, `camera`, `location` | Yes | Yes. A page embeds only if its site allows it. Codes are read only in Chrome and Edge |
 | `secure` | Keychain | Encrypted with a key that the browser does not give out |
 | `notify` | Yes | Only while the app is open |
 | `biometrics` | Touch ID | No |

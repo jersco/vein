@@ -3,14 +3,14 @@ namespace gallery
 
 pub enum Act {
     AskHealth, AddSteps, Locate, Follow(bool), Notify, Protect, Keep, Fetch, Socket, Query, WriteFile, PickPhoto, Share, Copy, Paste
-    Speak, Browse, PickContact, AddEvent, Products, Tilt, Feel, Review, Workout, EndWorkout
+    Speak, Listen, Browse, PickContact, AddEvent, Products, Tilt, Feel, Review, Workout, EndWorkout
 }
 
 /// Everything a module can answer, as one message each.
 pub enum Heard {
     Phone(phone.Event), Health(health.Event), Location(location.Event), Notify(notify.Event), Biometrics(biometrics.Event), Secure(secure.Event)
     Http(http.Event), Sqlite(sqlite.Event), Files(files.Event), Photos(photos.Event), Share(share.Event), Clipboard(clipboard.Event)
-    Sound(sound.Event), Web(web.Event), People(people.Event), Store(store.Event), Home(home.Event), Motion(motion.Event)
+    Sound(sound.Event), Speech(speech.Event), Web(web.Event), People(people.Event), Store(store.Event), Home(home.Event), Motion(motion.Event)
 }
 
 pub struct Device {
@@ -18,7 +18,7 @@ pub struct Device {
     steps: str = "", week: Vec<health.Value> = [], health: str = ""
     place: str = "", following: Option<u64> = .None
     note: str = "", face: str = "", secret: str = "", fetched: str = "", socket: str = "", rows: str = "", file: str = "", photo: str = "", shared: str = "", pasted: str = ""
-    spoken: str = "", web: str = "", person: str = "", event: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = ""
+    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", person: str = "", event: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = ""
 }
 
 /// Turns an answer into a message.
@@ -36,6 +36,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if share.heard(mut r) is .Some(e) { return .Some(.Heard(.Share(e))) }
     if clipboard.heard(mut r) is .Some(e) { return .Some(.Heard(.Clipboard(e))) }
     if sound.heard(mut r) is .Some(e) { return .Some(.Heard(.Sound(e))) }
+    if speech.heard(mut r) is .Some(e) { return .Some(.Heard(.Speech(e))) }
     if web.heard(mut r) is .Some(e) { return .Some(.Heard(.Web(e))) }
     if people.heard(mut r) is .Some(e) { return .Some(.Heard(.People(e))) }
     if store.heard(mut r) is .Some(e) { return .Some(.Heard(.Store(e))) }
@@ -71,6 +72,10 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .Copy => clipboard.copy(mut c, "Copied from Blood")
         .Paste => { let _ = clipboard.paste(mut c) }
         .Speak => { d.spoken = "Speaking…"; let _ = sound.say(mut c, "Hello from Blood", "en-US") }
+        .Listen => {
+            // The second tap finishes.
+            if d.ears is .Some(id) { speech.finish(mut c, id) } else { d.said = "Listening…"; d.ears = .Some(speech.listen(mut c, "")) }
+        }
         .Browse => { let _ = web.open(mut c, "https://blood-lang.org") }
         .PickContact => { let _ = people.pick(mut c) }
         .AddEvent => { let _ = people.add(mut c, people.Appointment { title: "Try Blood", from: 1_798_800_000.0, to: 1_798_803_600.0 }) }
@@ -178,6 +183,13 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Started(_) => d.workout = "On your Lock Screen"
             .Failed(e) => d.workout = sorry(e)
         }
+        .Speech(e) => match e {
+            .Level(_) => ()
+            .Words { settled, unsure, .. } => d.said = "$settled $unsure".trim()
+            .Ended => { d.ears = .None; if d.said == "Listening…" { d.said = "Nothing heard" } }
+            .Denied(_) => { d.ears = .None; d.said = "Not allowed" }
+            .Failed(e) => { d.ears = .None; d.said = sorry(e) }
+        }
         .Motion(e) => match e { .Tilt { x, y, .. } => d.tilt = "${degrees(x)}, ${degrees(y)}", .Failed(e) => d.tilt = sorry(e), _ => () }
     }
 }
@@ -253,6 +265,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         }
         sui.section(mut v, e, "else", "And more", "") { mut v =>
             ask(mut v, e, "Speak", d.spoken, .Speak)
+            ask(mut v, e, if d.ears is .Some(_) { "Stop listening" } else { "Listen" }, d.said, .Listen)
             ask(mut v, e, "Open a web page", d.web, .Browse)
             ask(mut v, e, "Pick a contact", d.person, .PickContact)
             ask(mut v, e, "Add to calendar", d.event, .AddEvent)

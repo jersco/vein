@@ -35,6 +35,7 @@ class TextInput(module: Module, private val secret: Boolean) : NativeView(module
     private val input = EditText(context)
     private val echo = Echo()
     private var putting = false
+    private var begins = false
     override val passesScroll get() = true
 
     init {
@@ -45,7 +46,11 @@ class TextInput(module: Module, private val secret: Boolean) : NativeView(module
         input.gravity = if (secret) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.TOP or Gravity.START
         input.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or (if (secret) EditorInfo.IME_ACTION_DONE else 0)
         input.addTextChangedListener(this)
-        input.setOnFocusChangeListener { _, on -> if (on) { say("focus"); module.native.view.later.postDelayed({ module.native.views.reveal() }, 350) } }
+        input.setOnFocusChangeListener { _, on ->
+            if (on) { say("focus"); module.native.view.later.postDelayed({ module.native.views.reveal() }, 350) }
+            // The keyboard goes when no other field takes over, however the focus was lost.
+            else module.native.view.later.post { if (module.native.view.activity.currentFocus?.onCheckIsTextEditor() != true) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(module.native.view.windowToken, 0) }
+        }
         input.setOnEditorActionListener { _, action, _ ->
             if (!secret || action != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
             context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
@@ -72,6 +77,10 @@ class TextInput(module: Module, private val secret: Boolean) : NativeView(module
         input.setPadding(side, top, side, top)
         val flag = r.flag()
         if (secret) input.setAutofillHints(if (flag) "newPassword" else "password") else { input.isFocusable = !flag; input.isFocusableInTouchMode = !flag }
+        val begin = r.flag()
+        if (begin && !begins) post { if (isAttachedToWindow && input.requestFocus()) context.getSystemService(InputMethodManager::class.java).showSoftInput(input, 0) }
+        begins = begin
+        r.flag() // Android's keyboards show Return in a field of many lines, whatever it does.
         if (echo.isNew(text) && text != input.text.toString()) { putting = true; input.setText(text); input.setSelection(text.length); putting = false }
     }
     override fun beforeTextChanged(s: CharSequence, a: Int, b: Int, c: Int) {}

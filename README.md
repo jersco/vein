@@ -10,7 +10,7 @@ sudo ln -sf "$PWD/vein" /usr/local/bin/vein   # once, in this folder
 vein new ~/Code/notes        # a new app in a folder of its own
 cd ~/Code/notes
 vein dev                     # runs it, and changes it as you save
-vein add camera              # one of 22 modules for what the device can do
+vein add camera              # one of 23 modules for what the device can do
 vein test                    # uses it the way a person does
 vein build                   # the Mac app and the web app to give to people
 ```
@@ -25,7 +25,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | [Styling and animation](docs/styling.md) | Restyle anything, draw parts your own way, hook into the animations |
 | [Lists](docs/lists.md) | Swipe actions, reordering, sections, 100,000 rows, your own animations |
 | [Fonts and icons](docs/fonts-and-icons.md) | System and own fonts, SF Symbols, Material Symbols and free sets |
-| [Using the phone](docs/device.md) | Health, camera, maps, purchases and 18 more modules, and how to write one |
+| [Using the phone](docs/device.md) | Health, camera, maps, purchases and 19 more modules, and how to write one |
 | [Widgets and Live Activities](docs/widgets.md) | |
 | [iPhone, Android, Mac, Windows, Linux and the web](docs/platforms.md) | Building for each, and what works where |
 | [Next to Flutter and Expo](docs/compared.md) | What is better, what is missing |

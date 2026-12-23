@@ -25,6 +25,22 @@ final class PhotosModule: Module, PHPickerViewControllerDelegate, UIImagePickerC
             waiting = call
             screen?.present(camera, animated: true)
         })
+        on("jpeg", waiting: { call in
+            let from = BloodFiles.url(call.args.text()), longest = max(1, call.args.int())
+            let path = PhotosModule.path("jpg"), to = BloodFiles.url(path)
+            let size = try await Task.detached { try PhotosModule.copy(from, to: to, longest: longest) }.value
+            call.reply("picked") { $0.list([(path, size)]) { $0.text($1.0); $0.int($1.1.0); $0.int($1.1.1) } }
+        })
+    }
+
+    private nonisolated static func copy(_ from: URL, to: URL, longest: Int) throws -> (Int, Int) {
+        let how: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: longest]
+        guard let source = CGImageSourceCreateWithURL(from as CFURL, nil), let image = CGImageSourceCreateThumbnailAtIndex(source, 0, how as CFDictionary) else { throw Failure(.failed, "That picture can't be read.") }
+        try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let made = CGImageDestinationCreateWithURL(to as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { throw Failure(.failed, "The picture could not be saved.") }
+        CGImageDestinationAddImage(made, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+        guard CGImageDestinationFinalize(made) else { throw Failure(.failed, "The picture could not be saved.") }
+        return (image.width, image.height)
     }
 
     private static func path(_ kind: String) -> String { "tmp:photos/\(UUID().uuidString).\(kind)" }

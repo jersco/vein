@@ -14,6 +14,18 @@ export default (m) => {
         call.reply('picked', (w) => w.list(all, (w, [path, width, height]) => w.text(path).int(width).int(height)))
     }
     m.on('pick', async (call) => { const limit = Math.max(1, call.args.int()); await keep(call, (await choose({ accept: 'image/*', multiple: limit > 1 })).slice(0, limit)) })
+    m.on('jpeg', async (call) => {
+        const from = call.args.text(), longest = Math.max(1, call.args.int())
+        const b = await createImageBitmap(new Blob([await m.files.read(from)])).catch(() => null)
+        if (!b) throw new Failure('failed', 'This browser cannot read that picture.')
+        const k = Math.min(1, longest / Math.max(b.width, b.height))
+        const c = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(b.width * k)), height: Math.max(1, Math.round(b.height * k)) })
+        c.getContext('2d').drawImage(b, 0, 0, c.width, c.height)
+        b.close()
+        const path = `tmp:photos/${crypto.randomUUID()}.jpg`
+        await m.files.write(path, await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.82)))
+        call.reply('picked', (w) => w.list([[path, c.width, c.height]], (w, [path, width, height]) => w.text(path).int(width).int(height)))
+    })
     m.on('take', async (call) => {
         // Phones open their own camera. On a computer the page shows the picture and takes the shot.
         if (matchMedia('(pointer: coarse)').matches) return keep(call, await choose({ accept: 'image/*', capture: 'environment' }))

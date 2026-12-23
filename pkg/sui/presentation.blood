@@ -13,9 +13,11 @@ pub enum Detent { Medium, Large, Both, Fit }
 /// second button beside done. A `stacked` sheet leaves the one under it in sight. `floats` is how tall what floats
 /// over the end of the body is, for a `layered_sheet`: the body scrolls on under it, and far enough to clear it.
 /// `cancel_symbol` makes `cancel` a round button with that symbol ("chevron.down" for a sheet that is only put aside).
-/// A `prominent` done is a capsule filled with the tint, and `disabled` leaves it in sight, faint, and dead.
+/// A `prominent` done is a capsule filled with the tint, and `disabled` leaves it in sight, faint, and dead. A body that
+/// opens with a large title of its own gives `collapses`, how far it scrolls until that has left: then the bar shows
+/// `title`, and stands a shade lighter over what went under it.
 @derive(Eq)
-pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false }
+pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0 }
 
 /// `Dismiss` is Cancel, a tap outside or a pull down.
 @derive(Copy, Eq)
@@ -135,6 +137,15 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
             v.col("panel", ui.Box { h: .Fixed(h), style: st }) { mut v =>
                 v.painted(e.told(painter, .Sheet, base, Doing { on: ui.clamp01(up) }))
                 v.describe_dialog()
+                let past = bar.collapses > 0.0 && v.scrolled_at(v.scope_id().child("main").child("body"), bar.collapses)
+                let named = if bar.collapses > 0.0 { ui.clamp01(v.spring("named", if past { 1.0 } else { 0.0 }, e.theme.motion.settle)) } else { 1.0 }
+                if bar.collapses > 0.0 && named > 0.004 {
+                    let lit = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card).with_alpha(if e.look.dark { 0.32 } else { 0.62 })), corners: .Sharp, opacity: named, transition: .Snap, pad: ui.Insets.zero() })
+                    v.col("lit", ui.Box { h: .Fixed(0.0) }) { mut v =>
+                        v.rect("fill", ui.Box { h: .Fixed(topped), style: lit })
+                        v.decorative()
+                    }
+                }
                 if sheet_pan(mut v, e, at, grown, open, h, tall - screen * 0.516, half && !wide && bar.detent is .Both) { v.answer(taps[0].clone()) }
                 let grab = if e.theme.colors.grabber is .Some(tone) { e.of(tone) } else { e.color(.Primary).with_alpha(if e.look.dark { 0.3 } else { 0.24 }) }
                 v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
@@ -143,7 +154,8 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                     v.decorative()
                 }
                 if !bare { v.stack("bar", ui.Box { h: .Fixed(e.theme.size.sheet_bar), pad: ui.Insets { left: 15.0 + e.look.safe.left, top: 5.8, right: 15.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
-                    v.row("middle", ui.Box { h: .Fixed(44.0 * k), align: .Center, justify: .Center }) { mut v => middle(mut v, move e, k) }
+                    let words = v.style(ui.Style { opacity: named, transition: .Snap, pad: ui.Insets.zero() })
+                    v.row("middle", ui.Box { h: .Fixed(44.0 * k), align: .Center, justify: .Center, style: words }) { mut v => if named > 0.004 { middle(mut v, move e, k) } }
                     v.row("buttons", ui.Box { h: .Fixed(44.0 * k), align: .Center }) { mut v =>
                         let symbol = if bar.cancel_symbol != "" { bar.cancel_symbol.clone() } else if bar.icons { "xmark" } else { "" }
                         if bar.cancel != "" && symbol != "" { icon_button_sized(mut v, e, "cancel", bar.cancel, symbol, BAR_SYMBOL, e.color(.Primary), taps[0].clone()) }
@@ -168,6 +180,13 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                         v.col("fit", ui.Box { gap: 8.0 }) { mut v => body(mut v) }
                     }
                     v.col("over", ui.Box { h: .Fill, justify: .End }) { mut v => over(mut v) }
+                    if bar.collapses > 0.0 && named > 0.004 {
+                        let line = v.style(ui.Style { opacity: named, transition: .Snap, bg: .Some(e.of(e.theme.glass.bar_line)), corners: .Sharp, pad: ui.Insets.zero() })
+                        v.col("edge", ui.Box { h: .Fill }) { mut v =>
+                            v.rect("line", ui.Box { h: .Fixed(0.33), style: line })
+                            v.decorative()
+                        }
+                    }
                 }
                 v.col("foot", ui.Box {}) { mut v => foot(mut v) }
             }
@@ -375,9 +394,10 @@ priv fn all_but<Msg>(mut v: ui.View<Msg>, hole: ui.Rect, radius: f32, color: ui.
 /// row that stays in sight.
 priv enum Place { Over, From, On, Beside }
 
-/// Where a menu `w` by `h` goes that opens from a button: its top on the button's, flush with the button's outer side.
+/// Where a menu `w` by `h` goes that opens from a button: its top on the button's, flush with the button's outer side,
+/// or centred on a button that is wider than it, such as a whole row.
 priv fn from_button(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
-    let x = if from.x + from.w * 0.5 > screen.w * 0.5 { from.x + from.w - w } else { from.x }
+    let x = if from.w > w { from.x + (from.w - w) * 0.5 } else if from.x + from.w * 0.5 > screen.w * 0.5 { from.x + from.w - w } else { from.x }
     let fits = from.y + h < screen.h - e.look.safe.bottom - 8.0
     (between(x, 12.0, screen.w - w - 12.0), std.num.max<f32>(if fits { from.y } else { from.y + from.h - h }, e.look.safe.top + 4.0))
 }

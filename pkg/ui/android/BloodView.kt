@@ -452,7 +452,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             origin = p; previous = p; latest = p
             if (theirs) return super.dispatchTouchEvent(e)
             // A tap beside a native text view closes its keyboard.
-            if (mirrored == 0L && native.views.typing()) requestFocus()
+            if (mirrored == 0L && native.views.typing()) { requestFocus(); keyboard.hideSoftInputFromWindow(windowToken, 0) }
         }
         if (theirs) {
             val p = place(e, 0)
