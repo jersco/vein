@@ -127,3 +127,8 @@ The `package.blood` files just drop references to the removed tests. Outside `pk
 
 Before moving to a newer Blood, check whether these are fixed upstream. Then merge the new version
 into `pkg/ui` and `pkg/abi`. The other folders in `pkg/`, and `pkg/ui/web`, are not from Blood.
+
+## License
+
+Vein is free to use under the [MIT License](LICENSE). It builds on Blood, which has its own MIT License, and on the works
+listed in [THIRD-PARTY-NOTICES.md](pkg/THIRD-PARTY-NOTICES.md).
