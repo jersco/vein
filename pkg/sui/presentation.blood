@@ -1,0 +1,587 @@
+/// Sheet, Alert, ConfirmationDialog and Menu. Declare these last, inside a full-screen `stack`, so they
+/// cover everything else.
+namespace sui
+
+/// `Both` opens at half height, and pulls up to all of it. `Fit` is as high as what is in it.
+@derive(Copy, Eq)
+pub enum Detent { Medium, Large, Both, Fit }
+
+/// Buttons in the sheet's bar. Leave either empty to hide it. Without words at all there is no bar.
+/// With `icons` the two are round buttons with a cross and a check mark, the check filled with the tint, and `cancel`
+/// and `done` are only what VoiceOver says. `subtitle` is a second, smaller line under the title. A `grouped` sheet
+/// holds a list in cards, and is solid even at half height, where another is glass, as a `solid` one is. `more` is a
+/// second button beside done. A `stacked` sheet leaves the one under it in sight. `floats` is how tall what floats
+/// over the end of the body is, for a `layered_sheet`: the body scrolls on under it, and far enough to clear it.
+/// `cancel_symbol` makes `cancel` a round button with that symbol ("chevron.down" for a sheet that is only put aside).
+/// A `prominent` done is a capsule filled with the tint, and `disabled` leaves it in sight, faint, and dead.
+@derive(Eq)
+pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false }
+
+/// `Dismiss` is Cancel, a tap outside or a pull down.
+@derive(Copy, Eq)
+pub enum SheetTap { Dismiss, Done, More }
+
+/// How far above a row the panel is that asks about it, and how high the tail between them is.
+/// The symbols of a sheet's bar, which iOS draws a size up from the body's.
+priv const BAR_SYMBOL: f32 = 21.0
+priv const APART: f32 = 34.0
+priv const TAIL: f32 = 13.0
+
+/// How dark `shown` of the way to open.
+priv fn Env.shade(e: Env, shown: f32) -> ui.Color { let c = e.of(e.theme.colors.dim); c.with_alpha(c.a * ui.clamp01(shown)) }
+
+/// Darkens the screen and catches taps outside a panel, and the Escape key. VoiceOver gets its own Dismiss button, only `above`
+/// points high, because one that covered the panel would hide the panel's controls from it.
+priv fn dim<Msg: std.Clone>(mut v: ui.View<Msg>, color: ui.Color, above: f32, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(color), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+    v.rect("dim", ui.Box { h: .Fill, style: st })
+    v.on_click(msg.clone())
+    v.decorative()
+    v.key(.Escape, ui.Mods {}, msg.clone())
+    let hit = v.style(unseen())
+    v.button_box("outside", "Dismiss", .Fill, .Fixed(ui.nonneg_f32(above)), hit, move msg)
+}
+
+/// Slides up from the bottom. In a wide window it is a card in the middle, never wider than a phone's. Keep drawing it with `open: false`, so that it can slide away.
+@inline
+pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    footed_sheet(mut v, e, key, open, bar, { t => send(t) }, { mut v => body(mut v) }, { mut _v => () })
+}
+
+/// A `sheet` with `foot` held under the scrolling body, such as a chat's reply box. It has to be part of the
+/// sheet: a layer laid over a sheet hides the sheet from VoiceOver.
+@inline
+pub fn footed_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> ()) {
+    let bare = bar.title == "" && bar.cancel == "" && bar.done == ""
+    barred_sheet(mut v, around, key, open, bar, bare, { t => send(t) }, { mut v, move e, k => sheet_title(mut v, e, bar.title, bar.subtitle, k) }, { mut _v => () }, { mut v => body(mut v) }, { mut v => foot(mut v) }, { mut _v => () })
+}
+
+/// The words in the middle of a sheet's bar, with a second line under them when there is one.
+priv fn sheet_title<Msg>(mut v: ui.View<Msg>, e: Env, words: str, under: str, k: f32) {
+    let st = v.style(ui.Style { font: e.heading_at(e.theme.text.headline * k, ui.FACE_SEMIBOLD, .Center), color: .Some(e.color(.Primary)) })
+    if under == "" { v.text("title", words, st) }
+    else {
+        let small = v.style(ui.Style { font: e.type_at(e.pt(12.0) * k, ui.FACE_SEMIBOLD, .Center), color: .Some(e.color(.Secondary)) })
+        v.col("both", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            v.text("title", words, st)
+            v.text("subtitle", under, small)
+        }
+    }
+}
+
+/// A `footed_sheet` with a view of your own in the middle of its bar, for a title with a second line, a running clock
+/// or a menu. `middle` is centered between the buttons and gets the sheet's `Env` and the scale of its bar, which is a
+/// little under 1 at half height. `bar.title` is still what names the sheet in your code; draw it yourself if wanted.
+///
+/// ```blood
+/// sui.headed_sheet(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", cancel_symbol: "chevron.down", done: "Finish", prominent: true },
+///     { t => .Sheet(t) }, { mut v, move e, _k => sui.icon_button(mut v, e, "more", "More", "ellipsis", .More) },
+///     { mut v => ... }, { mut v => ... })
+/// ```
+@inline
+pub fn headed_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, middle: |mut ui.View<Msg>, move Env, f32| -> (), body: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> ()) {
+    barred_sheet(mut v, around, key, open, bar, false, { t => send(t) }, { mut v, move e, k => middle(mut v, move e, k) }, { mut _v => () }, { mut v => body(mut v) }, { mut v => foot(mut v) }, { mut _v => () })
+}
+
+/// A `footed_sheet` with `head` held over the scrolling body too, such as a search field with its own buttons, and
+/// `over` laid on the end of the body, as `safeAreaInset` lays a bar that the list is seen to go on under.
+/// With no words in `bar` it is the only bar there is.
+@inline
+pub fn layered_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, head: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> (), over: |mut ui.View<Msg>| -> ()) {
+    let bare = bar.title == "" && bar.cancel == "" && bar.done == ""
+    barred_sheet(mut v, around, key, open, bar, bare, { t => send(t) }, { mut v, move e, k => sheet_title(mut v, e, bar.title, bar.subtitle, k) }, { mut v => head(mut v) }, { mut v => body(mut v) }, { mut v => foot(mut v) }, { mut v => over(mut v) })
+}
+
+/// A sheet of any kind. A `bare` one has no bar.
+@inline
+priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, bare: bool, send: |SheetTap| -> Msg, middle: |mut ui.View<Msg>, move Env, f32| -> (), head: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> (), over: |mut ui.View<Msg>| -> ()) {
+    let e = around.tuned(.Sheet)
+    let at = v.slide(key, 0.0)
+    let grown = v.slide("${key}.grown", 0.0)
+    let up = at.x
+    if !open && !(up > 0.004) && !at.held { v.slide_to(at, 0.0, e.theme.motion.sheet); v.slide_set(grown, 0.0); return }
+    let taps = [send(t) for t in [SheetTap.Dismiss, SheetTap.Done, SheetTap.More]]
+    let screen = v.height()
+    // Half of a phone on its side is too little to use.
+    let half = !(bar.detent is .Large) && screen > 420.0
+    let wide = v.width() > 700.0 && screen > 500.0
+    let tall = if wide { std.num.min<f32>(screen - e.look.safe.top - e.look.safe.bottom - 48.0, if half { 620.0 } else { 860.0 }) } else { screen - e.look.safe.top - if bar.stacked { 10.0 } else { e.theme.size.sheet_top } }
+    let part = if half && wide { 1.0 } else if half { ui.clamp01(1.0 - grown.x) } else { 0.0 }
+    let medium = part > 0.02
+    let (gw, gh) = (e.theme.size.grabber_w, e.theme.size.grabber_h)
+    let topped = 5.5 + gh + (if bare { 0.0 } else { e.theme.size.sheet_bar })
+    let full = if wide { tall } else { tall + (screen * 0.516 - tall) * part }
+    // What is in it is known once it was laid out, below the screen's edge.
+    let h = if bar.detent is .Fit { std.num.min<f32>(tall, topped + e.theme.size.sheet_inset + 16.0 + e.look.safe.bottom + v.room_at(v.scope_id().child(key).child("place").child("panel").child("body").child("fit"), ui.Size { w: 0.0, h: full * 0.6 }).h) } else { full }
+    let most = e.theme.size.sheet_max
+    let side: f32 = if wide { (v.width() - most) / 2.0 } else { 8.0 * part }
+    let below: f32 = if wide { (screen - h) / 2.0 } else { side }
+    let away = (1.0 - up) * (h + below)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
+        // Over another sheet the page is dimmed already.
+        dim(mut v, e.shade(if bar.stacked { up * 0.5 } else { up }), screen - h - below, taps[0].clone())
+        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: side, top: ui.nonneg_f32(screen - h - below + away), right: side, bottom: 0.0 } }) { mut v =>
+            let r = e.theme.shape.panel
+            // The lower corners follow the screen's own.
+            let radii: ui.CornerRadii = if wide { ui.CornerRadii.new(r, r, r, r) } else if medium { ui.CornerRadii.new(r, r, if r > 20.0 { 52.0 } else { r }, if r > 20.0 { 52.0 } else { r }) } else { ui.CornerRadii.new(r, r, 0.0, 0.0) }
+            let glassy = medium && e.theme.glass.on && !bar.grouped && !bar.solid
+            let pane = if glassy { e.pane(.Panel, r, 0.0) } else { e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.sheet)) }, r) }
+            let base = ui.Style { overlay: true, blocks_input: true, radii: .Some(radii), transition: .Snap, clip_children: true, pad: ui.Insets.zero(), ..pane }
+            let painter = e.theme.parts.sheet
+            let st = v.style(base)
+            // A sheet that is not as wide as the screen has its bar a little smaller too.
+            let k = 1.0 - 0.04 * part
+            v.col("panel", ui.Box { h: .Fixed(h), style: st }) { mut v =>
+                v.painted(e.told(painter, .Sheet, base, Doing { on: ui.clamp01(up) }))
+                v.describe_dialog()
+                if sheet_pan(mut v, e, at, grown, open, h, tall - screen * 0.516, half && !wide && bar.detent is .Both) { v.answer(taps[0].clone()) }
+                let grab = if e.theme.colors.grabber is .Some(tone) { e.of(tone) } else { e.color(.Primary).with_alpha(if e.look.dark { 0.3 } else { 0.24 }) }
+                v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
+                    // A sheet over a sheet has no grabber, as iOS shows none.
+                    if !bar.stacked { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
+                    v.decorative()
+                }
+                if !bare { v.stack("bar", ui.Box { h: .Fixed(e.theme.size.sheet_bar), pad: ui.Insets { left: 15.0 + e.look.safe.left, top: 5.8, right: 15.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
+                    v.row("middle", ui.Box { h: .Fixed(44.0 * k), align: .Center, justify: .Center }) { mut v => middle(mut v, move e, k) }
+                    v.row("buttons", ui.Box { h: .Fixed(44.0 * k), align: .Center }) { mut v =>
+                        let symbol = if bar.cancel_symbol != "" { bar.cancel_symbol.clone() } else if bar.icons { "xmark" } else { "" }
+                        if bar.cancel != "" && symbol != "" { icon_button_sized(mut v, e, "cancel", bar.cancel, symbol, BAR_SYMBOL, e.color(.Primary), taps[0].clone()) }
+                        else if bar.cancel != "" { bar_button(mut v, e, "cancel", bar.cancel, k, ui.FACE_MEDIUM, taps[0].clone()) }
+                        spacer(mut v)
+                        // What else there is to do, beside the check mark.
+                        if bar.more != "" {
+                            icon_button_sized(mut v, e, "more", bar.more, "ellipsis", BAR_SYMBOL, e.color(.Primary), taps[2].clone())
+                            if bar.done != "" { v.spacer("apart", .Fixed(8.0), .Fixed(1.0)) }
+                        }
+                        let done = e.disabled(bar.disabled)
+                        if bar.done != "" && bar.prominent { prominent_button(mut v, done, "done", bar.done, k, taps[1].clone()) }
+                        else if bar.done != "" && bar.icons { confirm_button(mut v, done, "done", bar.done, taps[1].clone()) }
+                        else if bar.done != "" { bar_button(mut v, done, "done", bar.done, k, ui.FACE_SEMIBOLD, taps[1].clone()) }
+                    }
+                } }
+                v.col("head", ui.Box {}) { mut v => head(mut v) }
+                let under = if bar.floats > 0.0 { bar.floats } else { e.look.safe.bottom }
+                let inner = v.style(ui.Style { pad: ui.Insets { left: 16.0 + e.look.safe.left, top: e.theme.size.sheet_inset, right: 16.0 + e.look.safe.right, bottom: 16.0 + under } })
+                v.stack("main", ui.Box { h: .Fill }) { mut v =>
+                    v.scroll("body", ui.Box { h: .Fill, gap: 8.0, style: inner }) { mut v =>
+                        v.col("fit", ui.Box { gap: 8.0 }) { mut v => body(mut v) }
+                    }
+                    v.col("over", ui.Box { h: .Fill, justify: .End }) { mut v => over(mut v) }
+                }
+                v.col("foot", ui.Box {}) { mut v => foot(mut v) }
+            }
+        }
+    }
+}
+
+/// Follows a pull on the sheet. True when it was pulled away.
+priv fn sheet_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, grown: ui.Slide, open: bool, h: f32, more: f32, grows: bool) -> bool {
+    let drag = v.pan(.Down)
+    if drag is .None && grows && (grown.x < 0.5 || grown.held) { drag = v.pan(.Vertical) }
+    let .Some(ev) = drag else {
+        if !at.held { v.slide_to(at, if open { 1.0 } else { 0.0 }, e.theme.motion.sheet) }
+        return false
+    }
+    // Up makes it taller, down moves it away once it is no taller than it was.
+    let big = if grows { ui.clamp01(grown.x - ev.my / more) } else { 0.0 }
+    let left = if grows { ev.my - (grown.x - big) * more } else { ev.my }
+    let x = at.x - left / h
+    if x > 1.0 { x = 1.0 + (x - 1.0) * 0.4 }
+    v.slide_hold(at, x, 0.0 - ev.vy / h)
+    if grows { v.slide_hold(grown, big, 0.0 - ev.vy / more) }
+    if !(ev.kind is .End | .Cancel) { return false }
+    let away = ev.kind is .End && x - ev.vy / h * 0.2 < 0.55 && ev.vy > -50.0
+    v.slide_to(at, if away { 0.0 } else { 1.0 }, e.theme.motion.sheet)
+    if grows { v.slide_to(grown, if big - ev.vy / more * 0.2 > 0.5 { 1.0 } else { 0.0 }, e.theme.motion.sheet) }
+    away
+}
+
+/// A sheet's check mark: a circle filled with the tint.
+priv fn confirm_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, move msg: Msg) {
+    let side = e.theme.size.icon_button
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        let off = e.is_disabled()
+        let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child("action")) }
+        // One that can't be used is a grey circle: words alone paint no background, so it is drawn under them.
+        if off { shape(mut v, "rest", .Fill, .Fill, e.color(.Tertiary), .Circle, side * 0.5) }
+        let bg = if off { ui.Color.clear() } else { e.color(.Tint) }
+        let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), corners: .Circle, radius: side * 0.5, pad: ui.Insets.zero() })
+        if off { v.text_box("action", words, .Fixed(side), .Fixed(side), st); v.describe(ui.DISABLED, "") } else { v.button_box("action", words, .Fill, .Fill, st, move msg) }
+        v.col("over", ui.Box { h: .Fill, pad: ui.Insets.all(11.0) }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", "checkmark", 24.0, 19.5, ui.FACE_SEMIBOLD, .Color { color: e.color(if off { .Secondary } else { .OnTint }) })
+        }
+        v.zoom(1.0 + 0.08 * p)
+    }
+}
+
+priv fn bar_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, k: f32, face: u8, move msg: Msg) {
+    let off = e.is_disabled()
+    let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child(key)) }
+    let (h, size) = (e.theme.size.icon_button * k, e.theme.text.body * k)
+    let base = e.ringed(floating(e, p, e.theme.glass.swell, e.theme.shape.bar, centered(16.0, h, size * e.theme.text.scale), e.type_at(size, face, .Center)))
+    // One that can't be used keeps its glass and greys its words, as a toolbar's does.
+    let look = ui.Style { color: .Some(e.color(if off { .Tertiary } else { .Primary })), ..base }
+    if off { unavailable(mut v, key, words, look, h) } else { v.button_box(key, words, .Hug, .Fixed(h), v.style(look), move msg) }
+}
+
+/// A button that says its words and that it can't be used. Words draw no ground of their own, so it lies under them.
+priv fn unavailable<Msg>(mut v: ui.View<Msg>, key: str, words: str, look: ui.Style, h: f32) {
+    let ink = v.style(ui.Style { font: look.font, color: look.color, pad: ui.Insets.zero() })
+    v.row("$key.off", ui.Box { w: .Hug, h: .Fixed(h), style: v.style(look) }) { mut v =>
+        v.text(key, words, ink)
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+/// A sheet's confirm in words, on a capsule filled with the tint.
+priv fn prominent_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, k: f32, move msg: Msg) {
+    let off = e.is_disabled()
+    let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child(key)) }
+    let (h, size) = (e.theme.size.icon_button * k, e.theme.text.body * k)
+    let bg = e.color(.Tint)
+    let look = ui.Style { opacity: e.faint(), color: .Some(e.color(.OnTint)), font: e.type_at(size, ui.FACE_MEDIUM, .Center), pad: centered(18.0, h, size * e.theme.text.scale), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), corners: .Capsule, radius: h * 0.5 }
+    if off { unavailable(mut v, key, words, look, h) }
+    else {
+        v.button_box(key, words, .Hug, .Fixed(h), v.style(look), move msg)
+        v.zoom(1.0 + 0.06 * p)
+    }
+}
+
+/// One choice in an alert, dialog or menu. The rest shows in menus only: `symbol`; `divider`, a line above it;
+/// `header`, the small title of a part of the menu that starts with this choice; and `tick`, which makes it a
+/// `Toggle`, ticked when `.Some(true)`.
+@derive(Eq)
+pub struct Action { pub words: str, pub role: Role = .Normal, pub symbol: str = "", pub divider: bool = false, pub header: str = "", pub tick: Option<bool> = .None }
+
+priv fn action_ink(role: Role) -> Ink { if role is .Destructive { .Red } else { .Primary } }
+
+/// `open: false` leaves a picture of the button, for a panel that is leaving.
+priv fn choice_button<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, open: bool, a: Action, move msg: Msg) {
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        let p = e.touch(mut v, v.scope_id().child("choice"), false)
+        let bg = ui.Color.over_srgb(e.of(e.theme.colors.panel_fill), e.color(.Primary), e.theme.state.press_tint * p)
+        let (h, size) = (e.pt(e.theme.size.action_h), e.pt(e.theme.text.body))
+        let st = v.style(e.ringed(e.outlined(ui.Style {
+            font: e.type_at(size, ui.FACE_MEDIUM, .Center), color: .Some(e.color(action_ink(a.role))), pad: centered(12.0, h, size * e.theme.text.scale)
+            bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg)
+        }, e.theme.shape.control)))
+        if open { v.button_box("choice", a.words, .Fill, .Fixed(h), st, move msg) }
+        else {
+            // On its way out it looks the same and does nothing.
+            let _ = move msg
+            let back = v.style(e.outlined(ui.Style { bg: .Some(bg), pad: ui.Insets.zero() }, e.theme.shape.control))
+            v.stack("gone", ui.Box { h: .Fixed(h), style: back }) { mut v => v.text_box("words", a.words, .Fill, .Fixed(h), st) }
+        }
+        v.zoom(1.0 - e.theme.state.choice_shrink * p)
+    }
+}
+
+/// `p` is how much of the panel there is. `tail` is where it has a point, as in `ui.GlassRim`.
+priv fn panel_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32, tail: f32) -> ui.StyleId { round_style(mut v, e, pad, p, tail, e.theme.shape.panel) }
+priv fn round_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32, tail: f32, r: f32) -> ui.StyleId {
+    let pane = e.pane(.Panel, r, 0.0)
+    if pane.glass_rim is .Some(rim) { pane.glass_rim = .Some(ui.GlassRim { tail, ..rim }) }
+    let base = ui.Style { overlay: true, blocks_input: true, pad, clip_children: true, opacity: ui.clamp01(p), transition: .Snap, ..pane }
+    v.style(base)
+}
+
+/// Has the theme's painter draw the panel that is open, if it has one.
+priv fn painted_panel<Msg>(mut v: ui.View<Msg>, e: Env, p: f32) {
+    let n = e.theme.parts.panel
+    if n == 0u32 { return }
+    v.painted(e.told(n, .Panel, e.pane(.Panel, e.theme.shape.panel, 0.0), Doing { on: ui.clamp01(p) }))
+}
+
+/// A full-screen layer for a panel. Once the panel is on its way out, touches go through it.
+priv fn layer_style<Msg>(mut v: ui.View<Msg>, open: bool, shade: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(shade), transition: .Snap, pad: ui.Insets.zero() })
+}
+
+/// A question in the middle of the screen. Two actions sit side by side when their words fit, more are stacked, and a
+/// stack ends with Cancel. `send` gets the index.
+/// Keep drawing it with `open: false`, so that it can leave.
+pub fn alert<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg) {
+    let e = around.tuned(.Alert)
+    let p = presence(mut v, key, open, e.theme.motion.alert)
+    if !open && !(p > 0.01) { return }
+    let layer = layer_style(mut v, open, e.shade(p))
+    v.col(key, ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom }, style: layer }) { mut v =>
+        if open { for i in 0..actions.len() { if actions[i].role is .Cancel { v.key(.Escape, ui.Mods {}, send(i)) } } }
+        v.row("middle", ui.Box { justify: .Center }) { mut v =>
+            let st = panel_style(mut v, e, ui.Insets { left: 16.0, top: 22.0, right: 16.0, bottom: 16.0 }, p, 0.0)
+            v.col("panel", ui.Box { w: .Fixed(e.theme.size.alert_w), gap: 20.0, style: st }) { mut v =>
+                // It settles onto the screen, and fades away in its place.
+                if open { v.zoom(1.22 - 0.22 * p) }
+                v.describe_dialog()
+                painted_panel(mut v, e, p)
+                v.col("words", ui.Box { gap: 7.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    let heading = e.type_of(e.theme.text.alert_design ?? e.theme.text.headings, e.pt(e.theme.text.headline), ui.FACE_SEMIBOLD, .Left)
+                    v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: heading, color: .Some(e.color(.Primary)) }))
+                    if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(if e.theme.glass.on { e.of(e.theme.colors.panel_words) } else { e.color(.Secondary) }) })) }
+                }
+                let room = (e.theme.size.alert_w - 40.0) * 0.5 - 24.0
+                let face = e.type_at(e.pt(e.theme.text.body), ui.FACE_MEDIUM, .Center)
+                if actions.len() == 2 && v.measure_text(actions[0].words, face) <= room && v.measure_text(actions[1].words, face) <= room {
+                    let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+                    v.grid("actions", ui.Box { gap: 8.0 }, cols) { mut v => for i in 0..2u64 { choice_button(mut v, e, i, open, actions[i], send(i)) } }
+                } else {
+                    v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
+                        for last in [false, true] { for i in 0..actions.len() { if (actions[i].role is .Cancel) == last { choice_button(mut v, e, i, open, actions[i], send(i)) } } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn between(x: f32, low: f32, high: f32) -> f32 { std.num.max<f32>(low, std.num.min<f32>(x, high)) }
+
+/// Where a panel `w` by `h` goes that points at `from`: its left and top edge, and its tail. It is centred above the
+/// control when there is room, or below with `under`.
+priv fn pointing(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size, under: bool) -> (f32, f32, f32) {
+    let mid = from.x + from.w * 0.5
+    let left = between(mid - w * 0.5, 12.0, screen.w - w - 12.0)
+    let at = between((mid - left) / w, 0.17, 0.83)
+    // A row is much higher than the words in it.
+    let row = from.h > 44.0
+    let over = from.y - h - (if row { APART } else { TAIL + 4.0 })
+    let below = from.y + from.h + (if row { 1.0 } else { TAIL + 4.0 })
+    let has_over = over >= e.look.safe.top - 6.0
+    let has_under = below + h < screen.h - e.look.safe.bottom - 8.0
+    if has_under && (under || !has_over) { (left, below, 0.0 - at) } else if has_over { (left, over, at) } else { (left, between(over, e.look.safe.top + 4.0, screen.h), 0.0) }
+}
+
+/// Where a held row's menu goes: centered on the row, below it where there is room and above it where there is not.
+priv fn over_row(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
+    let below = from.y + from.h + 16.0
+    let fits = below + h < screen.h - e.look.safe.bottom - 8.0
+    (between(from.x + (from.w - w) * 0.5, 12.0, screen.w - w - 12.0), if fits { below } else { std.num.max<f32>(from.y - h - 16.0, e.look.safe.top + 4.0) })
+}
+
+/// Dims everything but `hole`, whose corners have `radius`: a very wide border around it.
+priv fn all_but<Msg>(mut v: ui.View<Msg>, hole: ui.Rect, radius: f32, color: ui.Color) {
+    let wide: f32 = 1200.0
+    let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: wide, border: .Some(color), corners: .Rounded, radius: radius + wide, transition: .Snap, pad: ui.Insets.zero() })
+    v.col("lifted", ui.Box { h: .Hug }) { mut v =>
+        v.shift(hole.x - wide, hole.y - wide)
+        v.rect("ring", ui.Box { w: .Fixed(hole.w + 2.0 * wide), h: .Fixed(hole.h + 2.0 * wide), style: ring })
+        v.decorative()
+    }
+}
+
+/// Where a menu goes: over the value of a row, from a button that was tapped, over one that was held, or beside a
+/// row that stays in sight.
+priv enum Place { Over, From, On, Beside }
+
+/// Where a menu `w` by `h` goes that opens from a button: its top on the button's, flush with the button's outer side.
+priv fn from_button(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
+    let x = if from.x + from.w * 0.5 > screen.w * 0.5 { from.x + from.w - w } else { from.x }
+    let fits = from.y + h < screen.h - e.look.safe.bottom - 8.0
+    (between(x, 12.0, screen.w - w - 12.0), std.num.max<f32>(if fits { from.y } else { from.y + from.h - h }, e.look.safe.top + 4.0))
+}
+
+/// Where a menu `w` by `h` goes over a button that was held: flush with the button's outer side, a little above its top,
+/// so that the first line lies on the button. Near the bottom of the screen it goes up from below the button instead.
+priv fn upon(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
+    let x = if from.x + from.w * 0.5 > screen.w * 0.5 { from.x + from.w - w } else { from.x }
+    let fits = from.y - 16.0 + h < screen.h - e.look.safe.bottom - 8.0
+    (between(x, 12.0, screen.w - w - 12.0), std.num.max<f32>(if fits { from.y - 16.0 } else { from.y + from.h + 16.0 - h }, e.look.safe.top + 4.0))
+}
+
+/// Where a menu `w` by `h` goes, which covers the control it comes from: its first line lies on the control's own.
+priv fn covering(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
+    // The words of a row begin a little to the right.
+    // It opens towards the middle of the screen, and stays centred on a control that sits there.
+    let mid = from.x + from.w * 0.5
+    let x = if from.w > w { from.x + e.theme.space.inset } else if std.f32.abs(mid - screen.w * 0.5) < 4.0 { mid - w * 0.5 } else if mid > screen.w * 0.5 { from.x + from.w - w } else { from.x }
+    let line = from.y + from.h * 0.5
+    let fits = line - 10.0 + h < screen.h - e.look.safe.bottom - 8.0
+    (between(x, 12.0, screen.w - w - 12.0), if fits { std.num.max<f32>(line - 10.0, e.look.safe.top + 4.0) } else { std.num.max<f32>(line + 16.0 - h, e.look.safe.top + 4.0) })
+}
+
+/// Choices in a panel next to `from`, which is usually the `System.pressed` you saved when it opened.
+/// `.None` hides it. `send` gets the index, or `.None` for a tap outside.
+pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, title: str, actions: [Action], send: |Option<u64>| -> Msg) {
+    let e = around.tuned(.Dialog)
+    let near = kept(mut v, key, from)
+    let open = from is .Some(_)
+    let p = presence(mut v, key, open, e.theme.motion.point)
+    if !open && !(p > 0.01) { return }
+    let screen = ui.Size { w: v.width(), h: v.height() }
+    let n = actions.len().to_f32()
+    let tall = (if title == "" { 24.0 } else { 44.0 + e.pt(20.3) }) + n * (e.pt(e.theme.size.action_h) + 8.0)
+    let wide = e.theme.size.dialog_w
+    let (left, top, tail) = pointing(e, near, wide, tall, screen, false)
+    let layer = layer_style(mut v, open, ui.Color.clear())
+    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
+        if open { dim(mut v, ui.Color.clear(), top - 4.0, send(.None)) }
+        v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = panel_style(mut v, e, ui.Insets.all(16.0), p * 1.4, tail)
+            v.col("panel", ui.Box { w: .Fixed(wide), gap: 8.0, style: st }) { mut v =>
+                grow_from_tail(mut v, p, tail, tall)
+                v.describe_dialog()
+                painted_panel(mut v, e, p * 1.4)
+                if title != "" {
+                    let words = v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.body), ui.FACE_REGULAR, .Center), color: .Some(e.color(.Primary)), pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 } })
+                    v.text_box("title", title, .Fill, .Hug, words)
+                }
+                for i in 0..actions.len() { choice_button(mut v, e, i, open, actions[i], send(.Some(i))) }
+            }
+        }
+    }
+}
+
+/// Which of the rows in `area` a finger is on that slides over them, and the one it let go on. The finger may belong to
+/// what opened the menu; lifting it where it rested chooses nothing, though the menu opened under it. `ends` is how far
+/// down each row ends.
+priv fn slid_down<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> (Option<u64>, Option<u64>) {
+    let hot = v.slide("hot", -1.0)
+    let mine = v.pan(.Vertical)
+    let is_at: Option<u64> = if hot.x < 0.0 { .None } else { .Some(hot.x.to_u64()) }
+    let Option.Some(ev) = (if mine is .Some(_) { mine } else { v.finger() }) else { return (is_at, .None) }
+    let far = v.slide("far", 0.0)
+    let slid = mine is .Some(_) || far.x > 0.5 || ev.dx * ev.dx + ev.dy * ev.dy > 100.0
+    let on: f32 = -1.0
+    if slid && area.contains(ev.x, ev.y) && ends.len() > 0 {
+        on = 0.0
+        for i in 0..ends.len() - 1 { if ev.y - area.y >= ends[i] { on = (i + 1).to_f32() } }
+    }
+    if ev.kind is .End | .Cancel {
+        v.slide_set(hot, -1.0)
+        v.slide_set(far, 0.0)
+        return (.None, if ev.kind is .End && on >= 0.0 { .Some(on.to_u64()) } else { .None })
+    }
+    if slid { v.slide_set(far, 1.0) }
+    if on != hot.x && on >= 0.0 { v.feel(.Tick) }
+    v.slide_set(hot, on)
+    (if on < 0.0 { .None } else { .Some(on.to_u64()) }, .None)
+}
+
+/// A menu over `from`. `checked` puts a checkmark on one choice, for `picker_menu`.
+/// `.None` for `from` hides it. `send` gets the index, or `.None` for a tap outside. A finger can also slide over the
+/// choices and let go on one, even the finger whose holding opened the menu.
+pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, send: |Option<u64>| -> Msg) {
+    choices(mut v, e, key, from, actions, checked, .Over) { i => send(i) }
+}
+
+/// The same for a button that was held, a `context_menu` smaller than the menu: the menu opens on the button, its top
+/// just above it, as iOS does. `from` is what the button draws.
+pub fn menu_on<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
+    choices(mut v, e, key, from, actions, .None, .On) { i => send(i) }
+}
+
+/// SwiftUI's `Menu`: the choices open from the button that was tapped, `from`, over it. Keep it open after a
+/// choice to tick several.
+pub fn button_menu<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
+    choices(mut v, e, key, from, actions, .None, .From) { i => send(i) }
+}
+
+/// The same next to `from`, for a `context_menu`, whose row stays in sight.
+pub fn menu_beside<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
+    choices(mut v, e, key, from, actions, .None, .Beside) { i => send(i) }
+}
+
+priv fn choices<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, place: Place, send: |Option<u64>| -> Msg) {
+    let cover = !(place is .Beside)
+    let e = around.tuned(.Menu)
+    let near = kept(mut v, key, from)
+    // The row of a `picker_menu` has its choice at the end, and the menu goes over that.
+    if checked is .Some(_) && near.w > 250.0 { near = ui.Rect { x: near.x + near.w - e.theme.space.inset - 90.0, w: 90.0, ..near } }
+    let open = from is .Some(_)
+    let p = presence(mut v, key, open, e.theme.motion.droplet)
+    let shown = presence(mut v, "${key}.shown", open, e.theme.motion.appear)
+    if !open && !(shown > 0.01) { return }
+    let screen = ui.Size { w: v.width(), h: v.height() }
+    let row_h = e.pt(e.theme.size.menu_row)
+    let wide = e.theme.size.menu_w
+    let gap: f32 = 21.3
+    let title_h = e.pt(30.0)
+    let all: f32 = 0.0
+    let icons = false
+    // A menu with a `Toggle` keeps a column for ticks before everything.
+    let ticks = false
+    let heading: f32 = 28.4
+    let ends: Vec<f32> = []
+    for a in actions {
+        if a.symbol != "" { icons = true }
+        if a.tick is .Some(_) { ticks = true }
+    }
+    for i in 0..actions.len() {
+        if actions[i].divider && i > 0 { all += gap }
+        if actions[i].header != "" { all += if ticks { heading } else { title_h } }
+        all += row_h
+        ends.push(all)
+    }
+    let tall = all + 20.8
+    let (left, top) = match place {
+        .Over => covering(e, near, wide, tall, screen),
+        .On => upon(e, near, wide, tall, screen),
+        .From => from_button(e, near, wide, tall, screen),
+        .Beside => over_row(e, near, wide, tall, screen),
+    }
+    let layer = layer_style(mut v, open, ui.Color.clear())
+    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
+        if !cover && near.h > 0.0 { all_but(mut v, near, std.num.min<f32>(e.theme.shape.card, near.h * 0.5), e.shade(shown)) }
+        if open { dim(mut v, ui.Color.clear(), top - 4.0, send(.None)) }
+        let (hot, picked) = if open { slid_down(mut v, ui.Rect { x: left, y: top + 10.4, w: wide, h: all }, ends) } else { (Option<u64>.None, Option<u64>.None) }
+        if picked is .Some(i) { v.answer(send(.Some(i))) }
+        let full = ui.Rect { x: left, y: top, w: wide, h: tall }
+        let (now, r) = if cover { droplet(e, p, near, full) } else { (full, e.theme.shape.panel) }
+        v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left: now.x, top: now.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = round_style(mut v, e, ui.Insets.zero(), shown, 0.0, r)
+            v.stack("panel", ui.Box { w: .Fixed(now.w), h: .Fixed(now.h), style: st }) { mut v =>
+                v.describe_dialog()
+                painted_panel(mut v, e, shown)
+                if !cover { grow_from(mut v, 0.25 + 0.75 * p, near, left, top, wide, tall) }
+                let words = v.style(ui.Style { opacity: if cover { ui.clamp01(p * 1.7 - 0.55) } else { 1.0 }, transition: .Snap, pad: ui.Insets.xy(0.0, 10.4) })
+                v.col("rows", ui.Box { w: .Fixed(wide), h: .Fixed(tall), style: words }) { mut v =>
+                v.shift((now.w - wide) * 0.5, (now.h - tall) * 0.5)
+                if cover { v.zoom(0.6 + 0.4 * p) }
+                for i in 0..actions.len() {
+                    let on = (checked is .Some(c) && c == i) || (actions[i].tick is .Some(t) && t)
+                    let ink = e.color(action_ink(actions[i].role))
+                    let line = if actions[i].divider && i > 0 { gap } else { 0.0 }
+                    let above = line + if actions[i].header == "" { 0.0 } else if ticks { heading } else { title_h }
+                    v.stack_ix(i, ui.Box { h: .Fixed(row_h + above) }) { mut v =>
+                        if line > 0.0 {
+                            v.col("divider", ui.Box { pad: ui.Insets { left: 24.0, top: (line - 1.0) * 0.5, right: 24.0, bottom: 0.0 } }) { mut v => shape(mut v, "ink", .Fill, .Fixed(1.0), e.of(e.theme.colors.panel_fill), .Sharp, 0.0) }
+                        }
+                        if actions[i].header != "" {
+                            v.col("header", ui.Box { pad: ui.Insets { left: if ticks { 43.5 } else { 28.0 }, top: line + (if ticks { 1.5 } else { e.pt(6.0) }), right: 20.0, bottom: 0.0 } }) { mut v =>
+                                // Beside a column of ticks, a menu's heading is lighter than a page's second line.
+                                let ink = if ticks { e.of(Tone { light: 0x86868a, dark: 0x98989f }) } else { e.color(.Secondary) }
+                                v.text("words", actions[i].header, v.style(ui.Style { font: e.font(.Footnote), color: .Some(ink), pad: ui.Insets.zero() }))
+                            }
+                        }
+                        v.col("part", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v => v.stack("row", ui.Box { h: .Fill }) { mut v =>
+                            let fill = e.of(e.theme.colors.panel_fill)
+                            let lit = e.touch(mut v, v.scope_id().child("action"), hot is .Some(h) && h == i)
+                            v.row("back", ui.Box { h: .Fill, pad: ui.Insets.xy(10.4, 0.0) }) { mut v => shape(mut v, "lit", .Fill, .Fill, fill.with_alpha(fill.a * lit), e.corners(e.theme.shape.control), e.theme.shape.control) }
+                            if open {
+                                v.button_box("action", actions[i].words, .Fill, .Fill, v.style(unseen()), send(.Some(i)))
+                                if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") } else if actions[i].tick is .Some(_) { v.describe(ui.SELECTABLE, "") }
+                            }
+                            let toggle = actions[i].tick is .Some(_)
+                            v.row("over", ui.Box { h: .Fill, align: .Center, gap: 8.4, pad: ui.Insets { left: if toggle { 20.0 } else if icons { 24.0 } else if checked is .Some(_) { 17.0 } else { 28.0 }, top: 0.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+                                v.decorative()
+                                if ticks && !toggle { v.spacer("column", .Fixed(7.0), .Fixed(1.0)) }
+                                let symbol = if on && icons && !toggle { "checkmark" } else { actions[i].symbol.clone() }
+                                if toggle {
+                                    if on { v.system_symbol("check", "checkmark", e.pt(15.0), e.pt(12.0), ui.FACE_SEMIBOLD, .Color { color: ink }) } else { v.spacer("check", .Fixed(e.pt(15.0)), .Fixed(1.0)) }
+                                } else if checked is .Some(_) && !icons {
+                                    if on { v.system_symbol("check", "checkmark", e.pt(18.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: ink }) } else { v.spacer("check", .Fixed(e.pt(18.0)), .Fixed(1.0)) }
+                                } else if symbol != "" { v.system_symbol("icon", symbol, e.pt(32.0), e.pt(17.0), ui.FACE_REGULAR, .Color { color: ink }) }
+                                else if icons { v.spacer("icon", .Fixed(e.pt(32.0)), .Fixed(1.0)) }
+                                let words = v.style(ui.Style { font: e.font(.Body), color: .Some(ink) })
+                                v.text("label", actions[i].words, words)
+                            }
+                        } }
+                    }
+                }
+                }
+            }
+        }
+    }
+}

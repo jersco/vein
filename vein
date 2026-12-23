@@ -1,0 +1,59 @@
+#!/bin/sh
+# Starts `vein`, the tool in cli/. The first time, this downloads the Blood compiler, checks it, and compiles the tool.
+set -eu
+here=$0
+while [ -L "$here" ]; do to=$(readlink "$here"); case $to in /*) here=$to ;; *) here=$(dirname "$here")/$to ;; esac; done
+VEIN_HOME=$(cd "$(dirname "$here")" && pwd -P)
+export VEIN_HOME
+version=0.0.19
+case $(uname -sm) in
+  "Darwin arm64") system=macos-arm64 sha=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 ;;
+  # For Android and web apps. Apple's need a Mac.
+  "Linux x86_64") system=linux-x86_64 sha=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 ;;
+  *) echo "vein runs on a Mac with an Apple chip, and on Linux with an x86_64 one for Android and web apps." >&2; exit 1 ;;
+esac
+blood=$VEIN_HOME/.toolchain/blood-$version
+tool=$VEIN_HOME/.toolchain/bin/vein
+
+if [ ! -x "$blood/blood" ]; then
+  echo "Downloading the Blood $version compiler (about 120 MB)..." >&2
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$tmp/blood.tgz" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz"
+  echo "$sha  $tmp/blood.tgz" | { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; } >/dev/null
+  mkdir -p "$tmp/blood" "$VEIN_HOME/.toolchain"
+  tar xzf "$tmp/blood.tgz" -C "$tmp/blood"
+  mv "$tmp/blood" "$blood"
+fi
+
+stale() { [ ! -x "$tool" ] || [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ]; }
+if stale; then
+  mkdir -p "$VEIN_HOME/.toolchain/bin"
+  # Several commands can start at once. One compiles and the others wait for it.
+  lock=$tool.lock
+  until mkdir "$lock" 2>/dev/null; do
+    holder=$(cat "$lock/pid" 2>/dev/null || true)
+    # Whoever held it was stopped halfway.
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$lock"; continue; fi
+    sleep 0.2
+  done
+  echo $$ >"$lock/pid"
+  trap 'rm -rf "$lock"' EXIT
+  trap 'exit 130' INT TERM HUP
+fi
+if stale; then
+  echo "Compiling vein..." >&2
+  # Android's own compiler does for Linux too, where there is no other.
+  if [ "$system" = linux-x86_64 ] && ! command -v clang >/dev/null && [ -z "${BLOOD_CC:-}" ]; then
+    for c in "$VEIN_HOME"/.toolchain/android/sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/clang "${ANDROID_HOME:-/none}"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/clang; do [ -x "$c" ] && export BLOOD_CC="$c"; done
+  fi
+  # Xcode's settings, when it runs this, would confuse Blood's compiler.
+  (cd "$VEIN_HOME/cli" && env -u SDKROOT -u LIBRARY_PATH -u CPATH BLOOD_CACHE_DIR="$VEIN_HOME/.toolchain/cache" \
+    "$blood/blood" build vein.main -o "$tool.new" >"$tool.log" 2>&1) || { cat "$tool.log" >&2; exit 1; }
+  mv "$tool.new" "$tool"
+fi
+# `exec` below would skip the trap.
+[ -z "${lock:-}" ] || { rm -rf "$lock"; trap - EXIT INT TERM HUP; }
+
+# `vein dev` watches every file of the app, more than a shell allows a program to open.
+ulimit -n 10240 2>/dev/null || true
+exec "$tool" "$@"

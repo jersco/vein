@@ -1,0 +1,18 @@
+// What Swift modules see of the Objective-C side.
+#import <UIKit/UIKit.h>
+#import "BloodViewController.h"
+
+// The link that started the app, or nil.
+extern NSURL *_Nullable BloodLaunchURL;
+// Gives a view an answer. False if it cannot take one now: it is off screen or in the middle of a frame.
+bool blood_native_deliver(uint64_t host, uint64_t id, const uint8_t *packet, size_t size);
+// The view Blood draws in, or nil. It covers the native views, which it leaves holes for.
+UIView *_Nullable blood_native_surface(void);
+// Scrolls what is under a point, as a finger moving by `dy` would.
+void blood_native_scroll(CGPoint at, CGFloat dy);
+// Puts a picture in a slot that Blood draws from. `pixels` is sRGB RGBA with straight alpha. Null empties the slot.
+bool blood_native_picture(uint64_t host, uint32_t slot, uint32_t width, uint32_t height, const uint8_t *_Nullable pixels);
+// Puts the next frame of a moving picture in a slot, without copying it: one 8-bit BGRA plane in an IOSurface.
+bool blood_native_frame(uint64_t host, uint32_t slot, CVPixelBufferRef frame);
+// Tells Blood the picture is there, or with 0 by 0 that it cannot be loaded. False like `blood_native_deliver`.
+bool blood_native_pictured(uint64_t host, uint32_t slot, int32_t width, int32_t height);

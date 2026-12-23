@@ -1,0 +1,69 @@
+/// The camera inside a screen: a live picture, photos, and QR and bar codes. It asks for permission when it appears.
+///
+/// `live` is a picture that Blood draws, so it goes wherever a picture goes: clipped to any shape, zoomed, faded, dragged,
+/// on a spring, under glass. `preview` is Apple's own view behind the page. `photos.take` opens iOS's camera app instead.
+namespace camera
+
+@derive(Copy, Eq)
+pub struct Spec {
+    pub front: bool = false
+    pub torch: bool = false
+    /// Looks for QR and bar codes.
+    pub codes: bool = false
+    /// Add 1 to take a photo.
+    pub shots: i64 = 0
+}
+
+pub enum Event {
+    /// What a code says. The same code is told once until another is seen.
+    Code(str)
+    /// A path for `files` and `sui.picture`.
+    Photo(str)
+    Failed(native.Error)
+}
+
+@derive(Copy)
+pub struct Live {
+    pub front: bool = false
+    pub torch: bool = false
+    /// Looks for QR and bar codes.
+    pub codes: bool = false
+    pub fit: ui.Fit = .Fill
+}
+
+/// The camera, `size` points large. Put it in a container and do with that what you like. Showing it in several places at
+/// once costs no more than once. The front camera is a mirror. In the simulator it is a moving test picture.
+///
+/// ```blood
+/// v.stack("me", ui.Box { w: .Fixed(size), h: .Fixed(size), style: round }) { mut v =>
+///     v.shift(at.x, at.y)
+///     camera.live(mut v, "camera", ui.Size { w: size, h: size }, camera.Live { front: true })
+/// }
+/// ```
+pub fn live<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, spec: Live) {
+    let source = "live:camera?${if spec.front { "front," } else { "" }}${if spec.torch { "torch," } else { "" }}${if spec.codes { "codes" } else { "" }}"
+    v.picture(key, size, source, spec.fit)
+}
+
+/// Takes a photo with the live camera on screen. It arrives in `heard`.
+pub fn shoot<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.call(mut c, "camera.shoot", native.Args.new()) }
+
+/// What the live camera tells. Call it from `App.heard`.
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "camera" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    said(mut r)
+}
+
+@inline
+pub fn preview<Msg>(mut v: ui.View<Msg>, key: str, spec: Spec, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |Event| -> Option<Msg>) {
+    let a = native.Args.new().flag(spec.front).flag(spec.torch).flag(spec.codes).int(spec.shots)
+    native.view(mut v, key, "camera.preview", move a, w, h, radius) { mut r => if said(mut r) is .Some(e) { send(e) } else { .None } }
+}
+
+pub fn said(mut r: native.Reply) -> Option<Event> {
+    if r.event == "code" { return .Some(.Code(r.text())) }
+    if r.event == "photo" { return .Some(.Photo(r.text())) }
+    if r.event == "problem" { return .Some(.Failed(native.Error { code: r.text(), words: r.text() })) }
+    .None
+}

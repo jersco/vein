@@ -1,0 +1,133 @@
+/// What `vein` does to text. Everything that starts other programs is tried by hand.
+namespace vein.cli_tests
+
+const PACK: str = "/// Notes. deps: [none]\nPackage {\n    name: \"notes\"\n    deps: [Dep { name: \"ui\", allow_ffi: true }, Dep { name: \"sui\", allow_ffi: true }]\n}\n"
+
+fn deps(blood: str) -> str { std.text.join(vein.read_pack(blood, "").deps, " ") }
+
+test "a module goes into package.blood and out again" {
+    let more = vein.with_dep(PACK, "health") ?? ""
+    assert vein.read_pack(more, "").name == "notes" && deps(more) == "ui sui health"
+    let most = vein.with_dep(more, "camera") ?? ""
+    assert deps(most) == "ui sui health camera"
+    assert deps(vein.without_dep(most, "health") ?? "") == "ui sui camera"
+    assert deps(vein.without_dep(most, "ui") ?? "") == "sui health camera"
+    assert deps(vein.without_dep(vein.without_dep(PACK, "ui") ?? "", "sui") ?? "") == ""
+    assert vein.without_dep(PACK, "health") is .None && vein.with_dep("Package { name: \"x\" }", "ui") is .None
+}
+
+test "a starter gets another name, and its fields keep theirs" {
+    let old = "namespace tasks\nnamespace tasks.app_tests\nlet a = tasks.App {}\ns.tasks.len()\nmy_tasks.x\ntasks: 1\nname: \"tasks\""
+    assert vein.renamed(old, "tasks", "notes") == "namespace notes\nnamespace notes.app_tests\nlet a = notes.App {}\ns.tasks.len()\nmy_tasks.x\ntasks: 1\nname: \"notes\""
+}
+
+test "names Blood would not take are refused, with one it would" {
+    assert vein.wrong_name("notes") == "" && vein.wrong_name("my_notes2") == ""
+    assert vein.wrong_name("My-Notes").ends_with("Try: my_notes") && vein.wrong_name("2do").ends_with("Try: do") && vein.wrong_name("") != "" && vein.wrong_name("notes!").ends_with("Try: notes")
+    assert vein.titled("my_notes") == "My Notes"
+}
+
+test "what someone types is read, and mistakes are said" {
+    let q = vein.ask(["notes", "--device", "My Phone", "--json=a=b", "--register"], ["--register"], ["--device", "--json"])?
+    assert q.words.len() == 1 && q.words[0] == "notes" && q.value("--device") == "My Phone" && q.value("--json") == "a=b" && q.flag("--register") && !q.flag("--lan")
+    assert (try vein.ask(["--nope"], [], [])).ok() is .None && (try vein.ask(["--device"], [], ["--device"])).ok() is .None
+}
+
+test "app.json becomes what Apple reads" {
+    let d = vein.parse("{\"a\": \"x & y\", \"b\": [1, true], \"c\": {}}", "it")?
+    assert d.json() == "{\"a\":\"x & y\",\"b\":[1,true],\"c\":{}}" && d.word("a", "") == "x & y"
+    let plist = d.plist()
+    assert plist.contains("<string>x &amp; y</string>") && plist.contains("<integer>1</integer>") && plist.contains("<true/>")
+    assert (try vein.parse("{", "it")).ok() is .None
+}
+
+test "base64 and numbers for the table" {
+    assert vein.base64(std.bytes.of_str("Man")) == "TWFu" && vein.base64(std.bytes.of_str("Ma")) == "TWE=" && vein.base64(std.bytes.of_str("M")) == "TQ==" && vein.base64([]) == ""
+    assert vein.tenths(8.34, 5) == "  8.3" && vein.tenths(0.96, 0) == "1.0"
+}
+
+test "the repair bytes of the example in the QR standard" {
+    let data: Vec<u64> = [16, 32, 12, 86, 97, 128, 236, 17, 236, 17, 236, 17, 236, 17, 236, 17]
+    let want: Vec<u64> = [165, 36, 212, 193, 237, 54, 199, 135, 44, 85]
+    assert vein.repair(data, 10) == want
+}
+
+test "a QR code is as big as its words need" {
+    let short = vein.qr("http://10.0.0.2:8400/") ?? []
+    assert short.len() == 25 && short[0].len() == 25 && short[0][0] && !short[7][7]
+    assert vein.qr(std.text.repeat("x", 107)) is .None && (vein.qr(std.text.repeat("x", 106)) ?? []).len() == 37
+}
+
+test "an SVG file becomes what to fill and what to stroke" {
+    let stroked = vein.svg_shape("<?xml version=\"1.0\"?><!-- a --><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><title>x</title><path d=\"m4 4 3 3\"/><line x1=\"1\" y1=\"2\" x2=\"3\" y2=\"4\"/></svg>", "it")?
+    assert stroked.view == "0,0,24,24" && stroked.fill == "" && stroked.width == "2"
+    // A small m after another path would start where that one ended.
+    assert stroked.line == "M4 4l3 3M1 2L3 4"
+    let filled = vein.svg_shape("<svg width=\"16\" height=\"16\"><g fill-rule=\"evenodd\"><rect x=\"1\" y=\"1\" width=\"4\" height=\"4\"/></g><polygon points=\"0,0 4,0 2,3\" style=\"fill: none; stroke: #000\"/></svg>", "it")?
+    assert filled.view == "0,0,16,16" && filled.evenodd && filled.fill.starts_with("M1 1H5V5H1Z") && filled.line == "M0 0L4 0 2 3Z"
+    assert filled.json().starts_with("{\"view\":[0,0,16,16],\"fill\":")
+    assert (try vein.svg_shape("<svg viewBox=\"0 0 1 1\"><g transform=\"scale(2)\"><path d=\"M0 0\"/></g></svg>", "it")).ok() is .None
+    assert (try vein.svg_shape("<svg viewBox=\"0 0 1 1\"></svg>", "it")).ok() is .None
+}
+
+test "icon names in code are found, with those that stand where an icon goes" {
+    let names = vein.Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
+    vein.scan_icons("""
+        sui.image(mut v, e, "key", "tray", 20.0, .Tint)
+        sui.label(mut v, e, "row", "Heart, (filled)", "heart.fill") // "not.this"
+        sui.Swipe { words: "Delete", symbol: "lucide:trash-2" }
+        sui.image(mut v, e, "like", sui.Icon { apple: "hand.thumbsup", android: "thumb_up" }.name(), 20.0, .Tint)
+        const LIST: [str; 1] = ["list.bullet"]
+        sui.Tab { words: "Home", symbol: "house", badge: "2" }
+        """, mut names)
+    for n in ["tray", "heart.fill", "lucide:trash-2", "hand.thumbsup|thumb_up|"] { assert names.meant.contains(n) }
+    assert names.meant.contains("house") && names.filled.contains("house.fill") && names.filled.items().len() == 1
+    assert !names.meant.contains("key") && !names.meant.contains("row")
+    assert names.seen.contains("list.bullet") && !names.seen.contains("not.this") && !names.seen.contains("thumb_up")
+}
+
+test "each platform takes its own part of a name" {
+    for (platform, want) in [("apple", "a.b"), ("android", "c_d"), ("web", "a.b")] { assert vein.icon_part("a.b|c_d|", platform) == want }
+    assert vein.icon_part("gear", "web") == "gear" && vein.icon_part("x||lucide:y", "web") == "lucide:y"
+}
+
+test "SF names have a Material Symbol, filled ones too" {
+    let t = vein.Tables { material: Map.new(), phosphor: Map.new(), marks: Map.new(), known: Map.new(), commit: "" }
+    t.material.insert("heart", "favorite")
+    t.known.insert("thumb_up", "x")
+    assert t.material_of("heart", false) == "favorite" && t.material_of("heart.fill", false) == "favorite.fill"
+    assert t.material_of("thumb_up.fill", true) == "thumb_up.fill" && t.material_of("thumb_up", false) == "" && t.material_of("nope", true) == ""
+}
+
+test "font families named in code, and files that are no fonts" {
+    let found = vein.families_named("sui.family(\"Inter\") // sui.family(\"No\")\nsui.family(\"Brand New\")")
+    assert found.len() == 2 && found[0] == "Inter" && found[1] == "Brand New"
+    assert vein.face(std.bytes.of_str("not a font at all").view_of()) is .None
+}
+
+test "what a failed test said is shown without its pictures and where it was printed" {
+    assert (vein.told_line("pkg/testing/steps.blood:19: step: tap \"Add\"") ?? "") == "step: tap \"Add\""
+    assert vein.told_line("a.blood:1: VEINSTEP 402 874 0 1,2|x|AAAA|") is .None
+    assert vein.told_line("a.blood:1: VEINDO tap|Add|0|") is .None
+    assert vein.plain_name("app.app_tests.saves a.b file") == "saves a.b file"
+}
+
+test "a launch picture keeps its size in Android's frame" {
+    assert vein.beside(480) == "22.22%" && vein.beside(432) == "25.00%" && vein.beside(863) == "0.05%" && vein.beside(2000) == "0.00%"
+}
+
+test "colors for the launch screen are one or two, and mistakes are said" {
+    assert vein.launch_colors(vein.parse("\"#f1f2f0\"", "it")?) == .Some(("F1F2F0", "F1F2F0"))
+    assert vein.launch_colors(vein.parse("[\"#F1F2F0\", \"#121413\"]", "it")?) == .Some(("F1F2F0", "121413"))
+    assert vein.launch_colors(.Null) == .Some(("FFFFFF", "000000"))
+    for bad in ["\"red\"", "\"#fff\"", "[\"#F1F2F0\"]", "7", "[\"#F1F2F0\", 3]"] { assert vein.launch_colors(vein.parse(bad, "it")?) is .None }
+    assert vein.picture_size([137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8, 0u8, 0u8, 1u8, 224u8, 0u8, 0u8, 1u8, 176u8]) == .Some((480, 432))
+    assert vein.picture_size([1u8, 2u8]) is .None
+}
+
+test "a save of many files is told in a few words" {
+    assert vein.names_of(["/a/b.blood", "/a/a.blood"]) == "a.blood, b.blood"
+    let many = ["/p/$i.png" for i in 0..20]
+    many.push("/a/app.blood")
+    assert vein.names_of(many) == "app.blood and 20 more"
+}

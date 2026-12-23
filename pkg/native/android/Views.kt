@@ -1,0 +1,100 @@
+package blood
+
+import android.graphics.Outline
+import android.graphics.RectF
+import android.util.Log
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import kotlin.math.max
+import kotlin.math.min
+
+/** An Android view inside a Blood screen. Extend it, and return it from your module's `view`. */
+abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
+    internal var key = 0L
+    /** Whether a drag on it scrolls the Blood page around it. Views that scroll or pan by themselves say false. */
+    open val passesScroll get() = false
+    /** Pixels to the point. */
+    val scale get() = module.scale
+    /** Reads what `native.view` packed: once at the start, and again whenever it changes. */
+    open fun update(r: Reads) {}
+    /** It left the screen for good. */
+    open fun gone() {}
+    /** Tells the app something. It arrives in the view's `send`. */
+    fun say(event: String, fill: Writes.() -> Unit = {}) = module.native.deliver(key, "view", event, null, fill)
+}
+
+/** Keeps Android's views where Blood's layout wants them, behind its own drawing. */
+internal class Views(private val native: Native) {
+    private class Entry(val view: NativeView, val clip: FrameLayout, val kind: String) { var args: ByteArray? = null; var covers = emptyList<RectF>(); var seen = false; var at = RectF(); var bounds = RectF(); var radius = 0f }
+    private val entries = LinkedHashMap<Long, Entry>()
+
+    fun place(r: Reads) {
+        val host = native.view
+        fun rect(): RectF { val x = r.num().toFloat(); val y = r.num().toFloat(); return RectF(x, y, x + r.num().toFloat(), y + r.num().toFloat()) }
+        for (e in entries.values) e.seen = false
+        for (i in 0 until r.int()) {
+            val key = r.long(); val kind = r.text(); val args = r.data(); val at = rect(); val clip = rect(); val radius = r.num().toFloat(); val visible = r.flag(); val covers = r.list(::rect)
+            val e = entry(key, kind) ?: continue
+            e.seen = true
+            e.covers = covers
+            e.at = at
+            // An all-zero clip is none.
+            val screen = RectF(0f, 0f, host.across, host.down)
+            e.bounds = if (clip.left == 0f && clip.top == 0f && clip.isEmpty) screen else RectF(clip).also { if (!it.intersect(screen)) it.setEmpty() }
+            val shown = visible && !e.bounds.isEmpty
+            e.clip.visibility = if (shown) View.VISIBLE else View.INVISIBLE
+            if (shown) {
+                val s = host.scale
+                fun size(v: View, w: Float, h: Float) { val pw = Math.round(w * s); val ph = Math.round(h * s); if (v.layoutParams.width != pw || v.layoutParams.height != ph) v.layoutParams = v.layoutParams.apply { width = pw; height = ph } }
+                size(e.clip, e.bounds.width(), e.bounds.height())
+                e.clip.translationX = e.bounds.left * s; e.clip.translationY = e.bounds.top * s
+                size(e.view, at.width(), at.height())
+                e.view.translationX = (at.left - e.bounds.left) * s; e.view.translationY = (at.top - e.bounds.top) * s
+                val round = min(radius, min(at.width(), at.height()) / 2) * s
+                if (round != e.radius) { e.radius = round; e.view.clipToOutline = round > 0; e.view.invalidateOutline() }
+            }
+            if (e.args?.contentEquals(args) != true) { e.args = args; e.view.update(Reads(args)) }
+        }
+        for ((key, e) in entries.toMap()) if (!e.seen) remove(key, e)
+    }
+    private fun remove(key: Long, e: Entry) {
+        entries -= key
+        if (e.view.hasFocus()) { native.view.requestFocus(); hide() }
+        e.view.gone()
+        native.view.views.removeView(e.clip)
+    }
+    private fun hide() { native.view.activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(native.view.windowToken, 0) }
+    private fun entry(key: Long, kind: String): Entry? {
+        entries[key]?.let { if (it.kind == kind) return it; remove(key, it) }
+        val view = native.module(kind.substringBefore('.'))?.view(kind.substringAfter('.'))
+        if (view == null) { Log.e("Blood", "No view \"$kind\" for Android. Does its module have a \"kotlin\" file?"); return null }
+        view.key = key
+        val clip = FrameLayout(native.view.activity)
+        clip.clipChildren = true
+        val e = Entry(view, clip, kind)
+        view.outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, e.radius) }
+        clip.addView(view, FrameLayout.LayoutParams(1, 1))
+        native.view.views.addView(clip, FrameLayout.LayoutParams(1, 1))
+        entries[key] = e
+        return e
+    }
+
+    private fun under(p: At) = entries.values.lastOrNull { e -> e.clip.visibility == View.VISIBLE && e.bounds.contains(p.x, p.y) && e.at.contains(p.x, p.y) && e.covers.none { it.contains(p.x, p.y) } }
+    /** Whether a touch at `p` belongs to one of these views rather than to Blood. */
+    fun covers(p: At) = under(p) != null
+    /** Whether a drag that starts at `p` scrolls the page: the view there has nothing left to scroll that way. */
+    fun passes(p: At, down: Boolean): Boolean {
+        val e = under(p) ?: return false
+        fun scrolls(v: View): Boolean = v.canScrollVertically(if (down) -1 else 1) || (v is android.view.ViewGroup && (0 until v.childCount).any { scrolls(v.getChildAt(it)) })
+        return e.view.passesScroll && !scrolls(e.view)
+    }
+    /** Whether the person types in one of these views. */
+    fun typing() = entries.values.any { it.view.hasFocus() && it.view.findFocus()?.onCheckIsTextEditor() == true }
+    /** Scrolls the view being typed in above the keyboard. */
+    fun reveal() {
+        val e = entries.values.find { it.view.hasFocus() } ?: return
+        val over = e.at.bottom + 12 - native.view.down
+        if (over > 0) native.view.scrollAt(At(e.at.centerX(), max(1f, native.view.down * 0.4f)), -min(over, max(0f, e.at.top - 120)))
+    }
+}

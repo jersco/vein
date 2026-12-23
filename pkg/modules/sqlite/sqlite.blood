@@ -1,0 +1,43 @@
+/// SQLite, on its own thread.
+///
+/// ```blood
+/// sqlite.run(mut cmds, "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, words TEXT)", [])
+/// sqlite.run(mut cmds, "INSERT INTO notes (words) VALUES (?)", [.Text(s.draft)])
+/// s.loading = sqlite.run(mut cmds, "SELECT id, words FROM notes", [])
+/// ```
+namespace sqlite
+
+pub enum Value { Null, Int(i64), Num(f64), Text(str), Bytes(Vec<u8>) }
+pub struct Rows { pub columns: Vec<str>, pub rows: Vec<Vec<Value>>, pub changed: i64, pub last_id: i64 }
+pub enum Event { Rows(Rows), Failed(native.Error) }
+
+/// Runs one statement on the app's database, in the order you ask. Values take the place of each `?`.
+pub fn run<Msg>(mut c: ui.Cmds<Msg>, sql: str, values: [Value]) -> u64 {
+    let a = native.Args.new().text(sql).int(values.len().to_i64())
+    for v in values {
+        a = match v {
+            .Null => a.int(0), .Int(x) => a.int(1).int(x), .Num(x) => a.int(2).num(x), .Text(x) => a.int(3).text(x), .Bytes(x) => a.int(4).data(x)
+        }
+    }
+    native.call(mut c, "sqlite.run", a)
+}
+
+/// The value as text, a number, or empty when it is something else.
+pub fn Value.text(v: Value) -> str { if v is .Text(x) { x.clone() } else { "" } }
+pub fn Value.int(v: Value) -> i64 { match v { .Int(x) => x, .Num(x) => x.to_i64(), _ => 0 } }
+pub fn Value.num(v: Value) -> f64 { match v { .Int(x) => x.to_f64(), .Num(x) => x, _ => 0.0 } }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "sqlite" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    let all = Rows { columns: [], rows: [], changed: r.int(), last_id: r.int() }
+    for _ in 0..r.count() { all.columns.push(r.text()) }
+    for _ in 0..r.count() {
+        let row = Vec.with_capacity<Value>(all.columns.len())
+        for _ in 0..all.columns.len() {
+            row.push(match r.int() { 1 => .Int(r.int()), 2 => .Num(r.num()), 3 => .Text(r.text()), 4 => .Bytes(r.data()), _ => .Null })
+        }
+        all.rows.push(row)
+    }
+    .Some(.Rows(all))
+}

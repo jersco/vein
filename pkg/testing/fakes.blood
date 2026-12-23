@@ -1,0 +1,173 @@
+/// Answers in the phone's place. A test says what the server, the camera or the location answers, so a screen that asks
+/// for them is as easy to test as any other, also when the answer is slow or fails.
+///
+/// ```blood
+/// p.fake("http.send", testing.http(200, "[\"Milk\"]"))
+/// assert p.tap(mut app, "Load") && p.wait_for(mut app, "Milk")
+/// ```
+///
+/// The app hears the answers through `fn reply` of its `ui.App`:
+/// `fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }`
+namespace testing
+
+/// One answer of the phone's: from which module, what happened, and what comes with it.
+pub struct Answer {
+    pub module: str
+    pub event: str
+    /// What went wrong, if it did.
+    pub error: Option<native.Error> = .None
+    /// What comes with it, packed as the module reads it.
+    pub body: Vec<u8> = []
+    /// Seconds until it arrives.
+    pub after: f32 = 0.0
+}
+
+/// The same answer, `secs` seconds later.
+pub fn Answer.slowly(move a: Answer, secs: f32) -> Answer { a.after = secs; a }
+
+/// What the module `module` says when something happened: `testing.answer("notify", "allowed", native.Args.new().flag(true))`.
+pub fn answer(module: str, event: str, move body: native.Args) -> Answer { Answer { module: module.clone(), event: event.clone(), body: body.packed() } }
+
+/// A call that could not be done. `code` is "denied", "missing", "cancelled", "unavailable" or "failed".
+pub fn failure(module: str, code: str, words: str) -> Answer {
+    Answer { module: module.clone(), event: "failed", error: .Some(native.Error { code: code.clone(), words: words.clone() }) }
+}
+
+/// A server's answer to `http.send`.
+pub fn http(status: i64, body: str) -> Answer { answer("http", "got", native.Args.new().int(status).int(0).data(std.bytes.of_str(body))) }
+/// No answer from a server: no network.
+pub fn offline() -> Answer { failure("http", "failed", "The Internet connection appears to be offline.") }
+/// Where `location.once` or `location.watch` finds the phone.
+pub fn place(latitude: f64, longitude: f64) -> Answer {
+    answer("location", "at", native.Args.new().num(latitude).num(longitude).num(5.0).num(0.0).num(-1.0).num(-1.0).num(0.0))
+}
+/// What the person says to "Allow notifications?".
+pub fn notifications(allowed: bool) -> Answer { answer("notify", "allowed", native.Args.new().flag(allowed)) }
+/// The photo `camera.shoot` takes, by its path.
+pub fn photo(path: str) -> Answer { answer("camera", "photo", native.Args.new().text(path)) }
+/// What the person picks in `photos.pick` or `photos.take`.
+pub fn picked(paths: Vec<str>) -> Answer {
+    let a = native.Args.new().int(paths.len().to_i64())
+    for path in paths { a = a.text(path).int(1200).int(900) }
+    answer("photos", "picked", a)
+}
+
+struct Fake { call: str, holding: str, answer: Answer }
+
+/// A call the app made to the phone.
+struct Asked {
+    id: u64
+    name: str
+    args: Vec<u8>
+    /// When its answer arrives, and which one.
+    due: Option<u64> = .None
+    reply: Option<u64> = .None
+}
+
+fn Phone.take_calls<Msg>(mut p: Phone<Msg>) {
+    p.w.pictures.calls.clear()
+    if p.w.native.is_empty() { return }
+    for c in p.w.native {
+        if c.name == "native.stop" {
+            let r = native.Args.new().data(c.args).packed()
+            let stopped = std.bytes.load_u64_le(r, 8)
+            p.calls.retain { a => a.id != stopped }
+            continue
+        }
+        p.calls.push(testing.Asked { id: c.id, name: c.name.clone(), args: c.args.clone() })
+        p.plan(p.calls.len() - 1)
+    }
+    p.w.native.clear()
+}
+
+priv fn holds(bytes: Vec<u8>, part: str) -> bool {
+    let n = part.len()
+    if n == 0 { return true }
+    if n > bytes.len() { return false }
+    for i in 0..=bytes.len() - n {
+        let same = true
+        for k in 0..n { if bytes[i + k] != part.byte(k) { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// Sets when and with what the call `i` is answered: the newest fake that fits.
+priv fn Phone.plan<Msg>(mut p: Phone<Msg>, i: u64) {
+    let k = p.fakes.len()
+    while k > 0 {
+        k -= 1
+        if p.fakes[k].call != p.calls[i].name || !holds(p.calls[i].args, p.fakes[k].holding) { continue }
+        p.calls[i].due = .Some(p.w.now_ns + (ui.nonneg_f32(p.fakes[k].answer.after).to_f64() * 1_000_000_000.0).to_u64())
+        p.calls[i].reply = .Some(k)
+        return
+    }
+}
+
+/// From now on every call `name`, such as "http.send", gets this answer. With `holding`, only the calls with that text
+/// in what they ask for, such as a part of the address. The newest fake that fits wins.
+pub fn Phone.fake<Msg>(mut p: Phone<Msg>, name: str, move answer: Answer, holding: str = "") {
+    p.fakes.push(testing.Fake { call: name.clone(), holding: holding.clone(), answer: move answer })
+    for i in 0..p.calls.len() { if p.calls[i].reply is .None && p.calls[i].due is .None { p.plan(i) } }
+}
+
+/// How often the app called `name` so far.
+pub fn Phone.asked<Msg>(p: Phone<Msg>, name: str, holding: str = "") -> u64 {
+    let n: u64 = 0
+    for c in p.calls { if c.name == name && holds(c.args, holding) { n += 1 } }
+    n
+}
+
+fn Phone.next_answer<Msg>(p: Phone<Msg>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for c in p.calls { if c.due is .Some(t) && (best is .None || t < (best ?? 0)) { best = .Some(t) } }
+    best
+}
+
+fn Phone.answer_due<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A) {
+    let i: u64 = 0
+    while i < p.calls.len() {
+        if p.calls[i].due is .Some(t) && t <= p.w.now_ns && p.calls[i].reply is .Some(k) {
+            p.calls[i].due = .None
+            let a = p.fakes[k].answer
+            p.deliver(mut app, p.calls[i].id, a.module, a.event, a.error, a.body)
+        }
+        i += 1
+    }
+}
+
+priv fn Phone.deliver<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, id: u64, module: str, event: str, error: Option<native.Error>, body: Vec<u8>) {
+    let head = native.Args.new().text(module).text(event).flag(error is .None)
+    if error is .Some(e) { head = head.text(e.code).text(e.words) }
+    let bytes = head.packed()
+    for b in body { bytes.push(b) }
+    if ui.App.reply(app, id, bytes) is .Some(msg) {
+        ui.dispatch(mut p.w, mut app, msg)
+        p.draw(mut app)
+    } else { p.note("the app made no message of the answer to ${module}. It needs `fn reply` in `impl ui.App`: let r = native.Reply.read(id, bytes); s.heard(mut r)") }
+}
+
+/// The phone says something by itself: the app opens (`testing.answer("phone", "started", native.Args.new())`), comes
+/// back ("active"), or a link opens it ("opened", with the link as text).
+pub fn Phone.says<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, what: Answer) {
+    if !p.shown { p.show(mut app) }
+    p.deliver(mut app, 0, what.module, what.event, what.error, what.body)
+    p.show(mut app)
+}
+
+/// Answers the newest call `name` now, for an answer at a moment of the test's choosing. False when the app has not
+/// made that call.
+pub fn Phone.answer<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, name: str, move answer: Answer) -> bool {
+    if !p.shown { p.show(mut app) }
+    let k = p.calls.len()
+    while k > 0 {
+        k -= 1
+        if p.calls[k].name != name { continue }
+        p.deliver(mut app, p.calls[k].id, answer.module, answer.event, answer.error, answer.body)
+        p.show(mut app)
+        return true
+    }
+    let made = std.text.join(p.calls.map { c => c.name.clone() }, ", ")
+    p.note("answer: the app has not called ${name}. It called: ${if made == "" { "nothing" } else { made }}")
+    false
+}

@@ -1,0 +1,123 @@
+/// Accessibility, checked on the screen as it is: what every app should get right.
+namespace testing
+
+/// Something a person could not use, or not read.
+pub struct Problem {
+    /// "no name", "too small", "cut off", "hard to read" or "too full".
+    pub kind: str
+    /// What it is: its words, or where it is.
+    pub words: str
+    pub why: str
+}
+
+/// How far apart two colours are in light, from 1 (the same) to 21 (black on white).
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (a.light(), b.light())
+    (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
+}
+
+priv fn letters(words: str) -> u64 {
+    let n = 0u64
+    for _ in words.chars() { n += 1 }
+    n
+}
+
+priv fn tenth(x: f32) -> f32 { std.f32.floor(x * 10.0 + 0.5) / 10.0 }
+
+/// Lines the words take in a box `wide` points wide, as this phone measures them.
+priv fn lines_of(words: str, letter: f32, wide: f32) -> u64 {
+    let fit = std.num.max<u64>(ui.nonneg_f32(wide / letter).to_u64(), 1)
+    let (lines, at) = (1u64, 0u64)
+    for part in words.split(" ") {
+        let n = letters(part)
+        if at > 0 && at + 1 + n <= fit { at = at + 1 + n } else {
+            if at > 0 { lines += 1 }
+            lines += (std.num.max<u64>(n, 1) - 1) / fit
+            at = n - (std.num.max<u64>(n, 1) - 1) / fit * fit
+        }
+    }
+    lines
+}
+
+/// The smallest side a target may have before it is called too small. Apple asks for 44 and lets its own small
+/// controls go down to 28.
+pub fn Phone.smallest_target<Msg>(mut p: Phone<Msg>, points: f32) { p.smallest = points }
+
+/// The contrast under which text is called hard to read.
+pub fn Phone.least_contrast<Msg>(mut p: Phone<Msg>, ratio: f32) { p.faintest = ratio }
+
+/// What is wrong with the screen for someone who taps with a thumb, listens to it or reads it in the sun:
+///
+/// - something that can be tapped and has no name for VoiceOver,
+/// - a target under 44 points wide or high (`p.smallest_target`),
+/// - text that does not fit and ends in "…" or is cut away,
+/// - a canvas that was asked for more shapes than it holds and leaves some out,
+/// - text under 3 in contrast with what is behind it (`p.least_contrast`; 4.5 is what WCAG asks of small text).
+///
+/// Only what is on the screen now is looked at, so scroll and look again for the rest.
+pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A) -> Vec<testing.Problem> {
+    if !p.shown { p.show(mut app) }
+    let out: Vec<testing.Problem> = []
+    let spoken = ui.ios.spoken(p.w)
+    let (wide, high) = (p.wide.to_f32(), p.high.to_f32())
+    for t in ui.ios.touchables(p.w, wide, high) {
+        // One point of a row is a control for a screen reader alone, which no finger is meant to find.
+        if !t.reachable || (t.whole.w <= 1.5 && t.whole.h <= 1.5) { continue }
+        let name = ""
+        let found = false
+        let disabled = false
+        for k in 0..spoken.len() { if spoken[k].id == t.id { name = spoken[k].words.clone(); found = true; disabled = (spoken[k].flags & ui.DISABLED) != 0u8 } }
+        // Not told to VoiceOver at all: a backdrop or a cover that only takes the touch.
+        if !found || disabled { continue }
+        let place = "the button at ${t.rect.x.to_i32()}, ${t.rect.y.to_i32()}"
+        if name == "" { out.push(testing.Problem { kind: "no name", words: place.clone(), why: "it can be tapped, and VoiceOver has nothing to say for it" }) }
+        let small = p.smallest - 0.5
+        if t.whole.w < small || t.whole.h < small { out.push(testing.Problem { kind: "too small", words: if name == "" { place.clone() } else { name.clone() }, why: "${tenth(t.whole.w)} by ${tenth(t.whole.h)} points; a finger needs ${p.smallest} by ${p.smallest}" }) }
+    }
+    for (r, n) in ui.ios.overfull(p.w) {
+        out.push(testing.Problem { kind: "too full", words: "the canvas at ${r.x.to_i32()}, ${r.y.to_i32()}", why: "it leaves out $n shapes; draw them in a second canvas" })
+    }
+    for t in ui.ios.letterings(p.w) {
+        let r = t.rect
+        if r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > wide || r.y > high { continue }
+        // What cannot be used, and the hint of an empty field, may be faint: the phone's own are.
+        let off = false
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        for k in 0..spoken.len() {
+            let s = spoken[k].rect
+            if !s.contains(cx, cy) { continue }
+            if (spoken[k].flags & ui.DISABLED) != 0u8 || (spoken[k].role is .TextField && spoken[k].words == t.words) { off = true }
+        }
+        let letter = 7.0 * t.points / 13.0
+        let line = 16.0 * t.points / 13.0
+        let all = letter * letters(t.words).to_f32()
+        // Room for one line. The phone's own font may be a little narrower than the estimate here.
+        if r.h < line * 1.9 {
+            if r.w > 0.0 && r.w < all * 0.85 { out.push(testing.Problem { kind: "cut off", words: t.words.clone(), why: "about ${tenth(all)} points of words in ${tenth(r.w)}" }) }
+        } else if r.w > 0.0 {
+            let need = lines_of(t.words, letter / 0.9, r.w).to_f32() * line
+            if need > r.h + line * 0.5 { out.push(testing.Problem { kind: "cut off", words: t.words.clone(), why: "it needs ${tenth(need)} points of height and has ${tenth(r.h)}" }) }
+        }
+        if !off && t.ink is .Some(ink) && t.behind is .Some(behind) {
+            let c = contrast(ink, behind)
+            if c < p.faintest { out.push(testing.Problem { kind: "hard to read", words: t.words.clone(), why: "its contrast is ${tenth(c)}; it should be ${tenth(p.faintest)} or more" }) }
+        }
+    }
+    out
+}
+
+/// Whether nothing on the screen is wrong in the ways `problems` looks for. Says every one when something is. Words in
+/// `but` excuse the problems of what has them.
+///
+/// ```blood
+/// assert p.accessible(mut app)
+/// assert p.accessible(mut app, ["Terms of use"])
+/// ```
+pub fn Phone.accessible<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, but: Vec<str> = []) -> bool {
+    let found = p.problems(mut app).filter { x => !but.contains(x.words.clone()) }
+    if found.len() == 0 { return true }
+    let out = "accessibility:"
+    for x in found { out.push("\n  ${x.kind}: \"${x.words}\": ${x.why}") }
+    p.note(out)
+    false
+}

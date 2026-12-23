@@ -1,0 +1,106 @@
+/// The app: its state, what is around the screens, and what each message does.
+/// The screens are in `screens.blood`. `vein dev` shows every save.
+namespace tabs
+
+/// What is kept on the phone. A field you add later starts with its default.
+@derive(std.Json)
+pub struct Kept {
+    notes: Vec<Note> = []
+    next_id: u64 = 1
+    accent: u64 = 0
+    size: u64 = 1
+}
+
+@derive(std.Json)
+pub struct Note { id: u64, title: str, words: str = "" }
+
+pub enum Msg {
+    Tab(u64), Search(str), Open(u64), Bar(sui.BarTap)
+    Draft(str), Sheet(sui.SheetTap)
+    Write(u64, str), Delete(u64)
+    Accent(u64), Size(u64)
+}
+
+pub struct App {
+    kept: Kept = Kept {}
+    tab: u64 = 0
+    search: str = ""
+    /// The notes that are open, one screen on top of the other.
+    path: sui.Path<u64> = sui.Path<u64> {}
+    /// The sheet for a new note, and what is typed in it.
+    adding: bool = false
+    draft: str = ""
+    /// Dark mode, text size, the time and more, kept up to date for you.
+    system: sui.System = sui.System {}
+    /// Set after a change worth saving. It is cleared for you.
+    dirty: bool = false
+}
+
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+pub fn App.load(data: str) -> App { App { kept: std.json.decode<Kept>(data) ?? Kept {} } }
+
+pub const ACCENTS: [u32; 5] = [0x0088ffu32, 0x5856d6u32, 0xff383cu32, 0xff8d28u32, 0x34c759u32]
+pub const ACCENT_NAMES: [str; 5] = ["Blue", "Indigo", "Red", "Orange", "Green"]
+pub const SIZES: [str; 3] = ["Small", "Normal", "Large"]
+
+/// Colors, text, corners and glass of every screen. `sui.Theme` has many more things to change.
+fn App.theme(s: App) -> sui.Theme {
+    sui.Theme {
+        colors: sui.Colors { tint: sui.same(ACCENTS[s.kept.accent % 5]) }
+        text: sui.Type { scale: 0.9 + s.kept.size.to_f32() * 0.1 }
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(s.theme())
+    let tabs = [
+        sui.Tab { words: "Notes", symbol: "square.and.pencil" }, sui.Tab { words: "Search", symbol: "magnifyingglass" }
+        sui.Tab { words: "Settings", symbol: "gear" }
+    ]
+    v.stack("root", ui.Box.fill()) { mut v =>
+        sui.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+            // Leaves room for the tab bar.
+            let inner = e.above_tabs()
+            match s.tab {
+                0 => s.notes_tab(mut v, inner)
+                1 => s.search_tab(mut v, inner)
+                _ => s.settings_tab(mut v, inner)
+            }
+        }
+        sui.sheet(mut v, e, "new", s.adding, sui.SheetBar { title: "New Note", cancel: "Cancel" }, { t => .Sheet(t) }) { mut v =>
+            sui.section(mut v, e, "title", "", "") { mut v => sui.text_field(mut v, e, "title", "Title", s.draft) { move x => .Draft(move x) } }
+        }
+    }
+}
+
+/// What each message does.
+pub fn App.update(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Tab(i) => { s.tab = i; return }
+        .Search(x) => { s.search = x.clone(); return }
+        .Open(id) => { s.tab = 0; s.path.push(id); return }
+        .Bar(.Back) => { s.path.pop(); return }
+        .Bar(_) => { s.adding = true; s.draft = ""; return }
+        .Draft(x) => { s.draft = x.clone(); return }
+        .Sheet(tap) => {
+            s.adding = false
+            let title = s.draft.trim().clone()
+            if tap == .Dismiss || title == "" { return }
+            let id = s.kept.next_id
+            s.kept.notes.push(Note { id, title })
+            s.kept.next_id += 1
+            s.path.push(id)
+        }
+        .Write(id, words) => { for n in mut s.kept.notes { if n.id == id { n.words = words.clone() } } }
+        .Delete(id) => { let _ = s.kept.notes.retain { n => n.id != id } }
+        .Accent(i) => s.kept.accent = i
+        .Size(i) => s.kept.size = i
+    }
+    s.dirty = true
+}

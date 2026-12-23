@@ -1,0 +1,58 @@
+package blood
+
+import android.graphics.Bitmap
+import android.view.Surface
+import java.nio.ByteBuffer
+
+/** The door between Kotlin and host.cpp, which holds Blood's code and draws. Everything runs on the main thread. */
+internal object Host {
+    lateinit var letters: Letters
+    var view: BloodView? = null
+
+    init { System.loadLibrary("veinhost") }
+
+    /** Loads a library with the app's code, on any thread. 0 when that fails, and `trouble` says why. */
+    @JvmStatic external fun fetch(path: String): Long
+    @JvmStatic external fun trouble(): String
+    /** Runs the code from `fetch` from now on. */
+    @JvmStatic external fun use(code: Long)
+    /** The same, while the app is open. 2: it goes on where it was. 1: its data does. 0: open it again from a snapshot. */
+    @JvmStatic external fun swap(handle: Long, code: Long): Int
+    @JvmStatic external fun open(saved: ByteArray?): Long
+    @JvmStatic external fun close(handle: Long)
+    @JvmStatic external fun event(handle: Long, kind: Int, mods: Int, a: Int, b: Int, time: Long, reduce: Boolean, data: ByteArray?): Int
+    @JvmStatic external fun trap(): String?
+    @JvmStatic external fun snapshot(handle: Long): ByteArray?
+    /** The place to draw, or null when it goes. True when the pictures have to be loaded again. */
+    @JvmStatic external fun surface(to: Surface?): Boolean
+    @JvmStatic external fun resize(w: Int, h: Int, scale: Float)
+    @JvmStatic external fun night(on: Boolean)
+    @JvmStatic external fun forgetText()
+    @JvmStatic external fun presented(): Boolean
+    /** Milliseconds the last event spent on drawing. */
+    @JvmStatic external fun drawing(): Double
+    /** The color of what fills the screen, as 0xRRGGBB, or -1. */
+    @JvmStatic external fun ground(): Int
+    /** What is behind each piece of glass, when that changed. */
+    @JvmStatic external fun glass(): ByteArray?
+    @JvmStatic external fun picture(slot: Int, bitmap: Bitmap?): Boolean
+    @JvmStatic external fun texture(): Int
+    @JvmStatic external fun untexture(texture: Int)
+    @JvmStatic external fun take(slot: Int, texture: Int, matrix: FloatArray, w: Int, h: Int)
+
+    /** Width, height, where the text starts, where its baseline is, and whether it has colors: of the last drawing. */
+    @JvmField val size = IntArray(5)
+
+    @JvmStatic fun metrics(face: Int) = letters.metrics(face)
+    @JvmStatic fun measure(face: Int, size: Float, words: ByteArray) = letters.width(face, size, String(words))
+    @JvmStatic fun wrap(face: Int, size: Float, words: ByteArray, room: Float) = letters.wrap(face, size, String(words), room).joinToString("\n").toByteArray()
+    @JvmStatic fun cut(face: Int, size: Float, words: ByteArray, room: Float) = letters.cut(face, size, String(words), room).toByteArray()
+    @JvmStatic fun ink(face: Int, size: Float, words: ByteArray) = letters.ink(face, size, String(words))
+    @JvmStatic fun line(face: Int, size: Float, words: ByteArray, scale: Float, rgb: Int): Bitmap? = letters.line(face, size, String(words), scale, rgb)
+    @JvmStatic fun symbol(name: ByteArray, weight: Int, size: Float, w: Int, h: Int, scale: Float): Bitmap? = letters.symbol(String(name), weight, size, w, h, scale)
+    @JvmStatic fun emoji(words: ByteArray, side: Int): Bitmap? = letters.emoji(String(words), side)
+    @JvmStatic fun called(id: Long, name: ByteArray, args: ByteArray) { view?.native?.asked(id, String(name), args) }
+    @JvmStatic fun nodes(nodes: ByteBuffer, text: ByteBuffer) { view?.describe(nodes, text) }
+    @JvmStatic fun cursor(start: Int, end: Int) { view?.selection = start to end }
+    @JvmStatic fun announce(words: ByteArray) { view?.announce(String(words)) }
+}

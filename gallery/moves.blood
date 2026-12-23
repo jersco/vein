@@ -1,0 +1,201 @@
+/// The components that follow a finger, and charts.
+namespace gallery
+
+priv const MOVES: [(str, str); 5] = [("Mail", "envelope"), ("Pages", "rectangle.on.rectangle"), ("Order", "arrow.up.arrow.down"), ("Wheels", "clock"), ("Charts", "chart.xyaxis.line")]
+
+pub enum Move {
+    Load, Loaded, Swiped(u64, sui.SwipeTap), Held(u64, ui.Rect), Picked(Option<u64>)
+    Page(u64), Chip(u64), Stars(u64), Reorder(u64, u64), Time(i64), Length(i64), Born(std.time.Date), Hush
+}
+
+pub struct Mail { id: u64, from: str, about: str, unread: bool = true, flag: bool = false }
+
+priv fn inbox() -> Vec<Mail> {
+    [
+        Mail { id: 1, from: "Ada", about: "Notes on the engine" }, Mail { id: 2, from: "Grace", about: "Found a moth in the relay" }
+        Mail { id: 3, from: "Alan", about: "Can it think?", unread: false }, Mail { id: 4, from: "Katherine", about: "Numbers for the launch" }
+        Mail { id: 5, from: "Linus", about: "Talk is cheap", unread: false }
+    ]
+}
+
+pub struct Moves {
+    mail: Vec<Mail> = inbox()
+    loading: bool = false
+    loads: u64 = 0
+    held: Option<(u64, ui.Rect)> = .None
+    toast: str = ""
+    toasting: bool = false
+    page: u64 = 0
+    chip: u64 = 0
+    stars: u64 = 4
+    order: Vec<str> = ["Bread", "Milk", "Coffee", "Apples", "Rice", "Salt"]
+    time: i64 = 581
+    /// Feb 29, 1996, in days since 1970.
+    born: i64 = 9555
+    length: i64 = 90
+}
+
+priv const MAIL_MENU: [(str, str); 3] = [("Reply", "arrowshape.turn.up.left"), ("Flag", "flag"), ("Delete", "trash")]
+priv const CHIPS: [str; 7] = ["All", "Coffee", "Lunch", "Bakeries", "Late night", "Parks", "Museums"]
+priv const DAYS: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+priv const STEPS: [f32; 7] = [6200.0, 8900.0, 4300.0, 10400.0, 7600.0, 12100.0, 9300.0]
+
+priv fn prices() -> Vec<f32> { [120.0 + 14.0 * std.f32.sin(i.to_f32() * 0.17) + 6.0 * std.f32.sin(i.to_f32() * 0.61) + i.to_f32() * 0.3 for i in 0..90] }
+
+fn Moves.on(mut m: Moves, x: Move, _pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
+    match x {
+        .Load => { m.loading = true; cmds.after(std.time.millis(1500), .Move(.Loaded)) }
+        .Loaded => {
+            m.loading = false
+            m.loads += 1
+            let new: Vec<Mail> = [Mail { id: 100 + m.loads, from: "Margaret", about: "Priority display, take ${m.loads}" }]
+            for a in m.mail { new.push(a.clone()) }
+            m.mail = move new
+        }
+        .Swiped(id, t) => match t {
+            .Trailing(0) => m.drop(id, mut cmds)
+            .Trailing(_) => for a in mut m.mail { if a.id == id { a.flag = !a.flag } }
+            .Leading(_) => for a in mut m.mail { if a.id == id { a.unread = !a.unread } }
+        }
+        .Held(id, r) => m.held = .Some((id, r))
+        .Picked(i) => {
+            let id: u64 = if m.held is .Some((k, _)) { k } else { 0 }
+            m.held = .None
+            if i is .Some(1) { for a in mut m.mail { if a.id == id { a.flag = !a.flag } } }
+            if i is .Some(2) { m.drop(id, mut cmds) }
+        }
+        .Page(i) => m.page = i
+        .Chip(i) => m.chip = i
+        .Stars(n) => m.stars = n
+        .Reorder(from, to) => {
+            let x = m.order[from].clone()
+            let rest = [m.order[i].clone() for i in 0..m.order.len() if i != from]
+            m.order = [if i == to { x.clone() } else { rest[if i > to { i - 1 } else { i }].clone() } for i in 0..rest.len() + 1]
+        }
+        .Time(t) => m.time = t
+        .Born(d) => m.born = std.time.days_from_civil(d)
+        .Length(t) => m.length = t
+        .Hush => m.toasting = false
+    }
+}
+
+priv fn Moves.drop(mut m: Moves, id: u64, mut cmds: ui.Cmds<Msg>) {
+    m.mail.retain { a => a.id != id }
+    m.toast = "Message deleted"
+    m.toasting = true
+    cmds.after(std.time.millis(2200), .Move(.Hush))
+}
+
+/// The menu for a held message and the toast, over everything.
+fn Moves.over(m: Moves, mut v: ui.View<Msg>, e: sui.Env) {
+    let from: Option<ui.Rect> = if m.held is .Some((_, r)) { .Some(r) } else { .None }
+    let choices = [sui.Action { words: w.clone(), symbol: s.clone(), role: if s == "trash" { .Destructive } else { .Normal } } for (w, s) in MAIL_MENU]
+    sui.menu_beside(mut v, e, "mail_menu", from, choices) { i => .Move(.Picked(i)) }
+    sui.toast(mut v, e, "toast", m.toasting, m.toast, "checkmark.circle.fill", .Move(.Hush))
+}
+
+/// Draws the screen `title` when it is one of these.
+fn App.move_screen(s: App, mut v: ui.View<Msg>, e: sui.Env, title: str) -> bool {
+    let known = false
+    for (name, _icon) in MOVES { if name == title { known = true } }
+    if !known { return false }
+    let mail = title == "Mail"
+    let bar = sui.Bar { title: title.clone(), large: mail, back: true, refresh: if !mail { .Off } else if s.moves.loading { .Busy } else { .Ready } }
+    sui.navigation(mut v, e, title, bar, { t => match t { .Refresh => .Move(.Load), .Back => .Back, .Action => .None } }) { mut v =>
+        match title {
+            "Mail" => s.mail(mut v, e)
+            "Pages" => s.pages(mut v, e)
+            "Order" => s.order(mut v, e)
+            "Wheels" => s.wheels(mut v, e)
+            _ => charts(mut v, e)
+        }
+    }
+    true
+}
+
+fn App.mail(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.section(mut v, e, "mail", "", "Pull down to refresh. Swipe a message either way, or hold it.") { mut v =>
+        for a in s.moves.mail {
+            let left = [sui.Swipe { words: if a.unread { "Read" } else { "Unread" }, symbol: if a.unread { "envelope.open" } else { "envelope.badge" }, color: .Some(e.theme.colors.tint) }]
+            let right = [sui.Swipe { words: "Delete", symbol: "trash", role: .Destructive }, sui.Swipe { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)) }]
+            sui.swipe_row(mut v, e, "mail.${a.id}", left, right, { t => .Move(.Swiped(a.id, t)) }) { mut v =>
+                sui.context_menu(mut v, "hold", { r => .Move(.Held(a.id, r)) }) { mut v =>
+                    sui.row(mut v, e, "row") { mut v =>
+                        sui.avatar(mut v, e, "face", "", a.from, 40.0)
+                        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                            sui.span(mut v, e, "from", a.from, .Headline, .Primary)
+                            sui.span(mut v, e, "about", a.about, .Subheadline, .Secondary)
+                        }
+                        if a.flag { sui.image(mut v, e, "flag", "flag.fill", 15.0, .Orange) }
+                        if a.unread { sui.image(mut v, e, "dot", "circle.fill", 9.0, .Tint) }
+                    }
+                }
+            }
+        }
+        if s.moves.loading { sui.skeleton(mut v, e, "wait", 2) }
+    }
+}
+
+fn App.pages(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let inks: [sui.Ink; 5] = [.Blue, .Purple, .Red, .Orange, .Green]
+    sui.scroll_row(mut v, "chips", 44.0, 8.0) { mut v =>
+        for i in 0..CHIPS.len() { sui.chip(mut v, e, CHIPS[i], CHIPS[i], i == s.moves.chip, .Move(.Chip(i))) }
+    }
+    sui.pager(mut v, e, "pager", 5, s.moves.page, sui.Pages { height: 220.0 }, { i => .Move(.Page(i)) }) { mut v, i =>
+        let st = v.style(ui.Style { bg: .Some(e.color(inks[i])), corners: .Squircle, radius: e.theme.shape.card, pad: ui.Insets.zero() })
+        v.row("card", ui.Box { h: .Fill, align: .Center, justify: .Center, style: st }) { mut v => sui.span(mut v, e, "words", "Page ${i + 1}", .Title, .White) }
+    }
+    sui.section(mut v, e, "at", "", "") { mut v =>
+        sui.labeled_content(mut v, e, "page", "Page", "${s.moves.page + 1} of 5")
+        sui.rating(mut v, e, "stars", "Rating", s.moves.stars, 5) { n => .Move(.Stars(n)) }
+    }
+    sui.carousel(mut v, e, "cards", 12, sui.Pages { height: 130.0, width: 150.0, dots: false }) { mut v, i =>
+        let st = v.style(ui.Style { bg: .Some(e.color(inks[(i + 2) % 5])), corners: .Squircle, radius: e.theme.shape.card, pad: ui.Insets.zero() })
+        v.row("card", ui.Box { h: .Fill, align: .Center, justify: .Center, style: st }) { mut v => sui.span(mut v, e, "words", "${i + 1}", .Title, .White) }
+    }
+}
+
+fn App.order(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.section(mut v, e, "order", "Shopping", "Hold a row, then drag it.") { mut v =>
+        sui.reorder(mut v, e, "rows", s.moves.order.len(), { from, to => .Move(.Reorder(from, to)) }) { mut v, i =>
+            sui.row(mut v, e, "row") { mut v =>
+                sui.span(mut v, e, "words", s.moves.order[i], .Body, .Primary)
+                sui.spacer(mut v)
+                sui.image(mut v, e, "grip", "line.3.horizontal", 16.0, .Tertiary)
+            }
+        }
+    }
+}
+
+fn App.wheels(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let m = s.moves.time
+    sui.section(mut v, e, "time", "Time", "") { mut v =>
+        sui.labeled_content(mut v, e, "is", "Alarm", "${m / 60}:${if m % 60 < 10 { "0" } else { "" }}${m % 60}")
+        sui.time_picker(mut v, e, "wheels", m, false) { t => .Move(.Time(t)) }
+    }
+    sui.section(mut v, e, "length", "Duration", "") { mut v =>
+        sui.labeled_content(mut v, e, "is", "Timer", "${s.moves.length} min")
+        sui.duration_picker(mut v, e, "wheels", s.moves.length) { t => .Move(.Length(t)) }
+    }
+    sui.section(mut v, e, "born", "Date", "") { mut v =>
+        let d = std.time.civil_from_days(s.moves.born)
+        sui.labeled_content(mut v, e, "is", "Birthday", std.time.format_date(d))
+        sui.date_wheel(mut v, e, "wheels", d, std.time.civil_from_days(-18262), std.time.civil_from_days(14244), false) { d => .Move(.Born(d)) }
+    }
+}
+
+priv fn charts(mut v: ui.View<Msg>, e: sui.Env) {
+    let none: [str; 0] = []
+    let all = prices()
+    sui.section(mut v, e, "line", "Line", "") { mut v => sui.line_chart(mut v, e, "chart", "Share price", all, none, sui.ChartSpec { loose: true }) }
+    sui.section(mut v, e, "bars", "Bars", "") { mut v => sui.bar_chart(mut v, e, "chart", "Steps", STEPS, DAYS, sui.ChartSpec { ink: .Orange }) }
+    sui.section(mut v, e, "ring", "Ring", "") { mut v =>
+        sui.ring_chart(mut v, e, "chart", [sui.Part { words: "Photos", value: 31.0, ink: .Yellow }, sui.Part { words: "Apps", value: 22.0, ink: .Red }, sui.Part { words: "Mail", value: 6.0, ink: .Blue }, sui.Part { words: "System", value: 14.0, ink: .Purple }], "73 GB", 130.0)
+        sui.row(mut v, e, "spark") { mut v =>
+            sui.span(mut v, e, "name", "BLD", .Headline, .Primary)
+            sui.spacer(mut v)
+            sui.sparkline(mut v, e, "line", all, 90.0, 28.0, .Green)
+            sui.span(mut v, e, "now", "+12%", .Body, .Green)
+        }
+    }
+}

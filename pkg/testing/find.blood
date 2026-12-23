@@ -1,0 +1,394 @@
+/// Finding things on the screen, and saying what was there when something is not found.
+namespace testing
+
+/// Something on the screen. `value` is what a slider or switch is set to.
+pub struct Found {
+    pub words: str, pub value: str, pub rect: ui.Rect, pub chosen: bool
+    pub role: ui.engine.Role = ui.engine.Role.Group
+    pub disabled: bool = false
+    text_view: u64 = 0
+    id: ui.Id = ui.Id.none()
+    parent: ui.Id = ui.Id.none()
+}
+
+fn Found.dup(f: Found) -> Found {
+    Found { words: f.words.clone(), value: f.value.clone(), rect: f.rect, chosen: f.chosen, role: f.role, disabled: f.disabled, text_view: f.text_view, id: f.id, parent: f.parent }
+}
+
+/// Which thing is meant. Words alone are enough for most; this says more when several things have the same.
+///
+/// ```blood
+/// assert p.tap(mut app, testing.button("Delete").near("Buy milk"))
+/// assert p.tap(mut app, testing.containing("milk").below("Today"))
+/// assert p.tap(mut app, testing.words("Edit").nth(1))
+/// ```
+pub struct By {
+    exact: str = ""
+    part: str = ""
+    kind: Option<ui.engine.Role> = .None
+    place: Option<u64> = .None
+    within: str = ""
+    beside: str = ""
+    under: str = ""
+    /// Also what only a screen reader can reach, such as the actions of a row that is closed.
+    spoken: bool = false
+}
+
+/// The thing with exactly these words.
+pub fn words(all: str) -> By { By { exact: all.clone() } }
+/// Anything whose words have `part` in them, in small or capital letters.
+pub fn containing(part: str) -> By { By { part: part.clone() } }
+/// Anything that is a button, a switch, a heading and so on: `testing.role(.Switch)`.
+pub fn role(r: ui.engine.Role) -> By { By { kind: .Some(r) } }
+pub fn button(all: str) -> By { By { exact: all.clone(), kind: .Some(.Button) } }
+pub fn switch(all: str) -> By { By { exact: all.clone(), kind: .Some(.Switch) } }
+pub fn heading(all: str) -> By { By { exact: all.clone(), kind: .Some(.Heading) } }
+
+/// Only what is inside the thing with these words: a dialog, a card, or the section or row they are the title of:
+/// `testing.words("Delete").inside("Items")`.
+pub fn By.inside(move b: By, outer: str) -> By { b.within = outer.clone(); b }
+/// The one closest to the thing with these words.
+pub fn By.near(move b: By, other: str) -> By { b.beside = other.clone(); b }
+/// The first one under the thing with these words.
+pub fn By.below(move b: By, other: str) -> By { b.under = other.clone(); b }
+/// The first is 0, counted from the top.
+pub fn By.nth(move b: By, i: u64) -> By { b.place = .Some(i); b }
+
+/// What actions take: the words, or a `By`.
+pub trait Target { fn by(s: Self) -> testing.By }
+impl testing.Target for str { fn by(s: Self) -> testing.By { testing.words(s) } }
+impl testing.Target for testing.By {
+    fn by(s: Self) -> testing.By { testing.By { exact: s.exact.clone(), part: s.part.clone(), kind: s.kind, place: s.place, within: s.within.clone(), beside: s.beside.clone(), under: s.under.clone(), spoken: s.spoken } }
+}
+
+priv fn kind_word(r: ui.engine.Role) -> str {
+    match r {
+        .Button => "button", .Switch => "switch", .Heading => "heading", .Label => "text", .TextField => "text field", .Dialog => "dialog"
+        .List => "list", .ListItem => "list item", .ScrollView => "scroll area", .Grid => "grid", .Embed => "view", .Group => "group"
+    }
+}
+
+fn By.say(b: By) -> str {
+    let out = if b.exact != "" { "\"${b.exact}\"" } else if b.part != "" { "something with \"${b.part}\" in it" } else { "something" }
+    if b.kind is .Some(k) { out.push(" (a ${kind_word(k)})") }
+    if b.within != "" { out.push(" inside \"${b.within}\"") }
+    if b.beside != "" { out.push(" near \"${b.beside}\"") }
+    if b.under != "" { out.push(" below \"${b.under}\"") }
+    if b.place is .Some(i) { out.push(", number ${i}") }
+    out
+}
+
+/// Everything on the screen that has words, from the top.
+pub fn Phone.all<Msg>(p: Phone<Msg>) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for s in ui.ios.spoken(p.w) {
+        if s.words == "" { continue }
+        out.push(Found { words: s.words.clone(), value: s.value.clone(), rect: s.rect, chosen: (s.flags & ui.SELECTED) != 0u8, role: s.role, disabled: (s.flags & ui.DISABLED) != 0u8, id: s.id, parent: s.parent })
+    }
+    // `text_editor` and `secure_field` are Apple's own views, which only a real phone draws. They are known by their hint.
+    for at in p.w.native_places() {
+        let n = p.w.slab.v.natives[at.view]
+        if !n.kind.starts_with("text.") { continue }
+        let packed = native.Args.new().text("").text("").flag(true).packed()
+        for b in n.args { packed.push(b) }
+        let r = native.Reply.read(0, packed)
+        let value = r.text()
+        out.push(Found { words: r.text(), value: if n.kind == "text.secure" { "" } else { value }, rect: at.at.rect, chosen: false, role: .TextField, text_view: n.key })
+    }
+    out
+}
+
+/// What is on the screen, a line each. Print it when a test does not find something.
+pub fn Phone.words<Msg>(p: Phone<Msg>) -> str { std.text.join(p.all().map { f => if f.value == "" { f.words.clone() } else { "${f.words}: ${f.value}" } }, "\n") }
+
+priv fn small(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_char(std.text.lower_char(c)) }
+    out
+}
+
+priv fn middle(r: ui.Rect) -> (f32, f32) { (r.x + r.w * 0.5, r.y + r.h * 0.5) }
+priv fn apart(a: ui.Rect, b: ui.Rect) -> f32 {
+    let (ax, ay) = middle(a)
+    let (bx, by) = middle(b)
+    (ax - bx) * (ax - bx) + (ay - by) * (ay - by)
+}
+
+priv fn exactly(all: Vec<Found>, words: str) -> Option<Found> {
+    let last: Option<Found> = .None
+    for f in all { if f.words == words { last = .Some(f.dup()) } }
+    last
+}
+
+/// Whether `f` lies in `outer`. `tree` is everything VoiceOver knows of, with the groups that have no words.
+priv fn held_by(tree: Vec<ui.ios.Spoken>, f: Found, outer: Found) -> bool {
+    if f.id == outer.id && !f.id.is_none() { return false }
+    // Words that come first in their group are its title, and the group is what they name: a section, a row.
+    let group = outer.parent
+    for k in 0..tree.len() {
+        if group.is_none() || tree[k].parent != group { continue }
+        if tree[k].id != outer.id { group = ui.Id.none() }
+        break
+    }
+    let up = f.parent
+    for _ in 0..64 {
+        if up.is_none() { break }
+        if up == outer.id || up == group { return true }
+        let next = ui.Id.none()
+        for k in 0..tree.len() { if tree[k].id == up { next = tree[k].parent; break } }
+        up = next
+    }
+    // A row or a card is often no parent to VoiceOver, so what lies in it counts too.
+    let (x, y) = middle(f.rect)
+    outer.rect.contains(x, y) && f.rect.w * f.rect.h < outer.rect.w * outer.rect.h
+}
+
+/// All that `on` could mean, from the top.
+pub fn Phone.find_all<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> Vec<Found> {
+    let by = T.by(on)
+    let all = p.all()
+    let out: Vec<Found> = []
+    let outer: Option<Found> = .None
+    if by.within != "" { outer = exactly(all, by.within); if outer is .None { return out } }
+    let above: Option<Found> = .None
+    if by.under != "" { above = exactly(all, by.under); if above is .None { return out } }
+    let part = small(by.part)
+    let tree = ui.ios.spoken(p.w)
+    for f in all {
+        // A control of one point is there for a screen reader alone: no finger finds it, and no eye.
+        if !by.spoken && f.rect.w <= 1.5 && f.rect.h <= 1.5 { continue }
+        if by.exact != "" && f.words != by.exact { continue }
+        if by.part != "" && !small(f.words).contains(part) { continue }
+        if by.kind is .Some(k) && f.role.raw() != k.raw() { continue }
+        if outer is .Some(o) && !held_by(tree, f, o) { continue }
+        if above is .Some(a) && f.rect.y < a.rect.y + a.rect.h - 1.0 { continue }
+        out.push(f.dup())
+    }
+    out
+}
+
+/// The one `on` means: the last on the screen, which is the one in front, unless `on` says otherwise.
+pub fn Phone.find<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> Option<Found> {
+    let by = T.by(on)
+    let found = p.find_all(T.by(on))
+    if found.len() == 0 { return .None }
+    let pick = found.len() - 1
+    if by.place is .Some(i) { if i >= found.len() { return .None }; pick = i }
+    else if by.under != "" { pick = 0 }
+    else if by.beside != "" {
+        let .Some(o) = exactly(p.all(), by.beside) else { return .None }
+        let best: f32 = -1.0
+        for i in 0..found.len() {
+            if found[i].id == o.id && !o.id.is_none() { continue }
+            let d = apart(found[i].rect, o.rect)
+            if best < 0.0 || d < best { best = d; pick = i }
+        }
+    }
+    .Some(found[pick].dup())
+}
+
+pub fn Phone.sees<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool {
+    if p.find(T.by(on)) is .Some(_) { p.checked("sees", T.by(on)); return true }
+    p.missing("sees", T.by(on))
+    false
+}
+/// That something is not there. Says so when it is, which `!sees` cannot.
+pub fn Phone.gone<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool {
+    if p.find(T.by(on)) is .None { p.checked("gone", T.by(on)); return true }
+    let by = T.by(on)
+    let at = p.find(T.by(on))
+    p.note("still there: ${by.say()}\nOn the screen:\n${p.tree(if at is .Some(f) { f.words.clone() } else { "" })}")
+    false
+}
+/// Whether a tab, a row or one of several choices is the chosen one.
+pub fn Phone.chosen<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool {
+    if p.find(T.by(on)) is .Some(f) {
+        if f.chosen { return true }
+        p.note("not chosen: \"${f.words}\"\nOn the screen:\n${p.tree(f.words.clone())}")
+    } else { p.missing("chosen", T.by(on)) }
+    false
+}
+pub fn Phone.value<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> str { if p.find(T.by(on)) is .Some(f) { f.value.clone() } else { "" } }
+pub fn Phone.disabled<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool { p.find(T.by(on)) is .Some(f) && f.disabled }
+/// Where it is on the screen, in points.
+pub fn Phone.rect<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> ui.Rect {
+    if p.find(T.by(on)) is .Some(f) { return f.rect }
+    p.missing("rect", T.by(on))
+    ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// The background of what `on` names: of the first box laid out where it is that has one. `None` when nothing fills
+/// it, as under a painter that drew the part itself.
+pub fn Phone.fill<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> Option<ui.Color> {
+    let at = p.rect(on)
+    let d = p.w.slab.v.decl
+    for i in 0..d.len() {
+        if i >= p.w.slab.laid.target.len() { break }
+        let r = p.w.slab.laid.target[i]
+        if std.f32.abs(r.x - at.x) > 0.5 || std.f32.abs(r.y - at.y) > 0.5 || std.f32.abs(r.w - at.w) > 0.5 || std.f32.abs(r.h - at.h) > 0.5 { continue }
+        let slot = d.style[i].to_u64()
+        if slot < d.styles.len() && d.styles[slot].bg is .Some(c) && c.a > 0.0 { return .Some(c) }
+    }
+    .None
+}
+
+/// What the runtime has to say about painters that drew nothing, once. See `Scene.take_painter_note`.
+pub fn Phone.painter_note<Msg>(mut p: Phone<Msg>) -> Option<str> { p.w.take_painter_note() }
+
+fn Phone.checked<Msg>(p: Phone<Msg>, what: str, by: By) {
+    if by.exact != "" { p.record(what, ["exact", by.exact.clone()]) }
+    else if by.part != "" { p.record(what, ["part", by.part.clone()]) }
+}
+
+/// A line in the test's output, which is shown when the test fails.
+fn say_failed(words: str) { let _ = dbg("✗ ${words}") }
+
+/// The same, saying which phone it was when a test runs on several.
+fn Phone.note<Msg>(p: Phone<Msg>, words: str) {
+    say_failed(if p.name == "" { words.clone() } else { "[${p.name}] ${words}" })
+    p.send_steps()
+}
+
+/// How many letters have to change to make one of the two the other.
+priv fn distance(a: str, b: str) -> u64 {
+    let x: Vec<std.text.Char> = []
+    for c in a.chars() { x.push(std.text.lower_char(c)) }
+    let y: Vec<std.text.Char> = []
+    for c in b.chars() { y.push(std.text.lower_char(c)) }
+    if x.len() > 80 || y.len() > 80 { return 80 }
+    let row: Vec<u64> = []
+    for j in 0..=y.len() { row.push(j) }
+    for i in 1..=x.len() {
+        let corner = row[0]
+        row[0] = i
+        for j in 1..=y.len() {
+            let keep = corner + (if x[i - 1] == y[j - 1] { 0u64 } else { 1u64 })
+            corner = row[j]
+            row[j] = std.num.min<u64>(keep, std.num.min<u64>(row[j] + 1, row[j - 1] + 1))
+        }
+    }
+    row[y.len()]
+}
+
+/// Says that `by` was not found, what came closest and what was there.
+fn Phone.missing<Msg>(p: Phone<Msg>, action: str, by: By) {
+    if !p.shown { p.note("${action}: nothing has been drawn yet. Do something first, or call p.show(mut app)."); return }
+    let all = p.all()
+    let out = "${action}: nothing on the screen is ${by.say()}."
+    for anchor in [by.within.clone(), by.beside.clone(), by.under.clone()] { if anchor != "" && exactly(all, anchor) is .None { out.push(" There is no \"${anchor}\" either.") } }
+    let wanted = if by.exact != "" { by.exact.clone() } else { by.part.clone() }
+    let near = ""
+    if wanted != "" {
+        let best = ""
+        let least: u64 = 1000
+        let low = small(wanted)
+        for f in all {
+            let d = if small(f.words) == low { 0u64 } else if small(f.words).contains(low) || low.contains(small(f.words)) { 1u64 } else { distance(wanted, f.words) }
+            if d < least { least = d; best = f.words.clone() }
+        }
+        if best != "" && least * 2 <= std.num.max<u64>(wanted.len(), 4u64) {
+            if best == wanted { for f in all { if f.words == best { out.push("\nThere is \"${best}\", a ${kind_word(f.role)}."); break } } }
+            else { out.push("\nClosest: \"${best}\"") }
+            near = best.clone()
+        }
+    }
+    out.push("\nOn the screen:\n${p.tree(near)}")
+    p.note(out)
+}
+
+/// What is on the screen as a tree: a line for each thing with words, set in under what it is grouped with. Print it
+/// while writing a test, with `dbg`. A failure shows it by itself.
+pub fn Phone.screen<Msg>(p: Phone<Msg>) -> str { p.tree("") }
+
+fn Phone.tree<Msg>(p: Phone<Msg>, mark: str) -> str {
+    let all = p.all()
+    if all.len() == 0 { return "  nothing with words" }
+    let tree = ui.ios.spoken(p.w)
+    // How many things with words each group holds. A group is worth a level when it holds some but not all.
+    let ups: Vec<Vec<ui.Id>> = []
+    for f in all {
+        let chain: Vec<ui.Id> = []
+        let up = f.parent
+        for _ in 0..64 {
+            if up.is_none() { break }
+            chain.push(up)
+            let next = ui.Id.none()
+            for k in 0..tree.len() { if tree[k].id == up { next = tree[k].parent; break } }
+            up = next
+        }
+        ups.push(chain)
+    }
+    let groups: Vec<Vec<ui.Id>> = []
+    let least: u64 = 100
+    for i in 0..all.len() {
+        let levels: Vec<ui.Id> = []
+        let before: u64 = 0
+        for up in ups[i] {
+            let held: u64 = 0
+            for chain in ups { for x in chain { if x == up { held += 1; break } } }
+            // A wrapper around the same things as the one inside it says nothing more.
+            if held > 1 && held < all.len() && held != before { levels.push(up) }
+            before = held
+        }
+        least = std.num.min<u64>(least, levels.len())
+        groups.push(levels)
+    }
+    let out = ""
+    let last: Vec<ui.Id> = []
+    for i in 0..all.len() {
+        if i == 80 { out.push("\n  … and ${all.len() - i} more"); break }
+        let levels: Vec<ui.Id> = []
+        for up in groups[i] { levels.push(up) }
+        // A rule between two groups that lie side by side, which the depth alone does not tell apart.
+        if i > 0 && levels.len() > 0 && last.len() == levels.len() && last[0] != levels[0] { out.push("\n") }
+        let f = all[i].dup()
+        out.push(if i == 0 { "  " } else { "\n  " })
+        for _ in 0..std.num.min<u64>(levels.len() - least, 8) { out.push("  ") }
+        out.push("${f.words}${if f.value == "" { "" } else { ": ${f.value}" }}  (${kind_word(f.role)}${if f.disabled { ", disabled" } else { "" }}${if f.chosen { ", chosen" } else { "" }} at ${f.rect.x.to_i32()}, ${f.rect.y.to_i32()}${if p.on_screen(f.rect) { "" } else { ", off the screen" }})")
+        if mark != "" && f.words == mark { out.push("  <-- closest") }
+        last = levels
+    }
+    out
+}
+
+/// That two things are the same, said as a failure: what was expected, what there was, and the screen.
+/// `assert p.equals(app.water, 50, "water")`.
+pub fn Phone.equals<Msg, T: std.Eq + std.Show>(p: Phone<Msg>, got: T, want: T, what: str = "") -> bool {
+    if got == want { return true }
+    p.note("${if what == "" { "" } else { "${what}: " }}expected ${want}, got ${got}\nOn the screen:\n${p.tree("")}")
+    false
+}
+
+/// Any other condition, with words for what it means: `assert p.check(app.log.len() > 0, "the meal was logged")`.
+pub fn Phone.check<Msg>(p: Phone<Msg>, ok: bool, why: str) -> bool {
+    if ok { return true }
+    p.note("not so: ${why}\nOn the screen:\n${p.tree("")}")
+    false
+}
+
+fn Phone.on_screen<Msg>(p: Phone<Msg>, r: ui.Rect) -> bool {
+    let (x, y) = middle(r)
+    r.w > 0.0 && r.h > 0.0 && x >= 0.0 && y >= 0.0 && x <= p.wide.to_f32() && y <= p.high.to_f32()
+}
+
+/// Finds `on` for an action. Something that is still on its way is waited for, and so is one that moves.
+fn Phone.locate<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, action: str, by: By) -> Option<Found> {
+    if !p.shown { p.show(mut app) }
+    let until = p.w.now_ns + 5_000_000_000
+    loop {
+        let found = p.find(testing.By.by(by))
+        if found is .Some(f) && p.on_screen(f.rect) {
+            if !p.lively { return .Some(f.dup()) }
+            // A person does not tap a button that is still flying in.
+            let was = f.rect
+            p.frame(mut app)
+            if p.find(testing.By.by(by)) is .Some(g) && apart(was, g.rect) < 0.04 { return .Some(g.dup()) }
+        }
+        if p.w.now_ns >= until || !p.expecting() {
+            if found is .Some(f) { p.note("${action}: ${by.say()} is off the screen, at ${f.rect.x.to_i32()}, ${f.rect.y.to_i32()}. Use scroll_to first.") }
+            else { p.missing(action, testing.By.by(by)) }
+            return .None
+        }
+        p.next(mut app, until)
+    }
+}

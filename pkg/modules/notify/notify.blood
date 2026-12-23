@@ -1,0 +1,62 @@
+/// Notifications the app schedules itself. They arrive whether or not it is running.
+namespace notify
+
+pub struct Note {
+    /// A new note with the same id replaces the old one.
+    pub id: str
+    pub title: str
+    pub body: str = ""
+    /// Comes back in `Tapped`.
+    pub data: str = ""
+    pub sound: bool = true
+    /// The number on the app's icon. Negative leaves it alone.
+    pub badge: i64 = -1
+    /// Buttons under the notification.
+    pub buttons: Vec<Button> = []
+}
+pub struct Button { pub id: str, pub words: str, pub destructive: bool = false }
+
+pub enum Event {
+    Allowed(bool)
+    /// The person tapped the note, or the button `button`.
+    Tapped { id: str, button: str, data: str }
+    /// It came while the app was open. It is shown anyway.
+    Arrived(str)
+    Scheduled(str)
+    /// The ids still to come.
+    Waiting(Vec<str>)
+    Failed(native.Error)
+}
+
+/// Asks for permission the first time. Later it answers right away.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "notify.ask", native.Args.new()) }
+
+priv fn Note.pack(n: Note) -> native.Args {
+    let a = native.Args.new().text(n.id).text(n.title).text(n.body).text(n.data).flag(n.sound).int(n.badge).int(n.buttons.len().to_i64())
+    for b in n.buttons { a = a.text(b.id).text(b.words).flag(b.destructive) }
+    a
+}
+pub fn after<Msg>(mut c: ui.Cmds<Msg>, note: Note, seconds: f64) -> u64 { native.call(mut c, "notify.after", note.pack().num(seconds)) }
+/// Every day at this time.
+pub fn daily<Msg>(mut c: ui.Cmds<Msg>, note: Note, hour: i64, minute: i64) -> u64 { native.call(mut c, "notify.daily", note.pack().int(hour).int(minute)) }
+/// Once, at this moment in seconds since 1970.
+pub fn at<Msg>(mut c: ui.Cmds<Msg>, note: Note, time: f64) -> u64 { native.call(mut c, "notify.at", note.pack().num(time)) }
+/// Takes back a note, waiting or shown.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: str) { let _ = native.call(mut c, "notify.cancel", native.Args.new().text(id)) }
+pub fn cancel_all<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.call(mut c, "notify.cancel_all", native.Args.new()) }
+pub fn waiting<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "notify.waiting", native.Args.new()) }
+pub fn badge<Msg>(mut c: ui.Cmds<Msg>, n: i64) { let _ = native.call(mut c, "notify.badge", native.Args.new().int(n)) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "notify" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    match r.event {
+        "allowed" => .Some(.Allowed(r.flag())), "arrived" => .Some(.Arrived(r.text())), "scheduled" => .Some(.Scheduled(r.text()))
+        "tapped" => .Some(.Tapped { id: r.text(), button: r.text(), data: r.text() })
+        _ => {
+            let ids: Vec<str> = []
+            for _ in 0..r.count() { ids.push(r.text()) }
+            .Some(.Waiting(ids))
+        }
+    }
+}

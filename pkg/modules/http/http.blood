@@ -1,0 +1,77 @@
+/// Requests and web sockets. A phone keeps no cookies between them; a browser handles its own.
+///
+/// ```blood
+/// .Load => { http.get(mut cmds, "https://example.com/items") }
+/// .Http(.Got(res)) => s.items = try { std.json.decode<Vec<Item>>(res.text())? } catch { _ => [] }
+/// ```
+namespace http
+
+pub struct Header { pub name: str, pub value: str }
+pub struct Request {
+    pub url: str
+    pub method: str = "GET"
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+    /// Seconds without any data before it gives up.
+    pub timeout: f64 = 60.0
+    /// Writes the answer to this file, named as in `files`, and leaves `body` empty. For anything large.
+    pub save_to: str = ""
+}
+pub struct Response { pub status: i64, pub headers: Vec<Header>, pub body: Vec<u8> }
+pub fn Response.ok(r: Response) -> bool { r.status >= 200 && r.status < 300 }
+pub fn Response.text(r: Response) -> str { std.text.from_utf8_slice(r.body) ?? "" }
+/// A header by its lowercase name, or "".
+pub fn Response.header(r: Response, name: str) -> str {
+    for h in r.headers { if h.name == name { return h.value.clone() } }
+    ""
+}
+
+pub enum Event {
+    /// The server answered, whatever the status.
+    Got(Response)
+    /// How much of the answer is in, 0 to 1. Only with `save_to`.
+    Progress(f64)
+    /// A web socket is open, sent something, or closed.
+    Opened, Message(str), Bytes(Vec<u8>), Closed
+    /// There was no answer.
+    Failed(native.Error)
+}
+
+pub fn send<Msg>(mut c: ui.Cmds<Msg>, q: Request) -> u64 {
+    let a = native.Args.new().text(q.url).text(q.method).data(q.body).num(q.timeout).text(q.save_to).int(q.headers.len().to_i64())
+    for h in q.headers { a = a.text(h.name).text(h.value) }
+    native.call(mut c, "http.send", a)
+}
+pub fn get<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64 { send(mut c, Request { url: url.clone() }) }
+/// Posts JSON, for example from `std.json.encode`.
+pub fn post_json<Msg>(mut c: ui.Cmds<Msg>, url: str, json: str) -> u64 {
+    send(mut c, Request { url: url.clone(), method: "POST", headers: [Header { name: "Content-Type", value: "application/json" }], body: std.bytes.of_str(json) })
+}
+/// Gives up on a request.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+
+/// Opens a web socket. `native.stop` closes it.
+pub fn socket<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64 { socket_with(mut c, url, []) }
+/// The same with headers, for a server that wants a token. It fails with "denied" when the server answers 401 or 403.
+/// Browsers do not let a page send headers with a socket: there it fails when there are any.
+pub fn socket_with<Msg>(mut c: ui.Cmds<Msg>, url: str, headers: [Header]) -> u64 {
+    let a = native.Args.new().text(url).int(headers.len.to_i64())
+    for h in headers { a = a.text(h.name).text(h.value) }
+    native.call(mut c, "http.socket", a)
+}
+pub fn say<Msg>(mut c: ui.Cmds<Msg>, socket: u64, words: str) { let _ = native.call(mut c, "http.say", native.Args.new().int(socket.to_i64()).text(words)) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "http" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    .Some(match r.event {
+        "got" => {
+            let res = Response { status: r.int(), headers: [], body: [] }
+            for _ in 0..r.count() { res.headers.push(Header { name: r.text(), value: r.text() }) }
+            res.body = r.data()
+            .Got(res)
+        }
+        "progress" => .Progress(r.num()), "opened" => .Opened, "message" => .Message(r.text()), "bytes" => .Bytes(r.data())
+        _ => .Closed
+    })
+}

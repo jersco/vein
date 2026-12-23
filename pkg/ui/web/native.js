@@ -1,0 +1,440 @@
+// Finds modules, runs calls and brings the answers back: pkg/native/ios for web pages. See docs/native.md.
+
+/** Reads what `native.Args` packed. A value that is not there reads as 0, false or "". */
+export class Reader {
+    constructor(bytes) { this.bytes = bytes; this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length); this.at = 0 }
+    #word(read) {
+        if (this.at + 8 > this.bytes.length) { this.at = this.bytes.length; return null }
+        this.at += 8
+        return read(this.at - 8)
+    }
+    /** A whole number that may not fit in a JavaScript number, as a BigInt. */
+    big() { return this.#word((p) => this.view.getBigInt64(p, true)) ?? 0n }
+    int() { return Number(this.big()) }
+    num() { return this.#word((p) => this.view.getFloat64(p, true)) ?? 0 }
+    flag() { return this.at < this.bytes.length && this.bytes[this.at++] !== 0 }
+    data() {
+        const n = this.int()
+        if (n < 0 || n > this.bytes.length - this.at) { this.at = this.bytes.length; return new Uint8Array(0) }
+        this.at += n
+        return this.bytes.slice(this.at - n, this.at)
+    }
+    text() { return new TextDecoder().decode(this.data()) }
+    list(item) { return Array.from({ length: Math.max(0, Math.min(this.int(), this.bytes.length)) }, item) }
+    /** A color packed as `0xRRGGBB` and an opacity, for CSS. */
+    color() { const c = this.int(), a = this.num(); return `rgb(${c >> 16 & 255} ${c >> 8 & 255} ${c & 255} / ${a})` }
+}
+
+/** Packs values for `native.Reply`. */
+export class Writer {
+    #bytes = new Uint8Array(256)
+    #at = 0
+    #room(n) {
+        if (this.#at + n > this.#bytes.length) { const old = this.#bytes; this.#bytes = new Uint8Array(Math.max(old.length * 2, this.#at + n)); this.#bytes.set(old) }
+        this.#at += n
+        return new DataView(this.#bytes.buffer, this.#at - n, n)
+    }
+    int(x) { this.#room(8).setBigInt64(0, typeof x === 'bigint' ? x : BigInt(Math.trunc(x) || 0), true); return this }
+    num(x) { this.#room(8).setFloat64(0, x ?? 0, true); return this }
+    flag(on) { this.#room(1).setUint8(0, on ? 1 : 0); return this }
+    data(d) { this.int(d.length); return this.raw(d) }
+    raw(d) { this.#room(d.length); this.#bytes.set(d, this.#at - d.length); return this }
+    text(s) { return this.data(new TextEncoder().encode(s ?? '')) }
+    list(items, write) { this.int(items.length); for (const x of items) write(this, x); return this }
+    get bytes() { return this.#bytes.subarray(0, this.#at) }
+}
+
+/** Why something could not be done. The codes are the ones `native.Error` promises: denied, missing, cancelled, unavailable, failed. */
+export class Failure extends Error { constructor(code, words) { super(words); this.code = code } }
+const failure = (e) => e instanceof Failure ? e : new Failure({ NotAllowedError: 'denied', SecurityError: 'denied', NotFoundError: 'missing', AbortError: 'cancelled', NotSupportedError: 'unavailable', QuotaExceededError: 'failed' }[e?.name] ?? 'failed', e?.message || String(e))
+
+/** One call from Blood. */
+const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh does
+
+class Call {
+    #native
+    #stop = null
+    constructor(native, id, module, args) { this.#native = native; this.id = id; this.module = module; this.args = new Reader(args) }
+    /** Runs when the app calls `native.stop`, or closes. Setting it keeps the call open for more replies. */
+    get onStop() { return this.#stop }
+    set onStop(f) { this.#stop = f; if (f) this.#native.running.set(this.id, this); else this.#native.running.delete(this.id) }
+    reply(event, fill) { this.#native.deliver(this.id, this.module, event, fill) }
+    fail(code, words) { this.#native.deliver(this.id, this.module, 'failed', null, code instanceof Error ? failure(code) : new Failure(code, words)) }
+}
+
+/** A native module, as its `.js` file sees it. */
+class Module {
+    functions = {}
+    views = {}
+    constructor(native, name) { this.native = native; this.name = name; this.files = native.files; this.config = native.host.config }
+    /** Answers `module.name`. The function may wait. Answer with `call.reply` or `call.fail`, or throw. */
+    on(name, body) { this.functions[name] = body }
+    /**
+     * Makes the views `native.view` asks for. `make(view)` returns `{ element, update(args), gone() }`. `update` runs once at
+     * the start and again whenever the arguments change. `view.say(event, fill)` tells the app something.
+     */
+    view(kind, make) { this.views[kind] = make }
+    /**
+     * Makes the moving picture that `View.picture` shows for `live:module`. `make({ show })` returns `{ update(options), stop() }`.
+     * `update` runs once at the start and again whenever the words after `?` in `live:module?words` change.
+     * `show(source, w, h)` puts a frame on screen: a video, a canvas or a bitmap.
+     */
+    live(make) { this.moving = make }
+    /** Tells the app about something it did not ask for. */
+    emit(event, fill) { this.native.deliver(0n, this.name, event, fill) }
+    /**
+     * Shows a page over the app, for a question the browser asks in its own way, until `close`.
+     * Returns the element to fill and resolves `done` when the person puts it away.
+     */
+    sheet(label) { return this.native.sheet(label) }
+}
+
+export class Native {
+    constructor(host, modules) {
+        this.host = host
+        this.sources = { text: textModule, ...modules }
+        this.modules = new Map()
+        this.running = new Map()
+        this.waiting = []
+        this.queue = []
+        this.files = new Files(host.config)
+        this.views = new Views(this)
+        this.pictures = new Map()
+        this.live = new Map()
+    }
+    module(name) {
+        let made = this.modules.get(name)
+        if (!made && Object.hasOwn(this.sources, name)) { this.modules.set(name, made = new Module(this, name)); this.sources[name](made) }
+        return made
+    }
+    start() {
+        for (const call of [...this.running.values()]) call.onStop?.()
+        this.running.clear()
+        this.waiting = []
+        this.stopPictures()
+        for (const name of ['phone', 'notify', 'home']) this.module(name)
+        this.deliver(0n, 'phone', 'started')
+    }
+    /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
+    asked(id, name, args) {
+        this.queue.push([BigInt.asUintN(64, id), name, args])
+        if (this.queue.length === 1) queueMicrotask(() => { const all = this.queue; this.queue = []; for (const [id, name, args] of all) this.run(id, name, args) })
+    }
+    async run(id, name, args) {
+        if (name === 'picture.load') return this.picture(new Reader(args))
+        if (name === 'view.place') return this.views.place(new Reader(args))
+        const [module, kind] = name.split(/\.(.*)/s), call = new Call(this, id, module, args)
+        if (name === 'native.stop') { const id = BigInt.asUintN(64, call.args.big()), stopped = this.running.get(id); this.running.delete(id); stopped?.onStop?.(); return }
+        try {
+            const made = this.module(module)
+            if (!made) throw new Failure('missing', `This app has no module "${module}" for the web. It needs a "js" file in its module.json.`)
+            const f = made.functions[kind]
+            if (!f) throw new Failure('missing', `${name} does not exist in a browser.`)
+            await f(call)
+        } catch (e) { call.fail(e) }
+    }
+    deliver(id, module, event, fill, failed) {
+        const w = new Writer().text(module).text(event).flag(!failed)
+        if (failed) w.text(failed.code).text(failed.message)
+        else fill?.(w)
+        this.waiting.push([id, w.bytes])
+        this.flush()
+    }
+    flush() {
+        // An answer given inside a call waits for its turn, so events arrive in order.
+        if (this.flushing) return
+        this.flushing = true
+        while (this.waiting.length) {
+            const [id, bytes] = this.waiting[0], n = BigInt.asIntN(64, id)
+            if (!this.host.send(258, LATER, Number(BigInt.asIntN(32, n)), Number(n >> 32n), bytes)) break
+            this.waiting.shift()
+        }
+        this.flushing = false
+    }
+
+    // MARK: Pictures
+
+    stopPictures() { for (const p of this.pictures.values()) p.stop.abort(); this.pictures.clear(); for (const slot of this.live.keys()) this.end(slot) }
+    /** Starts `live:module?options`, or changes the options of the one in `slot`. */
+    begin(slot, rest) {
+        const [name, words = ''] = rest.split(/\?(.*)/s), options = words.split(',').filter(Boolean), old = this.live.get(slot)
+        if (old?.name === name) { old.it.update(options); return true }
+        this.end(slot)
+        const make = this.module(name)?.moving, { host } = this
+        if (!make) return false
+        const entry = { name, it: null }
+        this.live.set(slot, entry)
+        entry.it = make({ show: (source, w, h) => {
+            if (this.live.get(slot) !== entry || document.hidden) return
+            host.renderer.frame(slot, source, w, h)
+            host.fresh(slot, w, h)
+        } })
+        entry.it.update(options)
+        return true
+    }
+    end(slot) {
+        const old = this.live.get(slot)
+        if (!old) return
+        this.live.delete(slot)
+        old.it?.stop()
+        this.host.forget(slot)
+        this.host.renderer.picture(slot, null)
+    }
+    /** The graphics card forgot everything. */
+    reload() { const all = [...this.pictures.values()]; for (const p of all) this.load(p.slot, p.source, p.w, p.h) }
+    picture(r) { this.load(r.int(), r.text(), r.num(), r.num()) }
+    async load(slot, source, w, h) {
+        const { host } = this
+        this.pictures.get(slot)?.stop.abort()
+        this.pictures.delete(slot)
+        if (source.startsWith('live:') && this.begin(slot, source.slice(5))) return
+        this.end(slot)
+        if (!source) { host.renderer.picture(slot, null); return }
+        const stop = new AbortController(), entry = { slot, source, w, h, stop }
+        this.pictures.set(slot, entry)
+        let bitmap = null
+        try {
+            const blob = /^https?:/.test(source) ? await fetch(source, { signal: stop.signal }).then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.blob() }) : await this.files.blob(source)
+            bitmap = await decode(blob, w * devicePixelRatio, h * devicePixelRatio)
+        } catch (e) { if (!stop.signal.aborted) console.warn(`Blood: the picture ${source} did not load.`, e) }
+        if (stop.signal.aborted) { bitmap?.close(); return }
+        const size = bitmap ? [bitmap.width, bitmap.height] : [0, 0]
+        if (bitmap) { host.renderer.picture(slot, bitmap); bitmap.close() }
+        // A page in the background takes no events, so this waits until it is back.
+        while (!host.send(259, slot, ...size)) { await new Promise((r) => setTimeout(r, 200)); if (stop.signal.aborted || host.broken) return }
+    }
+
+    sheet(label) {
+        const page = document.createElement('dialog')
+        page.setAttribute('aria-label', label)
+        page.style.cssText = 'margin:auto;padding:0;border:0;border-radius:20px;max-width:92vw;max-height:92vh;overflow:auto;font:17px system-ui;box-shadow:0 20px 60px #0006;'
+        this.host.box.append(page)
+        page.showModal()
+        const done = new Promise((r) => page.addEventListener('close', () => { page.remove(); r() }))
+        return { element: page, done, close: () => page.close() }
+    }
+}
+
+/** No larger than the screen needs, turned the way the camera was held. */
+async function decode(blob, w, h) {
+    const plain = { premultiplyAlpha: 'none', colorSpaceConversion: 'default' }
+    if (blob.type.startsWith('image/svg')) {
+        const image = new Image(), url = URL.createObjectURL(blob)
+        image.src = url
+        await image.decode()
+        URL.revokeObjectURL(url)
+        const s = Math.max(w / image.naturalWidth, h / image.naturalHeight, 0.01), c = new OffscreenCanvas(Math.min(4096, Math.ceil(image.naturalWidth * s)), Math.min(4096, Math.ceil(image.naturalHeight * s)))
+        c.getContext('2d').drawImage(image, 0, 0, c.width, c.height)
+        return createImageBitmap(c, plain)
+    }
+    const full = await createImageBitmap(blob, plain), shrink = Math.min(1, Math.max(w / full.width, h / full.height), 4096 / Math.max(full.width, full.height))
+    if (shrink > 0.75) return full
+    const small = await createImageBitmap(full, { ...plain, resizeWidth: Math.max(1, Math.round(full.width * shrink)), resizeHeight: Math.max(1, Math.round(full.height * shrink)), resizeQuality: 'high' })
+    full.close()
+    return small
+}
+
+// MARK: Files
+
+/**
+ * How modules name files. A path is relative to the app's documents, which the browser keeps for this address.
+ * `tmp:` paths last until the page closes, and `asset:` paths are files in the app's `assets` folder.
+ */
+export class Files {
+    #db
+    #tmp = new Map()
+    constructor(config) { this.config = config }
+    /** One request to the browser's own store, `documents` for files. */
+    async store(mode, body, name = 'documents') {
+        this.#db ??= new Promise((done, fail) => {
+            const r = indexedDB.open(`blood:${this.config.bundle}`, 1)
+            r.onupgradeneeded = () => { r.result.createObjectStore('documents'); r.result.createObjectStore('kept') }
+            r.onsuccess = () => done(r.result)
+            r.onerror = () => { this.#db = null; fail(r.error) }
+        })
+        const t = (await this.#db).transaction(name, mode), r = body(t.objectStore(name))
+        return new Promise((done, fail) => { t.oncomplete = () => done(r?.result); t.onerror = t.onabort = () => fail(t.error) })
+    }
+    #clean(path) { return path.replace(/^\/+|\/+$/g, '') }
+    /** Undefined when there is no such file. */
+    async find(path) {
+        if (path.startsWith('tmp:')) return this.#tmp.get(this.#clean(path.slice(4)))
+        if (path.startsWith('asset:')) {
+            const r = await fetch(new URL(`assets/${path.slice(6).split('/').map(encodeURIComponent).join('/')}`, document.baseURI))
+            return r.ok ? r.blob() : undefined
+        }
+        return this.store('readonly', (s) => s.get(this.#clean(path)))
+    }
+    async blob(path) {
+        const found = await this.find(path)
+        if (!found) throw new Failure('missing', `There is no file ${path}.`)
+        return found
+    }
+    async read(path) { return new Uint8Array(await (await this.blob(path)).arrayBuffer()) }
+    async write(path, data) {
+        const blob = data instanceof Blob ? data : new Blob([data])
+        if (path.startsWith('asset:')) throw new Failure('denied', 'Files in assets cannot be changed.')
+        if (path.startsWith('tmp:')) this.#tmp.set(this.#clean(path.slice(4)), blob)
+        else await this.store('readwrite', (s) => s.put(blob, this.#clean(path)))
+    }
+    async remove(path) {
+        const at = this.#clean(path.replace(/^tmp:/, ''))
+        if (path.startsWith('tmp:')) { for (const k of [...this.#tmp.keys()]) if (k === at || k.startsWith(`${at}/`)) this.#tmp.delete(k) } else {
+            await this.store('readwrite', (s) => { s.delete(at); if (at) s.delete(IDBKeyRange.bound(`${at}/`, `${at}/\uFFFF`)) })
+        }
+    }
+    /** Names, sizes and folders directly inside a folder. */
+    async list(folder) {
+        const tmp = folder.startsWith('tmp:'), at = this.#clean(folder.replace(/^tmp:/, '')), start = at ? `${at}/` : '', found = new Map()
+        const add = (path, blob) => {
+            if (!path.startsWith(start)) return
+            const [name, more] = path.slice(start.length).split(/\/(.*)/s)
+            found.set(name, { name, size: more === undefined ? blob.size : 0, folder: more !== undefined })
+        }
+        if (tmp) for (const [k, v] of this.#tmp) add(k, v)
+        else {
+            const [keys, values] = await Promise.all([this.store('readonly', (s) => s.getAllKeys()), this.store('readonly', (s) => s.getAll())])
+            keys.forEach((k, i) => add(k, values[i]))
+        }
+        return [...found.values()].sort((a, b) => a.name < b.name ? -1 : 1)
+    }
+    /** An address the page can play or show. Give it back with `URL.revokeObjectURL`. */
+    async url(path) { return /^https?:/.test(path) ? path : URL.createObjectURL(await this.blob(path)) }
+}
+
+/** Lets the person choose files. It has to run while the page still counts a click as recent. */
+export function choose(options) {
+    return new Promise((done, fail) => {
+        const input = Object.assign(document.createElement('input'), { type: 'file', ...options })
+        input.style.display = 'none'
+        document.body.append(input)
+        const end = (f) => { input.remove(); f() }
+        input.addEventListener('change', () => end(() => done([...input.files])))
+        input.addEventListener('cancel', () => end(() => fail(new Failure('cancelled', 'Nothing was picked.'))))
+        input.click()
+    })
+}
+
+// MARK: Views
+
+/** Keeps the page's own elements where Blood's layout wants them, behind its own drawing. */
+class Views {
+    constructor(native) { this.native = native; this.entries = new Map(); this.holes = '' }
+    place(r) {
+        const { host } = this.native, rect = () => ({ x: r.num(), y: r.num(), w: r.num(), h: r.num() }), seen = new Set(), open = []
+        for (let n = r.int(); n > 0; n--) {
+            const key = BigInt.asUintN(64, r.big()), kind = r.text(), args = r.data(), at = rect(), clip = rect(), radius = r.num(), visible = r.flag(), covers = r.list(rect)
+            const e = this.entry(key, kind)
+            if (!e) continue
+            seen.add(key)
+            // An all-zero clip is none.
+            const all = !clip.x && !clip.y && !clip.w && !clip.h, x = all ? 0 : Math.max(0, clip.x), y = all ? 0 : Math.max(0, clip.y)
+            const w = (all ? host.width : Math.min(host.width, clip.x + clip.w)) - x, h = (all ? host.height : Math.min(host.height, clip.y + clip.h)) - y
+            const shown = visible && w > 0 && h > 0
+            e.clip.style.display = shown ? 'block' : 'none'
+            if (shown) {
+                Object.assign(e.clip.style, { transform: `translate(${x}px,${y}px)`, width: `${w}px`, height: `${h}px` })
+                Object.assign(e.box.style, { transform: `translate(${at.x - x}px,${at.y - y}px)`, width: `${at.w}px`, height: `${at.h}px`, borderRadius: `${Math.min(radius, Math.min(at.w, at.h) / 2)}px` })
+                const l = Math.max(x, at.x), t = Math.max(y, at.y), hole = { x: l, y: t, w: Math.min(x + w, at.x + at.w) - l, h: Math.min(y + h, at.y + at.h) - t }
+                if (hole.w > 0 && hole.h > 0) open.push(...covers.reduce((left, c) => left.flatMap((r) => without(r, c)), [hole]))
+            }
+            const same = e.args && e.args.length === args.length && e.args.every((b, i) => b === args[i])
+            if (!same) { e.args = args; e.view.update?.(new Reader(args)) }
+        }
+        for (const [key, e] of this.entries) if (!seen.has(key)) this.gone(key, e)
+        // Touches on these places go to the elements, everything else to Blood.
+        const holes = open.map((r) => `M${r.x} ${r.y}h${r.w}v${r.h}h${-r.w}z`).join('')
+        if (holes !== this.holes) { this.holes = holes; host.touch.style.clipPath = holes ? `path(evenodd, "M0 0H${host.width}V${host.full}H0z${holes}")` : '' }
+    }
+    gone(key, e) { this.entries.delete(key); e.view.gone?.(); e.clip.remove() }
+    entry(key, kind) {
+        const old = this.entries.get(key)
+        if (old?.kind === kind) return old
+        if (old) this.gone(key, old)
+        const [name, part] = kind.split(/\.(.*)/s), make = this.native.module(name)?.views[part]
+        if (!make) { if (!this.warned) { this.warned = true; console.error(`Blood: no view "${kind}" for the web. Does its module have a "js" file?`) } return null }
+        const clip = document.createElement('div'), box = document.createElement('div')
+        clip.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;'
+        box.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;'
+        const { host } = this.native, view = make({ say: (event, fill) => this.native.deliver(key, 'view', event, fill), box })
+        if (view.element) box.append(view.element)
+        clip.append(box)
+        host.views.append(clip)
+        const e = { kind, clip, box, view }
+        this.entries.set(key, e)
+        return e
+    }
+}
+/** What is left of a rectangle when another one is cut out. */
+function without(r, c) {
+    const l = Math.max(r.x, c.x), t = Math.max(r.y, c.y), e = Math.min(r.x + r.w, c.x + c.w), b = Math.min(r.y + r.h, c.y + c.h)
+    if (l >= e || t >= b) return [r]
+    return [{ x: r.x, y: r.y, w: r.w, h: t - r.y }, { x: r.x, y: b, w: r.w, h: r.y + r.h - b }, { x: r.x, y: t, w: l - r.x, h: b - t }, { x: e, y: t, w: r.x + r.w - e, h: b - t }].filter((x) => x.w > 0 && x.h > 0)
+}
+
+// MARK: Text the browser edits itself
+
+/**
+ * Keeps the app's text and the element's in step. The app hears every change and answers with the text it kept, by
+ * which time the person may have typed on: an answer to an older change must not undo that.
+ */
+class Echo {
+    said = []
+    say(text) { this.said.push(text); if (this.said.length > 64) this.said.shift() }
+    isNew(text) {
+        const i = this.said.indexOf(text)
+        if (i < 0) this.said = []; else this.said.splice(0, i + 1)
+        return i < 0
+    }
+}
+/** Text input that needs the browser's own: many lines with selection and spelling, and passwords with AutoFill. */
+function textModule(m) {
+    const field = (kind, style) => {
+        const e = document.createElement(kind)
+        e.className = 'blood-text'
+        e.style.cssText = `display:block;box-sizing:border-box;width:100%;height:100%;border:0;outline:none;resize:none;background:none;margin:0;border-radius:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;${style}`
+        if (!document.querySelector('#blood-text')) document.head.append(Object.assign(document.createElement('style'), { id: 'blood-text', textContent: '.blood-text::placeholder{color:var(--hint);opacity:1}' }))
+        return e
+    }
+    const wire = (e, say, echo) => {
+        e.addEventListener('focus', () => say('focus'))
+        e.addEventListener('input', () => { echo.say(e.value); say('text', (w) => w.text(e.value)) })
+    }
+    const put = (e, text, echo) => { if (echo.isNew(text) && text !== e.value) e.value = text }
+    const look = (e, r) => {
+        e.style.fontSize = `${r.num()}px`
+        e.style.color = r.color()
+        e.style.setProperty('--hint', r.color())
+        e.style.caretColor = r.color()
+        e.style.backgroundColor = r.color()
+    }
+    m.view('editor', ({ say }) => {
+        const e = field('textarea', 'line-height:1.21;'), echo = new Echo()
+        e.dataset.scrolls = ''
+        wire(e, say, echo)
+        return { element: e, update(r) {
+            const text = r.text()
+            e.placeholder = r.text()
+            e.setAttribute('aria-label', e.placeholder)
+            look(e, r)
+            e.style.padding = `12px ${r.num()}px`
+            e.readOnly = r.flag()
+            put(e, text, echo)
+        } }
+    })
+    m.view('secure', ({ say }) => {
+        const e = field('input', ''), echo = new Echo()
+        e.type = 'password'
+        wire(e, say, echo)
+        e.addEventListener('keydown', (k) => { if (k.key === 'Enter') { e.blur(); say('done') } })
+        return { element: e, update(r) {
+            const text = r.text()
+            e.placeholder = r.text()
+            e.setAttribute('aria-label', e.placeholder)
+            look(e, r)
+            e.style.padding = `0 ${r.num()}px`
+            e.autocomplete = r.flag() ? 'new-password' : 'current-password'
+            put(e, text, echo)
+        } }
+    })
+}

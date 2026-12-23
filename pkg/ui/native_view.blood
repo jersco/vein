@@ -1,0 +1,73 @@
+/// UIKit views inside a Blood screen. Blood leaves a hole where one goes and the host puts the view behind it, so
+/// it scrolls, rounds and fades with its neighbours, and bars, menus and sheets still cover it.
+/// `native.view` is the function to call; this is what it stands on.
+namespace ui
+
+/// What the host has to show in `slot`: a view of `kind`, set up with `args`.
+pub struct NativeAt { pub slot: u32, pub key: u64, pub kind: str, pub args: Vec<u8> }
+
+/// Something view `key` told the app.
+struct NativeRequest { key: u64, bytes: Vec<u8> }
+
+/// Declares the view and returns what it has to say in this draw, if anything.
+pub fn View.native_box<Msg>(mut v: ui.View<Msg>, key: str, kind: str, move args: Vec<u8>, w: ui.Sizing, h: ui.Sizing, radius: f32) -> Option<Vec<u8>> {
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let id = v.scope_id().child(key)
+    let slot = ((id.bits ^ (id.bits >> 32u64)) & 0xFFFFFFFFu64).to_u32()
+    let hole = v.style(ui.Style { vibrancy: true, radius, corners: if radius > 0.0 { .Squircle } else { .Sharp }, pad: ui.Insets.zero() })
+    v.col(key, ui.Box { w, h, style: hole }) { mut v => v.surface_styled("view", slot, .Fill, .Fill, v.style(ui.Style { radius })) }
+    v.natives.push(NativeAt { slot, key: id.bits, kind: kind.clone(), args: move args })
+    let req = std.mem.replace(mut v.native_request, .None)
+    match move req {
+        .Some(r) => {
+            if r.key == id.bits { v.request_consumed = true; return .Some(move r.bytes) }
+            v.native_request = .Some(move r)
+            .None
+        }
+        .None => .None
+    }
+}
+
+/// Answers the draw that asked `native_box`.
+pub fn View.native_reply<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.reply = .Some(move msg) }
+
+/// Gives `app` what native view `key` said.
+pub fn native_said<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, key: u64, move bytes: Vec<u8>) {
+    begin_probe_draw(mut w)
+    w.draft.native_request = .Some(NativeRequest { key, bytes: move bytes })
+    ui.App.draw(app, mut w.draft)
+    w.draft.native_request = .None
+    let (reply, _kind) = finish_input_draft(mut w)
+    if move reply is .Some(msg) { dispatch(mut w, mut app, msg) }
+}
+
+/// Ends editing in Blood's own fields, for when a native view takes the keyboard.
+pub fn drop_focus<Msg>(mut w: ui.Scene<Msg>) {
+    w.eph.caret = .None
+    w.eph.selection = .None
+    let _ = w.eph.focus_to(ui.Id.none())
+    w.invalidate()
+}
+
+/// Where a native view is, and what covers it from touches.
+pub struct NativePlace { pub at: ui.engine.SurfacePlacement, pub view: u64, pub covers: Vec<ui.Rect> }
+
+/// The native views of the frame last shown. `view` is an index into `natives`.
+pub fn Scene.native_places<Msg>(w: ui.Scene<Msg>) -> Vec<NativePlace> {
+    let out: Vec<NativePlace> = []
+    for i in 0..w.slab.v.natives.len() {
+        let slot = w.slab.v.natives[i].slot
+        let .Some(at) = w.surface(slot) else { continue }
+        let node: u32 = 0
+        for s in w.slab.v.decl.surfaces { if s.slot_id == slot { node = s.node } }
+        let covers: Vec<ui.Rect> = []
+        for h in w.slab.out.hits {
+            if h.node <= node || h.kind is .Scroll || covers.len() == 64 { continue }
+            let r = w.slab.shown.presented[h.node.to_u64()]
+            if r.x < at.rect.right() && r.right() > at.rect.x && r.y < at.rect.bottom() && r.bottom() > at.rect.y { covers.push(r) }
+        }
+        out.push(NativePlace { at, view: i, covers })
+    }
+    out
+}

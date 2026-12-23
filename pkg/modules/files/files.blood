@@ -1,0 +1,48 @@
+/// The app's own files, and picking one from the Files app.
+///
+/// A path is relative to the app's Documents. `tmp:` paths may be cleaned up by iOS, and `asset:` paths read
+/// from the app's `assets` folder.
+namespace files
+
+pub struct Entry { pub name: str, pub size: i64, pub folder: bool }
+pub enum Event {
+    Data { path: str, bytes: Vec<u8> }
+    Names { path: str, entries: Vec<Entry> }
+    /// Written, or removed.
+    Done(str)
+    /// Copies of what the person picked, as paths to `read`.
+    Picked(Vec<str>)
+    Failed(native.Error)
+}
+
+pub fn read<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64 { native.call(mut c, "files.read", native.Args.new().text(path)) }
+/// Replaces the file in one step, and makes the folders it needs.
+pub fn write<Msg>(mut c: ui.Cmds<Msg>, path: str, bytes: [u8]) -> u64 { native.call(mut c, "files.write", native.Args.new().text(path).data(bytes)) }
+pub fn remove<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64 { native.call(mut c, "files.remove", native.Args.new().text(path)) }
+pub fn list<Msg>(mut c: ui.Cmds<Msg>, folder: str) -> u64 { native.call(mut c, "files.list", native.Args.new().text(folder)) }
+/// Lets the person pick files. `kinds` are type names such as "public.image", "com.adobe.pdf" or "public.item".
+pub fn pick<Msg>(mut c: ui.Cmds<Msg>, kinds: [str], many: bool) -> u64 {
+    let a = native.Args.new().flag(many).int(kinds.len().to_i64())
+    for k in kinds { a = a.text(k) }
+    native.call(mut c, "files.pick", a)
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "files" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    .Some(match r.event {
+        "data" => .Data { path: r.text(), bytes: r.data() }
+        "names" => {
+            let path = r.text()
+            let entries: Vec<Entry> = []
+            for _ in 0..r.count() { entries.push(Entry { name: r.text(), size: r.int(), folder: r.flag() }) }
+            .Names { path, entries }
+        }
+        "picked" => {
+            let paths: Vec<str> = []
+            for _ in 0..r.count() { paths.push(r.text()) }
+            .Picked(paths)
+        }
+        _ => .Done(r.text())
+    })
+}

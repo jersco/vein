@@ -1,0 +1,216 @@
+# Components
+
+Names follow SwiftUI. All of them are drawn by Blood, follow your theme, dark mode and text size, and none needs another
+library. To see them, run the Gallery.
+
+| For | `sui` |
+|---|---|
+| Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` (a title that shrinks, pull to refresh), `navigation_link`, `tab_view` |
+| Groups | `section`, `form`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
+| Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
+| Buttons | `button`, `button_row`, `icon_button`, `chip` |
+| Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
+| Dates and times | `date_picker`, `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
+| Typing | `text_field`, `text_editor`, `secure_field`, `search_field` |
+| Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `toast` |
+| Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row` |
+| Showing | `text`, `span`, `label`, `labeled_content`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `content_unavailable`, `linked_text` (a sentence with links in it) |
+| Charts | `line_chart`, `bar_chart`, `track_chart`, `sparkline`, `ring_chart` |
+| Waiting | `progress_view`, `activity`, `gauge`, `skeleton`, `placeholder` |
+| Looks | `glass`, `glass_group`, `shape` |
+
+`maps.map`, `video.player`, `web.page` and `camera.preview` go in a screen the same way. `camera.live` is drawn by Blood, so it can also be animated. See [device.md](device.md).
+
+```blood
+sui.section(mut v, e, "wifi", "Network", "") { mut v =>
+    sui.toggle(mut v, e, "on", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+}
+```
+
+- There are no bindings. A control shows the value you pass and sends a message; `on` saves the new value.
+- `e` is a `sui.Env`: your theme, dark mode, text size and safe area. Keep a `system: sui.System` in your app, which is
+  kept up to date for you, and start `draw` with `let e = s.system.env(theme)`, as the gallery does.
+- Inside a `section`, a control becomes a full-width row. Use `row` to put several in one row.
+- A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
+- Draw sheets, alerts and menus last, in a full-screen `stack`. A menu opens over `s.system.pressed`,
+  the control just tapped, so save that when you open it. `menu_beside` leaves the control in sight, for a `context_menu`.
+  `Action { divider: true, ... }` draws a line above a choice, and `header: "Exercises"` titles the part it starts.
+- A `SheetBar` can put a sheet aside with a symbol (`cancel_symbol: "chevron.down"`), and have a filled confirm
+  (`prominent: true`) that is faint and dead until it can be used (`disabled: true`).
+- A `.Medium` sheet is glass where the theme has it. `solid: true` hides what is behind it.
+- **A title of your own in a sheet**, such as a running clock that opens a menu: `sui.headed_sheet`. Here the bar's
+  middle is any view, and its foot stays under the scrolling body.
+
+```blood
+sui.headed_sheet(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", cancel_symbol: "chevron.down", done: "Finish", prominent: true },
+    { t => .Sheet(t) }, { mut v, move e, _k => sui.icon_button(mut v, e, "more", "More", "ellipsis", .More) },
+    { mut v => sui.span(mut v, e, "clock", "12:04", .Title2, .Primary) }, { mut _v => () })
+```
+- Your own function that takes a `body` closure needs `@inline` above it, or Blood will not compile the call.
+
+A closure that keeps what it is given says so: `sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(x) }`.
+
+## Pieces of your own
+
+- **Anything that can be pressed**: `sui.pressable` is a button around your own content, as tall as the content unless
+  its box says otherwise. Buttons inside it work by themselves, and `body` gets how far it is pressed, from 0 to 1.
+
+```blood
+let card = ui.Box { pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card)), corners: .Squircle, radius: 20.0 }) }
+sui.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
+    sui.span(mut v, e, "name", "Morning run", .Headline, .Primary)
+}
+```
+
+- **Colors of your own** go wherever an `Ink` does. Name them, and let each theme say how they look:
+  `const PROTEIN: sui.Ink = .Own(0)` and `sui.Colors { own: [sui.tone(0xe0245eu32, 0xff5c8au32); 8] }`. `.Of(tone)` is
+  one that no theme changes.
+- **A bar of your own**: `sui.Bar { title: "Today", subtitle: "Friday" }`, and `sui.navigation_with` for views on the
+  left and right.
+- **More from a control**: `sui.field` (a name apart from the hint, a keyboard, another height and size),
+  `sui.stepper_with` (steps of 5), `sui.sparkline_with` (curve, shade, fade, dot with a ring, a dashed goal line and its `goal_words`, a scale of your own), `sui.sparkline_at` (values placed by day) and `sui.series_chart`.
+
+## Themes
+
+`sui.Theme {}` is SwiftUI's look with Liquid Glass. Change any part of it:
+
+```blood
+let theme = sui.Theme {
+    colors: sui.Colors { tint: sui.tone(0x7c3aedu32, 0xa78bfau32) }   // light mode, dark mode
+    text: sui.Type { design: .Rounded }
+    shape: sui.Shape { card: 14.0, control: 10.0, outline: 1.0 }
+    space: sui.Space { density: 0.9 }
+    glass: sui.Glass { lens: ui.Lens { blur: 8.0, depth: 30.0 } }
+}
+```
+
+On an iPad, a Mac or in a browser, `space: sui.Space { widest: 760.0 }` is as wide as cards get.
+
+[Styling and animation](styling.md) says how to change one kind of component or one place, draw a knob or a track your
+own way, and hook into the animations. `pkg/sui/theme.blood` lists every field. `themes.blood` has seven complete
+themes: `liquid`, `flat`, `paper`, `brutal`, `candy`, `material` and `arcade`. The gallery's Style tab switches between
+them and has live sliders for the glass.
+
+- `glass: sui.Glass { on: false }` replaces glass with solid panels everywhere.
+- `sui.glass(mut v, e, key, box, .Bar, radius) { mut v, move e => ... }` puts your own content on glass. `.Panel` blurs
+  more, and `.Clear` suits photos. Declare it after what it covers. `button` has `.Glass` and `.GlassProminent` styles.
+- The glass, the controls and how they move were fitted to SwiftUI on iOS 27.2, frame by frame: [side by side](ios27.png).
+- As in iOS 27, glass follows the system's mode. `sui.Glass { adapts: true }` brings back iOS 26, where bars, glass buttons,
+  `toast` and your own `.Bar` panes turn light or dark with what is behind them. What you draw on them follows if you use
+  the `e` they hand you.
+- A page that scrolls goes under a bar with a hairline. `sui.Glass { edges: .Soft }` lets it dissolve and blur instead, and `.None`
+  leaves it as it is.
+- `held` is the lens that a slider, toggle, segmented picker or tab bar turns to under a finger. It has its own numbers in
+  `ui.Lens`; `zoom` other than 0 is what makes it one.
+- `sui.glass_group(mut v, e, key, box, gap) { mut v, move e => ... }` melts glass together where two pieces come within
+  `gap` points of each other, like SwiftUI's `GlassEffectContainer`. A piece that fades in grows out of its neighbor. Use
+  the `e` it hands you. Pieces turn light or dark together, are clipped as the first one is, and lie under everything else
+  in the group. `gallery/glass.blood` has drops to drag and a button that comes apart into four.
+- For your own fonts, list the files under `"fonts"` in `app.json` and use `design: sui.family("Name")`. See
+  [fonts and icons](fonts-and-icons.md), which is also about icons on each platform.
+
+## Motion and drags
+
+Everything that changes moves there, on springs that take over from where they are when you interrupt them. You write
+nothing for it. With Reduce Motion on, values jump instead.
+
+| Component | Under a finger |
+|---|---|
+| `toggle` | Drag the knob, or tap |
+| `slider` | Follows from where you grab it, stretches a little past its ends with a knock, ticks at each step |
+| `stepper` | Hold to repeat, faster after a while, until its limit |
+| `picker_segmented`, `tab_view`, `color_picker`, `rating` | Slide along the choices |
+| `menu`, `context_menu` | Slide over the rows and let go, also with the finger that opened it |
+| `date_picker` | Swipe between months |
+| `sheet` | Pull up to grow, down to close |
+| `list`, `swipe_row`, `reorder`, `pager`, `wheel` | Swipe, lift and drop, page, spin |
+| `line_chart`, `bar_chart` | Slide along to read values |
+| `track_chart` | Smooth lines over a few labelled steps, one marked as today; a line may stop early |
+
+Rows in a `section` slide to their new places when others come or go. The page follows the keyboard as it moves.
+
+Draw `alert`, `confirmation_dialog`, `menu` and `popover` in every draw and pass whether they are open. Inside an `if`
+they cannot animate away.
+
+An alert's two buttons sit side by side, and are stacked when their words do not fit. Stacked, the one that cancels
+is at the bottom. Its title is in the headings
+design, or in `Type.alert_design`: `sui.Type { headings: .Serif, alert_design: .Some(.System) }`.
+
+## Gestures of your own
+
+A component can follow a finger without a field in your app's state:
+
+```blood
+let at = v.slide("at", 0.0)
+v.col("card", ui.Box {}) { mut v =>
+    v.shift(at.x, 0.0)
+    if v.pan(.Sideways) is .Some(ev) {
+        if ev.kind is .End { v.slide_to(at, 0.0, ui.motion.SETTLE) } else { v.slide_hold(at, ev.dx, ev.vx) }
+    }
+}
+```
+
+`slide` remembers where the card is, `pan` hears the finger, and letting go springs it back at the speed it had. More
+for the same job: `zoom` scales, `feel` ticks or knocks, `pan(.Repeat)` reports every frame while a finger rests, and
+`keeps_focus` lets a button leave the keyboard open. `v.takes_focus()` after a text field gives it the keyboard when it
+first appears, as a sheet with one thing to type does. `v.adjusts(less, more)` makes the button before it a value that
+VoiceOver and the arrow keys take up and down, as a slider's is.
+
+`v.width()` is the width of the screen. What a view inside a card has to itself is
+`v.room(ui.Size { w: v.width(), h: 0.0 })`: the size of the container you are in, or the guess you give it until that was
+laid out once.
+`pkg/ui/gesture.blood` explains the rest, and `pkg/sui/swipe.blood` is built with it.
+
+## Drawing and scripted movement
+
+`v.canvas` draws shapes of your own. A `Path` is an outline of lines and curves, `map` bends one, and `fill` colors it:
+
+```blood
+let drop = ui.canvas.Path.at(50.0, 0.0).curve(90.0, 50.0, 90.0, 100.0, 50.0, 100.0).curve(10.0, 100.0, 10.0, 50.0, 50.0, 0.0)
+v.canvas("drop", ui.Size { w: 100.0, h: 100.0 }) { mut g, _t => g.fill(drop, ink) }
+```
+
+`cut` takes a hole out of a path: `Path.oval(50.0, 50.0, 80.0, 80.0).cut(Path.oval(50.0, 50.0, 40.0, 40.0))` is a ring. The
+hole may reach over the edge and takes a bite out of it.
+
+One canvas holds 128 triangles and 256 strokes, and a filled curve takes about 20 to 40 triangles. `g.missed()` says how
+many did not fit, and a test's `p.accessible` fails on it. Draw those in a second canvas on top.
+
+A spring is for something on its way somewhere. For a scene that plays, or a character that breathes, work it out from
+the clock: `v.since("wave")` is the seconds since a draw first asked for that name. The screen is drawn at every refresh for
+as long as you ask, so stop when it is over, and do not ask when `system.look.calm` says that someone wants less motion.
+Timers and the clock keep going when `vein dev` swaps your code in.
+
+## Speed
+
+`vein measure gallery` lets a scripted finger use a Release build for about 50 seconds. On the iPhone 17 Pro **simulator**
+on a Mac, in milliseconds a frame:
+
+| | App, middle | App, 95% under | Longest | Graphics, middle |
+|---|---|---|---|---|
+| Flick through 100,000 rows | 0.7 | 2.4 | 3.5 | 0.3 |
+| Swipe back and open again | 2.3 | 4.1 | 7.0 | 0.3 |
+| Scroll a page of controls | 1.7 | 3.2 | 6.6 | 0.3 |
+| Pull a sheet up and down | 0.6 | 2.2 | 7.9 | 0.2 |
+| Slide along the tab bar | 1.9 | 2.7 | 8.8 | 0.4 |
+| Scroll a page full of glass | 1.4 | 2.9 | 3.7 | 0.3 |
+| Drag glass that melts | 1.6 | 2.6 | 13.4 | 0.4 |
+| The same page without glass | 1.1 | 1.9 | 2.7 | 0.1 |
+
+A 120 Hz screen gives 8.3 ms. The first frame after launch takes 16
+to 18 ms.
+
+So there is room for 120 frames a second, and the app asks the screen for that. **It has not been seen on a 120 Hz screen
+yet**: the simulator shows 60, and a phone may be slower than a Mac. Waiting for the screen to hand back a buffer is not
+included.
+
+It measures on your iPhone if one is connected. There it also prints how long every picture stayed on the screen. For your
+own app, write a `measure.json`: `vein help measure` says how.
+
+To watch the app while you use it yourself, start a Release build with `-BLOOD_TIMES 1` (Xcode: Edit Scheme, Arguments) and read the log. It also
+counts missed refreshes. With `-BLOOD_TIMES 2` it names every frame over 4 ms.
+
+## Not there yet
+
+- Pinch to zoom
+- VoiceOver reaches swipe actions and moving rows in `list` and `swipe_row`, not in `reorder`.

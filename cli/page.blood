@@ -1,0 +1,343 @@
+/// `vein dev web`: the app in a browser, from a small web server that also tells open pages what changed.
+/// `vein serve` uses the same server for a finished build.
+namespace vein
+
+const EVENTS: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+
+/// One browser connection: what it asked so far, and what it still has to get.
+struct Visit { asked: std.bytes.Bytes, answer: std.bytes.Bytes, sent: u64 = 0, stream: bool = false }
+
+struct Page {
+    p: Project
+    a: App
+    /// The folder with index.html.
+    home: str
+    /// Whether this is `vein serve`, which only hands out files.
+    done: bool
+    /// Names this one start of the server, for pages that were open before.
+    run: str
+    /// The names people reach it by. Another site cannot pass as this one by pointing its name here.
+    names: Vec<str> = []
+    visits: Map<i32, Visit>
+    files: Vec<(str, str)> = []
+    objects: Vec<str> = []
+    number: u64 = 0
+    /// How much memory the code needs in a page.
+    room: u64 = 0
+    wrong: str = ""
+    /// The last save: its files, when it was, and how long the build took.
+    saved: Option<(str, u64, u64)> = .None
+}
+
+/// Starts to listen on the first free port from 8400. Returns the socket and the port.
+fn door(lan: bool) -> (i32, u16) needs { Wires } fails { Stop } {
+    for port in 8400..8500 {
+        let n = port.to_u16()
+        let at = if lan { std.sys.SocketAddr.unspecified(n) } else { std.sys.SocketAddr.localhost(n) }
+        let fd = try {
+            let s = std.sys.Net.listen(at, std.sys.ListenOptions {})?
+            std.sys.Net.set_nonblocking(s, true) ?? ()
+            std.os.into_raw(move s)
+        } catch { std.sys.IoError { .. } => -1 }
+        if fd >= 0 { return (fd, n) }
+    }
+    fail Stop { words: "Ports 8400 to 8499 are all in use." }
+}
+
+/// This Mac's address on the network, for phones to open the app.
+fn own_address() -> str needs { Wires } {
+    let all = std.sys.Net.local_addrs() ?? []
+    for a in all {
+        let o = a.octets()
+        if o[0] == 192 && o[1] == 168 || o[0] == 10 || o[0] == 172 && o[1] >= 16 && o[1] < 32 { return a.text() }
+    }
+    for a in all { if a.octets()[0] != 127 && a.octets()[0] != 169 { return a.text() } }
+    ""
+}
+
+fn mime(file: str) -> str {
+    let k = kind_of(file)
+    for x in [(".html", "text/html; charset=utf-8"), (".js", "text/javascript"), (".mjs", "text/javascript"), (".wasm", "application/wasm"), (".json", "application/json"), (".webmanifest", "application/manifest+json"),
+        (".css", "text/css"), (".txt", "text/plain; charset=utf-8"), (".svg", "image/svg+xml"), (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".webp", "image/webp"), (".gif", "image/gif"),
+        (".mp3", "audio/mpeg"), (".m4a", "audio/mp4"), (".wav", "audio/wav"), (".mp4", "video/mp4"), (".mov", "video/quicktime"), (".ttf", "font/ttf"), (".otf", "font/otf"), (".woff2", "font/woff2")] {
+        if x.0 == k { return x.1.clone() }
+    }
+    "application/octet-stream"
+}
+
+/// "%20" and the like, back to what they stand for.
+fn plain(url: str) -> str {
+    let out: Vec<u8> = []
+    let i = 0
+    while i < url.len() {
+        let c = url.byte(i)
+        if c == '%' && i + 2 < url.len() && std.text.is_ascii_hexdigit(url.byte(i + 1)) && std.text.is_ascii_hexdigit(url.byte(i + 2)) {
+            out.push(hex(std.text.ascii_lower_str(url[i + 1..i + 3].clone())).to_u8())
+            i += 3
+        } else { out.push(c); i += 1 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// A number from the address, as in "?room=12".
+fn asked_for(query: str, name: str) -> u64 {
+    for x in query.split("&") { if x.starts_with("$name=") { return std.num.parse_u64(x[name.len() + 1..]) ?? 0 } }
+    0
+}
+
+/// `path` in `folder`, if it stays in there.
+fn inside(folder: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let top = std.sys.Fs.resolve(folder) ?? return .None
+    let file = std.sys.Fs.resolve("$folder/$path") ?? return .None
+    if file.starts_with("$top/") && !is_dir(file) { .Some(file) } else { .None }
+}
+
+fn Visit.give(mut v: Visit, body: [u8], kind: str, more: str) {
+    v.answer.push_str("HTTP/1.1 200 OK\r\nContent-Type: $kind\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n$more\r\n")
+    v.answer.push_bytes(body)
+}
+
+fn Visit.refuse(mut v: Visit, code: str) { v.answer.push_str("HTTP/1.1 $code\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") }
+
+fn Visit.tell(mut v: Visit, kind: str, value: Data) { v.answer.push_str("data: ${Data.List([text(kind), value.clone()]).json()}\n\n") }
+
+fn state_of(l: Linked) -> Data { .List(l.state.map { s => Data.List([.Number("${s.0}"), .Number("${s.1}")]) }) }
+
+/// Tells every open page.
+fn Page.tell(mut s: Page, mut w: Watch, kind: str, value: Data) needs { Mac, Wires } {
+    for fd in s.visits.keys() {
+        let .Some(v) = s.visits.remove(fd) else { continue }
+        if v.stream { v.tell(kind, value) }
+        s.visits.insert(fd, v)
+        s.push(mut w, fd)
+    }
+}
+
+fn Page.open(s: Page) -> u64 { let n: u64 = 0; for v in s.visits.values() { if v.stream { n += 1 } }; n }
+
+/// Compiles. Returns the compiler's words when it fails.
+fn Page.compile(mut s: Page) -> Option<str> needs { Mac } fails { Stop } {
+    let out = "${s.home}/objects"
+    // Without --opt 1, Blood 0.0.19 makes code that browsers refuse.
+    s.p.bridge(s.a)?
+    let r = s.p.compile([s.a.entry(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev", "--opt", "1", "-o", out.clone()], s.p.web_env(true, "dev"), false)?
+    if !r.ok { return .Some(s.p.short(r.words())) }
+    s.objects = read_text(out)?.split_whitespace()
+    .None
+}
+
+/// Everything but the code.
+fn Page.make(mut s: Page) needs { Mac } fails { Stop } {
+    s.p.look()?
+    s.a = s.p.app(s.a.name)?
+    s.files = s.p.scripts(s.a)?
+    s.p.page(s.a, s.home, "code", true)?
+}
+
+/// Answers one request.
+fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } fails { Stop } {
+    let lines = head.split("\r\n")
+    let first = lines[0].split(" ")
+    let host = ""
+    for l in lines { if std.text.ascii_lower_str(l).starts_with("host:") { host = l[5..].trim() } }
+    if first.len() < 2 || !has(s.names, host) { v.refuse("403 Forbidden"); return }
+    let query = try { first[1].split_once("?")?.after } catch { NotFound {} => "" }
+    let path = plain(before(first[1], "?"))
+    if first[0] == "POST" {
+        if s.done || path != "/blood/said" { v.refuse("403 Forbidden"); return }
+        v.answer.push_str("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        // What a page says is printed, so nothing in it may steer the terminal.
+        let words = ""
+        for c in std.text.from_utf8_lossy(body).chars() { if c == 10 || c >= 32 && c != 127 && !(c >= 128 && c < 160) { words.push_scalar(c) } }
+        if s.saved is .Some(x) { say("${green(x.0)}  on screen in ${ms_since(x.1)} ms (${x.2} to build): $words") } else { say(words) }
+        s.saved = .None
+        return
+    }
+    if first[0] != "GET" && first[0] != "HEAD" { v.refuse("405 Method Not Allowed"); return }
+    if !s.done {
+        if path == "/blood/events" {
+            v.stream = true
+            v.answer.push_str(EVENTS)
+            v.tell("run", .List([text(s.run), .Number("${s.number}")]))
+            if s.wrong != "" { v.tell("error", text(s.wrong)) }
+            return
+        }
+        if path == "/code/app.wasm" {
+            let l = s.p.link(s.objects, "${s.home}/app.wasm", ["--stack-first", "--export-memory", "--export-table", "--growable-table"])?
+            s.room = std.num.max(s.room, l.state[1].1)
+            v.give(l.wasm, "application/wasm", "x-blood: ${make([("state", state_of(l)), ("number", .Number("${s.number}"))]).json()}\r\n")
+            return
+        }
+        if path == "/blood/link" {
+            // The newest code, made for a free place in a page's memory and the end of its function table.
+            let at = asked_for(query, "at")
+            let table = asked_for(query, "table")
+            let l = s.p.link(s.objects, "${s.home}/next.wasm", ["--import-memory", "--import-table", "--global-base=$at", "--table-base=$table"])?
+            // Its stack comes after its data.
+            let need = l.state[1].1 - at + 1_048_576 + 4096
+            s.room = std.num.max(s.room, need)
+            if need > asked_for(query, "room") { v.refuse("413 Content Too Large"); return }
+            v.give(l.wasm, "application/wasm", "x-blood: ${make([("state", state_of(l)), ("table", .Number("${l.table - table}")), ("number", .Number("${s.number}"))]).json()}\r\n")
+            return
+        }
+        if path == "/code/symbols.json" { v.give(std.bytes.of_str(s.p.symbols(s.a, "web")?), "application/json", ""); return }
+        if path == "/code/modules.js" { v.give(std.bytes.of_str(s.p.module_list(s.a)?), "text/javascript", ""); return }
+    }
+    let file: Option<str> = .None
+    if !s.done && path.starts_with("/code/") { for f in s.files { if f.0 == path[6..] { file = .Some(f.1.clone()) } } }
+    else if !s.done && path.starts_with("/assets/") { file = inside(s.p.path(s.a.path("assets")), path[8..]) }
+    else { file = inside(s.home, if path == "/" { "index.html" } else { path[1..].clone() }) }
+    match file {
+        .Some(f) => v.give(read(f)?, mime(f), ""),
+        .None => v.refuse("404 Not Found"),
+    }
+}
+
+/// Sends what a connection still has to get. Closes it when that was all.
+fn Page.push(mut s: Page, mut w: Watch, fd: i32) needs { Wires } {
+    let .Some(v) = s.visits.remove(fd) else { return }
+    let gone = false
+    let full = false
+    while v.sent < v.answer.len() && !gone && !full {
+        let c = std.os.from_raw(fd)
+        try { v.sent += std.sys.Net.send_from(c, v.answer, v.sent)? } catch { std.sys.IoError { kind, .. } => { if kind is .WouldBlock { full = true } else { gone = true } } }
+        let _ = std.os.into_raw(move c)
+    }
+    let all = v.sent == v.answer.len()
+    if gone || all && v.sent > 0 && !v.stream { w.drop(fd); shut(fd); return }
+    if all { v.answer.clear(); v.sent = 0 }
+    let both = std.sys.Interest.of(.Readable)
+    std.sys.Poll.modify(mut w.poll, fd, std.sys.Token { raw: fd.to_u64() + 100 }, if full { both.with(.Writable) } else { both }) ?? ()
+    s.visits.insert(fd, v)
+}
+
+/// Lets new visitors in, and hears what the others ask.
+fn Page.hear(mut s: Page, mut w: Watch, listener: i32) needs { Mac, Wires } {
+    let ready = w.ready.clone()
+    for e in ready {
+        if e.token.raw == DOOR {
+            loop {
+                let l = std.os.from_raw(listener)
+                let fd = try { std.os.into_raw(std.sys.Net.accept_nonblocking(l)?) } catch { std.sys.IoError { .. } => -1 }
+                let _ = std.os.into_raw(move l)
+                if fd < 0 { break }
+                w.add(fd, fd.to_u64() + 100)
+                s.visits.insert(fd, Visit { asked: std.bytes.Bytes.new(), answer: std.bytes.Bytes.new() })
+            }
+        }
+        if e.token.raw < 100 { continue }
+        let fd = (e.token.raw - 100).to_i32()
+        if e.readable || e.hangup || e.error {
+            let .Some(v) = s.visits.remove(fd) else { continue }
+            let c = std.os.from_raw(fd)
+            let n: i64 = try { std.sys.Net.recv_upto(c, mut v.asked, 65536)?.to_i64() } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { -1 } else { 0 } }
+            let _ = std.os.into_raw(move c)
+            // Gone, or sending more than any page of ours does.
+            if n == 0 || v.asked.len() > 1_048_576 { w.drop(fd); shut(fd); continue }
+            if !v.stream && v.answer.len() == 0 {
+                let words = std.text.from_utf8_lossy(v.asked)
+                if (try words.find("\r\n\r\n")).ok() is .Some(end) {
+                    let head = words[0..end].clone()
+                    let long: u64 = 0
+                    for l in head.split("\r\n") { if std.text.ascii_lower_str(l).starts_with("content-length:") { long = std.num.parse_u64(l[15..].trim()) ?? 0 } }
+                    if v.asked.len() >= end + 4 + long {
+                        let body = v.asked.view_of()[end + 4..].to_vec()
+                        try { s.answer(mut v, head, body)? } catch { Stop { words } => { say(red(words)); v.answer.clear(); v.refuse("500 Internal Server Error") } }
+                    }
+                }
+            }
+            s.visits.insert(fd, v)
+        }
+        s.push(mut w, fd)
+    }
+}
+
+/// `vein dev web`. With `lan`, phones on the network can open the app too.
+pub fn Project.dev_web(p: Project, a: App, lan: bool, quiet: bool) needs { Mac, Wires } fails { Stop } {
+    web_linker(p.home)?
+    let home = p.work("dev/web-${a.name}")
+    make_dir(home)?
+    let w = p.watch(page_kinds())?
+    let s = Page { p: p.clone(), a: a.clone(), home, done: false, run: secret(4)?, visits: Map.new() }
+    say("Building ${a.title()} for the web...")
+    s.make()?
+    if s.compile()? is .Some(words) { fail Stop { words } }
+    let d = door(lan)?
+    w.add(d.0, DOOR)
+    if std.sys.Stdio.is_tty(0) { w.add(0, KEYS) }
+    let address = s.greet(d.1, lan)?
+    if !quiet { let _ = run(["open", address.clone()]) }
+    let beat = std.sys.Clock.now()
+    loop {
+        let files = w.wait(1000)
+        let key = w.key()
+        if key == 'q' || key == 3 || key == 4 { return }
+        if key == 'o' { let _ = run(["open", address.clone()]) }
+        if key == 'r' { s.make()?; s.tell(mut w, "page", .Null) }
+        s.hear(mut w, d.0)
+        if ms_since(beat) > 15_000 {
+            // Connections that nobody uses get closed on the way.
+            beat = std.sys.Clock.now()
+            for fd in s.visits.keys() { if s.visits.remove(fd) is .Some(v) { if v.stream { v.answer.push_str(": still here\n\n") }; s.visits.insert(fd, v); s.push(mut w, fd) } }
+        }
+        if files.len() == 0 { continue }
+        try { s.changed(mut w, files, address)? } catch { Stop { words } => say(red(words)) }
+    }
+}
+
+fn Page.greet(mut s: Page, port: u16, lan: bool) -> str needs { Mac, Wires } fails { Stop } {
+    let address = "http://localhost:$port/"
+    s.names = ["localhost:$port", "127.0.0.1:$port"]
+    say("${green("Running at $address")}${if s.done { "" } else { "  Save a file to see it change." }}${if std.sys.Stdio.is_tty(0) { dim(if s.done { "  q quits." } else { "  o opens it, r opens the page again, q quits." }) } else { "" }}")
+    if lan {
+        let at = own_address()
+        if at == "" { fail Stop { words: "This Mac is not on a network." } }
+        s.names.push("$at:$port")
+        say("On your network: http://$at:$port/")
+        if std.sys.Stdio.is_tty(1) { say("Point a phone's camera at this:\n\n${qr_lines("http://$at:$port/")}") }
+    }
+    address
+}
+
+fn Page.changed(mut s: Page, mut w: Watch, files: Vec<str>, address: str) needs { Mac, Wires } fails { Stop } {
+    let start = std.sys.Clock.now()
+    let names = names_of(files)
+    let blood = files.any { f => swaps(s.p, f) || name_of(f) == "package.blood" }
+    let rest = files.any { f => kind_of(f) != ".blood" || name_of(f) == "package.blood" }
+    if !blood && !rest { return }
+    if rest { s.make()? }
+    if blood {
+        if s.compile()? is .Some(words) {
+            s.wrong = words.clone()
+            say("${red(names)}\n$words")
+            s.tell(mut w, "error", text(words))
+            return
+        }
+        s.number += 1
+        s.wrong = ""
+    }
+    if s.open() == 0 { say("${green(names)}  built. No page is open: $address"); return }
+    if rest { say("${green(names)}  opening the page again"); s.tell(mut w, "page", .Null); return }
+    s.saved = .Some((names, start, ms_since(start)))
+    // Its data, a stack and some more, in case the new code has more text than the old.
+    s.tell(mut w, "code", .Number("${std.num.max(s.room + s.room / 4, 3_145_728)}"))
+}
+
+/// `vein serve`: a finished web build, as a host would serve it.
+pub fn Project.serve(p: Project, a: App, lan: bool, quiet: bool) needs { Mac, Wires } fails { Stop } {
+    let home = p.build("web/${a.name}")
+    if !exists("$home/index.html") { p.build_web(a)? }
+    let w = Watch { kinds: [], tops: [], queue: -1, poll: std.sys.Poll.open() ?? fail Stop { words: "This Mac would not open a poller." }, seen: Map.new() }
+    let s = Page { p: p.clone(), a: a.clone(), home, done: true, run: "", visits: Map.new() }
+    let d = door(lan)?
+    w.add(d.0, DOOR)
+    if std.sys.Stdio.is_tty(0) { w.add(0, KEYS) }
+    let address = s.greet(d.1, lan)?
+    if !quiet { let _ = run(["open", address]) }
+    loop {
+        let _ = w.wait(1000)
+        let key = w.key()
+        if key == 'q' || key == 3 || key == 4 { return }
+        s.hear(mut w, d.0)
+    }
+}

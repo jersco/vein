@@ -1,0 +1,589 @@
+/// Swift Charts in small: lines, bars, rings and sparklines. Slide a finger over a line or bar chart to read a value.
+/// A chart grows out of its base when it appears, and new values move there from the old ones.
+namespace sui
+
+@derive(Copy)
+pub struct ChartSpec {
+    pub height: f32 = 180.0
+    pub ink: Ink = .Tint
+    /// Shades what is under a line.
+    pub area: bool = true
+    /// Lets the values start above zero, as for a share price.
+    pub loose: bool = false
+    /// A dot on every value of a line.
+    pub points: bool = false
+}
+
+/// The lowest and highest line of a chart, on round numbers, and the step between lines.
+priv fn scale_of(values: [f32], loose: bool) -> (f32, f32, f32) {
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    if loose && values.len() > 0 { low = values[0]; high = values[0] }
+    for x in values { low = std.num.min<f32>(low, x); high = std.num.max<f32>(high, x) }
+    let span = high - low
+    if !(span > 0.0) || !std.f32.is_finite(span) { return (low, low + 1.0, 0.5) }
+    let unit: f32 = 1.0
+    while unit * 10.0 <= span { unit = unit * 10.0 }
+    while unit > span { unit = unit / 10.0 }
+    let step = unit * 5.0
+    for k in [2.0f32, 1.0, 0.5, 0.25] { if span / (unit * k) <= 4.5 { step = unit * k } }
+    (std.f32.floor(low / step) * step, std.f32.ceil(high / step) * step, step)
+}
+
+priv fn number(x: f32) -> str {
+    let size = std.f32.abs(x)
+    let tenths = (size * 10.0 + 0.5).to_u64()
+    let sign = if x < 0.0 && tenths > 0 { "-" } else { "" }
+    if size >= 1_000_000.0 { return "${sign}${(size / 1_000_000.0 + 0.5).to_u64()}M" }
+    if size >= 10_000.0 { return "${sign}${(size / 1000.0 + 0.5).to_u64()}K" }
+    if tenths % 10 == 0 || size >= 100.0 { "${sign}${(size + 0.5).to_u64()}" } else { "${sign}${tenths / 10}.${tenths % 10}" }
+}
+
+/// A number beside a line of the chart. Lines half a unit apart keep their tenths, or two of them read the same.
+priv fn on_axis(x: f32, step: f32) -> str {
+    if step >= 1.0 || std.f32.abs(x) >= 10_000.0 { return number(x) }
+    let tenths = (std.f32.abs(x) * 10.0 + 0.5).to_u64()
+    "${if x < 0.0 && tenths > 0 { "-" } else { "" }}${tenths / 10}.${tenths % 10}"
+}
+
+/// `values` on their way there, from `base` for the ones that are new. A long line grows as a whole.
+priv fn eased<Msg>(mut v: ui.View<Msg>, e: Env, values: [f32], base: f32) -> Vec<f32> {
+    if values.len() > 60 {
+        let part = glide(mut v, "grown", 0.0, 1.0, e.theme.motion.grow)
+        return [base + (x - base) * part for x in values]
+    }
+    let out: Vec<f32> = []
+    for i in 0..values.len() {
+        // One after the other, from the left.
+        let late = i.to_f32() / values.len().to_f32() * 0.3
+        out.push(glide(mut v, "v.${i}", base, values[i], spring(e.theme.motion.grow.enter.duration * 0.75 + late, e.theme.motion.grow.enter.bounce)))
+    }
+    out
+}
+
+/// The value under the finger, or `.None`.
+priv fn scrub<Msg>(mut v: ui.View<Msg>, count: u64, w: f32, bars: bool) -> Option<u64> {
+    let on = v.slide("on", -1.0)
+    if v.pan(.Sideways) is .Some(ev) {
+        if ev.kind is .End | .Cancel || count == 0 { v.slide_set(on, -1.0) } else {
+            let part = ui.clamp01((ev.x - ev.rect.x) / std.num.max<f32>(w, 1.0))
+            let i = if bars { std.num.min<f32>(std.f32.floor(part * count.to_f32()), (count - 1).to_f32()) } else { std.f32.floor(part * (count - 1).to_f32() + 0.5) }
+            if i != on.x { v.feel(.Tick) }
+            v.slide_set(on, i)
+        }
+    }
+    if on.x < 0.0 || on.x.to_u64() >= count { .None } else { .Some(on.x.to_u64()) }
+}
+
+/// The frame of a chart: lines across with numbers on the right, `labels` spread below, and the value being read on top.
+/// `values` holds the lines one after the other, `count` values each, and `names` what they are called.
+@inline
+priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], names: [str], inks: [Ink], count: u64, labels: [str], spec: ChartSpec, bars: bool, body: |mut ui.canvas.Ctx, [f32], ui.Size, f32, f32, Option<f32>| -> ()) {
+    let (least, most, step) = scale_of(values, spec.loose && !bars)
+    let (rows, _lined) = row_place(v)
+    let side = if rows { e.theme.space.inset } else { 0.0 }
+    let small = v.style(ui.Style { font: e.type_at(11.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Secondary)) })
+    let head = v.style(ui.Style { font: e.type_at(13.0, ui.FACE_SEMIBOLD, .Left), color: .Some(e.color(.Primary)) })
+    v.col(key, ui.Box { gap: 6.0, pad: ui.Insets.xy(side, if rows { 14.0 } else { 0.0 }) }) { mut v =>
+        let all = v.room_in("plot", ui.Size { w: v.width() - 72.0, h: spec.height }).w
+        let size = ui.Size { w: ui.nonneg_f32(all - 34.0), h: spec.height }
+        let read = v.slide("read", -1.0)
+        let at: Option<u64> = if read.x >= 0.0 && read.x.to_u64() < count { .Some(read.x.to_u64()) } else { .None }
+        let said = if at is .Some(i) { reading(values, names, count, labels, i) } else { words.clone() }
+        v.text_box("said", said, .Fill, .Fixed(16.0), head)
+        v.stack("plot", ui.Box { h: .Fixed(spec.height) }) { mut v =>
+            let now = scrub(mut v, count, size.w, bars)
+            v.slide_set(read, if now is .Some(i) { i.to_f32() } else { -1.0 })
+            let low = v.spring("low", least, e.theme.motion.reflow)
+            let high = std.num.max<f32>(v.spring("high", most, e.theme.motion.reflow), low + (most - least) * 0.01)
+            let shown = eased(mut v, e, values, std.num.max<f32>(least, std.num.min<f32>(most, 0.0)))
+            let mark: Option<f32> = if now is .Some(i) { .Some(v.spring("mark", i.to_f32(), e.theme.motion.follow)) } else { .None }
+            v.canvas_static("canvas", size) { mut g =>
+                let y = least
+                while y <= most + step * 0.01 {
+                    let py = size.h - (y - low) / (high - low) * size.h
+                    g.line(ui.canvas.Pt.new(0.0, py), ui.canvas.Pt.new(size.w, py), ui.canvas.StrokeStyle { width: 0.5, ink: e.of(e.theme.colors.line) })
+                    y += step
+                }
+                body(mut g, shown, size, low, high, mark)
+            }
+            v.decorative()
+            let y = least
+            let k: u64 = 0
+            while y <= most + step * 0.01 {
+                let py = size.h - (y - low) / (high - low) * size.h
+                v.row_ix(k, ui.Box { pad: ui.Insets { left: size.w + 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.shift(0.0, py - 7.0); v.text("n", on_axis(y, step), small) }
+                v.decorative()
+                y += step
+                k += 1
+            }
+        }
+        if labels.len() > 0 {
+            // As many as fit, evenly.
+            let every = std.num.max<u64>((labels.len().to_f32() * 38.0 / std.num.max<f32>(size.w, 1.0)).to_u64() + 1, 1)
+            let slot = size.w / std.num.max<f32>(if bars { labels.len().to_f32() } else { (labels.len() - 1).to_f32() }, 1.0)
+            let mid = v.style(ui.Style { font: e.type_at(11.0, ui.FACE_REGULAR, .Center), color: .Some(e.color(.Secondary)) })
+            v.stack("labels", ui.Box { h: .Fixed(14.0) }) { mut v =>
+                // The first label is moved in from the edge, and the next one gives way if that brings them together.
+                let font = e.type_at(11.0, ui.FACE_REGULAR, .Center)
+                // A label longer than the usual 60 points gets a box as wide as it is, or it would take two lines.
+                let wide: f32 = 60.0
+                for i in 0..labels.len() { if i % every == 0 { wide = std.num.max<f32>(wide, v.measure_text(labels[i], font) + 2.0) } }
+                let skip = if every < labels.len() {
+                    let next = (every.to_f32() + if bars { 0.5 } else { 0.0 }) * slot
+                    let first = std.num.max<f32>(if bars { 0.5 * slot } else { 0.0 }, if wide > 60.0 { wide * 0.5 } else { 10.0 })
+                    first + v.measure_text(labels[0], font) * 0.5 + 4.0 > next - v.measure_text(labels[every], font) * 0.5
+                } else { false }
+                for i in 0..labels.len() {
+                    if i % every != 0 || (skip && i == every) { continue }
+                    let x = if bars { (i.to_f32() + 0.5) * slot } else { i.to_f32() * slot }
+                    v.col_ix(i, ui.Box { w: .Fixed(wide) }) { mut v => v.shift(std.num.max<f32>(x - wide * 0.5, if wide > 60.0 { 0.0 } else { -20.0 }), 0.0); v.text_box("t", labels[i], .Fill, .Hug, mid) }
+                    v.decorative()
+                }
+            }
+        }
+        // What the lines are called, when they are.
+        if names.len() > 0 && names[0] != "" {
+            v.row("names", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                for k in 0..names.len() {
+                    v.row_ix(k, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        shape(mut v, "dot", .Fixed(9.0), .Fixed(9.0), e.color(inks[k]), .Circle, 0.0)
+                        span(mut v, e, "name", names[k], .Caption, .Secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A line through `values`, up to 250 of them. `labels` go below it, one for each value or none at all. `words` is
+/// the title, and is replaced by the value under a finger.
+pub fn line_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], labels: [str], spec: ChartSpec) {
+    lines(mut v, e, key, words, values, [""], [spec.ink], values.len(), labels, spec)
+}
+
+/// One line of a `series_chart`.
+pub struct Series { pub name: str, pub values: Vec<f32>, pub ink: Ink = .Tint }
+
+/// Several lines on one scale, with their names under the chart. They are as long as the first of them.
+///
+/// ```blood
+/// sui.series_chart(mut v, e, "weight", "Weight", [
+///     sui.Series { name: "Scale", values: s.scale.clone(), ink: .Secondary },
+///     sui.Series { name: "Trend", values: s.trend.clone() }], s.days, sui.ChartSpec { points: true })
+/// ```
+pub fn series_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, series: [Series], labels: [str], spec: ChartSpec) {
+    let count: u64 = if series.len() > 0 { series[0].values.len() } else { 0 }
+    let values: Vec<f32> = []
+    let names: Vec<str> = []
+    let inks: Vec<Ink> = []
+    for k in 0..series.len() {
+        names.push(series[k].name.clone())
+        inks.push(series[k].ink)
+        for i in 0..count { values.push(if i < series[k].values.len() { series[k].values[i] } else { 0.0 }) }
+    }
+    lines(mut v, e, key, words, values, names, inks, count, labels, ChartSpec { area: spec.area && series.len() == 1, ..spec })
+}
+
+priv fn lines<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], names: [str], inks: [Ink], count: u64, labels: [str], spec: ChartSpec) {
+    let colors = [e.color(ink) for ink in inks]
+    let back = e.of(e.theme.colors.card)
+    chart(mut v, e, key, words, values, names, inks, count, labels, spec, false) { mut g, shown, size, low, high, mark =>
+        let cross: Option<f32> = if mark is .Some(x) { .Some(x) } else { .None }
+        for k in 0..colors.len() {
+            let ink = colors[k]
+            let part: Vec<f32> = [shown[k * count + i] for i in 0..count]
+            draw_line(mut g, part, size, low, high, ink, 2.5, spec.area)
+            // No more dots than a canvas has room for.
+            if spec.points && count <= 60 {
+                for i in 0..count { g.circle(point_of(part, i, size, low, high), 3.5, ink) }
+            }
+            if cross is .Some(x) && count > 0 {
+                // Between two values it runs along the line.
+                let i = std.num.min<u64>(ui.nonneg_f32(x).to_u64(), count - 1)
+                let (a, b) = (point_of(part, i, size, low, high), point_of(part, std.num.min<u64>(i + 1, count - 1), size, low, high))
+                let t = ui.clamp01(x - i.to_f32())
+                let p = ui.canvas.Pt.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+                if k == 0 { g.line(ui.canvas.Pt.new(p.x, 0.0), ui.canvas.Pt.new(p.x, size.h), ui.canvas.StrokeStyle { width: 1.0, ink: e.color(.Tertiary) }) }
+                g.arc(p, 2.5, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: 9.0, ink: back })
+                g.arc(p, 2.5, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: 5.0, ink })
+            }
+        }
+    }
+}
+
+/// What is read at `i`: the label, and the value of every line.
+priv fn reading(values: [f32], names: [str], count: u64, labels: [str], i: u64) -> str {
+    let out = if i < labels.len() { "${labels[i]}: " } else { "" }
+    for k in 0..names.len() {
+        let value = number(values[k * count + i])
+        let one = if names[k] == "" { value } else { "${names[k]} ${value}" }
+        out = if k == 0 { "${out}${one}" } else { "${out}, ${one}" }
+    }
+    out
+}
+
+priv fn point_of(values: [f32], i: u64, size: ui.Size, low: f32, high: f32) -> ui.canvas.Pt {
+    let n = std.num.max<u64>(values.len(), 2) - 1
+    ui.canvas.Pt.new(i.to_f32() / n.to_f32() * size.w, size.h - (values[i] - low) / (high - low) * size.h)
+}
+
+priv fn draw_line(mut g: ui.canvas.Ctx, values: [f32], size: ui.Size, low: f32, high: f32, ink: ui.Color, width: f32, area: bool) {
+    draw_line_at(mut g, ui.canvas.Pt.new(0.0, 0.0), values, size, low, high, ink, width, area)
+}
+
+priv fn draw_line_at(mut g: ui.canvas.Ctx, at: ui.canvas.Pt, values: [f32], size: ui.Size, low: f32, high: f32, ink: ui.Color, width: f32, area: bool) {
+    let n = std.num.min<u64>(values.len(), 250)
+    // Two triangles a piece, and no more than 128: a long line is shaded in fewer, wider pieces.
+    let skip = n / 60 + 1
+    let i: u64 = 0
+    while area && i + 1 < n {
+        let j = std.num.min<u64>(i + skip, n - 1)
+        let (a, b) = (moved(point_of(values, i, size, low, high), at), moved(point_of(values, j, size, low, high), at))
+        let (c, d) = (ui.canvas.Pt.new(a.x, at.y + size.h), ui.canvas.Pt.new(b.x, at.y + size.h))
+        let ia = ink.with_alpha(0.28 * (1.0 - (a.y - at.y) / size.h) + 0.02)
+        let ib = ink.with_alpha(0.28 * (1.0 - (b.y - at.y) / size.h) + 0.02)
+        let none = ink.with_alpha(0.02)
+        g.tri(a, b, c, ia, ib, none, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+        g.tri(b, d, c, ib, none, none, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+        i = j
+    }
+    for k in 1..n { g.line(moved(point_of(values, k - 1, size, low, high), at), moved(point_of(values, k, size, low, high), at), ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }) }
+}
+priv fn moved(p: ui.canvas.Pt, by: ui.canvas.Pt) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x + by.x, p.y + by.y) }
+
+/// One line of a `track_chart`. It may stop before the last label, and has a dot at each of `dots`. A `faint` one is
+/// thinner and paler, for what the others are held against.
+pub struct Track { pub values: Vec<f32>, pub ink: Ink = .Tint, pub dots: Vec<u64> = [], pub area: bool = false, pub faint: bool = false }
+
+/// Lines over the same few steps, such as this week against last, with nothing round them but the labels. Each label
+/// has a column of its own and a line runs through the middle of them, smoothly and never past its values. `today`
+/// shades that column, says its label in bold and rings the first line's end. `words` is what VoiceOver reads.
+///
+/// ```blood
+/// sui.track_chart(mut v, e, "week", "This week against last", [
+///     sui.Track { values: s.now.clone(), area: true, dots: s.days.clone() },
+///     sui.Track { values: s.before.clone(), ink: .Secondary }], ["Sun", "Mon", "Tue"], .Some(1), 180.0)
+/// ```
+pub fn track_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, tracks: [Track], labels: [str], today: Option<u64>, height: f32) {
+    let count = labels.len()
+    if count == 0 { return }
+    let most: f32 = 0.0
+    for t in tracks { for x in t.values { most = std.num.max<f32>(most, x) } }
+    if most <= 0.0 { most = 1.0 }
+    let plain = v.style(ui.Style { font: e.type_at(12.0, ui.FACE_REGULAR, .Center), color: .Some(e.color(.Secondary)) })
+    let bold = v.style(ui.Style { font: e.type_at(12.0, ui.FACE_BOLD, .Center), color: .Some(e.color(.Primary)) })
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        let all = v.room_in("plot", ui.Size { w: v.width() - 72.0, h: height })
+        let size = ui.Size { w: all.w, h: height }
+        let slot = size.w / count.to_f32()
+        let grown = glide(mut v, "grown", 0.0, 1.0, e.theme.motion.grow)
+        let back = e.of(e.theme.colors.card)
+        // Mixed with what is behind, not see-through: see-through pieces would darken where they meet.
+        let colors = [if t.faint { ui.Color.mix_srgb(back, e.color(t.ink), 0.55) } else { e.color(t.ink) } for t in tracks]
+        let shade = e.of(e.theme.colors.groove)
+        v.stack("plot", ui.Box { h: .Fixed(height) }) { mut v =>
+            if today is .Some(i) && i < count {
+                let wide = std.num.min<f32>(slot * 0.84, 44.0)
+                v.row("today", ui.Box { pad: ui.Insets { left: i.to_f32() * slot + (slot - wide) * 0.5, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fill }) { mut v =>
+                    shape(mut v, "band", .Fixed(wide), .Fill, shade, .Rounded, 8.0)
+                }
+            }
+            v.canvas_static("canvas", size) { mut g =>
+                // Room above the highest value for its ring.
+                let top: f32 = 14.0
+                let rise = grown * (size.h - top) / most
+                // The first line is drawn last, over the others.
+                let k = tracks.len()
+                while k > 0 {
+                    k -= 1
+                    let t = tracks[k].clone()
+                    let ink = colors[k]
+                    let n = std.num.min<u64>(t.values.len(), count)
+                    if n > 1 {
+                        let slopes = easy_slopes(t.values[0..n])
+                        // Two triangles and a stroke to a piece.
+                        let pieces: u64 = std.num.max<u64>(std.num.min<u64>(48 / (n - 1), 8), 1)
+                        for i in 0..n - 1 {
+                            let from = placed(i, t.values[i], slot, size.h, rise)
+                            for j in 0..pieces {
+                                let (a, b) = (j.to_f32() / pieces.to_f32(), (j + 1).to_f32() / pieces.to_f32())
+                                let pa = ui.canvas.Pt.new(from.x + a * slot, placed(i, hermite(t.values[i], t.values[i + 1], slopes[i], slopes[i + 1], a), slot, size.h, rise).y)
+                                let pb = ui.canvas.Pt.new(from.x + b * slot, placed(i, hermite(t.values[i], t.values[i + 1], slopes[i], slopes[i + 1], b), slot, size.h, rise).y)
+                                if t.area {
+                                    let (c, d) = (ui.canvas.Pt.new(pa.x, size.h), ui.canvas.Pt.new(pb.x, size.h))
+                                    let ia = ink.with_alpha(0.3 * (1.0 - pa.y / size.h))
+                                    let ib = ink.with_alpha(0.3 * (1.0 - pb.y / size.h))
+                                    let none = ink.with_alpha(0.0)
+                                    g.tri(pa, pb, c, ia, ib, none, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+                                    g.tri(pb, d, c, ib, none, none, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+                                }
+                                g.line(pa, pb, ui.canvas.StrokeStyle { width: if t.faint { 2.0 } else { 3.0 }, ink, caps: ui.CAP_ROUND })
+                            }
+                        }
+                    }
+                    for i in t.dots { if i < n { g.circle(placed(i, t.values[i], slot, size.h, rise), if t.faint { 3.0 } else { 4.0 }, ink) } }
+                    if k == 0 && today.is_some() && n > 0 {
+                        let end = placed(n - 1, t.values[n - 1], slot, size.h, rise)
+                        g.circle(end, 9.0, back)
+                        g.circle(end, 6.0, ink)
+                    }
+                }
+            }
+        }
+        v.describe(0u8, words)
+        v.row("labels", ui.Box { h: .Fixed(16.0) }) { mut v =>
+            for i in 0..count {
+                v.col_ix(i, ui.Box { w: .Fixed(slot) }) { mut v => v.text_box("t", labels[i], .Fill, .Hug, if today == .Some(i) { bold } else { plain }) }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// Where the value `x` of step `i` is drawn: the middle of its column, `rise` points up for each one of value.
+priv fn placed(i: u64, x: f32, slot: f32, h: f32, rise: f32) -> ui.canvas.Pt { ui.canvas.Pt.new((i.to_f32() + 0.5) * slot, h - x * rise) }
+
+/// How steep a smooth line is at each value, so that it never goes past one (Fritsch and Carlson).
+priv fn easy_slopes(values: [f32]) -> Vec<f32> {
+    let n = values.len()
+    let rise: Vec<f32> = [values[i + 1] - values[i] for i in 0..n - 1]
+    let slopes: Vec<f32> = []
+    for i in 0..n {
+        let before = if i == 0 { rise[0] } else { rise[i - 1] }
+        let after = if i == n - 1 { rise[n - 2] } else { rise[i] }
+        slopes.push(if before * after <= 0.0 { 0.0 } else { 2.0 * before * after / (before + after) })
+    }
+    slopes
+}
+
+/// The curve between two values, `t` of the way, with their steepnesses.
+priv fn hermite(a: f32, b: f32, sa: f32, sb: f32, t: f32) -> f32 {
+    let (t2, t3) = (t * t, t * t * t)
+    a * (2.0 * t3 - 3.0 * t2 + 1.0) + sa * (t3 - 2.0 * t2 + t) + b * (3.0 * t2 - 2.0 * t3) + sb * (t3 - t2)
+}
+
+/// A bar for each of `values`, up to 120.
+pub fn bar_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], labels: [str], spec: ChartSpec) {
+    let ink = e.color(spec.ink)
+    chart(mut v, e, key, words, values, [""], [spec.ink], values.len(), labels, spec, true) { mut g, shown, size, low, high, mark =>
+        let slot = size.w / std.num.max<f32>(values.len().to_f32(), 1.0)
+        let zero = size.h + low / (high - low) * size.h
+        for i in 0..std.num.min<u64>(values.len(), 120) {
+            let x = (i.to_f32() + 0.5) * slot
+            let y = zero - shown[i] / (high - low) * size.h
+            // The others fade as the finger leaves them.
+            let far = if mark is .Some(m) { ui.clamp01(std.f32.abs(m - i.to_f32()) * 1.5) } else { 0.0 }
+            if std.f32.abs(y - zero) > 0.5 { g.line(ui.canvas.Pt.new(x, zero), ui.canvas.Pt.new(x, y), ui.canvas.StrokeStyle { width: slot * 0.62, ink: ink.with_alpha(ink.a * (1.0 - 0.65 * far)) }) }
+        }
+    }
+}
+
+/// A line without anything around it, `w` by `h`, for a row or a card.
+pub fn sparkline<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], w: f32, h: f32, ink: Ink) {
+    sparkline_with(mut v, e, key, values, w, h, Spark { ink, area: true })
+}
+
+/// What a `sparkline_with` shows besides its line.
+pub struct Spark {
+    pub ink: Ink = .Tint
+    /// A curve through the values, not straight pieces.
+    pub smooth: bool = false
+    /// Shades what is under the line, fading downward.
+    pub area: bool = false
+    /// A dot on the last value.
+    pub dot: bool = false
+    /// A dashed line at this value.
+    pub goal: Option<f32> = .None
+    /// Said over the dashed line's far end, such as "Goal".
+    pub goal_words: str = ""
+    pub width: f32 = 1.5
+    /// The bottom and top of the scale, in place of the values' own: for room about the line, or so that a few
+    /// small steps don't read as cliffs.
+    pub range: Option<(f32, f32)> = .None
+    /// A ring of the ground's color round the dot, with a soft shadow, as Swift Charts marks a point.
+    pub ring: bool = false
+    /// The line is faint at its start and whole at its end, and the shade comes in over the first third: a trend
+    /// whose past matters less, or one without a hard edge under its first value.
+    pub fade: bool = false
+}
+
+/// `sparkline` with a curve, a shade, an end dot and a goal line, each on its own.
+pub fn sparkline_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], w: f32, h: f32, spec: Spark) {
+    let none: Vec<f32> = []
+    sparkline_at(mut v, e, key, values, none, w, h, spec)
+}
+
+/// `sparkline_with` where each value has its own place along the line, such as the day it was measured: `at` rises,
+/// one for each value, so a gap of a month is drawn longer than a gap of a day. Its curve never goes past a value.
+///
+/// ```blood
+/// sui.sparkline_at(mut v, e, "weight", [181.0, 180.2, 179.7], [0.0, 24.0, 29.0], 160.0, 52.0, sui.Spark { smooth: true })
+/// ```
+pub fn sparkline_at<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], at: [f32], w: f32, h: f32, spec: Spark) {
+    let low: f32 = if values.len() > 0 { values[0] } else { 0.0 }
+    let high = low
+    for x in values { low = std.num.min<f32>(low, x); high = std.num.max<f32>(high, x) }
+    if spec.goal is .Some(goal) { low = std.num.min<f32>(low, goal); high = std.num.max<f32>(high, goal) }
+    if spec.range is .Some(r) { low = r.0; high = r.1 }
+    if !(high > low) { high = low + 1.0 }
+    let c = e.color(spec.ink)
+    let faint = e.color(.Secondary)
+    let ground = e.of(e.theme.colors.card)
+    // Room for the dot and the line's own width at every edge.
+    let edge = if !spec.dot { 0.0 } else if spec.ring { spec.width + 5.5 } else { spec.width + 2.0 }
+    let placed_by_hand = at.len() == values.len() && at.len() > 1 && at[at.len() - 1] > at[0]
+    let along: Vec<f32> = if placed_by_hand { [(x - at[0]) / (at[at.len() - 1] - at[0]) for x in at] } else { even(values.len()) }
+    let (xs, points) = if !spec.smooth {
+        (along, [x for x in values])
+    } else if placed_by_hand {
+        never_past(along, values)
+    } else {
+        let through = curved(values)
+        (even(through.len()), through)
+    }
+    let words = if spec.goal is .Some(_) { spec.goal_words.clone() } else { "" }
+    let over = if spec.goal is .Some(goal) { edge + ui.nonneg_f32(h - edge * 2.0) * (1.0 - (goal - low) / (high - low)) } else { 0.0 }
+    v.stack(key, ui.Box.fixed(w, h)) { mut v =>
+        v.canvas_static("line", ui.Size { w, h }) { mut g =>
+            let size = ui.Size { w: ui.nonneg_f32(w - edge * 2.0), h: ui.nonneg_f32(h - edge * 2.0) }
+            if spec.goal is .Some(goal) {
+                let y = edge + size.h - (goal - low) / (high - low) * size.h
+                let x = edge
+                while x < w - edge { g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(std.num.min<f32>(x + 3.0, w - edge), y), ui.canvas.StrokeStyle { width: 1.0, ink: faint }); x += 6.0 }
+            }
+            let n = std.num.min<u64>(points.len(), 250)
+            let spot = [ui.canvas.Pt.new(edge + xs[i] * size.w, edge + size.h - (points[i] - low) / (high - low) * size.h) for i in 0..n]
+            // Two triangles a piece, and no more than 128: a long line is shaded in fewer, wider pieces.
+            let skip = n / 60 + 1
+            let i: u64 = 0
+            while spec.area && i + 1 < n {
+                let j = std.num.min<u64>(i + skip, n - 1)
+                let (a, b) = (spot[i], spot[j])
+                let (d, f) = (ui.canvas.Pt.new(a.x, edge + size.h), ui.canvas.Pt.new(b.x, edge + size.h))
+                let (ma, mb): (f32, f32) = if spec.fade { (ui.clamp01(xs[i] / 0.35), ui.clamp01(xs[j] / 0.35)) } else { (1.0, 1.0) }
+                // A faded shade ends in nothing, with no edge under it; the plain one keeps a little at its foot.
+                let foot: f32 = if spec.fade { 0.0 } else { 0.02 }
+                let ia = c.with_alpha((0.28 * (1.0 - (a.y - edge) / size.h) + foot) * ma)
+                let ib = c.with_alpha((0.28 * (1.0 - (b.y - edge) / size.h) + foot) * mb)
+                let (na, nb) = (c.with_alpha(foot * ma), c.with_alpha(foot * mb))
+                g.tri(a, b, d, ia, ib, na, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+                g.tri(b, f, d, ib, nb, na, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+                i = j
+            }
+            for k in 1..n {
+                // Mixed with the ground, not see-through: see-through pieces would darken where they meet.
+                let ink = if spec.fade { ui.Color.mix_srgb(ground, c, 0.5 + 0.5 * xs[k]) } else { c }
+                g.line(spot[k - 1], spot[k], ui.canvas.StrokeStyle { width: spec.width, ink, caps: ui.CAP_ROUND })
+            }
+            if spec.dot && n > 0 {
+                let end = spot[n - 1]
+                if spec.ring {
+                    g.circle(ui.canvas.Pt.new(end.x, end.y + 1.0), spec.width + 5.5, c.with_alpha(0.12))
+                    g.circle(end, spec.width + 4.5, ground)
+                }
+                g.circle(end, spec.width + if spec.ring { 2.5 } else { 1.5 }, c)
+            }
+        }
+        v.decorative()
+        if words != "" {
+            let st = v.style(ui.Style { font: e.type_at(e.pt(11.0), ui.FACE_REGULAR, .Right), color: .Some(faint), pad: ui.Insets.zero() })
+            v.col("over", ui.Box { pad: ui.Insets { left: 0.0, top: std.num.max<f32>(over - e.pt(11.0) * 1.3 - 2.0, 0.0), right: edge, bottom: 0.0 } }) { mut v =>
+                v.text_box("words", words, .Fill, .Hug, st)
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// Where each of `n` values stands along a line, evenly, from 0 to 1.
+priv fn even(n: u64) -> Vec<f32> {
+    let steps = std.num.max<u64>(n, 2) - 1
+    [i.to_f32() / steps.to_f32() for i in 0..n]
+}
+
+/// Points along a curve through `values` standing at `xs` (0 to 1), evenly spaced and never past a value: where
+/// each stands, and how high. The unevenly spaced form of `easy_slopes`.
+fn never_past(xs: [f32], values: [f32]) -> (Vec<f32>, Vec<f32>) {
+    let n = values.len()
+    if n < 3 { return ([x for x in xs], [y for y in values]) }
+    let wide: Vec<f32> = [std.num.max<f32>(xs[i + 1] - xs[i], 0.00001) for i in 0..n - 1]
+    let rise: Vec<f32> = [(values[i + 1] - values[i]) / wide[i] for i in 0..n - 1]
+    let slopes: Vec<f32> = []
+    for i in 0..n {
+        slopes.push(if i == 0 {
+            rise[0]
+        } else if i == n - 1 {
+            rise[n - 2]
+        } else if rise[i - 1] * rise[i] <= 0.0 {
+            0.0
+        } else {
+            let (a, b) = (2.0 * wide[i] + wide[i - 1], wide[i] + 2.0 * wide[i - 1])
+            (a + b) / (a / rise[i - 1] + b / rise[i])
+        })
+    }
+    let count: u64 = 72
+    let (at, out): (Vec<f32>, Vec<f32>) = ([], [])
+    let i: u64 = 0
+    for k in 0..count + 1 {
+        let x = k.to_f32() / count.to_f32()
+        while i + 2 < n && x > xs[i + 1] { i += 1 }
+        let u = ui.clamp01((x - xs[i]) / wide[i])
+        at.push(x)
+        out.push(hermite(values[i], values[i + 1], slopes[i] * wide[i], slopes[i + 1] * wide[i], u))
+    }
+    (at, out)
+}
+
+/// Points along a Catmull-Rom curve through `values`, evenly spaced, at most 61.
+priv fn curved(values: [f32]) -> Vec<f32> {
+    let n = values.len()
+    if n < 3 { return [x for x in values] }
+    let count: u64 = std.num.min<u64>((n - 1) * 6, 60) + 1
+    let out: Vec<f32> = []
+    for k in 0..count {
+        let t = k.to_f32() / (count - 1).to_f32() * (n - 1).to_f32()
+        let i = std.num.min<u64>(t.to_u64(), n - 2)
+        let u = t - i.to_f32()
+        let (a, b, c, d) = (values[if i == 0 { 0 } else { i - 1 }], values[i], values[i + 1], values[std.num.min<u64>(i + 2, n - 1)])
+        out.push(b + 0.5 * u * (c - a + u * (2.0 * a - 5.0 * b + 4.0 * c - d + u * (3.0 * (b - c) + d - a))))
+    }
+    out
+}
+
+/// One part of a `ring_chart`.
+pub struct Part { pub words: str, pub value: f32, pub ink: Ink }
+
+/// Parts of a whole as a ring `size` points across, with `middle` inside it.
+pub fn ring_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, parts: [Part], middle: str, size: f32) {
+    let sum: f32 = 0.0
+    for p in parts { sum += ui.nonneg_f32(p.value) }
+    v.row(key, ui.Box { gap: 20.0, align: .Center, pad: ui.Insets.all(e.theme.space.inset) }) { mut v =>
+        v.stack("ring", ui.Box.fixed(size, size)) { mut v =>
+            let shares = [if sum > 0.0 { ui.nonneg_f32(p.value) / sum } else { 0.0 } for p in parts]
+            let shown = eased(mut v, e, shares, 0.0)
+            v.canvas_static("canvas", ui.Size { w: size, h: size }) { mut g =>
+                let a: f32 = -0.25 * ui.motion.TAU
+                let mid = ui.canvas.Pt.new(size * 0.5, size * 0.5)
+                for i in 0..parts.len() {
+                    let turn = shown[i] * ui.motion.TAU
+                    if turn > 0.03 { g.arc(mid, size * 0.39, a + 0.015, a + turn - 0.015, ui.canvas.StrokeStyle { width: size * 0.19, ink: e.color(parts[i].ink) }) }
+                    a += turn
+                }
+            }
+            v.decorative()
+            let st = v.style(ui.Style { font: e.type_at(size * 0.15, ui.FACE_SEMIBOLD, .Center), color: .Some(e.color(.Primary)) })
+            v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("words", middle, st) }
+        }
+        v.col("names", ui.Box { gap: 6.0 }) { mut v =>
+            for i in 0..parts.len() {
+                v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    shape(mut v, "dot", .Fixed(9.0), .Fixed(9.0), e.color(parts[i].ink), .Circle, 0.0)
+                    span(mut v, e, "name", parts[i].words, .Subheadline, .Primary)
+                    spacer(mut v)
+                    span(mut v, e, "part", if sum > 0.0 { "${(parts[i].value / sum * 100.0 + 0.5).to_u64()}%" } else { "–" }, .Subheadline, .Secondary)
+                }
+            }
+        }
+    }
+}

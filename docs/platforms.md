@@ -1,0 +1,109 @@
+# iPhone, Android, Mac, Windows, Linux and the web
+
+The same app, without changes, runs on iPhone and iPad, on Android, as a Mac app, and in a browser. On Windows and Linux
+people install the web app from the browser: it gets an icon and its own window, and opens without a connection.
+
+| | While you work | To give to people |
+|---|---|---|
+| iPhone, iPad | `vein dev` | `vein build ios` |
+| Android | `vein dev android` | `vein build android` |
+| Mac | `vein dev mac` | `vein build mac` |
+| Web, and so Windows, Linux | `vein dev web` | `vein build web` |
+
+`dev` swaps your code in as you save, with the app's state kept, on all of them. `vein dev web --lan` also
+lets phones and other computers on your network open it, and shows a code to scan.
+
+## iPhone and iPad
+
+`vein build ios` makes `build/ios/Notes.xcarchive` and opens it in Xcode. Choose Distribute App there to send it to
+TestFlight or the App Store, which needs a paid Apple developer account. Sending it without Xcode is not built yet.
+
+## The launch screen
+
+While an app opens, the system shows a screen of its own, before any code of the app runs. Put `launch.png` beside
+`app.json`, drawn at three times its size, and it stands in the middle. `launch-dark.png` is for dark mode. The color
+behind it is `"launch"` in `app.json`: one color, or one for light and one for dark.
+
+```json
+"launch": ["#F2F2F7", "#000000"]
+```
+
+iPhone, Android and the web show it. When the app's first frame has the same picture in the same place, nobody sees where
+one ends and the other begins, and the app can go on to move it.
+
+## Android
+
+`vein setup android` gets Java, Kotlin and Google's Android SDK into vein's own folder. `vein build android` makes an
+`.apk` for Android 10 or later. Kotlin only passes on what the device can do: Blood draws every pixel, with OpenGL ES.
+
+Apps look the same as on an iPhone, with Android's manners: its Back button and gesture, its font, and Material Symbols
+for icons. So far it was only run in an emulator with Android 15. A bundle for Google Play (`.aab`), Google Play's
+purchases, and the modules `health`, `home` and `maps` are missing.
+
+## Mac
+
+`build/mac/Notes.app` and a `.zip` of it, for Macs with an Apple chip and macOS 14 or later. It is the iPhone app built with Mac Catalyst:
+the same renderer on Metal, and Apple's own maps, video and web views.
+
+Windows resize freely. The mouse shows what it is over, two fingers scroll, swipe rows and go back, and Escape closes
+sheets, menus and alerts.
+
+- With a Developer ID certificate on your Mac, the app is signed with it. Add `--notarize PROFILE` so that other Macs
+  open it without a warning. Without a certificate it is signed for your Mac only.
+- Widgets are left out: sharing data with them needs a profile from Apple. Add it in Xcode if you sell on the App Store.
+- Files, the database and saved state are in `~/Library/Application Support/<bundle identifier>`, not in your Documents.
+- Secrets go to the login keychain. A build from `vein dev` keeps them in a plain file and says so in its log,
+  because the keychain would ask for your password after every build.
+
+## Web
+
+`build/web/notes` is a folder of plain files. Put it on any host that serves https, also in a subfolder. The smallest
+starter is about 370 KB to load the first time, compressed, and the Gallery 740 KB. It needs a current Chrome, Edge, Safari or Firefox with
+WebGL 2.
+
+Blood is compiled to WebAssembly and draws with WebGL 2, glass included. Everything on the screen is also there for screen
+readers, and typing goes through a real text field, so other languages' keyboards work.
+
+- **Icons.** Apple's symbols may not be used outside its systems, and the web ships no icon set. Bring your own drawings,
+  or get a set's for the names you use with `vein icons add`. See [fonts and icons](fonts-and-icons.md).
+- **Fonts.** The web uses the system font of whoever visits. Fonts listed in `"fonts"` in `app.json` come along and load
+  before the first frame.
+- **Other sites** answer `http` only if they allow it (CORS). Your own server can.
+- **Maps** come from OpenStreetMap's servers, which are for light use. For a real product set `"tiles"` in `app.json`
+  to a tile service of yours, such as `"https://tiles.example.com/{z}/{x}/{y}.png"`.
+- **The browser's Back button** leaves the app, and screens have no address of their own.
+- **Search engines** see only the app's name. Use an ordinary site for pages that people should find.
+
+`"manifest"` in `app.json` is added to the web app's manifest, for example `{ "theme_color": "#dc2626" }`.
+
+The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). Without one it downloads Zig (54 MB) into
+`.toolchain/` and checks it.
+
+## What works where
+
+| Module | Mac | Web |
+|---|---|---|
+| `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `video`, `web`, `maps`, `camera`, `location` | Yes | Yes. A page embeds only if its site allows it. Codes are read only in Chrome and Edge |
+| `secure` | Keychain | Encrypted with a key that the browser does not give out |
+| `notify` | Yes | Only while the app is open |
+| `biometrics` | Touch ID | No |
+| `people` | Yes | Contacts in Chrome on Android. No calendar |
+| `motion` | No | Tilt on phones. No steps |
+| `haptics` | No | A buzz on Android |
+| `store` | In an app from the App Store. [Practice products](device.md#selling-and-practicing-it) in a simulator | Practice products while you develop |
+| `health` | No | No |
+| `home`: widgets, Live Activities | No | No |
+
+What is missing answers with an `unavailable` error, never a crash, so one `Failed` case covers it.
+
+## Wide windows
+
+`form` and `navigation` keep their cards in a column in the middle, at most `sui.Space { widest: 760.0 }` wide, and a
+sheet becomes a card in the middle. For more on a wide screen, look at the size yourself: `if v.width() > 900.0 { ... }`.
+There is no ready-made sidebar or split view yet.
+
+## Not done
+
+- No native Windows or Linux app, only the installed web app. Blood can draw on both by itself, but not yet with the parts
+  added here: glass, gestures and the modules.
+- No menus of your own in the Mac's menu bar, and no app with several windows.

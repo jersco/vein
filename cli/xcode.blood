@@ -1,0 +1,297 @@
+/// Writes the Xcode project from each app's app.json and package.blood. Nothing in it is edited by hand.
+///
+/// The packages an app uses that have a module.json bring their Swift files, frameworks, permission texts and
+/// entitlements along.
+namespace vein
+
+const HOST: [str; 10] = ["native/ios/main.m", "ui/ios/BloodViewController.m", "ui/ios/BloodReload.m", "ui/mac/metal_mac.m",
+    "native/ios/Packet.swift", "native/ios/Module.swift", "native/ios/Files.swift", "native/ios/Pictures.swift", "native/ios/Views.swift", "native/ios/Text.swift"]
+const FRAMEWORKS: [str; 9] = ["UIKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "IOSurface", "CoreVideo", "UniformTypeIdentifiers"]
+
+/// The sizes a widget can have, as WidgetKit calls them.
+fn family(size: str) -> str {
+    if size == "medium" { "systemMedium" } else if size == "large" { "systemLarge" } else if size == "circular" { "accessoryCircular" }
+    else if size == "rectangular" { "accessoryRectangular" } else if size == "inline" { "accessoryInline" } else { "systemSmall" }
+}
+
+/// The things a project file lists, by their id, in the order they were added.
+struct Xcode { objects: Map<str, Data>, grouped: Set<str> }
+
+fn make(move fields: Vec<(str, Data)>) -> Data {
+    let out: Vec<Field> = []
+    for f in fields { out.push(Field { key: f.0.clone(), value: f.1.clone() }) }
+    .Dict(out)
+}
+
+fn Xcode.add(mut x: Xcode, key: str, isa: str, move fields: Data) -> str {
+    let hash = std.crypto.sha256(std.bytes.of_str(key))
+    let hex = ""
+    std.enc.push_hex(mut hex, hash, 12)
+    let id = std.text.upper(hex)
+    let all: Vec<Field> = [Field { key: "isa", value: text(isa) }]
+    for f in fields.fields() { all.push(f.clone()) }
+    x.objects.insert(id.clone(), .Dict(all))
+    id
+}
+
+fn Xcode.file(mut x: Xcode, path: str) -> str {
+    let k = kind_of(path)
+    let kind = if k == ".m" { "sourcecode.c.objc" } else if k == ".h" { "sourcecode.c.h" } else if k == ".swift" { "sourcecode.swift" } else if k == ".json" { "text.json" }
+        else if k == ".plist" { "text.plist.xml" } else if k == ".xcassets" { "folder.assetcatalog" } else if k == "" { "folder" } else { "text" }
+    x.add("file $path", "PBXFileReference", make([("lastKnownFileType", text(kind)), ("name", text(name_of(path))), ("path", text(path)), ("sourceTree", text("SOURCE_ROOT"))]))
+}
+
+fn Xcode.group(mut x: Xcode, name: str, children: Vec<str>) -> str {
+    // A file shared by several targets is listed once.
+    let new: Vec<str> = []
+    for c in children { if !x.grouped.contains(c) { new.push(c.clone()) } }
+    for c in new { let _ = x.grouped.insert(c.clone()) }
+    x.add("group $name", "PBXGroup", make([("children", texts(new)), ("name", text(name)), ("sourceTree", text("<group>"))]))
+}
+
+fn Xcode.built(mut x: Xcode, owner: str, file: str, settings: Data) -> str {
+    let fields = make([("fileRef", text(file))])
+    if settings is .Dict(_) { fields.set("settings", settings.clone()) }
+    x.add("built $owner $file", "PBXBuildFile", move fields)
+}
+
+fn Xcode.phase(mut x: Xcode, owner: str, isa: str, files: Vec<str>, more: Data) -> str {
+    let fields = make([("buildActionMask", text("2147483647")), ("files", texts(files)), ("runOnlyForDeploymentPostprocessing", text("0"))])
+    fields.merge(more)
+    x.add("phase $owner $isa ${more.word("name", "")}", isa, move fields)
+}
+
+fn Xcode.all_built(mut x: Xcode, owner: str, files: Vec<str>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for f in files { ids.push(x.built(owner, f, .Null)) }
+    ids
+}
+
+/// Compiles the Blood part before the rest.
+fn Xcode.blood(mut x: Xcode, owner: str, p: Project) -> str {
+    let tool = if p.own() { "$$SRCROOT/vein" } else { "${p.home}/vein" }
+    x.phase(owner, "PBXShellScriptBuildPhase", [], make([
+        ("alwaysOutOfDate", text("1")), ("inputPaths", .List([])), ("name", text("Build Blood")),
+        ("outputPaths", texts(["$$(DERIVED_FILE_DIR)/BloodApp.h", "$$(DERIVED_FILE_DIR)/libBloodApp.a"])),
+        ("shellPath", text("/bin/sh")), ("shellScript", text("\"$tool\" for-xcode\n"))]))
+}
+
+fn Xcode.configs(mut x: Xcode, owner: str, common: Data, debug: Data, release: Data) -> str {
+    let ids: Vec<str> = []
+    for c in [("Debug", debug.clone()), ("Release", release.clone())] {
+        let settings = common.clone()
+        settings.merge(c.1)
+        if settings is .Null { settings = dict() }
+        ids.push(x.add("config $owner ${c.0}", "XCBuildConfiguration", make([("name", text(c.0)), ("buildSettings", settings)])))
+    }
+    x.add("configs $owner", "XCConfigurationList", make([("buildConfigurations", texts(ids)), ("defaultConfigurationName", text("Release"))]))
+}
+
+/// The target's id and its product's.
+fn Xcode.target(mut x: Xcode, name: str, kind: str, phases: Vec<str>, configs: str, needs_: Vec<str>) -> (str, str) {
+    let app = kind == "application"
+    let product = x.add("product $name", "PBXFileReference", make([
+        ("explicitFileType", text(if app { "wrapper.application" } else { "wrapper.app-extension" })), ("path", text("$name.${if app { "app" } else { "appex" }}")), ("sourceTree", text("BUILT_PRODUCTS_DIR"))]))
+    let id = x.add("target $name", "PBXNativeTarget", make([
+        ("buildConfigurationList", text(configs)), ("buildPhases", texts(phases)), ("buildRules", .List([])), ("dependencies", texts(needs_)), ("name", text(name)), ("productName", text(name)),
+        ("productReference", text(product)), ("productType", text("com.apple.product-type.$kind"))]))
+    (id, product)
+}
+
+/// "$" followed by a setting's name, for Xcode to fill in.
+fn setting(name: str) -> str { "$$($name)" }
+
+pub fn Project.generate(p: Project) needs { Mac } fails { Stop } {
+    let x = Xcode { objects: Map.new(), grouped: Set.new() }
+    let targets: Vec<str> = []
+    let products: Vec<str> = []
+    let groups: Vec<str> = []
+    let host = parse(read_text(p.path("${p.pkg}/native/ios/Info.json"))?, "Info.json")?
+    for a in p.apps { p.add_app(a, host, mut x, mut targets, mut products, mut groups)? }
+    for folder in ["sui", "native"] {
+        let files: Vec<str> = []
+        for f in list(p.path("${p.pkg}/$folder")) { if kind_of(f.name) == ".blood" { files.push(x.file("${p.pkg}/$folder/${f.name}")) } }
+        groups.push(x.group(folder, files))
+    }
+    let made = x.group("Products", products)
+    groups.push(made.clone())
+    let main = x.group("Main", groups)
+    let none = x.configs("project", dict(), dict(), dict())
+    let project = x.add("project", "PBXProject", make([
+        ("attributes", make([("LastUpgradeCheck", text("2720"))])), ("buildConfigurationList", text(none)), ("developmentRegion", text("en")), ("hasScannedForEncodings", text("0")),
+        ("knownRegions", texts(["en", "Base"])), ("mainGroup", text(main)), ("productRefGroup", text(made)), ("projectDirPath", text("")), ("projectRoot", text("")), ("targets", texts(targets))]))
+    let objects: Vec<Field> = []
+    for id in x.objects.keys() {
+        let o = x.objects.lookup(id) ?? .Null
+        if o.word("containerPortal", "") == "PROJECT" { o.set("containerPortal", text(project)) }
+        objects.push(Field { key: id.clone(), value: o })
+    }
+    let all = make([("archiveVersion", text("1")), ("classes", dict()), ("objectVersion", text("77")), ("objects", .Dict(objects)), ("rootObject", text(project))])
+    write(p.path("${p.xcodeproj()}/project.pbxproj"), "// !$$*UTF8*$$!\n${all.project(0)}\n")?
+}
+
+/// The one Xcode project, for all apps in this folder.
+pub fn Project.xcodeproj(p: Project) -> str { if p.apps.len() == 1 { "${p.apps[0].target()}.xcodeproj" } else { "Apps.xcodeproj" } }
+
+fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Vec<str>, mut products: Vec<str>, mut groups: Vec<str>) needs { Mac } fails { Stop } {
+    let c = a.config.clone()
+    let name = a.target()
+    let made = "$MADE/${a.name}"
+    let used = p.modules(a.name)?
+    let live = c.flag("live_activities")
+    let widgets = c.at("widgets")
+    let extends = live || widgets.fields().len() > 0
+    let share = "group.${a.bundle()}"
+    if a.bundle() == "" { fail Stop { words: "${a.path("app.json")} has no \"bundle\", such as \"com.you.${a.name}\"." } }
+
+    let plist = host.clone()
+    let entitlements = dict()
+    let flags: Vec<str> = []
+    for m in used {
+        plist.merge(m.info.at("plist"))
+        entitlements.merge(m.info.at("entitlements"))
+        for f in m.info.words("frameworks") { if f.starts_with("-") { flags.push(f.clone()) } else { flags.push("-framework"); flags.push(f.clone()) } }
+    }
+    let assets = a.path("assets")
+    let fonts: Vec<str> = []
+    for f in walk(p.path(assets)) { if kind_of(f) == ".ttf" || kind_of(f) == ".otf" { fonts.push("assets/$f") } }
+    if fonts.len() > 0 { plist.set("UIAppFonts", texts(fonts)) }
+    let (families, faces) = p.face_table(a)?
+    if families.items().len() > 0 { plist.set("BloodFamilies", families); plist.set("BloodFaces", faces) }
+    // Icons from named sets. SF Symbols are the system's own and are never copied.
+    write(p.path("$made/symbols.json"), std.bytes.of_str(p.symbols(a, "apple")?).view_of())?
+    if c.has("links") { plist.set("CFBundleURLTypes", .List([make([("CFBundleURLName", text(a.bundle())), ("CFBundleURLSchemes", c.at("links"))])])) }
+    if live { plist.set("NSSupportsLiveActivities", .Flag(true)) }
+    if extends {
+        plist.set("BloodAppGroup", text(share))
+        entitlements.set("com.apple.security.application-groups", texts([share.clone()]))
+    }
+    // Products to practice buying with. The list is a setting of the debug build, so a release has none of it.
+    if c.has("store") { plist.set("VeinPracticeStore", text(setting("VEIN_PRACTICE_STORE"))) }
+    let catalog = p.path("$made/Assets.xcassets")
+    remove(catalog)
+    let launch = p.launch(a)?
+    if launch is .Some(_) || exists(p.path(a.path("icon.png"))) { write("$catalog/Contents.json", "{\"info\":{\"author\":\"xcode\",\"version\":1}}")? }
+    if launch is .Some(l) { plist.set("UILaunchScreen", p.apple_launch(a, l, catalog)?) }
+    plist.merge(c.at("plist"))
+    entitlements.merge(c.at("entitlements"))
+    write(p.path("$made/Info.plist"), plist.plist())?
+    write(p.path("$made/App.entitlements"), entitlements.plist())?
+    let table = std.text.join(used.map { m => "${quoted(m.name)}: ${capital(m.name)}Module.self" }, ", ")
+    let early = std.text.join(used.filter { m => m.info.flag("early") }.map { m => quoted(m.name) }, ", ")
+    write(p.path("$made/Modules.swift"), "// Written by vein from the deps in package.blood.\nlet bloodModules: [String: Module.Type] = [${if table == "" { ":" } else { table }}]\nlet bloodEarlyModules: [String] = [$early]\n")?
+
+    // The app
+    let common = make([
+        ("ALWAYS_SEARCH_USER_PATHS", text("NO")), ("ARCHS", text("arm64")), ("BLOOD_PACKAGE", text(a.entry())), ("CLANG_ENABLE_OBJC_ARC", text("YES")), ("CODE_SIGN_STYLE", text("Automatic")),
+        ("CURRENT_PROJECT_VERSION", text(c.word("build", "1"))), ("MARKETING_VERSION", text(c.word("version", "1.0"))), ("ENABLE_USER_SCRIPT_SANDBOXING", text("NO")), ("GCC_C_LANGUAGE_STANDARD", text("gnu2x")),
+        ("GENERATE_INFOPLIST_FILE", text("YES")), ("INFOPLIST_KEY_CFBundleDisplayName", text(a.title())), ("IPHONEOS_DEPLOYMENT_TARGET", text(c.word("ios", "17.0"))),
+        ("PRODUCT_BUNDLE_IDENTIFIER", text(a.bundle())), ("PRODUCT_NAME", text(name)), ("SDKROOT", text("iphoneos")), ("SUPPORTED_PLATFORMS", text("iphoneos iphonesimulator macosx")),
+        ("SWIFT_VERSION", text("5.0")), ("TARGETED_DEVICE_FAMILY", text(if c.flag("ipad") { "1,2" } else { "1" })), ("SWIFT_EMIT_LOC_STRINGS", text("NO")),
+        // The Mac app is the same app, built with Mac Catalyst. 6 is a window at the Mac's own scale instead of a shrunken iPad.
+        ("SUPPORTS_MACCATALYST", text("YES")), ("DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER", text("NO")), ("TARGETED_DEVICE_FAMILY[sdk=macosx*]", text("6")),
+        ("MACOSX_DEPLOYMENT_TARGET", text(c.word("macos", "14.0")))])
+    let debug = make([("GCC_OPTIMIZATION_LEVEL", text("1")), ("ONLY_ACTIVE_ARCH", text("YES")), ("SWIFT_OPTIMIZATION_LEVEL", text("-Onone")), ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", text("DEBUG"))])
+    let release = make([("GCC_OPTIMIZATION_LEVEL", text("2")), ("VALIDATE_PRODUCT", text("YES")), ("SWIFT_OPTIMIZATION_LEVEL", text("-O")), ("SWIFT_COMPILATION_MODE", text("wholemodule"))])
+    let derived = setting("DERIVED_FILE_DIR")
+    let source = setting("SRCROOT")
+    let inherited = setting("inherited")
+    let links: Vec<str> = ["$derived/libBloodApp.a"]
+    for i in 0..FRAMEWORKS.len() { links.push("-framework"); links.push(FRAMEWORKS[i].clone()) }
+    for f in flags { links.push(f.clone()) }
+    let settings = common.clone()
+    settings.merge(make([
+        ("CODE_SIGN_ENTITLEMENTS", text("$made/App.entitlements")), ("INFOPLIST_FILE", text("$made/Info.plist")), ("PRODUCT_MODULE_NAME", text("BloodHost")),
+        ("SWIFT_OBJC_BRIDGING_HEADER", text("${p.pkg}/native/ios/BloodHost.h")),
+        ("HEADER_SEARCH_PATHS", texts([derived.clone(), "$source/${p.pkg}/ui", "$source/${p.pkg}/ui/ios", "$source/${p.pkg}/ui/mac"])),
+        ("INFOPLIST_KEY_UISupportedInterfaceOrientations", text("UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight")),
+        ("LD_RUNPATH_SEARCH_PATHS", texts([inherited.clone(), "@executable_path/Frameworks"])), ("OTHER_LDFLAGS", texts(links))]))
+    let sources: Vec<str> = []
+    for i in 0..HOST.len() { sources.push("${p.pkg}/${HOST[i]}") }
+    sources.push("$made/Modules.swift")
+    for m in used { for f in m.info.words("swift") { sources.push(join(m.folder, f)) } }
+    if extends { sources.push("${p.pkg}/widget/ios/Shared.swift") }
+    let refs: Vec<str> = []
+    for s in sources { refs.push(x.file(s)) }
+    let resources: Vec<str> = []
+    if is_dir(p.path(assets)) { resources.push(x.file(assets)) }
+    resources.push(x.file("$made/symbols.json"))
+    if exists(p.path(a.path("icon.png"))) {
+        write("$catalog/AppIcon.appiconset/icon.png", read(p.path(a.path("icon.png")))?)?
+        write("$catalog/AppIcon.appiconset/Contents.json", "{\"images\":[{\"filename\":\"icon.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}],\"info\":{\"author\":\"xcode\",\"version\":1}}")?
+        settings.set("ASSETCATALOG_COMPILER_APPICON_NAME", text("AppIcon"))
+    }
+    if exists("$catalog/Contents.json") { resources.push(x.file("$made/Assets.xcassets")) }
+    let phases: Vec<str> = [x.blood(name, p)]
+    let code = x.all_built(name, refs)
+    phases.push(x.phase(name, "PBXSourcesBuildPhase", code, .Null))
+    let files = x.all_built(name, resources)
+    phases.push(x.phase(name, "PBXResourcesBuildPhase", files, .Null))
+    let after: Vec<str> = []
+
+    // The widgets, a process of their own with their own Blood code
+    if extends {
+        let side = "${name}Widgets"
+        if p.pack("${a.name}.widget") is .None { fail Stop { words: "${a.path("app.json")} names widgets, but there is no package ${a.name}.widget in ${a.path("widget")}." } }
+        write(p.path("$made/Widgets.swift"), widget_code(widgets, live))?
+        write(p.path("$made/Widgets.plist"), make([("NSExtension", make([("NSExtensionPointIdentifier", text("com.apple.widgetkit-extension"))])), ("BloodAppGroup", text(share))]).plist())?
+        write(p.path("$made/Widgets.entitlements"), make([("com.apple.security.application-groups", texts([share.clone()]))]).plist())?
+        let parts: Vec<str> = []
+        for f in ["${p.pkg}/widget/ios/Shared.swift", "${p.pkg}/widget/ios/Draw.swift", "${p.pkg}/widget/ios/Widget.swift", "$made/Widgets.swift"] { parts.push(x.file(f)) }
+        let own = common.clone()
+        own.merge(make([
+            ("BLOOD_PACKAGE", text("${a.name}.widget.bridge")), ("PRODUCT_BUNDLE_IDENTIFIER", text("${a.bundle()}.widgets")), ("PRODUCT_NAME", text(side)), ("INFOPLIST_FILE", text("$made/Widgets.plist")),
+            ("CODE_SIGN_ENTITLEMENTS", text("$made/Widgets.entitlements")), ("SKIP_INSTALL", text("YES")), ("SWIFT_OBJC_BRIDGING_HEADER", text("${p.pkg}/widget/ios/BloodWidget.h")), ("APPLICATION_EXTENSION_API_ONLY", text("YES")),
+            ("LD_RUNPATH_SEARCH_PATHS", texts([inherited.clone(), "@executable_path/Frameworks", "@executable_path/../../Frameworks"])), ("OTHER_LDFLAGS", texts(["$derived/libBloodApp.a"]))]))
+        let compile = x.blood(side, p)
+        let ids = x.all_built(side, parts)
+        let swift = x.phase(side, "PBXSourcesBuildPhase", ids, .Null)
+        let configs = x.configs(side, own, debug, release)
+        let made_ = x.target(side, "app-extension", [compile, swift], configs, [])
+        targets.push(made_.0.clone())
+        products.push(made_.1.clone())
+        groups.push(x.group(side, parts))
+        let proxy = x.add("proxy $side", "PBXContainerItemProxy", make([("containerPortal", text("PROJECT")), ("proxyType", text("1")), ("remoteGlobalIDString", text(made_.0)), ("remoteInfo", text(side))]))
+        after.push(x.add("needs $side", "PBXTargetDependency", make([("target", text(made_.0)), ("targetProxy", text(proxy))])))
+        let put = x.built(name, made_.1, make([("ATTRIBUTES", texts(["RemoveHeadersOnCopy"]))]))
+        phases.push(x.phase(name, "PBXCopyFilesBuildPhase", [put], make([("dstPath", text("")), ("dstSubfolderSpec", text("13")), ("name", text("Embed widgets"))])))
+    }
+
+    let hot = debug.clone()
+    if c.has("store") { hot.set("VEIN_PRACTICE_STORE", text(base64(std.bytes.of_str(c.at("store").json())))) }
+    hot.merge(make([("GCC_PREPROCESSOR_DEFINITIONS", texts(["BLOOD_RELOAD=1", inherited.clone()])), ("GCC_SYMBOLS_PRIVATE_EXTERN", text("NO"))]))
+    let configs = x.configs(name, settings, hot, release)
+    let made_ = x.target(name, "application", phases, configs, after)
+    targets.push(made_.0.clone())
+    products.push(made_.1.clone())
+    let shown: Vec<str> = []
+    for f in walk(p.path(a.folder)) { if kind_of(f) == ".blood" && f != "workspace.blood" { shown.push(x.file(a.path(f))) } }
+    shown.push(x.file(a.path("app.json")))
+    for r in refs { shown.push(r.clone()) }
+    for r in resources { shown.push(r.clone()) }
+    groups.push(x.group(name, shown))
+}
+
+fn capital(s: str) -> str { if s == "" { "" } else { "${std.text.upper(s[0..1])}${s[1..]}" } }
+
+/// The part of WidgetKit that has to be known before any code runs.
+fn widget_code(widgets: Data, live: bool) -> str {
+    let out = "// Written by vein from \"widgets\" in app.json.\nimport SwiftUI\nimport WidgetKit\n\n"
+    let names: Vec<str> = []
+    for w in widgets.fields() {
+        let n = names.len()
+        names.push("Widget$n()")
+        let sizes: Vec<str> = if w.value.has("sizes") { w.value.words("sizes") } else { ["small", "medium"] }
+        let families = std.text.join(sizes.map { s => ".${family(s)}" }, ", ")
+        let kind = quoted(w.key)
+        out.push("struct Widget$n: Widget {\n    var body: some WidgetConfiguration {\n")
+        out.push("        StaticConfiguration(kind: $kind, provider: BloodProvider(kind: $kind)) { BloodWidgetView(entry: $$0) }\n")
+        out.push("            .configurationDisplayName(${quoted(w.value.word("name", w.key))}).description(${quoted(w.value.word("about", ""))})\n")
+        out.push("            .supportedFamilies([$families])${if w.value.flag("full_bleed") { ".contentMarginsDisabled()" } else { "" }}\n    }\n}\n")
+    }
+    if live { names.push("#if !targetEnvironment(macCatalyst)\n        BloodLiveActivity()\n        #endif") }
+    out.push("@main struct Widgets: WidgetBundle {\n    var body: some Widget {\n")
+    for n in names { out.push("        $n\n") }
+    out.push("    }\n}\n")
+    out
+}

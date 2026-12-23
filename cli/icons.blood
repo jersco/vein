@@ -1,0 +1,669 @@
+/// Icons: which ones an app's code names, where each platform's drawing comes from, and `vein icons`.
+///
+/// iPhone and Mac draw SF Symbols themselves. Android and the web get `symbols.json`, with a drawing for each name the
+/// code writes. A name with a set, `lucide:heart`, is a file of the app and the same everywhere, Apple included.
+namespace vein
+
+/// One drawing: what to fill and what to stroke, inside `view`.
+pub struct Shape { view: str, fill: str, line: str, width: str, evenodd: bool }
+
+pub fn Shape.json(s: Shape) -> str {
+    let out = "{\"view\":[${s.view}]"
+    if s.fill != "" { out.push(",\"fill\":"); out.push(quoted(s.fill)) }
+    if s.line != "" { out.push(",\"line\":"); out.push(quoted(s.line)); out.push(",\"width\":"); out.push(s.width) }
+    if s.evenodd { out.push(",\"evenodd\":true") }
+    out.push("}")
+    out
+}
+
+// Reading SVG
+
+struct Attr { name: str, value: str }
+struct Tag { name: str, attrs: Vec<Attr>, open: bool, close: bool }
+
+fn attr_of(all: Vec<Attr>, name: str) -> str { for a in all { if a.name == name { return a.value.clone() } }; "" }
+
+fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+/// The tags of an SVG file, in order. Text between them and comments are left out.
+fn tags(svg: str) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    let i: u64 = 0
+    let n = svg.len()
+    while i < n {
+        if svg.byte(i) != '<' { i += 1; continue }
+        if svg[i..].starts_with("<!--") { i = svg.find_from("-->", i) ?? n; continue }
+        if i + 1 < n && (svg.byte(i + 1) == '?' || svg.byte(i + 1) == '!') { i = svg.find_from(">", i) ?? n; continue }
+        let close = i + 1 < n && svg.byte(i + 1) == '/'
+        let j = i + (if close { 2 } else { 1 })
+        let from = j
+        while j < n && !is_space(svg.byte(j)) && svg.byte(j) != '/' && svg.byte(j) != '>' { j += 1 }
+        let tag = Tag { name: svg[from..j].clone(), attrs: [], open: !close, close }
+        while j < n && svg.byte(j) != '>' {
+            let c = svg.byte(j)
+            if c == '/' { tag.close = true; j += 1; continue }
+            if is_space(c) { j += 1; continue }
+            let at = j
+            while j < n && svg.byte(j) != '=' && !is_space(svg.byte(j)) && svg.byte(j) != '>' && svg.byte(j) != '/' { j += 1 }
+            let name = svg[at..j].clone()
+            while j < n && (is_space(svg.byte(j)) || svg.byte(j) == '=') { j += 1 }
+            if j < n && (svg.byte(j) == '"' || svg.byte(j) == '\'') {
+                let quote = svg.byte(j)
+                j += 1
+                let start = j
+                while j < n && svg.byte(j) != quote { j += 1 }
+                tag.attrs.push(Attr { name, value: svg[start..j].clone() })
+                j += 1
+            }
+        }
+        out.push(tag)
+        i = j + 1
+    }
+    out
+}
+
+/// What shapes take from the groups around them.
+struct Paint { fill: str, stroke: str, width: str, rule: str }
+
+fn painted(under: Paint, attrs: Vec<Attr>) -> Paint {
+    let p = Paint { fill: under.fill.clone(), stroke: under.stroke.clone(), width: under.width.clone(), rule: under.rule.clone() }
+    let all: Vec<(str, str)> = []
+    for a in attrs { all.push((a.name.clone(), a.value.clone())) }
+    // `style="fill:none;stroke:#000"` says the same and wins.
+    for part in attr_of(attrs, "style").split(";") { if part.contains(":") { let k = before(part, ":"); all.push((k.trim(), part[k.len() + 1..].trim())) } }
+    for (name, value) in all {
+        if name == "fill" { p.fill = value.clone() }
+        if name == "stroke" { p.stroke = value.clone() }
+        if name == "stroke-width" { p.width = before(value, "px") }
+        if name == "fill-rule" { p.rule = value.clone() }
+    }
+    p
+}
+
+fn dec(x: f64) -> str {
+    let r = "${(x * 1000.0).round() / 1000.0}"
+    if r.ends_with(".0") { r[0..r.len() - 2].clone() } else { r }
+}
+
+fn number_of(attrs: Vec<Attr>, name: str) -> f64 {
+    let s = before(attr_of(attrs, name), "px")
+    try { std.num.parse_f64(s.trim())? } catch { std.Malformed {} => 0.0 }
+}
+
+fn ring(cx: f64, cy: f64, rx: f64, ry: f64) -> str {
+    let a = "a${dec(rx)} ${dec(ry)} 0 1 0"
+    "M${dec(cx - rx)} ${dec(cy)}$a ${dec(2.0 * rx)} 0$a ${dec(-2.0 * rx)} 0Z"
+}
+
+/// The path of a basic shape, "" for a tag that draws nothing.
+fn outline(t: Tag) -> str {
+    match t.name.clone() {
+        "path" => attr_of(t.attrs, "d"),
+        "circle" => ring(number_of(t.attrs, "cx"), number_of(t.attrs, "cy"), number_of(t.attrs, "r"), number_of(t.attrs, "r")),
+        "ellipse" => ring(number_of(t.attrs, "cx"), number_of(t.attrs, "cy"), number_of(t.attrs, "rx"), number_of(t.attrs, "ry")),
+        "line" => "M${dec(number_of(t.attrs, "x1"))} ${dec(number_of(t.attrs, "y1"))}L${dec(number_of(t.attrs, "x2"))} ${dec(number_of(t.attrs, "y2"))}",
+        "rect" => {
+            let x = number_of(t.attrs, "x")
+            let y = number_of(t.attrs, "y")
+            let w = number_of(t.attrs, "width")
+            let h = number_of(t.attrs, "height")
+            let rx = number_of(t.attrs, "rx")
+            let ry = number_of(t.attrs, "ry")
+            if rx == 0.0 { rx = ry }
+            if ry == 0.0 { ry = rx }
+            if rx > w / 2.0 { rx = w / 2.0 }
+            if ry > h / 2.0 { ry = h / 2.0 }
+            if rx == 0.0 { return "M${dec(x)} ${dec(y)}H${dec(x + w)}V${dec(y + h)}H${dec(x)}Z" }
+            let turn = "A${dec(rx)} ${dec(ry)} 0 0 1"
+            "M${dec(x + rx)} ${dec(y)}H${dec(x + w - rx)}$turn ${dec(x + w)} ${dec(y + ry)}V${dec(y + h - ry)}$turn ${dec(x + w - rx)} ${dec(y + h)}H${dec(x + rx)}$turn ${dec(x)} ${dec(y + h - ry)}V${dec(y + ry)}$turn ${dec(x + rx)} ${dec(y)}Z"
+        },
+        "polyline" | "polygon" => {
+            let n = std.text.split_whitespace(attr_of(t.attrs, "points").replace(",", " "))
+            if n.len() < 4 { return "" }
+            let out = "M${n[0]} ${n[1]}L"
+            let i: u64 = 2
+            while i + 1 < n.len() { out.push("${n[i]} ${n[i + 1]} "); i += 2 }
+            let line = out.trim()
+            if t.name == "polygon" { line.push("Z") }
+            line
+        },
+        _ => "",
+    }
+}
+
+/// A path can start with a small `m`, which counts from where the path before it ended once paths are joined.
+fn from_zero(d: str) -> str {
+    let s = d.trim()
+    if !s.starts_with("m") { return s }
+    let i: u64 = 1
+    let numbers: u64 = 0
+    while numbers < 2 && i < s.len() {
+        while i < s.len() && (is_space(s.byte(i)) || s.byte(i) == ',') { i += 1 }
+        if i < s.len() && (s.byte(i) == '-' || s.byte(i) == '+') { i += 1 }
+        let dot = false
+        while i < s.len() && (std.text.is_ascii_digit(s.byte(i)) || (s.byte(i) == '.' && !dot)) { if s.byte(i) == '.' { dot = true }; i += 1 }
+        numbers += 1
+    }
+    let j = i
+    while j < s.len() && (is_space(s.byte(j)) || s.byte(j) == ',') { j += 1 }
+    let more = j < s.len() && !std.text.is_ascii_alpha(s.byte(j))
+    "M${s[1..i]}${if more { "l" } else { "" }}${s[j..]}"
+}
+
+/// The drawing in an SVG file. Colors are dropped: icons take the tint of the place they are in.
+pub fn svg_shape(svg: str, what: str) -> Shape fails { Stop } {
+    let shape = Shape { view: "", fill: "", line: "", width: "", evenodd: false }
+    let around: Vec<Paint> = [Paint { fill: "black", stroke: "none", width: "1", rule: "" }]
+    let hidden: u64 = 0
+    for t in tags(svg) {
+        let skip = t.name == "defs" || t.name == "title" || t.name == "desc" || t.name == "metadata"
+        if skip { if t.open && !t.close { hidden += 1 } else if !t.open { hidden -= 1 }; continue }
+        if hidden > 0 { continue }
+        if t.name == "style" || t.name == "use" || t.name == "mask" || t.name == "clipPath" || t.name == "text" || t.name == "image" {
+            fail Stop { words: "$what uses <${t.name}>, which icons cannot. Save it as plain paths." }
+        }
+        if attr_of(t.attrs, "transform") != "" { fail Stop { words: "$what has a transform, which icons cannot. Save it as plain paths (\"flatten transforms\" in your drawing app)." } }
+        if t.name == "svg" && t.open {
+            let view = std.text.split_whitespace(attr_of(t.attrs, "viewBox").replace(",", " "))
+            if view.len() == 4 { shape.view = std.text.join(view, ",") }
+            else if number_of(t.attrs, "width") > 0.0 && number_of(t.attrs, "height") > 0.0 { shape.view = "0,0,${dec(number_of(t.attrs, "width"))},${dec(number_of(t.attrs, "height"))}" }
+        }
+        if t.name == "svg" || t.name == "g" {
+            if t.open && !t.close { let p = painted(around[around.len() - 1], t.attrs); around.push(p) }
+            else if !t.open && around.len() > 1 { around.truncate(around.len() - 1) }
+            continue
+        }
+        if !t.open { continue }
+        let d = outline(t)
+        if d == "" { continue }
+        let p = painted(around[around.len() - 1], t.attrs)
+        if p.fill != "none" && t.name != "line" {
+            shape.fill.push(from_zero(d))
+            if p.rule == "evenodd" { shape.evenodd = true }
+        }
+        if p.stroke != "none" {
+            shape.line.push(from_zero(d))
+            if shape.width == "" { shape.width = p.width.clone() }
+        }
+    }
+    if shape.view == "" { fail Stop { words: "$what needs a viewBox." } }
+    if shape.fill == "" && shape.line == "" { fail Stop { words: "$what draws nothing that an icon can: it needs paths or shapes." } }
+    shape
+}
+
+// Names
+
+/// The part of a name for one platform: `apple|android|web`, where an empty part means Apple's.
+pub fn icon_part(name: str, platform: str) -> str {
+    let parts: Vec<str> = []
+    for x in name.split("|") { parts.push(x.clone()) }
+    let k: u64 = if platform == "android" { 1 } else if platform == "web" { 2 } else { 0 }
+    if k < parts.len() && parts[k] != "" { parts[k].clone() } else if parts.len() > 0 { parts[0].clone() } else { "" }
+}
+
+/// What code names: `meant` stands where an icon goes, `seen` is any text that could be one, since names are often
+/// kept in lists and handed on. `filled` is a tab's icon, which is filled while the tab is chosen.
+pub struct Names { seen: Set<str>, meant: Set<str>, filled: Set<str> }
+
+fn could_be_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 100 || !std.text.is_ascii_lower(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '.' && c != '_' && c != ':' && c != '-' { return false }
+    }
+    !s.ends_with(".") && !s.ends_with(":")
+}
+
+/// Which argument of each call is an icon's name, counted from 0.
+const ICON_CALLS: [(str, u64); 10] = [("image", 3), ("image_in", 3), ("label", 4), ("navigation_link", 4), ("icon_button", 4), ("content_unavailable", 4), ("toast", 5), ("system_symbol", 1), ("system_symbol_styled", 1), ("lead_icon", 2)]
+
+/// The text between the quotes that open at `i`, and where it ends. Text does not go over a line.
+fn literal(code: str, i: u64) -> Option<(str, u64)> {
+    let j = i + 1
+    while j < code.len() && code.byte(j) != '"' && code.byte(j) != '\n' { if code.byte(j) == '\\' { j += 1 }; j += 1 }
+    if j < code.len() && code.byte(j) == '"' { .Some((code[i + 1..j].clone(), j + 1)) } else { .None }
+}
+
+/// The arguments of the call whose `(` is at `open`, as written.
+fn arguments(code: str, open: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: u64 = 0
+    let from = open + 1
+    let i = open + 1
+    while i < code.len() {
+        let c = code.byte(i)
+        if c == '"' { if literal(code, i) is .Some(l) { i = l.1; continue } }
+        if c == '(' || c == '[' || c == '{' { depth += 1 }
+        if c == ')' || c == ']' || c == '}' { if depth == 0 { break }; depth -= 1 }
+        if c == ',' && depth == 0 { out.push(code[from..i].trim()); from = i + 1 }
+        i += 1
+    }
+    out.push(code[from..i].trim())
+    out
+}
+
+fn quoted_word(s: str) -> str { if s.len() > 2 && s.starts_with("\"") && s.ends_with("\"") { s[1..s.len() - 1].clone() } else { "" } }
+
+/// `apple: "x"` in the fields of an `Icon`, "" without it.
+fn field_of(fields: Vec<str>, name: str) -> str {
+    for f in fields { if f.starts_with("$name:") { return quoted_word(f[name.len() + 1..].trim()) } }
+    ""
+}
+
+pub fn scan_icons(blood: str, mut into: Names) {
+    let code = uncommented(blood)
+    let n = code.len()
+    let i: u64 = 0
+    while i < n {
+        let c = code.byte(i)
+        if c == '\'' && i + 2 < n && code.byte(i + 2) == '\'' { i += 3; continue }
+        if c == '"' {
+            if literal(code, i) is .Some(l) { if could_be_name(l.0) { let _ = into.seen.insert(l.0.clone()) }; i = l.1 } else { i += 1 }
+            continue
+        }
+        if !std.text.is_ascii_alpha(c) && c != '_' { i += 1; continue }
+        let j = i
+        while j < n && (std.text.is_ascii_alnum(code.byte(j)) || code.byte(j) == '_') { j += 1 }
+        let word = code[i..j].clone()
+        let k = j
+        while k < n && code.byte(k) == ' ' { k += 1 }
+        if word == "Icon" && k < n && code.byte(k) == '{' {
+            let fields = arguments(code, k)
+            let apple = field_of(fields, "apple")
+            if apple != "" { let _ = into.meant.insert("$apple|${field_of(fields, "android")}|${field_of(fields, "web")}") }
+            // The parts are not names of their own.
+            i = code.find_from("}", k) ?? n
+            continue
+        }
+        if word == "Tab" && k < n && code.byte(k) == '{' {
+            let name = field_of(arguments(code, k), "symbol")
+            if could_be_name(name) && !name.ends_with(".fill") { let _ = into.filled.insert("$name.fill") }
+        }
+        if word == "symbol" && k < n && code.byte(k) == ':' {
+            let v = k + 1
+            while v < n && code.byte(v) == ' ' { v += 1 }
+            if v < n && code.byte(v) == '"' { if literal(code, v) is .Some(l) { if could_be_name(l.0) { let _ = into.meant.insert(l.0.clone()) } } }
+        }
+        if j < n && code.byte(j) == '(' {
+            for call in 0..ICON_CALLS.len() {
+                if ICON_CALLS[call].0 != word { continue }
+                let args = arguments(code, j)
+                let at = ICON_CALLS[call].1
+                if at < args.len() { let name = quoted_word(args[at]); if could_be_name(name) { let _ = into.meant.insert(name) } }
+            }
+        }
+        i = j
+    }
+}
+
+/// The names an app's code and app.json write.
+pub fn Project.icon_names(p: Project, a: App) -> Names needs { Mac } fails { Stop } {
+    let names = Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
+    for s in a.config.words("symbols") { let _ = names.meant.insert(s.clone()) }
+    for k in p.used(a.name) {
+        for f in code_in(p.path(k.folder)) {
+            if f.ends_with("_tests.blood") { continue }
+            scan_icons(read_text(p.path(join(k.folder, f)))?, mut names)
+        }
+    }
+    names
+}
+
+// Where drawings come from
+
+const MATERIAL_REPO: str = "https://raw.githubusercontent.com/google/material-design-icons"
+
+/// The framework's tables: which Material and Phosphor icon stands for an SF Symbol, our own marks, and the Material
+/// Symbols there are, each with a check of its files.
+pub struct Tables { material: Map<str, str>, phosphor: Map<str, str>, marks: Map<str, str>, known: Map<str, str>, commit: str }
+
+fn entries(json: str, what: str) -> Vec<(str, std.json.Value)> fails { Stop } {
+    let out: Vec<(str, std.json.Value)> = []
+    let v = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => fail Stop { words: "$what is not valid JSON." } }
+    if v is .Object { keys, values } { for i in 0..keys.len() { out.push((keys[i].clone(), values[i].clone())) } }
+    out
+}
+
+pub fn Project.tables(p: Project) -> Tables needs { Mac } fails { Stop } {
+    let t = Tables { material: Map.new(), phosphor: Map.new(), marks: Map.new(), known: Map.new(), commit: "" }
+    let folder = "${p.pkg}/icons"
+    for (k, v) in entries(read_text(p.path("$folder/material.json"))?, "material.json")? { t.material.insert(k.clone(), v.as_str() ?? "") }
+    for (k, v) in entries(read_text(p.path("$folder/phosphor.json"))?, "phosphor.json")? { t.phosphor.insert(k.clone(), v.as_str() ?? "") }
+    for (k, v) in entries(read_text(p.path("$folder/marks.json"))?, "marks.json")? { let body = v.encode(); t.marks.insert(k.clone(), "{\"view\":[0,0,24,24],${body[1..]}") }
+    for l in read_text(p.path("$folder/material.txt"))?.lines() {
+        if l.starts_with("#") || l == "" { continue }
+        let name = before(l, " ")
+        if name == l { continue }
+        if name == "@commit" { t.commit = l[8..].trim() } else { t.known.insert(name.clone(), l[name.len() + 1..].trim()) }
+    }
+    t
+}
+
+fn without_fill(s: str) -> str { if s.ends_with(".fill") { s[0..s.len() - 5].clone() } else { s.clone() } }
+fn filled(s: str) -> str { if s.ends_with(".fill") { ".fill" } else { "" } }
+
+/// The Material Symbol for a name: the SF Symbol's counterpart, or with `direct` the Material name itself. "" for none.
+pub fn Tables.material_of(t: Tables, name: str, direct: bool) -> str {
+    if t.material.lookup(name) is .Some(m) { return m.clone() }
+    let base = without_fill(name)
+    if base != name { if t.material.lookup(base) is .Some(m) { return "$m.fill" } }
+    if direct && t.known.lookup(base) is .Some(_) { return name.clone() }
+    ""
+}
+
+/// Where the Material drawings are kept after the first time.
+fn Project.icon_cache(p: Project) -> str { "${p.home}/.toolchain/icons" }
+
+fn download(url: str, to: str, what: str) needs { Mac } fails { Stop } {
+    make_dir(folder_of(to))?
+    let r = run(["curl", "-fsSL", "--retry", "3", "--proto", "=https", "-o", to.clone(), url.clone()])
+    if !r.ok { fail Stop { words: "Could not download $what. Check the connection and try again.\n${r.words()}" } }
+}
+
+/// What git calls a file's content.
+fn blob_id(bytes: [u8]) -> str {
+    let all = std.bytes.Bytes.new()
+    all.push_str("blob ${bytes.len()}")
+    all.push_byte(0)
+    all.push_bytes(bytes)
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha1(all.view_of()), 20)
+    hex
+}
+
+const MATERIAL_FILES: [str; 4] = ["24px", "fill1_24px", "wght600_24px", "wght600fill1_24px"]
+
+/// The four files of one Material Symbol: regular, filled, bold, and both. Each comes from one commit of Google's
+/// repository and is checked against material.txt.
+pub fn Project.material(p: Project, t: Tables, name: str) -> Vec<str> needs { Mac } fails { Stop } {
+    let want = t.known.lookup(name) ?? fail Stop { words: "There is no Material Symbol \"$name\". See https://fonts.google.com/icons" }
+    let files: Vec<str> = []
+    let ids = ""
+    for i in 0..MATERIAL_FILES.len() {
+        let file = "${p.icon_cache()}/material/${name}_${MATERIAL_FILES[i]}.svg"
+        if !exists(file) { download("$MATERIAL_REPO/${t.commit}/symbols/web/$name/materialsymbolsoutlined/${name}_${MATERIAL_FILES[i]}.svg", file, "the Material Symbol $name")? }
+        let bytes = read(file)?
+        ids.push(blob_id(bytes))
+        files.push(std.text.from_utf8_lossy(bytes))
+    }
+    if sha256(std.bytes.of_str(ids).view_of())[0..16] != want {
+        for i in 0..MATERIAL_FILES.len() { remove("${p.icon_cache()}/material/${name}_${MATERIAL_FILES[i]}.svg") }
+        fail Stop { words: "The downloaded Material Symbol $name is not the one it should be. Try again." }
+    }
+    files
+}
+
+/// A drawing as symbols.json keeps it, with its heavier cut when there is one.
+fn entry(regular: str, bold: str) -> str {
+    if bold == "" { return regular.clone() }
+    "${regular[0..regular.len() - 1]},\"bold\":$bold}"
+}
+
+/// The app's own file for a name, with `<name>.bold.svg` when it has one. "" without it.
+fn Project.own_drawing(p: Project, a: App, folder: str, name: str) -> str needs { Mac } fails { Stop } {
+    let file = a.path("assets/$folder/$name.svg")
+    if !exists(p.path(file)) { return "" }
+    let regular = svg_shape(read_text(p.path(file))?, file)?.json()
+    let heavy = a.path("assets/$folder/$name.bold.svg")
+    let bold = if exists(p.path(heavy)) { svg_shape(read_text(p.path(heavy))?, heavy)?.json() } else { "" }
+    entry(regular, bold)
+}
+
+/// Where the drawing of one name comes from on one platform, and the drawing. Both "" when there is none.
+struct Found { from: str, drawing: str }
+
+/// `direct` also takes `name` as a Material Symbol's own name.
+fn Project.draw(p: Project, a: App, t: Tables, platform: str, name: str, direct: bool) -> Found needs { Mac } fails { Stop } {
+    let none = Found { from: "", drawing: "" }
+    if name.contains(":") {
+        let set = before(name, ":")
+        let file = name[set.len() + 1..].clone()
+        let own = p.own_drawing(a, "icons/$set", file)?
+        if own != "" { return Found { from: "assets/icons/$set", drawing: own } }
+        if set == "material" && platform == "android" && t.known.lookup(without_fill(file)) is .Some(_) { return p.from_material(t, file)? }
+        return none
+    }
+    if platform == "apple" { return none }
+    let folders: Vec<str> = if platform == "web" { ["symbols/web", "symbols"] } else { ["symbols"] }
+    let base = without_fill(name)
+    for folder in folders {
+        for n in [name.clone(), base.clone()] {
+            let own = p.own_drawing(a, folder, n)?
+            if own != "" { return Found { from: "assets/$folder", drawing: own } }
+        }
+    }
+    if platform == "android" {
+        let m = t.material_of(name, direct)
+        return if m == "" { none } else { p.from_material(t, m)? }
+    }
+    for n in [name.clone(), base.clone()] { if t.marks.lookup(n) is .Some(d) { return Found { from: "vein's marks", drawing: d.clone() } } }
+    none
+}
+
+fn Project.from_material(p: Project, t: Tables, name: str) -> Found needs { Mac } fails { Stop } {
+    let base = without_fill(name)
+    let files = p.material(t, base)?
+    let k: u64 = if filled(name) == "" { 0 } else { 1 }
+    let what = "the Material Symbol $base"
+    Found { from: "Material Symbols", drawing: entry(svg_shape(files[k], what)?.json(), svg_shape(files[k + 2], what)?.json()) }
+}
+
+/// Every SF Symbol name this Mac knows, empty on other computers. Only the names are read.
+fn sf_names() -> Set<str> needs { Mac } {
+    let all: Set<str> = Set.new()
+    let file = "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources/name_availability.plist"
+    if !exists(file) { return all }
+    let r = run(["plutil", "-extract", "symbols", "json", "-o", "-", file.clone()])
+    if !r.ok { return all }
+    try { if std.json.Value.parse(r.out)? is .Object { keys, .. } { for i in 0..keys.len() { let _ = all.insert(keys[i].clone()) } } } catch { std.json.Bad { .. } => () }
+    all
+}
+
+/// The drawings of one platform: symbols.json, what is missing, and where each name's drawing is from.
+/// `maybe` are texts that are also SF names, with no drawing: kept in a list they are icons, and elsewhere just words.
+pub struct Drawings { json: str, missing: Vec<str>, maybe: Vec<str>, from: Vec<(str, str)> }
+
+/// `platform` is "apple", "android" or "web". Apple only needs the drawings of named sets.
+pub fn Project.drawings(p: Project, a: App, platform: str) -> Drawings needs { Mac } fails { Stop } {
+    let t = p.tables()?
+    let names = p.icon_names(a)?
+    let out = Drawings { json: "", missing: [], maybe: [], from: [] }
+    let done: Map<str, str> = Map.new()
+    let meant = names.meant.items()
+    meant.sort()
+    let apple = if platform == "apple" { sf_names() } else { Set.new() }
+    for whole in meant {
+        let name = icon_part(whole, platform)
+        let f = p.draw(a, t, platform, name, true)?
+        if f.drawing != "" { done.insert(name.clone(), f.drawing.clone()); out.from.push((name.clone(), f.from.clone())) }
+        else if platform != "apple" || name.contains(":") { out.missing.push(name.clone()) }
+        else if apple.len() > 0 && !apple.contains(name) { out.missing.push(name.clone()) }
+        else { out.from.push((name.clone(), "SF Symbols")) }
+    }
+    // Without a filled drawing the plain one stays, so none of these is missing.
+    let filled = names.filled.items()
+    filled.sort()
+    if platform != "apple" {
+        for name in filled {
+            if done.lookup(name) is .Some(_) { continue }
+            let f = p.draw(a, t, platform, name, true)?
+            if f.drawing == "" || f.drawing == (done.lookup(without_fill(name)) ?? "") { continue }
+            done.insert(name.clone(), f.drawing.clone())
+            out.from.push((name.clone(), f.from.clone()))
+        }
+    }
+    let seen = names.seen.items()
+    seen.sort()
+    for whole in seen {
+        let name = icon_part(whole, platform)
+        if done.lookup(name) is .Some(_) || names.meant.contains(name) { continue }
+        let f = p.draw(a, t, platform, name, false)?
+        if f.drawing != "" { done.insert(name.clone(), f.drawing.clone()); out.from.push((name.clone(), f.from.clone())) }
+        else if platform == "web" && t.material_of(name, false) != "" {
+            // A dot makes it an SF name for sure: "list.bullet" is not a word anyone shows.
+            if name.contains(".") { out.missing.push(name.clone()) } else { out.maybe.push(name.clone()) }
+        }
+    }
+    let keys = done.keys()
+    keys.sort()
+    let parts: Vec<str> = []
+    for k in keys { parts.push("${quoted(k)}:${done.lookup(k) ?? ""}") }
+    out.json = "{\"icons\":{${std.text.join(parts, ",")}}}"
+    out
+}
+
+fn platform_words(platform: str) -> str { if platform == "web" { "the web" } else if platform == "android" { "Android" } else { "iPhone and Mac" } }
+
+/// What to do about an icon with no drawing.
+fn cure(name: str, platform: str) -> str {
+    if name.contains(":") {
+        let set = before(name, ":")
+        "Get it with: vein icons add $set ${name[set.len() + 1..]}"
+    } else if platform == "apple" { "It is not an SF Symbol's name. For your own drawing, name it with a set, as in \"own:$name\"." }
+    else if platform == "web" { "Put one in assets/symbols/$name.svg, or: vein icons add phosphor --for-web" }
+    else { "Put one in assets/symbols/$name.svg, or name Android's in sui.Icon." }
+}
+
+/// symbols.json for one platform, saying which icons have no drawing there.
+pub fn Project.symbols(p: Project, a: App, platform: str) -> str needs { Mac } fails { Stop } {
+    let d = p.drawings(a, platform)?
+    for name in d.missing { say(yellow("No icon \"$name\" on ${platform_words(platform)}. ${cure(name, platform)}")) }
+    d.json.clone()
+}
+
+// Licences
+
+/// What has to go along with the icons and fonts in an app: the app's own assets/licenses/*.txt, and Google's notice
+/// when Material drawings are in it without one.
+pub fn Project.asset_licences(p: Project, a: App, material: bool) -> str needs { Mac } fails { Stop } {
+    let out = ""
+    let folder = a.path("assets/licenses")
+    let said = false
+    for f in walk(p.path(folder)) {
+        if kind_of(f) != ".txt" { continue }
+        if f == "material.txt" { said = true }
+        out.push("\n\n${read_text(p.path("$folder/$f"))?}")
+    }
+    if material && !said { out.push("\n\n${read_text(p.path("${p.pkg}/icons/MATERIAL-LICENSE"))?}") }
+    out
+}
+
+// vein icons
+
+/// A set that `vein icons add` can fetch from: its package, checked by the hash its registry gives for it.
+struct IconSet { name: str, package: str, hash: str, licence: str }
+
+fn icon_set(name: str) -> Option<IconSet> {
+    match name {
+        "lucide" => .Some(IconSet { name: "lucide", package: "https://registry.npmjs.org/lucide-static/-/lucide-static-1.96.0.tgz", hash: "xjj8LLed8VFbH0iG45D7SCUkA/kZbGWP0vCwsufIeZE2TaGMJ4b8yKMY6dguauvTaNpliK1ofjAfiIuHY0USzQ==", licence: "Lucide 1.96.0, https://lucide.dev" }),
+        "phosphor" => .Some(IconSet { name: "phosphor", package: "https://registry.npmjs.org/@phosphor-icons/core/-/core-2.1.1.tgz", hash: "v4ARvrip4qBCImOE5rmPUylOEK4iiED9ZyKjcvzuezqMaiRASCHKcRIuvvxL/twvLpkfnEODCOJp5dM4eZilxQ==", licence: "Phosphor Icons 2.1.1, https://phosphoricons.com" }),
+        _ => .None,
+    }
+}
+
+fn Project.package_of(p: Project, set: IconSet) -> str needs { Mac } fails { Stop } {
+    let file = "${p.icon_cache()}/${set.name}.tgz"
+    let fine = exists(file) && base64(std.crypto.sha512(read(file)?.view_of())) == set.hash
+    if !fine {
+        say("Downloading ${before(set.licence, ",")}...")
+        download(set.package, file, set.licence)?
+        if base64(std.crypto.sha512(read(file)?.view_of())) != set.hash { remove(file); fail Stop { words: "The download of ${set.name} is not the file it should be. Try again." } }
+    }
+    file
+}
+
+/// One file of a package, without unpacking the rest.
+fn packed(package: str, member: str) -> str needs { Mac } {
+    let r = run(["tar", "-xzOf", package.clone(), member.clone()])
+    if r.ok { r.out.clone() } else { "" }
+}
+
+/// Regular and bold SVG of one icon of a set, "" for what it does not have.
+fn Project.of_set(p: Project, set: str, name: str) -> (str, str) needs { Mac } fails { Stop } {
+    let base = without_fill(name)
+    let fill = filled(name) != ""
+    if set == "material" {
+        let t = p.tables()?
+        if t.known.lookup(base) is .None { return ("", "") }
+        let files = p.material(t, base)?
+        let k: u64 = if fill { 1 } else { 0 }
+        return (files[k].clone(), files[k + 2].clone())
+    }
+    let found = icon_set(set) ?? fail Stop { words: "There is no set \"$set\" to add from. There are lucide, phosphor and material. Other sets: put the SVG files in assets/icons/$set/ yourself." }
+    let package = p.package_of(found)?
+    if set == "lucide" {
+        if fill { fail Stop { words: "Lucide has no filled icons. Leave the .fill off." } }
+        return (packed(package, "package/icons/$base.svg"), "")
+    }
+    if fill { return (packed(package, "package/assets/fill/$base-fill.svg"), "") }
+    (packed(package, "package/assets/regular/$base.svg"), packed(package, "package/assets/bold/$base-bold.svg"))
+}
+
+/// The licence of a set, into the app's folder.
+fn Project.keep_licence(p: Project, a: App, set: str) needs { Mac } fails { Stop } {
+    let file = p.path(a.path("assets/licenses/$set.txt"))
+    if exists(file) { return }
+    if set == "material" { write(file, read(p.path("${p.pkg}/icons/MATERIAL-LICENSE"))?)?; return }
+    let found = icon_set(set) ?? return
+    let package = p.package_of(found)?
+    write(file, std.bytes.of_str("${found.licence}\n\n${packed(package, "package/LICENSE")}").view_of())?
+}
+
+/// Saves one icon of a set under `assets/<folder>/<as>.svg`. False when the set does not have it.
+fn Project.keep_icon(p: Project, a: App, set: str, name: str, folder: str, saved: str) -> bool needs { Mac } fails { Stop } {
+    let (regular, bold) = p.of_set(set, name)?
+    if regular == "" { return false }
+    write(p.path(a.path("assets/$folder/$saved.svg")), std.bytes.of_str(regular).view_of())?
+    if bold != "" { write(p.path(a.path("assets/$folder/$saved.bold.svg")), std.bytes.of_str(bold).view_of())? }
+    p.keep_licence(a, set)?
+    true
+}
+
+/// `vein icons add SET NAME...`
+pub fn Project.add_icons(p: Project, a: App, set: str, names: Vec<str>, saved: str, for_web: bool) needs { Mac } fails { Stop } {
+    if for_web {
+        if set != "phosphor" && set != "material" { fail Stop { words: "--for-web goes with phosphor or material, which vein knows the SF names of." } }
+        let t = p.tables()?
+        let d = p.drawings(a, "web")?
+        // Those with only one of our plain marks get the set's drawing too, so that they match.
+        let wanted = d.missing.clone()
+        for name in d.maybe { wanted.push(name.clone()) }
+        for f in d.from { if f.1 == "vein's marks" { wanted.push(f.0.clone()) } }
+        let added: u64 = 0
+        let left: Vec<str> = []
+        for name in wanted {
+            if name.contains(":") { continue }
+            let known = if set == "material" { t.material_of(name, false) } else if t.phosphor.lookup(name) is .Some(x) { x.clone() } else if t.phosphor.lookup(without_fill(name)) is .Some(x) { "$x${filled(name)}" } else { "" }
+            if known != "" && p.keep_icon(a, set, known, "symbols/web", name)? { added += 1 } else { left.push(name.clone()) }
+        }
+        say(green("Added $added drawings for the web in ${a.path("assets/symbols/web")}."))
+        for name in left { if has(d.missing, name) { say(yellow("No drawing for \"$name\" in $set. ${cure(name, "web")}")) } }
+        return
+    }
+    if names.len() == 0 { fail Stop { words: "Which icons? For example: vein icons add lucide heart bell" } }
+    if saved != "" && names.len() != 1 { fail Stop { words: "--as goes with one icon." } }
+    for name in names {
+        let folder = if saved == "" { "icons/$set" } else { "symbols" }
+        let file = if saved == "" { name.clone() } else { saved.clone() }
+        if !p.keep_icon(a, set, name, folder, file)? { fail Stop { words: "$set has no icon \"$name\"." } }
+        say("${green("Added")} ${a.path("assets/$folder/$file.svg")}${if saved == "" { "  as \"$set:$name\"" } else { "  as \"$saved\"" }}")
+    }
+}
+
+/// `vein icons`: every icon the app names, with where each platform's drawing is from.
+pub fn Project.list_icons(p: Project, a: App) needs { Mac } fails { Stop } {
+    for platform in ["apple", "android", "web"] {
+        let d = p.drawings(a, platform)?
+        say(bold(platform_words(platform)))
+        let sources: Map<str, Vec<str>> = Map.new()
+        for (name, from) in d.from {
+            let all = sources.lookup(from) ?? []
+            all.push(name.clone())
+            sources.insert(from.clone(), all)
+        }
+        let keys = sources.keys()
+        keys.sort()
+        for k in keys { let all = sources.lookup(k) ?? []; all.sort(); say("  $k: ${std.text.join(all, ", ")}") }
+        if d.missing.len() > 0 { say(yellow("  no drawing: ${std.text.join(d.missing, ", ")}")) }
+    }
+}

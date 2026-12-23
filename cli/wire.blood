@@ -1,0 +1,99 @@
+/// The connection to the running app, which listens. Only who knows the token gets an answer.
+namespace vein
+
+/// `app` is its bundle identifier.
+pub struct Wire { app: str, port: u16, token: str, fd: i32 = -1, at: Option<std.sys.IpAddr> = .None, heard: std.bytes.Bytes }
+
+pub fn secret(bytes: u64) -> str needs { std.sys.Random } fails { Stop } {
+    try { std.text.to_hex(std.sys.Random.bytes(bytes)?) } catch { std.os.Errno { .. } => fail Stop { words: "This Mac gave no random numbers." } }
+}
+
+pub fn Wire.new(app: str) -> Wire needs { Wires } fails { Stop } {
+    let port: u16 = try {
+        let s = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port = std.sys.Net.local_port(s) ?? 0
+        std.sys.Net.close_quiet(move s)
+        port
+    } catch { std.sys.IoError { .. } => 0 }
+    if port == 0 { fail Stop { words: "There is no free port to reach the app on." } }
+    Wire { app: app.clone(), port, token: secret(16)?, heard: std.bytes.Bytes.new() }
+}
+
+/// What the app is started with, so it knows where to listen and for whom.
+pub fn Wire.args(w: Wire) -> Vec<str> { ["-BLOOD_HOT", "${w.port}:${w.token}"] }
+
+pub fn Wire.close(mut w: Wire) needs { Wires } {
+    shut(w.fd)
+    w.fd = -1
+    w.heard.clear()
+}
+
+/// Connects, and tries again for `ms`. Returns the number of the code the app runs.
+pub fn Wire.open(mut w: Wire, d: Device, ms: u64) -> Option<u64> needs { Mac, Wires } {
+    w.close()
+    let start = std.sys.Clock.now()
+    loop {
+        // An app on Android listens under a name of its own. adb leads there, and has to be told again when the phone was away.
+        if d.kind == .Android { if !d.adb(["forward", "tcp:${w.port}", "localabstract:vein.${w.app}"]).ok { return .None } }
+        if w.at is .None { w.at = d.address() }
+        if w.at is .Some(ip) {
+            let fd = try {
+                let s = std.sys.Net.connect(std.sys.SocketAddr.from_ip(ip, w.port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+                std.os.into_raw(move s)
+            } catch { std.sys.IoError { .. } => -1 }
+            w.fd = fd
+            if fd >= 0 && w.write(std.bytes.of_str("${w.token}\n")) {
+                if w.line(std.num.min<u64>(std.num.max<u64>(ms, 500), 5000)) is .Some(said) { if (try std.num.parse_u64(said)).ok() is .Some(n) { return .Some(n) } }
+            }
+            w.close()
+        }
+        if ms_since(start) >= ms { w.at = .None; return .None }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// Gives up when the app takes nothing for two seconds: one in the background sleeps, and its socket fills up.
+fn Wire.write(w: Wire, bytes: [u8]) -> bool needs { Mac, Wires } {
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(bytes)
+    let s = std.os.from_raw(w.fd)
+    let sent: u64 = 0
+    let moved = std.sys.Clock.now()
+    let ok = try { std.sys.Net.set_nonblocking(s, true)?; true } catch { std.sys.IoError { .. } => false }
+    while ok && sent < all.len() {
+        let n = try { std.sys.Net.send_from(s, all, sent)? } catch { std.sys.IoError { kind, .. } => { if !(kind is .WouldBlock) { ok = false }; 0 } }
+        if n > 0 { sent += n; moved = std.sys.Clock.now(); continue }
+        if ms_since(moved) > 2000 { ok = false }
+        if ok { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    if ok { ok = try { std.sys.Net.set_nonblocking(s, false)?; true } catch { std.sys.IoError { .. } => false } }
+    let _ = std.os.into_raw(move s)
+    ok
+}
+
+/// The next line the app says, within `ms`.
+fn Wire.line(mut w: Wire, ms: u64) -> Option<str> needs { Wires } {
+    loop {
+        let n = w.heard.len()
+        let end = std.bytes.find_byte(w.heard, 0, n, '\n')
+        if end < n {
+            let words = std.text.from_utf8_lossy(w.heard.view_of()[0..end])
+            w.heard.consume(end + 1)
+            return .Some(words)
+        }
+        let got = std.sys.read_fd_within(w.fd, "app", mut w.heard, ms * 1_000_000, false) ?? 0
+        if got == 0 { return .None }
+    }
+}
+
+/// Returns the app's answer once the new code has drawn a frame, or nothing when the connection is gone.
+pub fn Wire.send(mut w: Wire, file: str, number: u64, kind: str) -> Option<str> needs { Mac, Wires } {
+    if w.fd < 0 { return .None }
+    let data = std.sys.Fs.read(file) ?? []
+    let all = std.bytes.Bytes.new()
+    all.push_str("$number $kind ${data.len()}\n")
+    all.push_bytes(data)
+    if w.write(all) { if w.line(5000) is .Some(words) { if words.trim() != "" { return .Some(words.trim()) } } }
+    w.close()
+    .None
+}

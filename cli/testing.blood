@@ -1,0 +1,207 @@
+/// `vein test`: runs the tests of each package, says what failed and how long it took, and writes what CI and people
+/// ask for. Blood keeps each test's verdict until something it depends on changes, so a second run does only what a
+/// change can affect.
+namespace vein
+
+/// What `vein test` was asked to do.
+pub struct Wanted {
+    /// Only tests with these words in their name.
+    only: str = ""
+    slow: bool = false
+    pictures: bool = false
+    update: bool = false
+    /// Write .vein/report/index.html, with the steps of each failed test as pictures.
+    report: bool = false
+    /// Write the results here as JUnit XML.
+    junit: str = ""
+    /// Also play the tests that allow it on a real target: "web".
+    on: str = ""
+}
+
+pub struct Case { name: str, ms: u64, failed: bool, unchanged: bool, detail: str, does: Vec<str> = [] }
+
+/// The tests of one package.
+pub struct Suite {
+    name: str
+    folder: str
+    cases: Vec<Case> = []
+    /// Why nothing ran, such as a mistake in the code.
+    problem: str = ""
+    ms: u64 = 0
+}
+
+/// A line of a test's output as a person wants it: without where it was printed from, and without the pictures.
+pub fn told_line(line: str) -> Option<str> {
+    if line.contains("VEINPIC ") || line.contains("VEINSTEP ") || line.contains("VEINDO ") || line.starts_with("backtrace:") || line.starts_with("  #") { return .None }
+    for mark in [": step: ", ": ✗ ", ": walk: "] {
+        let at = line.find(mark) ?? continue
+        return .Some(line[at + 2..].clone())
+    }
+    .Some(line.clone())
+}
+
+fn said_by_test(detail: str) -> str {
+    let out: Vec<str> = []
+    for l in detail.lines() { if told_line(l) is .Some(t) { if t != "" { out.push(t) } } }
+    std.text.join(out, "\n")
+}
+
+/// The name without the file's namespace in front, as `-k` takes it.
+pub fn plain_name(name: str) -> str {
+    let end = 0u64
+    while end < name.len() && name.byte(end) != ' ' { end += 1 }
+    let dot = end
+    while dot > 0u64 && name.byte(dot - 1u64) != '.' { dot -= 1 }
+    name[dot..].clone()
+}
+
+fn seconds(ms: u64) -> str { if ms < 1000u64 { "$ms ms" } else { "${ms / 1000u64}.${ms % 1000u64 / 100u64} s" } }
+
+/// Runs one package's tests. `.None` when `-k` matches none of them.
+fn Project.run_suite(p: Project, folder: str, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
+    // By file: a standalone app's folder has the framework in it, with tests of its own.
+    // The tool is a project of its own.
+    let root = if folder == "cli" { p.path(folder) } else { p.root.clone() }
+    let files: Vec<str> = []
+    // `_slow_tests.blood` is for what takes long or fails on a busy computer.
+    for x in list(p.path(folder)) { if x.name.ends_with("_tests.blood") && (how.slow || !x.name.ends_with("_slow_tests.blood")) { files.push(join(if folder == "cli" { "" } else { folder }, x.name)) } }
+    if files.len() == 0 { say(yellow("No tests in ${if folder == "" { "the app's folder" } else { folder }}.")); return .None }
+    let suite = Suite { name: if folder == "" { name_of(p.root) } else { folder.clone() }, folder: folder.clone() }
+    let began = std.sys.Clock.now()
+    // A mistake in the code is found once and in seconds here. Each test would compile it again and say it again.
+    let looked: Vec<str> = [p.blood(), "check"]
+    for x in files { looked.push(x.clone()) }
+    let c = run_command(command(looked, root, p.env(false)))
+    if !c.ok { suite.problem = c.words(); return .Some((suite, "")) }
+    let args: Vec<str> = [p.blood(), "--json", "test"]
+    for x in files { args.push(x.clone()) }
+    args.push("--slowest")
+    args.push("100000")
+    if how.only != "" { args.push("-k"); args.push(how.only.clone()) }
+    // The frames of pictures are in what a test prints, which is otherwise only kept for a failed one.
+    if how.pictures || how.on != "" { args.push("--show-output") }
+    let r = run_command(command(args, root, p.env(false)))
+    suite.ms = (std.sys.Clock.now() - began) / 1_000_000u64
+    if how.only != "" && r.words().contains("no matching tests") { return .None }
+    let found = dict()
+    try { found = parse(r.out.trim(), "Blood's report")? } catch { Stop { .. } => { suite.problem = r.words() } }
+    let times: Map<str, u64> = Map.new()
+    for t in found.at("slowest").items() { times.insert(t.word("name", ""), std.num.parse_u64(t.word("elapsed_ms", "0")) ?? 0u64) }
+    let frames: Vec<str> = []
+    for t in found.at("choices").items() {
+        let full = t.word("name", "")
+        let seen = t.at("observation")
+        let refused = t.word("refusal", "")
+        let does: Vec<str> = []
+        for l in seen.word("stderr", "").lines() { if l.contains("VEINPIC ") { frames.push(l.clone()) } else if l.contains("VEINDO ") { does.push(l.clone()) } }
+        let stop = seen.word("stop", "")
+        let failed = refused != "" || stop != "Complete"
+        let detail = if refused != "" { refused } else { seen.word("detail", "") }
+        if failed && detail == "" { detail = "It did not finish: $stop." }
+        suite.cases.push(Case { name: plain_name(full), ms: times.lookup(full) ?? 0u64, failed, unchanged: t.flag("cached"), detail, does })
+    }
+    if suite.cases.len() == 0 && suite.problem == "" { if how.only != "" { return .None }; suite.problem = r.words() }
+    .Some((suite, std.text.join(frames, "\n")))
+}
+
+fn Project.say_suite(p: Project, s: Suite, how: Wanted) needs { Mac } {
+    if s.problem != "" { say("${red("✗")} ${s.name}\n${p.short(s.problem)}"); return }
+    let failed: u64 = 0
+    let unchanged: u64 = 0
+    for c in s.cases { if c.failed { failed += 1 }; if c.unchanged { unchanged += 1 } }
+    let count = s.cases.len()
+    let kept = if unchanged > 0u64 { ", $unchanged unchanged" } else { "" }
+    if failed == 0u64 { say("${green("✓")} ${s.name}  $count passed$kept  ${dim(seconds(s.ms))}") }
+    else { say("${red("✗")} ${s.name}  $failed of $count failed$kept  ${dim(seconds(s.ms))}") }
+    for c in s.cases {
+        if c.failed {
+            say("\n  ${red("✗")} ${c.name}  ${dim(seconds(c.ms))}")
+            for l in p.short(said_by_test(c.detail)).lines() { say("    $l") }
+            say(dim("    again: vein test ${if s.folder == "" { "" } else { "${s.folder} " }}-k ${quoted(c.name)}"))
+        } else if c.ms >= 3000u64 && !c.unchanged { say(dim("    slow: ${c.name}  ${seconds(c.ms)}")) }
+    }
+    if failed > 0u64 { say("") }
+}
+
+/// Runs the tests of `folders` and writes what was asked for. True when all is well.
+pub fn Project.test(p: Project, folders: Vec<str>, how: Wanted) -> bool needs { Mac } fails { Stop } {
+    let fine = true
+    let suites: Vec<Suite> = []
+    for f in folders {
+        let ran = p.run_suite(f, how)?
+        let (suite, frames) = ran ?? continue
+        p.say_suite(suite, how)
+        if how.on != "" && suite.problem == "" { p.on_web(mut suite)? }
+        let ok = suite.problem == "" && !suite.cases.any({ c => c.failed })
+        if !ok { fine = false }
+        // A test that failed may have stopped before its pictures.
+        if how.pictures && suite.problem == "" && !p.pictures(f, suite.name, frames, how.update && ok, how.only == "" && ok)? { fine = false }
+        suites.push(suite)
+    }
+    if how.junit != "" { write(p.path(how.junit), junit(suites))? }
+    if how.report {
+        let at = p.report(suites)?
+        say("Report: ${p.short(at)}")
+    }
+    fine
+}
+
+/// Runs them again after every change, until stopped.
+pub fn Project.watch_tests(p: Project, folders: Vec<str>, how: Wanted) needs { Mac } fails { Stop } {
+    let going = true
+    let places: Vec<str> = [p.path(p.pkg)]
+    for f in folders { places.push(p.path(f)) }
+    while going {
+        let was = saved_state(places)
+        let _ = p.test(folders, how)?
+        say(dim("Watching for changes. Ctrl-C stops."))
+        while saved_state(places) == was { std.sys.Clock.sleep(std.time.millis(300)) }
+        say("")
+    }
+}
+
+/// Changes when a file of code is saved, added or removed.
+fn saved_state(places: Vec<str>) -> str needs { std.sys.Fs } {
+    let last: i64 = 0
+    let count: u64 = 0
+    for place in places {
+        for f in walk(place) {
+            if !f.ends_with(".blood") && !f.ends_with(".json") || f.starts_with(".") || f.contains("/.") { continue }
+            let at = try { std.sys.Fs.stat("$place/$f")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+            if at > last { last = at }
+            count += 1
+        }
+    }
+    "$count $last"
+}
+
+fn xml(s: str) -> str {
+    let out = ""
+    // XML has no way to write most control characters, such as the colors of a terminal.
+    for c in s.chars() { if c >= 32u32 || c == 10u32 || c == 9u32 { out.push_char(c) } }
+    escaped(out).replace("\"", "&quot;")
+}
+
+fn in_seconds(ms: u64) -> str { "${ms / 1000u64}.${ms % 1000u64 / 100u64}${ms % 100u64 / 10u64}${ms % 10u64}" }
+
+fn junit(suites: Vec<Suite>) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n"
+    for s in suites {
+        let failed: u64 = 0
+        for c in s.cases { if c.failed { failed += 1 } }
+        let errors: u64 = if s.problem == "" { 0 } else { 1 }
+        out.push("<testsuite name=\"${xml(s.name)}\" tests=\"${s.cases.len() + errors}\" failures=\"$failed\" errors=\"$errors\" time=\"${in_seconds(s.ms)}\">\n")
+        if errors > 0u64 { out.push("<testcase classname=\"${xml(s.name)}\" name=\"build\"><error message=\"the tests did not run\">${xml(s.problem)}</error></testcase>\n") }
+        for c in s.cases {
+            out.push("<testcase classname=\"${xml(s.name)}\" name=\"${xml(c.name)}\" time=\"${in_seconds(c.ms)}\"")
+            if !c.failed { out.push("/>\n"); continue }
+            let words = said_by_test(c.detail)
+            let first = ""
+            for l in words.lines() { if l.starts_with("✗") || l.starts_with("blood ") { first = l.clone(); break } }
+            out.push("><failure message=\"${xml(first)}\">${xml(words)}</failure></testcase>\n")
+        }
+        out.push("</testsuite>\n")
+    }
+    out.push("</testsuites>\n")
+    out
+}

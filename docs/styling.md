@@ -1,0 +1,243 @@
+# Styling and animation
+
+`sui.Theme {}` is SwiftUI on iOS 27. Everything a component draws comes from the theme: colors, sizes, corners, springs,
+shadows, and the drawing of its parts. The examples here are tests in `gallery/theme_doc_tests.blood`.
+
+## All, one kind, one place
+
+```blood
+// Everything.
+let theme = sui.Theme { colors: sui.Colors { tint: sui.tone(0x7c3aedu32, 0xa78bfau32) }, shape: sui.Shape { control: 8.0 } }
+
+// Every component of one kind: corners, tint, or no glass.
+let theme = sui.Theme {}.only(.Button, sui.Only { radius: .Some(6.0) }).only(.Toggle, sui.Only { tint: .Some(.Purple) })
+
+// One place: one line, around the one control.
+let red = e.with { t => t.colors.tint = sui.same(0xdc2626u32) }
+sui.button(mut v, red, "delete", "Delete", sui.ButtonSpec { style: .Prominent }, .Delete)
+```
+
+What `only` sets has the last word inside that kind of component, over `with` too. To beat it in one place, narrow
+first: `e.tuned(.Button).with { t => t.shape.control = 44.0 }`. A size such as `size.button` already belongs to one
+component, so set it in the theme as usual.
+
+| In the theme | What it holds |
+|---|---|
+| `colors` | Every color, light and dark. `focus` is the keyboard's ring, `grabber` a sheet's little bar |
+| `text` | Design, scale, the size of each text style |
+| `shape` | Corner radii, outlines, card shadow |
+| `space` | Margins, insets, row height, density |
+| `size` | The size of each part: switch, thumb, buttons, tab bar, sheet, menu and so on |
+| `motion` | The springs, by name |
+| `state` | How pressed, hovered and disabled look |
+| `shadows` | Under thumbs, plates, floating buttons and panels |
+| `glass` | Liquid Glass, or `on: false` for solid panels |
+| `rows` | How the rows of a `list` look ([lists.md](lists.md)) |
+| `parts` | Which painter of yours draws which part |
+| `kinds` | What differs for one kind of component, set with `only` |
+
+Numbers from a SwiftUI, Figma or CSS design go in as they are. See-through colors mix as they do there, and a gradient
+between two colors takes the same way through them as SwiftUI's. `shadow_blur` is Figma's and CSS's blur, which is twice
+the `radius` of SwiftUI's `.shadow`: `.shadow(color: .black.opacity(0.08), radius: 10, y: 4)` is `shadow_blur: 20.0,
+shadow_dy: 4.0, shadow_alpha: 0.08`.
+
+`pkg/sui/theme.blood` lists every field. `themes.blood` has complete themes, among them `material()` and `arcade()`,
+which look nothing like Apple's and are made with what this page describes.
+
+## Your own drawing of a part
+
+A theme names a painter by number, one you choose, from 1. Your app draws it in `ui.App.paint`, which is called after
+layout with the size the part came out at. The part keeps the control's touches, keyboard, VoiceOver and springs.
+
+```blood
+const SQUARE: u32 = 1
+const DOTTED: u32 = 2
+
+impl ui.App<Msg> for App {
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+        match p.painter {
+            SQUARE => sui.fill_rect(mut g, ui.Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }, 0.0, p.fill)
+            // A knob that grows as it is pressed, with a dot in the tint once it is on.
+            DOTTED => {
+                let grown = 2.0 * p.press
+                sui.fill_rect(mut g, ui.Rect { x: 0.0 - grown, y: 0.0 - grown, w: p.w + 2.0 * grown, h: p.h + 2.0 * grown }, p.h, p.fill)
+                if p.on > 0.0 { g.circle(ui.canvas.Pt.new(p.w * 0.5, p.h * 0.5), 4.0 * p.on, p.tint) }
+            }
+            _ => return false
+        }
+        true
+    }
+    ...
+}
+
+sui.Theme { parts: sui.Parts { toggle_knob: DOTTED, slider_thumb: SQUARE } }
+```
+
+`paint` answers whether it drew. On false the part has its ordinary look, so a theme that names a painter your app
+does not have still shows every part; the first time, a line in the log says so.
+
+A painter draws all of the part's background. `sui.over(n)` keeps what the theme draws and paints on top of it, as for a
+ripple on a button. A theme is a value, so `e.with { t => t.parts.toggle_knob = SQUARE }` paints one place only.
+
+`ui.Painted` has the size `w` and `h`, how far the part is `on`, `press` and `lift` (all from 0 to 1, animated),
+`hovered`, `disabled`, `loading`, where the finger came down (`touch_x`, `touch_y`), `index` among several, how dark it
+is (`night`), and colors that are already right for that: `tint`, `on_tint`, `ink`, `faint`, `fill`, `surface` and
+`outline`, with the theme's `radius`. `sui.part_of(p)` says which part it is, so one painter can serve several.
+`sui.fill_rect` and `sui.stroke_rect` draw rectangles with round corners.
+
+The parts: `button`, `icon_button`, `toggle_track`, `toggle_knob`, `slider_track`, `slider_fill`, `slider_thumb`,
+`segment`, `tab_highlight`, `groove`, `progress_track`, `progress_fill`, `grabber`, `sheet`, `panel` (alerts, menus,
+popovers), `toast`, `tab_bar`, `chip`, `badge`, `field`.
+
+A button style of your own is a painter too: `sui.ButtonSpec { style: .Own(SQUIGGLE) }`. It has the size and corners of a
+bordered button, with your painting behind the words.
+
+`sui.material()` and `sui.arcade()` are made this way. For their own look, an app says so; without this line they keep
+their colors and sizes, with ordinary parts:
+
+```blood
+fn App.paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { sui.paint(mut g, p) }
+```
+
+Painters are called in apps on phones and the web, and in `vein test`. The desktop loops `ui.run`, `run_app` and
+`step_with` do not call them, so there every part has its ordinary look.
+
+A theme holds no functions, only numbers: see [blood-bugs.md](blood-bugs.md) for why.
+
+## Text
+
+`theme.text` holds the design, sizes and weights. Two of its fields are about text that wraps:
+
+- `leading` is the room between lines: 1 is what Apple's text styles have, 0 the font's own height.
+- `settled` keeps one short word from standing alone on the last line, as in Apple's apps.
+
+## States
+
+- **Disabled and loading** come from the `Env`: `sui.toggle(mut v, e.disabled(!s.online), ...)`,
+  `sui.button(mut v, e.loading(s.saving), ...)`. A loading button shows a spinner and takes no touches.
+- **Pressed** is how much a control darkens, fades or shrinks: `theme.state`.
+- **Hovered**, on a Mac and the web: nothing by default, as SwiftUI. `sui.Theme { state: sui.States { hover: 0.06 } }`.
+- **Focused**: the keyboard gets a ring. `colors.focus` colors it.
+
+## Motion
+
+Every component moves on a spring with a name in `theme.motion`. Change one and everything that uses it follows.
+
+```blood
+sui.Theme { motion: sui.Motion { slide: sui.spring(0.5, 0.4) } }   // thumbs, plates and lenses bounce more
+sui.Theme { motion: sui.Motion {}.paced(1.5) }                      // everything 1.5 times as long
+```
+
+`sui.spring(seconds, bounce)` makes one, and `sui.springs(...)` one that comes and goes differently. With Reduce Motion
+on, everything jumps to its end; you write nothing for that. Changing the spring for one kind or one place works like
+any other field.
+
+### A component's own animation
+
+`sui.live` reads the number that moves a component: a toggle's knob (0 off, 1 on), a slider's thumb, and how far a
+sheet, menu, alert, popover, toast or disclosure group is open (0 to 1). Call it where you draw the component, with the
+same key.
+
+```blood
+let knob = sui.live(v, "wifi", .Toggle)
+let on: f32 = if knob is .Some(k) { k.x } else { 0.0 }
+```
+
+`sui.drive` holds that number where you want it, as a finger would, and `sui.release` lets it spring on. This opens a
+disclosure group as the page scrolls:
+
+```blood
+let down = v.scroll_offset("page")
+if down > 0.0 { sui.drive(mut v, "more", .Disclosure, ui.clamp01(down / 120.0)) }
+sui.disclosure_group(mut v, e, "more", "More", s.open, .Open(!s.open)) { mut v => ... }
+```
+
+For a number from a finger, see "Gestures of your own" in [components.md](components.md).
+
+### Your own numbers, and what comes after
+
+```blood
+let a = sui.animate(mut v, "fill", s.volume, e.theme.motion.settle)
+if a.arrived { v.answer(.Filled) }       // true in the one draw in which it got there
+```
+
+`sui.clock(mut v, name, running)` counts seconds while `running`. With it:
+
+```blood
+// A shake, in keyframes.
+let t = sui.clock(mut v, "shake", s.wrong)
+let x = sui.keyframes(t, [sui.Key { at: 0.0, value: 0.0 }, sui.Key { at: 0.08, value: -10.0 }, sui.Key { at: 0.16, value: 8.0 }, sui.Key { at: 0.26, value: 0.0 }])
+
+// Stagger: each row starts a little after the one above.
+let since = sui.clock(mut v, "rows", s.shown)
+for i in 0..3u64 {
+    let p = sui.after(since, i.to_f32() * 0.04, e.theme.motion.reflow)
+    ...
+}
+```
+
+`sui.after(t, delay, spring)` is also how to run steps one after another. A running clock redraws every frame, so stop
+it when what you show is done.
+
+### Appear, disappear, change
+
+```blood
+fn swing(p: f32) -> sui.Pose { sui.Pose { dx: (1.0 - p) * -60.0, scale: 0.8 + 0.2 * p, opacity: p } }
+
+sui.appear(mut v, e, "card", s.shown, sui.Appear { pose: .Some(swing), delay: 0.1 }) { mut v => ... }
+sui.swap(mut v, e, "steps", s.step, sui.Appear { pose: .Some(sui.from_right) }) { mut v, n => ... }
+```
+
+`appear` is for one piece that comes and goes; call it also while `shown` is false, so that it can leave. `swap` is for
+content that changes: the old leaves as the new comes. A `Pose` says where the thing is when `p` of the way there.
+`sui.fade`, `rise`, `fall`, `from_left`, `from_right` and `pop` come with it.
+
+### From one place to another, and layout
+
+- Give two things the same name with `v.shared("photo")`, right after each. When one takes over from the other, on the
+  same page or the next, it grows out of where the other was.
+- `ui.Style { animate: true }` moves a box to its new place when the layout changes, and `v.spring_size()` after a box
+  with a fixed size grows and shrinks it there. Rows in a `section` and a `list` do this by themselves.
+
+## Where a finger counts
+
+A control smaller than 44 points answers to 44, where nothing else is under the finger. Nothing looks larger, a
+neighbor never loses a touch, and a panel over a control still shields it.
+
+In a `list`, `r.pressed` says how far a row is under a finger and `r.touch_x`, `r.touch_y` where, for a ripple of your
+own.
+
+## What each component lets you change
+
+`sui.Theme` fields, by component. Every component also follows `text`, `colors`, `motion` and `state`, and takes
+`sui.Only` for its kind, `e.with` for one place, `e.disabled` and `e.loading`.
+
+| Component | Size and shape | Color | Motion | Your own drawing |
+|---|---|---|---|---|
+| `button`, `button_row` | `size.button*` (height, padding, text), `shape.control`, `shape.outline` | `tint`, `fill`, `on_tint`, `danger` | `press`, `touch` | `parts.button`, `.Own(n)` |
+| `icon_button` | `size.icon_button`, `size.icon_button_symbol`, `shape.bar` | `primary`, glass | `press` | `parts.icon_button` |
+| `pressable` | your `ui.Box`, `state.press_shrink` | your box, `pressed` | `touch` | your own body |
+| `toggle` | `size.switch_*`, `size.knob_swell_*`, `shape.control` | `switch_on`, `switch_off`, `knob` | `slide`, `travel`, `lift` | `parts.toggle_track`, `parts.toggle_knob` |
+| `slider` | `size.slider_*`, `size.thumb_*`, `shape.control`, `shadows.thumb` | `tint`, `track`, `knob` | `follow`, `lift` | `parts.slider_track`, `parts.slider_fill`, `parts.slider_thumb` |
+| `stepper` | `size.stepper_*`, `shape.control` | `groove`, `fill_pressed` | `settle`, `touch` | `parts.groove` |
+| `picker_segmented` | `size.segmented_*`, `shape.control`, `shadows.plate` | `groove`, `plate` | `slide`, `snap` | `parts.groove`, `parts.segment` |
+| `picker`, `swatches` | `size.swatch`, `size.check` | `tint` | `mark` | — |
+| `text_field`, `secure_field`, `text_editor` | `size.field_h`, `shape.inner` | `card`, `outline`, `primary`, `tertiary` | — | `parts.field` (`text_field` only) |
+| `search_field` | `size.search_h`, `shape.control` | `field`, `secondary` | `mark` | `parts.field` |
+| `progress_view`, `activity`, `gauge` | `size.progress_h`, `size.activity`, `size.gauge` | `tint`, `track` | `reflow` | `parts.progress_track`, `parts.progress_fill` |
+| `chip` | `size.chip_*`, `shape.control`, `state.chip_shrink` | `fill`, `tint`, `on_tint` | `settle`, `touch` | `parts.chip` |
+| `badge` | `size.badge`, `size.badge_text` | `danger`, `white` | — | `parts.badge` |
+| `rating`, `skeleton` | `size.star`, `shape.skeleton` | `yellow`, `fill` | — | — |
+| `wheel_picker` | `size.wheel_*`, `shape.wheel`, `text.title2` | `primary`, `wheel` | `reflow`, `spin` | — |
+| `date_picker` | `shape.control`, `text.title3`, `text.footnote` | `primary`, `tint`, `fill` | `mark`, `turn` | — |
+| `toast` | `size.toast_h`, glass | `panel`, `tint` | `toast` | `parts.toast` |
+| `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber` |
+| `alert`, `confirmation_dialog`, `menu`, `popover` | `size.alert_w`, `size.action_h`, `size.dialog_w`, `size.menu_*`, `shape.panel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear`, `droplet` | `parts.panel` |
+| `navigation` | `size.nav_bar`, `shape.bar`, `glass.edges` | `background`, `primary` | `settle` | `Bar`'s slots |
+| `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_edge` | `tint`, `panel_fill`, glass | `slide`, `snap`, `lift` | `parts.tab_bar`, `parts.tab_highlight` |
+| `disclosure_group`, `navigation_link` | — | `primary`, `tertiary` | `reflow` | your own body |
+| `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
+| charts | your size | each series' `Ink`, `line`, `secondary` | `grow`, `follow`, `reflow` | — |
+
+What stays fixed: the padding and gaps inside sheets, alerts, menus and bars, which were measured from iOS 27, and the
+size of the text in a gauge.

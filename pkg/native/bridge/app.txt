@@ -1,0 +1,47 @@
+/// Written by vein: the C functions through which a phone, a Mac or a browser runs APP.
+namespace APP.bridge
+
+@export("blood_ios_open")
+pub fn blood_ios_open(_data: [u8]) -> u64 { ui.ios.open<APP.App, APP.Msg>(OPEN) }
+
+@export("blood_ios_close")
+pub fn blood_ios_close(handle: u64) { ui.ios.close<APP.App, APP.Msg>(handle) }
+
+@export("blood_ios_adopt")
+pub fn blood_ios_adopt(handle: u64) -> u32 { ui.ios.adopt<APP.App, APP.Msg>(handle) }
+
+@export("blood_ios_event")
+pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduce: bool, text: [u8]) -> u32 {
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns }
+    ui.ios.with<APP.App, APP.Msg, u32>(handle, 0u32) { mut it, mut surface =>
+        provide { native.Phone } {
+            it.system.now = native.Phone.now()
+            it.system.zone = native.Phone.zone()
+        }
+        // Settings > Accessibility > Motion > Reduce Motion
+        surface.window.prefer(if reduce { .Reduced } else { .Full })
+        it.system.follow(mut surface.window, ev)
+        surface.shell.core.theme = it.system.look.theme()
+        surface.window.waits = ui.ios.later(ev, native.EV_NATIVE)
+        if kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT {
+            ui.ios.type_text(mut surface.window, mut it, std.text.from_utf8_slice(text) ?? "")
+        } else if kind == native.EV_NATIVE {
+            native.deliver(mut surface.window, mut it, native.id_of(a, b), text) { mut it, mut r => HEARD }
+        } else {
+            ui.ios.route(mut surface.window, mut it, ev)
+        }
+        provide { ui.WindowHost } { surface.frame(it, handle) }
+        provide { native.Phone } { native.flush(mut surface.window, handle) }
+        DIRTY
+        surface.requests(surface.editor_bytes(), dirty)
+    }
+}
+
+/// Copies the state to save out. Returns its full size, so the caller can retry with more room.
+@export("blood_ios_snapshot")
+pub fn blood_ios_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let saved = ui.ios.with<APP.App, APP.Msg, str>(handle, "") { mut _it, mut _surface => SAVED }
+    let n = saved.len()
+    if n <= out.len() { for i in 0..n { out[i] = saved.byte(i) } }
+    n
+}

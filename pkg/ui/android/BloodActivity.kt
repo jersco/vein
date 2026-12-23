@@ -1,0 +1,75 @@
+package blood
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import org.json.JSONObject
+import java.io.File
+
+/** The one screen of an app. The app moves between its own pages. */
+class BloodActivity : Activity() {
+    internal lateinit var view: BloodView
+    private var dev: Dev? = null
+
+    override fun onCreate(saved: Bundle?) {
+        super.onCreate(saved)
+        val config = JSONObject(assets.open("app.json").use { String(it.readBytes()) })
+        edges()
+        Host.letters = Letters(this, config)
+        view = BloodView(this, config)
+        setContentView(view)
+        view.wayChanged = ::back
+        view.native.opened = intent?.data?.toString()
+        view.start(File(applicationInfo.nativeLibraryDir, "libblood.so").path, view.saved())
+        if (config.optBoolean("dev")) dev = Dev(view).apply { start() }
+        val unread = Host.letters.unread
+        if (unread.isNotEmpty()) view.post { dev?.say("Cannot read the font file ${unread.joinToString()}. Its text is drawn in the system's font.") }
+    }
+    @Suppress("DEPRECATION")
+    private fun edges() {
+        window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED)
+        if (Build.VERSION.SDK_INT < 35) { window.statusBarColor = 0; window.navigationBarColor = 0 }
+        window.isNavigationBarContrastEnforced = false
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
+        else window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+    }
+
+    // The app hears a back gesture only while it has somewhere to go back to. Without that, Android shows the home screen behind it.
+    private var listening = false
+    private val callback: Any? by lazy {
+        if (Build.VERSION.SDK_INT >= 34) object : OnBackAnimationCallback {
+            override fun onBackStarted(e: BackEvent) { view.backBegan(e.touchY) }
+            override fun onBackProgressed(e: BackEvent) = view.backMoved(e.progress)
+            override fun onBackCancelled() = view.backEnded(false)
+            override fun onBackInvoked() = view.backEnded(true)
+        } else if (Build.VERSION.SDK_INT >= 33) OnBackInvokedCallback { view.backEnded(true) } else null
+    }
+    private fun back() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val wants = view.way() != null
+        if (wants == listening) return
+        listening = wants
+        if (wants) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback as OnBackInvokedCallback)
+        else onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback as OnBackInvokedCallback)
+    }
+    @Suppress("DEPRECATION") @Deprecated("Android 13 has another way.")
+    override fun onBackPressed() { if (view.way() != null) view.backEnded(true) else super.onBackPressed() }
+
+    override fun onResume() { super.onResume(); view.suspended = false; view.native.active(true); view.redraw() }
+    override fun onPause() { view.native.active(false); super.onPause() }
+    override fun onStop() { view.suspended = true; super.onStop() }
+    override fun onDestroy() { dev?.stop(); view.stop(); super.onDestroy() }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); intent.data?.let { link(it) }; view.native.intent(intent) }
+    private fun link(uri: Uri) = view.native.open(uri.toString())
+    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) = view.native.permitted(code)
+    @Deprecated("The newer way is in a library.") override fun onActivityResult(code: Int, result: Int, data: Intent?) { view.native.returned(code, result, data) }
+}

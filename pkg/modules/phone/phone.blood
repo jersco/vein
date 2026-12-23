@@ -1,0 +1,99 @@
+/// The phone and the app's place on it: starting, going away and coming back, links, battery and network.
+namespace phone
+
+pub struct Info { pub model: str, pub system: str, pub version: str, pub build: str, pub language: str, pub country: str, pub time_zone: str }
+
+pub enum Event {
+    /// The app opened, or its code was replaced. Start your streams here.
+    Started
+    /// The person is looking at the app, or no longer is.
+    Active, Inactive
+    /// A link opened the app: a custom scheme from app.json, a universal link or a widget's link.
+    Opened(str)
+    About(Info)
+    /// `level` is 0 to 1.
+    /// `level` goes from 0 to 1, and is -1 where the phone doesn't tell, as in the simulator.
+    Battery { level: f64, charging: bool, low_power: bool }
+    /// `kind` is "wifi", "cellular", "wired" or "none".
+    Network { online: bool, kind: str, expensive: bool }
+    /// The time, from `watch_clock`.
+    Time(Clock)
+    /// The moment, from `now`.
+    Now(i64)
+    Failed(native.Error)
+}
+
+/// The time and the phone's time zone. `now` is in seconds since 1970, in UTC, as are all moments here.
+pub struct Clock {
+    pub now: i64 = 0
+    /// From each moment on, how many seconds the zone is ahead of UTC, oldest first. Covers five years back and two ahead.
+    pub zone: Vec<Shift> = []
+    /// The zone's name, "America/New_York", for servers that work out days themselves.
+    pub place: str = ""
+    /// The day a week starts on where the phone is set up for: 0 for Sunday, 1 for Monday, 6 for Saturday.
+    pub week_start: i64 = 0
+    /// Whether people there use kilograms and centimeters, rather than pounds and feet.
+    pub metric: bool = true
+    /// Whether they write the day before the month: "23 December", not "December 23".
+    pub day_first: bool = false
+}
+pub struct Shift { pub from: i64, pub ahead: i64 }
+
+/// How many seconds the phone's zone is ahead of UTC at `moment`: summer and winter time included.
+pub fn Clock.ahead(c: Clock, moment: i64) -> i64 {
+    let out: i64 = if c.zone.len() > 0 { c.zone[0].ahead } else { 0 }
+    for s in c.zone { if s.from <= moment { out = s.ahead } }
+    out
+}
+/// The local day of `moment`, counted in days since 1970: `std.time.civil_from_days` gives its date.
+pub fn Clock.day(c: Clock, moment: i64) -> i64 { std.i64.div_floor(moment + c.ahead(moment), 86400) }
+/// The local time of day of `moment`, in minutes after midnight.
+pub fn Clock.minute(c: Clock, moment: i64) -> i64 { (moment + c.ahead(moment) - c.day(moment) * 86400) / 60 }
+/// The moment of a local day and minute.
+pub fn Clock.at(c: Clock, day: i64, minute: i64) -> i64 {
+    let local = day * 86400 + minute * 60
+    // The zone near that moment, asked twice: the first guess can be on the other side of a change.
+    let guess = local - c.ahead(local)
+    local - c.ahead(guess)
+}
+
+pub fn about<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.about", native.Args.new()) }
+/// Sends `Battery` now and on every change, until `native.stop`.
+pub fn watch_battery<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.battery", native.Args.new()) }
+/// Sends `Network` now and on every change, until `native.stop`.
+pub fn watch_network<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.network", native.Args.new()) }
+/// Sends `Time` now, at each new minute, and when the app comes back or the zone changes, until `native.stop`.
+pub fn watch_clock<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.clock", native.Args.new()) }
+/// Sends `Now` once: the moment to the second, for what `watch_clock`'s minutes are too coarse for, such as a stopwatch
+/// that must be right after the app was away.
+pub fn now<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.now", native.Args.new()) }
+/// Opens a link in whichever app takes it: https, tel:, mailto:, maps:.
+pub fn open<Msg>(mut c: ui.Cmds<Msg>, link: str) -> u64 { native.call(mut c, "phone.open", native.Args.new().text(link)) }
+/// This app's page in Settings, for permissions that were refused.
+pub fn open_settings<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.call(mut c, "phone.settings", native.Args.new()) }
+/// Keeps the screen from turning off.
+pub fn stay_awake<Msg>(mut c: ui.Cmds<Msg>, on: bool) { let _ = native.call(mut c, "phone.awake", native.Args.new().flag(on)) }
+/// Asks for an App Store review. iOS decides whether to show it.
+pub fn ask_review<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.call(mut c, "phone.review", native.Args.new()) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "phone" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    match r.event {
+        "started" => .Some(.Started), "active" => .Some(.Active), "inactive" => .Some(.Inactive), "opened" => .Some(.Opened(r.text()))
+        "about" => .Some(.About(Info { model: r.text(), system: r.text(), version: r.text(), build: r.text(), language: r.text(), country: r.text(), time_zone: r.text() }))
+        "time" => {
+            let t = Clock { now: r.int() }
+            for _ in 0..r.count() { t.zone.push(Shift { from: r.int(), ahead: r.int() }) }
+            t.place = r.text()
+            t.week_start = r.int()
+            t.metric = r.flag()
+            t.day_first = r.flag()
+            .Some(.Time(t))
+        }
+        "now" => .Some(.Now(r.int()))
+        "battery" => .Some(.Battery { level: r.num(), charging: r.flag(), low_power: r.flag() })
+        "network" => .Some(.Network { online: r.flag(), kind: r.text(), expensive: r.flag() })
+        _ => .None
+    }
+}

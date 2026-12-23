@@ -1,0 +1,412 @@
+/// The `sui` components on three tabs, the phone's own features on a fourth (`device.blood`), and a fifth that restyles everything. Copy from here.
+namespace gallery
+
+pub enum Msg {
+    Tab(u64), Open(str), Back, None
+    Wifi(bool), Bluetooth(bool), Volume(f32), Guests(i64), Span(u64), Size(u64), Plan(u64), Name(str), Search(str)
+    Advanced, Date(sui.DateTap), Tapped
+    Sheet, SheetTap(sui.SheetTap), Tip(bool), Alert, AlertTap(u64)
+    Preset(u64), Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, GlassOn(bool), Blur(f32), Bend(f32), Clear(f32), Adapts(bool), Edges(u64), Split
+    Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg)
+    ShowSizes, ShowMenu, ShowPopover, ClosePopover, PickMenu(Option<u64>), Confirm, PickConfirm(Option<u64>)
+}
+
+pub struct App {
+    system: sui.System = sui.System {}
+    style: Style = Style {}
+    tab: u64 = 0
+    device: Device = Device {}
+    screens: Screens = Screens {}
+    moves: Moves = Moves {}
+    lens: Lens = Lens {}
+    lists: Lists = Lists {}
+    /// The screens pushed on the Lists tab, newest last.
+    path: sui.Path<str> = sui.Path<str> {}
+    wifi: bool = true
+    bluetooth: bool = false
+    volume: f32 = 0.4
+    guests: i64 = 2
+    span: u64 = 1
+    size: u64 = 1
+    plan: u64 = 0
+    name: str = ""
+    search: str = ""
+    taps: u64 = 0
+    advanced: bool = true
+    date: std.time.Date = std.time.civil_from_days(20_810)
+    month: sui.Month = sui.Month { year: 2026, month: 12u8 }
+    split: bool = false
+    sheet: bool = false
+    tip: bool = false
+    alert: bool = false
+    sizes: Option<ui.Rect> = .None
+    fonts: Option<ui.Rect> = .None
+    menu: Option<ui.Rect> = .None
+    popover: Option<ui.Rect> = .None
+    confirm: Option<ui.Rect> = .None
+    last: str = "Nothing yet"
+}
+
+/// What the Style tab changes. The theme itself is made in `draw`, so an edit to this file shows at once.
+@derive(Copy)
+pub struct Style { preset: u64 = 0, accent: u64 = 0, corners: f32 = 26.0, density: f32 = 1.0, font: u64 = 0, glass: bool = true, blur: f32 = 14.5, bend: f32 = 30.0, clear: f32 = 0.47, adapts: bool = false, edges: u64 = 0 }
+
+priv const PRESETS: [str; 5] = ["Liquid", "Flat", "Paper", "Brutal", "Candy"]
+/// What the page scrolls under: `sui.Edges`.
+priv const EDGES: [str; 3] = ["Hard edges", "Soft", "None"]
+priv const FONTS: [str; 4] = ["System", "Rounded", "Serif", "Mono"]
+priv fn font_at(i: u64) -> sui.Design { match i { 1 => .Rounded, 2 => .Serif, 3 => .Mono, _ => .System } }
+priv fn preset(i: u64) -> sui.Theme { match i { 1 => sui.flat(), 2 => sui.paper(), 3 => sui.brutal(), 4 => sui.candy(), 5 => sui.material(), 6 => sui.arcade(), _ => sui.liquid() } }
+
+/// The controls of the Style tab as they stand for a preset.
+priv fn Style.of(i: u64) -> Style {
+    let t = preset(i)
+    let font: u64 = match t.text.design { .Rounded => 1, .Serif => 2, .Mono => 3, _ => 0 }
+    Style { preset: i, accent: 0, corners: t.shape.card, density: t.space.density, font, glass: t.glass.on, blur: t.glass.lens.blur, bend: t.glass.lens.depth, clear: 1.0 - t.glass.tint.light_a }
+}
+
+/// The theme every component gets.
+pub fn Style.theme(s: Style) -> sui.Theme {
+    let t = preset(s.preset)
+    if s.accent > 0 { t.colors.tint = sui.same(TINTS[s.accent]) }
+    t.shape.card = s.corners
+    t.space.density = s.density
+    t.text.design = font_at(s.font)
+    t.text.headings = font_at(s.font)
+    t.glass.on = s.glass
+    t.glass.lens.blur = s.blur
+    t.glass.lens.depth = s.bend
+    t.glass.adapts = s.adapts
+    t.glass.edges = match s.edges { 1 => .Soft, 2 => .None, _ => .Hard }
+    // As the slider in iOS's own settings does, it takes light and dark glass along by the same share.
+    let share = (1.0 - s.clear) / t.glass.tint.light_a
+    t.glass.tint.light_a = 1.0 - s.clear
+    t.glass.tint.dark_a = ui.clamp01(t.glass.tint.dark_a * share)
+    t
+}
+
+/// The colors to pick from. The first is the preset's own.
+priv fn Style.tints(s: Style, e: sui.Env) -> [u32; 6] {
+    let own = preset(s.preset).colors.tint
+    let all = TINTS
+    all[0] = if e.look.dark { own.dark } else { own.light }
+    all
+}
+
+priv const SPANS: [str; 3] = ["Day", "Week", "Month"]
+priv const SIZES: [str; 3] = ["Small", "Medium", "Large"]
+priv const PLANS: [str; 2] = ["Free", "Pro"]
+priv const TINTS: [u32; 6] = [0x0088ffu32, 0x5856d6u32, 0xff383cu32, 0xff8d28u32, 0x34c759u32, 0xcb30e0u32]
+priv const TINT_NAMES: [str; 6] = ["Automatic", "Indigo", "Red", "Orange", "Green", "Purple"]
+priv const FRUIT: [str; 6] = ["Apple", "Banana", "Cherry", "Grape", "Lemon", "Mango"]
+
+/// Whether `name` starts with `typed`, ignoring case.
+priv fn matches(name: str, typed: str) -> bool {
+    if typed.len() > name.len() { return false }
+    for i in 0..typed.len() { if std.text.ascii_lower(name.byte(i)) != std.text.ascii_lower(typed.byte(i)) { return false } }
+    true
+}
+
+priv fn menu_actions() -> Vec<sui.Action> {
+    [
+        sui.Action { words: "Copy", symbol: "doc.on.doc" }, sui.Action { words: "Share", symbol: "square.and.arrow.up" }
+        sui.Action { words: "Delete", symbol: "trash", role: .Destructive, divider: true }
+    ]
+}
+priv fn confirm_actions() -> Vec<sui.Action> { [sui.Action { words: "Discard", role: .Destructive }, sui.Action { words: "Save Draft" }] }
+priv fn alert_actions() -> Vec<sui.Action> { [sui.Action { words: "Cancel", role: .Cancel }, sui.Action { words: "Delete", role: .Destructive }] }
+
+priv fn App.controls(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.navigation(mut v, e, "controls", sui.Bar { title: "Controls" }, { _t => .None }) { mut v =>
+        sui.section(mut v, e, "buttons", "Buttons", "") { mut v =>
+            sui.row(mut v, e, "styles") { mut v =>
+                sui.button(mut v, e, "prominent", "Prominent", sui.ButtonSpec { style: .Prominent }, .Tapped)
+                sui.button(mut v, e, "bordered", "Bordered", sui.ButtonSpec { style: .Bordered }, .Tapped)
+                sui.button(mut v, e, "plain", "Plain", sui.ButtonSpec {}, .Tapped)
+            }
+            sui.button(mut v, e, "delete", "Delete", sui.ButtonSpec { role: .Destructive }, .Tapped)
+            sui.button(mut v, e, "off", "Disabled", sui.ButtonSpec { disabled: true }, .Tapped)
+            sui.button(mut v, e, "large", "Large", sui.ButtonSpec { style: .Prominent, size: .Large }, .Tapped)
+            sui.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
+        }
+        sui.section(mut v, e, "values", "Values", "") { mut v =>
+            sui.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+            sui.toggle(mut v, e, "bluetooth", "Bluetooth", s.bluetooth) { on => .Bluetooth(on) }
+            sui.slider(mut v, e, "volume", "Volume", s.volume, sui.Range {}) { x => .Volume(x) }
+            sui.stepper(mut v, e, "guests", "Guests: ${s.guests}", s.guests, 0, 5) { n => .Guests(n) }
+            sui.picker_segmented(mut v, e, "span", SPANS, s.span) { i => .Span(i) }
+            sui.picker_menu(mut v, e, "size", "Size", SIZES[s.size], .ShowSizes)
+            sui.color_picker(mut v, e, "tint", "Tint", s.style.tints(e), TINT_NAMES, s.style.accent) { i => .Accent(i) }
+        }
+        sui.section(mut v, e, "plan", "Inline picker", "") { mut v => sui.picker_inline(mut v, e, "plans", PLANS, s.plan) { i => .Plan(i) } }
+        sui.section(mut v, e, "text", "Text", "Shown on your profile.") { mut v =>
+            sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(move x) }
+            sui.labeled_content(mut v, e, "hello", "Hello", s.name)
+        }
+        sui.section(mut v, e, "progress", "Progress", "") { mut v =>
+            sui.progress_view(mut v, e, "bar", "", s.volume)
+            sui.progress_view(mut v, e, "loading", "Loading", 0.3)
+            sui.row(mut v, e, "round") { mut v =>
+                sui.activity(mut v, e, "wait")
+                sui.gauge(mut v, e, "cpu", "CPU", "${(s.volume * 100.0 + 0.5).to_u64()}", s.volume)
+            }
+        }
+    }
+}
+
+priv fn App.lists(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v => s.lists_root(mut v, e) }) { mut v, level =>
+        let .Some(title) = s.path.at(level) else { return }
+        if s.move_screen(mut v, e, title) { return }
+        if s.list_screen(mut v, e, title) { return }
+        sui.navigation(mut v, e, "detail", sui.Bar { title: title.clone(), large: false, back: true, action: "plus", action_words: "Add" }, { t => if t is .Back { .Back } else { .Tapped } }) { mut v =>
+            if title == "Fonts and icons" { s.type_screen(mut v, e); return }
+            if title == "Pictures" { s.pictures(mut v, e); return }
+            if title == "Live camera" { s.lens_screen(mut v, e); return }
+            if s.native_screen(mut v, e, title) { return }
+            if title == "100,000 rows" { s.long_list(mut v, e); return }
+            sui.section(mut v, e, "body", "", "") { mut v =>
+                sui.text(mut v, e, "words", "This is the ${title} screen.", .Body, .Primary)
+                sui.navigation_link(mut v, e, "deeper", "Go deeper", "", "", .Open("Deeper"))
+                sui.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
+            }
+        }
+    }
+}
+
+priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.navigation(mut v, e, "lists", sui.Bar { title: "Lists" }, { _t => .None }) { mut v =>
+        sui.search_field(mut v, e, "search", "Search fruit", s.search) { move x => .Search(move x) }
+        if s.search.len() > 0 {
+            let found = [f.clone() for f in FRUIT if matches(f, s.search)]
+            sui.section(mut v, e, "found", "", "") { mut v =>
+                if found.len() == 0 { sui.content_unavailable(mut v, e, "none", "No Results", "magnifyingglass", "Check the spelling or try a new search.") }
+                for f in found { sui.text(mut v, e, f, f, .Body, .Primary) }
+            }
+        }
+        sui.section(mut v, e, "nav", "Navigation", "") { mut v =>
+            sui.navigation_link(mut v, e, "pictures", "Pictures", "photo", "", .Open("Pictures"))
+            sui.navigation_link(mut v, e, "long", "100,000 rows", "list.number", "", .Open("100,000 rows"))
+            sui.navigation_link(mut v, e, "general", "General", "gear", "", .Open("General"))
+            sui.navigation_link(mut v, e, "privacy", "Privacy", "hand.raised", "3", .Open("Privacy"))
+            sui.row(mut v, e, "inbox") { mut v =>
+                sui.image(mut v, e, "icon", "tray", 20.0, .Tint)
+                sui.span(mut v, e, "label", "Inbox", .Body, .Primary)
+                sui.badge(mut v, e, "count", "12")
+            }
+            sui.labeled_content(mut v, e, "version", "Version", "1.0")
+        }
+        sui.section(mut v, e, "moves", "Under your finger", "Hold a row for its menu. Swipe from the left edge to go back.") { mut v =>
+            for (name, symbol) in MOVES { sui.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
+        }
+        sui.section(mut v, e, "native", "Native views", "") { mut v =>
+            for (name, symbol) in [("Map", "map"), ("Web page", "globe"), ("Video", "play.rectangle"), ("Live camera", "camera.viewfinder"), ("Camera", "camera"), ("Writing", "square.and.pencil")] {
+                sui.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone()))
+            }
+        }
+        sui.section(mut v, e, "more", "", "Changes apply right away.") { mut v =>
+            sui.disclosure_group(mut v, e, "advanced", "Advanced", s.advanced, .Advanced) { mut v =>
+                sui.text(mut v, e, "dev", "Developer mode", .Body, .Primary)
+                sui.text(mut v, e, "diag", "Diagnostics", .Body, .Primary)
+            }
+        }
+        sui.section(mut v, e, "date", "Date", "") { mut v => sui.date_picker(mut v, e, "due", s.date, s.month) { d => .Date(d) } }
+        sui.section(mut v, e, "lists_that_move", "Lists that move", "Swipe, hold to reorder, choose several.") { mut v =>
+            for (name, symbol) in LISTS { sui.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
+        }
+        sui.section(mut v, e, "looks", "", "") { mut v =>
+            sui.navigation_link(mut v, e, "type", "Fonts and icons", "textformat", "", .Open("Fonts and icons"))
+        }
+    }
+}
+
+priv fn App.overlays(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.navigation(mut v, e, "overlays", sui.Bar { title: "Overlays" }, { _t => .None }) { mut v =>
+        sui.section(mut v, e, "show", "", "") { mut v =>
+            sui.button(mut v, e, "sheet", "Show sheet", sui.ButtonSpec {}, .Sheet)
+            sui.button(mut v, e, "tip", "Show small sheet", sui.ButtonSpec {}, .Tip(true))
+            sui.button(mut v, e, "alert", "Show alert", sui.ButtonSpec {}, .Alert)
+            sui.button(mut v, e, "confirm", "Show confirmation", sui.ButtonSpec {}, .Confirm)
+            sui.button(mut v, e, "menu", "Show menu", sui.ButtonSpec {}, .ShowMenu)
+            sui.button(mut v, e, "popover", "Show popover", sui.ButtonSpec {}, .ShowPopover)
+            sui.labeled_content(mut v, e, "last", "Last choice", s.last)
+            sui.group_box(mut v, e, "storage", "Storage") { mut v => sui.span(mut v, e, "used", "12 GB of 64 GB used", .Body, .Primary) }
+            sui.content_unavailable(mut v, e, "empty", "No Mail", "tray", "New messages will appear here.")
+        }
+        sui.section(mut v, e, "type", "Text styles", "") { mut v =>
+            sui.text(mut v, e, "t1", "Large Title", .LargeTitle, .Primary)
+            sui.text(mut v, e, "t2", "Title", .Title, .Primary)
+            sui.text(mut v, e, "t3", "Headline", .Headline, .Primary)
+            sui.text(mut v, e, "t4", "Body text that is long enough to need a second line on a phone.", .Body, .Primary)
+            sui.text(mut v, e, "t5", "Footnote", .Footnote, .Secondary)
+        }
+    }
+}
+
+/// Something colorful for glass to bend.
+priv fn stripes(mut v: ui.View<Msg>, e: sui.Env) {
+    v.col("stripes", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        for i in 0..6 {
+            let inks: [sui.Ink; 6] = [.Red, .Orange, .Yellow, .Green, .Blue, .Purple]
+            let st = v.style(ui.Style { bg: .Some(e.color(inks[i])), pad: ui.Insets.xy(16.0, 6.0) })
+            v.row_ix(i, ui.Box { h: .Fill, align: .Center, style: st }) { mut v => sui.span(mut v, e, "words", "The quick brown fox jumps over it", .Headline, .White) }
+        }
+    }
+}
+
+priv fn App.styles(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let k = s.style
+    sui.navigation(mut v, e, "style", sui.Bar { title: "Style" }, { _t => .None }) { mut v =>
+        sui.section(mut v, e, "preset", "Theme", "") { mut v =>
+            sui.picker_segmented(mut v, e, "presets", PRESETS, k.preset) { i => .Preset(i) }
+            // Looks that are nothing like Apple's, made with the public API alone.
+            v.row("more", ui.Box { gap: 8.0, pad: ui.Insets.xy(e.theme.space.inset, 6.0) }) { mut v =>
+                sui.chip(mut v, e, "material", "Material", k.preset == 5, .Preset(5))
+                sui.chip(mut v, e, "arcade", "Arcade", k.preset == 6, .Preset(6))
+            }
+            sui.color_picker(mut v, e, "tint", "Tint", k.tints(e), TINT_NAMES, k.accent) { i => .Accent(i) }
+            sui.picker_menu(mut v, e, "font", "Font", FONTS[k.font], .ShowFonts)
+        }
+        v.stack("scene", ui.Box { h: .Fixed(250.0) }) { mut v =>
+            stripes(mut v, e)
+            v.col("panes", ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+                sui.glass(mut v, e, "regular", ui.Box { w: .Fixed(250.0), h: .Fixed(74.0) }, .Bar, e.theme.shape.card) { mut v, move e =>
+                    v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => sui.span(mut v, e, "words", "Regular", .Headline, .Primary) }
+                }
+                sui.glass(mut v, e, "clear", ui.Box { w: .Fixed(250.0), h: .Fixed(74.0) }, .Clear, e.theme.shape.card) { mut _v, move _e => }
+                v.row("buttons", ui.Box { gap: 12.0, justify: .Center, align: .Center }) { mut v =>
+                    sui.button(mut v, e, "glass", "Glass", sui.ButtonSpec { style: .Glass, size: .Large }, .Tapped)
+                    sui.button(mut v, e, "strong", "Prominent", sui.ButtonSpec { style: .GlassProminent, size: .Large }, .Tapped)
+                }
+            }
+        }
+        s.glass_scenes(mut v, e)
+        sui.section(mut v, e, "glass", "Liquid Glass", "") { mut v =>
+            sui.toggle(mut v, e, "on", "Glass", k.glass) { on => .GlassOn(on) }
+            sui.toggle(mut v, e, "adapts", "Goes dark over dark", k.adapts) { on => .Adapts(on) }
+            sui.picker_segmented(mut v, e, "edges", EDGES, k.edges) { i => .Edges(i) }
+            sui.labeled_content(mut v, e, "blur_is", "Blur", "${(k.blur + 0.5).to_u64()} pt")
+            sui.slider(mut v, e, "blur", "Blur", k.blur, sui.Range { min: 0.0, max: 28.0, step: 1.0 }) { x => .Blur(x) }
+            sui.labeled_content(mut v, e, "bend_is", "Refraction", "${k.bend.to_u64()} pt")
+            sui.slider(mut v, e, "bend", "Refraction", k.bend, sui.Range { min: 0.0, max: 60.0, step: 1.0 }) { x => .Bend(x) }
+            sui.labeled_content(mut v, e, "clear_is", "Clearness", "${(k.clear * 100.0 + 0.5).to_u64()}%")
+            sui.slider(mut v, e, "clear", "Clearness", k.clear, sui.Range {}) { x => .Clear(x) }
+        }
+        night_page(mut v, e)
+        sui.section(mut v, e, "shape", "Shape", "") { mut v =>
+            sui.labeled_content(mut v, e, "corners_is", "Card corners", "${k.corners.to_u64()} pt")
+            sui.slider(mut v, e, "corners", "Card corners", k.corners, sui.Range { min: 0.0, max: 40.0, step: 1.0 }) { x => .Corners(x) }
+            sui.labeled_content(mut v, e, "density_is", "Row height", "${(k.density * 100.0 + 0.5).to_u64()}%")
+            sui.slider(mut v, e, "density", "Row height", k.density, sui.Range { min: 0.7, max: 1.4 }) { x => .Density(x) }
+        }
+    }
+}
+
+/// What Blood calls. The code is in `screen` and `update`, because the compiler rebuilds a changed function of its own
+/// faster than one in an `impl`: a save shows up about twice as soon.
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { sui.paint(mut g, p) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(s.style.theme())
+    let tabs = [
+        sui.Tab { words: "Controls", symbol: "slider.horizontal.3" }, sui.Tab { words: "Lists", symbol: "list.bullet" }
+        sui.Tab { words: "Overlays", symbol: "square.stack.fill" }
+        sui.Tab { words: "Device", symbol: "iphone" }, sui.Tab { words: "Style", symbol: "paintbrush.fill" }
+    ]
+    v.stack("root", ui.Box.fill()) { mut v =>
+        sui.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+            let inner = e.above_tabs()
+            match s.tab {
+                0 => s.controls(mut v, inner)
+                1 => s.lists(mut v, inner)
+                2 => s.overlays(mut v, inner)
+                3 => s.phone_page(mut v, inner)
+                _ => s.styles(mut v, inner)
+            }
+        }
+        sui.sheet(mut v, e, "sheet", s.sheet, sui.SheetBar { title: "New Task", cancel: "Cancel", detent: .Both }, { t => .SheetTap(t) }) { mut v =>
+            sui.section(mut v, e, "fields", "", "") { mut v =>
+                sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(move x) }
+                sui.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+            }
+        }
+        sui.sheet(mut v, e, "tip", s.tip, sui.SheetBar { done: "", detent: .Fit }, { _t => .Tip(false) }) { mut v =>
+            sui.text(mut v, e, "title", "As high as its words", .Title2, .Primary)
+            sui.text(mut v, e, "about", "A sheet with the detent Fit measures what is in it.", .Body, .Secondary)
+            sui.button(mut v, e, "ok", "Got it", sui.ButtonSpec { style: .Prominent }, .Tip(false))
+        }
+        sui.alert(mut v, e, "alert", s.alert, "Delete task?", "This can’t be undone.", alert_actions()) { i => .AlertTap(i) }
+        sui.confirmation_dialog(mut v, e, "confirm", s.confirm, "Discard changes?", confirm_actions()) { i => .PickConfirm(i) }
+        sui.menu(mut v, e, "menu", s.menu, menu_actions(), .None) { i => .PickMenu(i) }
+        sui.popover(mut v, e, "popover", s.popover, 260.0, 132.0, .ClosePopover) { mut v =>
+            sui.text(mut v, e, "title", "Volume", .Headline, .Primary)
+            sui.slider(mut v, e, "volume", "Volume", s.volume, sui.Range {}) { x => .Volume(x) }
+            sui.text(mut v, e, "about", "Any content fits in here.", .Footnote, .Secondary)
+        }
+        s.moves.over(mut v, e)
+        let fonts = [sui.Action { words: x.clone() } for x in FONTS]
+        sui.menu(mut v, e, "fonts", s.fonts, fonts, .Some(s.style.font)) { i => .Font(i ?? s.style.font) }
+        let sizes = [sui.Action { words: x.clone() } for x in SIZES]
+        sui.menu(mut v, e, "sizes", s.sizes, sizes, .Some(s.size)) { i => .Size(i ?? s.size) }
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .None => ()
+        .Act(a) => s.device.act(a, s.system.now, mut cmds)
+        .Heard(h) => s.device.hear(h, mut cmds)
+        .Media(m) => s.screens.on(m)
+        .Lens(x) => s.lens.on(x, mut cmds)
+        .Lists(x) => s.lists.on(x, mut cmds)
+        .Tab(i) => { if s.tab == i { s.path.clear() }; s.tab = i }
+        .Open(x) => { s.lists.open(x); s.path.push(x.clone()) }
+        .Back => s.path.pop()
+        .Move(m) => s.moves.on(m, s.system.pressed, mut cmds)
+        .Tapped => s.taps += 1
+        .Wifi(on) => s.wifi = on
+        .Bluetooth(on) => s.bluetooth = on
+        .Volume(x) => s.volume = x
+        .Guests(n) => s.guests = n
+        .Span(i) => s.span = i
+        .Size(i) => { s.size = i; s.sizes = .None }
+        .Preset(i) => s.style = Style.of(i)
+        .Accent(i) => s.style.accent = i
+        .Corners(x) => s.style.corners = x
+        .Density(x) => s.style.density = x
+        .Font(i) => { s.style.font = i; s.fonts = .None }
+        .ShowFonts => s.fonts = .Some(s.system.pressed)
+        .GlassOn(on) => s.style.glass = on
+        .Blur(x) => s.style.blur = x
+        .Bend(x) => s.style.bend = x
+        .Clear(x) => s.style.clear = x
+        .Adapts(on) => s.style.adapts = on
+        .Edges(i) => s.style.edges = i
+        .Split => s.split = !s.split
+        .Plan(i) => s.plan = i
+        .Name(x) => s.name = x.clone()
+        .Search(x) => s.search = x.clone()
+        .Advanced => s.advanced = !s.advanced
+        .Date(d) => match d { .Pick(x) => s.date = x, .Show(m) => s.month = m }
+        .Sheet => s.sheet = true
+        .Tip(on) => s.tip = on
+        .SheetTap(t) => { s.sheet = false; s.last = if t is .Done { "Done" } else { "Cancelled sheet" } }
+        .Alert => s.alert = true
+        .AlertTap(i) => { s.alert = false; s.last = alert_actions()[i].words.clone() }
+        .ShowSizes => s.sizes = .Some(s.system.pressed)
+        .ShowMenu => s.menu = .Some(s.system.pressed)
+        .ShowPopover => s.popover = .Some(s.system.pressed)
+        .ClosePopover => s.popover = .None
+        .PickMenu(i) => { s.menu = .None; if i is .Some(k) { s.last = menu_actions()[k].words.clone() } }
+        .Confirm => s.confirm = .Some(s.system.pressed)
+        .PickConfirm(i) => { s.confirm = .None; if i is .Some(k) { s.last = confirm_actions()[k].words.clone() } }
+    }
+}
+

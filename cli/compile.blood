@@ -1,0 +1,98 @@
+/// The Blood compiler: getting it, and running it for each platform.
+namespace vein
+
+/// What Blood's compiler needs in its environment. `warm` keeps it in memory between builds, for `vein dev`.
+pub fn Project.env(p: Project, warm: bool) -> Vec<(str, str)> {
+    let env = [("BLOOD_CACHE_DIR", "${p.home}/.toolchain/cache")]
+    let all: Vec<(str, str)> = []
+    for e in env { all.push((e.0.clone(), e.1.clone())) }
+    if warm {
+        // It needs about 1 GB, and stops by itself when nobody stopped it.
+        all.push(("BLOOD_DAEMON", "1"))
+        all.push(("BLOOD_DAEMON_MAX_MB", "4096"))
+        all.push(("BLOOD_DAEMON_IDLE_MS", "1800000"))
+    }
+    all
+}
+
+/// For WebAssembly, Blood looks for a linker called wasm-ld. `folder` says which of ours it finds.
+pub fn Project.web_env(p: Project, warm: bool, folder: str) -> Vec<(str, str)> needs { std.sys.Env } {
+    let env = p.env(warm)
+    env.push(("PATH", "${p.home}/.toolchain/web/$folder:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"))
+    env.push(("BLOOD_WASM_LD", ""))
+    env
+}
+
+/// Two compilers cannot share a project, and Xcode builds an app and its widgets side by side: they take turns.
+/// Blood also gives up when another build of the same files starts, as `vein dev` does at every save. Then it is tried again.
+pub fn Project.compile(p: Project, args: Vec<str>, env: Vec<(str, str)>, alone: bool) -> Ran needs { Mac } fails { Stop } {
+    let all: Vec<str> = if alone { [if std.os.target() is .MacOs { "lockf" } else { "flock" }, if std.os.target() is .MacOs { "-k" } else { "-x" }, p.path(".vein/build.lock"), p.blood(), "build"] } else { [p.blood(), "build"] }
+    for a in args { all.push(a.clone()) }
+    make_dir(p.path(".vein"))?
+    let c = command(all, p.root, env)
+    let waits: Vec<i64> = [200, 500, 1000, 2000, 4000]
+    for ms in waits {
+        let r = run_command(c)
+        if r.ok || !r.words().contains("superseded by a newer owner") { return r }
+        std.sys.Clock.sleep(std.time.millis(ms))
+    }
+    run_command(c)
+}
+
+/// `vein for-xcode`: the build step in the Xcode project, which compiles a package for the platform Xcode is building.
+pub fn for_xcode() needs { Mac } fails { Stop } {
+    let platform = std.sys.Env.var("PLATFORM_NAME") ?? ""
+    let target = if platform == "iphoneos" { "ios-arm64" } else if platform == "iphonesimulator" { "ios-sim-arm64" } else if platform == "macosx" { "maccatalyst-arm64" }
+        else { fail Stop { words: "error: vein cannot build for \"$platform\"." } }
+    let root = std.sys.Env.var("SRCROOT") ?? fail Stop { words: "error: only Xcode runs this." }
+    let out = std.sys.Env.var("DERIVED_FILE_DIR") ?? "$root/build"
+    let name = std.sys.Env.var("BLOOD_PACKAGE") ?? ""
+    let home = home()?
+    let p = Project { home: home.clone(), root: root.clone(), pkg: if home == root { "pkg" } else { ".vein/pkg" }, apps: [], packs: [] }
+    if !p.own() && !exists(p.path(p.pkg)) { p.bring()? }
+    p.look()?
+    make_dir(out)?
+    let r = p.compile([name.clone(), "--emit", "staticlib", "--target", target, "--emit-header", "$out/BloodApp.h", "-o", "$out/libBloodApp.a"], p.env(false), true)?
+    say(r.words())
+    if !r.ok { fail Stop { words: "error: Blood could not compile $name." } }
+}
+
+// Downloads
+
+const ZIG: str = "0.17.1"
+const ZIG_SHA: str = "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
+
+/// Finds the linker that web builds need, or downloads one and checks it.
+pub fn web_linker(home: str) needs { Mac } fails { Stop } {
+    let web = "$home/.toolchain/web"
+    if run(["$web/link", "--version"]).ok { return }
+    let user = std.sys.Env.var("HOME") ?? ""
+    let rust = run(["sh", "-c", "ls -d \"$user\"/.rustup/toolchains/*/lib/rustlib/*/bin/rust-lld 2>/dev/null | head -1"]).out.trim()
+    let wasm_ld = run(["which", "wasm-ld"])
+    let zig = run(["which", "zig"])
+    let linker = if wasm_ld.ok { "\"${wasm_ld.out.trim()}\"" } else if zig.ok { "\"${zig.out.trim()}\" wasm-ld" } else if rust != "" { "\"$rust\" -flavor wasm" } else {
+        say("Downloading a linker for WebAssembly (Zig $ZIG, 54 MB)...")
+        let file = "$home/.toolchain/zig.tar.xz"
+        defer remove(file)
+        or_stop(run(["curl", "-fsSL", "--retry", "5", "--retry-delay", "2", "--proto", "=https", "-o", file.clone(), "https://ziglang.org/download/$ZIG/zig-aarch64-macos-$ZIG.tar.xz"]))?
+        if sha256(read(file)?) != ZIG_SHA { fail Stop { words: "The download of Zig is not the file it should be. Try again." } }
+        or_stop(run(["tar", "xJf", file.clone(), "-C", "$home/.toolchain"]))?
+        "\"$home/.toolchain/zig-aarch64-macos-$ZIG/zig\" wasm-ld"
+    }
+    script("$web/link", "exec $linker \"$$@\"\n")?
+    // What the page provides is not known when Blood links.
+    script("$web/bin/wasm-ld", "exec \"$web/link\" --allow-undefined \"$$@\"\n")?
+    // For `vein dev`, which links by itself: keeps the list of files instead.
+    script("$web/dev/wasm-ld", "while [ $$# -gt 0 ]; do case $$1 in @*) list=$${1#@} ;; -o) shift; out=$$1 ;; esac; shift; done\ncp \"$$list\" \"$$out\"\n")?
+}
+
+fn script(path: str, lines: str) needs { Mac } fails { Stop } {
+    write(path, "#!/bin/sh\n$lines")?
+    let _ = or_stop(run(["chmod", "+x", path.clone()]))?
+}
+
+pub fn sha256(bytes: [u8]) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha256(bytes), 32)
+    hex
+}

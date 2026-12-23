@@ -1,0 +1,126 @@
+/// Apple Health: read, write and follow steps, heart rate, sleep and more.
+///
+/// iOS never says whether reading was allowed. A kind the person kept to themselves just has no values.
+namespace health
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Steps, Distance, Flights, ActiveEnergy, RestingEnergy, ExerciseMinutes
+    HeartRate, RestingHeartRate, HeartRateVariability, BloodOxygen, BreathingRate
+    Weight, Height, BodyFat, BodyTemperature, BloodGlucose, Water, Caffeine, Calories
+    // What food holds, as Health lists it.
+    Protein, Carbs, Fat, Fiber, Sugar, SaturatedFat, MonounsaturatedFat, PolyunsaturatedFat
+    Cholesterol, Sodium, Potassium, Calcium, Iron, Magnesium, Phosphorus, Zinc
+    Copper, Manganese, Selenium, VitaminA, VitaminC, VitaminD, VitaminE, VitaminK
+    Thiamin, Riboflavin, Niacin, PantothenicAcid, VitaminB6, Folate, VitaminB12
+    CyclingDistance, SwimmingDistance
+}
+
+/// The unit its values are in.
+pub fn Kind.unit(k: Kind) -> str {
+    match k {
+        .Steps => "count", .Flights => "count", .Distance => "m", .CyclingDistance => "m", .SwimmingDistance => "m", .ActiveEnergy => "kcal", .RestingEnergy => "kcal", .Calories => "kcal"
+        .ExerciseMinutes => "min", .HeartRate => "count/min", .RestingHeartRate => "count/min", .BreathingRate => "count/min"
+        .HeartRateVariability => "ms", .BloodOxygen => "%", .BodyFat => "%", .Weight => "kg", .Height => "m"
+        .BodyTemperature => "degC", .BloodGlucose => "mg/dL", .Water => "mL", .Caffeine => "mg"
+        .Protein => "g", .Carbs => "g", .Fat => "g", .Fiber => "g", .Sugar => "g", .SaturatedFat => "g", .MonounsaturatedFat => "g", .PolyunsaturatedFat => "g"
+        .Selenium => "mcg", .VitaminA => "mcg", .VitaminD => "mcg", .VitaminK => "mcg", .Folate => "mcg", .VitaminB12 => "mcg"
+        // The other minerals and vitamins.
+        _ => "mg"
+    }
+}
+priv const KINDS: [Kind; 52] = [
+    .Steps, .Distance, .Flights, .ActiveEnergy, .RestingEnergy, .ExerciseMinutes, .HeartRate, .RestingHeartRate, .HeartRateVariability, .BloodOxygen
+    .BreathingRate, .Weight, .Height, .BodyFat, .BodyTemperature, .BloodGlucose, .Water, .Caffeine, .Calories
+    .Protein, .Carbs, .Fat, .Fiber, .Sugar, .SaturatedFat, .MonounsaturatedFat, .PolyunsaturatedFat
+    .Cholesterol, .Sodium, .Potassium, .Calcium, .Iron, .Magnesium, .Phosphorus, .Zinc
+    .Copper, .Manganese, .Selenium, .VitaminA, .VitaminC, .VitaminD, .VitaminE, .VitaminK
+    .Thiamin, .Riboflavin, .Niacin, .PantothenicAcid, .VitaminB6, .Folate, .VitaminB12, .CyclingDistance
+    .SwimmingDistance
+]
+/// The number both sides know a kind by: its place in the list above, which Health.swift repeats.
+priv fn Kind.number(k: Kind) -> i64 {
+    for i in 0u64..52u64 { if KINDS[i] == k { return i.to_i64() } }
+    0
+}
+priv fn kind_of(n: i64) -> Kind { KINDS[std.num.clamp(n, 0, 51).to_u64()] }
+
+/// `at` is in seconds since 1970.
+@derive(Copy)
+pub struct Value { pub at: f64, pub value: f64 }
+/// One night's stretch. `stage` is "bed", "awake", "core", "deep", "rem" or "asleep".
+pub struct Sleep { pub from: f64, pub to: f64, pub stage: str }
+
+/// A workout from any app or a watch. `sport` is "running", "strength", "cycling" and so on, or "other".
+pub struct Workout { pub id: str, pub sport: str, pub from: f64, pub to: f64, pub kcal: f64, pub meters: f64, pub app: str }
+
+pub enum Event {
+    /// Whether this device has Health at all.
+    Here(bool)
+    /// The question was asked and answered. It does not say how.
+    Asked
+    /// A total since midnight, or an average for kinds that do not add up.
+    Today { kind: Kind, value: f64 }
+    /// One value for each day, oldest first.
+    Daily { kind: Kind, days: Vec<Value> }
+    Latest { kind: Kind, value: Option<Value> }
+    Slept(Vec<Sleep>)
+    Trained(Vec<Workout>)
+    /// New values came in for a kind you watch.
+    Changed(Kind)
+    Saved(Kind)
+    Failed(native.Error)
+}
+
+/// Whether there is a Health to ask: an iPhone has one, a browser and a Mac do not.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "health.here", native.Args.new()) }
+/// Asks to read some kinds and write others, and to read sleep and workouts. Ask only for what the screen in front needs.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>, read: [Kind], write: [Kind], sleep: bool, workouts: bool = false) -> u64 {
+    let a = native.Args.new().int(read.len().to_i64())
+    for k in read { a = a.int(k.number()) }
+    a = a.int(write.len().to_i64())
+    for k in write { a = a.int(k.number()) }
+    native.call(mut c, "health.ask", a.flag(sleep).flag(workouts))
+}
+pub fn today<Msg>(mut c: ui.Cmds<Msg>, k: Kind) -> u64 { native.call(mut c, "health.today", native.Args.new().int(k.number())) }
+pub fn daily<Msg>(mut c: ui.Cmds<Msg>, k: Kind, days: i64) -> u64 { native.call(mut c, "health.daily", native.Args.new().int(k.number()).int(days)) }
+pub fn latest<Msg>(mut c: ui.Cmds<Msg>, k: Kind) -> u64 { native.call(mut c, "health.latest", native.Args.new().int(k.number())) }
+/// Sleep over the last `days` days.
+pub fn sleep<Msg>(mut c: ui.Cmds<Msg>, days: i64) -> u64 { native.call(mut c, "health.sleep", native.Args.new().int(days)) }
+/// Workouts of the last `days` days, newest first.
+pub fn workouts<Msg>(mut c: ui.Cmds<Msg>, days: i64) -> u64 { native.call(mut c, "health.workouts", native.Args.new().int(days)) }
+/// Saves a value measured now.
+pub fn save<Msg>(mut c: ui.Cmds<Msg>, k: Kind, value: f64) -> u64 { native.call(mut c, "health.save", native.Args.new().int(k.number()).num(value)) }
+/// Sends `Changed` when Health gets new values, until `native.stop`.
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>, k: Kind) -> u64 { native.call(mut c, "health.watch", native.Args.new().int(k.number())) }
+
+priv fn value(mut r: native.Reply) -> Value { Value { at: r.num(), value: r.num() } }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "health" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    if r.event == "asked" { return .Some(.Asked) }
+    if r.event == "here" { return .Some(.Here(r.flag())) }
+    if r.event == "trained" {
+        let all: Vec<Workout> = []
+        for _ in 0..r.count() { all.push(Workout { id: r.text(), sport: r.text(), from: r.num(), to: r.num(), kcal: r.num(), meters: r.num(), app: r.text() }) }
+        return .Some(.Trained(all))
+    }
+    if r.event == "slept" {
+        let all: Vec<Sleep> = []
+        for _ in 0..r.count() { all.push(Sleep { from: r.num(), to: r.num(), stage: r.text() }) }
+        return .Some(.Slept(all))
+    }
+    let kind = kind_of(r.int())
+    .Some(match r.event {
+        "today" => .Today { kind, value: r.num() }
+        "daily" => {
+            let days: Vec<Value> = []
+            for _ in 0..r.count() { days.push(value(mut r)) }
+            .Daily { kind, days }
+        }
+        "latest" => .Latest { kind, value: if r.flag() { .Some(value(mut r)) } else { .None } }
+        "saved" => .Saved(kind)
+        _ => .Changed(kind)
+    })
+}

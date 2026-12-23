@@ -1,0 +1,159 @@
+/// The parts of `sui.list` that the gallery's screens do not show: the smallest list, sticky titles, a group that
+/// takes no rows, an empty list, buttons the app draws itself and looks for one row.
+namespace gallery.list_parts_tests
+
+priv enum Msg { List(sui.ListEvent) }
+
+priv struct App {
+    system: sui.System = sui.System {}
+    /// Which of the lists below it draws.
+    which: u64 = 0
+    fruit: Vec<u64> = [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    chosen: u64 = 0
+    moved: u64 = 0
+    lines: u64 = 40
+    older: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.navigation(mut v, e, "page", sui.Bar { title: "Fruit", large: false }, { _t => .List(.More) }) { mut v =>
+            match s.which {
+                0 => simple(s, mut v, e)
+                1 => groups(mut v, e)
+                3 => chat(s, mut v, e)
+                _ => drawn(s, mut v, e)
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .List(ev) => match ev {
+                .Delete { key, .. } => s.fruit.retain { k => k != key }
+                .Action { id, .. } => s.chosen = id
+                .Move(_) => s.moved += 1
+                .Select { .. } | .Tap { .. } | .More | .Gone { .. } | .Stage { .. } => ()
+            }
+        }
+    }
+}
+
+/// Ten rows with delete.
+priv fn simple(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.list(mut v, e, "fruit", sui.ListSpec { count: s.fruit.len(), delete: true, empty: "No Fruit" }, { i => s.fruit[i] }, { x => .List(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "words", "Fruit ${s.fruit[r.row]}", .Body, .Primary) } }
+    }
+}
+
+priv fn groups(mut v: ui.View<Msg>, e: sui.Env) {
+    let sections: Vec<sui.Section> = [sui.Section { count: 20, title: "Early" }, sui.Section { count: 3, title: "Shut", closed: true }, sui.Section { count: 30, title: "Late" }]
+    sui.list(mut v, e, "groups", sui.ListSpec { sections: move sections, reorder: .Hold }, { i => i }, { x => .List(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "words", "Item ${r.row}", .Body, .Primary) } }
+    }
+}
+
+priv fn chat(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.list(mut v, e, "chat", sui.ListSpec { count: s.lines + s.older, stays_at_end: true }, { i => i + 1000 - s.older }, { x => .List(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "words", "Line ${r.row + 1000 - s.older}", .Body, .Primary) } }
+    }
+}
+
+priv fn drawn(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let spec = sui.ListSpec { count: 3, trailing: [sui.Swipe { words: "Star", id: 7, face: .Own, width: 120.0 }], look: .Some(sui.RowLook { gap: 8.0, inset: 8.0 }) }
+    sui.list_rows(mut v, e, "own", spec, { i => i }, { i => sui.RowSpec { movable: false, look: .Some(sui.RowLook { gap: 8.0, inset: 8.0, bg: .Some(sui.same(0x102030u32)), min_height: .Some(if i == 0 { 90.0 } else { 50.0 }) }) } }, { x => .List(x) }) { mut v, r =>
+        match r.part {
+            .Row => sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "words", "Card ${r.row}", .Body, .Primary) }
+            .Action(_, _, shown) => sui.span(mut v, e, "face", "Stars ${(shown * 100.0).to_u64()}", .Body, .Primary)
+            .Header(_) | .Footer(_) | .Empty => ()
+        }
+    }
+}
+
+/// A phone with the list `which` on screen.
+priv fn start(which: u64) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, which }
+    p.show(mut app)
+    (p, app)
+}
+
+/// Where the middle of the thing with these words is, down the screen, or far above it.
+priv fn y_of(p: testing.Phone<Msg>, words: str) -> f32 {
+    if p.find(words) is .Some(f) { f.rect.y + f.rect.h / 2.0 } else { -1000.0 }
+}
+
+priv fn hold_and_move(mut p: testing.Phone<Msg>, mut app: App, y: f32, to: f32) {
+    p.finger_down(mut app, 200.0, y)
+    p.rest(mut app, 0.6)
+    p.move_to(mut app, 200.0, to, 0.25)
+    p.lift(mut app)
+}
+
+test "a list of ten rows deletes by swiping, and says when it is empty" {
+    let (p, app) = start(0)
+    assert p.check(y_of(p, "Fruit 9") > y_of(p, "Fruit 0"), "ten rows from the top")
+    for i in 0..10u64 { assert p.swipe_across(mut app, "Fruit $i", .Left) }
+    assert app.fruit.len() == 0 && p.sees("No Fruit")
+}
+
+test "a section's title stays at the top while its rows go by, and the next one pushes it away" {
+    let (p, app) = start(1)
+    let first = y_of(p, "Early")
+    p.scroll(mut app, 400.0)
+    let stuck = y_of(p, "Early")
+    assert p.check(stuck > 0.0 && stuck < first + 1.0 && y_of(p, "Item 0") < 0.0, "the title stays")
+    p.scroll(mut app, 100.0)
+    assert p.check(std.f32.abs(y_of(p, "Early") - stuck) < 1.0, "in the same place")
+    p.scroll(mut app, 900.0)
+    assert p.gone("Early") && p.check(std.f32.abs(y_of(p, "Late") - stuck) < 2.0, "the next one took its place")
+}
+
+test "a group that is closed takes no row from another" {
+    let (p, app) = start(1)
+    p.scroll(mut app, 700.0)
+    let from = y_of(p, "Item 19")
+    assert p.check(from > 100.0, "the last row of the first group is on screen")
+    hold_and_move(mut p, mut app, from, y_of(p, "Item 21"))
+    assert p.equals(app.moved, 0u64, "moves into the closed group")
+    hold_and_move(mut p, mut app, from, y_of(p, "Item 16"))
+    assert p.equals(app.moved, 1u64, "moves within the group")
+}
+
+test "a button can be drawn by the app, and one row can look unlike the others" {
+    let (p, app) = start(2)
+    // The first card is taller, and cards stand apart.
+    let first = y_of(p, "Card 1") - y_of(p, "Card 0")
+    let second = y_of(p, "Card 2") - y_of(p, "Card 1")
+    assert p.check(first > second + 15.0 && second > 57.0, "heights ${first.to_i64()} and ${second.to_i64()}")
+    assert p.swipe(mut app, "Card 1", .Left, 130.0)
+    assert p.tap(mut app, "Star")
+    assert app.chosen == 7
+}
+
+test "a chat opens at its newest line and stays there, unless the person has scrolled up" {
+    let (p, app) = start(3)
+    assert p.check(y_of(p, "Line 1039") > 600.0 && p.find("Line 1000") is .None, "it opens at the end")
+    let at = y_of(p, "Line 1039")
+    app.lines += 1
+    p.show(mut app)
+    assert p.check(std.f32.abs(y_of(p, "Line 1040") - at) < 2.0 && y_of(p, "Line 1039") < at - 20.0, "the new line took its place")
+    p.scroll(mut app, -300.0)
+    let held = y_of(p, "Line 1034")
+    app.lines += 3
+    p.show(mut app)
+    assert p.check(std.f32.abs(y_of(p, "Line 1034") - held) < 1.0 && y_of(p, "Line 1043") > 874.0, "someone reading further up is left there")
+    p.scroll(mut app, 2000.0)
+    app.lines += 1
+    p.show(mut app)
+    assert p.check(std.f32.abs(y_of(p, "Line 1044") - at) < 2.0, "back at the end, it follows again")
+}
+
+test "older rows added above leave the view where it is" {
+    let (p, app) = start(3)
+    p.scroll(mut app, -600.0)
+    let at = y_of(p, "Line 1020")
+    app.older = 5
+    p.show(mut app)
+    assert p.equals((y_of(p, "Line 1020") - at).to_i64(), 0i64, "points moved")
+}

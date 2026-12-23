@@ -1,0 +1,217 @@
+/// How components move. Everything here runs on springs that can be caught and turned around at any moment, is asked
+/// for again in every frame, and goes straight to its end when the phone has Reduce Motion on.
+namespace sui
+
+/// A number on its way to `target`. It begins at `start` when the component appears, where `v.spring` would begin at
+/// the end.
+pub fn glide<Msg>(mut v: ui.View<Msg>, name: str, start: f32, target: f32, token: ui.motion.Token) -> f32 {
+    let s = v.slide(name, start)
+    if !s.held { v.slide_to(s, target, token) }
+    s.x
+}
+
+/// How far the control `id` is pressed, from 0 to 1, in every theme. `also` counts as pressed too: a finger that
+/// drags the control is no longer a press.
+fn Env.touch<Msg>(e: Env, mut v: ui.View<Msg>, id: ui.Id, also: bool) -> f32 { v.spring("touch.${id.bits}", if also || e.held == id { 1.0 } else { 0.0 }, e.theme.motion.touch) }
+
+/// From `a` to `b`, see-through ones too.
+priv fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color { ui.Color.mix_srgb(a, b, t) }
+
+/// The nearest whole place to `x` out of 0 to `last`.
+priv fn place(x: f32, last: f32) -> f32 { std.f32.floor(std.num.max<f32>(0.0, std.num.min<f32>(x, last)) + 0.5) }
+
+/// Past what there is to see, a finger moves things only a little: `give` of its move.
+priv fn rubber_by(x: f32, low: f32, high: f32, give: f32) -> f32 {
+    if x < low { low - (low - x) * give } else if x > high { high + (x - high) * give } else { x }
+}
+
+/// The plate behind the chosen one of several places side by side.
+@derive(Copy)
+priv struct Plate {
+    /// Where it is, in places. `rush` is how many points longer its speed makes it.
+    at: f32
+    rush: f32
+    /// How far it has lifted off as a lens, from 0 to 1.
+    lift: f32
+    /// The place to show as chosen, which is the one under the finger during a drag.
+    lit: u64
+    /// A finger is on it, or on one of the places.
+    down: bool
+    /// Where a finger just let it go.
+    picked: Option<u64>
+}
+
+/// The plate follows a finger that slides over the innermost open container, which holds the `count` places and
+/// nothing else, and settles on the nearest one. `pressed` is whether a finger is on any of them.
+priv fn plate<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, chosen: u64, pressed: bool) -> Plate {
+    let at = v.slide("plate", chosen.to_f32())
+    let finger = v.slide("finger", 0.0)
+    // How far the plate still is from the finger. Only this is a spring, so a plate that has caught up stays put
+    // under the finger, however fast it goes.
+    let grip = v.slide("grip", 0.0)
+    let last = if count > 0 { (count - 1).to_f32() } else { 0.0 }
+    let held = finger.held
+    let x = if held { std.num.max<f32>(-0.08, std.num.min<f32>(finger.x + grip.x, last + 0.08)) } else { at.x }
+    let speed = if held { finger.v + grip.v } else { at.v }
+    let picked: Option<u64> = .None
+    if !e.is_disabled() && v.pan(.Sideways) is .Some(ev) {
+        let raw = (ev.x - ev.rect.x) / std.num.max<f32>(ev.rect.w, 1.0) * count.to_f32() - 0.5
+        if place(raw, last) != (if held { place(finger.x, last) } else { chosen.to_f32() }) { v.feel(.Tick) }
+        if !held { v.slide_set(grip, x - raw); v.slide_to(grip, 0.0, e.theme.motion.follow) }
+        held = !(ev.kind is .End | .Cancel)
+        if held { v.slide_hold(finger, raw, ev.vx / std.num.max<f32>(ev.rect.w, 1.0) * count.to_f32()) } else {
+            let to = if ev.kind is .End { place(raw, last) } else { chosen.to_f32() }
+            v.slide_set(finger, 0.0)
+            v.slide_hold(at, x, speed)
+            v.slide_to(at, to, e.theme.motion.slide)
+            if ev.kind is .End { picked = .Some(to.to_u64()) }
+        }
+    } else if !held { v.slide_to(at, chosen.to_f32(), e.theme.motion.slide) }
+    let off = std.f32.abs(x - chosen.to_f32())
+    let lift = v.spring("lift", if e.theme.glass.on && (held || pressed || off > 0.05) { 1.0 } else { 0.0 }, e.theme.motion.slide)
+    // Moving, it is longer and flatter.
+    let rush = v.spring("rush", std.num.min<f32>(std.f32.abs(speed) * 6.0, 13.0), e.theme.motion.snap)
+    Plate { at: x, rush: ui.nonneg_f32(rush), lift, lit: if held { place(x, last).to_u64() } else { chosen }, down: held || pressed, picked }
+}
+
+/// Where the plate is in a container as big as all the places together. What its speed adds to its width it loses in height.
+priv fn lens_at(p: Plate, w: f32, h: f32, grow: f32, swell: ui.Size) -> ui.Rect {
+    let wide = w + p.rush * p.lift + 2.0 * grow + swell.w * p.lift
+    let high = h + swell.h * p.lift - p.rush * 0.5 * p.lift
+    ui.Rect { x: p.at * w + (w - wide) * 0.5, y: (h - high) * 0.5, w: wide, h: high }
+}
+
+/// Draws the plate in a container as big as all the places together, `w` by `h` for one. Call it before the labels
+/// with `over: false`, and after them with `over: true`: it lies under them at rest and bends them as a lens. It is
+/// `grow` points wider than a place at either side, and `swell` larger than that as a lens.
+priv fn draw_plate<Msg>(mut v: ui.View<Msg>, e: Env, p: Plate, w: f32, h: f32, grow: f32, swell: ui.Size, r: f32, rest: ui.Style, over: bool, painter: u32, part: PartKind) {
+    // A part of your own has no lens: it stays where the plate is, and gets `lift` to do as it likes with.
+    if painter != 0u32 {
+        if over { return }
+        let at = lens_at(p, w, h, grow, ui.Size { w: 0.0, h: 0.0 })
+        v.row("under", ui.Box { h: .Fixed(at.h) }) { mut v =>
+            v.shift(at.x, at.y)
+            let base = ui.Style { corners: e.corners(r), radius: r, transition: .Snap, ..rest }
+            piece(mut v, e, "plate", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h) }, painter, part, base, Doing { on: 1.0, lift: ui.clamp01(p.lift), index: p.lit, press: if p.down { 1.0 } else { 0.0 } })
+        }
+        v.decorative()
+        return
+    }
+    if if over { !(p.lift > 0.01) } else { p.lift > 0.99 } { return }
+    let at = if over { lens_at(p, w, h, grow, swell) } else { lens_at(p, w, h, grow, ui.Size { w: 0.0, h: 0.0 }) }
+    v.row(if over { "above" } else { "under" }, ui.Box { h: .Fixed(at.h) }) { mut v =>
+        v.shift(at.x, at.y)
+        let st = v.style(if over { ui.Style { opacity: ui.clamp01(p.lift * 2.0), transition: .Snap, bg: .Some(ui.Color.clear()), ..e.pane(.Lens, r, 0.0) } } else { ui.Style { corners: e.corners(r), radius: r, opacity: ui.clamp01(1.0 - p.lift), transition: .Snap, ..rest } })
+        v.rect("plate", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: st })
+    }
+    v.decorative()
+}
+
+/// An SF Symbol that pops up when `on` turns true, and shrinks away.
+priv fn pop_symbol<Msg>(mut v: ui.View<Msg>, e: Env, key: str, on: bool, symbol: str, box_pt: f32, pt: f32, weight: u8, color: ui.Color) {
+    let p = v.spring("${key}.on", if on { 1.0 } else { 0.0 }, e.theme.motion.mark)
+    v.stack(key, ui.Box.fixed(box_pt, box_pt)) { mut v =>
+        v.decorative()
+        if !(p > 0.01) { return }
+        v.zoom(0.3 + 0.7 * p)
+        v.system_symbol("icon", symbol, box_pt, pt, weight, .Color { color: color.with_alpha(color.a * ui.clamp01(p * 1.6)) })
+    }
+}
+
+/// The one of `count` equal places side by side in the innermost open container that a finger just slid onto, when it is
+/// not the `chosen` one.
+priv fn slid_over<Msg>(mut v: ui.View<Msg>, count: u64, chosen: u64) -> Option<u64> {
+    let Option.Some(ev) = v.pan(.Sideways) else { return .None }
+    if ev.kind is .Cancel || count == 0 { return .None }
+    let i = std.num.min<f32>(ui.nonneg_f32((ev.x - ev.rect.x) / std.num.max<f32>(ev.rect.w, 1.0) * count.to_f32()), (count - 1).to_f32()).to_u64()
+    if i == chosen { return .None }
+    v.feel(.Tick)
+    .Some(i)
+}
+
+/// How much of a panel there is: 0 is none, 1 is all, and a little more while it bounces. Call it in every draw.
+priv fn presence<Msg>(mut v: ui.View<Msg>, key: str, open: bool, how: ui.motion.Token) -> f32 {
+    let s = if open { how.enter } else { how.exit }
+    glide(mut v, "${key}.in", 0.0, if open { 1.0 } else { 0.0 }, ui.motion.Token { enter: s, exit: s })
+}
+
+/// `from`, or the last one there was, so that a panel can go back to where it came from.
+priv fn kept<Msg>(mut v: ui.View<Msg>, key: str, from: Option<ui.Rect>) -> ui.Rect {
+    let r = from ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let now = [r.x, r.y, r.w, r.h]
+    for i in 0..4u64 {
+        let s = v.slide("${key}.from.${i}", now[i])
+        if from is .Some(_) { v.slide_set(s, now[i]) } else { now[i] = s.x }
+    }
+    ui.Rect { x: now[0], y: now[1], w: now[2], h: now[3] }
+}
+
+/// Takes the innermost open container out of a control at `near`: it lies at `left`, `top` and is `w` by `h`.
+priv fn grow_from<Msg>(mut v: ui.View<Msg>, p: f32, near: ui.Rect, left: f32, top: f32, w: f32, h: f32) {
+    let x = ui.clamp01((near.x + near.w * 0.5 - left) / std.num.max<f32>(w, 1.0))
+    v.zoom(p, x, ui.clamp01((near.y + near.h * 0.5 - top) / std.num.max<f32>(h, 1.0)))
+}
+
+/// Takes the innermost open container, `h` high, out of the point of its `tail`.
+priv fn grow_from_tail<Msg>(mut v: ui.View<Msg>, p: f32, tail: f32, h: f32) {
+    let out = TAIL / std.num.max<f32>(h, 1.0)
+    v.zoom(p, if tail == 0.0 { 0.5 } else { std.f32.abs(tail) }, if tail > 0.0 { 1.0 + out } else if tail < 0.0 { 0.0 - out } else { 0.5 })
+}
+
+/// A drop of glass on its way from a control to a panel: a round one in the middle of the control's words, which is
+/// still round when it is nearly as large as the panel.
+priv fn droplet(e: Env, p: f32, near: ui.Rect, all: ui.Rect) -> (ui.Rect, f32) {
+    let row = near.w > all.w
+    let x = if row { near.x + e.theme.space.inset + 42.0 } else { near.x + near.w * 0.5 }
+    let from = ui.Rect { x: x - 15.0, y: near.y + near.h * 0.5 - 13.0, w: 30.0, h: 26.0 }
+    let at = ui.Rect { x: from.x + (all.x - from.x) * p, y: from.y + (all.y - from.y) * p, w: std.num.max<f32>(from.w + (all.w - from.w) * p, 8.0), h: std.num.max<f32>(from.h + (all.h - from.h) * p, 8.0) }
+    let round = std.num.min<f32>(at.w, at.h) * 0.5
+    let q = ui.clamp01((p - 0.82) / 0.18)
+    let r = std.num.min<f32>(e.theme.shape.panel, round)
+    (at, round + (r - round) * q * q * (3.0 - 2.0 * q))
+}
+
+/// Tells the section around the innermost open container what goes on in it. Say it in every draw while it does.
+priv fn tell<Msg>(mut v: ui.View<Msg>, what: str) {
+    let k = v.open.len()
+    while k > 0 {
+        k -= 1
+        let id = v.decl.id[v.open[k].to_u64()]
+        for at in v.springs.slides { if at.id == id.child(what) { v.slide_set(ui.Slide { id: id.child(what), x: 0.0, v: 0.0, to: 0.0, held: false }, 1.0); return } }
+    }
+}
+/// Something changes height by itself, so the section need not make that smooth.
+priv const FLOW: str = "sui.flow"
+/// A row is lifted off, and must not be cut off at the edges of the section.
+priv const LIFTED: str = "sui.lifted"
+
+/// Whether something in the innermost open container told so in the last draw.
+priv fn told<Msg>(mut v: ui.View<Msg>, what: str) -> bool {
+    let s = v.slide(what, 0.0)
+    if s.x > 0.5 { v.slide_set(s, 0.0); return true }
+    false
+}
+
+/// Content in a box that may be less high than it: `h` points, or all of it for `.None`. `size_of` tells how high it is.
+@inline
+priv fn cut_off<Msg>(mut v: ui.View<Msg>, key: str, h: Option<f32>, style: ui.StyleId, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: if h is .Some(x) { .Fixed(ui.nonneg_f32(x)) } else { .Hug }, style }) { mut v =>
+        // Room to spread out in, or the contents would be squeezed.
+        v.col("hall", ui.Box { h: if h is .Some(_) { .Fixed(20_000.0) } else { .Hug } }) { mut v => v.col("all", ui.Box {}) { mut v => body(mut v) } }
+    }
+}
+
+/// The full height of what the `cut_off` called `key` holds, or less than 0 before it was laid out.
+priv fn height_in<Msg>(mut v: ui.View<Msg>, key: str) -> f32 { let id = v.scope_id().child(key).child("hall").child("all"); v.room_at(id, ui.Size { w: 0.0, h: -1.0 }).h }
+
+/// The height a section shows while a row comes or goes, or `.None` for all of it.
+priv fn settling<Msg>(mut v: ui.View<Msg>, key: str) -> Option<f32> {
+    let all = height_in(mut v, key)
+    let tall = v.slide("tall", all)
+    let flow = told(mut v, FLOW)
+    if all < 0.0 { return .None }
+    if tall.x < 0.0 || flow { v.slide_set(tall, all); return .None }
+    v.slide_to(tall, all, ui.motion.REFLOW)
+    let now = v.slide_now(tall).x
+    if std.f32.abs(now - all) > 0.3 { .Some(now) } else { .None }
+}

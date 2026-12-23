@@ -1,0 +1,44 @@
+/// Web pages over the app, and signing in on the web. `page` puts one inside a screen.
+namespace web
+
+pub enum Event {
+    /// The person closed the page.
+    Closed
+    /// The sign-in page sent them back to this link.
+    Back(str)
+    Failed(native.Error)
+}
+
+/// Opens a page in Safari's sheet.
+pub fn open<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64 { native.call(mut c, "web.open", native.Args.new().text(url)) }
+/// Opens a sign-in page and waits for it to return to `scheme://…`. Shares cookies with Safari unless `private`.
+pub fn sign_in<Msg>(mut c: ui.Cmds<Msg>, url: str, scheme: str, private: bool) -> u64 {
+    native.call(mut c, "web.sign_in", native.Args.new().text(url).text(scheme).flag(private))
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "web" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    if r.event == "back" { .Some(.Back(r.text())) } else { .Some(.Closed) }
+}
+
+pub enum PageEvent {
+    /// The page loaded: its address and title.
+    Loaded(str, str)
+    Failed(str)
+    /// The page called `window.webkit.messageHandlers.app.postMessage(text)`.
+    Said(str)
+}
+
+/// A web page inside a screen. `source` is an address, or HTML when it starts with "<".
+@inline
+pub fn page<Msg>(mut v: ui.View<Msg>, key: str, source: str, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |PageEvent| -> Option<Msg>) {
+    native.view(mut v, key, "web.page", native.Args.new().text(source), w, h, radius) { mut r => if said(mut r) is .Some(e) { send(e) } else { .None } }
+}
+
+pub fn said(mut r: native.Reply) -> Option<PageEvent> {
+    if r.event == "loaded" { return .Some(.Loaded(r.text(), r.text())) }
+    if r.event == "problem" { return .Some(.Failed(r.text())) }
+    if r.event == "said" { return .Some(.Said(r.text())) }
+    .None
+}

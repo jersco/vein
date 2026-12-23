@@ -1,0 +1,132 @@
+/// DatePicker in its graphical style: a month of days. Swipe to turn the month, or use the arrows.
+namespace sui
+
+/// The month a `date_picker` shows, which need not be the chosen date's.
+@derive(Copy, Eq)
+pub struct Month { pub year: i32, pub month: u8 }
+
+@derive(Copy)
+pub enum DateTap { Pick(std.time.Date), Show(Month) }
+
+pub fn Month.of(d: std.time.Date) -> Month { Month { year: d.year, month: (d.month.to_u64()).to_u8() } }
+pub fn Month.next(m: Month) -> Month { if m.month == 12u8 { Month { year: m.year + 1, month: 1u8 } } else { Month { month: m.month + 1u8, ..m } } }
+pub fn Month.previous(m: Month) -> Month { if m.month == 1u8 { Month { year: m.year - 1, month: 12u8 } } else { Month { month: m.month - 1u8, ..m } } }
+fn Month.first(m: Month) -> i64 { std.time.days_from_civil(std.time.Date { year: m.year, month: std.time.Month(m.month), day: std.time.Day(1u8) }) }
+pub fn Month.days(m: Month) -> u64 { (m.next().first() - m.first()).to_u64() }
+/// Counts months, so that they can lie side by side.
+priv fn Month.index(m: Month) -> f32 { ((m.year - 2000) * 12 + m.month.to_i32() - 1).to_f32() }
+priv fn month_at(i: f32) -> Month {
+    let n = std.f32.floor(i + 0.5).to_i32()
+    let year = if n < 0 { (n - 11) / 12 } else { n / 12 }
+    Month { year: 2000 + year, month: (n - year * 12 + 1).to_u8() }
+}
+priv fn Month.weeks(m: Month) -> f32 { ((m.blanks() + m.days() + 6) / 7).to_f32() }
+/// How many empty cells come before the 1st when weeks start on Sunday.
+pub fn Month.blanks(m: Month) -> u64 { ((m.first() + 4) % 7 + 7).to_u64() % 7 }
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+priv const DAYS: [str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+
+pub fn date_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.time.Date, shown: Month, send: |DateTap| -> Msg) {
+    let e = around.tuned(.Date)
+    let cols: [ui.GridTrack; 7] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    let month = shown.month.to_u64() - 1
+    let row = e
+    cell(mut v, row, key, 0.0, 15.0) { mut v =>
+        v.col("month", ui.Box { gap: 6.0 }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
+                v.spacer("lead", .Fixed(12.0), .Fixed(1.0))
+                span(mut v, e, "title", "${MONTHS[month]} ${shown.year}", .Headline, .Primary)
+                spacer(mut v)
+                arrow(mut v, e, "previous", "Previous month", "chevron.backward", send(.Show(shown.previous())))
+                arrow(mut v, e, "next", "Next month", "chevron.forward", send(.Show(shown.next())))
+            }
+            v.grid("weekdays", ui.Box {}, cols) { mut v =>
+                let st = v.style(ui.Style { font: e.type_at(e.theme.text.footnote, ui.FACE_SEMIBOLD, .Center), color: .Some(e.color(.Tertiary)) })
+                for i in 0..7u64 { v.col_ix(i, ui.Box { h: .Fixed(20.0) }) { mut v => v.text_box("day", DAYS[i], .Fill, .Hug, st) } }
+            }
+            let at = v.slide("month_at", shown.index())
+            // Two months of another height meet in between.
+            let left = month_at(std.f32.floor(at.x))
+            let part = at.x - std.f32.floor(at.x)
+            let tall = 46.0 * (left.weeks() * (1.0 - part) + left.next().weeks() * part)
+            if part > 0.0 { tell(mut v, FLOW) }
+            let clip = v.style(ui.Style { clip_children: part > 0.0, pad: ui.Insets.zero() })
+            v.stack("months", ui.Box { h: .Fixed(tall), style: clip }) { mut v =>
+                let w = v.room(ui.Size { w: v.width() - 64.0, h: tall }).w + 16.0
+                let (at, turned) = month_pan(mut v, e, at, shown, w)
+                if turned is .Some(m) { if m != shown { v.answer(send(.Show(m))) } }
+                let k = std.f32.floor(at.x)
+                while k < at.x + 0.999 {
+                    let off = (k - at.x) * w
+                    let m = month_at(k)
+                    k += 1.0
+                    if std.f32.abs(off) >= w { continue }
+                    v.grid(if m == shown { "days" } else { "days.${m.year}.${m.month}" }, ui.Box {}, cols) { mut v =>
+                        v.shift(off, 0.0)
+                        for i in 0..m.blanks() { v.col_at("blank", i, ui.Box { h: .Fixed(46.0) }) { mut _v => } }
+                        for d in 1..=m.days() {
+                            let on = Month.of(chosen) == m && chosen.day.to_u64() == d
+                            let date = std.time.Date { year: m.year, month: std.time.Month(m.month), day: std.time.Day(d.to_u8()) }
+                            v.stack_ix(d, ui.Box { h: .Fixed(46.0) }) { mut v =>
+                                let p = v.spring("on", if on { 1.0 } else { 0.0 }, e.theme.motion.mark)
+                                let down = e.touch(mut v, v.scope_id().child("center").child("day"), false)
+                                let r = e.theme.shape.control
+                                if p > 0.01 || down > 0.01 {
+                                    let bg = mix(e.of(e.theme.colors.fill).with_alpha(e.of(e.theme.colors.fill).a * down), e.color(.Tint).with_alpha(0.14), p)
+                                    v.row("back", ui.Box { h: .Fixed(46.0), align: .Center, justify: .Center }) { mut v =>
+                                        v.zoom(0.5 + 0.5 * std.num.max<f32>(p, down))
+                                        shape(mut v, "plate", .Fixed(44.0), .Fixed(44.0), bg, e.corners(r), r)
+                                    }
+                                }
+                                v.row("center", ui.Box { h: .Fixed(46.0), align: .Center, justify: .Center }) { mut v =>
+                                    let st = v.style(ui.Style {
+                                        font: e.type_at(e.theme.text.title3, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center), color: .Some(mix(e.color(.Primary), e.color(.Tint), p))
+                                        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: centered(0.0, 44.0, 20.0)
+                                    })
+                                    v.button_box("day", "${d}", .Fixed(44.0), .Fixed(44.0), st, send(.Pick(date)))
+                                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Follows a finger over the months. Returns where they are and the month it turned to.
+priv fn month_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, shown: Month, w: f32) -> (ui.Slide, Option<Month>) {
+    let here = shown.index()
+    let Option.Some(ev) = v.pan(.Sideways) else {
+        if !at.held && at.to != here {
+            // Far away goes as near.
+            if std.f32.abs(at.x - here) > 1.0 { v.slide_set(at, if here > at.x { here - 1.0 } else { here + 1.0 }) }
+            v.slide_to(at, here, e.theme.motion.turn)
+        }
+        return (v.slide_now(at), .None)
+    }
+    let x = std.num.max<f32>(here - 1.0, std.num.min<f32>(at.x - ev.mx / w, here + 1.0))
+    let speed = 0.0 - ev.vx / w
+    v.slide_hold(at, x, speed)
+    if !(ev.kind is .End | .Cancel) { return (v.slide_now(at), .None) }
+    let aim = x + speed * 0.2 - here
+    let to = if ev.kind is .Cancel { shown } else if aim > 0.5 { shown.next() } else if aim < -0.5 { shown.previous() } else { shown }
+    v.slide_to(at, to.index(), e.theme.motion.turn)
+    (v.slide_now(at), .Some(to))
+}
+
+priv fn arrow<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str, move msg: Msg) {
+    v.stack(key, ui.Box.fixed(44.0, 44.0)) { mut v =>
+        let full = e.of(e.theme.colors.fill)
+        let p = e.touch(mut v, v.scope_id().child("action"), false)
+        let bg = full.with_alpha(full.a * p)
+        let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, pad: ui.Insets.zero() })
+        v.button_box("action", words, .Fill, .Fill, st, move msg)
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", symbol, 24.0, 19.0, ui.FACE_SEMIBOLD, .Color { color: e.color(.Tint) })
+        }
+    }
+}

@@ -1,0 +1,156 @@
+/// The examples of docs/lists.md, as they are there, so that they keep compiling.
+namespace gallery.list_doc_tests
+
+pub struct Fruit { pub id: u64, pub name: str }
+pub enum FruitMsg { Fruit(sui.ListEvent) }
+
+pub fn fruit_list(mut v: ui.View<FruitMsg>, e: sui.Env, fruit: [Fruit]) {
+    sui.list(mut v, e, "fruit", sui.ListSpec { count: fruit.len(), delete: true, empty: "No Fruit" }, { i => fruit[i].id }, { x => .Fruit(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "name", fruit[r.row].name, .Body, .Primary) } }
+    }
+}
+
+pub fn fruit_on(mut fruit: Vec<Fruit>, msg: FruitMsg) {
+    match msg {
+        .Fruit(x) => if x is .Delete { key, .. } { fruit.retain { f => f.id != key } }
+    }
+}
+
+pub fn move_row(mut names: Vec<str>, m: ui.ListMove) {
+    let order: Vec<u64> = [i for i in 0..names.len() if i != m.from]
+    let next: Vec<str> = [names[if i == m.to { m.from } else { order[if i > m.to { i - 1 } else { i }] }].clone() for i in 0..names.len()]
+    names = move next
+}
+
+pub struct Task { pub id: u64, pub leaving: bool = false }
+pub enum TaskMsg { Tasks(sui.ListEvent) }
+
+pub fn task_list(mut v: ui.View<TaskMsg>, e: sui.Env, tasks: [Task]) {
+    let spec = sui.ListSpec { count: tasks.len(), delete: true }
+    sui.list_rows(mut v, e, "tasks", spec, { i => tasks[i].id }, { i => sui.RowSpec { leaving: tasks[i].leaving } }, { x => .Tasks(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "name", "Task ${tasks[r.row].id}", .Body, .Primary) } }
+    }
+}
+
+pub fn task_on(mut tasks: Vec<Task>, msg: TaskMsg) {
+    match msg {
+        .Tasks(x) => match x {
+            .Delete { key, .. } => for t in mut tasks { if t.id == key { t.leaving = true } }
+            .Gone { key } => tasks.retain { t => t.id != key }
+            .Action { .. } | .Move(_) | .Select { .. } | .Tap { .. } | .More | .Stage { .. } => ()
+        }
+    }
+}
+
+pub enum MailMsg { Mail(sui.ListEvent) }
+
+pub fn mail_list(mut v: ui.View<MailMsg>, e: sui.Env, subjects: [str]) {
+    let spec = sui.ListSpec {
+        count: subjects.len()
+        leading: [sui.Swipe { words: "Read", symbol: "envelope.open", color: .Some(e.theme.colors.tint), id: 1 }]
+        trailing: [sui.delete_action(), sui.Swipe { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)), id: 2, face: .Over, width: 80.0 }]
+        swipe: sui.SwipeSpec { give: 0.5, far: 0.6 }
+    }
+    sui.list(mut v, e, "mail", spec, { i => i }, { x => .Mail(x) }) { mut v, r =>
+        match r.part {
+            .Row => sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "subject", subjects[r.row], .Body, .Primary) }
+            .Header(_) | .Footer(_) | .Action(_, _, _) | .Empty => ()
+        }
+    }
+}
+
+pub enum BoardMsg { Board(sui.ListEvent) }
+
+pub fn board(mut v: ui.View<BoardMsg>, e: sui.Env) {
+    let groups: Vec<sui.Section> = [sui.Section { count: 3, title: "To do" }, sui.Section { count: 2, title: "Done", footer: "Kept for a week.", closed: true }]
+    sui.list(mut v, e, "board", sui.ListSpec { sections: move groups, reorder: .Handle }, { i => i }, { x => .Board(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "name", "Card ${r.row} in group ${r.section}", .Body, .Primary) } }
+    }
+}
+
+pub fn cards() -> sui.RowLook {
+    sui.RowLook { corner: .Some(16.0), inset: 16.0, gap: 8.0, line: false, lift_scale: 1.06, lift_shadow: 0.3 }
+}
+
+pub fn bouncy() -> sui.ListMotion {
+    sui.ListMotion { make_room: ui.motion.SETTLE, leave: ui.motion.SETTLE }
+}
+
+// Blood only checks what is reached, so every example is used here.
+
+priv struct FruitApp { system: sui.System = sui.System {}, fruit: Vec<Fruit> = [], tasks: Vec<Task> = [] }
+
+impl ui.App<FruitMsg> for FruitApp {
+    fn draw(s: Self, mut v: ui.View<FruitMsg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.navigation(mut v, e, "page", sui.Bar { title: "Docs" }, { _t => .Fruit(.More) }) { mut v => fruit_list(mut v, e, s.fruit) }
+    }
+    fn on(mut s: Self, msg: FruitMsg, mut _cmds: ui.Cmds<FruitMsg>) { fruit_on(mut s.fruit, msg) }
+}
+
+priv struct TaskApp { system: sui.System = sui.System {}, fruit: Vec<Fruit> = [], tasks: Vec<Task> = [] }
+
+impl ui.App<TaskMsg> for TaskApp {
+    fn draw(s: Self, mut v: ui.View<TaskMsg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.navigation(mut v, e, "page", sui.Bar { title: "Docs" }, { _t => .Tasks(.More) }) { mut v => task_list(mut v, e, s.tasks) }
+    }
+    fn on(mut s: Self, msg: TaskMsg, mut _cmds: ui.Cmds<TaskMsg>) { task_on(mut s.tasks, msg) }
+}
+
+priv struct MailApp { system: sui.System = sui.System {}, fruit: Vec<Fruit> = [], tasks: Vec<Task> = [] }
+
+impl ui.App<MailMsg> for MailApp {
+    fn draw(s: Self, mut v: ui.View<MailMsg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.navigation(mut v, e, "page", sui.Bar { title: "Docs" }, { _t => .Mail(.More) }) { mut v => mail_list(mut v, e, ["Hello"]) }
+    }
+    fn on(mut s: Self, msg: MailMsg, mut _cmds: ui.Cmds<MailMsg>) {  }
+}
+
+priv struct BoardApp { system: sui.System = sui.System {}, fruit: Vec<Fruit> = [], tasks: Vec<Task> = [] }
+
+impl ui.App<BoardMsg> for BoardApp {
+    fn draw(s: Self, mut v: ui.View<BoardMsg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.navigation(mut v, e, "page", sui.Bar { title: "Docs" }, { _t => .Board(.More) }) { mut v => board(mut v, e) }
+    }
+    fn on(mut s: Self, msg: BoardMsg, mut _cmds: ui.Cmds<BoardMsg>) {  }
+}
+
+test "list docs: a fruit is deleted by swiping" {
+    let p = testing.phone<FruitMsg>()
+    let app = FruitApp { system: p.system, fruit: [Fruit { id: 1, name: "Apple" }, Fruit { id: 2, name: "Pear" }] }
+    p.show(mut app)
+    assert p.swipe_across(mut app, "Apple", .Left)
+    assert app.fruit.len() == 1 && p.sees("Pear")
+}
+
+test "list docs: a task shrinks away and is then taken out" {
+    let p = testing.phone<TaskMsg>()
+    let app = TaskApp { system: p.system, tasks: [Task { id: 1 }, Task { id: 2 }] }
+    p.show(mut app)
+    assert p.swipe_across(mut app, "Task 1", .Left)
+    p.wait(mut app, 1.0)
+    assert app.tasks.len() == 1
+}
+
+test "list docs: swipe actions and sections show" {
+    let p = testing.phone<MailMsg>()
+    let app = MailApp { system: p.system }
+    p.show(mut app)
+    assert p.sees("Hello")
+    let q = testing.phone<BoardMsg>()
+    let other = BoardApp { system: q.system }
+    q.show(mut other)
+    assert q.sees("Kept for a week.")
+}
+
+test "list docs: moving a row, and the looks" {
+    let names: Vec<str> = ["a", "b", "c", "d"]
+    move_row(mut names, ui.ListMove { key: 0, from: 0, to: 2, from_group: 0, to_group: 0, to_index: 2 })
+    assert names[0] == "b" && names[1] == "c" && names[2] == "a" && names[3] == "d"
+    let look = cards()
+    let motion = bouncy()
+    assert look.gap == 8.0 && motion.make_room == ui.motion.SETTLE
+}

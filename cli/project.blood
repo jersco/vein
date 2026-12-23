@@ -1,0 +1,230 @@
+/// A project: one app in a folder of its own, or this framework's folder with its example apps.
+///
+///     notes/
+///       app.json         name, bundle identifier, permission texts
+///       package.blood    the Blood package and the modules it uses
+///       app.blood        your code
+///       widget/          home screen widgets, if there are any
+///       assets/          files that go into the app
+///       .vein/           the framework, put there by `vein`. Not yours to edit, and not for git
+namespace vein
+
+pub const VERSION: str = "0.1.0"
+/// The compiler that goes with it.
+pub const BLOOD: str = "0.0.19"
+
+pub struct App {
+    /// The Blood package. The commands know the app by it.
+    name: str
+    /// Its folder in the project, "" when that is the project's own.
+    folder: str
+    config: Data
+}
+
+pub struct Pack { name: str, folder: str, deps: Vec<str> }
+pub struct Module { name: str, folder: str, info: Data }
+
+pub struct Project {
+    /// The framework's folder, where this tool lives.
+    home: str
+    root: str
+    /// Where the framework's packages are in the project.
+    pkg: str
+    apps: Vec<App>
+    packs: Vec<Pack>
+}
+
+/// Files the tool writes for Xcode.
+pub const MADE: str = ".vein/made"
+
+/// What people see under the icon.
+pub fn App.title(a: App) -> str { a.config.word("name", a.name) }
+pub fn App.bundle(a: App) -> str { a.config.word("bundle", "") }
+/// A file in the app's folder, from the project's.
+pub fn App.path(a: App, file: str) -> str { join(a.folder, file) }
+
+/// The name of the Xcode target.
+pub fn App.target(a: App) -> str {
+    if a.config.at("target") is .Text(t) { return t.clone() }
+    word_of(a.title())
+}
+
+/// Only letters, digits and _.
+fn word_of(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c > 127 || c == 95 || std.text.is_ascii_alnum(c.to_u8()) { out.push_scalar(c) } }
+    out
+}
+
+pub fn Project.path(p: Project, file: str) -> str { join(p.root, file) }
+pub fn Project.blood(p: Project) -> str { compiler(p.home) }
+pub fn compiler(home: str) -> str { "$home/.toolchain/blood-$BLOOD/blood" }
+pub fn Project.own(p: Project) -> bool { p.home == p.root }
+/// What people get, and what is only used on the way there. Blood reads the first folder with a standalone app's code,
+/// and would stop at the links Xcode makes.
+pub fn Project.build(p: Project, file: str) -> str { join(p.path("build"), file) }
+pub fn Project.work(p: Project, file: str) -> str { join(p.path(".vein"), file) }
+
+/// Paths in messages read better without the way to the project.
+pub fn Project.short(p: Project, words: str) -> str { words.replace("${p.root}/", "") }
+
+pub fn home() -> str needs { std.sys.Env } fails { Stop } {
+    std.sys.Env.var("VEIN_HOME") ?? fail Stop { words: "Start this with the `vein` script in the framework's folder." }
+}
+
+pub fn here() -> str needs { std.sys.Fs } { std.sys.Fs.resolve(".") ?? "." }
+
+/// The project around the folder the person is in.
+pub fn open_project() -> Project needs { Mac } fails { Stop } {
+    let at = here()
+    let root: Option<str> = .None
+    let near: Option<str> = .None
+    while at != "" && at != "." {
+        if exists("$at/workspace.blood") { root = .Some(at.clone()); break }
+        if near is .None && exists("$at/app.json") { near = .Some(at.clone()) }
+        at = folder_of(at)
+    }
+    let found = if root is .Some(r) { r.clone() } else if near is .Some(n) { n.clone() } else {
+        fail Stop { words: "There is no app here. Make one with: vein new notes" }
+    }
+    open_at(found)?
+}
+
+pub fn open_at(root: str) -> Project needs { Mac } fails { Stop } {
+    let home = home()?
+    let own = home == root
+    let p = Project { home, root: root.clone(), pkg: if own { "pkg" } else { ".vein/pkg" }, apps: [], packs: [] }
+    if !own { p.bring()? }
+    p.look()?
+    if p.apps.len() == 0 { fail Stop { words: "There is no app.json in ${p.root}." } }
+    p
+}
+
+/// Reads which apps and packages there are.
+pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
+    p.apps = []
+    p.packs = []
+    let files = walk(p.root).filter { f => name_of(f) == "package.blood" && !f.starts_with("build/") && f != "cli/package.blood" }
+    if !p.own() { for f in walk(p.path(p.pkg)) { if name_of(f) == "package.blood" { files.push(join(p.pkg, f)) } } }
+    for f in files {
+        let pack = read_pack(read_text(p.path(f))?, folder_of(f))
+        let folder = if pack.folder == "." { "" } else { pack.folder.clone() }
+        if exists(p.path(join(folder, "app.json"))) {
+            let file = join(folder, "app.json")
+            p.apps.push(App { name: pack.name.clone(), folder: folder.clone(), config: parse(read_text(p.path(file))?, file)? })
+        }
+        p.packs.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone() })
+    }
+    // Blood has to be told which folders are packages.
+    let members: Vec<str> = []
+    for k in p.packs { if !k.folder.starts_with(p.pkg) { members.push(if k.folder == "" { "." } else { k.folder.clone() }) } }
+    members.push("${p.pkg}/**")
+    if p.apps.len() > 0 { members.push("$BRIDGES/**") }
+    write(p.path("workspace.blood"), "Workspace { members: [${std.text.join(members.map { m => "\"$m\"" }, ", ")}] }\n")?
+    // Those of apps and widgets that are gone would not compile.
+    for f in list(p.path(BRIDGES)) { if p.pack(f.name) is .None { remove(p.path("$BRIDGES/${f.name}")) } }
+    for a in p.apps { p.bridge(a)? }
+}
+
+/// The name and the packages it uses, from the text of a package.blood.
+pub fn read_pack(blood: str, folder: str) -> Pack {
+    let text = uncommented(blood)
+    let name = (next_quoted(text, "name:", 0) ?? ("", 0)).0
+    let deps: Vec<str> = []
+    let at = text.find("Dep {") ?? text.len()
+    while at < text.len() {
+        let .Some(found) = next_quoted(text, "name:", at) else { break }
+        deps.push(found.0.clone())
+        at = text.find_from("Dep {", found.1) ?? text.len()
+    }
+    Pack { name, folder: folder.clone(), deps }
+}
+
+pub fn uncommented(blood: str) -> str {
+    let out = ""
+    for l in blood.lines() { out.push(before(l, "//")); out.push("\n") }
+    out
+}
+
+/// What comes before `mark`, or all of it.
+pub fn before(s: str, mark: str) -> str { try { s.split_once(mark)?.before } catch { NotFound {} => s.clone() } }
+
+/// The text in quotes after `mark`, and where it ends.
+pub fn next_quoted(text: str, mark: str, from: u64) -> Option<(str, u64)> {
+    try {
+        let at = text.find_from(mark, from)? + mark.len()
+        let open = text.find_from("\"", at)? + 1
+        let close = text.find_from("\"", open)?
+        .Some((text[open..close].clone(), close + 1))
+    } catch { NotFound {} => .None }
+}
+
+pub fn Project.pack(p: Project, name: str) -> Option<Pack> {
+    for k in p.packs { if k.name == name { return .Some(k.clone()) } }
+    .None
+}
+
+/// Every package `name` uses, directly or through others, itself included.
+pub fn Project.used(p: Project, name: str) -> Vec<Pack> {
+    let seen: Vec<Pack> = []
+    let todo: Vec<str> = [name.clone()]
+    while todo.len() > 0 {
+        let next = todo.pop() ?? ""
+        if seen.any({ k => k.name == next }) { continue }
+        if p.pack(next) is .Some(k) {
+            for d in k.deps { todo.push(d.clone()) }
+            seen.push(k.clone())
+        }
+    }
+    seen.sort_by { a, b => a.name.cmp(b.name) }
+    seen
+}
+
+/// The packages among them that bring code for the phone or the browser.
+pub fn Project.modules(p: Project, name: str) -> Vec<Module> needs { std.sys.Fs } fails { Stop } {
+    let found: Vec<Module> = []
+    for k in p.used(name) {
+        let file = join(k.folder, "module.json")
+        if exists(p.path(file)) { found.push(Module { name: k.name.clone(), folder: k.folder.clone(), info: parse(read_text(p.path(file))?, file)? }) }
+    }
+    found
+}
+
+/// The app someone means: the one they name, the one whose folder they are in, or the only one.
+pub fn Project.app(p: Project, name: str) -> App needs { std.sys.Fs } fails { Stop } {
+    for a in p.apps { if a.name == name { return a.clone() } }
+    let names = std.text.join(p.apps.map { a => a.name.clone() }, ", ")
+    if name != "" { fail Stop { words: "There is no app \"$name\" here. There is: $names" } }
+    let at = here()
+    for a in p.apps { if a.folder != "" && "$at/".starts_with("${p.path(a.folder)}/") { return a.clone() } }
+    if p.apps.len() == 1 { return p.apps[0].clone() }
+    fail Stop { words: "Which app? There is: $names" }
+}
+
+/// Puts this version of the framework into the project. The Mac copies files without using more room on the disk.
+pub fn Project.bring(p: Project) needs { Mac } fails { Stop } {
+    let mark = p.path(".vein/version")
+    let now = "$VERSION ${newest(join(p.home, "pkg"))}"
+    let had = if exists(mark) { read_text(mark)? } else { "" }
+    if had == now { return }
+    make_dir(p.path(".vein"))?
+    let next = p.path(".vein/pkg.new")
+    remove(next)
+    or_stop(run(["cp", if std.os.target() is .MacOs { "-Rc" } else { "-R" }, join(p.home, "pkg"), next.clone()]))?
+    remove(p.path(p.pkg))
+    or_stop(run(["mv", next, p.path(p.pkg)]))?
+    // Blood reads its packages from here, and git should not.
+    write(p.path(".vein/.gitignore"), "*\n")?
+    write(mark, now)?
+    if had != "" { say(dim("Brought the framework in .vein up to date.")) }
+}
+
+/// When a file in `folder` last changed.
+fn newest(folder: str) -> i64 needs { std.sys.Fs } {
+    let last: i64 = 0
+    for f in walk(folder) {
+        let at = try { std.sys.Fs.stat("$folder/$f")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        if at > last { last = at }
+    }
+    last
+}

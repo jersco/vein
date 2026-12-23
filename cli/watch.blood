@@ -1,0 +1,147 @@
+/// Waits for what `vein dev` reacts to: a file that changed, a key, or something on a connection.
+namespace vein
+
+/// Whether this is a Mac. The other place `vein` runs is Linux, for Android and web apps.
+@inline
+pub fn on_mac() -> bool { std.os.target() is .MacOs }
+
+/// What `vein dev` may touch besides files and programs.
+pub bundle Wires = { std.os.Libc, std.os.KqueueSys, std.sys.Net, std.sys.Poll, std.sys.Random }
+
+pub const FILES: u64 = 1
+pub const KEYS: u64 = 2
+pub const APP: u64 = 3
+pub const DOOR: u64 = 4
+
+/// A file being watched, and when it last changed. 0 for a folder.
+struct Seen { fd: i32, at: i64 }
+
+pub struct Watch {
+    /// The endings that count.
+    kinds: Vec<str>
+    tops: Vec<str>
+    /// The system tells this queue about files. The poller waits for it and for everything else.
+    queue: i32
+    poll: std.sys.Poller
+    seen: Map<str, Seen>
+    ready: Vec<std.sys.PollEvent> = []
+}
+
+pub fn native_kinds() -> Vec<str> { [".blood", ".swift", ".kt", ".cpp", ".m", ".h", ".c", ".inc", ".json", ".png", ".jpg", ".svg", ".ttf", ".otf"] }
+pub fn page_kinds() -> Vec<str> { [".blood", ".js", ".html", ".json", ".png", ".jpg", ".svg", ".ttf", ".otf", ".woff2"] }
+
+pub fn Project.watch(p: Project, kinds: Vec<str>) -> Watch needs { Mac, Wires } fails { Stop } {
+    let tops: Vec<str> = [p.path(p.pkg)]
+    for k in p.packs { if !k.folder.starts_with(p.pkg) { tops.push(p.path(k.folder)) } }
+    let none = Stop { words: "This Mac would not say when files change." }
+    try {
+        let poll = std.sys.Poll.open()?
+        // Linux has no such queue. There, `wait` looks at the files a few times a second.
+        let queue: i32 = -1
+        if std.os.target() is .MacOs {
+            queue = std.os.KqueueSys.kqueue()?
+            std.sys.Poll.register(mut poll, queue, std.sys.Token { raw: FILES }, std.sys.Interest.of(.Readable))?
+        }
+        let w = Watch { kinds: kinds.clone(), tops, queue, poll, seen: Map.new() }
+        let _ = w.look()
+        w
+    } catch { std.os.Errno { .. } => fail none, std.sys.IoError { .. } => fail Stop { words: "This Mac would not say when files change." } }
+}
+
+pub fn Watch.add(mut w: Watch, fd: i32, token: u64) needs { std.sys.Poll } {
+    std.sys.Poll.register(mut w.poll, fd, std.sys.Token { raw: token }, std.sys.Interest.of(.Readable)) ?? ()
+}
+
+pub fn Watch.drop(mut w: Watch, fd: i32) needs { std.sys.Poll } { std.sys.Poll.deregister(mut w.poll, fd) ?? () }
+
+fn Watch.counts(w: Watch, name: str) -> bool {
+    let kind = kind_of(name)
+    has(w.kinds, kind) && !name.ends_with("_tests.blood") && name != "workspace.blood" && (kind != ".json" || name == "module.json" || name == "app.json")
+}
+
+/// The files that changed since the last look.
+fn Watch.look(mut w: Watch) -> Vec<str> needs { Mac, Wires } {
+    let now: Map<str, i64> = Map.new()
+    let todo = w.tops.clone()
+    while todo.len() > 0 {
+        let top = todo.pop() ?? ""
+        if now.contains(top) { continue }
+        now.insert(top.clone(), 0)
+        for f in list(top) {
+            if f.name.starts_with(".") || f.name == "build" || f.name.ends_with(".xcodeproj") { continue }
+            let path = "$top/${f.name}"
+            if f.kind is .Dir { todo.push(path); continue }
+            if !w.counts(f.name) { continue }
+            try { now.insert(path, std.sys.Fs.stat("$top/${f.name}")?.modified.ns) } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    let changed: Vec<str> = []
+    for path in w.seen.keys() {
+        if now.contains(path) { continue }
+        let .Some(s) = w.seen.remove(path) else { continue }
+        shut(s.fd)
+        if s.at != 0 { changed.push(path.clone()) }
+    }
+    for path in now.keys() {
+        let at = now.lookup(path) ?? 0
+        if w.seen.get_view(path) is .Some(s) {
+            if s.at == at { continue }
+            // A save often replaces the file, so the one being watched may be gone.
+            shut(s.fd)
+        }
+        if at != 0 { changed.push(path.clone()) }
+        w.seen.insert(path.clone(), Seen { fd: listen_to(w.queue, path), at })
+    }
+    changed
+}
+
+/// Asks to be told when a file or folder changes.
+fn listen_to(queue: i32, path: str) -> i32 needs { Wires } {
+    if !(std.os.target() is .MacOs) { return -1 }
+    try {
+        // Only for events: it does not keep a disk from being ejected.
+        let fd = std.os.into_raw(std.os.open(path, 0x8000, 0)?)
+        let ask = std.os.Kevent64.change(fd.to_u64(), -4, std.os.EV_ADD | std.os.EV_CLEAR, 0)
+        // Deleted, written, longer, or renamed.
+        ask.fflags = 1 | 2 | 4 | 32
+        let none = std.os.Kevent64.zero()
+        let _ = std.os.KqueueSys.kevent64_one(queue, ask, 1, mut none, 0, 0, .None)?
+        fd
+    } catch { std.os.Errno { .. } => -1 }
+}
+
+pub fn shut(fd: i32) needs { std.os.Libc } { if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) } }
+
+/// Whether the system said something about files. Takes all it has to say.
+fn Watch.told(w: Watch, ms: i64) -> bool needs { Wires } {
+    if !(std.os.target() is .MacOs) { return false }
+    let many = std.os.KeventBatch64 { items: [std.os.Kevent64.zero(); 64] }
+    let n = std.os.KqueueSys.kevent64_64(w.queue, .None, 0, mut many, 64, 0, .Some(std.os.Timespec { sec: 0, nsec: ms * 1_000_000 })) ?? 0
+    n > 0
+}
+
+/// Waits at most `ms`. Returns the files that changed. `ready` has what else happened.
+/// Files are also looked at when nothing was said, which catches what the system left out.
+pub fn Watch.wait(mut w: Watch, ms: u64) -> Vec<str> needs { Mac, Wires } {
+    let ready: Vec<std.sys.PollEvent> = []
+    let n = std.sys.Poll.wait(mut w.poll, mut ready, .Some((if w.queue < 0 { std.num.min(ms, 120) } else { ms }) * 1_000_000)) ?? 0
+    let files = n == 0
+    for e in ready { if e.token.raw == FILES { files = true } }
+    w.ready = ready
+    if !files { return [] }
+    // The rest of the same save.
+    while w.told(4) {}
+    w.look()
+}
+
+pub fn Watch.has(w: Watch, token: u64) -> bool { w.ready.any { e => e.token.raw == token } }
+
+/// The key someone pressed, 0 for none.
+pub fn Watch.key(w: Watch) -> u8 needs { std.os.Libc } {
+    if !w.has(KEYS) { return 0 }
+    let b = [0u8; 16]
+    let n = std.sys.read_raw(0, mut b) ?? 0
+    if n == 0 { 0 } else { b[0] }
+}
+
+pub fn ms_since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }

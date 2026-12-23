@@ -1,0 +1,107 @@
+/// What a test needs to judge a frame: what can be touched, and how each text stands on what is behind it.
+namespace ui.ios
+
+/// Something that takes a tap.
+pub struct Touchable {
+    pub id: ui.Id
+    /// Where a finger can land on it, clipped by what scrolls it.
+    pub rect: ui.Rect
+    /// Its full size, also when part of it is scrolled away.
+    pub whole: ui.Rect
+    /// False when it is off the screen, clipped away or under something that takes the touch.
+    pub reachable: bool
+}
+
+/// A text as laid out.
+pub struct Lettering {
+    pub id: ui.Id
+    pub words: str
+    /// The box the words got.
+    pub rect: ui.Rect
+    /// The size in points.
+    pub points: f32
+    /// Its colour, and the colour behind it. `.None` when the text does not say, or what is behind is not one colour:
+    /// glass, a gradient, a picture.
+    pub ink: Option<ui.Color> = .None
+    pub behind: Option<ui.Color> = .None
+}
+
+priv fn seen_part(at: ui.Rect, clip: ui.Rect) -> (f32, f32) {
+    let c = ui.engine.clip_to(clip, at)
+    (c.w, c.h)
+}
+
+/// `wide` and `high` are the screen, in points.
+pub fn touchables<Msg>(w: ui.Scene<Msg>, wide: f32, high: f32) -> Vec<Touchable> {
+    let out: Vec<Touchable> = []
+    let hits = w.slab.out.hits.len()
+    for k in 0..hits {
+        let h = w.slab.out.hits[k]
+        if !(h.kind is .Button) { continue }
+        let (cw, ch) = seen_part(h.at, h.clip)
+        let (x, y) = (h.at.x + h.at.w * 0.5, h.at.y + h.at.h * 0.5)
+        let reachable = cw > 0.5 && ch > 0.5 && x >= 0.0 && y >= 0.0 && x <= wide && y <= high
+        let end = w.slab.v.decl.end[h.node.to_u64()].to_u64()
+        for j in k + 1..hits {
+            let over = w.slab.out.hits[j]
+            if over.blocks && over.node.to_u64() >= end && over.at.contains(x, y) { reachable = false }
+        }
+        let node = h.node.to_u64()
+        let whole = if node < w.slab.shown.presented.len() { w.slab.shown.presented[node] } else { h.at }
+        out.push(Touchable { id: h.id, rect: h.at, whole, reachable })
+    }
+    out
+}
+
+priv fn mixed(under: ui.Color, over: ui.Color, a: f32) -> ui.Color {
+    ui.Color { r: under.r + (over.r - under.r) * a, g: under.g + (over.g - under.g) * a, b: under.b + (over.b - under.b) * a, a: 1.0 }
+}
+
+/// The canvases that were asked for more than they hold: where each is, and how many shapes it left out.
+pub fn overfull<Msg>(w: ui.Scene<Msg>) -> Vec<(ui.Rect, u64)> {
+    let out: Vec<(ui.Rect, u64)> = []
+    let shown = w.slab.shown
+    for c in w.slab.v.decl.canvases {
+        if c.dropped > 0 && c.node.to_u64() < shown.presented.len() { out.push((shown.presented[c.node.to_u64()], c.dropped.to_u64())) }
+    }
+    out
+}
+
+pub fn letterings<Msg>(w: ui.Scene<Msg>) -> Vec<Lettering> {
+    let out: Vec<Lettering> = []
+    let decl = w.slab.v.decl
+    let shown = w.slab.shown
+    let n = std.num.min<u64>(decl.len(), shown.presented.len())
+    for i in 0..n {
+        if !(decl.kind[i] is ui.engine.Kind.Text || decl.kind[i] is ui.engine.Kind.Button) { continue }
+        let len = decl.text_len[i].to_u64()
+        if len == 0 { continue }
+        let at = shown.presented[i]
+        let (cw, ch) = seen_part(at, shown.clip[i])
+        if cw < 1.0 || ch < 1.0 || shown.alpha[i] < 0.05 { continue }
+        let from = decl.text_at[i].to_u64()
+        let bytes: Vec<u8> = []
+        for k in from..from + len { bytes.push(decl.bytes[k]) }
+        let words = std.text.from_utf8(bytes) ?? ""
+        if words.trim() == "" { continue }
+        let st = shown.style[i]
+        let pad = decl.pad[i]
+        let inner = ui.Rect { x: at.x + pad.left, y: at.y + pad.top, w: ui.nonneg_f32(at.w - pad.left - pad.right), h: ui.nonneg_f32(at.h - pad.top - pad.bottom) }
+        let (x, y) = (at.x + at.w * 0.5, at.y + at.h * 0.5)
+        // Everything painted before it that lies under its middle.
+        let behind: Option<ui.Color> = .None
+        for j in 0..=i {
+            let under = shown.style[j]
+            if !shown.presented[j].contains(x, y) || !ui.engine.clip_to(shown.clip[j], shown.presented[j]).contains(x, y) || shown.alpha[j] < 0.01 { continue }
+            if !(under.glass is .Flat) || under.gradient is .Some(_) || decl.kind[j] is ui.engine.Kind.Surface { slot: _ } { behind = .None }
+            else if under.bg is .Some(bg) {
+                let a = bg.a * shown.alpha[j]
+                if a >= 0.98 { behind = .Some(mixed(bg, bg, 1.0)) } else if behind is .Some(c) { behind = .Some(mixed(c, bg, a)) }
+            }
+        }
+        let ink: Option<ui.Color> = .None
+        if st.color is .Some(c) && behind is .Some(b) { ink = .Some(mixed(b, c, c.a * shown.alpha[i])) }
+        out.push(Lettering { id: decl.id[i], words, rect: inner, points: 13.0 * decl.font[i].effective_scale(), ink, behind })
+    }
+    out
+}

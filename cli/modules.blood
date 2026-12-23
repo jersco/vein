@@ -1,0 +1,97 @@
+/// `vein add`, `vein remove` and `vein modules`: what an app can use besides the components.
+namespace vein
+
+/// The first line of the comment above the package.
+fn about(blood: str) -> str {
+    for l in blood.lines() { if l.starts_with("/// ") { return l[4..].clone() } }
+    ""
+}
+
+/// Where the list after `deps:` starts and ends in a package.blood, without its brackets.
+fn deps_of(blood: str) -> Option<(u64, u64)> {
+    // Comments may say the same words. They become spaces, so that places stay the same.
+    let code = ""
+    for l in blood.split("\n") {
+        let said = before(l, "//")
+        code.push(said)
+        for _i in said.len()..l.len() { code.push(" ") }
+        code.push("\n")
+    }
+    try {
+        let open = code.find_from("[", code.find("deps:")?)? + 1
+        .Some((open, code.find_from("]", open)?))
+    } catch { NotFound {} => .None }
+}
+
+/// The text of a package.blood with one more package in it.
+pub fn with_dep(blood: str, name: str) -> Option<str> {
+    let .Some(d) = deps_of(blood) else { return .None }
+    let had = blood[d.0..d.1].trim_end()
+    .Some("${blood[0..d.0]}$had\n        Dep { name: \"$name\", allow_ffi: true }\n    ${blood[d.1..]}")
+}
+
+/// And with one less.
+pub fn without_dep(blood: str, name: str) -> Option<str> {
+    let .Some(d) = deps_of(blood) else { return .None }
+    let at = d.0
+    loop {
+        let start = blood.find_from("Dep {", at) ?? return .None
+        if start > d.1 { return .None }
+        let end = (blood.find_from("}", start) ?? return .None) + 1
+        if (next_quoted(blood[start..end], "name:", 0) ?? ("", 0)).0 == name {
+            // Its comma or line goes with it.
+            let before = blood[0..start].trim_end().clone()
+            let after = blood[end..].clone()
+            if before.ends_with("[") { after = after.trim_start().clone(); if after.starts_with(",") { after = after[1..].trim_start().clone() } }
+            else if before.ends_with(",") { before = before[0..before.len() - 1].clone() }
+            return .Some("$before$after")
+        }
+        at = end
+    }
+}
+
+/// Reads as the code does: `vein add health camera`.
+pub fn Project.add(mut p: Project, a: App, names: Vec<str>) needs { Mac } fails { Stop } {
+    if names.len() == 0 { fail Stop { words: "Add what? See: vein modules" } }
+    let file = p.path(a.path("package.blood"))
+    for name in names {
+        if name == "widget" { p.add_widget(a)?; continue }
+        let .Some(k) = p.pack(name) else { fail Stop { words: "There is no module \"$name\". See: vein modules" } }
+        if name == a.name || (p.pack(a.name) ?? fail Stop { words: "" }).deps.any({ d => d == name }) { say("${a.title()} already uses $name."); continue }
+        let next = with_dep(read_text(file)?, name) ?? fail Stop { words: "There is no list of deps in ${p.short(file)}." }
+        write(file, next)?
+        p.look()?
+        say("${green("Added $name.")} ${about(read_text(p.path(join(k.folder, "package.blood")))?)}")
+        let info = join(k.folder, "module.json")
+        if !exists(p.path(info)) { continue }
+        let needs_ = parse(read_text(p.path(info))?, info)?
+        let asks = needs_.at("plist")
+        for f in a.config.at("plist").fields() { asks = Data.Dict(asks.fields().filter { x => x.key != f.key }.map { x => Field { key: x.key.clone(), value: x.value.clone() } }) }
+        if asks.fields().len() > 0 { say("People are asked for permission with these words. Put your own in app.json:\n${dim(make([("plist", asks)]).pretty().trim())}") }
+        if needs_.has("entitlements") { say("On a real phone Apple has to allow it for your app: run `vein dev phone --register` once.") }
+    }
+    p.generate()?
+}
+
+pub fn Project.drop(mut p: Project, a: App, names: Vec<str>) needs { Mac } fails { Stop } {
+    let file = p.path(a.path("package.blood"))
+    for name in names {
+        write(file, without_dep(read_text(file)?, name) ?? fail Stop { words: "${a.title()} does not use $name." })?
+        say(green("Removed $name."))
+    }
+    p.look()?
+    p.generate()?
+}
+
+/// Lists the modules, and which of them `mine` uses.
+pub fn list_modules(pkg: str, mine: Vec<str>) needs { Mac } fails { Stop } {
+    for f in list("$pkg/modules") {
+        let file = "$pkg/modules/${f.name}/package.blood"
+        if !exists(file) { continue }
+        let space = "            "
+        let used = has(mine, f.name)
+        say("${if used { green("✓") } else { " " }} ${bold(f.name)}${space[std.num.min(f.name.len(), 11)..]}${about(read_text(file)?)}")
+    }
+    say("\n  ${bold("widget")}      A widget for the home screen, to start from.")
+    say(dim("\nvein add NAME adds one. Each has its functions and an example in $pkg/modules/NAME/NAME.blood."))
+}

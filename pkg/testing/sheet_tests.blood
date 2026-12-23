@@ -1,0 +1,93 @@
+/// A sheet with its own middle, a filled confirm that can be off, and a menu with titled groups.
+namespace testing.sheet_tests
+
+pub enum Msg { Sheet(sui.SheetTap), Menu, Picked(Option<u64>), Title, Ready }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    ready: bool = false
+    done: u64 = 0
+    closed: u64 = 0
+    titles: u64 = 0
+    menu: Option<ui.Rect> = .None
+    picked: Option<u64> = .None
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Sheet(t) => if t == .Done { s.done += 1 } else { s.closed += 1 }
+        .Menu => s.menu = .Some(s.system.pressed)
+        .Picked(i) => { s.picked = i; s.menu = .None }
+        .Title => s.titles += 1
+        .Ready => s.ready = true
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        let bar = sui.SheetBar { cancel: "Minimize", cancel_symbol: "chevron.down", done: "Finish", detent: .Large, prominent: true, disabled: !s.ready }
+        sui.headed_sheet(mut v, e, "run", true, bar, { t => .Sheet(t) }, { mut v, move e, _wide => sui.button(mut v, e, "title", "0:12", sui.ButtonSpec {}, .Title) }, { mut v =>
+            sui.button(mut v, e, "more", "More", sui.ButtonSpec {}, .Menu)
+            sui.button(mut v, e, "ready", "Get ready", sui.ButtonSpec {}, .Ready)
+        }, { mut _v => () })
+        sui.menu(mut v, e, "menu", s.menu, [sui.Action { words: "Bench press", header: "Exercises" }, sui.Action { words: "Add exercise", divider: true }], .None, { i => .Picked(i) })
+    }
+}
+
+test "a sheet's own title, its symbol to close and a confirm that waits" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, "0:12") && app.titles == 1
+    assert p.disabled("Finish")
+    assert p.tap(mut app, "Get ready") && !p.disabled("Finish")
+    assert p.tap(mut app, "Finish") && app.done == 1
+    assert p.tap(mut app, "Minimize") && app.closed == 1
+}
+
+test "a menu's titled group is read and its choices are counted without the title" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, "More")
+    assert p.wait_for(mut app, "Exercises")
+    assert p.tap(mut app, "Add exercise")
+    assert app.picked == .Some(1u64)
+}
+
+pub enum Ask { Answer(u64) }
+
+pub struct Question { system: sui.System = sui.System {}, long: bool = false }
+
+impl ui.App<Ask> for Question {
+    fn draw(s: Self, mut v: ui.View<Ask>) {
+        let e = s.system.env(sui.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            let first = if s.long { "Discard workout" } else { "Delete" }
+            let actions: [sui.Action; 2] = [sui.Action { words: "Keep", role: .Cancel }, sui.Action { words: first, role: .Destructive }]
+            sui.alert(mut v, e, "ask", true, "Sure?", "", actions, { i => .Answer(i) })
+        }
+    }
+    fn on(mut s: Self, _msg: Ask, mut _cmds: ui.Cmds<Ask>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Ask>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "an alert's two buttons sit side by side, and are stacked with Cancel last when their words do not fit" {
+    let p = testing.phone<Ask>()
+    let short = Question { system: p.system }
+    assert p.wait_for(mut short, "Keep")
+    assert p.wait_for(mut short, "Delete")
+    let (no, keep) = (p.rect("Delete"), p.rect("Keep"))
+    assert p.equals(keep.y, no.y, "one row")
+
+    let q = testing.phone<Ask>()
+    let long = Question { system: q.system, long: true }
+    assert q.wait_for(mut long, "Keep")
+    let (above, below) = (q.rect("Discard workout"), q.rect("Keep"))
+    assert below.y > above.y + above.h * 0.5
+}
