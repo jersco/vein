@@ -12,7 +12,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Secrets are kept in the app's own folder, locked with a key that never leaves the phone's safe hardware. */
 class SecureModule : Module() {
-    private val kept by lazy { activity.getSharedPreferences("blood.secure", Context.MODE_PRIVATE) }
+    private val kept by lazy { context.getSharedPreferences("blood.secure", Context.MODE_PRIVATE) }
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey("blood.secure", null) as? SecretKey)?.let { return it }

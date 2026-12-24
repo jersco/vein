@@ -361,13 +361,13 @@ void Renderer::present(const Frame &a) {
     std::sort(bands.begin(), bands.end());
     bands.erase(std::unique(bands.begin(), bands.end()), bands.end());
     probes.clear();
+    for (auto &[k, list] : frosted) if (k < hidesKey) std::erase_if(list, [&](const Glass &one) { return hidesY <= 0 || one.rect[1] - one.pad > hidesY + 8; });
+    std::erase_if(frosted, [](const auto &one) { return one.second.empty(); });
+    const auto looks = plan();
     for (uint32_t k : bands) {
         const bool under = k < hidesKey;
         if (under && hidesY <= 0) continue;
-        if (auto g = frosted.find(k); g != frosted.end()) {
-            if (under) std::erase_if(g->second, [&](const Glass &one) { return one.rect[1] - one.pad > hidesY + 8; });
-            if (!g->second.empty()) lay(g->second);
-        }
+        if (auto g = frosted.find(k); g != frosted.end()) { auto fresh = looks.find(k); lay(g->second, fresh == looks.end() ? nullptr : &fresh->second); }
         // Glass looks 52 points around itself.
         if (under) { glEnable(GL_SCISSOR_TEST); glScissor(0, 0, w, std::min((int)ceilf((hidesY + 60) * (float)h / height), h)); }
         band(k);
@@ -740,9 +740,60 @@ bool Renderer::look(const std::vector<Glass> &list) {
     return true;
 }
 
-/// Lays glass over what is drawn so far.
-void Renderer::lay(const std::vector<Glass> &list) {
-    const bool blurred = look(list);
+/// What to blur before which key. Glass that sees nothing new since the last blur is part of that one: blurring anew is most
+/// of what glass costs. As `plan_frame` in metal_mac.m.
+std::map<uint32_t, std::vector<Renderer::Glass>> Renderer::plan() {
+    std::map<uint32_t, std::vector<Glass>> looks;
+    auto last = looks.end();
+    for (const auto &[k, next] : frosted) {
+        if (last != looks.end() && !between(last->first, k, last->second, next)) last->second.insert(last->second.end(), next.begin(), next.end());
+        else last = looks.emplace(k, next).first;
+    }
+    return looks;
+}
+/// Whether anything drawn from the band `from` up to `to` changes what the glass `next` sees. What lies on the glass `seen`
+/// doesn't count: glass doesn't show the glass beside it.
+bool Renderer::between(uint32_t from, uint32_t to, const std::vector<Glass> &seen, const std::vector<Glass> &next) {
+    auto around = [](const Glass &g, float by) { return Area{ g.rect[0] - by, g.rect[1] - by, g.rect[0] + g.rect[2] + by, g.rect[1] + g.rect[3] + by }; };
+    auto meet = [](const Area &a, const Area &b) { return a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b; };
+    std::vector<Area> boxes, near;
+    for (const auto &g : seen) boxes.push_back(around(g, 2));
+    for (const auto &g : next) {
+        near.push_back(around(g, 52));
+        for (const auto &b : boxes) if (meet(b, around(g, 0))) return true;
+    }
+    auto touches = [&](Area it) {
+        if (!(it.r > it.l) || !(it.b > it.t) || std::none_of(near.begin(), near.end(), [&](const Area &n) { return meet(n, it); })) return false;
+        return std::none_of(boxes.begin(), boxes.end(), [&](const Area &g) { return it.l >= g.l && it.t >= g.t && it.r <= g.r && it.b <= g.b; });
+    };
+    auto any = [&](const Batch &b, auto look) {
+        for (auto i = b.ranges.lower_bound(from); i != b.ranges.end() && i->first < to; ++i)
+            for (uint32_t k = i->second.first; k < i->second.first + i->second.second; k++) if (touches(look(b.data + (size_t)k * b.stride))) return true;
+        return false;
+    };
+    const float px = 1 / std::max(scale, 0.01f);
+    auto box = [](const uint8_t *p, float by, float k) { return Area{ f32(p, 0) * k - by, f32(p, 4) * k - by, (f32(p, 0) + fabsf(f32(p, 8))) * k + by, (f32(p, 4) + fabsf(f32(p, 12))) * k + by }; };
+    // Three points.
+    auto bend = [](const uint8_t *p, float by) { return Area{ std::min({ f32(p, 0), f32(p, 8), f32(p, 16) }) - by, std::min({ f32(p, 4), f32(p, 12), f32(p, 20) }) - by, std::max({ f32(p, 0), f32(p, 8), f32(p, 16) }) + by, std::max({ f32(p, 4), f32(p, 12), f32(p, 20) }) + by }; };
+    return any(quad, [&](const uint8_t *q) {
+        const uint32_t kind = u32(q, 32) & 255, flags = u32(q, 36);
+        // Glass itself is among the pieces.
+        if (kind == 6) return Area{};
+        Area it = box(q, kind == 0 && half(q, 78) > 0.001f ? half(q, 72) * 1.2f + fabsf(half(q, 74)) : 0, 1);
+        float c[4];
+        memcpy(c, flags & 32 ? (const uint8_t *)(clipData.data() + (flags >> 16) * 8) : q + 16, 16);
+        if (c[2] != 0 || c[3] != 0) it = { std::max(it.l, c[0]), std::max(it.t, c[1]), std::min(it.r, c[0] + c[2]), std::min(it.b, c[1] + c[3]) };
+        return it;
+    }) || any(glyph, [&](const uint8_t *p) { return box(p, 0, px); }) || any(image, [&](const uint8_t *p) { return box(p, 0, 1); }) || any(triangle, [&](const uint8_t *p) { return bend(p, 0); })
+        || any(stroke, [&](const uint8_t *p) {
+            const float by = f32(p, 24) + 1, far = by + f32(p, 16);
+            return u32(p, 60) == 2 ? Area{ f32(p, 0) - far, f32(p, 4) - far, f32(p, 0) + far, f32(p, 4) + far } : bend(p, by);
+        });
+}
+
+/// Lays glass over what is drawn so far, after blurring what is behind `fresh`, or with the last blur.
+void Renderer::lay(const std::vector<Glass> &list, const std::vector<Glass> *fresh) {
+    if (fresh) blurred = look(*fresh);
     glBindFramebuffer(GL_FRAMEBUFFER, scene.frame);
     glViewport(0, 0, scene.w, scene.h);
     glEnable(GL_BLEND);

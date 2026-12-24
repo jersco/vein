@@ -1,0 +1,61 @@
+/// The phone's own sheets for writing an email or a text message. The person reads it, changes it and sends it, or not:
+/// an app cannot send one by itself.
+///
+/// ```blood
+/// .Report => { compose.mail(mut cmds, compose.Mail { to: ["help@example.com"], subject: "A problem", body: s.note }) }
+/// .Compose(.Done(.Sent)) => s.note = "Thank you"
+/// ```
+namespace compose
+
+pub struct Mail {
+    pub to: Vec<str> = []
+    pub cc: Vec<str> = []
+    pub bcc: Vec<str> = []
+    pub subject: str = ""
+    pub body: str = ""
+    /// The body is HTML.
+    pub html: bool = false
+    /// Files to attach, as in `files`.
+    pub files: Vec<str> = []
+}
+pub struct Message {
+    pub to: Vec<str> = []
+    pub body: str = ""
+    pub files: Vec<str> = []
+}
+@derive(Copy, Eq)
+pub struct Can {
+    /// An account to send email from is set up.
+    pub mail: bool
+    pub message: bool
+}
+/// `Unknown` is all that Android and browsers say: their mail apps tell nothing about what the person did.
+@derive(Copy, Eq)
+pub enum Outcome { Sent, Saved, Cancelled, Unknown }
+pub enum Event {
+    /// What `here` asked for.
+    Can(Can)
+    Done(Outcome)
+    Failed(native.Error)
+}
+
+/// Whether there is something to write email and messages with, so that a button can be left out.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "compose.here", native.Args.new()) }
+pub fn mail<Msg>(mut c: ui.Cmds<Msg>, m: Mail) -> u64 {
+    let a = list(list(list(native.Args.new(), m.to), m.cc), m.bcc).text(m.subject).text(m.body).flag(m.html)
+    native.call(mut c, "compose.mail", list(a, m.files))
+}
+pub fn message<Msg>(mut c: ui.Cmds<Msg>, m: Message) -> u64 { native.call(mut c, "compose.message", list(list(native.Args.new(), m.to).text(m.body), m.files)) }
+
+priv fn list(move a: native.Args, words: [str]) -> native.Args {
+    a = a.int(words.len().to_i64())
+    for w in words { a = a.text(w) }
+    a
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "compose" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    if r.event == "can" { return .Some(.Can(Can { mail: r.flag(), message: r.flag() })) }
+    .Some(.Done(match r.int() { 0 => .Sent, 1 => .Saved, 2 => .Cancelled, _ => .Unknown }))
+}

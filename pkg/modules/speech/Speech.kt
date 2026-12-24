@@ -16,13 +16,13 @@ import kotlin.math.sin
 /** Listens with the phone's own recognizer. It stops at every pause, so a talk is several rounds, one after the other. */
 class SpeechModule : Module() {
     private val ears = LinkedHashMap<Long, Ears>()
-    private val later get() = native.view.later
+    private val later get() = native.later
 
     override fun setup() {
         on("listen") { call ->
             val language = call.args.text().ifEmpty { Locale.getDefault().toLanguageTag() }
-            val practice = native.view.config.optString("speech")
-            if (native.view.config.optBoolean("dev") && practice.isNotEmpty()) hear(call, Practice(call, practice, language))
+            val practice = native.config.optString("speech")
+            if (native.config.optBoolean("dev") && practice.isNotEmpty()) hear(call, Practice(call, practice, language))
             else if (!SpeechRecognizer.isRecognitionAvailable(activity)) throw Failure("unavailable", "Speech cannot be recognized on this phone.")
             else {
                 var stopped = false

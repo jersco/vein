@@ -16,9 +16,10 @@ pub enum Detent { Medium, Large, Both, Fit }
 /// A `prominent` done is a capsule filled with the tint, and `disabled` leaves it in sight, faint, and dead. A body that
 /// opens with a large title of its own gives `collapses`, how far it scrolls until that has left: then the bar shows
 /// `title`, and stands a shade lighter over what went under it. A `kept` sheet is left only by its buttons: a tap outside
-/// does nothing, and a pull gives a little and lets go (SwiftUI's `interactiveDismissDisabled`).
+/// does nothing, and a pull gives a little and lets go (SwiftUI's `interactiveDismissDisabled`). A sheet that pushes pages names the one on show in `page`:
+/// each keeps its own scrolling, so a page opens at its top and the one left is found as it was.
 @derive(Eq)
-pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0, pub kept: bool = false, pub covered: bool = false, pub hangs: f32 = 0.0 }
+pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub grouped: bool = false, pub cancel: str = "", pub done: str = "Done", pub detent: Detent = .Medium, pub icons: bool = false, pub more: str = "", pub stacked: bool = false, pub floats: f32 = 0.0, pub cancel_symbol: str = "", pub prominent: bool = false, pub disabled: bool = false, pub solid: bool = false, pub collapses: f32 = 0.0, pub kept: bool = false, pub covered: bool = false, pub hangs: f32 = 0.0, pub page: str = "" }
 
 /// `Dismiss` is Cancel, a tap outside or a pull down.
 @derive(Copy, Eq)
@@ -74,8 +75,8 @@ priv fn sheet_title<Msg>(mut v: ui.View<Msg>, e: Env, words: str, under: str, k:
 }
 
 /// A `footed_sheet` with a view of your own in the middle of its bar, for a title with a second line, a running clock
-/// or a menu. `middle` is centered between the buttons and gets the sheet's `Env` and the scale of its bar, which is a
-/// little under 1 at half height. `bar.title` is still what names the sheet in your code; draw it yourself if wanted.
+/// or a menu. `middle` is centered between the buttons and gets the sheet's `Env` and the scale of its bar, which is
+/// 1: a half sheet is drawn smaller as a whole. `bar.title` is still what names the sheet in your code; draw it yourself if wanted.
 ///
 /// ```blood
 /// sui.headed_sheet(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", cancel_symbol: "chevron.down", done: "Finish", prominent: true },
@@ -124,26 +125,33 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
     // Under another sheet it draws back at its sides.
     let back = ui.clamp01(v.spring("${key}.covered", if bar.covered && open { 1.0 } else { 0.0 }, e.theme.motion.sheet))
     let pulled: f32 = if wide { 0.0 } else { 16.0 * back }
+    // A half sheet is inset at its sides, and iOS lays out what is in it at the screen's full width and draws all of it
+    // that much smaller, rather than laying it out narrower.
+    let shrink: f32 = if wide { 1.0 } else { 1.0 - 16.0 * part / v.width() }
     let layer = v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
         // Over another sheet the page is dimmed already, and the one under shades itself.
         dim(mut v, e.shade(if bar.stacked { 0.0 } else { up }), screen - h - below, taps[0].clone(), bar.kept)
         let place = ui.Insets { left: side + pulled, top: ui.nonneg_f32(screen - h - below + away), right: side + pulled, bottom: 0.0 }
-        v.col("place", ui.Box { h: .Fill, pad: place }) { mut v =>
+        // The panel is as large as it looks over `k`, and drawn back down about the middle of its foot.
+        let inner_side = if wide { side } else { pulled }
+        let laid = ui.Insets { left: inner_side, top: ui.nonneg_f32(screen - h / shrink - below + away), right: inner_side, bottom: 0.0 }
+        v.col("place", ui.Box { h: .Fill, pad: laid }) { mut v =>
             let r = e.theme.shape.panel
             // The lower corners follow the screen's own.
-            let radii: ui.CornerRadii = if wide { ui.CornerRadii.new(r, r, r, r) } else if medium { ui.CornerRadii.new(r, r, if r > 20.0 { 52.0 } else { r }, if r > 20.0 { 52.0 } else { r }) } else { ui.CornerRadii.new(r, r, 0.0, 0.0) }
+            let low = (if r > 20.0 { 52.0 } else { r }) / shrink
+            let radii: ui.CornerRadii = if wide { ui.CornerRadii.new(r, r, r, r) } else if medium { ui.CornerRadii.new(r / shrink, r / shrink, low, low) } else { ui.CornerRadii.new(r, r, 0.0, 0.0) }
             let glassy = medium && e.theme.glass.on && !bar.grouped && !bar.solid
             let pane = if glassy { e.pane(.Panel, r, 0.0) } else { e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.sheet)) }, r) }
             let base = ui.Style { overlay: true, blocks_input: true, radii: .Some(radii), transition: .Snap, clip_children: true, pad: ui.Insets.zero(), ..pane }
             let painter = e.theme.parts.sheet
             let st = v.style(base)
-            // A sheet that is not as wide as the screen has its bar a little smaller too.
-            let k = 1.0 - 0.04 * part
-            v.col("panel", ui.Box { h: .Fixed(h), style: st }) { mut v =>
+            v.col("panel", ui.Box { h: .Fixed(h / shrink), style: st }) { mut v =>
+                v.zoom(shrink, 0.5, 1.0)
                 v.painted(e.told(painter, .Sheet, base, Doing { on: ui.clamp01(up) }))
                 v.describe_dialog()
-                let past = bar.collapses > 0.0 && v.scrolled_at(v.scope_id().child("main").child("body"), bar.collapses)
+                let scrolls: str = if bar.page == "" { "body" } else { "page ${bar.page}" }
+                let past = bar.collapses > 0.0 && v.scrolled_at(v.scope_id().child("main").child(scrolls), bar.collapses)
                 let named = if bar.collapses > 0.0 { ui.clamp01(v.spring("named", if past { 1.0 } else { 0.0 }, e.theme.motion.settle)) } else { 1.0 }
                 if bar.collapses > 0.0 && named > 0.004 {
                     let lit = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card).with_alpha(if e.look.dark { 0.32 } else { 0.62 })), corners: .Sharp, opacity: named, transition: .Snap, pad: ui.Insets.zero() })
@@ -165,11 +173,11 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                 }
                 if !bare { v.stack("bar", ui.Box { h: .Fixed(e.theme.size.sheet_bar), pad: ui.Insets { left: 15.0 + e.look.safe.left, top: 5.8, right: 15.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
                     let words = v.style(ui.Style { opacity: named, transition: .Snap, pad: ui.Insets.zero() })
-                    v.row("middle", ui.Box { h: .Fixed(44.0 * k), align: .Center, justify: .Center, style: words }) { mut v => if named > 0.004 { middle(mut v, move e, k) } }
-                    v.row("buttons", ui.Box { h: .Fixed(44.0 * k), align: .Center }) { mut v =>
+                    v.row("middle", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center, style: words }) { mut v => if named > 0.004 { middle(mut v, move e, 1.0) } }
+                    v.row("buttons", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
                         let symbol = if bar.cancel_symbol != "" { bar.cancel_symbol.clone() } else if bar.icons { "xmark" } else { "" }
                         if bar.cancel != "" && symbol != "" { icon_button_sized(mut v, e, "cancel", bar.cancel, symbol, BAR_SYMBOL, e.color(.Primary), taps[0].clone()) }
-                        else if bar.cancel != "" { bar_button(mut v, e, "cancel", bar.cancel, k, ui.FACE_MEDIUM, taps[0].clone()) }
+                        else if bar.cancel != "" { bar_button(mut v, e, "cancel", bar.cancel, ui.FACE_MEDIUM, taps[0].clone()) }
                         spacer(mut v)
                         // What else there is to do, beside the check mark.
                         if bar.more != "" {
@@ -177,9 +185,9 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                             if bar.done != "" { v.spacer("apart", .Fixed(8.0), .Fixed(1.0)) }
                         }
                         let done = e.disabled(bar.disabled)
-                        if bar.done != "" && bar.prominent { prominent_button(mut v, done, "done", bar.done, k, taps[1].clone()) }
+                        if bar.done != "" && bar.prominent { prominent_button(mut v, done, "done", bar.done, taps[1].clone()) }
                         else if bar.done != "" && bar.icons { confirm_button(mut v, done, "done", bar.done, taps[1].clone()) }
-                        else if bar.done != "" { bar_button(mut v, done, "done", bar.done, k, ui.FACE_SEMIBOLD, taps[1].clone()) }
+                        else if bar.done != "" { bar_button(mut v, done, "done", bar.done, ui.FACE_SEMIBOLD, taps[1].clone()) }
                     }
                 } }
                 // Two passes, so that `head` has one place to be drawn from: ahead of the page, or after it and back
@@ -190,7 +198,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                         if hung {
                             // Drawn after the page to lie over it, and still what a screen reader comes to first.
                             v.reads_first()
-                            v.shift(0.0, 0.0 - h)
+                            v.shift(0.0, 0.0 - h / shrink)
                             v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
                                 if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
                                 v.decorative()
@@ -203,7 +211,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                 let under = if bar.floats > 0.0 { bar.floats } else { e.look.safe.bottom }
                 let inner = v.style(ui.Style { pad: ui.Insets { left: 16.0 + e.look.safe.left, top: e.theme.size.sheet_inset + if hung { 5.5 + gh + bar.hangs } else { 0.0 }, right: 16.0 + e.look.safe.right, bottom: 16.0 + under } })
                 v.stack("main", ui.Box { h: .Fill }) { mut v =>
-                    v.scroll("body", ui.Box { h: .Fill, gap: 8.0, style: inner }) { mut v =>
+                    v.scroll(scrolls, ui.Box { h: .Fill, gap: 8.0, style: inner }) { mut v =>
                         v.col("fit", ui.Box { gap: 8.0 }) { mut v => body(mut v) }
                     }
                     v.col("over", ui.Box { h: .Fill, justify: .End }) { mut v => over(mut v) }
@@ -273,10 +281,10 @@ priv fn confirm_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, m
     }
 }
 
-priv fn bar_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, k: f32, face: u8, move msg: Msg) {
+priv fn bar_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, face: u8, move msg: Msg) {
     let off = e.is_disabled()
     let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child(key)) }
-    let (h, size) = (e.theme.size.icon_button * k, e.theme.text.body * k)
+    let (h, size) = (e.theme.size.icon_button, e.theme.text.body)
     let base = e.ringed(floating(e, p, e.theme.glass.swell, e.theme.shape.bar, centered(16.0, h, size * e.theme.text.scale), e.type_at(size, face, .Center)))
     // One that can't be used keeps its glass and greys its words, as a toolbar's does.
     // Faint ink of the text's own color, whatever a theme's tertiary is for its words.
@@ -294,10 +302,10 @@ priv fn unavailable<Msg>(mut v: ui.View<Msg>, key: str, words: str, look: ui.Sty
 }
 
 /// A sheet's confirm in words, on a capsule filled with the tint.
-priv fn prominent_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, k: f32, move msg: Msg) {
+priv fn prominent_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, move msg: Msg) {
     let off = e.is_disabled()
     let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child(key)) }
-    let (h, size) = (e.theme.size.icon_button * k, e.theme.text.body * k)
+    let (h, size) = (e.theme.size.icon_button, e.theme.text.body)
     let bg = e.color(.Tint)
     let look = ui.Style { opacity: e.faint(), color: .Some(e.color(.OnTint)), font: e.type_at(size, ui.FACE_MEDIUM, .Center), pad: centered(18.0, h, size * e.theme.text.scale), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), corners: .Capsule, radius: h * 0.5 }
     if off { unavailable(mut v, key, words, look, h) }

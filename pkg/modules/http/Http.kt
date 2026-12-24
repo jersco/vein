@@ -27,7 +27,7 @@ class HttpModule : Module() {
             val c = url.openConnection() as HttpURLConnection
             var stopped = false
             call.onStop = { stopped = true; native.workers.execute { c.disconnect() } }
-            fun ended(e: Throwable? = null) = native.view.later.post { if (stopped) return@post; call.onStop = null; if (e != null) call.fail(e) }
+            fun ended(e: Throwable? = null) = native.later.post { if (stopped) return@post; call.onStop = null; if (e != null) call.fail(e) }
             native.workers.execute {
                 try {
                     c.requestMethod = method
@@ -65,7 +65,7 @@ class HttpModule : Module() {
             val socket = WebSocket(at, call.args.list { call.args.text() to call.args.text() })
             sockets[call.id] = socket
             call.onStop = { sockets -= call.id; native.workers.execute { socket.close() } }
-            fun ended(then: () -> Unit) = native.view.later.post { if (sockets.remove(call.id) != null) { call.onStop = null; then() } }
+            fun ended(then: () -> Unit) = native.later.post { if (sockets.remove(call.id) != null) { call.onStop = null; then() } }
             native.workers.execute {
                 try {
                     socket.open()

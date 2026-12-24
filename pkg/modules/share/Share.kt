@@ -25,11 +25,20 @@ class ShareModule : Module() {
             clipData = ClipData.newRawUri("", at)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } }
+        on("files") { share(it, Intent.ACTION_SEND_MULTIPLE) {
+            val paths = List(it.args.int().coerceAtLeast(0)) { _ -> it.args.text() }
+            val at = ArrayList(paths.map { path -> files.share(path) })
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, at)
+            type = "*/*"
+            clipData = ClipData.newRawUri("", at.firstOrNull())
+            at.drop(1).forEach { uri -> clipData?.addItem(ClipData.Item(uri)) }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } }
     }
-    private fun share(call: Call, fill: Intent.() -> Unit) {
+    private fun share(call: Call, action: String = Intent.ACTION_SEND, fill: Intent.() -> Unit) {
         val told = PendingIntent.getBroadcast(activity, 0, Intent(activity, Chosen::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         Chosen.app = ""
         // Android does not say when the sheet closes without a choice, only that the app is in front again.
-        visit(Intent.createChooser(Intent(Intent.ACTION_SEND).apply(fill), null, told.intentSender)) { native.view.later.postDelayed({ call.reply("done") { flag(Chosen.app != ""); text(Chosen.app) } }, 200) }
+        visit(Intent.createChooser(Intent(action).apply(fill), null, told.intentSender)) { native.later.postDelayed({ call.reply("done") { flag(Chosen.app != ""); text(Chosen.app) } }, 200) }
     }
 }

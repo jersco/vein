@@ -2,6 +2,7 @@
 #import "BloodViewController.h"
 #import "BloodApp.h"
 #import "BloodReload.h"
+#import "../../native/ios/BloodHost.h"
 #import "../mac/ui_abi.h"
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -10,6 +11,8 @@ enum { Tick = 1, Resize, Move, Down, Up, Scroll, Key };
 enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 8, PastEnd = 16, Panning = 32, FeelsTick = 64, FeelsKnock = 128 };
 // An EV_PAN of Blood's gesture.blood, and its phases.
 enum { Pan = 260, PanBegin = 0, PanMove, PanEnd, PanCancel, PanHold };
+// `native.EV_WAKE`.
+enum { Woken = 270 };
 
 // The code built into the app, until a reload replaces it.
 static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, blood_ios_snapshot, blood_ios_adopt,
@@ -17,6 +20,14 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
     blood_hot_state, blood_hot_trap
 #endif
 };
+// Why Blood stopped, or NULL.
+static const char *stopped(void) {
+#if BLOOD_RELOAD
+    return code.trap();
+#else
+    return blood_last_trap_code() ? blood_last_trap_msg() : NULL;
+#endif
+}
 
 @interface BloodSurface : UIView <UITextFieldDelegate>
 - (void)fresh:(uint32_t)slot width:(uint32_t)w height:(uint32_t)h;
@@ -70,6 +81,22 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @property(nonatomic) UIImpactFeedbackGenerator *knocks;
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
 @end
+
+// Writes down what the app wants kept.
+static void save(uint64_t handle, NSURL *url) {
+    NSMutableData *data = [NSMutableData dataWithLength:8192];
+    uint64_t n = code.snapshot(handle, data.mutableBytes, data.length);
+    if (n > data.length) {
+        data.length = n;
+        n = code.snapshot(handle, data.mutableBytes, data.length);
+    }
+    NSError *error = nil;
+    // Nothing to keep is written down too, or what an app cleared would come back. Not so when Blood stopped.
+    BOOL whole = n <= data.length && (n || !stopped());
+    if (whole) data.length = n;
+    if (!whole || ![data writeToURL:url options:NSDataWritingAtomic error:&error])
+        NSLog(@"Cannot save Blood snapshot: %@", error);
+}
 
 @interface BloodElement : UIAccessibilityElement
 @property(nonatomic) uint64_t node;
@@ -301,6 +328,34 @@ bool blood_native_frame(uint64_t host, uint32_t slot, CVPixelBufferRef frame) {
 
 static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
 
+// The app with no view, for what starts it in the background: a push or a task that came due. The view takes it over.
+static uint64_t unseen;
+extern void blood_native_adopt(uint64_t host);
+
+uint64_t blood_native_unseen(void) {
+    BloodSurface *s = shown;
+    if (s.handle) return s.handle;
+    if (!unseen) {
+        NSData *data = [NSData dataWithContentsOfURL:BloodStateURL()];
+        unseen = code.open(data.bytes, data.length);
+        if (!unseen) NSLog(@"Cannot open Blood snapshot: %s", blood_last_trap_msg());
+    }
+    return unseen;
+}
+
+// An answer or event for an app that may not be on screen: `update` runs and nothing is drawn.
+// 0: it cannot take it now. 1: done with it. 2: it asked the phone for more.
+int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t size) {
+    BloodSurface *s = shown;
+    uint64_t handle = s.handle ?: unseen;
+    if (!handle || handle != host || s.inFlight || !NSThread.isMainThread) return 0;
+    s.inFlight = YES;
+    uint32_t requests = code.event(handle, Woken, 0, (int32_t)id, (int32_t)(id >> 32), (uint64_t)(CACurrentMediaTime() * 1e9), false, packet, size);
+    s.inFlight = NO;
+    if (requests & Snapshot) save(handle, s.snapshotURL ?: BloodStateURL());
+    return requests & 1 ? 2 : 1;
+}
+
 #if BLOOD_BENCH
 @interface BloodSurface (Bench)
 - (void)again;
@@ -443,11 +498,20 @@ static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
     if (_handle && _renderer && CGSizeEqualToSize(_size, size) && _scale == scale) return;
     _finger = nil;
     if (!_handle) {
-        NSData *data = [NSData dataWithContentsOfURL:_snapshotURL];
-        _handle = code.open(data.bytes, data.length);
-        if (!_handle) { NSLog(@"Cannot open Blood snapshot: %s", blood_last_trap_msg()); return; }
-        shown = self;
-        blood_native_start(_handle);
+        // Started in the background, the app is not drawn until someone looks at it.
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+        if (unseen) {
+            _handle = unseen;
+            unseen = 0;
+            shown = self;
+            blood_native_adopt(_handle);
+        } else {
+            NSData *data = [NSData dataWithContentsOfURL:_snapshotURL];
+            _handle = code.open(data.bytes, data.length);
+            if (!_handle) { NSLog(@"Cannot open Blood snapshot: %s", blood_last_trap_msg()); return; }
+            shown = self;
+            blood_native_start(_handle);
+        }
     }
     if (!_renderer) {
         _renderer = ui_metal_create((__bridge void *)self.layer, full.width, full.height, scale, false);
@@ -675,12 +739,10 @@ static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
     if (kind == Down && _input.isFirstResponder) requests |= WantsKeyboard;
     if ([active objectForKey:key] == self) [active removeObjectForKey:key];
     _inFlight = NO;
+    const char *trap = stopped();
 #if BLOOD_RELOAD
     // Shown on screen, because the next save can fix it.
-    const char *trap = code.trap();
     if (trap && self.trapped) self.trapped(@(trap));
-#else
-    const char *trap = blood_last_trap_code() ? blood_last_trap_msg() : NULL;
 #endif
     if (trap) { NSLog(@"Blood frame failed: %s", trap); _link.paused = YES; return NO; }
     // A list that glides on needs every frame, whatever else was sent in between.
@@ -691,18 +753,7 @@ static int32_t fixed(CGFloat x) { return (int32_t)lrint(x * 16); }
     _panning = (requests & Panning) != 0;
     if (requests & FeelsTick) [_ticks selectionChanged];
     if (requests & FeelsKnock) [_knocks impactOccurred];
-    if (requests & Snapshot) {
-        NSMutableData *data = [NSMutableData dataWithLength:8192];
-        uint64_t n = code.snapshot(_handle, data.mutableBytes, data.length);
-        if (n > data.length) {
-            data.length = n;
-            n = code.snapshot(_handle, data.mutableBytes, data.length);
-        }
-        NSError *error = nil;
-        if (n && n <= data.length) data.length = n;
-        if (!n || n > data.length || ![data writeToURL:_snapshotURL options:NSDataWritingAtomic error:&error])
-            NSLog(@"Cannot save Blood snapshot: %@", error);
-    }
+    if (requests & Snapshot) save(_handle, _snapshotURL);
     _editorBytes = requests >> 8;
     if (requests & WantsKeyboard) {
         _mirroring = YES;

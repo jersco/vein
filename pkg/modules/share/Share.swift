@@ -7,15 +7,22 @@ final class ShareModule: Module {
             guard let url = URL(string: call.args.text()) else { throw Failure(.failed, "That is not a link.") }
             try share(url, call)
         }
-        on("file") { [unowned self] call in
-            let url = BloodFiles.url(call.args.text())
-            guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file at \(url.lastPathComponent).") }
-            try share(url, call)
+        on("file") { [unowned self] call in try share(file(call.args.text()), call) }
+        on("files") { [unowned self] call in
+            var all: [Any] = []
+            for _ in 0 ..< max(0, call.args.int()) { all.append(try file(call.args.text())) }
+            try share(all, call)
         }
     }
-    private func share(_ item: Any, _ call: Call) throws {
+    private func file(_ path: String) throws -> URL {
+        let url = BloodFiles.url(path)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file at \(url.lastPathComponent).") }
+        return url
+    }
+    private func share(_ item: Any, _ call: Call) throws { try share([item], call) }
+    private func share(_ items: [Any], _ call: Call) throws {
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
-        let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+        let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
         sheet.completionWithItemsHandler = { kind, sent, _, error in
             if let error { call.fail(error) } else { call.reply("done") { $0.flag(sent); $0.text(kind?.rawValue ?? "") } }
         }

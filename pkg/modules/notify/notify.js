@@ -30,7 +30,7 @@ export default (m) => {
         const wait = () => { const left = n.time - Date.now(); timers.set(n.id, left > 0 ? setTimeout(wait, Math.min(left, 6e5)) : (due(n), 0)) }
         wait()
     }
-    const read = (a) => ({ id: a.text(), title: a.text(), body: a.text(), data: a.text(), sound: a.flag(), badge: a.int(), buttons: a.list(() => ({ id: a.text(), words: a.text(), destructive: a.flag() })) })
+    const read = (a) => ({ id: a.text(), title: a.text(), body: a.text(), data: a.text(), sound: a.flag(), badge: a.int(), buttons: a.list(() => ({ id: a.text(), words: a.text(), destructive: a.flag() })), channel: a.text() })
     const add = (call, n) => {
         if (globalThis.Notification?.permission !== 'granted') throw new Failure('denied', 'Notifications are not allowed. Call notify.ask first.')
         plan(n)
@@ -53,5 +53,8 @@ export default (m) => {
     m.on('cancel', (call) => { const id = call.args.text(); cancel(id); keep(); return clear(id) })
     m.on('cancel_all', () => { Object.keys(notes).forEach(cancel); keep(); return clear() })
     m.on('waiting', (call) => call.reply('waiting', (w) => w.list(Object.keys(notes), (w, id) => w.text(id))))
+    // Kinds of notifications, and channels, are things of phones. A push to a browser names its own buttons.
+    m.on('category', () => {})
+    m.on('channel', () => {})
     m.on('badge', async (call) => { const n = call.args.int(); await (n > 0 ? navigator.setAppBadge?.(n) : navigator.clearAppBadge?.()) })
 }

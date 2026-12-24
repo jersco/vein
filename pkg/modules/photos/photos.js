@@ -14,6 +14,70 @@ export default (m) => {
         call.reply('picked', (w) => w.list(all, (w, [path, width, height]) => w.text(path).int(width).int(height)))
     }
     m.on('pick', async (call) => { const limit = Math.max(1, call.args.int()); await keep(call, (await choose({ accept: 'image/*', multiple: limit > 1 })).slice(0, limit)) })
+    m.on('videos', async (call) => {
+        const limit = Math.max(1, call.args.int()), all = []
+        for (const f of (await choose({ accept: 'video/*', multiple: limit > 1 })).slice(0, limit)) {
+            const path = `tmp:photos/${crypto.randomUUID()}.${f.name.split('.').pop() || 'mp4'}`
+            await m.files.write(path, f)
+            const v = await video(f).catch(() => null)
+            all.push([path, v?.videoWidth ?? 0, v?.videoHeight ?? 0])
+            v && URL.revokeObjectURL(v.src)
+        }
+        if (!all.length) throw new Failure('failed', 'This browser cannot read that video.')
+        call.reply('picked', (w) => w.list(all, (w, [path, width, height]) => w.text(path).int(width).int(height)))
+    })
+    const video = (blob) => new Promise((done, fail) => {
+        const v = document.createElement('video')
+        Object.assign(v, { muted: true, playsInline: true, preload: 'auto', src: URL.createObjectURL(blob) })
+        v.onloadeddata = () => done(v)
+        v.onerror = () => fail(new Failure('failed', 'This browser cannot read that video.'))
+    })
+    const picture = async (call, canvas, png, quality) => {
+        const path = `tmp:photos/${crypto.randomUUID()}.${png ? 'png' : 'jpg'}`
+        await m.files.write(path, await new Promise((r) => canvas.toBlob(r, png ? 'image/png' : 'image/jpeg', quality)))
+        call.reply('picked', (w) => w.list([[path, canvas.width, canvas.height]], (w, [path, width, height]) => w.text(path).int(width).int(height)))
+    }
+    const canvasOf = (width, height) => Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) })
+    m.on('frame', async (call) => {
+        const from = call.args.text(), seconds = call.args.num(), longest = call.args.int()
+        const v = await video(new Blob([await m.files.read(from)]))
+        try {
+            await new Promise((done) => { v.onseeked = done; v.currentTime = Math.min(Math.max(0, seconds), v.duration || 0) || 0.001 })
+            const k = longest > 0 ? Math.min(1, longest / Math.max(v.videoWidth, v.videoHeight)) : 1
+            const c = canvasOf(v.videoWidth * k, v.videoHeight * k)
+            c.getContext('2d').drawImage(v, 0, 0, c.width, c.height)
+            await picture(call, c, false, 0.85)
+        } finally { URL.revokeObjectURL(v.src) }
+    })
+    m.on('edit', async (call) => {
+        const a = call.args, from = a.text(), turn = a.num() * Math.PI / 180, mirror = a.flag()
+        const crop = { x: a.int(), y: a.int(), width: a.int(), height: a.int() }
+        const longest = a.int(), width = a.int(), height = a.int(), png = a.flag(), quality = a.num()
+        const b = await createImageBitmap(new Blob([await m.files.read(from)])).catch(() => null)
+        if (!b) throw new Failure('failed', 'This browser cannot read that picture.')
+        // Turned and mirrored.
+        const cos = Math.abs(Math.cos(turn)), sin = Math.abs(Math.sin(turn))
+        let c = canvasOf(b.width * cos + b.height * sin, b.width * sin + b.height * cos), x = c.getContext('2d')
+        x.translate(c.width / 2, c.height / 2)
+        if (mirror) x.scale(-1, 1)
+        x.rotate(mirror ? -turn : turn)
+        x.drawImage(b, -b.width / 2, -b.height / 2)
+        b.close()
+        let sx = 0, sy = 0, sw = c.width, sh = c.height
+        if (crop.width > 0 && crop.height > 0) {
+            sx = Math.max(0, crop.x); sy = Math.max(0, crop.y)
+            sw = Math.min(c.width, crop.x + crop.width) - sx; sh = Math.min(c.height, crop.y + crop.height) - sy
+            if (sw <= 0 || sh <= 0) throw new Failure('failed', 'Nothing of the picture is in that crop.')
+        }
+        let w = sw, h = sh
+        if (width > 0 || height > 0) { w = width > 0 ? width : sw * height / sh; h = height > 0 ? height : sh * width / sw }
+        else if (longest > 0 && Math.max(w, h) > longest) { const k = longest / Math.max(w, h); w *= k; h *= k }
+        const out = canvasOf(w, h), o = out.getContext('2d')
+        if (!png) { o.fillStyle = '#000'; o.fillRect(0, 0, out.width, out.height) }
+        o.imageSmoothingQuality = 'high'
+        o.drawImage(c, sx, sy, sw, sh, 0, 0, out.width, out.height)
+        await picture(call, out, png, Math.min(1, Math.max(0, quality)))
+    })
     m.on('jpeg', async (call) => {
         const from = call.args.text(), longest = Math.max(1, call.args.int())
         const b = await createImageBitmap(new Blob([await m.files.read(from)])).catch(() => null)

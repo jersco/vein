@@ -56,7 +56,7 @@ class SoundModule : Module() {
                 ready = true
                 voice?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String) {}
-                    override fun onDone(id: String) { native.view.later.post { done(id) } }
+                    override fun onDone(id: String) { native.later.post { done(id) } }
                     @Deprecated("") override fun onError(id: String) = onDone(id)
                     override fun onStop(id: String, interrupted: Boolean) = onDone(id)
                 })
@@ -69,7 +69,7 @@ class SoundModule : Module() {
 
     /** Reports ten times a second, until `now` is null or the app stops the call. */
     private fun follow(call: Call, stop: () -> Unit, finished: () -> Unit, now: () -> Triple<Double, Double, Double>?) {
-        val later = native.view.later
+        val later = native.later
         val tick = object : Runnable {
             override fun run() {
                 val (at, length, loud) = now() ?: run { call.onStop = null; stop(); finished(); return }

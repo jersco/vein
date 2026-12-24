@@ -26,24 +26,36 @@ final class HomeModule: Module {
         }
         #if targetEnvironment(macCatalyst)
         on("activity") { _ in throw Failure(.unavailable, "A Mac has no Live Activities.") }
+        on("start_tokens") { _ in throw Failure(.unavailable, "A Mac has no Live Activities.") }
         on("end") { _ in }
         #else
-        on("activity", waiting: { call in
+        on("activity", waiting: { [unowned self] call in
             let name = call.args.text()
             var parts: [String: Data] = [:]
             for place in HomeModule.places {
                 let tree = call.args.data()
                 if !tree.isEmpty { parts[place] = tree }
             }
+            let pushed = call.args.flag()
             let content = ActivityContent(state: BloodActivity.ContentState(parts: parts), staleDate: nil)
             if let running = HomeModule.running(name) {
                 await running.update(content)
                 return call.reply("started") { $0.text(name) }
             }
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw Failure(.denied, "Live Activities are turned off for this app.") }
-            _ = try Activity.request(attributes: BloodActivity(name: name), content: content)
+            let made = try Activity.request(attributes: BloodActivity(name: name), content: content, pushType: pushed ? .token : nil)
             call.reply("started") { $0.text(name) }
+            if pushed { tokens(made) }
         })
+        on("start_tokens") { [unowned self] _ in
+            guard #available(iOS 17.2, *) else { throw Failure(.unavailable, "Starting an activity by push needs iOS 17.2.") }
+            Task { @MainActor in
+                for await data in Activity<BloodActivity>.pushToStartTokenUpdates { emit("token") { $0.text(""); $0.text(Self.hex(data)) } }
+            }
+            Task { @MainActor in
+                for await made in Activity<BloodActivity>.activityUpdates { tokens(made) }
+            }
+        }
         on("end", waiting: { call in
             let running = HomeModule.running(call.args.text()), seconds = call.args.num()
             await running?.end(nil, dismissalPolicy: seconds < 0 ? .default : seconds == 0 ? .immediate : .after(.now + seconds))
@@ -51,6 +63,14 @@ final class HomeModule: Module {
         #endif
     }
     #if !targetEnvironment(macCatalyst)
+    private var told: Set<String> = []
+    private static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+    private func tokens(_ activity: Activity<BloodActivity>) {
+        guard told.insert(activity.id).inserted else { return }
+        Task { @MainActor in
+            for await data in activity.pushTokenUpdates { emit("token") { $0.text(activity.attributes.name); $0.text(Self.hex(data)) } }
+        }
+    }
     private static func running(_ name: String) -> Activity<BloodActivity>? {
         Activity<BloodActivity>.activities.first { $0.attributes.name == name && ($0.activityState == .active || $0.activityState == .stale) }
     }

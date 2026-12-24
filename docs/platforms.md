@@ -85,7 +85,13 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 |---|---|---|
 | `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `speech`, `video`, `web`, `maps`, `camera`, `location` | Yes | Yes. A page embeds only if its site allows it. Codes are read only in Chrome and Edge |
 | `secure` | Keychain | Encrypted with a key that the browser does not give out |
+| `screen` | Only hearing when the screen is recorded | Only holding it one way, in full screen or an installed app |
+| `library` | Yes | Downloads the file |
+| `compose` | Yes, when Mail or Messages is set up | Opens the person's mail or messaging app. No attached files |
+| `printing` | Yes | Prints. A PDF only of pictures |
 | `notify` | Yes | Only while the app is open |
+| `push` | Yes, on a paid Apple team | Web Push, with a key of yours |
+| `background` | Yes | Transfers while the page is open. No schedule |
 | `biometrics` | Touch ID | No |
 | `people` | Yes | Contacts in Chrome on Android. No calendar |
 | `motion` | No | Tilt on phones. No steps |

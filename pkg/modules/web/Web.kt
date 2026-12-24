@@ -32,7 +32,7 @@ class WebModule : Module() {
     }
     private fun back(link: String?) { val f = away ?: return; away = null; f(link) }
     private var left = false
-    override fun active(on: Boolean) { if (!on) left = away != null else if (left) { left = false; native.view.later.postDelayed({ back(null) }, 300) } }
+    override fun active(on: Boolean) { if (!on) left = away != null else if (left) { left = false; native.later.postDelayed({ back(null) }, 300) } }
     override fun intent(intent: Intent) { intent.data?.let { back(it.toString()) } }
 }
 

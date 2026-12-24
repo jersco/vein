@@ -1,0 +1,94 @@
+/// Android: libraries from Google and AndroidX that a module names in `android.libraries`, as
+/// "group:name:version:aar:sha256" (or "jar"). They come from Google's own repository, each is checked against its
+/// hash, and an app without the module gets none of them.
+namespace vein
+
+const MAVEN: str = "https://dl.google.com/dl/android/maven2"
+
+/// What the build takes from them.
+pub struct Libs {
+    jars: Vec<str> = []
+    /// Compiled resources, and the packages whose code looks them up.
+    res: Vec<str> = []
+    packages: Vec<str> = []
+    /// What shrinking has to keep.
+    rules: Vec<str> = []
+}
+
+struct Lib { group: str, name: str, version: str, kind: str, sha: str }
+
+/// Whether version `a` comes after `b`.
+pub fn newer(a: str, b: str) -> bool {
+    let x = a.split(".")
+    let y = b.split(".")
+    let n = if x.len() > y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        let p = if i < x.len() { std.num.parse_u64(x[i]) ?? 0 } else { 0u64 }
+        let q = if i < y.len() { std.num.parse_u64(y[i]) ?? 0 } else { 0u64 }
+        if p != q { return p > q }
+    }
+    false
+}
+
+/// One of each library: where two modules ask for it, the newer.
+fn wanted(lines: Vec<str>) -> Vec<Lib> fails { Stop } {
+    let all: Vec<Lib> = []
+    for line in lines {
+        let p = line.split(":")
+        if p.len() != 5 || (p[3] != "aar" && p[3] != "jar") || p[4].len() != 64 { fail Stop { words: "\"$line\" in module.json is not group:name:version:aar:sha256." } }
+        let new = Lib { group: p[0].clone(), name: p[1].clone(), version: p[2].clone(), kind: p[3].clone(), sha: p[4].clone() }
+        let found = false
+        for had in mut all {
+            if had.group != new.group || had.name != new.name { continue }
+            found = true
+            if newer(new.version, had.version) { had.version = new.version.clone(); had.kind = new.kind.clone(); had.sha = new.sha.clone() }
+        }
+        if !found { all.push(new) }
+    }
+    all
+}
+
+/// Downloads a library the first time, and says where it is unpacked.
+fn Project.library(p: Project, k: Kit, l: Lib) -> str needs { Mac } fails { Stop } {
+    let folder = "${p.home}/.toolchain/android/libs/${l.group}/${l.name}/${l.version}"
+    if exists("$folder/done") { return folder }
+    say("Downloading ${l.group}:${l.name} ${l.version} from Google...")
+    let file = "$folder.download"
+    let fresh = "$folder.new"
+    defer remove(file)
+    defer remove(fresh)
+    remove(fresh)
+    remove(folder)
+    make_dir(fresh)?
+    let from = "$MAVEN/${l.group.replace(".", "/")}/${l.name}/${l.version}/${l.name}-${l.version}.${l.kind}"
+    let _ = or_stop(run(["curl", "-fsSL", "--retry", "5", "--retry-delay", "2", "--proto", "=https", "-o", file.clone(), from]))?
+    let sum = run(if std.os.target() is .MacOs { ["shasum", "-a", "256", file.clone()] } else { ["sha256sum", file.clone()] })
+    if !sum.out.starts_with(l.sha) { fail Stop { words: "${l.group}:${l.name} ${l.version} is not the file that module.json expects." } }
+    // Java's own tool opens an AAR: not every Linux has unzip.
+    let unpack = if l.kind == "aar" { command(["${k.java}/bin/jar", "xf", file.clone()], fresh, []) } else { command(["cp", file.clone(), "$fresh/classes.jar"], "", []) }
+    let _ = or_stop(run_command(unpack))?
+    if exists("$fresh/res") { let _ = or_stop(run(["${k.tools}/aapt2", "compile", "--dir", "$fresh/res", "-o", "$fresh/res.zip"]))? }
+    write("$fresh/done", "")?
+    let _ = or_stop(run(["mv", fresh.clone(), folder.clone()]))?
+    folder
+}
+
+/// The libraries the app's modules ask for, unpacked.
+pub fn Project.libraries(p: Project, k: Kit, mods: Vec<Module>) -> Libs needs { Mac } fails { Stop } {
+    let lines: Vec<str> = []
+    for m in mods { for line in m.info.at("android").words("libraries") { lines.push(line.clone()) } }
+    let out = Libs {}
+    for l in wanted(lines)? {
+        let folder = p.library(k, l)?
+        if exists("$folder/classes.jar") { out.jars.push("$folder/classes.jar") }
+        for f in list("$folder/libs") { if kind_of(f.name) == ".jar" { out.jars.push("$folder/libs/${f.name}") } }
+        if exists("$folder/proguard.txt") { out.rules.push("$folder/proguard.txt") }
+        if exists("$folder/res.zip") {
+            out.res.push("$folder/res.zip")
+            let manifest = read_text("$folder/AndroidManifest.xml")?
+            let package = manifest.split("package=\"")
+            if package.len() > 1 { out.packages.push(package[1].split("\"")[0].clone()) }
+        }
+    }
+    out
+}

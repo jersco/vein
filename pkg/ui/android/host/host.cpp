@@ -257,7 +257,7 @@ JAVA(jbyteArray, snapshot)(JNIEnv *e, jclass, jlong handle) {
     std::vector<uint8_t> data(8192);
     uint64_t n = code.snapshot((uint64_t)handle, data.data(), data.size());
     if (n > data.size()) { data.resize(n); n = code.snapshot((uint64_t)handle, data.data(), data.size()); }
-    if (n > data.size()) return nullptr;
+    if (n > data.size() || (!n && code.trap && code.trap())) return nullptr;
     auto a = e->NewByteArray((jsize)n);
     e->SetByteArrayRegion(a, 0, (jsize)n, (const jbyte *)data.data());
     return a;
@@ -307,13 +307,20 @@ JAVA(jboolean, copy)(JNIEnv *e, jclass, jint slot, jobject bitmap) {
     void *pixels = nullptr;
     if (AndroidBitmap_getInfo(e, bitmap, &info) || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || AndroidBitmap_lockPixels(e, bitmap, &pixels)) return false;
     std::vector<uint8_t> plain((size_t)info.width * info.height * 4);
+    // Clear pixels take the color beside them: black ones would darken the edges of letters.
+    uint8_t ink[3] = {};
+    for (uint32_t y = 0, found = 0; y < info.height && !found; y++) {
+        const uint8_t *from = (const uint8_t *)pixels + (size_t)y * info.stride;
+        for (uint32_t x = 0; x < info.width * 4 && !found; x += 4) if (from[x + 3] > 127) { found = 1; for (int k = 0; k < 3; k++) ink[k] = (uint8_t)std::min(255u, from[x + k] * 255u / from[x + 3]); }
+    }
     for (uint32_t y = 0; y < info.height; y++) {
         const uint8_t *from = (const uint8_t *)pixels + (size_t)y * info.stride;
         uint8_t *to = plain.data() + (size_t)y * info.width * 4;
         for (uint32_t x = 0; x < info.width * 4; x += 4) {
             const uint32_t a = from[x + 3];
-            if (!a) continue;
+            if (!a) { memcpy(to + x, ink, 3); continue; }
             for (int k = 0; k < 3; k++) to[x + k] = (uint8_t)std::min(255u, (from[x + k] * 255u + a / 2) / a);
+            if (a > 127) memcpy(ink, to + x, 3);
             to[x + 3] = (uint8_t)a;
         }
     }

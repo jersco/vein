@@ -8,8 +8,14 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `health` | Reads and saves 52 kinds of data, such as steps, heart rate, weight and what food holds. Sleep, workouts, daily totals, live updates |
 | `home` | Widgets and Live Activities, see [widgets.md](widgets.md) |
 | `notify` | Notifications after a time, at a time or daily, with buttons. Badges |
+| `push` | Messages from your server, through Apple, Google and the browser |
+| `background` | A run now and then, time to finish something, and downloads and uploads that go on without the app |
 | `location` | Where the phone is, once or as it moves. Compass |
-| `photos`, `camera` | Pick or take pictures. A live camera you can animate and put under glass, with QR and barcodes |
+| `photos`, `camera` | Pick or take pictures and videos, crop, turn and resize them, take a still from a video. A live camera you can animate and put under glass, with QR and barcodes |
+| `library` | Saves pictures and videos to the phone's photo library and albums |
+| `screen` | How bright it is, which way it turns, keeping it out of screenshots, the system's bars |
+| `compose` | The phone's sheets for writing an email or a text message |
+| `printing` | Prints a page or a file, and makes PDFs |
 | `maps`, `video`, `web` | Apple Maps, a video player and web pages inside a screen. Sign-in through the browser |
 | `http` | Requests and web sockets |
 | `sqlite`, `files`, `secure` | A database, files, the Keychain |
@@ -60,6 +66,70 @@ pub enum Msg { Add, Photos(photos.Event) }
 .Photos(e) => if e is .Picked(all) && all.len() > 0 { if s.copying { s.picture = all[0].path.clone(); s.copying = false } else { let _ = photos.jpeg(mut cmds, all[0].path.clone(), 1600); s.copying = true } }
 ```
 
+`photos.edit` does more than shrink: it mirrors, turns, crops and resizes, in that order, and writes a new copy.
+`photos.pick_videos` picks videos, and `photos.frame` takes a still from one, for a thumbnail, say. They all answer
+`Picked`. `library.save` puts the result in the person's photos, in an album if you name one. A plain save asks only to
+add. An album asks to see the library too.
+
+```blood
+pub enum Msg { Turn(str), Still(str), Keep(str), Photos(photos.Event), Library(library.Event) }
+
+// in `update`
+.Turn(path) => { let _ = photos.edit(mut cmds, path, photos.Edit { turn: 90.0, longest: 1600 }) }
+.Still(video) => { let _ = photos.frame(mut cmds, video, 1.0, 600) }
+.Keep(path) => { let _ = library.save(mut cmds, path, "Holidays") }
+.Photos(e) => if e is .Picked(all) && all.len() > 0 { s.picture = all[0].path.clone() }
+.Library(e) => match e { .Saved(_) => s.note = "Saved", .Failed(why) => s.note = why.words.clone() }
+```
+
+In a test, `p.fake("photos.edit", testing.picked(["tmp:photos/turned.jpg"]))` and
+`p.fake("library.save", testing.saved("tmp:photos/turned.jpg"))`.
+
+## The screen
+
+What you change with `screen` stays until you change it back. To keep the screen from turning off, use
+`phone.stay_awake`. `screen.here` answers what this device can do, so that you can leave out what it cannot: a Mac and a
+browser can do very little of this.
+
+```blood
+pub enum Msg { Start, Film, ShowCode, Screen(screen.Event) }
+
+// in `update`
+.Start => { let _ = screen.here(mut cmds) }
+.Film => { let _ = screen.lock(mut cmds, .Landscape); let _ = screen.status_bar(mut cmds, .Auto, true) }
+// A ticket to scan: bright, and kept out of screenshots.
+.ShowCode => { let _ = screen.set_brightness(mut cmds, 1.0); let _ = screen.protect(mut cmds, true) }
+.Screen(e) => match e { .Can(can) => s.can_turn = can.turn, .Screenshot => s.note = "You took a screenshot", _ => {} }
+```
+
+`screen.watch_capture` tells you of screenshots and of recording until you `native.stop` it. An iPad, or a window that
+can be resized, may not obey `lock`. The brightness goes back when the app goes away, and returns when it comes back.
+
+In a test, `p.fake("screen.here", testing.screen_can())`, and answer `screen.capture` with `testing.screenshot()`.
+
+## Email, messages and printing
+
+`compose.mail` and `compose.message` open the phone's own sheet. The person reads it, changes it and sends it, or not: an
+app cannot send one by itself. Ask `compose.here` first, and leave the button out where nothing can write one.
+
+`printing.page` opens the print dialog for a page of HTML, and `printing.file` for a PDF or a picture. `printing.pdf` and
+`printing.pdf_of_pictures` make a PDF file without asking anything, to share or to keep. A browser cannot make a PDF of
+a page of HTML, only of pictures.
+
+```blood
+pub enum Msg { Report, Print, Export, Compose(compose.Event), Printing(printing.Event) }
+
+// in `update`
+.Report => { let _ = compose.mail(mut cmds, compose.Mail { to: ["help@example.com"], subject: "A problem", body: s.note.clone() }) }
+.Print => { let _ = printing.page(mut cmds, "<h1>Receipt</h1><p>${s.total}</p>") }
+.Export => { let _ = printing.pdf(mut cmds, "<h1>Receipt</h1>", "tmp:receipt.pdf") }
+.Compose(e) => match e { .Done(.Sent) => s.note = "Thank you", _ => {} }
+.Printing(e) => match e { .Made { path, .. } => { let _ = share.file(mut cmds, path) }, .Failed(why) => s.note = why.words.clone(), _ => {} }
+```
+
+Android and browsers do not say what became of a message: `.Done(.Unknown)` is all you get. In a test, answer with
+`testing.composed(0)`, `testing.printed()` and `testing.made_pdf("tmp:receipt.pdf")`.
+
 ## Time and place
 
 `phone.watch_clock(mut cmds)` sends `phone.Event.Time(clock)` now, at every minute, and when the zone changes. Keep the
@@ -105,6 +175,120 @@ work so far: Google Play is not wired up, and a release build says `unavailable`
 `p.fake`.
 
 `health.here` says whether there is a Health at all, so that you can leave the page about it out in a browser.
+
+## Messages from a server
+
+`vein add push`. `push.register` answers with the address your server sends to. How a message looks, and what a tap on
+it does, is `notify`; `push` hears what it carries for the app.
+
+```blood
+pub enum Msg { Register, Push(push.Event), Notify(notify.Event) }
+
+// in `update`
+.Register => { let _ = notify.ask(mut cmds); let _ = push.register(mut cmds) }
+.Push(e) => match e {
+    .Token { service, token } => { let _ = http.post_json(mut cmds, "https://example.com/devices/$service", std.json.Value.Str { value: token.clone() }.encode()) }
+    .Message { data, job, .. } => { s.latest = data.clone(); if job > 0 { native.done(mut cmds, job) } }
+    _ => ()
+}
+.Notify(e) => if e is .Tapped { data, .. } { s.open = data.clone() }
+```
+
+A message can come while the app is not on screen, or not running at all. Then `update` runs and nothing is drawn, and
+`job` is not 0. Say `native.done(cmds, job)` when you have finished, after your requests have answered. If `update` asks
+the phone for nothing, that is taken care of. You have about twenty seconds: keep the data in the app and in
+`App.save`, and leave the rest for when the person opens it. `cmds.after` does not run there.
+
+A test sends one with `p.says(mut app, testing.push_message("sale", false, 7))`.
+
+`notify.category(cmds, "reply", buttons)` gives buttons to a server's notification that names the category.
+`notify.channel` makes an Android channel, which the person can set up by itself.
+
+### What someone has to set up
+
+**iPhone and Mac.** A paid Apple developer account: a free one cannot sign an app that has push. `vein dev phone
+--register` registers the app with the capability. For your server, make a key for Apple Push Notifications (a `.p8`
+file) in the developer account. It posts to APNs with the device token:
+
+```json
+{ "aps": { "alert": { "title": "Sale", "body": "Today only" }, "content-available": 1, "category": "reply" }, "data": "sale" }
+```
+
+`data` reaches `Tapped` and, with `content-available`, `Message`. A message that only the app sees has no `alert`, and is
+sent with `apns-push-type: background` and `apns-priority: 5`. Apple delays and drops these when it sees fit, and sends
+none to an app the person swiped away.
+
+**Android.** A project in Firebase with an Android app of your bundle name. From its `google-services.json`:
+
+```json
+"push": { "android": { "app_id": "1:123:android:abc", "api_key": "…", "project_id": "…", "sender_id": "123" } }
+```
+
+Those are `mobilesdk_app_id`, `current_key`, `project_id` and `project_number`. Your server posts to FCM's HTTP v1 API,
+with every value a string:
+
+```json
+{ "message": { "token": "…", "android": { "priority": "high" },
+  "data": { "title": "Sale", "body": "Today only", "data": "sale", "id": "sale", "category": "reply", "channel": "offers" } } }
+```
+
+With `title` or `body` the app shows the notification itself, in front too. With `data` the app hears `Message`. Google
+drops everything to an app the person force-stopped. `here` is false on a phone without Google Play services.
+
+**The web.** A VAPID key pair, the public half in `app.json` as `"push": { "web_key": "…" }`. Your server sends Web Push to
+the subscription (the token, as JSON) with `{ "title": …, "body": …, "data": …, "id": … }`. A browser wants the person to
+see something for every message, and hands `data` to the app only while a page is open. On iPhone the web app has to be
+on the home screen first.
+
+`gallery/device.blood` registers. The Gallery's `app.json` leaves the entitlement out (`"aps-environment": false`), so
+that it signs with a free team: take that line out to try push on a paid one.
+
+## Work in the background
+
+`vein add background`. Three things, for three needs.
+
+```blood
+pub enum Msg { Start, Left, Back(background.Event) }
+
+// in `update`
+.Start => { let _ = background.schedule(mut cmds, background.Schedule { every: 60.0 }) }
+.Left => { s.saving = background.hold(mut cmds); let _ = http.post_json(mut cmds, "https://example.com/save", s.draft.clone()) }
+.Back(e) => match e {
+    .Due { job } => { s.checking = job; let _ = http.get(mut cmds, "https://example.com/news") }
+    .Finished { name, job, .. } => { s.done.push(name.clone()); native.done(mut cmds, job) }
+    .TransferFailed { error, job, .. } => { s.problem = error.words.clone(); native.done(mut cmds, job) }
+    .Expiring => { background.release(mut cmds, s.saving) }
+    _ => ()
+}
+```
+
+**Now and then.** `schedule` asks the phone to run the app from time to time, also after it was closed and after a
+restart. The phone decides when: not under 15 minutes apart, often hours, and on an iPhone seldom for an app the person
+rarely opens. Android also runs it once straight away. `.Due` comes with a `job`: say `native.done(cmds, job)` when the
+work is finished, for the request above after its answer. You have about 25 seconds, or minutes with `long: true`. One
+schedule is enough: do everything that is due in it.
+
+**To finish something.** `hold` keeps the app running when it leaves the screen, so that answers still come in: ask for
+it before you start what must not be cut off, and `release` it when done. An iPhone gives about half a minute, Android a
+few minutes. `.Expiring` says the time is up.
+
+**Downloads and uploads.** `background.download` and `background.upload` hand the transfer to the phone. It goes on when
+the app is closed, and the answer comes under your `name`, to an app started again for it if need be.
+
+```blood
+let _ = background.download(mut cmds, background.Transfer { name: "map", url: "https://example.com/map.zip", file: "maps/city.zip" })
+```
+
+`.Progress` comes while the app is on screen. `.Finished` has the server's status; for a download the file is there.
+An upload sends the file as it is, as the body: your server reads it so. Android shows a download in its notifications,
+and tries an upload again a few times, about ten minutes each. An iPhone drops the transfers of an app the person swipes
+away, and says "cancelled" when it is opened again.
+
+`here` is false in a browser, on the iPhone simulator, and when background refresh is turned off in Settings. A browser
+runs nothing for a closed page: `schedule` fails there, `hold` has nothing to do, and transfers last as long as the page.
+
+A test says `p.says(mut app, testing.due())`, `testing.transferred("map")` or `testing.transfer_failed("map")`.
+Nothing has to be set up in an Apple or Google account.
 
 ## Writing your own
 

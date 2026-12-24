@@ -148,8 +148,8 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     let entitlements = dict()
     let flags: Vec<str> = []
     for m in used {
-        plist.merge(m.info.at("plist"))
-        entitlements.merge(m.info.at("entitlements"))
+        plist.join(m.info.at("plist"))
+        entitlements.join(m.info.at("entitlements"))
         for f in m.info.words("frameworks") { if f.starts_with("-") { flags.push(f.clone()) } else { flags.push("-framework"); flags.push(f.clone()) } }
     }
     let assets = a.path("assets")
@@ -174,13 +174,17 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     let launch = p.launch(a)?
     if launch is .Some(_) || exists(p.path(a.path("icon.png"))) { write("$catalog/Contents.json", "{\"info\":{\"author\":\"xcode\",\"version\":1}}")? }
     if launch is .Some(l) { plist.set("UILaunchScreen", p.apple_launch(a, l, catalog)?) }
-    plist.merge(c.at("plist"))
-    entitlements.merge(c.at("entitlements"))
+    // The app's own words replace a module's. Its lists, such as background modes, add to them.
+    plist.join(c.at("plist"))
+    entitlements.join(c.at("entitlements"))
+    // false leaves out what a module asks for, such as one that a free Apple team cannot sign.
+    for f in c.at("entitlements").fields() { if f.value is .Flag(false) { entitlements.drop(f.key) } }
     write(p.path("$made/Info.plist"), plist.plist())?
     write(p.path("$made/App.entitlements"), entitlements.plist())?
     let table = std.text.join(used.map { m => "${quoted(m.name)}: ${capital(m.name)}Module.self" }, ", ")
     let early = std.text.join(used.filter { m => m.info.flag("early") }.map { m => quoted(m.name) }, ", ")
-    write(p.path("$made/Modules.swift"), "// Written by vein from the deps in package.blood.\nlet bloodModules: [String: Module.Type] = [${if table == "" { ":" } else { table }}]\nlet bloodEarlyModules: [String] = [$early]\n")?
+    let launch = std.text.join(used.filter { m => m.info.flag("launch") }.map { m => quoted(m.name) }, ", ")
+    write(p.path("$made/Modules.swift"), "// Written by vein from the deps in package.blood.\nlet bloodModules: [String: Module.Type] = [${if table == "" { ":" } else { table }}]\nlet bloodEarlyModules: [String] = [$early]\nlet bloodLaunchModules: [String] = [$launch]\n")?
 
     // The app
     let common = make([

@@ -71,7 +71,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private val reader = Reader(this)
     private val input = Input()
     val later = Handler(Looper.getMainLooper())
-    val native = Native(this)
+    val native = Headless.screen(activity).also { it.screen = this }
     var nodes: List<Node> = emptyList()
     /** The text field being typed in, and its text. 0 for none. */
     private var field = 0L
@@ -126,12 +126,17 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     /** Starts the app from its library. */
     fun start(path: String, saved: ByteArray?) {
         Host.view = this
-        val code = Host.fetch(path)
-        if (code == 0L) { fail("The app did not load: ${Host.trouble()}"); return }
-        Host.use(code)
-        handle = Host.open(saved)
-        if (handle == 0L) handle = Host.open(null)
-        native.start()
+        // It may be running already, woken with no screen: that one goes on here.
+        handle = Headless.app()
+        val unseen = handle != 0L
+        if (!unseen) {
+            val code = Host.fetch(path)
+            if (code == 0L) { fail("The app did not load: ${Host.trouble()}"); return }
+            Host.use(code)
+            handle = Host.open(saved)
+            if (handle == 0L) handle = Host.open(null)
+        }
+        native.start(fresh = !unseen)
         requestFocus()
     }
     fun stop() {
@@ -162,14 +167,13 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         redraw()
         return if (kept == 2) "state kept" else if (kept == 1) "data kept, view state reset" else "restarted from saved data"
     }
-    private val state = File(activity.filesDir, "state")
-    fun saved(): ByteArray? = try { state.readBytes() } catch (_: java.io.IOException) { null }
+    fun saved(): ByteArray? = Saved.read(activity)
     private val keep = Runnable {
         if (broken || handle == 0L) return@Runnable
-        val data = Host.snapshot(handle) ?: return@Runnable
-        // In one step, so a crash leaves the old one.
-        try { val new = File(activity.filesDir, "state.new"); new.writeBytes(data); new.renameTo(state) } catch (e: java.io.IOException) { Log.w("Blood", "Cannot save.", e) }
+        Saved.write(activity, Host.snapshot(handle) ?: return@Runnable)
     }
+    /** Something came while the app cannot draw. See `Headless.wake`. */
+    fun wake(id: Long, packet: ByteArray): Int = if (broken || handle == 0L || busy) 0 else Headless.wake(activity, handle, id, packet)
 
     /** Blood's code stopped in the middle of something, so nothing it holds can be trusted any more. */
     private var failure: View? = null
@@ -459,8 +463,6 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             passing = false
             origin = p; previous = p; latest = p
             if (theirs) return super.dispatchTouchEvent(e)
-            // A tap beside a native text view closes its keyboard, unless it is on something to press: a button keeps it.
-            if (mirrored == 0L && native.views.typing() && !pressable(p)) { requestFocus(); keyboard.hideSoftInputFromWindow(windowToken, 0) }
         }
         if (dragHidesKeyboard && covered > 0 && e.actionMasked == MotionEvent.ACTION_MOVE) {
             val y = e.y / scale
@@ -566,6 +568,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (dropped()) return
         if (steering || !dragging || end.y != previous.y) track(end)
         if (dropped()) return
+        // A tap beside a native text view closes its keyboard, unless it is on something to press: a button keeps it. So does a drag.
+        if (!dragging && !steering && !pans && mirrored == 0L && native.views.typing() && !pressable(end)) { requestFocus(); keyboard.hideSoftInputFromWindow(windowToken, 0) }
         if (!dragging && !caught) point(Up, end)
         finger = false
         if (mouse) previous = end

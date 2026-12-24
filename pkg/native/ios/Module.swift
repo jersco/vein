@@ -42,6 +42,17 @@ import UIKit
         BloodNative.shared.deliver(id: 0, module: name, event: event, fill)
     }
 
+    /// Tells the app about something that may come while it is not on screen, or that starts it in the background:
+    /// `update` runs without drawing. `fill` writes the job's number where the app's `heard` reads it. `done` runs once,
+    /// when the app says `native.done`, or at once if it asks the phone for nothing, or after `within` seconds.
+    final func wake(_ event: String, within: Double = 25, _ fill: (inout PacketWriter, Int) -> Void, done: @escaping (Bool) -> Void = { _ in }) {
+        BloodNative.shared.wake(module: name, event: event, within: within, fill, done: done)
+    }
+
+    /// Answers go on reaching the app while it is not on screen, until `finish` with the number this gives.
+    final func hold() -> Int { BloodNative.shared.hold() }
+    final func finish(_ job: Int) { BloodNative.shared.finish(job, true) }
+
     /// The screen on top, to present system sheets from.
     final var screen: UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -88,8 +99,11 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
     fileprivate var running: [UInt64: Call] = [:]
     private var modules: [String: Module] = [:]
     private var host: UInt64 = 0
-    /// Answers that wait for the app to be on screen again.
-    private var waiting: [(id: UInt64, packet: Data)] = []
+    /// Answers that wait for the app to be on screen again. `job` is not 0 for what may not wait.
+    private var waiting: [(id: UInt64, packet: Data, job: Int)] = []
+    /// What the app has not finished: what each one runs when it has.
+    private var jobs: [Int: (Bool) -> Void] = [:]
+    private var job = 0
 
     private init() {
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -105,16 +119,45 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         return made
     }
 
+    func launched() {
+        for name in bloodLaunchModules { _ = module(name) }
+    }
+
     fileprivate func start(host: UInt64) {
         let old = running.values
         running = [:]
         for call in old { call.onStop?() }
-        waiting = []
+        // What came before the first screen, such as a tap on a notification, is still to be told.
+        if self.host != 0 { waiting = [] }
+        adopt(host: host)
+    }
+
+    /// The first screen of an app that was opened without one, or any new start.
+    fileprivate func adopt(host: UInt64) {
         Pictures.stop()
         NativeViews.shared.place(PacketReader(Data()))
         self.host = host
         for name in bloodEarlyModules { _ = module(name) }
         deliver(id: 0, module: "phone", event: "started")
+    }
+
+    fileprivate func wake(module: String, event: String, within: Double, _ fill: (inout PacketWriter, Int) -> Void, done: @escaping (Bool) -> Void) {
+        job += 1
+        let n = job
+        jobs[n] = done
+        if host == 0 { host = blood_native_unseen() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + within) { [weak self] in self?.finish(n, false) }
+        deliver(id: 0, module: module, event: event, job: n) { fill(&$0, n) }
+    }
+
+    fileprivate func hold() -> Int {
+        job += 1
+        jobs[job] = { _ in }
+        return job
+    }
+
+    fileprivate func finish(_ job: Int, _ ok: Bool) {
+        jobs.removeValue(forKey: job)?(ok)
     }
 
     fileprivate func run(host: UInt64, id: UInt64, name: String, args: Data) {
@@ -123,6 +166,7 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         if name == "view.place" { return NativeViews.shared.place(PacketReader(args)) }
         let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
         let call = Call(id: id, module: parts[0], args: args)
+        if name == "native.done" { return finish(call.args.int(), call.args.flag()) }
         if name == "native.stop" {
             let stopped = running.removeValue(forKey: UInt64(call.args.int()))
             stopped?.onStop?()
@@ -135,13 +179,13 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         do { try function(call) } catch { call.fail(error) }
     }
 
-    func deliver(id: UInt64, module: String, event: String, failure: Failure? = nil, _ fill: (inout PacketWriter) -> Void = { _ in }) {
+    func deliver(id: UInt64, module: String, event: String, failure: Failure? = nil, job: Int = 0, _ fill: (inout PacketWriter) -> Void = { _ in }) {
         var w = PacketWriter()
         w.text(module)
         w.text(event)
         w.flag(failure == nil)
         if let failure { w.text(failure.code.rawValue); w.text(failure.words) } else { fill(&w) }
-        waiting.append((id, w.bytes))
+        waiting.append((id, w.bytes, job))
         flush()
     }
 
@@ -152,9 +196,20 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         flushing = true
         defer { flushing = false }
         while let next = waiting.first {
-            let took = next.packet.withUnsafeBytes { blood_native_deliver(host, next.id, $0.bindMemory(to: UInt8.self).baseAddress, next.packet.count) }
+            var finished = 0
+            let took = next.packet.withUnsafeBytes { bytes -> Bool in
+                let start = bytes.bindMemory(to: UInt8.self).baseAddress!
+                // An app on screen goes on running: nothing has to wait for it.
+                if blood_native_deliver(host, next.id, start, next.packet.count) { finished = next.job; return true }
+                // Not on screen. While the app has something to finish, it hears its answers all the same.
+                guard !jobs.isEmpty else { return false }
+                let woke = blood_native_wake(host, next.id, start, next.packet.count)
+                if woke == 1 { finished = next.job }
+                return woke != 0
+            }
             if !took { return }
             if !waiting.isEmpty { waiting.removeFirst() }
+            if finished != 0 { finish(finished, true) }
         }
     }
 }
@@ -165,6 +220,17 @@ public func blood_native_call(_ host: UInt64, _ id: UInt64, _ name: UnsafePointe
     let name = String(decoding: UnsafeBufferPointer(start: name, count: nameSize), as: UTF8.self)
     let args = args.map { Data(bytes: $0, count: size) } ?? Data()
     DispatchQueue.main.async { BloodNative.shared.run(host: host, id: id, name: name, args: args) }
+}
+
+/// The first view took over an app that was opened without one.
+@_cdecl("blood_native_adopt")
+public func blood_native_adopt(_ host: UInt64) {
+    DispatchQueue.main.async { BloodNative.shared.adopt(host: host) }
+}
+
+@_cdecl("blood_native_launched")
+public func blood_native_launched() {
+    MainActor.assumeIsolated { BloodNative.shared.launched() }
 }
 
 /// A view opened, or started over after a reload.

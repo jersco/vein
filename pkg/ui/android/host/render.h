@@ -121,7 +121,9 @@ private:
     std::vector<Area> areas(const std::vector<Glass> &);
     std::array<int, 4> pixels(const Area &, const Target &);
     bool look(const std::vector<Glass> &);
-    void lay(const std::vector<Glass> &);
+    void lay(const std::vector<Glass> &, const std::vector<Glass> *fresh);
+    std::map<uint32_t, std::vector<Glass>> plan();
+    bool between(uint32_t from, uint32_t to, const std::vector<Glass> &seen, const std::vector<Glass> &next);
     void ask();
 
     Letters &letters;
@@ -140,5 +142,5 @@ private:
     uint32_t hidesKey = 0; float hidesY = 0;
     struct Probe { uint32_t slot; float area; };
     std::vector<Probe> probes, asked; GLsync answer = nullptr;
-    float widest = 0;
+    float widest = 0; bool blurred = false;
 };

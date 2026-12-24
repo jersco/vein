@@ -18,22 +18,30 @@ pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: 
             it.system.now = native.Phone.now()
             it.system.zone = native.Phone.zone()
         }
-        // Settings > Accessibility > Motion > Reduce Motion
-        surface.window.prefer(if reduce { .Reduced } else { .Full })
-        it.system.follow(mut surface.window, ev)
-        surface.shell.core.theme = it.system.look.theme()
-        surface.window.waits = ui.ios.later(ev, native.EV_NATIVE)
-        if kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT {
-            ui.ios.type_text(mut surface.window, mut it, std.text.from_utf8_slice(text) ?? "")
-        } else if kind == native.EV_NATIVE {
-            native.deliver(mut surface.window, mut it, native.id_of(a, b), text) { mut it, mut r => HEARD }
+        if kind == native.EV_WAKE {
+            // Something came while the app is not on screen: nothing is drawn. 1: it asked the phone for more.
+            let asked = false
+            provide { native.Phone } { asked = native.wake(mut surface.window, mut it, native.id_of(a, b), text, handle) { mut it, mut r => HEARD } }
+            DIRTY
+            (if asked { 1u32 } else { 0u32 }) | (if dirty { 4u32 } else { 0u32 })
         } else {
-            ui.ios.route(mut surface.window, mut it, ev)
+            // Settings > Accessibility > Motion > Reduce Motion
+            surface.window.prefer(if reduce { .Reduced } else { .Full })
+            it.system.follow(mut surface.window, ev)
+            surface.shell.core.theme = it.system.look.theme()
+            surface.window.waits = ui.ios.later(ev, native.EV_NATIVE)
+            if kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT {
+                ui.ios.type_text(mut surface.window, mut it, std.text.from_utf8_slice(text) ?? "")
+            } else if kind == native.EV_NATIVE {
+                native.deliver(mut surface.window, mut it, native.id_of(a, b), text) { mut it, mut r => HEARD }
+            } else {
+                ui.ios.route(mut surface.window, mut it, ev)
+            }
+            provide { ui.WindowHost } { surface.frame(it, handle) }
+            provide { native.Phone } { native.flush(mut surface.window, handle) }
+            DIRTY
+            surface.requests(surface.editor_bytes(), dirty)
         }
-        provide { ui.WindowHost } { surface.frame(it, handle) }
-        provide { native.Phone } { native.flush(mut surface.window, handle) }
-        DIRTY
-        surface.requests(surface.editor_bytes(), dirty)
     }
 }
 

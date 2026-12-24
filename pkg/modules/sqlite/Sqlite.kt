@@ -12,7 +12,7 @@ class SqliteModule : Module() {
     // One thread: a transaction belongs to the thread that began it.
     private val queue = Executors.newSingleThreadExecutor()
     private val db by lazy {
-        SQLiteDatabase.openDatabase(File(activity.filesDir, "app.sqlite"), SQLiteDatabase.OpenParams.Builder().addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY)
+        SQLiteDatabase.openDatabase(File(context.filesDir, "app.sqlite"), SQLiteDatabase.OpenParams.Builder().addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY)
             .setJournalMode("WAL").setSynchronousMode("NORMAL").build()).apply { setForeignKeyConstraintsEnabled(true) }
     }
     override fun setup() {

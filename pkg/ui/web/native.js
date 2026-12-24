@@ -123,6 +123,7 @@ export class Native {
     async run(id, name, args) {
         if (name === 'picture.load') return this.picture(new Reader(args))
         if (name === 'view.place') return this.views.place(new Reader(args))
+        if (name === 'native.done') return // a page goes on running: there is nothing to tell the browser
         const [module, kind] = name.split(/\.(.*)/s), call = new Call(this, id, module, args)
         if (name === 'native.stop') { const id = BigInt.asUintN(64, call.args.big()), stopped = this.running.get(id); this.running.delete(id); stopped?.onStop?.(); return }
         try {

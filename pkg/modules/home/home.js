@@ -6,5 +6,6 @@ export default (m) => {
     m.on('load', (call) => { const kind = call.args.text(); call.reply('data', (w) => w.text(kind).text(localStorage.getItem(key(kind)) ?? '')) })
     m.on('picture', () => {})
     m.on('activity', () => { throw new Failure('unavailable', 'A browser has no Live Activities.') })
+    m.on('start_tokens', () => { throw new Failure('unavailable', 'A browser has no Live Activities.') })
     m.on('end', () => {})
 }

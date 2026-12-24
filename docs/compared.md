@@ -25,7 +25,9 @@ An empty cell was not checked. **Speed has not been compared side by side.** The
 - **Windows and Linux** get the web app too, not a native one. Flutter builds native apps for both. See
   [platforms.md](platforms.md).
 - **On the web** screens have no addresses, and the Back button leaves the app. Expo Router does this for you.
-- **Push notifications** and work in the background are missing. So are updates to a Live Activity by push.
+- **Work in the background** is one scheduled run, time to finish something, and transfers. A browser does none of it
+  for a closed page.
+- **Push** goes through Apple, Google and the browser. There is no service of our own like Expo's to send through.
 - **VoiceOver is partial.** It reads and taps everything drawn by Blood, but the rows of `reorder` cannot be moved
   with it (those of [`list`](lists.md) can).
 - **Languages.** There is no translation system, and right-to-left layout is untested.

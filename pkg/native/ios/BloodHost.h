@@ -4,6 +4,23 @@
 
 // The link that started the app, or nil.
 extern NSURL *_Nullable BloodLaunchURL;
+
+// Where the app's state is written down.
+NSURL *_Nonnull BloodStateURL(void);
+
+// What the system tells an app goes to these. A module that wants to hear of something adds the method in an extension,
+// so an app without the module does not answer to it.
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@end
+@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, nullable) UIWindow *window;
+@end
+
+// The handle of the app, opened without a view if there is none yet. 0 when it cannot be.
+uint64_t blood_native_unseen(void);
+// Runs `update` for an answer or event while the app may not be on screen, without drawing. 0: not taken. 1: done.
+// 2: the app asked the phone for more.
+int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *_Nonnull packet, size_t size);
 // Gives a view an answer. False if it cannot take one now: it is off screen or in the middle of a frame.
 bool blood_native_deliver(uint64_t host, uint64_t id, const uint8_t *packet, size_t size);
 // The view Blood draws in, or nil. It covers the native views, which it leaves holes for, but for those on top.

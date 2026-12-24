@@ -18,13 +18,20 @@ export default (m) => {
         if (!URL.canParse(url)) throw new Failure('failed', 'That is not a link.')
         return share(call, { url }, () => copy(url))
     })
-    m.on('file', async (call) => {
-        const path = call.args.text(), blob = await m.files.blob(path), name = path.replace(/^\w+:/, '').split('/').pop()
-        return share(call, { files: [new File([blob], name, { type: blob.type || 'application/octet-stream' })] }, async () => {
-            const url = URL.createObjectURL(blob)
-            Object.assign(document.createElement('a'), { href: url, download: name }).click()
-            setTimeout(() => URL.revokeObjectURL(url), 60000)
+    const send = async (call, paths) => {
+        const all = await Promise.all(paths.map(async (path) => {
+            const blob = await m.files.blob(path)
+            return new File([blob], path.replace(/^\w+:/, '').split('/').pop(), { type: blob.type || 'application/octet-stream' })
+        }))
+        return share(call, { files: all }, async () => {
+            for (const file of all) {
+                const url = URL.createObjectURL(file)
+                Object.assign(document.createElement('a'), { href: url, download: file.name }).click()
+                setTimeout(() => URL.revokeObjectURL(url), 60000)
+            }
             return 'download'
         })
-    })
+    }
+    m.on('file', (call) => send(call, [call.args.text()]))
+    m.on('files', (call) => send(call, Array.from({ length: call.args.int() }, () => call.args.text())))
 }

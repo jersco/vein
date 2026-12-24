@@ -1,12 +1,14 @@
 package blood
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.WindowManager
+import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.util.concurrent.Executors
 
@@ -22,7 +24,9 @@ abstract class Module {
     internal lateinit var native: Native
     lateinit var name: String internal set
     internal val functions = HashMap<String, (Call) -> Unit>()
+    /** The screen. There is none while something wakes the app: use `context` where that is enough. */
     val activity: Activity get() = native.view.activity
+    val context: Context get() = native.context
     val files get() = native.files
     /** Pixels to the point. */
     val scale get() = native.view.scale
@@ -45,9 +49,17 @@ abstract class Module {
     fun emit(event: String, fill: Writes.() -> Unit = {}) = native.deliver(0, name, event, null, fill)
     /** Asks for permissions that are missing, then says whether the app has them all. */
     fun ask(vararg names: String, then: (Boolean) -> Unit) = native.ask(arrayOf(*names), then)
-    fun has(permission: String) = activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    fun has(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     /** Opens another app's screen. Null in `then` means the person left it. */
     fun visit(intent: Intent, then: (Intent?) -> Unit) = native.visit(intent, then)
+    /**
+     * Tells the app about something that came while it may not be on screen. `fill` gets the job's number, which the
+     * event carries so that the app can say `native.done`. `done` runs then, or after `within` milliseconds with false.
+     */
+    fun wake(event: String, within: Long = 25_000, done: (Boolean) -> Unit = {}, fill: Writes.(Int) -> Unit) = native.wake(name, event, within, done, fill)
+    /** Answers go on reaching the app while it is not on screen, until `finish` with the number this gives. */
+    fun hold(): Int = native.hold()
+    fun finish(job: Int) = native.finish(job, true)
 }
 
 /** Why something could not be done. The codes are the ones `native.Error` promises: denied, missing, cancelled, unavailable, failed. */
@@ -70,18 +82,27 @@ class Call internal constructor(private val native: Native, val id: Long, privat
     }
 }
 
-/** Finds modules, runs calls and brings the answers back. */
-class Native internal constructor(internal val view: BloodView) {
+/** Finds modules, runs calls and brings the answers back. It lives as long as the app does, with a screen or without. */
+class Native internal constructor(internal val context: Context) {
+    /** The screen the app is on, if it is on one. */
+    internal var screen: BloodView? = null
+    internal val view: BloodView get() = screen ?: throw Failure("unavailable", "The app is not on screen.")
+    internal val later = Handler(Looper.getMainLooper())
+    internal val config by lazy { JSONObject(context.assets.open("app.json").use { String(it.readBytes()) }) }
     internal val workers = Executors.newCachedThreadPool()
-    private val main = Handler(Looper.getMainLooper())
+    private val main = later
     internal val running = HashMap<Long, Call>()
     private val modules = HashMap<String, Module>()
     private val missing = HashSet<String>()
+    private class Answered(val id: Long, val packet: ByteArray, val job: Int)
     /** Answers that wait for the app to be on screen again. */
-    private val waiting = ArrayDeque<Pair<Long, ByteArray>>()
-    val files = Files(view.activity)
-    internal val views = Views(this)
-    internal val pictures = Pictures(this)
+    private val waiting = ArrayDeque<Answered>()
+    /** What the app has not finished: what each one runs when it has. */
+    private val jobs = HashMap<Int, (Boolean) -> Unit>()
+    private var job = 0
+    val files = Files(context)
+    internal val views by lazy { Views(this) }
+    internal val pictures by lazy { Pictures(this) }
     internal var opened: String? = null
     private var closed = false
 
@@ -98,13 +119,17 @@ class Native internal constructor(internal val view: BloodView) {
         return made
     }
 
-    internal fun start() {
-        for (call in running.values.toList()) call.onStop?.invoke()
-        running.clear()
-        waiting.clear()
+    /** A screen has the app. `fresh` is false when it takes over the one that was running unseen. */
+    internal fun start(fresh: Boolean = true) {
+        closed = false
+        if (fresh) {
+            for (call in running.values.toList()) call.onStop?.invoke()
+            running.clear()
+            waiting.clear()
+        }
         pictures.stop()
         views.place(Reads(ByteArray(0)))
-        for (name in arrayOf("phone", "notify", "home")) module(name)
+        for (name in arrayOf("phone", "notify", "home", "push")) module(name)
         deliver(0, "phone", "started", null) {}
         opened?.let { opened = null; open(it) }
         view.activity.intent?.let(::intent)
@@ -113,6 +138,7 @@ class Native internal constructor(internal val view: BloodView) {
         closed = true
         for (call in running.values.toList()) call.onStop?.invoke()
         running.clear()
+        for (n in jobs.keys.toList()) finish(n, false)
         pictures.stop()
         workers.shutdown()
     }
@@ -123,10 +149,11 @@ class Native internal constructor(internal val view: BloodView) {
     /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
     internal fun asked(id: Long, name: String, args: ByteArray) { main.post { if (!closed) run(id, name, args) } }
     private fun run(id: Long, name: String, args: ByteArray) {
-        if (name == "picture.load") return pictures.load(Reads(args))
-        if (name == "view.place") return views.place(Reads(args))
+        if (name == "picture.load") { if (screen != null) pictures.load(Reads(args)); return }
+        if (name == "view.place") { if (screen != null) views.place(Reads(args)); return }
         val call = Call(this, id, name.substringBefore('.'), args)
         if (name == "native.stop") { running.remove(call.args.long())?.onStop?.invoke(); return }
+        if (name == "native.done") { val job = call.args.int(); finish(job, call.args.flag()); return }
         try {
             val module = module(name.substringBefore('.')) ?: throw Failure("missing", "This app has no module \"${name.substringBefore('.')}\" for Android. It needs a \"kotlin\" file in its module.json.")
             val f = module.functions[name.substringAfter('.')] ?: throw Failure("missing", "$name does not exist on Android.")
@@ -134,12 +161,24 @@ class Native internal constructor(internal val view: BloodView) {
         } catch (e: Exception) { call.fail(e) }
     }
 
-    internal fun deliver(id: Long, module: String, event: String, failure: Failure?, fill: Writes.() -> Unit) {
+    internal fun deliver(id: Long, module: String, event: String, failure: Failure?, fill: Writes.() -> Unit) = deliver(id, module, event, failure, 0, fill)
+    private fun deliver(id: Long, module: String, event: String, failure: Failure?, job: Int, fill: Writes.() -> Unit) {
         val w = Writes().text(module).text(event).flag(failure == null)
         if (failure != null) w.text(failure.code).text(failure.message ?: "") else w.fill()
-        val add = Runnable { waiting.addLast(id to w.bytes); flush() }
+        val add = Runnable { waiting.addLast(Answered(id, w.bytes, job)); flush() }
         if (Looper.myLooper() == Looper.getMainLooper()) add.run() else main.post(add)
     }
+    internal fun wake(module: String, event: String, within: Long, done: (Boolean) -> Unit, fill: Writes.(Int) -> Unit) {
+        main.post {
+            val n = ++job
+            jobs[n] = done
+            if (screen == null && !Headless.open(context)) { finish(n, false); return@post }
+            main.postDelayed({ finish(n, false) }, within)
+            deliver(0, module, event, null, n) { fill(n) }
+        }
+    }
+    internal fun hold(): Int { jobs[++job] = {}; return job }
+    internal fun finish(job: Int, ok: Boolean) { jobs.remove(job)?.invoke(ok) }
     private var flushing = false
     internal fun flush() {
         // An answer given inside a call waits for its turn, so events arrive in order.
@@ -147,8 +186,18 @@ class Native internal constructor(internal val view: BloodView) {
         flushing = true
         while (true) {
             val next = waiting.firstOrNull() ?: break
-            if (!view.send(Answer, Later, next.first.toInt(), (next.first shr 32).toInt(), next.second)) break
-            waiting.removeFirst()
+            var finished = 0
+            // An app on screen goes on running: nothing has to wait for it.
+            if (screen?.send(Answer, Later, next.id.toInt(), (next.id shr 32).toInt(), next.packet) == true) finished = next.job
+            else {
+                // Not on screen. While the app has something to finish, it hears its answers all the same.
+                if (jobs.isEmpty()) break
+                val woke = screen?.wake(next.id, next.packet) ?: Headless.wake(context, next.id, next.packet)
+                if (woke == 0) break
+                if (woke == 1) finished = next.job
+            }
+            waiting.removeFirstOrNull()
+            if (finished != 0) finish(finished, true)
         }
         flushing = false
     }
@@ -157,13 +206,13 @@ class Native internal constructor(internal val view: BloodView) {
     private val visits = HashMap<Int, (Intent?) -> Unit>()
     private var number = 1
     internal fun ask(names: Array<String>, then: (Boolean) -> Unit) {
-        val left = names.filter { view.activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        val left = names.filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (left.isEmpty()) return then(true)
         val n = number++
         asking[n] = names to then
         view.activity.requestPermissions(left.toTypedArray(), n)
     }
-    internal fun permitted(code: Int) { val (names, then) = asking.remove(code) ?: return; then(names.all { view.activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) }
+    internal fun permitted(code: Int) { val (names, then) = asking.remove(code) ?: return; then(names.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) }
     internal fun visit(intent: Intent, then: (Intent?) -> Unit) {
         val n = number++
         visits[n] = then

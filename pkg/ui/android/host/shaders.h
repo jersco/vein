@@ -481,13 +481,17 @@ flat out vec4 clip, round;
 void clip_by(uint slot) { clip = vec4(0.0); round = vec4(0.0); if (slot < 16384u) { clip = clip_part(slot, 0); round = clip_part(slot, 1); } }
 
 layout(location=0) in vec4 i_rect; layout(location=1) in vec4 i_clip; layout(location=2) in vec4 i_uv; layout(location=3) in vec4 i_tint; layout(location=4) in uvec2 i_meta;
+uniform highp sampler2D picture;
 flat out vec4 tint; out vec2 uv;
 void main() {
     tint = i_tint;
     if ((i_meta.y & 32u) != 0u) clip_by(i_meta.y >> 16u); else { clip = min(i_clip, vec4(9e8)); round = vec4(0.0); }
     vec2 o = corner();
     uv = mix(i_uv.xy, i_uv.zw, o);
-    put(i_rect.xy + o * i_rect.zw);
+    // A picture as large as its place, such as a text view's, goes onto whole pixels and stays sharp.
+    vec2 size = vec2(textureSize(picture, 0)), at = i_rect.xy, wide = i_rect.zw;
+    if (all(lessThan(abs(wide * scale - size), vec2(1.0))) && i_uv == vec4(0.0, 0.0, 1.0, 1.0)) { at = floor(at * scale + 0.5) / scale; wide = size / scale; }
+    put(at + o * wide);
 })glsl",
 R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
@@ -518,7 +522,7 @@ float dither() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06
 // Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
 
-uniform sampler2D picture;
+uniform highp sampler2D picture;
 flat in vec4 clip, round, tint; in vec2 uv;
 void main() {
     vec4 c = texture(picture, uv);

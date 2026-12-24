@@ -56,7 +56,20 @@ let _ = home.show_activity(mut cmds, "run", home.Activity { lock })
 ```
 
 Call it again to change what shows, and `home.end_activity` to take it away. `workout` in `gallery/device.blood` fills
-in the Dynamic Island as well. An activity changes only while the app runs, because updates by push are not built yet.
+in the Dynamic Island as well.
+
+A server can change one while the app is closed. Set `pushed: true`, add the `push` module, and keep the token that
+`home.Event.ActivityToken { name, token }` brings. The server posts to APNs for the topic
+`<bundle>.push-type.liveactivity`, with `apns-push-type: liveactivity`:
+
+```json
+{ "aps": { "timestamp": 1798000000, "event": "update", "content-state": { "parts": { "lock": "…" } } } }
+```
+
+What goes in `content-state` is `home.content_state(activity)` for the same trees you would show, so a Blood server can
+make it, or the app can make the states ahead and send them up. `"event": "end"` takes the activity away. To start one by
+push (iOS 17.2), ask `home.start_tokens` and add `"attributes-type": "BloodActivity"`,
+`"attributes": { "name": "run" }` and an `alert`.
 
 ## On a real phone
 

@@ -3,7 +3,8 @@ namespace gallery
 
 pub enum Act {
     AskHealth, AddSteps, Locate, Follow(bool), Notify, Protect, Keep, Fetch, Socket, Query, WriteFile, PickPhoto, Share, Copy, Paste
-    Speak, Listen, Browse, PickContact, AddEvent, Products, Tilt, Feel, Review, Workout, EndWorkout
+    Speak, Listen, Browse, PickContact, AddEvent, Products, Tilt, Feel, Review, Workout, EndWorkout, Push, Later
+    Media(MediaAct)
 }
 
 /// Everything a module can answer, as one message each.
@@ -11,6 +12,8 @@ pub enum Heard {
     Phone(phone.Event), Health(health.Event), Location(location.Event), Notify(notify.Event), Biometrics(biometrics.Event), Secure(secure.Event)
     Http(http.Event), Sqlite(sqlite.Event), Files(files.Event), Photos(photos.Event), Share(share.Event), Clipboard(clipboard.Event)
     Sound(sound.Event), Speech(speech.Event), Web(web.Event), People(people.Event), Store(store.Event), Home(home.Event), Motion(motion.Event)
+    Push(push.Event), Background(background.Event)
+    Media(MediaHeard)
 }
 
 pub struct Device {
@@ -18,7 +21,8 @@ pub struct Device {
     steps: str = "", week: Vec<health.Value> = [], health: str = ""
     place: str = "", following: Option<u64> = .None
     note: str = "", face: str = "", secret: str = "", fetched: str = "", socket: str = "", rows: str = "", file: str = "", photo: str = "", shared: str = "", pasted: str = ""
-    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", person: str = "", event: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = ""
+    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", person: str = "", event: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = ""
+    more: MediaRows = MediaRows {}
 }
 
 /// Turns an answer into a message.
@@ -27,6 +31,8 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if health.heard(mut r) is .Some(e) { return .Some(.Heard(.Health(e))) }
     if location.heard(mut r) is .Some(e) { return .Some(.Heard(.Location(e))) }
     if notify.heard(mut r) is .Some(e) { return .Some(.Heard(.Notify(e))) }
+    if push.heard(mut r) is .Some(e) { return .Some(.Heard(.Push(e))) }
+    if background.heard(mut r) is .Some(e) { return .Some(.Heard(.Background(e))) }
     if biometrics.heard(mut r) is .Some(e) { return .Some(.Heard(.Biometrics(e))) }
     if secure.heard(mut r) is .Some(e) { return .Some(.Heard(.Secure(e))) }
     if http.heard(mut r) is .Some(e) { return .Some(.Heard(.Http(e))) }
@@ -43,6 +49,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if home.heard(mut r) is .Some(e) { return .Some(.Heard(.Home(e))) }
     if camera.heard(mut r) is .Some(e) { return .Some(.Lens(.Heard(e))) }
     if motion.heard(mut r) is .Some(e) { return .Some(.Heard(.Motion(e))) }
+    if media_heard(mut r) is .Some(e) { return .Some(.Heard(.Media(e))) }
     .None
 }
 
@@ -57,6 +64,11 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
             d.following = if on { .Some(location.watch(mut c, 5.0)) } else { .None }
         }
         .Notify => { let _ = notify.ask(mut c) }
+        .Push => { let _ = push.register(mut c) }
+        .Later => {
+            let _ = background.schedule(mut c, background.Schedule {})
+            d.later = "Asked for, about hourly"
+        }
         .Protect => { let _ = biometrics.ask(mut c, "unlock the Gallery") }
         .Keep => { let _ = secure.put(mut c, "token", "s3cret") }
         .Fetch => { let _ = http.get(mut c, "https://example.com") }
@@ -85,6 +97,7 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .EndWorkout => { d.workout = ""; home.end_activity(mut c, "workout", 0.0) }
         .Feel => haptics.outcome(mut c, .Success)
         .Review => phone.ask_review(mut c)
+        .Media(a) => d.more.act(a, d.photo, mut c)
     }
 }
 
@@ -105,6 +118,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
                 let _ = home.load(mut c, "water")
                 let _ = phone.watch_battery(mut c)
                 let _ = phone.watch_network(mut c)
+                media_start(mut c)
             }
             .About(i) => d.model = "${i.model}, ${i.system}"
             .Battery { level, charging, .. } => d.power = if level < 0.0 { "Unknown" } else { "${whole(level * 100.0)}%${if charging { ", charging" } else { "" }}" }
@@ -139,6 +153,23 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Arrived(id) => d.note = "\"${id}\" arrived"
             .Tapped { data, .. } => d.note = "Tapped: ${data}"
             .Failed(e) => d.note = sorry(e)
+            _ => ()
+        }
+        .Push(e) => match e {
+            .Here(_) => ()
+            .Token { service, token } => d.push = "${service}, ${token.len()} letters"
+            .Message { data, job, .. } => {
+                d.push = "Got ${data}"
+                if job > 0 { native.done(mut c, job) }
+            }
+            .Failed(e) => d.push = sorry(e)
+        }
+        .Background(e) => match e {
+            .Due { job } => {
+                d.later = "The phone ran the app"
+                native.done(mut c, job)
+            }
+            .Failed(e) => d.later = sorry(e)
             _ => ()
         }
         .Biometrics(e) => d.face = match e { .Passed => "It is you", .Kind(k) => k.clone(), .Failed(e) => sorry(e) }
@@ -181,6 +212,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
         .Home(e) => match e {
             .Data { data, .. } => d.water = if data == "" { "0" } else { data.clone() }
             .Started(_) => d.workout = "On your Lock Screen"
+            .ActivityToken { .. } => ()
             .Failed(e) => d.workout = sorry(e)
         }
         .Speech(e) => match e {
@@ -191,6 +223,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Failed(e) => { d.ears = .None; d.said = sorry(e) }
         }
         .Motion(e) => match e { .Tilt { x, y, .. } => d.tilt = "${degrees(x)}, ${degrees(y)}", .Failed(e) => d.tilt = sorry(e), _ => () }
+        .Media(e) => d.more.hear(e)
     }
 }
 
@@ -219,7 +252,7 @@ priv fn workout(start: f64) -> home.Activity {
 }
 
 /// A row that asks the phone for something, with the answer beside it.
-priv fn ask(mut v: ui.View<Msg>, e: sui.Env, words: str, answer: str, move a: Act) {
+fn ask(mut v: ui.View<Msg>, e: sui.Env, words: str, answer: str, move a: Act) {
     sui.button_row(mut v, e, words, words, answer, .Act(a))
 }
 
@@ -247,6 +280,8 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         }
         sui.section(mut v, e, "reach", "Notifications and sharing", "") { mut v =>
             ask(mut v, e, "Notify me", d.note, .Notify)
+            ask(mut v, e, "Register for push", d.push, .Push)
+            ask(mut v, e, "Run now and then", d.later, .Later)
             ask(mut v, e, "Share a link", d.shared, .Share)
             ask(mut v, e, "Copy", "", .Copy)
             ask(mut v, e, "Paste", d.pasted, .Paste)
@@ -274,5 +309,6 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             ask(mut v, e, "Feel a tap", "", .Feel)
             ask(mut v, e, "Ask for a review", "", .Review)
         }
+        s.media_rows(mut v, e)
     }
 }

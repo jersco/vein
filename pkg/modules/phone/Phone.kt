@@ -24,7 +24,7 @@ class PhoneModule : Module() {
 
     override fun setup() {
         on("about") { call ->
-            val app = activity.packageManager.getPackageInfo(activity.packageName, 0); val here = Locale.getDefault()
+            val app = context.packageManager.getPackageInfo(context.packageName, 0); val here = Locale.getDefault()
             call.reply("about") {
                 text(if (Build.MODEL.startsWith(Build.MANUFACTURER, true)) Build.MODEL else "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}")
                 text("Android ${Build.VERSION.RELEASE}")
@@ -46,25 +46,25 @@ class PhoneModule : Module() {
             }
             // Android itself says when a minute, the time or the zone changes.
             val watch = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { TimeZone.setDefault(null); send() } }
-            activity.registerReceiver(watch, IntentFilter(Intent.ACTION_TIME_TICK).apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) })
+            context.registerReceiver(watch, IntentFilter(Intent.ACTION_TIME_TICK).apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) })
             ticking = ::send
-            call.onStop = { ticking = null; activity.unregisterReceiver(watch) }
+            call.onStop = { ticking = null; context.unregisterReceiver(watch) }
             send()
         }
         on("battery") { call ->
-            val power = activity.getSystemService(PowerManager::class.java)
-            var last = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val power = context.getSystemService(PowerManager::class.java)
+            var last = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             fun send() {
                 val b = last ?: return; val most = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100); val status = b.getIntExtra(BatteryManager.EXTRA_STATUS, 0)
                 call.reply("battery") { num(b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1).toDouble() / most); flag(status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL); flag(power.isPowerSaveMode) }
             }
             val watch = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_BATTERY_CHANGED) last = i; if (!isInitialStickyBroadcast) send() } }
-            activity.registerReceiver(watch, IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply { addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) })
-            call.onStop = { activity.unregisterReceiver(watch) }
+            context.registerReceiver(watch, IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply { addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) })
+            call.onStop = { context.unregisterReceiver(watch) }
             send()
         }
         on("network") { call ->
-            val net = activity.getSystemService(ConnectivityManager::class.java)
+            val net = context.getSystemService(ConnectivityManager::class.java)
             fun send(c: NetworkCapabilities?) {
                 val kind = when { c == null -> "none"; c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"; c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"; c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "wired"; else -> "other" }
                 call.reply("network") { flag(c != null); text(kind); flag(c?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false) }

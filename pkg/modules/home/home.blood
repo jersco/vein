@@ -7,6 +7,9 @@ pub enum Event {
     /// What a widget keeps. It comes after `load`, and by itself when a button in the widget changed it.
     Data { kind: str, data: str }
     Started(str)
+    /// Where a server sends changes for the Live Activity `name`, in hex. With `name` "" it is the one to start new ones
+    /// with. It can change, so send it on each time it comes.
+    ActivityToken { name: str, token: str }
     Failed(native.Error)
 }
 
@@ -29,14 +32,44 @@ pub struct Activity {
     pub trailing: widget.View = widget.View.new()
     pub center: widget.View = widget.View.new()
     pub bottom: widget.View = widget.View.new()
+    /// Lets a server change it by push, and sends `ActivityToken`. The app needs the `push` module.
+    pub pushed: bool = false
 }
 priv fn Activity.pack(a: Activity, name: str) -> native.Args {
     native.Args.new().text(name).data(a.lock.packed()).data(a.compact_leading.packed()).data(a.compact_trailing.packed()).data(a.minimal.packed())
-        .data(a.leading.packed()).data(a.trailing.packed()).data(a.center.packed()).data(a.bottom.packed())
+        .data(a.leading.packed()).data(a.trailing.packed()).data(a.center.packed()).data(a.bottom.packed()).flag(a.pushed)
 }
 
 /// Shows the activity `name`, or changes the one that is showing.
 pub fn show_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, a: Activity) -> u64 { native.call(mut c, "home.activity", a.pack(name)) }
+/// Sends `ActivityToken` with the name "" for starting activities by push, on iOS 17.2 and later, and the token of each
+/// one that a server starts.
+pub fn start_tokens<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "home.start_tokens", native.Args.new()) }
+/// What a server puts under "content-state" in a push that changes or starts an activity: the same trees, as text.
+pub fn content_state(a: Activity) -> str {
+    let parts = [
+        ("lock", a.lock.packed()), ("compact_leading", a.compact_leading.packed()), ("compact_trailing", a.compact_trailing.packed()), ("minimal", a.minimal.packed())
+        ("leading", a.leading.packed()), ("trailing", a.trailing.packed()), ("center", a.center.packed()), ("bottom", a.bottom.packed())
+    ]
+    let out = ""
+    for p in parts {
+        if p.1.len() == 0 { continue }
+        out.push("${if out == "" { "" } else { "," }}\"${p.0}\":\"${base64(p.1)}\"")
+    }
+    "{\"parts\":{$out}}"
+}
+const DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+priv fn base64(b: [u8]) -> str {
+    let out = ""
+    let i = 0
+    while i < b.len() {
+        let left = b.len() - i
+        let n = b[i].to_u64() << 16u64 | (if left > 1 { b[i + 1].to_u64() << 8u64 } else { 0u64 }) | (if left > 2 { b[i + 2].to_u64() } else { 0u64 })
+        for k in 0..4 { out.push(if k > left { "=" } else { let d = (n >> (18 - 6 * k)) & 63u64; DIGITS[d..d + 1] }) }
+        i += 3
+    }
+    out
+}
 /// Takes it away after some seconds, or when iOS likes if negative.
 pub fn end_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, seconds: f64) { let _ = native.call(mut c, "home.end", native.Args.new().text(name).num(seconds)) }
 
@@ -44,5 +77,6 @@ pub fn heard(mut r: native.Reply) -> Option<Event> {
     if r.module != "home" { return .None }
     if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
     if r.event == "started" { return .Some(.Started(r.text())) }
+    if r.event == "token" { return .Some(.ActivityToken { name: r.text(), token: r.text() }) }
     .Some(.Data { kind: r.text(), data: r.text() })
 }

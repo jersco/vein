@@ -1,0 +1,90 @@
+/// The Device tab's rows for the screen, pictures and going out to other apps. `device.blood` calls them.
+namespace gallery
+
+pub enum MediaAct {
+    Turn(bool), Dim, Undim, Bars(bool), Protect(bool), WatchCapture
+    Flip, Keep, Mail, Text, Print, Pdf
+}
+pub enum MediaHeard { Screen(screen.Event), Library(library.Event), Compose(compose.Event), Printing(printing.Event) }
+
+pub struct MediaRows {
+    wide: bool = false, dim: bool = false, bare: bool = false, guarded: bool = false, watching: bool = false
+    screen: screen.Can = screen.Can { turn: false, brightness: false, protect: false, screenshots: false, recording: false, status_bar: false, bottom_bar: false }
+    post: compose.Can = compose.Can { mail: false, message: false }
+    light: str = "", seen: str = "", kept: str = "", sent: str = "", paper: str = ""
+}
+
+pub fn media_heard(mut r: native.Reply) -> Option<MediaHeard> {
+    if screen.heard(mut r) is .Some(e) { return .Some(.Screen(e)) }
+    if library.heard(mut r) is .Some(e) { return .Some(.Library(e)) }
+    if compose.heard(mut r) is .Some(e) { return .Some(.Compose(e)) }
+    if printing.heard(mut r) is .Some(e) { return .Some(.Printing(e)) }
+    .None
+}
+
+/// Asks what this device can do, so that only rows that work are shown.
+pub fn media_start(mut c: ui.Cmds<Msg>) {
+    let _ = screen.here(mut c)
+    let _ = compose.here(mut c)
+}
+
+/// `photo` is the picture picked in the Data rows.
+pub fn MediaRows.act(mut m: MediaRows, a: MediaAct, photo: str, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Turn(on) => { m.wide = on; let _ = screen.lock(mut c, if on { .Landscape } else { .Any }) }
+        .Dim => { m.dim = true; let _ = screen.set_brightness(mut c, 0.3); let _ = screen.brightness(mut c) }
+        .Undim => { m.dim = false; let _ = screen.restore_brightness(mut c); let _ = screen.brightness(mut c) }
+        .Bars(on) => { m.bare = on; let _ = screen.status_bar(mut c, .Auto, on); let _ = screen.bottom_bar(mut c, .Auto, on) }
+        .Protect(on) => { m.guarded = on; let _ = screen.protect(mut c, on) }
+        .WatchCapture => if !m.watching { m.watching = true; m.seen = "Watching"; let _ = screen.watch_capture(mut c) }
+        .Flip => if photo != "" { let _ = photos.edit(mut c, photo, photos.Edit { turn: 90.0, longest: 800 }) }
+        .Keep => if photo != "" { let _ = library.save(mut c, photo, "Gallery") }
+        .Mail => { let _ = compose.mail(mut c, compose.Mail { subject: "Hello from Blood", body: "Sent from the Gallery." }) }
+        .Text => { let _ = compose.message(mut c, compose.Message { body: "Hello from Blood" }) }
+        .Print => { let _ = printing.page(mut c, PAGE) }
+        .Pdf => { let _ = printing.pdf(mut c, PAGE, "tmp:gallery.pdf") }
+    }
+}
+
+const PAGE: str = "<h1>Hello from Blood</h1><p>Printed from the Gallery.</p>"
+
+pub fn MediaRows.hear(mut m: MediaRows, h: MediaHeard) {
+    match h {
+        .Screen(e) => match e {
+            .Can(x) => m.screen = x
+            .Brightness(x) => m.light = "${(x * 100.0 + 0.5).to_i64()}%"
+            .Screenshot => m.seen = "You took a screenshot"
+            .Recording(on) => if on { m.seen = "The screen is being recorded" }
+            .Failed(e) => m.seen = e.words.clone()
+        }
+        .Library(e) => m.kept = match e { .Saved(_) => "Saved", .Failed(e) => e.words.clone() }
+        .Compose(e) => match e {
+            .Can(x) => m.post = x
+            .Done(o) => m.sent = match o { .Sent => "Sent", .Saved => "Saved", .Cancelled => "Not sent", .Unknown => "Opened" }
+            .Failed(e) => m.sent = e.words.clone()
+        }
+        .Printing(e) => m.paper = match e { .Printed(yes) => if yes { "Printed" } else { "Not printed" }, .Made { pages, .. } => "A PDF of $pages page${if pages == 1 { "" } else { "s" }}", .Failed(e) => e.words.clone() }
+    }
+}
+
+/// The rows. Those for what this device lacks are left out.
+pub fn App.media_rows(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let m = s.device.more
+    sui.section(mut v, e, "screen", "Screen", "") { mut v =>
+        if m.screen.turn { sui.toggle(mut v, e, "wide", "Turn it sideways", m.wide) { on => .Act(.Media(.Turn(on))) } }
+        if m.screen.brightness { ask(mut v, e, if m.dim { "Undim" } else { "Dim" }, m.light, .Media(if m.dim { .Undim } else { .Dim })) }
+        if m.screen.status_bar { sui.toggle(mut v, e, "bare", "Hide the system bars", m.bare) { on => .Act(.Media(.Bars(on))) } }
+        if m.screen.protect { sui.toggle(mut v, e, "guard", "No screenshots", m.guarded) { on => .Act(.Media(.Protect(on))) } }
+        if m.screen.screenshots { ask(mut v, e, "Watch for screenshots", m.seen, .Media(.WatchCapture)) }
+    }
+    sui.section(mut v, e, "out", "Out and about", "") { mut v =>
+        if s.device.photo.starts_with("tmp:") {
+            ask(mut v, e, "Turn the photo", "", .Media(.Flip))
+            ask(mut v, e, "Save it to Photos", m.kept, .Media(.Keep))
+        }
+        if m.post.mail { ask(mut v, e, "Write an email", m.sent, .Media(.Mail)) }
+        if m.post.message { ask(mut v, e, "Write a message", "", .Media(.Text)) }
+        ask(mut v, e, "Print a page", "", .Media(.Print))
+        ask(mut v, e, "Make a PDF", m.paper, .Media(.Pdf))
+    }
+}

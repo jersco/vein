@@ -53,7 +53,7 @@ internal object Host {
     @JvmStatic fun line(face: Int, size: Float, words: ByteArray, scale: Float, rgb: Int): Bitmap? = letters.line(face, size, String(words), scale, rgb)
     @JvmStatic fun symbol(name: ByteArray, weight: Int, size: Float, w: Int, h: Int, scale: Float): Bitmap? = letters.symbol(String(name), weight, size, w, h, scale)
     @JvmStatic fun emoji(words: ByteArray, side: Int): Bitmap? = letters.emoji(String(words), side)
-    @JvmStatic fun called(id: Long, name: ByteArray, args: ByteArray) { view?.native?.asked(id, String(name), args) }
+    @JvmStatic fun called(id: Long, name: ByteArray, args: ByteArray) { Headless.current()?.asked(id, String(name), args) }
     @JvmStatic fun nodes(nodes: ByteBuffer, text: ByteBuffer) { view?.describe(nodes, text) }
     @JvmStatic fun cursor(start: Int, end: Int) { view?.selection = start to end }
     @JvmStatic fun announce(words: ByteArray) { view?.announce(String(words)) }

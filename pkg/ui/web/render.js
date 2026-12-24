@@ -94,6 +94,8 @@ export class Renderer {
         this.tell = glass
         this.pictures = new Map()
         this.night = false
+        // Whether a line a little too wide for its place is drawn smaller, not cut short. A test's layout is not this browser's to the point.
+        this.fits = false
         this.decoder = new TextDecoder()
         this.wrapped = new Map()
         this.glasses = new Uint8Array(64)
@@ -251,12 +253,15 @@ export class Renderer {
         const bands = new Set()
         for (const b of Object.values(this.batches)) for (const k of b.ranges.keys()) bands.add(k)
         this.probes = []
-        for (const k of [...bands].sort((x, y) => x - y)) {
-            const { hides } = this, under = hides && k < hides.key
+        const { hides } = this, ordered = [...bands].sort((x, y) => x - y)
+        if (hides) for (const [k, list] of this.frosted) if (k < hides.key) this.frosted.set(k, hides.y <= 0 ? [] : list.filter((g) => g.rect[1] - g.pad <= hides.y + 8))
+        const looks = this.plan(ordered)
+        for (const k of ordered) {
+            const under = hides && k < hides.key
             // Glass looks 52 points around itself.
             if (under && hides.y <= 0) continue
-            const glass = this.frosted.get(k)?.filter((g) => !under || g.rect[1] - g.pad <= hides.y + 8)
-            if (glass?.length) this.lay(glass)
+            const glass = this.frosted.get(k)
+            if (glass?.length) this.lay(glass, looks.get(k))
             if (under) { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, Math.min(Math.ceil((hides.y + 60) * h / this.height), h)) }
             this.band(k)
             if (under) gl.disable(gl.SCISSOR_TEST)
@@ -470,11 +475,11 @@ export class Renderer {
         const [up, down, lead, cap] = fonts.of(face), trim = flags & 4
 
         // Every line of a run has the same clip, made when one needs it.
-        let made = -1
+        let made = -1, drawn = size
         const emit = (line, gx, gy) => {
             gx *= scale
             gy *= scale
-            const b = this.bitmaps.line(face, size, line, scale, (rgba & 255) << 16 | rgba & 0xFF00 | rgba >> 16 & 255)
+            const b = this.bitmaps.line(face, drawn, line, scale, (rgba & 255) << 16 | rgba & 0xFF00 | rgba >> 16 & 255)
             if (!b) return
             const px = Math.round(gx), py = Math.round(gy)
             const bx = zoom !== 1 ? px * zoom + sx * scale : px + (sx || sy || loose ? sx * scale + loose * (gx - px) : 0)
@@ -509,6 +514,7 @@ export class Renderer {
             return
         }
         let line = words, tw = fonts.width(face, size, words)
+        if (this.fits && !slides && tw > w && tw < w * 1.3) { drawn = size * w / tw; tw = w }
         if (!slides && tw > w + 1 && w > 20) { line = fonts.cut(face, size, words, w); tw = fonts.width(face, size, line) }
         let gx = placed(tw)
         if (align === 1 && tw < w && trim && line === words && len <= 16) {
@@ -519,6 +525,52 @@ export class Renderer {
     }
 
     // MARK: Glass
+
+    /** What to blur before which key. Glass that sees nothing new since the last blur is part of that one: blurring anew
+     *  is most of what glass costs. As `plan_frame` in metal_mac.m. */
+    plan(ordered) {
+        const looks = new Map()
+        let from, seen
+        for (const k of ordered) {
+            const next = this.frosted.get(k)
+            if (!next?.length) continue
+            if (seen && !this.between(from, k, seen, next)) seen.push(...next)
+            else looks.set(from = k, seen = [...next])
+        }
+        return looks
+    }
+    /** Whether anything drawn from the band `from` up to `to` changes what the glass `next` sees. What lies on the glass
+     *  `seen` doesn't count: glass doesn't show the glass beside it. */
+    between(from, to, seen, next) {
+        const boxes = seen.map(({ rect: r }) => [r[0] - 2, r[1] - 2, r[0] + r[2] + 2, r[1] + r[3] + 2])
+        if (next.some(({ rect: r }) => boxes.some((b) => b[0] < r[0] + r[2] && r[0] < b[2] && b[1] < r[1] + r[3] && r[1] < b[3]))) return true
+        const near = next.map(({ rect: r }) => [r[0] - 52, r[1] - 52, r[0] + r[2] + 52, r[1] + r[3] + 52])
+        const touches = (l, t, r, b) => r > l && b > t && near.some((n) => n[0] < r && l < n[2] && n[1] < b && t < n[3]) && !boxes.some((g) => l >= g[0] && t >= g[1] && r <= g[2] && b <= g[3])
+        const any = (batch, look) => {
+            if (!batch.count) return false
+            const { data } = batch, f = new Float32Array(data.buffer, data.byteOffset, data.length >> 2), n = batch.stride >> 2
+            for (const [k, [start, count]] of batch.ranges) if (k >= from && k < to) for (let i = start; i < start + count; i++) if (look(f, i * n)) return true
+            return false
+        }
+        const { quad, triangle, stroke, image, glyph } = this.batches, px = 1 / this.scale, { min, max, abs } = Math
+        const words = (batch) => new Uint32Array(batch.data.buffer, batch.data.byteOffset, batch.data.length >> 2)
+        return any(quad, (f, at) => {
+            const w = words(quad), all = w[at + 8], flags = w[at + 9]
+            // Glass itself is among the pieces.
+            if ((all & 255) === 6) return false
+            const soft = (all & 255) === 0 && half(w[at + 19] >>> 16) > 0.001 ? half(w[at + 18] & 0xFFFF) * 1.2 + abs(half(w[at + 18] >>> 16)) : 0
+            const c = flags & 32 ? this.clipData.subarray((flags >>> 16) * 8, (flags >>> 16) * 8 + 4) : f.subarray(at + 4, at + 8), cut = c[2] !== 0 || c[3] !== 0
+            const l = f[at] - soft, t = f[at + 1] - soft, r = f[at] + f[at + 2] + soft, b = f[at + 1] + f[at + 3] + soft
+            return cut ? touches(max(l, c[0]), max(t, c[1]), min(r, c[0] + c[2]), min(b, c[1] + c[3])) : touches(l, t, r, b)
+        }) || any(glyph, (f, at) => touches(f[at] * px, f[at + 1] * px, (f[at] + abs(f[at + 2])) * px, (f[at + 1] + abs(f[at + 3])) * px))
+            || any(image, (f, at) => touches(f[at], f[at + 1], f[at] + f[at + 2], f[at + 1] + f[at + 3]))
+            || any(triangle, (f, at) => touches(min(f[at], f[at + 2], f[at + 4]), min(f[at + 1], f[at + 3], f[at + 5]), max(f[at], f[at + 2], f[at + 4]), max(f[at + 1], f[at + 3], f[at + 5])))
+            || any(stroke, (f, at) => {
+                const wide = f[at + 6] + 1, far = wide + f[at + 4]
+                if (words(stroke)[at + 15] === 2) return touches(f[at] - far, f[at + 1] - far, f[at] + far, f[at + 1] + far)
+                return touches(min(f[at], f[at + 2], f[at + 4]) - wide, min(f[at + 1], f[at + 3], f[at + 5]) - wide, max(f[at], f[at + 2], f[at + 4]) + wide, max(f[at + 1], f[at + 3], f[at + 5]) + wide)
+            })
+    }
 
     /** Parts of the screen around some glass, in points. Those that overlap become one. */
     areas(list) {
@@ -601,10 +653,11 @@ export class Renderer {
         return true
     }
 
-    /** Lays glass over what is drawn so far. */
-    lay(list) {
+    /** Lays glass over what is drawn so far, after blurring what is behind `fresh`, or with the last blur. */
+    lay(list, fresh) {
         const gl = this.gl, { scene } = this.targets
-        const blurred = this.look(list)
+        if (fresh) this.blurred = this.look(fresh)
+        const { blurred } = this
         gl.bindFramebuffer(gl.FRAMEBUFFER, scene.frame)
         gl.viewport(0, 0, scene.w, scene.h)
         gl.enable(gl.BLEND)

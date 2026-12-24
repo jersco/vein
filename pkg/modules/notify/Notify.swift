@@ -36,6 +36,18 @@ final class NotifyModule: Module, UNUserNotificationCenterDelegate {
             call.reply("waiting") { $0.list(ids) { $0.text($1) } }
         })
         on("badge", waiting: { [unowned self] call in try await center.setBadgeCount(call.args.int()) })
+        on("category", waiting: { [unowned self] call in
+            let id = call.args.text()
+            let buttons = call.args.list { Self.button(call.args) }
+            let others = await center.notificationCategories().filter { $0.identifier != id }
+            center.setNotificationCategories(others.union([UNNotificationCategory(identifier: id, actions: buttons, intentIdentifiers: [])]))
+        })
+        // Android sorts notifications into channels the person can turn off. Apple devices have no such thing.
+        on("channel") { _ in }
+    }
+
+    private static func button(_ a: PacketReader) -> UNNotificationAction {
+        UNNotificationAction(identifier: a.text(), title: a.text(), options: a.flag() ? [.destructive, .foreground] : .foreground)
     }
 
     private func content(_ call: Call) -> (id: String, content: UNMutableNotificationContent, category: UNNotificationCategory?) {
@@ -46,7 +58,8 @@ final class NotifyModule: Module, UNUserNotificationCenterDelegate {
         note.sound = a.flag() ? .default : nil
         let badge = a.int()
         if badge >= 0 { note.badge = badge as NSNumber }
-        let buttons = a.list { UNNotificationAction(identifier: a.text(), title: a.text(), options: a.flag() ? [.destructive, .foreground] : .foreground) }
+        let buttons = a.list { Self.button(a) }
+        _ = a.text() // the Android channel
         if buttons.isEmpty { return (id, note, nil) }
         note.categoryIdentifier = buttons.map { "\($0.identifier):\($0.title)" }.joined(separator: "|")
         return (id, note, UNNotificationCategory(identifier: note.categoryIdentifier, actions: buttons, intentIdentifiers: []))
@@ -66,12 +79,24 @@ final class NotifyModule: Module, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent note: UNNotification) async -> UNNotificationPresentationOptions {
         let id = note.request.identifier
-        await MainActor.run { emit("arrived") { $0.text(id) } }
+        await MainActor.run {
+            emit("arrived") { $0.text(id) }
+            // A message from a server may carry something for the app. The `push` module passes it on.
+            if note.request.trigger is UNPushNotificationTrigger { NotificationCenter.default.post(name: Notification.Name("BloodRemoteShown"), object: note.request.content.userInfo) }
+        }
         return [.banner, .list, .sound, .badge]
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive answer: UNNotificationResponse) async {
         let request = answer.notification.request, button = answer.actionIdentifier == UNNotificationDefaultActionIdentifier ? "" : answer.actionIdentifier
-        let data = request.content.userInfo["data"] as? String ?? ""
+        let data = Self.data(request.content.userInfo)
         await MainActor.run { emit("tapped") { $0.text(request.identifier); $0.text(button); $0.text(data) } }
+    }
+    /// What `Note.data` was, or what a server put under "data".
+    nonisolated private static func data(_ info: [AnyHashable: Any]) -> String {
+        if let text = info["data"] as? String { return text }
+        var rest: Any = info.filter { $0.key as? String != "aps" }
+        if let data = info["data"] { rest = data }
+        guard JSONSerialization.isValidJSONObject(rest), let json = try? JSONSerialization.data(withJSONObject: rest, options: .sortedKeys) else { return "" }
+        return (rest as? [AnyHashable: Any])?.isEmpty == true ? "" : String(decoding: json, as: UTF8.self)
     }
 }

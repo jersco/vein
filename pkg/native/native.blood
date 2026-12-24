@@ -104,6 +104,14 @@ pub const EV_NATIVE: u32 = 258u32
 
 pub fn id_of(a: i32, b: i32) -> u64 { a.to_i64().to_u64() & 0xFFFFFFFFu64 | (b.to_i64().to_u64() << 32u64) }
 
+/// An answer or event for an app that is not on screen: `update` runs and its calls are made, and nothing is drawn.
+pub const EV_WAKE: u32 = 270u32
+
+/// Says that the app has finished what an event with a `job` asked of it: a push that came, a task that came due. The
+/// system gives only seconds, and gives less to an app that takes them all. An `update` that asks the phone for nothing
+/// is done by itself when it returns.
+pub fn done<Msg>(mut c: ui.Cmds<Msg>, job: u64, ok: bool = true) { let _ = c.native("native.done", Args.new().int(job.to_i64()).flag(ok).packed()) }
+
 /// Makes the calls `on` asked for. The bridge does this after each frame.
 pub fn flush<Msg>(mut w: ui.Scene<Msg>, host: u64) needs { Phone } {
     for p in w.pictures.calls { Phone.call(host, 0, "picture.load", Args.new().int(p.slot.to_i64()).text(p.source).num(p.w.to_f64()).num(p.h.to_f64()).packed()) }
@@ -127,6 +135,25 @@ pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A,
     if r.module == "view" && r.event == "focus" { ui.drop_focus(mut w); return }
     if r.module == "view" { ui.native_said(mut w, mut app, id, copy(bytes, 0, bytes.len())); return }
     if heard(mut app, mut r) is .Some(msg) { ui.dispatch(mut w, mut app, msg) }
+}
+
+/// The same as `deliver` for an app that may not be on screen: it draws nothing, so what `update` starts with `cmds.after`
+/// does not run. True when it asked the phone for something.
+@inline
+pub fn wake<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], host: u64, heard: |mut A, mut Reply| -> Option<Msg>) -> bool needs { Phone } {
+    let asked = false
+    // What the last frame asked for and the host has not taken yet.
+    for c in w.native { Phone.call(host, c.id, c.name, c.args) }
+    w.native.clear()
+    let r = Reply.read(id, bytes)
+    if heard(mut app, mut r) is .Some(msg) {
+        let c = ui.Cmds.new<Msg>()
+        c.serial = w.native_serial
+        ui.App.on(mut app, msg, mut c)
+        w.native_serial = c.serial
+        for x in c.calls { Phone.call(host, x.id, x.name, x.args); asked = true }
+    }
+    asked
 }
 
 /// Puts a UIKit view in the screen. `kind` is `module.view`, like "map.map"; the module makes it in its Swift

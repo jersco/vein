@@ -14,8 +14,8 @@ import android.os.Build
 import android.os.Bundle
 
 class LocationModule : Module() {
-    private val places by lazy { activity.getSystemService(LocationManager::class.java) }
-    private val sensors by lazy { activity.getSystemService(SensorManager::class.java) }
+    private val places by lazy { context.getSystemService(LocationManager::class.java) }
+    private val sensors by lazy { context.getSystemService(SensorManager::class.java) }
 
     private fun allowed(call: Call, then: () -> Unit) = ask(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION) {
         // The person can choose to tell only roughly.
@@ -52,8 +52,8 @@ class LocationModule : Module() {
             if (known != null && android.os.SystemClock.elapsedRealtimeNanos() - known.elapsedRealtimeNanos < 30_000_000_000) tell(call, known)
             else if (Build.VERSION.SDK_INT >= 30) {
                 val got = java.util.function.Consumer<Location?> { p -> (p ?: known)?.let { tell(call, it) } ?: call.fail("unavailable", "This phone does not know where it is.") }
-                if (Build.VERSION.SDK_INT >= 31) places.getCurrentLocation(from, exact(0, 0f).setDurationMillis(15_000).build(), null, activity.mainExecutor, got)
-                else places.getCurrentLocation(from, null, activity.mainExecutor, got)
+                if (Build.VERSION.SDK_INT >= 31) places.getCurrentLocation(from, exact(0, 0f).setDurationMillis(15_000).build(), null, context.mainExecutor, got)
+                else places.getCurrentLocation(from, null, context.mainExecutor, got)
             } else {
                 var watch: Watch? = null
                 watch = Watch { places.removeUpdates(watch!!); tell(call, it) }
@@ -66,7 +66,7 @@ class LocationModule : Module() {
             call.onStop = { open = false; places.removeUpdates(watch) }
             allowed(call) {
                 if (!open) return@allowed
-                if (Build.VERSION.SDK_INT >= 31) places.requestLocationUpdates(source(), exact(1000, maxOf(0f, meters)).build(), activity.mainExecutor, watch)
+                if (Build.VERSION.SDK_INT >= 31) places.requestLocationUpdates(source(), exact(1000, maxOf(0f, meters)).build(), context.mainExecutor, watch)
                 else places.requestLocationUpdates(source(), 1000, maxOf(0f, meters), watch)
             }
         }

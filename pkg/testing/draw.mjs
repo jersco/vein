@@ -84,6 +84,7 @@ try {
             const canvas = document.createElement('canvas'), scale = 2
             const renderer = new Renderer(canvas, new Fonts(font, families), icons)
             renderer.night = frame.dark
+            renderer.fits = true
             renderer.resize(frame.wide, frame.high, scale)
             renderer.present(memory, a)
             const flat = document.createElement('canvas')

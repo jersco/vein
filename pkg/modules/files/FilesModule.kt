@@ -11,7 +11,7 @@ class FilesModule : Module() {
         on("list") { call ->
             val path = call.args.text()
             work(call) {
-                val found = if (path.startsWith("asset:")) activity.assets.list("assets/${path.drop(6).trim('/')}".trim('/')).orEmpty().map { Triple(it, 0L, !it.contains('.')) }
+                val found = if (path.startsWith("asset:")) context.assets.list("assets/${path.drop(6).trim('/')}".trim('/')).orEmpty().map { Triple(it, 0L, !it.contains('.')) }
                     else files.at(path).listFiles()?.map { Triple(it.name, if (it.isDirectory) 0L else it.length(), it.isDirectory) } ?: throw Failure("missing", "There is no folder $path.")
                 call.reply("names") { text(path); list(found.sortedBy { it.first }) { text(it.first); long(it.second); flag(it.third) } }
             }

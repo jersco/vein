@@ -10,8 +10,8 @@ import org.json.JSONObject
 
 /** Android's shop is not wired up yet. While you develop, the practice products of app.json stand in for it. */
 class StoreModule : Module() {
-    private val all by lazy { native.view.config.optJSONArray("store")?.let { l -> List(l.length()) { Practice(l.getJSONObject(it)) } } ?: emptyList() }
-    private val kept by lazy { activity.getSharedPreferences("vein.practice", Context.MODE_PRIVATE) }
+    private val all by lazy { native.config.optJSONArray("store")?.let { l -> List(l.length()) { Practice(l.getJSONObject(it)) } } ?: emptyList() }
+    private val kept by lazy { context.getSharedPreferences("vein.practice", Context.MODE_PRIVATE) }
     private val owned get() = (kept.getStringSet("owned", null) ?: emptySet()).filter { id -> all.any { it.id == id } }
 
     override fun setup() {

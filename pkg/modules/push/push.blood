@@ -1,0 +1,34 @@
+/// Messages that your server sends through Apple (APNs), Google (FCM) or the browser's own push service.
+///
+/// What they look like on the phone, and what a tap on one does, is `notify`: this module gets the address a server
+/// sends to, and hears what a message carries for the app. docs/device.md has what the server sends.
+namespace push
+
+pub enum Event {
+    /// Whether a server can reach the app here, after `here`.
+    Here(bool)
+    /// Where your server sends to, after `register` and whenever it changes. `service` says which it is: "apns" with the
+    /// device token in hex, "fcm" with the registration token, or "web" with the subscription as JSON.
+    Token { service: str, token: str }
+    /// A message with something for the app: what the server put under "data". `front` when the app is on screen. When it
+    /// is not, `update` runs without drawing: say `native.done(cmds, job)` when you have finished.
+    Message { data: str, front: bool, job: u64 }
+    Failed(native.Error)
+}
+
+/// Whether there is push here: not in every browser, and not on Android before app.json says which Firebase project.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "push.here", native.Args.new()) }
+/// Asks for the address to send to. Messages the person sees also need `notify.ask`; ones only the app sees do not. In a
+/// browser `register` asks for that permission itself, and has to follow a tap.
+pub fn register<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "push.register", native.Args.new()) }
+/// Stops this phone from being sent to.
+pub fn unregister<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "push.unregister", native.Args.new()) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    if r.module != "push" { return .None }
+    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
+    if r.event == "here" { return .Some(.Here(r.flag())) }
+    if r.event == "token" { return .Some(.Token { service: r.text(), token: r.text() }) }
+    if r.event == "message" { return .Some(.Message { data: r.text(), front: r.flag(), job: r.int().to_u64() }) }
+    .None
+}
