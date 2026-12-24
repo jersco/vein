@@ -295,9 +295,12 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
     for (name, file) in libs { merged.library(read_text(file)?, name, a.bundle(), std.num.parse_u64(OLDEST) ?? 0)? }
     for x in merged.permissions { if !has(not, x) { permit(mut permits, x) } }
     for x in merged.features { if !has(features, x) { features.push(x.clone()) } }
+    // A Live Activity is a notification there. Android 16 wants a second leave to lift it to the top.
+    if a.config.flag("live_activities") { for x in ["POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS"] { if !has(not, x) { permit(mut permits, x) } } }
     let inside = ""
     for n in merged.application { xml_write(n, mut inside) }
     inside.push(widget_receivers(home_widgets(a)))
+    inside.push(control_services(home_controls(a)))
     let queries = ""
     for n in merged.queries { xml_write(n, mut queries) }
     let links = ""
@@ -308,6 +311,8 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
     let domains = web_domains(a.config)?
     if domains.len() > 0 {
         let hosts = std.text.join(domains.map { d => "<data android:host=\"${attr(d)}\"/>" }, "")
+        // An app in a folder of the site ("web_base") takes the links under it.
+        if a.web_base() != "/" { hosts.push("<data android:pathPrefix=\"${attr(a.web_base())}\"/>") }
         links.push("<intent-filter android:autoVerify=\"true\"><action android:name=\"android.intent.action.VIEW\"/><category android:name=\"android.intent.category.DEFAULT\"/><category android:name=\"android.intent.category.BROWSABLE\"/><data android:scheme=\"https\"/>$hosts</intent-filter>")
     }
     links.push(share_filters(receives(a.config)?))
@@ -400,7 +405,10 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     p.write_typed(a, t)?
     kt.push(p.path("$MADE/${a.name}/Plugins.kt"))
     let widgets = home_widgets(a)
-    if widgets.len() > 0 { for f in p.widget_kotlin(a, widgets)? { kt.push(f.clone()) } }
+    let controls = home_controls(a)
+    // Widgets and tiles have one library of Blood code between them.
+    let drawn = widgets.len() + controls.len() > 0
+    if drawn { for f in p.widget_kotlin(a, widgets, controls)? { kt.push(f.clone()) } }
     let java = [("JAVA_HOME", k.java.clone()), ("PATH", "${k.java}/bin:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}")]
     // What a module takes from Google and AndroidX. A list of it stands for it in what is made from it.
     let libs = p.libraries(k, a, mods)?
@@ -423,7 +431,7 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     let r = run_blood(p.android_code(a, k, "$lib/libblood.so", dev, false)?)
     if !r.ok { fail Stop { words: p.short(r.words()) } }
 
-    if widgets.len() > 0 { p.widget_library(a, k, "$lib/libveinwidget.so")? }
+    if drawn { p.widget_library(a, k, "$lib/libveinwidget.so")? }
 
     // Pictures, texts and the manifest.
     let res = "$out/res"
@@ -432,7 +440,8 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     p.android_icon(a, res)?
     p.android_languages(a, res)?
     if p.launch(a)? is .Some(l) { p.android_launch(a, l, res)? }
-    if widgets.len() > 0 { widget_resources(res, widgets)? }
+    if drawn { widget_resources(res, widgets)? }
+    control_resources(res, controls)?
     write("$out/AndroidManifest.xml", p.manifest(a, mods, libs.manifests, dev)?)?
     let assets = "$out/assets"
     remove(assets)
@@ -527,7 +536,7 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     remove(pack)
     make_dir("$pack/lib/arm64-v8a")?
     let ours: Vec<str> = ["libveinhost.so", "libblood.so"]
-    if widgets.len() > 0 { ours.push("libveinwidget.so") }
+    if drawn { ours.push("libveinwidget.so") }
     for f in ours { let _ = or_stop(run(["cp", "$lib/$f", "$pack/lib/arm64-v8a/$f"]))? }
     for f in libs.natives { let _ = or_stop(run(["cp", f.clone(), "$pack/lib/arm64-v8a/${name_of(f)}"]))? }
     let n = 0u64

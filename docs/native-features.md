@@ -27,8 +27,8 @@ details of the Mac and the web.
 |---|---|---|---|---|---|---|
 | `image` | `sui.image`, `sui.picture` | ✓ | ✓ | ✓ | ✓ | |
 | `imagemanipulator` | `photos.edit` | ✓ | ✓ | ✓ | ✓ | |
-| `imagepicker` | `photos.pick`, `pick_videos`, `take`, `record` | ◐ | ◐ | ◐ | ◐ | Filming was not tried on an iPhone, whose simulator has no camera. Later: a crop screen |
-| `camera` | `camera`, with `record` and `finish` for video | ◐ | ◐ | ◐ | ◐ | Recording was not tried on an iPhone or a Mac |
+| `imagepicker` | `photos.pick`, `pick_videos`, `take`, `record` | ◐ | ◐ | ◐ | ◐ | Filming was not tried on an iPhone, whose simulator has no camera. `photos.cropper` is a crop screen |
+| `camera` | `camera`, with `record` and `finish` for video | ◐ | ◐ | ◐ | ◐ | QR and bar codes are read on iPhone and Mac and in Chromium browsers, not on Android yet. Recording was not tried on an iPhone or a Mac |
 | `media-library` | `library`: albums, pictures newest first, `copy`, `save` | ◐ | ◐ | ◐ | ◐ | A browser only saves. Reading was not tried on a Mac. Later: deleting and changing what is there |
 | `video-thumbnails` | `photos.frame` | ✓ | ✓ | ✓ | ✓ | |
 | `live-photo` | `livephoto` | ✓ | | ◐ | ✓ | A browser shows one but cannot pick it |
@@ -109,7 +109,7 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `tracking-transparency` | `tracking` | ✓ | | | ◐ | Android has no such question, and its advertising id takes Google's ads library, which Vein does not bring |
 | `age-range` | | – | – | | | Later: new, and few apps must |
 | `updates`, `manifests` | | – | – | ✓ | – | Later: new code without the store. The web is new on every visit |
-| `widgets` | `home`, and [widgets.md](widgets.md) | ✓ | ◐ | | – | Android: Home Screen only, run in an emulator |
+| `widgets` | `home`, and [widgets.md](widgets.md) | ✓ | ◐ | | – | Android: Home Screen only. A Live Activity is a notification there. Widgets, it and Quick Settings tiles ran on an Android 15 emulator. The iPhone's Control Center controls were only built |
 | `app-intents` | `shortcuts`, with `"actions"` in app.json | ✓ | | | ◐ | Later: Spotlight. Android has no Siri, but gets the quick actions on the icon |
 | `maps`, `map-view` | `maps` | ✓ | ◐ | ✓ | ✓ | Android draws OpenStreetMap's tiles: no key, no satellite pictures without a tile service of yours |
 | `stripe` | `store` sells digital goods | – | – | – | – | No: card payments are a company's own SDK and service |

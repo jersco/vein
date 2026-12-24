@@ -167,7 +167,17 @@ pub fn Project.build_web(p: Project, a: App) needs { Mac } fails { Stop } {
         if a.config.at("github_pages") is .Flag(true) { write("$out/404.html", read("$out/index.html")?)? }
     }
     // For Netlify and Cloudflare Pages. Other hosts work without it.
-    write("$out/_headers", "/$code/*\n  Cache-Control: public, max-age=31536000, immutable\n")?
+    let headers = "/$code/*\n  Cache-Control: public, max-age=31536000, immutable\n"
+    let agreed = site_files(a.config, a.web_base(), p.modules(a.name)?.any({ m => m.name == "passkeys" }))?
+    for f in agreed { write("$out/.well-known/${f.0}", f.1.clone())? }
+    if agreed.len() > 0 {
+        // Apple's has no extension, and is read as JSON only when the server says it is.
+        headers.push("/.well-known/apple-app-site-association\n  Content-Type: application/json\n")
+        if a.web_base() != "/" { say(yellow("Serve ${p.short(out)}/.well-known from the root of your site: phones look for it there, not under ${a.web_base()}.")) }
+        // GitHub Pages leaves out folders that begin with a dot without this.
+        if a.config.at("github_pages") is .Flag(true) { write("$out/.nojekyll", "")? }
+    }
+    write("$out/_headers", headers)?
     // What a first visit loads: not the extra pages some modules bring.
     let size: u64 = 0
     for f in files { if f == "index.html" || (f.starts_with("$code/") && !f.contains("/web/")) { size += std.compress.gzip.compress(read("$out/$f")?).len() } }

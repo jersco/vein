@@ -42,7 +42,7 @@ one ends and the other begins, and the app can go on to move it.
 
 Apps look the same as on an iPhone, with Android's manners: its Back button and gesture, its font, and Material Symbols
 for icons. So far it was only run in an emulator with Android 15. [Widgets](widgets.md#on-android) work on the Home
-Screen; Live Activities do not exist there. `health` needs Android 14, and the permissions named in
+Screen, and a [Live Activity](widgets.md#as-an-android-notification) is a notification. `health` needs Android 14, and the permissions named in
 `app.json`: [Health](device.md#health). `maps` is the web's map, from OpenStreetMap: [Maps](#maps).
 
 Every app must be signed, and Android installs an update only over one signed with the same key. Make a key once, keep it

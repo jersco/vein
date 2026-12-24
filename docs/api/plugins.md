@@ -28,7 +28,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [passkeys](#passkeys): `Event`, `here`, `create`, `sign_in`
 - [people](#people): `Contact`, `Appointment`, `Reminder`, `Event`, `here`, `pick`, `all`, `add`, `agenda`, `remind`, `reminders`, `finish`
 - [phone](#phone): `Info`, `Locale`, `Device`, `Cellular`, `Event`, `Clock`, `Shift`, `Clock.ahead`, `Clock.day`, `Clock.minute`, `Clock.at`, `about`, `locale`, `device`, `cellular`, `address`, `watch_battery`, `watch_network`, `watch_clock`, `now`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`, `ask_review`
-- [photos](#photos): `Photo`, `Event`, `pick`, `take`, `record`, `jpeg`, `pick_videos`, `frame`, `Crop`, `Edit`, `edit`
+- [photos](#photos): `Shape`, `Cropper`, `CropTap`, `Cropper.open`, `Cropper.cut`, `Cropper.failed`, `Cropper.area`, `Cropper.change`, `Cropper.follow`, `cropper`, `Photo`, `Event`, `pick`, `take`, `record`, `jpeg`, `pick_videos`, `frame`, `Crop`, `Edit`, `edit`
 - [player](#player): `Track`, `Event`, `play`, `pause`, `go_on`, `seek`, `set_speed`
 - [printing](#printing): `Paper`, `Paper.letter`, `Event`, `page`, `file`, `pdf`, `pdf_of_pictures`
 - [push](#push): `Event`, `here`, `register`, `unregister`
@@ -1153,7 +1153,8 @@ pub struct Activity {
 
 ### home.show_activity
 
-Shows the activity `name`, or changes the one that is showing. Only an iPhone has Live Activities.
+Shows the activity `name`, or changes the one that is showing: a Live Activity on an iPhone, on Android a notification
+that stays, with what the trees say. A Mac and the web have neither.
 
 ```blood
 pub fn show_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, a: Activity) -> u64
@@ -2407,6 +2408,126 @@ pub fn ask_review<Msg>(mut c: ui.Cmds<Msg>)
 ```
 
 ## photos
+
+### Shape
+
+The shapes the screen offers. `Wide` is 4:3 and `Wider` 16:9, upright for an upright picture.
+
+```blood
+pub enum Shape { Free, Square, Wide, Wider }
+```
+
+### Cropper
+
+A picture being cut. Keep one in your app and hand it every `CropTap`.
+
+```blood
+pub struct App { crop: photos.Cropper = photos.Cropper {} }             // keep it in the app
+.Picked(all) => if s.crop.cut(all) is .Some(photo) { s.face = photo.path.clone() } else { s.crop.open(all[0]) }
+photos.cropper(mut v, e, s.crop) { move t => .Crop(t) }           // once, in the screen, outside its lists
+.Crop(t) => s.crop.follow(t, mut cmds)                                    // in `update`
+```
+
+```blood
+pub struct Cropper {
+    pub open: bool = false
+    /// Done was tapped and the cut picture has not come yet.
+    cutting: bool = false
+    pub path: str = ""
+    pub shape: Shape = .Free
+    /// The only shape offered, width over height: 1.0 for a face. `.None` lets the person choose.
+    pub only: Option<f64> = .None
+    /// The longer side of the cut picture is at most this. 0 leaves it as large as it was cut.
+    pub longest: i64 = 0
+    /// Quarter turns clockwise, 0 to 3.
+    pub turns: i64 = 0
+    wide: f64 = 0.0
+    high: f64 = 0.0
+    kept: Area = Area {}
+    /// The part as it was when the fingers took hold, and whether they hold a corner of it.
+    held: Option<Area> = .None
+    corner: bool = false
+}
+```
+
+### CropTap
+
+What the crop screen's buttons and fingers say. `dx` and `dy` are pixels of the picture since the fingers took
+hold, and the `bool` last says that they let go with this.
+
+```blood
+pub enum CropTap {
+    Cancel
+    Done
+    Turn
+    Shaped(Shape)
+    Moved(f64, f64, bool)
+    /// Times as large, about the point `fx`, `fy` of the part as held, and how far the fingers' middle went.
+    Pinched(f64, f64, f64, f64, f64, bool)
+    /// The corner, clockwise from the top left, and how far it went.
+    Cornered(i64, f64, f64, bool)
+    /// The fingers were taken away from it.
+    Let
+}
+```
+
+### photos.Cropper.open
+
+Opens the screen on a picture as `photos.pick` or `photos.take` told of it, with all of it kept, or with `only` the
+largest part of that shape.
+
+```blood
+pub fn Cropper.open(mut c: Cropper, photo: Photo, only: Option<f64> = .None)
+```
+
+### photos.Cropper.cut
+
+The cut picture, when `all` is what Done asked for. `.None` for any other pick, which is yours to open.
+
+```blood
+pub fn Cropper.cut(mut c: Cropper, all: Vec<Photo>) -> Option<Photo>
+```
+
+### photos.Cropper.failed
+
+Call on `Failed`: a cut that did not happen is not waited for, so the next pick is taken for itself.
+
+```blood
+pub fn Cropper.failed(mut c: Cropper)
+```
+
+### photos.Cropper.area
+
+The part to keep, in whole pixels of the picture as turned.
+
+```blood
+pub fn Cropper.area(c: Cropper) -> Crop
+```
+
+### photos.Cropper.change
+
+The change that cuts the picture as the screen shows it, for `photos.edit`.
+
+```blood
+pub fn Cropper.change(c: Cropper) -> Edit
+```
+
+### photos.Cropper.follow
+
+Takes what the screen says. Done closes it and asks for the cut picture with `photos.edit`.
+
+```blood
+pub fn Cropper.follow<Msg>(mut c: Cropper, t: CropTap, mut cmds: ui.Cmds<Msg>)
+```
+
+### photos.cropper
+
+The crop screen over the whole window, while `c.open`. `send` wraps what it says in a message of yours, and
+`c.follow` takes it in `update`.
+
+```blood
+pub fn cropper<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: sui.Env, c: Cropper, send: |move CropTap| -> Msg)
+```
 
 ### Photo
 

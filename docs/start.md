@@ -117,6 +117,7 @@ can swipe, drag, hold, wait and fake the answers of the phone. See [testing.md](
 ```sh
 vein build            # build/mac/My Notes.app and build/web/notes/
 vein build ios        # an archive for TestFlight and the App Store
+vein build sim        # the iPhone app for a simulator: no Apple team, and it opens none
 ```
 
 First choose a bundle identifier of your own in `app.json`. More in [platforms.md](platforms.md).

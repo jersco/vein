@@ -8,3 +8,50 @@ pub fn web_domains(config: Data) -> Vec<str> fails { Stop } {
     }
     all
 }
+
+/// What a site has to say before a link to it opens the app: the files to serve from `/.well-known/`, each a name and
+/// what is in it. Apple's takes "apple_team" in app.json, Android's takes "sha256" under "android", the fingerprint of
+/// the key the app is signed with. None without them.
+pub fn site_files(config: Data, base: str, passkeys: bool) -> Vec<(str, str)> fails { Stop } {
+    let bundle = config.word("bundle", "")
+    let out: Vec<(str, str)> = []
+    let team = config.word("apple_team", "")
+    if team != "" {
+        let plain = team.len() == 10
+        for i in 0..team.len() { if !std.text.is_ascii_alnum(team.byte(i)) { plain = false } }
+        if !plain { fail Stop { words: "\"apple_team\" in app.json is the ten letters and digits of your Apple team, not \"$team\". See https://developer.apple.com/account, Membership details." } }
+        let app = texts(["$team.$bundle"])
+        let paths = Data.List([make([("/", text("$base*"))])])
+        let details = make([("appIDs", app.clone()), ("components", paths)])
+        let file = make([("applinks", make([("details", .List([details]))]))])
+        if passkeys { file.set("webcredentials", make([("apps", app)])) }
+        out.push(("apple-app-site-association", file.pretty()))
+    }
+    let prints = fingerprints(config.at("android").at("sha256"))?
+    if prints.len() > 0 {
+        let relations: Vec<str> = ["delegate_permission/common.handle_all_urls"]
+        if passkeys { relations.push("delegate_permission/common.get_login_creds") }
+        let target = make([("namespace", text("android_app")), ("package_name", text(bundle.clone())), ("sha256_cert_fingerprints", texts(prints))])
+        out.push(("assetlinks.json", Data.List([make([("relation", texts(relations)), ("target", target)])]).pretty()))
+    }
+    out
+}
+
+/// One fingerprint or a list, such as that of your own key and the one Google Play signs with.
+fn fingerprints(given: Data) -> Vec<str> fails { Stop } {
+    let all: Vec<Data> = if given is .Text(_) { [given.clone()] } else { given.items() }
+    let out: Vec<str> = []
+    for one in all {
+        let print = ""
+        for c in one.str_or("").chars() { print.push_char(std.text.upper_char(c)) }
+        let right = print.len() == 95
+        for i in 0..print.len() {
+            let c = print.byte(i)
+            if right && !(if i % 3 == 2 { c == ':' } else { c >= '0' && c <= '9' || c >= 'A' && c <= 'F' }) { right = false }
+        }
+        if !right { fail Stop { words: "\"sha256\" under \"android\" in app.json is 32 pairs such as \"14:6D:E9:…\", which `keytool -list -v -keystore my.keystore` prints as SHA256: not \"${one.str_or("")}\"." } }
+        out.push(print)
+    }
+    out
+}
+

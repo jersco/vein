@@ -13,6 +13,8 @@ fn mark_colors(e: Env, ground: ui.Color, marks: [sui.Mark]) -> Vec<ui.Color> {
     let inks: Vec<ui.Color> = []
     for m in marks { if m is .Bars { ink, .. } { inks.push(e.fill_ink(ink)) } }
     let one = for c in inks { if !c.eq(inks[0]) { break false } } else { true }
+    // Ranges under a line of their average stand back, so that the line is seen.
+    let lined = for m in marks { if m is .Line { .. } { break true } } else { false }
     let out: Vec<ui.Color> = []
     let k: u64 = 0
     for m in marks {
@@ -20,6 +22,8 @@ fn mark_colors(e: Env, ground: ui.Color, marks: [sui.Mark]) -> Vec<ui.Color> {
             .Bars { ink, .. } => { out.push(if one { series_shade(ground, e.fill_ink(ink), k) } else { e.fill_ink(ink) }); k += 1 }
             .Line { ink, faint, aside, .. } => out.push(if faint { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.45) } else if aside { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.55) } else { e.fill_ink(ink) })
             .Candles { ink, .. } => out.push(e.fill_ink(ink))
+            .Ranges { ink, .. } => out.push(if lined { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.3) } else { e.fill_ink(ink) })
+            .Points { ink, .. } => out.push(e.fill_ink(ink))
             _ => out.push(e.color(.Primary))
         }
     }
@@ -133,12 +137,17 @@ fn legend<Msg>(mut v: ui.View<Msg>, e: Env, names: [str], colors: [ui.Color], wi
 }
 
 /// The names and colours of the marks that have one.
-fn named_marks(marks: [sui.Mark], colors: [ui.Color], mut names: Vec<str>, mut named: Vec<ui.Color>) {
+fn named_marks(marks: [sui.Mark], colors: [ui.Color], ground: ui.Color, mut names: Vec<str>, mut named: Vec<ui.Color>) {
     for k in 0..marks.len() {
         match marks[k] {
             .Line { name, aside, .. } => { if name != "" { names.push(if aside { "← ${name}" } else { name.clone() }); named.push(colors[k]) } }
             .Bars { name, .. } => { if name != "" { names.push(name.clone()); named.push(colors[k]) } }
             .Candles { name, .. } => { if name != "" { names.push(name.clone()); named.push(colors[k]) } }
+            .Ranges { name, .. } => { if name != "" { names.push(name.clone()); named.push(colors[k]) } }
+            .Points { name, kinds, .. } => {
+                if name != "" && kinds.len() == 0 { names.push(name.clone()); named.push(colors[k]) }
+                for j in 0..kinds.len() { names.push(kinds[j].clone()); named.push(series_shade(ground, colors[k], j)) }
+            }
             _ => {}
         }
     }
@@ -225,7 +234,7 @@ fn lying<Msg>(mut v: ui.View<Msg>, e: Env, c: sui.Chart) {
             }
         }
         let (names, named): (Vec<str>, Vec<ui.Color>) = ([], [])
-        named_marks(c.marks, colors, mut names, mut named)
+        named_marks(c.marks, colors, e.card(v), mut names, mut named)
         if names.len() > 0 { legend(mut v, e, names, named, all) }
         if c.words != "" { v.describe(0u8, c.words) }
     }

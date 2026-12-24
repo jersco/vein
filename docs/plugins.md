@@ -10,6 +10,23 @@ vein add github.com/you/vein-confetti       # anybody's
 vein new plugin vein-confetti               # your own, with an app to try it in
 ```
 
+## In five minutes
+
+What `vein new plugin` makes is a whole plugin: a call, events, a view, a test and an app that shows it. From nothing
+to using it in an app of your own:
+
+```sh
+vein new plugin vein-confetti
+cd vein-confetti && vein test                  # no phone needed
+cd .. && vein new notes "My Notes" && cd notes
+vein add ../vein-confetti                      # prints the lines to paste into app.blood
+vein check && vein test                        # after pasting them
+vein build web                                 # also: vein build android, vein build sim
+```
+
+`vein build sim` needs Xcode and no Apple team: it shows that the Swift compiles. The rest of this page turns the
+plugin into one that throws confetti.
+
 ## 1. Make it
 
 ```sh

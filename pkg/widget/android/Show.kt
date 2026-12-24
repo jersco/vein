@@ -95,7 +95,7 @@ internal class Show(private val context: Context, private val tap: (String) -> a
         is Node.Symbol -> n.size * 1.25f
         is Node.Bar -> n.height
         is Node.Line -> 1f
-        is Node.Ring, is Node.Chart, is Node.Spacer -> 0f
+        is Node.Ring, is Node.Chart, is Node.Spacer, is Node.Control -> 0f
         is Node.Picture -> 40f
         is Node.Button -> n.inside.sumOf { tall(it).toDouble() }.toFloat()
         is Node.Link -> n.inside.sumOf { tall(it).toDouble() }.toFloat()
@@ -169,6 +169,8 @@ internal class Show(private val context: Context, private val tap: (String) -> a
             }
             is Node.Button -> return touched(n.inside, parent, room, align, tap(n.action))
             is Node.Link -> return touched(n.inside, parent, room, align, open(n.url))
+            // Only in the size a launcher never asks for.
+            is Node.Control -> return null
             is Node.Spacer -> return view(if (parent == ROW) "blood_space_row" else "blood_space_col")
             is Node.Line -> return view(if (parent == ROW) "blood_line_v" else "blood_line_h").also { color(it, node, "setBackgroundColor", Ink(0x333C3C43, 0x44EBEBF5)) }
         }

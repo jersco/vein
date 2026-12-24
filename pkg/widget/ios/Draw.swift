@@ -12,6 +12,8 @@ struct BloodTree {
         case text(String, Font), clock(Date, Font), symbol(String, CGFloat, Ink), image(String, CGFloat)
         case ring(Double, CGFloat, Ink, [Node]), bar(Double, CGFloat, Ink), chart([Double], Ink)
         case button(String, [Node]), link(URL?, [Node]), spacer, line
+        /// All a control shows. `on` is nil for a button.
+        case control(String, String, String, Bool?)
     }
 
     var nodes: [Node] = [], background: (Ink, Ink)?, opens: URL?, refresh: Double?
@@ -74,6 +76,9 @@ struct BloodTree {
             case 15: opens = URL(string: words())
             case 16: refresh = num()
             case 17: all.append(.image(words(), num()))
+            case 18:
+                let action = words(), symbol = words(), shown = words(), on = byte()
+                all.append(.control(action, symbol, shown, on == 0 ? nil : on == 2))
             default: return all // Packed by a newer version.
             }
         }
@@ -144,6 +149,8 @@ private struct BloodNode: View {
             if let url { Link(destination: url) { BloodNodes(nodes: inside, kind: kind) } } else { BloodNodes(nodes: inside, kind: kind) }
         case .spacer: Spacer(minLength: 0)
         case .line: Divider()
+        // Only in the size WidgetKit never asks a widget for.
+        case .control: EmptyView()
         }
     }
 

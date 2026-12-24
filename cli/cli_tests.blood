@@ -191,3 +191,28 @@ test "tests that never ran do not look like tests that passed" {
     // Its report is for the tool, not for a person.
     assert !vein.no_report(vein.Ran { ok: false, out: "{\"choices\":[]}", err: "" }).contains("choices")
 }
+
+test "vein add shows the lines a plugin's README says to write, and nothing that drives the terminal" {
+    let readme = "# A\n\n## Use it\n\n```sh\nvein add x\n```\n\n```blood\n.Greet => x\n\nb\u{1b}[2J()\n```\n\n## Work on it\n"
+    assert vein.to_write(readme) == "    .Greet => x\n\n    b[2J()\n"
+    assert vein.to_write("## Use it\n```blood\na\n```\n") == ""
+    assert vein.to_write("# A\n\n## Use it\n\nNothing.\n\n## More\n\n```blood\na\n```\n") == ""
+}
+
+test "a path into a plugin's copy names the folder it was copied from" {
+    let copy = vein.Pack { name: "confetti", folder: ".vein/plugins/confetti", deps: [], source: "/tmp/w/vein-confetti" }
+    let p = vein.Project { home: "/h", root: "/private/tmp/w/notes", pkg: "x", apps: [], packs: [copy] }
+    assert p.short("/tmp/w/notes/.vein/plugins/confetti/Confetti.swift:36:19: error: no") == "/tmp/w/vein-confetti/Confetti.swift:36:19: error: no"
+    assert p.short("/private/tmp/w/notes/.vein/plugins/confetti/confetti.blood:3") == "/tmp/w/vein-confetti/confetti.blood:3"
+    assert p.short("/private/tmp/w/notes/app.blood:1") == "app.blood:1"
+}
+
+test "a plugin's example runs its own tests, and the plugin around it does not run them again" {
+    for root in [".", ""] {
+        let own = vein.Pack { name: "confetti", folder: root.clone(), deps: [] }
+        let shown = vein.Pack { name: "example", folder: "example", deps: [] }
+        let p = vein.Project { home: "/h", root: "/w", pkg: "x", apps: [], packs: [own, shown] }
+        assert p.own_file(root, "confetti_tests.blood") && p.own_file(root, "parts/a_tests.blood")
+        assert !p.own_file(root, "example/app_tests.blood") && p.own_file("example", "app_tests.blood")
+    }
+}

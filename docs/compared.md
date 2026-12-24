@@ -30,8 +30,8 @@ An empty cell was not checked. **Speed has not been compared side by side.** The
   OpenStreetMap rather than by Google, purchases were not tried with Google Play itself, and TalkBack was not tried.
   See [platforms.md](platforms.md#android).
 - **Windows and Linux** get the web app, not a native one. Flutter builds native apps for both.
-- **Addresses** (`sui.addresses`) were tried in a browser, not with a link on a phone. Expo Router also has nested
-  routes and route files.
+- **Addresses** (`sui.addresses`) are one `place` for the whole app. Expo Router also has nested routes and route files.
+  A link from a real site has not been tried on a phone.
 - **Wide screens** are not laid out by themselves. There are split views and sidebars, which you choose; without them
   cards stay in a column in the middle.
 - **Text.** No limit on the number of lines, and no cutting in the middle. Words in several styles are one paragraph with

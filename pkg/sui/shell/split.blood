@@ -187,10 +187,12 @@ pub fn split_view<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, spli
 }
 
 /// The strip on a column's edge that a drag resizes it by. `at` is the column's width, `wide` as it shows, and it goes
-/// from `min` to `max`. `.Some` when a drag ends: where it would have been, or the nearest it may be.
-fn edge_grip<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32, max: f32, line: bool, move tap: Option<Msg> = .None) -> Option<(f32, bool)> {
+/// from `min` to `max`. `.Some` when a drag ends: where it would have been, or the nearest it may be. With `down` it
+/// lies flat, and a drag up or down resizes a height.
+fn edge_grip<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32, max: f32, line: bool, move tap: Option<Msg> = .None, down: bool = false) -> Option<(f32, bool)> {
     let done: Option<(f32, bool)> = .None
-    v.stack("grip", ui.Box { w: .Fixed(8.0), h: .Fill }) { mut v =>
+    let strip: ui.Box = if down { ui.Box { w: .Fill, h: .Fixed(8.0) } } else { ui.Box { w: .Fixed(8.0), h: .Fill } }
+    v.stack("grip", strip) { mut v =>
         let id = v.scope_id()
         let held = at.held
         // What a press that does not drag sends. It has no words: a screen reader has no use for the edge.
@@ -200,32 +202,39 @@ fn edge_grip<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32
             v.on_click(move msg)
             v.decorative()
         }
-        done = grip_drag(mut v, e, at, wide, min, max)
+        done = grip_drag(mut v, e, at, wide, min, max, down)
         if line {
             let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), corners: .Sharp, pad: ui.Insets.zero() })
-            v.row("rest", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed(e.theme.shape.line), h: .Fill, style: st }) }
+            grip_line(mut v, "rest", e.theme.shape.line, st, down)
         }
         let over = v.hover_within(id)
         let lit = v.spring("lit", if over || held { 1.0 } else { 0.0 }, e.theme.motion.touch)
         if lit > 0.01 {
             let st = v.style(ui.Style { bg: .Some(e.color(.Tint).with_alpha(0.55 * ui.clamp01(lit))), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
-            v.row("mark", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed(2.0), h: .Fill, style: st }) }
+            grip_line(mut v, "mark", 2.0, st, down)
         }
     }
     done
 }
 
+/// A line `thick` in the middle of a grip, along it.
+priv fn grip_line<Msg>(mut v: ui.View<Msg>, key: str, thick: f32, st: ui.StyleId, down: bool) {
+    if down { v.col(key, ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed(thick), style: st }) } }
+    else { v.row(key, ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed(thick), h: .Fill, style: st }) } }
+}
+
 /// The drag of something that resizes by `at`, for the container that is open: it shows `wide` wide and goes from
 /// `min` to `max`, a little past them under the finger. `.Some` when a drag ends.
-priv fn grip_drag<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32, max: f32) -> Option<(f32, bool)> {
+priv fn grip_drag<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32, max: f32, down: bool = false) -> Option<(f32, bool)> {
     let start = v.slide("drag", 0.0)
-    let .Some(ev) = v.pan(.Sideways) else { return .None }
-    let raw = (if start.held { start.x } else { wide }) + ev.mx
+    let .Some(ev) = v.pan(if down { .Vertical } else { .Sideways }) else { return .None }
+    let (moved, speed) = if down { (ev.my, ev.vy) } else { (ev.mx, ev.vx) }
+    let raw = (if start.held { start.x } else { wide }) + moved
     v.slide_hold(start, raw, 0.0)
-    v.slide_hold(at, raw, ev.vx)
+    v.slide_hold(at, raw, speed)
     if !(ev.kind is .End | .Cancel) { return .None }
     v.slide_set(start, 0.0)
-    v.slide_hold(at, rubber_by(raw, min, max, 0.25), ev.vx * 0.25)
+    v.slide_hold(at, rubber_by(raw, min, max, 0.25), speed * 0.25)
     v.slide_to(at, std.num.max<f32>(min, std.num.min<f32>(raw, max)), e.theme.motion.settle)
     .Some((raw, ev.kind is .Cancel))
 }

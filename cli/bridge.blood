@@ -33,7 +33,7 @@ pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
         ("EVENT", if p.drive { DRIVEN } else { PLAIN })
         ("APP", a.name.clone())
         // Whose links are the app's, see `ui.History.claim`. Last, so that no name in them is taken for one above.
-        ("DOMAINS", names_listed(web_domains(a.config)?))
+        ("DOMAINS", names_listed(web_domains(a.config)?.map { d => "$d${a.web_base()}" }))
         ("SCHEMES", names_listed(a.config.words("links")))
     ]
     let text = read_text(p.path("${p.pkg}/native/bridge/app.txt"))?
@@ -46,6 +46,20 @@ pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
     let widget = read_text(p.path("${p.pkg}/widget/bridge.txt"))?.replace("APP", a.name)
     write(p.path("$BRIDGES/${a.name}.widget/bridge.blood"), widget)?
     write(p.path("$BRIDGES/${a.name}.widget/package.blood"), pack_text("${a.name}.widget.bridge", ["${a.name}.widget", "widget"], "\"blood_widget_*\""))?
+    let check = p.path("$BRIDGES/${a.name}.widget/control_tests.blood")
+    if home_controls(a).len() == 0 { remove(check) } else { write(check, control_test(a))? }
+}
+
+/// What `vein test` asks of an app with controls: that each kind draws what a control can show in that size, and no
+/// `v.control` in the others.
+fn control_test(a: App) -> str {
+    let cases: Vec<str> = []
+    let sizes = [("small", "Small"), ("medium", "Medium"), ("large", "Large"), ("circular", "Circular"), ("rectangular", "Rectangular"), ("inline", "Inline"), ("control", "Control")]
+    for w in a.config.at("widgets").fields() {
+        let asked: Vec<str> = if w.value.has("sizes") { w.value.words("sizes") } else { ["small", "medium"] }
+        for s in sizes { if has(asked, s.0) { cases.push("(${quoted(w.key)}, widget.Size.${s.1}, ${w.value.flag("switch")})") } }
+    }
+    "namespace ${a.name}.widget.bridge.control_tests\n\ntest \"each control of app.json draws one v.control, and no other size does\" {\n    for c in [${std.text.join(cases, ", ")}] {\n        let v = widget.View.new()\n        ${a.name}.widget.draw(mut v, widget.Context { kind: c.0.clone(), size: c.1, now: 0.0, data: \"\", preview: true })\n        let wrong = v.control_fault(c.1, c.2)\n        assert \"$${c.0}: $$wrong\" == \"$${c.0}: \"\n    }\n}\n"
 }
 
 /// Names of sites and schemes as Blood's strings. One with a mark that neither can have is left out, so that nothing
@@ -56,7 +70,7 @@ fn names_listed(names: Vec<str>) -> str {
         let plain = n.len() > 0
         for i in 0..n.len() {
             let c = n.byte(i)
-            if !(std.text.is_ascii_alnum(c) || c == '.' || c == '-' || c == '+' || c == '_') { plain = false }
+            if !(std.text.is_ascii_alnum(c) || c == '.' || c == '-' || c == '+' || c == '_' || c == '/' || c == '~') { plain = false }
         }
         if plain { kept.push(quoted(n.clone())) }
     }

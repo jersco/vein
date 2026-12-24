@@ -12,7 +12,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `background` | A run now and then, time to finish something, and downloads and uploads that go on without the app |
 | `location` | Where the phone is, once or as it moves. Compass. [Addresses](#addresses) |
 | `geofence` | Says when the phone enters or leaves a place, and where it goes while the app is away |
-| `photos`, `camera` | Pick or take pictures and videos, crop, turn and resize them, take a still from a video. A live camera you can animate, with QR and barcodes |
+| `photos`, `camera` | Pick or take pictures and videos, crop, turn and resize them, take a still from a video. A live camera you can animate, with QR and barcodes (not on Android yet) |
 | `library` | [The phone's photos](#the-photo-library): albums, the newest first, saving into them |
 | `screen` | How bright it is, which way it turns, keeping it out of screenshots, the system's bars |
 | `compose` | The phone's sheets for writing an email or a text message |
@@ -132,6 +132,35 @@ pub enum Msg { Turn(str), Still(str), Keep(str), Photos(photos.Event), Library(l
 
 In a test, `p.fake("photos.edit", testing.picked(["tmp:photos/turned.jpg"]))` and
 `p.fake("library.save", testing.saved("tmp:photos/turned.jpg"))`.
+
+## Cropping a picture
+
+`photos` brings a crop screen, drawn in Blood, so it is the same on every platform: the person pinches and drags the
+picture, pulls a corner, picks Free, Square, 4:3 or 16:9, and turns it a quarter turn at a time. Keep a
+`photos.Cropper` in your app, open it with a picture as `photos.pick` told of it, and draw it once in your screen,
+outside its scrolling lists. Done cuts the picture with `photos.edit`, and `Picked` brings the new copy: `s.crop.cut`
+tells it from a fresh pick.
+
+```blood
+pub struct App { crop: photos.Cropper = photos.Cropper {}, face: str = "" }
+pub enum Msg { Add, Photos(photos.Event), Crop(photos.CropTap) }
+
+// in the screen
+photos.cropper(mut v, e, s.crop) { move t => .Crop(t) }
+
+// in `update`
+.Add => { let _ = photos.pick(mut cmds, 1) }
+.Photos(e) => {
+    if e is .Failed(_) { s.crop.failed() }
+    if e is .Picked(all) && all.len() > 0 { if s.crop.cut(all) is .Some(photo) { s.face = photo.path.clone() } else { s.crop.open(all[0]) } }
+}
+.Crop(t) => s.crop.follow(t, mut cmds)
+```
+
+`s.crop.open(all[0], .Some(1.0))` keeps one shape, width over height, and offers no other: a square for a face.
+`s.crop.longest = 512` also shrinks what was cut. To cut it yourself, take `s.crop.area()`, the part to keep in pixels,
+or `s.crop.change()`, what Done would ask of `photos.edit`. In a test the screen works under the test phone's fingers:
+`p.pinch(mut app, "Picture", 2.0)`, `p.drag_by(mut app, "Bottom right corner", -60.0, -60.0)`, `p.tap(mut app, "Done")`.
 
 ## The photo library
 
@@ -752,25 +781,10 @@ fails with `unavailable` for the rest.
 
 ## Links to your site
 
-A link with a scheme of your own, such as `myapp://notes/1`, takes `"links": ["myapp"]` in `app.json`. For the
-ordinary links of your site, `https://example.com/notes/1`, name the site:
-
-```json
-"domains": ["example.com"]
-```
-
-An app whose pages have [addresses](components.md#addresses) (`sui.addresses`) shows the page, with nothing more to
-write. The `phone` module also says `phone.Event.Opened(link)`, for what is not a page. Both work whether the link started
-the app or found it running. A site has to agree, or its links keep opening in the browser:
-
-- **iPhone and Mac.** `/.well-known/apple-app-site-association` on the site holds
-  `{"applinks": {"details": [{"appIDs": ["TEAMID.com.example.app"], "components": [{"/": "/notes/*"}]}]}}`, and for
-  passkeys `"webcredentials": {"apps": [...]}` beside it. It takes the paid Apple Developer Program.
-- **Android.** `/.well-known/assetlinks.json` names your app's bundle and the SHA-256 of the key you sign with, with the
-  relation `delegate_permission/common.handle_all_urls`.
-
-No link from a real site was tried: on Android the app was let open them by hand, on an iPhone only what it claims was
-checked.
+`"links": ["myapp"]` in `app.json` makes `myapp://notes/1` open the app, and `"domains": ["example.com"]` the links of
+your site. An app whose pages have [addresses](components.md#addresses) shows the page. The `phone` module also says
+`phone.Event.Opened(link)`, for what is not a page. [A link that opens your app](links.md) goes from `app.json` to a
+check that it works, with what the site has to say.
 
 ## Messages from a server
 
@@ -1030,7 +1044,7 @@ pub enum Msg { Start, Keys(passkeys.Event), Apple(appleid.Event), Options(str), 
 **Passkeys** speak the JSON of the Web Authentication standard both ways, which is what server libraries for passkeys take
 and give. `create` makes one and `sign_in` uses one. They work on iPhone, Mac, in browsers and on Android 14 or later;
 `here` is false on older Android. A passkey belongs to a web site of yours (`rp.id` in the options), and the site has to
-say that your app is its own:
+say that your app is its own. `vein build web` writes [both files](links.md#3-put-the-two-files-on-the-site); by hand:
 
 - **iPhone and Mac.** In `app.json`: `"domains": ["example.com"]` ([links](#links-to-your-site)), which needs the paid Apple Developer Program. On the site, `/.well-known/apple-app-site-association` holds
   `{"webcredentials": {"apps": ["TEAMID.com.example.app"]}}`.

@@ -17,6 +17,8 @@ internal object Code {
     @JvmStatic private external fun tap(kind: ByteArray, action: ByteArray, now: Double, data: ByteArray): ByteArray?
     private fun now() = System.currentTimeMillis() / 1000.0
     @Synchronized fun tree(kind: String, size: Int, data: String) = Tree(draw(kind.toByteArray(), size, now(), data.toByteArray()) ?: ByteArray(0))
+    /** What a kind's control shows now, size 6 being `.Control`. */
+    fun control(kind: String, data: String): Node.Control? = tree(kind, 6, data).nodes.filterIsInstance<Node.Control>().firstOrNull()
     @Synchronized fun after(kind: String, action: String, data: String): String = tap(kind.toByteArray(), action.toByteArray(), now(), data.toByteArray())?.let { String(it) } ?: data
 }
 

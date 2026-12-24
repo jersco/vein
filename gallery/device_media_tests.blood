@@ -110,3 +110,37 @@ test "a Live Photo is picked where there are Live Photos, and shown" {
     p.wait(mut app, 0.5)
     assert p.value("Pick a Live Photo") == "Press it"
 }
+
+test "the picked photo is cut on the crop screen: pinched, dragged by a corner, turned, and asked for once" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    p.fake("photos.pick", testing.picked(["tmp:photos/a.jpg"]))
+    assert p.scroll_to(mut app, "Pick a photo") && p.tap(mut app, "Pick a photo")
+    assert p.scroll_to(mut app, "Crop the photo") && p.tap(mut app, "Crop the photo")
+    p.wait(mut app, 0.6)
+    assert p.sees("Turn") && p.sees("Square")
+
+    // The frame lies in the middle of the picture's stage, with a corner to take at each of its four.
+    let (stage, tl, br) = (p.rect("Picture"), p.rect("Top left corner"), p.rect("Bottom right corner"))
+    assert std.f32.abs((tl.x + br.x + br.w) / 2.0 - (stage.x + stage.w / 2.0)) < 1.0
+    assert std.f32.abs((tl.y + br.y + br.h) / 2.0 - (stage.y + stage.h / 2.0)) < 1.0
+    assert br.x - tl.x > 300.0 && br.y - tl.y > 200.0
+
+    assert p.pinch(mut app, "Picture", 2.0)
+    let close = app.device.more.crop.area()
+    assert close.width > 560 && close.width < 640 && close.height > 420 && close.height < 480
+    assert p.drag_by(mut app, "Picture", 60.0, 0.0)
+    assert app.device.more.crop.area().x < close.x
+
+    assert p.tap(mut app, "Square")
+    let square = app.device.more.crop.area()
+    assert square.width == square.height
+    assert p.drag_by(mut app, "Bottom right corner", -60.0, -60.0)
+    let small = app.device.more.crop.area()
+    assert small.width < square.width && small.width == small.height && small.x == square.x && small.y == square.y
+
+    assert p.tap(mut app, "Turn") && app.device.more.crop.turns == 1
+    assert p.tap(mut app, "Done") && p.asked("photos.edit") == 1u64
+}

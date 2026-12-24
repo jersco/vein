@@ -484,12 +484,53 @@ function textModule(m) {
         e.style.caretColor = r.color()
         e.style.backgroundColor = r.color()
     }
+    // Where the caret's line is from a textarea's corner. A textarea does not say, so its words are laid out again beside it.
+    const caretLine = (e) => {
+        const style = getComputedStyle(e), copy = document.createElement('div'), at = document.createElement('span')
+        for (const name of ['boxSizing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'lineHeight', 'textAlign', 'direction']) copy.style[name] = style[name]
+        Object.assign(copy.style, { position: 'absolute', left: '0', top: '0', visibility: 'hidden', width: `${e.clientWidth}px`, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' })
+        at.textContent = '\u200b'
+        copy.append(e.value.slice(0, e.selectionStart), at)
+        e.parentNode.append(copy)
+        const line = { x: at.offsetLeft - e.scrollLeft, y: at.offsetTop - e.scrollTop, h: at.offsetHeight }
+        copy.remove()
+        return line
+    }
+    const keys = { ArrowUp: 0, ArrowDown: 1, Enter: 2, Escape: 3, Tab: 4 }
     m.view('editor', ({ say }) => {
         const e = field('textarea', 'line-height:1.21;'), echo = new Echo()
         e.dataset.scrolls = ''
         let begins = false, on = false, behind = ''
         const back = () => { e.style.backgroundColor = on ? 'transparent' : behind }
+        // Whether the app asks where the caret is, what it was last told, whether a list takes keys, and the number of the
+        // last caret it set.
+        let asked = false, told = '', claimed = false, serial = 0, telling = false
+        // Once what is changing it is over, and only when it is news.
+        const tell = () => {
+            if (!asked || telling) return
+            telling = true
+            queueMicrotask(() => {
+                telling = false
+                if (!asked || !e.isConnected) return
+                const has = document.activeElement === e && e.selectionStart === e.selectionEnd
+                const line = has ? caretLine(e) : { x: 0, y: 0, h: 0 }
+                const words = has ? e.value : '', units = has ? e.selectionStart : 0
+                const now = JSON.stringify([has, words, units, line])
+                if (now === told) return
+                told = now
+                say('caret', (w) => w.flag(has).text(words).int(units).num(line.x).num(line.y).num(line.h))
+            })
+        }
         wire(e, say, echo)
+        for (const event of ['input', 'selectionchange', 'keyup', 'click', 'focus', 'blur', 'scroll']) e.addEventListener(event, tell)
+        // While a list is open its keys go to it, except those an input method is composing with.
+        e.addEventListener('keydown', (k) => {
+            const which = keys[k.key]
+            if (!claimed || which === undefined || k.isComposing || k.keyCode === 229 || k.shiftKey || k.ctrlKey || k.metaKey || k.altKey) return
+            k.preventDefault()
+            k.stopPropagation()
+            say('key', (w) => w.int(which))
+        })
         return { element: e, over(x) { on = x; back() }, update(r) {
             const text = r.text()
             e.placeholder = r.text()
@@ -503,7 +544,15 @@ function textModule(m) {
             if (begin && !begins) setTimeout(() => e.focus({ preventScroll: true }), 0)
             begins = begin
             e.enterKeyHint = r.flag() ? 'send' : ''
-            put(e, text, echo)
+            const asks = r.flag()
+            claimed = r.flag()
+            const number = r.int(), units = r.int()
+            // A new caret to set means the app chose these words, whatever was typed before.
+            const chosen = number !== 0 && number !== serial
+            if (chosen) { serial = number; if (text !== e.value) e.value = text; e.setSelectionRange(units, units) }
+            else put(e, text, echo)
+            if (asks !== asked) { asked = asks; told = '' }
+            tell()
         } }
     })
     m.view('secure', ({ say }) => {

@@ -356,9 +356,12 @@ fn widget_code(widgets: Data, live: bool) -> str {
     let out = "// Written by vein from \"widgets\" in app.json.\nimport SwiftUI\nimport WidgetKit\n\n"
     let names: Vec<str> = []
     for w in widgets.fields() {
+        let asked: Vec<str> = if w.value.has("sizes") { w.value.words("sizes") } else { ["small", "medium"] }
+        // A control is not a picture: it is written below, and a kind may be nothing else.
+        let sizes: Vec<str> = [s.clone() for s in asked if s != "control"]
+        if sizes.len() == 0 { continue }
         let n = names.len()
         names.push("Widget$n()")
-        let sizes: Vec<str> = if w.value.has("sizes") { w.value.words("sizes") } else { ["small", "medium"] }
         let families = std.text.join(sizes.map { s => ".${family(s)}" }, ", ")
         let kind = quoted(w.key)
         out.push("struct Widget$n: Widget {\n    var body: some WidgetConfiguration {\n")
@@ -366,7 +369,28 @@ fn widget_code(widgets: Data, live: bool) -> str {
         out.push("            .configurationDisplayName(${quoted(w.value.word("name", w.key))}).description(${quoted(w.value.word("about", ""))})\n")
         out.push("            .supportedFamilies([$families])${if w.value.flag("full_bleed") { ".contentMarginsDisabled()" } else { "" }}\n    }\n}\n")
     }
+    let controls: Vec<str> = []
+    for w in widgets.fields() {
+        if !has(w.value.words("sizes"), "control") { continue }
+        let n = controls.len()
+        let kind = quoted(w.key)
+        let name = quoted(w.value.word("name", w.key))
+        let about = w.value.word("about", "")
+        let shows = "Label(shows.words, systemImage: shows.symbol)"
+        let body = if w.value.flag("switch") { "ControlWidgetToggle($name, isOn: shows.on, action: BloodSwitch(kind: $kind, action: shows.action)) { _ in $shows }" }
+            else { "ControlWidgetButton($name, action: BloodTap(kind: $kind, action: shows.action)) { _ in $shows }" }
+        out.push("#if !targetEnvironment(macCatalyst)\n@available(iOS 18.0, *)\nstruct Control$n: ControlWidget {\n    var body: some ControlWidgetConfiguration {\n")
+        out.push("        StaticControlConfiguration(kind: ${quoted("${w.key}.control")}, provider: BloodControlProvider(kind: $kind)) { shows in\n            $body\n        }\n")
+        out.push("        .displayName($name)${if about == "" { "" } else { ".description(${quoted(about)})" }}\n    }\n}\n#endif\n")
+        controls.push("Control$n()")
+    }
+    if controls.len() > 0 { names.push("#if !targetEnvironment(macCatalyst)\n        if #available(iOS 18.0, *) {\n            ${std.text.join(controls, "\n            ")}\n        }\n        #endif") }
     if live { names.push("#if !targetEnvironment(macCatalyst)\n        BloodLiveActivity()\n        #endif") }
+    // A Mac has neither, and a bundle with nothing in it does not compile.
+    if widgets.fields().all({ w => w.value.words("sizes") == ["control"] }) {
+        out.push("#if targetEnvironment(macCatalyst)\nstruct Nothing: Widget {\n    var body: some WidgetConfiguration { StaticConfiguration(kind: \"nothing\", provider: BloodProvider(kind: \"\")) { BloodWidgetView(entry: $$0) }.supportedFamilies([]) }\n}\n#endif\n")
+        names.push("#if targetEnvironment(macCatalyst)\n        Nothing()\n        #endif")
+    }
     out.push("@main struct Widgets: WidgetBundle {\n    var body: some Widget {\n")
     for n in names { out.push("        $n\n") }
     out.push("    }\n}\n")

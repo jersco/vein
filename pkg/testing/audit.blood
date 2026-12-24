@@ -72,7 +72,7 @@ pub fn Phone.least_contrast<Msg>(mut p: Phone<Msg>, ratio: f32) { p.faintest = r
 /// What is wrong with the screen for someone who taps with a thumb, listens to it or reads it in the sun:
 ///
 /// - something that can be tapped and has no name for VoiceOver,
-/// - a target under 44 points wide or high (`p.smallest_target`),
+/// - a target under 44 points wide or high (`p.smallest_target`), except a link in a sentence,
 /// - text that does not fit: it ends in "…" or is cut away, or has a word or a number broken in two,
 /// - something painted outside its card or off the side of the screen, and words that lie on other words,
 /// - a canvas that was asked for more shapes than it holds and leaves some out,
@@ -87,7 +87,11 @@ pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phon
     let out: Vec<testing.Problem> = []
     let spoken = ui.ios.spoken(p.w)
     let (wide, high) = (p.wide.to_f32(), p.down().to_f32())
-    for t in ui.ios.touchables(p.w, wide, high) {
+    let touchables = ui.ios.touchables(p.w, wide, high)
+    let targets: Vec<ui.Rect> = []
+    for t in touchables { targets.push(t.rect) }
+    let letterings = ui.ios.letterings(p.w)
+    for t in touchables {
         // One point of a row is a control for a screen reader alone, which no finger is meant to find.
         if !t.reachable || (t.whole.w <= 1.5 && t.whole.h <= 1.5) { continue }
         let name = ""
@@ -99,10 +103,10 @@ pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phon
         let place = "the button at ${t.rect.x.to_i32()}, ${t.rect.y.to_i32()}"
         if name == "" { out.push(testing.Problem { kind: "no name", words: place.clone(), why: "it can be tapped, and VoiceOver has nothing to say for it" }) }
         let small = p.smallest - 0.5
-        if t.whole.w < small || t.whole.h < small { out.push(testing.Problem { kind: "too small", words: if name == "" { place.clone() } else { name.clone() }, why: "${tenth(t.whole.w)} by ${tenth(t.whole.h)} points; a finger needs ${p.smallest} by ${p.smallest}" }) }
+        if (t.whole.w < small || t.whole.h < small) && !in_a_sentence(t.rect, letterings, targets) { out.push(testing.Problem { kind: "too small", words: if name == "" { place.clone() } else { name.clone() }, why: "${tenth(t.whole.w)} by ${tenth(t.whole.h)} points; a finger needs ${p.smallest} by ${p.smallest}" }) }
     }
     p.drawn_wrong(mut out)
-    for t in ui.ios.letterings(p.w) {
+    for t in letterings {
         let r = t.rect
         // Words of no size are there for a screen reader alone.
         if t.points < 1.0 || r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > wide || r.y > high { continue }
@@ -120,6 +124,33 @@ pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phon
         }
     }
     out
+}
+
+/// Whether the target at `r` is a link in a sentence: nothing but words, a line high, with words that cannot be tapped
+/// beside them in their line, or inside a paragraph that a screen reader is told as one and that says more than they
+/// do. WCAG asks no more of such a link than its words take.
+priv fn in_a_sentence(r: ui.Rect, letterings: Vec<ui.ios.Lettering>, targets: Vec<ui.Rect>) -> bool {
+    let size: f32 = 0.0
+    let own = ""
+    for t in letterings {
+        if t.points >= 1.0 && r.contains(t.rect.x + t.rect.w * 0.5, t.rect.y + t.rect.h * 0.5) && t.rect.w >= r.w - 10.0 { size = t.points; own = t.words.clone() }
+    }
+    if size == 0.0 || r.h > size * 1.9 { return false }
+    for t in letterings {
+        let n = t.rect
+        // A paragraph's words for a screen reader, of no size, lie over all its lines.
+        if t.points < 1.0 {
+            if n.contains(r.x + r.w * 0.5, r.y + r.h * 0.5) && t.words.len() > own.len() && t.words.contains(own) { return true }
+            continue
+        }
+        if std.f32.abs(t.points - size) > 2.5 { continue }
+        let tapped = false
+        for o in targets { if o.contains(n.x + n.w * 0.5, n.y + n.h * 0.5) { tapped = true } }
+        let beside = std.num.min<f32>(n.y + n.h, r.y + r.h) - std.num.max<f32>(n.y, r.y)
+        let apart = std.num.max<f32>(n.x - (r.x + r.w), r.x - (n.x + n.w))
+        if !tapped && beside >= r.h * 0.5 && apart >= -0.5 && apart <= 12.0 { return true }
+    }
+    false
 }
 
 /// What is out of its place on the screen: cut off, broken, sticking out, on top of something else, or left out.

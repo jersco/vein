@@ -39,7 +39,16 @@ class Web {
         return t
     }
     /** What VoiceOver would find: { label, x, y, w, h }. */
-    nodes() { return this.page.evaluate(() => globalThis.blood.nodes.map(({ label, x, y, w, h }) => ({ label, x, y, w, h }))) }
+    nodes() {
+        return this.page.evaluate(() => [
+            ...globalThis.blood.nodes.map(({ label, x, y, w, h }) => ({ label, x, y, w, h })),
+            // A native field is the browser's own element: a screen reader, like the test phone, finds an empty one by its hint.
+            ...[...document.querySelectorAll('textarea[placeholder], input[placeholder]')].filter((f) => f.value === '').map((f) => {
+                const r = f.getBoundingClientRect()
+                return { label: f.placeholder, x: r.x, y: r.y, w: r.width, h: r.height }
+            }),
+        ])
+    }
     async finger(type, x, y, ms = 0) {
         this.clock += ms / 1000
         await this.touch.send('Input.dispatchTouchEvent', { type, timestamp: this.clock, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })

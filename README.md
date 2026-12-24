@@ -28,6 +28,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | [Lists](docs/lists.md) | Swipe actions, reordering, sections, 100,000 rows, your own animations |
 | [Other languages](docs/translations.md) | One file for each language, and a test that finds words that are cut |
 | [Fonts and icons](docs/fonts-and-icons.md) | System and own fonts, SF Symbols, Material Symbols and free sets |
+| [A link that opens your app](docs/links.md) | From `app.json` to a check that it works |
 | [Using the phone](docs/device.md) | Health, camera, maps, purchases and 31 more modules, and how to write one |
 | [Widgets and Live Activities](docs/widgets.md) | |
 | [Every component](docs/api/components.md) and [every plugin](docs/api/plugins.md) | Each function and type, written from the code |

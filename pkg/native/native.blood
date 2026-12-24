@@ -152,11 +152,13 @@ pub fn done<Msg>(mut c: ui.Cmds<Msg>, job: u64, ok: bool = true) { let _ = c.nat
 /// Hands `call` the pictures to load, where the native views are and the calls `on` asked for. The app loop does this
 /// after each frame. `over` says what the host can put on top of Blood's drawing: see `Phone.over`.
 pub fn flush<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|) {
+    w.settle_caret()
     for p in w.pictures.calls { call(0, "picture.load", Args.new().int(p.slot.to_i64()).text(p.source).num(p.w.to_f64()).num(p.h.to_f64()).packed()) }
     w.pictures.calls.clear()
     let all = w.native_places()
     if all.len() > 0 { let can = over(); w.settle_natives(all, can > 0u32, can == 2u32) }
     let views = places(w, all)
+    w.carets_sent()
     if views != w.native_told {
         call(0, "view.place", views)
         w.native_told = move views
@@ -176,6 +178,8 @@ pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A,
     // Said by a Mac or an iPad. The next event's end tells it what to list.
     if r.module == "@menu" { w.has_menu_bar(); w.repaint(); return }
     if r.module == "view" && r.event == "focus" { ui.drop_focus(mut w); return }
+    if r.module == "view" && r.event == "caret" { let has = r.flag(); let words = r.text(); let units = r.int().to_u64(); w.editor_caret(id, has, words, units, r.num().to_f32(), r.num().to_f32(), r.num().to_f32()); return }
+    if r.module == "view" && r.event == "key" { ui.editor_key(mut w, mut app, id, r.int()); return }
     if r.module == "view" { ui.native_said(mut w, mut app, id, copy(bytes, 0, bytes.len())); return }
     if heard(mut app, mut r) is .Some(msg) { ui.dispatch(mut w, mut app, msg) }
 }
@@ -221,13 +225,22 @@ pub fn view<Msg>(mut v: ui.View<Msg>, key: str, kind: str, move args: Args, w: u
 
 priv fn Args.rect(move a: Args, r: ui.Rect) -> Args { a.num(r.x.to_f64()).num(r.y.to_f64()).num(r.w.to_f64()).num(r.h.to_f64()) }
 
+/// An editor's arguments with what it is told of its caret and keys after them.
+priv fn editor_args<Msg>(w: ui.Scene<Msg>, id: u64, args: Vec<u8>) -> Vec<u8> {
+    let r = Reply { id: 0, module: "", event: "", error: .None, body: args.clone() }
+    let (asked, claimed, serial, units) = w.editor_talk(id, r.text())
+    let out = args.clone()
+    for b in Args.new().flag(asked).flag(claimed).int(serial.to_i64()).int(units.to_i64()).packed() { out.push(b) }
+    out
+}
+
 priv fn places<Msg>(w: ui.Scene<Msg>, all: Vec<ui.NativePlace>) -> Vec<u8> {
     if all.len() == 0 { return [] }
     let a = Args.new().int(all.len().to_i64())
     for p in all {
         let n = w.slab.v.natives[p.view]
         let s = p.at
-        a = a.int(n.key.to_i64()).text(n.kind).data(n.args).rect(s.rect).rect(s.clip).num(s.radii.tl.to_f64()).num(s.turn.to_f64()).flag(s.visible).flag(n.over).int(p.covers.len().to_i64())
+        a = a.int(n.key.to_i64()).text(n.kind).data(if n.kind == "text.editor" { editor_args(w, n.key, n.args) } else { n.args.clone() }).rect(s.rect).rect(s.clip).num(s.radii.tl.to_f64()).num(s.turn.to_f64()).flag(s.visible).flag(n.over).int(p.covers.len().to_i64())
         for r in p.covers { a = a.rect(r) }
     }
     a.packed()

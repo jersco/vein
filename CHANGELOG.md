@@ -2,6 +2,36 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.2.1
+
+**Building blocks**
+
+- A list at the caret: `v.list_at_caret` keeps a list by the words being typed and lends it the arrow keys, Return and Escape.
+  `sui.mention_field` and the names in `sui.composer` are made with it.
+- Charts: ranges from low to high, points sized or grouped with a trend line, and lines in steps.
+- `sui.color_panel`, `sui.editable_tree` (rename a line, carry it into a folder), and panes one above the other.
+- Markdown: code stands on its line's baseline, a wide table wraps before it scrolls, and a long reply costs the same per word
+  as a short one.
+
+**The phone**
+
+- `photos.cropper`: a crop screen, drawn in Blood, that gives back the cut picture.
+- Android: a Live Activity is a notification that stays, and a Live Update on Android 16. Controls are Quick Settings tiles there
+  and Control Center controls on iPhone, from one declaration. Tried on an Android 15 emulator.
+- Links: `vein build` writes the files your site must serve, from `apple_team` and `android.sha256` in `app.json`. See
+  [docs/links.md](docs/links.md).
+
+**For builders of plugins**
+
+- A plugin in five minutes: [docs/plugins.md](docs/plugins.md). `vein add` prints the lines to paste, and an error in a plugin
+  names its own folder.
+- `vein build APP sim` makes the iPhone app for a simulator, without an Apple team.
+
+**Better**
+
+- A heading of its own (`sui.heading`, `sui.section_heading`) stands by the card it heads. In 0.2.0 it stood by the card before.
+- `vein test --on web` waits until a page truly rests, also on a slow computer.
+
 ## 0.2.0
 
 **For agents and scripts.** `vein do` sees and uses a running app: it reads the screen as words, taps, types, waits and takes

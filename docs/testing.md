@@ -173,6 +173,9 @@ test "a hand can do more than tap" {
 `more` and `less` (a slider or a wheel by one, as with VoiceOver or the arrow keys: `p.more(mut app, "hour")`),
 `activate` (what VoiceOver's double tap does) and `back` (Android's gesture, and the swipe from the left edge).
 
+`write` replaces all of a field's words. To type where the caret is, `insert(mut app, "@")`; `caret(mut app, 4)` puts it
+after four bytes of the words, as a tap between two letters does.
+
 To stop halfway, put the finger down yourself: `p.touch(mut app, "Row")`, `p.move_by(mut app, -60.0, 0.0)`,
 `p.rest(mut app, 0.5)`, then `p.lift(mut app)`, or `p.lose_touch(mut app)` as when a call comes in.
 

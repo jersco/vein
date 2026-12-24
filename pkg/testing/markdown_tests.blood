@@ -73,9 +73,30 @@ test "markdown: a wide table and a long line of code keep to a small screen" {
     let app = started(mut p, "| one column | another column | a third one here | and a fourth |\n|---|---|---|---|\n| some words in a cell | more words | yet more | the last |\n\n```\nlet a_very_long_name_that_cannot_fit = another_very_long_name(with, many, arguments, indeed)\n```\n\nhttps://example.com/a/very/long/address/that/has/no/space/anywhere/in/it/at/all/so/it/must/break\n")
     p.text_size(1.35)
     p.resize(mut app, 320, 700)
-    let problems = p.problems(mut app)
-    // A link in a sentence is a line high, as in any text; nothing else may be wrong.
-    for x in problems { assert p.check(x.kind == "too small" && x.words.contains("/"), "${x.kind}: ${x.words}: ${x.why}") }
+    assert p.accessible(mut app)
+}
+
+/// Where the words drawn as one stand: a screen reader is told the paragraph, so `p.rect` does not see them.
+fn drawn(p: testing.Phone<Msg>, words: str, nth: u64) -> ui.Rect {
+    let n: u64 = 0
+    for t in ui.ios.letterings(p.w) {
+        if t.points < 1.0 || t.words != words { continue }
+        if n == nth { return t.rect }
+        n += 1
+    }
+    ui.Rect.zero()
+}
+
+test "markdown: smaller words stand on the line's baseline, one space apart" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, "Run `long` now\n\nAV **AV**\n\nAV AV\n")
+    let (words, code) = (drawn(p, "Run", 0), drawn(p, "long", 0))
+    // Code is 0.88 of the body's 17 points, and a baseline is 0.95 of a size under its line's top.
+    assert p.check(std.f32.abs(code.y - words.y - 17.0 * 0.12 * 0.95) < 0.3, "code is ${code.y - words.y} under")
+    // Between two runs there is the space there is in one.
+    let (first, bold, plain) = (drawn(p, "AV", 0), drawn(p, "AV", 1), drawn(p, "AV AV", 0))
+    let space = plain.w - first.w * 2.0
+    assert p.check(std.f32.abs(bold.x - (first.x + first.w) - space) < 0.3, "${bold.x - (first.x + first.w)} apart, ${space} in one run")
 }
 
 test "markdown: of ten thousand lines only what is seen is built" {

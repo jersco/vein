@@ -7,7 +7,7 @@ const HELP: str = """
       vein new NAME          makes an app in a new folder
       vein new plugin NAME   makes a plugin: your own Swift, Kotlin and JavaScript
       vein dev [WHERE]       runs it, and changes it as you save: phone, sim, android, mac or web
-      vein build [WHAT]      makes the app to give to people: mac, web, ios or android
+      vein build [WHAT]      makes the app to give to people: mac, web, ios, sim or android
       vein test              runs the app's tests
       vein do TOOL           sees and uses the app that `vein dev` runs: run, see, tap, type, wait, picture
       vein mcp               the same tools for Claude Code, Codex and Cursor
@@ -68,13 +68,14 @@ priv fn help_of(command: str) -> str {
             Keys: r builds and opens it again, q quits. With web, o opens the browser.
             """,
         "build" => """
-            vein build [APP] [mac | web | ios | android]
+            vein build [APP] [mac | web | ios | sim | android]
 
             Makes the app to give to people, in build/. Without a kind it makes the Mac app and the web app.
 
               mac    an app and a zip of it, signed with your Developer ID if you have one
               web    a folder of files for any host with https. Windows, Linux and Android install it from the browser
               ios    an archive, opened in Xcode, where you send it to TestFlight or the App Store
+              sim    the app for a simulator, without opening one and with no Apple team: does the Swift compile?
               android  an .apk for phones with Android 10 or later
                        With --bundle, the .aab that Google Play takes. It needs a key of your own
 
@@ -354,7 +355,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "build" => {
             let q = ask(args, ["--register", "--bundle"], ["--notarize"])?
-            let kind = q.one_of(["mac", "web", "ios", "android"])
+            let kind = q.one_of(["mac", "web", "ios", "sim", "android"])
             let p = open_project()?
             p.locked_or_stop()?
             let a = p.app(q.app()?)?
@@ -364,6 +365,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             // The web build needs no Xcode project, and none of its checks.
             if kind != "web" { p.generate()? }
             if kind == "ios" { p.archive(a, q.flag("--register"))? }
+            if kind == "sim" { p.build_sim(a)? }
             if kind == "mac" || kind == "" { p.build_mac(a, q.value("--notarize"))? }
             if kind == "web" || kind == "" { p.build_web(a)? }
         },
@@ -384,7 +386,9 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
                 // An app or package by its name, or a folder.
                 let folder = if p.pack(what) is .Some(k) { k.folder.clone() } else { what.clone() }
                 // `pkg` holds packages: all of theirs. A name with nothing to run must not look like tests that passed.
-                folders = if folder == "cli" || p.test_files(folder).len() > 0 { [folder] } else { folders.filter({ f => f.starts_with("$folder/") }) }
+                folders = if folder == "cli" || p.test_files(folder).len() > 0 { [folder.clone()] } else { folders.filter({ f => f.starts_with("$folder/") }) }
+                // What vein asks of an app's controls is a test too, written beside the widgets' bridge.
+                for a in p.apps { let check = "$BRIDGES/${a.name}.widget"; if a.folder == folder && p.test_files(check).len() > 0 { folders.push(check) } }
                 if folders.len() == 0 { fail Stop { words: "There are no tests in $what." } }
             }
             if folders.len() == 0 { fail Stop { words: "There are no tests yet. Put some in app_tests.blood: vein help test" } }

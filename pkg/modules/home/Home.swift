@@ -15,6 +15,9 @@ final class HomePlugin: Plugin, HomeCalls {
         guard BloodShared.data(kind) != data else { return }
         BloodShared.set(kind, data, byWidget: false)
         WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        #if !targetEnvironment(macCatalyst)
+        if #available(iOS 18.0, *) { ControlCenter.shared.reloadControls(ofKind: "\(kind).control") }
+        #endif
     }
     func load(kind: String) async throws -> HomeEvent { .data(kind: kind, data: BloodShared.data(kind)) }
     func sharePicture(name: String, path: String) async throws {

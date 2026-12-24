@@ -1,6 +1,6 @@
 package blood.widget
 
-/** The tree `widget.View` packs, as `ios/Draw.swift` reads it. */
+/** The tree `widget.View` packs, as `pkg/widget/ios/Draw.swift` reads it. Widgets draw it, and `home` reads a Live Activity from it. */
 internal class Ink(val light: Int, val dark: Int)
 internal class Font(val size: Float, val weight: Int, val design: Int, val ink: Ink, val lines: Int)
 internal class Stack(val gap: Float, val align: Int, val fill: Boolean, val pad: Float, val bg: Ink?, val radius: Float)
@@ -15,6 +15,8 @@ internal sealed class Node {
     class Chart(val values: DoubleArray, val ink: Ink) : Node()
     class Button(val action: String, val inside: List<Node>) : Node()
     class Link(val url: String, val inside: List<Node>) : Node()
+    /** All a control shows. `on` is null for a button. */
+    class Control(val action: String, val symbol: String, val words: String, val on: Boolean?) : Node()
     object Spacer : Node()
     object Line : Node()
     companion object { const val COLUMN = 1; const val ROW = 2; const val LAYERS = 3 }
@@ -70,6 +72,7 @@ internal class Tree(private val bytes: ByteArray) {
                 15 -> opens = words()
                 16 -> refresh = num()
                 17 -> all.add(Node.Picture(words(), small()))
+                18 -> all.add(Node.Control(words(), words(), words(), byte().let { if (it == 0) null else it == 2 }))
                 else -> return all // Packed by a newer version.
             }
         }

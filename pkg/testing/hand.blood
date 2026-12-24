@@ -160,12 +160,13 @@ pub fn Phone.lose_touch<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Ph
 /// Taps the thing with these words. False when it is not on the screen.
 pub fn Phone.tap<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
     let .Some(f) = p.locate(mut app, "tap", T.by(on)) else { return false }
-    p.typing = f.text_view
+    // A button that keeps the focus leaves the phone's own editor its keyboard, as on a phone.
+    if f.text_view != 0 || !p.w.keeps_typing(f.id) { p.typing = f.text_view }
     let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
     p.step("tap \"${f.words}\"", x, y)
     p.record("tap", [f.words.clone(), p.after(f)])
     // A tap on one of the phone's own views: it says that it has the keyboard now.
-    if p.typing == 0 { p.tap_point(mut app, x, y) } else { p.view_said(mut app, p.typing, "focus", native.Args.new()); p.show(mut app) }
+    if f.text_view == 0 { p.tap_point(mut app, x, y) } else { p.view_said(mut app, p.typing, "focus", native.Args.new()); p.show(mut app) }
     true
 }
 
@@ -375,7 +376,10 @@ pub fn Phone.write<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
     p.record("write", [words.clone()])
     // The field's whole text, from the keyboard, or from the phone's own view what it holds.
     if p.typing == 0 { let _ = p.happen(mut app, p.event(ui.engine.EV_COMMIT, 0u32, 0, 0), std.bytes.of_str(words)) }
-    else { p.view_said(mut app, p.typing, "text", native.Args.new().text(words)) }
+    else {
+        if p.editing() is .Some(i) { p.editors[i].words = words.clone(); p.editors[i].caret = words.len() }
+        p.view_said(mut app, p.typing, "text", native.Args.new().text(words))
+    }
     p.show(mut app)
 }
 
@@ -386,6 +390,8 @@ priv fn code_of(name: str) -> Option<i32> {
     .Some(match name {
         "enter" | "return" => 13, "escape" | "esc" => 27, "tab" => 9, "space" => 32, "backspace" => 127, "delete" => 63272
         "up" => 63232, "down" => 63233, "left" => 63234, "right" => 63235, "home" => 63273, "end" => 63275, "pageup" => 63276, "pagedown" => 63277
+        "f1" => 63236, "f2" => 63237, "f3" => 63238, "f4" => 63239, "f5" => 63240, "f6" => 63241
+        "f7" => 63242, "f8" => 63243, "f9" => 63244, "f10" => 63245, "f11" => 63246, "f12" => 63247
         _ => {
             if name.len() != 1 { return .None }
             name.byte(0).to_i32()
@@ -410,7 +416,7 @@ pub fn Phone.key<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg
     if !p.shown { p.show(mut app) }
     p.step("press $keys")
     p.record("key", [keys.clone()])
-    p.send(mut app, ui.engine.EV_KEY, mods, code, 0)
+    if !p.editor_takes(mut app, code, mods) { p.send(mut app, ui.engine.EV_KEY, mods, code, 0) }
     true
 }
 

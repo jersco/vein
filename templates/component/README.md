@@ -9,7 +9,13 @@ vein add github.com/YOU/vein-mycomponent
 ```
 
 ```blood
-mycomponent.badge(mut v, e, "unread", "Unread", s.unread, .Open)
+// Add to your app's Msg: Open
+
+// In App.update:
+.Open => {}
+
+// In App.screen, inside a section:
+mycomponent.badge(mut v, e, "unread", "Unread", 3, .Open)
 ```
 
 ## Work on it

@@ -1,0 +1,132 @@
+/// `v.list_at_caret`: the row and the Escape the engine keeps, on the engine's own field and on the phone's editor.
+namespace testing.caret_list_tests
+
+pub enum Msg { Words(str), Took(u64), Behind, Count(u64) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    /// The field under the list: the phone's editor, or the engine's own.
+    editor: bool = true
+    words: str = ""
+    count: u64 = 3
+    wanted: bool = true
+    /// The editor lies on a card, so it asks to be on top.
+    card: bool = false
+    took: Vec<u64> = []
+    behind: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { gap: 8.0 }) { mut v =>
+            // As a sheet or a page behind would: Escape leaves it.
+            v.key(.Escape, ui.Mods {}, .Behind)
+            if s.card { sui.growing_field(mut v, e, "say", "Say", s.words, 3, { move w => .Words(move w) }, .Some(e.theme.colors.card)) }
+            else if s.editor { sui.growing_field(mut v, e, "say", "Say", s.words, 3, { move w => .Words(move w) }) }
+            else { sui.text_field(mut v, e, "say", "Say", s.words) { move w => .Words(move w) } }
+            if s.wanted {
+                let from: u64 = if s.words.starts_with("x") { 1 } else { 0 }
+                if v.list_at_caret("say", from, s.count, { i => .Took(i) }) is .Some(on) { sui.text(mut v, e, "on", "row $on of ${s.count}", .Body, .Primary) }
+                else { sui.text(mut v, e, "on", "no list", .Body, .Primary) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Words(w) => s.words = w.clone()
+            .Took(i) => s.took.push(i)
+            .Behind => s.behind += 1
+            .Count(n) => s.count = n
+        }
+    }
+}
+
+priv fn start(editor: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, editor }
+    p.show(mut app)
+    let _ = p.tap(mut app, "Say")
+    (p, app)
+}
+
+priv fn rows(editor: bool) {
+    let (p, app) = start(editor)
+    assert p.sees("row 0 of 3")
+    // Round both ends.
+    assert p.key(mut app, "up") && p.sees("row 2 of 3")
+    assert p.key(mut app, "down") && p.sees("row 0 of 3")
+    assert p.key(mut app, "down") && p.key(mut app, "enter") && p.sees("row 1 of 3")
+    assert p.key(mut app, "down") && p.key(mut app, "tab")
+    assert p.check(app.took.len() == 2 && app.took[0] == 1 && app.took[1] == 2, "the highlighted row")
+    // Fewer rows: the row stays if it still is one, else the last.
+    app.count = 5
+    p.show(mut app)
+    assert p.sees("row 2 of 5")
+    app.count = 2
+    p.show(mut app)
+    assert p.sees("row 1 of 2")
+    // No rows take no keys.
+    app.count = 0
+    p.show(mut app)
+    assert p.sees("no list")
+    assert p.key(mut app, "tab") && p.check(app.took.len() == 2, "nothing taken")
+}
+
+priv fn escape(editor: bool) {
+    let (p, app) = start(editor)
+    assert p.key(mut app, "down") && p.key(mut app, "escape") && p.sees("no list")
+    assert p.check(app.behind == 0 && app.took.len() == 0, "only the list closed")
+    // Closed while what it completes begins in the same place, open again at the first row when it does not.
+    app.count = 4
+    p.show(mut app)
+    assert p.sees("no list")
+    app.words = "x"
+    p.show(mut app)
+    assert p.sees("row 0 of 4")
+    // A draw without the call forgets the Escape, as when the sign is deleted and typed again.
+    assert p.key(mut app, "escape") && p.sees("no list")
+    app.wanted = false
+    p.show(mut app)
+    app.wanted = true
+    p.show(mut app)
+    assert p.sees("row 0 of 4")
+    assert p.check(app.behind == 0, "nothing behind heard any of it")
+}
+
+test "the rows of a list on the phone's editor" { rows(true) }
+test "the rows of a list on the engine's own field" { rows(false) }
+test "Escape on the phone's editor" { escape(true) }
+test "Escape on the engine's own field" { escape(false) }
+
+test "while an input method composes, the engine's field gives the list no keys" {
+    let (p, app) = start(false)
+    p.w.input(mut app, .Preedit { text: "にほ" })
+    p.show(mut app)
+    assert p.key(mut app, "down") && p.sees("row 0 of 3")
+    assert p.key(mut app, "enter") && p.check(app.took.len() == 0, "Return is the input method's")
+}
+
+test "a field that lies on top goes under while a list is open at its caret, and is not drawn over" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, card: true, wanted: false }
+    assert p.tap(mut app, "Say")
+    p.w.invalidate()
+    p.frame(mut app)
+    p.frame(mut app)
+    assert p.w.slab.v.natives[0].over
+    app.wanted = true
+    p.show(mut app)
+    // The field hears of the list on the draw after the one that opens it.
+    p.w.invalidate()
+    p.frame(mut app)
+    p.frame(mut app)
+    assert p.sees("row 0 of 3")
+    assert p.check(!p.w.slab.v.natives[0].over, "under the list")
+    assert p.check(p.w.slab.v.native_over.covered.len() == 0, "not counted as covered, so the phone's own words and caret show")
+    assert p.key(mut app, "escape")
+    p.w.invalidate()
+    p.frame(mut app)
+    p.frame(mut app)
+    assert p.w.slab.v.natives[0].over
+}

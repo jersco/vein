@@ -35,6 +35,8 @@ pub struct MarkdownSpec {
     pub wide: f32 = 0.0
     /// The size of the words; 0 is the theme's body.
     pub size: f32 = 0.0
+    /// The colour it stands on, when that is not the page's: wide tables and long lines of code fade into it.
+    pub ground: Option<ui.Color> = .None
 }
 
 /// Reads `text` as Markdown and draws it. For a text that is long or grows, keep a `markdown.Document` in your app and
@@ -75,23 +77,22 @@ priv fn md_draw<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document
     v.col(key, ui.Box {}) { mut v =>
         let wide = if spec.wide > 0.0 { spec.wide } else { v.room(ui.Size { w: std.num.max<f32>(v.width() - 32.0, 1.0), h: -1.0 }).w }
         if wide <= 0.0 { return }
-        let page = md_rows(d, spec)
+        let t0 = std.perf.now_ns()
         let size = if spec.size > 0.0 { spec.size } else { e.theme.text.body }
-        let set = MdSet { wide, size: e.pt(size) * e.theme.text.scale, notes: page.notes.clone(), end: d.text.len() }
+        let set = MdSet { wide, size: e.pt(size) * e.theme.text.scale, notes: d.notes.clone(), end: d.text.len() }
         // Long blocks share where they are moved to sideways, so their parts move as one.
         let slides: Vec<(u64, ui.Slide)> = []
-        for r in page.rows { if r.what == .Code || r.what == .Table { if slides.len() == 0 || slides[slides.len() - 1].0 != r.key / 64 { slides.push((r.key / 64, v.slide("x${r.key / 64}", 0.0))) } } }
+        for from in d.long { slides.push((from, v.slide("x$from", 0.0))) }
         let sel = if spec.select { md_selection(mut v, e) } else { MdSelection {} }
-        let groups = md_groups(page.rows)
         if spec.lazy {
-            v.lazy("rows", groups.len(), e.pt(36.0)) { mut v, g =>
-                md_group(mut v, e, d, page, groups[g], set, spec, sel, slides, send, asks, own)
+            v.lazy("rows", d.groups.len(), e.pt(36.0)) { mut v, g =>
+                md_group(mut v, e, d, d.groups[g], set, spec, sel, slides, send, asks, own)
             }
         } else {
             v.col("rows", ui.Box {}) { mut v =>
-                for g in 0..groups.len() {
+                for g in 0..d.groups.len() {
                     v.col_ix(g, ui.Box {}) { mut v =>
-                        md_group(mut v, e, d, page, groups[g], set, spec, sel, slides, send, asks, own)
+                        md_group(mut v, e, d, d.groups[g], set, spec, sel, slides, send, asks, own)
                     }
                 }
             }
@@ -111,256 +112,8 @@ priv struct MdSet {
     end: u64
 }
 
-@derive(Copy, Eq)
-priv enum MdWhat { Text, Code, Table, Rule, Picture, Html, Title, Empty }
-
-/// What stands before a row in its list: nothing, a dot, a number, a box or a footnote's number.
-@derive(Copy)
-priv struct MdMark { kind: u8 = 0, number: u64 = 0, done: bool = false, at: u64 = 0 }
-
-/// One stretch of the page that is built or not as a whole.
-priv struct MdRow {
-    /// The block, by its place under the document and then under its parents.
-    path: Vec<u64>
-    what: MdWhat
-    /// The lines of code, or rows of a table, when a long block is cut into several.
-    from: u64 = 0
-    to: u64 = 0
-    /// Room for markers at its start, in steps of a list.
-    deep: u64 = 0
-    /// One for each quote it is in: 0, or 1 and up for an alert's kind.
-    bars: Vec<u64> = []
-    mark: MdMark = MdMark {}
-    /// What stands between it and the row above.
-    gap: Gap = .None
-    /// The quote it is in, as a number of its own, or 0: rows of one quote stand on one ground.
-    quote: u64 = 0
-    /// Where it is in the text and which part of its block, the same while the text before it stays.
-    key: u64 = 0
-}
-
-priv struct MdPage {
-    lazy: bool = false
-    /// While the text is coming in, its length; else 0.
-    coming: u64 = 0
-    rows: Vec<MdRow> = []
-    notes: Vec<str> = []
-}
-
-/// Lines of code and rows of a table that one row of the page holds at most.
-priv const CODE_PART: u64 = 60
-priv const TABLE_PART: u64 = 30
-
-/// The block a row draws.
-priv fn md_at(d: markdown.Document, path: Vec<u64>) -> view markdown.Block from { d } {
-    md_under(d.blocks[path[0]], path, 1)
-}
-
-priv fn md_under(b: markdown.Block, path: Vec<u64>, k: u64) -> view markdown.Block from { b } {
-    if k >= path.len() { return b }
-    md_under(b.kids[path[k]], path, k + 1)
-}
-
-/// Where a block is while the rows are laid out.
-priv struct MdAt {
-    deep: u64 = 0
-    bars: Vec<u64> = []
-    tight: bool = false
-    mark: MdMark = MdMark {}
-    quote: u64 = 0
-}
-
-/// Rows of one quote stand on its ground together, and so are built together, up to this many.
-priv const GROUP_MOST: u64 = 40
-
-priv fn md_groups(rows: Vec<MdRow>) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    let from: u64 = 0
-    while from < rows.len() {
-        let to = from + 1
-        while rows[from].quote != 0 && to < rows.len() && rows[to].quote == rows[from].quote && to - from < GROUP_MOST { to += 1 }
-        out.push((from, to))
-        from = to
-    }
-    out
-}
-
-priv fn md_rows(d: markdown.Document, spec: MarkdownSpec) -> MdPage {
-    let page = MdPage { lazy: spec.lazy, coming: if spec.streaming { d.text.len() } else { 0 } }
-    if d.footnotes.len() > 0 { for b in d.blocks { md_named(mut page.notes, b) } }
-    let path: Vec<u64> = []
-    let at = MdAt {}
-    for i in 0..d.blocks.len() {
-        if spec.streaming && i + 1 == d.blocks.len() && md_half_table(d.blocks[i]) { continue }
-        path.push(i)
-        md_walk(mut page, d.blocks[i], mut path, mut at)
-        path.truncate(path.len() - 1)
-    }
-    if page.notes.len() > 0 { md_notes(mut page, d) }
-    if page.rows.len() > 0 { page.rows[0].gap = .None }
-    page
-}
-
-/// The header of a table whose dashes have not come yet.
-priv fn md_half_table(b: markdown.Block) -> bool { b.kind is .Paragraph && b.text.starts_with("|") }
-
-/// Adds a row for `b`, taking the mark that waits for the first of a list item.
-priv fn md_put(mut page: MdPage, b: markdown.Block, path: Vec<u64>, mut at: MdAt, what: MdWhat, gap: Gap, from: u64 = 0, to: u64 = 0, part: u64 = 0) {
-    let gap: Gap = if at.mark.kind != 0 && at.tight { .Tight } else { gap }
-    page.rows.push(MdRow { path: path.clone(), what, from, to, deep: at.deep, bars: at.bars.clone(), mark: at.mark, gap, quote: at.quote, key: b.from * 64 + part })
-    at.mark = MdMark {}
-}
-
-priv fn md_walk(mut page: MdPage, b: markdown.Block, mut path: Vec<u64>, mut at: MdAt) {
-    let gap: Gap = if at.tight { .Tight } else { .Item }
-    match b.kind {
-        .Paragraph => md_put(mut page, b, path, mut at, if md_picture_of(b) is .Some(_) { .Picture } else { .Text }, gap)
-        .Heading { level, .. } => md_put(mut page, b, path, mut at, .Text, if level <= 2 { .Part } else { .Group })
-        .Code { info, .. } => {
-            let lines = md_code_count(b, page.coming)
-            // A kind that is no language, such as `chart`, is likely drawn by the app, and stays whole.
-            let part: u64 = if page.lazy && (info == "" || markdown.language(info) != .Words) { CODE_PART } else { std.num.max<u64>(lines, 1) }
-            let parts = std.num.max<u64>((lines + part - 1) / part, 1)
-            for p in 0..parts { md_put(mut page, b, path, mut at, .Code, if p == 0 { gap } else { .None }, p * part, std.num.min<u64>((p + 1) * part, lines), std.num.min<u64>(p, 63)) }
-        }
-        .Table { .. } => {
-            let n = b.kids.len()
-            let part: u64 = if page.lazy { TABLE_PART } else { std.num.max<u64>(n, 1) }
-            let parts = std.num.max<u64>((n + part - 1) / part, 1)
-            for p in 0..parts { md_put(mut page, b, path, mut at, .Table, if p == 0 { gap } else { .None }, p * part, std.num.min<u64>((p + 1) * part, n), std.num.min<u64>(p, 63)) }
-        }
-        .Html => md_put(mut page, b, path, mut at, .Html, gap)
-        .Break => md_put(mut page, b, path, mut at, .Rule, .Group)
-        .Quote | .Alert { .. } => {
-            let sort: u64 = if b.kind is .Alert { sort } { 1 + match sort { .Note => 0u64, .Tip => 1, .Important => 2, .Warning => 3, .Caution => 4 } } else { 0 }
-            at.bars.push(sort)
-            let tight = at.tight
-            at.tight = false
-            let outer = at.quote
-            if outer == 0 { at.quote = b.from + 1 }
-            if sort > 0 { md_put(mut page, b, path, mut at, .Title, .Item) }
-            for i in 0..b.kids.len() {
-                path.push(i)
-                md_walk(mut page, b.kids[i], mut path, mut at)
-                path.truncate(path.len() - 1)
-            }
-            if b.kids.len() == 0 && sort == 0 { md_put(mut page, b, path, mut at, .Empty, gap) }
-            at.bars.truncate(at.bars.len() - 1)
-            at.tight = tight
-            at.quote = outer
-        }
-        .List { ordered, start, tight, .. } => {
-            let was = at.tight
-            let deep = at.deep
-            let first = page.rows.len()
-            for i in 0..b.kids.len() {
-                path.push(i)
-                at.deep = deep + 1
-                at.tight = tight
-                let item = md_item_mark(b.kids[i], ordered, start + i)
-                at.mark = item
-                for k in 0..b.kids[i].kids.len() {
-                    path.push(k)
-                    md_walk(mut page, b.kids[i].kids[k], mut path, mut at)
-                    path.truncate(path.len() - 1)
-                }
-                if at.mark.kind != 0 { md_put(mut page, b.kids[i], path, mut at, .Empty, gap) }
-                path.truncate(path.len() - 1)
-            }
-            at.tight = was
-            at.deep = deep
-            // A list keeps the distance of a paragraph from what is above it.
-            if first < page.rows.len() && !was { page.rows[first].gap = .Item }
-        }
-        .Root | .Item { .. } | .Row { .. } | .Cell | .Footnote { .. } => {}
-    }
-}
-
-priv fn md_item_mark(item: markdown.Block, ordered: bool, number: u64) -> MdMark {
-    if item.kind is .Item { task, mark_at } { if task is .Some(done) { return MdMark { kind: 3, done, at: mark_at } } }
-    if ordered { MdMark { kind: 2, number } } else { MdMark { kind: 1 } }
-}
-
-/// The footnotes under a rule at the end, in the order they are named.
-priv fn md_notes(mut page: MdPage, d: markdown.Document) {
-    let found: Vec<Vec<u64>> = []
-    for _ in 0..page.notes.len() { found.push([]) }
-    let path: Vec<u64> = []
-    for i in 0..d.blocks.len() {
-        path.push(i)
-        md_find_notes(d.blocks[i], page.notes, mut found, mut path)
-        path.truncate(path.len() - 1)
-    }
-    let shown = false
-    for n in 0..found.len() {
-        if found[n].len() == 0 { continue }
-        let b = md_at(d, found[n])
-        if !shown { page.rows.push(MdRow { path: found[n].clone(), what: .Rule, gap: .Group, key: b.from * 64 + 62 }); shown = true }
-        let at = MdAt { deep: 1, mark: MdMark { kind: 4, number: n + 1 } }
-        let under = found[n].clone()
-        for k in 0..b.kids.len() {
-            under.push(k)
-            md_walk(mut page, b.kids[k], mut under, mut at)
-            under.truncate(under.len() - 1)
-        }
-    }
-}
-
-priv fn md_find_notes(b: markdown.Block, labels: Vec<str>, mut found: Vec<Vec<u64>>, mut path: Vec<u64>) {
-    if b.kind is .Footnote { label } {
-        for n in 0..labels.len() { if labels[n] == label && found[n].len() == 0 { found[n] = path.clone() } }
-        return
-    }
-    for k in 0..b.kids.len() {
-        path.push(k)
-        md_find_notes(b.kids[k], labels, mut found, mut path)
-        path.truncate(path.len() - 1)
-    }
-}
-
-/// The labels of the footnotes named in `b`, each once.
-priv fn md_named(mut names: Vec<str>, b: markdown.Block) {
-    if b.text.contains("[^") || b.spans.len() > 0 { md_named_spans(mut names, b.spans) }
-    for k in b.kids { md_named(mut names, k) }
-}
-
-priv fn md_named_spans(mut names: Vec<str>, spans: Vec<markdown.Span>) {
-    for s in spans {
-        if s.kind is .FootnoteRef(label) {
-            let known = false
-            for n in names { if n == label { known = true } }
-            if !known { names.push(label.clone()) }
-        }
-        md_named_spans(mut names, s.kids)
-    }
-}
-
-/// The picture a paragraph is, when it is nothing else: its address and its words.
-priv fn md_picture_of(b: markdown.Block) -> Option<(str, str)> {
-    if b.spans.len() != 1 { return .None }
-    if b.spans[0].kind is .Image { to, .. } { return .Some((to.clone(), markdown.words_of(b.spans[0].kids))) }
-    // A picture that is a link.
-    if b.spans[0].kind is .Link { .. } {
-        if b.spans[0].kids.len() == 1 { if b.spans[0].kids[0].kind is .Image { to, .. } { return .Some((to.clone(), markdown.words_of(b.spans[0].kids[0].kids))) } }
-    }
-    .None
-}
-
-/// The lines of a code block that show. While the text is coming in, a last line that is the closing fence half written
-/// does not.
-priv fn md_code_count(b: markdown.Block, coming: u64) -> u64 {
-    let lines = md_lines(b.text)
-    if coming == 0 || b.to + 1 < coming || lines == 0 || !(b.kind is .Code { fenced: true, .. }) { return lines }
-    let end = b.text.len()
-    if b.text.byte(end - 1) == '\n' { end -= 1 }
-    let at = end
-    while at > 0 && (b.text.byte(at - 1) == '`' || b.text.byte(at - 1) == '~') { at -= 1 }
-    if at < end && (at == 0 || b.text.byte(at - 1) == '\n') { lines - 1 } else { lines }
-}
-
-priv fn md_lines(text: str) -> u64 {
-    let n: u64 = 0
-    for i in 0..text.len() { if text.byte(i) == '\n' { n += 1 } }
-    if text.len() > 0 && text.byte(text.len() - 1) != '\n' { n += 1 }
-    n
+/// The header of a table whose dashes have not come yet, which a reply does not show.
+priv fn md_half_table(d: markdown.Document, row: markdown.PageRow) -> bool {
+    let last = d.blocks.len() - 1
+    row.path[0] == last && d.blocks[last].kind is .Paragraph && d.blocks[last].text.starts_with("|")
 }

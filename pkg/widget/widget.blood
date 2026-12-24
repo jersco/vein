@@ -14,9 +14,10 @@
 /// ```
 namespace widget
 
-/// Where the widget is. The last three are on the Lock Screen.
+/// Where the widget is. `Circular`, `Rectangular` and `Inline` are on the Lock Screen. `Control` is not a picture but a
+/// button or a switch in Control Center or Quick Settings: draw it with `v.control`, and nothing else.
 @derive(Copy, Eq)
-pub enum Size { Small, Medium, Large, Circular, Rectangular, Inline }
+pub enum Size { Small, Medium, Large, Circular, Rectangular, Inline, Control }
 
 pub struct Context {
     /// The widget's name in app.json.
@@ -49,7 +50,13 @@ pub struct Stack {
 }
 
 /// The tree, packed as it is built.
-pub struct View { priv w: Vec<u8> = [] }
+pub struct View {
+    priv w: Vec<u8> = []
+    /// How many times `control` was called, and where the last one begins and ends.
+    priv controls: u64 = 0
+    priv control_at: u64 = 0
+    priv control_end: u64 = 0
+}
 
 pub fn View.new() -> View { View {} }
 /// The bytes `Draw.swift` reads.
@@ -74,6 +81,7 @@ priv const OP_BACKGROUND: u8 = 14u8
 priv const OP_OPENS: u8 = 15u8
 priv const OP_REFRESH: u8 = 16u8
 priv const OP_IMAGE: u8 = 17u8
+priv const OP_CONTROL: u8 = 18u8
 
 priv fn View.num(mut v: View, x: f64) { v.w.push_u64_le(x.to_bits()) }
 priv fn View.int(mut v: View, x: i64) { v.w.push_u64_le(x.to_u64()) }
@@ -145,6 +153,35 @@ pub fn View.image(mut v: View, name: str, radius: f64) { v.w.push(OP_IMAGE); v.w
 pub fn View.spacer(mut v: View) { v.w.push(OP_SPACER) }
 pub fn View.line(mut v: View) { v.w.push(OP_LINE) }
 
+/// What a control shows, and all it can show: a symbol, and words beside the name that app.json gives it, which screen
+/// readers say too. A touch runs `tap` with `action`. Leave `on` out for a button. Give it for a switch, a kind that
+/// has `"switch": true` in app.json.
+pub fn View.control(mut v: View, action: str, symbol: str, words: str, on: Option<bool> = .None) {
+    v.controls += 1
+    v.control_at = v.w.len()
+    v.w.push(OP_CONTROL)
+    v.words(action)
+    v.words(symbol)
+    v.words(words)
+    v.w.push(match on { .None => 0u8, .Some(false) => 1u8, .Some(true) => 2u8 })
+    v.control_end = v.w.len()
+}
+/// What is wrong with `v` as a picture of `size`, or "" if nothing is. `vein test` asks this of every kind in app.json
+/// that has a control, with `switch` as app.json says.
+pub fn View.control_fault(v: View, size: Size, switch: bool) -> str {
+    if size != .Control { return if v.controls == 0 { "" } else { "v.control is for the .Control size only, and ${size_name(size)} calls it" } }
+    if v.controls == 0 { return "the .Control size calls no v.control" }
+    if v.controls > 1 { return "the .Control size calls v.control ${v.controls} times: a control is one button or one switch" }
+    if v.control_at != 0 || v.control_end != v.w.len() { return "the .Control size draws more than v.control, and a control can show nothing else" }
+    let on = v.w[v.w.len() - 1]
+    if switch && on == 0u8 { return "app.json says this control is a switch, so v.control needs on:" }
+    if !switch && on != 0u8 { return "v.control is given on:, so app.json needs \"switch\": true for this kind" }
+    ""
+}
+priv fn size_name(s: Size) -> str {
+    match s { .Small => "small", .Medium => "medium", .Large => "large", .Circular => "circular", .Rectangular => "rectangular", .Inline => "inline", .Control => "control" }
+}
+
 /// The widget's own background, from top to bottom.
 pub fn View.background(mut v: View, top: Ink, bottom: Ink) { v.w.push(OP_BACKGROUND); v.ink(top); v.ink(bottom) }
 /// The link the whole widget opens the app with.
@@ -154,7 +191,7 @@ pub fn View.refresh_after(mut v: View, minutes: f64) { v.w.push(OP_REFRESH); v.n
 
 /// What the exported functions in a widget's bridge.blood are made of.
 pub fn context(kind: [u8], size: u32, now: f64, preview: bool, data: [u8]) -> Context {
-    let s: Size = match size { 0u32 => .Small, 1u32 => .Medium, 2u32 => .Large, 3u32 => .Circular, 4u32 => .Rectangular, _ => .Inline }
+    let s: Size = match size { 0u32 => .Small, 1u32 => .Medium, 2u32 => .Large, 3u32 => .Circular, 4u32 => .Rectangular, 5u32 => .Inline, _ => .Control }
     Context { kind: std.text.from_utf8_slice(kind) ?? "", size: s, now, data: std.text.from_utf8_slice(data) ?? "", preview }
 }
 /// Copies bytes out and returns how many there are, so the caller can come back with more room.

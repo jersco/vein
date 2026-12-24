@@ -4,6 +4,10 @@ namespace sui
 
 priv const ROWS: str = "sui.rows"
 priv const MORE: str = "sui.more"
+/// Keys no app uses by chance, so that a part of the app's own is never taken for one of these.
+const UNDER_BAR: str = "sui.under_bar"
+const PAGE_HEAD: str = "sui.page_head"
+const HEADING: str = "sui.heading"
 
 /// Whether the innermost open container holds a section's rows, and whether a line belongs above the next one.
 /// A column with no look of its own, such as `v.col_ix(i, ui.Box {})` around one in a loop, stands for what it is in.
@@ -171,32 +175,52 @@ priv fn capitals(s: str) -> str {
 /// Takes the room that is left in a row, and so pushes what follows to the end.
 pub fn spacer<Msg>(mut v: ui.View<Msg>) { v.spacer("push", .Fill, .Fixed(0.0)) }
 
+/// What stands above the next thing in the page's column: nothing but the page's title, a `heading` of its own, or
+/// something else.
+@derive(Copy, Eq)
+enum Above { Nothing, Heading, Other }
+
 /// What a section puts over itself, so that it stands `Space.section` under what is above it in the column: the
-/// column's own gap is part of that. The first thing on a page, and the first under its title, gets nothing.
-fn apart<Msg>(v: ui.View<Msg>, e: Env) -> f32 {
+/// column's own gap is part of that. The first thing on a page, and the first under its title, gets nothing. Nor does
+/// a card without a header (`headless`) under a `heading`: that heads it.
+fn apart<Msg>(v: ui.View<Msg>, e: Env, headless: bool = false) -> f32 {
+    let (above, gap) = above_here(v)
+    if above == .Nothing || (above == .Heading && headless) { return 0.0 }
+    std.num.max<f32>(e.space(.Section) - gap, 0.0)
+}
+
+/// What stands above the next node in its column, and that column's gap.
+fn above_here<Msg>(v: ui.View<Msg>) -> (Above, f32) {
     let depth = v.open.len()
     let wrappers: u64 = 0
     while depth >= wrappers + 1 {
         let at = v.open[depth - 1 - wrappers].to_u64()
         // A column that only holds one of many, as in a loop, is not the page's.
         if depth >= wrappers + 2 && plain(v, at) { wrappers += 1; continue }
-        if !(v.decl.kind[at] is .Col(_) | .Scroll) { return 0.0 }
+        if !(v.decl.kind[at] is .Col(_) | .Scroll) { return (.Nothing, 0.0) }
         let owner = v.decl.id[at]
-        let above = v.decl.len() - at - 1 - wrappers
-        // The page's room under its bar and its large title are above the first thing on it, not before it.
-        let head: u64 = 0
-        for i in at + 1..v.decl.len() {
-            if v.decl.id[i] == owner.child("under_bar") || v.decl.id[i] == owner.child("head") { head += v.decl.end[i].to_u64() - i }
+        let end = v.decl.len() - wrappers
+        let above: Above = .Nothing
+        let i = at + 1
+        while i < end {
+            let next = v.decl.end[i].to_u64()
+            let id = v.decl.id[i]
+            // The page's room under its bar and its large title are above the first thing on it, not before it.
+            if id != owner.child(UNDER_BAR) && id != owner.child(PAGE_HEAD) {
+                above = .Other
+                for k in i + 1..std.num.min<u64>(next, end) { if v.decl.id[k] == id.child(HEADING) { above = .Heading } }
+            }
+            i = std.num.max<u64>(next, i + 1)
         }
-        return if above > head { std.num.max<f32>(e.space(.Section) - v.decl.gap[at], 0.0) } else { 0.0 }
+        return (above, v.decl.gap[at])
     }
-    0.0
+    (.Nothing, 0.0)
 }
 
 /// SwiftUI's `Section`: a rounded card of rows with lines between them.
 @inline
 pub fn section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, header: str, footer: str, body: |mut ui.View<Msg>| -> ()) {
-    let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: apart(v, e), right: 0.0, bottom: 0.0 }, fade_enter: true })
+    let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: apart(v, e, header == ""), right: 0.0, bottom: 0.0 }, fade_enter: true })
     v.col(key, ui.Box { style: place }) { mut v =>
         if header != "" {
             let st = v.style(ui.Style { font: e.section_font(), color: .Some(e.picked(e.theme.colors.header, e.color(.Secondary))), pad: ui.Insets { left: e.theme.space.group, top: 0.0, right: e.theme.space.group, bottom: e.space(.Near) } })

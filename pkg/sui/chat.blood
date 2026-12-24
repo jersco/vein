@@ -32,6 +32,8 @@ pub struct Composer<Msg> {
     pub talks: str = "Dictate"
     /// How many lines the field grows to before it scrolls.
     pub lines: u64 = 5
+    /// Whom "@" offers to name, in a list at the caret: see `mention_field`.
+    pub names: Vec<sui.Mention> = []
 }
 
 /// The box a chat is written in: a key to add, the field, a microphone, and a key that sends or stops, which is there
@@ -44,7 +46,7 @@ pub struct Composer<Msg> {
 /// }
 /// ```
 @inline
-pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg, above: |mut ui.View<Msg>| -> ()) {
+pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box {}) { mut v =>
         v.col("above", ui.Box { gap: 8.0 }) { mut v =>
             let before = v.node_count()
@@ -52,13 +54,15 @@ pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env,
             // With the gap, room between what is above and the box.
             if v.node_count() > before { v.spacer("apart", .Fill, .Fixed(0.0)) }
         }
-        composer_box(mut v, around, what, { move x => typed(move x) })
+        let offer = composer_box(mut v, around, what, { move x => typed(move x) })
+        if offer is .Some(o) { name_list(mut v, around.tuned(.Field), move o) }
     }
 }
 
-priv fn composer_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, move what: Composer<Msg>, typed: |move str| -> Msg) {
+/// The box itself, and what it offers to name at its caret.
+priv fn composer_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, move what: Composer<Msg>, typed: |move str| -> Msg from {}) -> Option<Offer<Msg>> {
     let e = around.tuned(.Field)
-    let Composer { words, hint, send, ready, now, plus, talk, talks, lines } = move what
+    let Composer { words, hint, send, ready, now, plus, talk, talks, lines, names } = move what
     // The keys at both ends: their sign, what they are called, and what they send.
     let (heard, done, cancel, stop) = composing(now)
     let recording = cancel is .Some(_)
@@ -95,13 +99,17 @@ priv fn composer_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
     let st = v.style(ui.Style { radius: r, corners: e.corners(r), pad: ui.Insets.zero(), ..e.field_box(lit, false) })
     let c = e.theme.colors
     let behind: Tone = if lit { c.background } else { c.field }
+    let offer: Option<Offer<Msg>> = .None
     v.row("box", ui.Box { pad: ui.Insets.all(4.0), align: .End, style: st }) { mut v =>
         if first == "" { v.spacer("lead", .Fixed(8.0), .Fixed(side)) }
         else { composer_key(mut v, e, "first", ["plus", "xmark"], first, first_words, false, first_msg, .None, .None) }
         let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
         v.col("field", ui.Box { w: .Fill, h: .Fixed(tall), justify: .End, style: cut }) { mut v =>
             if recording { heard_line(mut v, e, "heard", heard, field_w - 6.0, growing_height(e, 1)) }
-            else { growing_field(mut v, e, "type", asks, words, rows, { move x => typed(move x) }, .Some(behind)) }
+            else {
+                growing_field(mut v, e, "type", asks, words, rows, { move x => typed(move x) }, .Some(behind))
+                if names.len() > 0 { offer = offered(mut v, "type", words, names, "@", { move x => typed(move x) }) }
+            }
         }
         // The two places at the end open and close, so that the microphone slides over for the key beside it.
         let talking = ui.clamp01(v.spring("talking", if mic { 1.0 } else { 0.0 }, e.theme.motion.reflow))
@@ -115,6 +123,7 @@ priv fn composer_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
         // Words never run to the box's end.
         v.spacer("tail", .Fixed(std.num.max<f32>(8.0 - side * (talking + sending), 0.0)), .Fixed(side))
     }
+    offer
 }
 
 /// The parts of `now`: how loud it is, and the messages that end a recording or a reply.

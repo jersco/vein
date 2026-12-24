@@ -162,6 +162,17 @@ pub struct Document {
     pub references: Vec<Reference> = []
     /// The labels of the footnotes defined.
     pub footnotes: Vec<Reference> = []
+    /// The page's rows, top to bottom: see `rows.blood`.
+    pub rows: Vec<PageRow> = []
+    /// The rows built together, from one to before the other: those of a quote, or one alone.
+    pub groups: Vec<(u64, u64)> = []
+    /// The footnotes' labels in the order they are first named.
+    pub notes: Vec<str> = []
+    /// Where in the text each block that is several rows begins.
+    pub long: Vec<u64> = []
+    /// Where each block's rows begin, and then where the last one's end; and the footnotes each block names.
+    starts: Vec<u64> = []
+    named: Vec<Vec<str>> = []
 }
 ```
 
@@ -275,4 +286,76 @@ Whether a link may be opened: the web, mail, or one of the app's own `schemes`. 
 
 ```blood
 pub fn safe_link(to: str, schemes: [str]) -> bool
+```
+
+### Shows
+
+What a row draws.
+
+```blood
+pub enum Shows { Text, Code, Table, Rule, Picture, Html, Title, Empty }
+```
+
+### Space
+
+The room above a row, from none to what a new part of the text gets.
+
+```blood
+pub enum Space { None, Tight, Item, Group, Part }
+```
+
+### Mark
+
+What stands before a row. A task's `at` is where its space or `x` is in the text.
+
+```blood
+pub enum Mark { None, Dot, Number(u64), Task { done: bool, at: u64 }, Note(u64) }
+```
+
+### PageRow
+
+```blood
+pub struct PageRow {
+    /// The block it draws: its place in `Document.blocks`, then among its kids.
+    pub path: Vec<u64>
+    pub shows: Shows
+    /// The lines of code or rows of a table it holds, when a long block is several rows.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// How many steps of lists it stands in.
+    pub deep: u64 = 0
+    /// One for each quote it is in: 0, or 1 to 5 for a note, a tip, an important one, a warning and a caution.
+    pub bars: Vec<u64> = []
+    pub mark: Mark = .None
+    pub space: Space = .None
+    /// The same for rows of one quote, and 0 outside one.
+    pub quote: u64 = 0
+    /// The same while the text before it stays.
+    pub key: u64 = 0
+}
+```
+
+### markdown.Document.block
+
+The block a row draws.
+
+```blood
+pub fn Document.block(d: Document, path: Vec<u64>) -> view Block from
+```
+
+### markdown.Block.picture
+
+The picture a paragraph is, when it is nothing else: its address and its words.
+
+```blood
+pub fn Block.picture(b: Block) -> Option<(str, str)>
+```
+
+### markdown.Block.shown_lines
+
+The lines of a code block that show. While the text is coming in, `coming` is its length, and a last line that is
+the closing fence half written does not show. Else it is 0.
+
+```blood
+pub fn Block.shown_lines(b: Block, coming: u64) -> u64
 ```

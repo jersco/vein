@@ -9,7 +9,7 @@ library. To see them, run the Gallery.
 | Groups | `section`, `form`, `card` ([cards](#cards-and-what-stands-on-a-page)), `accordion`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
 | Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
 | Buttons | `button`, `buttons` ([side by side](#buttons-side-by-side)), `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
-| Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
+| Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker`, `color_panel` ([any color](#any-color)) |
 | Dates and times | `date_picker`, `week_strip`, `date_range` and `time_field` ([calendars](#calendar-and-week-strip)), `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
 | Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field`, `code_field` ([fields](#fields)) |
 | A chat | `composer`, `working` ([below](#a-chat)) |
@@ -226,12 +226,13 @@ impl sui.Address for Place {
 - **The server** has to answer every path with the page. `vein dev` and `vein serve` do, Cloudflare Pages does by
   itself, and `vein build web` writes `_redirects` for Netlify. For GitHub Pages say `"github_pages": true` in app.json:
   it writes `404.html`, which works, with that status. In a subfolder of a site, say `"web_base": "/app/"`.
+- **Sharing.** `s.here().address().on("example.com")` is the whole link, for `share.link` or the clipboard.
 - **Testing.** `p.open_address(app, "/recipes/5")`, `p.address()`, `p.browser_back(app)`, `p.history()` and, for a
   phone, `p.open_link(app, url, ["example.com"], ["myapp"])`;
   `testing.round_trips(places, { a => Place.place(a) })` is "" when every place comes back from its address, and else the
   first address that does not. The Gallery's own are in `gallery/addresses.blood`.
 - **Phones** open them too, with nothing more to write: a link to a site in "domains", or with a scheme in "links"
-  (`app.json`), whether it started the app or found it running ([what the site has to say](device.md#links-to-your-site)).
+  (`app.json`), whether it started the app or found it running ([from app.json to a check that it works](links.md)).
   A link that reaches you another way, such as in a scanned code, is read with `sui.At.read("/recipes/5")`, or a whole
   one with `sui.At.from_url(url, ["example.com"], ["myapp"])`, which is `.None` for another site or scheme.
 
@@ -374,7 +375,8 @@ sui.panes(mut v, e, "editor", sui.PanesSpec { start: 240.0 }, s.editor, { t => .
 
 `panes` puts two things side by side with a divider a person drags. The arrow keys move it too, and a double click
 puts it back where it started. `s.editor.size` is how wide the first one was left: save it to bring it back. Where
-there is no room for `min` and `other` side by side, one lies over the other.
+there is no room for `min` and `other` side by side, one lies over the other. `PanesSpec.below` puts the second one under the first instead, and
+`start`, `min` and `other` are then heights.
 
 ```blood
 sui.tree(mut v, e, "files", s.items, s.files, { t => .Files(t) })
@@ -386,6 +388,17 @@ and closes a folder, and the arrow keys work as in Finder. `follow` hands back t
 `s.files.chosen` is the line the arrows are on, `set_open` opens a folder for you, and `opened_tree` is a tree
 that starts with folders open. It is a `list`, so only what
 is in sight is drawn.
+
+```blood
+sui.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) })
+// in `on`:  .Files(t) => if s.files.edit(t, mut s.items) is .Some(news) { s.keep(news) }
+```
+
+An `editable_tree` is one a person changes. Holding a line and carrying it puts it into a folder; holding and letting
+go, a click with the other button or F2 writes its name in place, Return keeps it and Escape does not. With the
+keyboard `opt` and the arrows left and right move the chosen line into the folder above or out of its own, and a screen
+reader has "Rename", "Move to …" and "Move out" on it. `Tree.edit` renames and moves the lines in your list itself,
+and says what was done. `TreeSpec` leaves either out.
 
 ```blood
 sui.pager(mut v, e, "tips", 4, s.tip, sui.Pages { height: 160.0, peek: 24.0 }, { i => .Tip(i) }) { mut v, i => tip(mut v, e, i) }
@@ -522,6 +535,49 @@ A `code_field` is for the code a message or an authenticator gives: one field th
 from 4 to 8. A paste fills them all, spaces and dashes left out, and a phone offers the code from the message above its
 keys. Give `CodeSpec.wrong` words and the boxes turn red and shake once; with reduced motion they only turn red.
 
+### A list at the caret
+
+A list that opens where the words are being typed, such as names after "@" or commands after "/", asks the field three
+things. Each works on a `text_field` and on the phone's own editor for many lines, by the key the field was declared
+under:
+
+```blood
+sui.growing_field(mut v, e, "note", "Write a note", s.note, 5, { move words => .Note(move words) })
+if s.picked is .Some(at) { v.place_caret("note", at) }
+if v.caret("note") is .Some(c) {
+    let found = names_at(s.note, c.at)
+    if found.len() > 0 {
+        v.claim_keys("note", { k => .Listed(k) })
+        name_list(mut v, e, found, c.rect)
+    }
+}
+```
+
+- `caret` answers where the next letter goes, as a `ui.Caret`: `at`, in bytes of the words, and `rect`, the caret's line
+  on the screen, held inside the field's box when the line is scrolled out of it. It is `.None` while the field has no
+  keyboard or words are selected. A field nobody asks about says nothing, and its caret moves without drawing your app.
+- `claim_keys` sends you Up, Down, Return, Tab and Escape as a `ui.ListKey` (`.Up`, `.Down`, `.Accept` for Return and
+  Tab, `.Dismiss`) instead of the field, while every draw calls it. None are taken while an input method is composing.
+- `place_caret` puts the caret after you changed the words, at once with them. It moves when the call first appears or
+  its `at` changes, so it can stand while your state says so.
+
+A list of rows that the arrows move through need not keep anything in your app. `list_at_caret` takes the same keys, and
+the engine keeps which row is highlighted and whether Escape closed the list:
+
+```blood
+if v.list_at_caret("note", from, found.len(), { i => .Note(completed(i)) }) is .Some(on) {
+    v.announce(found[on].clone())
+    name_list(mut v, e, found, on)
+}
+```
+
+`from` is where what the list completes begins, such as the "@": a new one opens the list again at its first row, and so
+does a draw without the call. Up and Down go round at the ends, Return and Tab send `accept` of the highlighted row, and
+Escape closes this list and nothing behind it. A screen reader hears the highlighted row if you `announce` it, as above.
+Your list may lie over the field: while it is open, a phone's editor that would be on top goes under your drawing, where
+it still shows with its caret.
+For names after a sign, `sui.mention_field` does all of this.
+
 ## Markdown
 
 `sui.markdown` reads a text as Markdown and draws it in the app's look: headings, lists, quotes, tables that scroll
@@ -550,7 +606,11 @@ Set `streaming` meanwhile, so that half written marks do not show. `lazy` builds
 
 Only `http`, `https`, `mailto` and your `schemes` are links; the rest are words, and HTML shows as text.
 
-The package `markdown` is the parser alone, without anything to draw:
+A wide table wraps its columns of words first and only then scrolls sideways, fading at the edge as long lines of code
+do. On a card or a bubble, give `ground` its colour, so the fade matches.
+
+The package `markdown` is the parser alone, without anything to draw. A `Document` also keeps the page's `rows`, one
+for each thing a long list builds, and `append` redoes only those of the blocks it reads again:
 
 ```blood
 pub fn read() {
@@ -567,6 +627,39 @@ pub fn read() {
     if markdown.healed(d, d.blocks[0]) is .Some(spans) { dbg(spans.len()) }
 }
 ```
+
+## Any color
+
+`color_picker` offers a few colors in a row of a settings page. `color_panel` offers all of them.
+
+```blood
+sui.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, sui.ColorSpec { opacity: true })
+// in `on`:  .Ink(t) => s.ink.follow(t)
+```
+
+A square of shades, a strip of hues under it, one for how see-through where `opacity` is set, the code of the color to
+read or write, and the `swatches` you give it with their `names`. A finger or a mouse goes where it is put, up and down
+the square too, without the page scrolling. The arrow keys and a screen reader move each in steps. Keep one
+`sui.ColorPanel { rgb: 0x3b82f6 }` in your state and read `rgb` and `alpha` from it. `sui.parse_hex("#38f")` and
+`sui.hex_code(rgb)` read and write the code. There is no eyedropper.
+
+## Naming people
+
+`sui.mention_field` is a field that grows, where "@" offers names:
+
+```blood
+sui.mention_field(mut v, e, "note", sui.MentionField { words: s.note.clone(), names: s.names.clone(), hint: "Write a note" }) { move words => .Note(move words) }
+```
+
+Each `sui.Mention` has a `name`, and may have a `detail` under it and a `picture` or `symbol` before it. Typing "@" and
+some letters offers up to five names at the caret, those that start with what is typed first. A tap, Return or Tab
+writes "@Ada Lovelace " into the words; Up and Down move through the list, and Escape closes it. A screen reader hears
+the highlighted name and how many there are. `sign: "#"` uses another sign, and the composer takes `names` too.
+On a card or another tone than the screen's own, say which in `behind`, as for `growing_field`.
+
+The words stay plain text. `sui.mentioned(s.note, names)` says which of the names they name, as places in `names`: a
+name counts where the sign starts a word, so not in an email address, written as it is in the list, and the longer of two
+that fit.
 
 ## A chat
 
@@ -895,6 +988,8 @@ sui.chart(mut v, e, "weight", sui.Chart {
 | `.Band` | The stretch between two values: a likely range |
 | `.Dots` | What a line was drawn from, while no more than 62 are in view |
 | `.Bars` | Solid bars standing on 0, under it for a value below. Several stand side by side, or on each other with `stacked`; `name` puts each under the chart |
+| `.Ranges` | A bar from `low` to `high` at each step, round at both ends; with a `.Line` over them for the average |
+| `.Points` | A point at each value: against `at`, or bubbles by `sizes`. `groups` and `kinds` shade and name them, `trend` draws the line that fits |
 | `.Candles` | A candle for each step from `open`, `high`, `low` and `close`: hollow where it closed higher, solid where lower |
 | `.Rule` | A dashed line: a plan or an average. With `words`, a goal: far from a line's values it is a chip in the corner |
 
@@ -903,6 +998,15 @@ lets the rest scroll back, `columns` with `today` is a week, and `axes: false` l
 step: `sui.chart_with(…) { mut v, move at => … }` hands it to what stands over the chart, so that one number on the page
 shows the latest value and then the one being read, and `tells` sets a slide of yours to it. A screen reader reads the
 chart step by step from `names`. A change of `marks` moves there from what was drawn.
+
+A line with `shape: .Steps` is level across each step and goes straight to the next: a price, a plan.
+
+```blood
+sui.chart(mut v, e, "warmth", sui.Chart { names: s.days.clone(), marks: [
+    .Ranges { low: s.coldest.clone(), high: s.warmest.clone(), name: "Range" },
+    .Line { values: s.average.clone(), name: "Average" },
+] })
+```
 
 A second axis is a line that is `aside`: it is read on a scale of its own, whose numbers are on the left, and the
 legend points to them. Name both lines.

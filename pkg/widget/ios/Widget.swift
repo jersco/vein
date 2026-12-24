@@ -68,7 +68,47 @@ struct BloodWidgetView: View {
     }
 }
 
-/// A touch on `widget.View.button`. It runs here, in the widget's process.
+#if !targetEnvironment(macCatalyst)
+/// What a kind's control shows now: its `widget.View.control`, asked for in size 6, `.Control`.
+struct BloodControl {
+    var action = "", symbol = "questionmark", words = "", on = false
+    init(_ kind: String, preview: Bool) {
+        for case .control(let action, let symbol, let words, let on) in BloodCode.draw(kind, size: 6, now: .now, preview: preview, data: BloodShared.data(kind)).nodes {
+            self.action = action
+            // `apple|android|web`: Apple's comes first.
+            self.symbol = symbol.split(separator: "|").first.map(String.init) ?? self.symbol
+            self.words = words
+            self.on = on ?? false
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+struct BloodControlProvider: ControlValueProvider {
+    let kind: String
+    var previewValue: BloodControl { BloodControl(kind, preview: true) }
+    func currentValue() async throws -> BloodControl { BloodControl(kind, preview: false) }
+}
+
+/// A turn of a control that is a switch.
+@available(iOS 18.0, *)
+struct BloodSwitch: SetValueIntent {
+    static let title: LocalizedStringResource = "Switch", isDiscoverable = false
+    @Parameter(title: "Widget") var kind: String
+    @Parameter(title: "Action") var action: String
+    @Parameter(title: "On") var value: Bool
+    init() {}
+    init(kind: String, action: String) { self.kind = kind; self.action = action }
+    func perform() async throws -> some IntentResult {
+        // The system says what the switch was put to. `tap` is asked only where that is not how it is already.
+        if BloodControl(kind, preview: false).on != value { BloodShared.set(kind, BloodCode.tap(kind, action, data: BloodShared.data(kind)), byWidget: true) }
+        WidgetCenter.shared.reloadAllTimelines()
+        return .result()
+    }
+}
+#endif
+
+/// A touch on `widget.View.button` or on a control that is a button. It runs here, in the widget's process.
 struct BloodTap: AppIntent {
     static let title: LocalizedStringResource = "Tap", isDiscoverable = false
     @Parameter(title: "Widget") var kind: String
@@ -77,6 +117,10 @@ struct BloodTap: AppIntent {
     init(kind: String, action: String) { self.kind = kind; self.action = action }
     func perform() async throws -> some IntentResult {
         BloodShared.set(kind, BloodCode.tap(kind, action, data: BloodShared.data(kind)), byWidget: true)
+        #if !targetEnvironment(macCatalyst)
+        // The same data may show in a control too.
+        if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
+        #endif
         return .result()
     }
 }

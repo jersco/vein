@@ -9,14 +9,18 @@ vein add github.com/YOU/vein-myplugin
 ```
 
 ```blood
-// In update:
+// Add to your app's Msg: Greet, Myplugin(myplugin.Event)
+
+// In App.update. Read what it tells here: `.Myplugin(.Greeted(words)) => …`
 .Greet => { let _ = native.send(mut cmds, myplugin.Call.Greet { name: "you" }) }
+.Myplugin(_) => {}
 
-// In App.heard:
-if myplugin.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
+// In App.heard, before .None:
+if myplugin.heard(mut r) is .Some(e) { return .Some(.Myplugin(e)) }
 
-// In a screen:
-native.show(mut v, "button", myplugin.View.Button { label: "Hello" }, .Fill, .Fixed(48.0), 10.0) { e => .Some(.Heard(e)) }
+// In App.screen, inside a section. Your button sends .Greet, and under it is the plugin's own.
+sui.button(mut v, e, "greet", "Greet", sui.ButtonSpec {}, .Greet)
+native.show(mut v, "myplugin", myplugin.View.Button { label: "Hello" }, .Fill, .Fixed(48.0), 10.0) { e => .Some(.Myplugin(e)) }
 ```
 
 ## Work on it

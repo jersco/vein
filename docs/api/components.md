@@ -5,16 +5,17 @@
 What `sui` offers, by part. [Components](../components.md) shows how they are used together.
 
 - [Accordion](#accordion): `Fold`, `accordion`
-- [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
+- [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Arrange](#arrange): `Card`, `CardGrid`, `CardEvent`, `move_item`, `CardAt`, `card_grid`, `reorder`
 - [Board](#board): `BoardColumn`, `Board`, `BoardTap`, `Board.follow`, `BoardSpec`, `board`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `icon_button`, `icon_button_sized`, `bar_group`, `bar_item`, `bar_chip`, `action_button`, `floating_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
 - [Card](#card): `CardSpec`, `card`, `card_with`, `card_link`, `card_foot`, `News`, `Stat`, `stat`, `stat_link`, `tiles`
-- [Chart](#chart): `Mark`, `Scale`, `Chart`, `trend`, `bars`, `sparkline`, `goal_place`, `under_finger`, `chart`, `chart_with`
+- [Chart](#chart): `Mark`, `LineShape`, `Scale`, `Chart`, `trend`, `bars`, `sparkline`, `goal_place`, `under_finger`, `chart`, `chart_with`
 - [Chat](#chat): `Composing`, `Composer`, `composer`, `heard_line`, `working`
 - [Choices](#choices): `Choice`, `Choices`, `choices`
 - [Code field](#code-field): `CodeSpec`, `code_field`
+- [Color panel](#color-panel): `ColorPanel`, `ColorTap`, `ColorSpec`, `ColorPanel.follow`, `parse_hex`, `hex_code`, `color_panel`
 - [Colors](#colors): `Tone`, `tone`, `same`, `Colors`, `Fills`, `Tinted`
 - [Combobox](#combobox): `ComboTap`, `Combobox`, `Combobox.follow`, `ComboSpec`, `combobox`
 - [Controls](#controls): `toggle`, `stepper`, `StepSpec`, `stepper_with`, `picker_segmented`, `picker_segmented_sized`, `picker_menu`, `picker_inline`, `color_picker`, `text_field`, `FieldOptions`, `field`, `text_editor`, `growing_lines`, `growing_height`, `growing_field`, `secure_field`, `FieldButton`, `search_field`, `progress_view`, `activity`, `check`
@@ -41,6 +42,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Linked](#linked): `Words`, `LinkedLook`, `linked_text`
 - [List](#list): `lazy_section`, `lazy_grid`, `Section`, `Reorder`, `RowLook`, `ListMotion`, `ScrollTo`, `ListSpec`, `RowSpec`, `Side`, `RowPart`, `ListRow`, `Gesture`, `Stage`, `ListEvent`, `list`, `list_rows`
 - [Markdown](#markdown): `MarkdownEvent`, `MarkdownSpec`, `markdown`, `markdown_of`, `markdown_with`
+- [Mention](#mention): `Mention`, `mentioned`, `MentionField`, `mention_field`
 - [Menu](#menu): `menu`, `menu_on`, `button_menu`, `menu_beside`, `Picked`, `Picked.run`, `command_menu`
 - [Metrics](#metrics): `Shape`, `Mouse`, `Sizes`
 - [Motion](#motion): `glide`
@@ -80,7 +82,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Time field](#time-field): `TimeField`, `TimeTap`, `TimeField.follow`, `time_field`, `parse_time`
 - [Toasts](#toasts): `Notice`, `ToastTap`, `Toasts`, `Toasts.add`, `Toasts.len`, `Toasts.follow`, `toasts`
 - [Tooltip](#tooltip): `TipPhase`, `TipEvent`, `tip_step`, `TipSide`, `TipSpec`, `tooltip`
-- [Tree](#tree): `TreeItem`, `Tree`, `TreeTap`, `opened_tree`, `Tree.is_open`, `Tree.set_open`, `Tree.follow`, `tree`
+- [Tree](#tree): `TreeItem`, `Tree`, `TreeTap`, `TreeEdit`, `TreeSpec`, `TreeNews`, `opened_tree`, `Tree.is_open`, `Tree.set_open`, `Tree.follow`, `Tree.edit`, `tree`, `editable_tree`
 - [Type](#type): `Design`, `family`, `Type`
 - [Week strip](#week-strip): `WeekSpec`, `week_strip`
 - [Wheel](#wheel): `wheel`, `time_picker`, `date_wheel`, `duration_picker`
@@ -161,6 +163,16 @@ The address of the place under these parts: `sui.link(["recipes", name])`. Any w
 
 ```blood
 pub fn link(parts: [str]) -> Link
+```
+
+### sui.Link.on
+
+The whole web address of a place, to share or copy: `share.link(mut c, s.here().address().on("example.com"))`
+gives "https://example.com/recipes/5". Name one of "domains" in app.json, and a phone that has the app opens it
+there. With "web_base", name the folder too: "example.com/app".
+
+```blood
+pub fn Link.on(l: Link, site: str) -> str
 ```
 
 ### sui.Link.query
@@ -781,7 +793,9 @@ pub enum Mark {
     /// `smooth` averages over about that many steps each side; without it a line of more than 60 steps in view is
     /// averaged over a fiftieth of them, and `.Some(0.0)` draws every value.
     /// One `aside` is read on a scale of its own, written on the left in `Chart.aside`: a second axis. It is paler.
-    Line { values: Vec<f32>, ink: Ink = .Primary, fill: bool = false, end: bool = false, faint: bool = false, dots_at: Vec<u64> = [], smooth: Option<f32> = .None, name: str = "", aside: bool = false },
+    /// With `shape: .Steps` it is level across each step and goes straight to the next: a price, a plan, a count that
+    /// changes at once.
+    Line { values: Vec<f32>, ink: Ink = .Primary, fill: bool = false, end: bool = false, faint: bool = false, dots_at: Vec<u64> = [], smooth: Option<f32> = .None, name: str = "", aside: bool = false, shape: sui.LineShape = .Smooth },
     /// The stretch between two values at each step, shaded: a likely range.
     Band { low: Vec<f32>, high: Vec<f32>, ink: Ink = .Primary },
     /// A small dot at each value: what a line was drawn from. Left out where more than 62 are in view.
@@ -792,11 +806,26 @@ pub enum Mark {
     /// A candle for each step: a line from `low` to `high` and a body from `open` to `close`, hollow where it closed
     /// higher than it opened and solid where lower. Where there are more steps than room, several make one candle.
     Candles { open: Vec<f32>, high: Vec<f32>, low: Vec<f32>, close: Vec<f32>, ink: Ink = .Primary, name: str = "" },
+    /// A bar from `low` to `high` at each step, round at both ends: a day's coldest and warmest, a night's sleep. A
+    /// `.Line` of their average goes over them, and they are then paler.
+    Ranges { low: Vec<f32>, high: Vec<f32>, ink: Ink = .Primary, name: str = "" },
+    /// A point at each value, its area following `sizes`, where given: points against `at`, or bubbles. `groups` says
+    /// which of `kinds` each is, told apart by shade and named under the chart. `trend` draws the straight line that
+    /// fits them best. A finger reads the one nearest it. Past 200 of them every so many are drawn.
+    Points { values: Vec<f32>, sizes: Vec<f32> = [], ink: Ink = .Primary, name: str = "", groups: Vec<u64> = [], kinds: Vec<str> = [], trend: bool = false },
     /// A dashed line at a value, written in bold on the scale: an average or a plan. With `words` it is a goal: far off
     /// a line's values it leaves the scale alone and is a chip in the corner that says them, such as "Goal 175 lb".
     /// Over bars the words stand on the line.
     Rule { value: f32, words: str = "" },
 }
+```
+
+### LineShape
+
+How a line gets from one value to the next.
+
+```blood
+pub enum LineShape { Smooth, Steps }
 ```
 
 ### Scale
@@ -990,6 +1019,8 @@ pub struct Composer<Msg> {
     pub talks: str = "Dictate"
     /// How many lines the field grows to before it scrolls.
     pub lines: u64 = 5
+    /// Whom "@" offers to name, in a list at the caret: see `mention_field`.
+    pub names: Vec<sui.Mention> = []
 }
 ```
 
@@ -1006,7 +1037,7 @@ sui.composer(mut v, e, "box", sui.Composer { words: s.draft, hint: "Reply", send
 ```
 
 ```blood
-pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg, above: |mut ui.View<Msg>| -> ())
+pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> ())
 ```
 
 ### sui.heard_line
@@ -1097,6 +1128,92 @@ sui.code_field(mut v, e, "code", s.code, x => .Code(x), sui.CodeSpec { label: "C
 
 ```blood
 pub fn code_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, code: str, send: |move str| -> Msg, spec: CodeSpec = CodeSpec {})
+```
+
+## Color panel
+
+### ColorPanel
+
+The color chosen in a `color_panel`. Keep one in your state with the color to begin with,
+`ink: sui.ColorPanel = sui.ColorPanel { rgb: 0x3b82f6 }`, pass what it sends to `follow`, and read `rgb` and `alpha`.
+
+```blood
+pub struct ColorPanel {
+    /// `0xRRGGBB`.
+    pub rgb: u32 = 0
+    /// 0 is all see-through, 1 solid.
+    pub alpha: f32 = 1.0
+    // Where the thumbs are. Grey has no hue and black no saturation, so these are kept beside the color.
+    hue: f32 = 0.0
+    sat: f32 = 0.0
+    val: f32 = 0.0
+    /// The color they are for, so that one your app sets moves them.
+    of: u32 = 4294967295
+    /// What is being written in the hex field.
+    typed: Option<str> = .None
+}
+```
+
+### ColorTap
+
+```blood
+pub enum ColorTap {
+    /// Hue, saturation and brightness, each from 0 to 1.
+    Pick(f32, f32, f32)
+    Alpha(f32)
+    Set(u32)
+    Typed(str)
+    Done
+}
+```
+
+### ColorSpec
+
+```blood
+pub struct ColorSpec {
+    /// A strip for how see-through it is.
+    pub opacity: bool = false
+    /// Colors to take at a press, `0xRRGGBB`, and their names for a screen reader.
+    pub swatches: Vec<u32> = []
+    pub names: Vec<str> = []
+}
+```
+
+### sui.ColorPanel.follow
+
+```blood
+pub fn ColorPanel.follow(mut c: ColorPanel, tap: ColorTap)
+```
+
+### sui.parse_hex
+
+The color a code such as "#3B82F6", "3b82f6" or "#38f" says, or `.None` for words that are no such code.
+
+```blood
+pub fn parse_hex(words: str) -> Option<u32>
+```
+
+### sui.hex_code
+
+The code of a color, such as "#3B82F6".
+
+```blood
+pub fn hex_code(rgb: u32) -> str
+```
+
+### sui.color_panel
+
+Any color at all: a square of shades for the hue of the strip under it, a strip for how see-through where asked,
+the code of the color to read or write, and ready-made colors. A finger or a mouse goes where it is put; the arrow
+keys and a screen reader move in steps.
+
+```blood
+sui.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, sui.ColorSpec { opacity: true })
+// In on():  .Ink(t) => s.ink.follow(t)
+```
+
+```blood
+pub fn color_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, state: ColorPanel, send: |move ColorTap| -> Msg, spec: ColorSpec = ColorSpec {})
 ```
 
 ## Colors
@@ -3696,6 +3813,8 @@ pub struct MarkdownSpec {
     pub wide: f32 = 0.0
     /// The size of the words; 0 is the theme's body.
     pub size: f32 = 0.0
+    /// The colour it stands on, when that is not the page's: wide tables and long lines of code fade into it.
+    pub ground: Option<ui.Color> = .None
 }
 ```
 
@@ -3738,6 +3857,64 @@ sui.markdown_with(mut v, e, "doc", s.doc, { move x => .Text(x) }, sui.MarkdownSp
 
 ```blood
 pub fn markdown_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec, own: |mut ui.View<Msg>, move markdown.Block| -> bool)
+```
+
+## Mention
+
+### Mention
+
+Someone, or something, that can be named in words. `detail` stands under the name in the list, with `picture` or
+`symbol` before it.
+
+```blood
+pub struct Mention { pub name: str, pub detail: str = "", pub symbol: str = "", pub picture: str = "" }
+```
+
+### sui.mentioned
+
+Which of `names` the words name, as places in `names`, each once, in the order the words first name them. A name
+counts after `sign` where the sign starts a word, so not in an email address, written as it is in the list, and not
+run on into more letters. Where two names fit, the longer one is meant.
+
+```blood
+let who = sui.mentioned(s.note, names)
+```
+
+```blood
+pub fn mentioned(words: str, names: Vec<sui.Mention>, sign: str = "@") -> Vec<u64>
+```
+
+### MentionField
+
+What `mention_field` writes and offers.
+
+```blood
+pub struct MentionField {
+    pub words: str
+    pub names: Vec<sui.Mention>
+    /// Shown while there are no words.
+    pub hint: str = ""
+    /// How many lines the field grows to before it scrolls.
+    pub lines: u64 = 5
+    /// What starts a name, such as "@" or "#".
+    pub sign: str = "@"
+    /// The tone of what is behind the field, when that is not the screen's own background: as `growing_field` takes it.
+    pub behind: Option<sui.Tone> = .None
+}
+```
+
+### sui.mention_field
+
+A field that grows as `growing_field` does, where typing `sign` and some letters offers the names that fit in a list at
+the caret. A tap, Return or Tab writes the chosen one and a space; Up and Down move through them and Escape closes the
+list. The words stay plain text: read who they name with `mentioned`. `typed` gets the whole new text.
+
+```blood
+sui.mention_field(mut v, e, "note", sui.MentionField { words: s.note.clone(), names: s.names.clone(), hint: "Write a note" }) { move words => .Note(move words) }
+```
+
+```blood
+pub fn mention_field<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: MentionField, typed: |move str| -> Msg from {})
 ```
 
 ## Menu
@@ -4508,7 +4685,7 @@ pub fn palette<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, 
 
 ### Panes
 
-How wide a person left the first pane. Keep one in your state, `editor: sui.Panes = sui.Panes {}`, and pass what
+How wide, or how tall, a person left the first pane. Keep one in your state, `editor: sui.Panes = sui.Panes {}`, and pass what
 it sends to `follow`. Save `size` to bring it back another day.
 
 ```blood
@@ -4547,6 +4724,8 @@ pub struct PanesSpec {
     pub other: f32 = 280.0
     /// How far an arrow key moves the divider.
     pub step: f32 = 24.0
+    /// The second pane stands below the first. `start`, `min` and `other` are then heights.
+    pub below: bool = false
 }
 ```
 
@@ -4554,7 +4733,7 @@ pub struct PanesSpec {
 
 `first` and `second` in the room there is, as tall as what holds them. A drag of the divider resizes them, the
 arrow keys do with the keyboard on it, and a double click puts it back. Where the room is narrower than
-`min + other` they stand one over the other, each half as high.
+`min + other` they stand one over the other, each half as high, and so they do where `below` has too little height.
 
 ```blood
 sui.panes(mut v, e, "editor", sui.PanesSpec { start: 240.0 }, s.editor, t => .Editor(t), { mut v, e =>
@@ -5324,7 +5503,8 @@ pub fn sheet_foot<Msg>(mut v: ui.View<Msg>, e: Env, body: |mut ui.View<Msg>| -> 
 
 `wide` is how wide what is in it is, `h` how high it is, and `w` how wide its place is (the window, when not
 given). `body` declares what is in it, left to right. A flick glides on as a list's does, and it springs back from
-past either end. Give several strips one `View.slide` as `moved`, and they move together.
+past either end. Give several strips one `View.slide` as `moved`, and they move together. Give the colour under it
+as `fade`, and an edge with more beyond it fades into that.
 
 ```blood
 sui.side_scroll(mut v, e, "scopes", 560.0, 44.0) { mut v =>
@@ -5333,7 +5513,7 @@ sui.side_scroll(mut v, e, "scopes", 560.0, 44.0) { mut v =>
 ```
 
 ```blood
-pub fn side_scroll<Msg>(mut v: ui.View<Msg>, e: Env, key: str, wide: f32, h: f32, body: |mut ui.View<Msg>| -> (), w: f32 = 0.0, gap: f32 = 8.0, lead: f32 = 0.0, moved: Option<ui.Slide> = .None)
+pub fn side_scroll<Msg>(mut v: ui.View<Msg>, e: Env, key: str, wide: f32, h: f32, body: |mut ui.View<Msg>| -> (), w: f32 = 0.0, gap: f32 = 8.0, lead: f32 = 0.0, moved: Option<ui.Slide> = .None, fade: Option<ui.Color> = .None)
 ```
 
 ## Sidebar
@@ -6909,6 +7089,9 @@ pub struct Tree {
     pub chosen: Option<u64> = .None
     /// Grows when the chosen line should be brought into view.
     turn: u64 = 0
+    /// The line being renamed, and what is written for it.
+    renaming: Option<u64> = .None
+    draft: str = ""
 }
 ```
 
@@ -6924,6 +7107,49 @@ pub enum TreeTap {
     /// Return: what is chosen is pressed.
     Enter
     Stays
+}
+```
+
+### TreeEdit
+
+What an `editable_tree` sends, for `Tree.edit`.
+
+```blood
+pub enum TreeEdit {
+    /// What any tree does.
+    Tap(TreeTap)
+    Rename(u64)
+    Typed(str)
+    Done
+    Undo
+    /// The line goes into this folder, or with `.None` out to the top.
+    Move(u64, Option<u64>)
+}
+```
+
+### TreeSpec
+
+What a person may change in an `editable_tree`.
+
+```blood
+pub struct TreeSpec {
+    /// Hold a line and let go, click it with the other button or press F2 to write its name.
+    pub renames: bool = true
+    /// Hold a line and carry it into a folder; with the keyboard `opt` and the arrows left and right.
+    pub moves: bool = true
+}
+```
+
+### TreeNews
+
+What `Tree.edit` found done, each with the id of the line.
+
+```blood
+pub enum TreeNews {
+    /// A line that is no folder was pressed: your app opens it.
+    Open(u64)
+    Renamed(u64)
+    Moved(u64)
 }
 ```
 
@@ -6956,6 +7182,19 @@ your app opens. `t.chosen` is what the arrows are on.
 pub fn Tree.follow(mut t: Tree, tap: TreeTap, items: [TreeItem]) -> Option<u64>
 ```
 
+### sui.Tree.edit
+
+`follow` for an `editable_tree`: it renames and moves the lines in your `items` itself, and says what was done so
+that you can keep it.
+
+```blood
+// In on():  .Files(t) => if s.files.edit(t, mut s.items) is .Some(news) { keep what changed }
+```
+
+```blood
+pub fn Tree.edit(mut t: Tree, change: TreeEdit, mut items: Vec<TreeItem>) -> Option<TreeNews>
+```
+
 ### sui.tree
 
 The tree of `items`, in all the room there is, with only the lines in sight drawn: ten thousand are as quick as
@@ -6968,8 +7207,25 @@ sui.tree(mut v, e, "files", items, s.files, t => .Files(t))
 // In on():  .Files(t) => if s.files.follow(t, s.items) is .Some(id) { open the file }
 ```
 
+For lines a person renames and carries into folders there is `editable_tree`.
+
 ```blood
-pub fn tree<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, items: [TreeItem], state: Tree, send: |TreeTap| -> Msg)
+pub fn tree<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, items: [TreeItem], state: Tree, send: |TreeTap| -> Msg from {})
+```
+
+### sui.editable_tree
+
+`tree` for lines a person changes. Holding a line and letting go, a click with the other button or F2 writes its
+name in place; holding and carrying it puts it into a folder, and so do `opt` and the arrows left and right. A
+screen reader has "Rename", "Move to …" and "Move out" on the chosen line. `Tree.edit` follows what it sends.
+
+```blood
+sui.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) })
+// In on():  .Files(t) => if s.files.edit(t, mut s.items) is .Some(news) { keep what changed }
+```
+
+```blood
+pub fn editable_tree<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, items: [TreeItem], state: Tree, send: |move TreeEdit| -> Msg from {}, spec: TreeSpec = TreeSpec {})
 ```
 
 ## Type

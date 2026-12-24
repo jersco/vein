@@ -13,7 +13,9 @@ pub enum Mark {
     /// `smooth` averages over about that many steps each side; without it a line of more than 60 steps in view is
     /// averaged over a fiftieth of them, and `.Some(0.0)` draws every value.
     /// One `aside` is read on a scale of its own, written on the left in `Chart.aside`: a second axis. It is paler.
-    Line { values: Vec<f32>, ink: Ink = .Primary, fill: bool = false, end: bool = false, faint: bool = false, dots_at: Vec<u64> = [], smooth: Option<f32> = .None, name: str = "", aside: bool = false },
+    /// With `shape: .Steps` it is level across each step and goes straight to the next: a price, a plan, a count that
+    /// changes at once.
+    Line { values: Vec<f32>, ink: Ink = .Primary, fill: bool = false, end: bool = false, faint: bool = false, dots_at: Vec<u64> = [], smooth: Option<f32> = .None, name: str = "", aside: bool = false, shape: sui.LineShape = .Smooth },
     /// The stretch between two values at each step, shaded: a likely range.
     Band { low: Vec<f32>, high: Vec<f32>, ink: Ink = .Primary },
     /// A small dot at each value: what a line was drawn from. Left out where more than 62 are in view.
@@ -24,11 +26,21 @@ pub enum Mark {
     /// A candle for each step: a line from `low` to `high` and a body from `open` to `close`, hollow where it closed
     /// higher than it opened and solid where lower. Where there are more steps than room, several make one candle.
     Candles { open: Vec<f32>, high: Vec<f32>, low: Vec<f32>, close: Vec<f32>, ink: Ink = .Primary, name: str = "" },
+    /// A bar from `low` to `high` at each step, round at both ends: a day's coldest and warmest, a night's sleep. A
+    /// `.Line` of their average goes over them, and they are then paler.
+    Ranges { low: Vec<f32>, high: Vec<f32>, ink: Ink = .Primary, name: str = "" },
+    /// A point at each value, its area following `sizes`, where given: points against `at`, or bubbles. `groups` says
+    /// which of `kinds` each is, told apart by shade and named under the chart. `trend` draws the straight line that
+    /// fits them best. A finger reads the one nearest it. Past 200 of them every so many are drawn.
+    Points { values: Vec<f32>, sizes: Vec<f32> = [], ink: Ink = .Primary, name: str = "", groups: Vec<u64> = [], kinds: Vec<str> = [], trend: bool = false },
     /// A dashed line at a value, written in bold on the scale: an average or a plan. With `words` it is a goal: far off
     /// a line's values it leaves the scale alone and is a chip in the corner that says them, such as "Goal 175 lb".
     /// Over bars the words stand on the line.
     Rule { value: f32, words: str = "" },
 }
+
+/// How a line gets from one value to the next.
+pub enum LineShape { Smooth, Steps }
 
 /// The numbers beside a chart.
 pub struct Scale {
@@ -151,9 +163,20 @@ priv fn nearest(places: [f32], x: f32) -> u64 {
     near
 }
 
+priv fn nearest_point(places: [f32], heights: [f32], x: f32, y: f32) -> u64 {
+    let near: u64 = 0
+    let best = 1000000000000.0f32
+    for i in 0..places.len() {
+        let (dx, dy) = (places[i] - x, heights[i] - y)
+        if dx * dx + dy * dy < best { best = dx * dx + dy * dy; near = i }
+    }
+    near
+}
+
 /// The step under the finger, or `.None`. `places` are where the steps stand, points from the left of the plot, which is
 /// `side` in from the left of what this is called in. `draw` hears of the finger only when it passes to another step.
-priv fn scrub<Msg>(mut v: ui.View<Msg>, places: [f32], side: f32, how: ui.Pan) -> Option<u64> {
+/// With `heights`, how far down from `top` each step's point is, it is the point nearest the finger both ways.
+priv fn scrub<Msg>(mut v: ui.View<Msg>, places: [f32], side: f32, how: ui.Pan, heights: [f32], top: f32) -> Option<u64> {
     // 0 with no finger, else the place of its step, plus one. Given back below: that asks for the one `draw` that shows
     // what the finger did, and for none after it.
     let held = v.kept("on", 1)
@@ -162,13 +185,14 @@ priv fn scrub<Msg>(mut v: ui.View<Msg>, places: [f32], side: f32, how: ui.Pan) -
     if v.pan(how) is .Some(ev) {
         if ev.kind is .End | .Cancel || count == 0 { now = -1.0 } else {
             let from = ev.rect.x + side
-            let i = nearest(places, ev.x - from)
+            let flat = heights.len() != count
+            let i = if flat { nearest(places, ev.x - from) } else { nearest_point(places, heights, ev.x - from, ev.y - top) }
             if i.to_f32() != now { v.feel(.Tick) }
             now = i.to_f32()
             // Where this step's stretch begins and ends: nothing more matters until the finger is past either.
             let left: f32 = if i == 0 { -100000.0 } else { from + (places[i - 1] + places[i]) * 0.5 }
             let right: f32 = if i + 1 >= count { 100000.0 } else { from + (places[i] + places[i + 1]) * 0.5 }
-            v.quiet_within(ui.Rect { x: left, y: -100000.0, w: right - left, h: 200000.0 })
+            if flat { v.quiet_within(ui.Rect { x: left, y: -100000.0, w: right - left, h: 200000.0 }) }
         }
     }
     held[0] = now + 1.0
@@ -202,7 +226,9 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
     }
     let n = steps_of(c)
     let has_bars = false
-    let has_candles = false
+    // Marks that take a step's room, and whether there are points, which need room round them.
+    let slotted = false
+    let pointed = false
     let rule: f32 = 0.0
     let ruled = false
     let rule_words = ""
@@ -212,13 +238,15 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
     for m in c.marks {
         match m {
             .Bars { .. } => { has_bars = true }
-            .Candles { .. } => { has_candles = true }
+            .Candles { .. } => { slotted = true }
+            .Ranges { .. } => { slotted = true }
+            .Points { .. } => { pointed = true }
             .Rule { value, words } => { rule = value; ruled = true; rule_words = words.clone() }
-            .Line { end, aside, .. } => { lines += 1; if end { lit = true }; if aside { second = true } }
+            .Line { end, aside, shape, .. } => { lines += 1; if end { lit = true }; if aside { second = true }; if shape is .Steps { slotted = true } }
             _ => {}
         }
     }
-    let centred = has_bars || has_candles || c.columns
+    let centred = has_bars || slotted || c.columns
     let xs = places_of(c.at, n, centred)
     let (rows, _lined) = row_place(v)
     let side = if rows { e.theme.space.group } else { 0.0 }
@@ -237,9 +265,10 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
         // Room at the edges for the dots and the line's own width, and at the top for half a number of the scale.
         let above: f32 = if c.axes { std.num.max<f32>(line_high * 0.5, if lit { 9.0 } else if lines > 0 { 7.0 } else { 3.0 }) } else if lit { 8.0 } else { 2.0 }
         let below: f32 = if has_bars { line_high * 0.5 } else if c.axes { std.num.max<f32>(line_high * 0.5, if lit { 9.0 } else if lines > 0 { 7.0 } else { 3.0 }) } else if lit { 8.0 } else { 2.0 }
+        if pointed { above = std.num.max<f32>(above, 13.0); below = std.num.max<f32>(below, 13.0) }
         let room = ui.nonneg_f32(height - above - below)
-        let inset: f32 = if centred { 0.0 } else if lit { if c.axes { 9.0 } else { 8.0 } } else if c.axes && lines > 0 { 7.0 } else { 3.0 }
-        let inset_left: f32 = if centred { 0.0 } else if c.axes { if lines > 0 { 7.0 } else { 3.0 } } else { 2.0 }
+        let inset: f32 = if centred { 0.0 } else if pointed { 13.0 } else if lit { if c.axes { 9.0 } else { 8.0 } } else if c.axes && lines > 0 { 7.0 } else { 3.0 }
+        let inset_left: f32 = if centred { 0.0 } else if pointed { 13.0 } else if c.axes { if lines > 0 { 7.0 } else { 3.0 } } else { 2.0 }
 
         // MARK: Scrolled back
 
@@ -277,7 +306,17 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
             }
         }
         // A chart without its scale is a picture: it hears no finger, and `under_finger` around it reads it.
-        let touched: Option<u64> = if c.axes { scrub(mut v, places, side + lead, if scrolls { .Hold } else { .Sideways }) } else { .None }
+        // Where each step's point stood at the last draw: points are read by how near they are both ways.
+        let heights: Vec<f32> = []
+        if pointed {
+            let last = v.kept("scale", 2)
+            let was = Upright { above, room, low: last[0], high: last[1] }
+            for m in c.marks {
+                if m is .Points { values, .. } && heights.len() == 0 && last[1] > last[0] { heights = [was.of(was.part(if i < values.len() { values[i] } else { 0.0 })) for i in 0..n] }
+            }
+        }
+        let top_of = if pointed { v.where_is(v.scope_id().child("plot"), ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).y } else { 0.0 }
+        let touched: Option<u64> = if c.axes { scrub(mut v, places, side + lead, if scrolls { .Hold } else { .Sideways }, heights, top_of) } else { .None }
         let at: Option<u64> = if touched is .Some(_) { touched } else { c.mark }
         if c.tells is .Some(slide) { v.slide_set(slide, if at is .Some(i) { i.to_f32() } else { -1.0 }) }
         let shown = at
@@ -301,8 +340,7 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
                 .Line { values, aside, .. } => { for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { if aside { aside_seen.push(values[i]) } else { seen.push(values[i]) } } } }
                 .Band { low, high, .. } => { for i in 0..low.len() { if seen_at(xs, i, see_from, see_to) { seen.push(low[i]) } }; for i in 0..high.len() { if seen_at(xs, i, see_from, see_to) { seen.push(high[i]) } } }
                 .Dots { values, .. } => { for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { seen.push(values[i]) } } }
-                .Candles { high, low, .. } => { for i in 0..high.len() { if seen_at(xs, i, see_from, see_to) { seen.push(high[i]) } }; for i in 0..low.len() { if seen_at(xs, i, see_from, see_to) { seen.push(low[i]) } } }
-                _ => {}
+                _ => mark_reach(m, xs, see_from, see_to, mut seen)
             }
         }
         bar_reach(c.marks, c.stacked, xs, see_from, see_to, mut seen)
@@ -427,9 +465,18 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
                                 let in_view = n.to_f32() / zoom
 
                                 // What is drawn, sampled where the plot needs it and on its way there from what it was.
-                                // Every series of bars takes its share of what the canvas holds, and candles twice theirs.
+                                // Every series of bars or ranges takes its share of what the canvas holds, and candles
+                                // and lines in steps more than theirs.
                                 let series: u64 = 0
-                                for m in c.marks { if m is .Bars { .. } { series += 1 }; if m is .Candles { .. } { series += 2 } }
+                                for m in c.marks {
+                                    match m {
+                                        .Bars { .. } => { series += 1 }
+                                        .Ranges { .. } => { series += 1 }
+                                        .Candles { .. } => { series += 2 }
+                                        .Line { shape, fill, .. } => { if shape is .Steps { series += if fill { 3 } else { 2 } } }
+                                        _ => {}
+                                    }
+                                }
                                 let per = std.num.max<u64>((n * std.num.max<u64>(series, 1) + BARS_MOST - 1) / BARS_MOST, 1)
                                 let curves: Vec<Vec<f32>> = []
                                 let spots: Vec<Vec<f32>> = []
@@ -444,7 +491,17 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
                                             spots.push(glided(mut v, e, "${name}.low", keys, up.parts(sampled(xs, low, spaced, apart))))
                                             dotted.push([])
                                         }
-                                        .Line { values, smooth, dots_at, aside, .. } => {
+                                        .Line { values, smooth, dots_at, aside, shape, .. } => {
+                                            // In steps, it is drawn a value a place, as the marks that take a step's room.
+                                            if shape is .Steps {
+                                                let (came, _blocks) = mark_values(m, per)
+                                                if aside { came = [bottom + (x - other_bottom) / (other_top - other_bottom) * (top - bottom) for x in came] }
+                                                let each: Vec<u64> = [i for i in 0..came.len()]
+                                                curves.push(glided(mut v, e, name, each, up.parts(came)))
+                                                spots.push(move came)
+                                                dotted.push([])
+                                                continue
+                                            }
                                             let sigma = smooth ?? if in_view > 60.0 { in_view / 50.0 } else { 0.0 }
                                             let smoothed = averaged(values, sigma)
                                             // One of the second scale is drawn where the first's numbers would put it.
@@ -470,14 +527,6 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
                                             spots.push(heights)
                                             dotted.push([])
                                         }
-                                        .Candles { open, high, low, close, .. } => {
-                                            let came = candle_groups(open, high, low, close, per)
-                                            let each: Vec<u64> = []
-                                            for b in 0..4u64 { for j in 0..came.len() / 4 { each.push(b * 1000 + j) } }
-                                            curves.push(glided(mut v, e, name, each, up.parts(came)))
-                                            spots.push(move came)
-                                            dotted.push([])
-                                        }
                                         .Dots { values, .. } => {
                                             let held: u64 = 0
                                             for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { held += 1 } }
@@ -489,7 +538,15 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
                                             }
                                             curves.push([]); spots.push([]); dotted.push(move some)
                                         }
-                                        _ => { curves.push([]); spots.push([]); dotted.push([]) }
+                                        _ => {
+                                            // Candles, ranges and points: blocks of a value a place.
+                                            let (came, blocks) = mark_values(m, per)
+                                            let each: Vec<u64> = []
+                                            for b in 0..blocks { for j in 0..came.len() / blocks { each.push(b * 1000 + j) } }
+                                            curves.push(glided(mut v, e, name, each, up.parts(came)))
+                                            spots.push(move came)
+                                            dotted.push([])
+                                        }
                                     }
                                 }
                                 // Every few points of a curve, for shade, which costs two triangles a piece.
@@ -509,8 +566,8 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
                                                 v.canvas_static("shade", area) { mut g => shade(mut g, few(along, skip), tops, foots, e.fill_ink(ink), height, 0.13, 0.13) }
                                             }
                                         }
-                                        .Line { ink, fill, .. } => {
-                                            if !fill || curves[k].len() == 0 { continue }
+                                        .Line { ink, fill, shape, .. } => {
+                                            if !fill || curves[k].len() == 0 || shape is .Steps { continue }
                                             let tops: Vec<f32> = [up.of(y) for y in few(curves[k], skip)]
                                             let foots: Vec<f32> = [height - below for _ in 0..tops.len()]
                                             v.col_ix(k, ui.Box { w: .Fixed(wide), h: .Fixed(height) }) { mut v =>
@@ -533,22 +590,25 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
                                     }
                                     let colors = mark_colors(e, ground, c.marks)
                                     bar_series(mut g, e, up, c.marks, colors, curves, spots, c.stacked, inner, laid, per, at, ground)
-                                    candle_series(mut g, e, up, c.marks, curves, spots, inner, laid, per, at, ground)
+                                    mark_series(mut g, e, up, c.marks, colors, curves, spots, xs, inner, laid, total, per, at, ground)
                                     let index: u64 = 0
                                     for m in c.marks {
                                         let k = index
                                         index += 1
                                         match m {
-                                            .Line { values, ink, end, faint, dots_at, aside, .. } => {
-                                                if values.len() == 0 || curves[k].len() == 0 { continue }
+                                            .Line { values, ink, end, faint, dots_at, aside, shape, .. } => {
+                                                if values.len() == 0 || curves[k].len() == 0 || shape is .Steps { continue }
                                                 let smoothed = spots[k]
                                                 let color = if faint { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.45) } else if aside { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.55) } else { e.fill_ink(ink) }
                                                 // A line that stops before the last step ends there.
                                                 let stops = xs[std.num.min<u64>(values.len(), n) - 1]
                                                 let width: f32 = if faint { 2.0 } else if c.axes { 2.5 } else { 2.0 }
-                                                let last = ui.canvas.Pt.new(across(from, laid, total), up.of(curves[k][0]))
+                                                // Over bars it runs from the first step's middle, not from the edge.
+                                                let starts = if has_bars || slotted { xs[0] } else { from }
+                                                let last = ui.canvas.Pt.new(across(std.num.max<f32>(from, starts), laid, total), up.of(curves[k][0]))
                                                 for j in 1..curves[k].len() {
                                                     if spaced[j] > stops + 0.0001 { break }
+                                                    if spaced[j] <= starts + 0.0001 && starts > from { continue }
                                                     let p = ui.canvas.Pt.new(along[j], up.of(curves[k][j]))
                                                     if values.len() > 1 { g.line(last, p, ui.canvas.StrokeStyle { width, ink: color, caps: ui.CAP_ROUND }) }
                                                     last = p
@@ -702,7 +762,7 @@ pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head
 
         // What the lines and bars are called, when they are.
         let (names, named): (Vec<str>, Vec<ui.Color>) = ([], [])
-        named_marks(c.marks, mark_colors(e, ground, c.marks), mut names, mut named)
+        named_marks(c.marks, mark_colors(e, ground, c.marks), ground, mut names, mut named)
         if names.len() > 0 { legend(mut v, e, names, named, plot) }
     }
 }

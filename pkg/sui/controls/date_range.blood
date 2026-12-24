@@ -64,25 +64,35 @@ pub fn date_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, ke
                 (e.say("Last month"), month_first - before.day.to_i64(), month_first - 1)
             ]
             let room = v.room(ui.Size { w: v.width(), h: 0.0 }).w
-            // As many side by side as the longest words leave room for.
+            // They flow: as many on a line as there is room for, then the next line.
             let c = e.tuned(.Chip)
             let font = c.control_font(c.pt(c.theme.size.chip_text), ui.FACE_MEDIUM)
-            let widest: f32 = 0.0
-            for i in 0..4u64 { widest = std.num.max<f32>(widest, v.measure_text(spans[i].0, font)) }
-            let need = widest + c.theme.size.chip_pad * 2.0 + 1.0
             let gap = e.space(.Near)
-            let across: u64 = if room >= need * 4.0 + gap * 3.0 { 4 } else if room >= need * 2.0 + gap { 2 } else { 1 }
-            let tracks: Vec<ui.GridTrack> = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..across]
-            v.grid("spans", ui.Box { gap }, tracks) { mut v =>
-                for i in 0..4u64 {
-                    let (words, a, b) = spans[i]
-                    let from = std.time.civil_from_days(a)
-                    let to = std.time.civil_from_days(b)
-                    let on = same_day(state.from, a) && same_day(state.to, b)
-                    v.col_ix(i, ui.Box { w: .Fill }) { mut v => chip(mut v, e, "span", words, on, send(.Span(from, to))) }
+            let line_of: [u64; 4] = [0u64; 4]
+            let line: u64 = 0
+            let used: f32 = 0.0
+            for i in 0..4u64 {
+                let wide = v.measure_text(spans[i].0, font) + c.theme.size.chip_pad * 2.0 + 1.0
+                if used > 0.0 && used + gap + wide > room { line += 1; used = 0.0 }
+                used += if used > 0.0 { gap + wide } else { wide }
+                line_of[i] = line
+            }
+            v.col("spans", ui.Box { w: .Fill, gap }) { mut v =>
+                for l in 0..line + 1 {
+                    v.row_ix(l, ui.Box { w: .Fill, gap, align: .Center }) { mut v =>
+                        for i in 0..4u64 {
+                            if line_of[i] != l { continue }
+                            let (words, a, b) = spans[i]
+                            let from = std.time.civil_from_days(a)
+                            let to = std.time.civil_from_days(b)
+                            let on = same_day(state.from, a) && same_day(state.to, b)
+                            v.col_ix(i, ui.Box { w: .Hug }) { mut v => chip(mut v, e, "span", words, on, send(.Span(from, to))) }
+                        }
+                    }
                 }
             }
         }
+
         // With no day chosen the calendar is given one it never shows.
         let nowhere = std.time.civil_from_days(-700000)
         let chosen = state.to ?? (state.from ?? nowhere)

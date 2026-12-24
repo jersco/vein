@@ -1,0 +1,43 @@
+namespace markdown
+
+/// The rows as words, to compare them.
+fn rows_said(d: Document) -> str {
+    let out = ""
+    for r in d.rows {
+        out.push("${r.key} ${r.from}-${r.to} ${r.deep} ${r.bars.len()} ${r.quote}")
+        for p in r.path { out.push(" p$p") }
+        out.push("\n")
+    }
+    for g in d.groups { out.push("g${g.0}-${g.1} ") }
+    for n in d.notes { out.push("n$n ") }
+    for l in d.long { out.push("l$l ") }
+    out
+}
+
+test "rows kept while a text grows are the rows of the whole text" {
+    let code = "```rust\n"
+    for i in 0..130 { code.push("let a$i = $i\n") }
+    code.push("```\n\n")
+    let text = "# Title\n\nWords[^a] here.\n\n- one\n- two\n\n  more of two\n\n> quoted\n> - in it\n\n${code}| a |\n|---|\n| 1 |\n\n[^a]: A note.\n\nThe [end][r].\n\n[r]: https://blood-lang.org\n\nAfter[^b].\n\n[^b]: Second.\n"
+    for step in [1u64, 7, 23] {
+        let d = parse("")
+        let at: u64 = 0
+        while at < text.len() {
+            let to = text.floor_char_boundary(std.num.min<u64>(at + step, text.len()))
+            d.append(text[at..to].clone())
+            at = to
+            let whole = parse(text[0..at])
+            assert rows_said(d) == rows_said(whole)
+        }
+        // A long block is several rows, which move as one.
+        assert d.long.len() == 1 && d.rows.len() > 8
+    }
+}
+
+test "rows say what stands before them and how much room is above" {
+    let d = parse("- [x] done\n\n1. first\n\n> [!TIP]\n> Drink.\n")
+    assert d.rows[0].mark is .Task { done, .. } && d.rows[0].space == .None
+    assert d.rows[1].mark == .Number(1)
+    assert d.rows[2].shows == .Title && d.rows[3].shows == .Text && d.rows[2].quote == d.rows[3].quote
+    assert d.groups.len() == 3 && d.block(d.rows[3].path).text.starts_with("Drink")
+}

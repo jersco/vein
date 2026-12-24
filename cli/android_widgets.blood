@@ -16,6 +16,18 @@ fn home_widgets(a: App) -> Vec<HomeWidget> {
     out
 }
 
+/// A kind that has `"control"` among its sizes: a button, or with `"switch": true` a switch, in Control Center and in
+/// Quick Settings. Its place in the list names its class and strings.
+struct HomeControl { kind: str, name: str, about: str, switch: bool }
+
+fn home_controls(a: App) -> Vec<HomeControl> {
+    let out: Vec<HomeControl> = []
+    for w in a.config.at("widgets").fields() {
+        if has(w.value.words("sizes"), "control") { out.push(HomeControl { kind: w.key.clone(), name: w.value.word("name", w.key), about: w.value.word("about", ""), switch: w.value.flag("switch") }) }
+    }
+    out
+}
+
 /// A text in a string resource, where quotes and a leading @ or ? mean something of their own.
 fn resource_text(s: str) -> str {
     let t = s.replace("\\", "\\\\").replace("'", "\\'").replace("\"", "\\\"").replace("\n", "\\n")
@@ -99,6 +111,25 @@ fn widget_resources(res: str, widgets: Vec<HomeWidget>) needs { Mac } fails { St
     write("$res/values/blood_widget_names.xml", "<resources>$words</resources>")?
 }
 
+/// The names of the tiles, and the icon the list of tiles shows before a tile was ever drawn.
+fn control_resources(res: str, controls: Vec<HomeControl>) needs { Mac } fails { Stop } {
+    if controls.len() == 0 { return }
+    let words = ""
+    for i in 0..controls.len() { words.push("<string name=\"blood_control_$i\">${resource_text(controls[i].name)}</string>") }
+    write("$res/values/blood_control_names.xml", "<resources>$words</resources>")?
+    write("$res/drawable/blood_tile.xml", "<vector $ANDROID_NS android:width=\"24dp\" android:height=\"24dp\" android:viewportWidth=\"24\" android:viewportHeight=\"24\"><path android:fillColor=\"#FFFFFFFF\" android:pathData=\"M12,2a10,10 0,1 0,0 20a10,10 0,1 0,0 -20zM12,7a5,5 0,1 1,0 10a5,5 0,1 1,0 -10z\"/></vector>")?
+}
+
+/// The Quick Settings tiles the manifest names, one for each control. A switch says that it is one.
+fn control_services(controls: Vec<HomeControl>) -> str {
+    let out = ""
+    for i in 0..controls.len() {
+        let kind = if controls[i].switch { "<meta-data android:name=\"android.service.quicksettings.TOGGLEABLE_TILE\" android:value=\"true\"/>" } else { "" }
+        out.push("<service android:name=\"blood.widget.Tile$i\" android:exported=\"true\" android:label=\"@string/blood_control_$i\" android:icon=\"@drawable/blood_tile\" android:permission=\"android.permission.BIND_QUICK_SETTINGS_TILE\"><intent-filter><action android:name=\"android.service.quicksettings.action.QS_TILE\"/></intent-filter>$kind</service>")
+    }
+    out
+}
+
 /// The receivers the manifest names, one for each kind.
 fn widget_receivers(widgets: Vec<HomeWidget>) -> str {
     let out = ""
@@ -111,13 +142,14 @@ fn widget_receivers(widgets: Vec<HomeWidget>) -> str {
 fn kotlin_text(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")}\"" }
 
 /// The classes those receivers are, as Kotlin beside the framework's.
-fn Project.widget_kotlin(p: Project, a: App, widgets: Vec<HomeWidget>) -> Vec<str> needs { Mac } fails { Stop } {
+fn Project.widget_kotlin(p: Project, a: App, widgets: Vec<HomeWidget>, controls: Vec<HomeControl>) -> Vec<str> needs { Mac } fails { Stop } {
     let out = "// Written by vein from \"widgets\" in app.json.\npackage blood.widget\n\n"
     for i in 0..widgets.len() {
         let w = widgets[i]
         let sizes = std.text.join(w.sizes.map { s => kotlin_text(s) }, ", ")
         out.push("class Widget$i : BloodWidget(${kotlin_text(w.kind)}, listOf($sizes), ${kotlin_text(w.name)}, ${w.full})\n")
     }
+    for i in 0..controls.len() { out.push("class Tile$i : BloodTile(${kotlin_text(controls[i].kind)}, ${kotlin_text(controls[i].name)})\n") }
     let file = p.path("$MADE/${a.name}/Widgets.kt")
     write(file, out)?
     let all = kotlin_in(p, "${p.pkg}/widget/android")
