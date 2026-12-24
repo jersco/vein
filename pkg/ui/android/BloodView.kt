@@ -301,6 +301,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private var stamp = 0L
     private var began = 0L
     private var frameTime = 0L
+    /** When the last frame began. A fling goes on from there, so that its first step is as long as the rest. */
+    private var last = 0L
     /** Sends an event and draws what changed. False when Blood cannot take one now. */
     fun send(kind: Int, mods: Int, a: Int, b: Int, data: ByteArray? = null): Boolean {
         if (broken || handle == 0L || busy || !shown || (suspended && kind != Answer)) return false
@@ -365,6 +367,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private val frame = Choreographer.FrameCallback { time ->
         waiting = false
         frameTime = time
+        last = time
         val start = System.nanoTime()
         showFresh()
         tock(time)
@@ -447,7 +450,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         send(Scroll, max(0, origin.x.toInt()) shl 16 or (max(0, origin.y.toInt()) and 0xFFFF), 0, b)
     }
     fun scrollAt(p: At, by: Float) { origin = p; scroll(by) }
-    private fun glide(v: Float) { coast = v.coerceIn(-12000f, 12000f); coasted = if (frameTime > 0) frameTime else System.nanoTime(); wake() }
+    private fun glide(v: Float) { coast = v.coerceIn(-12000f, 12000f); coasted = if (frameTime > 0) frameTime else System.nanoTime().let { now -> if (now - last < 40_000_000) last else now }; wake() }
     /** A finger leaves nothing highlighted. A mouse stays where it is. */
     private fun leave() = point(Move, if (mouse) previous else At(-1f, -1f))
 

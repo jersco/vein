@@ -75,9 +75,11 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
     let hovered = e.hovered(mut v, v.scope_id().child(key))
     let c = e.theme.colors
     let quiet = if plain || strong || spec.role is .Destructive { e.color(ink) } else { e.picked(c.on_fill, e.color(ink)) }
+    // What a prominent button is filled with, and its words.
+    let (bold, on_bold) = if spec.role is .Destructive { (e.color(.Red), e.color(.OnTint)) } else { e.prominent() }
     let base = ui.Style {
         font: e.control_font(e.pt(size), if e.theme.shape.outline > 1.0 && !plain { ui.FACE_BOLD } else { e.theme.text.control_weight })
-        color: .Some(if off && !glass { e.picked(c.disabled_ink, e.color(.Tertiary)) } else if strong { e.color(.OnTint) } else if glass { e.color(.Primary) } else { quiet })
+        color: .Some(if off && !glass { e.picked(c.disabled_ink, e.color(.Tertiary)) } else if strong { on_bold } else if glass { e.color(.Primary) } else { quiet })
         opacity: if off && glass { e.theme.state.disabled } else { 1.0 }, pad: centered(side, h, e.pt(size) * e.theme.text.scale)
     }
     let swollen: f32 = 0.0
@@ -94,21 +96,25 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
         swollen = p * e.theme.glass.swell
         let pane = e.pane(.Bar, r, if spec.fill { swollen } else { 0.0 })
         if !strong { pane = e.lit(pane, GLOW * ui.clamp01(p)) }
-        let bright = e.under_mouse(if strong { ui.Color.over_srgb(e.color(ink).with_alpha(0.99), ui.Color.from_rgb(0xffffffu32, 1.0), 0.12 * ui.clamp01(p)) } else { pane.bg ?? ui.Color.clear() }, hovered)
+        let bright = e.under_mouse(if strong { ui.Color.over_srgb(bold.with_alpha(0.99), ui.Color.from_rgb(0xffffffu32, 1.0), 0.12 * ui.clamp01(p)) } else { pane.bg ?? ui.Color.clear() }, hovered)
         let words = base.color ?? ui.Color.clear()
-        ui.Style { font: base.font, color: .Some(washed(words, p)), opacity: base.opacity, pad: base.pad, bg: .Some(bright), hover_bg: .Some(bright), pressed_bg: .Some(bright), border: if strong { .Some(ui.Color.over_srgb(e.color(ink), ui.Color.from_rgb(0x9ffff0u32, 1.0), 0.5)) } else { pane.border }, ..pane }
+        ui.Style { font: base.font, color: .Some(washed(words, p)), opacity: base.opacity, pad: base.pad, bg: .Some(bright), hover_bg: .Some(bright), pressed_bg: .Some(bright), border: if strong { .Some(ui.Color.over_srgb(bold, ui.Color.from_rgb(0x9ffff0u32, 1.0), 0.5)) } else { pane.border }, ..pane }
     } else {
         let p = if off { 0.0 } else { e.touch(mut v, id, false) }
         pushed = p
         let fill = e.of(e.theme.colors.fill)
         // It lies over anything, and a fill may be see-through.
-        let own = if plain { ui.Color.clear() } else if off && c.disabled_fill is .Some(_) { e.picked(c.disabled_fill, fill) } else if strong && !off { e.color(ink) } else if spec.style is .Glass | .GlassProminent { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
+        let own = if plain { ui.Color.clear() } else if off && c.disabled_fill is .Some(_) { e.picked(c.disabled_fill, fill) } else if strong && !off { bold } else if spec.style is .Glass | .GlassProminent { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
         let bg = e.under_mouse(if plain { own } else { ui.Color.over_srgb(own, ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken * p) }, hovered)
         let full = ui.Style { font: base.font, color: base.color, pad: base.pad, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), opacity: 1.0 - (if plain { e.theme.state.press_fade } else { e.theme.state.press_dim }) * p, transition: .Snap }
         // In some looks its corners turn squarer under a finger.
         let to = e.theme.shape.control_pressed
         let corner = if to >= 0.0 { let at = std.num.min<f32>(r, h * 0.5); at + (to - at) * ui.clamp01(p) } else { r }
-        if plain { ui.Style { corners: if to >= 0.0 { e.corners(r) } else { full.corners }, radius: if to >= 0.0 { r } else { full.radius }, ..full } } else { e.outlined(full, corner) }
+        if plain { ui.Style { corners: if to >= 0.0 { e.corners(r) } else { full.corners }, radius: if to >= 0.0 { r } else { full.radius }, ..full } } else {
+            let under = e.theme.shadows.button
+            let lifted = if off || under.alpha <= 0.0 { full } else { ui.Style { shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, ..full } }
+            e.outlined(lifted, corner)
+        }
     }
     // Pressed, it gives way a little. Glass swells instead, with its words when it is as narrow as they are.
     let give = if plain || off { 0.0 } else if glass { if spec.fill { 0.0 } else { 0.0 - swollen * 2.0 / h } } else { e.theme.state.press_shrink * e.touch(mut v, id, false) }
@@ -288,8 +294,13 @@ pub fn bar_group<Msg>(mut v: ui.View<Msg>, around: Env, key: str, count: u64, bo
     let side = e.theme.size.icon_button
     // Their symbols stand 55 apart, the outer ones 23 from the ends, as iOS 27 draws them.
     let w = 2.0 + count.to_f32() * side + (std.num.max<u64>(count, 1) - 1).to_f32() * 11.0
-    glass(mut v, e, key, ui.Box.fixed(w, side), .Bar, side * 0.5) { mut v, move e =>
-        v.row("in", ui.Box { h: .Fill, gap: 11.0, pad: ui.Insets.xy(1.0, 0.0) }) { mut v => body(mut v, move e) }
+    // A look with nothing behind a single icon button has nothing behind a group of them.
+    let bare = e.theme.forms.icons_bare
+    let on = if bare { e } else { let id = v.scope_id().child(key); e.on_glass(mut v, id) }
+    let st = v.style(if bare { ui.Style { pad: ui.Insets.zero() } } else { on.pane_of(.Bar, e.theme.shape.bar, 0.0, side) })
+    let within = if bare { e } else { on.inside() }
+    v.stack(key, ui.Box { style: st, ..ui.Box.fixed(w, side) }) { mut v =>
+        v.row("in", ui.Box { h: .Fill, gap: 11.0, pad: ui.Insets.xy(1.0, 0.0) }) { mut v => body(mut v, move within) }
     }
 }
 
@@ -335,7 +346,7 @@ priv fn floating(e: Env, p: f32, swell: f32, r: f32, pad: ui.Insets, font: ui.Fo
     let bg = pane.bg ?? ui.Color.clear()
     let down = if e.theme.glass.on { bg } else { e.of(e.theme.colors.fill_pressed) }
     let up = if e.theme.glass.on { down } else { bg }
-    ui.Style { font, color: .Some(if e.theme.glass.on { washed(e.color(.Primary), p) } else { e.color(.Primary) }), pad, bg: .Some(up), hover_bg: .Some(up), pressed_bg: .Some(down), shadow_blur: e.theme.shadows.float.blur, shadow_dy: e.theme.shadows.float.dy, shadow_alpha: if e.theme.shape.outline > 0.0 { 0.0 } else { e.theme.shadows.float.alpha }, ..pane }
+    ui.Style { font, color: .Some(if e.theme.glass.on { washed(e.color(.Primary), p) } else { e.color(.Primary) }), pad, bg: .Some(up), hover_bg: .Some(up), pressed_bg: .Some(down), shadow_blur: e.theme.shadows.float.blur, shadow_dy: e.theme.shadows.float.dy, shadow_alpha: if e.theme.shape.outline > 0.0 && !e.theme.forms.raised { 0.0 } else { e.theme.shadows.float.alpha }, ..pane }
 }
 
 /// The font of the words of a button.
@@ -372,14 +383,14 @@ pub fn floating_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: s
             v.stack("button", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: clip }) { mut v =>
                 let id = v.scope_id().child("action")
                 let p = if off { 0.0 } else if e.theme.glass.on { e.press(mut v, id) } else { e.touch(mut v, id, false) }
-                let bg = e.picked(c.fab, e.color(.Tint))
+                let bg = e.picked(c.fab, e.accent())
                 let ink = e.picked(c.on_fab, e.color(.OnTint))
                 let look = if e.theme.glass.on {
                     let pane = e.pane(.Bar, r, 0.0)
                     ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), border: pane.border, ..pane }
                 } else {
                     let under = e.theme.shadows.float
-                    e.outlined(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: if shape.outline > 0.0 { 0.0 } else { under.alpha }, pad: ui.Insets.zero() }, r)
+                    e.outlined(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: if shape.outline > 0.0 && !e.theme.forms.raised { 0.0 } else { under.alpha }, pad: ui.Insets.zero() }, r)
                 }
                 let st = v.style(e.ringed(ui.Style { opacity: e.faint(), ..look }))
                 if off { let _ = move msg; v.text_box("action", words, .Fill, .Fill, st); v.describe(ui.DISABLED, "") }

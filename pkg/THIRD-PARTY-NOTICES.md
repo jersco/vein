@@ -513,7 +513,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Hex — MIT License
 
-The look `sui.vein()` in `pkg/sui/themes.blood` takes its palette and measures from Hex, Anomaly's dictation app
+Vein's look, the defaults in `pkg/sui/theme.blood`, takes its palette and measures from Hex, Anomaly's dictation app
 (<https://github.com/anomalyco/hex>), and the dot field of its progress bar (`dot_field` in `pkg/sui/controls.blood`)
 follows Hex's Dot Scope. Hex's name, logo and icons are not used.
 
@@ -543,8 +543,33 @@ SOFTWARE.
 
 ## Inter — SIL Open Font License 1.1
 
-`pkg/sui/fonts/Inter.ttf` is the Inter typeface, which an app can choose to bring in (docs/styling.md).
+`pkg/sui/fonts/Inter.ttf` is the Inter typeface, cut down to Latin, Greek and Cyrillic in weights 400 to 700. `vein new`
+copies it into every new app.
 
 - Copyright (c) 2016 The Inter Project Authors (<https://github.com/rsms/inter>)
 - Licensed under the SIL Open Font License, Version 1.1; the full text is in
   [sui/fonts/Inter-OFL.txt](sui/fonts/Inter-OFL.txt). An app that ships the font ships that file with it.
+
+## Rune — MIT License
+
+Vein's look takes its colors, corner radii, sizes and springs from [Rune](https://github.com/anomalyco/rune) and its
+OpenCode theme, written again in Blood. No code, font, icon or logo of theirs is included.
+
+```
+MIT License
+
+Copyright (c) 2026 Anomaly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```

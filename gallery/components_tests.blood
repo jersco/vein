@@ -1,11 +1,10 @@
-/// Every component, drawn in each look, light and dark. The app says nothing about painters: a built-in look needs none.
-namespace gallery.looks_tests
+/// Every component, light and dark. The app says nothing about painters: the look needs none.
+namespace gallery.components_tests
 
 priv enum Msg { None, Set(bool), Level(f32), Count(i64), Pick(u64), Words(str), Date(sui.DateTap), Ticked(Option<u64>), Tap(sui.SheetTap), Bar(sui.BarTap), Close }
 
 priv struct App {
     system: sui.System = sui.System {}
-    look: u64 = 0
     /// Which page of components: 0 controls, 1 fields and pickers, 2 rows and bars, 3 dates and charts.
     page: u64 = 0
     /// Which layer lies over it: 0 none, 1 sheet, 2 alert, 3 dialog, 4 menu, 5 toast, 6 popover.
@@ -13,8 +12,6 @@ priv struct App {
     on: bool = true
 }
 
-priv fn theme(look: u64) -> sui.Theme { match look { 1 => sui.material(), 2 => sui.vein(), _ => sui.liquid() } }
-priv const LOOKS: [str; 3] = ["liquid", "material", "vein"]
 priv const PAGES: [str; 4] = ["controls", "fields", "rows", "dates"]
 priv const OVERS: [str; 7] = ["none", "sheet", "alert", "dialog", "menu", "toast", "popover"]
 
@@ -116,7 +113,7 @@ priv fn App.dates(_s: App, mut v: ui.View<Msg>, e: sui.Env) {
 }
 
 priv fn App.screen(s: App, mut v: ui.View<Msg>) {
-    let e = s.system.env(theme(s.look))
+    let e = s.system.env(sui.Theme {})
     v.stack("root", ui.Box.fill()) { mut v =>
         v.stack("page", ui.Box.fill()) { mut v =>
             match s.page { 0 => s.controls(mut v, e), 1 => s.fields(mut v, e), 2 => s.rows(mut v, e), _ => s.dates(mut v, e) }
@@ -145,50 +142,45 @@ impl ui.App<Msg> for App {
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
 }
 
-priv fn shown(look: u64, page: u64, over: u64, dark: bool) -> (testing.Phone<Msg>, App) {
+priv fn shown(page: u64, over: u64, dark: bool) -> (testing.Phone<Msg>, App) {
     let p = testing.phone<Msg>()
     if dark { p.dark() }
-    let app = App { system: p.system, look, page, over }
+    let app = App { system: p.system, page, over }
     p.show(mut app)
     // Layers and springs come to rest.
     p.wait(mut app, 2.0)
     (move p, move app)
 }
 
-test "every component in every look" {
-    for look in 0..LOOKS.len() {
-        for dark in [false, true] {
-            for page in 0..PAGES.len() {
-                let (p, app) = shown(look, page, 0, dark)
-                p.picture(mut app, "${LOOKS[look]}-${PAGES[page]}-${if dark { "dark" } else { "light" }}")
-            }
-            for over in 1..OVERS.len() {
-                let (p, app) = shown(look, 0, over, dark)
-                p.picture(mut app, "${LOOKS[look]}-${OVERS[over]}-${if dark { "dark" } else { "light" }}")
-            }
+test "every component, light and dark" {
+    for dark in [false, true] {
+        for page in 0..PAGES.len() {
+            let (p, app) = shown(page, 0, dark)
+            p.picture(mut app, "${PAGES[page]}-${if dark { "dark" } else { "light" }}")
+        }
+        for over in 1..OVERS.len() {
+            let (p, app) = shown(0, over, dark)
+            p.picture(mut app, "${OVERS[over]}-${if dark { "dark" } else { "light" }}")
         }
     }
 }
 
-/// The looks of our own are held to 4.5 to 1 for words and 44 points for whatever can be touched. Liquid Glass is
-/// Apple's look, with Apple's grays and Apple's small controls.
+/// Words at 4.5 to 1, 44 points for whatever can be touched, and nothing cut off.
 test "words can be read and controls can be touched" {
     // The audit guesses 7 points a letter at 13, which is wide for regular weight: these fit, as the phone measures
-    // them. "12 of 40" is cut in every look.
+    // them. "12 of 40" is cut.
     let fits: [str; 5] = ["12 of 40", "City", "Favorites", "Fields", "Edit"]
     // Under a panel the page is dimmed and out of VoiceOver's reach, so a disabled button is not seen to be one.
     let under: [str; 2] = ["Off", "Busy"]
     let bad = ""
-    for look in 1..LOOKS.len() {
-        for dark in [false, true] {
-            for shot in 0..PAGES.len() + OVERS.len() - 1 {
-                let (page, over): (u64, u64) = if shot < PAGES.len() { (shot, 0) } else { (0, shot - PAGES.len() + 1) }
-                let (p, app) = shown(look, page, over, dark)
-                p.least_contrast(4.5)
-                for x in p.problems(mut app) {
-                    let known = (x.kind == "cut off" && among(fits, x.words)) || (over > 0 && among(under, x.words))
-                    if !known { bad.push("\n${LOOKS[look]} ${if over > 0 { OVERS[over] } else { PAGES[page] }} ${if dark { "dark" } else { "light" }}: ${x.kind} ${x.words}: ${x.why}") }
-                }
+    for dark in [false, true] {
+        for shot in 0..PAGES.len() + OVERS.len() - 1 {
+            let (page, over): (u64, u64) = if shot < PAGES.len() { (shot, 0) } else { (0, shot - PAGES.len() + 1) }
+            let (p, app) = shown(page, over, dark)
+            p.least_contrast(4.5)
+            for x in p.problems(mut app) {
+                let known = (x.kind == "cut off" && among(fits, x.words)) || (over > 0 && among(under, x.words))
+                if !known { bad.push("\n${if over > 0 { OVERS[over] } else { PAGES[page] }} ${if dark { "dark" } else { "light" }}: ${x.kind} ${x.words}: ${x.why}") }
             }
         }
     }
@@ -200,78 +192,25 @@ priv fn among(all: [str], word: str) -> bool {
     false
 }
 
-test "the look switches while the app runs, and switching back leaves nothing behind" {
-    let p = testing.phone<gallery.Msg>()
-    let app = gallery.App {}
-    p.show(mut app)
-    p.wait(mut app, 1.0)
-    let (first, button) = (p.screen(), p.rect("Prominent"))
-    for (look, preset) in [("Material", 5u64), ("Vein", 7u64), ("Liquid Glass", 0u64)] {
-        assert p.tap(mut app, "Look")
-        assert p.tap(mut app, look)
-        p.wait(mut app, 1.0)
-        assert p.equals(app.style.preset, preset, look)
-        assert p.sees("Prominent")
-        if preset != 0 { assert p.check(p.rect("Prominent").h != button.h || p.screen() != first, "${look} looks the same as Liquid Glass") }
-    }
-    assert p.equals(p.screen(), first, "back to Liquid Glass")
-}
-
-/// The springs of every look jump when the phone asks for less motion. (A spinner turns all the same, as iOS's does,
-/// so this is told on the page without one.)
-test "no look moves when the phone asks for less motion" {
+/// Every spring jumps when the phone asks for less motion. (A spinner turns all the same, as iOS's does, so this is
+/// told on the page without one.)
+test "nothing moves when the phone asks for less motion" {
     let bad = ""
-    for look in 0..LOOKS.len() {
-        for over in [1u64, 2u64, 4u64] {
-            for calm in [false, true] {
-                let p = testing.phone<Msg>()
-                if calm { p.less_motion() }
-                p.animations()
-                // The app has to hear of the setting itself, as on a phone.
-                let app = App { look, page: 1 }
-                p.show(mut app)
-                p.wait(mut app, 2.0)
-                app.over = over
-                p.show(mut app)
-                // A twelfth of a second: a jump is long over, and no spring has come to rest.
-                for _ in 0..5 { p.frame(mut app) }
-                if p.moving() == calm { bad.push("\n${LOOKS[look]} ${OVERS[over]}: ${if calm { "moves though asked not to" } else { "does not move at all" }}") }
-            }
+    for over in [1u64, 2u64, 4u64] {
+        for calm in [false, true] {
+            let p = testing.phone<Msg>()
+            if calm { p.less_motion() }
+            p.animations()
+            // The app has to hear of the setting itself, as on a phone.
+            let app = App { page: 1 }
+            p.show(mut app)
+            p.wait(mut app, 2.0)
+            app.over = over
+            p.show(mut app)
+            // A twelfth of a second: a jump is long over, and no spring has come to rest.
+            for _ in 0..5 { p.frame(mut app) }
+            if p.moving() == calm { bad.push("\n${OVERS[over]}: ${if calm { "moves though asked not to" } else { "does not move at all" }}") }
         }
     }
     assert testing.phone<Msg>().equals(bad, "", "motion")
-}
-
-/// `look_on` is what `automatic` picks from.
-test "the phone's own look" {
-    let p = testing.phone<Msg>()
-    assert p.check(sui.look_on(.MacOs).glass.on, "Apple gets Liquid Glass")
-    assert p.check(!sui.look_on(.Linux).glass.on && sui.look_on(.Linux).forms.ask is .Text, "Android gets Material")
-    assert p.check(!sui.look_on(.Wasm).glass.on && sui.look_on(.Wasm).forms.progress is .Dots, "a browser gets Vein")
-}
-
-/// Any seed makes a palette whose words can be read.
-test "a Material palette from a color of your own" {
-    let p = testing.phone<Msg>()
-    for seed in [0x6750a4u32, 0x006a60u32, 0xd32f2fu32, 0xffcc00u32, 0x1565c0u32, 0x808080u32, 0x000000u32, 0xffffffu32] {
-        let c = sui.material_from(seed).colors
-        let fill = c.on_fill ?? c.primary
-        let field = c.toast ?? c.background
-        let said = c.on_toast ?? c.primary
-        for dark in [false, true] {
-            for (words, ground, name) in [(c.primary, c.background, "words"), (c.secondary, c.card, "quiet words on a card"), (c.on_tint, c.tint, "words on the tint"), (fill, c.fill, "words on a fill"), (c.tint, c.background, "tinted words"), (said, field, "a snackbar")] {
-                let (a, b) = if dark { (words.dark, ground.dark) } else { (words.light, ground.light) }
-                let (hi, lo) = (luminance(a), luminance(b))
-                let ratio = if hi > lo { (hi + 0.05) / (lo + 0.05) } else { (lo + 0.05) / (hi + 0.05) }
-                assert p.check(ratio >= 4.5, "seed ${seed}, ${if dark { "dark" } else { "light" }}: ${name} at ${(ratio * 10.0).to_u32()} tenths")
-            }
-        }
-    }
-}
-
-priv fn luminance(rgb: u32) -> f32 { 0.2126 * linear(rgb >> 16u32) + 0.7152 * linear(rgb >> 8u32) + 0.0722 * linear(rgb) }
-
-priv fn linear(c: u32) -> f32 {
-    let x = (c & 0xffu32).to_f32() / 255.0
-    if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) }
 }

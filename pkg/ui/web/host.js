@@ -57,7 +57,9 @@ export class BloodView {
         this.grew = new Map()
         this.newest = 0
         this.finger = null
-        this.stamp = 0
+        // The newest time given to Blood, when the refresh being drawn is seen (0 between refreshes), and when the last one began.
+        this.stamp = this.shows = this.refreshed = 0
+        this.refresh = 1000 / 60
         this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw(), glass: () => this.tellGlass() })
         this.canvas.addEventListener('webglcontextlost', (e) => e.preventDefault())
         this.canvas.addEventListener('webglcontextrestored', () => { this.renderer.targets = this.renderer.behind = this.renderer.answer = null; this.renderer.dots = undefined; this.renderer.pictures.clear(); this.renderer.setup(); this.native.reload(); this.redraw() })
@@ -176,7 +178,7 @@ export class BloodView {
         new ResizeObserver(() => this.measure()).observe(this.box)
         on(window.visualViewport ?? window, 'resize', () => this.measure())
         on(window.visualViewport ?? window, 'scroll', () => this.measure())
-        for (const q of ['(prefers-color-scheme: dark)', '(prefers-reduced-motion: reduce)']) on(matchMedia(q), 'change', () => this.sendTraits(0))
+        for (const q of ['(prefers-color-scheme: dark)', '(prefers-reduced-motion: reduce)', '(pointer: fine)']) on(matchMedia(q), 'change', () => this.sendTraits(0))
         const density = () => on(matchMedia(`(resolution: ${devicePixelRatio}dppx)`), 'change', () => { this.measure(); density() }, { once: true })
         density()
         on(document, 'visibilitychange', () => {
@@ -213,7 +215,7 @@ export class BloodView {
         this.renderer.night = dark
         this.tellFamilies()
         const bottom = this.covered ? 0 : px(pad.paddingBottom) & 0x7FFF
-        this.send(Traits, dark | (this.covered > 0) << 1 | matchMedia('(prefers-reduced-motion: reduce)').matches << 3 | more | (px(pad.paddingLeft) & 0xFF) << 8 | (px(pad.paddingRight) & 0xFF) << 16, Math.round(text * 1000), bottom << 16 | px(pad.paddingTop) & 0xFFFF)
+        this.send(Traits, dark | (this.covered > 0) << 1 | matchMedia('(prefers-reduced-motion: reduce)').matches << 3 | matchMedia('(pointer: fine)').matches << 4 | more | (px(pad.paddingLeft) & 0xFF) << 8 | (px(pad.paddingRight) & 0xFF) << 16, Math.round(text * 1000), bottom << 16 | px(pad.paddingTop) & 0xFFFF)
     }
 
     /** Which font family of app.json has which number, so that `sui.family("Name")` finds its faces. */
@@ -238,7 +240,7 @@ export class BloodView {
         if (this.broken || !this.handle || this.busy || !this.width || (this.suspended && kind !== Answer)) return false
         this.busy = true
         const [p, n] = data?.length ? this.lend(data) : [0, 0]
-        const now = this.stamp = Math.max(this.stamp, performance.now())
+        const began = performance.now(), now = this.stamp = Math.max(this.stamp, this.shows || began)
         let wants = 0
         this.field = 0n
         this.fieldText = null
@@ -252,7 +254,7 @@ export class BloodView {
             return false
         }
         this.busy = false
-        this.timed?.(performance.now() - now, this.drawing, kind)
+        this.timed?.(performance.now() - began, this.drawing, kind)
         if (wants & WantsFrame) this.wake()
         this.grabbed = !!(wants & Dragging)
         this.pastEnd = !!(wants & PastEnd)
@@ -299,7 +301,22 @@ export class BloodView {
     wake() {
         if (this.waiting) return
         this.waiting = true
-        requestAnimationFrame(() => { this.waiting = false; this.showFresh(); this.tock() })
+        requestAnimationFrame((at) => {
+            this.waiting = false
+            this.shows = this.seenAt(at)
+            this.showFresh()
+            this.tock(at)
+            this.shows = 0
+        })
+    }
+    /** When the screen shows what is drawn in the refresh that began at `at`: one refresh later. What moves is placed
+     *  for that moment, so it steps evenly however late in the refresh its turn comes. */
+    seenAt(at) {
+        const gap = at - this.refreshed
+        this.refreshed = at
+        // The shortest gap is the screen's own. A longer one is a refresh that was missed, or a slower screen.
+        if (gap > 3 && gap < 40) this.refresh = gap < this.refresh ? gap : this.refresh + (gap - this.refresh) * 0.05
+        return at + this.refresh
     }
     /** A frame of a moving picture arrived. It goes on screen together with everything else that moves. */
     fresh(slot, w, h) {
@@ -319,8 +336,7 @@ export class BloodView {
         if (size) this.send(259, slot | LATER, ...size.split(' ').map(Number))
     }
     redraw() { this.send(Resize, 0, fixed(this.width), fixed(this.height)) }
-    tock() {
-        const now = performance.now()
+    tock(now) {
         if (this.moving) { this.follow(); return }
         if (this.hover) { const p = this.hover; this.hover = null; this.point(Move, p); this.pointer(p); return }
         if (this.coast) {
@@ -363,7 +379,13 @@ export class BloodView {
         this.send(Scroll, Math.max(0, this.origin.x) << 16 | Math.max(0, this.origin.y) & 0xFFFF, 0, b)
     }
     scrollAt(p, dy) { this.origin = p; this.scroll(dy) }
-    glide(v) { this.coast = Math.max(-12000, Math.min(12000, v)); this.coasted = performance.now(); this.wake() }
+    glide(v) {
+        const now = performance.now()
+        this.coast = Math.max(-12000, Math.min(12000, v))
+        // From the frame that showed the finger last, so that the first step is as long as the rest.
+        this.coasted = now - this.refreshed < 40 ? this.refreshed : now
+        this.wake()
+    }
     /** A finger leaves nothing highlighted. A mouse stays where it is. */
     leave() { this.point(Move, this.mouse ? this.previous : { x: -1, y: -1 }) }
 

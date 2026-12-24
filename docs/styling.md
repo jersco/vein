@@ -1,68 +1,47 @@
 # Styling and animation
 
-`sui.Theme {}` is SwiftUI on iOS 27. Everything a component draws comes from the theme: colors, sizes, corners, springs,
+`sui.Theme {}` is Vein's look. Everything a component draws comes from the theme: colors, sizes, corners, springs,
 shadows, and the drawing of its parts. The examples here are tests in `gallery/theme_doc_tests.blood`.
 
-## Three looks
+## The look
 
-`sui` comes with three. Each draws every component, in light and dark.
-
-| Look | What it is |
-|---|---|
-| `sui.liquid()` | SwiftUI on iOS 27, with Liquid Glass. The same as `sui.Theme {}` |
-| `sui.material()` | Material 3 Expressive, as Android 16 and 17 have it |
-| `sui.vein()` | Vein's own: cool grays, soft cards of rows, a solid ink main button, no accent color |
-
-![A page with a list and tabs in Liquid Glass, Material and Vein, light above and dark below](looks.png)
-
-An app picks one in a line, and `vein new --look vein` writes that line for you:
+A white page, pale cards of rows with hairlines right across, raised white buttons with a thin ring, a small square
+switch, one blue accent, Inter, and springs that do not bounce. It comes in light and dark, and looks the same on every
+platform. Its colors, corners, sizes and springs are those of [Rune](https://github.com/anomalyco/rune), Anomaly's UI
+library.
 
 ```blood
-let e = s.system.env(sui.vein())
+let e = s.system.env(sui.Theme {})
 ```
 
-Or it lets the phone pick. `sui.automatic()` is Liquid Glass on an iPhone, iPad or Mac, Material on Android, and Vein in
-a browser: a web page is neither Apple's nor Google's, so neither of their looks belongs there, and Vein has no glass to
-pay for. Windows and Linux run a Vein app in the browser. An app that says nothing keeps Liquid Glass everywhere.
+It has two sizes. On a phone everything can be touched with a finger: 44 points at least, and words of 16. Where the
+pointer is a mouse, on a Mac or in a desktop browser, it is Rune's own: controls 24 to 32 points high and words of 13.
+`theme.forms.density = .Touch` or `.Mouse` holds it to one of them, and a size you set stays as you set it.
 
-A look is read in every draw, so it can change while the app runs:
-
-```blood
-let e = s.system.env(if s.own_look { sui.vein() } else { sui.automatic() })
-```
-
-Each look is a theme like any other, so all that follows works on it. Start from one and change what you like:
+A theme is a value, so change what you like:
 
 ```blood
-let theme = sui.vein()
+let theme = sui.Theme {}
 theme.colors.tint = sui.tone(0x0f766eu32, 0x5eead4u32)
 ```
 
-Android's own manners, such as the back gesture and the shape of the keyboard's action key, come with every look.
+### The font
 
-### Material in a color of your own
-
-`sui.material()` is Material's baseline purple. `sui.material_from(0x006a60u32)` makes every color from yours, the way
-Android makes its colors from the wallpaper. Words stay readable whatever the color, because each role has a fixed
-lightness. It does some arithmetic, so make the theme once and keep it in your app, not in every draw.
-
-A list row that leads on has no chevron in Material. `theme.forms.chevrons = true` brings it back.
-
-### Vein in Inter
-
-Vein is set in the system's own font, so that a new app carries nothing extra. It also suits
-[Inter](https://rsms.me/inter/). Copy `.vein/pkg/sui/fonts/Inter.ttf` and `Inter-OFL.txt`, its license, into your app's
-`assets/fonts/`, list it in `app.json`, where the name "Inter" is given because the file calls itself "Inter Variable":
+`vein new` puts [Inter](https://rsms.me/inter/) into your app: the file and its license in `assets/`, and this line in
+`app.json`, where the name "Inter" is given because the file calls itself "Inter Variable":
 
 ```json
 { "fonts": [{ "file": "assets/fonts/Inter.ttf", "family": "Inter" }] }
 ```
 
-and:
+The file holds Latin, Greek and Cyrillic in weights 400 to 700. An app without it, or a language it does not have, gets
+the system's font at the same sizes. To use the system's font on purpose:
 
 ```blood
-let e = s.system.env(sui.vein().set_in(sui.family("Inter")))
+sui.Theme { text: sui.Type { design: .System, headings: .System } }
 ```
+
+Android's own manners, such as the back gesture and the shape of the keyboard's action key, stay Android's.
 
 ## All, one kind, one place
 
@@ -92,10 +71,10 @@ component, so set it in the theme as usual.
 | `motion` | The springs, by name |
 | `state` | How pressed, hovered and disabled look |
 | `shadows` | Under thumbs, plates, floating buttons and panels |
-| `glass` | Liquid Glass, or `on: false` for solid panels |
+| `glass` | Solid panels, or `on: true` for Liquid Glass |
 | `rows` | How the rows of a `list` look ([lists.md](lists.md)) |
 | `parts` | Which painter of yours draws which part |
-| `forms` | Which way a part is built where looks differ: fields, dialogs, toasts, spinners, progress, chevrons |
+| `forms` | Which way a part is built: fields, dialogs, toasts, spinners, progress, chevrons |
 | `kinds` | What differs for one kind of component, set with `only` |
 
 Numbers from a SwiftUI, Figma or CSS design go in as they are. See-through colors mix as they do there, and a gradient
@@ -103,8 +82,7 @@ between two colors takes the same way through them as SwiftUI's. `shadow_blur` i
 the `radius` of SwiftUI's `.shadow`: `.shadow(color: .black.opacity(0.08), radius: 10, y: 4)` is `shadow_blur: 20.0,
 shadow_dy: 4.0, shadow_alpha: 0.08`.
 
-`pkg/sui/theme.blood` lists every field. `themes.blood` has complete themes: the three looks, `arcade()` with painters of
-its own, and a few small ones. All are made with what this page describes.
+`pkg/sui/theme.blood` lists every field.
 
 ## Your own drawing of a part
 
@@ -153,13 +131,6 @@ popovers), `toast`, `tab_bar`, `chip`, `badge`, `field`.
 
 A button style of your own is a painter too: `sui.ButtonSpec { style: .Own(SQUIGGLE) }`. It has the size and corners of a
 bordered button, with your painting behind the words.
-
-`sui.arcade()` is made this way. For its own look, an app says so; without this line it keeps its colors and sizes,
-with ordinary parts:
-
-```blood
-fn App.paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { sui.paint(mut g, p) }
-```
 
 Painters are called in apps on phones and the web, and in `vein test`. The desktop loops `ui.run`, `run_app` and
 `step_with` do not call them, so there every part has its ordinary look.

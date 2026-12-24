@@ -87,7 +87,7 @@ sui.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
 
 ## Themes
 
-`sui.Theme {}` is SwiftUI's look with Liquid Glass. Change any part of it:
+`sui.Theme {}` is Vein's look ([styling.md](styling.md)). Change any part of it:
 
 ```blood
 let theme = sui.Theme {
@@ -95,18 +95,18 @@ let theme = sui.Theme {
     text: sui.Type { design: .Rounded }
     shape: sui.Shape { card: 14.0, control: 10.0, outline: 1.0 }
     space: sui.Space { density: 0.9 }
-    glass: sui.Glass { lens: ui.Lens { blur: 8.0, depth: 30.0 } }
+    glass: sui.Glass { on: true, lens: ui.Lens { blur: 8.0, depth: 30.0 } }
 }
 ```
 
 On an iPad, a Mac or in a browser, `space: sui.Space { widest: 760.0 }` is as wide as cards get.
 
 [Styling and animation](styling.md) says how to change one kind of component or one place, draw a knob or a track your
-own way, and hook into the animations. `pkg/sui/theme.blood` lists every field. `themes.blood` has seven complete
-themes: `liquid`, `flat`, `paper`, `brutal`, `candy`, `material` and `arcade`. The gallery's Style tab switches between
-them and has live sliders for the glass.
+own way, and hook into the animations. `pkg/sui/theme.blood` lists every field.
 
-- `glass: sui.Glass { on: false }` replaces glass with solid panels everywhere.
+Bars, sheets and menus are solid panels. `glass: sui.Glass { on: true }` makes them Liquid Glass, and the gallery's Style
+tab has live sliders for it.
+
 - `sui.glass(mut v, e, key, box, .Bar, radius) { mut v, move e => ... }` puts your own content on glass. `.Panel` blurs
   more, and `.Clear` suits photos. Declare it after what it covers. `button` has `.Glass` and `.GlassProminent` styles.
 - The glass, the controls and how they move were fitted to SwiftUI on iOS 27.2, frame by frame: [side by side](ios27.png).
@@ -166,7 +166,8 @@ they cannot animate away.
 
 `sui.prompt` is an alert with a line to write in, such as a name for what is being kept:
 `sui.prompt(mut v, e, "name", s.naming, "Save as a meal", "", "Meal name", s.name, actions, { x => .Name(move x) }) { i => .Named(i) }`.
-`sui.prompt_field` takes `sui.FieldOptions` in place of the hint, for a line that asks for a number.
+`sui.prompt_field` takes `sui.FieldOptions` in place of the hint, for a line that asks for a number. The line has the
+keyboard as soon as the alert is up.
 
 A sheet with `kept: true` in its bar is left only by its buttons: a tap outside does nothing and a pull springs back, as
 with SwiftUI's `interactiveDismissDisabled`. For what would be lost, such as something not yet saved.

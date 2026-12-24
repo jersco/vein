@@ -277,12 +277,13 @@ priv fn confirm_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, m
         let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child("action")) }
         // One that can't be used is a grey circle: words alone paint no background, so it is drawn under them.
         if off { shape(mut v, "rest", .Fill, .Fill, e.color(.Tertiary), .Circle, side * 0.5) }
-        let bg = if off { ui.Color.clear() } else { e.color(.Tint) }
+        let (fill, on_fill) = e.prominent()
+        let bg = if off { ui.Color.clear() } else { fill }
         let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), corners: .Circle, radius: side * 0.5, pad: ui.Insets.zero() })
         if off { v.text_box("action", words, .Fixed(side), .Fixed(side), st); v.describe(ui.DISABLED, "") } else { v.button_box("action", words, .Fill, .Fill, st, move msg) }
         v.col("over", ui.Box { h: .Fill, pad: ui.Insets.all(11.0) }) { mut v =>
             v.decorative()
-            v.system_symbol("icon", "checkmark", 24.0, 19.5, ui.FACE_SEMIBOLD, .Color { color: e.color(if off { .Secondary } else { .OnTint }) })
+            v.system_symbol("icon", "checkmark", 24.0, 19.5, ui.FACE_SEMIBOLD, .Color { color: if off { e.color(.Secondary) } else { on_fill } })
         }
         v.zoom(1.0 + 0.08 * p)
     }
@@ -314,8 +315,8 @@ priv fn prominent_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str,
     let off = e.is_disabled()
     let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child(key)) }
     let (h, size) = (e.theme.size.icon_button, e.theme.text.body)
-    let bg = e.color(.Tint)
-    let look = ui.Style { opacity: e.faint(), color: .Some(e.color(.OnTint)), font: e.type_at(size, ui.FACE_MEDIUM, .Center), pad: centered(18.0, h, size * e.theme.text.scale), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), corners: .Capsule, radius: h * 0.5 }
+    let (bg, on_bg) = e.prominent()
+    let look = ui.Style { opacity: e.faint(), color: .Some(on_bg), font: e.type_at(size, ui.FACE_MEDIUM, .Center), pad: centered(18.0, h, size * e.theme.text.scale), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), corners: .Capsule, radius: h * 0.5 }
     if off { unavailable(mut v, key, words, look, h) }
     else {
         v.button_box(key, words, .Hug, .Fixed(h), v.style(look), move msg)
@@ -401,7 +402,7 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
     v.col(key, ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom }, style: layer }) { mut v =>
         if open { for i in 0..actions.len() { if actions[i].role is .Cancel { v.key(.Escape, ui.Mods {}, send(i)) } } }
         v.row("middle", ui.Box { justify: .Center }) { mut v =>
-            let text = e.theme.forms.ask is .Text
+            let text = !(e.theme.forms.ask is .Buttons)
             let st = panel_style(mut v, e, if text { ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 } } else { ui.Insets { left: 16.0, top: 22.0, right: 16.0, bottom: 16.0 } }, p, 0.0)
             v.col("panel", ui.Box { w: .Fixed(e.theme.size.alert_w), gap: 20.0, style: st }) { mut v =>
                 // It settles onto the screen, and fades away in its place.
@@ -416,7 +417,10 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
                 // On its way out the line is gone: nothing is left to write in.
                 if open && line is .Some(_) {
                     let value: str = line.clone() ?? ""
-                    field(mut v, e, "field", o, value) { move x => write(move x) }
+                    if e.theme.glass.on && e.theme.parts.field == 0u32 { glass_line(mut v, e, "field", o, value) { move x => write(move x) } }
+                    else { field(mut v, e, "field", o, value) { move x => write(move x) } }
+                    // The keyboard comes up with the question.
+                    v.takes_focus()
                 }
                 let room = (e.theme.size.alert_w - 40.0) * 0.5 - 24.0
                 let face = e.type_at(e.pt(e.theme.text.body), ui.FACE_MEDIUM, .Center)
@@ -439,6 +443,17 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
             }
         }
     }
+}
+
+/// The line of an alert on glass: a grey capsule as tall as its buttons, as iOS draws it.
+priv fn glass_line<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg) {
+    let h = e.pt(if o.height > 0.0 { o.height } else { e.theme.size.action_h })
+    let points = if o.size > 0.0 { o.size } else { e.theme.text.body }
+    let font = e.type_at(e.pt(points), o.weight, .Left)
+    let color = e.color(if value == "" { .Tertiary } else { .Primary })
+    let st = v.style(ui.Style { font, color: .Some(color), caret_ink: .Some(e.color(.Tint)), bg: .Some(e.of(e.theme.colors.panel_fill)), corners: .Capsule, radius: h * 0.5, pad: centered(16.0, h, e.pt(points) * e.theme.text.scale) })
+    v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(h), style: st, keyboard: o.keyboard }) { move x => send(move x) }
+    v.name_field(o.name)
 }
 
 priv fn between(x: f32, low: f32, high: f32) -> f32 { std.num.max<f32>(low, std.num.min<f32>(x, high)) }
@@ -517,7 +532,7 @@ priv fn covering(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32
 /// `.None` hides it. `send` gets the index, or `.None` for a tap outside.
 pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, title: str, actions: [Action], send: |Option<u64>| -> Msg) {
     let e = around.tuned(.Dialog)
-    if e.theme.forms.ask is .Text {
+    if !(e.theme.forms.ask is .Buttons) {
         let sends: Vec<Msg> = []
         for i in 0..actions.len() { sends.push(send(.Some(i))) }
         asked(mut v, e, key, from is .Some(_), title, actions, sends, send(.None))

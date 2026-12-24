@@ -33,6 +33,7 @@ static const char *stopped(void) {
 - (void)fresh:(uint32_t)slot width:(uint32_t)w height:(uint32_t)h;
 - (void)forget:(uint32_t)slot;
 - (void)drew;
+- (uint64_t)seenAt;
 @property(nonatomic) uint64_t handle;
 // The focused Blood field after the last frame, and the field the input session mirrors.
 @property(nonatomic) uint64_t field, mirrored;
@@ -66,6 +67,9 @@ static const char *stopped(void) {
 @property(nonatomic) BOOL grabbed, sliding;
 // The finger moved since the last frame, and when the touch now being drawn happened.
 @property(nonatomic) BOOL moving;
+// In a refresh, when the screen shows it, and the last time given to Blood.
+@property(nonatomic) CFTimeInterval shows;
+@property(nonatomic) uint64_t stamp;
 @property(nonatomic) NSTimeInterval touched;
 // When the last tick was, or 0 when it asked for no other. `BLOOD_TIMES` counts the refreshes in between.
 @property(nonatomic) NSTimeInterval ticked;
@@ -353,7 +357,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     uint64_t handle = s.handle ?: unseen;
     if (!handle || handle != host || s.inFlight || !NSThread.isMainThread) return 0;
     s.inFlight = YES;
-    uint32_t requests = code.event(handle, Woken, 0, (int32_t)id, (int32_t)(id >> 32), (uint64_t)(CACurrentMediaTime() * 1e9), false, packet, size);
+    uint32_t requests = code.event(handle, Woken, 0, (int32_t)id, (int32_t)(id >> 32), s ? [s seenAt] : (uint64_t)(CACurrentMediaTime() * 1e9), false, packet, size);
     s.inFlight = NO;
     if (requests & Snapshot) save(handle, s.snapshotURL ?: BloodStateURL());
     return requests & 1 ? 2 : 1;
@@ -642,7 +646,12 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     BOOL keyboard = _covered > 0;
     if (_renderer) ui_metal_glass_night(_renderer, dark);
     [self tellFamilies];
-    [self send:Traits mods:(uint32_t)dark | (uint32_t)keyboard << 1 | (uint32_t)UIAccessibilityIsReduceMotionEnabled() << 3 | more | left << 8 | right << 16
+#if TARGET_OS_MACCATALYST
+    uint32_t mouse = 16;
+#else
+    uint32_t mouse = 0;
+#endif
+    [self send:Traits mods:(uint32_t)dark | (uint32_t)keyboard << 1 | (uint32_t)UIAccessibilityIsReduceMotionEnabled() << 3 | mouse | more | left << 8 | right << 16
              a:(int32_t)lrint(scale * 1000) b:(int32_t)(bottom << 16 | top) text:nil];
 }
 
@@ -662,7 +671,16 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 // Touch has no hover: leave nothing highlighted once the finger is up and the list is still. A mouse stays where it is.
 - (void)leave { if (_mouse) [self send:Move mods:0 a:fixed(_previous.x) b:fixed(_previous.y) text:nil]; else [self send:Move mods:0 a:fixed(-1) b:fixed(-1) text:nil]; }
 
+// When what is drawn now is seen, in nanoseconds: in a refresh, the moment the screen shows it. Everything that moves
+// is placed for that moment, so it steps evenly however late in the refresh its turn comes. It never goes back.
+- (uint64_t)seenAt {
+    CFTimeInterval now = CACurrentMediaTime(), at = _shows > now && _shows < now + 0.1 ? _shows : now;
+    _stamp = MAX(_stamp, (uint64_t)(at * 1e9));
+    return _stamp;
+}
+
 - (void)tick:(CADisplayLink *)link {
+    _shows = link.targetTimestamp;
     // Refreshes that went by without a tick although the last one asked for another.
     if (_ticked > 0) {
         int gone = (int)lround((link.timestamp - _ticked) / MAX(link.duration, 0.001)) - 1;
@@ -671,6 +689,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     }
     [self showFresh];
     [self tock:link];
+    _shows = 0;
     _ticked = link.paused ? 0 : link.timestamp;
 }
 // A frame of a moving picture arrived. It goes on screen with the next refresh, together with everything else that moves.
@@ -733,7 +752,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     CFTimeInterval began = CACurrentMediaTime(), waited = blood_waited_for_screen;
     _together = blood_native_shows();
     if (_together) [CATransaction begin];
-    uint32_t requests = code.event(handle, kind, mods, a, b, (uint64_t)(CACurrentMediaTime() * 1e9),
+    uint32_t requests = code.event(handle, kind, mods, a, b, [self seenAt],
                                    UIAccessibilityIsReduceMotionEnabled(), text.bytes, text.length);
     if (_together) [CATransaction commit];
     waited = blood_waited_for_screen - waited;
@@ -904,7 +923,8 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 }
 - (void)glide:(CGFloat)v {
     _coast = MAX(-12000, MIN(12000, v));
-    _coasted = CACurrentMediaTime();
+    // From the frame that showed the finger last, so that the first step is as long as the rest.
+    _coasted = _ticked > 0 ? _ticked : CACurrentMediaTime();
     _link.paused = _suspended;
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {

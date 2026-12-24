@@ -1,0 +1,137 @@
+name: check
+
+# Everything runs on GitHub's free machines for public repositories: Linux for what needs no Mac, and a Mac with Xcode 27
+# for iPhone and Mac. A pull request from anyone gets the same checks. No job has a secret or may write to the repository.
+on:
+  pull_request:
+  push:
+    branches: [main, "ci/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  files:
+    name: Files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: No file grows past what a reader can hold
+        run: sh scripts/file-size.sh
+      - name: Android's shaders are those of the web
+        run: |
+          node pkg/ui/android/make-shaders.mjs
+          git diff --exit-code -- pkg/ui/android/host/shaders.h
+      - name: The compiled Metal shaders are those of the source
+        run: sh pkg/ui/mac/build-metallib.sh --check
+      - name: Scripts parse
+        run: |
+          sh -n vein scripts/*.sh
+          for f in $(git ls-files 'pkg/ui/web/*.js' 'pkg/testing/*.mjs'); do node --check "$f"; done
+
+  linux:
+    name: Tests on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .toolchain/blood-*
+          key: blood-${{ runner.os }}-${{ hashFiles('vein') }}
+      - name: Check every app and starter
+        run: ./vein check
+      - name: Test the packages, the Gallery, the starters and the tool
+        run: ./vein test --junit results.xml --report
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: test-report
+          path: |
+            results.xml
+            .vein/report
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  web:
+    name: Web, tapped in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .toolchain/blood-*
+          key: blood-${{ runner.os }}-${{ hashFiles('vein') }}
+      - name: Get a browser
+        run: npm install --global playwright@1.62.1 && playwright install --with-deps chromium
+      - name: Build
+        run: ./vein build gallery web
+      - name: Tap and check in the browser
+        run: ./vein test gallery --on web
+      - name: Scroll with a finger
+        run: node scripts/web-touch.mjs build/web/gallery
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gallery-web
+          path: build/web/gallery
+
+  android:
+    name: Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .toolchain/blood-*
+            .toolchain/android
+          key: blood-android-${{ runner.os }}-${{ hashFiles('vein', 'cli/android.blood') }}
+      # The machine comes with Google's SDK. This adds the versions that `vein` builds with.
+      - name: Android SDK parts
+        run: |
+          v() { sed -n "s/^const $1: str = \"\(.*\)\"/\1/p" cli/android.blood; }
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$(v NDK)" "build-tools;$(v TOOLS)" "platforms;android-$(v PLATFORM)" >/dev/null
+      - name: Java and Kotlin
+        run: ./vein setup android
+      - name: Build
+        run: ./vein build gallery android
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gallery-android
+          path: build/android/Gallery.apk
+
+  apple:
+    name: iPhone and Mac apps
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .toolchain/blood-*
+          key: blood-${{ runner.os }}-${{ hashFiles('vein') }}
+      - name: Test
+        run: ./vein test gallery
+      - name: Build for Mac
+        run: ./vein build gallery mac
+      # An app for a real iPhone needs somebody's certificate. The simulator's has the same code and needs none.
+      - name: Build for iPhone
+        run: |
+          set -o pipefail
+          xcodebuild -project Apps.xcodeproj -scheme Gallery -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .vein/xcode/ci ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -40
