@@ -11,28 +11,86 @@ machine=$(uname -sm)
 # A terminal that runs for Intel on an Apple chip.
 if [ "$machine" = "Darwin x86_64" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then machine="Darwin arm64"; fi
 case $machine in
-  "Darwin arm64") system=macos-arm64 sha=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 ;;
+  "Darwin arm64") system=macos-arm64 sha=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+    zig=aarch64-macos zigsha=75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d ;;
   # For Android and web apps. Apple's need a Mac.
-  "Linux x86_64") system=linux-x86_64 sha=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 ;;
+  "Linux x86_64") system=linux-x86_64 sha=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+    zig=x86_64-linux zigsha=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
   # Google has no Android tools for this one.
-  "Linux aarch64" | "Linux arm64") system=linux-arm64 sha=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90 ;;
+  "Linux aarch64" | "Linux arm64") system=linux-arm64 sha=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+    zig=aarch64-linux zigsha=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
   *) echo "vein runs on a Mac with an Apple chip, and on Linux." >&2; exit 1 ;;
 esac
 blood=$VEIN_HOME/.toolchain/blood-$version
 tool=$VEIN_HOME/.toolchain/bin/vein
 [ ! -x "$VEIN_HOME/bin/vein" ] || tool=$VEIN_HOME/bin/vein
 
+checked() { echo "$1  $2" | { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; } >/dev/null; }
+
 if [ ! -x "$blood/blood" ]; then
   echo "Downloading the Blood $version compiler (about 120 MB)..." >&2
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$tmp/blood.tgz" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz"
-  echo "$sha  $tmp/blood.tgz" | { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; } >/dev/null
+  checked "$sha" "$tmp/blood.tgz"
   mkdir -p "$tmp/blood" "$VEIN_HOME/.toolchain"
   tar xzf "$tmp/blood.tgz" -C "$tmp/blood"
   # Another vein may have been faster.
   [ -x "$blood/blood" ] || mv "$tmp/blood" "$blood"
   rm -rf "$tmp"; trap - EXIT
 fi
+
+# Zig is a compiler for C and a linker in one file that needs nothing else.
+zigversion=0.17.1
+zigat=$VEIN_HOME/.toolchain/zig-$zig-$zigversion
+get_zig() {
+  [ ! -x "$zigat/zig" ] || return 0
+  command -v xz >/dev/null || { echo "vein needs xz to unpack a download: sudo apt install xz-utils, or as your Linux has it." >&2; exit 1; }
+  echo "Downloading a linker (Zig $zigversion, about 55 MB)..." >&2
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$tmp/zig.tar.xz" "https://ziglang.org/download/$zigversion/zig-$zig-$zigversion.tar.xz"
+  checked "$zigsha" "$tmp/zig.tar.xz"
+  tar xJf "$tmp/zig.tar.xz" -C "$tmp"
+  [ -x "$zigat/zig" ] || mv "$tmp/zig-$zig-$zigversion" "$zigat"
+  rm -rf "$tmp"; trap - EXIT
+}
+# For the tool itself, when it needs a linker for web apps.
+if [ "${1:-}" = get-zig ]; then get_zig; echo "$zigat/zig"; exit; fi
+
+# Blood hands its work to clang 16 or later. Xcode has one. A Linux without gets Zig in its place, which also makes programs
+# that run on a Linux as old as 2020. VEIN_ZIG=1 takes Zig in any case.
+case $system in linux-*)
+  if [ -z "${BLOOD_CC:-}" ]; then
+    # Blood looks at the name.
+    cc=$VEIN_HOME/.toolchain/zig-cc/clang
+    if [ -z "${VEIN_ZIG:-}" ] && [ ! -x "$cc" ]; then
+      has=$(clang -dumpversion 2>/dev/null || true); has=${has%%.*}
+      case $has in ''|*[!0-9]*) has=0 ;; esac
+    fi
+    if [ "${has:-0}" -lt 16 ]; then
+      get_zig
+      if [ ! -x "$cc" ]; then
+        mkdir -p "${cc%/*}"
+        cat >"$cc.$$" <<'CC'
+#!/bin/sh
+# Blood calls this as clang. Zig knows other names for a few things, and does what it is told here without the rest.
+zig=$(ls "$(dirname "$0")"/../zig-*-linux-*/zig | tail -1)
+case "$*" in *.ll) exec "$zig" clang "$@" ;; esac
+left=$#
+while [ $left -gt 0 ]; do
+  one=$1; shift; left=$((left - 1))
+  case $one in
+    --|--target=*|-march=*|-Wl,--push-state|-Wl,--pop-state|-Wl,-z,pack-relative-relocs) ;;
+    *) set -- "$@" "$one" ;;
+  esac
+done
+exec "$zig" cc -target "$(uname -m)-linux-gnu.2.31" "$@"
+CC
+        chmod +x "$cc.$$"; mv "$cc.$$" "$cc"
+      fi
+      export BLOOD_CC="$cc"
+    fi
+  fi ;;
+esac
 
 stale() { [ -d "$VEIN_HOME/cli" ] || return 1; [ ! -x "$tool" ] || [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ]; }
 if stale; then
@@ -51,10 +109,6 @@ if stale; then
 fi
 if stale; then
   echo "Compiling vein..." >&2
-  # Android's own compiler does for Linux too, where there is no other.
-  if [ "$system" = linux-x86_64 ] && ! command -v clang >/dev/null && [ -z "${BLOOD_CC:-}" ]; then
-    for c in "$VEIN_HOME"/.toolchain/android/sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/clang "${ANDROID_HOME:-/none}"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/clang; do [ -x "$c" ] && export BLOOD_CC="$c"; done
-  fi
   # Xcode's settings, when it runs this, would confuse Blood's compiler.
   (cd "$VEIN_HOME/cli" && env -u SDKROOT -u LIBRARY_PATH -u CPATH BLOOD_CACHE_DIR="$VEIN_HOME/.toolchain/cache" \
     "$blood/blood" build vein.main -o "$tool.new" >"$tool.log" 2>&1) || { cat "$tool.log" >&2; exit 1; }

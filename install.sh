@@ -98,8 +98,6 @@ ready() {
     *":$to/bin:"*) ;;
     *) put_on_path ;;
   esac
-  # Blood uses it to put programs together. A Mac's comes with Xcode.
-  if [ "$(uname -s)" = Linux ] && ! command -v clang >/dev/null; then echo; echo "vein also needs clang: sudo apt install clang, or as your Linux has it."; fi
   echo; echo "Make an app:"; echo; echo "  vein new notes"
 }
 

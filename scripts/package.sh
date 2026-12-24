@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 out=$1
 mkdir -p "$out"; out=$(cd "$out" && pwd)
 case $(uname -sm) in "Darwin arm64") system=macos-arm64 ;; "Linux x86_64") system=linux-x86_64 ;; "Linux aarch64") system=linux-arm64 ;; *) echo "not a system vein runs on" >&2; exit 1 ;; esac
-./vein version
+# Zig makes a program that older Linuxes run too.
+VEIN_ZIG=1 ./vein version
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' cli/project.blood)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 to=$tmp/vein-$version

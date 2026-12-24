@@ -80,7 +80,7 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `localization` | `phone.locale`, `phone.watch_clock` | ✓ | ✓ | ◐ | ✓ | A browser does not say the currency |
 | `crypto` | Blood's `std.crypto`, with `secure.seed` for randomness | ✓ | ✓ | ✓ | ✓ | |
 | `haptics` | `haptics` | ✓ | ✓ | ◐ | | |
-| `clipboard` | `clipboard` | ◐ | ◐ | ◐ | ◐ | Later: pictures |
+| `clipboard` | `clipboard` | ◐ | ◐ | ◐ | ◐ | Words everywhere. Pictures with `copy_picture` and `paste_picture` ran on the iPhone simulator and the Android emulator, not in a browser or on a Mac |
 | `local-authentication` | `biometrics` | ✓ | ✓ | – | ✓ | |
 
 ## Data and files
@@ -93,8 +93,8 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `securestore` | `secure` | ✓ | ✓ | ✓ | ✓ | |
 | `async-storage` | Saved app state, `sqlite`, `files` | ✓ | ✓ | ✓ | ✓ | |
 | `blob`, `asset`, `font` | In the framework | ✓ | ✓ | ✓ | ✓ | |
-| `calendar` | `people.add`, `people.agenda` | ◐ | ◐ | – | ◐ | Later: reminders |
-| `contacts` | `people.pick` | ◐ | ◐ | ◐ | ◐ | Later: reading them all |
+| `calendar` | `people.add`, `agenda`, `remind`, `reminders`, `finish` | ✓ | ◐ | – | ◐ | Android keeps no reminders an app can reach. A browser only hands out a calendar file |
+| `contacts` | `people.pick`, `people.all` | ✓ | ✓ | ◐ | ◐ | A browser only picks, and only Chrome on Android |
 
 ## Messages, background and accounts
 

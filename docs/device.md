@@ -23,7 +23,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `store` | In-app purchases and subscriptions |
 | `biometrics` | Face ID and Touch ID |
 | `appleid`, `passkeys` | Sign in with Apple, and passkeys |
-| `people` | Contacts and calendar |
+| `people` | [Contacts, calendar and reminders](#people-dates-and-things-to-do) |
 | `sound` | Play, record, read aloud in a chosen voice, speed and pitch |
 | `livephoto` | Pick a Live Photo and show it move |
 | `scanner` | Paper scanned into flat, straight pictures |
@@ -34,7 +34,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `receive` | Words, links and files that other apps [share into the app](#what-others-share-into-the-app) |
 | `attest` | [Proof for your server](#proving-the-app-to-your-server) that it is your app on a real phone |
 | `tracking` | Apple's [question before following someone](#asking-to-track) between apps |
-| `haptics`, `clipboard`, `share` | Taps you can feel, copy and paste, the share sheet |
+| `haptics`, `clipboard`, `share` | Taps you can feel, copy and paste of words and pictures, the share sheet |
 | `phone` | Model and device, language and place, battery, network and mobile network, links that open the app, reviews. The time, its zone, and how people there write dates. Putting the keyboard away (`phone.hide_keyboard`): a tap on a button leaves it up. A finger dragged down into it (`phone.drag_hides_keyboard`) |
 
 ## Calling one
@@ -793,6 +793,30 @@ server receives the answer. For Google's sheet inside an Android app instead, wr
 `group:name:version:aar:sha256` with all that they depend on.
 
 In a test, answer with `testing.passkey_made()`, `testing.passkey_used()` and `testing.apple_person()`.
+
+## People, dates and things to do
+
+```blood
+let _ = people.pick(mut c)         // one contact, chosen by the person, with no permission
+let _ = people.all(mut c)          // every contact: .All(Vec<people.Contact>)
+let _ = people.add(mut c, people.Appointment { title: "Dentist", from: at, to: at + 3600.0 })
+let _ = people.agenda(mut c, at, at + 86400.0)
+let _ = people.remind(mut c, people.Reminder { title: "Water the basil", due: at })   // .Added(id)
+let _ = people.reminders(mut c)    // those not done
+let _ = people.finish(mut c, id)
+```
+
+Times are seconds since 1970. Android keeps no list of reminders an app can reach, and a browser can only pick contacts
+(Chrome on Android) and hand out a calendar file. Ask `people.here` once, and leave out the button for what answers
+`Here { contacts: false, .. }` or `reminders: false`. In a test, say what the device answers:
+`p.fake("people.all", people.Event.All([people.Contact { name: "Ada" }]))`.
+
+A pasted picture is a copy in a temporary file, so `files` and `photos` work on it:
+
+```blood
+let _ = clipboard.paste_picture(mut c)        // .Picture(path)
+clipboard.copy_picture(mut c, "photos/1.jpg")
+```
 
 ## Writing your own
 

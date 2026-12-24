@@ -13,6 +13,10 @@ people install the web app from the browser: it gets an icon and its own window,
 `dev` swaps your code in as you save, with the app's state kept, on all of them. `vein dev web --lan` also
 lets phones and other computers on your network open it, and shows a code to scan.
 
+`vein` itself runs on a Mac with an Apple chip, which can build all of these, and on Linux from 2020 or later, which can
+build for Android and the web. On Linux with an ARM chip it is the web only, because Google makes no Android tools for it.
+Linux needs nothing else installed: without clang 16 or later, `vein` gets a compiler of its own.
+
 ## iPhone and iPad
 
 `vein build ios` makes `build/ios/Notes.xcarchive` and opens it in Xcode. Choose Distribute App there to send it to
@@ -109,7 +113,7 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `biometrics` | Touch ID | No |
 | `passkeys` | Yes, with a site of yours | Yes |
 | `appleid` | Yes, on a paid Apple team | No. Use `web.sign_in` with your server |
-| `people` | Yes | Contacts in Chrome on Android. No calendar |
+| `people` | Yes. Android has no reminders | Picking a contact in Chrome on Android, and a calendar file to save. No reading |
 | `motion` | No | Tilt on phones, the other sensors in few browsers. No steps |
 | `scanner` | No | No |
 | `livephoto` | Yes | Shows and plays one. No picking |
