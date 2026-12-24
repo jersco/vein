@@ -1,0 +1,44 @@
+/// The two things said to a screen reader that nothing on screen shows, news and a node's place among its like, and
+/// how the news reaches the host.
+namespace ui
+
+/// Tells whoever cannot see the screen what just changed: a screen reader says `words` when this is first called in
+/// a draw, and again when they change or come back. Call it in every draw while the news stands, after what it is
+/// about; drawing again does not repeat it. An `urgent` one, such as a failure, does not wait for its turn where the
+/// platform can do that (the web).
+///
+/// ```blood
+/// if s.saved { v.announce("Saved") }
+/// ```
+pub fn View.announce<Msg>(mut v: ui.View<Msg>, words: str, urgent: bool = false) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    if words.len() == 0 { return }
+    let at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, words)
+    v.decl.marks.push(ui.engine.Mark { node, live: if urgent { 3u8 } else { 1u8 }, flags: 0u8, value_at: at, value_len: words.len().to_u32() })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Says that the node declared last is item `at` (from 1) of `of`, as a row of a list is, so that it has a place a
+/// screen reader can be told. `View.open_list` numbers its own rows.
+///
+/// ```blood
+/// v.row("step", ui.Box {}) { mut v =>
+///     v.text("name", "Sand it", v.style(ui.Style {}))
+/// }
+/// v.describe_place(2, 8)
+/// ```
+pub fn View.describe_place<Msg>(mut v: ui.View<Msg>, at: u64, of: u64) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    let place = Option<(u32, u32)>.Some { value: (std.num.min<u64>(at, 0xFFFF_FFFF).to_u32(), std.num.min<u64>(of, 0xFFFF_FFFF).to_u32()) }
+    v.decl.marks.push(ui.engine.Mark { node, place, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Hands a screen reader what the last draws announced (`View.announce`). Kind 1 waits its turn and 3 is urgent.
+fn tell_news<Msg>(mut w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } {
+    for n in std.mem.replace(mut w.a11y.news, []) {
+        let bytes = ui.engine.shell_bytes(n.words)
+        let _ = ui.WindowHost.a11y_announce(handle, bytes.view_of(), if n.urgent { 3u64 } else { 1u64 })
+    }
+}

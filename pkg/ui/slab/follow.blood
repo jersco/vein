@@ -17,33 +17,41 @@ pub struct FollowAt {
 /// Puts the numbers as they are at `t_ns` into what follows them, and moves, scales and turns their entries.
 @budget(max_heap_allocs: 0)
 fn place_follows(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64) {
+    let slide: u64 = 0
     for f in mut d.follows {
-        for s in book.slides {
-            if s.id == f.of { f.x = s.track.sample(t_ns).x; break }
-        }
+        if book.slide_near(f.of, slide) is .Some(i) { slide = i; f.x = book.slides[i].track.sample(t_ns).x }
     }
+    // Zooms, turns and follows are all in tree order.
+    let next: u64 = 0
     for z in mut d.zooms {
         if z.of == ui.Id.none() { continue }
-        for f in d.follows {
-            if f.of == z.of && f.node == z.node {
-                let (a, b, t) = f.between()
-                z.s = std.num.max<f32>(lerp(a.scale, b.scale, t), 0.01)
-                z.x = lerp(a.x, b.x, t)
-                z.y = lerp(a.y, b.y, t)
-                break
-            }
+        if follow_of(d.follows, z.node, z.of, mut next) is .Some(k) {
+            let (a, b, t) = d.follows[k].between()
+            z.s = std.num.max<f32>(lerp(a.scale, b.scale, t), 0.01)
+            z.x = lerp(a.x, b.x, t)
+            z.y = lerp(a.y, b.y, t)
         }
     }
+    next = 0
     for r in mut d.turns {
         if r.of == ui.Id.none() { continue }
-        for f in d.follows {
-            if f.of == r.of && f.node == r.node {
-                let (a, b, t) = f.between()
-                r.degrees = lerp(a.turn, b.turn, t)
-                break
-            }
+        if follow_of(d.follows, r.node, r.of, mut next) is .Some(k) {
+            let (a, b, t) = d.follows[k].between()
+            r.degrees = lerp(a.turn, b.turn, t)
         }
     }
+}
+
+/// The follow that binds `node` to `of`. `next` is the first one that is not of an earlier node.
+@budget(max_heap_allocs: 0)
+priv fn follow_of(follows: Vec<ui.engine.FollowAt>, node: u32, of: ui.Id, mut next: u64) -> Option<u64> {
+    while next < follows.len() && follows[next].node < node { next += 1 }
+    let k = next
+    while k < follows.len() && follows[k].node == node {
+        if follows[k].of == of { return .Some(k) }
+        k += 1
+    }
+    .None
 }
 
 /// The two stops the number is between, or nearest to, and how far it is from the first to the second.

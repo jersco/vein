@@ -281,8 +281,7 @@ On an iPad, a Mac or in a browser, `space: sui.Space { widest: 760.0 }` is as wi
 [Styling and animation](styling.md) says how to change one kind of component or one place, draw a knob or a track your
 own way, and hook into the animations. `pkg/sui/theme.blood` and `pkg/sui/tokens/` list every field.
 
-Bars, sheets and menus are solid panels. `glass: sui.Glass { on: true }` makes them Liquid Glass, and the gallery's Style
-tab has live sliders for it.
+Bars, sheets and menus are solid panels. `glass: sui.Glass { on: true }` makes them Liquid Glass.
 
 - `sui.glass(mut v, e, key, box, .Bar, radius) { mut v, move e => ... }` puts your own content on glass. `.Panel` blurs
   more, and `.Clear` suits photos. Declare it after what it covers. `button` has `.Glass` and `.GlassProminent` styles.
@@ -296,7 +295,7 @@ tab has live sliders for it.
 - `sui.glass_group(mut v, e, key, box, gap) { mut v, move e => ... }` melts glass together where two pieces come within
   `gap` points of each other, like SwiftUI's `GlassEffectContainer`. A piece that fades in grows out of its neighbor. Use
   the `e` it hands you. Pieces turn light or dark together, are clipped as the first one is, and lie under everything else
-  in the group. `gallery/glass.blood` has drops to drag and a button that comes apart into four.
+  in the group.
 - For your own fonts, list the files under `"fonts"` in `app.json` and use `design: sui.family("Name")`. See
   [fonts and icons](fonts-and-icons.md), which is also about icons on each platform.
 
@@ -411,6 +410,14 @@ v.col("panel", ui.Box {}) { mut v =>
 ```
 
 What `draw` says stays the target: a rest your app does not agree with is left again.
+
+## What changes out of sight
+
+A screen reader says nothing by itself when something appears or changes away from where it stands.
+`v.announce("Saved")` tells it: call it in every draw while the news stands, after what it is about, and it is said
+when it first appears or changes. `v.announce(words, true)` is for a failure, which does not wait its turn in a browser.
+`toast` announces its words, a page says when a pull to refresh has finished, and a `list` row moved with VoiceOver
+says its new place, as "3 of 8". A test counts what was said with `p.heard("Saved")`.
 
 ## Drawing and scripted movement
 

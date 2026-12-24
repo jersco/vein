@@ -63,6 +63,8 @@ pub struct SpringBook {
     draw: u64 = 0
     /// Where the next spring asked for should be: a draw mostly asks in the order the last one did.
     next: u64 = 0
+    /// The slide asked for last. The next one is mostly it or the one after.
+    near: u64 = 0
     /// Whether the last committed draw left a spring short of its target, so `draw` has to run again.
     moving: bool = false
     /// Whether a spring moved since the last frame shown, and whether one moved in that frame.
@@ -77,6 +79,7 @@ pub struct SpringBook {
 fn SpringBook.begin(mut b: ui.engine.SpringBook) {
     b.draw = b.draw.wrapping_add(1u64)
     b.next = 0
+    b.near = 0
 }
 
 @budget(max_heap_allocs: 0)
@@ -105,9 +108,26 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
     b.items[i].track.sample(now_ns).x
 }
 
+/// Which slide is `id`, looked for from `near` on and then from the first. Those who ask go through the slides in about
+/// the order they are in, so with `near` the one found last, a screen of hundreds costs a step or two for each.
+@budget(max_heap_allocs: 0)
+fn SpringBook.slide_near(b: ui.engine.SpringBook, id: ui.Id, near: u64) -> Option<u64> {
+    let count = b.slides.len()
+    let from = std.num.min<u64>(near, count)
+    for i in from..count { if b.slides[i].id == id { return .Some(i) } }
+    for i in 0..from { if b.slides[i].id == id { return .Some(i) } }
+    .None
+}
+
 /// The slide `id`, resting at `start` when it is new.
 fn SpringBook.slide(mut b: ui.engine.SpringBook, id: ui.Id, start: f32) -> u64 {
-    for i in 0..b.slides.len() { if b.slides[i].id == id { b.slides[i].seen = b.draw; b.slides[i].wake = false; return i } }
+    if b.slide_near(id, b.near) is .Some(i) {
+        b.near = i
+        b.slides[i].seen = b.draw
+        b.slides[i].wake = false
+        return i
+    }
+    b.near = b.slides.len()
     b.slides.push(ui.engine.KeptSlide { id, track: ui.motion.Track.rest(start), seen: b.draw })
     b.slides.len() - 1
 }

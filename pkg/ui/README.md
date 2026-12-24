@@ -28,6 +28,7 @@ When only springs move, phase 4 alone runs.
 | `field/`, `slab/field.blood`, `text/` | editing text, and how wide it is |
 | `canvas.blood`, `path.blood`, `painted.blood`, `pictures.blood` | drawing of your own, shapes, pictures by name |
 | `a11y.blood` | what a screen reader is told |
+| `a11y_told.blood`, `view_told.blood` | what components mark for it, announcements and places |
 | `gpu/`, `render_plan/` | the arrays the hosts give the GPU, and when a picture's memory is free again |
 | `window/`, `host/` | the frame's room to grow, and the functions a host must have |
 | `handoff/`, `ios/session.blood` | what a hot reload keeps |

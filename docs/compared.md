@@ -37,7 +37,7 @@ An empty cell was not checked. **Speed has not been compared side by side.** The
   for a closed page.
 - **Push** goes through Apple, Google and the browser. There is no service of our own like Expo's to send through.
 - **VoiceOver is partial.** It reads and taps everything drawn by Blood, but the rows of `reorder` cannot be moved
-  with it (those of [`list`](lists.md) can).
+  with it (those of [`list`](lists.md) can), and on iPhone the app is not told which thing VoiceOver is on.
 - **Module arguments** are not checked between Blood and Swift.
 - **Community.** No packages from others, no updates over the air, no build service, and few people to ask. New versions
   come with `git pull`.

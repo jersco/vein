@@ -150,6 +150,8 @@ A thing is named by what VoiceOver says for it. Where a name is not enough:
 When several things fit, the one in front is meant. `p.sees`, `p.gone`, `p.chosen`, `p.disabled`, `p.value`, `p.rect`
 and `p.find_all` look without touching. Use `p.gone` rather than `!p.sees`.
 
+What a screen reader is told without being asked (`v.announce`, a toast) is counted by `p.heard("Saved")`.
+
 ## Hands
 
 ```blood

@@ -6,7 +6,7 @@ pub enum Msg {
     Wifi(bool), Bluetooth(bool), Volume(f32), Guests(i64), Span(u64), Size(u64), Plan(u64), Name(str), Search(str)
     Advanced, Date(sui.DateTap), Tapped
     Sheet, SheetTap(sui.SheetTap), Tip(bool), Alert, AlertTap(u64)
-    Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, GlassOn(bool), Blur(f32), Bend(f32), Clear(f32), Adapts(bool), Edges(u64), Split
+    Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64)
     Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap)
     ShowSizes, ShowMenu, ShowPopover, ClosePopover, PickMenu(Option<u64>), Confirm, PickConfirm(Option<u64>)
     ShowSettings, Settings(SettingsMsg)
@@ -37,7 +37,6 @@ pub struct App {
     advanced: bool = true
     date: std.time.Date = std.time.civil_from_days(20_810)
     month: sui.Month = sui.Month { year: 2026, month: 12u8 }
-    split: bool = false
     sheet: bool = false
     tip: bool = false
     alert: bool = false
@@ -54,46 +53,73 @@ pub struct App {
 
 /// What the Style tab changes. The theme itself is made in `draw`, so an edit to this file shows at once.
 @derive(Copy)
-pub struct Style { accent: u64 = 0, corners: f32 = 8.0, density: f32 = 1.0, font: u64 = 0, glass: bool = false, blur: f32 = 14.5, bend: f32 = 30.0, clear: f32 = 0.47, adapts: bool = false, edges: u64 = 0 }
+pub struct Style { accent: u64 = 0, corners: f32 = 12.0, density: f32 = 1.0, font: u64 = 0, lines: u64 = 1, pace: u64 = 1 }
 
-/// What the page scrolls under: `sui.Edges`.
-priv const EDGES: [str; 3] = ["Hard edges", "Soft", "None"]
+priv const LINES: [str; 3] = ["No outlines", "Thin", "Thick"]
+priv const PACES: [str; 3] = ["Slow", "Usual", "Quick"]
 priv const FONTS: [str; 5] = ["Inter", "System", "Rounded", "Serif", "Mono"]
 priv fn font_at(i: u64) -> sui.Design { match i { 1 => .System, 2 => .Rounded, 3 => .Serif, 4 => .Mono, _ => sui.family("Inter") } }
+
+/// The tint swatch `i` stands for, with the colors that stay readable beside it: words and rings on the page, and the
+/// words on a filled button.
+priv fn tinted(i: u64) -> sui.Tinted {
+    let fills = sui.Theme {}.colors.fills
+    let white = sui.same(0xffffffu32)
+    let black = sui.same(0x161616u32)
+    let (fill, words, on_fill) = match i {
+        1 => (fills.red, sui.Tone { light: 0xb82d35u32, dark: 0xf17471u32 }, white)
+        2 => (fills.orange, sui.Tone { light: 0xa84b10u32, dark: 0xf0a066u32 }, black)
+        3 => (fills.yellow, sui.Tone { light: 0x8a5f10u32, dark: 0xf2cf76u32 }, black)
+        4 => (fills.green, sui.Tone { light: 0x0b7566u32, dark: 0x5fd3bfu32 }, black)
+        _ => (fills.purple, sui.Tone { light: 0x6a3cc4u32, dark: 0xb89cf5u32 }, sui.Tone { light: 0xffffffu32, dark: 0x161616u32 })
+    }
+    sui.Tinted { tint: fill, words, ring: words, fill, on_fill }
+}
+
 /// The theme every component gets.
 pub fn Style.theme(s: Style) -> sui.Theme {
     let t = sui.Theme {}
-    if s.accent > 0 { t.colors.tint = sui.same(TINTS[s.accent]) }
+    if s.accent > 0 {
+        let k = tinted(s.accent)
+        t.colors.tint = k.tint
+        t.colors.tinted = .Some(k)
+    }
+    // Every corner keeps its share of the card's.
+    let k = s.corners / t.shape.card
     t.shape.card = s.corners
+    t.shape.inner *= k
+    t.shape.control *= k
+    t.shape.bar *= k
+    t.shape.panel *= k
+    t.shape.menu *= k
+    t.shape.toast *= k
+    t.shape.fab *= k
+    t.shape.chip *= k
+    t.shape.check *= k
+    t.shape.switch_track *= k
+    t.shape.switch_knob *= k
+    t.shape.badge *= k
+    t.shape.outline = match s.lines { 0 => 0.0, 2 => 2.0, _ => t.shape.outline }
     t.space.density = s.density
     t.text.design = font_at(s.font)
     t.text.headings = font_at(s.font)
-    t.glass.on = s.glass
-    // Glass is something the page runs under, so the tab bar floats on it.
-    t.glass.lens.blur = s.blur
-    t.glass.lens.depth = s.bend
-    t.glass.adapts = s.adapts
-    t.glass.edges = match s.edges { 1 => .Soft, 2 => .None, _ => .Hard }
-    // As the slider in iOS's own settings does, it takes light and dark glass along by the same share.
-    let share = (1.0 - s.clear) / t.glass.tint.light_a
-    t.glass.tint.light_a = 1.0 - s.clear
-    t.glass.tint.dark_a = ui.clamp01(t.glass.tint.dark_a * share)
+    t.motion = sui.Motion {}.paced(match s.pace { 0 => 2.0, 2 => 0.6, _ => 1.0 })
     t
 }
 
 /// The colors to pick from. The first is the theme's own.
 priv fn Style.tints(s: Style, e: sui.Env) -> [u32; 6] {
-    let own = sui.Theme {}.colors.tint
-    let all = TINTS
-    all[0] = if e.look.dark { own.dark } else { own.light }
+    let own = sui.Theme {}.colors
+    let tones = [own.tint, own.fills.red, own.fills.orange, own.fills.yellow, own.fills.green, own.fills.purple]
+    let all: [u32; 6] = [0u32; 6]
+    for i in 0..6 { all[i] = if e.look.dark { tones[i].dark } else { tones[i].light } }
     all
 }
 
 priv const SPANS: [str; 3] = ["Day", "Week", "Month"]
 priv const SIZES: [str; 3] = ["Small", "Medium", "Large"]
 priv const PLANS: [str; 2] = ["Free", "Pro"]
-priv const TINTS: [u32; 6] = [0x3b5cf6u32, 0x5856d6u32, 0xff383cu32, 0xff8d28u32, 0x34c759u32, 0xcb30e0u32]
-priv const TINT_NAMES: [str; 6] = ["Automatic", "Indigo", "Red", "Orange", "Green", "Purple"]
+priv const TINT_NAMES: [str; 6] = ["Automatic", "Red", "Orange", "Yellow", "Green", "Purple"]
 priv const FRUIT: [str; 6] = ["Apple", "Banana", "Cherry", "Grape", "Lemon", "Mango"]
 
 /// Whether `name` starts with `typed`, ignoring case.
@@ -242,56 +268,34 @@ priv fn App.overlays(s: App, mut v: ui.View<Msg>, e: sui.Env) {
     }
 }
 
-/// Something colorful for glass to bend.
-priv fn stripes(mut v: ui.View<Msg>, e: sui.Env) {
-    v.col("stripes", ui.Box { h: .Fill }) { mut v =>
-        v.decorative()
-        for i in 0..6 {
-            let inks: [sui.Ink; 6] = [.Red, .Orange, .Yellow, .Green, .Blue, .Purple]
-            let st = v.style(ui.Style { bg: .Some(e.color(inks[i])), pad: ui.Insets.xy(16.0, 6.0) })
-            v.row_ix(i, ui.Box { h: .Fill, align: .Center, style: st }) { mut v => sui.span(mut v, e, "words", "The quick brown fox jumps over it", .Headline, .White) }
-        }
-    }
-}
-
+/// One theme value, changed: every component on every tab follows.
 priv fn App.styles(s: App, mut v: ui.View<Msg>, e: sui.Env) {
     let k = s.style
     sui.navigation(mut v, e, "style", sui.Bar { title: "Style" }, { _t => .None }) { mut v =>
-        sui.section(mut v, e, "preset", "Theme", "") { mut v =>
-            sui.color_picker(mut v, e, "tint", "Tint", k.tints(e), TINT_NAMES, k.accent) { i => .Accent(i) }
-            sui.picker_menu(mut v, e, "font", "Font", FONTS[k.font], .ShowFonts)
-        }
-        v.stack("scene", ui.Box { h: .Fixed(250.0) }) { mut v =>
-            stripes(mut v, e)
-            v.col("panes", ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
-                sui.glass(mut v, e, "regular", ui.Box { w: .Fixed(250.0), h: .Fixed(74.0) }, .Bar, e.theme.shape.card) { mut v, move e =>
-                    v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => sui.span(mut v, e, "words", "Regular", .Headline, .Primary) }
-                }
-                sui.glass(mut v, e, "clear", ui.Box { w: .Fixed(250.0), h: .Fixed(74.0) }, .Clear, e.theme.shape.card) { mut _v, move _e => }
-                v.row("buttons", ui.Box { gap: 12.0, justify: .Center, align: .Center }) { mut v =>
-                    sui.button(mut v, e, "glass", "Floating", sui.ButtonSpec { style: .Glass, size: .Large }, .Tapped)
-                    sui.button(mut v, e, "strong", "Prominent", sui.ButtonSpec { style: .GlassProminent, size: .Large }, .Tapped)
-                }
+        sui.section(mut v, e, "preview", "Preview", "") { mut v =>
+            sui.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+            sui.slider(mut v, e, "volume", "Volume", s.volume, sui.Range {}) { x => .Volume(x) }
+            sui.picker_segmented(mut v, e, "span", SPANS, s.span) { i => .Span(i) }
+            sui.row(mut v, e, "buttons") { mut v =>
+                sui.button(mut v, e, "prominent", "Prominent", sui.ButtonSpec { style: .Prominent }, .Tapped)
+                sui.button(mut v, e, "bordered", "Bordered", sui.ButtonSpec { style: .Bordered }, .Tapped)
+                sui.button(mut v, e, "plain", "Plain", sui.ButtonSpec {}, .Tapped)
             }
         }
-        s.glass_scenes(mut v, e)
-        sui.section(mut v, e, "glass", "Liquid Glass", "") { mut v =>
-            sui.toggle(mut v, e, "on", "Glass", k.glass) { on => .GlassOn(on) }
-            sui.toggle(mut v, e, "adapts", "Goes dark over dark", k.adapts) { on => .Adapts(on) }
-            sui.picker_segmented(mut v, e, "edges", EDGES, k.edges) { i => .Edges(i) }
-            sui.labeled_content(mut v, e, "blur_is", "Blur", "${(k.blur + 0.5).to_u64()} pt")
-            sui.slider(mut v, e, "blur", "Blur", k.blur, sui.Range { min: 0.0, max: 28.0, step: 1.0 }) { x => .Blur(x) }
-            sui.labeled_content(mut v, e, "bend_is", "Refraction", "${k.bend.to_u64()} pt")
-            sui.slider(mut v, e, "bend", "Refraction", k.bend, sui.Range { min: 0.0, max: 60.0, step: 1.0 }) { x => .Bend(x) }
-            sui.labeled_content(mut v, e, "clear_is", "Clearness", "${(k.clear * 100.0 + 0.5).to_u64()}%")
-            sui.slider(mut v, e, "clear", "Clearness", k.clear, sui.Range {}) { x => .Clear(x) }
+        sui.section(mut v, e, "look", "Look", "") { mut v =>
+            sui.color_picker(mut v, e, "tint", "Tint", k.tints(e), TINT_NAMES, k.accent) { i => .Accent(i) }
+            sui.picker_menu(mut v, e, "font", "Font", FONTS[k.font], .ShowFonts)
+            sui.picker_segmented(mut v, e, "lines", LINES, k.lines) { i => .Lines(i) }
         }
-        night_page(mut v, e)
         sui.section(mut v, e, "shape", "Shape", "") { mut v =>
-            sui.labeled_content(mut v, e, "corners_is", "Card corners", "${k.corners.to_u64()} pt")
-            sui.slider(mut v, e, "corners", "Card corners", k.corners, sui.Range { min: 0.0, max: 40.0, step: 1.0 }) { x => .Corners(x) }
+            sui.labeled_content(mut v, e, "corners_is", "Corners", "${k.corners.to_u64()} pt")
+            sui.slider(mut v, e, "corners", "Corners", k.corners, sui.Range { min: 0.0, max: 20.0, step: 1.0 }) { x => .Corners(x) }
             sui.labeled_content(mut v, e, "density_is", "Row height", "${(k.density * 100.0 + 0.5).to_u64()}%")
-            sui.slider(mut v, e, "density", "Row height", k.density, sui.Range { min: 0.7, max: 1.4 }) { x => .Density(x) }
+            // Below 0.85 a row is lower than a finger needs.
+            sui.slider(mut v, e, "density", "Row height", k.density, sui.Range { min: 0.85, max: 1.4 }) { x => .Density(x) }
+        }
+        sui.section(mut v, e, "motion", "Motion", "Every spring, paced together. Try the switch above.") { mut v =>
+            sui.picker_segmented(mut v, e, "pace", PACES, k.pace) { i => .Pace(i) }
         }
     }
 }
@@ -381,13 +385,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Density(x) => s.style.density = x
         .Font(i) => { s.style.font = i; s.fonts = .None }
         .ShowFonts => s.fonts = .Some(s.system.pressed)
-        .GlassOn(on) => s.style.glass = on
-        .Blur(x) => s.style.blur = x
-        .Bend(x) => s.style.bend = x
-        .Clear(x) => s.style.clear = x
-        .Adapts(on) => s.style.adapts = on
-        .Edges(i) => s.style.edges = i
-        .Split => s.split = !s.split
+        .Lines(i) => s.style.lines = i
+        .Pace(i) => s.style.pace = i
         .Plan(i) => s.plan = i
         .Name(x) => s.name = x.clone()
         .Search(x) => s.search = x.clone()

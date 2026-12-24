@@ -40,6 +40,8 @@ export class BloodView {
         this.views = element('div', fill, box)
         this.canvas = element('canvas', 'position:absolute;left:0;top:0;pointer-events:none;', box)
         this.tree = element('div', `${fill}pointer-events:none;overflow:hidden;`, box)
+        // Screen readers say each line added to one of these: what waits its turn, and what is urgent.
+        this.aloud = ['polite', 'assertive'].map((how) => { const e = element('div', 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;', box); e.setAttribute('aria-live', how); return e })
         this.touch = element('div', `${fill}touch-action:none;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;outline:none;`, box)
         this.touch.tabIndex = 0
         this.touch.setAttribute('aria-hidden', 'true')
@@ -87,9 +89,14 @@ export class BloodView {
             blood_native_zone: () => -new Date().getTimezoneOffset() * 60,
             blood_native_over: () => 1,
             blood_ui_a11y_update: (_, nodes, count, _removed, _n, bytes) => { this.describe(nodes >>> 0, count >>> 0, bytes >>> 0); return 1n },
-            // Kind 2 is for whoever is building the app.
+            // Kind 2 is for whoever is building the app, 3 is urgent.
             blood_ui_a11y_announce: (_, p, n, kind) => {
-                if (Number(kind) === 2) { const note = words(Number(p), Number(n)); console.warn(`Blood: ${note}`); this.tell?.(note) }
+                const said = words(Number(p), Number(n))
+                if (Number(kind) === 2) { console.warn(`Blood: ${said}`); this.tell?.(said) } else {
+                    const line = element('div', '', this.aloud[Number(kind) === 3 ? 1 : 0])
+                    line.textContent = said
+                    setTimeout(() => line.remove(), 10000)
+                }
                 return 1n
             },
             blood_ui_set_ime_cursor: (_, at) => { const c = new Uint32Array(this.memory.buffer, (at >>> 0) + 16, 2); this.selection = [c[0], c[1]]; return 1n },

@@ -23,8 +23,12 @@ let e = s.system.env(sui.Theme {})
 
 It has two sizes. On a phone everything can be touched with a finger: 44 points at least, and words of 16. Where the
 pointer is a mouse, on a Mac or in a desktop browser, it is Rune's own: controls 24 to 32 points high and words of 13.
-`theme.forms.density = .Touch` or `.Mouse` holds it to one of them. The two are set apart: `theme.size` and
-`theme.text` are a finger's, and `theme.mouse` is what a mouse gets instead, as `theme.mouse.size.button = 30.0`.
+`theme.forms.density = .Touch` or `.Mouse` holds it to one of them.
+
+What you set counts everywhere, and `theme.mouse` is only for a mouse: `theme.size.button = 36.0` is every button's
+height on both, and `theme.mouse.size.button = 30.0` changes it where there is a mouse. The same holds for the text
+sizes, `shape.switch_track` and `switch_knob`, and `space.row`. A value counts as set when it differs from Vein's own:
+to hold a mouse to what a finger gets by default (`theme.size.button = 40.0`), set it in `theme.mouse`.
 
 A theme is a value, so change what you like:
 
