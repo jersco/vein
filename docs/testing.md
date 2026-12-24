@@ -30,6 +30,18 @@ being typed in scrolls above it, as on a phone.
 The test phone runs the same app loop as a real phone (`pkg/app_loop`), so what happens between a tap and the frame is what
 ships. Only the window, the measuring of text and the phone's own functions are the test's.
 
+Words in Inter, the font `vein new` gives an app, take the room they take on a phone, so a button whose words do not fit
+in a test does not fit on the screen either. An app with more fonts in app.json says which, all of them in their order,
+before the app is made:
+
+```blood
+let p = testing.phone<tasks.Msg>()
+p.fonts(["Space Grotesk", "Inter"])
+let app = tasks.App { system: p.system }
+```
+
+Only Inter is measured as itself; other families take the room of the system font. `p.fonts([])` is an app without Inter.
+
 `fn system_event` in `impl ui.App` lets the test phone tell your app what a real one does, and `fn reply` brings it
 faked answers: `let r = native.Reply.read(id, bytes); s.heard(mut r)`. The templates
 have what they need.
@@ -180,7 +192,7 @@ test "everyone can use the first screen, on every phone" {
 
 - something that can be tapped and has no name for VoiceOver,
 - a target under 44 points wide or high,
-- words that do not fit and end in "…" or are cut away,
+- words that do not fit: they end in "…", are cut away, or one of them is broken in two,
 - a canvas that leaves shapes out because it is full,
 - words that are hard to read: under 3 in contrast with what is behind them.
 
@@ -189,7 +201,8 @@ test "everyone can use the first screen, on every phone" {
 are about 34, which `sui`'s are too: 28 is the least it allows. `p.problems(mut app)` gives the list instead of saying it.
 
 It looks at what is on the screen, so scroll and ask again for the rest. What lies on glass, a gradient or a picture
-is not judged for contrast. It speaks of words that are cut only when there is clearly too little room for them.
+is not judged for contrast. Words are measured as the phone lays them out. It does not see a box that
+grows out of the card around it, which is what pictures are for.
 
 ## Pictures
 

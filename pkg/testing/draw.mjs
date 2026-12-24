@@ -82,9 +82,12 @@ try {
             const memory = new ArrayBuffer((bytes.length + 3) & ~3)
             new Uint8Array(memory).set(bytes)
             const canvas = document.createElement('canvas'), scale = 2
-            const renderer = new Renderer(canvas, new Fonts(font, families), icons)
+            // A test phone has Inter at the last place (`testing.phone`), whatever place app.json gives it.
+            const faces = [...(families ?? [])]
+            faces[23] = 'Inter'
+            const renderer = new Renderer(canvas, new Fonts(font ?? families?.[0], faces), icons)
             renderer.night = frame.dark
-            renderer.fits = true
+            // Words are not squeezed into their box: what does not fit is cut here as a phone cuts it.
             renderer.resize(frame.wide, frame.high, scale)
             renderer.present(memory, a)
             const flat = document.createElement('canvas')

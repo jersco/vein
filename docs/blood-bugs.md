@@ -33,3 +33,49 @@ places, one of them inside another `body`. A `section` in what it is given is en
 
 Call `body` in one place. Where two kinds of box can be around it, open the box in a function of its own that returns the
 `ui.Group`, call `body`, and close it with `v.end` (`open_page` in `pkg/sui/containers/header.blood`).
+
+## A part's argument used again by a part inside its block
+
+`[access] rejected call_aliases: this call's arguments alias one another`, at the outer call. It happens when a
+function hands a value to a part that takes a block, and that block hands the same value to another part that takes a
+block:
+
+```blood
+fn open_row(mut v: ui.View<Msg>, e: sui.Env, body: |mut ui.View<Msg>| -> ()) {
+    sui.row(mut v, e, "row") { mut v =>
+        sui.pressable(mut v, e, "open", "Open", ui.Box {}, .Open) { mut v, _down => body(mut v) }  // `e` again
+    }
+}
+```
+
+Give the inner part a second name, `let inside = e` above the row and `inside` here. `Env` is copied, so it costs
+nothing. The same for a key or words: `key.clone()`, or a literal. `@inline` does not change it. It is why
+`sui` once seemed closed to components of an app's own; [components.md](components.md#a-component-of-your-own) has the
+way to write one.
+
+## A block cannot give away what it captured
+
+`[check] rejected loop_move_capture: cannot move an outer local inside a loop block`, or, where the callee says `move`,
+`unsupported closure: a closure is second-class`, which names neither the value nor the reason.
+
+```blood
+fn open(mut v: ui.View<Msg>, e: sui.Env, move msg: Msg) {
+    sui.row(mut v, e, "row") { mut v => sui.button(mut v, e, "go", "Go", sui.ButtonSpec {}, msg) }  // gives `msg` away
+}
+```
+
+A block may run more than once, so it cannot give the value away. Write `msg.clone()`, with `<Msg: std.Clone>` on a
+generic function. The same goes for a `String` or a `Vec` put into a list inside a loop.
+
+## Private names are shared by a namespace
+
+`[load] rejected duplicate_definition`: two files of one namespace cannot each have a private function, constant or
+type of one name.
+
+```blood
+// one.blood                          // two.blood
+namespace a.one                       namespace a.one
+priv fn mark() -> u64 { 1 }           priv fn mark() -> u64 { 2 }
+```
+
+Name private things for their file's subject: `toast_mark`, `row_mark`.

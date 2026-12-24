@@ -1,0 +1,64 @@
+/// A test phone gives the look's own letters the room they take on a phone.
+namespace testing.letters_tests
+
+enum Msg { Tap }
+
+/// The same words in a box as wide as they are in Inter, give or take a point.
+struct App { system: sui.System = sui.System {}, slack: f32 = 1.0, weight: u8 = 0u8 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Tap => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// What CoreText gives for this at 17 points, without kerning, in Inter at 400, 500, 600 and 700.
+priv const WORDS: str = "Favorites 12 of 40 gjpy"
+priv const WIDE: [f32; 4] = [183.40, 185.11, 186.74, 188.45]
+
+priv fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    let white = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), pad: ui.Insets.zero() })
+    let black = v.style(ui.Style { font: e.type_at(17.0, s.weight, .Left), color: .Some(ui.Color.from_rgb(0x000000u32, 1.0)), pad: ui.Insets.zero() })
+    v.col("page", ui.Box { h: .Fill, style: white }) { mut v =>
+        v.text_box("words", WORDS, .Fixed(WIDE[s.weight.to_u64()] + s.slack), .Fixed(22.0), black)
+    }
+}
+
+test "words in Inter take the room CoreText gives them" {
+    for weight in 0u8..4u8 {
+        let sum: f32 = 0.0
+        for c in WORDS.chars() { sum += ui.engine.inter_room(weight, c) * 17.0 / 1000.0 }
+        let want = WIDE[weight.to_u64()]
+        assert sum > want - 0.05 && sum < want + 0.05
+        let p = testing.phone<Msg>()
+        let fits = App { system: p.system, weight }
+        assert p.accessible(mut fits)
+        let q = testing.phone<Msg>()
+        let tight = App { system: q.system, weight, slack: 0.0 - 2.0 }
+        assert q.problems(mut tight).any({ x => x.kind == "cut off" })
+    }
+}
+
+test "a test phone has Inter, or the fonts it is told" {
+    let p = testing.phone<Msg>()
+    assert ui.engine.INTER_KEY == ui.ios.family_key(std.bytes.of_str("Inter").view_of())
+    assert p.system.env(sui.Theme {}).face(sui.family("Inter"), 2u8) >= ui.FACE_FAMILY
+    p.fonts(["Space Grotesk", "Inter"])
+    let e = p.system.env(sui.Theme {})
+    assert e.face(sui.family("Inter"), 1u8) == ui.FACE_FAMILY + 9u8 && e.face(sui.family("Space Grotesk"), 0u8) == ui.FACE_FAMILY
+    p.fonts([])
+    assert p.system.env(sui.Theme {}).face(sui.family("Inter"), 2u8) == 2u8
+}
+
+test "accents and signs have their own widths" {
+    // An accented letter is as wide as its letter, and a dash of its own width.
+    let letter: u32 = 'e'
+    assert ui.engine.inter_room(0u8, 0xE9u32) == ui.engine.inter_room(0u8, letter)
+    assert ui.engine.inter_room(3u8, 0x2014u32) > ui.engine.inter_room(3u8, 0x2013u32)
+    // The keys of a shortcut are Inter's own, a command sign about as wide as the size.
+    assert ui.engine.inter_room(0u8, 0x2318u32) > 990.0 && ui.engine.inter_room(0u8, 0x2318u32) < 1010.0
+    assert ui.engine.inter_room(0u8, 0x2192u32) > 950.0 && ui.engine.inter_room(3u8, 0x2713u32) > 870.0
+    // What Inter has no width for here is as with the system font.
+    assert ui.engine.inter_room(0u8, 0x65E5u32) == ui.engine.letter_room(0u8, 0x65E5u32)
+}

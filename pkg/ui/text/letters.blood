@@ -1,5 +1,5 @@
-/// How wide the system font's letters are, in thousandths of the size, for where there is no host to ask: tests, and
-/// the first look at words the host has not measured yet. The same on every computer.
+/// How wide letters are, in thousandths of the size, for where there is no host to ask: tests, and the first look at
+/// words the host has not measured yet. The system font's are here, Inter's in `inter.blood`. The same on every computer.
 namespace ui.engine
 
 priv const LETTERS_REGULAR: [u16; 95] = [256, 286, 452, 604, 604, 900, 686, 271, 356, 356, 446, 604, 271, 446, 271, 279, 604, 438, 578, 602, 618, 593, 611, 544, 613, 611, 271, 271, 604, 604, 604, 487, 893, 648, 632, 690, 701, 570, 547, 721, 717, 242, 513, 633, 542, 849, 717, 746, 610, 746, 628, 612, 608, 712, 648, 942, 653, 630, 636, 356, 279, 356, 604, 558, 475, 526, 589, 534, 589, 546, 336, 584, 563, 222, 221, 518, 228, 845, 558, 565, 585, 584, 355, 498, 338, 558, 517, 749, 499, 518, 514, 356, 233, 356, 604]
@@ -50,10 +50,22 @@ pub fn letter_apart(face: u8, size_pt: f32) -> f32 {
 @budget(max_heap_allocs: 0)
 pub fn even_digits(face: u8) -> bool { face == ui.FACE_TABULAR_MONO || face >= ui.FACE_WIDE_FIGURES && face < ui.FACE_WIDE_FIGURES + 4u8 }
 
+/// Whether a face is Inter: `inter` has a bit for each place a family of the app can be at, set for Inter's.
+@budget(max_heap_allocs: 0)
+pub fn face_is_inter(face: u8, inter: u32) -> bool {
+    face >= ui.FACE_FAMILY && ((inter >> ((face - ui.FACE_FAMILY) / 8u8).to_u32()) & 1u32) == 1u32
+}
+
 /// The width of `text` on one line. `word` is the face with the letter spacing in it: `ui.Font.word`.
 @budget(max_heap_allocs: 0)
-pub fn letters_width(text: [u8], size_pt: f32, word: u16) -> f32 {
+pub fn letters_width(text: [u8], size_pt: f32, word: u16) -> f32 { letters_width_with(text, size_pt, word, 0u32) }
+
+/// `letters_width` of an app whose fonts include Inter, at the places `face_is_inter` reads from `inter`.
+@budget(max_heap_allocs: 0)
+pub fn letters_width_with(text: [u8], size_pt: f32, word: u16, inter: u32) -> f32 {
     let face = (word & 255u16).to_u8()
+    // Italics come four places after their weights, and are as wide.
+    let weight: Option<u8> = if face_is_inter(face, inter) { .Some(face % 4u8) } else { .None }
     let by = ui.tracking_of(word)
     let apart = letter_apart(face, size_pt)
     let sum: f32 = 0.0
@@ -61,7 +73,7 @@ pub fn letters_width(text: [u8], size_pt: f32, word: u16) -> f32 {
     while i < text.len() {
         let (c, n) = ui.utf8_scalar(text, i, text.len())
         if n == 0u64 { break }
-        let wide = letter_room(face, if even_digits(face) && c >= 48u32 && c <= 57u32 { 48u32 } else { c })
+        let wide = if weight is .Some(w) { inter_room(w, c) } else { letter_room(face, if even_digits(face) && c >= 48u32 && c <= 57u32 { 48u32 } else { c }) }
         if wide > 0.0 { sum = sum + (wide + apart) * size_pt / 1000.0 + by }
         i = i + n
     }

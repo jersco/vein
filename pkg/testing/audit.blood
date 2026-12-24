@@ -16,27 +16,42 @@ pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
     (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
 }
 
-priv fn letters(words: str) -> u64 {
-    let n = 0u64
-    for _ in words.chars() { n += 1 }
-    n
-}
-
 priv fn tenth(x: f32) -> f32 { std.f32.floor(x * 10.0 + 0.5) / 10.0 }
 
-/// Lines the words take in a box `wide` points wide, as this phone measures them.
-priv fn lines_of(words: str, letter: f32, wide: f32) -> u64 {
-    let fit = std.num.max<u64>(ui.nonneg_f32(wide / letter).to_u64(), 1)
-    let (lines, at) = (1u64, 0u64)
+priv fn bytes_of(words: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let all = std.bytes.of_str(words)
+    for x in all.view_of() { out.push(x) }
+    out
+}
+
+/// The widest single word, which breaks in two when a box is narrower than it.
+priv fn widest_word(measure: testing.Letters, font: ui.Font, words: str) -> f32 {
+    let widest: f32 = 0.0
     for part in words.split(" ") {
-        let n = letters(part)
-        if at > 0 && at + 1 + n <= fit { at = at + 1 + n } else {
-            if at > 0 { lines += 1 }
-            lines += (std.num.max<u64>(n, 1) - 1) / fit
-            at = n - (std.num.max<u64>(n, 1) - 1) / fit * fit
+        for word in std.text.split(part, "\n") {
+            let bytes = bytes_of(word)
+            let len = bytes.len().to_u32()
+            widest = std.num.max<f32>(widest, ui.engine.TextSystem.line(measure, font, bytes, 0u32, len).w)
         }
     }
-    lines
+    widest
+}
+
+/// Why words do not fit the box they got, as this phone measures and breaks them, or `.None` when they do.
+priv fn cut_off(measure: testing.Letters, t: ui.ios.Lettering) -> Option<str> {
+    let r = t.rect
+    if r.w <= 0.0 { return .None }
+    let one = bytes_of(t.words)
+    let len = one.len().to_u32()
+    let line = ui.engine.TextSystem.line(measure, t.font, one, 0u32, len)
+    // Half a point is rounding.
+    if line.w <= r.w + 0.5 && !t.words.contains("\n") { return .None }
+    let word = widest_word(measure, t.font, t.words)
+    if word > r.w + 0.5 && r.h >= line.h * 1.9 { return .Some("a word of ${tenth(word)} points breaks in two in ${tenth(r.w)}") }
+    let need = ui.engine.TextSystem.wrap(measure, t.font, one, 0u32, len, r.w + 0.5)
+    if need.h <= r.h + line.h * 0.25 { return .None }
+    .Some(if r.h < line.h * 1.9 { "${tenth(line.w)} points of words in ${tenth(r.w)}" } else { "it needs ${tenth(need.h)} points of height and has ${tenth(r.h)}" })
 }
 
 /// The smallest side a target may have before it is called too small. Apple asks for 44 and lets its own small
@@ -50,7 +65,7 @@ pub fn Phone.least_contrast<Msg>(mut p: Phone<Msg>, ratio: f32) { p.faintest = r
 ///
 /// - something that can be tapped and has no name for VoiceOver,
 /// - a target under 44 points wide or high (`p.smallest_target`),
-/// - text that does not fit and ends in "…" or is cut away,
+/// - text that does not fit: it ends in "…", is cut away, or has a word broken in two,
 /// - a canvas that was asked for more shapes than it holds and leaves some out,
 /// - text under 3 in contrast with what is behind it (`p.least_contrast`; 4.5 is what WCAG asks of small text).
 ///
@@ -59,6 +74,7 @@ pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phon
     if !p.shown { p.show(mut app) }
     let out: Vec<testing.Problem> = []
     let spoken = ui.ios.spoken(p.w)
+    let measure = testing.Letters { families: p.system.families }
     let (wide, high) = (p.wide.to_f32(), p.down().to_f32())
     for t in ui.ios.touchables(p.w, wide, high) {
         // One point of a row is a control for a screen reader alone, which no finger is meant to find.
@@ -88,16 +104,7 @@ pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phon
             if !s.contains(cx, cy) { continue }
             if (spoken[k].flags & ui.DISABLED) != 0u8 || (spoken[k].role is .TextField && spoken[k].words == t.words) { off = true }
         }
-        let letter = 7.0 * t.points / 13.0
-        let line = 16.0 * t.points / 13.0
-        let all = letter * letters(t.words).to_f32()
-        // Room for one line. The phone's own font may be a little narrower than the estimate here.
-        if r.h < line * 1.9 {
-            if r.w > 0.0 && r.w < all * 0.85 { out.push(testing.Problem { kind: "cut off", words: t.words.clone(), why: "about ${tenth(all)} points of words in ${tenth(r.w)}" }) }
-        } else if r.w > 0.0 {
-            let need = lines_of(t.words, letter / 0.9, r.w).to_f32() * line
-            if need > r.h + line * 0.5 { out.push(testing.Problem { kind: "cut off", words: t.words.clone(), why: "it needs ${tenth(need)} points of height and has ${tenth(r.h)}" }) }
-        }
+        if cut_off(measure, t) is .Some(why) { out.push(testing.Problem { kind: "cut off", words: t.words.clone(), why }) }
         if !off && t.ink is .Some(ink) && t.behind is .Some(behind) {
             let c = contrast(ink, behind)
             if c < p.faintest { out.push(testing.Problem { kind: "hard to read", words: t.words.clone(), why: "its contrast is ${tenth(c)}; it should be ${tenth(p.faintest)} or more" }) }

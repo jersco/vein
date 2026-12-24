@@ -64,7 +64,8 @@ sui.headed_sheet(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", can
   them one capsule of glass, each a `sui.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)`.
 - A field's `keyboard: .Decimal` (or `.Number`, `.Email`, `.Url`, `.Phone`) picks the keyboard on iPhone, Android
   and in a phone's browser. It doesn't limit what can be typed: check the text yourself.
-- Your own function that takes a `body` closure needs `@inline` above it, or Blood will not compile the call.
+- A component of your own is a function that takes a `body` and draws it inside `sui`'s parts:
+  [A component of your own](#a-component-of-your-own).
 
 A closure that keeps what it is given says so: `sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(x) }`.
 
@@ -210,6 +211,37 @@ take the keyboard; cmd+K does that by itself.
 - A `tooltip` comes when the mouse rests on its control, at once if another was just up, and goes when it is pressed. A
   finger that holds the control shows it too. It does not come with keyboard focus, and it is drawn where its control is:
   give it the `side` that has room in a card or list that clips.
+
+## A component of your own
+
+A component is a function: it takes the view, the `Env`, what it shows, and a `body` for what the caller puts in it.
+
+```blood
+/// A row of a section that is one button, with whatever the caller draws in it.
+fn open_row<Msg: std.Clone>(mut v: ui.View<Msg>, e: sui.Env, key: str, words: str, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    // The row is given `e`, so what presses inside it gets a copy of its own.
+    let inside = e
+    sui.row(mut v, e, key) { mut v =>
+        sui.pressable(mut v, inside, "open", words, ui.Box {}, msg.clone()) { mut v, _down => body(mut v) }
+    }
+}
+
+// In `draw`:
+open_row(mut v, e, "trip", "Open the trip", .Open(trip.id)) { mut v => sui.text(mut v, e, "name", trip.name, .Body, .Primary) }
+```
+
+Three rules make it compile. [blood-bugs.md](blood-bugs.md) says what goes wrong without them.
+
+1. **What you give a part, do not give again to a part inside it.** If the outer part gets `e` or `key`, an inner
+   part that takes a block gets a copy (`let inside = e`, `key.clone()`) or a key of its own (`"open"`). One copy for
+   each level: a group of rows of pressables needs `e`, `second` and `third`. Parts without a block, such as
+   `sui.text`, can have `e` again.
+2. **A block copies what it keeps.** A block may run more than once, so write `msg.clone()` inside it, and give your
+   function `<Msg: std.Clone>`.
+3. **Call `body` in one place.** A component that needs one of two boxes around `body` opens the box in a function of
+   its own that returns the `ui.Group`, calls `body`, and closes it with `v.end`.
+
+`pkg/testing/component_tests.blood` builds this example, and a group around it, three parts deep.
 
 ## Pieces of your own
 
