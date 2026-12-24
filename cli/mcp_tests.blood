@@ -10,8 +10,8 @@ test "a client is greeted, told the tools and nothing else" {
     assert hello.contains("\"id\":1,") && hello.contains("\"protocolVersion\":\"2025-03-26\"") && hello.contains("\"tools\":{}")
     let list = answer_to("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/list\"}")
     for t in drive.wire.tools() { assert list.contains("\"name\":\"${t.name}\"") }
-    // About 1,000 tokens: a client pays for the list in every conversation.
-    assert list.contains("\"id\":\"a\"") && list.len() < 4_500u64
+    // About 1,700 tokens: a client pays for the list in every conversation.
+    assert list.contains("\"id\":\"a\"") && list.len() < 7_000u64
     assert mcp_heard("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") is .Nothing
     assert answer_to("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\"}").contains("-32601")
     assert answer_to("{").contains("-32700")
@@ -48,12 +48,32 @@ test "the steps of run are read whole before any of them runs" {
     try { let _ = split_words("tap \"Save")?; assert false } catch { Stop { words } => assert words.contains("not closed") }
 }
 
-test "setting up a client keeps the servers it has" {
+test "setting up a client adds its own entry and leaves every other byte" {
     try {
-        let next = with_vein("{\"mcpServers\":{\"other\":{\"command\":\"x\"}},\"more\":1}", "/v/vein", ["mcp"])?
-        let all = parse(next, "it")?
-        assert all.at("mcpServers").at("other").word("command", "") == "x" && all.at("mcpServers").at("vein").word("command", "") == "/v/vein" && all.word("more", "") == "1"
-        let _ = with_vein("not json", "vein", ["mcp"])?
-        assert false
-    } catch { Stop { .. } => () }
+        let had = "{\n\t\"more\": [1,  2],\n\t\"mcpServers\": {\n\t\t\"other\": { \"command\": \"x } \\\" {\" }\n\t}\n}\n"
+        let next = with_vein(had, "/v/vein", ["mcp"])?
+        let added = "\n\t\t\"vein\": {\n\t\t\t\"command\": \"/v/vein\",\n\t\t\t\"args\": [\"mcp\"]\n\t\t},"
+        let other = "\n\t\t\"other\""
+        let cut = had.find(other)?
+        assert next.text == "${had[0..cut]}$added${had[cut..]}"
+        assert parse(next.text, "it")?.at("mcpServers").at("vein").word("command", "") == "/v/vein"
+        // Asked again, there is nothing to change. A vein that moved is replaced where it stands.
+        assert with_vein(next.text, "/v/vein", ["mcp"])?.change == ""
+        let moved = with_vein(next.text, "vein", ["mcp"])?
+        assert moved.text == next.text.replace("/v/vein", "vein") && moved.change.contains("\"vein\" was:")
+    } catch { Stop { .. } => assert false, std.NotFound {} => assert false }
+}
+
+test "a client file of any shape stays JSON with the entry in it" {
+    try {
+        for had in ["", "{}", "{ }\n", "{\"a\":1}", "{\n  \"a\": 1\n}\n", "{\"mcpServers\":{}}", "{\n  \"mcpServers\": {}\n}", "{\"mcpServers\":{\"other\":{\"command\":\"x\"}},\"a\":1}"] {
+            let next = with_vein(had, "vein", ["mcp"])?
+            let all = parse(next.text, "it")?
+            assert all.at("mcpServers").at("vein").word("command", "") == "vein"
+            if had.contains("other") { assert all.at("mcpServers").at("other").word("command", "") == "x" }
+            if had.contains("\"a\"") { assert all.word("a", "") == "1" }
+        }
+    } catch { Stop { .. } => assert false }
+    try { let _ = with_vein("not json", "vein", ["mcp"])?; assert false } catch { Stop { .. } => () }
+    try { let _ = with_vein("{\"mcpServers\":[]}", "vein", ["mcp"])?; assert false } catch { Stop { .. } => () }
 }

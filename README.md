@@ -46,12 +46,18 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | | |
 |---|---|
 | `vein new NAME` | A new app, from `--template tasks`, `tabs` or `blank`. `--widget` gives it a widget |
-| `vein dev [phone, sim, android, mac, web]` | Runs it with hot reload. `web --lan` shows a code that a phone can scan |
+| `vein dev [phone, sim, android, mac, web]` | Runs it with hot reload, in one place or several at once. `web --lan` shows a code that a phone can scan |
+| `vein run WHERE` | The finished app, there |
+| `vein open FILE\|ADDRESS` | Hands an address, `.app`, `.apk` or `.ipa` to a simulator, a phone, Android or the Mac |
+| `vein devices`, `vein config` | What can run an app here, and what vein reads of the project. `--json` for scripts |
 | `vein test`, `vein check` | Tests, and mistakes in the code |
 | `vein build [mac, web, ios, android]` | What to give to people |
 | `vein modules`, `add`, `remove` | What the app uses |
 | `vein measure` | [Times every frame](docs/components.md#speed) |
 | `vein doctor` | What is missing on this Mac |
+
+A command ends with 0, with 1 when it failed, with 2 when `vein` did not understand it, and with 3 when something it needs
+is missing. A word it does not know gets the nearest one it does.
 
 An app has no native project of its own. `vein` writes it from `app.json` and `package.blood`, so there is nothing to
 merge when the framework changes: the next command brings the app's copy, in `.vein/`, up to date.
@@ -68,7 +74,7 @@ Health or widgets, it says so, and `--register` lets Xcode register the app with
 | `pkg/app_loop/` | What one event does, from start to end: every host and the test phone run it |
 | `pkg/modules/`, `pkg/native/` | The device's features, and how Blood talks to it |
 | `pkg/widget/`, `pkg/testing/` | Widgets and Live Activities, and tests without a simulator |
-| `pkg/ui`, `pkg/abi` | Blood's `ui` and `abi` packages, v0.0.19 (MIT), changed. See the end of this page |
+| `pkg/ui`, `pkg/abi` | Blood's `ui` and `abi` packages (MIT), changed; `pkg/ui/BASE` names the release. See the end of this page |
 | `templates/` | What `vein new` starts from |
 | `gallery/` | Everything in use. Run it with `vein dev gallery`, and copy from it |
 

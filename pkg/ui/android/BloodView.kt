@@ -60,7 +60,7 @@ private const val MouseBit = 8; private const val Taken = 16; private const val 
 // `Moved`: the finger did more than tap.
 private const val WantsFrame = 1; private const val WantsKeyboard = 2; private const val Snapshot = 4; private const val Moved = 8
 private const val Panning = 32; private const val FeelsTick = 64; private const val FeelsKnock = 128
-private const val HasBack = 1 shl 24; private const val BackKey = 63488; private const val TakesDrop = 1 shl 26
+private const val HasBack = 1 shl 24; private const val BackKey = 63488; private const val TakesDrop = 1 shl 26; private const val HasList = 1 shl 27
 private const val Enter = 13
 
 internal class At(val x: Float, val y: Float)
@@ -76,7 +76,7 @@ private fun fixed(x: Float) = (x * 16).roundToInt()
 internal class BloodView(val activity: Activity, val config: JSONObject) : FrameLayout(activity) {
     // From back to front: Android's own views, what Blood draws, and what screen readers see.
     val views = FrameLayout(activity)
-    private val surface = SurfaceView(activity)
+    val surface = SurfaceView(activity)
     private val reader = Reader(this)
     private val input = Input()
     val later = Handler(Looper.getMainLooper())
@@ -153,11 +153,14 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (!unseen) {
             val code = Host.fetch(path)
             if (code == 0L) { fail("The app did not load: ${Host.trouble()}"); return }
+            Start.mark("code")
             Host.use(code)
             handle = Host.open(saved)
             if (handle == 0L) handle = Host.open(null)
         }
+        Start.mark("open")
         native.start(fresh = !unseen)
+        Start.mark("modules")
         requestFocus()
     }
     fun stop() {
@@ -247,7 +250,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
 
     private fun appeared(holder: SurfaceHolder, w: Int, h: Int) {
+        Start.mark("window")
         val again = Host.surface(holder.surface)
+        Start.mark("gpu")
         shown = true
         Host.resize(w, h, scale)
         if (Build.VERSION.SDK_INT >= 30) {
@@ -259,6 +264,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         down = full - covered
         sendTraits(4)
         redraw()
+        Start.drawn(activity)
         letGo()
         native.flush()
     }
@@ -355,7 +361,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         val wants = answer.toInt(); val wait = answer ushr 32
         later.removeCallbacks(due)
         if (wants and WantsFrame != 0) wake() else if (wait > 0) later.postDelayed(due, wait)
-        if ((wants xor asked) and HasBack != 0) { later.removeCallbacks(tellWay); later.post(tellWay) }
+        if ((wants xor asked) and (HasBack or HasList) != 0) { later.removeCallbacks(tellWay); later.post(tellWay) }
         asked = wants
         if (finger) {
             if (wants and FeelsKnock != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -544,7 +550,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     fun way(): Node? = nodes.lastOrNull { it.role == 7 && it.way == 1 } ?: nodes.lastOrNull { it.role == 7 && it.way == 2 && it.flags and 8 == 0 }
     var wayChanged: () -> Unit = {}
     /** Whether the way back is a step of the app's own now (`View.on_back`), before anything is closed or left. */
-    fun takesBack() = asked and HasBack != 0
+    fun takesBack() = asked and (HasBack or HasList) != 0
+    /** A list is open at the caret: a way back is its own, ahead of the keyboard's. */
+    fun listOpen() = asked and HasList != 0
     private var backing = false
     /** Tells Blood that the finger may be panning, and whether something wants that. */
     private fun pan(phase: Int, p: At): Boolean {

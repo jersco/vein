@@ -117,6 +117,8 @@ export class BloodView {
                 this.newest = 0
                 this.renderer.present(this.memory.buffer, a)
                 this.drawing = performance.now() - began
+                // For how long a start takes: `vein measure APP web` reads it.
+                if (!this.drawn) { this.drawn = true; performance.mark('blood:frame') }
                 return 1n
             },
         }

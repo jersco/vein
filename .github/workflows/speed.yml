@@ -1,0 +1,37 @@
+name: speed
+on: { push: { branches: ["speed/**"] } }
+permissions: { contents: read }
+jobs:
+  mac:
+    name: macos-15 with ${{ matrix.mb }}
+    strategy:
+      fail-fast: false
+      matrix: { mb: [3500, 5500, 14000] }
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: sysctl hw.memsize hw.ncpu; ./vein version
+      - run: |
+          (while sleep 20; do echo "$(date +%T) $(sysctl -n vm.swapusage) $(ps -axo rss=,%cpu=,comm= | sort -rn | head -3 | awk '{printf "%d MB %s%% %s; ", $1/1024, $2, substr($3, length($3)-20)}')"; done) &
+          VEIN_TEST_MEMORY=${{ matrix.mb }} ./vein test gallery
+  drop:
+    name: drops ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix: { n: [1, 2, 3, 4] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: npm install --global playwright@1.62.1 && playwright install --with-deps chromium
+      - run: ./vein build gallery web
+      - run: |
+          bad=0
+          for i in 1 2 3 4 5 6; do node scripts/web-drop.mjs build/web/gallery > out.txt 2>&1 && echo "✓ run $i passed" || { bad=1; echo "✗ run $i"; tail -20 out.txt; cp build/web/web-drop.png build/web/bad-$i.png || true; }; done
+          exit $bad
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with: { name: "drops-${{ matrix.n }}", path: "build/web/bad-*.png" }

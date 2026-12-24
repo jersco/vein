@@ -25,7 +25,8 @@ test "a task can be added and checked off" {
 
 The phone is 402 by 874 points. `testing.phone_of(375, 667)` makes another, `p.dark()`, `p.text_size(1.35)`, `p.less_motion()` and
 `p.turn(mut app)` change it. `p.keyboard(mut app, true)` brings up the keyboard: the page ends at its top, and the field
-being typed in scrolls above it, as on a phone.
+being typed in scrolls above it, as on a phone. It does not come up by itself: `p.typing()` says that a field has taken it,
+such as after a scroll that should have left every field alone.
 
 The test phone runs the same app loop as a real phone (`pkg/app_loop`), so what happens between a tap and the frame is what
 ships. Only the window, the measuring of text and the phone's own functions are the test's.
@@ -54,7 +55,8 @@ vein test -k "water"       only tests with these words in their name
 vein test --watch          again after every change, only what the change can affect
 vein test --junit out.xml  also as JUnit XML, for CI
 vein test --report         also a page, .vein/report/index.html
-vein test --on web         also tap and check in a real browser
+vein test --on web         taps and checks in a real browser
+vein test --part 2/3       the second of three equal parts, for several machines at once
 ```
 
 A second run only repeats the tests that the change since the last one can affect; the others are counted as
@@ -260,7 +262,7 @@ picture, fitted as on a phone; one that the app downloads shows its placeholder.
 
 ## In a real browser
 
-The phone without a screen is fast because nothing on it is real. `vein test --on web` also runs a test against the
+The phone without a screen is fast because nothing on it is real. `vein test --on web` runs a test against the
 built web app in a browser without a window: the same taps, typing and swipes, sent as touches, and the same `p.sees`
 and `p.gone`. A test asks for it where its app is as it is when launched:
 
@@ -279,7 +281,7 @@ It finds things by what a screen reader hears, waits for them, waits for the pag
 A failure says what was on the screen and keeps a picture of it in `.vein/web-tests/`.
 
 The browser starts the app from nothing, with no network. So a test that sets up state in code, or fakes what a server
-says, cannot be played there. Of the checks, only `p.sees` and `p.gone` with words travel: `assert` on your own values
+says, cannot be played there. Files without a `p.replayable()` are left out of such a run, so run `vein test` too. Of the checks, only `p.sees` and `p.gone` with words travel: `assert` on your own values
 stays on the test phone. `p.open_address` and `p.browser_back` travel too. It needs Node and Playwright, like pictures.
 
 ## Time
@@ -339,6 +341,13 @@ assert film.stayed("Notes")          // this never shifted by a quarter of a poi
 ```
 
 The test clock is never late, so a film says nothing about how long a frame takes; `vein measure` on the phone does.
+
+## How long a start takes
+
+`vein measure APP android`, `vein measure APP web` and `vein measure APP phone` (or `sim`) say how long it is from a cold
+start to the first frame with the app in it: the middle of five, with the steps of the last one. On the web it also says
+how much is loaded. Time it on a real phone: an emulator draws on the processor, where building the shaders at the first
+picture takes seconds, and a simulator loads the system's libraries in its own slow way.
 
 ## The phone's answers
 

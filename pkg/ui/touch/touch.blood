@@ -32,7 +32,8 @@ pub const ENDS: u32 = 8u32
 
 /// Whether what a finger presses shows it. A finger that comes down on a page may be about to scroll it, so the look
 /// waits until it has rested `LIGHT`, and a quicker tap shows it for `GLOW` once the finger has left. `mods` is one of
-/// the three below. The press itself never waits.
+/// the three below. The look never makes the press wait. With `LIGHT_WAITS`, `a` and `b` are the place, as `EV_DOWN`
+/// says it, for the reply to tell what is there.
 pub const EV_LIGHT: u32 = 268u32
 /// Said before the press: on a page, its look comes later.
 pub const LIGHT_WAITS: u32 = 0u32
@@ -91,6 +92,8 @@ pub struct Seen {
     pub past_end: bool = false
     /// A text field has the keyboard.
     pub typing: bool = false
+    /// After `LIGHT_WAITS`: the finger came down on a text field.
+    pub on_field: bool = false
     /// After `EV_CATCH`: the finger is on a control that the gliding page does not hold, such as a tab bar over it.
     pub elsewhere: bool = false
 }
@@ -285,6 +288,9 @@ pub fn Touch.frame(mut t: ui.touch.Touch, shown_ns: u64, seen: ui.touch.Seen, sa
     t.frame_ns = shown_ns
 }
 
+/// The first finger is down and only stopped a page that was gliding: it presses nothing.
+pub fn Touch.only_stopped(t: ui.touch.Touch) -> bool { t.one.finger is .Pressed && t.one.caught }
+
 priv fn Touch.began(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, mouse: bool, taken: bool, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
     if !(t.swipe is .None) { t.swipe_over(now, say) }
     // A finger on a gliding page stops it, and does not press what is under it. A click means what it points at, and
@@ -317,7 +323,7 @@ priv fn Touch.began(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, mouse: bool
     if t.glows_ns != 0 { t.glows_ns = 0; t.light(LIGHT_OFF, say) }
     t.one.dark = !mouse && !t.one.caught
     if t.one.caught { return }
-    if t.one.dark { t.light(LIGHT_WAITS, say) }
+    if t.one.dark { t.seen = say(EV_LIGHT, LIGHT_WAITS, sixteenths(x), sixteenths(y)) }
     t.point(ui.engine.EV_DOWN, x, y, say)
     // What is dragged is no page: it shows the finger at once.
     if t.one.dark && t.seen.grabbed { t.one.dark = false; t.light(LIGHT_ON, say) }
@@ -496,7 +502,8 @@ priv fn Touch.leave(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch
 
 priv fn Touch.point(mut t: ui.touch.Touch, kind: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
     if kind == ui.engine.EV_DOWN {
-        t.one.held = t.seen.typing
+        // A press that would move the keyboard, or bring it up, may be the start of a scroll: it waits.
+        t.one.held = t.seen.typing || t.seen.on_field
         if t.one.held { return }
     } else if t.one.held {
         t.one.held = false
