@@ -1,7 +1,17 @@
 // How the owner writes numbers and dates, for `ui.Locale.read` (pkg/ui/locale.blood): a few fixed values as the
 // browser's formatters write them, then the names in the app's language.
 
-export function localeLines(language = navigator.language || 'en-US') {
+// The first language the person asks for that the app has words in (`vein` lists them), else English.
+function spoken(has, wanted) {
+    for (const want of wanted) {
+        for (let tag = want; tag; tag = tag.slice(0, Math.max(tag.lastIndexOf('-'), 0))) if (has.includes(tag)) return tag
+        const near = has.find((tag) => tag.split('-')[0] === want.split('-')[0])
+        if (near) return near
+    }
+    return 'en'
+}
+
+export function localeLines(has = [], language = navigator.language || 'en-US') {
     // Blood reads figures from 0 to 9, and counts years the Gregorian way.
     const owner = new Intl.Locale(language, { numberingSystem: 'latn', calendar: 'gregory' })
     const number = (value, options) => new Intl.NumberFormat(owner, options).format(value)
@@ -16,10 +26,12 @@ export function localeLines(language = navigator.language || 'en-US') {
         number(0.25, { style: 'percent' }),
         dated(13, day), dated(13, time), dated(9, time),
     ]
-    // The app has no translations yet, so its words are English. 4 January 2026 is a Sunday.
-    const names = (count, options, at) => Array.from({ length: count }, (_, i) => new Intl.DateTimeFormat('en', { ...options, timeZone: 'UTC' }).format(at(i)))
+    // 4 January 2026 is a Sunday.
+    const chosen = spoken(has, navigator.languages ?? [language])
+    const names = (count, options, at) => Array.from({ length: count }, (_, i) => new Intl.DateTimeFormat(chosen, { ...options, timeZone: 'UTC' }).format(at(i)))
     const month = (i) => Date.UTC(2026, i, 1), weekday = (i) => Date.UTC(2026, 0, 4 + i)
     lines.push(...names(12, { month: 'long' }, month), ...names(12, { month: 'short' }, month))
     lines.push(...names(7, { weekday: 'long' }, weekday), ...names(7, { weekday: 'short' }, weekday))
+    lines.push('=' + chosen)
     return lines.join('\n')
 }

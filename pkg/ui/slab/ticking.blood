@@ -20,8 +20,8 @@ pub enum Ticking {
 /// stays where it is when 9:59 becomes 10:00.
 pub fn View.ticking<Msg>(mut v: ui.View<Msg>, key: str, t: ui.Ticking, style: ui.StyleId) {
     let code = ui.engine.tick_code(t, v.decl.wall)
-    let words = ui.engine.tick_words(t, code)
-    let widest = ui.engine.widest_words(t, code)
+    let words = ui.engine.tick_words(t, code, v.decl.words)
+    let widest = ui.engine.widest_words(t, code, v.decl.words)
     let longest = if words.len() > widest.len() { words.clone() } else { widest.clone() }
     v.text_box(key, longest, .Hug, .Hug, style)
     let node = v.decl.len() - 1
@@ -66,6 +66,15 @@ pub fn Scene.rebase_clock<Msg>(mut w: ui.Scene<Msg>, now_ns: u64) {
 /// The wall clock as the app loop last said it: 0 before the first event.
 pub fn Scene.wall_now<Msg>(w: ui.Scene<Msg>) -> f64 { w.wall.now }
 
+/// Puts the app's words, and the language they are in, where the scene and its frames read them.
+pub fn Scene.set_words<Msg>(mut w: ui.Scene<Msg>, words: ui.Words) {
+    if words.set == w.words.set && words.lang == w.words.lang { return }
+    w.words = words
+    w.slab.v.decl.words = words
+    w.draft.decl.words = words
+    w.invalidate()
+}
+
 /// The host's wall clock: seconds since 1970. The app loop says it with every event, before anything else happens.
 pub fn Scene.set_wall<Msg>(mut w: ui.Scene<Msg>, now: f64) {
     w.wall.now = now
@@ -83,7 +92,7 @@ fn Scene.tick_clocks<Msg>(mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind) -> ui
         let c = w.slab.v.decl.clocks[k]
         let code = ui.engine.tick_code(c.t, w.wall.now)
         if code == c.code { continue }
-        let words = ui.engine.tick_words(c.t, code)
+        let words = ui.engine.tick_words(c.t, code, w.words)
         // More words than there is room for: the page is drawn again, which makes room.
         if words.len() > c.room.to_u64() { return kind.join(.Rebuild { cause: .Msg }) }
         w.slab.v.decl.clocks[k].code = code
@@ -231,23 +240,23 @@ priv fn counted(secs: i64) -> str {
     if secs >= 3600 { "${secs / 3600}:${two(secs / 60 % 60)}:${two(secs % 60)}" } else { "${secs / 60}:${two(secs % 60)}" }
 }
 
-fn tick_words(t: ui.Ticking, code: i64) -> str {
+fn tick_words(t: ui.Ticking, code: i64, said: ui.Words) -> str {
     match t {
         .Down(_) | .Up(_) => counted(code)
         .Ago(_) => {
-            if code == 0 { return ui.words.NOW }
+            if code == 0 { return ui.words.now(said) }
             let size = if code < 0 { 0 - code } else { code }
-            ui.words.ago(size / 4, size % 4, code < 0)
+            ui.words.ago(said, size / 4, size % 4, code < 0)
         }
     }
 }
 
 /// The longest words to keep room for. Figures all have the same width.
-fn widest_words(t: ui.Ticking, code: i64) -> str {
+fn widest_words(t: ui.Ticking, code: i64, said: ui.Words) -> str {
     match t {
         .Down(_) => if code >= 3600 { "0:00:00" } else { "00:00" }
         // A stopwatch that reaches an hour gets more room then, once.
         .Up(_) => if code >= 3600 { "0:00:00" } else { "00:00" }
-        .Ago(_) => ui.words.longest_ago(code < 0)
+        .Ago(_) => ui.words.longest_ago(said, code < 0)
     }
 }

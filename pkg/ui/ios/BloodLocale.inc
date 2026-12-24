@@ -40,11 +40,14 @@ static NSData *blood_locale_lines(void) {
         blood_counted(owner, NSNumberFormatterDecimalStyle, 1234, 0),
         blood_counted(owner, NSNumberFormatterPercentStyle, 0.25, 0),
         blood_dated(owner, @"yMd", 13), blood_dated(owner, @"jm", 13), blood_dated(owner, @"jm", 9), nil];
-    NSDateFormatter *words = blood_formatter([NSLocale localeWithLocaleIdentifier:NSBundle.mainBundle.preferredLocalizations.firstObject ?: @"en"]);
+    // The system's choice among the languages the app is in (CFBundleLocalizations).
+    NSString *spoken = NSBundle.mainBundle.preferredLocalizations.firstObject ?: @"en";
+    NSDateFormatter *words = blood_formatter([NSLocale localeWithLocaleIdentifier:spoken]);
     [lines addObjectsFromArray:words.monthSymbols];
     [lines addObjectsFromArray:words.shortMonthSymbols];
     [lines addObjectsFromArray:words.weekdaySymbols];
     [lines addObjectsFromArray:words.shortWeekdaySymbols];
+    [lines addObject:[@"=" stringByAppendingString:spoken]];
     return [[lines componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
 }
 

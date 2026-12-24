@@ -251,7 +251,7 @@ export class BloodView {
 
     /** How the owner writes numbers and dates: said once to each handle of Blood's, and again when it changes. */
     tellLocale() {
-        if (this.localeTold !== this.handle && this.send(LocaleLines, LATER, 0, 0, this.encoder.encode(localeLines()))) this.localeTold = this.handle
+        if (this.localeTold !== this.handle && this.send(LocaleLines, LATER, 0, 0, this.encoder.encode(localeLines(this.config.languages)))) this.localeTold = this.handle
     }
 
     tellGlass() {

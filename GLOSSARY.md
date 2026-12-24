@@ -11,6 +11,8 @@ One word for one thing, in code, docs and reviews.
 | **App loop** | What one event does, from start to end: settings, touch, answers, messages, `draw`, frame, requests to the host. There is one, for every host and for the test phone |
 | **Test phone** | A host without a screen, that a test drives |
 | **Locale** | How the owner of the phone writes numbers and dates: their habit. The words around them are in the app's language |
+| **Sentence** | What the code says in English, written out in `e.say`, `e.fill` or `e.count`: a translation is found by it |
+| **Words file** | `words/<lang>.json`: the sentences of an app or a package in one other language |
 | **Engine** | `pkg/ui`: layout, text, input, springs, painting, screen readers |
 | **Move** | Something the engine carries to its place by itself, without `draw`: a spring, a slide, a turn |
 | **Behavior** | What a component does, without how it looks |

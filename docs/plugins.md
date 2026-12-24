@@ -392,6 +392,9 @@ without a network once it has fetched.
 Then use it as `example/app.blood` does: `native.send` in `update`, `confetti.heard(mut r)` in `App.heard`, and
 `native.show` in a screen.
 
+A plugin or a package of components that says words of its own says them with `e.say`, and may bring them in other
+languages in `words/<lang>.json` of its folder. See [other languages](translations.md).
+
 ## More: several answers, a moving picture, the background, a permission
 
 A second plugin, `pulse`, with one short example of each. `vein new plugin vein-pulse`, then these files.

@@ -6,14 +6,27 @@ priv const ROWS: str = "sui.rows"
 priv const MORE: str = "sui.more"
 
 /// Whether the innermost open container holds a section's rows, and whether a line belongs above the next one.
+/// A column with no look of its own, such as `v.col_ix(i, ui.Box {})` around one in a loop, stands for what it is in.
 priv fn row_place<Msg>(v: ui.View<Msg>) -> (bool, bool) {
     let depth = v.open.len()
-    if depth < 2 { return (false, false) }
-    let at = v.open[depth - 1].to_u64()
-    let owner = v.decl.id[v.open[depth - 2].to_u64()]
-    let more = v.decl.id[at] == owner.child(MORE)
-    let rows = more || v.decl.id[at] == owner.child(ROWS)
-    (rows, rows && (more || v.decl.len() > at + 1))
+    let wrappers: u64 = 0
+    while depth >= wrappers + 2 {
+        let at = v.open[depth - 1 - wrappers].to_u64()
+        let owner = v.decl.id[v.open[depth - 2 - wrappers].to_u64()]
+        let more = v.decl.id[at] == owner.child(MORE)
+        // A line, if more than the wrappers around this one is among the rows already.
+        if more || v.decl.id[at] == owner.child(ROWS) { return (true, more || v.decl.len() > at + 1 + wrappers) }
+        if !plain(v, at) { break }
+        wrappers += 1
+    }
+    (false, false)
+}
+
+/// A column that only holds: no style, air, gap, limits or alignment, and as wide as what it is in.
+priv fn plain<Msg>(v: ui.View<Msg>, at: u64) -> bool {
+    let column = v.decl.kind[at] is .Col(align) && align is .Start
+    column && v.decl.style[at] == 0u32 && v.decl.gap[at] == 0.0 && !v.decl.pad[at].specified && v.decl.justify[at] is .Start
+        && v.decl.w[at] is .Fill && v.decl.h[at] is .Hug && v.decl.min_h[at] == 0.0 && v.decl.max_h[at] == 0.0 && v.decl.max_w[at] == 0.0
 }
 
 priv fn line<Msg>(mut v: ui.View<Msg>, e: Env, left: f32) {
@@ -46,7 +59,7 @@ priv fn moving(rows: bool) -> ui.Style {
 /// A row with your own content. A row is 52 points high for one line of text.
 @inline
 pub fn row<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
-    cell(mut v, e, key, 0.0, 15.0) { mut v => body(mut v) }
+    cell(mut v, e, key, 0.0, 10.0) { mut v => body(mut v) }
 }
 
 /// `lead` is how far the line above starts from the text, to line up with text after an icon. `air` is

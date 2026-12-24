@@ -128,7 +128,7 @@ priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send
             if pull > 4.0 {
                 let st = v.style(ui.Style { opacity: ui.clamp01(pull / 56.0), transition: .Snap, pad: ui.Insets.zero() })
                 v.col("wait", ui.Box { h: .Fixed(top + bar_h + pull), justify: .End, style: st }) { mut v =>
-                    v.row("middle", ui.Box { h: .Fixed(40.0), justify: .Center }) { mut v => activity(mut v, e, "spin") }
+                    v.row("middle", ui.Box { h: .Fixed(40.0), justify: .Center, align: .Center }) { mut v => pull_line(mut v, e, "line", ui.clamp01(pull / 84.0), bar.refresh is .Busy) }
                 }
             }
         }
@@ -145,14 +145,14 @@ priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send
                     if tap is .Refresh { if pulled && msg is .Some(m) { v.answer(move m) }; continue }
                     if tap is .Back {
                         if back {
-                            if msg is .Some(m) { v.way_out(.Back); icon_button(mut v, on, "back", bar.back_words, "chevron.backward", move m) }
-                            else if e.shows_back() { v.way_out(.Back); held_back(mut v, on, bar.back_words, e.way_back_at) }
+                            if msg is .Some(m) { v.way_out(.Back); icon_button(mut v, on, "back", back_of(e, bar.back_words), "chevron.backward", move m) }
+                            else if e.shows_back() { v.way_out(.Back); held_back(mut v, on, back_of(e, bar.back_words), e.way_back_at) }
                         }
                         leading(mut v, on)
                         bar_words(mut v, e, bar, large, past, side, fit)
                         continue
                     }
-                    if bar.action != "" && msg is .Some(m) { icon_button(mut v, on, "action", bar.action_words, bar.action, move m) }
+                    if bar.action != "" && msg is .Some(m) { icon_button(mut v, on, "action", if bar.action_words == "Action" { e.say("Action") } else { bar.action_words.clone() }, bar.action, move m) }
                     trailing(mut v, on)
                 }
             }
@@ -275,10 +275,20 @@ priv fn pull_down<Msg>(mut v: ui.View<Msg>, e: Env, refresh: Refresh) -> (bool, 
         v.slide_hold(at, x, ev.vy * 0.4)
         if ev.kind is .End | .Cancel { v.slide_to(at, rest, e.theme.motion.reflow) }
     } else if !at.held { v.slide_to(at, rest, e.theme.motion.reflow) }
-    // A screen reader is told that the loading is over. For a few draws, so that a draw done twice says it still.
+    // A screen reader is told that the loading began and that it is over. For a few draws each, so that a draw done
+    // twice says it still.
     let done = v.slide("done", 0.0)
-    if refresh is .Busy { v.slide_set(done, 3.0) } else if done.x > 0.0 {
-        v.announce(e.theme.said.refreshed.text())
+    let begun = v.slide("begun", 0.0)
+    if refresh is .Busy {
+        if done.x <= 0.0 { v.slide_set(begun, 3.0) }
+        v.slide_set(done, 3.0)
+        if begun.x > 0.0 || done.x <= 0.0 {
+            v.announce(e.say("Refreshing"))
+            v.slide_set(begun, ui.nonneg_f32((if done.x <= 0.0 { 3.0 } else { begun.x }) - 1.0))
+            v.keep_drawing()
+        }
+    } else if done.x > 0.0 {
+        v.announce(e.say("Refreshed"))
         v.slide_set(done, done.x - 1.0)
         v.keep_drawing()
     }
@@ -312,3 +322,6 @@ pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade:
     v.decorative()
 }
 
+
+/// The framework's own word is said in the app's language; an app's is its own.
+priv fn back_of(e: sui.Env, words: str) -> str { if words == "Back" { e.say("Back") } else { words.clone() } }

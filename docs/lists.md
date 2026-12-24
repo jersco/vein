@@ -238,6 +238,7 @@ Titles and footers stay on screen while their rows are in view (`sticky: false` 
 - **More rows:** `more: 5` sends `.More` when five rows or fewer are left below the screen, once for each count of
   rows.
 - **Pull to refresh** belongs to the screen: `refresh` in the `sui.Bar` of `navigation`.
+  A line of strokes lights from the middle as far as the page is pulled, and a wave runs through it while it loads.
 - **Empty:** `empty`, `empty_symbol` and `empty_hint`, or `own_empty: true` to draw part `.Empty` yourself.
 - **To a row:** `scroll_to: .Some(sui.ScrollTo { row: 500, turn: s.turn })`. Raise `turn` to ask again. A page that is
   still growing may not reach that far yet: it goes on there for a second more, unless a finger moves it. `row: sui.END`

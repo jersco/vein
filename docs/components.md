@@ -32,6 +32,8 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
 - `e` is a `sui.Env`: your theme, dark mode, text size and safe area. Keep a `system: sui.System` in your app, which is
   kept up to date for you, and start `draw` with `let e = s.system.env(theme)`, as the gallery does.
 - Inside a `section`, a control becomes a full-width row. Use `row` to put several in one row.
+  In a loop, a plain `v.col_ix(i, ui.Box {})` around each keeps them rows. A column with a gap, padding, a size or a
+  style is a layout of your own: what is in it is drawn as it is.
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
 - A `cover` takes the whole window, under the bar of a sheet, until it is left there. Its body fills the window and is
   told what to keep clear of: `v.col("page", ui.Box { h: .Fill, pad: clear })`. `kept` leaves only your own buttons.
@@ -56,6 +58,10 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   below it and passes under it and the grabber. A list in such a page gives the same height plus 10.5 as `pin_top`, so
   that `scroll_to` lands below the head. A screen reader still comes to the head first. For another part that is
   declared late only to be drawn on top, `v.reads_first()`, called first in its box, does the same.
+- **Open as the app starts**: a sheet, a cover or any other overlay that is open in the first draw is there at once and
+  does not come up, so a welcome screen shows nothing of the app under it.
+- **A ground of its own**: a cover stands on `theme.colors.background`. Give it an `Env` with another one, such as black
+  for photos: `let dark = e` and `dark.theme.colors.background = …`.
 - **A chat in a sheet**: the `foot` of a `layered_sheet` is a `sui.sheet_foot` with a `sui.composer` in it. What scrolls
   fades out above the box, however far it grows, and `sui.sheet_foot_h(mut v, key, guess)` says how tall it turned out
   where the page has to know. What floats over the end of the chat, such as a key back to the newest message, goes in
@@ -554,7 +560,8 @@ sui.date_picker(mut v, e, "stay", s.leaves, s.month, { d => .Stay(d) }, sui.Date
 ## Numbers and dates
 
 Write them with the `Env`, and they come out as the owner of the phone writes them: the signs, the grouping, the order
-of a date, the 24-hour clock and the day a week begins with. The words are in the app's language, English for now.
+of a date, the 24-hour clock and the day a week begins with. The words are in the app's language: see
+[other languages](translations.md).
 
 ```blood
 let e = s.system.env(sui.Theme {})

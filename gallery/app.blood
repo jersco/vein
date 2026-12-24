@@ -10,7 +10,7 @@ pub enum Msg {
     Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap)
     ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), Confirm, PickConfirm(Option<u64>)
     ShowSettings, Settings(SettingsMsg)
-    Clock(ClockTap), Chat(ChatTap)
+    Clock(ClockTap), Chat(ChatTap), Language(str)
 }
 
 pub struct App {
@@ -25,6 +25,8 @@ pub struct App {
     clocks: Clocks = Clocks {}
     chat: Chat = Chat {}
     lists: Lists = Lists {}
+    /// What the globe on the first page chose, or "" for the phone's own language.
+    language: str = ""
     /// The screens pushed on the Lists tab, newest last.
     path: sui.Path<str> = sui.Path<str> {}
     wifi: bool = true
@@ -143,43 +145,49 @@ priv fn menu_actions() -> Vec<sui.Action> {
 priv fn confirm_actions() -> Vec<sui.Action> { [sui.Action { words: "Discard", role: .Destructive }, sui.Action { words: "Save Draft" }] }
 priv fn alert_actions() -> Vec<sui.Action> { [sui.Action { words: "Cancel", role: .Cancel }, sui.Action { words: "Delete", role: .Destructive }] }
 
+/// The words on this page go through `e.say`, and `words/de.json` has them in German.
 priv fn App.controls(s: App, mut v: ui.View<Msg>, e: sui.Env) {
-    sui.navigation(mut v, e, "controls", sui.Bar { title: "Controls" }, { _t => .None }) { mut v =>
-        sui.section(mut v, e, "buttons", "Buttons", "") { mut v =>
+    let other: str = if e.say("Controls") == "Controls" { "de" } else { "en" }
+    let bar = sui.Bar { title: e.say("Controls"), action: "globe", action_words: if other == "de" { "Deutsch" } else { "English" } }
+    sui.navigation(mut v, e, "controls", bar, { t => if t is .Action { .Language(other.clone()) } else { .None } }) { mut v =>
+        sui.section(mut v, e, "buttons", e.say("Buttons"), "") { mut v =>
             sui.row(mut v, e, "styles") { mut v =>
-                sui.button(mut v, e, "prominent", "Prominent", sui.ButtonSpec { style: .Prominent }, .Tapped)
-                sui.button(mut v, e, "bordered", "Bordered", sui.ButtonSpec { style: .Bordered }, .Tapped)
-                sui.button(mut v, e, "plain", "Plain", sui.ButtonSpec {}, .Tapped)
+                sui.button(mut v, e, "prominent", e.say("Prominent"), sui.ButtonSpec { style: .Prominent }, .Tapped)
+                sui.button(mut v, e, "bordered", e.say("Bordered"), sui.ButtonSpec { style: .Bordered }, .Tapped)
+                sui.button(mut v, e, "plain", e.say("Plain"), sui.ButtonSpec {}, .Tapped)
             }
-            sui.button(mut v, e, "delete", "Delete", sui.ButtonSpec { role: .Destructive }, .Tapped)
-            sui.button(mut v, e, "off", "Disabled", sui.ButtonSpec { disabled: true }, .Tapped)
-            sui.button(mut v, e, "large", "Large", sui.ButtonSpec { style: .Prominent, size: .Large }, .Tapped)
-            sui.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
+            sui.button(mut v, e, "delete", e.say("Delete"), sui.ButtonSpec { role: .Destructive }, .Tapped)
+            sui.button(mut v, e, "off", e.say("Disabled"), sui.ButtonSpec { disabled: true }, .Tapped)
+            sui.button(mut v, e, "large", e.say("Large"), sui.ButtonSpec { style: .Prominent, size: .Large }, .Tapped)
+            sui.labeled_content(mut v, e, "taps", e.say("Taps"), e.whole(s.taps.to_f64()))
         }
-        sui.section(mut v, e, "values", "Values", "") { mut v =>
-            sui.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
-            sui.toggle(mut v, e, "bluetooth", "Bluetooth", s.bluetooth) { on => .Bluetooth(on) }
-            sui.slider(mut v, e, "volume", "Volume", s.volume, sui.Range {}) { x => .Volume(x) }
-            sui.stepper(mut v, e, "guests", "Guests: ${s.guests}", s.guests, 0, 5) { n => .Guests(n) }
-            sui.picker_segmented(mut v, e, "span", SPANS, s.span) { i => .Span(i) }
-            sui.picker_menu(mut v, e, "size", "Size", SIZES[s.size], .ShowSizes)
-            sui.color_picker(mut v, e, "tint", "Tint", s.style.tints(e), TINT_NAMES, s.style.accent) { i => .Accent(i) }
+        sui.section(mut v, e, "values", e.say("Values"), "") { mut v =>
+            sui.toggle(mut v, e, "wifi", e.say("Wi-Fi"), s.wifi) { on => .Wifi(on) }
+            sui.toggle(mut v, e, "bluetooth", e.say("Bluetooth"), s.bluetooth) { on => .Bluetooth(on) }
+            sui.slider(mut v, e, "volume", e.say("Volume"), s.volume, sui.Range {}) { x => .Volume(x) }
+            sui.stepper(mut v, e, "guests", e.fill("Guests: {count}", [("count", "${s.guests}")]), s.guests, 0, 5) { n => .Guests(n) }
+            sui.picker_segmented(mut v, e, "span", [e.say("Day"), e.say("Week"), e.say("Month")], s.span) { i => .Span(i) }
+            sui.picker_menu(mut v, e, "size", e.say("Size"), size_words(e, s.size), .ShowSizes)
+            let tints = [e.say("Automatic"), e.say("Red"), e.say("Orange"), e.say("Yellow"), e.say("Green"), e.say("Purple")]
+            sui.color_picker(mut v, e, "tint", e.say("Tint"), s.style.tints(e), tints, s.style.accent) { i => .Accent(i) }
         }
-        sui.section(mut v, e, "plan", "Inline picker", "") { mut v => sui.picker_inline(mut v, e, "plans", PLANS, s.plan) { i => .Plan(i) } }
-        sui.section(mut v, e, "text", "Text", "Shown on your profile.") { mut v =>
-            sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(move x) }
-            sui.labeled_content(mut v, e, "hello", "Hello", s.name)
+        sui.section(mut v, e, "plan", e.say("Inline picker"), "") { mut v => sui.picker_inline(mut v, e, "plans", [e.say("Free"), e.say("Pro")], s.plan) { i => .Plan(i) } }
+        sui.section(mut v, e, "text", e.say("Text"), e.say("Shown on your profile.")) { mut v =>
+            sui.text_field(mut v, e, "name", e.say("Name"), s.name) { move x => .Name(move x) }
+            sui.labeled_content(mut v, e, "hello", e.say("Hello"), s.name)
         }
-        sui.section(mut v, e, "progress", "Progress", "") { mut v =>
+        sui.section(mut v, e, "progress", e.say("Progress"), "") { mut v =>
             sui.progress_view(mut v, e, "bar", "", s.volume)
-            sui.progress_view(mut v, e, "loading", "Loading", 0.3)
+            sui.progress_view(mut v, e, "loading", e.say("Loading"), 0.3)
             sui.row(mut v, e, "round") { mut v =>
                 sui.activity(mut v, e, "wait")
-                sui.gauge(mut v, e, "cpu", "CPU", "${(s.volume * 100.0 + 0.5).to_u64()}", s.volume)
+                sui.gauge(mut v, e, "cpu", e.say("CPU"), "${(s.volume * 100.0 + 0.5).to_u64()}", s.volume)
             }
         }
     }
 }
+
+priv fn size_words(e: sui.Env, i: u64) -> str { match i { 0 => e.say("Small"), 1 => e.say("Medium"), _ => e.say("Large") } }
 
 priv fn App.lists(s: App, mut v: ui.View<Msg>, e: sui.Env) {
     sui.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v => s.lists_root(mut v, e) }) { mut v, level =>
@@ -324,11 +332,12 @@ impl ui.App<Msg> for App {
 
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     if s.windowed { s.settings_window(mut v); return }
-    let e = s.system.env(s.style.theme())
+    let here = s.system.env(s.style.theme())
+    let e = if s.language == "" { here } else { here.in_language(s.language) }
     let tabs = [
-        sui.Tab { words: "Controls", symbol: "slider.horizontal.3" }, sui.Tab { words: "Lists", symbol: "list.bullet" }
-        sui.Tab { words: "Overlays", symbol: "square.stack.fill" }
-        sui.Tab { words: "Device", symbol: "iphone" }, sui.Tab { words: "Style", symbol: "paintbrush.fill" }
+        sui.Tab { words: e.say("Controls"), symbol: "slider.horizontal.3" }, sui.Tab { words: e.say("Lists"), symbol: "list.bullet" }
+        sui.Tab { words: e.say("Overlays"), symbol: "square.stack.fill" }
+        sui.Tab { words: e.say("Device"), symbol: "iphone" }, sui.Tab { words: e.say("Style"), symbol: "paintbrush.fill" }
     ]
     v.stack("root", ui.Box.fill()) { mut v =>
         sui.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
@@ -371,7 +380,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
         s.moves.over(mut v, e)
         let fonts = [sui.Action { words: x.clone() } for x in FONTS]
         sui.menu(mut v, e, "fonts", s.fonts, fonts, .Some(s.style.font)) { i => .Font(i ?? s.style.font) }
-        let sizes = [sui.Action { words: x.clone() } for x in SIZES]
+        let sizes = [sui.Action { words: size_words(e, i) } for i in 0u64..3u64]
         sui.menu(mut v, e, "sizes", s.sizes, sizes, .Some(s.size)) { i => .Size(i ?? s.size) }
     }
 }
@@ -386,6 +395,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Clock(x) => s.clocks.on(x, mut cmds)
         .Chat(x) => s.chat.on(x, mut cmds)
         .Lists(x) => s.lists.on(x, mut cmds)
+        .Language(tag) => s.language = tag.clone()
         .Tab(i) => { if s.tab == i { s.path.clear() }; s.tab = i }
         .Open(x) => { s.lists.open(x); s.path.push(x.clone()) }
         .Back => s.path.pop()

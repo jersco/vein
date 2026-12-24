@@ -37,17 +37,6 @@ let theme = sui.Theme {}
 theme.colors.tint = sui.tone(0x0f766eu32, 0x5eead4u32)
 ```
 
-Components say a few words by themselves: the Cancel a `confirmation_dialog` adds when your answers have none, and
-what VoiceOver hears after a refresh or with a warning or error toast. Give them in your app's language (the first 32
-bytes of each are kept):
-
-```blood
-theme.said.cancel = sui.word("Abbrechen")
-theme.said.refreshed = sui.word("Aktualisiert")
-theme.said.warning = sui.word("Warnung")
-theme.said.error = sui.word("Fehler")
-```
-
 ### The font
 
 `vein new` puts [Inter](https://rsms.me/inter/) into your app: the file and its license in `assets/`, and this line in
@@ -297,7 +286,7 @@ own.
 | `date_picker`, `week_strip` | `size.day`, `size.day_text`, `size.touch`, `shape.control`, `pulse` (marks, today’s ring), `text.title3`, `text.footnote`, `text.caption` | `primary`, `secondary`, `tertiary`, `tint`, `on_tint`, `tick`, `run`, `fill_pressed` | `mark`, `turn` | — |
 | `toast` | `size.toast_h`, glass | `panel`, `tint` | `toast` | `parts.toast` |
 | `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber` |
-| `alert`, `confirmation_dialog`, `popover` | `size.alert_w`, `shape.panel`, `said.cancel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear` | `parts.panel` |
+| `alert`, `confirmation_dialog`, `popover` | `size.alert_w`, `shape.panel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear` | `parts.panel` |
 | `menu` and its like | `size.menu_*`, `shape.menu`, `shadows.panel` | `panel`, `panel_fill`, `line` | `droplet`, `follow` | `parts.panel` |
 | `navigation`, `screen` | `size.nav_bar`, `size.bar_symbol`, `shape.control` | `background`, `primary` | `settle` | `Bar`'s slots |
 | `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
