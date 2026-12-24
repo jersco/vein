@@ -513,7 +513,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Hex — MIT License
 
-Vein's look, the defaults in `pkg/sui/theme.blood`, takes its palette and measures from Hex, Anomaly's dictation app
+Vein's look, the values in `pkg/sui/tokens/`, takes its palette and measures from Hex, Anomaly's dictation app
 (<https://github.com/anomalyco/hex>), and the dot field of its progress bar (`dot_field` in `pkg/sui/controls.blood`)
 follows Hex's Dot Scope. Hex's name, logo and icons are not used.
 

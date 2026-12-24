@@ -41,6 +41,9 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
 - A `.Medium` sheet is glass where the theme has it. `solid: true` hides what is behind it.
 - A body that opens with a large title of its own gives the bar `collapses: 44.0`: the bar shows `title` only once
   the body has scrolled that far.
+- **Open at a row**: `v.reveal()`, called first in the row's body, scrolls the scroll view around it so the row is in
+  the middle, once: a long list of choices opens at the chosen one. It does so again when the page or sheet is opened
+  again, or when the `turn` you give it changes. `align: ui.ScrollAlign.Nearest` moves only as far as it must.
 - A sheet over a sheet: give the one on top `stacked: true`, and the one under it `covered: true` while it is there.
   The top one stands a little lower with no grabber, and the one under draws back and darkens behind it.
 - **A head over the page**: `layered_sheet` puts `head` above a page that scrolls under it, a box over its foot and
@@ -83,7 +86,8 @@ sui.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
 - **A bar of your own**: `sui.Bar { title: "Today", subtitle: "Friday" }`, and `sui.navigation_with` for views on the
   left and right.
 - **More from a control**: `sui.field` (a name apart from the hint, a keyboard, another height and size),
-  `sui.stepper_with` (steps of 5), `sui.sparkline_with` (curve, shade, fade, dot with a ring, a dashed goal line and its `goal_words`, `goal_clear` to put them where the line is not, a scale of your own), `sui.sparkline_at` (values placed by day), `sui.line_chart_at` (the same with a scale, dots and dates under it) and `sui.series_chart`.
+  `sui.stepper_with` (steps of 5), `sui.sparkline_with` (curve, shade, fade, dot with a ring, a dashed goal line and its `goal_words`, `goal_clear` to put them where the line is not, a scale of your own), `sui.sparkline_at` (values placed by day), `sui.line_chart_at` (the same with a scale, dots and dates under it) and `sui.series_chart`. A chart’s `goal`
+  is a dashed line across it, taken into its scale.
 
 ## Themes
 
@@ -102,7 +106,7 @@ let theme = sui.Theme {
 On an iPad, a Mac or in a browser, `space: sui.Space { widest: 760.0 }` is as wide as cards get.
 
 [Styling and animation](styling.md) says how to change one kind of component or one place, draw a knob or a track your
-own way, and hook into the animations. `pkg/sui/theme.blood` lists every field.
+own way, and hook into the animations. `pkg/sui/theme.blood` and `pkg/sui/tokens/` list every field.
 
 Bars, sheets and menus are solid panels. `glass: sui.Glass { on: true }` makes them Liquid Glass, and the gallery's Style
 tab has live sliders for it.

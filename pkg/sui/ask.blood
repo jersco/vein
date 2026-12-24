@@ -1,4 +1,4 @@
-/// Alerts and confirmation dialogs whose answers are at their end, the title on the left: `Forms.ask`.
+/// Alerts and confirmation dialogs: the title on the left, the answers at its end.
 namespace sui
 
 fn Env.asking_font(e: Env) -> ui.Font {
@@ -10,51 +10,45 @@ fn Env.asking_font(e: Env) -> ui.Font {
 /// `sends[i]` is what `actions[i]` sends.
 priv fn answers<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, open: bool, actions: [Action], sends: Vec<Msg>) {
     let font = e.control_font(e.pt(e.theme.size.button_text), ui.FACE_MEDIUM)
-    let pad = e.answer_pad()
+    let pad = e.theme.size.button_pad
     let wide = 0.0f32
     for a in actions { wide += v.measure_text(a.words, font) + pad * 2.0 + 8.0 }
     let beside = wide <= e.theme.size.alert_w - 48.0
-    let h = e.reach(e.pt(if e.theme.forms.ask is .Footer { e.theme.size.button } else { std.num.max<f32>(e.theme.size.button, 40.0) }))
+    let h = e.reach(e.pt(e.theme.size.button))
     let order: Vec<u64> = []
     for first in [true, false] { for i in 0..actions.len() { if (actions[i].role is .Cancel) == first { order.push(i) } } }
     // Only one answer is filled: the last that goes ahead.
     let lead = actions.len()
     for i in 0..actions.len() { if actions[i].role is .Normal { lead = i } }
     if beside {
-        v.row("actions", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End }) { mut v => for i in order { answer(mut v, e, i, open, actions[i], i == lead, h, font, sends[i].clone()) } }
+        v.row("actions", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End }) { mut v => for i in order { answer(mut v, e, i, open, actions[i], i == lead, false, h, font, sends[i].clone()) } }
     } else {
-        v.col("actions", ui.Box { gap: 4.0, align: .End }) { mut v =>
+        v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
             let n = order.len()
-            // Stacked, Cancel comes last.
-            for k in 0..n { let i = order[(k + 1) % n]; answer(mut v, e, i, open, actions[i], i == lead, h, font, sends[i].clone()) }
+            // Stacked, each is as wide as the panel, and Cancel comes last.
+            for k in 0..n { let i = order[(k + 1) % n]; answer(mut v, e, i, open, actions[i], i == lead, true, h, font, sends[i].clone()) }
         }
     }
 }
 
-priv fn Env.answer_pad(e: Env) -> f32 { if e.theme.forms.ask is .Footer { e.theme.size.button_pad } else { 12.0 } }
-
-priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, open: bool, a: Action, first: bool, h: f32, font: ui.Font, move msg: Msg) {
-    v.col_ix(ix, ui.Box { w: .Hug }) { mut v =>
-        // Words alone, or a button: filled for the answer that goes ahead, raised for the rest.
-        let button = e.theme.forms.ask is .Footer
-        let ahead = button && first
+priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, open: bool, a: Action, leads: bool, wide: bool, h: f32, font: ui.Font, move msg: Msg) {
+    v.col_ix(ix, ui.Box { w: if wide { .Fill } else { .Hug } }) { mut v =>
+        // Filled for the answer that goes ahead, raised for the rest.
         let (bold, on_bold) = e.prominent()
-        let ink = if ahead { on_bold } else { e.color(if a.role is .Destructive { .Red } else if button { .Primary } else { .Tint }) }
-        let pad = e.answer_pad()
+        let ink = if leads { on_bold } else { e.color(if a.role is .Destructive { .Red } else { .Primary }) }
+        let pad = e.theme.size.button_pad
         let w = v.measure_text(a.words, font) + pad * 2.0
         let r = std.num.min<f32>(e.theme.shape.control, h * 0.5)
-        let ripples = e.theme.state.ripple > 0.0
-        let clip = v.style(ui.Style { clip_children: ripples, corners: e.corners(r), radius: r, pad: ui.Insets.zero() })
-        v.stack("choice", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
-            let clear = ui.Color.clear()
-            let rest = if !button { clear } else if ahead { bold } else { e.of(e.theme.colors.fill) }
-            let down = if ripples { rest } else if !button { e.of(e.theme.colors.fill) } else if ahead { rest.with_alpha(0.86) } else { e.of(e.theme.colors.fill_pressed) }
-            let plain = ui.Style { font, color: .Some(ink), bg: .Some(rest), hover_bg: .Some(rest), pressed_bg: .Some(down), corners: e.corners(r), radius: r, pad: centered(pad, h, font.size_pt) }
+        v.stack("choice", ui.Box { w: if wide { .Fill } else { .Fixed(w) }, h: .Fixed(h) }) { mut v =>
+            let rest = if leads { bold } else { e.of(e.theme.colors.fill) }
+            let down = if leads { ui.Color.over_srgb(rest, ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken) } else { e.of(e.theme.colors.fill_pressed) }
             let under = e.theme.shadows.button
-            let st = v.style(e.ringed(if button { e.outlined(ui.Style { shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, ..plain }, r) } else { plain }))
+            let st = v.style(e.ringed(e.outlined(ui.Style {
+                font, color: .Some(ink), bg: .Some(rest), hover_bg: .Some(rest), pressed_bg: .Some(down), pad: centered(pad, h, font.size_pt)
+                shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha
+            }, r)))
             if open { v.button_box("choice", a.words, .Fill, .Fill, st, move msg) }
             else { let _ = move msg; v.text_box("choice", a.words, .Fill, .Fill, st) }
-            if ripples { e.ripple_over(mut v, v.scope_id().child("choice"), ink) }
         }
     }
 }
@@ -78,11 +72,11 @@ priv fn asked<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, open: bool,
                 if title != "" { v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: e.asking_font(), color: .Some(e.color(.Primary)) })) }
                 if actions.any({ a => a.role is .Cancel }) { answers(mut v, e, open, actions, sends) }
                 else {
-                    let all = [a.clone() for a in actions]
-                    all.push(Action { words: "Cancel", role: .Cancel })
-                    let and = [x.clone() for x in sends]
-                    and.push(back.clone())
-                    answers(mut v, e, open, all, and)
+                    let with_cancel = [a.clone() for a in actions]
+                    with_cancel.push(Action { words: e.theme.said.cancel.text(), role: .Cancel })
+                    let their_sends = [x.clone() for x in sends]
+                    their_sends.push(back.clone())
+                    answers(mut v, e, open, with_cancel, their_sends)
                 }
             }
         }

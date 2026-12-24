@@ -16,13 +16,21 @@ let e = s.system.env(sui.Theme {})
 
 It has two sizes. On a phone everything can be touched with a finger: 44 points at least, and words of 16. Where the
 pointer is a mouse, on a Mac or in a desktop browser, it is Rune's own: controls 24 to 32 points high and words of 13.
-`theme.forms.density = .Touch` or `.Mouse` holds it to one of them, and a size you set stays as you set it.
+`theme.forms.density = .Touch` or `.Mouse` holds it to one of them. The two are set apart: `theme.size` and
+`theme.text` are a finger's, and `theme.mouse` is what a mouse gets instead, as `theme.mouse.size.button = 30.0`.
 
 A theme is a value, so change what you like:
 
 ```blood
 let theme = sui.Theme {}
 theme.colors.tint = sui.tone(0x0f766eu32, 0x5eead4u32)
+```
+
+A `confirmation_dialog` adds a Cancel of its own when your answers have none. Give the word in your app's language
+(its first 32 bytes are kept):
+
+```blood
+theme.said.cancel = sui.word("Abbrechen")
 ```
 
 ### The font
@@ -74,7 +82,9 @@ component, so set it in the theme as usual.
 | `glass` | Solid panels, or `on: true` for Liquid Glass |
 | `rows` | How the rows of a `list` look ([lists.md](lists.md)) |
 | `parts` | Which painter of yours draws which part |
-| `forms` | Which way a part is built: fields, dialogs, toasts, spinners, progress, chevrons |
+| `mouse` | The sizes of parts and of text where the pointer is a mouse |
+| `forms` | How a menu comes out, a bar or dots for progress, and whose sizes |
+| `said` | The words components say by themselves, such as `cancel` |
 | `kinds` | What differs for one kind of component, set with `only` |
 
 Numbers from a SwiftUI, Figma or CSS design go in as they are. See-through colors mix as they do there, and a gradient
@@ -82,7 +92,7 @@ between two colors takes the same way through them as SwiftUI's. `shadow_blur` i
 the `radius` of SwiftUI's `.shadow`: `.shadow(color: .black.opacity(0.08), radius: 10, y: 4)` is `shadow_blur: 20.0,
 shadow_dy: 4.0, shadow_alpha: 0.08`.
 
-`pkg/sui/theme.blood` lists every field.
+`pkg/sui/theme.blood` lists every field, and `pkg/sui/tokens/` holds the values of the look.
 
 ## Your own drawing of a part
 
@@ -117,7 +127,7 @@ sui.Theme { parts: sui.Parts { toggle_knob: DOTTED, slider_thumb: SQUARE } }
 does not have still shows every part; the first time, a line in the log says so.
 
 A painter draws all of the part's background. `sui.over(n)` keeps what the theme draws and paints on top of it, as for a
-ripple on a button. A theme is a value, so `e.with { t => t.parts.toggle_knob = SQUARE }` paints one place only.
+glint on a button. A theme is a value, so `e.with { t => t.parts.toggle_knob = SQUARE }` paints one place only.
 
 `ui.Painted` has the size `w` and `h`, how far the part is `on`, `press` and `lift` (all from 0 to 1, animated),
 `hovered`, `disabled`, `loading`, where the finger came down (`touch_x`, `touch_y`), `index` among several, how dark it
@@ -269,7 +279,7 @@ own.
 | `date_picker` | `shape.control`, `text.title3`, `text.footnote` | `primary`, `tint`, `fill` | `mark`, `turn` | — |
 | `toast` | `size.toast_h`, glass | `panel`, `tint` | `toast` | `parts.toast` |
 | `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber` |
-| `alert`, `confirmation_dialog`, `menu`, `popover` | `size.alert_w`, `size.action_h`, `size.dialog_w`, `size.menu_*`, `shape.panel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear`, `droplet` | `parts.panel` |
+| `alert`, `confirmation_dialog`, `menu`, `popover` | `size.alert_w`, `size.menu_*`, `shape.panel`, `said.cancel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear`, `droplet` | `parts.panel` |
 | `navigation` | `size.nav_bar`, `shape.bar`, `glass.edges` | `background`, `primary` | `settle` | `Bar`'s slots |
 | `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_edge` | `tint`, `panel_fill`, glass | `slide`, `snap`, `lift` | `parts.tab_bar`, `parts.tab_highlight` |
 | `disclosure_group`, `navigation_link` | — | `primary`, `tertiary` | `reflow` | your own body |

@@ -94,13 +94,20 @@ test "a button's menu grows down from high on the screen and up from below its m
 
 pub enum Ask { Answer(u64) }
 
-pub struct Question { system: sui.System = sui.System {}, long: bool = false }
+/// `added` asks without a Cancel of its own, so the dialog adds one.
+pub struct Question { system: sui.System = sui.System {}, long: bool = false, added: bool = false }
 
 impl ui.App<Ask> for Question {
     fn draw(s: Self, mut v: ui.View<Ask>) {
-        let e = s.system.env(sui.Theme {})
+        let theme = sui.Theme {}
+        theme.said.cancel = sui.word("Abbrechen")
+        let e = s.system.env(theme)
         v.stack("app", ui.Box { h: .Fill }) { mut v =>
             let first = if s.long { "Discard the whole workout" } else { "Delete" }
+            if s.added {
+                sui.confirmation_dialog(mut v, e, "own", .Some(ui.Rect { x: 200.0, y: 400.0, w: 40.0, h: 40.0 }), "Sure?", [sui.Action { words: "Delete", role: .Destructive }], { i => .Answer(i ?? 9u64) })
+                return
+            }
             // Cancel is given second, and still goes on the left.
             let actions: [sui.Action; 2] = [sui.Action { words: first, role: .Destructive }, sui.Action { words: "Keep", role: .Cancel }]
             sui.alert(mut v, e, "ask", true, "Sure?", "", actions, { i => .Answer(i) })
@@ -124,6 +131,13 @@ test "an alert's two buttons sit side by side with Cancel on the left, and are s
     assert q.wait_for(mut long, "Keep")
     let (above, below) = (q.rect("Discard the whole workout"), q.rect("Keep"))
     assert below.y > above.y + above.h * 0.5
+}
+
+test "the Cancel a confirmation dialog adds is in the app's words" {
+    let p = testing.phone<Ask>()
+    let q = Question { system: p.system, added: true }
+    assert p.wait_for(mut q, "Delete")
+    assert p.sees("Abbrechen") && !p.sees("Cancel")
 }
 
 pub enum Tool { Tapped(u64), Closed(sui.SheetTap) }
@@ -158,20 +172,11 @@ test "buttons of your own share a capsule at the far end of a sheet's bar, befor
     assert more.x + more.w < done.x
 }
 
-priv struct Grouped { system: sui.System = sui.System {}, look: u64 = 0 }
-
-priv fn grouped_look(look: u64) -> sui.Theme {
-    let theme = sui.Theme {}
-    if look == 1 {
-        theme.forms.icons_bare = false
-        theme.shape.bar = 14.0
-    }
-    theme
-}
+priv struct Grouped { system: sui.System = sui.System {} }
 
 impl ui.App<Tool> for Grouped {
     fn draw(s: Self, mut v: ui.View<Tool>) {
-        let e = s.system.env(grouped_look(s.look))
+        let e = s.system.env(sui.Theme {})
         v.col("page", ui.Box.fill()) { mut v =>
             sui.bar_group(mut v, e, "tools", 2) { mut v, move e =>
                 sui.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Tapped(0))
@@ -183,18 +188,12 @@ impl ui.App<Tool> for Grouped {
     fn system_event(mut s: Self, mut w: ui.Scene<Tool>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
 }
 
-test "a group of icon buttons has nothing behind it, or a capsule with the theme's corners" {
-    // Vein as it is, then with a capsule of tighter corners.
-    for look in [0u64, 1u64] {
-        let p = testing.phone<Tool>()
-        let app = Grouped { system: p.system, look }
-        p.show(mut app)
-        let want = grouped_look(look).shape.bar
-        let found: u64 = 0
-        for st in p.w.slab.shown.style { if st.radius > 0.0 { assert p.equals(st.radius, want, "look $look"); found += 1 } }
-        assert p.equals(found, look, "look $look")
-        assert p.rect("More").x > p.rect("Share").x
-    }
+test "a group of icon buttons has nothing behind it" {
+    let p = testing.phone<Tool>()
+    let app = Grouped { system: p.system }
+    p.show(mut app)
+    for st in p.w.slab.shown.style { assert !(st.radius > 0.0) }
+    assert p.rect("More").x > p.rect("Share").x
 }
 
 pub enum Held { Sheet(sui.SheetTap), Agree }

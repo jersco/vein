@@ -18,6 +18,10 @@ priv struct App {
     listing: bool = false
     tabbed: bool = false
     small: bool = false
+    /// The theme has a tint of its own.
+    violet: bool = false
+    /// The theme sets a size of its own for a mouse.
+    fine: bool = false
 }
 
 priv fn App.small_page(s: App, mut v: ui.View<Msg>) {
@@ -38,7 +42,11 @@ priv fn App.tabs_page(s: App, mut v: ui.View<Msg>) {
 }
 
 priv fn App.page(s: App, mut v: ui.View<Msg>) {
-    let e = s.system.env(sui.Theme { size: sui.Sizes { button_large: 70.0 } })
+    let theme = sui.Theme { size: sui.Sizes { button_large: 70.0 } }
+    if s.violet { theme.colors.tint = sui.same(0x8b5cf6u32) }
+    // As high as a finger's button, set on purpose.
+    if s.fine { theme.mouse.size.button_large = 48.0 }
+    let e = s.system.env(theme)
     if s.small { s.small_page(mut v); return }
     if s.tabbed { s.tabs_page(mut v); return }
     if s.listing { sui.form(mut v, e, "rows") { mut v => sheet_of_rows(mut v, e, ["Flour", "Eggs"]) }; return }
@@ -86,6 +94,59 @@ test "a theme changes one kind of component, and one place" {
     let here = p.rect("Here only")
     assert p.equals(go.h.to_u64(), 70u64, "every button")
     assert p.equals(here.h.to_u64(), 90u64, "this button")
+}
+
+test "a mouse gets its own sizes, and what is set for a finger does not reach them" {
+    // The page's theme makes a finger's large button 70 high. A mouse's is 32 unless the theme says otherwise, and
+    // what one place sets is so on both.
+    for (mouse, fine, high) in [(false, false, 70u64), (true, false, 32u64), (true, true, 48u64), (false, true, 70u64)] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, fine }
+        if mouse { p.mouse() }
+        p.show(mut app)
+        assert p.equals(p.rect("Go").h.to_u64(), high, "mouse ${mouse}, its own size ${fine}")
+        assert p.equals(p.rect("Here only").h.to_u64(), 90u64, "this button")
+    }
+}
+
+test "a mouse's theme is Rune's sizes throughout, and can be held to either" {
+    let fine = sui.Theme {}.fit(true)
+    assert fine.size.switch_w == 24.0 && fine.size.switch_h == 16.0 && fine.size.button == 28.0 && fine.size.touch == 0.0
+    assert fine.text.body == 13.0 && fine.text.caption2 == 11.0 && fine.space.row == fine.mouse.row
+    let coarse = sui.Theme {}.fit(false)
+    assert coarse.size.button == 40.0 && coarse.size.touch == 44.0 && coarse.text.body == 16.0
+    let held = sui.Theme {}
+    held.forms.density = .Touch
+    assert held.fit(true).size.button == 40.0
+    held.forms.density = .Mouse
+    assert held.fit(false).size.button == 28.0
+}
+
+test "a word the theme holds keeps whole letters" {
+    assert sui.word("Abbrechen").text() == "Abbrechen"
+    // 33 bytes, of which 32 would cut the last letter in half.
+    assert sui.word("aаааааааааааааааа").text() == "aааааааааааааааа"
+}
+
+test "a tint of your own reaches the switch that is on and the focus ring" {
+    for violet in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, on: true, violet }
+        p.show(mut app)
+        p.wait(mut app, 1.0)
+        let tint = ui.Color.from_rgb(if violet { 0x8b5cf6u32 } else { 0x3b5cf6u32 }, 1.0)
+        let ring = ui.Color.from_rgb(if violet { 0x8b5cf6u32 } else { 0x7698fdu32 }, 1.0)
+        let d = p.w.slab.v.decl
+        let filled = false
+        let ringed = false
+        for i in 0..d.len() {
+            let slot = d.style[i].to_u64()
+            if slot >= d.styles.len() { continue }
+            if d.styles[slot].bg == .Some(tint) { filled = true }
+            if d.styles[slot].focus_ink == .Some(ring) { ringed = true }
+        }
+        assert filled && ringed
+    }
 }
 
 test "disabled and loading come from the Env" {

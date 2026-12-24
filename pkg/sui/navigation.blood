@@ -78,14 +78,7 @@ pub fn navigation_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar
             let under = v.scope_id().child("cover")
             let over = if e.dissolves() { e.on_glass(mut v, under) } else { e }
             on = if e.dissolves() { over.along() } else { e }
-            if !e.theme.glass.on && e.theme.colors.bar_scrolled is .Some(deeper) {
-                // A solid bar, which takes on another color once something is under it.
-                let bg = v.style(ui.Style { bg: .Some(mix(e.of(e.theme.colors.background), e.of(deeper), ui.clamp01(shade))), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
-                v.col("cover", ui.Box { h: .Fixed(top + if bar.back { bar_h } else { 14.0 + (bar_h - 14.0) * small }) }) { mut v =>
-                    v.rect("solid", ui.Box { h: .Fill, style: bg })
-                }
-                v.decorative()
-            } else if e.dissolves() || !e.theme.glass.on {
+            if e.dissolves() || !e.theme.glass.on {
                 // The page fades out as it scrolls under the clock and the bar.
                 let fade = v.style(over.edge(true))
                 let solid = if e.dissolves() { 0.0 } else { top }
@@ -115,10 +108,9 @@ pub fn navigation_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar
                 let st = v.style(ui.Style { opacity: ui.clamp01(small), transition: .Snap, font: e.heading_at(e.theme.text.headline, e.theme.text.bar_title, .Center), color: .Some(on.color(.Primary)) })
                 // Under a small title the subtitle stays in the bar.
                 let under = !bar.large && bar.subtitle != ""
-                // At the start of the bar in some looks, after the back button and what else is there.
-                let leads = e.theme.forms.title is .Leading
-                let after: f32 = if leads && bar.back { e.theme.size.icon_button + 8.0 } else { 0.0 }
-                v.col("middle", ui.Box { h: .Fixed(44.0), align: if leads { .Start } else { .Center }, justify: .Center, pad: ui.Insets { left: after, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                // At the start of the bar, after the back button.
+                let after: f32 = if bar.back { e.theme.size.icon_button + 8.0 } else { 0.0 }
+                v.col("middle", ui.Box { h: .Fixed(44.0), align: .Start, justify: .Center, pad: ui.Insets { left: after, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                     v.text("title", bar.title, st)
                     if under {
                         let st = v.style(ui.Style { font: e.type_at(e.theme.text.caption, ui.FACE_REGULAR, .Center), color: .Some(on.color(.Secondary)) })
@@ -135,7 +127,7 @@ pub fn navigation_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar
                     let msg = send(tap)
                     if tap is .Refresh { if pulled { v.answer(move msg) }; continue }
                     if tap is .Back {
-                        if bar.back { icon_button(mut v, on, "back", "Back", if on.theme.forms.back_arrow { "arrow.left" } else { "chevron.backward" }, move msg) }
+                        if bar.back { icon_button(mut v, on, "back", "Back", "chevron.backward", move msg) }
                         leading(mut v, move on)
                         spacer(mut v)
                         continue
@@ -201,13 +193,11 @@ pub fn navigation_link<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: s
     tap_cell(mut v, row, key, if detail == "" { words.clone() } else { "${words}, ${detail}" }, lead_of(symbol), .Button, move msg) { mut v =>
         label_body(mut v, e, words, symbol)
         spacer(mut v)
-        if detail != "" { span(mut v, e, "detail", detail, .Body, .Secondary) }
-        if e.theme.forms.chevrons {
-            v.row("arrow", ui.Box { w: .Fixed(e.pt(16.0)), align: .Center }) { mut v =>
-                // Its own margin lies past the edge of the text.
-                v.shift(e.pt(2.2), 0.0)
-                v.system_symbol("icon", "chevron.forward", e.pt(16.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Tertiary) })
-            }
+        if detail != "" { span(mut v, e, "detail", detail, .Headline, .Primary) }
+        v.row("arrow", ui.Box { w: .Fixed(e.pt(16.0)), align: .Center }) { mut v =>
+            // Its own margin lies past the edge of the text.
+            v.shift(e.pt(2.2), 0.0)
+            v.system_symbol("icon", "chevron.forward", e.pt(16.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Tertiary) })
         }
     }
 }
@@ -296,7 +286,8 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, around: Env, tabs: [Tab], chosen: u64,
     let count = std.num.max<f32>(tabs.len().to_f32(), 1.0)
     let w: f32 = if edge { v.width() / count } else { std.num.min<f32>((v.width() - 57.8) / count, around.theme.size.tab_w) }
     let under_home = if edge { around.look.safe.bottom } else { 0.0 }
-    let (side, grow): (f32, f32) = if edge { (0.0, 0.0) } else { (8.4, 4.0) }
+    // On the edge the plate under the chosen tab stands off its neighbours, no wider than a floating tab.
+    let (side, grow): (f32, f32) = if edge { (0.0, (std.num.min<f32>(w - 12.0, around.theme.size.tab_w) - w) * 0.5) } else { (8.4, 4.0) }
     let inset: f32 = 4.4
     let across = if edge { v.width() } else { w * tabs.len().to_f32() + 16.8 }
     let high = around.theme.size.tab_h + under_home
@@ -307,41 +298,48 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, around: Env, tabs: [Tab], chosen: u64,
     // It asks how bright it is behind it, to shade the chosen tab like the glass around it.
     let seen = if e.theme.glass.on { v.behind_glass(id) } else { ui.Behind {} }
     let c = e.theme.colors
-    let (under, tint) = if e.theme.glass.on { e.chosen_on(seen.light ?? if e.look.dark { 0.0 } else { 1.0 }) } else { (e.picked(c.tab_plate, e.picked(c.chosen, e.of(c.panel_fill))), e.picked(if e.theme.forms.tab_tinted { .None } else { c.on_chosen }, e.color(.Tint))) }
-    let pill = e.theme.size.tab_pill_w > 0.0
+    let (under, tint) = if e.theme.glass.on { e.chosen_on(seen.light ?? if e.look.dark { 0.0 } else { 1.0 }) } else { (e.picked(c.chosen, e.of(c.panel_fill)), e.color(.Tint)) }
     // The whole bar rises to a finger, and lights up.
     let glow = v.slide("glow", 0.0)
     let rise = if e.theme.glass.on { glow.x } else { 0.0 }
     let base = ui.Style { overlay: true, blocks_input: true, ..e.lit(Env { slot: seen.slot, ..e }.pane(if edge { .Edge } else { .Bar }, r, 0.0), ui.clamp01(rise) * (if e.look.dark { 0.05 } else { GLOW })) }
-    // A bar of its own color lies flat on the edge, and floats with its shadow off it.
-    if !e.theme.glass.on && c.tab_bar is .Some(own) { base = ui.Style { bg: .Some(e.of(own)), shadow_alpha: if edge { 0.0 } else { base.shadow_alpha }, ..base } }
+    // A bar of its own color lies flat on the edge, with a line along its top only, and floats with its shadow off it.
+    let flat = edge && !e.theme.glass.on
+    if !e.theme.glass.on && c.tab_bar is .Some(own) { base = ui.Style { bg: .Some(e.of(own)), ..base } }
+    if flat { base = ui.Style { shadow_alpha: 0.0, border_w: 0.0, border: .None, ..base } }
     let painter = e.theme.parts.tab_bar
     let bar = v.style(base)
     let own = e.theme.parts.tab_highlight
     v.stack("bar", ui.Box { w: .Fixed(across), h: .Fixed(high), pad: ui.Insets { left: side, top: inset, right: side, bottom: inset + under_home }, style: bar }) { mut v =>
         v.painted(e.told(painter, .TabBar, base, Doing { lift: ui.clamp01(rise) }))
+        if flat && painter == 0u32 {
+            let line = v.style(ui.Style { bg: .Some(e.of(c.line)), pad: ui.Insets.zero() })
+            v.col("top", ui.Box { h: .Fill }) { mut v =>
+                v.shift(0.0, 0.0 - inset)
+                v.rect("line", ui.Box { h: .Fixed(e.theme.shape.line), style: line })
+            }
+            v.decorative()
+        }
         v.stack("places", ui.Box { h: .Fill }) { mut v =>
-            let inner = inside(r, inset)
+            let inner = if edge { e.theme.shape.control } else { inside(r, inset) }
             let pressed = false
             for i in 0..tabs.len() { if e.held == v.scope_id().child("tabs").index(i).child("action") { pressed = true } }
             // The plate lifts off as a clear lens while it moves or a finger is on the bar.
             let p = plate(mut v, e, tabs.len(), chosen, pressed)
             if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
-            let raised = if !e.theme.glass.on && c.tab_plate is .Some(_) { e.theme.shadows.plate } else { Shadow {} }
-            let rest = ui.Style { bg: .Some(under), shadow_blur: raised.blur, shadow_dy: raised.dy, shadow_alpha: raised.alpha, pad: ui.Insets.zero() }
-            if !pill { draw_plate(mut v, e, p, w, inner_h, grow, SWOLLEN, inner, rest, false, own, .TabHighlight) }
+            let rest = ui.Style { bg: .Some(under), pad: ui.Insets.zero() }
+            draw_plate(mut v, e, p, w, inner_h, grow, SWOLLEN, inner, rest, false, own, .TabHighlight)
             v.slide_to(glow, if p.down { 1.0 } else { 0.0 }, e.theme.motion.settle)
             v.row("tabs", ui.Box { h: .Fill }) { mut v =>
                 for i in 0..tabs.len() {
                     let near = v.spring("lit.${i}", if i == p.lit { 1.0 } else { 0.0 }, e.theme.motion.snap)
                     // While there is a lens, only what is under it has the tint.
                     let resting = e.picked(c.tab_rest, e.color(.Primary))
-                    let ink = mix(if pill || c.tab_rest is .Some(_) { resting } else { e.color(.Primary) }, tint, near * (if own == 0u32 { ui.clamp01(1.0 - p.lift) } else { 1.0 }))
+                    let ink = mix(if c.tab_rest is .Some(_) { resting } else { e.color(.Primary) }, tint, near * (if own == 0u32 { ui.clamp01(1.0 - p.lift) } else { 1.0 }))
                     let said = if i == p.lit { e.picked(c.tab_chosen, ink) } else { e.picked(c.tab_rest, ink) }
                     v.stack_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
                         v.button_box("action", tabs[i].words, .Fill, .Fill, v.style(unseen()), send(i))
                         v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                        if pill { tab_pill(mut v, e, v.scope_id().child("action"), tabs[i].quiet, under, ui.clamp01(near), i == p.lit, w) }
                         v.stack("over", ui.Box { h: .Fill }) { mut v => tab_face(mut v, e, tabs[i], ink, i == p.lit, said) }
                         if tabs[i].badge != "" {
                             v.row("count", ui.Box { pad: ui.Insets { left: w * 0.5 + 4.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v => badge(mut v, e, "badge", tabs[i].badge) }
@@ -367,7 +365,7 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, around: Env, tabs: [Tab], chosen: u64,
                 }
                 v.decorative()
             }
-            if !pill { draw_plate(mut v, e, p, w, inner_h, grow, SWOLLEN, inner, rest, true, own, .TabHighlight) }
+            draw_plate(mut v, e, p, w, inner_h, grow, SWOLLEN, inner, rest, true, own, .TabHighlight)
         }
         v.zoom(1.0 + (if edge { 0.0 } else { 0.04 }) * rise)
     }
@@ -387,10 +385,10 @@ priv fn filled_symbol(symbol: str) -> str {
 priv fn tab_face<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab, ink: ui.Color, lit: bool, said: ui.Color) {
     let s = e.theme.size
     v.decorative()
-    v.row("top", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: if tab.quiet { 8.6 } else { 1.2 }, right: 0.0, bottom: 0.0 } }) { mut v => v.system_symbol("icon", if lit && e.theme.shape.tab_fill { filled_symbol(tab.symbol) } else { tab.symbol }, s.tab_icon + 14.0, s.tab_icon, ui.FACE_MEDIUM, .Color { color: ink }) }
+    v.row("top", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: if tab.quiet { 8.6 } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v => v.system_symbol("icon", if lit && e.theme.shape.tab_fill { filled_symbol(tab.symbol) } else { tab.symbol }, s.tab_icon + 14.0, s.tab_icon, ui.FACE_MEDIUM, .Color { color: ink }) }
     if tab.quiet { return }
     let words = v.style(ui.Style { font: e.control_font(s.tab_text, if lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(said) })
-    v.col("name", ui.Box { pad: ui.Insets { left: 0.0, top: 34.6, right: 0.0, bottom: 0.0 } }) { mut v => v.text_box("label", tab.words, .Fill, .Fixed(13.0), words) }
+    v.col("name", ui.Box { pad: ui.Insets { left: 0.0, top: s.tab_icon + 10.6, right: 0.0, bottom: 0.0 } }) { mut v => v.text_box("label", tab.words, .Fill, .Fixed(13.0), words) }
 }
 
 /// The screens pushed on a `navigation_stack`, newest last. `T` is whatever tells your screens apart. A popped one
@@ -480,31 +478,4 @@ priv fn pushed<Msg>(v: ui.View<Msg>) -> f32 {
         for at in v.springs.slides { if at.id == id { return v.slide_now(ui.Slide { id, x: 0.0, v: 0.0, to: 0.0, held: false }).x } }
     }
     0.0
-}
-
-/// The pill behind the icon of the chosen tab, which opens from its middle, and the ripple a finger raises in its place.
-priv fn tab_pill<Msg>(mut v: ui.View<Msg>, e: Env, id: ui.Id, quiet: bool, color: ui.Color, chosen: f32, lit: bool, w: f32) {
-    let (pw, ph) = (std.num.min<f32>(e.theme.size.tab_pill_w, w - 4.0), e.theme.size.tab_pill_h)
-    // Around the icon, which `tab_face` puts at 1.2 from the top of its place, or 8.6 without words.
-    let top = (if quiet { 8.6 } else { 1.2 }) + (e.theme.size.tab_icon + 14.0 - ph) * 0.5
-    let grown = if chosen > 0.01 { pw * (0.4 + 0.6 * chosen) } else { 0.0 }
-    let clip = v.style(ui.Style { bg: .Some(color.with_alpha(color.a * chosen)), corners: .Capsule, radius: ph * 0.5, clip_children: true, transition: .Snap, pad: ui.Insets.zero() })
-    v.col("pill", ui.Box { h: .Fill }) { mut v =>
-        v.decorative()
-        if grown > 0.0 {
-            v.shift((w - grown) * 0.5, top)
-            v.rect("back", ui.Box { w: .Fixed(grown), h: .Fixed(ph), style: clip })
-        }
-    }
-    if e.theme.state.ripple > 0.0 {
-        let ring = v.style(ui.Style { corners: .Capsule, radius: ph * 0.5, clip_children: true, pad: ui.Insets.zero() })
-        v.col("touched", ui.Box { h: .Fill }) { mut v =>
-            v.decorative()
-            v.shift((w - pw) * 0.5, top)
-            v.stack("ring", ui.Box { w: .Fixed(pw), h: .Fixed(ph), style: ring }) { mut v =>
-                let at = Env { touch_x: e.touch_x - (w - pw) * 0.5, touch_y: e.touch_y - top, ..e }
-                at.ripple(mut v, id, e.color(.Primary), ui.Size { w: pw, h: ph })
-            }
-        }
-    }
 }

@@ -14,6 +14,8 @@ pub struct ChartSpec {
     pub points: bool = false
     /// The bottom and top of a line chart's scale, in place of the values' own.
     pub range: Option<(f32, f32)> = .None
+    /// A dashed line across the chart, such as a day's target. The scale takes it in.
+    pub goal: Option<f32> = .None
 }
 
 /// The lowest and highest line of a chart, on round numbers, and the step between lines.
@@ -30,6 +32,16 @@ priv fn scale_of(values: [f32], loose: bool) -> (f32, f32, f32) {
     let step = unit * 5.0
     for k in [2.0f32, 1.0, 0.5, 0.25] { if span / (unit * k) <= 4.5 { step = unit * k } }
     (std.f32.floor(low / step) * step, std.f32.ceil(high / step) * step, step)
+}
+
+/// The scale of a chart of `values`: bars stand on 0, and a goal is always on it.
+fn ChartSpec.scale(spec: ChartSpec, values: [f32], bars: bool) -> (f32, f32, f32) {
+    if spec.range is .Some(r) && !bars { return scale_of([r.0, r.1], true) }
+    let loose = spec.loose && !bars
+    let .Some(goal) = spec.goal else { return scale_of(values, loose) }
+    let all: Vec<f32> = [x for x in values]
+    all.push(goal)
+    scale_of(all, loose)
 }
 
 priv fn number(x: f32) -> str {
@@ -110,7 +122,7 @@ pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32]) -> Option<u64> {
 /// `values` holds the lines one after the other, `count` values each, and `names` what they are called.
 @inline
 priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], names: [str], inks: [Ink], count: u64, labels: [str], spec: ChartSpec, bars: bool, places: [f32], below: [(f32, str)], body: |mut ui.canvas.Ctx, [f32], ui.Size, f32, f32, Option<f32>| -> ()) {
-    let (least, most, step) = if spec.range is .Some(r) && !bars { scale_of([r.0, r.1], true) } else { scale_of(values, spec.loose && !bars) }
+    let (least, most, step) = spec.scale(values, bars)
     let (rows, _lined) = row_place(v)
     let side = if rows { e.theme.space.inset } else { 0.0 }
     let small = v.style(ui.Style { font: e.type_at(11.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Secondary)) })
@@ -140,6 +152,11 @@ priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f
                     y += step
                 }
                 body(mut g, shown, size, low, high, mark)
+                if spec.goal is .Some(goal) {
+                    let gy = size.h - (goal - low) / (high - low) * size.h
+                    let x: f32 = 0.0
+                    while x < size.w { g.line(ui.canvas.Pt.new(x, gy), ui.canvas.Pt.new(std.num.min<f32>(x + 4.0, size.w), gy), ui.canvas.StrokeStyle { width: 1.5, ink: e.color(.Secondary) }); x += 8.0 }
+                }
             }
             v.decorative()
             let y = least
@@ -191,7 +208,7 @@ priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f
             v.row("names", ui.Box { gap: 14.0, align: .Center }) { mut v =>
                 for k in 0..names.len() {
                     v.row_ix(k, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                        shape(mut v, "dot", .Fixed(9.0), .Fixed(9.0), e.color(inks[k]), .Circle, 0.0)
+                        shape(mut v, "dot", .Fixed(9.0), .Fixed(9.0), e.fill_ink(inks[k]), .Circle, 0.0)
                         span(mut v, e, "name", names[k], .Caption, .Secondary)
                     }
                 }
@@ -243,7 +260,7 @@ pub fn series_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, seri
 }
 
 priv fn lines<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], names: [str], inks: [Ink], count: u64, labels: [str], places: [f32], below: [(f32, str)], spec: ChartSpec) {
-    let colors = [e.color(ink) for ink in inks]
+    let colors = [e.fill_ink(ink) for ink in inks]
     let back = e.of(e.theme.colors.card)
     chart(mut v, e, key, words, values, names, inks, count, labels, spec, false, places, below) { mut g, shown, size, low, high, mark =>
         let cross: Option<f32> = if mark is .Some(x) { .Some(x) } else { .None }
@@ -340,7 +357,7 @@ pub fn track_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, track
         let grown = glide(mut v, "grown", 0.0, 1.0, e.theme.motion.grow)
         let back = e.of(e.theme.colors.card)
         // Mixed with what is behind, not see-through: see-through pieces would darken where they meet.
-        let colors = [if t.faint { ui.Color.mix_srgb(back, e.color(t.ink), 0.55) } else { e.color(t.ink) } for t in tracks]
+        let colors = [if t.faint { ui.Color.mix_srgb(back, e.fill_ink(t.ink), 0.55) } else { e.fill_ink(t.ink) } for t in tracks]
         let shade = e.of(e.theme.colors.groove)
         v.stack("plot", ui.Box { h: .Fixed(height) }) { mut v =>
             if today is .Some(i) && i < count {
@@ -433,7 +450,7 @@ priv fn hermite(a: f32, b: f32, sa: f32, sb: f32, t: f32) -> f32 {
 
 /// A bar for each of `values`, up to 120.
 pub fn bar_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], labels: [str], spec: ChartSpec) {
-    let ink = e.color(spec.ink)
+    let ink = e.fill_ink(spec.ink)
     chart(mut v, e, key, words, values, [""], [spec.ink], values.len(), labels, spec, true, [], []) { mut g, shown, size, low, high, mark =>
         let slot = size.w / std.num.max<f32>(values.len().to_f32(), 1.0)
         let zero = size.h + low / (high - low) * size.h
@@ -511,7 +528,7 @@ pub fn sparkline_at<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], a
     if spec.goal is .Some(goal) { low = std.num.min<f32>(low, goal); high = std.num.max<f32>(high, goal) }
     if spec.range is .Some(r) { low = r.0; high = r.1 }
     if !(high > low) { high = low + 1.0 }
-    let c = e.color(spec.ink)
+    let c = e.fill_ink(spec.ink)
     let faint = e.color(.Secondary)
     let ground = e.of(e.theme.colors.card)
     // Room for the dot and the line's own width at every edge.
@@ -660,7 +677,7 @@ pub fn ring_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, parts: [Part], mid
                 let mid = ui.canvas.Pt.new(size * 0.5, size * 0.5)
                 for i in 0..parts.len() {
                     let turn = shown[i] * ui.motion.TAU
-                    if turn > 0.03 { g.arc(mid, size * 0.39, a + 0.015, a + turn - 0.015, ui.canvas.StrokeStyle { width: size * 0.19, ink: e.color(parts[i].ink) }) }
+                    if turn > 0.03 { g.arc(mid, size * 0.39, a + 0.015, a + turn - 0.015, ui.canvas.StrokeStyle { width: size * 0.19, ink: e.fill_ink(parts[i].ink) }) }
                     a += turn
                 }
             }
@@ -671,7 +688,7 @@ pub fn ring_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, parts: [Part], mid
         v.col("names", ui.Box { gap: 6.0 }) { mut v =>
             for i in 0..parts.len() {
                 v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    shape(mut v, "dot", .Fixed(9.0), .Fixed(9.0), e.color(parts[i].ink), .Circle, 0.0)
+                    shape(mut v, "dot", .Fixed(9.0), .Fixed(9.0), e.fill_ink(parts[i].ink), .Circle, 0.0)
                     span(mut v, e, "name", parts[i].words, .Subheadline, .Primary)
                     spacer(mut v)
                     span(mut v, e, "part", if sum > 0.0 { "${(parts[i].value / sum * 100.0 + 0.5).to_u64()}%" } else { "–" }, .Subheadline, .Secondary)

@@ -13,7 +13,7 @@ Each layer knows only the ones above it in this list.
 | Engine | `pkg/ui` | layout, text, input, springs, painting, screen readers | know a component, or a color of ours |
 | Hosts | `pkg/ui/ios`, `mac`, `web`, `android` | open the screen, pass on touches and keys, show frames | decide how something looks or behaves |
 | Behavior | `pkg/sui/behavior` (*planned*) | what an overlay, a slider or a list **does**: states, keys, drags, what a screen reader is told | draw, or name a color, a size or a font |
-| Tokens | `pkg/sui/tokens` (*planned*; today `theme.blood`, `themes.blood`) | colors, type, corners, spacing, shadows, springs. One look, as data | hold a function that draws |
+| Tokens | `pkg/sui/tokens`; `theme.blood` puts them together | colors, type, corners, spacing, shadows, springs. One look, as data | hold a function that draws |
 | Components | `pkg/sui/{controls,containers,overlays,shell,charts}` (*planned*; today flat) | behavior and tokens put together: what an app uses | keep hidden state machines of their own |
 | Device | `pkg/modules` | camera, health, push, files … each with one small Blood API | draw |
 | Tools | `cli`, `pkg/testing` | build, reload, test, film, measure | ship in an app |

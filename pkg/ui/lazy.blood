@@ -27,11 +27,15 @@ struct Anchor { id: ui.Id, from: ui.Rect, of: ui.Id, now: ui.Rect, sought: bool 
 /// How far a scroll view still has to be moved for `View.autoscroll`, and when a draw last asked.
 struct Nudge { id: ui.Id, at: u64, by: f32 = 0.0 }
 
+/// A container `View.reveal` brings into view, and whether it has been.
+struct Reveal { id: ui.Id, align: ui.ScrollAlign, turn: u64, done: bool = false, scroll: Option<ui.Id> = .None }
+
 pub struct LazyBook {
     items: Vec<ui.engine.LazyList> = []
     rooms: Vec<ui.engine.Room> = []
     passed: Vec<ui.engine.Passed> = []
     nudges: Vec<ui.engine.Nudge> = []
+    reveals: Vec<ui.engine.Reveal> = []
     anchors: Vec<ui.engine.Anchor> = []
     lists: Vec<ui.engine.ListState> = []
     /// What lists still have to tell the app, and the one a draw is telling it now.
@@ -103,6 +107,43 @@ fn nudge<Msg>(mut w: ui.Scene<Msg>) -> bool {
         let tall = ui.engine.scroll_viewport_h(w.slab.v.decl, o, w.slab.laid.target[o])
         let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, o, w.slab.laid.target) - tall)
         if w.eph.scroll_by(id, by, limit, w.now_ns) { moved = true }
+    }
+    if moved { w.scroll_moved = true }
+    moved
+}
+
+/// Scrolls what `View.reveal` asked for, once each. Once its scroll view is gone, as when a sheet closes, it is
+/// brought into view again the next time. True when something moved.
+fn reveal<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let moved = false
+    for k in 0..w.slab.v.lazies.reveals.len() {
+        let ask = w.slab.v.lazies.reveals[k]
+        if ask.done {
+            if ask.scroll is .Some(id) && w.slab.v.decl.find(id) is .None { w.slab.v.lazies.reveals[k].done = false }
+            continue
+        }
+        let .Some(node) = w.slab.v.decl.find(ask.id) else { continue }
+        // The scroll view around it, innermost last.
+        let owner: Option<(ui.Id, u64)> = .None
+        for h in w.slab.out.hits { if h.kind is .Scroll && h.node < node && node < w.slab.v.decl.end[h.node.to_u64()] { owner = .Some((h.id, h.node.to_u64())) } }
+        let .Some((scroll, o)) = owner else { continue }
+        let view = w.slab.laid.target[o]
+        let tall = ui.engine.scroll_viewport_h(w.slab.v.decl, o, view)
+        if !(tall > 0.0) { continue }
+        let it = w.slab.laid.target[node.to_u64()]
+        let top = it.y - view.y
+        let at = w.eph.scroll_of(scroll)
+        let to = match ask.align {
+            .Start => top
+            .Center => top + (it.h - tall) * 0.5
+            .End => top + it.h - tall
+            .Nearest => if top < at || it.h > tall { top } else if top + it.h > at + tall { top + it.h - tall } else { at }
+        }
+        let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, o, w.slab.laid.target) - tall)
+        let kept = std.num.max<f32>(0.0, std.num.min<f32>(to, limit))
+        if kept != at && w.eph.scroll_by(scroll, kept - at, limit, w.now_ns) { moved = true }
+        w.slab.v.lazies.reveals[k].done = true
+        w.slab.v.lazies.reveals[k].scroll = .Some(scroll)
     }
     if moved { w.scroll_moved = true }
     moved
@@ -212,7 +253,8 @@ namespace ui
 /// when it is true, step once more. `ui.ios` does.
 pub fn Scene.settle_lazy<Msg>(mut w: ui.Scene<Msg>) -> bool {
     let nudged = w.slab.v.lazies.nudges.len() > 0 && ui.engine.nudge(mut w)
-    let looked = ui.engine.look(mut w) || nudged
+    let revealed = w.slab.v.lazies.reveals.len() > 0 && ui.engine.reveal(mut w)
+    let looked = ui.engine.look(mut w) || nudged || revealed
     let rows = w.slab.v.lazies.items.len() > 0 && ui.engine.settle(mut w)
     let lists = w.slab.v.lazies.lists.len() > 0 && ui.engine.settle_lists(mut w)
     if !looked && !rows && !lists { return false }
@@ -303,6 +345,22 @@ priv fn offset_of<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> f32 {
     if v.lazies.passed.len() >= 32 { v.lazies.passed.retain { p => p.draw + 1024 > draw } }
     v.lazies.passed.push(ui.engine.Passed { id, y: 0.0, past: false, draw, follow: true })
     0.0
+}
+
+/// Scrolls the scroll view the open container is inside so that the container can be seen: in its middle, or at
+/// `align`. Call it first in a row's body, as when a sheet opens on a long list at the chosen row. It moves the page
+/// once, when the container is first drawn with this call, and leaves a finger free after that; it does so again when
+/// the scroll view comes back after being gone, or when `turn` changes. Only the nearest scroll view moves.
+pub fn View.reveal<Msg>(mut v: ui.View<Msg>, turn: u64 = 0, align: ui.ScrollAlign = ui.ScrollAlign.Center) {
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let id = v.scope_id()
+    for r in mut v.lazies.reveals {
+        if r.id != id { continue }
+        if r.turn != turn { r.turn = turn; r.align = align; r.done = false }
+        return
+    }
+    v.lazies.reveals.push(ui.engine.Reveal { id, align, turn })
 }
 
 /// Moves the scroll view the open container is inside by `speed` points a second, down when positive, for as long as

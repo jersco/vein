@@ -291,12 +291,11 @@ priv fn confirm_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, m
 
 priv fn bar_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, face: u8, move msg: Msg) {
     let off = e.is_disabled()
-    let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child(key)) }
     let (h, size) = (e.reach(e.theme.size.icon_button), e.theme.text.body)
-    let base = e.ringed(floating(e, p, e.theme.glass.swell, e.theme.shape.bar, centered(16.0, h, size * e.theme.text.scale), e.type_at(size, face, .Center)))
+    let base = e.ringed(unbacked(e, e.theme.shape.bar, centered(16.0, h, size * e.theme.text.scale), e.type_at(size, face, .Center)))
     // One that can't be used keeps its glass and greys its words, as a toolbar's does.
     // Faint ink of the text's own color, whatever a theme's tertiary is for its words.
-    let ink = e.color(if e.theme.forms.icons_bare { .Tint } else { .Primary })
+    let ink = e.color(.Tint)
     let look = ui.Style { color: .Some(if off { e.color(.Primary).with_alpha(0.33) } else { ink }), ..base }
     if off { unavailable(mut v, key, words, look, h) } else { v.button_box(key, words, .Hug, .Fixed(h), v.style(look), move msg) }
 }
@@ -331,27 +330,6 @@ priv fn prominent_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str,
 pub struct Action { pub words: str, pub role: Role = .Normal, pub symbol: str = "", pub divider: bool = false, pub header: str = "", pub tick: Option<bool> = .None }
 
 priv fn action_ink(role: Role) -> Ink { if role is .Destructive { .Red } else { .Primary } }
-
-/// `open: false` leaves a picture of the button, for a panel that is leaving.
-priv fn choice_button<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, open: bool, a: Action, move msg: Msg) {
-    v.col_ix(ix, ui.Box {}) { mut v =>
-        let p = e.touch(mut v, v.scope_id().child("choice"), false)
-        let bg = ui.Color.over_srgb(e.of(e.theme.colors.panel_fill), e.color(.Primary), e.theme.state.press_tint * p)
-        let (h, size) = (e.pt(e.theme.size.action_h), e.pt(e.theme.text.body))
-        let st = v.style(e.ringed(e.outlined(ui.Style {
-            font: e.type_at(size, ui.FACE_MEDIUM, .Center), color: .Some(e.color(action_ink(a.role))), pad: centered(12.0, h, size * e.theme.text.scale)
-            bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg)
-        }, e.theme.shape.control)))
-        if open { v.button_box("choice", a.words, .Fill, .Fixed(h), st, move msg) }
-        else {
-            // On its way out it looks the same and does nothing.
-            let _ = move msg
-            let back = v.style(e.outlined(ui.Style { bg: .Some(bg), pad: ui.Insets.zero() }, e.theme.shape.control))
-            v.stack("gone", ui.Box { h: .Fixed(h), style: back }) { mut v => v.text_box("words", a.words, .Fill, .Fixed(h), st) }
-        }
-        v.zoom(1.0 - e.theme.state.choice_shrink * p)
-    }
-}
 
 /// `p` is how much of the panel there is. `tail` is where it has a point, as in `ui.GlassRim`.
 priv fn panel_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32, tail: f32) -> ui.StyleId { round_style(mut v, e, pad, p, tail, e.theme.shape.panel) }
@@ -402,14 +380,13 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
     v.col(key, ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom }, style: layer }) { mut v =>
         if open { for i in 0..actions.len() { if actions[i].role is .Cancel { v.key(.Escape, ui.Mods {}, send(i)) } } }
         v.row("middle", ui.Box { justify: .Center }) { mut v =>
-            let text = !(e.theme.forms.ask is .Buttons)
-            let st = panel_style(mut v, e, if text { ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 } } else { ui.Insets { left: 16.0, top: 22.0, right: 16.0, bottom: 16.0 } }, p, 0.0)
+            let st = panel_style(mut v, e, ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 }, p, 0.0)
             v.col("panel", ui.Box { w: .Fixed(e.theme.size.alert_w), gap: 20.0, style: st }) { mut v =>
                 // It settles onto the screen, and fades away in its place.
-                if open { v.zoom(if text { 0.9 + 0.1 * p } else { 1.22 - 0.22 * p }) }
+                if open { v.zoom(0.9 + 0.1 * p) }
                 v.describe_dialog()
                 painted_panel(mut v, e, p)
-                v.col("words", ui.Box { gap: if text { 16.0 } else { 7.0 }, pad: ui.Insets.xy(if text { 0.0 } else { 14.0 }, 0.0) }) { mut v =>
+                v.col("words", ui.Box { gap: 16.0 }) { mut v =>
                     let heading = e.asking_font()
                     v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: heading, color: .Some(e.color(.Primary)) }))
                     if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(if e.theme.glass.on { e.of(e.theme.colors.panel_words) } else { e.color(.Secondary) }) })) }
@@ -417,43 +394,16 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
                 // On its way out the line is gone: nothing is left to write in.
                 if open && line is .Some(_) {
                     let value: str = line.clone() ?? ""
-                    if e.theme.glass.on && e.theme.parts.field == 0u32 { glass_line(mut v, e, "field", o, value) { move x => write(move x) } }
-                    else { field(mut v, e, "field", o, value) { move x => write(move x) } }
+                    field(mut v, e, "field", o, value) { move x => write(move x) }
                     // The keyboard comes up with the question.
                     v.takes_focus()
                 }
-                let room = (e.theme.size.alert_w - 40.0) * 0.5 - 24.0
-                let face = e.type_at(e.pt(e.theme.text.body), ui.FACE_MEDIUM, .Center)
-                if text {
-                    let sends: Vec<Msg> = []
-                    for i in 0..actions.len() { sends.push(send(i)) }
-                    answers(mut v, e, open, actions, sends)
-                }
-                else if actions.len() == 2 && v.measure_text(actions[0].words, face) <= room && v.measure_text(actions[1].words, face) <= room {
-                    let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
-                    // The one that cancels is on the left, however they were given.
-                    let left: u64 = if actions[1].role is .Cancel { 1 } else { 0 }
-                    let order: [u64; 2] = [left, 1 - left]
-                    v.grid("actions", ui.Box { gap: 8.0 }, cols) { mut v => for i in order { choice_button(mut v, e, i, open, actions[i], send(i)) } }
-                } else {
-                    v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
-                        for last in [false, true] { for i in 0..actions.len() { if (actions[i].role is .Cancel) == last { choice_button(mut v, e, i, open, actions[i], send(i)) } } }
-                    }
-                }
+                let sends: Vec<Msg> = []
+                for i in 0..actions.len() { sends.push(send(i)) }
+                answers(mut v, e, open, actions, sends)
             }
         }
     }
-}
-
-/// The line of an alert on glass: a grey capsule as tall as its buttons, as iOS draws it.
-priv fn glass_line<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg) {
-    let h = e.pt(if o.height > 0.0 { o.height } else { e.theme.size.action_h })
-    let points = if o.size > 0.0 { o.size } else { e.theme.text.body }
-    let font = e.type_at(e.pt(points), o.weight, .Left)
-    let color = e.color(if value == "" { .Tertiary } else { .Primary })
-    let st = v.style(ui.Style { font, color: .Some(color), caret_ink: .Some(e.color(.Tint)), bg: .Some(e.of(e.theme.colors.panel_fill)), corners: .Capsule, radius: h * 0.5, pad: centered(16.0, h, e.pt(points) * e.theme.text.scale) })
-    v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(h), style: st, keyboard: o.keyboard }) { move x => send(move x) }
-    v.name_field(o.name)
 }
 
 priv fn between(x: f32, low: f32, high: f32) -> f32 { std.num.max<f32>(low, std.num.min<f32>(x, high)) }
@@ -528,42 +478,13 @@ priv fn covering(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32
     (between(x, 12.0, screen.w - w - 12.0), if fits { std.num.max<f32>(line - 10.0, e.look.safe.top + 4.0) } else { std.num.max<f32>(line + 16.0 - h, e.look.safe.top + 4.0) })
 }
 
-/// Choices in a panel next to `from`, which is usually the `System.pressed` you saved when it opened.
+/// Choices in a dialog in the middle of the screen. `from` is usually the `System.pressed` you saved when it opened, and
 /// `.None` hides it. `send` gets the index, or `.None` for a tap outside.
 pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, title: str, actions: [Action], send: |Option<u64>| -> Msg) {
     let e = around.tuned(.Dialog)
-    if !(e.theme.forms.ask is .Buttons) {
-        let sends: Vec<Msg> = []
-        for i in 0..actions.len() { sends.push(send(.Some(i))) }
-        asked(mut v, e, key, from is .Some(_), title, actions, sends, send(.None))
-        return
-    }
-    let near = kept(mut v, key, from)
-    let open = from is .Some(_)
-    let p = presence(mut v, key, open, e.theme.motion.point)
-    if !open && !(p > 0.01) { return }
-    let screen = ui.Size { w: v.width(), h: v.height() }
-    let n = actions.len().to_f32()
-    let tall = (if title == "" { 24.0 } else { 44.0 + e.pt(20.3) }) + n * (e.pt(e.theme.size.action_h) + 8.0)
-    let wide = e.theme.size.dialog_w
-    let (left, top, tail) = pointing(e, near, wide, tall, screen, false)
-    let layer = layer_style(mut v, open, ui.Color.clear())
-    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
-        if open { dim(mut v, ui.Color.clear(), top - 4.0, send(.None)) }
-        v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let st = panel_style(mut v, e, ui.Insets.all(16.0), p * 1.4, tail)
-            v.col("panel", ui.Box { w: .Fixed(wide), gap: 8.0, style: st }) { mut v =>
-                grow_from_tail(mut v, p, tail, tall)
-                v.describe_dialog()
-                painted_panel(mut v, e, p * 1.4)
-                if title != "" {
-                    let words = v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.body), ui.FACE_REGULAR, .Center), color: .Some(e.color(.Primary)), pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 } })
-                    v.text_box("title", title, .Fill, .Hug, words)
-                }
-                for i in 0..actions.len() { choice_button(mut v, e, i, open, actions[i], send(.Some(i))) }
-            }
-        }
-    }
+    let sends: Vec<Msg> = []
+    for i in 0..actions.len() { sends.push(send(.Some(i))) }
+    asked(mut v, e, key, from is .Some(_), title, actions, sends, send(.None))
 }
 
 /// Which of the rows in `area` a finger is on that slides over them, and the one it let go on. The finger may belong to
@@ -665,7 +586,7 @@ priv fn choices<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from
         if picked is .Some(i) { v.answer(send(.Some(i))) }
         let full = ui.Rect { x: left, y: top, w: wide, h: tall }
         let grows = e.theme.forms.menu_grows
-        let round = if e.theme.shape.menu >= 0.0 { e.theme.shape.menu } else { e.theme.shape.panel }
+        let round = e.theme.shape.menu
         let (now, r) = if cover && !grows { droplet(e, p, near, full) } else { (full, round) }
         v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left: now.x, top: now.y, right: 0.0, bottom: 0.0 } }) { mut v =>
             let st = round_style(mut v, e, ui.Insets.zero(), shown, 0.0, r)
