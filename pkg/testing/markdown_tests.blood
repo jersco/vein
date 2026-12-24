@@ -1,0 +1,139 @@
+/// `sui.markdown`, used the way a person does.
+namespace testing.markdown_tests
+
+struct App {
+    system: sui.System
+    doc: markdown.Document
+    sent: Vec<str> = []
+    lazy: bool = false
+    streaming: bool = false
+}
+
+enum Msg { Md(sui.MarkdownEvent) }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.scroll("page", ui.Box { pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
+            sui.markdown_of(mut v, e, "doc", s.doc, { move x => .Md(x) }, sui.MarkdownSpec { lazy: s.lazy, streaming: s.streaming, tick: true, schemes: ["app"] })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Md(x) => match x {
+                .Open(to) => s.sent.push("open $to")
+                .Copy { words, key } => s.sent.push("copy $key: $words")
+                .Tick { at, done } => {
+                    let text = markdown.tick(s.doc.text, at, done)
+                    s.doc = markdown.parse(text)
+                    s.sent.push("tick $done")
+                }
+                .Selected(_) => {}
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn started(mut p: testing.Phone<Msg>, text: str, lazy: bool = false, streaming: bool = false) -> App {
+    let app = App { system: p.system, doc: markdown.parse(text), lazy, streaming }
+    p.show(mut app)
+    app
+}
+
+const PAGE: str = "# Title\n\nSome **bold** words and a [link](https://blood-lang.org) here.\n\n- one\n- two\n  1. deeper\n\n- [ ] to do\n\n> quoted\n\n> [!WARNING]\n> Mind the step.\n\n| name | value |\n| --- | ---: |\n| a | 1 |\n\n```rust\nfn main() {}\n```\n\nA [bad](javascript:alert(1)) link, <b>tags</b> and a note.[^1]\n\n[^1]: The note.\n"
+
+test "markdown: a page's words, lists, tables, code and notes are on screen" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, PAGE)
+    for words in ["Title", "bold", "link", "one", "deeper", "1.", "to do", "quoted", "Warning", "Mind", "name", "value", "rust", "fn", "main", "bad", "<b>", "The", "note."] {
+        assert p.check(p.words().contains(words), "not on screen: $words")
+    }
+    // Marks are read, not shown.
+    assert !p.words().contains("**") && !p.words().contains("```") && !p.words().contains("javascript:")
+}
+
+test "markdown: a link opens, a code block copies and a box ticks" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, PAGE)
+    assert p.tap(mut app, "link")
+    assert p.tap(mut app, "Copy")
+    assert p.tap(mut app, "Not done")
+    assert p.check(app.sent.len() == 3, "${app.sent.len()} sent")
+    assert app.sent[0] == "open https://blood-lang.org"
+    assert p.check(app.sent[1] == "copy md.code.${app.doc.text.find("```rust") ?? 0}: fn main() {}", app.sent[1])
+    assert app.sent[2] == "tick true"
+    assert app.doc.text.contains("- [x] to do") && p.sees("Done")
+    // A link that may not be opened is only words.
+    assert !p.tap(mut app, "bad") || app.sent.len() == 3
+}
+
+test "markdown: a wide table and a long line of code keep to a small screen" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, "| one column | another column | a third one here | and a fourth |\n|---|---|---|---|\n| some words in a cell | more words | yet more | the last |\n\n```\nlet a_very_long_name_that_cannot_fit = another_very_long_name(with, many, arguments, indeed)\n```\n\nhttps://example.com/a/very/long/address/that/has/no/space/anywhere/in/it/at/all/so/it/must/break\n")
+    p.text_size(1.35)
+    p.resize(mut app, 320, 700)
+    let problems = p.problems(mut app)
+    // A link in a sentence is a line high, as in any text; nothing else may be wrong.
+    for x in problems { assert p.check(x.kind == "too small" && x.words.contains("/"), "${x.kind}: ${x.words}: ${x.why}") }
+}
+
+test "markdown: of ten thousand lines only what is seen is built" {
+    let text = ""
+    for i in 0..2500u64 { text.push("Paragraph $i with **some** words.\n\n- item $i\n\n") }
+    let p = testing.phone<Msg>()
+    let app = started(mut p, text, true)
+    assert p.sees(testing.containing("Paragraph 0")) && !p.words().contains("2499")
+    let shown = p.all().len()
+    assert p.check(shown < 400, "$shown things built")
+    for _ in 0..6 { p.scroll(mut app, 700.0) }
+    assert p.all().len() < 400
+}
+
+test "markdown: a reply that streams in never moves what is already read" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, "", false, true)
+    let reply = "# Plan\n\nFirst we **read** the file, then `write` it.\n\nSteps:\n\n- open [the page](https://example.com/page)\n- change *one* line\n\n```python\nprint(1)\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nDone."
+    let at: u64 = 0
+    let first: f32 = -1.0
+    while at < reply.len() {
+        let end = reply.floor_char_boundary(std.num.min<u64>(at + 3, reply.len()))
+        let more: str = reply[at..end].clone()
+        app.doc.append(more)
+        p.show(mut app)
+        at = end
+        // No half written mark is ever read out.
+        let words = p.words()
+        assert p.check(!words.contains("**") && !words.contains("`") && !words.contains("]("), "at $at:\n$words")
+        if p.sees(testing.containing("First")) {
+            let y = p.rect(testing.containing("First")).y
+            if first < 0.0 { first = y }
+            assert p.check(y == first, "moved from $first to $y at $at")
+        }
+    }
+    assert p.sees("Done.") && first > 0.0
+}
+
+test "markdown: holding a word selects it, and its key copies it" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, "Alpha bravo charlie.\n\nDelta echo.")
+    let line = p.rect("Alpha bravo charlie.")
+    p.finger_down(mut app, line.x + 70.0, line.y + line.h * 0.5)
+    p.rest(mut app, 0.7)
+    p.lift(mut app)
+    assert p.tap(mut app, "Copy")
+    assert p.check(app.sent.len() == 1 && app.sent[0] == "copy md.selection: bravo", "${app.sent}")
+}
+
+test "markdown: a mouse drags a selection across paragraphs" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = started(mut p, "Alpha bravo charlie.\n\nDelta echo.")
+    let from = p.rect("Alpha bravo charlie.")
+    let to = p.rect("Delta echo.")
+    p.finger_down(mut app, from.x + 70.0, from.y + from.h * 0.5)
+    p.move_to(mut app, to.x + to.w - 2.0, to.y + to.h * 0.5)
+    p.lift(mut app)
+    assert p.tap(mut app, "Copy")
+    assert p.check(app.sent.len() == 1 && app.sent[0].contains("charlie.\nDelta echo."), "${app.sent}")
+}

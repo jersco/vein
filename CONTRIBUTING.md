@@ -30,7 +30,8 @@ iPhone and Mac. The web and Android builds can be downloaded from the run.
 
 ## Releasing
 
-1. Change `VERSION` in `cli/project.blood`, and let that commit become `main`.
+1. Say what changed in `CHANGELOG.md` (the release page shows that part), change `VERSION` in `cli/project.blood`, and let
+   that commit become `main`.
 2. `git tag v0.2.0 && git push origin v0.2.0`
 
 `.github/workflows/release.yml` packs the tool on a Mac and on both kinds of Linux, installs each and makes an app with it,

@@ -1,0 +1,297 @@
+/// How the start of a line is read: where its words begin, and whether it opens a block.
+namespace markdown
+
+/// Where reading a line has got to: the byte, the column (a tab goes on to the next fourth), and what stands next.
+@derive(Copy)
+struct Cursor {
+    pub at: u64 = 0
+    pub col: u64 = 0
+    /// Part of the tab at `at` has been taken.
+    pub in_tab: bool = false
+    /// The first byte at or after `at` that is no space or tab, and its column.
+    pub next: u64 = 0
+    pub next_col: u64 = 0
+    pub indent: u64 = 0
+    pub blank: bool = false
+}
+
+fn space_or_tab(c: u8) -> bool { c == ' ' || c == '\t' }
+
+fn find_next(mut c: Cursor, line: str) {
+    let i = c.at
+    let col = c.col
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == ' ' { col += 1 } else if b == '\t' { col += 4 - col % 4 } else { break }
+        i += 1
+    }
+    c.next = i
+    c.next_col = col
+    c.indent = col - c.col
+    c.blank = i >= line.len()
+}
+
+fn advance_next(mut c: Cursor) {
+    c.at = c.next
+    c.col = c.next_col
+    c.in_tab = false
+}
+
+/// Takes `count` bytes, or with `columns` that many columns, of which a tab has several.
+fn advance(mut c: Cursor, line: str, count: u64, columns: bool) {
+    let left = count
+    while left > 0 && c.at < line.len() {
+        if line.byte(c.at) == '\t' {
+            let to_stop = 4 - c.col % 4
+            if columns {
+                c.in_tab = to_stop > left
+                let take = if to_stop < left { to_stop } else { left }
+                c.col += take
+                if !c.in_tab { c.at += 1 }
+                left -= take
+            } else {
+                c.in_tab = false
+                c.col += to_stop
+                c.at += 1
+                left -= 1
+            }
+        } else {
+            c.in_tab = false
+            c.at += 1
+            c.col += 1
+            left -= 1
+        }
+    }
+}
+
+/// How many of the byte `c` stand at `at`.
+fn run_of(s: str, at: u64, c: u8) -> u64 {
+    let i = at
+    while i < s.len() && s.byte(i) == c { i += 1 }
+    i - at
+}
+
+fn rest_is_blank(s: str, at: u64) -> bool {
+    let i = at
+    while i < s.len() && space_or_tab(s.byte(i)) { i += 1 }
+    i >= s.len()
+}
+
+/// `***`, `- - -`, `___`.
+fn is_break(line: str, at: u64) -> bool {
+    let mark = line.byte(at)
+    if mark != '*' && mark != '-' && mark != '_' { return false }
+    let n: u64 = 0
+    let i = at
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == mark { n += 1 } else if !space_or_tab(b) { return false }
+        i += 1
+    }
+    n >= 3
+}
+
+/// The level of a `#` heading at `at`, or 0, and the bytes its words stand between.
+fn atx(line: str, at: u64) -> (u64, u64, u64) {
+    let level = run_of(line, at, '#')
+    if level < 1 || level > 6 { return (0, 0, 0) }
+    let from = at + level
+    if from < line.len() && !space_or_tab(line.byte(from)) { return (0, 0, 0) }
+    while from < line.len() && space_or_tab(line.byte(from)) { from += 1 }
+    let to = line.len()
+    while to > from && space_or_tab(line.byte(to - 1)) { to -= 1 }
+    // A closing run of `#` goes, when a space is before it or it is all there is.
+    let end = to
+    while end > from && line.byte(end - 1) == '#' { end -= 1 }
+    if end < to && (end == from || space_or_tab(line.byte(end - 1))) {
+        to = end
+        while to > from && space_or_tab(line.byte(to - 1)) { to -= 1 }
+    }
+    (level, from, to)
+}
+
+/// The level of a `===` or `---` line under a paragraph, or 0.
+fn underline(line: str, at: u64) -> u64 {
+    let mark = line.byte(at)
+    if mark != '=' && mark != '-' { return 0 }
+    let n = run_of(line, at, mark)
+    if !rest_is_blank(line, at + n) { return 0 }
+    if mark == '=' { 1 } else { 2 }
+}
+
+/// How long the fence of a ``` or ~~~ line is, or 0.
+fn fence_open(line: str, at: u64) -> u64 {
+    let mark = line.byte(at)
+    if mark != '`' && mark != '~' { return 0 }
+    let n = run_of(line, at, mark)
+    if n < 3 { return 0 }
+    if mark == '`' && line[at + n..].contains("`") { return 0 }
+    n
+}
+
+fn fence_closes(line: str, at: u64, mark: u8, len: u64) -> bool {
+    if at >= line.len() || line.byte(at) != mark { return false }
+    let n = run_of(line, at, mark)
+    n >= len && rest_is_blank(line, at + n)
+}
+
+/// The list marker at `at`: its length in bytes (0 when there is none), whether it is a number, the number, and the
+/// byte that is the marker.
+fn list_marker(line: str, at: u64) -> (u64, bool, u64, u8) {
+    let c = line.byte(at)
+    let len: u64 = 0
+    let ordered = false
+    let number: u64 = 0
+    let mark = c
+    if c == '-' || c == '+' || c == '*' {
+        len = 1
+    } else if std.text.is_ascii_digit(c) {
+        let i = at
+        while i < line.len() && i - at < 9 && std.text.is_ascii_digit(line.byte(i)) {
+            number = number * 10 + (line.byte(i) - '0').to_u64()
+            i += 1
+        }
+        if i >= line.len() || (line.byte(i) != '.' && line.byte(i) != ')') { return (0, false, 0, 0) }
+        mark = line.byte(i)
+        ordered = true
+        len = i - at + 1
+    } else {
+        return (0, false, 0, 0)
+    }
+    if at + len < line.len() && !space_or_tab(line.byte(at + len)) { return (0, false, 0, 0) }
+    (len, ordered, number, mark)
+}
+
+/// The label of a `[^label]:` at `at`, and how many bytes it and its colon take; 0 when there is none.
+fn footnote_start(line: str, at: u64) -> (u64, u64) {
+    if at + 4 > line.len() || line.byte(at) != '[' || line.byte(at + 1) != '^' { return (0, 0) }
+    let i = at + 2
+    while i < line.len() && i - at < 200 {
+        let b = line.byte(i)
+        if b == ']' { break }
+        if b == ' ' || b == '\t' || b == '[' { return (0, 0) }
+        i += 1
+    }
+    if i == at + 2 || i + 1 >= line.len() || line.byte(i) != ']' || line.byte(i + 1) != ':' { return (0, 0) }
+    (i - at - 2, i + 2 - at)
+}
+
+/// The columns of a table's second line, `|:--|--:|`, or none when it is not one.
+fn delimiter_row(line: str, at: u64) -> Vec<Align> {
+    let out: Vec<Align> = []
+    let i = at
+    let end = line.len()
+    while end > i && space_or_tab(line.byte(end - 1)) { end -= 1 }
+    if i >= end { return out }
+    let marked = false
+    if line.byte(i) == '|' { i += 1; marked = true }
+    while i < end {
+        while i < end && space_or_tab(line.byte(i)) { i += 1 }
+        let left = false
+        let right = false
+        if i < end && line.byte(i) == ':' { left = true; marked = true; i += 1 }
+        let dashes = run_of(line, i, '-')
+        if dashes == 0 { return [] }
+        i += dashes
+        if i < end && line.byte(i) == ':' { right = true; marked = true; i += 1 }
+        while i < end && space_or_tab(line.byte(i)) { i += 1 }
+        if i < end {
+            if line.byte(i) != '|' { return [] }
+            marked = true
+            i += 1
+        }
+        if out.len() >= MOST_COLUMNS { return [] }
+        out.push(if left && right { Align.Center } else if left { Align.Left } else if right { Align.Right } else { Align.Plain })
+    }
+    // A line of dashes alone is a rule or a heading's underline, not a table.
+    if !marked { return [] }
+    out
+}
+
+/// The bytes each cell of a table's line stands between, without the spaces around it.
+fn cell_bounds(line: str, from: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i = from
+    let end = line.len()
+    while i < end && space_or_tab(line.byte(i)) { i += 1 }
+    while end > i && space_or_tab(line.byte(end - 1)) { end -= 1 }
+    if i < end && line.byte(i) == '|' { i += 1 }
+    let start = i
+    while i < end {
+        let b = line.byte(i)
+        if b == '\\' && i + 1 < end { i += 2; continue }
+        if b == '|' {
+            if out.len() < MOST_COLUMNS { out.push(trimmed(line, start, i)) }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < end && out.len() < MOST_COLUMNS { out.push(trimmed(line, start, end)) }
+    out
+}
+
+fn trimmed(s: str, from: u64, to: u64) -> (u64, u64) {
+    let a = from
+    let b = to
+    while a < b && space_or_tab(s.byte(a)) { a += 1 }
+    while b > a && space_or_tab(s.byte(b - 1)) { b -= 1 }
+    (a, b)
+}
+
+/// Tags that open an HTML block which an empty line ends.
+priv const BLOCK_TAGS: [str; 62] = [
+    "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd",
+    "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame",
+    "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link",
+    "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param", "search", "section",
+    "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
+]
+
+/// Which of CommonMark's seven kinds of HTML block starts at `at`, or 0.
+fn html_start(line: str, at: u64, in_paragraph: bool) -> u64 {
+    if line.byte(at) != '<' || at + 1 >= line.len() { return 0 }
+    let rest: view str = line[at + 1..]
+    if rest.starts_with("!--") { return 2 }
+    if rest.starts_with("?") { return 3 }
+    if rest.starts_with("![CDATA[") { return 5 }
+    if rest.len() > 1 && rest.byte(0) == '!' && std.text.is_ascii_alpha(rest.byte(1)) { return 4 }
+    let closing = rest.byte(0) == '/'
+    let i = at + 1 + (if closing { 1 } else { 0 })
+    let start = i
+    while i < line.len() && (std.text.is_ascii_alnum(line.byte(i)) || line.byte(i) == '-') { i += 1 }
+    if i == start { return 0 }
+    let name = lower_ascii(line[start..i])
+    let ends = i >= line.len() || space_or_tab(line.byte(i)) || line.byte(i) == '>'
+    if !closing && ends && (name == "script" || name == "pre" || name == "style" || name == "textarea") { return 1 }
+    if ends || line[i..].starts_with("/>") {
+        for t in BLOCK_TAGS { if t == name { return 6 } }
+    }
+    // Any other whole tag alone on its line, which cannot break into a paragraph.
+    if in_paragraph { return 0 }
+    let n = tag_length(line, at)
+    if n > 0 && rest_is_blank(line, at + n) && !(name == "script" || name == "pre" || name == "style" || name == "textarea") { return 7 }
+    0
+}
+
+/// Whether an HTML block of `kind` (1 to 5) ends on this line.
+fn html_ends(line: str, from: u64, kind: u64) -> bool {
+    let rest: view str = line[from..]
+    if kind == 1 {
+        let low = lower_ascii(rest)
+        return low.contains("</script>") || low.contains("</pre>") || low.contains("</style>") || low.contains("</textarea>")
+    }
+    if kind == 2 { return rest.contains("-->") }
+    if kind == 3 { return rest.contains("?>") }
+    if kind == 4 { return rest.contains(">") }
+    if kind == 5 { return rest.contains("]]>") }
+    false
+}
+
+fn lower_ascii(s: str) -> str {
+    let out = ""
+    let changed = false
+    for i in 0..s.len() { if std.text.is_ascii_upper(s.byte(i)) { changed = true; break } }
+    if !changed { return owned(s) }
+    for c in s.chars() { out.push_scalar(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    out
+}

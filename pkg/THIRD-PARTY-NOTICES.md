@@ -7,9 +7,29 @@ copyright notice, and the license that applies.
 ## Unicode License V3
 
 Unicode character data and property tables used by `std/unicode.blood`, `std/unicode_tests.blood`,
-and `pkg/regex/` are Copyright © 1991-2026 Unicode, Inc.
+and `pkg/regex/`, and the punctuation table in `pkg/markdown/punct.blood`, are Copyright © 1991-2026 Unicode, Inc.
 Licensed under the Unicode License V3; the full text is in [UNICODE-LICENSE.txt](UNICODE-LICENSE.txt)
 (copied into each packaged tool release archive).
+
+## CommonMark specification — CC BY-SA 4.0
+
+The examples in `pkg/markdown/testdata/spec.json`, which only the tests read, are those of the CommonMark specification
+0.31.2.
+
+- Copyright (c) John MacFarlane and CommonMark contributors
+- Licensed under the Creative Commons Attribution-ShareAlike 4.0 International License
+  (<https://creativecommons.org/licenses/by-sa/4.0/>)
+- Source: <https://spec.commonmark.org/0.31.2/spec.json>, unchanged
+
+## HTML named character references — CC BY 4.0
+
+The names in `pkg/markdown/entities.blood` are the list in the HTML Standard, made into a table by
+`pkg/markdown/make-tables.py`.
+
+- Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft)
+- Licensed under the Creative Commons Attribution 4.0 International License
+  (<https://creativecommons.org/licenses/by/4.0/>)
+- Source: <https://html.spec.whatwg.org/multipage/named-characters.html>
 
 ## notcurses — Apache License 2.0
 

@@ -759,8 +759,9 @@ ordinary links of your site, `https://example.com/notes/1`, name the site:
 "domains": ["example.com"]
 ```
 
-Either way the link comes as `phone.Event.Opened(link)`, whether it started the app or found it running. A site has to agree,
-or its links keep opening in the browser:
+An app whose pages have [addresses](components.md#addresses) (`sui.addresses`) shows the page, with nothing more to
+write. The `phone` module also says `phone.Event.Opened(link)`, for what is not a page. Both work whether the link started
+the app or found it running. A site has to agree, or its links keep opening in the browser:
 
 - **iPhone and Mac.** `/.well-known/apple-app-site-association` on the site holds
   `{"applinks": {"details": [{"appIDs": ["TEAMID.com.example.app"], "components": [{"/": "/notes/*"}]}]}}`, and for

@@ -6,7 +6,9 @@ pub enum CatalogMsg {
     Side(sui.SidebarTap), Find(str), Close, Width(f32), Large(bool), Off(bool), Copy(str, str)
     /// A part was used: `last` says how.
     Did(str), Open(Option<u64>), Fold(bool), Dismiss(u64), Restore
-    Combo(sui.ComboTap), Toasts(sui.ToastTap), Remove, Page(u64), Up(u64)
+    Combo(sui.ComboTap), Toasts(sui.ToastTap), Remove, Page(u64), Path(sui.CrumbTap)
+    SaveMenu(sui.SplitButtonTap), Divide(sui.PaneTap), Files(sui.TreeTap)
+    Starts(sui.TimeTap), Weeks(sui.RangeTap), Code(str), Slide(u64), Plan(sui.BoardTap)
 }
 
 pub struct Catalog {
@@ -31,12 +33,24 @@ pub struct Catalog {
     pub page: u64 = 4
     /// How many names the breadcrumb shows.
     pub depth: u64 = 4
+    pub path: sui.Breadcrumb = sui.Breadcrumb {}
+    pub save: sui.SplitButton = sui.SplitButton {}
+    pub divide: sui.Panes = sui.Panes {}
+    pub files: sui.Tree = first_tree()
+    /// Minutes after midnight.
+    pub starts: i64 = 870
+    pub time: sui.TimeField = sui.TimeField {}
+    pub weeks: sui.DateRange = sui.DateRange {}
+    pub code: str = ""
+    pub slide: u64 = 0
+    pub columns: Vec<sui.BoardColumn> = first_board()
+    pub plan: sui.Board = sui.Board {}
 }
 
 priv const FAMILIES: [(str, str); 6] = [("Cards", "square.grid.2x2"), ("Folding", "list.bullet"), ("Messages", "info.circle"), ("Facts", "doc.text"), ("Choosing", "magnifyingglass"), ("Places", "chevron.right")]
 
 /// Every part: its name, its family, and other words it is found by.
-priv const PARTS: [(str, u64, str); 13] = [
+priv const PARTS: [(str, u64, str); 21] = [
     ("Card", 0, "panel ground box head foot actions link"), ("Stat tile", 0, "number metric kpi change trend grid tiles dashboard")
     ("Accordion", 1, "fold disclosure expand collapse faq"), ("Disclosure group", 1, "fold expand collapse advanced")
     ("Callout", 2, "banner alert inline warning error note notice"), ("Empty state", 2, "content unavailable nothing blank no results")
@@ -44,9 +58,14 @@ priv const PARTS: [(str, u64, str); 13] = [
     ("Toasts", 2, "queue undo snackbar notification message"), ("Skeletons", 2, "loading placeholder shimmer row card")
     ("Avatar group", 3, "people faces stack team members"), ("Combobox", 4, "autocomplete suggest search pick list dropdown type ahead")
     ("Breadcrumb", 5, "path trail up back hierarchy"), ("Pagination", 5, "pages previous next numbers")
+    ("Split button", 4, "menu dropdown more choices action"), ("Panes", 5, "resizable split divider drag columns")
+    ("Tree", 5, "folders files outline hierarchy finder nested")
+    ("Time field", 4, "time picker clock hour minute wheel"), ("Date range", 4, "calendar days span from to last week month period")
+    ("Code field", 4, "one time code otp verification digits sms"), ("Carousel", 5, "pager slides swipe dots gallery peek")
+    ("Board", 5, "kanban columns cards drag move planner")
 ]
 
-pub fn Catalog.on(mut s: Catalog, m: CatalogMsg, mut cmds: ui.Cmds<Msg>) {
+pub fn Catalog.on(mut s: Catalog, m: CatalogMsg, pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
     match m {
         .Side(t) => { s.side.follow(t); if t is .Chosen(_) { s.find = "" } }
         .Find(x) => s.find = x.clone()
@@ -64,7 +83,15 @@ pub fn Catalog.on(mut s: Catalog, m: CatalogMsg, mut cmds: ui.Cmds<Msg>) {
         .Toasts(t) => if s.toasts.follow(t) is .Some(n) { s.last = "Put back note $n" }
         .Remove => { s.removed += 1; s.last = ""; s.toasts.add(sui.Notice { words: "Note ${s.removed} deleted", symbol: "trash", undo: .Some(s.removed) }) }
         .Page(i) => s.page = i
-        .Up(i) => s.depth = if i + 1 == s.depth { 4 } else { i + 1 }
+        .Path(t) => if s.path.follow(t, pressed) is .Some(i) { s.depth = if i + 1 == s.depth { 4 } else { i + 1 } }
+        .SaveMenu(t) => if s.save.follow(t, pressed) is .Some(i) { s.last = if i == 0 { "Saved under a new name" } else { "Saved a copy" } }
+        .Divide(t) => s.divide.follow(t)
+        .Files(t) => if s.files.follow(t, project()) is .Some(id) { s.last = "Opened file $id" }
+        .Starts(t) => if s.time.follow(t) is .Some(m) { s.starts = m }
+        .Weeks(t) => { let _ = s.weeks.follow(t) }
+        .Code(x) => s.code = x.clone()
+        .Slide(i) => s.slide = i
+        .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { s.last = "Opened card $id" }
     }
 }
 
@@ -129,8 +156,16 @@ priv fn about(name: str) -> (str, str) {
         "Skeletons" => ("The shape of what is on its way.", "sui.skeleton_row(mut v, e, \"coming\")")
         "Avatar group" => ("Who is here, in little room.", "sui.avatar_group(mut v, e, \"team\", [sui.Member { name: \"Ann Lee\" }, sui.Member { name: \"Bo Cruz\" }])")
         "Combobox" => ("A field that suggests as you type, and takes your own words too.", "sui.combobox(mut v, e, \"city\", spec, s.city, cities, { move t => .City(t) })")
-        "Breadcrumb" => ("The way down to where you are, and back up it.", "sui.breadcrumb(mut v, e, \"path\", [\"Library\", \"Recipes\", \"Soups\"], { i => .Up(i) })")
+        "Breadcrumb" => ("The way down to where you are, and back up it.", "sui.breadcrumb(mut v, e, \"path\", names, s.path, { move t => .Path(t) })")
         "Pagination" => ("Which page you are on, and the others.", "sui.pagination(mut v, e, \"pages\", s.page, 20, { i => .Page(i) })")
+        "Split button" => ("The usual way, and the others one press further.", "sui.split_button(mut v, e, \"save\", \"Save\", sui.ButtonSpec { style: .Prominent }, .Save, s.save, others, { move t => .SaveMenu(t) })")
+        "Panes" => ("Two things side by side, and a divider a person moves.", "sui.panes(mut v, e, \"editor\", sui.PanesSpec {}, s.panes, { t => .Panes(t) }, files, text)")
+        "Tree" => ("Folders that open and close, with ten thousand lines as quick as ten.", "sui.tree(mut v, e, \"files\", s.items, s.files, { t => .Files(t) })")
+        "Time field" => ("A wheel under a finger, a field to type in with a mouse.", "sui.time_field(mut v, e, \"starts\", \"Starts\", s.minutes, s.starts, { move t => .Starts(t) })")
+        "Date range" => ("A first day and a last one, or a ready-made run.", "sui.date_range(mut v, e, \"weeks\", s.weeks, { t => .Weeks(t) }, sui.RangeSpec { spans: true })")
+        "Code field" => ("The code from a message, filled at once.", "sui.code_field(mut v, e, \"code\", s.code, { move x => .Code(x) })")
+        "Carousel" => ("Pages that slide and settle, the next one peeking in.", "sui.pager(mut v, e, \"tips\", 4, s.page, sui.Pages { peek: 24.0 }, { i => .Page(i) }) { mut v, i => ... }")
+        "Board" => ("Cards in columns, carried from one to the next.", "sui.board(mut v, e, \"plan\", s.columns, s.plan, { t => .Plan(t) }, { id => title(id) }, { mut v, e, id => ... })")
         _ => ("Names with their values, side by side where there is room.", "sui.description_list(mut v, e, \"order\", [sui.Entry { name: \"Order\", value: \"#4821\" }])")
     }
 }

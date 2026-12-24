@@ -31,8 +31,15 @@ NSURL *BloodStateURL(void) {
     [self.window makeKeyAndVisible];
     BloodLaunchURL = options.URLContexts.anyObject.URL ?: options.userActivities.anyObject.webpageURL;
     BloodLaunchShortcut = options.shortcutItem;
+    [self page:BloodLaunchURL];
 }
-- (void)opened:(NSURL *)url { if (url) [NSNotificationCenter.defaultCenter postNotificationName:@"BloodOpenURL" object:url]; }
+// The app's own pages (`sui.addresses`).
+- (void)page:(NSURL *)url { if (url) [(BloodViewController *)self.window.rootViewController openLink:url]; }
+- (void)opened:(NSURL *)url {
+    if (!url) return;
+    [NSNotificationCenter.defaultCenter postNotificationName:@"BloodOpenURL" object:url];
+    [self page:url];
+}
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts { [self opened:contexts.anyObject.URL]; }
 - (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)activity { [self opened:activity.webpageURL]; }
 @end

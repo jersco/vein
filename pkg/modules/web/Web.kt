@@ -31,6 +31,7 @@ import kotlin.coroutines.suspendCoroutine
 class WebPlugin : Plugin(), WebCalls, WebViews {
     /** What to say when the app is in front again. */
     private var away: ((String?) -> Unit)? = null
+    private var returns: String? = null // the scheme a sign-in waits for
     private var left = false
     /** The pages on screen, by the name the app tells them things by. */
     internal val pages = HashMap<String, WeakReference<PageView>>()
@@ -41,13 +42,14 @@ class WebPlugin : Plugin(), WebCalls, WebViews {
 
     override suspend fun open(url: String): WebEvent {
         show(url, false)
-        return suspendCoroutine { done -> back(null); away = { done.resume(WebEvent.Closed) } }
+        return suspendCoroutine { done -> back(null); returns = null; away = { done.resume(WebEvent.Closed) } }
     }
 
     override suspend fun signIn(url: String, scheme: String, private: Boolean): WebEvent {
         show(url, private)
         return suspendCoroutine { done ->
             back(null)
+            returns = scheme
             away = { link -> if (link != null && link.startsWith("$scheme:")) done.resume(WebEvent.Back(link)) else done.resumeWithException(Failure("cancelled", "Cancelled.")) }
         }
     }
@@ -77,7 +79,11 @@ class WebPlugin : Plugin(), WebCalls, WebViews {
 
     private fun back(link: String?) { val f = away ?: return; away = null; f(link) }
     override fun active(on: Boolean) { if (!on) left = away != null else if (left) { left = false; native.later.postDelayed({ back(null) }, 300) } }
-    override fun intent(intent: Intent) { intent.data?.let { back(it.toString()) } }
+    override fun intent(intent: Intent) {
+        val link = intent.data?.toString() ?: return
+        if (away != null && returns?.let { link.startsWith("$it:", ignoreCase = true) } == true) intent.putExtra("blood.answered", true)
+        back(link)
+    }
 }
 
 internal enum class Verdict { Here, Out, Refused }

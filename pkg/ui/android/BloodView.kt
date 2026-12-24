@@ -50,6 +50,7 @@ private const val Tick = 1; private const val Resize = 2
 private const val Scroll = 6; private const val Key = 7; private const val Commit = 16; private const val Action = 17
 private const val Select = 256; private const val Traits = 257; internal const val Answer = 258; internal const val PictureCame = 259; internal const val Later = 0x10000 /* ui.ios.LATER */; private const val Pan = 260
 private const val Family = 262 // ui.ios.EV_FAMILY
+private const val Address = 267; private const val AtLink = 4 // ui.EV_ADDRESS, ui.AT_LINK
 // Android's back gesture is the system's own, so the host pans with it itself.
 private const val PanBegin = 0; private const val PanMove = 1; private const val PanEnd = 2; private const val PanCancel = 3
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
@@ -394,7 +395,11 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         // touches and answers would wait forever, so then what is in line comes first.
         if (slow) later.post { Choreographer.getInstance().postFrameCallback(frame) } else Choreographer.getInstance().postFrameCallback(frame)
     }
-    fun redraw() { send(Resize, 0, fixed(across), fixed(down)) }
+    fun redraw() { send(Resize, 0, fixed(across), fixed(down)); tellLink() }
+    // A link from outside, for `sui.addresses`. It waits for a screen: a cold start has none yet.
+    private var linked: ByteArray? = null
+    fun link(url: String) { linked = url.toByteArray(); tellLink() }
+    private fun tellLink() { if (linked?.let { send(Address, 0, 0, AtLink, it) } == true) linked = null }
     private val due = Runnable { wake() }
 
     private fun tock() { send(Tick, 0, fixed(across), fixed(down)) }
@@ -581,7 +586,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private val keyboard = activity.getSystemService(InputMethodManager::class.java)
 
     private fun keys(kind: Int) = when (kind) {
-        1 -> InputType.TYPE_CLASS_NUMBER
+        1, 6 -> InputType.TYPE_CLASS_NUMBER
         2 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         3 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         4 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI

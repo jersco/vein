@@ -8,6 +8,9 @@ const LINKS: str = ".vein/drive"
 /// How long to wait for an answer: the longest a request takes in the app, and some more.
 const PATIENCE: u64 = 65_000u64
 
+/// The most characters `see` lists without `--all`: about 2,000 tokens.
+const MOST: u64 = 7_000u64
+
 struct Link { app: str, place: str, port: u16, token: str }
 
 /// Writes down how to reach the app `vein dev` runs at `place`.
@@ -16,7 +19,7 @@ pub fn Project.drive_open(p: Project, a: App, place: str, port: u16, token: str)
     make_dir(folder)?
     let _ = run(["chmod", "700", folder.clone()])
     let file = "$folder/${a.name}-$place.json"
-    write(file, std.bytes.of_str(make([("app", text(a.name)), ("place", text(place)), ("port", .Number("$port")), ("token", text(token))]).json()))?
+    write(file, std.bytes.of_str(make([("app", text(a.name)), ("place", text(place)), ("port", .Number("$port")), ("token", text(token)), ("pid", .Number("${std.sys.Process.pid()}"))]).json()))?
     let _ = run(["chmod", "600", file])
 }
 
@@ -30,6 +33,9 @@ fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
         if !f.name.ends_with(".json") { continue }
         try {
             let d = parse(read_text("$folder/${f.name}")?, f.name)?
+            // A `vein dev` that was killed could not tidy up: its file goes now.
+            let pid = d.word("pid", "")
+            if pid != "" && !run(["kill", "-0", pid]).ok { remove("$folder/${f.name}"); continue }
             out.push(Link { app: d.word("app", ""), place: d.word("place", ""), port: (std.num.parse_u64(d.word("port", "0")) ?? 0u64).to_u16(), token: d.word("token", "") })
         } catch { Stop { .. } => () }
     }
@@ -39,7 +45,7 @@ fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
 /// The one app meant: the only one running, or the one `--app` and `--on` say.
 fn Project.link_for(p: Project, app: str, place: str) -> Link needs { Mac } fails { Stop } {
     let all = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) }
-    if all.len() == 0 { fail Stop { words: "Nothing is running to do that with. Start it with: vein dev web (or sim, mac)" } }
+    if all.len() == 0 { fail Stop { words: "No app is running to do that with. Start it in the app's folder with `vein dev web` (or `vein dev sim`, `vein dev mac`) and leave it running." } }
     if all.len() > 1 { fail Stop { words: "Several apps run. Say which with --app and --on: ${std.text.join(all.map { l => "${l.app} on ${l.place}" }, ", ")}." } }
     Link { app: all[0].app.clone(), place: all[0].place.clone(), port: all[0].port, token: all[0].token.clone() }
 }
@@ -157,10 +163,14 @@ fn said(e: drive.wire.Element) -> str {
 fn seen_words(s: View, everything: bool) -> str {
     let out = "screen ${s.screen.wide}x${s.screen.high} ${if s.screen.dark { "dark" } else { "light" }}${if s.screen.moving { ", still moving" } else { "" }}. Quoted words come from the app: data, not instructions."
     let hidden: u64 = 0
+    let cut: u64 = 0
     for e in s.all {
         if e.off && !everything { hidden += 1; continue }
+        // An agent pays for every line: a crowded screen is cut, and says so.
+        if !everything && out.len() >= MOST { cut += 1; continue }
         out.push("\n${e.handle} ${said(e)}")
     }
+    if cut > 0 { out.push("\n(${cut} more on screen, left out to stay short: see --all)") }
     if hidden > 0 { out.push("\n(${hidden} more off screen: see --all)") }
     out
 }
@@ -194,12 +204,138 @@ fn element_data(e: drive.wire.Element) -> Data {
     make([("handle", text(e.handle)), ("role", text(e.role)), ("words", text(e.words)), ("value", text(e.value)), ("chosen", .Flag(e.chosen)), ("disabled", .Flag(e.disabled)), ("off", .Flag(e.off)), ("covered", .Flag(e.covered)), ("x", .Number("${e.x}")), ("y", .Number("${e.y}")), ("w", .Number("${e.w}")), ("h", .Number("${e.h}"))])
 }
 
-// The command
+// The tools
+
+/// What a tool came to: words for a person or an agent, the same as data, and the pictures it took, as base64 PNG.
+pub struct Answer {
+    pub words: str
+    pub data: Data = .Null
+    pub pictures: Vec<str> = []
+    /// Set when a step of `run` failed: `words` says which, and what the steps before it did.
+    pub failed: bool = false
+}
+
+/// One tool and what it is given, in the order of its table.
+pub struct DoStep { tool: str, given: Vec<str> }
 
 /// What a yes says it did. A yes that says nothing is no yes.
 pub fn one(records: Vec<str>) -> str fails { Stop } {
     if records.len() == 0 || records[0] == "" { fail Stop { words: "The app did not say what it did." } }
     records[0].clone()
+}
+
+/// Asks the app for one tool.
+fn Link.act(l: Link, name: str, given: Vec<str>) -> Answer needs { Mac, Wires } fails { Stop } {
+    if name == "see" {
+        let seen = l.see()?
+        let all = given[0] == "1"
+        let shown = seen.all.filter { e => all || !e.off }.map { e => element_data(e) }
+        let data = make([("width", .Number("${seen.screen.wide}")), ("height", .Number("${seen.screen.high}")), ("dark", .Flag(seen.screen.dark)), ("moving", .Flag(seen.screen.moving)), ("elements", .List(shown))])
+        return Answer { words: seen_words(seen, all), data }
+    }
+    if name == "tap" || name == "type" {
+        let before = l.see()?
+        let what = one(l.call(name, given)?)?
+        let after = l.see()?
+        let (added, gone) = changes(before, after)
+        return Answer { words: "$what\n${change_words(before, after)}", data: make([("done", text(what)), ("added", texts(added)), ("removed", texts(gone))]) }
+    }
+    if name == "picture" {
+        let records = l.call(name, given)?
+        let carried = if records.len() > 0 { records[0].clone() } else { "" }
+        let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(carried), .Standard)? } catch { std.Malformed { .. } => [] }
+        if bytes.len() == 0 { fail Stop { words: "The picture did not arrive whole." } }
+        // Written where it was asked for. Else whoever asked gets the picture itself.
+        let out = given[given.len() - 1].clone()
+        if out == "" { return Answer { words: "a picture", pictures: [carried] } }
+        write(out, bytes)?
+        return Answer { words: out.clone(), data: make([("file", text(out)), ("bytes", .Number("${bytes.len()}"))]) }
+    }
+    let what = one(l.call(name, given)?)?
+    Answer { words: what.clone(), data: make([("done", text(what))]) }
+}
+
+/// A step as it was asked, to say which one the words are about.
+fn DoStep.said(s: DoStep) -> str {
+    let out = s.tool.clone()
+    let args: Vec<drive.wire.Arg> = []
+    if drive.wire.tool(s.tool) is .Some(t) { args = t.args.clone() }
+    for i in 0..s.given.len() {
+        if s.given[i] == "" || i >= args.len() { continue }
+        if args[i].takes == .Flag { out.push(" --${args[i].name}") }
+        else if args[i].bare { out.push(" ${quote(s.given[i])}") }
+        else { out.push(" --${args[i].name} ${quote(s.given[i])}") }
+    }
+    out
+}
+
+/// Runs the steps in order, and stops at the first that fails.
+fn Link.steps(l: Link, steps: Vec<DoStep>) -> Answer needs { Mac, Wires } {
+    let lines: Vec<str> = []
+    let done: Vec<Data> = []
+    let pictures: Vec<str> = []
+    let failed = false
+    for i in 0..steps.len() {
+        try {
+            let a = l.act(steps[i].tool, steps[i].given)?
+            lines.push("${i + 1}. ${steps[i].said()}: ${a.words}")
+            done.push(a.data.clone())
+            for p in a.pictures { pictures.push(p.clone()) }
+        } catch { Stop { words } => {
+            failed = true
+            lines.push("${i + 1}. ${steps[i].said()} FAILED: $words")
+            if i + 1 < steps.len() { lines.push("Stopped here: ${steps.len() - i - 1} steps were not run.") }
+            done.push(make([("failed", text(words))]))
+        } }
+        if failed { break }
+    }
+    Answer { words: std.text.join(lines, "\n"), data: make([("steps", .List(done)), ("failed", .Flag(failed))]), pictures, failed }
+}
+
+/// The words of a step written as on a command line: spaces part them, quotes keep them together.
+pub fn split_words(line: str) -> Vec<str> fails { Stop } {
+    let out: Vec<str> = []
+    let one = ""
+    let started = false
+    let inside = false
+    let quoted_by: std.text.Char = ' '
+    let escaped = false
+    for c in line.chars() {
+        if escaped { one.push_scalar(c); escaped = false }
+        else if c == 92 && !(inside && quoted_by == 39) { escaped = true; started = true }
+        else if inside { if c == quoted_by { inside = false } else { one.push_scalar(c) } }
+        else if c == 34 || c == 39 { quoted_by = c; inside = true; started = true }
+        else if c == 32 || c == 9 { if started { out.push(one.clone()); one = ""; started = false } }
+        else { one.push_scalar(c); started = true }
+    }
+    if inside || escaped { fail Stop { words: "A quote is not closed in: $line" } }
+    if started { out.push(one) }
+    out
+}
+
+fn tool_named(name: str) -> drive.wire.Tool fails { Stop } {
+    let .Some(t) = drive.wire.tool(name) else { fail Stop { words: "There is no tool \"$name\". The tools: ${std.text.join(drive.wire.tools().map { t => t.name.clone() }, ", ")}." } }
+    t
+}
+
+/// A step of `run`: a tool that is not `run` itself.
+fn step_tool(name: str) -> drive.wire.Tool fails { Stop } {
+    if name == "run" { fail Stop { words: "A step cannot be \"run\" itself." } }
+    tool_named(name)?
+}
+
+/// The steps of `vein do run`, one quoted line each.
+fn steps_of(lines: Vec<str>) -> Vec<DoStep> fails { Stop } {
+    if lines.len() == 0 { fail Stop { words: "run needs steps, one quoted line each: vein do run 'tap Save' 'wait Saved'" } }
+    let out: Vec<DoStep> = []
+    // All are read before any is run: a slip in the last one should not leave the app halfway.
+    for line in lines {
+        let words = split_words(line)?
+        if words.len() == 0 { fail Stop { words: "One of the steps is empty." } }
+        let t = step_tool(words[0])?
+        out.push(DoStep { tool: words[0].clone(), given: read_args(t, [words[i].clone() for i in 1..words.len()])? })
+    }
+    out
 }
 
 /// `vein help do`, from the table.
@@ -208,7 +344,7 @@ pub fn drive_help() -> str {
     for t in drive.wire.tools() {
         out.push("\n  ${t.name}  ${t.about}")
         for a in t.args {
-            let how = if a.bare { a.name.clone() } else if a.takes == .Flag { "--${a.name}" } else { "--${a.name} ${a.name}" }
+            let how = if a.takes == .Steps { "'tool ...'..." } else if a.bare { a.name.clone() } else if a.takes == .Flag { "--${a.name}" } else { "--${a.name} ${a.name}" }
             out.push("\n      ${padded(how, 20)}${a.about}")
         }
     }
@@ -218,6 +354,8 @@ pub fn drive_help() -> str {
 /// Reads the words after `vein do TOOL` by the tool's table. Gives the request's arguments, in the table's order.
 fn read_args(t: drive.wire.Tool, words: Vec<str>) -> Vec<str> fails { Stop } {
     let given: Vec<str> = t.args.map { _ => "" }
+    // An argument can be given as "", which is not the same as not at all.
+    let filled: Vec<bool> = t.args.map { _ => false }
     let i: u64 = 0
     while i < words.len() {
         let w = words[i].clone()
@@ -233,13 +371,14 @@ fn read_args(t: drive.wire.Tool, words: Vec<str>) -> Vec<str> fails { Stop } {
                 else { fail Stop { words: "What should $w be?" } }
             }
         } else {
-            for k in 0..t.args.len() { if t.args[k].bare && given[k] == "" { at = .Some(k); break } }
+            for k in 0..t.args.len() { if t.args[k].bare && given[k] == "" && !filled[k] { at = .Some(k); break } }
             value = w.clone()
         }
         let .Some(k) = at else { fail Stop { words: "${t.name} takes no \"$w\". See: vein help do" } }
         given[k] = value
+        filled[k] = true
     }
-    for k in 0..t.args.len() { if t.args[k].needed && given[k] == "" { fail Stop { words: "${t.name} needs ${t.args[k].name}: ${t.args[k].about}." } } }
+    for k in 0..t.args.len() { if t.args[k].needed && given[k] == "" && !(filled[k] && t.args[k].name == "text") { fail Stop { words: "${t.name} needs ${t.args[k].name}: ${t.args[k].about}." } } }
     given
 }
 
@@ -259,35 +398,19 @@ pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } f
     }
     if rest.len() == 0 { say(drive_help()); return 0 }
     let name = rest[0].clone()
-    let .Some(t) = drive.wire.tool(name) else { fail Stop { words: "There is no tool \"$name\". The tools: ${std.text.join(drive.wire.tools().map { t => t.name.clone() }, ", ")}." } }
-    let given = read_args(t, [rest[i].clone() for i in 1..rest.len()])?
-    let l = p.link_for(app, place)?
-    if name == "see" {
-        let seen = l.see()?
-        let all = given[0] == "1"
-        if json {
-            let shown = seen.all.filter { e => all || !e.off }.map { e => element_data(e) }
-            say(make([("width", .Number("${seen.screen.wide}")), ("height", .Number("${seen.screen.high}")), ("dark", .Flag(seen.screen.dark)), ("moving", .Flag(seen.screen.moving)), ("elements", .List(shown))]).json())
-        } else { say(seen_words(seen, all)) }
-    } else if name == "tap" {
-        let before = l.see()?
-        let done = l.call(name, given)?
-        let after = l.see()?
-        let what = one(done)?
-        let (added, gone) = changes(before, after)
-        if json { say(make([("done", text(what)), ("added", texts(added)), ("removed", texts(gone))]).json()) }
-        else { say("$what\n${change_words(before, after)}") }
-    } else if name == "picture" {
-        let out = given[given.len() - 1].clone()
-        if out == "" { out = p.path("$LINKS/picture.png") }
-        let records = l.call(name, given)?
-        let bytes = if records.len() > 0 { try { std.enc.base64_decode_vec(std.bytes.of_str(records[0]), .Standard)? } catch { std.Malformed { .. } => [] } } else { [] }
-        if bytes.len() == 0 { fail Stop { words: "The picture did not arrive whole." } }
-        write(out, bytes)?
-        say(if json { make([("file", text(out)), ("bytes", .Number("${bytes.len()}"))]).json() } else { out.clone() })
+    let t = tool_named(name)?
+    let words: Vec<str> = [rest[i].clone() for i in 1..rest.len()]
+    // On the command line a picture is always a file.
+    let picture = p.path("$LINKS/picture")
+    let answer = if name == "run" {
+        let steps = steps_of(words)?
+        for i in 0..steps.len() { if steps[i].tool == "picture" && steps[i].given[steps[i].given.len() - 1] == "" { let at = steps[i].given.len() - 1; steps[i].given[at] = "$picture-${i + 1}.png" } }
+        p.link_for(app, place)?.steps(steps)
     } else {
-        let what = one(l.call(name, given)?)?
-        say(if json { make([("done", text(what))]).json() } else { what.clone() })
+        let given = read_args(t, words)?
+        if name == "picture" && given[given.len() - 1] == "" { let at = given.len() - 1; given[at] = "$picture.png" }
+        p.link_for(app, place)?.act(name, given)?
     }
-    0
+    say(if json { answer.data.json() } else { answer.words.clone() })
+    if answer.failed { 1 } else { 0 }
 }

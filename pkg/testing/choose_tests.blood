@@ -2,13 +2,14 @@
 /// uses them.
 namespace testing.choose_tests
 
-priv enum Msg { City(sui.ComboTap), Toasts(sui.ToastTap), Page(u64), Up(u64) }
+priv enum Msg { City(sui.ComboTap), Toasts(sui.ToastTap), Page(u64), Path(sui.CrumbTap) }
 
 priv struct App {
     system: sui.System = sui.System {}
     city: sui.Combobox = sui.Combobox {}
     toasts: sui.Toasts = sui.Toasts {}
     back: u64 = 0
+    path: sui.Breadcrumb = sui.Breadcrumb {}
     page: u64 = 9
     up: u64 = 9
 }
@@ -17,9 +18,9 @@ impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(sui.Theme {})
         v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
-            sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City" }, s.city, ["Lisbon", "London", "Porto"], { move t => .City(t) })
+            sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City" }, s.city, ["Barcelona", "Lisbon", "London", "Porto"], { move t => .City(t) })
             let trail: Vec<str> = ["Library", "Recipes from home", "Soups and stews", "Lentil soup"]
-            sui.breadcrumb(mut v, e, "path", trail, { i => .Up(i) })
+            sui.breadcrumb(mut v, e, "path", trail, s.path, { move t => .Path(t) })
             sui.pagination(mut v, e, "pages", s.page, 20, { i => .Page(i) })
             sui.avatar_group(mut v, e, "team", [sui.Member { name: "Ann Lee" }, sui.Member { name: "Bo Cruz" }, sui.Member { name: "Cam Diaz" }, sui.Member { name: "Dee Kim" }, sui.Member { name: "Eli Fox" }, sui.Member { name: "Fay Ng" }], 32.0, 3)
             sui.section(mut v, e, "coming", "", "") { mut v => sui.skeleton_row(mut v, e, "row") }
@@ -32,7 +33,7 @@ impl ui.App<Msg> for App {
             .City(t) => s.city.follow(t)
             .Toasts(t) => if s.toasts.follow(t) is .Some(n) { s.back = n }
             .Page(i) => s.page = i
-            .Up(i) => s.up = i
+            .Path(t) => if s.path.follow(t, s.system.pressed) is .Some(i) { s.up = i }
         }
     }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
@@ -48,14 +49,17 @@ priv fn started(mut p: testing.Phone<Msg>) -> App {
 test "parts2: a combobox narrows as you type, and a press, the arrows and Return pick" {
     let p = testing.phone<Msg>()
     let app = started(mut p)
+    let below = p.rect("Next page")
     assert p.tap(mut app, "City")
-    p.write(mut app, "l")
+    p.write(mut app, "lo")
     assert p.settle(mut app)
-    assert p.sees("Lisbon") && p.sees("London") && !p.sees("Porto")
-    assert p.key(mut app, "down")
+    // Words that begin with what was typed come first, and the list lies over the page.
+    assert p.rect("London").y < p.rect("Barcelona").y && !p.sees("Porto") && !p.sees("Lisbon")
+    assert p.rect("Next page").y == below.y
+    assert p.key(mut app, "up")
     assert p.key(mut app, "return")
     assert p.settle(mut app)
-    assert app.city.text == "London" && !app.city.open
+    assert app.city.text == "Barcelona" && !app.city.open
     assert p.tap(mut app, "Show suggestions")
     assert p.settle(mut app)
     // A box that holds a whole option offers them all.
@@ -66,6 +70,13 @@ test "parts2: a combobox narrows as you type, and a press, the arrows and Return
     assert p.key(mut app, "escape")
     assert p.settle(mut app)
     assert !app.city.open
+    // A press beside the list only closes it: what is there is not pressed.
+    let beside = p.rect("Next page")
+    assert p.tap(mut app, "Show suggestions")
+    assert p.settle(mut app)
+    p.tap_at(mut app, beside.x + beside.w * 0.5, beside.y + 300.0)
+    assert p.settle(mut app)
+    assert !app.city.open && app.page == 9
 }
 
 test "parts2: toasts wait their turn, and Undo hands back what to put back" {
@@ -105,6 +116,17 @@ test "parts2: a breadcrumb that does not fit goes up a step, and pages say where
     assert wide.tap(mut other, "20")
     assert wide.settle(mut other)
     assert other.up == 0 && other.page == 19
+}
+
+test "parts2: a breadcrumb keeps the steps that fit, and its dots open the rest" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p)
+    assert p.sees("Soups and stews") && !p.sees("Library")
+    assert p.tap(mut app, "Earlier steps")
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Library")
+    assert p.settle(mut app)
+    assert app.up == 0 && app.path.menu is .None
 }
 
 test "parts2: faces and what is on its way are read once, and all of it fits a small phone with large words" {

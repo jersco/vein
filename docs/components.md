@@ -10,11 +10,11 @@ library. To see them, run the Gallery.
 | Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
 | Buttons | `button`, `buttons` ([side by side](#buttons-side-by-side)), `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
-| Dates and times | `date_picker` and `week_strip` ([calendars](#calendar-and-week-strip)), `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
-| Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field` |
+| Dates and times | `date_picker`, `week_strip`, `date_range` and `time_field` ([calendars](#calendar-and-week-strip)), `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
+| Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field`, `code_field` ([fields](#fields)) |
 | A chat | `composer`, `working` ([below](#a-chat)) |
 | Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast`, `web.browser` ([a browser](device.md#a-browser-and-pages-in-a-screen)) |
-| Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row`, `card_grid` ([below](#cards-a-person-lays-out)) |
+| Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row`, `card_grid` ([below](#cards-a-person-lays-out)), `board` ([carried between columns](#cards-carried-between-columns)) |
 | Tables | `table`, `table_with`, `status` ([below](#tables)) |
 | Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `description_list`, `stat` and `tiles`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `callout`, `content_unavailable`, `linked_text` (a sentence with links in it) |
 | Charts | `chart`, `pie`, `heat`, `radar`, `funnel` ([below](#charts)), `ring_chart` |
@@ -223,15 +223,17 @@ impl sui.Address for Place {
 - **Back and what is open.** While a sheet, a menu or anything with a Dismiss button is up, or `v.on_back` is declared,
   the browser's Back takes that step and the address stays. A sheet with an address of its own is closed the same way.
 - **A reload** shows the address's place. The site's own address, opened anew, shows the app as it was left.
-- **The server** has to answer every path with the page. `vein dev` and `vein serve` do. `vein build web` writes
-  `404.html`, which GitHub Pages shows, and `_redirects` for Netlify; Cloudflare Pages serves `404.html` for such a
-  path, which works with a 404 status. In a subfolder of a site, say `"web_base": "/app/"` in app.json.
-- **Testing.** `p.open_address(app, "/recipes/5")`, `p.address()`, `p.browser_back(app)` and `p.history()`;
+- **The server** has to answer every path with the page. `vein dev` and `vein serve` do, Cloudflare Pages does by
+  itself, and `vein build web` writes `_redirects` for Netlify. For GitHub Pages say `"github_pages": true` in app.json:
+  it writes `404.html`, which works, with that status. In a subfolder of a site, say `"web_base": "/app/"`.
+- **Testing.** `p.open_address(app, "/recipes/5")`, `p.address()`, `p.browser_back(app)`, `p.history()` and, for a
+  phone, `p.open_link(app, url, ["example.com"], ["myapp"])`;
   `testing.round_trips(places, { a => Place.place(a) })` is "" when every place comes back from its address, and else the
   first address that does not. The Gallery's own are in `gallery/addresses.blood`.
-- **Phones** do not open these from outside yet. A link you were given, such as a notification's or a scanned code's,
-  is read with `sui.At.read("/recipes/5")`, or a whole one with `sui.At.from_url(url, ["example.com"], ["myapp"])`,
-  which is `.None` for another site or scheme.
+- **Phones** open them too, with nothing more to write: a link to a site in "domains", or with a scheme in "links"
+  (`app.json`), whether it started the app or found it running ([what the site has to say](device.md#links-to-your-site)).
+  A link that reaches you another way, such as in a scanned code, is read with `sui.At.read("/recipes/5")`, or a whole
+  one with `sui.At.from_url(url, ["example.com"], ["myapp"])`, which is `.None` for another site or scheme.
 
 ## What is under way
 
@@ -318,8 +320,8 @@ sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City", hint: "Type a city
 ```
 
 A `combobox` suggests from your list as you type and takes other words too. Its state is a `Combobox` you keep:
-`s.city.text` is what the box says. A press picks a suggestion, and so do the arrow keys and Return. Escape and the
-button beside the box put the list away.
+`s.city.text` is what the box says. The list floats at the field, with words that begin with what you typed first. A
+press picks a suggestion, and so do the arrow keys and Return. A press outside, Escape and the chevron put it away.
 
 ```blood
 s.toasts.add(sui.Notice { words: "Note deleted", undo: .Some(id) })   // in `on`, where it is removed
@@ -339,11 +341,13 @@ sui.skeleton_card(mut v, e, "plan")
 text, and `placeholder` one bar of any size.
 
 ```blood
-sui.breadcrumb(mut v, e, "path", ["Library", "Recipes", "Soups"], { i => .Up(i) })
+sui.breadcrumb(mut v, e, "path", ["Library", "Recipes", "Soups"], s.path, { move t => .Path(t) })
+// in `on`:  .Path(t) => if s.path.follow(t, s.system.pressed) is .Some(i) { s.up_to(i) }
 sui.pagination(mut v, e, "pages", s.page, 20, { i => .Page(i) })
 ```
 
-A `breadcrumb` that does not fit where it is becomes one button up a step, and the name of where you are.
+A `breadcrumb` that does not fit shows as many steps from the end as do, and "…" opens a menu of the others. Where
+not even two fit, it is one button up a step and the name of where you are.
 `pagination` counts pages from 0. It shows their numbers where there is room, and "Page 3 of 20" between two arrows
 where there is not.
 
@@ -352,6 +356,59 @@ sui.avatar_group(mut v, e, "team", [sui.Member { name: "Ann Lee" }, sui.Member {
 ```
 
 `avatar_group` overlaps round pictures, four of them unless you say otherwise, then how many more there are.
+
+```blood
+let others: Vec<sui.Action> = [sui.Action { words: "Save as…" }, sui.Action { words: "Save a copy" }]
+sui.split_button(mut v, e, "save", "Save", sui.ButtonSpec { style: .Prominent }, .Save, s.save, others, { move t => .SaveMenu(t) })
+// in `on`:  .SaveMenu(t) => if s.save.follow(t, s.system.pressed) is .Some(i) { s.save_as(i) }
+```
+
+A `split_button` does the usual thing on a press of its words, and its arrow opens the others as a menu.
+`SplitButton.follow` hands back which of them was chosen. `ButtonSpec.bare` makes any button show its symbol alone,
+with the words for a screen reader.
+
+```blood
+sui.panes(mut v, e, "editor", sui.PanesSpec { start: 240.0 }, s.editor, { t => .Editor(t) }, { mut v, e => files(mut v, e) }, { mut v, e => text(mut v, e) })
+// in `on`:  .Editor(t) => s.editor.follow(t)
+```
+
+`panes` puts two things side by side with a divider a person drags. The arrow keys move it too, and a double click
+puts it back where it started. `s.editor.size` is how wide the first one was left: save it to bring it back. Where
+there is no room for `min` and `other` side by side, one lies over the other.
+
+```blood
+sui.tree(mut v, e, "files", s.items, s.files, { t => .Files(t) })
+// in `on`:  .Files(t) => if s.files.follow(t, s.items) is .Some(id) { s.open_file(id) }
+```
+
+A `tree` takes its lines as a list of `TreeItem`, each folder followed by what it holds, one deeper. A press opens
+and closes a folder, and the arrow keys work as in Finder. `follow` hands back the id of a file that was pressed;
+`s.files.chosen` is the line the arrows are on, `set_open` opens a folder for you, and `opened_tree` is a tree
+that starts with folders open. It is a `list`, so only what
+is in sight is drawn.
+
+```blood
+sui.pager(mut v, e, "tips", 4, s.tip, sui.Pages { height: 160.0, peek: 24.0 }, { i => .Tip(i) }) { mut v, i => tip(mut v, e, i) }
+// in `on`:  .Tip(i) => s.tip = i
+```
+
+A `pager` shows one page at a time, turned by a finger, the arrow keys or the arrows a mouse gets at its sides; a
+finger going up or down scrolls the page it is on. `peek` lets the next one show at the side, which says there is more.
+`carousel` is the same without your app knowing the page, and without the arrows and keys.
+
+## Cards carried between columns
+
+```blood
+sui.board(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => title(id) }, { mut v, e, id => card(mut v, e, id) })
+// in `on`:  .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { s.open_card(id) }
+```
+
+A `board` is columns of cards: what is to do, what is being done, what is done. Your app keeps the columns, each a
+`BoardColumn` with the ids of its cards, and one `sui.Board`. Hold a card to lift it and put it down in any column:
+`follow` moves it in your list, and hands back the id of a card that was only pressed. `opt` and the arrow keys move
+the card the keyboard is on, and a screen reader has "Move up", "Move down" and "Move to Doing" on each. Where not
+every column has `BoardSpec.column` of room, one fills the screen, the next peeks in, and a card held at the side turns
+to it.
 
 ## Cards a person lays out
 
@@ -455,6 +512,61 @@ sui.field(mut v, e, "weight", sui.FieldOptions { label: "Weight", hint: "0", uni
 ```
 
 `symbol` stands before the words, `note` under the box, and `wrong` takes the note's place and turns the box red.
+
+```blood
+sui.code_field(mut v, e, "code", s.code, { move x => .Code(x) })
+// in `on`:  .Code(x) => { s.code = x.clone(); if s.code.len() == 6 { s.check() } }
+```
+
+A `code_field` is for the code a message or an authenticator gives: one field that looks like boxes, `places` of them
+from 4 to 8. A paste fills them all, spaces and dashes left out, and a phone offers the code from the message above its
+keys. Give `CodeSpec.wrong` words and the boxes turn red and shake once; with reduced motion they only turn red.
+
+## Markdown
+
+`sui.markdown` reads a text as Markdown and draws it in the app's look: headings, lists, quotes, tables that scroll
+inside their own width, code in color with a key to copy it, pictures, footnotes and alerts.
+
+```blood
+pub enum Page { Pressed(sui.MarkdownEvent) }
+
+pub fn page(mut v: ui.View<Page>, e: sui.Env, doc: markdown.Document, copied: sui.Copied) {
+    sui.markdown_of(mut v, e, "doc", doc, { move x => .Pressed(move x) }, sui.MarkdownSpec { copied: copied.clone() })
+}
+
+pub fn pressed(event: sui.MarkdownEvent, mut copied: sui.Copied, mut cmds: ui.Cmds<Page>) {
+    match event {
+        .Open(to) => { let _ = web.open(mut cmds, to) }
+        .Copy { words, key } => { clipboard.copy(mut cmds, words); copied.mark(key) }
+        .Tick { .. } | .Selected(_) => {}
+    }
+}
+```
+
+Keep the `markdown.Document` in your app and `append` to it as a reply streams in: only its last block is read again.
+Set `streaming` meanwhile, so that half written marks do not show. `lazy` builds only what is seen, for long texts in a
+`scroll`. `markdown_with` hands your closure a copy of every block first (`{ mut v, move block => … }`), so a fenced
+` ```chart ` can be your chart.
+
+Only `http`, `https`, `mailto` and your `schemes` are links; the rest are words, and HTML shows as text.
+
+The package `markdown` is the parser alone, without anything to draw:
+
+```blood
+pub fn read() {
+    let d = markdown.parse("A **bold** [link](https://blood-lang.org)")
+    dbg(markdown.to_html(d))
+    for block in d.blocks { dbg(markdown.words_of(block.spans)) }
+    dbg(markdown.safe_link("javascript:alert(1)", []))
+    let ticked = markdown.tick("- [ ] eat", 3, true)
+    dbg(ticked)
+    // The colors of one line of code, and what carries on to the next.
+    let (words, carried) = markdown.highlight("let x = 1 // one", markdown.language("rust"), .Nothing)
+    for w in words { dbg(w.from) }
+    // What a block at the end of a text still being written will read as.
+    if markdown.healed(d, d.blocks[0]) is .Some(spans) { dbg(spans.len()) }
+}
+```
 
 ## A chat
 
@@ -1213,6 +1325,26 @@ calendar's `from` makes a run of days from there to the chosen one:
 ```blood
 sui.date_picker(mut v, e, "stay", s.leaves, s.month, { d => .Stay(d) }, sui.DateSpec { from: s.arrives })
 ```
+
+`date_range` is that calendar for a whole run: the first press says where it starts, the next where it ends.
+
+```blood
+sui.date_range(mut v, e, "weeks", s.weeks, { t => .Weeks(t) }, sui.RangeSpec { spans: true })
+// in `on`:  .Weeks(t) => if s.weeks.follow(t) { s.load(s.weeks.from, s.weeks.to) }
+```
+
+`spans` offers "Last 7 days", "Last 30 days", "This month" and "Last month" above the calendar. `follow` is true when
+both ends stand, and the app keeps one `sui.DateRange` in its state.
+
+```blood
+sui.time_field(mut v, e, "starts", "Starts", s.minutes, s.starts, { move t => .Starts(t) })
+// in `on`:  .Starts(t) => if s.starts.follow(t) is .Some(m) { s.minutes = m }
+```
+
+A `time_field` takes minutes after midnight. Under a finger it is a wheel. With a mouse it is a field: type "14:30",
+"930" or "2:30pm", or step with the arrow keys, a minute at a time and an hour with shift. It writes the time as the
+owner of the device does. `sui.parse_time("2:30pm")` reads a typed time the same way, as minutes after midnight, or
+`.None` for words that are not one.
 
 ## Numbers and dates
 

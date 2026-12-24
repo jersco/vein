@@ -7,9 +7,6 @@ pub struct Words<Msg> { pub words: str, pub go: Option<Msg> = .None }
 /// How a `linked_text` looks. `link` and `ink` color the links and the rest.
 pub struct LinkedLook { pub style: TextStyle = .Body, pub ink: Ink = .Secondary, pub link: Ink = .Tint, pub align: ui.TextAlign = .Left }
 
-/// Words of one part that stand on one line.
-priv struct Piece { part: u64, words: str, gap: bool }
-
 /// SwiftUI's `Text` with links in it. It wraps in `wide` points, which it has to be told: the width of the screen less
 /// what is beside it.
 ///
@@ -22,50 +19,14 @@ priv struct Piece { part: u64, words: str, gap: bool }
 /// VoiceOver reads the sentence as one, and then each link.
 pub fn linked_text<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, parts: [Words<Msg>], wide: f32, look: LinkedLook = LinkedLook {}) {
     let font = e.font(look.style)
-    let space = v.measure_text("n n", font) - v.measure_text("nn", font)
-    let lines: Vec<Vec<Piece>> = [[]]
-    let used: f32 = 0.0
+    let bits: Vec<Bit> = []
     let all = ""
-    // Whether a space came before what is next, also when it ended the part before.
-    let apart = false
     for i in 0..parts.len() {
-        all = "$all${parts[i].words}"
-        let first = true
-        for word in std.text.split(parts[i].words, " ") {
-            if !first { apart = true }
-            first = false
-            if word == "" { continue }
-            let w = v.measure_text(word, font)
-            let gap = apart && used > 0.0
-            // A full stop after a link stays with it: a line ends only where there is a space.
-            if gap && used + space + w > wide { lines.push([]); used = 0.0; gap = false }
-            let n = lines.len() - 1
-            let k = lines[n].len()
-            if k > 0 && lines[n][k - 1].part == i { lines[n][k - 1].words = "${lines[n][k - 1].words} $word" }
-            else { lines[n].push(Piece { part: i, words: word.clone(), gap }) }
-            used += w + (if gap { space } else { 0.0 })
-            apart = false
-        }
+        all.push(parts[i].words)
+        let link: Option<u64> = if parts[i].go is .Some(_) { .Some(i) } else { .None }
+        bits.push(Bit { words: parts[i].words.clone(), font, color: e.color(if link is .Some(_) { look.link } else { look.ink }), link })
     }
-    let plain = v.style(ui.Style { font, color: .Some(e.color(look.ink)), pad: ui.Insets.zero() })
-    let clear: Option<ui.Color> = .Some(ui.Color.clear())
-    v.stack(key, ui.Box {}) { mut v =>
-        v.text_box("all", all, .Fill, .Fill, v.style(ui.Style { font: silent(), pad: ui.Insets.zero() }))
-        v.col("lines", ui.Box {}) { mut v =>
-            for n in 0..lines.len() {
-                v.row_ix(n, ui.Box { h: .Hug, justify: match look.align { .Center => .Center, .Right => .End, _ => .Start } }) { mut v =>
-                    for k in 0..lines[n].len() {
-                        let p = lines[n][k].clone()
-                        if p.gap { v.spacer("${k}.gap", .Fixed(space), .Fixed(1.0)) }
-                        if parts[p.part].go is .Some(go) {
-                            // It dims under a finger, as a link of Apple's does.
-                            let lit = e.touch(mut v, v.scope_id().child("${k}"), false)
-                            let c = e.color(look.link)
-                            v.button_box("${k}", p.words, .Hug, .Hug, v.style(ui.Style { font, color: .Some(c.with_alpha(c.a * (1.0 - 0.6 * lit))), bg: clear, hover_bg: clear, pressed_bg: clear, pad: ui.Insets.zero() }), go.clone())
-                        } else { v.text("${k}", p.words, plain); v.decorative() }
-                    }
-                }
-            }
-        }
-    }
+    let lines = wrap_bits(mut v, bits, wide)
+    let align: ui.Align = match look.align { .Center => .Center, .Right => .End, _ => .Start }
+    wrap_draw(mut v, e, key, lines, bits, wrap_line_height(font.size_pt), 0.0, all, { i => if parts[i].go is .Some(go) { .Some(go.clone()) } else { .None } }, [], .None, align, false)
 }

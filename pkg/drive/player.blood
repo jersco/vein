@@ -29,14 +29,18 @@ priv struct Job {
     x: f32 = 0.0
     y: f32 = 0.0
     said: str = ""
+    /// What `type` is to put in the field, and whether it has.
+    text: str = ""
+    enter: bool = false
+    typed: bool = false
 }
 
 struct Player { jobs: Vec<Job>, dark: bool = false }
 
 /// What the bridge does after an event.
 pub struct Step {
-    /// Events to run through the app loop, in order.
-    pub feed: Vec<ui.engine.HostEvent>
+    /// Events to run through the app loop, in order, each with the words it carries.
+    pub feed: Vec<(ui.engine.HostEvent, str)>
     /// A request's number and its answer.
     pub replies: Vec<(u64, str)>
     /// A request's number and the box to take a picture of, which the host does.
@@ -53,7 +57,7 @@ priv fn read(id: u64, line: str, now: u64) -> Result<Job, str> {
     let tool = word(f, 0)
     let job = Job { id, tool: tool.clone(), want: drive.Want {}, phase: .Seek, ends: now + LONGEST_NS }
     if tool == "see" { job.phase = .Settle; job.ends = now + 1_000_000_000u64; return .Ok(job) }
-    if tool != "tap" && tool != "wait" && tool != "picture" { return .Err("This app has no tool \"$tool\". Run it with the same vein that built it.") }
+    if tool != "tap" && tool != "type" && tool != "wait" && tool != "picture" { return .Err("This app has no tool \"$tool\". Run it with the same vein that built it.") }
     let target = word(f, 1)
     if target.starts_with("@") { job.handle = target.clone() } else { job.want.exact = target.clone() }
     let role = word(f, 2)
@@ -61,6 +65,12 @@ priv fn read(id: u64, line: str, now: u64) -> Result<Job, str> {
     job.want.beside = word(f, 3)
     job.want.within = word(f, 4)
     if word(f, 5) != "" { job.want.place = .Some(std.num.parse_u64(word(f, 5)) ?? 0u64) }
+    if tool == "type" {
+        job.text = word(f, 6)
+        job.enter = word(f, 7) == "1"
+        // The words over a field can be a heading too: the field is meant.
+        if role == "" && job.handle == "" { job.want.kind = .Some(.TextField) }
+    }
     if tool == "wait" {
         job.gone = word(f, 6) == "1"
         if (try std.num.parse_f64(word(f, 7))).ok() is .Some(secs) { job.ends = now + (std.num.min<f64>(std.num.max<f64>(secs, 0.0), 60.0) * 1_000_000_000.0).to_u64() }
@@ -132,7 +142,7 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, still: bool, 
     match j.phase {
         .Press { until } => {
             if now < until { return false }
-            out.feed.push(finger(ui.touch.UP, j.x, j.y, now))
+            out.feed.push((finger(ui.touch.UP, j.x, j.y, now), ""))
             j.phase = .Settle
             j.still = 0
             j.ends = now + LONGEST_NS
@@ -140,6 +150,22 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, still: bool, 
         },
         .Settle => {
             if j.still < 2 && !late { return false }
+            if j.tool == "type" {
+                if !j.typed {
+                    // As the keyboard does: the field's whole text, into the field that has the keyboard.
+                    out.feed.push((ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: 0u32, a: 0, b: 0, t_ns: now }, j.text.clone()))
+                    if j.enter { out.feed.push((ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: ui.tokens.KEY_ENTER.to_i32(), b: 0, t_ns: now }, "")) }
+                    j.typed = true
+                    j.still = 0
+                    j.ends = now + LONGEST_NS
+                    return false
+                }
+                // Return often empties a field. Without it the field has to hold what was typed.
+                if !j.enter && target(w, j) is .Some(f) && f.value != j.text {
+                    out.replies.push((j.id, drive.wire.no("The field did not take it: it holds \"${f.value}\". It may not allow these characters, or be read only.")))
+                    return true
+                }
+            }
             if j.tool == "see" { out.replies.push((j.id, drive.wire.yes(drive.listing(w, dark, !still)))) }
             else if j.tool == "wait" { out.replies.push((j.id, if late && j.still < 2 { drive.wire.no("Something was still moving after ${LONGEST_NS / 1_000_000_000u64} seconds, such as a spinner.") } else { drive.wire.yes(["still"]) })) }
             else { out.replies.push((j.id, drive.wire.yes([if j.still < 2 { "${j.said}; something is still moving" } else { j.said.clone() }]))) }
@@ -173,16 +199,20 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, still: bool, 
                 j.scrolls += 1
                 j.still = 0
                 let (cx, cy) = drive.middle(area)
-                out.feed.push(wheel(cx, cy, clamped(r.x - cx, area.w * 0.6), clamped(r.y - cy, area.h * 0.6), now))
+                out.feed.push((wheel(cx, cy, clamped(r.x - cx, area.w * 0.6), clamped(r.y - cy, area.h * 0.6), now), ""))
                 return false
             }
             if j.tool == "picture" { out.pictures.push((j.id, f.rect)); return true }
             if r.covered { out.replies.push((j.id, drive.wire.no("$what is under something else, such as a sheet, a dialog or a bar. Close that first."))); return true }
             if f.disabled { out.replies.push((j.id, drive.wire.no("$what is disabled."))); return true }
+            if j.tool == "type" && (f.role.raw() != ui.engine.Role.TextField.raw() || f.text_view != 0) {
+                out.replies.push((j.id, drive.wire.no(if f.text_view != 0 { "$what is the system's own view, which vein cannot type into yet." } else { "$what is not a text field." })))
+                return true
+            }
             j.x = r.x
             j.y = r.y
-            j.said = "tapped $what"
-            out.feed.push(finger(ui.touch.DOWN, r.x, r.y, now))
+            j.said = if j.tool == "type" { "typed \"${j.text}\" into $what${if j.enter { " and pressed Return" } else { "" }}" } else { "tapped $what" }
+            out.feed.push((finger(ui.touch.DOWN, r.x, r.y, now), ""))
             j.phase = .Press { until: now + PRESS_NS }
             false
         },

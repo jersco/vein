@@ -1,0 +1,206 @@
+/// The time field, the date range, the code field, the pager and the board, used as a person uses them.
+namespace testing.pick_tests
+
+priv enum Msg { Starts(sui.TimeTap), Stay(sui.RangeTap), Code(str), Slide(u64), Plan(sui.BoardTap) }
+
+priv struct App {
+    system: sui.System = sui.System {}
+    /// Which of the parts is on the screen.
+    part: u64 = 0
+    starts: i64 = 870
+    time: sui.TimeField = sui.TimeField {}
+    stay: sui.DateRange = sui.DateRange {}
+    whole: u64 = 0
+    code: str = ""
+    wrong: bool = false
+    slide: u64 = 0
+    columns: Vec<sui.BoardColumn> = []
+    plan: sui.Board = sui.Board {}
+    opened: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            if s.part == 0 { sui.time_field(mut v, e, "starts", "Starts", s.starts, s.time, { move t => .Starts(t) }) }
+            if s.part == 1 { sui.date_range(mut v, e, "stay", s.stay, { t => .Stay(t) }, sui.RangeSpec { spans: true }) }
+            if s.part == 2 { sui.code_field(mut v, e, "code", s.code, { move x => .Code(x) }, sui.CodeSpec { wrong: if s.wrong { "That is not the code." } else { "" } }) }
+            if s.part == 3 {
+                v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+                    sui.pager(mut v, e, "tips", 4, s.slide, sui.Pages { height: 140.0, peek: 24.0 }, { i => .Slide(i) }) { mut v, i => tip(mut v, e, i) }
+                    for i in 0..30u64 { sui.text(mut v, e, "line $i", "Line $i", .Body, .Primary) }
+                }
+            }
+            if s.part == 4 {
+                sui.board(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => "Card $id" }, { mut v, e, id => words(mut v, e, id) })
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Starts(t) => if s.time.follow(t) is .Some(m) { s.starts = m }
+            .Stay(t) => if s.stay.follow(t) { s.whole += 1 }
+            .Code(x) => { s.code = x.clone(); s.wrong = x.len() == 6 && x != "123456" }
+            .Slide(i) => s.slide = i
+            .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { s.opened = id }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn tip(mut v: ui.View<Msg>, e: sui.Env, i: u64) { sui.text(mut v, e, "words", "Tip $i", .Headline, .Primary) }
+priv fn words(mut v: ui.View<Msg>, e: sui.Env, id: u64) { sui.text(mut v, e, "words", "Card $id", .Body, .Primary) }
+
+priv fn started(mut p: testing.Phone<Msg>, part: u64) -> App {
+    let columns: Vec<sui.BoardColumn> = [
+        sui.BoardColumn { id: 1u64, title: "To do", cards: [1u64, 2u64] }
+        sui.BoardColumn { id: 2u64, title: "Doing", cards: [3u64] }
+        sui.BoardColumn { id: 3u64, title: "Done", cards: [4u64] }
+    ]
+    let app = App { system: p.system, part, columns }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+priv fn cards(app: App, column: u64) -> str {
+    let out: str = ""
+    for c in app.columns[column].cards { out.push("$c ") }
+    out
+}
+
+test "parts3: a time is typed or stepped where there is a mouse, and turned on wheels under a finger" {
+    assert sui.parse_time("14:30") == .Some(870i64) && sui.parse_time("1430") == .Some(870i64)
+    assert sui.parse_time("2:30 pm") == .Some(870i64) && sui.parse_time("2 p.m.") == .Some(840i64)
+    assert sui.parse_time("12 am") == .Some(0i64) && sui.parse_time("930") == .Some(570i64)
+    assert sui.parse_time("25:00").is_none() && sui.parse_time("12:60").is_none() && sui.parse_time("13pm").is_none()
+    assert sui.parse_time("").is_none() && sui.parse_time("noon").is_none()
+    let p = testing.phone_of<Msg>(900, 600)
+    p.mouse()
+    // A field under a mouse is as tall as Apple's own small controls.
+    p.smallest_target(28.0)
+    let app = started(mut p, 0)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Starts")
+    p.write(mut app, "9:05")
+    assert app.starts == 545
+    assert p.key(mut app, "up")
+    assert app.starts == 546
+    assert p.key(mut app, "shift+down")
+    assert app.starts == 486
+    assert p.key(mut app, "return")
+    assert p.settle(mut app)
+    let q = testing.phone_of<Msg>(320, 700)
+    q.text_size(1.35)
+    let other = started(mut q, 0)
+    assert q.accessible(mut other) && q.sees("hour") && q.sees("minute")
+}
+
+priv fn days(d: Option<std.time.Date>) -> i64 { if d is .Some(x) { std.time.days_from_civil(x) } else { -1 } }
+
+test "parts3: a date range takes two presses or a ready-made span" {
+    let p = testing.phone_of<Msg>(320, 900)
+    p.text_size(1.35)
+    p.set_time(mut App {}, 1797940800.0)
+    // Seven days across 320 points are a little under 44 wide, as they are in Apple's calendar.
+    p.smallest_target(40.0)
+    let app = started(mut p, 1)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Last 7 days")
+    assert p.settle(mut app)
+    assert days(app.stay.to) - days(app.stay.from) == 6
+    assert app.whole == 1
+    // A press after a whole run begins again; the next one ends it, earlier or later.
+    app.stay.follow(.Day(std.time.civil_from_days(20000)))
+    assert app.stay.to.is_none()
+    assert app.stay.follow(.Day(std.time.civil_from_days(19990)))
+    assert days(app.stay.from) == 19990 && days(app.stay.to) == 20000
+}
+
+test "parts3: a code fills every box at once, keeps the digits, and shakes once when it is wrong" {
+    let p = testing.phone_of<Msg>(320, 600)
+    p.text_size(1.35)
+    let app = started(mut p, 2)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Code")
+    p.write(mut app, "12 3-456 789")
+    assert app.code == "123456" && !app.wrong
+    p.animations()
+    p.write(mut app, "654321")
+    assert app.wrong
+    let moved = p.watch(mut app, "Code", 1.0)
+    assert spread(moved) > 4.0
+    assert p.settle(mut app) && p.sees("That is not the code.")
+    // Less motion, no shake.
+    let q = testing.phone<Msg>()
+    q.less_motion()
+    let still = started(mut q, 2)
+    q.animations()
+    assert q.tap(mut still, "Code")
+    q.write(mut still, "654321")
+    assert spread(q.watch(mut still, "Code", 1.0)) < 0.5
+}
+
+priv fn spread(m: testing.Movement) -> f32 {
+    let (low, high): (f32, f32) = (100000.0, -100000.0)
+    for r in m.frames { low = std.num.min<f32>(low, r.x); high = std.num.max<f32>(high, r.x) }
+    high - low
+}
+
+test "parts3: a pager lets the next page peek, turns by swipe and arrows, and leaves the page scroll alone" {
+    let p = testing.phone_of<Msg>(320, 640)
+    let app = started(mut p, 3)
+    assert p.accessible(mut app)
+    let first = p.rect("Tip 0")
+    assert p.rect("Tip 1").x < 320.0 && p.rect("Tip 1").x > 200.0
+    assert p.swipe(mut app, "Tip 0", .Left)
+    assert p.settle(mut app)
+    assert app.slide == 1
+    let line = p.rect("Line 3").y
+    assert p.swipe(mut app, "Tip 1", .Up)
+    assert p.settle(mut app)
+    assert app.slide == 1 && p.rect("Line 3").y < line - 40.0
+    let q = testing.phone_of<Msg>(900, 640)
+    q.mouse()
+    let desk = started(mut q, 3)
+    assert !q.sees("Previous page")
+    assert q.tap(mut desk, "Next page")
+    assert q.settle(mut desk)
+    assert desk.slide == 1 && q.sees("Previous page")
+    // A press on a page that does nothing with it leaves the keyboard on the pager.
+    q.tap_at(mut desk, 100.0, 40.0)
+    assert q.key(mut desk, "right")
+    assert q.settle(mut desk)
+    assert desk.slide == 2
+    let _ = first
+}
+
+test "parts3: a card is carried to another column, or moved with the keyboard and a screen reader" {
+    let p = testing.phone_of<Msg>(900, 600)
+    p.mouse()
+    let app = started(mut p, 4)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Card 1") && app.opened == 1
+    assert p.hold_and_drag(mut app, "Card 1", "Card 3")
+    assert p.settle(mut app)
+    assert cards(app, 0) == "2 "
+    assert cards(app, 1) == "1 3 "
+    // Below the last card of a column.
+    assert p.hold_and_drag(mut app, "Card 2", "Card 4")
+    assert p.settle(mut app)
+    assert cards(app, 0) == "" && cards(app, 2) == "2 4 " || cards(app, 2) == "4 2 "
+    assert p.tap(mut app, "Card 3")
+    assert p.key(mut app, "opt+right")
+    assert p.settle(mut app)
+    assert cards(app, 1) == "1 "
+    let q = testing.phone_of<Msg>(320, 640)
+    q.text_size(1.35)
+    let small = started(mut q, 4)
+    assert q.accessible(mut small)
+    // One column fills a phone, and the next one peeks in.
+    assert q.rect("Doing").x > 200.0 && q.rect("Doing").x < 320.0
+    assert q.tap(mut small, testing.By { exact: "Move to Doing", spoken: true, place: .Some(0) })
+    assert q.settle(mut small)
+    assert cards(small, 1) == "1 3 " || cards(small, 1) == "3 1 "
+}

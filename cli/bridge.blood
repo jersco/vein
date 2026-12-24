@@ -14,7 +14,7 @@ const PLAIN: str = "            asked = APP.bridge.pass(mut it, mut surface, ev,
 const DRIVEN: str = """
                 if ev.kind != drive.wire.EV_DRIVE { asked = APP.bridge.pass(mut it, mut surface, ev, text, motion, now, zone, handle) }
                 let more = drive.step(surface.window, mut surface.kept, ev, text)
-                for e in more.feed { asked = asked | APP.bridge.pass(mut it, mut surface, e, [], motion, now, zone, handle) }
+                for e in more.feed { asked = asked | APP.bridge.pass(mut it, mut surface, e.0, std.bytes.of_str(e.1), motion, now, zone, handle) }
                 for r in more.replies { native.Phone.call(handle, r.0, "@drive", std.bytes.of_str(r.1)) }
                 for x in more.pictures { native.Phone.call(handle, x.0, "@drive.picture", native.Args.new().num(x.1.x.to_f64()).num(x.1.y.to_f64()).num(x.1.w.to_f64()).num(x.1.h.to_f64()).packed()) }
                 if more.busy { asked = asked | 1u32 }
@@ -32,6 +32,9 @@ pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
         ("SAVED", if saves { "_it.save()" } else { "\"\"" })
         ("EVENT", if p.drive { DRIVEN } else { PLAIN })
         ("APP", a.name.clone())
+        // Whose links are the app's, see `ui.History.claim`. Last, so that no name in them is taken for one above.
+        ("DOMAINS", names_listed(web_domains(a.config)?))
+        ("SCHEMES", names_listed(a.config.words("links")))
     ]
     let text = read_text(p.path("${p.pkg}/native/bridge/app.txt"))?
     for w in words { text = text.replace(w.0, w.1) }
@@ -43,6 +46,21 @@ pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
     let widget = read_text(p.path("${p.pkg}/widget/bridge.txt"))?.replace("APP", a.name)
     write(p.path("$BRIDGES/${a.name}.widget/bridge.blood"), widget)?
     write(p.path("$BRIDGES/${a.name}.widget/package.blood"), pack_text("${a.name}.widget.bridge", ["${a.name}.widget", "widget"], "\"blood_widget_*\""))?
+}
+
+/// Names of sites and schemes as Blood's strings. One with a mark that neither can have is left out, so that nothing
+/// in app.json is read as code.
+fn names_listed(names: Vec<str>) -> str {
+    let kept: Vec<str> = []
+    for n in names {
+        let plain = n.len() > 0
+        for i in 0..n.len() {
+            let c = n.byte(i)
+            if !(std.text.is_ascii_alnum(c) || c == '.' || c == '-' || c == '+' || c == '_') { plain = false }
+        }
+        if plain { kept.push(quoted(n.clone())) }
+    }
+    std.text.join(kept, ", ")
 }
 
 fn pack_text(name: str, deps: Vec<str>, symbols: str) -> str {

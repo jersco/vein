@@ -30,17 +30,20 @@ pub const PHASED: u32 = 2u32
 pub const BEGINS: u32 = 4u32
 pub const ENDS: u32 = 8u32
 
-/// How far a finger may wander and still be a tap.
 /// Whether what a finger presses shows it. A finger that comes down on a page may be about to scroll it, so the look
 /// waits until it has rested `LIGHT`, and a quicker tap shows it for `GLOW` once the finger has left. `mods` is one of
 /// the three below. The press itself never waits.
-pub const EV_LIGHT: u32 = 267u32
+pub const EV_LIGHT: u32 = 268u32
 /// Said before the press: on a page, its look comes later.
 pub const LIGHT_WAITS: u32 = 0u32
 pub const LIGHT_ON: u32 = 1u32
 pub const LIGHT_OFF: u32 = 2u32
+/// Asked when a finger comes down while a page glides: is it on that page? `mods` is where the page was flicked, as
+/// `EV_SCROLL` has it, `a` and `b` are the finger's place. `Seen.elsewhere` is the answer.
+pub const EV_CATCH: u32 = 269u32
 priv const LIGHT: u64 = 120_000_000
 priv const GLOW: u64 = 100_000_000
+/// How far a finger may wander and still be a tap.
 priv const PLAY: f32 = 7.0
 priv const HOLD: u64 = 420_000_000
 /// UIScrollView's normal deceleration rate, a millisecond.
@@ -88,6 +91,8 @@ pub struct Seen {
     pub past_end: bool = false
     /// A text field has the keyboard.
     pub typing: bool = false
+    /// After `EV_CATCH`: the finger is on a control that the gliding page does not hold, such as a tab bar over it.
+    pub elsewhere: bool = false
 }
 
 /// What is remembered of one finger while it is down.
@@ -282,6 +287,13 @@ pub fn Touch.frame(mut t: ui.touch.Touch, shown_ns: u64, seen: ui.touch.Seen, sa
 
 priv fn Touch.began(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, mouse: bool, taken: bool, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
     if !(t.swipe is .None) { t.swipe_over(now, say) }
+    // A finger on a gliding page stops it, and does not press what is under it. A click means what it points at, and
+    // so does a finger on what is not part of that page.
+    let catches = !mouse && t.coast != 0.0
+    if catches && !taken {
+        t.seen = say(EV_CATCH, (whole(t.one.x0, 65535.0) << 16) | whole(t.one.y0, 65535.0), sixteenths(x), sixteenths(y))
+        catches = !t.seen.elsewhere
+    }
     t.one.finger = .Pressed
     t.one.mouse = mouse
     t.one.x0 = x
@@ -300,8 +312,7 @@ priv fn Touch.began(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, mouse: bool
     t.one.far = false
     t.one.sideways = false
     t.hovering = false
-    // A finger on a moving list stops it, and does not press what is under it. A click means what it points at.
-    t.one.caught = taken || (!mouse && t.coast != 0.0)
+    t.one.caught = taken || catches
     t.coast = 0.0
     if t.glows_ns != 0 { t.glows_ns = 0; t.light(LIGHT_OFF, say) }
     t.one.dark = !mouse && !t.one.caught

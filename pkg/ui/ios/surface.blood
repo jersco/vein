@@ -136,6 +136,20 @@ pub fn on_a_page<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
     false
 }
 
+/// Whether a finger at `x`, `y` is on a control that no page scrolling at `at_x`, `at_y` holds: a tab bar over the page, a
+/// sheet's button, another column.
+priv fn off_the_page<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, at_x: f32, at_y: f32) -> bool {
+    let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: w.now_ns }
+    let .Some((id, _)) = pressed_hit(w, down) else { return false }
+    let .Some(control) = w.slab.out.hits.find({ h => h.id == id && !(h.kind is .Scroll) }) else { return false }
+    let node = control.node.to_u64()
+    for h in w.slab.out.hits {
+        let page = h.node.to_u64()
+        if h.kind is .Scroll && page <= node && node < w.slab.v.decl.end[page].to_u64() && w.slab.shown.presented[page].contains(at_x, at_y) { return false }
+    }
+    true
+}
+
 /// A finger scroll. `mods` packs the touch position in whole points as `x << 16 | y`.
 priv fn pan_of(ev: ui.engine.HostEvent) -> ui.Input {
     .Pan { x: (ev.mods >> 16).to_f32(), y: (ev.mods & 0xFFFF).to_f32(), dx: 0.0 - ev.a.to_f32() / 16.0, dy: 0.0 - ev.b.to_f32() / 16.0 }
@@ -192,6 +206,11 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     if ev.kind == ui.engine.EV_KEY && (ev.mods & IF_BOUND) != 0 && !takes_key(w, ev) { return }
     // Only the look of a press, which `sui.System` follows.
     if ev.kind == ui.touch.EV_LIGHT { return }
+    // Only a question of the finger rules.
+    if ev.kind == ui.touch.EV_CATCH {
+        w.elsewhere = off_the_page(w, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, (ev.mods >> 16).to_f32(), (ev.mods & 0xFFFF).to_f32())
+        return
+    }
     if ev.kind == EV_SELECT { select(mut w, ev.a, ev.b); return }
     if ev.kind == EV_TRAITS || ev.kind == ui.EV_LOCALE { w.invalidate(); return }
     if ev.kind == EV_FAMILY { if ev.a.to_u32() == ui.engine.INTER_KEY { w.inter_at(ev.mods & 0xFFFF) }; return }
@@ -199,6 +218,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
     w.felt = .None
     w.glides = false
+    w.elsewhere = false
     if ev.kind == ui.EV_PAN { ui.pan_event(mut w, mut app, ev); return }
     if ev.kind == ui.EV_PINCH { ui.pinch_event(mut w, mut app, ev); return }
     if ev.kind == ui.engine.EV_TICK { ui.pan_tick(mut w, mut app, ev.t_ns); ui.list_tick(mut w, mut app) }
@@ -257,7 +277,7 @@ priv fn select<Msg>(mut w: ui.Scene<Msg>, anchor: i32, caret: i32) {
 
 /// The keyboard as the editor's node names it, in `reserved`: the order of `ui.Keyboard`.
 priv fn keyboard_kind(k: ui.Keyboard) -> u16 {
-    match k { .Text => 0, .Number => 1, .Decimal => 2, .Email => 3, .Url => 4, .Phone => 5 }
+    match k { .Text => 0, .Number => 1, .Decimal => 2, .Email => 3, .Url => 4, .Phone => 5, .OneTimeCode => 6 }
 }
 
 /// Hands UIKit the focused field's text and selection, also while it is scrolled out of view.
@@ -340,7 +360,7 @@ pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios
 
 /// What the finger rules need to know of the window: see `ui.touch`.
 pub fn seen<Msg>(w: ui.Scene<Msg>) -> ui.touch.Seen {
-    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_) }
+    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_), elsewhere: w.elsewhere }
 }
 
 const SOON_NS: u64 = 50_000_000

@@ -16,6 +16,9 @@ pub const EV_ADDRESS: u32 = 267u32
 pub const AT_LOAD: i32 = 1
 /// In `b` of `EV_ADDRESS`: the entry is one that stands for a step.
 pub const AT_STEP: i32 = 2
+/// In `b` of `EV_ADDRESS`: the text is a whole link a phone or a Mac was opened with, such as
+/// "https://example.com/recipes/5" or "myapp://recipes/5".
+pub const AT_LINK: i32 = 4
 /// How long after the person did something a change of address still counts as theirs.
 const THEIRS_NS: u64 = 5_000_000_000
 
@@ -36,6 +39,63 @@ pub struct History {
     acted_ns: u64 = 0
     title: str = ""
     lines: Vec<str> = []
+    /// Whose links are the app's: "domains" and "links" of app.json.
+    domains: Vec<str> = []
+    schemes: Vec<str> = []
+    /// They have been said.
+    pub claimed: bool = false
+}
+
+/// The app's sites and schemes, from app.json: no other link is shown to it.
+pub fn History.claim(mut h: ui.History, domains: [str], schemes: [str]) {
+    h.domains.clear()
+    for d in domains { h.domains.push(d.clone()) }
+    h.schemes.clear()
+    for s in schemes { h.schemes.push(s.clone()) }
+    h.claimed = true
+}
+
+priv fn lowered(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_char(std.text.lower_char(c)) }
+    out
+}
+priv fn until(s: str, mark: str) -> str { std.text.split(s, mark)[0].clone() }
+
+/// The path of a link, from "/" on, when it is the app's: `https://` one of `domains`, or one of its own `schemes`.
+/// `.None` for any other.
+pub fn path_of_link(url: str, domains: [str], schemes: [str]) -> Option<str> {
+    let scheme = ui.until(url.clone(), ":")
+    if scheme.len() == url.len() { return .None }
+    let kind = ui.lowered(scheme.clone())
+    let rest = url[scheme.len() + 1..].clone()
+    let slashed = rest.starts_with("//")
+    let after = if slashed { rest[2..].clone() } else { rest }
+    if kind == "https" || kind == "http" {
+        if !slashed { return .None }
+        let host = ui.until(ui.until(ui.until(after.clone(), "/"), "?"), "#")
+        // "https://yours.com@theirs.com" goes to theirs.com.
+        if host.contains("@") { return .None }
+        let named = ui.lowered(ui.until(host.clone(), ":"))
+        for d in domains {
+            if ui.lowered(d.clone()) == named { return .Some(after[host.len()..].clone()) }
+        }
+        return .None
+    }
+    for s in schemes {
+        if ui.lowered(s.clone()) == kind { return .Some(after) }
+    }
+    .None
+}
+
+/// A link the app was opened with, or got while it runs: shown to it when it is its own. The bare address of the site
+/// or the scheme says no more than the app's icon, so the app stays as it was.
+pub fn History.linked(mut h: ui.History, url: str) {
+    let .Some(path) = ui.path_of_link(url, h.domains.view_of(), h.schemes.view_of()) else { return }
+    let bare = ui.until(path.clone(), "#")
+    if bare == "" || bare == "/" { return }
+    h.came = .Some(if path.starts_with("/") { path } else { "/$path" })
+    h.outside = true
 }
 
 /// The app has the address that came from outside.
@@ -144,6 +204,13 @@ pub fn Scene.keeps_history<Msg>(mut w: ui.Scene<Msg>) { w.history.on = true }
 /// A host's `EV_ADDRESS`. True when the person pressed Back over a step, which the app is then to be asked for.
 pub fn Scene.hear_address<Msg>(mut w: ui.Scene<Msg>, n: i32, flags: i32, text: [u8]) -> bool {
     let said = std.text.split(std.text.from_utf8_slice(text) ?? "", "\n")
+    if (flags & ui.AT_LINK) != 0 {
+        w.history.linked(said[0].clone())
+        w.draft.came = w.history.came.clone()
+        w.slab.v.came = w.history.came.clone()
+        w.invalidate()
+        return false
+    }
     let below = if said.len() > 1 { said[1].clone() } else { "" }
     if w.history.heard(if n > 0 { n.to_u64() } else { 0u64 }, flags, said[0].clone(), below) { return true }
     w.draft.came = w.history.came.clone()

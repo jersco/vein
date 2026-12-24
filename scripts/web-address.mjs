@@ -8,11 +8,16 @@ import { browser } from '../pkg/testing/browser.mjs'
 
 const root = resolve(process.argv[2] ?? 'build/web/gallery')
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml' }
-// As a static host answers: the file, or 404.html with its status (GitHub Pages does this).
+// As a static host answers: the file, or else 404.html with its status where there is one (GitHub Pages), and
+// index.html where there is none (Cloudflare Pages; Netlify by _redirects).
 const server = http.createServer((q, r) => {
     const path = join(root, decodeURIComponent(q.url.split(/[?#]/)[0]))
     let file = path.endsWith('/') ? path + 'index.html' : path, status = 200
-    if (!existsSync(file) || statSync(file).isDirectory()) { file = join(root, '404.html'); status = 404 }
+    if (!existsSync(file) || statSync(file).isDirectory()) {
+        file = join(root, '404.html')
+        if (existsSync(file)) status = 404
+        else file = join(root, 'index.html')
+    }
     r.writeHead(status, { 'content-type': types[extname(file)] ?? 'application/octet-stream' })
     r.end(readFileSync(file))
 }).listen(0)

@@ -1,0 +1,59 @@
+/// `vein mcp`: what it answers a client.
+namespace vein
+
+fn answer_to(line: str) -> str {
+    if mcp_heard(line) is .Reply(words) { words } else { "" }
+}
+
+test "a client is greeted, told the tools and nothing else" {
+    let hello = answer_to("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}")
+    assert hello.contains("\"id\":1,") && hello.contains("\"protocolVersion\":\"2025-03-26\"") && hello.contains("\"tools\":{}")
+    let list = answer_to("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/list\"}")
+    for t in drive.wire.tools() { assert list.contains("\"name\":\"${t.name}\"") }
+    // About 1,000 tokens: a client pays for the list in every conversation.
+    assert list.contains("\"id\":\"a\"") && list.len() < 4_500u64
+    assert mcp_heard("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") is .Nothing
+    assert answer_to("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\"}").contains("-32601")
+    assert answer_to("{").contains("-32700")
+    assert answer_to("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}").contains("-32602")
+    assert mcp_heard("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"see\"}}") is .Call { .. }
+}
+
+test "arguments go by name into the table's order" {
+    let .Some(tap) = drive.wire.tool("tap") else { assert false; return }
+    try {
+        let given = given_from(tap, parse("{\"target\":\"Save\",\"nth\":1,\"on\":\"web\"}", "it")?)?
+        assert given[0] == "Save" && given[4] == "1" && given[1] == ""
+        let _ = given_from(tap, parse("{\"target\":\"Save\",\"force\":true}", "it")?)?
+        assert false
+    } catch { Stop { words } => assert words.contains("takes no \"force\"") }
+}
+
+test "a failed tool is an error to the client, and a picture is an image" {
+    let failed = mcp_result(.Number("7"), Answer { words: "no", failed: true })
+    assert failed.contains("\"isError\":true") && failed.contains("\"id\":7,")
+    let seen = mcp_result(.Number("8"), Answer { words: "a picture", pictures: ["aGk="] })
+    assert seen.contains("\"type\":\"image\"") && seen.contains("\"mimeType\":\"image/png\"") && seen.contains("\"isError\":false")
+}
+
+test "the steps of run are read whole before any of them runs" {
+    try {
+        let steps = steps_of(["tap \"Save draft\" --role button", "wait 'Saved' --gone", "see"])?
+        assert steps.len() == 3 && steps[0].given[0] == "Save draft" && steps[0].given[1] == "button" && steps[1].given[0] == "Saved" && steps[2].tool == "see"
+        // Said back as they would be typed.
+        assert steps[0].said() == "tap \"Save draft\" --role \"button\"" && steps[1].said() == "wait \"Saved\" --gone"
+        let _ = steps_of(["see", "run 'see'"])?
+        assert false
+    } catch { Stop { words } => assert words.contains("cannot be \"run\"") }
+    try { let _ = split_words("tap \"Save")?; assert false } catch { Stop { words } => assert words.contains("not closed") }
+}
+
+test "setting up a client keeps the servers it has" {
+    try {
+        let next = with_vein("{\"mcpServers\":{\"other\":{\"command\":\"x\"}},\"more\":1}", "/v/vein", ["mcp"])?
+        let all = parse(next, "it")?
+        assert all.at("mcpServers").at("other").word("command", "") == "x" && all.at("mcpServers").at("vein").word("command", "") == "/v/vein" && all.word("more", "") == "1"
+        let _ = with_vein("not json", "vein", ["mcp"])?
+        assert false
+    } catch { Stop { .. } => () }
+}

@@ -188,23 +188,19 @@ pub fn split_view<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, spli
 
 /// The strip on a column's edge that a drag resizes it by. `at` is the column's width, `wide` as it shows, and it goes
 /// from `min` to `max`. `.Some` when a drag ends: where it would have been, or the nearest it may be.
-fn edge_grip<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32, max: f32, line: bool) -> Option<(f32, bool)> {
+fn edge_grip<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32, max: f32, line: bool, move tap: Option<Msg> = .None) -> Option<(f32, bool)> {
     let done: Option<(f32, bool)> = .None
     v.stack("grip", ui.Box { w: .Fixed(8.0), h: .Fill }) { mut v =>
         let id = v.scope_id()
-        let start = v.slide("drag", 0.0)
         let held = at.held
-        if v.pan(.Sideways) is .Some(ev) {
-            let raw = (if start.held { start.x } else { wide }) + ev.mx
-            v.slide_hold(start, raw, 0.0)
-            v.slide_hold(at, raw, ev.vx)
-            if ev.kind is .End | .Cancel {
-                v.slide_set(start, 0.0)
-                v.slide_hold(at, rubber_by(raw, min, max, 0.25), ev.vx * 0.25)
-                v.slide_to(at, std.num.max<f32>(min, std.num.min<f32>(raw, max)), e.theme.motion.settle)
-                done = .Some((raw, ev.kind is .Cancel))
-            }
+        // What a press that does not drag sends. It has no words: a screen reader has no use for the edge.
+        if tap is .Some(msg) {
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+            v.rect("tap", ui.Box { w: .Fill, h: .Fill, style: st })
+            v.on_click(move msg)
+            v.decorative()
         }
+        done = grip_drag(mut v, e, at, wide, min, max)
         if line {
             let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), corners: .Sharp, pad: ui.Insets.zero() })
             v.row("rest", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed(e.theme.shape.line), h: .Fill, style: st }) }
@@ -217,6 +213,21 @@ fn edge_grip<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32
         }
     }
     done
+}
+
+/// The drag of something that resizes by `at`, for the container that is open: it shows `wide` wide and goes from
+/// `min` to `max`, a little past them under the finger. `.Some` when a drag ends.
+priv fn grip_drag<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, wide: f32, min: f32, max: f32) -> Option<(f32, bool)> {
+    let start = v.slide("drag", 0.0)
+    let .Some(ev) = v.pan(.Sideways) else { return .None }
+    let raw = (if start.held { start.x } else { wide }) + ev.mx
+    v.slide_hold(start, raw, 0.0)
+    v.slide_hold(at, raw, ev.vx)
+    if !(ev.kind is .End | .Cancel) { return .None }
+    v.slide_set(start, 0.0)
+    v.slide_hold(at, rubber_by(raw, min, max, 0.25), ev.vx * 0.25)
+    v.slide_to(at, std.num.max<f32>(min, std.num.min<f32>(raw, max)), e.theme.motion.settle)
+    .Some((raw, ev.kind is .Cancel))
 }
 
 /// The `Env` of one column.

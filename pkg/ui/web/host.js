@@ -500,7 +500,10 @@ export class BloodView {
         this.mirroring = true
         const switched = this.mirrored !== this.field
         // Which keys a phone shows, in the order of `ui.Keyboard`.
-        const shows = ['text', 'numeric', 'decimal', 'email', 'url', 'tel'][this.fieldKeyboard] ?? 'text'
+        const shows = ['text', 'numeric', 'decimal', 'email', 'url', 'tel', 'numeric'][this.fieldKeyboard] ?? 'text'
+        // A browser on a phone offers the code that just came by message.
+        const fills = this.fieldKeyboard === 6 ? 'one-time-code' : 'off'
+        if (input.autocomplete !== fills) input.autocomplete = fills
         if (this.input.inputMode !== shows) { this.input.inputMode = shows; this.input.autocapitalize = shows === 'email' || shows === 'url' ? 'none' : 'sentences' }
         let [start, end] = this.selection ?? [text.length, text.length]
         if (edited && !switched) {

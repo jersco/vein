@@ -2,7 +2,6 @@ package blood
 
 import android.app.Activity
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -29,6 +28,8 @@ class BloodActivity : Activity() {
         view.wayChanged = ::back
         view.native.opened = intent?.data?.toString()
         view.start(File(applicationInfo.nativeLibraryDir, "libblood.so").path, view.saved())
+        // Not when Android brings back an app it had closed: that intent's link was shown long ago.
+        if (saved == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent?.data?.let { view.link(it.toString()) }
         if (config.optBoolean("dev")) dev = Dev(view).apply { start() }
         val unread = Host.letters.unread
         if (unread.isNotEmpty()) view.post { dev?.say("Cannot read the font file ${unread.joinToString()}. Its text is drawn in the system's font.") }
@@ -68,8 +69,14 @@ class BloodActivity : Activity() {
     override fun onPause() { view.native.active(false); super.onPause() }
     override fun onStop() { view.suspended = true; super.onStop() }
     override fun onDestroy() { dev?.stop(); view.stop(); super.onDestroy() }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); intent.data?.let { link(it) }; view.native.intent(intent) }
-    private fun link(uri: Uri) = view.native.open(uri.toString())
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.data?.let { view.native.open(it.toString()) }
+        view.native.intent(intent)
+        // What a module waited for, such as a sign-in coming back, is no page of the app's.
+        if (!intent.hasExtra("blood.answered")) intent.data?.let { view.link(it.toString()) }
+    }
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) = view.native.permitted(code)
     @Deprecated("The newer way is in a library.") override fun onActivityResult(code: Int, result: Int, data: Intent?) { view.native.returned(code, result, data) }
 }

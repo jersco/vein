@@ -64,6 +64,9 @@ export function pages() {
   const plugins = readdirSync(join(root, 'pkg/modules')).sort().map(m => [m, under(join(root, 'pkg/modules', m)).flatMap(offered).filter(o => o.name !== 'Call' && o.name !== 'heard')]).filter(([, all]) => all.length)
   out.set('plugins.md', head('Every plugin', 'What each plugin offers. Every one also has `heard`, which turns a reply into its `Event`. [The phone](../device.md) shows how they are used, and [Plugins](../plugins.md) how to write one.')
     + '\n' + index(plugins) + '\n' + plugins.map(([title, all]) => `## ${title}\n\n${all.map(o => entry(title, o)).join('\n')}`).join('\n'))
+  const parser = under(join(root, 'pkg/markdown')).filter(f => !f.endsWith('_tests.blood')).flatMap(offered)
+  out.set('markdown.md', head('The Markdown parser', 'What `markdown` offers without anything to draw. [Components](../components.md) shows `sui.markdown`, which draws it.')
+    + '\n' + parser.map(o => entry('markdown', o)).join('\n'))
   return out
 }
 

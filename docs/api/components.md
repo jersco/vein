@@ -7,18 +7,21 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Accordion](#accordion): `Fold`, `accordion`
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Arrange](#arrange): `Card`, `CardGrid`, `CardEvent`, `move_item`, `CardAt`, `card_grid`, `reorder`
+- [Board](#board): `BoardColumn`, `Board`, `BoardTap`, `Board.follow`, `BoardSpec`, `board`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `icon_button`, `icon_button_sized`, `bar_group`, `bar_item`, `bar_chip`, `action_button`, `floating_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
 - [Card](#card): `CardSpec`, `card`, `card_with`, `card_link`, `card_foot`, `News`, `Stat`, `stat`, `stat_link`, `tiles`
 - [Chart](#chart): `Mark`, `Scale`, `Chart`, `trend`, `bars`, `sparkline`, `goal_place`, `under_finger`, `chart`, `chart_with`
 - [Chat](#chat): `Composing`, `Composer`, `composer`, `heard_line`, `working`
 - [Choices](#choices): `Choice`, `Choices`, `choices`
+- [Code field](#code-field): `CodeSpec`, `code_field`
 - [Colors](#colors): `Tone`, `tone`, `same`, `Colors`, `Fills`, `Tinted`
 - [Combobox](#combobox): `ComboTap`, `Combobox`, `Combobox.follow`, `ComboSpec`, `combobox`
 - [Controls](#controls): `toggle`, `stepper`, `StepSpec`, `stepper_with`, `picker_segmented`, `picker_segmented_sized`, `picker_menu`, `picker_inline`, `color_picker`, `text_field`, `FieldOptions`, `field`, `text_editor`, `growing_lines`, `growing_height`, `growing_field`, `secure_field`, `FieldButton`, `search_field`, `progress_view`, `activity`, `check`
 - [Copy button](#copy-button): `Copied`, `Copied.mark`, `Copied.at`, `CopyPhase`, `CopyEvent`, `copy_step`, `copy_button`, `copy_words_button`
 - [Cover](#cover): `cover`, `cover_with`
 - [Date picker](#date-picker): `Month`, `DateTap`, `Month.of`, `Month.next`, `Month.previous`, `Month.days`, `Month.blanks`, `DayLook`, `DayMark`, `DateSpec`, `date_picker`
+- [Date range](#date-range): `DateRange`, `RangeTap`, `DateRange.follow`, `RangeSpec`, `date_range`
 - [Description](#description): `Entry`, `description_list`, `description_list_with`
 - [Dial](#dial): `gauge`
 - [Draw](#draw): `table`, `table_with`
@@ -37,14 +40,16 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Layout](#layout): `column`, `OnLine`, `WhenFull`, `Beside`, `beside`, `beside_with`, `padded`, `middle`, `framed`, `Aside`, `aside`
 - [Linked](#linked): `Words`, `LinkedLook`, `linked_text`
 - [List](#list): `lazy_section`, `lazy_grid`, `Section`, `Reorder`, `RowLook`, `ListMotion`, `ScrollTo`, `ListSpec`, `RowSpec`, `Side`, `RowPart`, `ListRow`, `Gesture`, `Stage`, `ListEvent`, `list`, `list_rows`
+- [Markdown](#markdown): `MarkdownEvent`, `MarkdownSpec`, `markdown`, `markdown_of`, `markdown_with`
 - [Menu](#menu): `menu`, `menu_on`, `button_menu`, `menu_beside`, `Picked`, `Picked.run`, `command_menu`
 - [Metrics](#metrics): `Shape`, `Mouse`, `Sizes`
 - [Motion](#motion): `glide`
 - [Navigation](#navigation): `navigation_link`, `disclosure_group`, `Path`, `Path.push`, `Path.pop`, `Path.clear`, `Path.at`, `Path.len`, `navigation_stack`
 - [Now](#now): `Now`, `now_bar`, `now_bar_with`, `progress_parts`
 - [Numbers](#numbers): `DateStyle`, `Env.whole`, `Env.decimal`, `Env.percent`, `Env.short`, `Env.amount`, `Env.parse_decimal`, `Env.date`, `Env.day`, `Env.today`, `Env.date_of`, `Env.clock`, `Env.first_weekday`, `Env.month_name`, `Env.weekday_name`
-- [Pages](#pages): `breadcrumb`, `pagination`
+- [Pages](#pages): `CrumbTap`, `Breadcrumb`, `Breadcrumb.follow`, `breadcrumb`, `pagination`
 - [Palette](#palette): `Command`, `PalettePage`, `Palette`, `PaletteTap`, `Palette.follow`, `Palette.into`, `commands`, `palette`
+- [Panes](#panes): `Panes`, `PaneTap`, `Panes.follow`, `PanesSpec`, `panes`
 - [Parts](#parts): `Component`, `PartKind`, `part_of`, `over`, `Parts`, `fill_rect`, `stroke_rect`
 - [Picture](#picture): `PictureSpec`, `picture`, `avatar`, `Member`, `avatar_group`
 - [Pie](#pie): `Part`, `Pie`, `pie`
@@ -53,7 +58,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Radar](#radar): `Series`, `Radar`, `radar`
 - [Range](#range): `Range`
 - [Reading](#reading): `ReadingSpec`, `reading`
-- [Rich](#rich): `Run`, `rich`, `rich_starts`
+- [Rich](#rich): `Run`, `rich`
 - [Row](#row): `row`, `spacer`, `section`, `form`
 - [Setting](#setting): `SettingSpec`, `setting`, `setting_block`, `setting_link`, `value_button`, `Flash`, `flash_step`, `section_heading`, `heading`, `folding`, `find_field`, `Find`, `Find.jump`, `Find.flash`, `found`
 - [Shadows](#shadows): `Shadow`, `Shadows`
@@ -64,6 +69,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Slider](#slider): `slider`
 - [Space](#space): `Gap`, `Space`, `Env.space`, `Env.margin`, `Env.over_caps`
 - [Split](#split): `Split`, `SplitTap`, `Split.follow`, `Split.clear`, `Split.back`, `Split.show`, `Split.shown`, `Split.chosen`, `SplitSpec`, `Columns`, `split_columns`, `split_view`, `Env.beside`, `Env.shows_back`, `Env.chosen`
+- [Split button](#split-button): `SplitButton`, `SplitButtonTap`, `SplitButton.follow`, `split_button`
 - [Springs](#springs): `spring`, `springs`, `instant_spring`, `snap_spring`, `settle_spring`, `reflow_spring`, `glide_spring`, `morph_spring`, `pop_spring`, `Motion`, `Motion.paced`
 - [Swipe](#swipe): `SwipeSide`, `RowAction`, `Face`, `delete_action`, `SwipeSpec`, `SwipeStage`, `swipe_row`, `Pages`, `pager`, `carousel`, `scroll_row`
 - [Tab bar](#tab-bar): `Tab`, `Env.above_tabs`, `Env.over_tabs`, `tab_view`, `tab_view_with`
@@ -71,11 +77,14 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Text](#text): `text`, `span`, `ticking`, `image`, `image_in`, `label`, `labeled_content`, `badge`, `status`, `divider`, `group_box`, `content_unavailable`, `content_unavailable_with`
 - [Theme](#theme): `Theme`, `TextMotion`, `ProgressForm`, `Density`, `Forms`, `States`, `Only`, `Kinds`, `Theme.only`
 - [Themes](#themes): `Theme.fit`
+- [Time field](#time-field): `TimeField`, `TimeTap`, `TimeField.follow`, `time_field`, `parse_time`
 - [Toasts](#toasts): `Notice`, `ToastTap`, `Toasts`, `Toasts.add`, `Toasts.len`, `Toasts.follow`, `toasts`
 - [Tooltip](#tooltip): `TipPhase`, `TipEvent`, `tip_step`, `TipSide`, `TipSpec`, `tooltip`
+- [Tree](#tree): `TreeItem`, `Tree`, `TreeTap`, `opened_tree`, `Tree.is_open`, `Tree.set_open`, `Tree.follow`, `tree`
 - [Type](#type): `Design`, `family`, `Type`
 - [Week strip](#week-strip): `WeekSpec`, `week_strip`
 - [Wheel](#wheel): `wheel`, `time_picker`, `date_wheel`, `duration_picker`
+- [Wrap](#wrap): `Bit`, `Piece`, `rich_starts`
 - [Zoomable](#zoomable): `Zoomable`, `zoomable`
 
 ## Accordion
@@ -340,6 +349,78 @@ row.
 pub fn reorder<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, send: |u64, u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
 ```
 
+## Board
+
+### BoardColumn
+
+```blood
+pub struct BoardColumn {
+    pub id: u64
+    pub title: str
+    /// The cards in it, from the top, by their ids.
+    pub cards: Vec<u64> = []
+}
+```
+
+### Board
+
+Which column a `board` shows where only one fills the screen. Keep one in your state, `plan: sui.Board = sui.Board {}`,
+and pass what it sends to `follow`.
+
+```blood
+pub struct Board {
+    pub at: u64 = 0
+}
+```
+
+### BoardTap
+
+```blood
+pub enum BoardTap {
+    Press(u64)
+    /// The card was let go in this column, `index` cards from its top.
+    Move { card: u64, column: u64, index: u64 }
+    Show(u64)
+}
+```
+
+### sui.Board.follow
+
+Follows a tap: it moves the card in `columns` itself. `.Some` is a card that was pressed, for your app to open.
+Save `columns` to keep where things were put.
+
+```blood
+pub fn Board.follow(mut b: Board, tap: BoardTap, mut columns: Vec<BoardColumn>) -> Option<u64>
+```
+
+### BoardSpec
+
+```blood
+pub struct BoardSpec {
+    /// The least a column is wide. With less room than all of them need side by side, one fills the screen and its
+    /// neighbour peeks in.
+    pub column: f32 = 240.0
+}
+```
+
+### sui.board
+
+`columns` side by side, each scrolling its own cards, in all the room there is. `card` draws what is on a card and
+`name` says what it is called, for a screen reader. Hold a card and carry it to where it belongs; near the side of a
+narrow screen the next column comes. With the keyboard on a card, Option and an arrow move it; a screen reader has
+the same as actions.
+
+```blood
+sui.board(mut v, e, "plan", s.columns, s.plan, t => .Plan(t), { id => "Card $id" }, { mut v, e, id =>
+    sui.text(mut v, e, "words", "Card $id", .Body, .Primary)
+})
+// In on():  .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { open card id }
+```
+
+```blood
+pub fn board<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, columns: [BoardColumn], state: Board, send: |BoardTap| -> Msg, name: |u64| -> str, card: |mut ui.View<Msg>, Env, u64| -> (), spec: BoardSpec = BoardSpec {})
+```
+
 ## Button
 
 ### ButtonStyle
@@ -379,6 +460,8 @@ pub struct ButtonSpec {
     pub disabled: bool = false
     /// As wide as the space around it.
     pub fill: bool = false
+    /// Only the symbol shows; the words are what a screen reader says.
+    pub bare: bool = false
 }
 ```
 
@@ -986,6 +1069,36 @@ sui.choices(mut v, e, "milk", sui.Choices { options, picked: s.milk.clone() }, {
 pub fn choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move list: Choices, send: |u64| -> Msg)
 ```
 
+## Code field
+
+### CodeSpec
+
+```blood
+pub struct CodeSpec {
+    /// How many digits the code has, 4 to 8.
+    pub places: u64 = 6
+    /// Over the boxes, and what a screen reader calls the field; "" says "Code".
+    pub label: str = ""
+    /// Why the code was refused; "" while it was not. When it turns up, the boxes shake once.
+    pub wrong: str = ""
+}
+```
+
+### sui.code_field
+
+`code` in as many boxes as it has places. It is one field: a paste or the code the phone offers from the message
+fills every box at once, and whatever is no digit is left out. `send` gets the digits; the last one is there when
+there are `places` of them.
+
+```blood
+sui.code_field(mut v, e, "code", s.code, x => .Code(x), sui.CodeSpec { label: "Code from the message" })
+// In on():  .Code(x) => { s.code = x.clone(); if s.code.len() == 6 { check it } }
+```
+
+```blood
+pub fn code_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, code: str, send: |move str| -> Msg, spec: CodeSpec = CodeSpec {})
+```
+
 ## Colors
 
 ### Tone
@@ -1219,8 +1332,10 @@ pub struct ComboSpec {
 
 ### sui.combobox
 
-A field that suggests from a list as you type, and takes words of your own too. A press on a suggestion, or the
-arrow keys and Return, puts it in the box. Escape and the button beside the box put the list away.
+A field that suggests from a list as you type, and takes words of your own too. The list floats under the field, or
+over it where there is more room there, and words that begin with what was typed come first. A press on a
+suggestion, or the arrow keys and Return, puts it in the box. A press outside, Escape and the chevron put the list
+away.
 
 ```blood
 sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City", hint: "Type a city" }, s.city, ["Lisbon", "London"], { move t => .City(t) })
@@ -1228,7 +1343,7 @@ sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City", hint: "Type a city
 ```
 
 ```blood
-pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, o: ComboSpec, state: Combobox, options: [str], send: |move ComboTap| -> Msg)
+pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, o: ComboSpec, state: Combobox, options: [str], send: |move ComboTap| -> Msg)
 ```
 
 ## Controls
@@ -1345,6 +1460,8 @@ pub struct FieldOptions {
     /// In the box: an SF Symbol before the words, and what they count after them, such as "kg".
     pub symbol: str = ""
     pub unit: str = ""
+    /// Room kept clear at the right end of a field that stands alone, for a control of yours laid over it.
+    pub keeps: f32 = 0.0
 }
 ```
 
@@ -1672,6 +1789,67 @@ finger or an arrow turned to.
 
 ```blood
 pub fn date_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.time.Date, shown: Month, send: |DateTap| -> Msg, spec: DateSpec = DateSpec {})
+```
+
+## Date range
+
+### DateRange
+
+The days chosen in a `date_range`. Keep one in your state, `stay: sui.DateRange = sui.DateRange {}`, and pass what
+it sends to `follow`.
+
+```blood
+pub struct DateRange {
+    /// The first and the last day, both in the run. With only `from`, the next press says where it ends.
+    pub from: Option<std.time.Date> = .None
+    pub to: Option<std.time.Date> = .None
+    /// The month on the screen; `.None` is the month of `to`, or else this one.
+    month: Option<Month> = .None
+}
+```
+
+### RangeTap
+
+```blood
+pub enum RangeTap {
+    Day(std.time.Date)
+    Show(Month)
+    /// A ready-made run was pressed.
+    Span(std.time.Date, std.time.Date)
+}
+```
+
+### sui.DateRange.follow
+
+Whether the run changed and has both its ends.
+
+```blood
+pub fn DateRange.follow(mut r: DateRange, tap: RangeTap) -> bool
+```
+
+### RangeSpec
+
+```blood
+pub struct RangeSpec {
+    /// Offer "Last 7 days", "Last 30 days", "This month" and "Last month" above the calendar.
+    pub spans: bool = false
+    /// Days before `first` and after `last` cannot be picked.
+    pub first: Option<std.time.Date> = .None
+    pub last: Option<std.time.Date> = .None
+}
+```
+
+### sui.date_range
+
+A calendar where a press chooses the first day and the next the last, with one band over the run between.
+
+```blood
+sui.date_range(mut v, e, "weeks", s.weeks, t => .Weeks(t), sui.RangeSpec { spans: true })
+// In on():  .Weeks(t) => if s.weeks.follow(t) { load from s.weeks.from to s.weeks.to }
+```
+
+```blood
+pub fn date_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, state: DateRange, send: |RangeTap| -> Msg, spec: RangeSpec = RangeSpec {})
 ```
 
 ## Description
@@ -3474,6 +3652,94 @@ The same with `row` saying what each row is like: its own buttons, whether it mo
 pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: ListSpec, id: |u64| -> u64, row: |u64| -> RowSpec, send: |ListEvent| -> Msg, body: |mut ui.View<Msg>, ListRow| -> ())
 ```
 
+## Markdown
+
+### MarkdownEvent
+
+What a press in a `markdown` asks for. Nothing happens by itself: your app opens, copies and ticks.
+
+```blood
+pub enum MarkdownEvent {
+    /// A link was pressed: the web, mail, or one of your `schemes`. Open it, with `web.open` for the web.
+    Open(str)
+    /// Put `words` on the clipboard. For a code block's key, then `mark(key)` your `sui.Copied` for its check mark.
+    Copy { words: str, key: str }
+    /// A task's box was pressed (with `tick`). `markdown.tick(text, at, done)` gives the text with it ticked.
+    Tick { at: u64, done: bool }
+    /// The selection was let go, with "". Nothing to do.
+    Selected(str)
+}
+```
+
+### MarkdownSpec
+
+How a `markdown` is set.
+
+```blood
+pub struct MarkdownSpec {
+    /// Only what is on screen is built. For long texts, inside a `scroll`. Long code and tables are then drawn in parts,
+    /// so a `markdown_with` closure that draws its own tables or fenced blocks should return for blocks of any length.
+    pub lazy: bool = false
+    /// Words can be selected across paragraphs and lists, by holding a finger on them or dragging a mouse.
+    pub select: bool = true
+    /// Links of the app's own, such as "myapp": pressed, they are yours. A link with one looks like a chip.
+    pub schemes: Vec<str> = []
+    /// Pictures from the web and from the app are shown; without, only the words that stand for them.
+    pub pictures: bool = true
+    /// The text is still coming in, as a reply does: marks that are half written are not shown.
+    pub streaming: bool = false
+    /// The copies your app made, for the check mark on code blocks.
+    pub copied: Copied = Copied {}
+    /// Task boxes can be pressed, and send `Tick`.
+    pub tick: bool = false
+    /// The width it is set in. 0 takes the width of where it is.
+    pub wide: f32 = 0.0
+    /// The size of the words; 0 is the theme's body.
+    pub size: f32 = 0.0
+}
+```
+
+### sui.markdown
+
+Reads `text` as Markdown and draws it. For a text that is long or grows, keep a `markdown.Document` in your app and
+draw it with `markdown_of`, so that it is not read again at every change.
+
+```blood
+sui.markdown(mut v, e, "reply", s.reply, { move x => .Text(x) })
+```
+
+```blood
+pub fn markdown<Msg>(mut v: ui.View<Msg>, e: Env, key: str, text: str, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec = MarkdownSpec {})
+```
+
+### sui.markdown_of
+
+Draws a document that your app keeps, such as one that grows while a reply streams in.
+
+```blood
+v.scroll("page", ui.Box { h: .Fill }) { mut v => sui.markdown_of(mut v, e, "doc", s.doc, { move x => .Text(x) }, sui.MarkdownSpec { lazy: true }) }
+```
+
+```blood
+pub fn markdown_of<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec = MarkdownSpec {})
+```
+
+### sui.markdown_with
+
+`markdown_of` with drawing of your own: `own` is asked for every block, with a copy of it that is yours, and what it returns `true` for it has drawn.
+So a fenced block ```` ```chart ```` becomes your chart, and any other block can look as you like.
+
+```blood
+sui.markdown_with(mut v, e, "doc", s.doc, { move x => .Text(x) }, sui.MarkdownSpec {}) { mut v, move block =>
+    if block.kind is .Code { info, .. } { if info == "weight" { weight_chart(mut v, s); return true } }
+    false
+}
+```
+
+```blood
+pub fn markdown_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec, own: |mut ui.View<Msg>, move markdown.Block| -> bool)
+```
+
 ## Menu
 
 ### sui.menu
@@ -4060,17 +4326,43 @@ pub fn Env.weekday_name(e: Env, d: u64, short: bool) -> str
 
 ## Pages
 
+### CrumbTap
+
+What a press on a `breadcrumb` did. Hand it to `Breadcrumb.follow`.
+
+```blood
+pub enum CrumbTap { To(u64), More, Close }
+```
+
+### Breadcrumb
+
+Whether a `breadcrumb`'s "…" menu is out, and where. Keep one in your state for each.
+
+```blood
+pub struct Breadcrumb { pub menu: Option<ui.Rect> = .None }
+```
+
+### sui.Breadcrumb.follow
+
+Opens and closes the menu. The step to go to, when one was chosen. `pressed` is `sui.System.pressed`.
+
+```blood
+pub fn Breadcrumb.follow(mut s: Breadcrumb, tap: CrumbTap, pressed: ui.Rect) -> Option<u64>
+```
+
 ### sui.breadcrumb
 
 The way down to where you are: a name for each place, each a button back to it, the last one where you are now.
-Where they do not fit, one button goes up a step and the name of this place stands beside it.
+Where they do not all fit, as many from the end as do, and "…" opens a menu of the others. Where not even two fit,
+one button goes up a step and the name of this place stands beside it.
 
 ```blood
-sui.breadcrumb(mut v, e, "path", ["Library", "Recipes", "Soups"], { i => .Up(i) })
+sui.breadcrumb(mut v, e, "path", ["Library", "Recipes", "Soups"], s.path, { move t => .Path(t) })
+// and in `on`:  .Path(t) => if s.path.follow(t, s.system.pressed) is .Some(i) { s.up_to(i) }
 ```
 
 ```blood
-pub fn breadcrumb<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, names: [str], send: |u64| -> Msg)
+pub fn breadcrumb<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, names: [str], state: Breadcrumb, send: |move CrumbTap| -> Msg)
 ```
 
 ### sui.pagination
@@ -4210,6 +4502,71 @@ sui.palette(mut v, e, "palette", s.palette, s.commands(), { move t => .Palette(t
 
 ```blood
 pub fn palette<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, state: Palette<Msg>, list: [Command<Msg>], send: |move PaletteTap<Msg>| -> Msg)
+```
+
+## Panes
+
+### Panes
+
+How wide a person left the first pane. Keep one in your state, `editor: sui.Panes = sui.Panes {}`, and pass what
+it sends to `follow`. Save `size` to bring it back another day.
+
+```blood
+pub struct Panes {
+    /// The first pane in points; 0 is as the spec has it.
+    pub size: f32 = 0.0
+    /// Presses on the divider, to tell a second one from a first.
+    pressed: u64 = 0
+}
+```
+
+### PaneTap
+
+```blood
+pub enum PaneTap {
+    /// The first pane was made this wide; 0 puts it back.
+    Size(f32)
+    Press(u64)
+}
+```
+
+### sui.Panes.follow
+
+```blood
+pub fn Panes.follow(mut p: Panes, tap: PaneTap)
+```
+
+### PanesSpec
+
+```blood
+pub struct PanesSpec {
+    /// How wide the first pane starts.
+    pub start: f32 = 280.0
+    /// The least width of the first pane, and of the second. With less room than both need, one lies over the other.
+    pub min: f32 = 200.0
+    pub other: f32 = 280.0
+    /// How far an arrow key moves the divider.
+    pub step: f32 = 24.0
+}
+```
+
+### sui.panes
+
+`first` and `second` in the room there is, as tall as what holds them. A drag of the divider resizes them, the
+arrow keys do with the keyboard on it, and a double click puts it back. Where the room is narrower than
+`min + other` they stand one over the other, each half as high.
+
+```blood
+sui.panes(mut v, e, "editor", sui.PanesSpec { start: 240.0 }, s.editor, t => .Editor(t), { mut v, e =>
+    sui.text(mut v, e, "files", "Files", .Body)
+}, { mut v, e =>
+    sui.text(mut v, e, "text", "Text", .Body)
+})
+// In on():  .Editor(t) => s.editor.follow(t)
+```
+
+```blood
+pub fn panes<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: PanesSpec, state: Panes, send: |PaneTap| -> Msg, first: |mut ui.View<Msg>, Env| -> (), second: |mut ui.View<Msg>, Env| -> ())
 ```
 
 ## Parts
@@ -4602,15 +4959,6 @@ sui.rich(mut v, e, "reply", [sui.Run { words: "You have ", color: e.color(.Prima
 pub fn rich<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f32, width: f32, gap: f32)
 ```
 
-### sui.rich_starts
-
-Which word starts each line of a paragraph `width` wide, from how wide each word is and the space before it. As in
-Apple's apps, the second of two lines is not left with one short word: `letters` is how many the last word has.
-
-```blood
-pub fn rich_starts(wides: Vec<f32>, spaces: Vec<f32>, letters: u64, width: f32) -> Vec<u64>
-```
-
 ## Row
 
 ### sui.row
@@ -4976,7 +5324,7 @@ pub fn sheet_foot<Msg>(mut v: ui.View<Msg>, e: Env, body: |mut ui.View<Msg>| -> 
 
 `wide` is how wide what is in it is, `h` how high it is, and `w` how wide its place is (the window, when not
 given). `body` declares what is in it, left to right. A flick glides on as a list's does, and it springs back from
-past either end.
+past either end. Give several strips one `View.slide` as `moved`, and they move together.
 
 ```blood
 sui.side_scroll(mut v, e, "scopes", 560.0, 44.0) { mut v =>
@@ -4985,7 +5333,7 @@ sui.side_scroll(mut v, e, "scopes", 560.0, 44.0) { mut v =>
 ```
 
 ```blood
-pub fn side_scroll<Msg>(mut v: ui.View<Msg>, e: Env, key: str, wide: f32, h: f32, body: |mut ui.View<Msg>| -> (), w: f32 = 0.0, gap: f32 = 8.0, lead: f32 = 0.0)
+pub fn side_scroll<Msg>(mut v: ui.View<Msg>, e: Env, key: str, wide: f32, h: f32, body: |mut ui.View<Msg>| -> (), w: f32 = 0.0, gap: f32 = 8.0, lead: f32 = 0.0, moved: Option<ui.Slide> = .None)
 ```
 
 ## Sidebar
@@ -5373,6 +5721,55 @@ lies beside it, and it has no arrow as a row that pushes has.
 pub fn Env.chosen(e: Env, on: bool) -> Env
 ```
 
+## Split button
+
+### SplitButton
+
+Where the menu of a `split_button` opened from. Keep one in your state, `save: sui.SplitButton = sui.SplitButton {}`,
+and pass what it sends to `follow` with `system.pressed`.
+
+```blood
+pub struct SplitButton {
+    menu: Option<ui.Rect> = .None
+}
+```
+
+### SplitButtonTap
+
+```blood
+pub enum SplitButtonTap {
+    /// The arrow was pressed.
+    More
+    /// This one of the menu was chosen.
+    Chose(u64)
+    /// The menu was closed without a choice.
+    Close
+}
+```
+
+### sui.SplitButton.follow
+
+What the person chose from the menu, or `.None`: the menu only opened or closed.
+
+```blood
+pub fn SplitButton.follow(mut s: SplitButton, tap: SplitButtonTap, pressed: ui.Rect) -> Option<u64>
+```
+
+### sui.split_button
+
+Two buttons that read as one: `words`, which sends `msg`, and an arrow that opens `actions` as a menu. A plain
+button has no ground to split, so it is drawn bordered. With `fill` the words take what the arrow leaves.
+
+```blood
+let others: Vec<sui.Action> = [sui.Action { words: "Save as…" }, sui.Action { words: "Save a copy" }]
+sui.split_button(mut v, e, "save", "Save", sui.ButtonSpec { style: .Prominent }, .Save, s.save, others, t => .SaveMenu(t))
+// In on():  .SaveMenu(t) => if s.save.follow(t, system.pressed) is .Some(i) { ... }
+```
+
+```blood
+pub fn split_button<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: ButtonSpec, move msg: Msg, state: SplitButton, actions: [Action], send: |move SplitButtonTap| -> Msg, symbol: str = "")
+```
+
 ## Springs
 
 ### sui.spring
@@ -5612,12 +6009,16 @@ pub struct Pages {
     pub width: f32 = 0.0
     pub gap: f32 = 12.0
     pub dots: bool = true
+    /// How much of the neighbouring pages shows at the sides, so that a person sees there is more; 0 is none. A page
+    /// is then narrower than the room, unless `width` says how wide it is.
+    pub peek: f32 = 0.0
 }
 ```
 
 ### sui.pager
 
-`TabView` in its page style: one page of `count` at a time, `at` the one to show. Swipe to turn.
+`TabView` in its page style: one page of `count` at a time, `at` the one to show. Swipe to turn. With the keyboard
+on it the arrow keys turn, a screen reader swipes it up and down, and a mouse has an arrow at each side.
 
 ```blood
 pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, spec: Pages, send: |u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
@@ -6267,6 +6668,63 @@ the values of `Theme.mouse`, and `Forms.density` can hold it to one or the other
 pub fn Theme.fit(t: Theme, mouse: bool) -> Theme
 ```
 
+## Time field
+
+### TimeField
+
+What is being typed into a `time_field`. Keep one in your state, `starts: sui.TimeField = sui.TimeField {}`, and
+pass what it sends to `follow`.
+
+```blood
+pub struct TimeField {
+    typed: Option<str> = .None
+}
+```
+
+### TimeTap
+
+```blood
+pub enum TimeTap {
+    Type(str)
+    /// The wheel or an arrow key chose this many minutes after midnight.
+    Set(i64)
+    /// The field was left, or Return was pressed.
+    Done
+}
+```
+
+### sui.TimeField.follow
+
+The new time in minutes after midnight, or `.None` where it did not change.
+
+```blood
+pub fn TimeField.follow(mut s: TimeField, tap: TimeTap) -> Option<i64>
+```
+
+### sui.time_field
+
+`minutes` after midnight, chosen as the device does it. A finger turns the wheels of `time_picker`. With a mouse it
+is a field that says `label`: type "14:30", "1430" or "2:30 pm"; the up and down arrows go a minute, an hour with
+Shift. It is written the way the owner of the device writes times.
+
+```blood
+sui.time_field(mut v, e, "starts", "Starts", s.minutes, s.starts, { move t => .Starts(t) })
+// In on():  .Starts(t) => if s.starts.follow(t) is .Some(m) { s.minutes = m }
+```
+
+```blood
+pub fn time_field<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, label: str, minutes: i64, state: TimeField, send: |move TimeTap| -> Msg)
+```
+
+### sui.parse_time
+
+Minutes after midnight that `words` say: "14:30", "14.30", "1430", "930", "9", "2:30pm", "2 p.m.". `.None` while
+they say no time.
+
+```blood
+pub fn parse_time(words: str) -> Option<i64>
+```
+
 ## Toasts
 
 ### Notice
@@ -6420,6 +6878,100 @@ sui.tooltip(mut v, e, "tip", "Show the sidebar", sui.TipSpec { keys: "cmd+b" }) 
 pub fn tooltip<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, spec: TipSpec, body: |mut ui.View<Msg>| -> ())
 ```
 
+## Tree
+
+### TreeItem
+
+One line of a tree. Give all of them in the order they show when everything is open: what a folder holds comes
+right after it, one deeper.
+
+```blood
+pub struct TreeItem {
+    /// Names the line, whatever opens or closes around it.
+    pub id: u64
+    pub words: str
+    pub depth: u64 = 0
+    pub folder: bool = false
+    /// An SF Symbol; "" is a folder or a page.
+    pub symbol: str = ""
+}
+```
+
+### Tree
+
+Which folders are open and what is chosen. Keep one in your state, `files: sui.Tree = sui.Tree {}`, and pass what
+it sends to `follow`.
+
+```blood
+pub struct Tree {
+    /// The open folders, by id, in order.
+    open: Vec<u64> = []
+    pub chosen: Option<u64> = .None
+    /// Grows when the chosen line should be brought into view.
+    turn: u64 = 0
+}
+```
+
+### TreeTap
+
+```blood
+pub enum TreeTap {
+    Press(u64)
+    Up
+    Down
+    Left
+    Right
+    /// Return: what is chosen is pressed.
+    Enter
+    Stays
+}
+```
+
+### sui.opened_tree
+
+A tree with these folders open and this line chosen, for one that should not start closed.
+
+```blood
+pub fn opened_tree(folders: [u64], chosen: Option<u64> = .None) -> Tree
+```
+
+### sui.Tree.is_open
+
+```blood
+pub fn Tree.is_open(t: Tree, id: u64) -> bool
+```
+
+### sui.Tree.set_open
+
+```blood
+pub fn Tree.set_open(mut t: Tree, id: u64, open: bool)
+```
+
+### sui.Tree.follow
+
+Follows a tap or a key. `.Some` is the id of a line that is no folder and was pressed, or chosen with Return: what
+your app opens. `t.chosen` is what the arrows are on.
+
+```blood
+pub fn Tree.follow(mut t: Tree, tap: TreeTap, items: [TreeItem]) -> Option<u64>
+```
+
+### sui.tree
+
+The tree of `items`, in all the room there is, with only the lines in sight drawn: ten thousand are as quick as
+ten. A press opens or closes a folder. With the keyboard the arrows work as in Finder: up and down move, right
+opens a folder and then goes into it, left closes it and then goes to the folder around it, Return presses.
+
+```blood
+let items: Vec<sui.TreeItem> = [sui.TreeItem { id: 1u64, words: "Photos", folder: true }, sui.TreeItem { id: 2u64, words: "Beach.jpg", depth: 1u64 }]
+sui.tree(mut v, e, "files", items, s.files, t => .Files(t))
+// In on():  .Files(t) => if s.files.follow(t, s.items) is .Some(id) { open the file }
+```
+
+```blood
+pub fn tree<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, items: [TreeItem], state: Tree, send: |TreeTap| -> Msg)
+```
+
 ## Type
 
 ### Design
@@ -6561,6 +7113,56 @@ A length of time up to a day, in minutes.
 
 ```blood
 pub fn duration_picker<Msg>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, send: |i64| -> Msg)
+```
+
+## Wrap
+
+### Bit
+
+A stretch of words drawn one way. A "\n" in the words starts a new line.
+
+```blood
+pub struct Bit {
+    pub words: str
+    pub font: ui.Font
+    pub color: ui.Color
+    pub underline: bool = false
+    pub struck: bool = false
+    /// A plate behind the words, as code and mentions have.
+    pub plate: Option<ui.Color> = .None
+    /// The number of the link these words are, which the caller knows.
+    pub link: Option<u64> = .None
+    /// Points they stand above the line, as a footnote's number does.
+    pub raised: f32 = 0.0
+    /// The byte of the paragraph's plain words they begin at.
+    pub at: u64 = 0
+}
+```
+
+### Piece
+
+Words of one bit that stand together on one line, `x` points from its start.
+
+```blood
+pub struct Piece {
+    pub words: str
+    pub bit: u64
+    pub x: f32 = 0.0
+    pub width: f32 = 0.0
+    /// The space before them, and the bytes of the paragraph's plain words they stand for.
+    pub lead: f32 = 0.0
+    pub from: u64 = 0
+    pub to: u64 = 0
+}
+```
+
+### sui.rich_starts
+
+Which word starts each line of a paragraph `width` wide, from how wide each word is and the space before it. As in
+Apple's apps, the second of two lines is not left with one short word: `letters` is how many the last word has.
+
+```blood
+pub fn rich_starts(wides: Vec<f32>, spaces: Vec<f32>, letters: u64, width: f32) -> Vec<u64>
 ```
 
 ## Zoomable

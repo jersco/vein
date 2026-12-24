@@ -20,6 +20,8 @@ enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8, Oth
 enum { Notched = 1, Phased = 2, Begins = 4, Ends = 8 };
 // `native.EV_WAKE`.
 enum { Woken = 270 };
+// `ui.EV_ADDRESS`, and `ui.AT_LINK` for what kind it is.
+enum { Address = 267, AtLink = 4 };
 
 // The code built into the app, until a reload replaces it.
 static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, blood_ios_snapshot, blood_ios_adopt,
@@ -84,6 +86,9 @@ static const char *stopped(void) {
 @property(nonatomic) UISelectionFeedbackGenerator *ticks;
 @property(nonatomic) UIImpactFeedbackGenerator *knocks;
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
+// A link from outside that the app has not had yet.
+@property(nonatomic) NSData *opened;
+- (void)tellOpened;
 @end
 
 // Writes down what the app wants kept.
@@ -562,6 +567,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     _scale = scale;
     [self sendTraits:4];
     [self send:Resize mods:0 a:fixed(size.width) b:fixed(size.height) text:nil];
+    [self tellOpened];
 #if BLOOD_BENCH
     [BloodBench start:self];
 #endif
@@ -746,6 +752,10 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     uint64_t wh = slot ? _live[@(slot)].unsignedLongLongValue : 0;
     if (wh) [self send:Picture mods:slot | Later a:(int32_t)(wh >> 32) b:(int32_t)(wh & UINT32_MAX) text:nil];
 }
+// Kept until there is a screen to show it on: a cold start has none yet, and one in the background gets it back.
+- (void)tellOpened {
+    if (_opened && [self send:Address mods:0 a:0 b:AtLink text:_opened]) _opened = nil;
+}
 - (void)tock:(CADisplayLink *)link {
     if (_following > 0) {
         BOOL moved = [self fitKeyboard];
@@ -849,9 +859,12 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (void)keyboard {
     static const UIKeyboardType kinds[] = { UIKeyboardTypeDefault, UIKeyboardTypeNumberPad, UIKeyboardTypeDecimalPad,
         UIKeyboardTypeEmailAddress, UIKeyboardTypeURL, UIKeyboardTypePhonePad };
-    UIKeyboardType kind = _fieldKeyboard < 6 ? kinds[_fieldKeyboard] : UIKeyboardTypeDefault;
-    if (_input.keyboardType == kind) return;
+    BOOL code = _fieldKeyboard == 6;
+    UIKeyboardType kind = _fieldKeyboard < 6 ? kinds[_fieldKeyboard] : code ? UIKeyboardTypeNumberPad : UIKeyboardTypeDefault;
+    UITextContentType content = code ? UITextContentTypeOneTimeCode : nil;
+    if (_input.keyboardType == kind && (_input.textContentType == content || [_input.textContentType isEqualToString:content])) return;
     _input.keyboardType = kind;
+    _input.textContentType = content;
     BOOL plain = kind == UIKeyboardTypeEmailAddress || kind == UIKeyboardTypeURL;
     _input.autocapitalizationType = plain ? UITextAutocapitalizationTypeNone : UITextAutocapitalizationTypeSentences;
     if (_input.isFirstResponder) [_input reloadInputViews];
@@ -924,6 +937,11 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (instancetype)initWithSnapshotURL:(NSURL *)url {
     if ((self = [super initWithNibName:nil bundle:nil])) _url = url;
     return self;
+}
+- (void)openLink:(NSURL *)url {
+    [self loadViewIfNeeded];
+    _surface.opened = [url.absoluteString dataUsingEncoding:NSUTF8StringEncoding];
+    [_surface tellOpened];
 }
 // A line of the menu bar was chosen: its number is the hotkey's that does what it does.
 - (void)bloodMenu:(UICommand *)command {
