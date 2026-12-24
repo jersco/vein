@@ -1,11 +1,17 @@
 package blood
 
+import android.app.PictureInPictureParams
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Outline
+import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.util.Log
+import android.util.Rational
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import kotlin.math.max
@@ -13,7 +19,7 @@ import kotlin.math.min
 
 /** An Android view inside a Blood screen. Extend it, and return it from the function of your plugin that `vein` names
  * in `TorchViews`. */
-abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
+abstract class NativeView(val module: Plugin) : FrameLayout(module.activity) {
     internal var key = 0L
     /** Whether a drag on it scrolls the Blood page around it. Views that scroll or pan by themselves say false. */
     open val passesScroll get() = false
@@ -25,6 +31,12 @@ abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
     open fun update(r: Reads) {}
     /** It left the screen for good. */
     open fun gone() {}
+    /** Width over height while this view wants to go on in a small window over other apps when the app is left, else 0. */
+    protected var floats = 0f
+        set(value) { if (field != value) { field = value; module.native.views.tell() } }
+    internal val shape get() = floats
+    /** The person closed that small window. */
+    open fun closed() {}
     /** Tells the app something. It arrives in the view's `send`. */
     fun say(event: String, fill: Writes.() -> Unit = {}) = module.native.deliver(key, "view", event, null, fill)
     fun say(event: PluginEvent) = module.native.deliver(key, "view", event.eventName, event.eventFailure) { event.write(this) }
@@ -35,7 +47,7 @@ abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
  * picture, made again whenever the view changes; the view itself still takes the touches and the keyboard.
  */
 internal class Views(private val native: Native) {
-    private class Entry(val key: Long, val view: NativeView, val clip: FrameLayout, val kind: String) { var stale = true; var update: (Reads) -> Unit = {}; var picture: Bitmap? = null; val slot get() = (key xor (key ushr 32)).toInt() or Int.MIN_VALUE; var args: ByteArray? = null; var covers = emptyList<RectF>(); var seen = false; var shown = false; var at = RectF(); var bounds = RectF(); var radius = 0f }
+    private class Entry(val key: Long, val view: NativeView, val clip: FrameLayout, val kind: String) { var stale = true; var update: (Reads) -> Unit = {}; var picture: Bitmap? = null; val slot get() = (key xor (key ushr 32)).toInt() or Int.MIN_VALUE; var args: ByteArray? = null; var covers = emptyList<RectF>(); var seen = false; var shown = false; var at = RectF(); var bounds = RectF(); var radius = 0f; var round = 0f; var turn = 0f }
     private val entries = LinkedHashMap<Long, Entry>()
 
     fun place(r: Reads) {
@@ -51,30 +63,88 @@ internal class Views(private val native: Native) {
             // An all-zero clip is none.
             val screen = RectF(0f, 0f, host.across, host.down)
             e.bounds = if (clip.left == 0f && clip.top == 0f && clip.isEmpty) screen else RectF(clip).also { if (!it.intersect(screen)) it.setEmpty() }
-            val shown = visible && !e.bounds.isEmpty
-            e.shown = shown
-            // Android takes the keyboard from a view it hides, and does not give it back. A view that is out of sight for a moment,
-            // as when the keyboard has just made the window shorter, keeps it: it is only clear.
-            e.clip.alpha = if (shown) 1f else 0f
-            e.clip.visibility = if (shown || e.view.hasFocus()) View.VISIBLE else View.INVISIBLE
-            if (shown) {
-                val s = host.scale
-                fun size(v: View, w: Float, h: Float) { val pw = Math.round(w * s); val ph = Math.round(h * s); if (v.layoutParams.width != pw || v.layoutParams.height != ph) v.layoutParams = v.layoutParams.apply { width = pw; height = ph } }
-                size(e.clip, e.bounds.width(), e.bounds.height())
-                e.clip.translationX = e.bounds.left * s; e.clip.translationY = e.bounds.top * s
-                size(e.view, at.width(), at.height())
-                e.view.translationX = (at.left - e.bounds.left) * s; e.view.translationY = (at.top - e.bounds.top) * s
-                e.view.rotation = turn
-                val round = min(radius, min(at.width(), at.height()) / 2) * s
-                if (round != e.radius) { e.radius = round; e.view.clipToOutline = round > 0; e.view.invalidateOutline() }
-            }
+            e.shown = visible && !e.bounds.isEmpty
+            e.round = radius
+            e.turn = turn
+            if (small == null) lay(e)
             if (e.view.over != over) { e.view.over = over; e.args = null; e.stale = true; if (!over) forget(e) }
             if (e.args?.contentEquals(args) != true) { e.args = args; e.update(Reads(args)) }
         }
         for ((key, e) in entries.toMap()) if (!e.seen) remove(key, e)
+        tell()
     }
+    private fun lay(e: Entry) {
+        val s = native.view.scale
+        val at = e.at
+        // Android takes the keyboard from a view it hides, and does not give it back. A view that is out of sight for a moment,
+        // as when the keyboard has just made the window shorter, keeps it: it is only clear.
+        e.clip.alpha = if (e.shown) 1f else 0f
+        e.clip.visibility = if (e.shown || e.view.hasFocus()) View.VISIBLE else View.INVISIBLE
+        if (!e.shown) return
+        size(e.clip, Math.round(e.bounds.width() * s), Math.round(e.bounds.height() * s))
+        e.clip.translationX = e.bounds.left * s; e.clip.translationY = e.bounds.top * s
+        size(e.view, Math.round(at.width() * s), Math.round(at.height() * s))
+        e.view.translationX = (at.left - e.bounds.left) * s; e.view.translationY = (at.top - e.bounds.top) * s
+        e.view.rotation = e.turn
+        val round = min(e.round, min(at.width(), at.height()) / 2) * s
+        if (round != e.radius) { e.radius = round; e.view.clipToOutline = round > 0; e.view.invalidateOutline() }
+    }
+    private fun size(v: View, w: Int, h: Int) { if (v.layoutParams.width != w || v.layoutParams.height != h) v.layoutParams = v.layoutParams.apply { width = w; height = h } }
+
+    // MARK: The small window over other apps
+
+    private var small: Entry? = null
+    private var told: Pair<Float, RectF>? = null
+    private fun floating() = entries.values.firstOrNull { it.shown && it.view.shape > 0f }
+    private val can by lazy { native.context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
+    private fun window(e: Entry?): PictureInPictureParams {
+        val b = PictureInPictureParams.Builder()
+        if (e != null) {
+            // Android refuses a shape wider or taller than 2.39 to 1.
+            b.setAspectRatio(Rational((e.view.shape.coerceIn(0.42f, 2.39f) * 1000).toInt(), 1000))
+            // Where it is now, so that Android moves that part of the screen into the window.
+            val s = native.view.scale
+            val part = RectF(e.at).apply { intersect(e.bounds) }
+            b.setSourceRectHint(Rect((part.left * s).toInt(), (part.top * s).toInt(), (part.right * s).toInt(), (part.bottom * s).toInt()))
+        }
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(e != null)
+        return b.build()
+    }
+    /** From Android 12 the system is told ahead, and takes the view along as the person swipes home. */
+    fun tell() {
+        if (Build.VERSION.SDK_INT < 31 || small != null || !can) return
+        val screen = native.screen ?: return
+        val e = floating()
+        val now = e?.let { it.view.shape to RectF(it.at) }
+        if (now == told) return
+        told = now
+        try { screen.activity.setPictureInPictureParams(window(e)) } catch (_: IllegalStateException) { Log.w("Blood", "picture in picture is not allowed here") }
+    }
+    /** Before Android 12, as the app is left. */
+    fun leave() {
+        if (Build.VERSION.SDK_INT >= 31 || !can) return
+        val e = floating() ?: return
+        try { native.view.activity.enterPictureInPictureMode(window(e)) } catch (_: IllegalStateException) { Log.w("Blood", "picture in picture is not allowed here") }
+    }
+    /** The window became small: the floating view fills it, and nothing else shows. Or it became whole again. */
+    fun shrink(on: Boolean) {
+        if (on) {
+            val e = floating() ?: return
+            small = e
+            for (other in entries.values) if (other !== e) other.clip.visibility = View.INVISIBLE
+            for (v in listOf(e.clip, e.view)) { size(v, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT); v.translationX = 0f; v.translationY = 0f }
+            e.view.rotation = 0f
+            e.view.clipToOutline = false
+        } else {
+            small = null
+            for (e in entries.values) { e.radius = -1f; lay(e) }
+        }
+    }
+    /** The person closed the small window. */
+    fun closed() { for (e in entries.values) if (e.view.shape > 0f) e.view.closed() }
     private fun remove(key: Long, e: Entry) {
         entries -= key
+        if (small === e) small = null
         if (e.view.hasFocus()) { native.view.requestFocus(); hide() }
         forget(e)
         e.view.gone()

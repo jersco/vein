@@ -110,7 +110,7 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `age-range` | | – | – | | | Later: new, and few apps must |
 | `updates`, `manifests` | | – | – | ✓ | – | Later: new code without the store. The web is new on every visit |
 | `widgets` | `home`, and [widgets.md](widgets.md) | ✓ | ◐ | | – | Android: Home Screen only. A Live Activity is a notification there. Widgets, it and Quick Settings tiles ran on an Android 15 emulator. The iPhone's Control Center controls were only built |
-| `app-intents` | `shortcuts`, with `"actions"` in app.json | ✓ | | | ◐ | Later: Spotlight. Android has no Siri, but gets the quick actions on the icon |
+| `app-intents` | `shortcuts`, with `"actions"` in app.json | ✓ | | | ◐ | Spotlight is `search`, below. Android has no Siri, but gets the quick actions on the icon |
 | `maps`, `map-view` | `maps` | ✓ | ◐ | ✓ | ✓ | Android draws OpenStreetMap's tiles: no key, no satellite pictures without a tile service of yours |
 | `stripe` | `store` sells digital goods | – | – | – | – | No: card payments are a company's own SDK and service |
 
@@ -120,10 +120,13 @@ Apps often want these, which Expo leaves to others.
 
 | What | In Vein |
 |---|---|
+| Apple's privacy manifest | Written at every build from the plugins and `app.json` ([plugins.md](plugins.md#privacy)); no upload has been tried |
 | Passkeys | `passkeys`, on iPhone, Mac, Android and the web |
 | Health data | `health`: Apple Health, and Health Connect on Android |
 | In-app purchases | `store`: the App Store and Google Play. No real purchase has been tried |
 | Home Screen quick actions | `shortcuts`, on iPhone and Android |
+| The phone's language model | `model`: Apple's Foundation Models, streamed or as a struct. iPhone and Mac with Apple Intelligence only; run on a Mac's model and in an iPhone simulator, never on a real iPhone |
+| Spotlight | `search`: a hit opens the app at its address. iPhone and Mac only; on a Mac not yet tried |
 | Bluetooth Low Energy | `ble`: finding, connecting, reading, writing, notifications. Not yet run against a device: it needs a real phone |
 | NFC | `nfc`: reading and writing NDEF tags. Not yet run against a tag: it needs a real phone. An iPhone also needs a paid team |
 

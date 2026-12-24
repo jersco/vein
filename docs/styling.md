@@ -72,9 +72,10 @@ gives its points, which grow with large text and follow the theme's density.
 | `.Alone` | 48 | 32 | the air round what stands alone on a page |
 
 The sides of a page are 16 points up to 600 wide, 24 from there and 32 from 1000 (`space.margin`, `margin_medium`,
-`margin_large`), whatever the size of the text. The sides inside a card and a row (`space.group`) keep their size
-too, so their words stay on one edge and a narrow phone keeps its room. `theme.space.density` makes every step, row and button denser (below 1)
-or airier; what a finger touches stays at least 44 points, and text does not change.
+`margin_large`), whatever the size of the text. The room inside a ground (a card, a row, an alert, a callout) keeps its
+size too, on every side: only the space between things grows with large text, so words stay on one edge and a narrow
+phone keeps its room. `theme.space.density` makes every step, row and button denser (below 1) or airier; what a finger
+touches stays at least 44 points, and text does not change.
 
 The rules:
 

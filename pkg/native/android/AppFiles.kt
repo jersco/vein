@@ -46,13 +46,17 @@ class Files(private val context: Context) {
         try { part.outputStream().use(fill); if (!part.renameTo(file)) throw IOException("$path could not be written.") } finally { part.delete() }
     }
     /** Copies what another app gave to a temporary file, and returns its path. */
-    fun take(uri: Uri, folder: String): String {
+    fun take(uri: Uri, folder: String, own: Boolean = false): String {
         var name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
-        name = name.replace('/', '-')
-        val path = "tmp:$folder/${UUID.randomUUID().toString().take(8)}-$name"
+        name = name.replace('/', '-').filter { it != '\u001E' && it != '\u001F' }
+        // These two are folders.
+        if (name.isEmpty() || name == "." || name == "..") name = "file"
+        val path = "tmp:$folder/${if (own) "" else UUID.randomUUID().toString().take(8) + "-"}$name"
         write(path) { to -> (context.contentResolver.openInputStream(uri) ?: throw Failure("missing", "$name is gone.")).use { it.copyTo(to) } }
         return path
     }
+    /** A copy of what was dragged in, under its own name: two of one name are two folders. */
+    fun dropped(uri: Uri) = take(uri, "dropped/${UUID.randomUUID().toString().take(8)}", own = true)
     /** An address other apps can read this file at, for as long as they were given it. */
     fun share(path: String): Uri {
         val file = at(path)

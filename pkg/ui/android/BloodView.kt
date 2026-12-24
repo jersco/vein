@@ -60,7 +60,7 @@ private const val MouseBit = 8; private const val Taken = 16; private const val 
 // `Moved`: the finger did more than tap.
 private const val WantsFrame = 1; private const val WantsKeyboard = 2; private const val Snapshot = 4; private const val Moved = 8
 private const val Panning = 32; private const val FeelsTick = 64; private const val FeelsKnock = 128
-private const val HasBack = 1 shl 24; private const val BackKey = 63488
+private const val HasBack = 1 shl 24; private const val BackKey = 63488; private const val TakesDrop = 1 shl 26
 private const val Enter = 13
 
 internal class At(val x: Float, val y: Float)
@@ -94,6 +94,15 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     var broken = false; private set
     var suspended = false
     private var shown = false
+    /** The window is the small one over other apps, with one view filling it. */
+    var small = false; private set
+    /** Blood's drawing goes while the window is small: it would cover the view, and there is no room to read it. */
+    fun shrink(on: Boolean) {
+        small = on
+        surface.visibility = if (on) View.INVISIBLE else View.VISIBLE
+        reader.visibility = surface.visibility
+        native.views.shrink(on)
+    }
     /** Pixels to the point. A whole number of points fills the width. */
     var scale = 1f; private set
     /** The size in points, without what the keyboard covers. */
@@ -105,6 +114,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private var ground = -1
 
     init {
+        setOnDragListener { _, e -> dragged(e) }
         addView(views, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(input, LayoutParams(1, 1))
         addView(surface)
@@ -426,6 +436,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     // Where they are and when, and no more: what that means is decided in Blood (`ui.touch`).
 
     private var finger = false; private var mouse = false; private var asked = 0
+    /** Whether what was last said to be held over the app would be taken (`BloodDrop.kt`). */
+    internal val takesDrop get() = asked and TakesDrop != 0
     private var origin = At(0f, 0f); private var previous = At(0f, 0f)
     private fun place(e: MotionEvent, i: Int) = At(e.getX(i) / scale, e.getY(i) / scale)
     private fun touched(phase: Int, number: Int, p: At, at: Long) { send(RawTouch, phase or (if (mouse) MouseBit else 0) or (number shl 8), fixed(p.x), fixed(p.y), null, at) }

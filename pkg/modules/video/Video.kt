@@ -24,7 +24,20 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
     /** Whether it goes on while the app is away. */
     private var behind = false
     private var source = ""; private var loops = false; private var playing = false; private var mute = false; private var fills = false; private var shows = false
-    private val clock = object : Runnable { override fun run() { if (ready && isPlaying) say(VideoEvent.Time(currentPosition / 1000.0)); postDelayed(this, 500) } }
+    private val clock = object : Runnable {
+        override fun run() {
+            float()
+            // The app hears nothing while the window is small, so what comes twice a second is not kept for it.
+            if (ready && isPlaying && !module.native.view.small) say(VideoEvent.Time(currentPosition / 1000.0))
+            postDelayed(this, 500)
+        }
+    }
+    /** A video that may go on behind, and plays, goes along in a small window when the app is left. */
+    private fun float() {
+        val p = player
+        floats = if (behind && ready && p != null && p.isPlaying && p.videoHeight > 0) p.videoWidth.toFloat() / p.videoHeight else 0f
+    }
+    override fun closed() { player?.pause(); paused = false; float() }
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -45,7 +58,7 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
             player?.release()
             ready = false
             player = MediaPlayer().also { p ->
-                p.setOnPreparedListener { ready = true; fit(); volume(); say(VideoEvent.Ready(max(0, p.duration) / 1000.0)); if (this.playing) p.start() else p.seekTo(1) }
+                p.setOnPreparedListener { ready = true; fit(); volume(); say(VideoEvent.Ready(max(0, p.duration) / 1000.0)); if (this.playing) p.start() else p.seekTo(1); float() }
                 p.setOnVideoSizeChangedListener { _, _, _ -> fit() }
                 p.setOnErrorListener { _, _, _ -> ready = false; say(VideoEvent.Failed("The video did not open.")); true }
                 p.setOnCompletionListener { p.seekTo(0); if (this.loops) p.start() else { this.playing = false; say(VideoEvent.Ended) } }
@@ -56,6 +69,7 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
         fit(); volume()
         // Only a change of the app's mind: the person may have used the buttons since.
         if (play != this.playing) { this.playing = play; if (ready) if (play) player?.start() else player?.pause() }
+        float()
     }
     private fun volume() { val v = if (mute) 0f else 1f; player?.setVolume(v, v) }
     private fun fit() {
@@ -72,15 +86,15 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
         else if (visibility == VISIBLE && paused) { paused = false; player?.start() }
     }
     private var paused = false
-    override fun gone() { removeCallbacks(clock); buttons.hide(); player?.release(); player = null }
+    override fun gone() { floats = 0f; removeCallbacks(clock); buttons.hide(); player?.release(); player = null }
 
     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { player?.setSurface(Surface(t)); fit() }
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = fit()
     override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { player?.setSurface(null); return true }
     override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
 
-    override fun start() { player?.start() }
-    override fun pause() { player?.pause() }
+    override fun start() { player?.start(); float() }
+    override fun pause() { player?.pause(); float() }
     override fun getDuration() = if (ready) player?.duration ?: 0 else 0
     override fun getCurrentPosition() = if (ready) player?.currentPosition ?: 0 else 0
     override fun seekTo(ms: Int) { player?.seekTo(ms) }

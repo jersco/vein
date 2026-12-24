@@ -1,4 +1,4 @@
-// Where Blood 0.0.19's runtime keeps its state. Debug builds only.
+// Where Blood 0.0.22's runtime keeps its state. Debug builds only.
 //
 // Code that arrives while the app runs brings its own copy of the runtime, with nothing in it. Exchanging the
 // two states hands it everything the app holds, and leaves the old code an empty runtime of its own, so that
@@ -8,12 +8,14 @@
 
 #ifdef __APPLE__
 #define NAME(name) "___blood_" #name
-#define KEY 8
+// A thread gives its memory back through a mark that no other file can name. The new code has its own, and sets it when
+// it first runs on the thread.
+#define ATTACH(X)
 #else
 #define NAME(name) "__blood_" #name
-#define KEY 4
+#define ATTACH(X) X(arena_key, 4) X(arena_key_ok, 1)
 #endif
-#define SHARED(X) X(argc, 4) X(argv, 8) X(environ, 8) X(arena_key, KEY) X(arena_key_ok, 1)
+#define SHARED(X) X(argc, 4) X(argv, 8) X(environ, 8) ATTACH(X)
 #define THREAD(X) X(rt_tls, 512) X(heap_deadline, 8) X(copy_deadline, 8) X(steps_left, 8) X(heap_allocs, 8) X(heap_bytes, 8) \
     X(arena_base, 8) X(arena_wm, 8) X(buffer_copies, 8) X(active_scope, 8) X(dead_head, 8) X(arena_drops, 8) \
     X(ctx_restore_head, 8) X(stack_cap_head, 8)

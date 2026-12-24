@@ -68,10 +68,14 @@ final class NotifyPlugin: Plugin, NotifyCalls, UNUserNotificationCenterDelegate 
         }
         return [.banner, .list, .sound, .badge]
     }
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive answer: UNNotificationResponse) async {
+    // Not `async`: what iOS does once it is told we are done has to happen on the main thread, or it ends the app.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive answer: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         let request = answer.notification.request, button = answer.actionIdentifier == UNNotificationDefaultActionIdentifier ? "" : answer.actionIdentifier
-        let data = Self.data(request.content.userInfo)
-        await MainActor.run { emit(NotifyEvent.tapped(id: request.identifier, button: button, data: data)) }
+        let id = request.identifier, data = Self.data(request.content.userInfo)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { self.emit(NotifyEvent.tapped(id: id, button: button, data: data)) }
+            done()
+        }
     }
     /// What `Note.data` was, or what a server put under "data".
     nonisolated private static func data(_ info: [AnyHashable: Any]) -> String {

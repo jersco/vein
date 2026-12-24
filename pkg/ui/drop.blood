@@ -1,0 +1,168 @@
+// Things dragged in from outside the app and let go on a part of it: `View.on_drop` marks the part, and a host tells
+// where the finger or the mouse is and, at the end, what was let go. A target is kept with the pans, so it is moved,
+// covered by a sheet and forgotten as they are.
+
+namespace ui
+
+/// What was let go over a drop target: only what the target takes of it. `files` are copies under `tmp:` for
+/// `files.read`, each with its own name last.
+pub struct Dropped { pub files: Vec<str> = [], pub words: str = "", pub link: str = "" }
+
+/// Something held over the app. `mods` says what happened (`CARRY_OVER`, `CARRY_AWAY`, `CARRY_DROP`), `a` and `b` are
+/// where, in sixteenths of a point, and the text is what is held: items with `CARRY_ITEM` between them, each a letter
+/// (`f` a file, `w` words, `l` a link), the types it conforms to with spaces between, `CARRY_VALUE`, and, only for a
+/// drop, its path under `tmp:`, its words or its link.
+pub const EV_CARRY: u32 = 271u32
+pub const CARRY_OVER: u32 = 0u32
+pub const CARRY_AWAY: u32 = 1u32
+pub const CARRY_DROP: u32 = 2u32
+pub const CARRY_ITEM: str = "\u{1E}"
+pub const CARRY_VALUE: str = "\u{1F}"
+
+struct DropRequest { id: ui.Id, what: ui.Dropped }
+
+/// Kinds of one target: more than these are not heard.
+const DROP_KINDS: u64 = 6
+
+/// Lets files, words and links that are dragged in from outside be let go on the node declared last: a button, a box, or
+/// a container whose first call this is. `kinds` are up to six type names, as `files.pick` takes them, plus
+/// "public.plain-text" for dragged words and "public.url" for a link. The slide is 1 while something it takes is held
+/// over the node, and -1 while something none takes is, to `View.follow`: nothing is drawn again for it. `send` gets
+/// what was let go.
+///
+/// ```blood
+/// let lit = v.on_drop(["public.image"], { move got => .Added(move got.files) })
+/// ```
+pub fn View.on_drop<Msg>(mut v: ui.View<Msg>, kinds: [str], send: |move ui.Dropped| -> Msg) -> ui.Slide {
+    let none = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
+    let n = v.decl.len()
+    if n <= v.msg_floor { return none }
+    let node = (n - 1u64).to_u32()
+    let id = v.decl.id[n - 1u64]
+    if id.is_none() { return none }
+    hold_memo(mut v)
+    let takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let count = if kinds.len() < DROP_KINDS { kinds.len() } else { DROP_KINDS }
+    for i in 0..count { takes[i] = kinds[i].hash() }
+    let lit = id.child("ui.drop")
+    v.pans.push(ui.PanAt { id, node, how: .Any, takes, moves_x: .Some(lit) })
+    let asked = std.mem.replace(mut v.drop_request, .None)
+    if move asked is .Some(r) {
+        if r.id == id {
+            v.request_consumed = true
+            v.reply = .Some(send(move r.what))
+        } else {
+            v.drop_request = .Some(move r)
+        }
+    }
+    let i = v.springs.slide(lit, 0.0)
+    v.springs.slides[i].read(v.now_ns)
+}
+
+/// One item of what is held.
+priv struct Held { sort: str, types: Vec<str>, value: str }
+
+priv fn held_items(text: [u8]) -> Vec<Held> {
+    let out: Vec<Held> = []
+    let all = std.text.from_utf8_slice(text) ?? ""
+    for record in std.text.split(all, ui.CARRY_ITEM) {
+        let parts = std.text.split(record, ui.CARRY_VALUE)
+        if parts.len() < 2 { continue }
+        let words = std.text.split(parts[0].clone(), " ")
+        if words.len() < 2 { continue }
+        let types: Vec<str> = []
+        for k in 1..words.len() { types.push(words[k].clone()) }
+        out.push(Held { sort: words[0].clone(), types, value: parts[1].clone() })
+    }
+    out
+}
+
+priv fn takes_item(takes: [u64; 6], item: Held) -> bool {
+    for t in 0..item.types.len() {
+        let h = item.types[t].hash()
+        for k in 0..DROP_KINDS { if takes[k] == h { return true } }
+    }
+    false
+}
+
+/// The innermost target at `x`, `y` that takes something of `held`, or with `any` the innermost at all, and not one
+/// under a sheet or a menu.
+priv fn drop_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, held: Vec<Held>, any: bool) -> Option<ui.PanAt> {
+    let found: Option<ui.PanAt> = .None
+    let deepest = 0u32
+    for k in 0..w.slab.v.pans.len() {
+        let p = w.slab.v.pans[k]
+        if p.takes[0] == 0u64 { continue }
+        let i = p.node.to_u64()
+        if i >= w.slab.v.decl.len() || (found is .Some(_) && p.node < deepest) { continue }
+        if !w.slab.shown.holds(i, x, y) { continue }
+        // What a list has scrolled out of sight takes nothing.
+        if !w.slab.shown.turned(i) && !ui.engine.clip_to(w.slab.shown.clip[i], w.slab.shown.presented[i]).contains(x, y) { continue }
+        let takes = any
+        for n in 0..held.len() { if takes_item(p.takes, held[n]) { takes = true } }
+        if !takes { continue }
+        let end = w.slab.v.decl.end[i].to_u64()
+        let free = true
+        for h in w.slab.out.hits {
+            if h.blocks && h.node.to_u64() >= end && h.at.contains(x, y) { free = false }
+        }
+        if free {
+            found = .Some(p)
+            deepest = p.node
+        }
+    }
+    found
+}
+
+/// As quick as a press shows.
+priv fn drop_fade() -> ui.motion.Token {
+    let s = ui.motion.Spring { duration: 0.15, bounce: 0.0 }
+    ui.motion.Token { enter: s, exit: s }
+}
+
+/// Fades the slide of the target something is over to 1, or -1 when it is not taken, and of the one it left to 0.
+priv fn Scene.light<Msg>(mut w: ui.Scene<Msg>, now: Option<ui.Id>, to: f32) {
+    let taken = now is .Some(_) && to > 0.0
+    let changed = w.carried != now || w.carried_taken != taken
+    if !changed { return }
+    if w.carried is .Some(was) && w.carried != now { w.free_slide(was, 0.0, drop_fade()) }
+    if now is .Some(lit) { w.free_slide(lit, to, drop_fade()) }
+    w.carried = now
+    w.carried_taken = taken
+    w.repaint()
+}
+
+/// Whether what was last said to be held would be taken where it is: a host shows it by its cursor.
+pub fn Scene.takes_held<Msg>(w: ui.Scene<Msg>) -> bool { w.carried_taken }
+
+/// A host's `EV_CARRY`.
+pub fn Scene.carry<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, text: [u8]) {
+    if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
+    if ev.mods == ui.CARRY_AWAY { w.light(.None, 0.0); return }
+    let x = ev.a.to_f32() / 16.0
+    let y = ev.b.to_f32() / 16.0
+    let held = held_items(text)
+    let target = drop_target(w, x, y, held, false)
+    if ev.mods != ui.CARRY_DROP {
+        if target is .Some(p) { w.light(p.moves_x, 1.0) }
+        else if drop_target(w, x, y, held, true) is .Some(p) { w.light(p.moves_x, -1.0) }
+        else { w.light(.None, 0.0) }
+        return
+    }
+    w.light(.None, 0.0)
+    let .Some(p) = target else { return }
+    let got = ui.Dropped {}
+    for n in 0..held.len() {
+        if !takes_item(p.takes, held[n]) { continue }
+        if held[n].sort == "f" { got.files.push(held[n].value.clone()) }
+        else if held[n].sort == "l" { got.link = held[n].value.clone() }
+        else { got.words = held[n].value.clone() }
+    }
+    begin_probe_draw(mut w)
+    w.draft.drop_request = .Some(DropRequest { id: p.id, what: move got })
+    ui.App.draw(app, mut w.draft)
+    w.draft.drop_request = .None
+    let (reply, _kind) = finish_input_draft(mut w)
+    if move reply is .Some(msg) { dispatch(mut w, mut app, msg) }
+    w.invalidate()
+}

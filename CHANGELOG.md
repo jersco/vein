@@ -2,6 +2,38 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.2.2
+
+**To change**, only if you wrote a plugin before 0.2.0: calls are declared in the plugin's `enum Call`, and that is the one way
+now. Gone are `native.call` with a name as a string, `on("name")` in Kotlin and `on(waiting:)` in Swift, classes that end in
+`Module`, and a `.js` file that exports a function. [docs/plugins.md](docs/plugins.md) shows a whole plugin.
+
+**Building blocks**
+
+- `sui.drop_area` and `v.on_drop`: files, words and links dragged in from outside, in browsers, on an iPad, a Mac and Android.
+  A press opens the picker where there is nothing to drag. Tested with a pretended drag, not yet with a real one.
+
+**The phone**
+
+- Everything here was tried in simulators and an emulator, not yet on a phone in the hand.
+- `model`: the language model that is on the iPhone or Mac itself. Ask it, or have it fill in a struct of yours. Nothing leaves
+  the device.
+- `search`: things of your app in Spotlight.
+- iPhone: a tap on a notification reaches the app also when the app was closed. Before, the tap was lost, or it ended the app.
+- `vein build` writes Apple's privacy manifest from what each plugin and `app.json` say, and names what gives no reason. See
+  [docs/plugins.md](docs/plugins.md#privacy).
+- Android: a video with `background: true` goes on in a small window when the app is left.
+- Android, TalkBack: a scroll that moves nothing is not offered again.
+
+**Better**
+
+- Vein is built with Blood 0.0.22.
+- Every part takes its space from one scale, `theme.space`: 12 typed gaps are left of 121. With large text the space between
+  things grows, and the room inside a card stays even.
+- A short label keeps its line beside a word that is too long for its row.
+- A test that counts a call no plugin has fails, as one that fakes it does.
+- `module.json` is only for what the files cannot say. Most plugins need none.
+
 ## 0.2.1
 
 **Building blocks**

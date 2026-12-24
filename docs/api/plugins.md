@@ -22,6 +22,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [livephoto](#livephoto): `Event`, `View`, `here`, `pick`, `photo`
 - [location](#location): `Place`, `Address`, `Spot`, `Event`, `once`, `watch`, `compass`, `address_of`, `find`, `Place.distance`
 - [maps](#maps): `Region`, `Pin`, `Style`, `Spec`, `Event`, `View`, `map`, `said`
+- [model](#model): `Availability`, `Event`, `here`, `ask`, `fill`, `read`, `filled`
 - [motion](#motion): `Sensor`, `Here`, `Event`, `watch`, `watch_steps`, `sense`, `steps_between`, `here`
 - [nfc](#nfc): `Kind`, `Record`, `Tag`, `Event`, `here`, `read`, `write`, `text`, `link`, `data`
 - [notify](#notify): `Note`, `Importance`, `Channel`, `Button`, `Event`, `ask`, `after`, `daily`, `at`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`
@@ -35,6 +36,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [receive](#receive): `Shared`, `Event`
 - [scanner](#scanner): `Event`, `here`, `scan`
 - [screen](#screen): `Turn`, `Ink`, `Can`, `Event`, `here`, `lock`, `brightness`, `set_brightness`, `restore_brightness`, `protect`, `watch_capture`, `status_bar`, `bottom_bar`
+- [search](#search): `Item`, `Event`, `item`, `here`, `add`, `remove`, `clear`
 - [secure](#secure): `Event`, `put`, `get`, `remove`, `seed`, `Dice`, `Dice.new`, `Dice.unset`, `Dice.ready`, `Dice.roll`, `Dice.secret`, `Dice.uuid`, `challenge`
 - [share](#share): `Event`, `text`, `link`, `file`, `files`
 - [shortcuts](#shortcuts): `Action`, `Event`, `here`, `set`
@@ -1631,6 +1633,87 @@ pub fn map<Msg>(mut v: ui.View<Msg>, key: str, area: Region, pins: [Pin], spec: 
 pub fn said(mut r: native.Reply) -> Option<Event>
 ```
 
+## model
+
+### Availability
+
+Whether this phone has a model to ask.
+
+```blood
+pub enum Availability {
+    Ready
+    /// The phone is still getting it: ask again later.
+    NeedsDownload
+    /// The person has turned Apple Intelligence off.
+    TurnedOff
+    /// This phone, or this platform, has none.
+    NotThisPhone
+}
+```
+
+### Event
+
+```blood
+pub enum Event {
+    Here(model.Availability)
+    /// The answer so far, again and longer each time.
+    Writing(str)
+    /// The whole answer.
+    Done(str)
+    /// The struct `fill` asked for, packed: read it with `model.read`.
+    Filled(Vec<u8>)
+    /// The model will not answer this. The words say why, for the person.
+    Refused(str)
+    /// The question and its answer do not fit in what the model can hold. Ask with less.
+    TooLong
+    /// Asked too often, mostly by an app that is not on screen. Ask again later.
+    RateLimited
+    Failed(native.Error)
+}
+```
+
+### model.here
+
+Asks whether there is a model here, answered with `Here`.
+
+```blood
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### model.ask
+
+Asks the model. `Writing` brings the answer as it is written and `Done` the whole of it; `native.stop` with the
+number this returns ends it early. `instructions` say how to answer, and `longest` limits it, in the model's tokens,
+0 for no limit.
+
+```blood
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>, prompt: str, instructions: str = "", longest: i64 = 0) -> u64
+```
+
+### model.fill
+
+Asks the model for a `T`, answered with `Filled`: `model.fill<Recipe, Msg>(mut cmds, "A quick soup")`.
+
+```blood
+pub fn fill<T: model.Answer, Msg>(mut c: ui.Cmds<Msg>, prompt: str, instructions: str = "") -> u64
+```
+
+### model.read
+
+The struct a `Filled` brought: `.Filled(bytes) => s.recipe = model.read<Recipe>(bytes)`.
+
+```blood
+pub fn read<T: native.Data>(packed: [u8]) -> T
+```
+
+### model.filled
+
+The `Filled` a test answers with: `p.fake("model.fill", model.filled(Recipe { title: "Soup", minutes: 20 }))`.
+
+```blood
+pub fn filled<T: native.Data>(value: T) -> Event
+```
+
 ## motion
 
 ### Sensor
@@ -3018,6 +3101,67 @@ can only be hidden. A hidden one comes back with a swipe.
 pub fn bottom_bar<Msg>(mut c: ui.Cmds<Msg>, ink: Ink, hidden: bool = false) -> u64
 ```
 
+## search
+
+### Item
+
+One thing to find. `at` is the address of its place, as `search.item` writes it; adding the same `at` again replaces
+what was there. `words` are more words to find it by.
+
+```blood
+pub struct Item { pub at: str, pub title: str, pub text: str = "", pub words: Vec<str> = [] }
+```
+
+### Event
+
+```blood
+pub enum Event {
+    /// Whether this phone can list the app's things.
+    Here(bool)
+    Failed(native.Error)
+}
+```
+
+### search.item
+
+The item that opens `place`: `search.item(Place.Recipe(3), "Pancakes", "Breakfast")`.
+
+```blood
+pub fn item<P: sui.Address>(place: P, title: str, text: str = "") -> Item
+```
+
+### search.here
+
+Asks whether the phone can list the app's things, answered with `Here`.
+
+```blood
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### search.add
+
+Puts these in the phone's search, beside what the app put there before.
+
+```blood
+pub fn add<Msg>(mut c: ui.Cmds<Msg>, items: [Item]) -> u64
+```
+
+### search.remove
+
+Takes away the thing that opens `place`, when the app has deleted it.
+
+```blood
+pub fn remove<P: sui.Address, Msg>(mut c: ui.Cmds<Msg>, place: P) -> u64
+```
+
+### search.clear
+
+Takes away everything the app put there, as when the person signs out.
+
+```blood
+pub fn clear<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
 ## secure
 
 ### Event
@@ -3516,8 +3660,8 @@ pub struct Spec {
     pub muted: bool = false
     /// Crops the video to fill its box.
     pub fill: bool = false
-    /// Goes on when the app is left, and on an iPhone or iPad can carry on in a small window over other apps. It takes
-    /// `"plist": {"UIBackgroundModes": ["audio"]}` in app.json. Say it only of video people mean to keep hearing.
+    /// Goes on when the app is left, on Android, an iPhone and an iPad in a small window over other apps. iOS wants
+    /// `"plist": {"UIBackgroundModes": ["audio"]}` in app.json. Say it only of video people mean to keep watching.
     pub background: bool = false
 }
 ```

@@ -28,6 +28,10 @@ Before you send a change:
 GitHub runs all of this for every pull request: the tests on Linux, the Gallery in a browser, and builds for Android,
 iPhone and Mac. The web and Android builds can be downloaded from the run.
 
+## A new Blood
+
+`scripts/update-blood.sh VERSION` moves the pin; [what to do with each release](docs/blood-releases.md) says the rest.
+
 ## Releasing
 
 1. Say what changed in `CHANGELOG.md` (the release page shows that part), change `VERSION` in `cli/project.blood`, and let

@@ -269,11 +269,30 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     }
     for m in used { for f in m.info.words("swift") { sources.push(join(m.folder, f)) } }
     if extends { sources.push("${p.pkg}/widget/ios/Shared.swift") }
+    // Why the app uses what Apple asks about: the host's reasons, each plugin's and app.json's.
+    let host_says = parse(read_text(p.path("${p.pkg}/native/ios/privacy.json"))?, "privacy.json")?
+    let widget_says = parse(read_text(p.path("${p.pkg}/widget/ios/privacy.json"))?, "privacy.json")?
+    let mine = c.at("privacy")
+    if privacy_fault(mine) != "" { fail Stop { words: "${a.path("app.json")}: ${privacy_fault(mine)}." } }
+    let says: Vec<Data> = [host_says.clone()]
+    if extends { says.push(widget_says.clone()) }
+    for m in used { says.push(m.info.at("privacy")) }
+    says.push(mine.clone())
+    let missing: Vec<str> = []
+    for i in 0..HOST.len() { let f = "${p.pkg}/${HOST[i]}"; for line in privacy_missing(f, read_text(p.path(f))?, [host_says.clone(), mine.clone()], "app.json") { missing.push(line.clone()) } }
+    for m in used {
+        let files: Vec<(str, str)> = []
+        for f in m.info.words("swift") { files.push((f.clone(), read_text(p.path(join(m.folder, f)))?)) }
+        for line in privacy_unsaid(m.name, files, m.info.at("privacy"), mine) { missing.push(line.clone()) }
+    }
+    if missing.len() > 0 && !p.adding { fail Stop { words: std.text.join(missing, "\n") } }
+    write(p.path("$made/PrivacyInfo.xcprivacy"), privacy_manifest(says).plist())?
     let refs: Vec<str> = []
     for s in sources { refs.push(x.file(s)) }
     let resources: Vec<str> = []
     if is_dir(p.path(assets)) { resources.push(x.file(assets)) }
     resources.push(x.file("$made/symbols.json"))
+    resources.push(x.file("$made/PrivacyInfo.xcprivacy"))
     if exists(p.path(a.path("icon.png"))) {
         write("$catalog/AppIcon.appiconset/icon.png", read(p.path(a.path("icon.png")))?)?
         write("$catalog/AppIcon.appiconset/Contents.json", "{\"images\":[{\"filename\":\"icon.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}],\"info\":{\"author\":\"xcode\",\"version\":1}}")?
@@ -308,8 +327,12 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         let compile = x.blood(side, p)
         let ids = x.all_built(side, parts)
         let swift = x.phase(side, "PBXSourcesBuildPhase", ids, .Null)
+        // A program the app carries says why for itself.
+        write(p.path("$made/widgets/PrivacyInfo.xcprivacy"), privacy_manifest([widget_says.clone()]).plist())?
+        let manifest = x.all_built(side, [x.file("$made/widgets/PrivacyInfo.xcprivacy")])
+        let copied = x.phase(side, "PBXResourcesBuildPhase", manifest, .Null)
         let configs = x.configs(side, own, debug, release)
-        x.carried(name, side, "widgets", [compile, swift], configs, mut targets, mut products, mut phases, mut after)
+        x.carried(name, side, "widgets", [compile, swift, copied], configs, mut targets, mut products, mut phases, mut after)
         groups.push(x.group(side, parts))
     }
 
@@ -328,8 +351,14 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
             ("LD_RUNPATH_SEARCH_PATHS", texts([inherited.clone(), "@executable_path/Frameworks", "@executable_path/../../Frameworks"]))]))
         let ids = x.all_built(side, parts)
         let swift = x.phase(side, "PBXSourcesBuildPhase", ids, .Null)
+        let carried: Vec<str> = [swift]
+        if privacy_uses(read_text(p.path(join(from[0].folder, "Extension.swift")))?).len() > 0 {
+            write(p.path("$made/share/PrivacyInfo.xcprivacy"), privacy_manifest([from[0].info.at("privacy"), mine.clone()]).plist())?
+            let manifest = x.all_built(side, [x.file("$made/share/PrivacyInfo.xcprivacy")])
+            carried.push(x.phase(side, "PBXResourcesBuildPhase", manifest, .Null))
+        }
         let configs = x.configs(side, own, debug, release)
-        x.carried(name, side, "share page", [swift], configs, mut targets, mut products, mut phases, mut after)
+        x.carried(name, side, "share page", carried, configs, mut targets, mut products, mut phases, mut after)
         groups.push(x.group(side, parts))
     }
 
