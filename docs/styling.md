@@ -294,7 +294,7 @@ own.
 | `reading` | `size.reading`, `size.reading_unit` (or its own `size`) | `primary` or its `ink`, `secondary` | `reflow` | — |
 | `rating`, `skeleton` | `size.star`, `shape.skeleton` | `yellow`, `fill` | — | — |
 | `wheel_picker` | `size.wheel_*`, `shape.wheel`, `text.title2`, `pulse` (the scale of a lone wheel of amounts) | `primary`, `wheel`, `tint`, `tertiary`, `tick` | `reflow`, `spin` | — |
-| `date_picker` | `shape.control`, `text.title3`, `text.footnote` | `primary`, `tint`, `fill` | `mark`, `turn` | — |
+| `date_picker`, `week_strip` | `size.day`, `size.day_text`, `size.touch`, `shape.control`, `pulse` (marks, today’s ring), `text.title3`, `text.footnote`, `text.caption` | `primary`, `secondary`, `tertiary`, `tint`, `on_tint`, `tick`, `run`, `fill_pressed` | `mark`, `turn` | — |
 | `toast` | `size.toast_h`, glass | `panel`, `tint` | `toast` | `parts.toast` |
 | `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber` |
 | `alert`, `confirmation_dialog`, `popover` | `size.alert_w`, `shape.panel`, `said.cancel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear` | `parts.panel` |

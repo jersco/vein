@@ -48,20 +48,18 @@ fn ChartSpec.scale(spec: ChartSpec, values: [f32], bars: bool) -> (f32, f32, f32
     scale_of(all, loose)
 }
 
-priv fn number(x: f32) -> str {
+/// A value as the chart writes it: from 10,000 up short, from 100 up whole, and one decimal at most below.
+priv fn number(e: Env, x: f32) -> str {
     let size = std.f32.abs(x)
-    let tenths = (size * 10.0 + 0.5).to_u64()
-    let sign = if x < 0.0 && tenths > 0 { "-" } else { "" }
-    if size >= 1_000_000.0 { return "${sign}${(size / 1_000_000.0 + 0.5).to_u64()}M" }
-    if size >= 10_000.0 { return "${sign}${(size / 1000.0 + 0.5).to_u64()}K" }
-    if tenths % 10 == 0 || size >= 100.0 { "${sign}${(size + 0.5).to_u64()}" } else { "${sign}${tenths / 10}.${tenths % 10}" }
+    if size >= 1_000_000.0 { return "${e.whole((x / 1_000_000.0).to_f64())}${ui.words.MILLION}" }
+    if size >= 10_000.0 { return "${e.whole((x / 1000.0).to_f64())}${ui.words.THOUSAND}" }
+    e.amount(x.to_f64(), if size >= 100.0 { 0u64 } else { 1u64 }, "")
 }
 
 /// A number beside a line of the chart. Lines half a unit apart keep their tenths, or two of them read the same.
-priv fn on_axis(x: f32, step: f32) -> str {
-    if step >= 1.0 || std.f32.abs(x) >= 10_000.0 { return number(x) }
-    let tenths = (std.f32.abs(x) * 10.0 + 0.5).to_u64()
-    "${if x < 0.0 && tenths > 0 { "-" } else { "" }}${tenths / 10}.${tenths % 10}"
+priv fn on_axis(e: Env, x: f32, step: f32) -> str {
+    if step >= 1.0 || std.f32.abs(x) >= 10_000.0 { return number(e, x) }
+    e.decimal(x.to_f64(), 1)
 }
 
 /// `values` on their way there from what they were. A long chart takes them at once.
@@ -150,15 +148,16 @@ priv fn labels_apart<Msg>(mut v: ui.View<Msg>, e: Env, labels: [str], slot: f32,
 priv fn chart_head<Msg>(mut v: ui.View<Msg>, e: Env, words: str, values: [f32], names: [str], count: u64, labels: [str], at: Option<u64>) {
     if names.len() > 1 || count == 0 {
         let head = v.style(ui.Style { font: e.type_at(13.0, ui.FACE_SEMIBOLD, .Left), color: .Some(e.color(.Primary)) })
-        v.text_box("said", if at is .Some(i) { spoken_at(values, names, count, labels, i) } else { words.clone() }, .Fill, .Fixed(16.0), head)
+        v.text_box("said", if at is .Some(i) { spoken_at(e, values, names, count, labels, i) } else { words.clone() }, .Fill, .Fixed(16.0), head)
         return
     }
     let i = at ?? count - 1
     let named = i < labels.len()
     let label = if at is .Some(_) && named { labels[i].clone() } else { words.clone() }
-    let value = number(values[i])
-    // A screen reader hears the label as it stands, and then which value it is and what it is.
-    let said = if named { "${labels[i]}: $value" } else { value.clone() }
+    let value = number(e, values[i])
+    // A screen reader hears the label as it stands, and then which value it is and what it is, in full.
+    let full = e.amount(values[i].to_f64(), 1, "")
+    let said = if named { "${labels[i]}: $full" } else { full }
     let points = e.pt(e.theme.size.chart_reading)
     v.stack("said", ui.Box {}) { mut v =>
         v.col("seen", ui.Box {}) { mut v =>
@@ -181,7 +180,7 @@ priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f
     v.col(key, ui.Box { gap: 6.0, pad: ui.Insets.xy(side, if rows { 14.0 } else { 0.0 }) }) { mut v =>
         let all = v.room_in("plot", ui.Size { w: v.width() - 72.0, h: spec.height }).w
         // The numbers beside the lines stay on one line, however long the longest of them is.
-        let ends = std.num.max<f32>(v.measure_text(on_axis(most, step), e.type_at(11.0, ui.FACE_REGULAR, .Left)), v.measure_text(on_axis(least, step), e.type_at(11.0, ui.FACE_REGULAR, .Left)))
+        let ends = std.num.max<f32>(v.measure_text(on_axis(e, most, step), e.type_at(11.0, ui.FACE_REGULAR, .Left)), v.measure_text(on_axis(e, least, step), e.type_at(11.0, ui.FACE_REGULAR, .Left)))
         let size = ui.Size { w: ui.nonneg_f32(all - std.num.max<f32>(34.0, ends + 9.0)), h: spec.height }
         let at = scrub(mut v, count, size.w, side, bars, places)
         // With nothing to call it there is nothing over it: what came only under a finger would push the chart down.
@@ -211,7 +210,7 @@ priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f
             let k: u64 = 0
             while y <= most + step * 0.01 {
                 let py = size.h - (y - low) / (high - low) * size.h
-                v.row_ix(k, ui.Box { pad: ui.Insets { left: size.w + 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.shift(0.0, py - 7.0); v.text("n", on_axis(y, step), small) }
+                v.row_ix(k, ui.Box { pad: ui.Insets { left: size.w + 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.shift(0.0, py - 7.0); v.text("n", on_axis(e, y, step), small) }
                 v.decorative()
                 y += step
                 k += 1
@@ -337,10 +336,10 @@ priv fn goal_line(mut g: ui.canvas.Ctx, e: Env, y: f32, w: f32) {
 }
 
 /// What is read at `i`: the label, and the value of every line.
-priv fn spoken_at(values: [f32], names: [str], count: u64, labels: [str], i: u64) -> str {
+priv fn spoken_at(e: Env, values: [f32], names: [str], count: u64, labels: [str], i: u64) -> str {
     let out = if i < labels.len() { "${labels[i]}: " } else { "" }
     for k in 0..names.len() {
-        let value = number(values[k * count + i])
+        let value = number(e, values[k * count + i])
         let one = if names[k] == "" { value } else { "${names[k]} ${value}" }
         out = if k == 0 { "${out}${one}" } else { "${out}, ${one}" }
     }

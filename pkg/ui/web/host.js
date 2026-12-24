@@ -2,10 +2,11 @@
 import { Fonts } from './text.js'
 import { Renderer } from './render.js'
 import { Native } from './native.js'
+import { localeLines } from './locale.js'
 
 const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh does
 const Tick = 1, Resize = 2, Key = 7, Mods = 14, Preedit = 15, Commit = 16, Action = 17, KeyUp = 18
-const Select = 256, Traits = 257, Answer = 258, Picture = 259, GlassSeen = 261, Family = 262
+const Select = 256, Traits = 257, Answer = 258, Picture = 259, GlassSeen = 261, Family = 262, LocaleLines = 266
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of.
 const Pinch = 263, Touch = 264, Wheel = 265
 const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, Notched = 1
@@ -196,6 +197,7 @@ export class BloodView {
         on(window.visualViewport ?? window, 'resize', () => this.measure())
         on(window.visualViewport ?? window, 'scroll', () => this.measure())
         for (const q of ['(prefers-color-scheme: dark)', '(prefers-reduced-motion: reduce)', '(pointer: fine)']) on(matchMedia(q), 'change', () => this.sendTraits(0))
+        on(window, 'languagechange', () => { this.localeTold = 0; this.sendTraits(0) })
         const density = () => on(matchMedia(`(resolution: ${devicePixelRatio}dppx)`), 'change', () => { this.measure(); density() }, { once: true })
         density()
         on(document, 'visibilitychange', () => {
@@ -232,6 +234,7 @@ export class BloodView {
         const text = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16 || 1
         this.renderer.night = dark
         this.tellFamilies()
+        this.tellLocale()
         const bottom = this.covered ? 0 : px(pad.paddingBottom) & 0x7FFF
         this.send(Traits, dark | (this.covered > 0) << 1 | matchMedia('(prefers-reduced-motion: reduce)').matches << 3 | matchMedia('(pointer: fine)').matches << 4 | more | (px(pad.paddingLeft) & 0xFF) << 8 | (px(pad.paddingRight) & 0xFF) << 16, Math.round(text * 1000), bottom << 16 | px(pad.paddingTop) & 0xFFFF)
     }
@@ -244,6 +247,11 @@ export class BloodView {
             for (const byte of this.encoder.encode(name)) key = Math.imul(key ^ byte, 0x01000193)
             this.send(Family, index | LATER, key & 0x7FFFFFFF, 0)
         }
+    }
+
+    /** How the owner writes numbers and dates: said once to each handle of Blood's, and again when it changes. */
+    tellLocale() {
+        if (this.localeTold !== this.handle && this.send(LocaleLines, LATER, 0, 0, this.encoder.encode(localeLines()))) this.localeTold = this.handle
     }
 
     tellGlass() {

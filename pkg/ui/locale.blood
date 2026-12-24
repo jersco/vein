@@ -1,0 +1,204 @@
+/// How the phone's owner writes numbers and dates. A host formats a few fixed values with its own system and sends the
+/// words as they came, so that only this file knows how to read them. It does so before the first frame and again when
+/// the settings change.
+namespace ui
+
+/// The `text` of this event is what `Locale.read` takes. With `LATER` in `mods` another event follows at once.
+pub const EV_LOCALE: u32 = 266u32
+
+@derive(Copy, Eq)
+pub enum DateOrder { MonthDayYear, DayMonthYear, YearMonthDay }
+
+/// What it says by itself is English as in the United States, which is also what a test phone is.
+@derive(Copy)
+pub struct Locale {
+    /// The signs are code points.
+    pub decimal: u32 = 46u32
+    /// Between groups of digits, or 0 where they are not grouped.
+    pub group: u32 = 44u32
+    /// Groups of two above the thousands, as in 12,34,567.
+    pub indian: bool = false
+    /// How many digits a whole number has before it is grouped: 5 where 1234 is left whole.
+    pub group_from: u64 = 4u64
+    pub minus: u32 = 45u32
+    /// The space between a number and its percent sign, or 0.
+    pub percent_gap: u32 = 0u32
+    pub percent_first: bool = false
+    pub order: ui.DateOrder = .MonthDayYear
+    /// What a short date has between its first and second number, between its second and third, and behind the last.
+    /// Each is one character or two, 0 for none.
+    pub between: [u32; 5] = [47u32, 0u32, 47u32, 0u32, 0u32]
+    pub pad_day: bool = false
+    pub pad_month: bool = false
+    pub hour24: bool = false
+    /// "09:05" rather than "9:05" on a clock of 24 hours.
+    pub pad_hour: bool = false
+    /// 0 Sunday to 6 Saturday.
+    pub first_weekday: u64 = 0u64
+    /// The names of months and weekdays one after the other, and where each ends. All 0 while the host sent none.
+    pub names: [u8; 512] = [0u8; 512]
+    pub ends: [u16; 38] = [0u16; 38]
+}
+
+/// Lines, in this order:
+///
+/// - the first day of the week, 0 Sunday to 6 Saturday
+/// - -1234567.8 with one decimal
+/// - 1234 with none
+/// - a quarter, as a percentage
+/// - 5 January 2026 in numbers (the template "yMd")
+/// - five past one in the afternoon, hour and minute (the template "jm")
+/// - five past nine in the morning, the same way
+/// - 38 names: the months, the months short, the weekdays from Sunday, those short
+///
+/// Figures are 0 to 9, whatever the phone writes. What cannot be read stays as it is in `Locale {}`.
+pub fn Locale.read(text: [u8]) -> Locale {
+    let r = Locale {}
+    let lines = plain_lines(std.text.from_utf8_slice(text) ?? "")
+    if lines.len() < 7 { return r }
+    if lines[0].len() == 1 && lines[0][0] >= '0' && lines[0][0] <= '6' { r.first_weekday = (lines[0][0] - 48u32).to_u64() }
+    read_number(mut r, lines[1].view_of())
+    let thousand = lines[2].view_of()
+    if thousand.len() == 4 && all_figures(thousand) { r.group_from = 5 }
+    read_percent(mut r, lines[3].view_of())
+    read_date(mut r, lines[4].view_of())
+    r.hour24 = has_run(lines[5].view_of(), '1', '3')
+    r.pad_hour = lines[6].len() > 0 && lines[6][0] == '0'
+    if lines.len() >= 45 { read_names(mut r, lines.view_of()) }
+    r
+}
+
+/// The name of month `m`, 1 to 12.
+pub fn Locale.month_name(r: Locale, m: u64, short: bool) -> str {
+    let i = std.num.min<u64>(std.num.max<u64>(m, 1) - 1, 11)
+    r.name(if short { 12 + i } else { i }) ?? ui.words.month(i, short)
+}
+
+/// The name of weekday `d`, 0 Sunday to 6 Saturday.
+pub fn Locale.weekday_name(r: Locale, d: u64, short: bool) -> str {
+    let i = d % 7
+    r.name(if short { 31 + i } else { 24 + i }) ?? ui.words.weekday(i, short)
+}
+
+fn Locale.name(r: Locale, i: u64) -> Option<str> {
+    if r.ends[37] == 0u16 { return .None }
+    let from = if i == 0 { 0u64 } else { r.ends[i - 1].to_u64() }
+    let bytes: Vec<u8> = []
+    for k in from..r.ends[i].to_u64() { bytes.push(r.names[k]) }
+    .Some(std.text.from_utf8_slice(bytes.view_of()) ?? "")
+}
+
+/// The code points of each line, without the marks that only say which way text runs.
+priv fn plain_lines(s: str) -> Vec<Vec<u32>> {
+    let lines: Vec<Vec<u32>> = []
+    let line: Vec<u32> = []
+    for c in s.chars() {
+        if c == '\n' {
+            lines.push(line)
+            line = []
+        } else {
+            let point: u32 = c
+            if !is_direction_mark(point) { line.push(point) }
+        }
+    }
+    lines.push(line)
+    lines
+}
+
+pub fn is_direction_mark(c: u32) -> bool { c == 0x200Eu32 || c == 0x200Fu32 || c == 0x061Cu32 || (c >= 0x2066u32 && c <= 0x2069u32) }
+/// Every kind of space a formatter or a person puts into a number.
+pub fn is_space(c: u32) -> bool { c == ' ' || c == 0xA0u32 || c == 0x202Fu32 || c == 0x2009u32 || c == '\t' }
+fn is_figure(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn all_figures(cs: [u32]) -> bool {
+    for c in cs { if !is_figure(c) { return false } }
+    true
+}
+
+priv fn has_run(cs: [u32], a: u32, b: u32) -> bool {
+    for i in 1u64..cs.len() { if cs[i - 1] == a && cs[i] == b { return true } }
+    false
+}
+
+priv fn read_number(mut r: Locale, cs: [u32]) {
+    if cs.len() == 0 { return }
+    let start = 0u64
+    if !is_figure(cs[0]) {
+        r.minus = cs[0]
+        start = 1
+    }
+    let signs: Vec<u64> = []
+    for i in start..cs.len() { if !is_figure(cs[i]) { signs.push(i) } }
+    if signs.len() == 0 { return }
+    r.decimal = cs[signs[signs.len() - 1]]
+    if signs.len() == 1 {
+        r.group = 0u32
+    } else {
+        r.group = cs[signs[0]]
+        r.indian = signs.len() > 2 && signs[1] - signs[0] == 3
+    }
+}
+
+priv fn read_percent(mut r: Locale, cs: [u32]) {
+    if cs.len() == 0 { return }
+    r.percent_first = !is_figure(cs[0])
+    for c in cs { if is_space(c) { r.percent_gap = if c == ' ' { 0xA0u32 } else { c } } }
+}
+
+/// A number in a date: its value, how many figures it has, and where the figures begin and end.
+@derive(Copy)
+struct Figures { value: u64 = 0u64, len: u64 = 0u64, from: u64 = 0u64, to: u64 = 0u64 }
+
+priv fn read_date(mut r: Locale, cs: [u32]) {
+    let found: Vec<Figures> = []
+    let i = 0u64
+    while i < cs.len() {
+        if !is_figure(cs[i]) {
+            i += 1
+            continue
+        }
+        let f = Figures { from: i }
+        while i < cs.len() && is_figure(cs[i]) && f.len < 9 {
+            f.value = f.value * 10 + (cs[i] - 48u32).to_u64()
+            f.len += 1
+            i += 1
+        }
+        f.to = i
+        found.push(f)
+    }
+    if found.len() != 3 { return }
+    let day = 3u64
+    let month = 3u64
+    let year = 3u64
+    for k in 0u64..3u64 {
+        if found[k].value == 5 { day = k; r.pad_day = found[k].len == 2 }
+        if found[k].value == 1 { month = k; r.pad_month = found[k].len == 2 }
+        if found[k].value == 2026 || found[k].value == 26 { year = k }
+    }
+    if day == 3 || month == 3 || year == 3 { return }
+    r.order = if year == 0 { .YearMonthDay } else if day < month { .DayMonthYear } else { .MonthDayYear }
+    let gaps: [(u64, u64, u64); 3] = [(found[0].to, found[1].from, 0), (found[1].to, found[2].from, 2), (found[2].to, cs.len(), 4)]
+    r.between = [0u32; 5]
+    for g in gaps {
+        let (from, to, at) = g
+        let room = if at == 4 { 1u64 } else { 2u64 }
+        for k in 0u64..std.num.min<u64>(room, to - from) { r.between[at + k] = cs[from + k] }
+    }
+}
+
+priv fn read_names(mut r: Locale, lines: [Vec<u32>]) {
+    let used = 0u64
+    let ends: [u16; 38] = [0u16; 38]
+    let names: [u8; 512] = [0u8; 512]
+    for i in 0u64..38u64 {
+        let name: str = ""
+        for c in lines[7 + i] { name.push_char(std.text.Char(c)) }
+        let bytes = std.bytes.of_str(name)
+        // A name that does not fit or is missing: English for all, never a mixture.
+        if bytes.len() == 0 || used + bytes.len() > 512 { return }
+        for b in bytes { names[used] = b; used += 1 }
+        ends[i] = used.to_u16()
+    }
+    r.names = names
+    r.ends = ends
+}

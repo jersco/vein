@@ -297,6 +297,7 @@ double blood_native_zone(void) { return NSTimeZone.localTimeZone.secondsFromGMT;
 uint32_t blood_native_over(void) { return 1; }
 
 static BloodSurface *__weak shown;
+#include "BloodLocale.inc"
 
 UIView *blood_native_surface(void) { return shown; }
 void blood_native_scroll(CGPoint at, CGFloat dy) {
@@ -678,6 +679,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     BOOL keyboard = _covered > 0;
     if (_renderer) ui_metal_glass_night(_renderer, dark);
     [self tellFamilies];
+    blood_tell_locale(self, _handle);
 #if TARGET_OS_MACCATALYST
     uint32_t mouse = 16;
     BOOL voiceOver = [[mac_workspace() valueForKey:@"voiceOverEnabled"] boolValue];
@@ -694,8 +696,6 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [super safeAreaInsetsDidChange];
     [self sendTraits];
 }
-
-
 
 // When what is drawn now is seen, in nanoseconds: in a refresh, the moment the screen shows it. Everything that moves
 // is placed for that moment, so it steps evenly however late in the refresh its turn comes. It never goes back.

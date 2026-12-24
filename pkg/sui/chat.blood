@@ -1,0 +1,246 @@
+/// The parts of a chat: the box it is written in, and the line that says what is being worked on.
+namespace sui
+
+/// What a `composer` is doing now.
+pub enum Composing<Msg> {
+    /// Words are being written, or nothing is yet.
+    Writing
+    /// The reply is on its way, and `stop` ends it. While there is something to send, the key sends it instead: say
+    /// `.Answering` whenever a reply is coming, whatever is in the box.
+    Answering { stop: Msg }
+    /// Someone is talking. `heard` is how loud it is now, from 0 to 1; `done` takes what was said, `cancel` throws it
+    /// away.
+    Recording { heard: f32, done: Msg, cancel: Msg }
+}
+
+/// What a `composer` holds and sends.
+pub struct Composer<Msg> {
+    pub words: str
+    /// Shown while there are no words.
+    pub hint: str = "Message"
+    /// Sent by the key that shows when there is something to send.
+    pub send: Msg
+    /// There is something to send without words, such as a picture.
+    pub ready: bool = false
+    pub now: Composing<Msg> = .Writing
+    /// The key before the field, such as for adding a picture.
+    pub plus: Option<Msg> = .None
+    /// The microphone at the end of the box. The key to send or stop comes in at its right and moves it over. Held, it
+    /// records until it is let go: then `done` of `.Recording` is sent.
+    pub talk: Option<Msg> = .None
+    /// What a screen reader calls it.
+    pub talks: str = "Dictate"
+    /// How many lines the field grows to before it scrolls.
+    pub lines: u64 = 5
+}
+
+/// The box a chat is written in: a key to add, the field, a microphone, and a key that sends or stops, which is there
+/// only when there is something for it to do. `typed` gets the whole new text. What `above` draws, such as `chip`s or the pictures to be sent, stands over the box. Put it at the foot of
+/// the screen: it grows upward.
+///
+/// ```blood
+/// sui.composer(mut v, e, "box", sui.Composer { words: s.draft, hint: "Reply", send: .Send, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
+///     sui.chip(mut v, e, "about", "About Porridge", true, .Unmention)
+/// }
+/// ```
+@inline
+pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg, above: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        v.col("above", ui.Box { gap: 8.0 }) { mut v =>
+            let before = v.node_count()
+            above(mut v)
+            // With the gap, room between what is above and the box.
+            if v.node_count() > before { v.spacer("apart", .Fill, .Fixed(0.0)) }
+        }
+        composer_box(mut v, around, what, { move x => typed(move x) })
+    }
+}
+
+priv fn composer_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, move what: Composer<Msg>, typed: |move str| -> Msg) {
+    let e = around.tuned(.Field)
+    let Composer { words, hint, send, ready, now, plus, talk, talks, lines } = move what
+    // The keys at both ends: their sign, what they are called, and what they send.
+    let (heard, done, cancel, stop) = composing(now)
+    let recording = cancel is .Some(_)
+    let side = e.theme.size.icon_button
+    let adds = plus is .Some(_)
+    let first: str = if recording { "xmark" } else if adds { "plus" } else { "" }
+    let first_words: str = if recording { "Cancel dictation" } else { "Add" }
+    let first_msg: Option<Msg> = if recording { cancel } else { plus }
+    let has = words.trim() != "" || ready
+    // While a reply comes, what there is to send goes first.
+    let stops = stop is .Some(_) && !has
+    let mic = !recording && !stops && talk is .Some(_)
+    let loud: str = if recording { "checkmark" } else if stops { "stop.fill" } else if has { "arrow.up" } else { "" }
+    let loud_words: str = if recording { "Done" } else if stops { "Stop" } else { "Send" }
+    // What a held talk key lets go into.
+    let after: Option<Msg> = if done is .Some(d) { copied(d) } else { .None }
+    let starts: Option<Msg> = if mic { if talk is .Some(t) { copied(t) } else { .None } } else { .None }
+    let loud_msg: Option<Msg> = if recording { done } else if stops { stop } else if has { .Some(move send) } else { .None }
+    let mic_msg: Option<Msg> = if mic { talk } else { .None }
+
+    let width = v.room(ui.Size { w: v.width() - 32.0, h: side + 8.0 }).w
+    let before: f32 = if first == "" { 8.0 } else { side }
+    let ends = (if mic { side } else { 0.0 }) + (if loud != "" { side } else { 0.0 })
+    let field_w = std.num.max<f32>(width - 8.0 - before - std.num.max<f32>(ends, 8.0), 40.0)
+    let rows: u64 = if words == "" || recording { 1 } else { growing_lines(mut v, e, words, field_w, lines) }
+    let tall = v.spring("tall", growing_height(e, rows), e.theme.motion.reflow)
+
+    // The keyboard is what says the field is being written in.
+    let lit = e.look.keyboard && !recording
+    let r = e.theme.shape.bar
+    let st = v.style(ui.Style { radius: r, corners: e.corners(r), pad: ui.Insets.zero(), ..e.field_box(lit, false) })
+    let c = e.theme.colors
+    let behind: Tone = if lit { c.background } else { c.field }
+    v.row("box", ui.Box { pad: ui.Insets.all(4.0), align: .End, style: st }) { mut v =>
+        if first == "" { v.spacer("lead", .Fixed(8.0), .Fixed(side)) }
+        else { composer_key(mut v, e, "first", ["plus", "xmark"], first, first_words, false, first_msg, .None, .None) }
+        let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+        v.col("field", ui.Box { w: .Fill, h: .Fixed(tall), justify: .End, style: cut }) { mut v =>
+            if recording { heard_line(mut v, e, "heard", heard, field_w - 6.0, growing_height(e, 1)) }
+            else { growing_field(mut v, e, "type", hint, words, rows, { move x => typed(move x) }, .Some(behind)) }
+        }
+        // The two places at the end open and close, so that the microphone slides over for the key beside it.
+        let talking = ui.clamp01(v.spring("talking", if mic { 1.0 } else { 0.0 }, e.theme.motion.reflow))
+        let sending = ui.clamp01(v.spring("sending", if loud != "" { 1.0 } else { 0.0 }, e.theme.motion.reflow))
+        v.row("mic", ui.Box { w: .Fixed(side * talking), h: .Fixed(side), style: cut }) { mut v =>
+            composer_key(mut v, e, "key", ["mic"], if mic { "mic" } else { "" }, talks, false, mic_msg, starts, after)
+        }
+        v.row("loud", ui.Box { w: .Fixed(side * sending), h: .Fixed(side), style: cut }) { mut v =>
+            composer_key(mut v, e, "key", ["arrow.up", "stop.fill", "checkmark"], loud, loud_words, loud != "", loud_msg, .None, .None)
+        }
+        // Words never run to the box's end.
+        v.spacer("tail", .Fixed(std.num.max<f32>(8.0 - side * (talking + sending), 0.0)), .Fixed(side))
+    }
+}
+
+/// The parts of `now`: how loud it is, and the messages that end a recording or a reply.
+priv fn composing<Msg: std.Clone + std.Storable>(move now: Composing<Msg>) -> (f32, Option<Msg>, Option<Msg>, Option<Msg>) {
+    match now {
+        .Writing => (0.0, .None, .None, .None)
+        .Answering { stop } => (0.0, .None, .None, copied(stop))
+        .Recording { heard, done, cancel } => (heard, copied(done), copied(cancel), .None)
+    }
+}
+
+/// A key of the composer. Its sign, one of `signs` or none, grows out of the one before; a `loud` key stands on a plate
+/// of the accent. Held, it sends `starts` and on letting go `ends`.
+priv fn composer_key<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, signs: [str], sign: str, words: str, loud: bool, move msg: Option<Msg>, move starts: Option<Msg>, move ends: Option<Msg>) {
+    let side = e.theme.size.icon_button
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        // The keyboard stays up under a finger on a key.
+        v.keeps_focus()
+        let held = v.slide("held", 0.0)
+        if v.pan(.Hold) is .Some(ev) {
+            match ev.kind {
+                .Start => if starts is .Some(m) { if copied(m) is .Some(one) { v.slide_set(held, 1.0); v.feel(.Tick); v.answer(move one) } }
+                .Move => {}
+                _ => if held.x > 0.5 { v.slide_set(held, 0.0); if ends is .Some(m) { if copied(m) is .Some(one) { v.answer(move one) } } }
+            }
+        }
+        let down = e.held == v.scope_id().child("go") || held.x > 0.5
+        if sign != "" { if msg is .Some(m) { if copied(m) is .Some(one) { v.button_box("go", words, .Fill, .Fill, v.style(unseen()), move one) } } }
+        let press = v.spring("down", if down { 1.0 } else { 0.0 }, ui.motion.SNAP)
+        let on = ui.clamp01(v.spring("loud", if loud { 1.0 } else { 0.0 }, e.theme.motion.mark))
+        let (fill, ink) = e.prominent()
+        if on > 0.01 {
+            v.col("under", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.zoom(0.6 + 0.4 * on - 0.06 * press)
+                // Parallel to the box's corners, 4 points in.
+                let r = std.num.max<f32>(e.theme.shape.bar - 4.0, 0.0)
+                let plate = v.style(e.keyed(ui.Style { bg: .Some(fill.with_alpha(fill.a * on)), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }, r, 2.0))
+                v.col("plate", ui.Box { w: .Fixed(side - 8.0), h: .Fixed(side - 8.0), style: plate }) { mut _v => }
+            }
+        }
+        v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.zoom(1.0 - 0.1 * press)
+            v.stack("signs", ui.Box.fixed(24.0, 24.0)) { mut v =>
+                let color = if loud { ink } else { e.color(.Secondary) }
+                for s in signs { pop_symbol(mut v, e, s, s == sign, s, 24.0, 18.0, ui.FACE_SEMIBOLD, color) }
+            }
+        }
+    }
+}
+
+/// The most strokes a recording shows, and how long each stands for.
+priv const HEARD: u64 = 64
+priv const STROKE_MS: u64 = 70
+
+/// The voice so far while it is recorded: a pulse line that comes in at the right, each stroke as high as it was loud.
+/// Give how loud it is now, from 0 to 1, for as long as someone is talking. It draws itself on meanwhile, and what has
+/// been heard is kept while `key` is on the screen. A `composer` shows one while it records.
+///
+/// ```blood
+/// sui.heard_line(mut v, e, "heard", s.loud, v.width() - 32.0, 44.0)
+/// ```
+pub fn heard_line<Msg>(mut v: ui.View<Msg>, e: Env, key: str, heard: f32, wide: f32, high: f32) {
+    v.col(key, ui.Box.fixed(wide, high)) { mut v => heard_strokes(mut v, e, heard, wide, high) }
+}
+
+priv fn heard_strokes<Msg>(mut v: ui.View<Msg>, e: Env, heard: f32, wide: f32, high: f32) {
+    let line = e.theme.pulse
+    let count = std.num.max<u64>(std.num.min<u64>((wide / std.num.max<f32>(line.pitch, 1.0)).to_u64(), HEARD), 1)
+    let turn: u64 = 1_000_000
+    let now = (v.now_ns / 1_000_000u64 / STROKE_MS) % turn
+    let last = v.slide("last", -1.0)
+    let new: u64 = if last.x < 0.0 { 1 } else { std.num.min<u64>((now + turn - last.x.to_u64()) % turn, count) }
+    v.slide_set(last, now.to_f32())
+    let levels: Vec<f32> = []
+    for k in 0..count {
+        let at = v.slide("h${(now + count - k) % count}", -1.0)
+        if k < new { v.slide_set(at, ui.clamp01(heard)); levels.push(ui.clamp01(heard)) } else { levels.push(at.x) }
+    }
+    v.draw_in(STROKE_MS.to_f32() / 1000.0)
+    let (spoken, quiet) = (e.accent(), e.of(e.theme.colors.tick))
+    let (pitch, width, rest) = (line.pitch, line.width, line.rest)
+    v.canvas("heard", ui.Size { w: wide, h: high }) { mut g, _t =>
+        for k in 0..levels.len() {
+            let x = wide - width * 0.5 - k.to_f32() * pitch
+            let level = levels[k]
+            let half = (rest + (high * 0.7 - rest) * ui.clamp01(level)) * 0.5
+            g.line(ui.canvas.Pt.new(x, high * 0.5 - half), ui.canvas.Pt.new(x, high * 0.5 + half), ui.canvas.StrokeStyle { width, ink: if level < 0.0 { quiet } else { spoken }, caps: ui.CAP_ROUND })
+        }
+    }
+    v.describe(0u8, "Recording")
+}
+
+/// What is being worked on, in a line: while `running` a short pulse line before the words. With `open` the line is a
+/// button, with a chevron that shows whether what it opens is out (`expanded`). `failed` marks work that went wrong.
+///
+/// ```blood
+/// sui.working(mut v, e, "tools", "Looking at your week", s.running, .Some(.ShowSteps), s.steps_out)
+/// ```
+pub fn working<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, words: str, running: bool, open: Option<Msg> = .None, expanded: bool = false, failed: bool = false) {
+    let h = e.pt(28.0)
+    v.stack(key, ui.Box { h: .Fixed(h) }) { mut v =>
+        let opens = open is .Some(_)
+        if open is .Some(m) {
+            if copied(m) is .Some(one) {
+                v.button_box("open", words, .Fill, .Fill, v.style(unseen()), move one)
+                v.describe(0u8, if expanded { "Hides the steps" } else { "Shows the steps" })
+            }
+        } else {
+            v.text_box("said", words, .Fill, .Fill, v.style(unseen()))
+            if running { v.describe(0u8, "Working") }
+        }
+        v.row("line", ui.Box { h: .Fixed(h), align: .Center, gap: 8.0 }) { mut v =>
+            v.decorative()
+            // The mark leaves by closing up, so that the words slide and do not jump.
+            let marked = running || failed
+            let p = ui.clamp01(v.spring("marked", if marked { 1.0 } else { 0.0 }, e.theme.motion.reflow))
+            if p > 0.01 {
+                let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+                v.row("mark", ui.Box { w: .Fixed(18.0 * p), h: .Fill, align: .Center, style: cut }) { mut v =>
+                    if running { waiting(mut v, "pulse", e.color(.Tint), 16.0) }
+                    else if failed { image(mut v, e, "failed", "exclamationmark.circle", e.theme.text.footnote, .Red) }
+                }
+            }
+            // New words fade in where the old stood.
+            let fade = v.style(ui.Style { fade_enter: true, pad: ui.Insets.zero() })
+            v.col(words, ui.Box { w: .Hug, style: fade }) { mut v => span(mut v, e, "words", words, .Footnote, .Secondary) }
+            if opens { image(mut v, e, "more", if expanded { "chevron.up" } else { "chevron.down" }, e.theme.text.caption2, .Tertiary) }
+        }
+    }
+}

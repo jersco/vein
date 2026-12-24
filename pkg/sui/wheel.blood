@@ -193,10 +193,10 @@ pub fn time_picker<Msg>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, who
     }
 }
 
-/// `DatePicker` in its wheel style: `chosen` between `first` and `last`. The day comes before the month with `day_first`, as
-/// most of the world writes a date. A turn past an end, or to a day the month does not have, goes to the nearest there is.
+/// `DatePicker` in its wheel style: `chosen` between `first` and `last`, day, month and year in the order the owner of
+/// the phone writes them. A turn past an end, or to a day the month does not have, goes to the nearest there is.
 @inline
-pub fn date_wheel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, chosen: std.time.Date, first: std.time.Date, last: std.time.Date, day_first: bool, send: |std.time.Date| -> Msg) {
+pub fn date_wheel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, chosen: std.time.Date, first: std.time.Date, last: std.time.Date, send: |std.time.Date| -> Msg) {
     let m = Month.of(chosen)
     // As wide as Apple's, with bigger numbers further apart than a lone wheel has.
     let e = e.tuned(.Wheel).with { t => t.size.wheel_line = t.size.wheel_line * 1.0625 }
@@ -205,14 +205,20 @@ pub fn date_wheel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, chosen: std.time.D
         let k = wide / 320.0
         v.row("wheels", ui.Box { w: .Fixed(wide), pad: ui.Insets.xy(9.0 * k, 0.0) }) { mut v =>
             band(mut v, e, wide)
+            // 0 the month, 1 the day, 2 the year.
+            let order: [u64; 3] = match e.locale.order {
+                .MonthDayYear => [0u64, 1, 2]
+                .DayMonthYear => [1u64, 0, 2]
+                .YearMonthDay => [2u64, 0, 1]
+            }
             for place in 0..3u64 {
-                let part: u64 = if place < 2 && day_first { 1 - place } else { place }
+                let part = order[place]
                 let count: u64 = match part { 0 => 12, 1 => 31, _ => (last.year - first.year + 1).to_u64() }
                 let at: u64 = match part { 0 => m.month.to_u64() - 1, 1 => chosen.day.to_u64() - 1, _ => std.num.max<i32>(chosen.year - first.year, 0).to_u64() }
                 let name = match part { 0 => "month", 1 => "day", _ => "year" }
                 let d = Drum { count, chosen: at, usable: if part == 1 { m.days() } else { count }, round: part < 2, band: false, size: 21.0, big: 1.12, align: match part { 0 => .Left, 1 => .Right, _ => .Center }, left: if part == 0 { 25.5 * k } else { 0.0 }, right: if part == 1 { 11.0 * k } else { 0.0 } }
                 v.col_ix(part, ui.Box { w: .Fixed(k * (match part { 0 => 142.0, 1 => 51.0, _ => 109.0 })) }) { mut v =>
-                    drum(mut v, e, "wheel", name, d, { i => match part { 0 => MONTHS[i], 1 => "${i + 1}", _ => "${first.year + i.to_i32()}" } }) { i =>
+                    drum(mut v, e, "wheel", name, d, { i => match part { 0 => e.month_name(i + 1, false), 1 => "${i + 1}", _ => "${first.year + i.to_i32()}" } }) { i =>
                         let to = match part { 0 => Month { year: m.year, month: i.to_u8() + 1u8 }, 1 => m, _ => Month { year: first.year + i.to_i32(), month: m.month } }
                         let day = std.num.min<u64>(if part == 1 { i + 1 } else { chosen.day.to_u64() }, to.days())
                         send(date_within(std.time.Date { year: to.year, month: std.time.Month(to.month), day: std.time.Day(day.to_u8()) }, first, last))

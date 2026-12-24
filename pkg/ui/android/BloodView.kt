@@ -286,9 +286,18 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         val dark = night
         Host.night(dark)
         tellFamilies()
+        tellLocale()
         fun points(px: Int) = (px / scale).roundToInt()
         val bottom = if (covered > 0) 0 else points(bars.bottom) and 0x7FFF
         send(Traits, (if (dark) 1 else 0) or (if (covered > 0) 2 else 0) or (if (calm) 8 else 0) or (if (readers.isTouchExplorationEnabled) 32 else 0) or more or (points(bars.left) and 0xFF shl 8) or (points(bars.right) and 0xFF shl 16), (resources.configuration.fontScale * 1000).roundToInt(), bottom shl 16 or (points(bars.top) and 0xFFFF))
+    }
+    // How the owner writes numbers and dates: said once to each handle of Blood's, and again when it changes.
+    private var said = ""
+    private var saidTo = 0L
+    private fun tellLocale() {
+        if (saidTo == handle) return
+        said = localeLines(context)
+        if (send(LocaleLines, Later, 0, 0, said.toByteArray(Charsets.UTF_8))) saidTo = handle
     }
     /** Which font family of app.json has which number, so that `sui.family("Name")` finds its faces. */
     private fun tellFamilies() {
@@ -303,9 +312,16 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     override fun onConfigurationChanged(new: Configuration) {
         super.onConfigurationChanged(new)
         Host.forgetText()
+        saidTo = 0
         if (shown) { sendTraits(0); redraw() }
     }
-    override fun onWindowFocusChanged(has: Boolean) { super.onWindowFocusChanged(has); if (has) native.flush() }
+    override fun onWindowFocusChanged(has: Boolean) {
+        super.onWindowFocusChanged(has)
+        if (!has) return
+        // 24-hour time is set with no word to the app, which hears of it on the way back.
+        if (shown && said.isNotEmpty() && said != localeLines(context)) { saidTo = 0; sendTraits(0) }
+        native.flush()
+    }
 
     // MARK: Events
 

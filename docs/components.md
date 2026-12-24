@@ -10,8 +10,9 @@ library. To see them, run the Gallery.
 | Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
 | Buttons | `button`, `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
-| Dates and times | `date_picker`, `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
+| Dates and times | `date_picker` and `week_strip` ([calendars](#calendar-and-week-strip)), `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
 | Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field` |
+| A chat | `composer`, `working` ([below](#a-chat)) |
 | Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast` |
 | Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row` |
 | Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `content_unavailable`, `linked_text` (a sentence with links in it) |
@@ -55,6 +56,10 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   below it and passes under it and the grabber. A list in such a page gives the same height plus 10.5 as `pin_top`, so
   that `scroll_to` lands below the head. A screen reader still comes to the head first. For another part that is
   declared late only to be drawn on top, `v.reads_first()`, called first in its box, does the same.
+- **A chat in a sheet**: the `foot` of a `layered_sheet` is a `sui.sheet_foot` with a `sui.composer` in it. What scrolls
+  fades out above the box, however far it grows, and `sui.sheet_foot_h(mut v, key, guess)` says how tall it turned out
+  where the page has to know. What floats over the end of the chat, such as a key back to the newest message, goes in
+  `over`: `sui.icon_button(mut v, e.in_bar(), …)` stands on a ground of its own there.
 - **A title of your own in a sheet**, such as a running clock that opens a menu: `sui.headed_sheet`. Here the bar's
   middle is any view, and its foot stays under the scrolling body.
 
@@ -128,6 +133,30 @@ sui.field(mut v, e, "weight", sui.FieldOptions { label: "Weight", hint: "0", uni
 ```
 
 `symbol` stands before the words, `note` under the box, and `wrong` takes the note's place and turns the box red.
+
+## A chat
+
+`sui.composer` is the box a chat is written in: a key to add something, a field that grows to `lines` lines, a
+microphone, and a key that sends or stops. What it does now is one value, `now`: `.Writing`, `.Answering` with the
+message that stops the reply, or `.Recording` with how loud it is and what takes or throws away what was said. While it
+records, the field is a pulse line, which `heard_line` draws on its own for a recorder of yours. Send comes in beside the microphone once there are words, or when `ready` says there
+is something else to send. While a reply comes and there is nothing to send, stop stands there instead. Held, the
+microphone records until it is let go. What the block draws stands above the box.
+`sui.working` says what is being worked on, with a button for the steps when you give it `open`. Put both at the foot of
+the screen.
+
+```blood
+pub enum Talking { Draft(str), Send, Plus, Talk, Done, Cancel, Stop, Steps, Unmention }
+
+pub fn chat_foot(mut v: ui.View<Talking>, e: sui.Env, draft: str, answering: bool, recording: bool, loud: f32) {
+    let inside = e
+    sui.working(mut v, e, "tools", "Looking at your week", answering, .Some(.Steps))
+    let now: sui.Composing<Talking> = if recording { .Recording { heard: loud, done: .Done, cancel: .Cancel } } else if answering { .Answering { stop: .Stop } } else { .Writing }
+    sui.composer(mut v, e, "box", sui.Composer { words: draft.clone(), hint: "Reply", send: .Send, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
+        sui.chip(mut v, inside, "about", "About Porridge", true, .Unmention)
+    }
+}
+```
 
 ## Settings windows
 
@@ -316,7 +345,8 @@ nothing for it. With Reduce Motion on, values jump instead.
 | `picker_segmented`, `tab_view`, `color_picker`, `rating` | Slide along the choices |
 | `menu` | Slide over the rows and let go, also with the finger that opened it (`on_hold` opens one) |
 | `context_menu` | Hold, then tap a line |
-| `date_picker` | Swipe between months |
+| `date_picker` | The month turns with the finger |
+| `week_strip` | The week turns with the finger |
 | `sheet` | Pull up to grow, down to close |
 | `list`, `swipe_row`, `reorder`, `pager`, `wheel` | Swipe, lift and drop, page, spin |
 | `line_chart`, `bar_chart` | Slide along to read values |
@@ -480,6 +510,69 @@ A spring is for something on its way somewhere. For a scene that plays, or a cha
 the clock: `v.since("wave")` is the seconds since a draw first asked for that name. The screen is drawn at every refresh for
 as long as you ask, so stop when it is over, and do not ask when `system.look.calm` says that someone wants less motion.
 Timers and the clock keep going when `vein dev` swaps your code in.
+
+## Calendar and week strip
+
+`date_picker` is a month of days, `week_strip` seven days in a row. Both mark today by themselves, write month and
+weekday names and start the week as the owner of the phone does, and turn under a finger without drawing again.
+
+```blood
+sui.date_picker(mut v, e, "due", s.date, s.month) { d => .Due(d) }
+sui.week_strip(mut v, e, "week", s.date) { d => .Day(d) }
+```
+
+The strip keeps no state of its own: a turn sends the same weekday of the week it came to. It has the month over it and,
+away from today, a key back; `head: false` leaves both out.
+
+What a day says beside its number is a `sui.DayMark`: `share` is how much of what it aimed for the day got (1 is done,
+0 is only planned), `words` what a screen reader says for it. One `mark` for all the days says how they are drawn:
+`.Line` a short bar, `.Strokes` five upright strokes for an amount, `.Ring` a dial round the number.
+
+```blood
+let marks: Vec<sui.DayMark> = [sui.DayMark { day: s.date, share: 0.6, words: "900 calories" }]
+sui.week_strip(mut v, e, "week", s.date, { d => .Day(d) }, sui.WeekSpec { marks, mark: .Ring, last: .Some(e.today()) })
+```
+
+`first` and `last` bound what can be picked: days outside are dim, and neither goes past their weeks or months. A
+calendar's `from` makes a run of days from there to the chosen one:
+
+```blood
+sui.date_picker(mut v, e, "stay", s.leaves, s.month, { d => .Stay(d) }, sui.DateSpec { from: s.arrives })
+```
+
+## Numbers and dates
+
+Write them with the `Env`, and they come out as the owner of the phone writes them: the signs, the grouping, the order
+of a date, the 24-hour clock and the day a week begins with. The words are in the app's language, English for now.
+
+```blood
+let e = s.system.env(sui.Theme {})
+e.whole(12540.0)                  // "12,540", or "12.540", "12 540", "12,540"
+e.decimal(1234.5, 2)              // "1,234.50"
+e.percent(0.25)                   // "25%"
+e.short(12540.0)                  // "12.5K": tell a screen reader `e.whole`
+e.amount(82.5, 1, "kg")           // "82.5 kg", with a space that does not break
+e.date(s.day, .Medium)            // "Dec 24, 2026"; .Short .Long .DayMonth .Month .WeekdayDay
+e.day(s.day, .Medium)             // "Today", "Yesterday", "Tomorrow", else the date
+e.today()                         // the day it is where the phone is, to mark in a calendar
+e.date_of(s.moment)               // the day of a moment, as `cmds.now()` gives one, where the phone is
+e.clock(s.moment)                 // "2:05 PM" or "14:05"
+e.first_weekday()                 // 0 Sunday to 6 Saturday
+e.month_name(12, false)           // "December"
+e.weekday_name(4, true)           // "Thu"
+```
+
+A field for numbers gets what the person typed, with their decimal comma where they write one. Read it with the same
+`Env`, never with `std.num.parse_f64`:
+
+```blood
+let typed: Option<f64> = e.parse_decimal(s.weight)     // "82,5" in Germany is 82.5
+```
+
+There is nothing for money: a currency has its own places and its own side of the number, so do not glue a sign to
+`decimal`.
+
+A test phone is American. `p.locale(testing.germany())` makes it another: see `pkg/testing/locales.blood`.
 
 ## Clocks and time
 

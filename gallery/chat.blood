@@ -1,0 +1,65 @@
+/// `sui.composer` and `sui.working`: the box a chat is written in, and the line that says what is being worked on.
+namespace gallery
+
+pub struct Chat {
+    draft: str = ""
+    said: Vec<str> = []
+    /// Whether a reply is on its way, and whether its steps are out.
+    working: bool = false
+    steps: bool = false
+    recording: bool = false
+    /// How loud it is while it records.
+    loud: f32 = 0.0
+    /// Whether the message is about something named over the box.
+    about: bool = true
+}
+
+pub enum ChatTap { Draft(str), Send, Stop, Plus, Talk, Done, Cancel, Steps, About, Louder }
+
+fn Chat.on(mut c: Chat, tap: ChatTap, mut cmds: ui.Cmds<Msg>) {
+    match tap {
+        .Draft(words) => c.draft = words.clone()
+        .Send => { c.said.push(c.draft.clone()); c.draft = ""; c.working = true; c.about = false }
+        .Stop => c.working = false
+        .Plus => c.about = true
+        .Talk => { c.recording = true; c.loud = 0.3; cmds.after(std.time.millis(90), .Chat(.Louder)) }
+        // There is no microphone here: a voice that comes and goes stands in for it.
+        .Louder => if c.recording {
+            c.loud = 0.5 + 0.45 * std.f32.sin((cmds.now() * 7.0).to_f32()) * std.f32.sin((cmds.now() * 2.3).to_f32())
+            cmds.after(std.time.millis(90), .Chat(.Louder))
+        }
+        .Done => { c.recording = false; c.draft = if c.draft == "" { "What should I cook tonight?" } else { c.draft.clone() } }
+        .Cancel => c.recording = false
+        .Steps => c.steps = !c.steps
+        .About => c.about = false
+    }
+}
+
+/// The chat scrolls, and the box stands over it at the foot of the screen, above the tab bar and the keyboard.
+fn App.chat_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let c = s.chat
+    let e = e.above_tabs()
+    let inside = e
+    v.col("chat", ui.Box { h: .Fill }) { mut v =>
+    v.col("above", ui.Box { h: .Fill }) { mut v =>
+        sui.navigation(mut v, inside, "page", sui.Bar { title: "Chat", large: false, back: true }, { _t => .Back }) { mut v =>
+            sui.section(mut v, inside, "said", "", "Write and send, or hold the microphone and talk.") { mut v =>
+                sui.row(mut v, inside, "hello") { mut v => sui.text(mut v, inside, "words", "Ask about the week, the pantry or dinner.", .Body, .Primary) }
+                for i in 0..c.said.len() {
+                    sui.row(mut v, inside, "said$i") { mut v => sui.text(mut v, inside, "words", c.said[i].clone(), .Body, .Primary) }
+                }
+            }
+            if c.working || c.said.len() > 0 {
+                sui.working(mut v, inside, "tools", if c.working { "Looking at your week" } else { "Looked at your week" }, c.working, .Some(.Chat(.Steps)), c.steps)
+                if c.steps { sui.text(mut v, inside, "step", "Read 7 days of meals", .Footnote, .Secondary) }
+            }
+        }
+    }
+        v.col("foot", ui.Box { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: e.look.safe.bottom + 8.0 } }) { mut v =>
+            let now: sui.Composing<Msg> = if c.recording { .Recording { heard: c.loud, done: .Chat(.Done), cancel: .Chat(.Cancel) } } else if c.working { .Answering { stop: .Chat(.Stop) } } else { .Writing }
+            sui.composer(mut v, e, "box", sui.Composer { words: c.draft.clone(), hint: "Reply", send: .Chat(.Send), now, plus: .Some(.Chat(.Plus)), talk: .Some(.Chat(.Talk)) }, { move words => .Chat(.Draft(move words)) }) { mut v =>
+                if c.about { sui.chip(mut v, inside, "about", "About Porridge", true, .Chat(.About)) }
+            }
+        }
+    }
+}
