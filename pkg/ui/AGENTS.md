@@ -13,3 +13,6 @@ Read [README.md](README.md) for the phases and where things are, and [`GLOSSARY.
 - **What the hosts and Blood share** is in `ui_host_abi.h`, `ui_types.h` and `ui_host_abi_gen.h`, derived from `host/abi.blood`
   and `gpu/abi.blood`. `host/headers_tests.blood` fails, and says which line, when a file is not the newest.
 - **No dead code.** `.toolchain/blood-*/blood lint --dead pkg/ui` lists what nothing reaches.
+- **`draw` never runs just to animate.** Move with `View.live` and `View.follow` (`follow.blood`, placed at commit by
+  `slab/follow.blood`); a finger takes such a number with `View.drag` (`drag.blood`). `v.spring` is only for what needs
+  the value in `draw`, and its comment says why. `Scene.work()` counts what each frame did.

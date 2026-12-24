@@ -44,8 +44,9 @@ no seam.
 
 1. **An app's `draw` never runs just to animate.** It says where things should be. The engine moves them there, in the paint
    step, and runs `draw` again only when the app's data, the size of the window or what is in a list changes. What a finger
-   drags is bound to the finger the same way. (*Planned.* Today a `v.spring` or `v.slide` read in `draw` runs all of `draw` in
-   every frame while it moves.)
+   drags is bound to the finger the same way: `v.live`, `v.follow` and `v.drag`. Sheets, buttons, the switch, the tab bar
+   and pushed pages do. (*Partly.* A `v.spring` or `v.slide` read in `draw` still runs all of `draw` in every frame while it
+   moves, as menus, swiped rows and painted or glass parts do.)
 2. **Every movement can be interrupted.** A new target starts from where the thing is and how fast it goes. Nothing jumps.
 3. **What stands still stands still.** While something else moves, no word or edge shifts by even a quarter of a pixel.
 4. **An idle app draws nothing.**
@@ -56,8 +57,9 @@ no seam.
 7. **One look, as data.** A component reads tokens and never writes a color, a font size or a corner itself. An app changes the
    look by changing tokens.
 8. **Files stay under 800 lines** without tests, folders are named after what they can do, and a part has its tests beside it, not in the test phone's package or the Gallery.
-9. **Smoothness is tested.** Each component has a scripted scene that is filmed at 120 frames a second. The check fails on a
-   jump, a jitter, a late start or a `draw` that ran without need.
+9. **Smoothness is tested.** Each component has a scripted scene that is filmed at 120 frames a second (`p.roll`,
+   `p.cut`: see testing.md). The check fails on a jump, on something still that moved, on a late start or on a `draw` that ran
+   without need.
 
 ## One frame
 

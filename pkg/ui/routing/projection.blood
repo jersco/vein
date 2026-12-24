@@ -295,7 +295,7 @@ priv fn inherit_hover_bits(decl: ui.engine.Decl, i: u64, n: u64, hover_ix: u64, 
     bits
 }
 
-/// Scales what `View.zoom` asked for: boxes, clips and the lengths in styles. Text and icons keep the size they
+/// Scales what `View.zoom` asked for, and moves what follows a number: boxes, clips and the lengths in styles. Text and icons keep the size they
 /// rest at, which `encode_gpu` hands to the shell together with the scale, so no glyph is drawn anew.
 @budget(max_heap_allocs: 0)
 priv fn zoom_rows(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
@@ -305,9 +305,8 @@ priv fn zoom_rows(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
     for k in 0..decl.zooms.len() {
         let z = decl.zooms[decl.zooms.len() - 1 - k]
         let top = z.node.to_u64()
-        if top >= n { continue }
-        let r = shown.presented[top]
-        let step = ui.engine.Zoomed { rest: r, s: z.s, tx: (r.x + r.w * z.ax) * (1.0 - z.s), ty: (r.y + r.h * z.ay) * (1.0 - z.s) }
+        if top >= n || z.rests() { continue }
+        let step = z.step(shown.presented[top])
         let outer = shown.clip[top]
         let outer_r = shown.clip_radii_at(top)
         let end = std.num.min<u64>(decl.end[top].to_u64(), n)
@@ -366,7 +365,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
     let hover_ix: u64 = std.u64.MAX
     let press_ix: u64 = std.u64.MAX
     let any_hover_fx = false
-    let next_shift: u64 = 0u64
+    let (next_shift, next_follow) = (0u64, 0u64)
     for i in 0..n {
         let id = decl.id[i]
         let l = laid.target[i]
@@ -474,6 +473,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             }
             if next_fade != cur_fade { st[0u64].fade_exit = next_fade }
         }
+        op = op * decl.follow_into(mut shown, i, mut next_follow)
         let inh = shown.style[i].inherit_hover
         let has_hop = shown.style[i].hover_opacity is .Some(_) || shown.style[i].pressed_opacity is .Some(_)
         let node_state = eph.state(id)

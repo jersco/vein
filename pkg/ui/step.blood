@@ -246,6 +246,8 @@ pub struct Scene<Msg> {
     priv probe_view: Option<View<Msg>> = .None
     priv has_staged_backup: bool = false
     priv staged_measure_dropped: bool = false
+    work_done: ui.Work = ui.Work {}
+    work_bits: u64 = 0u64
 }
 
 /// A window of `vw` by `vh` with room for `cap` live nodes (and `cap` simultaneous ghosts);
@@ -581,8 +583,8 @@ priv fn resolve_pending_focus<Msg>(mut w: Scene<Msg>) -> Option<ui.authority.Tar
         return .Some(target)
     }
     if ui.engine.focus_zero_alpha_node(w.slab.v.decl, w.slab.shown, id) is .Some(node)
-        && (focus_entering(w.slab.v.decl, w.motion, node, w.now_ns) || springing(w)) {
-        // What fades in, by a track of its own or by a `View.spring`, takes the focus once it can be seen.
+        && (focus_entering(w.slab.v.decl, w.motion, node, w.now_ns) || springing(w) || live_busy(w, w.now_ns)) {
+        // What fades in, by a track of its own, a `View.spring` or a live number, takes the focus once it can be seen.
         w.pending_focus = .Some(target)
     }
     .None
@@ -614,9 +616,10 @@ priv fn hover_cause<Msg>(w: ui.Scene<Msg>) -> ui.engine.Cause {
     if w.slab.v.springs.slides() || w.draft.springs.slides() { .Motion } else { .Msg }
 }
 
+
 @budget(max_heap_allocs: 0)
 priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
-    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting()
+    springing(w) || live_busy(w, w.shown_ns) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting_seen(w.slab.shown, w.slab.v.vw, w.slab.v.vh)
 }
 
 /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
@@ -707,6 +710,7 @@ fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
 }
 
 fn begin_draft<Msg>(mut w: Scene<Msg>) {
+    w.drew(.Msg)
     restore_staged_probe(mut w, false)
     w.hover_only_paint = false
     w.staged = false
@@ -786,6 +790,7 @@ fn Scene.clear_probe_backup<Msg>(mut w: Scene<Msg>) {
 }
 
 priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>) {
+    w.drew_for_event()
     let was_staged = w.staged
     w.hover_only_paint = false
     w.staged = false
@@ -980,6 +985,7 @@ fn step_begin<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S) -> 
     if build {
         if prepare_build_view(mut w) {
             need_draw = true
+            if kind is ui.engine.FrameKind.Rebuild { cause } { w.drew(cause) }
         } else {
             finalize_build_phase(mut w, kind)
         }
@@ -1125,6 +1131,7 @@ priv fn decl_style_sig(d: ui.engine.Decl) -> u64 {
     h = mix_decl(h, d.live_boxes.len() ^ (d.paints.len() << 32u64))
     h = mix_decl(h, d.paint_texts.len() ^ (d.shifts.len() << 32u64) ^ (d.zooms.len() << 48u64))
     h = mix_decl(h, d.images.len() ^ (d.icons.len() << 32u64))
+    h = mix_decl(h, d.follows.len())
     if d.style.len() != n || d.justify.len() != n || d.snap.len() != n || d.pad.len() != n
         || d.min_w.len() != n || d.max_w.len() != n || d.min_h.len() != n || d.max_h.len() != n {
         h = mix_decl(h, d.style.len() ^ (d.justify.len() << 32u64))
@@ -1178,6 +1185,7 @@ priv fn can_reuse_shown_pose<Msg>(
         && !w.motion.morph.pending
         && !w.motion.sizing && !w.motion.stretching && !w.motion.styling
         && !w.scroll_moved
+        && !live_busy(w, w.shown_ns)
         && !w.eph.scroll_busy(w.now_ns)
         && w.eph.scroll_clock == w.last_commit_scroll_clock
         && w.slab.v.fields.len() == 0u64
@@ -1281,7 +1289,15 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             }
             w.slab.swap_shown()
             w.prev_pose_gen = old_shown_gen
+            let drafted = w.draft.springs.draw > w.slab.v.springs.draw
+            let arrived = if drafted { w.draft.springs.frame_at(w.now_ns) } else { w.slab.v.springs.frame_at(w.now_ns) }
+            if arrived { w.pending = w.pending.join(.Rebuild { cause: .Msg }) }
+            if drafted { ui.engine.place_follows(mut w.slab.v.decl, w.draft.springs, w.now_ns) }
+            else { ui.engine.place_follows(mut w.slab.v.decl, w.slab.v.springs, w.now_ns) }
             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
+            let live = live_busy(w, w.now_ns)
+            // VoiceOver reads the places once the movement is over.
+            if live { w.slab.shown.moving = true }
             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
             let focus_before = w.eph.focus
             let vis_before = w.slab.shown.focus_visible
@@ -1299,7 +1315,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             let scrolled = w.scroll_moved || w.slab.shown.scrolling || w.slab.prev.scrolling
             w.scroll_moved = false
             // Whatever moved on its own may have left the pointer, or come under it.
-            let slid = w.slab.v.springs.show() && w.eph.pointer is .Hovers
+            let slid = (w.slab.v.springs.show() || live) && w.eph.pointer is .Hovers
             let repick = (scrolled || slid) && w.eph.pointer_x >= 0.0 && w.eph.pointer_y >= 0.0
             ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out)
             let picked_hover = w.routing.prepare_at(mut w.latch, w.members, w.slab.v.decl, w.slab.laid, w.slab.shown,
@@ -1347,7 +1363,8 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                     w.sync_pending_input_leave(picked_hover)
                 }
             }
-            w.a11y.sync(w.slab.v.decl, w.slab.shown, w.eph, layout)
+            // Under a finger nothing is on its way anywhere: the places are read as it takes them, without `draw`.
+            w.a11y.sync(w.slab.v.decl, w.slab.shown, w.eph, layout || live_held(w))
             let preserved_pose = quiescent_same_pose
                 && !w.surfaces_dirty
                 && !released_occluded
@@ -1403,6 +1420,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
         w.slab.ran.push(ui.engine.Phase.Present)
         w.motion.sweep(w.now_ns)
         w.shown_ns = w.now_ns
+        w.painted_frame(layout)
     }
     w.frames = w.frames + 1
     w.last_step_frames = w.frames

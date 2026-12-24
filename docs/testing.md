@@ -282,6 +282,25 @@ test "the sheet comes up smoothly" {
 A `testing.Movement` holds where the thing was on every frame: `frames`, `distance()`, `steps()`, `overshoot()`
 (how far it went past where it ended) and `smooth(1.0)`.
 
+To check the whole screen, film it. `p.roll` starts, `p.cut` gives the `testing.Film`, and the film says what a person
+would see go wrong. Interrupt what moves, at a few points on its way, as a person does:
+
+```blood
+p.animations()
+p.roll(mut app)
+assert p.tap(mut app, "New note")
+for _ in 0..6 { p.frame(mut app) }
+p.tap_at(mut app, 200.0, 30.0)
+assert p.settle(mut app)
+let film = p.cut()
+assert film.smooth()                 // nothing jumped
+assert film.prompt()                 // something moved within 3 frames of the touch
+assert film.quiet(10)                // draw ran for the changes, never to move something
+assert film.stayed("Notes")          // this never shifted by a quarter of a point
+```
+
+The test clock is never late, so a film says nothing about how long a frame takes; `vein measure` on the phone does.
+
 ## The phone's answers
 
 A call to the device or the network waits until the test answers it. Say the answer before the call, or give it at the

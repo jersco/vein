@@ -13,7 +13,26 @@
 
 extern uint32_t ui_bench_leave, ui_bench_tell, ui_bench_count[4];
 static double benchCPU, benchWait; // Milliseconds since the last refresh.
-static void bench_event(double took, double waited) { benchCPU += took * 1000; benchWait += waited * 1000; }
+
+// The slowest events of a part, so that a hitch can be named. `after`: milliseconds since the finger left, or -1 while
+// it is down. `picture`: how many pictures had been made since. `chip`: of `ms`, what went into encoding for the chip.
+static struct { double ms, after, chip; unsigned picture, kind, did; } benchSlow[4];
+static double benchLifted;
+static unsigned benchPictures;
+static void bench_event(double took, double waited, uint32_t kind, double chip, unsigned did) {
+    benchCPU += took * 1000;
+    benchWait += waited * 1000;
+    if (did) benchPictures++;
+    int least = 0;
+    for (int i = 1; i < 4; i++) if (benchSlow[i].ms < benchSlow[least].ms) least = i;
+    if (took * 1000 <= benchSlow[least].ms) return;
+    benchSlow[least].ms = took * 1000;
+    benchSlow[least].after = benchLifted > 0 ? MAX(0, (CACurrentMediaTime() - took - waited - benchLifted) * 1000) : -1;
+    benchSlow[least].chip = MAX(chip, 0);
+    benchSlow[least].picture = benchPictures;
+    benchSlow[least].kind = kind;
+    benchSlow[least].did = did;
+}
 
 @interface BloodBench : NSObject
 @end
@@ -54,7 +73,7 @@ static void bench_event(double took, double waited) { benchCPU += took * 1000; b
     bench->_began = CACurrentMediaTime();
     bench->_lasts = 1.5;
 }
-- (void)clear { _cpu = [NSMutableArray new]; _gpu = [NSMutableArray new]; _shown = [NSMutableArray new]; _waited = 0; memset(ui_bench_count, 0, sizeof(ui_bench_count)); }
+- (void)clear { _cpu = [NSMutableArray new]; _gpu = [NSMutableArray new]; _shown = [NSMutableArray new]; _waited = 0; memset(ui_bench_count, 0, sizeof(ui_bench_count)); memset(benchWork, 0, sizeof(benchWork)); memset(benchSlow, 0, sizeof(benchSlow)); }
 
 - (void)tick:(CADisplayLink *)link {
     if (benchCPU > 0) [_cpu addObject:@(benchCPU)];
@@ -69,6 +88,8 @@ static void bench_event(double took, double waited) { benchCPU += took * 1000; b
         NSSet *touches = [NSSet setWithObject:_finger];
         if (gone < _lasts) { _finger.timestamp = now; [s touchesMoved:touches withEvent:nil]; return; }
         if (gone < _lasts + _still) return;
+        benchLifted = now;
+        benchPictures = 0;
         [s touchesEnded:touches withEvent:nil];
         _finger = nil;
         _began = now;
@@ -125,6 +146,7 @@ static void bench_event(double took, double waited) { benchCPU += took * 1000; b
     _finger = [BenchFinger new];
     _finger.at = _from;
     _finger.timestamp = _began;
+    benchLifted = 0;
     [_surface touchesBegan:[NSSet setWithObject:(UITouch *)_finger] withEvent:nil];
 }
 
@@ -146,8 +168,14 @@ static NSDictionary *spread(NSArray<NSNumber *> *all) {
         late += (int)MAX(lround(d / refresh) - 1, 0);
     }
     double pictures = MAX(ui_bench_count[0], 1u);
+    NSMutableArray<NSDictionary *> *slow = [NSMutableArray new];
+    for (int i = 0; i < 4; i++) if (benchSlow[i].ms > 0)
+        [slow addObject:@{ @"ms": @(benchSlow[i].ms), @"after": @(benchSlow[i].after), @"chip": @(benchSlow[i].chip),
+                           @"picture": @(benchSlow[i].picture), @"event": @(benchSlow[i].kind), @"did": @(benchSlow[i].did) }];
+    [slow sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"ms" ascending:NO]]];
     NSDictionary *all = @{ @"name": name, @"passes": @(ui_bench_count[1] / pictures), @"glass": @(ui_bench_count[2] / pictures), @"blurred": @(ui_bench_count[3] / pictures), @"cpu": spread(_cpu), @"gpu": spread(_gpu), @"held": spread(held), @"frames": @(kept), @"late": @(late),
                            @"rests": @(resting), @"waited": @(_waited), @"refresh": @(refresh * 1000),
+                           @"pictures": @(benchWork[0]), @"drew": @(benchWork[1]), @"changes": @(benchWork[2]), @"motions": @(benchWork[3]), @"fingers": @(benchWork[4]), @"layouts": @(benchWork[5]), @"slow": slow,
                            @"heat": @(NSProcessInfo.processInfo.thermalState), @"saver": @(NSProcessInfo.processInfo.lowPowerModeEnabled) };
     NSData *line = [NSJSONSerialization dataWithJSONObject:all options:0 error:NULL];
     fprintf(stderr, "BLOOD_BENCH %.*s\n", (int)line.length, (const char *)line.bytes);

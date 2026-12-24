@@ -1,0 +1,120 @@
+/// A sheet slides without `draw`: it is turned around on the way, pulled by a finger, and left out once it is shut.
+namespace testing.sheet_motion_tests
+
+pub enum Msg { Open, Sheet(sui.SheetTap), Draft(str) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    open: bool = false
+    draft: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Open => s.open = true
+        .Sheet(_) => s.open = false
+        .Draft(x) => s.draft = x.clone()
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        v.col("page", ui.Box { h: .Fill }) { mut v => sui.button(mut v, e, "open", "Open", sui.ButtonSpec {}, .Open) }
+        sui.sheet(mut v, e, "sheet", s.open, sui.SheetBar { title: "Ask", cancel: "Close", detent: .Large }, { t => .Sheet(t) }) { mut v =>
+            sui.text_field(mut v, e, "say", "Reply", s.draft) { move x => .Draft(move x) }
+            v.takes_focus()
+            sui.text(mut v, e, "inside", "Inside", .Body, .Primary)
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// The largest step between two frames, in points.
+fn largest(way: testing.Movement) -> f32 {
+    let most: f32 = 0.0
+    for k in 1..way.frames.len() { most = std.num.max<f32>(most, std.f32.abs(way.frames[k].y - way.frames[k - 1].y)) }
+    most
+}
+
+test "it slides up and down while draw runs only for the changes" {
+    let (p, app) = ready()
+    p.exactly()
+    let before = p.work()
+    assert p.tap(mut app, "Open")
+    let up = p.watch(mut app, "Inside")
+    assert p.check(up.frames.len() > 20 && up.frames[0].y > up.frames[up.frames.len() - 1].y + 200.0, "came up")
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Close")
+    assert p.settle(mut app)
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0 && spent.draws() <= 10, "draw ran ${spent.draws()} times, ${spent.motions} to move, in ${spent.frames} frames")
+    assert !p.sees("Inside")
+}
+
+test "turned around halfway, up and down, it goes on from where it is" {
+    let (p, app) = ready()
+    assert p.tap(mut app, "Open")
+    let up = p.watch(mut app, "Inside", 0.1)
+    let part = up.frames[up.frames.len() - 1].y
+    // VoiceOver hears of places once they are still, so the finger goes where the button is drawn.
+    // A button on its way moves out from under a finger, so the tap is on the shade above the sheet, which stays.
+    let before = p.work()
+    p.tap_at(mut app, 200.0, 30.0)
+    assert p.check(!app.open, "a tap outside closes it on the way")
+    let tapped = p.work().since(before).frames.to_f32()
+    let down = p.watch(mut app, "Inside", 0.08)
+    assert p.check(std.f32.abs(down.frames[0].y - part) < largest(up) * (tapped + 1.0), "no jump: $part then ${down.frames[0].y} after $tapped frames")
+    assert p.check(largest(down) <= largest(up) * 1.5, "no jump: ${largest(down)} against ${largest(up)}")
+    let low = down.frames[down.frames.len() - 1].y
+    p.w.invalidate()
+    let back = p.watch(mut app, "Inside", 0.05)
+    assert p.check(largest(back) <= largest(up) * 1.5, "a draw on the way does not move it: ${largest(back)} from $low")
+    assert p.settle(mut app)
+    assert !p.sees("Inside") && !app.open
+}
+
+test "slid shut it is left out, and the keyboard with it" {
+    let (p, app) = ready()
+    assert p.tap(mut app, "Open")
+    assert p.settle(mut app)
+    assert ui.engine.current_field(p.w, p.w.eph.focus) is .Some(_)
+    assert p.tap(mut app, "Close")
+    assert p.settle(mut app)
+    p.wait(mut app, 0.1)
+    assert p.check(ui.engine.current_field(p.w, p.w.eph.focus) is .None, "the field is gone")
+}
+
+test "a finger pulls it down without draw, and past half it closes" {
+    let (p, app) = ready()
+    assert p.tap(mut app, "Open")
+    assert p.settle(mut app)
+    let top = p.rect("Ask")
+    let (x, y) = (top.x + top.w / 2.0, top.y + top.h / 2.0)
+    p.exactly()
+    let before = p.work()
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x, y + 200.0, 0.3)
+    let held = p.watch(mut app, "Inside", 0.0001).frames[0].y
+    p.move_to(mut app, x, y + 600.0, 0.4)
+    let lower = p.watch(mut app, "Inside", 0.0001).frames[0].y
+    assert p.check(std.f32.abs(lower - held - 400.0) < 2.0, "under the finger: $held then $lower")
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    let spent = p.work().since(before)
+    assert p.check(!app.open && spent.motions == 0 && spent.draws() <= 8, "open ${app.open}, draw ran ${spent.draws()} times, ${spent.motions} to move, in ${spent.frames} frames")
+}

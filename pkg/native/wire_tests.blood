@@ -1,0 +1,68 @@
+namespace native
+
+@derive(native.Data)
+pub struct Spot { pub lat: f64, pub tags: Vec<str> = [], priv seen: u64 = 3 }
+
+@derive(native.Data)
+pub enum Value { Null, Int(i64), Named { key: str, spot: Spot } }
+
+@derive(native.Calls)
+enum Ask {
+    /// Turns it on.
+    Set { on: bool, level: f64 = 1.0 }
+    @native.Calls(silent: true)
+    SendAll { bytes: [u8], words: Vec<str> }
+    @native.Calls(stays: true)
+    Watch { spots: Vec<Spot>, only: Option<Value> }
+    Nothing
+}
+
+@derive(native.Events)
+enum Told {
+    Changed { on: bool }
+    Got(Vec<u8>)
+    Held
+    Values(Vec<Value>)
+    Failed(native.Error)
+}
+
+test "a call packs its fields in order" {
+    let a: Ask = .Set { on: true, level: 0.5 }
+    assert native.Calls.name(a) == "native.set"
+    let want = native.Args.new().flag(true).num(0.5).packed()
+    assert native.Calls.put(a, native.Args.new()).packed() == want
+    let bytes: Vec<u8> = [7u8, 8u8]
+    let s: Ask = .SendAll { bytes, words: ["a"] }
+    assert native.Calls.name(s) == "native.send_all"
+    assert native.Calls.put(s, native.Args.new()).packed() == native.Args.new().data(bytes).int(1).text("a").packed()
+    assert native.Calls.name(Ask.Nothing) == "native.nothing"
+}
+
+test "an event goes there and back" {
+    let values: Vec<Value> = [.Null, .Int(-4), .Named { key: "k", spot: Spot { lat: 1.5, tags: ["x", "y"] } }]
+    let e: Told = .Values(values)
+    let r = native.reply(e)
+    let back: Option<Told> = native.heard(mut r)
+    let .Some(.Values(got)) = back else { assert false; return }
+    assert got.len() == 3
+    assert got[1] is .Int(-4)
+    let .Named { key, spot } = got[2] else { assert false; return }
+    assert key == "k" && spot.lat == 1.5 && spot.tags.len() == 2 && spot.seen == 3
+}
+
+test "what could not be done reaches `Failed`" {
+    let e: Told = .Failed(native.Error { code: "denied", words: "No." })
+    let r = native.reply(e)
+    let back: Option<Told> = native.heard(mut r)
+    assert back is .Some(.Failed(why)) && why.code == "denied"
+    let other = native.Reply.read(1u64, native.failure("torch", "failed", "").packet())
+    let none: Option<Told> = native.heard(mut other)
+    assert none is .None
+}
+
+test "a declaration says it all once" {
+    let none: Option<Ask> = .None
+    let words = native.Calls.declaration(none)
+    dbg(words.clone())
+    assert words.contains("\"wire\":\"send_all\"")
+}

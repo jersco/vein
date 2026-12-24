@@ -113,13 +113,17 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
             let file = join(folder, "app.json")
             p.apps.push(App { name: pack.name.clone(), folder: folder.clone(), config: parse(read_text(p.path(file))?, file)? })
         }
-        p.packs.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone() })
+        let deps = pack.deps.clone()
+        // A plugin names the plugins whose native code it needs in module.json: its package lists nothing of ours.
+        let said = join(folder, "module.json")
+        if exists(p.path(said)) { for d in parse(read_text(p.path(said))?, said)?.words("uses") { if !has(deps, d) { deps.push(d.clone()) } } }
+        p.packs.push(Pack { name: pack.name.clone(), folder, deps })
     }
     // Blood has to be told which folders are packages.
     let members: Vec<str> = []
     for k in p.packs { if !k.folder.starts_with(p.pkg) { members.push(if k.folder == "" { "." } else { k.folder.clone() }) } }
     members.push("${p.pkg}/**")
-    if p.apps.len() > 0 { members.push("$BRIDGES/**") }
+    if p.apps.len() > 0 { members.push("$DECLARES/**"); members.push("$BRIDGES/**") }
     write(p.path("workspace.blood"), "Workspace { members: [${std.text.join(members.map { m => "\"$m\"" }, ", ")}] }\n")?
     // Those of apps and widgets that are gone would not compile.
     for f in list(p.path(BRIDGES)) { if p.pack(f.name) is .None { remove(p.path("$BRIDGES/${f.name}")) } }
@@ -180,12 +184,22 @@ pub fn Project.used(p: Project, name: str) -> Vec<Pack> {
     seen
 }
 
-/// The packages among them that bring code for the phone or the browser.
+/// The packages among them that bring code for the phone or the browser. One that names no files in module.json brings
+/// what lies in its folder: every .swift and .kt file, and `<name>.js`.
 pub fn Project.modules(p: Project, name: str) -> Vec<Module> needs { std.sys.Fs } fails { Stop } {
     let found: Vec<Module> = []
     for k in p.used(name) {
         let file = join(k.folder, "module.json")
-        if exists(p.path(file)) { found.push(Module { name: k.name.clone(), folder: k.folder.clone(), info: parse(read_text(p.path(file))?, file)? }) }
+        let info = if exists(p.path(file)) { parse(read_text(p.path(file))?, file)? } else { make([]) }
+        let code = list(p.path(k.folder)).map { f => f.name.clone() }
+        for kind in [("swift", ".swift"), ("kotlin", ".kt")] {
+            if info.has(kind.0) { continue }
+            let files = code.filter { f => kind_of(f) == kind.1 }
+            files.sort()
+            if files.len() > 0 { info.set(kind.0, texts(files)) }
+        }
+        if !info.has("js") && has(code, "${k.name}.js") { info.set("js", text("${k.name}.js")) }
+        if info.fields().len() > 0 { found.push(Module { name: k.name.clone(), folder: k.folder.clone(), info }) }
     }
     found
 }

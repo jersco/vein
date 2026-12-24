@@ -1,0 +1,180 @@
+/// A finger that drags a live number, without `draw`: `View.drag` binds it, the engine moves the number with it, gives
+/// like a rubber band past the ends and lets it fly to a rest. `draw` runs only to tell the news.
+///
+///     let at = v.live("at", if open { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+///     v.col("panel", ui.Box {}) { mut v =>
+///         v.follow(at, [ui.Stop { at: 0.0, y: 300.0 }, ui.Stop { at: 1.0 }])
+///         // 300 points up make 1.0.
+///         if v.drag(at, .Vertical, -300.0, [0.0, 1.0], ui.motion.SETTLE) is .Some(.LetGo { rest }) && rest == 0.0 { v.answer(.Close) }
+///         body(mut v)
+///     }
+namespace ui
+
+/// What a drag bound with `View.drag` tells: the only times `draw` runs for it.
+@derive(Copy)
+pub enum DragNews {
+    Began
+    /// The number is now nearer to `rest` than to the one it was nearest to: the moment for a tick.
+    Crossed { rest: f32 }
+    /// The finger left it: it is on its way to `rest`.
+    LetGo { rest: f32 }
+}
+
+@derive(Copy)
+struct Bound { of: ui.Id, per: f32, rests: [f32; 3], count: u64, token: ui.motion.Token, give: f32, throw: f32, lands: bool }
+
+/// While a finger drags over the innermost open container the way `how` says, `of` goes with it, `per` points for 1.0
+/// of the number (negative when it grows as the finger goes up or left). `rests`, one to three in rising order, are
+/// where it may come to rest; past the first and last it follows `give` of the way. Let go, it goes on with the
+/// finger's speed to the rest nearest to where it would be `throw` seconds later, on the spring `token`. `draw` says
+/// where it goes from then on, so a rest the app's state does not agree with, is left again. `of` is from `View.live`.
+/// With `lands` it is taken over no faster than it can stop at the rest without going past: for a page, which must
+/// not show what is behind its edge.
+///
+/// Returns news in the draw that hears it, and `.None` in every other one. That draw only listens: what it declares
+/// is not shown. Call `View.keep_drawing` in it when the drag needs more on the screen than there was.
+pub fn View.drag<Msg>(mut v: ui.View<Msg>, of: ui.Slide, how: ui.Pan, per: f32, rests: [f32], token: ui.motion.Token, give: f32 = 0.4, throw: f32 = 0.2, lands: bool = false) -> Option<ui.DragNews> {
+    if v.open.len() == 0 || rests.len() == 0 || rests.len() > 3 || per == 0.0 { return .None }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    let id = v.decl.id[node.to_u64()]
+    let three = [rests[0]; 3]
+    for k in 0..rests.len() { three[k] = rests[k] }
+    let bind = ui.Bound { of: of.id, per, rests: three, count: rests.len(), token, give, throw, lands }
+    v.pans.push(ui.PanAt { id, node, how, bind: .Some(bind) })
+    let .Some(r) = v.pan_request else { return .None }
+    if r.id != id || r.how != how { return .None }
+    v.pan_request = .None
+    v.request_consumed = true
+    r.news
+}
+
+/// The rest nearest to `x`.
+@budget(max_heap_allocs: 0)
+fn Bound.nearest(b: ui.Bound, x: f32) -> f32 {
+    let best = b.rests[0u64]
+    for k in 1..b.count { if std.f32.abs(b.rests[k] - x) < std.f32.abs(best - x) { best = b.rests[k] } }
+    best
+}
+
+/// `x` as a rubber band lets it be: past an end it goes `give` of the way.
+@budget(max_heap_allocs: 0)
+fn Bound.held(b: ui.Bound, x: f32) -> f32 {
+    let low = b.rests[0u64]
+    let high = b.rests[b.count - 1]
+    if x < low { low + (x - low) * b.give } else if x > high { high + (x - high) * b.give } else { x }
+}
+
+/// Puts the live number `of` under the finger. The book in use is the one that drew last.
+fn Scene.hold_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, x: f32, speed: f32) {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.hold(of, x, speed) }
+    else { w.slab.v.springs.hold(of, x, speed) }
+}
+
+/// Lets the live number `of` go on to `to` from where it is, as fast as it was.
+fn Scene.free_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: ui.motion.Token) {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.free(of, to, token, w.now_ns) }
+    else { w.slab.v.springs.free(of, to, token, w.now_ns) }
+}
+
+/// Where the live number `of` is now.
+fn Scene.slide_at<Msg>(w: ui.Scene<Msg>, of: ui.Id) -> Option<f32> {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.value(of, w.now_ns) }
+    else { w.slab.v.springs.value(of, w.now_ns) }
+}
+
+/// Where a finger was in the last moments, to tell how fast it went when it left.
+@derive(Copy)
+struct Sample { t_ns: u64 = 0, x: f32 = 0.0, y: f32 = 0.0 }
+
+@derive(Copy)
+struct Trail { at: [ui.Sample; 8] = [ui.Sample {}; 8], n: u64 = 0 }
+
+@budget(max_heap_allocs: 0)
+fn Trail.add(mut t: ui.Trail, t_ns: u64, x: f32, y: f32) {
+    if t.n > 0 {
+        let last = t.at[(t.n - 1) % 8]
+        // Where it has not moved, the speed it had stands, until it has rested too long.
+        if last.x == x && last.y == y { return }
+        if t_ns <= last.t_ns { t.at[(t.n - 1) % 8] = ui.Sample { t_ns: last.t_ns, x, y }; return }
+    }
+    t.at[t.n % 8] = ui.Sample { t_ns, x, y }
+    t.n += 1
+}
+
+/// Points a second at `now_ns`, by the "impulse" method over the last 100 ms, as Android takes it: the work the finger
+/// put into a weight of 1. Zero when it rested for 40 ms.
+@budget(max_heap_allocs: 0)
+fn Trail.speed(t: ui.Trail, now_ns: u64) -> (f32, f32) {
+    if t.n < 2 { return (0.0, 0.0) }
+    let newest = t.at[(t.n - 1) % 8]
+    if now_ns > newest.t_ns + 40_000_000 { return (0.0, 0.0) }
+    let from: u64 = if t.n > 8 { t.n - 8 } else { 0 }
+    let work_x: f32 = 0.0
+    let work_y: f32 = 0.0
+    let before: Option<ui.Sample> = .None
+    let first = true
+    for k in from..t.n {
+        let s = t.at[k % 8]
+        if s.t_ns + 100_000_000 < newest.t_ns { continue }
+        if before is .Some(p) && s.t_ns > p.t_ns {
+            let dt = ((s.t_ns - p.t_ns).to_f64() / 1_000_000_000.0).to_f32()
+            let vx = (s.x - p.x) / dt
+            let vy = (s.y - p.y) / dt
+            work_x += (vx - speed_of(work_x)) * std.f32.abs(vx)
+            work_y += (vy - speed_of(work_y)) * std.f32.abs(vy)
+            if first { work_x *= 0.5; work_y *= 0.5; first = false }
+        }
+        before = .Some(s)
+    }
+    (speed_of(work_x), speed_of(work_y))
+}
+
+/// The speed of a weight of 1 that has this much work in it, in the direction of the work's sign.
+priv fn speed_of(work: f32) -> f32 {
+    let v = (2.0 * std.f32.abs(work)).sqrt()
+    if work < 0.0 { -v } else { v }
+}
+
+/// Follows a finger that drags a bound number: moves it and paints, and runs `draw` only for news.
+fn drag_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, now: ui.PanNow, b: ui.Bound, e: ui.PanEvent, phase: u32) {
+    let upright = now.how is .Vertical || now.how is .Down
+    let x = b.held(now.start + (if upright { e.dy } else { e.dx }) / b.per)
+    let speed = (if upright { e.vy } else { e.vx }) / b.per
+    w.hold_slide(b.of, x, speed)
+    if phase == ui.PAN_MOVE {
+        let near = b.nearest(x)
+        let crossed = near != now.near
+        if crossed && w.pan is .Some(p) { w.pan = .Some(ui.PanNow { near, ..p }) }
+        if crossed { let _ = send_news(mut w, mut app, ui.PanRequest { id: now.id, how: now.how, event: e, news: .Some(.Crossed { rest: near }) }) }
+        w.repaint()
+        return
+    }
+    let to = if phase == ui.PAN_END { b.nearest(x + speed * b.throw) } else { b.nearest(now.start) }
+    // A critically damped spring goes past when it starts faster than its way times its frequency, about 15 here.
+    let most = std.f32.abs(to - x) * 15.0
+    if b.lands { w.hold_slide(b.of, x, std.num.min<f32>(std.num.max<f32>(speed, 0.0 - most), most)) }
+    w.free_slide(b.of, to, b.token)
+    // When the app is not told, the draw that heard the news may have sent it back where it was.
+    if !send_news(mut w, mut app, ui.PanRequest { id: now.id, how: now.how, event: e, news: .Some(.LetGo { rest: to }) }) {
+        w.free_slide(b.of, to, b.token)
+    }
+    w.repaint()
+}
+
+/// Runs `draw` for one piece of news. True when it sent the app a message.
+priv fn send_news<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, r: ui.PanRequest) -> bool {
+    begin_probe_draw(mut w)
+    w.draft.pan_request = .Some(r)
+    w.draft.springs.finger = .Some(r.event)
+    ui.App.draw(app, mut w.draft)
+    w.draft.pan_request = .None
+    w.draft.springs.finger = .None
+    w.felt = w.draft.felt
+    let changed = w.draft.springs.keep
+    let (reply, _kind) = finish_input_draft(mut w)
+    if move reply is .Some(msg) { dispatch(mut w, mut app, msg); return true }
+    // What it keeps for itself changed: the screen is drawn again to show it.
+    if changed { w.invalidate() }
+    false
+}

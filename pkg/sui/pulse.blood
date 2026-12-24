@@ -1,0 +1,91 @@
+/// The pulse line: a quantity, or work going on, as a row of fine strokes. They rise around the value like a voice in a
+/// recorder. Sliders, progress and waiting are all drawn with it.
+namespace sui
+
+/// How a pulse line looks. Lengths in points.
+@derive(Copy)
+pub struct Pulse {
+    /// From stroke to stroke at most, and how wide one is.
+    pub pitch: f32 = 6.0
+    pub width: f32 = 2.0
+    /// How high a stroke is far from the value, and how high the ones beside it are.
+    pub rest: f32 = 8.0
+    pub crest: f32 = 14.0
+    /// How many strokes to each side the rise takes.
+    pub reach: f32 = 3.0
+    /// How high the needle at the value is. 0 draws none.
+    pub needle: f32 = 0.0
+}
+
+/// How many strokes fit into `wide` points: with steps, one on each of them, and more between when they are far apart.
+/// The second number is how many strokes one step takes.
+fn Pulse.count(p: Pulse, wide: f32, steps: u64) -> (u64, u64) {
+    let fit = std.num.max<f32>(wide / std.num.max<f32>(p.pitch, 1.0), 1.0).to_u64()
+    if steps == 0 || steps > fit { return (fit, 0) }
+    let each = std.num.max<u64>(fit / steps, 1)
+    (steps * each, each)
+}
+
+/// How far the rise reaches `off` strokes from the value: 1 at it, 0 from `reach` on, round at both ends.
+fn Pulse.rise(p: Pulse, off: f32) -> f32 {
+    let x = ui.clamp01(1.0 - std.f32.abs(off) / std.num.max<f32>(p.reach + 1.0, 0.01))
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Draws the line `wide` points long into a canvas `high` points high, with `x0` before it. `at` is the value, from 0
+/// to 1; what is before it is in `ink`, the rest in `off`.
+fn Pulse.draw(p: Pulse, mut g: ui.canvas.Ctx, x0: f32, wide: f32, high: f32, at: f32, steps: u64, ink: ui.Color, off: ui.Color, needle: ui.Color) {
+    let (count, each) = p.count(wide, steps)
+    let gap = wide / count.to_f32()
+    let head = at * count.to_f32()
+    let y = high * 0.5
+    let far = p.reach + 1.0
+    // Those the rise does not reach are two dashed lines: one mark each, however many strokes.
+    let first = std.num.max<f32>(std.f32.ceil(head - far), 0.0).to_u64()
+    let last = std.num.min<u64>(std.num.max<f32>(std.f32.floor(head + far), 0.0).to_u64(), count)
+    p.flat(mut g, x0, y, gap, 0, first, ink)
+    p.flat(mut g, x0, y, gap, last + 1, count + 1, off)
+    for i in first..last + 1 {
+        let away = i.to_f32() - head
+        // Under the needle there is none.
+        if p.needle > 0.0 && std.f32.abs(away) * gap < p.width + 1.5 { continue }
+        let half = (p.rest + (p.crest - p.rest) * p.rise(away)) * 0.5
+        let x = x0 + i.to_f32() * gap
+        g.line(ui.canvas.Pt.new(x, y - half), ui.canvas.Pt.new(x, y + half), ui.canvas.StrokeStyle { width: p.width, ink: mix(ink, off, ui.clamp01(away + 0.5)) })
+    }
+    // Between the steps the strokes are quieter: a longer one stands on each.
+    if each > 2 {
+        let tall = p.rest + 5.0
+        for k in 0..count / each + 1 {
+            let i = (k * each).to_f32()
+            if std.f32.abs(i - head) < far { continue }
+            g.line(ui.canvas.Pt.new(x0 + i * gap, y - tall * 0.5), ui.canvas.Pt.new(x0 + i * gap, y + tall * 0.5), ui.canvas.StrokeStyle { width: p.width, ink: if i < head { ink } else { off } })
+        }
+    }
+    if p.needle > 0.0 {
+        let half = (p.needle - 3.0) * 0.5
+        let x = x0 + at * wide
+        g.line(ui.canvas.Pt.new(x, y - half), ui.canvas.Pt.new(x, y + half), ui.canvas.StrokeStyle { width: 3.5, ink: needle, caps: ui.CAP_ROUND })
+    }
+}
+
+/// The strokes `from` to `to`, all as high as at rest.
+priv fn Pulse.flat(p: Pulse, mut g: ui.canvas.Ctx, x0: f32, y: f32, gap: f32, from: u64, to: u64, ink: ui.Color) {
+    if to <= from { return }
+    let (a, b) = (x0 + from.to_f32() * gap - p.width * 0.5, x0 + (to - 1).to_f32() * gap + p.width * 0.5)
+    g.line(ui.canvas.Pt.new(a, y), ui.canvas.Pt.new(b, y), ui.canvas.StrokeStyle { width: p.rest, ink, dash_period: gap, dash_duty: p.width / gap, caps: ui.CAP_DASH })
+}
+
+/// Four strokes that rise and fall after each other, for a wait of unknown length. The graphics chip's clock moves them:
+/// they cost no `draw`.
+fn waiting<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, side: f32) {
+    let k = side / 20.0
+    v.canvas(key, ui.Size { w: side, h: side }) { mut g, _t =>
+        for i in 0..4u64 {
+            let x = (2.5 + i.to_f32() * 5.0) * k
+            let moving: ui.canvas.Drift = .Swell { period_ns: 1_100_000_000, low: 0.28, phase: 1.0 - i.to_f32() * 0.16 }
+            g.line(ui.canvas.Pt.new(x, 2.0 * k), ui.canvas.Pt.new(x, 18.0 * k), ui.canvas.StrokeStyle { width: 2.4 * k, ink: c, caps: ui.CAP_ROUND, drift: moving })
+        }
+    }
+    v.decorative()
+}

@@ -10,6 +10,13 @@ switch, one blue accent, Inter, and springs that do not bounce. It comes in ligh
 platform. Its colors, corners, sizes and springs are those of [Rune](https://github.com/anomalyco/rune), Anomaly's UI
 library.
 
+Two things carry it. **The pulse line** is a row of fine strokes that rise around a value, and swell under a finger:
+sliders, progress and waiting are all drawn with it, and `theme.pulse` says how close the strokes are, how high they
+stand and how far the rise reaches. A slider with steps has a longer stroke on each. **Keys** are what buttons look like:
+a dark one catches the light along its top edge (`colors.key_light`), a light one stands on a lip (`shadows.button`), and
+both go down onto it when pressed. Blue is a signal and nothing else: the value of a slider, the icon of the open tab,
+the field you type in.
+
 ```blood
 let e = s.system.env(sui.Theme {})
 ```
@@ -83,6 +90,7 @@ component, so set it in the theme as usual.
 | `rows` | How the rows of a `list` look ([lists.md](lists.md)) |
 | `parts` | Which painter of yours draws which part |
 | `mouse` | The sizes of parts and of text where the pointer is a mouse |
+| `pulse` | The row of strokes that sliders, progress and waiting are drawn with: how close, how high, how far they rise |
 | `forms` | How a menu comes out, a bar or dots for progress, and whose sizes |
 | `said` | The words components say by themselves, such as `cancel` |
 | `kinds` | What differs for one kind of component, set with `only` |
@@ -261,17 +269,18 @@ own.
 
 | Component | Size and shape | Color | Motion | Your own drawing |
 |---|---|---|---|---|
-| `button`, `button_row` | `size.button*` (height, padding, text), `shape.control`, `shape.outline` | `tint`, `fill`, `on_tint`, `danger` | `press`, `touch` | `parts.button`, `.Own(n)` |
+| `button`, `button_row` | `size.button*` (height, padding, text), `shape.control`, `shape.outline` | `tint`, `fill`, `on_tint`, `danger`, `key_light` | `press`, `touch` | `parts.button`, `.Own(n)` |
 | `icon_button` | `size.icon_button`, `size.icon_button_symbol`, `shape.bar` | `primary`, glass | `press` | `parts.icon_button` |
+| `action_button`, `floating_button` | `size.fab`, `size.fab_symbol`, `shape.fab`, `shadows.float` | `fab`, `on_fab` | `touch`, `press` | — |
 | `pressable` | your `ui.Box`, `state.press_shrink` | your box, `pressed` | `touch` | your own body |
 | `toggle` | `size.switch_*`, `size.knob_swell_*`, `shape.control` | `switch_on`, `switch_off`, `knob` | `slide`, `travel`, `lift` | `parts.toggle_track`, `parts.toggle_knob` |
-| `slider` | `size.slider_*`, `size.thumb_*`, `shape.control`, `shadows.thumb` | `tint`, `track`, `knob` | `follow`, `lift` | `parts.slider_track`, `parts.slider_fill`, `parts.slider_thumb` |
+| `slider` | `pulse`, `size.slider_h` | `tint`, `tick`, `primary` | `follow`, `lift` | `parts.slider_track`, `parts.slider_fill`, `parts.slider_thumb` |
 | `stepper` | `size.stepper_*`, `shape.control` | `groove`, `fill_pressed` | `settle`, `touch` | `parts.groove` |
 | `picker_segmented` | `size.segmented_*`, `shape.control`, `shadows.plate` | `groove`, `plate` | `slide`, `snap` | `parts.groove`, `parts.segment` |
 | `picker`, `swatches` | `size.swatch`, `size.check` | `tint` | `mark` | — |
-| `text_field`, `secure_field`, `text_editor` | `size.field_h`, `shape.inner` | `card`, `outline`, `primary`, `tertiary` | — | `parts.field` (`text_field` only) |
+| `text_field`, `field`, `secure_field`, `text_editor` | `size.field_h`, `size.field_pad`, `shape.inner` | `field`, `field_edge`, `field_focus`, `danger` | — | `parts.field` (`text_field` only) |
 | `search_field` | `size.search_h`, `shape.control` | `field`, `secondary` | `mark` | `parts.field` |
-| `progress_view`, `activity`, `gauge` | `size.progress_h`, `size.activity`, `size.gauge` | `tint`, `track` | `reflow` | `parts.progress_track`, `parts.progress_fill` |
+| `progress_view`, `activity`, `gauge` | `pulse`, `size.activity`, `size.gauge` | `tint`, `tick` | `reflow` | `parts.progress_track`, `parts.progress_fill` |
 | `chip` | `size.chip_*`, `shape.control`, `state.chip_shrink` | `fill`, `tint`, `on_tint` | `settle`, `touch` | `parts.chip` |
 | `badge` | `size.badge`, `size.badge_text` | `danger`, `white` | — | `parts.badge` |
 | `rating`, `skeleton` | `size.star`, `shape.skeleton` | `yellow`, `fill` | — | — |
@@ -279,9 +288,10 @@ own.
 | `date_picker` | `shape.control`, `text.title3`, `text.footnote` | `primary`, `tint`, `fill` | `mark`, `turn` | — |
 | `toast` | `size.toast_h`, glass | `panel`, `tint` | `toast` | `parts.toast` |
 | `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber` |
-| `alert`, `confirmation_dialog`, `menu`, `popover` | `size.alert_w`, `size.menu_*`, `shape.panel`, `said.cancel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear`, `droplet` | `parts.panel` |
-| `navigation` | `size.nav_bar`, `shape.bar`, `glass.edges` | `background`, `primary` | `settle` | `Bar`'s slots |
-| `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_edge` | `tint`, `panel_fill`, glass | `slide`, `snap`, `lift` | `parts.tab_bar`, `parts.tab_highlight` |
+| `alert`, `confirmation_dialog`, `popover` | `size.alert_w`, `shape.panel`, `said.cancel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear` | `parts.panel` |
+| `menu` and its like | `size.menu_*`, `shape.menu`, `shadows.panel` | `panel`, `panel_fill`, `line` | `droplet`, `follow` | `parts.panel` |
+| `navigation`, `screen` | `size.nav_bar`, `size.bar_symbol`, `shape.control` | `background`, `primary` | `settle` | `Bar`'s slots |
+| `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
 | `disclosure_group`, `navigation_link` | — | `primary`, `tertiary` | `reflow` | your own body |
 | `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
 | charts | your size | each series' `Ink`, `line`, `secondary` | `grow`, `follow`, `reflow` | — |

@@ -37,6 +37,31 @@ fn padded(s: str, wide: u64) -> str {
     out
 }
 
+/// What one slow frame was.
+fn slow_frame(f: Data) -> str {
+    let after = number_at(f, "after")
+    let when = if after < 0.0 { "with the finger down" } else { "${after.to_u64()} ms after the finger left, picture ${whole(f, "picture")}" }
+    let kind = whole(f, "event")
+    let event = if kind == 1 { "a refresh" } else if kind == 2 { "a resize" } else if kind == 3 { "a move" } else if kind == 4 { "a touch" } else if kind == 5 { "a release" } else if kind == 6 { "a scroll" } else if kind == 260 { "a pan" } else if kind == 270 { "the app woken" } else { "event $kind" }
+    let did = whole(f, "did")
+    let ran: Vec<str> = []
+    if did & 256 != 0 { ran.push("draw for the app") }
+    if did & 512 != 0 { ran.push("draw to move") }
+    if did & 1024 != 0 { ran.push("draw for a finger") }
+    if did & 2048 != 0 { ran.push("layout") }
+    if did == 0 { ran.push("no picture") } else if did & 2048 == 0 { ran.push("painting") }
+    let what = ""
+    for r in ran { what.push(if what == "" { "" } else { ", " }); what.push(r) }
+    "${tenths(number_at(f, "ms"), 1)} ms, $when, on $event: $what; ${tenths(number_at(f, "chip"), 1)} ms of it encoding for the chip"
+}
+
+/// In how many pictures the app's `draw` ran, and why.
+fn drew(x: Data) -> str {
+    "${whole(x, "drew")} of ${whole(x, "pictures")} (a ${whole(x, "changes")}, m ${whole(x, "motions")}, f ${whole(x, "fingers")})"
+}
+
+fn whole(d: Data, key: str) -> u64 { number_at(d, key).to_u64() }
+
 /// `plan` is a file, or "" for the app's own measure.json. `into` also gets the numbers, as JSON.
 pub fn Project.measure(p: Project, a: App, d: Device, plan: str, into: str) needs { Mac } fails { Stop } {
     let file = if plan == "" { p.path(a.path("measure.json")) } else { plan.clone() }
@@ -86,10 +111,17 @@ pub fn Project.measure(p: Project, a: App, d: Device, plan: str, into: str) need
     for x in parts { heat = std.num.max(heat, number_at(x, "heat")) }
     let saver = parts.any { x => x.flag("saver") }
     say("\n${d.name}, ${(1000.0 / number_at(parts[0], "refresh") + 0.5).to_u64()} Hz${if saver { ", LOW POWER MODE" } else { "" }}, heat ${heat.to_u64()} of 3. Milliseconds: middle / 95% / most.\n")
-    say(bold("${padded("", 30)}                app                  gpu                 held   late"))
+    say(bold("${padded("", 30)}                app                  gpu                 held   late         draw ran"))
     for x in parts {
         let frames = number_at(x, "frames").to_u64()
         let late = number_at(x, "late").to_u64()
-        say("${padded(x.word("name", ""), 30)}${three(x.at("cpu"))}  ${three(x.at("gpu"))}  ${three(x.at("held"))}   ${if frames > 0 { "$late of ${frames + late}" } else { "-" }}")
+        let lost = if frames > 0 { "$late of ${frames + late}" } else { "-" }
+        say("${padded(x.word("name", ""), 30)}${three(x.at("cpu"))}  ${three(x.at("gpu"))}  ${three(x.at("held"))}   ${padded(lost, 13)}${drew(x)}")
+        // The frames that could not keep up, by name.
+        let often = number_at(x.at("cpu"), "mid")
+        for f in x.at("slow").items() {
+            if number_at(f, "ms") >= std.num.max(8.0, often * 2.0) { say("    ${slow_frame(f)}") }
+        }
     }
+    say("\n\"draw ran\": in how many of the pictures, and why: the app changed (a), something moved (m), a finger (f). A screen that only animates should not run it.")
 }

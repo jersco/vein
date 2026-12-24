@@ -1,16 +1,20 @@
 import UIKit
 
-/// A native module. Subclass it, name it after its package (`health` -> `HealthModule`) and list what it does
-/// in `setup`. Everything runs on the main thread.
+/// A plugin's native code. Subclass it, name it after its package (`torch` -> `TorchPlugin`) and conform to the
+/// `TorchCalls` that `vein` writes from the plugin's `enum Call`: one function for each call. Everything runs on the
+/// main thread.
 ///
-///     final class HapticsModule: Module {
-///         override func setup() {
-///             on("impact") { call in UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+///     final class TorchPlugin: Plugin, TorchCalls {
+///         func set(on: Bool, level: Double) async throws -> TorchEvent {
+///             guard let device else { throw Failure(.unavailable, "This phone has no torch.") }
+///             ...
+///             return .changed(on: on)
 ///         }
 ///     }
-@MainActor class Module: NSObject {
+@MainActor class Plugin: NSObject {
     let name: String
     fileprivate var functions: [String: (Call) throws -> Void] = [:]
+    private var viewMakers: [String: () -> (NativeView, (PacketReader) -> Void)] = [:]
 
     required init(name: String) {
         self.name = name
@@ -21,6 +25,13 @@ import UIKit
 
     /// Makes the UIKit view `module.kind` that `native.view` asks for.
     func view(_ kind: String) -> NativeView? { nil }
+    /// The same for a view a plugin declares, which `vein` connects: the view, and what reads its arguments.
+    final func views(_ kind: String, _ make: @escaping () -> (NativeView, (PacketReader) -> Void)) { viewMakers[kind] = make }
+    final func make(_ kind: String) -> (NativeView, (PacketReader) -> Void)? {
+        if let made = viewMakers[kind] { return made() }
+        guard let view = view(kind) else { return nil }
+        return (view, { view.update($0) })
+    }
 
     /// Makes the moving picture that `View.picture` shows for `live:module`.
     func live() -> LivePicture? { nil }
@@ -38,6 +49,16 @@ import UIKit
     }
 
     /// Tells the app about something it did not ask for.
+    final func emit(_ event: some PluginEvent) {
+        BloodNative.shared.deliver(id: 0, module: type(of: event).plugin, event: event.name, failure: event.failure) { event.write(into: &$0) }
+    }
+    /// The same for what may come while the app is not on screen, or that starts it in the background: it updates without
+    /// drawing. `event` gets the job's number, which it carries so that the app can say `native.done`. `done` runs then,
+    /// or after `within` seconds with false.
+    final func wake(within: Double = 25, done: @escaping (Bool) -> Void = { _ in }, _ event: (Int) -> some PluginEvent) {
+        BloodNative.shared.wake(within: within, done: done) { event($0) }
+    }
+
     final func emit(_ event: String, _ fill: (inout PacketWriter) -> Void = { _ in }) {
         BloodNative.shared.deliver(id: 0, module: name, event: event, fill)
     }
@@ -62,11 +83,39 @@ import UIKit
     }
 }
 
+/// The name it had before.
+typealias Module = Plugin
+
+/// One thing a plugin can tell the app. `vein` writes the types from the plugin's `enum Event`.
+protocol PluginEvent {
+    static var plugin: String { get }
+    var name: String { get }
+    var failure: Failure? { get }
+    func write(into w: inout PacketWriter)
+}
+
+/// The answers of a call that goes on, until `native.stop` or `end`.
+@MainActor final class Answers<Event: PluginEvent> {
+    private let call: Call
+    init(_ call: Call) {
+        self.call = call
+        call.stays()
+    }
+    func send(_ event: Event) { call.reply(event) }
+    func fail(_ error: Error) { call.fail(error) }
+    /// Runs once, when the app calls `native.stop` or closes. At once, when it has already.
+    func onStop(_ run: @escaping () -> Void) { call.whenStopped(run) }
+    /// No more answers will come.
+    func end() { call.onStop = nil }
+}
+
 /// Why something could not be done. The codes are the ones `native.Error` promises.
 struct Failure: Error {
     enum Code: String { case denied, missing, cancelled, unavailable, failed }
     let code: Code, words: String
     init(_ code: Code, _ words: String) { self.code = code; self.words = words }
+    init(_ r: PacketReader) { code = Code(rawValue: r.text()) ?? .failed; words = r.text() }
+    func write(into w: inout PacketWriter) { w.text(code.rawValue); w.text(words) }
 }
 
 /// One call from Blood.
@@ -75,6 +124,26 @@ struct Failure: Error {
     /// Runs when the app calls `native.stop`, or closes. Setting it keeps the call open for more replies.
     var onStop: (() -> Void)? {
         didSet { BloodNative.shared.running[id] = onStop == nil ? nil : self }
+    }
+    private var stopped = false, cleanup: (() -> Void)?
+    /// A call that goes on is open from the start, so that a stop which comes before the plugin has begun is not lost.
+    fileprivate func stays() {
+        onStop = { [unowned self] in
+            stopped = true
+            cleanup?()
+            cleanup = nil
+        }
+    }
+    fileprivate func whenStopped(_ run: @escaping () -> Void) { if stopped { run() } else { cleanup = run } }
+    /// Runs code that waits. What it throws is the answer.
+    func run(_ body: @escaping @MainActor () async throws -> Void) {
+        Task { @MainActor in
+            do { try await body() } catch { fail(error) }
+        }
+    }
+    func reply(_ event: some PluginEvent) {
+        if let failure = event.failure { return fail(failure) }
+        reply(event.name) { event.write(into: &$0) }
     }
     fileprivate init(id: UInt64, module: String, args: Data) { self.id = id; self.module = module; self.args = PacketReader(args) }
 
@@ -116,6 +185,7 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         if let made = modules[name] { return made }
         let made = (bloodModules[name] ?? coreModules[name])?.init(name: name)
         modules[name] = made
+        if let made { bloodBind(made) }
         return made
     }
 
@@ -142,12 +212,22 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
     }
 
     fileprivate func wake(module: String, event: String, within: Double, _ fill: (inout PacketWriter, Int) -> Void, done: @escaping (Bool) -> Void) {
+        let n = begin(within: within, done: done)
+        deliver(id: 0, module: module, event: event, job: n) { fill(&$0, n) }
+    }
+    fileprivate func wake(within: Double, done: @escaping (Bool) -> Void, _ make: (Int) -> any PluginEvent) {
+        let n = begin(within: within, done: done)
+        let event = make(n)
+        deliver(id: 0, module: type(of: event).plugin, event: event.name, failure: event.failure, job: n) { event.write(into: &$0) }
+    }
+    /// A job the app has to finish, within so many seconds.
+    private func begin(within: Double, done: @escaping (Bool) -> Void) -> Int {
         job += 1
         let n = job
         jobs[n] = done
         if host == 0 { host = blood_native_unseen() }
         DispatchQueue.main.asyncAfter(deadline: .now() + within) { [weak self] in self?.finish(n, false) }
-        deliver(id: 0, module: module, event: event, job: n) { fill(&$0, n) }
+        return n
     }
 
     fileprivate func hold() -> Int {

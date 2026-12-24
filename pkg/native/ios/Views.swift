@@ -1,6 +1,7 @@
 import UIKit
 
-/// A UIKit view inside a Blood screen. Subclass it, and return it from your module's `view(_:)`.
+/// A UIKit view inside a Blood screen. Subclass it, and return it from the function of your plugin that `vein` names in
+/// `TorchViews`.
 @MainActor class NativeView: UIView {
     fileprivate(set) var key: UInt64 = 0
     /// Whether a drag on it scrolls the Blood page around it. Views that scroll or pan by themselves say false.
@@ -18,6 +19,9 @@ import UIKit
     final func say(_ event: String, _ fill: (inout PacketWriter) -> Void = { _ in }) {
         BloodNative.shared.deliver(id: key, module: "view", event: event, fill)
     }
+    final func say(_ event: some PluginEvent) {
+        BloodNative.shared.deliver(id: key, module: "view", event: event.name, failure: event.failure) { event.write(into: &$0) }
+    }
 }
 
 /// What a view on top is cut to. Only the view takes touches, not the place around it.
@@ -29,9 +33,9 @@ private final class Clip: UIView {
 @MainActor final class NativeViews: NSObject {
     static let shared = NativeViews()
     @MainActor private final class Entry {
-        let view: NativeView, clip = Clip(), kind: String
+        let view: NativeView, clip = Clip(), kind: String, update: (PacketReader) -> Void
         var args = Data(), covers: [CGRect] = [], seen = false
-        init(view: NativeView, kind: String) { self.view = view; self.kind = kind }
+        init(view: NativeView, kind: String, update: @escaping (PacketReader) -> Void) { self.view = view; self.kind = kind; self.update = update }
     }
     private var entries: [UInt64: Entry] = [:]
     private var order: [UInt64] = []
@@ -76,7 +80,7 @@ private final class Clip: UIView {
                 e.view.frame = at.offsetBy(dx: -clip.minX, dy: -clip.minY)
                 e.view.layer.cornerRadius = min(radius, min(at.width, at.height) / 2)
             }
-            if e.args != args { e.args = args; e.view.update(PacketReader(args)) }
+            if e.args != args { e.args = args; e.update(PacketReader(args)) }
         }
         CATransaction.commit()
         for (key, e) in entries where !e.seen { e.view.endEditing(true); e.clip.removeFromSuperview(); entries[key] = nil }
@@ -86,14 +90,14 @@ private final class Clip: UIView {
         if let e = entries[key], e.kind == kind { return e }
         entries.removeValue(forKey: key)?.clip.removeFromSuperview()
         let parts = kind.split(separator: ".", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let view = BloodNative.shared.module(parts[0])?.view(parts[1]) else {
+        guard parts.count == 2, let (view, update) = BloodNative.shared.module(parts[0])?.make(parts[1]) else {
             NSLog("Blood: no native view \"%@\". Is its module in deps in package.blood?", kind)
             return nil
         }
         view.key = key
         view.clipsToBounds = true
         view.layer.cornerCurve = .continuous
-        let e = Entry(view: view, kind: kind)
+        let e = Entry(view: view, kind: kind, update: update)
         e.clip.clipsToBounds = true
         e.clip.addSubview(view)
         if view.passesScroll { view.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(pan))) }

@@ -14,6 +14,12 @@ pub fn glide<Msg>(mut v: ui.View<Msg>, name: str, start: f32, target: f32, token
 /// drags the control is no longer a press.
 fn Env.touch<Msg>(e: Env, mut v: ui.View<Msg>, id: ui.Id, also: bool) -> f32 { v.spring("touch.${id.bits}", if also || e.held == id { 1.0 } else { 0.0 }, e.theme.motion.touch) }
 
+/// The same as a live number, for what only `View.follow`s it: `draw` runs when the finger comes and goes, and not
+/// while what is under it gives way. Prefer it to `touch`, which is for a look that needs the value in `draw`.
+fn Env.pressing<Msg>(e: Env, mut v: ui.View<Msg>, id: ui.Id, also: bool) -> ui.Slide {
+    v.live("touch.${id.bits}", if also || e.held == id { 1.0 } else { 0.0 }, e.theme.motion.touch)
+}
+
 /// From `a` to `b`, see-through ones too.
 priv fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color { ui.Color.mix_srgb(a, b, t) }
 
@@ -28,6 +34,8 @@ priv fn rubber_by(x: f32, low: f32, high: f32, give: f32) -> f32 {
 /// The plate behind the chosen one of several places side by side.
 @derive(Copy)
 priv struct Plate {
+    /// The number what stands for it follows, when `draw` need not place it.
+    slide: Option<ui.Slide> = .None
     /// Where it is, in places. `rush` is how many points longer its speed makes it.
     at: f32
     rush: f32
@@ -43,8 +51,9 @@ priv struct Plate {
 
 /// The plate follows a finger that slides over the innermost open container, which holds the `count` places and
 /// nothing else, and settles on the nearest one. `pressed` is whether a finger is on any of them.
-priv fn plate<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, chosen: u64, pressed: bool) -> Plate {
-    let at = v.slide("plate", chosen.to_f32())
+/// With `live`, `at` is a live number: what stands for the plate follows it, and `draw` runs only for a finger.
+priv fn plate<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, chosen: u64, pressed: bool, live: bool) -> Plate {
+    let at = if live { v.live("plate", chosen.to_f32(), e.theme.motion.slide) } else { v.slide("plate", chosen.to_f32()) }
     let finger = v.slide("finger", 0.0)
     // How far the plate still is from the finger. Only this is a spring, so a plate that has caught up stays put
     // under the finger, however fast it goes.
@@ -66,12 +75,12 @@ priv fn plate<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, chosen: u64, pressed
             v.slide_to(at, to, e.theme.motion.slide)
             if ev.kind is .End { picked = .Some(to.to_u64()) }
         }
-    } else if !held { v.slide_to(at, chosen.to_f32(), e.theme.motion.slide) }
+    } else if !held && !live { v.slide_to(at, chosen.to_f32(), e.theme.motion.slide) }
     let off = std.f32.abs(x - chosen.to_f32())
     let lift = v.spring("lift", if e.theme.glass.on && (held || pressed || off > 0.05) { 1.0 } else { 0.0 }, e.theme.motion.slide)
     // Moving, it is longer and flatter.
-    let rush = v.spring("rush", std.num.min<f32>(std.f32.abs(speed) * 6.0, 13.0), e.theme.motion.snap)
-    Plate { at: x, rush: ui.nonneg_f32(rush), lift, lit: if held { place(x, last).to_u64() } else { chosen }, down: held || pressed, picked }
+    let rush: f32 = if live { 0.0 } else { v.spring("rush", std.num.min<f32>(std.f32.abs(speed) * 6.0, 13.0), e.theme.motion.snap) }
+    Plate { slide: if live { .Some(at) } else { .None }, at: x, rush: ui.nonneg_f32(rush), lift, lit: if held { place(x, last).to_u64() } else { chosen }, down: held || pressed, picked }
 }
 
 /// Where the plate is in a container as big as all the places together. What its speed adds to its width it loses in height.
@@ -98,9 +107,12 @@ priv fn draw_plate<Msg>(mut v: ui.View<Msg>, e: Env, p: Plate, w: f32, h: f32, g
         return
     }
     if if over { !(p.lift > 0.01) } else { p.lift > 0.99 } { return }
-    let at = if over { lens_at(p, w, h, grow, swell) } else { lens_at(p, w, h, grow, ui.Size { w: 0.0, h: 0.0 }) }
+    // One that follows is declared at the first place.
+    let q = if p.slide is .Some(_) { Plate { at: 0.0, ..p } } else { p }
+    let at = if over { lens_at(q, w, h, grow, swell) } else { lens_at(q, w, h, grow, ui.Size { w: 0.0, h: 0.0 }) }
     v.row(if over { "above" } else { "under" }, ui.Box { h: .Fixed(at.h) }) { mut v =>
         v.shift(at.x, at.y)
+        if p.slide is .Some(s) { v.follow(s, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: w }]) }
         let st = v.style(if over { ui.Style { opacity: ui.clamp01(p.lift * 2.0), transition: .Snap, bg: .Some(ui.Color.clear()), ..e.pane(.Lens, r, 0.0) } } else { ui.Style { corners: e.corners(r), radius: r, opacity: ui.clamp01(1.0 - p.lift), transition: .Snap, ..rest } })
         v.rect("plate", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: st })
     }
@@ -146,29 +158,10 @@ priv fn kept<Msg>(mut v: ui.View<Msg>, key: str, from: Option<ui.Rect>) -> ui.Re
     ui.Rect { x: now[0], y: now[1], w: now[2], h: now[3] }
 }
 
-/// Takes the innermost open container out of a control at `near`: it lies at `left`, `top` and is `w` by `h`.
-priv fn grow_from<Msg>(mut v: ui.View<Msg>, p: f32, near: ui.Rect, left: f32, top: f32, w: f32, h: f32) {
-    let x = ui.clamp01((near.x + near.w * 0.5 - left) / std.num.max<f32>(w, 1.0))
-    v.zoom(p, x, ui.clamp01((near.y + near.h * 0.5 - top) / std.num.max<f32>(h, 1.0)))
-}
-
 /// Takes the innermost open container, `h` high, out of the point of its `tail`.
 priv fn grow_from_tail<Msg>(mut v: ui.View<Msg>, p: f32, tail: f32, h: f32) {
     let out = TAIL / std.num.max<f32>(h, 1.0)
     v.zoom(p, if tail == 0.0 { 0.5 } else { std.f32.abs(tail) }, if tail > 0.0 { 1.0 + out } else if tail < 0.0 { 0.0 - out } else { 0.5 })
-}
-
-/// A drop of glass on its way from a control to a panel: a round one in the middle of the control's words, which is
-/// still round when it is nearly as large as the panel.
-priv fn droplet(e: Env, p: f32, near: ui.Rect, all: ui.Rect) -> (ui.Rect, f32) {
-    let row = near.w > all.w
-    let x = if row { near.x + e.theme.space.inset + 42.0 } else { near.x + near.w * 0.5 }
-    let from = ui.Rect { x: x - 15.0, y: near.y + near.h * 0.5 - 13.0, w: 30.0, h: 26.0 }
-    let at = ui.Rect { x: from.x + (all.x - from.x) * p, y: from.y + (all.y - from.y) * p, w: std.num.max<f32>(from.w + (all.w - from.w) * p, 8.0), h: std.num.max<f32>(from.h + (all.h - from.h) * p, 8.0) }
-    let round = std.num.min<f32>(at.w, at.h) * 0.5
-    let q = ui.clamp01((p - 0.82) / 0.18)
-    let r = std.num.min<f32>(e.theme.shape.panel, round)
-    (at, round + (r - round) * q * q * (3.0 - 2.0 * q))
 }
 
 /// Tells the section around the innermost open container what goes on in it. Say it in every draw while it does.

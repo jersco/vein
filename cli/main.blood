@@ -111,6 +111,8 @@ priv fn help_of(command: str) -> str {
               gpu     what the graphics chip took for it. It slows itself down when it has little to do
               held    how long a picture stayed on the screen: 8.3 ms at 120 Hz. Only a real phone tells
               late    refreshes without a new picture while something moved
+              draw ran  in how many pictures your draw ran, and why: the app changed, something moved, or a finger. Only
+                      the first should: a movement that runs `draw` lays the whole screen out again for every picture
             """,
         "serve" => """
             vein serve [APP]
@@ -135,7 +137,7 @@ priv fn help_of(command: str) -> str {
               --for-web    with phosphor or material: draw, for the web, the SF names the app uses
             """,
         "modules" => "vein modules\n\nLists the modules, and marks those the app uses.\n",
-        "check" => "vein check [APP]\n\nFinds mistakes in the app's code without running it.\n",
+        "check" => "vein check [APP]\n\nFinds mistakes in the app's code without running it, and calls a plugin declares that its Swift, Kotlin or\nJavaScript has no function for.\n",
         "xcode" => "vein xcode\n\nOpens the project in Xcode. vein writes it from app.json and package.blood, so change those and not the project.\n",
         "setup" => """
             vein setup android
@@ -300,6 +302,12 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             if folders.len() == 0 { fail Stop { words: "There are no tests yet. Put some in app_tests.blood: vein help test" } }
             let how = Wanted { only: q.value("-k"), slow: q.flag("--slow"), pictures: q.flag("--pictures") || q.flag("--update"), update: q.flag("--update"), report: q.flag("--report"), junit: q.value("--junit"), on: q.value("--on") }
             if how.on != "" && how.on != "web" { fail Stop { words: "Tests play on the web for now: vein test --on web" } }
+            // A test that fakes a call nobody has would pass without ever being answered.
+            for a in p.apps {
+                if !has(folders, a.folder) { continue }
+                let wrong = p.wrong_fakes(a, p.declared(a)?, [a.folder.clone()])?
+                if wrong.len() > 0 { fail Stop { words: std.text.join(wrong, "\n") } }
+            }
             if q.flag("--watch") { p.watch_tests(folders, how)? }
             if !p.test(folders, how)? { return 1 }
         },
@@ -321,7 +329,19 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
                 }
             }
             if name != "" { let _ = p.app(name)? }
-            if !fine { return 1 }
+            // What the plugins declare against their Swift, Kotlin and JavaScript, and against what tests fake.
+            let wrong: Vec<str> = []
+            for a in p.apps {
+                if !fine || name != "" && a.name != name { continue }
+                let t = p.declared(a)?
+                p.write_typed(a, t)?
+                for w in p.unanswered(a, t, ["swift", "kotlin", "js"])? { if !has(wrong, w) { wrong.push(w.clone()) } }
+                let folders: Vec<str> = [a.folder.clone()]
+                for d in t.plugins { folders.push(d.folder.clone()) }
+                for w in p.wrong_fakes(a, t, folders)? { if !has(wrong, w) { wrong.push(w.clone()) } }
+            }
+            for w in wrong { say("${red("✗")} $w") }
+            if !fine || wrong.len() > 0 { return 1 }
         },
         "add" | "remove" => {
             let q = ask(args, [], ["--app"])?

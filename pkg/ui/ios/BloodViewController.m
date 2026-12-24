@@ -5,6 +5,7 @@
 #import "../../native/ios/BloodHost.h"
 #import "../mac/ui_abi.h"
 #import <QuartzCore/CAMetalLayer.h>
+#include "BloodWork.inc"
 
 // HostEvent on the wire: points in sixteenths, time in monotonic ns.
 enum { Tick = 1, Resize, Move, Down, Up, Scroll, Key };
@@ -180,16 +181,13 @@ uint64_t blood_ui_font_metrics(uint64_t h, float size_pt, uint64_t face, float *
 
 uint64_t blood_ui_toggle_fullscreen(uint64_t h) { (void)h; return 0; }
 
-// Milliseconds the event under way spent on drawing, for `BLOOD_TIMES`.
-static double blood_drawing;
-
 uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, const TriInst *tri, uint64_t nt,
     const IconRun *icons, uint64_t ni, const TextRun *runs, uint64_t nr, const uint8_t *bytes, uint64_t nb,
     const StrokeInst *lines, uint64_t nl, const ImageInst *images, uint64_t nm, const ClipRect *clips, uint64_t nc,
     uint64_t flags, uint64_t sidebar) {
     BloodSurface *s = surface(h);
-    // Accept known PresentArgs.flags bits: active (0x1), frame kind (0x6), offscreen (0x8), sync tx (0x10).
-    const uint64_t known_flags = 1uLL | 6uLL | (uint64_t)UI_PRESENT_OFFSCREEN | (uint64_t)UI_PRESENT_SYNC_TX;
+    // Known PresentArgs.flags: active 0x1, frame kind 0x6, offscreen 0x8, sync tx 0x10, work done 0xF00 (work.blood).
+    const uint64_t known_flags = 1uLL | 6uLL | (uint64_t)UI_PRESENT_OFFSCREEN | (uint64_t)UI_PRESENT_SYNC_TX | 0xF00uLL;
     if (!s || (flags & ~known_flags) != 0uLL || sidebar || (nq | nt | ni | nr | nl | nc) > UINT32_MAX) return 0;
     bool offscreen = (flags & UI_PRESENT_OFFSCREEN) != 0uLL;
     // UIKit's own views move with the transaction, a refresh after a frame of Metal's by itself: with such a view on
@@ -205,6 +203,7 @@ uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, cons
         CGColorSpaceRelease(space);
     }
     [s drew];
+    if (!offscreen) BENCH_WORK(flags);
     uint64_t dropped = ui_metal_dropped_frames(s.renderer);
     uint64_t us = ui_metal_render_frame(s.renderer, q, (uint32_t)nq, tri, (uint32_t)nt, icons, (uint32_t)ni,
         runs, (uint32_t)nr, bytes, nb, lines, (uint32_t)nl, images, (uint32_t)nm, clips, (uint32_t)nc,
@@ -754,6 +753,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     _inFlight = YES;
     [active setObject:self forKey:key];
     CFTimeInterval began = CACurrentMediaTime(), waited = blood_waited_for_screen;
+    BENCH_BEGIN();
     _together = blood_native_shows();
     if (_together) [CATransaction begin];
     uint32_t requests = code.event(handle, kind, mods, a, b, [self seenAt],
@@ -803,7 +803,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 // With 2, also every one over 4 ms, by the kind of event.
 - (void)timed:(CFTimeInterval)took waited:(CFTimeInterval)waited kind:(uint32_t)kind {
 #if BLOOD_BENCH
-    bench_event(took, waited);
+    bench_event(took, waited, kind, blood_drawing - waited * 1000, benchDid);
 #endif
     static NSInteger on = -1;
     static int n;

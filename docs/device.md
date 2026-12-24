@@ -404,7 +404,8 @@ What differs from an iPhone:
 - `watch` looks for something newer every half minute while the app is on screen.
 - Android shows an app only what was written from 30 days before it was first allowed.
 
-In a test, answer with `testing.health_here()`, `testing.health_today(value)` and `testing.health_days([...])`.
+In a test, answer with what `health.fake` makes, such as `health.fake.here()`, `health.fake.today(.Steps, 8000.0)` and
+`health.fake.daily(.Steps, [health.Value { at: 1797940000.0, value: 100.0 }])`.
 
 ## Messages from a server
 

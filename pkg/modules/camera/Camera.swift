@@ -1,15 +1,13 @@
 @preconcurrency import AVFoundation
 import UIKit
 
-final class CameraModule: Module {
+final class CameraPlugin: Plugin, CameraCalls, CameraViews {
     fileprivate weak var picture: LiveCamera?
-    override func setup() {
-        on("shoot") { [unowned self] call in
-            guard let picture else { return call.fail(.unavailable, "No live camera is on screen.") }
-            picture.shoot()
-        }
+    func shoot() throws {
+        guard let picture else { throw Failure(.unavailable, "No live camera is on screen.") }
+        picture.shoot()
     }
-    override func view(_ kind: String) -> NativeView? { kind == "preview" ? CameraView() : nil }
+    func preview() -> any CameraPreviewView { CameraView() }
     override func live() -> LivePicture? {
         let made = LiveCamera(self)
         picture = made
@@ -25,9 +23,9 @@ final class CameraModule: Module {
     private var allowed = false, open = true, front: Bool?, code = "", torch = false, codes = false
     /// Frames for Blood, where someone wants them.
     private let frames: AVCaptureVideoDataOutput?
-    private let tell: (String, (inout PacketWriter) -> Void) -> Void
+    private let tell: (CameraEvent) -> Void
 
-    init(frames: AVCaptureVideoDataOutput? = nil, tell: @escaping (String, (inout PacketWriter) -> Void) -> Void) { self.frames = frames; self.tell = tell }
+    init(frames: AVCaptureVideoDataOutput? = nil, tell: @escaping (CameraEvent) -> Void) { self.frames = frames; self.tell = tell }
 
     func set(front: Bool, torch: Bool, codes: Bool) {
         self.torch = torch
@@ -36,10 +34,10 @@ final class CameraModule: Module {
     }
     func shoot() { if allowed, photo.connections.first?.isActive == true { photo.capturePhoto(with: AVCapturePhotoSettings(), delegate: self) } }
     func stop() { open = false; let s = session; queue.async { s.stopRunning() } }
-    func problem(_ code: Failure.Code, _ words: String) { tell("problem") { $0.text(code.rawValue); $0.text(words) } }
+    func problem(_ code: Failure.Code, _ words: String) { tell(.failed(Failure(code, words))) }
     func took(_ data: Data, as ending: String) {
         let path = "tmp:camera-\(UUID().uuidString).\(ending)"
-        do { try data.write(to: BloodFiles.url(path)); tell("photo") { $0.text(path) } } catch { problem(.failed, error.localizedDescription) }
+        do { try data.write(to: BloodFiles.url(path)); tell(.photo(path)) } catch { problem(.failed, error.localizedDescription) }
     }
 
     private func start() {
@@ -101,7 +99,7 @@ final class CameraModule: Module {
 
     nonisolated func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput found: [AVMetadataObject], from connection: AVCaptureConnection) {
         guard let text = (found.first as? AVMetadataMachineReadableCodeObject)?.stringValue else { return }
-        MainActor.assumeIsolated { if text != code { code = text; tell("code") { $0.text(text) } } }
+        MainActor.assumeIsolated { if text != code { code = text; tell(.code(text)) } }
     }
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let data = photo.fileDataRepresentation(), words = error?.localizedDescription
@@ -113,8 +111,8 @@ final class CameraModule: Module {
 }
 
 /// Apple's own view of the camera, behind Blood's drawing.
-private final class CameraView: NativeView {
-    private lazy var lens = Lens { [weak self] in self?.say($0, $1) }
+private final class CameraView: NativeView, CameraPreviewView {
+    private lazy var lens = Lens { [weak self] in self?.say($0) }
     private var shots: Int?
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
 
@@ -127,9 +125,8 @@ private final class CameraView: NativeView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    override func update(_ r: PacketReader) {
-        lens.set(front: r.flag(), torch: r.flag(), codes: r.flag())
-        let shots = r.int()
+    func update(front: Bool, torch: Bool, codes: Bool, shots: Int) {
+        lens.set(front: front, torch: torch, codes: codes)
         if let before = self.shots, shots > before { lens.shoot() }
         self.shots = shots
     }
@@ -147,10 +144,10 @@ private final class LiveCamera: LivePicture, AVCaptureVideoDataOutputSampleBuffe
     private let card = TestCard()
     #endif
 
-    init(_ module: Module) {
+    init(_ plugin: Plugin) {
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         output.alwaysDiscardsLateVideoFrames = true
-        lens = Lens(frames: output) { [weak module] in module?.emit($0, $1) }
+        lens = Lens(frames: output) { [weak plugin] in plugin?.emit($0) }
         super.init()
         output.setSampleBufferDelegate(self, queue: DispatchQueue(label: "blood.camera.frames", qos: .userInteractive))
     }

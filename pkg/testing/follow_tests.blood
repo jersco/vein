@@ -1,0 +1,108 @@
+/// `View.live` and `View.follow`: what `draw` binds to a number moves, fades and is touched where it is shown, and
+/// `draw` runs only for the change that started it.
+namespace testing.follow_tests
+
+pub enum Msg { Flip, Inside }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    open: bool = false
+    pressed: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Flip => s.open = !s.open
+        .Inside => s.pressed += 1
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        sui.button(mut v, e, "flip", "Flip", sui.ButtonSpec {}, .Flip)
+        v.col("panel", ui.Box { w: .Fixed(200.0) }) { mut v =>
+            let up = v.live("up", if s.open { 1.0 } else { 0.0 }, ui.motion.SETTLE, 0.0)
+            v.follow(up, [ui.Stop { at: 0.0, x: 150.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            sui.button(mut v, e, "in", "Inside", sui.ButtonSpec {}, .Inside)
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+fn x(p: testing.Phone<Msg>) -> f32 { p.rect("Inside").x }
+
+/// Where "Inside" is drawn in each of the next `frames` frames. VoiceOver hears of places only once they are still.
+fn drawn(mut p: testing.Phone<Msg>, mut app: App, frames: u64) -> Vec<f32> {
+    let way = p.watch(mut app, "Inside", frames.to_f32() / 120.0)
+    way.frames.map { r => r.x }
+}
+
+test "what follows a number moves there while draw runs once, and is touched where it is shown" {
+    let (p, app) = ready()
+    // At 0 it does not show: nothing to touch.
+    assert !p.sees("Inside")
+    p.exactly()
+    let before = p.work()
+    assert p.tap(mut app, "Flip")
+    let way = p.watch(mut app, "Inside")
+    assert way.smooth()
+    assert way.distance() > 100.0
+    assert p.settle(mut app)
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0 && spent.changes <= 2 && spent.frames > 20, "draw ran ${spent.draws()} times in ${spent.frames} frames, ${spent.motions} to move")
+    let at = x(p)
+    assert p.tap(mut app, "Inside") && app.pressed == 1
+    assert p.settle(mut app)
+    // On its way out it is drawn where it is, and gone at the end.
+    assert p.tap(mut app, "Flip")
+    let out = drawn(mut p, mut app, 12)
+    assert p.check(out[out.len() - 1] > at + 1.0, "on its way out")
+    assert p.settle(mut app)
+    assert !p.sees("Inside")
+}
+
+test "another target on the way keeps the speed" {
+    let (p, app) = ready()
+    assert p.tap(mut app, "Flip")
+    let way = drawn(mut p, mut app, 8)
+    let n = way.len()
+    let (a, b) = (way[n - 2], way[n - 1])
+    assert p.check(b < a - 1.0, "on its way left: $a then $b")
+    // Back again while it goes fast: it goes on left for a moment, then turns around.
+    let before = p.work()
+    assert p.tap(mut app, "Flip")
+    let tapped = p.work().since(before).frames.to_f32()
+    let back = drawn(mut p, mut app, 30)
+    let c = back[0]
+    assert p.check(c < b - 0.5 && b - c < (a - b) * (tapped + 1.5), "no jump and no sudden stop: $a, $b, then $c after $tapped frames")
+    assert p.check(back[back.len() - 1] > c, "turned around")
+    assert p.settle(mut app)
+    assert !p.sees("Inside")
+}
+
+test "with Reduce Motion it is there at once" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.less_motion()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Flip")
+    p.frame(mut app)
+    let first = x(p)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(x(p) - first) < 0.01, "there at once")
+}

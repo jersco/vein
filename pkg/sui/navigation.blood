@@ -1,190 +1,5 @@
-/// NavigationStack, refreshable, NavigationLink, DisclosureGroup and TabView.
+/// NavigationStack, NavigationLink and DisclosureGroup.
 namespace sui
-
-/// `back: true` shows a back button. `action` is the SF Symbol of a button on the right, or empty for none.
-@derive(Eq)
-pub struct Bar {
-    pub title: str = ""
-    /// A smaller line in grey under the title.
-    pub subtitle: str = ""
-    /// SwiftUI's `.large` title, which scrolls with the page. `false` keeps a small one in the bar.
-    pub large: bool = true
-    pub back: bool = false
-    pub action: str = ""
-    /// What VoiceOver calls the action button.
-    pub action_words: str = "Action"
-    /// Pull the page down to refresh it: answer `.Refresh` by loading, and give `.Busy` until that is done.
-    pub refresh: Refresh = .Off
-}
-
-@derive(Copy, Eq)
-pub enum Refresh { Off, Ready, Busy }
-
-@derive(Copy, Eq)
-pub enum BarTap { Back, Action, Refresh }
-
-/// A screen with a navigation bar over a scrolling `form`. Your app keeps its own path of screens and
-/// draws the top one, giving each a different `key`.
-///
-/// The titles take their fonts from the theme: `text.large_title`, `text.title` (the weight), `text.headings` (the design)
-/// and `text.headline` for the small one. Change them for bars alone with `Theme.only` or `Env.with` for `.NavBar`.
-@inline
-pub fn navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, body: |mut ui.View<Msg>| -> ()) {
-    navigation_with(mut v, around, key, bar, { t => send(t) }, { _v, move _e => () }, { _v, move _e => () }, { mut v => body(mut v) })
-}
-
-/// `navigation` with views of your own in the bar: `leading` after the back button, `trailing` at the right end. Draw
-/// them with the `Env` they get, which has the colors that go with the bar.
-///
-/// ```blood
-/// sui.navigation_with(mut v, e, "home", sui.Bar { title: "Today", subtitle: "Friday" }, { _t => .None },
-///     { mut v, move e => sui.icon_button(mut v, e, "me", "Profile", "person", .Profile) },
-///     { mut v, move e => sui.icon_button(mut v, e, "add", "Add", "plus", .Add) }) { mut v => ... }
-/// ```
-@inline
-pub fn navigation_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, leading: |mut ui.View<Msg>, move Env| -> (), trailing: |mut ui.View<Msg>, move Env| -> (), body: |mut ui.View<Msg>| -> ()) {
-    let e = around.tuned(.NavBar)
-    let top = e.look.safe.top
-    let bar_h = e.theme.size.nav_bar
-    // On its way in or out the page has the corners of the screen, and the buttons over it fade in their place.
-    let off = pushed(v)
-    let w = v.width()
-    let round = if off > 0.0 && e.look.safe.bottom > 0.0 { 58.0 } else { 0.0 }
-    let bg = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
-    let paper = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero(), corners: e.corners(round), radius: round, clip_children: round > 0.0, transition: .Snap })
-    v.stack(key, ui.Box { h: .Fill }) { mut v =>
-        let small: f32 = 0.0
-        let pulled = false
-        let on = e
-        v.stack("paper", ui.Box { h: .Fill, style: paper }) { mut v =>
-            let (fired, pull) = pull_down(mut v, e, bar.refresh)
-            pulled = fired
-            let past = v.scrolled("page", if bar.large { 44.0 } else { 2.0 })
-            small = v.spring("small", if bar.large && !past { 0.0 } else { 1.0 }, e.theme.motion.settle)
-            let shade = v.spring("shade", if past { 1.0 } else { 0.0 }, e.theme.motion.settle)
-            form(mut v, e, "page") { mut v =>
-                if pull != 0.0 { v.shift(0.0, pull) }
-                v.spacer("under_bar", .Fill, .Fixed(top + bar_h - 4.3))
-                if bar.large {
-                    let st = v.style(ui.Style { font: e.font(.LargeTitle), color: .Some(e.color(.Primary)) })
-                    v.text_box("title", bar.title, .Fill, .Hug, st)
-                    if bar.subtitle != "" {
-                        let st = v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(.Secondary)) })
-                        v.text_box("subtitle", bar.subtitle, .Fill, .Hug, st)
-                    }
-                }
-                body(mut v)
-            }
-            let under = v.scope_id().child("cover")
-            let over = if e.dissolves() { e.on_glass(mut v, under) } else { e }
-            on = if e.dissolves() { over.along() } else { e }
-            if e.dissolves() || !e.theme.glass.on {
-                // The page fades out as it scrolls under the clock and the bar.
-                let fade = v.style(over.edge(true))
-                let solid = if e.dissolves() { 0.0 } else { top }
-                v.col("cover", ui.Box { h: .Fixed(top + if bar.back { bar_h } else { 14.0 + (bar_h - 14.0) * small }) }) { mut v =>
-                    if solid > 0.0 { v.rect("solid", ui.Box { h: .Fixed(solid), style: bg }) }
-                    v.rect("fade", ui.Box { h: .Fill, style: fade })
-                }
-                v.decorative()
-            } else if e.theme.glass.edges is .Hard && shade > 0.004 {
-                let pane = v.style(ui.Style { opacity: ui.clamp01(shade), transition: .Snap, ..e.pane(.Edge, 0.0, 0.0) })
-                let line = v.style(ui.Style { opacity: ui.clamp01(shade), transition: .Snap, bg: .Some(e.of(e.theme.glass.bar_line)), pad: ui.Insets.zero() })
-                v.stack("cover", ui.Box { h: .Fixed(top + bar_h) }) { mut v =>
-                    v.rect("glass", ui.Box { h: .Fill, style: pane })
-                    v.col("end", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: .Fixed(0.33), style: line }) }
-                }
-                v.decorative()
-            }
-            if pull > 4.0 {
-                let st = v.style(ui.Style { opacity: ui.clamp01(pull / 56.0), transition: .Snap, pad: ui.Insets.zero() })
-                v.col("wait", ui.Box { h: .Fixed(top + bar_h + pull), justify: .End, style: st }) { mut v =>
-                    v.row("middle", ui.Box { h: .Fixed(40.0), justify: .Center }) { mut v => activity(mut v, e, "spin") }
-                }
-            }
-        }
-        v.stack("bar", ui.Box { h: .Fixed(top + bar_h), pad: ui.Insets { left: 16.0 + e.look.safe.left, top, right: 16.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
-            let away = std.f32.abs(off)
-            let still = v.style(ui.Style { opacity: ui.clamp01(1.1 - 1.6 * away), transition: .Snap, pad: ui.Insets.zero() })
-            v.row("buttons", ui.Box { h: .Fixed(44.0), align: .Center, gap: 8.0, style: still }) { mut v =>
-                if away > 0.0 { v.shift(0.0 - w * (if off < 0.0 { off * BEHIND } else { off }), 0.0) }
-                // One place calls `send`, as the compiler wants of a closure that is passed on.
-                for tap in [BarTap.Refresh, BarTap.Back, BarTap.Action] {
-                    let msg = send(tap)
-                    if tap is .Refresh { if pulled { v.answer(move msg) }; continue }
-                    if tap is .Back {
-                        if bar.back { icon_button(mut v, on, "back", "Back", "chevron.backward", move msg) }
-                        leading(mut v, move on)
-                        // The title has what the buttons at both ends leave. It moves with the page, not with them.
-                        v.col("middle", ui.Box { w: .Fill, h: .Fixed(44.0), justify: .Center }) { mut v =>
-                            if small > 0.01 {
-                                if away > 0.0 { v.shift(w * (if off < 0.0 { off * BEHIND } else { off }), 0.0) }
-                                let st = v.style(ui.Style { opacity: ui.clamp01(small), transition: .Snap, font: e.heading_at(e.theme.text.headline, e.theme.text.bar_title, .Left), color: .Some(on.color(.Primary)) })
-                                // One line high, so that a long title is cut and not broken in two.
-                                let line = e.theme.text.scale * 1.3
-                                v.text_box("title", bar.title, .Fill, .Fixed(e.pt(e.theme.text.headline) * line), st)
-                                // Under a small title the subtitle stays in the bar.
-                                if !bar.large && bar.subtitle != "" {
-                                    let st = v.style(ui.Style { opacity: ui.clamp01(small), transition: .Snap, font: e.type_at(e.theme.text.caption, ui.FACE_REGULAR, .Left), color: .Some(on.color(.Secondary)) })
-                                    v.text_box("subtitle", bar.subtitle, .Fill, .Fixed(e.pt(e.theme.text.caption) * line), st)
-                                }
-                            }
-                        }
-                        continue
-                    }
-                    if bar.action != "" { icon_button(mut v, on, "action", bar.action_words, bar.action, move msg) }
-                    trailing(mut v, move on)
-                }
-            }
-        }
-    }
-}
-
-/// Whether the page was just pulled far enough to refresh, and how far down it is.
-priv fn pull_down<Msg>(mut v: ui.View<Msg>, e: Env, refresh: Refresh) -> (bool, f32) {
-    if refresh is .Off { return (false, 0.0) }
-    let at = v.slide("pull", 0.0)
-    let rest: f32 = if refresh is .Busy { 56.0 } else { 0.0 }
-    let fired = false
-    if v.pan(.Down) is .Some(ev) {
-        // The page gives less the further it goes.
-        let from = if refresh is .Busy { 56.0 } else { 0.0 }
-        let dy = ui.nonneg_f32(ev.dy)
-        let x = from + 260.0 * (1.0 - 1.0 / (dy * 0.55 / 260.0 + 1.0))
-        fired = refresh is .Ready && x > 84.0 && !(at.x > 84.0)
-        if fired { v.feel(.Knock) }
-        v.slide_hold(at, x, ev.vy * 0.4)
-        if ev.kind is .End | .Cancel { v.slide_to(at, rest, e.theme.motion.reflow) }
-    } else if !at.held { v.slide_to(at, rest, e.theme.motion.reflow) }
-    (fired, at.x)
-}
-
-/// The page dissolving toward the top or bottom of the screen: blurred by glass, faded without it.
-priv fn Env.edge(e: Env, top: bool) -> ui.Style {
-    let solid = e.of(e.theme.colors.background)
-    let soft = e.dissolves()
-    // The blur follows the shape of the fade, not its strength. At the bottom it is enough by itself: the page's color
-    // would show as a gray haze over something dark.
-    let far = solid.with_alpha(if soft { if top { 0.95 } else { 0.02 } } else if top { 1.0 } else { 0.9 })
-    let near = solid.with_alpha(0.0)
-    ui.Style { gradient: .Some(ui.Gradient { from: if top { far } else { near }, to: if top { near } else { far }, vertical: true }), frost: if soft { 1.0 } else { 0.0 }, glass_rim: if soft { .Some(ui.GlassRim { slot: e.slot, pool: ui.GlassPool { gap: if top { 1.0 } else { 0.0 } } }) } else { .None }, pad: ui.Insets.zero() }
-}
-
-/// The fade under the clock and a bar of your own, over content scrolled beneath them, from the top of the box it is put
-/// in: the page's color for `solid` points, then fading out over `fade`. `opacity` brings it in as the page leaves its top.
-pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade: f32, opacity: f32) {
-    let under = v.scope_id().child(key)
-    let over = if e.dissolves() { e.on_glass(mut v, under) } else { e }
-    let soft = over.edge(true)
-    let near = e.of(e.theme.colors.background).with_alpha(0.93)
-    let under_bar = v.style(ui.Style { opacity, transition: .Snap, bg: .Some(near), pad: ui.Insets.zero() })
-    let tail = v.style(ui.Style { opacity, transition: .Snap, gradient: .Some(ui.Gradient { from: near, to: near.with_alpha(0.0), vertical: true }), ..soft })
-    v.col(key, ui.Box { h: .Fixed(solid + fade) }) { mut v =>
-        v.rect("solid", ui.Box { h: .Fixed(solid), style: under_bar })
-        v.rect("fade", ui.Box { h: .Fill, style: tail })
-    }
-    v.decorative()
-}
 
 /// A row that leads to another screen. Leave `symbol` or `detail` empty to hide it.
 pub fn navigation_link<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, detail: str, move msg: Msg) {
@@ -238,161 +53,6 @@ pub fn disclosure_group<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: 
     }
 }
 
-@derive(Eq)
-pub struct Tab {
-    pub words: str
-    /// While the tab is chosen its filled drawing shows, as `house.fill` for `house`. See `shape.tab_fill`.
-    pub symbol: str
-    pub badge: str = ""
-    /// Icon alone, in the middle: `words` is only what VoiceOver says.
-    pub quiet: bool = false
-}
-
-/// The same `Env` with room left at the bottom for a tab bar. Give it to the screens inside a `tab_view`.
-pub fn Env.above_tabs(e: Env) -> Env {
-    // The keyboard covers the tab bar.
-    if e.look.keyboard { return e }
-    let safe = e.look.safe
-    Env { look: ui.ios.Look { safe: ui.Insets { bottom: safe.bottom + e.theme.size.tab_h, ..safe }, ..e.look }, ..e }
-}
-
-/// Draws the chosen tab's screen, `body`, under a floating tab bar. Inside it, pass `e.above_tabs()`.
-/// Tap a tab, or slide the plate along the bar and let it go on one.
-@inline
-pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], chosen: u64, send: |u64| -> Msg, body: |mut ui.View<Msg>| -> ()) {
-    let e = around.tuned(.TabBar)
-    let safe = e.look.safe
-    v.stack(key, ui.Box { h: .Fill }) { mut v =>
-        v.stack("screen", ui.Box { h: .Fill }) { mut v => body(mut v) }
-        if e.look.keyboard { return }
-        let under = v.scope_id().child("bottom")
-        let over = if e.dissolves() { e.on_glass(mut v, under) } else { e }
-        let on = if e.dissolves() { over.along() } else { e }
-        if e.dissolves() || (!e.theme.glass.on && e.theme.colors.tab_bar is .None) {
-            let fade = v.style(over.edge(false))
-            v.col("bottom", ui.Box { h: .Fill, justify: .End }) { mut v => v.col("fade", ui.Box { h: .Fixed(safe.bottom + 74.0), style: fade }) { mut _v => } }
-            v.decorative()
-        }
-        v.col("tabs", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if e.theme.shape.tab_edge { 0.0 } else if safe.bottom > 0.0 { e.theme.size.tab_bottom } else { 8.0 } } }) { mut v =>
-            v.row("line", ui.Box { justify: .Center }) { mut v => tab_bar(mut v, on, tabs, chosen) { i => send(i) } }
-        }
-    }
-}
-
-priv fn tab_bar<Msg>(mut v: ui.View<Msg>, around: Env, tabs: [Tab], chosen: u64, send: |u64| -> Msg) {
-    // A floating tab is 88 points wide, or less when the bar would come closer than 20 points to the screen's edges. A
-    // bar on the edge shares the whole width, and reaches down under the home indicator.
-    let edge = around.theme.shape.tab_edge
-    let count = std.num.max<f32>(tabs.len().to_f32(), 1.0)
-    let w: f32 = if edge { v.width() / count } else { std.num.min<f32>((v.width() - 57.8) / count, around.theme.size.tab_w) }
-    let under_home = if edge { around.look.safe.bottom } else { 0.0 }
-    // On the edge the plate under the chosen tab stands off the bar and its neighbours by the same air.
-    let air = around.theme.size.tab_air
-    let (side, grow): (f32, f32) = if edge { (0.0, (std.num.min<f32>(w - air * 2.0, around.theme.size.tab_plate) - w) * 0.5) } else { (8.4, 4.0) }
-    let inset: f32 = if edge { air } else { 4.4 }
-    let across = if edge { v.width() } else { w * tabs.len().to_f32() + 16.8 }
-    let high = around.theme.size.tab_h + under_home
-    let inner_h = around.theme.size.tab_h - inset * 2.0
-    let r = if edge { 0.0 } else { around.theme.shape.bar }
-    let id = v.scope_id().child("bar")
-    let e = around.on_glass(mut v, id)
-    // It asks how bright it is behind it, to shade the chosen tab like the glass around it.
-    let seen = if e.theme.glass.on { v.behind_glass(id) } else { ui.Behind {} }
-    let c = e.theme.colors
-    let (under, tint) = if e.theme.glass.on { e.chosen_on(seen.light ?? if e.look.dark { 0.0 } else { 1.0 }) } else { (e.picked(c.chosen, e.of(c.panel_fill)), e.color(.Tint)) }
-    // The whole bar rises to a finger, and lights up.
-    let glow = v.slide("glow", 0.0)
-    let rise = if e.theme.glass.on { glow.x } else { 0.0 }
-    let base = ui.Style { overlay: true, blocks_input: true, ..e.lit(Env { slot: seen.slot, ..e }.pane(if edge { .Edge } else { .Bar }, r, 0.0), ui.clamp01(rise) * (if e.look.dark { 0.05 } else { GLOW })) }
-    // A bar of its own color lies flat on the edge, with a line along its top only, and floats with its shadow off it.
-    let flat = edge && !e.theme.glass.on
-    if !e.theme.glass.on && c.tab_bar is .Some(own) { base = ui.Style { bg: .Some(e.of(own)), ..base } }
-    if flat { base = ui.Style { shadow_alpha: 0.0, border_w: 0.0, border: .None, ..base } }
-    let painter = e.theme.parts.tab_bar
-    let bar = v.style(base)
-    let own = e.theme.parts.tab_highlight
-    v.stack("bar", ui.Box { w: .Fixed(across), h: .Fixed(high), pad: ui.Insets { left: side, top: inset, right: side, bottom: inset + under_home }, style: bar }) { mut v =>
-        v.painted(e.told(painter, .TabBar, base, Doing { lift: ui.clamp01(rise) }))
-        if flat && painter == 0u32 {
-            let line = v.style(ui.Style { bg: .Some(e.of(c.outline)), pad: ui.Insets.zero() })
-            v.col("top", ui.Box { h: .Fill }) { mut v =>
-                v.shift(0.0, 0.0 - inset)
-                v.rect("line", ui.Box { h: .Fixed(e.theme.shape.line), style: line })
-            }
-            v.decorative()
-        }
-        v.stack("places", ui.Box { h: .Fill }) { mut v =>
-            let inner = if edge { e.theme.shape.control } else { inside(r, inset) }
-            let pressed = false
-            for i in 0..tabs.len() { if e.held == v.scope_id().child("tabs").index(i).child("action") { pressed = true } }
-            // The plate lifts off as a clear lens while it moves or a finger is on the bar.
-            let p = plate(mut v, e, tabs.len(), chosen, pressed)
-            if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
-            let rest = ui.Style { bg: .Some(under), pad: ui.Insets.zero() }
-            draw_plate(mut v, e, p, w, inner_h, grow, SWOLLEN, inner, rest, false, own, .TabHighlight)
-            v.slide_to(glow, if p.down { 1.0 } else { 0.0 }, e.theme.motion.settle)
-            v.row("tabs", ui.Box { h: .Fill }) { mut v =>
-                for i in 0..tabs.len() {
-                    let near = v.spring("lit.${i}", if i == p.lit { 1.0 } else { 0.0 }, e.theme.motion.snap)
-                    // While there is a lens, only what is under it has the tint.
-                    let resting = e.picked(c.tab_rest, e.color(.Primary))
-                    let ink = mix(if c.tab_rest is .Some(_) { resting } else { e.color(.Primary) }, tint, near * (if own == 0u32 { ui.clamp01(1.0 - p.lift) } else { 1.0 }))
-                    let said = if i == p.lit { e.picked(c.tab_chosen, ink) } else { e.picked(c.tab_rest, ink) }
-                    v.stack_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-                        v.button_box("action", tabs[i].words, .Fill, .Fill, v.style(unseen()), send(i))
-                        v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                        v.stack("over", ui.Box { h: .Fill }) { mut v => tab_face(mut v, e, tabs[i], ink, i == p.lit, said) }
-                        if tabs[i].badge != "" {
-                            v.row("count", ui.Box { pad: ui.Insets { left: w * 0.5 + 4.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v => badge(mut v, e, "badge", tabs[i].badge) }
-                        }
-                    }
-                }
-            }
-            if e.theme.glass.on && own == 0u32 && p.lift > 0.01 {
-                let at = lens_at(p, w, inner_h, grow, SWOLLEN)
-                let all = w * tabs.len().to_f32()
-                let ground = e.of(e.theme.glass.held_on)
-                let st = v.style(ui.Style { bg: .Some(ground), corners: e.corners(r), radius: r, clip_children: true, opacity: ui.clamp01(p.lift * 1.5), transition: .Snap, pad: ui.Insets.zero() })
-                v.row("lit", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: st }) { mut v =>
-                    v.shift(at.x, at.y)
-                    v.decorative()
-                    v.row("tabs", ui.Box { w: .Fixed(all), h: .Fixed(inner_h) }) { mut v =>
-                        v.shift(0.0 - at.x, 0.0 - at.y)
-                        v.zoom(1.0 + 0.09 * p.lift, (at.x + at.w * 0.5) / all, 0.5)
-                        for i in 0..tabs.len() {
-                            v.stack_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v => tab_face(mut v, e, tabs[i], e.color(.Tint), i == p.lit, e.color(.Tint)) }
-                        }
-                    }
-                }
-                v.decorative()
-            }
-            draw_plate(mut v, e, p, w, inner_h, grow, SWOLLEN, inner, rest, true, own, .TabHighlight)
-        }
-        v.zoom(1.0 + (if edge { 0.0 } else { 0.04 }) * rise)
-    }
-}
-
-/// How much larger than its plate the lens of a tab bar is.
-priv const SWOLLEN: ui.Size = ui.Size { w: 22.0, h: 15.0 }
-
-/// The filled one of `symbol`, for each platform it names. A set's own icon stays as it is.
-priv fn filled_symbol(symbol: str) -> str {
-    let parts: Vec<str> = []
-    for p in symbol.split("|") { parts.push(if p == "" || p.contains(":") || p.ends_with(".fill") { p.clone() } else { "$p.fill" }) }
-    std.text.join(parts, "|")
-}
-
-/// The icon and the words of a tab.
-priv fn tab_face<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab, ink: ui.Color, lit: bool, said: ui.Color) {
-    let s = e.theme.size
-    v.decorative()
-    let words = v.style(ui.Style { font: e.control_font(s.tab_text, if lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(said) })
-    v.col("face", ui.Box { h: .Fill, justify: .Center, gap: s.tab_label_gap }) { mut v =>
-        v.row("top", ui.Box { h: .Fixed(s.tab_icon), align: .Center, justify: .Center }) { mut v => v.system_symbol("icon", if lit && e.theme.shape.tab_fill { filled_symbol(tab.symbol) } else { tab.symbol }, s.tab_icon + 14.0, s.tab_icon, ui.FACE_MEDIUM, .Color { color: ink }) }
-        if !tab.quiet { v.text_box("label", tab.words, .Fill, .Fixed(13.0), words) }
-    }
-}
-
 /// The screens pushed on a `navigation_stack`, newest last. `T` is whatever tells your screens apart. A popped one
 /// stays in `left`, so that it can still be drawn while it slides away.
 pub struct Path<T> { pub items: Vec<T> = [], pub left: Vec<T> = [] }
@@ -419,65 +79,80 @@ pub fn navigation_stack<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str
     let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
     v.stack(key, ui.Box { h: .Fill, style: clip }) { mut v =>
         let count = path.items.len()
+        let top = count.to_f32()
         let w = v.room(ui.Size { w: v.width(), h: v.height() }).w
         let (at, gone) = stack_pan(mut v, e, count, w)
         if gone { v.answer(move back) } else { let _ = move back }
-        let low = std.f32.floor(at).to_u64()
-        let between = at - std.f32.floor(at) > 0.0005
-        for level in low..(if between { low + 2 } else { low + 1 }) {
+        // While it is between two screens both are there, and follow `at` without `draw`. It runs once more when
+        // they have arrived, to leave out the one that is gone.
+        let moving = at.held || std.f32.abs(at.x - top) > 0.0005
+        if moving { v.draw_when_there(at) }
+        let x = std.num.max<f32>(at.x, 0.0)
+        let low = if at.held && count > 0 { count - 1 } else if moving { std.f32.floor(std.num.min<f32>(x, top)).to_u64() } else { count }
+        let high = if at.held { count } else if moving { std.f32.ceil(std.num.max<f32>(x, top)).to_u64() } else { count }
+        for level in low..(high + 1) {
             v.stack_ix(level, ui.Box { h: .Fill }) { mut v =>
-                let off = level.to_f32() - at
-                let told = v.slide(PUSHED, 0.0)
-                if told.x != (if between { off } else { 0.0 }) { v.slide_set(told, if between { off } else { 0.0 }) }
-                if between { v.shift(w * (if off < 0.0 { off * BEHIND } else { off }), 0.0) }
+                let l = level.to_f32()
+                // For the page's bar: see `pushed`.
+                let mark = if !moving { 0.0 } else if level == high { l + 1.0 } else { 0.0 - (l + 1.0) }
+                v.slide_set(v.live(PUSHED, mark, e.theme.motion.push), mark)
+                if moving { v.follow(at, [ui.Stop { at: l - 1.0, x: w }, ui.Stop { at: l }, ui.Stop { at: l + 1.0, x: 0.0 - w * BEHIND }]) }
                 if level == 0 { root(mut v) } else {
                     screen(mut v, level)
                 }
-                if off < 0.0 {
-                    let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.pushed_dim).with_alpha(e.of(e.theme.colors.pushed_dim).a * (0.0 - off))), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+                if moving && level < high {
+                    let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.pushed_dim)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
                     v.rect("dim", ui.Box { h: .Fill, style: dim })
+                    v.follow_last(at, [ui.Stop { at: l, opacity: 0.0 }, ui.Stop { at: l + 1.0 }])
                 }
             }
         }
     }
 }
 
-/// Where the stack is between its screens, and whether a swipe just went back.
-priv fn stack_pan<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, w: f32) -> (f32, bool) {
+/// The number of screens the stack shows, on its way there as a live number, and whether a swipe just went back.
+priv fn stack_pan<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, w: f32) -> (ui.Slide, bool) {
     let top = count.to_f32()
-    let at = v.slide("at", top)
-    let gone = false
-    if count > 0 && v.pan(.Edge) is .Some(ev) {
-        let x = std.num.min<f32>(std.num.max<f32>(top - ev.dx / w, top - 1.0), top)
-        let speed = 0.0 - ev.vx / w
-        v.slide_hold(at, x, speed)
-        if ev.kind is .End | .Cancel {
-            gone = ev.kind is .End && x + speed * 0.2 < top - 0.5
-            let to = if gone { top - 1.0 } else { top }
-            // No faster than it can stop without going past.
-            let most = std.f32.abs(to - x) * 15.0
-            v.slide_hold(at, x, std.num.min<f32>(std.num.max<f32>(speed, 0.0 - most), most))
-            v.slide_to(at, to, e.theme.motion.push)
-        }
-    } else if !at.held && at.to != top {
-        // Several screens at once move as one.
-        if at.to - top > 1.0 { v.slide_set(at, top + 1.0) } else if top - at.to > 1.0 { v.slide_set(at, top - 1.0) }
-        v.slide_to(at, top, e.theme.motion.push)
-        at = v.slide("at", top)
+    let at = v.live("at", top, e.theme.motion.push)
+    // Several screens at once move as one.
+    if !at.held && std.f32.abs(at.x - top) > 1.0 {
+        v.slide_set(at, if at.x > top { top + 1.0 } else { top - 1.0 })
+        at = v.live("at", top, e.theme.motion.push)
     }
-    (std.num.max<f32>(at.x, 0.0), gone)
+    let gone = false
+    // No faster than it can stop without going past.
+    let news: Option<ui.DragNews> = if count > 0 { v.drag(at, .Edge, 0.0 - w, [top - 1.0, top], e.theme.motion.push, 0.0, 0.2, true) } else { .None }
+    match news {
+        // The screen underneath is not there yet.
+        .Some(.Began) => v.keep_drawing()
+        .Some(.LetGo { rest }) => gone = rest < top - 0.5
+        _ => {}
+    }
+    (at, gone)
 }
 /// The screen underneath moves by this share of its width.
 priv const BEHIND: f32 = 0.3
 
-/// How far the screen this is in has been pushed aside, as a share of its width: above 0 to the right, below 0 to the left.
+/// Set on each screen of a stack while it is between two: its level and one more, negative for the one underneath.
 priv const PUSHED: str = "sui.pushed"
-priv fn pushed<Msg>(v: ui.View<Msg>) -> f32 {
+
+/// The screen this is in, when it is on its way in or out: its level, whether it is the upper of the two, and the
+/// number of screens the stack shows, which it follows.
+@derive(Copy)
+priv struct Pushed { level: f32, upper: bool, at: ui.Slide }
+
+priv fn pushed<Msg>(v: ui.View<Msg>) -> Option<Pushed> {
     let k = v.open.len()
-    while k > 0 {
+    while k > 1 {
         k -= 1
         let id = v.decl.id[v.open[k].to_u64()].child(PUSHED)
-        for at in v.springs.slides { if at.id == id { return v.slide_now(ui.Slide { id, x: 0.0, v: 0.0, to: 0.0, held: false }).x } }
+        for mark in v.springs.slides {
+            if mark.id != id { continue }
+            let m = v.slide_now(ui.Slide { id, x: 0.0, v: 0.0, to: 0.0, held: false }).x
+            if m == 0.0 { return .None }
+            let of = v.decl.id[v.open[k - 1].to_u64()].child("at")
+            return .Some(Pushed { level: std.f32.abs(m) - 1.0, upper: m > 0.0, at: v.slide_now(ui.Slide { id: of, x: 0.0, v: 0.0, to: 0.0, held: false }) })
+        }
     }
-    0.0
+    .None
 }

@@ -24,15 +24,15 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 
-class CameraModule : Module() {
+class CameraPlugin : Plugin(), CameraCalls, CameraViews {
     internal var picture: LiveCamera? = null
-    override fun setup() { on("shoot") { (picture ?: throw Failure("unavailable", "No live camera is on screen.")).shoot() } }
-    override fun view(kind: String): NativeView? = if (kind == "preview") CameraView(this) else null
+    override suspend fun shoot() { (picture ?: throw Failure("unavailable", "No live camera is on screen.")).shoot() }
+    override fun preview(): CameraPreviewView = CameraView(this)
     override fun live(): LivePicture = LiveCamera(this).also { picture = it }
 }
 
 /** The camera itself, for the view and for the picture that Blood draws. */
-internal class Lens(private val module: Module, private val tell: (String, Writes.() -> Unit) -> Unit) {
+internal class Lens(private val module: Plugin, private val tell: (CameraEvent) -> Unit) {
     private val manager = module.activity.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("camera").apply { start() }
     private val aside = Handler(thread.looper)
@@ -48,7 +48,7 @@ internal class Lens(private val module: Module, private val tell: (String, Write
     /** Runs when the size, the angle or the camera changed. */
     var changed: () -> Unit = {}
 
-    private fun problem(code: String, words: String) = main.post { tell("problem") { text(code); text(words) } }
+    private fun problem(code: String, words: String) = main.post { tell(CameraEvent.Failed(Failure(code, words))) }
     fun set(to: SurfaceTexture?, front: Boolean, torch: Boolean, codes: Boolean) {
         this.torch = torch
         if (codes && !warned) { warned = true; problem("unavailable", "Android reads codes only with a library from Google.") }
@@ -113,15 +113,15 @@ internal class Lens(private val module: Module, private val tell: (String, Write
     }
     private fun took(bytes: ByteArray) {
         val path = "tmp:camera-${UUID.randomUUID()}.jpg"
-        try { module.files.write(path, bytes); main.post { tell("photo") { text(path) } } } catch (e: Exception) { problem("failed", e.message ?: "The photo was not saved.") }
+        try { module.files.write(path, bytes); main.post { tell(CameraEvent.Photo(path)) } } catch (e: Exception) { problem("failed", e.message ?: "The photo was not saved.") }
     }
     private fun close() { turn++; session = null; device?.close(); device = null; photo?.close(); photo = null; surface?.release(); surface = null }
     fun stop() { open = false; close(); thread.quitSafely() }
 }
 
 /** The camera as a picture that Blood draws itself. Frames stay on the graphics card all the way. */
-internal class LiveCamera(private val module: CameraModule) : LivePicture() {
-    private val lens = Lens(module) { event, fill -> module.emit(event, fill) }
+internal class LiveCamera(private val module: CameraPlugin) : LivePicture() {
+    private val lens = Lens(module) { module.emit(it) }
     private var texture = 0; private var frames: SurfaceTexture? = null
     private val turned = FloatArray(16); private val from = FloatArray(16)
 
@@ -163,22 +163,22 @@ internal class LiveCamera(private val module: CameraModule) : LivePicture() {
 
 /** Android's own view of the camera, behind Blood's drawing. */
 @SuppressLint("ViewConstructor")
-internal class CameraView(module: Module) : NativeView(module), TextureView.SurfaceTextureListener {
-    private val lens = Lens(module) { event, fill -> say(event, fill) }
+internal class CameraView(module: Plugin) : CameraPreviewView(module), TextureView.SurfaceTextureListener {
+    private val lens = Lens(module) { say(it) }
     private val screen = TextureView(context)
-    private var shots: Int? = null; private var now = Triple(false, false, false)
+    private var shots: Long? = null; private var now = Triple(false, false, false)
     init {
         setBackgroundColor(Color.BLACK)
         lens.changed = ::fit
         screen.surfaceTextureListener = this
         addView(screen, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
-    override fun update(r: Reads) {
-        now = Triple(r.flag(), r.flag(), r.flag())
+    override fun update(front: Boolean, torch: Boolean, codes: Boolean, shots: Long) {
+        now = Triple(front, torch, codes)
         screen.surfaceTexture?.let { set(it) }
-        val n = r.int(); val before = shots
+        val n = shots; val before = this.shots
         if (before != null && n > before) lens.shoot()
-        shots = n
+        this.shots = n
     }
     private fun set(t: SurfaceTexture) = lens.set(t, now.first, now.second, now.third)
     private fun fit() {

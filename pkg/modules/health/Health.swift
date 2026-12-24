@@ -1,34 +1,71 @@
 import HealthKit
 
-final class HealthModule: Module {
+final class HealthPlugin: Plugin, HealthCalls {
     private let store = HKHealthStore()
 
-    // In the order of `health.Kind`, with the units its `unit` names.
-    private nonisolated static let kinds: [(HKQuantityTypeIdentifier, HKUnit)] = [
-        (.stepCount, .count()), (.distanceWalkingRunning, .meter()), (.flightsClimbed, .count()), (.activeEnergyBurned, .kilocalorie()),
-        (.basalEnergyBurned, .kilocalorie()), (.appleExerciseTime, .minute()), (.heartRate, .count().unitDivided(by: .minute())),
-        (.restingHeartRate, .count().unitDivided(by: .minute())), (.heartRateVariabilitySDNN, .secondUnit(with: .milli)), (.oxygenSaturation, .percent()),
-        (.respiratoryRate, .count().unitDivided(by: .minute())), (.bodyMass, .gramUnit(with: .kilo)), (.height, .meter()), (.bodyFatPercentage, .percent()),
-        (.bodyTemperature, .degreeCelsius()), (.bloodGlucose, .gramUnit(with: .milli).unitDivided(by: .literUnit(with: .deci))),
-        (.dietaryWater, .literUnit(with: .milli)), (.dietaryCaffeine, .gramUnit(with: .milli)), (.dietaryEnergyConsumed, .kilocalorie()),
-        (.dietaryProtein, .gram()), (.dietaryCarbohydrates, .gram()), (.dietaryFatTotal, .gram()),
-        (.dietaryFiber, .gram()), (.dietarySugar, .gram()), (.dietaryFatSaturated, .gram()),
-        (.dietaryFatMonounsaturated, .gram()), (.dietaryFatPolyunsaturated, .gram()), (.dietaryCholesterol, .gramUnit(with: .milli)),
-        (.dietarySodium, .gramUnit(with: .milli)), (.dietaryPotassium, .gramUnit(with: .milli)), (.dietaryCalcium, .gramUnit(with: .milli)),
-        (.dietaryIron, .gramUnit(with: .milli)), (.dietaryMagnesium, .gramUnit(with: .milli)), (.dietaryPhosphorus, .gramUnit(with: .milli)),
-        (.dietaryZinc, .gramUnit(with: .milli)), (.dietaryCopper, .gramUnit(with: .milli)), (.dietaryManganese, .gramUnit(with: .milli)),
-        (.dietarySelenium, .gramUnit(with: .micro)), (.dietaryVitaminA, .gramUnit(with: .micro)), (.dietaryVitaminC, .gramUnit(with: .milli)),
-        (.dietaryVitaminD, .gramUnit(with: .micro)), (.dietaryVitaminE, .gramUnit(with: .milli)), (.dietaryVitaminK, .gramUnit(with: .micro)),
-        (.dietaryThiamin, .gramUnit(with: .milli)), (.dietaryRiboflavin, .gramUnit(with: .milli)), (.dietaryNiacin, .gramUnit(with: .milli)),
-        (.dietaryPantothenicAcid, .gramUnit(with: .milli)), (.dietaryVitaminB6, .gramUnit(with: .milli)), (.dietaryFolate, .gramUnit(with: .micro)),
-        (.dietaryVitaminB12, .gramUnit(with: .micro)), (.distanceCycling, .meter()), (.distanceSwimming, .meter()),
-    ]
+    /// What Health calls each of `health.Kind`, with the unit its `unit` names. A kind without a line here does not compile.
+    private nonisolated static func about(_ kind: HealthKind) -> (HKQuantityTypeIdentifier, HKUnit) {
+        switch kind {
+        case .steps: (.stepCount, .count())
+        case .distance: (.distanceWalkingRunning, .meter())
+        case .flights: (.flightsClimbed, .count())
+        case .activeEnergy: (.activeEnergyBurned, .kilocalorie())
+        case .restingEnergy: (.basalEnergyBurned, .kilocalorie())
+        case .exerciseMinutes: (.appleExerciseTime, .minute())
+        case .heartRate: (.heartRate, .count().unitDivided(by: .minute()))
+        case .restingHeartRate: (.restingHeartRate, .count().unitDivided(by: .minute()))
+        case .heartRateVariability: (.heartRateVariabilitySDNN, .secondUnit(with: .milli))
+        case .bloodOxygen: (.oxygenSaturation, .percent())
+        case .breathingRate: (.respiratoryRate, .count().unitDivided(by: .minute()))
+        case .weight: (.bodyMass, .gramUnit(with: .kilo))
+        case .height: (.height, .meter())
+        case .bodyFat: (.bodyFatPercentage, .percent())
+        case .bodyTemperature: (.bodyTemperature, .degreeCelsius())
+        case .bloodGlucose: (.bloodGlucose, .gramUnit(with: .milli).unitDivided(by: .literUnit(with: .deci)))
+        case .water: (.dietaryWater, .literUnit(with: .milli))
+        case .caffeine: (.dietaryCaffeine, .gramUnit(with: .milli))
+        case .calories: (.dietaryEnergyConsumed, .kilocalorie())
+        case .protein: (.dietaryProtein, .gram())
+        case .carbs: (.dietaryCarbohydrates, .gram())
+        case .fat: (.dietaryFatTotal, .gram())
+        case .fiber: (.dietaryFiber, .gram())
+        case .sugar: (.dietarySugar, .gram())
+        case .saturatedFat: (.dietaryFatSaturated, .gram())
+        case .monounsaturatedFat: (.dietaryFatMonounsaturated, .gram())
+        case .polyunsaturatedFat: (.dietaryFatPolyunsaturated, .gram())
+        case .cholesterol: (.dietaryCholesterol, .gramUnit(with: .milli))
+        case .sodium: (.dietarySodium, .gramUnit(with: .milli))
+        case .potassium: (.dietaryPotassium, .gramUnit(with: .milli))
+        case .calcium: (.dietaryCalcium, .gramUnit(with: .milli))
+        case .iron: (.dietaryIron, .gramUnit(with: .milli))
+        case .magnesium: (.dietaryMagnesium, .gramUnit(with: .milli))
+        case .phosphorus: (.dietaryPhosphorus, .gramUnit(with: .milli))
+        case .zinc: (.dietaryZinc, .gramUnit(with: .milli))
+        case .copper: (.dietaryCopper, .gramUnit(with: .milli))
+        case .manganese: (.dietaryManganese, .gramUnit(with: .milli))
+        case .selenium: (.dietarySelenium, .gramUnit(with: .micro))
+        case .vitaminA: (.dietaryVitaminA, .gramUnit(with: .micro))
+        case .vitaminC: (.dietaryVitaminC, .gramUnit(with: .milli))
+        case .vitaminD: (.dietaryVitaminD, .gramUnit(with: .micro))
+        case .vitaminE: (.dietaryVitaminE, .gramUnit(with: .milli))
+        case .vitaminK: (.dietaryVitaminK, .gramUnit(with: .micro))
+        case .thiamin: (.dietaryThiamin, .gramUnit(with: .milli))
+        case .riboflavin: (.dietaryRiboflavin, .gramUnit(with: .milli))
+        case .niacin: (.dietaryNiacin, .gramUnit(with: .milli))
+        case .pantothenicAcid: (.dietaryPantothenicAcid, .gramUnit(with: .milli))
+        case .vitaminB6: (.dietaryVitaminB6, .gramUnit(with: .milli))
+        case .folate: (.dietaryFolate, .gramUnit(with: .micro))
+        case .vitaminB12: (.dietaryVitaminB12, .gramUnit(with: .micro))
+        case .cyclingDistance: (.distanceCycling, .meter())
+        case .swimmingDistance: (.distanceSwimming, .meter())
+        }
+    }
     private struct Kind {
-        let number: Int
-        var type: HKQuantityType { HKQuantityType(HealthModule.kinds[number].0) }
-        var unit: HKUnit { HealthModule.kinds[number].1 }
+        let name: HealthKind
+        var type: HKQuantityType { HKQuantityType(HealthPlugin.about(name).0) }
+        var unit: HKUnit { HealthPlugin.about(name).1 }
         var adds: Bool { type.aggregationStyle == .cumulative }
-        init(_ n: Int) { number = min(max(0, n), HealthModule.kinds.count - 1) }
+        init(_ name: HealthKind) { self.name = name }
         /// Percentages are 0 to 100 in Blood and 0 to 1 in HealthKit.
         var scale: Double { unit == .percent() ? 100 : 1 }
         func amount(_ s: HKStatistics?) -> Double { ((adds ? s?.sumQuantity() : s?.averageQuantity())?.doubleValue(for: unit) ?? 0) * scale }
@@ -41,71 +78,81 @@ final class HealthModule: Module {
         return data.range(of: Data("com.apple.developer.healthkit".utf8)) != nil
     }()
 
-    override func setup() {
-        func on(_ name: String, _ body: @escaping (Call) async throws -> Void) {
-            self.on(name, waiting: { call in
-                guard HKHealthStore.isHealthDataAvailable() else { throw Failure(.unavailable, "This device has no Health.") }
-                do { try await body(call) } catch let error as HKError {
-                    switch error.code {
-                    case .errorAuthorizationDenied, .errorAuthorizationNotDetermined: throw Failure(.denied, "Health has not been asked for this yet, or the answer was no.")
-                    case .errorHealthDataUnavailable, .errorDatabaseInaccessible: throw Failure(.unavailable, error.localizedDescription)
-                    default: throw error
-                    }
-                }
-            })
-        }
-        self.on("here") { $0.reply("here") { $0.flag(HKHealthStore.isHealthDataAvailable() && HealthModule.allowed) } }
-        on("ask") { [unowned self] call in
-            var read = Set<HKObjectType>(call.args.list { Kind(call.args.int()).type })
-            let write = Set<HKSampleType>(call.args.list { Kind(call.args.int()).type })
-            if call.args.flag() { read.insert(HKCategoryType(.sleepAnalysis)) }
-            if call.args.flag() { read.insert(HKObjectType.workoutType()) }
-            // Without the permission in its signature the question never comes up.
-            guard HealthModule.allowed else { throw Failure(.unavailable, "This build of the app cannot use Health.") }
-            try await store.requestAuthorization(toShare: write, read: read)
-            call.reply("asked")
-        }
-        on("today") { [unowned self] call in
-            let kind = Kind(call.args.int()), start = Calendar.current.startOfDay(for: .now)
-            let found = try await days(kind, from: start)
-            call.reply("today") { $0.int(kind.number); $0.num(found.first?.1 ?? 0) }
-        }
-        on("daily") { [unowned self] call in
-            let kind = Kind(call.args.int()), back = max(1, call.args.int()) - 1, others = call.args.flag()
-            let start = Calendar.current.date(byAdding: .day, value: -back, to: Calendar.current.startOfDay(for: .now))!
-            let found = try await days(kind, from: start, others: others)
-            call.reply("daily") { $0.int(kind.number); $0.list(found) { $0.date($1.0); $0.num($1.1) } }
-        }
-        on("entries") { [unowned self] call in
-            let kind = Kind(call.args.int()), back = max(1, call.args.int()), others = call.args.flag()
-            let start = Calendar.current.date(byAdding: .day, value: -back, to: .now)
-            let found = try await HKSampleQueryDescriptor(predicates: [.quantitySample(type: kind.type, predicate: HealthModule.since(start, others: others))], sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)]).result(for: store)
-            call.reply("entries") { $0.int(kind.number); $0.list(found) { $0.text($1.uuid.uuidString); $0.date($1.startDate); $0.num($1.quantity.doubleValue(for: kind.unit) * kind.scale) } }
-        }
-        on("latest") { [unowned self] call in
-            let kind = Kind(call.args.int())
-            let last = try await HKSampleQueryDescriptor(predicates: [.quantitySample(type: kind.type)], sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)], limit: 1).result(for: store).first
-            call.reply("latest") {
-                $0.int(kind.number)
-                $0.flag(last != nil)
-                if let last { $0.date(last.endDate); $0.num(last.quantity.doubleValue(for: kind.unit) * kind.scale) }
+    /// Runs what needs Health, and says what HealthKit's refusals mean.
+    private func health<T>(_ body: () async throws -> T) async throws -> T {
+        guard HKHealthStore.isHealthDataAvailable() else { throw Failure(.unavailable, "This device has no Health.") }
+        do { return try await body() } catch let error as HKError {
+            switch error.code {
+            case .errorAuthorizationDenied, .errorAuthorizationNotDetermined: throw Failure(.denied, "Health has not been asked for this yet, or the answer was no.")
+            case .errorHealthDataUnavailable, .errorDatabaseInaccessible: throw Failure(.unavailable, error.localizedDescription)
+            default: throw error
             }
         }
-        on("sleep") { [unowned self] call in
-            let start = Calendar.current.date(byAdding: .day, value: -max(1, call.args.int()), to: .now)
+    }
+
+    func here() async throws -> HealthEvent { .here(HKHealthStore.isHealthDataAvailable() && HealthPlugin.allowed) }
+
+    func ask(read: [HealthKind], write: [HealthKind], sleep: Bool, workouts: Bool) async throws -> HealthEvent {
+        try await health {
+            var types = Set<HKObjectType>(read.map { Kind($0).type })
+            let written = Set<HKSampleType>(write.map { Kind($0).type })
+            if sleep { types.insert(HKCategoryType(.sleepAnalysis)) }
+            if workouts { types.insert(HKObjectType.workoutType()) }
+            // Without the permission in its signature the question never comes up.
+            guard HealthPlugin.allowed else { throw Failure(.unavailable, "This build of the app cannot use Health.") }
+            try await store.requestAuthorization(toShare: written, read: types)
+            return .asked
+        }
+    }
+
+    func today(kind: HealthKind) async throws -> HealthEvent {
+        try await health {
+            let found = try await days(Kind(kind), from: Calendar.current.startOfDay(for: .now))
+            return .today(kind: kind, value: found.first?.1 ?? 0)
+        }
+    }
+
+    func daily(kind: HealthKind, days count: Int, others: Bool) async throws -> HealthEvent {
+        try await health {
+            let back = max(1, count) - 1
+            let start = Calendar.current.date(byAdding: .day, value: -back, to: Calendar.current.startOfDay(for: .now))!
+            let found = try await days(Kind(kind), from: start, others: others)
+            return .daily(kind: kind, days: found.map { HealthValue(at: $0.0.timeIntervalSince1970, value: $0.1) })
+        }
+    }
+
+    func entries(kind name: HealthKind, days count: Int, others: Bool) async throws -> HealthEvent {
+        try await health {
+            let kind = Kind(name), start = Calendar.current.date(byAdding: .day, value: -max(1, count), to: .now)
+            let found = try await HKSampleQueryDescriptor(predicates: [.quantitySample(type: kind.type, predicate: HealthPlugin.since(start, others: others))], sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)]).result(for: store)
+            return .entries(kind: name, all: found.map { HealthEntry(id: $0.uuid.uuidString, at: $0.startDate.timeIntervalSince1970, value: $0.quantity.doubleValue(for: kind.unit) * kind.scale) })
+        }
+    }
+
+    func latest(kind name: HealthKind) async throws -> HealthEvent {
+        try await health {
+            let kind = Kind(name)
+            let last = try await HKSampleQueryDescriptor(predicates: [.quantitySample(type: kind.type)], sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)], limit: 1).result(for: store).first
+            return .latest(kind: name, value: last.map { HealthValue(at: $0.endDate.timeIntervalSince1970, value: $0.quantity.doubleValue(for: kind.unit) * kind.scale) })
+        }
+    }
+
+    func sleep(days count: Int) async throws -> HealthEvent {
+        try await health {
+            let start = Calendar.current.date(byAdding: .day, value: -max(1, count), to: .now)
             let recent = HKQuery.predicateForSamples(withStart: start, end: nil)
             let found = try await HKSampleQueryDescriptor(predicates: [.categorySample(type: HKCategoryType(.sleepAnalysis), predicate: recent)], sortDescriptors: [SortDescriptor(\.startDate)]).result(for: store)
-            call.reply("slept") {
-                $0.list(found) { w, s in
-                    w.date(s.startDate)
-                    w.date(s.endDate)
-                    let stages: [HKCategoryValueSleepAnalysis: String] = [.inBed: "bed", .awake: "awake", .asleepCore: "core", .asleepDeep: "deep", .asleepREM: "rem"]
-                    w.text(HKCategoryValueSleepAnalysis(rawValue: s.value).flatMap { stages[$0] } ?? "asleep")
-                }
-            }
+            let stages: [HKCategoryValueSleepAnalysis: String] = [.inBed: "bed", .awake: "awake", .asleepCore: "core", .asleepDeep: "deep", .asleepREM: "rem"]
+            return .slept(found.map { s in
+                HealthSleep(from: s.startDate.timeIntervalSince1970, to: s.endDate.timeIntervalSince1970,
+                            stage: HKCategoryValueSleepAnalysis(rawValue: s.value).flatMap { stages[$0] } ?? "asleep")
+            })
         }
-        on("workouts") { [unowned self] call in
-            let start = Calendar.current.date(byAdding: .day, value: -max(1, call.args.int()), to: .now)
+    }
+
+    func workouts(days count: Int) async throws -> HealthEvent {
+        try await health {
+            let start = Calendar.current.date(byAdding: .day, value: -max(1, count), to: .now)
             let recent = HKQuery.predicateForSamples(withStart: start, end: nil)
             let found = try await HKSampleQueryDescriptor(predicates: [.workout(recent)], sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)]).result(for: store)
             // An app may have saved the heart rate beside the workout instead of in it.
@@ -118,38 +165,38 @@ final class HealthModule: Module {
                 }
                 hearts.append((heart?.averageQuantity()?.doubleValue(for: rate) ?? 0, heart?.maximumQuantity()?.doubleValue(for: rate) ?? 0))
             }
-            call.reply("trained") {
-                var next = hearts.makeIterator()
-                $0.list(found) { w, x in
-                    let sports: [HKWorkoutActivityType: String] = [.running: "running", .walking: "walking", .hiking: "hiking", .cycling: "cycling", .swimming: "swimming", .rowing: "rowing", .elliptical: "elliptical", .stairClimbing: "stairs", .stairs: "stairs", .stepTraining: "stairs", .traditionalStrengthTraining: "strength", .functionalStrengthTraining: "functional strength", .highIntensityIntervalTraining: "intervals", .crossTraining: "cross training", .mixedCardio: "cardio", .yoga: "yoga", .pilates: "pilates", .coreTraining: "core", .flexibility: "stretching", .cooldown: "cooldown", .jumpRope: "jump rope", .boxing: "boxing", .kickboxing: "boxing", .climbing: "climbing", .soccer: "soccer", .basketball: "basketball", .tennis: "tennis", .golf: "golf", .downhillSkiing: "skiing", .crossCountrySkiing: "skiing", .snowboarding: "snowboarding"]
-                    let far: [HKQuantityTypeIdentifier] = [.distanceWalkingRunning, .distanceCycling, .distanceSwimming, .distanceDownhillSnowSports]
-                    w.text(x.uuid.uuidString); w.text(sports[x.workoutActivityType] ?? "other"); w.date(x.startDate); w.date(x.endDate)
-                    w.num(x.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie()) ?? 0)
-                    w.num(far.compactMap { x.statistics(for: HKQuantityType($0))?.sumQuantity()?.doubleValue(for: .meter()) }.first ?? 0)
-                    w.text(x.sourceRevision.source.name)
-                    let heart = next.next() ?? (0, 0)
-                    w.num(x.duration); w.num(heart.0); w.num(heart.1)
-                }
-            }
+            let sports: [HKWorkoutActivityType: String] = [.running: "running", .walking: "walking", .hiking: "hiking", .cycling: "cycling", .swimming: "swimming", .rowing: "rowing", .elliptical: "elliptical", .stairClimbing: "stairs", .stairs: "stairs", .stepTraining: "stairs", .traditionalStrengthTraining: "strength", .functionalStrengthTraining: "functional strength", .highIntensityIntervalTraining: "intervals", .crossTraining: "cross training", .mixedCardio: "cardio", .yoga: "yoga", .pilates: "pilates", .coreTraining: "core", .flexibility: "stretching", .cooldown: "cooldown", .jumpRope: "jump rope", .boxing: "boxing", .kickboxing: "boxing", .climbing: "climbing", .soccer: "soccer", .basketball: "basketball", .tennis: "tennis", .golf: "golf", .downhillSkiing: "skiing", .crossCountrySkiing: "skiing", .snowboarding: "snowboarding"]
+            let far: [HKQuantityTypeIdentifier] = [.distanceWalkingRunning, .distanceCycling, .distanceSwimming, .distanceDownhillSnowSports]
+            return .trained(zip(found, hearts).map { x, heart in
+                HealthWorkout(id: x.uuid.uuidString, sport: sports[x.workoutActivityType] ?? "other", from: x.startDate.timeIntervalSince1970, to: x.endDate.timeIntervalSince1970,
+                              kcal: x.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie()) ?? 0,
+                              meters: far.compactMap { x.statistics(for: HKQuantityType($0))?.sumQuantity()?.doubleValue(for: .meter()) }.first ?? 0,
+                              app: x.sourceRevision.source.name, seconds: x.duration, heart: heart.0, heartMost: heart.1)
+            })
         }
-        on("save") { [unowned self] call in
-            let kind = Kind(call.args.int()), now = Date.now
-            try await store.save(HKQuantitySample(type: kind.type, quantity: HKQuantity(unit: kind.unit, doubleValue: call.args.num() / kind.scale), start: now, end: now))
-            call.reply("saved") { $0.int(kind.number) }
+    }
+
+    func save(kind name: HealthKind, value: Double) async throws -> HealthEvent {
+        try await health {
+            let kind = Kind(name), now = Date.now
+            try await store.save(HKQuantitySample(type: kind.type, quantity: HKQuantity(unit: kind.unit, doubleValue: value / kind.scale), start: now, end: now))
+            return .saved(name)
         }
-        on("watch") { [unowned self] call in
-            let kind = Kind(call.args.int())
+    }
+
+    func watch(kind name: HealthKind, answers: Answers<HealthEvent>) async throws {
+        try await health {
             // The first answer only says that it is watching.
             var first = true
-            let query = HKObserverQuery(sampleType: kind.type, predicate: nil) { _, done, error in
+            let query = HKObserverQuery(sampleType: Kind(name).type, predicate: nil) { _, done, error in
                 Task { @MainActor in
-                    if let error { call.fail(error) } else if !first { call.reply("changed") { $0.int(kind.number) } }
+                    if let error { answers.fail(error) } else if !first { answers.send(.changed(name)) }
                     first = false
                     done()
                 }
             }
-            call.onStop = { [store] in store.stop(query) }
             store.execute(query)
+            answers.onStop { [store] in store.stop(query) }
         }
     }
 
@@ -162,7 +209,7 @@ final class HealthModule: Module {
 
     private func days(_ kind: Kind, from start: Date, others: Bool = false) async throws -> [(Date, Double)] {
         let found = try await HKStatisticsCollectionQueryDescriptor(
-            predicate: .quantitySample(type: kind.type, predicate: HealthModule.since(start, others: others)),
+            predicate: .quantitySample(type: kind.type, predicate: HealthPlugin.since(start, others: others)),
             options: kind.adds ? .cumulativeSum : .discreteAverage, anchorDate: start, intervalComponents: DateComponents(day: 1)).result(for: store)
         var all: [(Date, Double)] = [], day = start
         while day <= .now {

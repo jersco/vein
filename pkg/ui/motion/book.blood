@@ -25,6 +25,12 @@ struct KeptSlide {
     born: u64 = 0
     /// The field that takes the keyboard when this is first shown, for `View.takes_focus`.
     types: ui.Id = ui.Id.none()
+    /// Read while painting and not by `draw`: see `View.live`. Its movement asks for no new `draw`.
+    live: bool = false
+    /// Sent off and not painted since: see `SpringBook.frame_at`.
+    fresh: bool = false
+    /// `draw` is run once more when it arrives: see `View.draw_when_there`.
+    wake: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -62,6 +68,9 @@ pub struct SpringBook {
     /// Whether a spring moved since the last frame shown, and whether one moved in that frame.
     moved: bool = false
     slid: bool = false
+    /// When the last frame was shown, and how long one frame is shown for.
+    shown_ns: u64 = 0
+    period_ns: u64 = 8_333_333
 }
 
 @budget(max_heap_allocs: 0)
@@ -98,7 +107,7 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
 
 /// The slide `id`, resting at `start` when it is new.
 fn SpringBook.slide(mut b: ui.engine.SpringBook, id: ui.Id, start: f32) -> u64 {
-    for i in 0..b.slides.len() { if b.slides[i].id == id { b.slides[i].seen = b.draw; return i } }
+    for i in 0..b.slides.len() { if b.slides[i].id == id { b.slides[i].seen = b.draw; b.slides[i].wake = false; return i } }
     b.slides.push(ui.engine.KeptSlide { id, track: ui.motion.Track.rest(start), seen: b.draw })
     b.slides.len() - 1
 }
@@ -106,14 +115,22 @@ fn SpringBook.slide(mut b: ui.engine.SpringBook, id: ui.Id, start: f32) -> u64 {
 @budget(max_heap_allocs: 0)
 fn SpringBook.aim_slide(mut b: ui.engine.SpringBook, i: u64, target: f32, token: ui.motion.Token, now_ns: u64) {
     if !b.slides[i].held && b.slides[i].track.target() == target { return }
-    let at = b.slides[i].read(now_ns)
+    // What is on its way turns from where it was last seen. An event is stamped when it arrives, which is before the
+    // frame on the screen then is shown, and a turn from there would jump.
+    let under_way = b.slides[i].live && !b.slides[i].held && b.slides[i].track.is_active(now_ns)
+    let from_ns = if under_way { std.num.max<u64>(now_ns, b.shown_ns) } else { now_ns }
+    let at = b.slides[i].read(from_ns)
     b.slides[i].held = false
     b.slides[i].speed = 0.0
-    if b.pref is .Full { b.slides[i].track.start_from(ui.motion.Pose { x: at.x, v: at.v }, target, .Spring(token.enter), now_ns) }
+    // A live number ends a 4096th of its way short, and snaps: under a quarter of a pixel on a phone's whole height,
+    // with no long crawl after it has arrived by eye.
+    let close: f32 = if b.slides[i].live { std.num.max<f32>(std.num.max<f32>(std.f32.abs(target - at.x), std.f32.abs(at.v) * 0.1) / 4096.0, 0.000001) } else { ui.motion.DEFAULT_TOLERANCE }
+    if b.pref is .Full { b.slides[i].track.start_from(ui.motion.Pose { x: at.x, v: at.v }, target, .Spring(token.enter), from_ns, close) }
     else { b.slides[i].track.snap(target) }
+    b.slides[i].fresh = b.slides[i].live && !under_way
     b.moved = true
-    // Who asked before this has the old number.
-    b.keep = true
+    // Who asked before this has the old number. What only follows it reads it while painting.
+    if !b.slides[i].live { b.keep = true }
 }
 
 /// Keeps what the draw at `now_ns` asked for and drops the springs it left out.
@@ -127,7 +144,7 @@ fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
     b.moving = b.keep
     b.keep = false
     for s in mut b.slides {
-        if s.track.is_active(now_ns) { b.moving = true }
+        if !s.live && s.track.is_active(now_ns) { b.moving = true }
         if s.types != ui.Id.none() { b.types = s.types; s.types = ui.Id.none() }
     }
     for s in b.items {
@@ -137,6 +154,68 @@ fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
     }
     // Past undoing.
     b.begin()
+}
+
+/// Puts the slide `id` under a finger, at `x` and going `speed` units a second.
+@budget(max_heap_allocs: 0)
+fn SpringBook.hold(mut b: ui.engine.SpringBook, id: ui.Id, x: f32, speed: f32) {
+    for s in mut b.slides {
+        if s.id == id {
+            s.track.snap(x)
+            s.speed = speed
+            s.held = true
+            s.fresh = false
+            b.moved = true
+            return
+        }
+    }
+}
+
+/// Lets the slide `id` go on to `target` from where it is, as fast as it was.
+@budget(max_heap_allocs: 0)
+fn SpringBook.free(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.motion.Token, now_ns: u64) {
+    for i in 0..b.slides.len() { if b.slides[i].id == id { b.aim_slide(i, target, token, now_ns); return } }
+}
+
+@budget(max_heap_allocs: 0)
+fn SpringBook.value(b: ui.engine.SpringBook, id: ui.Id, now_ns: u64) -> Option<f32> {
+    for s in b.slides { if s.id == id { return .Some(s.track.sample(now_ns).x) } }
+    .None
+}
+
+/// The frame about to be painted is shown at `t_ns`. A live number sent off since the last one starts so that this
+/// frame shows one frame of its way: counted from when it was asked for, the first step would be up to two frames long,
+/// or none at all.
+@budget(max_heap_allocs: 0)
+fn SpringBook.frame_at(mut b: ui.engine.SpringBook, t_ns: u64) -> bool {
+    if t_ns > b.shown_ns && t_ns - b.shown_ns >= 4_000_000 && t_ns - b.shown_ns <= 20_000_000 { b.period_ns = t_ns - b.shown_ns }
+    b.shown_ns = t_ns
+    for s in mut b.slides {
+        if s.fresh {
+            s.fresh = false
+            if t_ns > b.period_ns { s.track.start_at(t_ns - b.period_ns) }
+        }
+    }
+    // True when one that asked for it has arrived with this frame.
+    let arrived = false
+    for s in mut b.slides {
+        if s.wake && !s.held && !s.track.is_active(t_ns) { s.wake = false; arrived = true }
+    }
+    arrived
+}
+
+/// Whether a live number is still on its way at `now_ns`: the screen has to be painted again.
+@budget(max_heap_allocs: 0)
+fn SpringBook.live_busy(b: ui.engine.SpringBook, now_ns: u64) -> bool {
+    for s in b.slides { if s.live && s.track.is_active(now_ns) { return true } }
+    false
+}
+
+/// Whether a finger holds a number that is only read while painting.
+@budget(max_heap_allocs: 0)
+fn SpringBook.live_held(b: ui.engine.SpringBook) -> bool {
+    for s in b.slides { if s.live && s.held { return true } }
+    false
 }
 
 /// Tells whether the frame now being shown moved a spring.

@@ -1,0 +1,42 @@
+/// When a live number sent off between two frames starts.
+namespace ui.engine.start_tests
+
+const FRAME: u64 = 8_333_333
+
+/// A book with one live number at 0, after two frames.
+priv fn book() -> ui.engine.SpringBook {
+    let b = ui.engine.SpringBook {}
+    b.slides.push(ui.engine.KeptSlide { id: ui.Id { bits: 1 }, track: ui.motion.Track.rest(0.0), live: true })
+    let _ = b.frame_at(100 * FRAME)
+    let _ = b.frame_at(101 * FRAME)
+    move b
+}
+
+priv fn at(b: ui.engine.SpringBook, t: u64) -> f32 { b.value(ui.Id { bits: 1 }, t).unwrap_or(-1.0) }
+
+test "a move asked for between two frames shows one frame of its way in the next" {
+    let soon = book()
+    soon.aim_slide(0, 100.0, ui.motion.SETTLE, 101 * FRAME + 1_000_000)
+    let _ = soon.frame_at(102 * FRAME)
+    let late = book()
+    // Asked for long before the frame that first shows it.
+    late.aim_slide(0, 100.0, ui.motion.SETTLE, 99 * FRAME)
+    let _ = late.frame_at(102 * FRAME)
+    let a = at(soon, 102 * FRAME)
+    let b = at(late, 102 * FRAME)
+    assert a > 0.0 && std.f32.abs(a - b) < 0.001
+    // And the next frame goes on from there.
+    assert at(soon, 103 * FRAME) > a
+}
+
+test "what is on its way turns from where it was last seen" {
+    let b = book()
+    b.aim_slide(0, 100.0, ui.motion.SETTLE, 101 * FRAME)
+    for k in 102..110u64 { let _ = b.frame_at(k * FRAME) }
+    let seen = at(b, 109 * FRAME)
+    // The finger came down before that frame was shown.
+    b.aim_slide(0, 0.0, ui.motion.SETTLE, 108 * FRAME + 2_000_000)
+    let _ = b.frame_at(110 * FRAME)
+    let next = at(b, 110 * FRAME)
+    assert next > seen - 1.0 && next < seen + 15.0
+}

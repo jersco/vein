@@ -1,18 +1,32 @@
 import UIKit
 
-final class HapticsModule: Module {
+final class HapticsPlugin: Plugin, HapticsCalls {
     // Kept, so the engine is warm for the next tap.
     private let ticks = UISelectionFeedbackGenerator(), outcomes = UINotificationFeedbackGenerator()
-    private var taps: [Int: UIImpactFeedbackGenerator] = [:]
+    private var taps: [HapticsWeight: UIImpactFeedbackGenerator] = [:]
 
-    override func setup() {
-        on("tap") { [unowned self] call in
-            let style = call.args.int()
-            let tap = taps[style] ?? UIImpactFeedbackGenerator(style: UIImpactFeedbackGenerator.FeedbackStyle(rawValue: style) ?? .medium)
-            taps[style] = tap
-            tap.impactOccurred()
+    func tap(weight: HapticsWeight) {
+        let tap = taps[weight] ?? UIImpactFeedbackGenerator(style: style(weight))
+        taps[weight] = tap
+        tap.impactOccurred()
+    }
+    func tick() { ticks.selectionChanged() }
+    func outcome(how: HapticsOutcome) { outcomes.notificationOccurred(type(how)) }
+
+    private func style(_ weight: HapticsWeight) -> UIImpactFeedbackGenerator.FeedbackStyle {
+        switch weight {
+        case .light: .light
+        case .medium: .medium
+        case .heavy: .heavy
+        case .soft: .soft
+        case .rigid: .rigid
         }
-        on("tick") { [unowned self] _ in ticks.selectionChanged() }
-        on("outcome") { [unowned self] call in outcomes.notificationOccurred(UINotificationFeedbackGenerator.FeedbackType(rawValue: call.args.int()) ?? .success) }
+    }
+    private func type(_ how: HapticsOutcome) -> UINotificationFeedbackGenerator.FeedbackType {
+        switch how {
+        case .success: .success
+        case .warning: .warning
+        case .error: .error
+        }
     }
 }

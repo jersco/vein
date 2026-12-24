@@ -1,4 +1,4 @@
-/// Toggle, Slider, Stepper, Picker, TextField, ProgressView and Gauge.
+/// Toggle, Stepper, Picker, TextField, ProgressView and Gauge.
 namespace sui
 
 /// `send` gets the new setting. Tap the row, or drag the switch. With `labels_hidden` the switch is drawn alone, no
@@ -23,9 +23,21 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
             // How far the knob goes, between margins that are the same all around it.
             let margin = (s.switch_h - s.switch_knob_h) * 0.5
             let travel = std.num.max<f32>(s.switch_w - s.switch_knob_w - margin * 2.0, 1.0)
-            let at = v.slide("at", if on { 1.0 } else { 0.0 })
+            // Parts that are painted or made of glass are told where the knob is, so `draw` runs while it moves. The
+            // others follow a live number: `draw` runs for the news of it.
+            let told = e.theme.glass.on || e.theme.parts.toggle_track != 0u32 || e.theme.parts.toggle_knob != 0u32
+            let target = if on { 1.0 } else { 0.0 }
+            let at = if told { v.slide("at", target) } else { v.live("at", target, e.theme.motion.travel) }
             let held = at.held
-            if !e.is_disabled() && v.pan(.Sideways) is .Some(ev) {
+            if !told && !e.is_disabled() {
+                match v.drag(at, .Sideways, travel, [0.0, 1.0], e.theme.motion.slide, 0.1, 0.06) {
+                    .Some(.Began) => held = true
+                    .Some(.Crossed { .. }) => v.feel(.Tick)
+                    .Some(.LetGo { rest }) => if (rest > 0.5) != on { dragged = .Some(rest > 0.5) }
+                    .None => {}
+                }
+            }
+            if told && !e.is_disabled() && v.pan(.Sideways) is .Some(ev) {
                 let x = std.num.max<f32>(-0.06, std.num.min<f32>(at.x + ev.mx / travel, 1.06))
                 if (x > 0.5) != (at.x > 0.5) { v.feel(.Tick) }
                 v.slide_hold(at, x, ev.vx / travel)
@@ -35,7 +47,9 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
                     v.slide_to(at, if to { 1.0 } else { 0.0 }, e.theme.motion.slide)
                     if to != on { dragged = .Some(to) }
                 }
-            } else if !held { v.slide_to(at, if on { 1.0 } else { 0.0 }, e.theme.motion.travel) }
+            } else if told && !held { v.slide_to(at, target, e.theme.motion.travel) }
+            // Where the knob is declared: at its place when told, else at "off", and it follows from there.
+            let here: f32 = if told { at.x } else { 0.0 }
             // It is a lens until it gets there.
             let p = if e.is_disabled() { 0.0 } else { e.lens(mut v, id, held || std.f32.abs(at.x - (if on { 1.0 } else { 0.0 })) > 0.3) }
             let (more, high) = (s.knob_swell_w * p, s.knob_swell_h * p)
@@ -45,17 +59,17 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
             let off = e.outlined(ui.Style { bg: .Some(e.of(c.switch_off)), pad: ui.Insets.zero() }, r)
             if c.switch_edge is .Some(tone) {
                 let ink = e.of(tone)
-                off = ui.Style { border_w: e.theme.shape.line, border: .Some(ink.with_alpha(ink.a * (1.0 - ui.clamp01(at.x)))), ..off }
+                off = ui.Style { border_w: e.theme.shape.line, border: .Some(ink.with_alpha(ink.a * (1.0 - ui.clamp01(here)))), ..off }
             }
-            let look = if own != 0u32 { ui.Style { bg: .Some(mix(e.of(c.switch_off), e.of(c.switch_on ?? c.tint), ui.clamp01(at.x))), ..off } } else { off }
+            let look = if own != 0u32 { ui.Style { bg: .Some(mix(e.of(c.switch_off), e.of(c.switch_on ?? c.tint), ui.clamp01(here))), ..off } } else { off }
             let mine = own != 0u32 && own < OVER
             let track = v.style(if mine { look } else { off })
             let drawn = Doing { on: ui.clamp01(at.x), lift: p }
             v.stack("track", ui.Box { w: .Fixed(s.switch_w), h: .Fixed(s.switch_h), style: track }) { mut v =>
                 if mine { v.painted(e.told(own, .ToggleTrack, look, drawn)) }
                 if !mine {
-                    let green = v.style(ui.Style { corners: e.corners(r), radius: r, bg: .Some(e.of(c.switch_on ?? c.tint)), opacity: ui.clamp01(at.x), transition: .Snap })
-                    v.col("on", ui.Box { h: .Fill, style: green }) { mut _v => }
+                    let green = v.style(ui.Style { corners: e.corners(r), radius: r, bg: .Some(e.of(c.switch_on ?? c.tint)), opacity: if told { ui.clamp01(here) } else { 1.0 }, transition: .Snap })
+                    v.col("on", ui.Box { h: .Fill, style: green }) { mut v => if !told { v.follow(at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]) } }
                     if own != 0u32 {
                         let over = v.open_col("over", ui.Box { h: .Fill })
                         v.painted(e.told(own, .ToggleTrack, look, drawn))
@@ -64,17 +78,23 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
                     }
                 }
                 // Without glass the thumb stretches toward where it is going.
-                let press = if e.theme.glass.on && e.theme.parts.toggle_knob == 0u32 { 0.0 } else { e.touch(mut v, id, held) }
+                let press = if !told || e.theme.glass.on && e.theme.parts.toggle_knob == 0u32 { 0.0 } else { e.touch(mut v, id, held) }
                 let long = if e.theme.glass.on { 0.0 } else { press * 5.0 }
                 v.col("rail", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, margin) }) { mut v =>
                     let (kw, kh) = (s.switch_knob_w + long + more, s.switch_knob_h + high)
-                    v.shift(margin + travel * at.x - long * ui.clamp01(at.x) - more * 0.5, 0.0 - high * 0.5)
+                    v.shift(margin + travel * here - long * ui.clamp01(here) - more * 0.5, 0.0 - high * 0.5)
+                    if !told { v.follow(at, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: travel }]) }
                     let thumb = ui.Style { transition: .Snap, ..e.knob(p, e.theme.shape.switch_knob, 0.58 + 0.26 * p) }
-                    if !(p > 0.01) && (c.switch_knob is .Some(_) || c.knob_off is .Some(_)) {
-                        let lit = e.picked(c.switch_knob, e.of(c.knob))
-                        thumb = ui.Style { bg: .Some(mix(e.picked(c.knob_off, lit), lit, ui.clamp01(at.x))), ..thumb }
+                    let lit = e.picked(c.switch_knob, e.of(c.knob))
+                    let unlit = e.picked(c.knob_off, lit)
+                    let colored = !(p > 0.01) && (c.switch_knob is .Some(_) || c.knob_off is .Some(_))
+                    if colored { thumb = ui.Style { bg: .Some(mix(unlit, lit, ui.clamp01(here))), ..thumb } }
+                    piece(mut v, e, "thumb", ui.Box { w: .Fixed(kw), h: .Fixed(kh) }, e.theme.parts.toggle_knob, .ToggleKnob, thumb, Doing { on: ui.clamp01(here), press, lift: p })
+                    if !told {
+                        if colored { v.follow_last(at, [ui.Stop { at: 0.0, fill: .Some(unlit) }, ui.Stop { at: 1.0, fill: .Some(lit) }]) }
+                        // Under a finger it stretches toward the other side.
+                        v.follow_last(e.pressing(mut v, id, held), [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, wider: 5.0 }], if on { 1.0 } else { 0.0 })
                     }
-                    piece(mut v, e, "thumb", ui.Box { w: .Fixed(kw), h: .Fixed(kh) }, e.theme.parts.toggle_knob, .ToggleKnob, thumb, Doing { on: ui.clamp01(at.x), press, lift: p })
                 }
             }
         }
@@ -87,7 +107,7 @@ priv fn inside(r: f32, gap: f32) -> f32 { if r >= CAPSULE { r } else { ui.nonneg
 
 /// The moving part of a control. Held, it turns to clear glass: `p` goes from 0 to 1. It shows what is under it at the size
 /// `zoom`.
-priv fn Env.knob(e: Env, p: f32, r: f32, zoom: f32) -> ui.Style {
+fn Env.knob(e: Env, p: f32, r: f32, zoom: f32) -> ui.Style {
     let solid = e.of(e.theme.colors.knob)
     if p > 0.01 {
         let glass = e.pane(.Lens, r, 0.0)
@@ -96,98 +116,6 @@ priv fn Env.knob(e: Env, p: f32, r: f32, zoom: f32) -> ui.Style {
         return ui.Style { bg: .Some(solid.with_alpha(a)), ..glass }
     }
     e.outlined(ui.Style { bg: .Some(solid) }, r)
-}
-
-/// As wide as the space around it. `words` is what VoiceOver says. The thumb stays under the finger, or catches up with
-/// one that came down beside it, and the bar gives a little past its ends.
-pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, range: Range, send: |f32| -> Msg) {
-    let e = around.tuned(.Slider)
-    let at = range.share(value)
-    let row = e
-    cell(mut v, row, key, 0.0, 10.5) { mut v =>
-        let s = e.theme.size
-        let dim = faded(mut v, e)
-        v.stack("slider", ui.Box { h: .Fixed(s.slider_h), style: dim }) { mut v =>
-            let wide = v.room(ui.Size { w: v.width() - 64.0, h: s.slider_h }).w
-            let span = std.num.max<f32>(wide - s.thumb_w, 1.0)
-            let (pos, stretch, held, next) = if e.is_disabled() { (at, 0.0f32, false, Option<f32>.None) } else { slider_pan(mut v, e, at, value, range, span) }
-            if next is .Some(x) { v.answer(send(x)) }
-            let p = if e.is_disabled() { 0.0 } else { e.lens(mut v, v.scope_id().child("action"), held) }
-            if e.is_disabled() {
-                v.text_box("action", words, .Fill, .Fill, v.style(ui.Style { font: silent() }))
-                v.describe(ui.DISABLED, "${(at * 100.0 + 0.5).to_u64()}%")
-            } else {
-                v.button_box("action", words, .Fill, .Fill, v.style(unseen()), send(range.stepped(value, 1)))
-                v.describe(0u8, "${(at * 100.0 + 0.5).to_u64()}%")
-                v.adjusts(send(range.stepped(value, -1)), send(range.stepped(value, 1)))
-            }
-            v.row("rail", ui.Box { w: .Fixed(wide + std.f32.abs(stretch)), h: .Fill, align: .Center }) { mut v =>
-                v.shift(std.num.min<f32>(stretch, 0.0), 0.0)
-                bar(mut v, e, "bar", pos, s.slider_track - std.f32.abs(stretch) * 0.1, e.theme.parts.slider_track, .SliderTrack, e.theme.parts.slider_fill, .SliderFill)
-            }
-            v.decorative()
-            let action = v.scope_id().child("action")
-            let grown = s.knob_swell_w * p
-            v.col("knob", ui.Box { w: .Fixed(s.thumb_w + grown), h: .Fill, justify: .Center }) { mut v =>
-                v.shift(pos * span + stretch - grown * 0.5, 0.0)
-                let under = e.theme.shadows.thumb
-                let hovered = e.hovered(mut v, action)
-                let base = ui.Style { shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, transition: .Snap, ..e.knob(p, e.theme.shape.thumb, 1.0) }
-                if !(p > 0.01) && e.theme.colors.thumb is .Some(own) { base.bg = .Some(e.of(own)) }
-                if hovered { base.bg = .Some(e.under_mouse(base.bg ?? ui.Color.clear(), true)) }
-                let h = s.thumb_h + s.knob_swell_h * p
-                piece(mut v, e, "thumb", ui.Box { h: .Fixed(h) }, e.theme.parts.slider_thumb, .SliderThumb, base, Doing { on: pos, lift: p, hovered })
-            }
-            v.decorative()
-        }
-    }
-}
-
-/// Follows a finger on the slider. Returns where the thumb is from 0 to 1, how many points the end it is at gives,
-/// whether a finger has it, and the new value to send.
-priv fn slider_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: f32, value: f32, range: Range, span: f32) -> (f32, f32, bool, Option<f32>) {
-    let pos = v.slide("at", at)
-    let finger = v.slide("finger", 0.0)
-    let grip = v.slide("grip", 0.0)
-    let past = v.slide("past", 0.0)
-    let stepped = range.step > 0.0
-    let Option.Some(ev) = v.pan(.Sideways) else {
-        if finger.held && !stepped { return (ui.clamp01(finger.x + grip.x), past.x, true, .None) }
-        v.slide_to(pos, at, if finger.held { e.theme.motion.follow } else { e.theme.motion.settle })
-        return (ui.clamp01(pos.x), past.x, finger.held, .None)
-    }
-    let thumb = e.theme.size.thumb_w
-    let raw = (ev.x - ev.rect.x - thumb * 0.5) / span
-    let off = grip.to
-    let shown = if finger.held && !stepped { finger.x + grip.x } else { pos.x }
-    if ev.kind is .Start {
-        off = pos.x - raw
-        // Beside the thumb: it comes to the finger.
-        let far = std.f32.abs(off) * span > thumb * 0.6
-        v.slide_set(grip, off)
-        if far { off = 0.0; v.slide_to(grip, 0.0, e.theme.motion.follow) }
-        shown = pos.x
-    }
-    let aim = raw + off
-    let over = (aim - ui.clamp01(aim)) * span
-    let give = 16.0 * (1.0 - 1.0 / (std.f32.abs(over) / 60.0 + 1.0))
-    v.slide_hold(past, if over < 0.0 { 0.0 - give } else { give }, 0.0)
-    let next = range.at(aim)
-    let done = ev.kind is .End | .Cancel
-    if next != value {
-        let to = range.share(next)
-        if !(to > 0.0) || !(to < 1.0) { v.feel(.Knock) } else if stepped && range.step / std.num.max<f32>(range.max - range.min, 0.0001) > 0.015 { v.feel(.Tick) }
-    }
-    if done {
-        v.slide_set(finger, 0.0)
-        if !stepped { v.slide_hold(pos, ui.clamp01(shown), 0.0) }
-        v.slide_to(pos, range.share(next), e.theme.motion.follow)
-        v.slide_to(past, 0.0, e.theme.motion.slide)
-    } else {
-        v.slide_hold(finger, raw, ev.vx / span)
-        if stepped { v.slide_to(pos, range.share(next), e.theme.motion.follow) }
-    }
-    (ui.clamp01(shown), past.x, !done, if next == value || ev.kind is .Cancel { .None } else { .Some(next) })
 }
 
 /// A track `wide` points long and `h` high, filled from the left to `at`.
@@ -358,7 +286,7 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
             let w = ui.nonneg_f32(wide) / choices.len().to_f32()
             let pressed = false
             for i in 0..choices.len() { if e.held == v.scope_id().child("choices").index(i).child("choice") { pressed = true } }
-            let p = plate(mut v, e, choices.len(), chosen, pressed)
+            let p = plate(mut v, e, choices.len(), chosen, pressed, false)
             if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
             let r = inside(e.theme.shape.control, 2.0)
             let under = e.theme.shadows.plate
@@ -456,7 +384,7 @@ pub fn color_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str,
 
 /// One line of text. `send` gets the whole new text on every change.
 pub fn text_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg) {
-    one_line(mut v, around, key, hint, "", value, .Text, 0.0, 0.0, ui.FACE_REGULAR) { move x => send(move x) }
+    field(mut v, around, key, FieldOptions { hint: hint.clone() }, value) { move x => send(move x) }
 }
 
 /// What a `field` shows and asks for. Everything left out is as `text_field` has it.
@@ -470,65 +398,100 @@ pub struct FieldOptions {
     pub height: f32 = 0.0
     pub size: f32 = 0.0
     pub weight: u8 = ui.FACE_REGULAR
+    // Around a field that stands alone:
+    /// Over the box.
+    pub label: str = ""
+    /// Under the box, and what is wrong with what is written, which takes its place and turns the box red.
+    pub note: str = ""
+    pub wrong: str = ""
+    /// In the box: an SF Symbol before the words, and what they count after them, such as "kg".
+    pub symbol: str = ""
+    pub unit: str = ""
 }
 
-/// `text_field` with a name of its own, a keyboard, or another height and size.
+/// `text_field` with a name of its own, a keyboard, words around it, or another height and size.
 ///
 /// ```blood
-/// sui.field(mut v, e, "protein", sui.FieldOptions { hint: "0", name: "Protein, grams", keyboard: .Decimal }, s.protein) { move x => .Protein(move x) }
+/// sui.field(mut v, e, "weight", sui.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
 /// ```
 pub fn field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg) {
-    one_line(mut v, around, key, o.hint, o.name, value, o.keyboard, o.height, o.size, o.weight) { move x => send(move x) }
-}
-
-priv fn one_line<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, name: str, value: str, keyboard: ui.Keyboard, height: f32, size: f32, weight: u8, send: |move str| -> Msg) {
     let e = around.tuned(.Field)
-    let points = if size > 0.0 { size } else { e.theme.text.body }
-    let font = e.type_at(e.pt(points), weight, .Left)
+    let points = if o.size > 0.0 { o.size } else { e.theme.text.body }
+    let font = e.type_at(e.pt(points), o.weight, .Left)
     let text_h = e.pt(points) * e.theme.text.scale
     let (rows, _) = row_place(v)
-    let ink: Ink = if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary }
-    let color = Option.Some(e.color(ink))
+    let color = Option.Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary }))
     let caret_ink = Option.Some(e.color(.Tint))
+    let name = if o.name == "" { o.label.clone() } else { o.name.clone() }
     if rows {
-        let tall = if height > 0.0 { e.pt(height) } else { e.row_h() - e.theme.shape.line }
+        let tall = if o.height > 0.0 { e.pt(o.height) } else { e.row_h() - e.theme.shape.line }
         let st = v.style(ui.Style { font, color, caret_ink, bg: .Some(ui.Color.clear()), pad: centered(e.theme.space.inset, tall, text_h) })
         // The field fills its row, so a tap anywhere in the row starts typing.
         let (_, lined) = row_place(v)
         let place = v.style(moving(true))
         v.col(key, ui.Box { style: place }) { mut v =>
             if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.inset }) }
-            if e.is_disabled() { resting(mut v, "field", hint, value, tall, st) }
-            else { v.field("field", hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard }) { move x => send(move x) }; v.name_field(name) }
+            if e.is_disabled() { resting(mut v, "field", o.hint, value, tall, st) }
+            else { v.field("field", o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name) }
         }
-    } else {
-        let r = e.theme.shape.inner
-        let edge = std.num.max<f32>(e.theme.shape.outline, 0.5)
-        let tall = e.pt(if height > 0.0 { height } else { e.theme.size.field_h })
-        let line = if edge > 0.5 { e.of(e.theme.colors.outline) } else { e.color(.Tertiary) }
-        // In some looks the field being typed in has a line of its own.
-        let (focus, hair) = (e.theme.colors.field_focus, e.theme.colors.field_edge)
-        let at = !e.is_disabled() && e.focused == v.scope_id().child(key)
-        let (width, ring): (f32, ui.Color) = if at { (2.0, e.of(focus ?? ring_of(e.theme.colors))) } else if hair is .Some(tone) { (1.0, e.of(tone)) } else { (edge, line) }
-        let base = ui.Style {
-            font, color, caret_ink, bg: .Some(e.of(e.theme.colors.field)), radius: r, corners: e.corners(r), border_w: width
-            border: .Some(ring), pad: centered(e.theme.size.field_pad, tall, text_h)
+        return
+    }
+    if o.label == "" && o.note == "" && o.wrong == "" { boxed_field(mut v, e, key, o, name, value, font, text_h) { move x => send(move x) }; return }
+    v.col("${key}.around", ui.Box { gap: 6.0 }) { mut v =>
+        if o.label != "" {
+            v.text_box("label", o.label, .Fill, .Hug, v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.footnote), ui.FACE_MEDIUM, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.xy(2.0, 0.0) }))
+            v.decorative()
         }
-        let painter = e.theme.parts.field
-        let look = ui.Style { opacity: e.faint(), ..base }
-        if painter == 0u32 {
-            let st = v.style(look)
-            if e.is_disabled() { resting(mut v, key, hint, value, tall, st) }
-            else { v.field(key, hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard }) { move x => send(move x) }; v.name_field(name) }
-            return
-        }
-        v.stack("${key}.painted", ui.Box { h: .Fixed(tall) }) { mut v =>
-            backing(mut v, look, e.told(painter, .Field, base, Doing {}))
-            let st = v.style(bare(look))
-            if e.is_disabled() { resting(mut v, key, hint, value, tall, st) }
-            else { v.field(key, hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard }) { move x => send(move x) }; v.name_field(name) }
+        boxed_field(mut v, e, key, o, name, value, font, text_h) { move x => send(move x) }
+        if o.wrong != "" || o.note != "" {
+            v.text_box("note", if o.wrong != "" { o.wrong } else { o.note }, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(if o.wrong != "" { .Red } else { .Secondary })), pad: ui.Insets.xy(2.0, 0.0) }))
         }
     }
+}
+
+/// The field itself in its box, with its symbol and unit.
+priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, name: str, value: str, font: ui.Font, text_h: f32, send: |move str| -> Msg) {
+    let tall = e.pt(if o.height > 0.0 { o.height } else { e.theme.size.field_h })
+    let side = e.theme.size.field_pad
+    let mark = e.pt(20.0)
+    let unit = v.style(ui.Style { font, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+    let before = if o.symbol == "" { side } else { side + mark + 8.0 }
+    let after = if o.unit == "" { side } else { side + 8.0 + v.measure_text(o.unit, font) }
+    let painter = e.theme.parts.field
+    let plain = painter == 0u32 && o.symbol == "" && o.unit == ""
+    let around = "${key}.box"
+    let id = if plain { v.scope_id().child(key) } else { v.scope_id().child(around).child(key) }
+    let base = ui.Style {
+        font, color: .Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary })), caret_ink: .Some(e.color(.Tint))
+        pad: ui.Insets { left: before, right: after, ..centered(side, tall, text_h) }, opacity: e.faint(), ..e.field_box(e.focused == id, o.wrong != "")
+    }
+    let st = v.style(if painter == 0u32 { base } else { bare(base) })
+    if plain {
+        if e.is_disabled() { resting(mut v, key, o.hint, value, tall, st) }
+        else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name) }
+        return
+    }
+    v.stack(around, ui.Box { h: .Fixed(tall) }) { mut v =>
+        if painter != 0u32 { backing(mut v, base, e.told(painter, .Field, base, Doing {})) }
+        if e.is_disabled() { resting(mut v, key, o.hint, value, tall, st) }
+        else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name) }
+        v.row("beside", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            v.decorative()
+            if o.symbol != "" { v.system_symbol("symbol", o.symbol, mark, mark * 0.86, ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) }) }
+            spacer(mut v)
+            if o.unit != "" { v.text("unit", o.unit, unit) }
+        }
+    }
+}
+
+/// The box of a field that stands alone: a soft fill, and in it a line that comes with the keyboard.
+fn Env.field_box(e: Env, typed_in: bool, wrong: bool) -> ui.Style {
+    let c = e.theme.colors
+    let r = e.theme.shape.inner
+    let at = typed_in && !e.is_disabled()
+    let hair = e.picked(c.field_edge, if e.theme.shape.outline > 0.5 { e.of(c.outline) } else { e.color(.Tertiary) })
+    let ring = if wrong { e.color(.Red) } else if at { e.of(c.field_focus ?? ring_of(c)) } else { hair }
+    ui.Style { bg: .Some(e.of(if at { c.background } else { c.field })), corners: e.corners(r), radius: r, border_w: if at || wrong { 2.0 } else { 1.0 }, border: .Some(ring) }
 }
 
 /// SwiftUI's `TextEditor`: many lines, `lines` of them before it scrolls. `send` gets the whole new text.
@@ -635,7 +598,8 @@ pub struct FieldButton<Msg> { pub symbol: str, pub words: str, pub msg: Msg }
 pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg, end: Option<FieldButton<Msg>> = .None) {
     let e = around.tuned(.Search)
     let h = e.pt(e.theme.size.search_h)
-    let base = e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.field)), pad: ui.Insets.zero() }, e.theme.shape.control)
+    let id = v.scope_id().child(key).child("type").child("field")
+    let base = ui.Style { pad: ui.Insets.zero(), ..e.field_box(e.focused == id, false) }
     let painter = e.theme.parts.field
     // The symbol starts where a field's words do, and the words after it.
     let (side, glass) = (e.theme.size.field_pad, e.pt(18.0))
@@ -645,8 +609,8 @@ pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, 
     let back = v.style(ui.Style { opacity: e.faint(), ..base })
     v.stack(key, ui.Box { h: .Fixed(h), style: back }) { mut v =>
         v.painted(e.told(painter, .Field, base, Doing {}))
-        let ink: Ink = if value.len() == 0 { .Secondary } else { .Primary }
-        let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: side + glass + 6.0, right: 8.0, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
+        let ink: Ink = if value.len() == 0 { .Tertiary } else { .Primary }
+        let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: side + glass + 8.0, right: 8.0, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
         // The field stops short of the clear button, so that VoiceOver can find both.
         v.row("type", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: held + (if value.len() > 0 { slot } else { 0.0 }), bottom: 0.0 } }) { mut v =>
             if e.is_disabled() { resting(mut v, "field", hint, value, h, st) }
@@ -688,27 +652,21 @@ pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
             let at = v.spring("at", ui.clamp01(value), e.theme.motion.reflow)
             let s = e.theme.size
             if e.theme.forms.progress is .Dots { dot_field(mut v, e, "dots", ui.clamp01(at), s.progress_h) }
-            else { bar(mut v, e, "bar", at, s.progress_h, e.theme.parts.progress_track, .ProgressTrack, e.theme.parts.progress_fill, .ProgressFill) }
+            else if e.theme.parts.progress_track == 0u32 && e.theme.parts.progress_fill == 0u32 {
+                let wide = v.room(ui.Size { w: v.width() - 64.0, h: s.progress_h }).w
+                let (ink, off, line) = (e.accent(), e.of(e.theme.colors.tick), e.theme.pulse)
+                let high = std.num.max<f32>(line.crest, s.progress_h)
+                v.canvas_static("pulse", ui.Size { w: wide, h: high }) { mut g => line.draw(mut g, line.width * 0.5, wide - line.width, high, ui.clamp01(at), 0, ink, off, ink) }
+            } else { bar(mut v, e, "bar", at, s.progress_h, e.theme.parts.progress_track, .ProgressTrack, e.theme.parts.progress_fill, .ProgressFill) }
             v.describe(0u8, "${(ui.clamp01(value) * 100.0 + 0.5).to_u64()}%")
         }
     }
 }
 
-/// `ProgressView()`: most of a ring, turning, for a wait of unknown length.
+/// `ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length.
 pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str) {
     let e = around.tuned(.Activity)
-    spinner(mut v, key, e.color(.Tint), e.theme.size.activity)
-}
-
-/// Every part of it is turned by the graphics chip, so it costs no frames of its own.
-priv fn spinner<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, side: f32) {
-    let k = side / 20.0
-    let turning: ui.canvas.Drift = .Spin { rad_per_s: ui.motion.TAU }
-    v.canvas(key, ui.Size { w: side, h: side }) { mut g, _t =>
-        let mid = ui.canvas.Pt.new(10.0 * k, 10.0 * k)
-        g.arc(mid, 8.0 * k, 0.0, ui.motion.TAU * 0.7, ui.canvas.StrokeStyle { width: 2.4 * k, ink: c, caps: ui.CAP_ROUND, drift: turning })
-    }
-    v.decorative()
+    waiting(mut v, key, e.color(.Tint), e.theme.size.activity)
 }
 
 /// `Gauge` with `.accessoryCircular`: an open ring with the value inside, from 0 to 1.

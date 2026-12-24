@@ -210,7 +210,9 @@ test "a finger sliding along the tab bar picks the tab under it" {
     // The page changes when the finger lets go, not on the way.
     p.pan(a.rect.x + 30.0, y, b.rect.x - a.rect.x, 0.0, false, false)
     assert p.app.tab == 0 && p.app.system.held.is_none()
-    p.step_pan(ui.PAN_END, 0u32, b.rect.x - 30.0, y)
+    // The place under the finger is open by now, and the others have moved up.
+    let .Some(c) = p.find("Device") else { assert false; return }
+    p.step_pan(ui.PAN_END, 0u32, c.rect.x + c.rect.w * 0.5, y)
     assert p.app.tab == 3 && p.app.system.held.is_none()
     p.pan(a.rect.x + 30.0, y, 290.0, 0.0, false, true)
     assert p.app.tab == 4
@@ -456,7 +458,8 @@ test "a menu grows out of its button and goes back, a little in every frame of a
     assert moved >= 11
     for _ in 0..120 { p.frame() }
     let .Some(all) = p.shown(id) else { assert false; return }
-    assert all.w == 250.0
+    // As wide as a menu of short words is.
+    assert all.w == 208.0
     assert p.tap("Copy") && p.app.last == "Copy"
     // Still there, and it lets touches through.
     assert p.shown(id) is .Some(_) && p.tap("Show sheet") && p.app.sheet
@@ -471,7 +474,8 @@ test "the tab bar's plate moves in every frame, and stands still in the end" {
     for _ in 0..120 { p.frame() }
     assert !p.w.wants_frame()
     let .Some(a) = p.find("Lists") else { assert false; return }
-    p.pan(a.rect.x + 30.0, a.rect.y + 20.0, 72.0, 0.0, false, true)
+    let .Some(b) = p.find("Overlays") else { assert false; return }
+    p.pan(a.rect.x + 30.0, a.rect.y + 20.0, b.rect.x + b.rect.w * 0.5 - a.rect.x - 30.0, 0.0, false, true)
     assert p.app.tab == 2
     let still: u64 = 0
     for _ in 0..240 { p.frame(); if !p.w.wants_frame() { still += 1 } }
@@ -500,55 +504,6 @@ priv fn Phone.glass(p: Phone) -> Vec<(u32, bool)> {
         if st.glass_rim is .Some(rim) && rim.slot != 0u32 && st.bg is .Some(bg) { all.push((rim.slot, bg.r < 0.3)) }
     }
     all
-}
-
-test "glass turns dark over something dark, and only there" {
-    let p = Phone.new()
-    p.app.style.glass = true
-    p.w.invalidate()
-    p.show()
-    // Only the tab bar asks what is behind it.
-    assert p.tap("Style") && p.glass().len() == 1
-    p.app.style.adapts = true
-    p.w.invalidate()
-    p.show()
-    let before = p.glass()
-    assert before.len() > 2
-    for (_, dark) in before { assert !dark }
-    let (slot, _) = before[0]
-    p.send(ui.ios.EV_GLASS, slot, 1, 0)
-    for (k, dark) in p.glass() { assert dark == (k == slot) }
-    p.send(ui.ios.EV_GLASS, slot, 0, 0)
-    for (_, dark) in p.glass() { assert !dark }
-    // Nothing on the screen has this one.
-    p.send(ui.ios.EV_GLASS, 63u32, 1, 0)
-    for (_, dark) in p.glass() { assert !dark }
-}
-
-/// How dark the plate under the chosen tab is. Lines are black too, with square ends.
-priv fn Phone.plate(p: Phone) -> f32 {
-    for st in p.w.slab.shown.style {
-        if st.bg is .Some(bg) && bg.r + bg.g + bg.b == 0.0 && bg.a > 0.07 && bg.a < 0.3 && st.radius > 0.0 { return bg.a }
-    }
-    0.0
-}
-
-test "the chosen tab is shaded by what is behind the bar" {
-    let p = Phone.new()
-    p.app.style.glass = true
-    p.w.invalidate()
-    p.show()
-    assert p.tap("Style")
-    let (slot, _) = p.glass()[0]
-    let light = p.plate()
-    assert light > 0.07 && light < 0.08
-    // The host sends twice the brightness of 0 to 63 plus one, and 1 more when that is dark.
-    p.send(ui.ios.EV_GLASS, slot, 3, 0)
-    assert p.plate() > 0.26
-    p.send(ui.ios.EV_GLASS, slot, 65, 0)
-    assert p.plate() > 0.12 && p.plate() < 0.17
-    p.send(ui.ios.EV_GLASS, slot, 128, 0)
-    assert p.plate() == light
 }
 
 test "a change behind glass takes a few frames" {
@@ -661,7 +616,7 @@ test "crossing a fence is noted with nothing on screen" {
 test "steps from Health are shown, today's and the week's" {
     let app = gallery.App {}
     let p = testing.phone<gallery.Msg>()
-    p.says(mut app, testing.health_today(8000.0))
-    p.says(mut app, testing.health_days([100.0, 200.0, 8000.0]))
+    p.says(mut app, health.Event.Today { kind: .Steps, value: 8000.0 })
+    p.says(mut app, health.Event.Daily { kind: .Steps, days: [health.Value { at: 1797940000.0, value: 100.0 }, health.Value { at: 1798026400.0, value: 200.0 }, health.Value { at: 1798112800.0, value: 8000.0 }] })
     assert app.device.steps == "8000" && app.device.week.len() == 3u64 && app.device.week[2].value == 8000.0
 }

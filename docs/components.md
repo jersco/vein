@@ -5,13 +5,13 @@ library. To see them, run the Gallery.
 
 | For | `sui` |
 |---|---|
-| Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` (a title that shrinks, pull to refresh), `navigation_link`, `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
+| Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` and `screen` ([a page's header](#headers-tabs-and-the-button-between-them)), `navigation_link`, `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
 | Groups | `section`, `form`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
 | Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
-| Buttons | `button`, `button_row`, `icon_button`, `chip` |
+| Buttons | `button`, `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
 | Dates and times | `date_picker`, `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
-| Typing | `text_field`, `text_editor`, `growing_field`, `secure_field`, `search_field` |
+| Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field` |
 | Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `toast` |
 | Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row` |
 | Showing | `text`, `span`, `label`, `labeled_content`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `content_unavailable`, `linked_text` (a sentence with links in it) |
@@ -34,7 +34,7 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
 - Draw sheets, alerts and menus last, in a full-screen `stack`. A menu opens over `s.system.pressed`,
   the control just tapped, so save that when you open it. `menu_beside` leaves the control in sight, for a `context_menu`.
-  `button_menu` grows from the button the way there is more room, as an iOS `Menu` does.
+  A menu opens under its button, or above it where there is more room, and is as wide as its longest line.
   `Action { divider: true, ... }` draws a line above a choice, and `header: "Exercises"` titles the part it starts.
 - A `SheetBar` can put a sheet aside with a symbol (`cancel_symbol: "chevron.down"`), and have a filled confirm
   (`prominent: true`) that is faint and dead until it can be used (`disabled: true`).
@@ -67,6 +67,62 @@ sui.headed_sheet(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", can
 - Your own function that takes a `body` closure needs `@inline` above it, or Blood will not compile the call.
 
 A closure that keeps what it is given says so: `sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(x) }`.
+
+## Headers, tabs and the button between them
+
+A page's header is a title and whatever you put at its two ends. The large title scrolls with the page, and as it goes
+under the bar the small one comes up in it.
+
+```blood
+sui.screen_with(mut v, e, "today", sui.Bar { title: "Today", subtitle: "Friday" },
+    { mut v, move e => sui.icon_button(mut v, e, "me", "Profile", "person", .Profile) }, { mut v, move e =>
+        sui.bar_chip(mut v, e, "streak", "6 days in a row", .Streak) { mut v, move e =>
+            sui.image(mut v, e, "flame", "flame", 18.0, .Orange)
+            sui.span(mut v, e, "days", "6", .Headline, .Primary)
+        }
+        sui.bar_group(mut v, e, "tools", 2) { mut v, move e =>
+            sui.bar_item(mut v, e, "calendar", "Calendar", "calendar", .Calendar)
+            sui.bar_item(mut v, e, "more", "More", "ellipsis", .Menu(true))
+        }
+    }) { mut v => ... }
+```
+
+| In the bar | |
+|---|---|
+| `icon_button` | One button |
+| `bar_group` and `bar_item` | Several in one, for things that belong together |
+| `bar_chip` | A button around anything you draw |
+| `button`, small | A word, such as "Edit" |
+
+- `screen` is a page with only a title, `screen_with` has parts of your own, and `navigation` and `navigation_with` add
+  what `Bar` does by itself: `back`, `action`, and `refresh` for a page that is pulled down.
+- `large: false` keeps the title small, and `scrolls: false` gives the body the room under the bar, for a map or a chat.
+
+`tab_view` floats the tabs over the page. The chosen one opens to show its name; where all the names fit, all show. A
+finger can also slide along the bar. `tab_view_with` takes parts of your own beside it, such as the one thing the app is
+for:
+
+```blood
+let tabs = [sui.Tab { words: "Today", symbol: "sun.max" }, sui.Tab { words: "Beds", symbol: "leaf", badge: "2" }]
+sui.tab_view_with(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }, { _v, move _e => () },
+    { mut v, move e => sui.action_button(mut v, e, "add", "Add", "plus", .Menu(!s.menu), false, s.menu) }) { mut v =>
+    s.page(mut v, e.above_tabs())
+}
+```
+
+The last word of `action_button` says whether what it opens is open: the plus is a cross meanwhile. Without tabs,
+`floating_button` puts the same button in the corner.
+
+## Fields
+
+A field in a `section` is a row of it. One that stands alone has a box, a ring while it is written in, and what
+`FieldOptions` puts around it:
+
+```blood
+sui.field(mut v, e, "weight", sui.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
+```
+
+`symbol` stands before the words, `note` under the box, and `wrong` takes the note's place and turns the box red.
 
 ## Settings windows
 
@@ -170,8 +226,6 @@ sui.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
 - **Colors of your own** go wherever an `Ink` does. Name them, and let each theme say how they look:
   `const PROTEIN: sui.Ink = .Own(0)` and `sui.Colors { own: [sui.tone(0xe0245eu32, 0xff5c8au32); 8] }`. `.Of(tone)` is
   one that no theme changes.
-- **A bar of your own**: `sui.Bar { title: "Today", subtitle: "Friday" }`, and `sui.navigation_with` for views on the
-  left and right.
 - **More from a control**: `sui.field` (a name apart from the hint, a keyboard, another height and size),
   `sui.stepper_with` (steps of 5), `sui.sparkline_with` (curve, shade, fade, dot with a ring, a dashed goal line and its `goal_words`, `goal_clear` to put them where the line is not, a scale of your own), `sui.sparkline_at` (values placed by day), `sui.line_chart_at` (the same with a scale, dots and dates under it) and `sui.series_chart`. A chart’s `goal`
   is a dashed line across it, taken into its scale.
@@ -290,6 +344,41 @@ VoiceOver and the arrow keys take up and down, as a slider's is.
 `v.room(ui.Size { w: v.width(), h: 0.0 })`: the size of the container you are in, or the guess you give it until that was
 laid out once.
 `pkg/ui/gesture.blood` explains the rest, and `pkg/sui/swipe.blood` is built with it.
+
+### Without drawing the screen again
+
+`slide` and `spring` hand `draw` a number, so `draw` runs in every frame while it moves. To move, grow, fade or recolor
+a box, give `draw` only the target: `v.live` is the number, and `v.follow` says how the box looks at two or three of its
+values. The screen is then only painted until the number has arrived, and touches and VoiceOver go along.
+
+```blood
+let up = v.live("up", if s.open { 1.0 } else { 0.0 }, ui.motion.SETTLE, 0.0)
+v.col("panel", ui.Box {}) { mut v =>
+    v.follow(up, [ui.Stop { at: 0.0, y: 300.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+    body(mut v)
+}
+```
+
+`follow_last` binds a button, canvas or text. A new target on the way keeps the speed, and with Reduce Motion the box is
+there at once. `draw` does not run while the number moves, so never place or paint anything by `up.x`, and keep
+declaring what should be seen on its way out, and ask `v.draw_when_there(up)` to hear once that it has arrived, so
+that what is shut can be left out. Neighbours stay where they are: for a size that moves them, use `spring`.
+
+A finger can take such a number with `v.drag`. It moves with the finger, gives like a rubber band past the first and
+last rest, and flies to a rest with the finger's speed. `draw` runs only to hear that it began, came nearer to another
+rest (a moment for `v.feel`) or was let go:
+
+```blood
+let at = v.live("at", if s.open { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+v.col("panel", ui.Box {}) { mut v =>
+    v.follow(at, [ui.Stop { at: 0.0, y: 300.0 }, ui.Stop { at: 1.0 }])
+    // 300 points up make 1.0.
+    if v.drag(at, .Vertical, -300.0, [0.0, 1.0], ui.motion.SETTLE) is .Some(.LetGo { rest }) && rest == 0.0 { v.answer(.Close) }
+    body(mut v)
+}
+```
+
+What `draw` says stays the target: a rest your app does not agree with is left again.
 
 ## Drawing and scripted movement
 

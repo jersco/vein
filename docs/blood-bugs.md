@@ -24,3 +24,12 @@ It compiles without the function field, without the loop, or when the callback k
 So nothing an app passes around holds a function: not `sui.Env`, `ui.View` or `System`. A theme names painters by number
 (`sui.Parts`) and keeps what differs for a kind as data (`Theme.only`). `gallery/style_tests.blood` has a test that uses
 an `Env` after such a loop.
+
+## A body passed on by a function that is not `@inline`
+
+`[access] unsupported construct: malformed`, only when a test or a build is compiled and not in `vein check`. It names the
+function that draws the page, not the one at fault: a function without `@inline` that takes a `body` and calls it in two
+places, one of them inside another `body`. A `section` in what it is given is enough.
+
+Call `body` in one place. Where two kinds of box can be around it, open the box in a function of its own that returns the
+`ui.Group`, call `body`, and close it with `v.end` (`open_page` in `pkg/sui/containers/header.blood`).

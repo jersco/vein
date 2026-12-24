@@ -11,16 +11,29 @@ import android.view.WindowManager
 import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.util.concurrent.Executors
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.resume
+import kotlin.coroutines.startCoroutine
+import kotlin.coroutines.suspendCoroutine
+
+/** The name it had before. */
+typealias Module = Plugin
 
 /**
- * A native module. Extend it, name it after its package (`health` -> `HealthModule`) and list what it does in `setup`.
- * Everything runs on the main thread, apart from what is inside `work`.
+ * A plugin's native code. Extend it, name it after its package (`torch` -> `TorchPlugin`) and implement the
+ * `TorchCalls` that `vein` writes from the plugin's `enum Call`: one function for each call. Everything runs on the
+ * main thread, apart from what is inside `work` and `aside`.
  *
- *     class ClipboardModule : Module() {
- *         override fun setup() { on("copy") { call -> copy(call.args.text()) } }
+ *     class TorchPlugin : Plugin(), TorchCalls {
+ *         override suspend fun set(on: Boolean, level: Double): TorchEvent {
+ *             camera.setTorchMode(id, on)
+ *             return TorchEvent.Changed(on)
+ *         }
  *     }
  */
-abstract class Module {
+abstract class Plugin {
     internal lateinit var native: Native
     lateinit var name: String internal set
     internal val functions = HashMap<String, (Call) -> Unit>()
@@ -34,6 +47,10 @@ abstract class Module {
     open fun setup() {}
     /** Makes the Android view `module.kind` that `native.view` asks for. */
     open fun view(kind: String): NativeView? = null
+    private val viewMakers = HashMap<String, () -> Pair<NativeView, (Reads) -> Unit>>()
+    /** The same for a view a plugin declares, which `vein` connects: the view, and what reads its arguments. */
+    fun views(kind: String, make: () -> Pair<NativeView, (Reads) -> Unit>) { viewMakers[kind] = make }
+    internal fun make(kind: String): Pair<NativeView, (Reads) -> Unit>? = viewMakers[kind]?.invoke() ?: view(kind)?.let { view -> view to { r: Reads -> view.update(r) } }
     /** Makes the moving picture that `View.picture` shows for `live:module`. */
     open fun live(): LivePicture? = null
     /** The app came to the front, or left it. */
@@ -41,12 +58,24 @@ abstract class Module {
     /** Android started the app again for something the module made, such as a notification. */
     open fun intent(intent: Intent) {}
 
+    internal var declared: (suspend (Call) -> Unit)? = null
+    /** Answers every call the plugin declares. `vein` writes it. */
+    fun calls(answer: suspend (Call) -> Unit) { declared = answer }
     /** Answers `module.name`. Answer with `call.reply` or `call.fail`, from any thread, or throw. */
     fun on(name: String, body: (Call) -> Unit) { functions[name] = body }
     /** Runs something slow beside the app. What it throws is the answer. */
     fun work(call: Call, body: () -> Unit) { native.workers.execute { try { body() } catch (e: Throwable) { call.fail(e) } } }
     /** Tells the app about something it did not ask for. */
+    fun emit(event: PluginEvent) = event.failure.let { native.deliver(0, event.plugin, event.name, it) { event.write(this) } }
     fun emit(event: String, fill: Writes.() -> Unit = {}) = native.deliver(0, name, event, null, fill)
+    /** The same for what may come while the app is not on screen. `event` gets the job's number. */
+    fun wake(within: Long = 25_000, done: (Boolean) -> Unit = {}, event: (Int) -> PluginEvent) = native.wake(within, done, event)
+    /** The same for a call that goes on. */
+    fun work(answers: Answers<*>, body: () -> Unit) { native.workers.execute { try { body() } catch (e: Throwable) { answers.fail(e) } } }
+    /** Runs something slow beside the app and waits for it. */
+    suspend fun <T> aside(body: () -> T): T = suspendCoroutine { c -> native.workers.execute { c.resumeWith(runCatching(body)) } }
+    /** Asks for the permissions that are missing, and waits. True when the app has them all. */
+    suspend fun allow(vararg names: String): Boolean = suspendCoroutine { c -> ask(*names) { c.resume(it) } }
     /** Asks for permissions that are missing, then says whether the app has them all. */
     fun ask(vararg names: String, then: (Boolean) -> Unit) = native.ask(arrayOf(*names), then)
     fun has(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -64,15 +93,62 @@ abstract class Module {
     fun finish(job: Int) = native.finish(job, true)
 }
 
+/** One thing a plugin can tell the app. `vein` writes the types from the plugin's `enum Event`. */
+interface PluginEvent {
+    val plugin: String
+    val name: String
+    val failure: Failure?
+    fun write(w: Writes)
+}
+
+/** The app's plugins, as `vein` lists them. */
+interface PluginList {
+    fun make(name: String): Plugin?
+    fun bind(p: Plugin)
+}
+
+/** The answers of a call that goes on, until `native.stop` or `end`. */
+class Answers<E : PluginEvent>(private val call: Call) {
+    init { call.stays() }
+    fun send(event: E) = call.reply(event)
+    fun fail(e: Throwable) = call.fail(e)
+    /** Runs once, when the app calls `native.stop` or closes. At once, when it has already. Call it on the main thread. */
+    fun onStop(run: () -> Unit) = call.whenStopped(run)
+    /** No more answers will come. */
+    fun end() { call.onStop = null }
+}
+
+/** Runs a plugin's function on the main thread: at once while it does not wait, and back there after it has. */
+private object OnMain : AbstractCoroutineContextElement(ContinuationInterceptor), ContinuationInterceptor {
+    private val main = Handler(Looper.getMainLooper())
+    override fun <T> interceptContinuation(continuation: Continuation<T>): Continuation<T> = object : Continuation<T> {
+        override val context = continuation.context
+        override fun resumeWith(result: Result<T>) {
+            if (Looper.myLooper() == Looper.getMainLooper()) continuation.resumeWith(result) else main.post { continuation.resumeWith(result) }
+        }
+    }
+}
+
 /** Why something could not be done. The codes are the ones `native.Error` promises: denied, missing, cancelled, unavailable, failed. */
 class Failure(val code: String, words: String) : Exception(words)
 
 /** One call from Blood. */
-class Call internal constructor(private val native: Native, val id: Long, private val module: String, args: ByteArray) {
+class Call internal constructor(private val native: Native, val id: Long, private val module: String, val function: String, args: ByteArray) {
     val args = Reads(args)
     /** Runs when the app calls `native.stop`, or closes. Setting it keeps the call open for more replies. Set it on the main thread. */
     var onStop: (() -> Unit)? = null
         set(f) { field = f; if (f != null) native.running[id] = this else native.running -= id }
+    private var stopped = false
+    private var cleanup: (() -> Unit)? = null
+    /** A call that goes on is open from the start, so that a stop which comes before the plugin has begun is not lost. */
+    internal fun stays() { onStop = { stopped = true; cleanup?.invoke(); cleanup = null } }
+    internal fun whenStopped(run: () -> Unit) { if (stopped) run() else cleanup = run }
+    /** Runs code that may wait. What it throws is the answer. */
+    fun run(body: suspend () -> Unit) = body.startCoroutine(Continuation(OnMain) { it.exceptionOrNull()?.let(::fail) })
+    fun reply(event: PluginEvent) {
+        val failure = event.failure
+        if (failure != null) fail(failure) else reply(event.name) { event.write(this) }
+    }
     fun reply(event: String, fill: Writes.() -> Unit = {}) = native.deliver(id, module, event, null, fill)
     fun fail(code: String, words: String) = native.deliver(id, module, "failed", Failure(code, words)) {}
     fun fail(e: Throwable) = when (e) {
@@ -108,16 +184,17 @@ class Native internal constructor(internal val context: Context) {
     internal var opened: String? = null
     private var closed = false
 
-    /** By name: vein puts the classes of the app's modules in it. */
+    /** By name. `Made` is the list that `vein` writes of the app's plugins. */
     fun module(name: String): Module? {
         modules[name]?.let { return it }
         if (name in missing) return null
-        val kind = try { Class.forName("blood.${name.replaceFirstChar { it.uppercase() }}Module") } catch (_: ClassNotFoundException) { missing += name; return null }
-        val made = kind.getDeclaredConstructor().newInstance() as Module
+        // Every app has `text`.
+        val made = Made.make(name) ?: if (name == "text") TextModule() else { missing += name; return null }
         made.native = this
         made.name = name
         modules[name] = made
         made.setup()
+        Made.bind(made)
         return made
     }
 
@@ -153,13 +230,16 @@ class Native internal constructor(internal val context: Context) {
     private fun run(id: Long, name: String, args: ByteArray) {
         if (name == "picture.load") { if (screen != null) pictures.load(Reads(args)); return }
         if (name == "view.place") { if (screen != null) views.place(Reads(args)); return }
-        val call = Call(this, id, name.substringBefore('.'), args)
+        val call = Call(this, id, name.substringBefore('.'), name.substringAfter('.'), args)
         if (name == "native.stop") { running.remove(call.args.long())?.onStop?.invoke(); return }
         if (name == "native.done") { val job = call.args.int(); finish(job, call.args.flag()); return }
         try {
             val module = module(name.substringBefore('.')) ?: throw Failure("missing", "This app has no module \"${name.substringBefore('.')}\" for Android. It needs a \"kotlin\" file in its module.json.")
-            val f = module.functions[name.substringAfter('.')] ?: throw Failure("missing", "$name does not exist on Android.")
-            f(call)
+            val f = module.functions[call.function]
+            if (f != null) f(call) else {
+                val declared = module.declared ?: throw Failure("missing", "$name does not exist on Android.")
+                call.run { declared(call) }
+            }
         } catch (e: Exception) { call.fail(e) }
     }
 
@@ -177,6 +257,16 @@ class Native internal constructor(internal val context: Context) {
             if (screen == null && !Headless.open(context)) { finish(n, false); return@post }
             main.postDelayed({ finish(n, false) }, within)
             deliver(0, module, event, null, n) { fill(n) }
+        }
+    }
+    internal fun wake(within: Long, done: (Boolean) -> Unit, make: (Int) -> PluginEvent) {
+        main.post {
+            val n = ++job
+            jobs[n] = done
+            if (screen == null && !Headless.open(context)) { finish(n, false); return@post }
+            main.postDelayed({ finish(n, false) }, within)
+            val event = make(n)
+            deliver(0, event.plugin, event.name, event.failure, n) { event.write(this) }
         }
     }
     internal fun hold(): Int { jobs[++job] = {}; return job }

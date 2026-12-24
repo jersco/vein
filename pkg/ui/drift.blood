@@ -1,0 +1,114 @@
+/// Strokes that move with time by themselves: how, where one is at a given moment, and whether any can be seen.
+namespace ui.canvas
+
+/// How a stroke moves with the frame's present time once it is drawn, read again on every frame
+/// (`Paint` frames too, with no `draw`). Every motion is a function of the absolute time, so a
+/// rebuild in the middle of one never restarts it.
+@derive(Eq, Show, Copy)
+pub enum Drift {
+    Still
+    /// The visible window runs along the stroke and off its end, then starts over, every `period_ns`:
+    /// a pulse travelling down a wire.
+    Slide { period_ns: u64 }
+    /// An arc turns about its centre at `rad_per_s` (negative turns the other way); a line or curve stays.
+    Spin { rad_per_s: f32 }
+    /// The window grows from `s0` to `s1` and starts over every `period_ns`: a ring filling, a line drawing on.
+    Fill { period_ns: u64 }
+    /// The ink's opacity breathes from 1 down to `low` and back every `period_ns`.
+    Breathe { period_ns: u64, low: f32 }
+    /// The window shrinks to `low` of itself about its middle and grows back every `period_ns`, `phase` (0 to 1) of a
+    /// turn ahead: strokes in a row with a phase each are a wave going through them.
+    Swell { period_ns: u64, low: f32, phase: f32 }
+}
+
+/// Where `t_ns` falls in a cycle of `period_ns`, from 0 up to (not including) 1.
+@budget(max_heap_allocs: 0)
+priv fn cycle(t_ns: u64, period_ns: u64) -> f32 {
+    if period_ns == 0u64 { 0.0 } else { (t_ns % period_ns).to_f32() / period_ns.to_f32() }
+}
+
+/// `st` as `d` moves it at present time `t_ns`.
+@budget(max_heap_allocs: 0)
+pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.engine.StrokeInst {
+    let a = std.simd.f16x4.to_array(st.arc)
+    let s0: f32 = a[0u64].to_f32()
+    let s1: f32 = a[1u64].to_f32()
+    match d {
+        ui.canvas.Drift.Still => st
+        ui.canvas.Drift.Slide { period_ns } => {
+            let w: f32 = ui.nonneg_f32(s1 - s0)
+            let at: f32 = cycle(t_ns, period_ns) * (1.0 + w) - w
+            with_window(st, ui.clamp01(at), ui.clamp01(at + w))
+        }
+        ui.canvas.Drift.Fill { period_ns } => with_window(st, s0, s0 + (s1 - s0) * cycle(t_ns, period_ns))
+        ui.canvas.Drift.Spin { rad_per_s } => {
+            let kind: u32 = std.simd.u32x4.to_array(st.meta)[META_KIND]
+            let speed: f32 = rad_per_s.abs()
+            if kind != ui.engine.STROKE_ARC || !std.f32.is_finite(speed) || !(speed > 1.0e-9) { st } else {
+                let speed_d: f64 = speed.to_f64()
+                let turn_d: f64 = (TAU_F64 / speed_d) * 1000000000.0
+                let turned: f32 = if turn_d >= 1.0 && turn_d < 1.8e19 {
+                    let turn_ns: u64 = turn_d.to_u64()
+                    ((t_ns % turn_ns).to_f64() / turn_d * TAU_F64).to_f32()
+                } else {
+                    let turns: f64 = (t_ns.to_f64() * 1.0e-9) * (speed_d / TAU_F64)
+                    let frac: f64 = turns - std.f64.floor(turns)
+                    (frac * TAU_F64).to_f32()
+                }
+                let by: f32 = if rad_per_s < 0.0 { 0.0 - turned } else { turned }
+                let c = std.simd.f32x4.to_array(st.ctrl)
+                ui.engine.StrokeInst { ctrl: std.simd.f32x4.from_array([c[0u64], c[1u64], c[2u64] + by, c[3u64] + by]), ..st }
+            }
+        }
+        ui.canvas.Drift.Breathe { period_ns, low } => {
+            let lo: f32 = ui.clamp01(low)
+            let wave: f32 = 0.5 + 0.5 * std.f32.cos(cycle(t_ns, period_ns) * ui.motion.TAU)
+            scale_alpha(st, lo + (1.0 - lo) * wave)
+        }
+        ui.canvas.Drift.Swell { period_ns, low, phase } => {
+            let lo: f32 = ui.clamp01(low)
+            let wave: f32 = 0.5 + 0.5 * std.f32.cos((cycle(t_ns, period_ns) + phase) * ui.motion.TAU)
+            let half: f32 = (s1 - s0) * 0.5 * (lo + (1.0 - lo) * wave)
+            let mid: f32 = (s0 + s1) * 0.5
+            with_window(st, mid - half, mid + half)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn with_window(st: ui.engine.StrokeInst, s0: f32, s1: f32) -> ui.engine.StrokeInst {
+    let a = std.simd.f16x4.to_array(st.arc)
+    ui.engine.StrokeInst { arc: std.simd.f16x4.from_array([s0.to_f16(), s1.to_f16(), a[2u64], a[3u64]]), ..st }
+}
+
+namespace ui.engine
+
+/// Whether a canvas declared a stroke that moves with time, so every frame must paint.
+@budget(max_heap_allocs: 0)
+pub fn Decl.drifting(d: ui.engine.Decl) -> bool {
+    let any = false
+    for rec in d.canvases { if rec.drifts { any = true; break } }
+    any
+}
+
+/// Whether such a stroke can be seen, so another frame is worth painting: one scrolled out of sight, faded to nothing
+/// or under a full cover asks for none. `s` is what `d` last put on a screen `w` by `h`.
+@budget(max_heap_allocs: 0)
+fn Decl.drifting_seen(d: ui.engine.Decl, s: ui.engine.Shown, w: f32, h: f32) -> bool {
+    for rec in d.canvases {
+        if !rec.drifts { continue }
+        let i = rec.node.to_u64()
+        // What was not laid out yet may be anywhere.
+        if i >= d.len() || i >= s.id.len() || s.id[i] != d.id[i] || i >= s.presented.len() || i >= s.clip.len() || i >= s.alpha.len() { return true }
+        if !(s.alpha[i] > 0.0) { continue }
+        let at = s.presented[i]
+        let clip = s.clip[i]
+        let left = std.num.max<f32>(std.num.max<f32>(at.x, clip.x), 0.0)
+        let top = std.num.max<f32>(std.num.max<f32>(at.y, clip.y), 0.0)
+        if !(std.num.min<f32>(std.num.min<f32>(at.x + at.w, clip.x + clip.w), w) > left) { continue }
+        if !(std.num.min<f32>(std.num.min<f32>(at.y + at.h, clip.y + clip.h), h) > top) { continue }
+        if d.has_overlay && ui.engine.focus_occluded(d, s, d.id[i]) { continue }
+        return true
+    }
+    false
+}

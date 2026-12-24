@@ -45,14 +45,14 @@ pub struct PanEvent {
 }
 
 @derive(Copy)
-struct PanAt { id: ui.Id, node: u32, how: Pan }
+struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None }
 
 @derive(Copy)
-struct PanRequest { id: ui.Id, how: Pan, event: PanEvent }
+struct PanRequest { id: ui.Id, how: Pan, event: PanEvent, news: Option<ui.DragNews> = .None }
 
-/// The pan going on.
+/// The pan going on. `start` is where a bound number was when it began, and `near` the rest it is nearest to.
 @derive(Copy)
-struct PanNow { id: ui.Id, how: Pan, last: PanEvent, from_x: f32, from_y: f32, t_ns: u64, since_ns: u64 }
+struct PanNow { id: ui.Id, how: Pan, last: PanEvent, from_x: f32, from_y: f32, t_ns: u64, since_ns: u64, bind: Option<ui.Bound> = .None, start: f32 = 0.0, near: f32 = 0.0, trail: ui.Trail = ui.Trail {} }
 
 /// A finger moving on its way to being a pan, or a pan. `mods` is `phase << 28 | x << 14 | y` with the point the
 /// finger went down on, in whole points. `a` and `b` are where it is now, in sixteenths.
@@ -91,11 +91,17 @@ pub fn View.answer<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.reply = .Some(mo
 
 /// Draws the innermost open container and everything in it `dx` and `dy` points from where layout put it. Touches
 /// and VoiceOver follow. Neighbours stay.
-pub fn View.shift<Msg>(mut v: ui.View<Msg>, dx: f32, dy: f32) {
+pub fn View.shift<Msg>(mut v: ui.View<Msg>, dx: f32, dy: f32) { v.shifted(dx, dy, false) }
+
+/// `View.shift` for a container that is where its owner puts it from frame to frame, such as a list's row: a new
+/// layout never slides it from where it was, as two movements on top of each other would carry it past its place.
+pub fn View.place<Msg>(mut v: ui.View<Msg>, dx: f32, dy: f32) { v.shifted(dx, dy, true) }
+
+fn View.shifted<Msg>(mut v: ui.View<Msg>, dx: f32, dy: f32, placed: bool) {
     if v.open.len() == 0 || !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
     hold_memo(mut v)
     let node = v.open[v.open.len() - 1]
-    v.decl.shifts.push(ui.engine.ShiftAt { node, dx, dy })
+    v.decl.shifts.push(ui.engine.ShiftAt { node, dx, dy, placed })
     // `commit` reads them in tree order.
     let i = v.decl.shifts.len() - 1
     while i > 0 && v.decl.shifts[i - 1].node > node {
@@ -118,7 +124,7 @@ pub fn View.zoom<Msg>(mut v: ui.View<Msg>, scale: f32, ax: f32 = 0.5, ay: f32 = 
 }
 
 /// `commit` reads them in tree order.
-priv fn add_zoom<Msg>(mut v: ui.View<Msg>, z: ui.engine.ZoomAt) {
+fn add_zoom<Msg>(mut v: ui.View<Msg>, z: ui.engine.ZoomAt) {
     let node = z.node
     v.decl.zooms.push(z)
     let i = v.decl.zooms.len() - 1
@@ -227,7 +233,7 @@ pub fn View.slide_hold<Msg>(mut v: ui.View<Msg>, s: Slide, x: f32, speed: f32) {
     v.springs.slides[i].speed = speed
     v.springs.slides[i].held = true
     v.springs.moved = true
-    v.springs.keep = true
+    if !v.springs.slides[i].live { v.springs.keep = true }
 }
 
 /// Lets go: the slide goes on to `target` from where it is and as fast as it was. Asking again on the way changes
@@ -245,7 +251,7 @@ pub fn View.slide_set<Msg>(mut v: ui.View<Msg>, s: Slide, x: f32) {
     v.springs.slides[i].speed = 0.0
     v.springs.slides[i].held = false
     v.springs.moved = true
-    v.springs.keep = true
+    if !v.springs.slides[i].live { v.springs.keep = true }
 }
 
 /// Makes the innermost open container the one that is open: the last swipe row pulled aside, say. A press outside it
@@ -353,7 +359,19 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
         if w.is_dragging() { w.input(mut app, .Cancel) }
         else if w.eph.press_to(ui.Id.none()) { w.pending = w.pending.join(.Paint) }
         let first = PanEvent { kind: .Start, x, y, rect }
-        w.pan = .Some(PanNow { id: p.id, how: p.how, last: first, from_x: x, from_y: y, t_ns: ev.t_ns, since_ns: ev.t_ns })
+        let now = PanNow { id: p.id, how: p.how, last: first, from_x: x, from_y: y, t_ns: ev.t_ns, since_ns: ev.t_ns, bind: p.bind }
+        now.trail.add(ev.t_ns, x, y)
+        if p.bind is .Some(b) {
+            let .Some(at) = w.slide_at(b.of) else { return }
+            now.start = at
+            now.near = b.nearest(at)
+            w.pan = .Some(now)
+            w.hold_slide(b.of, at, 0.0)
+            let _ = send_news(mut w, mut app, PanRequest { id: p.id, how: p.how, event: first, news: .Some(.Began) })
+            w.repaint()
+            return
+        }
+        w.pan = .Some(now)
         send_pan(mut w, mut app, PanRequest { id: p.id, how: p.how, event: first })
         return
     }
@@ -367,13 +385,22 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
             e.vy = last.vy * 0.3 + (y - last.y) / dt * 0.7
         }
     } else if dt > 0.07 { e.vx = 0.0; e.vy = 0.0 }
+    let trail = now.trail
+    if phase != PAN_CANCEL { trail.add(ev.t_ns, x, y) }
     if phase == PAN_MOVE {
-        w.pan = .Some(PanNow { last: e, t_ns: ev.t_ns, ..now })
+        w.pan = .Some(PanNow { last: e, t_ns: ev.t_ns, trail, ..now })
     } else {
         w.pan = .None
         e.kind = if phase == PAN_END { .End } else { .Cancel }
-        if phase == PAN_CANCEL { e.vx = 0.0; e.vy = 0.0 }
+        e.vx = 0.0
+        e.vy = 0.0
+        if phase == PAN_END {
+            let (vx, vy) = trail.speed(ev.t_ns)
+            e.vx = vx
+            e.vy = vy
+        }
     }
+    if now.bind is .Some(b) { drag_event(mut w, mut app, now, b, e, phase); return }
     send_pan(mut w, mut app, PanRequest { id: now.id, how: now.how, event: e })
 }
 

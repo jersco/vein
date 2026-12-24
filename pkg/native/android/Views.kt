@@ -11,7 +11,8 @@ import android.widget.FrameLayout
 import kotlin.math.max
 import kotlin.math.min
 
-/** An Android view inside a Blood screen. Extend it, and return it from your module's `view`. */
+/** An Android view inside a Blood screen. Extend it, and return it from the function of your plugin that `vein` names
+ * in `TorchViews`. */
 abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
     internal var key = 0L
     /** Whether a drag on it scrolls the Blood page around it. Views that scroll or pan by themselves say false. */
@@ -26,6 +27,7 @@ abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
     open fun gone() {}
     /** Tells the app something. It arrives in the view's `send`. */
     fun say(event: String, fill: Writes.() -> Unit = {}) = module.native.deliver(key, "view", event, null, fill)
+    fun say(event: PluginEvent) = module.native.deliver(key, "view", event.name, event.failure) { event.write(this) }
 }
 
 /**
@@ -33,7 +35,7 @@ abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
  * picture, made again whenever the view changes; the view itself still takes the touches and the keyboard.
  */
 internal class Views(private val native: Native) {
-    private class Entry(val key: Long, val view: NativeView, val clip: FrameLayout, val kind: String) { var stale = true; var picture: Bitmap? = null; val slot get() = (key xor (key ushr 32)).toInt() or Int.MIN_VALUE; var args: ByteArray? = null; var covers = emptyList<RectF>(); var seen = false; var shown = false; var at = RectF(); var bounds = RectF(); var radius = 0f }
+    private class Entry(val key: Long, val view: NativeView, val clip: FrameLayout, val kind: String) { var stale = true; var update: (Reads) -> Unit = {}; var picture: Bitmap? = null; val slot get() = (key xor (key ushr 32)).toInt() or Int.MIN_VALUE; var args: ByteArray? = null; var covers = emptyList<RectF>(); var seen = false; var shown = false; var at = RectF(); var bounds = RectF(); var radius = 0f }
     private val entries = LinkedHashMap<Long, Entry>()
 
     fun place(r: Reads) {
@@ -66,7 +68,7 @@ internal class Views(private val native: Native) {
                 if (round != e.radius) { e.radius = round; e.view.clipToOutline = round > 0; e.view.invalidateOutline() }
             }
             if (e.view.over != over) { e.view.over = over; e.args = null; e.stale = true; if (!over) forget(e) }
-            if (e.args?.contentEquals(args) != true) { e.args = args; e.view.update(Reads(args)) }
+            if (e.args?.contentEquals(args) != true) { e.args = args; e.update(Reads(args)) }
         }
         for ((key, e) in entries.toMap()) if (!e.seen) remove(key, e)
     }
@@ -97,8 +99,8 @@ internal class Views(private val native: Native) {
     private fun hide() { native.view.activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(native.view.windowToken, 0) }
     private fun entry(key: Long, kind: String): Entry? {
         entries[key]?.let { if (it.kind == kind) return it; remove(key, it) }
-        val view = native.module(kind.substringBefore('.'))?.view(kind.substringAfter('.'))
-        if (view == null) { Log.e("Blood", "No view \"$kind\" for Android. Does its module have a \"kotlin\" file?"); return null }
+        val (view, update) = native.module(kind.substringBefore('.'))?.make(kind.substringAfter('.'))
+            ?: run { Log.e("Blood", "No view \"$kind\" for Android. Does its plugin have Kotlin?"); return null }
         view.key = key
         lateinit var e: Entry
         val clip = object : FrameLayout(native.view.activity) {
@@ -108,6 +110,7 @@ internal class Views(private val native: Native) {
         }
         clip.clipChildren = true
         e = Entry(key, view, clip, kind)
+        e.update = update
         view.outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, e.radius) }
         clip.addView(view, FrameLayout.LayoutParams(1, 1))
         native.view.views.addView(clip, FrameLayout.LayoutParams(1, 1))

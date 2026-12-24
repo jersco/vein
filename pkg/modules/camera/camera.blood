@@ -14,12 +14,26 @@ pub struct Spec {
     pub shots: i64 = 0
 }
 
+@derive(native.Events)
 pub enum Event {
     /// What a code says. The same code is told once until another is seen.
     Code(str)
     /// A path for `files` and `sui.picture`.
     Photo(str)
     Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Takes a photo with the live camera on screen. It arrives in `heard`.
+    @native.Calls(silent: true)
+    Shoot
+}
+
+@derive(native.Views)
+pub enum View {
+    /// Apple's own view of the camera, behind the page.
+    Preview { front: bool, torch: bool, codes: bool, shots: i64 }
 }
 
 @derive(Copy)
@@ -46,24 +60,15 @@ pub fn live<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, spec: Live) {
 }
 
 /// Takes a photo with the live camera on screen. It arrives in `heard`.
-pub fn shoot<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.call(mut c, "camera.shoot", native.Args.new()) }
+pub fn shoot<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Shoot) }
 
 /// What the live camera tells. Call it from `App.heard`.
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "camera" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    said(mut r)
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
 
 @inline
 pub fn preview<Msg>(mut v: ui.View<Msg>, key: str, spec: Spec, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |Event| -> Option<Msg>) {
-    let a = native.Args.new().flag(spec.front).flag(spec.torch).flag(spec.codes).int(spec.shots)
-    native.view(mut v, key, "camera.preview", move a, w, h, radius) { mut r => if said(mut r) is .Some(e) { send(e) } else { .None } }
+    let what: View = .Preview { front: spec.front, torch: spec.torch, codes: spec.codes, shots: spec.shots }
+    native.show(mut v, key, what, w, h, radius) { e => send(e) }
 }
 
-pub fn said(mut r: native.Reply) -> Option<Event> {
-    if r.event == "code" { return .Some(.Code(r.text())) }
-    if r.event == "photo" { return .Some(.Photo(r.text())) }
-    if r.event == "problem" { return .Some(.Failed(native.Error { code: r.text(), words: r.text() })) }
-    .None
-}
+pub fn said(mut r: native.Reply) -> Option<Event> { native.told(mut r) }

@@ -19,6 +19,8 @@ pub fn Args.int(move a: Args, x: i64) -> Args { a.w.push_u64_le(x.to_u64()); a }
 pub fn Args.num(move a: Args, x: f64) -> Args { a.w.push_u64_le(x.to_bits()); a }
 pub fn Args.flag(move a: Args, on: bool) -> Args { a.w.push(if on { 1u8 } else { 0u8 }); a }
 pub fn Args.text(move a: Args, s: str) -> Args { a.data(s) }
+pub fn Args.word(move a: Args, x: u64) -> Args { a.w.push_u64_le(x); a }
+pub fn Args.byte(move a: Args, b: u8) -> Args { a.w.push(b); a }
 pub fn Args.data(move a: Args, b: [u8]) -> Args {
     a.w.push_u64_le(b.len())
     for x in b { a.w.push(x) }
@@ -88,6 +90,41 @@ pub fn Reply.data(mut r: Reply) -> Vec<u8> {
 pub fn Reply.text(mut r: Reply) -> str { std.text.from_utf8(r.data()) ?? "" }
 /// How many entries of a list follow.
 pub fn Reply.count(mut r: Reply) -> u64 { std.num.min<u64>(r.word(), r.body.len()) }
+
+/// What a test says the phone answers: from which module, what happened, and what comes with it. A feature's `fake` makes
+/// these from its declaration, and `testing.Phone` delivers them.
+pub struct Answer {
+    pub module: str
+    pub event: str
+    /// What went wrong, if it did.
+    pub error: Option<native.Error> = .None
+    /// What comes with it, packed as the module reads it.
+    pub body: Vec<u8> = []
+    /// Seconds until it arrives.
+    pub after: f32 = 0.0
+}
+
+pub fn answer(module: str, event: str, move body: native.Args) -> Answer { Answer { module: module.clone(), event: event.clone(), body: body.packed() } }
+
+/// A call that could not be done. `code` is "denied", "missing", "cancelled", "unavailable" or "failed".
+pub fn failure(module: str, code: str, words: str) -> Answer {
+    Answer { module: module.clone(), event: "failed", error: .Some(native.Error { code: code.clone(), words: words.clone() }) }
+}
+
+/// The same answer, `secs` seconds later.
+pub fn Answer.slowly(move a: Answer, secs: f32) -> Answer { a.after = secs; a }
+
+/// The bytes a host would send.
+pub fn Answer.packet(a: Answer) -> Vec<u8> {
+    let head = native.Args.new().text(a.module).text(a.event).flag(a.error is .None)
+    if a.error is .Some(e) { head = head.text(e.code).text(e.words) }
+    let bytes = head.packed()
+    for b in a.body { bytes.push(b) }
+    bytes
+}
+
+/// As the app would get it, for a test of a module's reader: `let r = health.fake.here(true).reply()`.
+pub fn Answer.reply(a: Answer) -> Reply { Reply.read(1u64, a.packet()) }
 
 /// The host's side, in `BloodViewController.m`.
 pub extern service Phone {

@@ -32,13 +32,15 @@ priv const APART: f32 = 34.0
 priv const TAIL: f32 = 13.0
 
 /// How dark `shown` of the way to open.
-priv fn Env.shade(e: Env, shown: f32) -> ui.Color { let c = e.of(e.theme.colors.dim); c.with_alpha(c.a * ui.clamp01(shown)) }
+fn Env.shade(e: Env, shown: f32) -> ui.Color { let c = e.of(e.theme.colors.dim); c.with_alpha(c.a * ui.clamp01(shown)) }
 
 /// Darkens the screen and catches taps outside a panel, and the Escape key. VoiceOver gets its own Dismiss button, only `above`
 /// points high, because one that covered the panel would hide the panel's controls from it.
-priv fn dim<Msg: std.Clone>(mut v: ui.View<Msg>, color: ui.Color, above: f32, move msg: Msg, kept: bool = false) {
+priv fn dim<Msg: std.Clone>(mut v: ui.View<Msg>, color: ui.Color, above: f32, move msg: Msg, kept: bool = false, with: Option<ui.Slide> = .None) {
     let st = v.style(ui.Style { bg: .Some(color), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
     v.rect("dim", ui.Box { h: .Fill, style: st })
+    // `color` is how dark it is at 1 of `with`.
+    if with is .Some(at) { v.follow_last(at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]) }
     if kept { v.decorative(); return }
     v.on_click(msg.clone())
     v.decorative()
@@ -107,10 +109,13 @@ pub fn layered_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
 @inline
 priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, bare: bool, send: |SheetTap| -> Msg, middle: |mut ui.View<Msg>, move Env, f32| -> (), head: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> (), over: |mut ui.View<Msg>| -> (), tools: |mut ui.View<Msg>, move Env| -> ()) {
     let e = around.tuned(.Sheet)
-    let at = v.slide(key, 0.0)
+    // How far up it is. Only the screen is painted while it slides.
+    let at = v.live(key, if open { 1.0 } else { 0.0 }, e.theme.motion.sheet, 0.0)
+    // Pulled up to all of the screen, it is laid out again as it grows.
     let grown = v.slide("${key}.grown", 0.0)
-    let up = at.x
-    if !open && !(up > 0.004) && !at.held { v.slide_to(at, 0.0, e.theme.motion.sheet); v.slide_set(grown, 0.0); return }
+    if !open && !(at.x > 0.004) && !at.held { v.slide_set(grown, 0.0); return }
+    if !open { v.draw_when_there(at) }
+    let up: f32 = if open { 1.0 } else { 0.0 }
     let taps = [send(t) for t in [SheetTap.Dismiss, SheetTap.Done, SheetTap.More]]
     let screen = v.height()
     // Half of a phone on its side is too little to use.
@@ -127,22 +132,27 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
     let most = e.theme.size.sheet_max
     let side: f32 = if wide { (v.width() - most) / 2.0 } else { e.theme.size.sheet_side * part }
     let below: f32 = if wide { (screen - h) / 2.0 } else { side }
-    let away = (1.0 - up) * (h + below)
+    let slides = [ui.Stop { at: 0.0, y: h + below }, ui.Stop { at: 1.0 }]
     // Under another sheet it draws back at its sides.
-    let back = ui.clamp01(v.spring("${key}.covered", if bar.covered && open { 1.0 } else { 0.0 }, e.theme.motion.sheet))
-    let pulled: f32 = if wide { 0.0 } else { 16.0 * back }
+    let back = v.live("${key}.covered", if bar.covered && open { 1.0 } else { 0.0 }, e.theme.motion.sheet, 0.0)
+    let tucked = bar.covered || back.x > 0.001
+    let tuck = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: if wide { 1.0 } else { 1.0 - 32.0 / v.width() } }]
+    // The point it shrinks about: the middle of its top.
+    let top_at = ui.clamp01((screen - h - below) / screen)
     // A half sheet is inset at its sides, and iOS lays out what is in it at the screen's full width and draws all of it
     // that much smaller, rather than laying it out narrower.
     let shrink: f32 = if wide { 1.0 } else { 1.0 - 2.0 * e.theme.size.sheet_side * part / v.width() }
     let layer = v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
         // Over another sheet the page is dimmed already, and the one under shades itself.
-        dim(mut v, e.shade(if bar.stacked { 0.0 } else { up }), screen - h - below, taps[0].clone(), bar.kept)
-        let place = ui.Insets { left: side + pulled, top: ui.nonneg_f32(screen - h - below + away), right: side + pulled, bottom: 0.0 }
+        dim(mut v, e.shade(if bar.stacked { 0.0 } else { 1.0 }), screen - h - below, taps[0].clone(), bar.kept, .Some(at))
+        let place = ui.Insets { left: side, top: ui.nonneg_f32(screen - h - below), right: side, bottom: 0.0 }
         // The panel is as large as it looks over `k`, and drawn back down about the middle of its foot.
-        let inner_side = if wide { side } else { pulled }
-        let laid = ui.Insets { left: inner_side, top: ui.nonneg_f32(screen - h / shrink - below + away), right: inner_side, bottom: 0.0 }
+        let inner_side: f32 = if wide { side } else { 0.0 }
+        let laid = ui.Insets { left: inner_side, top: ui.nonneg_f32(screen - h / shrink - below), right: inner_side, bottom: 0.0 }
         v.col("place", ui.Box { h: .Fill, pad: laid }) { mut v =>
+            v.follow(at, slides)
+            v.follow(back, tuck, 0.5, top_at)
             let r = e.theme.shape.panel
             // The lower corners follow the screen's own.
             let low = (if r > 20.0 { 52.0 } else { r }) / shrink
@@ -154,32 +164,38 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
             let st = v.style(base)
             v.col("panel", ui.Box { h: .Fixed(h / shrink), style: st }) { mut v =>
                 v.zoom(shrink, 0.5, 1.0)
-                v.painted(e.told(painter, .Sheet, base, Doing { on: ui.clamp01(up) }))
+                v.painted(e.told(painter, .Sheet, base, Doing { on: up }))
                 v.describe_dialog()
                 let scrolls: str = if bar.page == "" { "body" } else { "page ${bar.page}" }
                 let past = bar.collapses > 0.0 && v.scrolled_at(v.scope_id().child("main").child(scrolls), bar.collapses)
-                let named = if bar.collapses > 0.0 { ui.clamp01(v.spring("named", if past { 1.0 } else { 0.0 }, e.theme.motion.settle)) } else { 1.0 }
-                if bar.collapses > 0.0 && named > 0.004 {
-                    let lit = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card).with_alpha(if e.look.dark { 0.32 } else { 0.62 })), corners: .Sharp, opacity: named, transition: .Snap, pad: ui.Insets.zero() })
+                // How far the title of a sheet that collapses has come into its bar.
+                let named = v.live("named", if past || !(bar.collapses > 0.0) { 1.0 } else { 0.0 }, e.theme.motion.settle)
+                let fades = [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]
+                if bar.collapses > 0.0 {
+                    let lit = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card).with_alpha(if e.look.dark { 0.32 } else { 0.62 })), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
                     v.col("lit", ui.Box { h: .Fixed(0.0) }) { mut v =>
                         v.rect("fill", ui.Box { h: .Fixed(topped), style: lit })
+                        v.follow_last(named, fades)
                         v.decorative()
                     }
                 }
-                if sheet_pan(mut v, e, at, grown, open, h, tall - screen * 0.516, half && !wide && bar.detent is .Both, bar.kept) { v.answer(taps[0].clone()) }
+                if sheet_pan(mut v, e, at, grown, h, tall - screen * 0.516, half && !wide && bar.detent is .Both, bar.kept) { v.answer(taps[0].clone()) }
                 let grab = if e.theme.colors.grabber is .Some(tone) { e.of(tone) } else { e.color(.Primary).with_alpha(if e.look.dark { 0.3 } else { 0.24 }) }
                 // A head that hangs over the page is drawn after it, with the grabber, so that the page passes under both.
                 let hung = bar.hangs > 0.0
                 if !hung {
                     v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
                         // A sheet over a sheet has no grabber, and neither does the one under it, as iOS shows none.
-                        if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
+                        if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: up }) }
                         v.decorative()
                     }
                 }
                 if !bare { v.stack("bar", ui.Box { h: .Fixed(e.theme.size.sheet_bar), pad: ui.Insets { left: 15.0 + e.look.safe.left, top: 5.8, right: 15.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
-                    let words = v.style(ui.Style { opacity: named, transition: .Snap, pad: ui.Insets.zero() })
-                    v.row("middle", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center, style: words }) { mut v => if named > 0.004 { middle(mut v, move e, 1.0) } }
+                    let words = v.style(ui.Style { transition: .Snap, pad: ui.Insets.zero() })
+                    v.row("middle", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center, style: words }) { mut v =>
+                        if bar.collapses > 0.0 { v.follow(named, fades) }
+                        middle(mut v, move e, 1.0)
+                    }
                     v.row("buttons", ui.Box { h: .Fixed(e.reach(44.0)), align: .Center }) { mut v =>
                         let symbol = if bar.cancel_symbol != "" { bar.cancel_symbol.clone() } else if bar.icons { "xmark" } else { "" }
                         if bar.cancel != "" && symbol != "" { icon_button_sized(mut v, e, "cancel", bar.cancel, symbol, BAR_SYMBOL, e.color(.Primary), taps[0].clone()) }
@@ -207,7 +223,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                             v.reads_first()
                             v.shift(0.0, 0.0 - h / shrink)
                             v.row("grab", ui.Box { h: .Fixed(5.5 + gh), justify: .Center, align: .End }) { mut v =>
-                                if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: ui.clamp01(up) }) }
+                                if !bar.stacked && !bar.covered { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: up }) }
                                 v.decorative()
                             }
                         }
@@ -222,10 +238,11 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                         v.col("fit", ui.Box { gap: 8.0 }) { mut v => body(mut v) }
                     }
                     v.col("over", ui.Box { h: .Fill, justify: .End }) { mut v => over(mut v) }
-                    if bar.collapses > 0.0 && named > 0.004 {
-                        let line = v.style(ui.Style { opacity: named, transition: .Snap, bg: .Some(e.of(e.theme.glass.bar_line)), corners: .Sharp, pad: ui.Insets.zero() })
+                    if bar.collapses > 0.0 {
+                        let line = v.style(ui.Style { transition: .Snap, bg: .Some(e.of(e.theme.glass.bar_line)), corners: .Sharp, pad: ui.Insets.zero() })
                         v.col("edge", ui.Box { h: .Fill }) { mut v =>
                             v.rect("line", ui.Box { h: .Fixed(0.33), style: line })
+                            v.follow_last(named, fades)
                             v.decorative()
                         }
                     }
@@ -235,11 +252,14 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                 }
             }
         }
-        if back > 0.001 {
+        if tucked {
             v.col("veil", ui.Box { h: .Fill, pad: place }) { mut v =>
+                v.follow(at, slides)
+                v.follow(back, tuck, 0.5, top_at)
                 let r = e.theme.shape.panel
-                let st = v.style(ui.Style { bg: .Some(e.shade(back * 0.55)), radii: .Some(ui.CornerRadii.new(r, r, 0.0, 0.0)), transition: .Snap, pad: ui.Insets.zero() })
+                let st = v.style(ui.Style { bg: .Some(e.shade(0.55)), radii: .Some(ui.CornerRadii.new(r, r, 0.0, 0.0)), transition: .Snap, pad: ui.Insets.zero() })
                 v.rect("shade", ui.Box { h: .Fixed(h), style: st })
+                v.follow_last(back, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
                 v.decorative()
             }
         }
@@ -247,13 +267,16 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
 }
 
 /// Follows a pull on the sheet. True when it was pulled away.
-priv fn sheet_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, grown: ui.Slide, open: bool, h: f32, more: f32, grows: bool, kept: bool) -> bool {
-    let drag = v.pan(.Down)
-    if drag is .None && grows && (grown.x < 0.5 || grown.held) { drag = v.pan(.Vertical) }
-    let .Some(ev) = drag else {
-        if !at.held { v.slide_to(at, if open { 1.0 } else { 0.0 }, e.theme.motion.sheet) }
-        return false
+priv fn sheet_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: ui.Slide, grown: ui.Slide, h: f32, more: f32, grows: bool, kept: bool) -> bool {
+    // One that does not grow only moves: the finger takes it without a draw.
+    if !grows {
+        // A `kept` one gives a little and lets go.
+        let news = if kept { v.drag(at, .Down, 0.0 - h, [1.0], e.theme.motion.sheet, 0.2) } else { v.drag(at, .Down, 0.0 - h, [0.0, 1.0], e.theme.motion.sheet) }
+        return news is .Some(.LetGo { rest }) && rest == 0.0
     }
+    let drag = v.pan(.Down)
+    if drag is .None && (grown.x < 0.5 || grown.held) { drag = v.pan(.Vertical) }
+    let .Some(ev) = drag else { return false }
     // Up makes it taller, down moves it away once it is no taller than it was.
     let big = if grows { ui.clamp01(grown.x - ev.my / more) } else { 0.0 }
     let left = if grows { ev.my - (grown.x - big) * more } else { ev.my }
@@ -441,43 +464,6 @@ priv fn all_but<Msg>(mut v: ui.View<Msg>, hole: ui.Rect, radius: f32, color: ui.
     }
 }
 
-/// Where a menu goes: over the value of a row, from a button that was tapped, over one that was held, or beside a
-/// row that stays in sight.
-priv enum Place { Over, From, On, Beside }
-
-/// Where a menu `w` by `h` goes that opens from a button: its top on the button's, flush with the button's outer side,
-/// or centred on a button that is wider than it, such as a whole row.
-priv fn from_button(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
-    let x = if from.w > w { from.x + (from.w - w) * 0.5 } else if from.x + from.w * 0.5 > screen.w * 0.5 { from.x + from.w - w } else { from.x }
-    // As iOS does, it grows the way there is more room: down from a button high on the screen, up from a low one,
-    // unless only the other way holds it.
-    let top = e.look.safe.top + 4.0
-    let bottom = screen.h - e.look.safe.bottom - 8.0
-    let down = from.y + h < bottom
-    let up = from.y + from.h - h > top
-    let below = down && (bottom - from.y >= from.y + from.h - top || !up)
-    (between(x, 12.0, screen.w - w - 12.0), std.num.max<f32>(if below { from.y } else { from.y + from.h - h }, top))
-}
-
-/// Where a menu `w` by `h` goes over a button that was held: flush with the button's outer side, a little above its top,
-/// so that the first line lies on the button. Near the bottom of the screen it goes up from below the button instead.
-priv fn upon(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
-    let x = if from.x + from.w * 0.5 > screen.w * 0.5 { from.x + from.w - w } else { from.x }
-    let fits = from.y - 16.0 + h < screen.h - e.look.safe.bottom - 8.0
-    (between(x, 12.0, screen.w - w - 12.0), std.num.max<f32>(if fits { from.y - 16.0 } else { from.y + from.h + 16.0 - h }, e.look.safe.top + 4.0))
-}
-
-/// Where a menu `w` by `h` goes, which covers the control it comes from: its first line lies on the control's own.
-priv fn covering(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
-    // The words of a row begin a little to the right.
-    // It opens towards the middle of the screen, and stays centred on a control that sits there.
-    let mid = from.x + from.w * 0.5
-    let x = if from.w > w { from.x + e.theme.space.inset } else if std.f32.abs(mid - screen.w * 0.5) < 4.0 { mid - w * 0.5 } else if mid > screen.w * 0.5 { from.x + from.w - w } else { from.x }
-    let line = from.y + from.h * 0.5
-    let fits = line - 10.0 + h < screen.h - e.look.safe.bottom - 8.0
-    (between(x, 12.0, screen.w - w - 12.0), if fits { std.num.max<f32>(line - 10.0, e.look.safe.top + 4.0) } else { std.num.max<f32>(line + 16.0 - h, e.look.safe.top + 4.0) })
-}
-
 /// Choices in a dialog in the middle of the screen. `from` is usually the `System.pressed` you saved when it opened, and
 /// `.None` hides it. `send` gets the index, or `.None` for a tap outside.
 pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, title: str, actions: [Action], send: |Option<u64>| -> Msg) {
@@ -485,162 +471,4 @@ pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key
     let sends: Vec<Msg> = []
     for i in 0..actions.len() { sends.push(send(.Some(i))) }
     asked(mut v, e, key, from is .Some(_), title, actions, sends, send(.None))
-}
-
-/// Which of the rows in `area` a finger is on that slides over them, and the one it let go on. The finger may belong to
-/// what opened the menu; lifting it where it rested chooses nothing, though the menu opened under it. `ends` is how far
-/// down each row ends.
-priv fn slid_down<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> (Option<u64>, Option<u64>) {
-    let hot = v.slide("hot", -1.0)
-    let mine = v.pan(.Vertical)
-    let is_at: Option<u64> = if hot.x < 0.0 { .None } else { .Some(hot.x.to_u64()) }
-    let Option.Some(ev) = (if mine is .Some(_) { mine } else { v.finger() }) else { return (is_at, .None) }
-    let far = v.slide("far", 0.0)
-    let slid = mine is .Some(_) || far.x > 0.5 || ev.dx * ev.dx + ev.dy * ev.dy > 100.0
-    let on: f32 = -1.0
-    if slid && area.contains(ev.x, ev.y) && ends.len() > 0 {
-        on = 0.0
-        for i in 0..ends.len() - 1 { if ev.y - area.y >= ends[i] { on = (i + 1).to_f32() } }
-    }
-    if ev.kind is .End | .Cancel {
-        v.slide_set(hot, -1.0)
-        v.slide_set(far, 0.0)
-        return (.None, if ev.kind is .End && on >= 0.0 { .Some(on.to_u64()) } else { .None })
-    }
-    if slid { v.slide_set(far, 1.0) }
-    if on != hot.x && on >= 0.0 { v.feel(.Tick) }
-    v.slide_set(hot, on)
-    (if on < 0.0 { .None } else { .Some(on.to_u64()) }, .None)
-}
-
-/// A menu over `from`. `checked` puts a checkmark on one choice, for `picker_menu`.
-/// `.None` for `from` hides it, and while it is open it goes where the control at `from` goes. `send` gets the index, or `.None` for a tap outside. A finger can also slide over the
-/// choices and let go on one, even the finger whose holding opened the menu.
-pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, send: |Option<u64>| -> Msg) {
-    choices(mut v, e, key, from, actions, checked, .Over) { i => send(i) }
-}
-
-/// The same for a button that was held, a `context_menu` smaller than the menu: the menu opens on the button, its top
-/// just above it, as iOS does. `from` is what the button draws.
-pub fn menu_on<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
-    choices(mut v, e, key, from, actions, .None, .On) { i => send(i) }
-}
-
-/// SwiftUI's `Menu`: the choices open from the button that was tapped, `from`, over it. Keep it open after a
-/// choice to tick several.
-pub fn button_menu<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
-    choices(mut v, e, key, from, actions, .None, .From) { i => send(i) }
-}
-
-/// The same next to `from`, for a `context_menu`, whose row stays in sight.
-pub fn menu_beside<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
-    choices(mut v, e, key, from, actions, .None, .Beside) { i => send(i) }
-}
-
-priv fn choices<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, place: Place, send: |Option<u64>| -> Msg) {
-    let cover = !(place is .Beside)
-    let e = around.tuned(.Menu)
-    // The control it opened from may move under it, as when the keyboard goes: the menu goes along.
-    let at: Option<ui.Rect> = .None
-    if from is .Some(r) { at = .Some(v.anchored(key, r)) } else { v.unanchor(key) }
-    let near = kept(mut v, key, at)
-    // The row of a `picker_menu` has its choice at the end, and the menu goes over that.
-    if checked is .Some(_) && near.w > 250.0 { near = ui.Rect { x: near.x + near.w - e.theme.space.inset - 90.0, w: 90.0, ..near } }
-    let open = from is .Some(_)
-    let p = presence(mut v, key, open, e.theme.motion.droplet)
-    let shown = presence(mut v, "${key}.shown", open, e.theme.motion.appear)
-    if !open && !(shown > 0.01) { return }
-    let screen = ui.Size { w: v.width(), h: v.height() }
-    let row_h = e.pt(e.theme.size.menu_row)
-    let wide = e.theme.size.menu_w
-    let gap: f32 = 21.3
-    let title_h = e.pt(30.0)
-    let all: f32 = 0.0
-    let icons = false
-    // A menu with a `Toggle` keeps a column for ticks before everything.
-    let ticks = false
-    let heading: f32 = 28.4
-    let ends: Vec<f32> = []
-    for a in actions {
-        if a.symbol != "" { icons = true }
-        if a.tick is .Some(_) { ticks = true }
-    }
-    for i in 0..actions.len() {
-        if actions[i].divider && i > 0 { all += gap }
-        if actions[i].header != "" { all += if ticks { heading } else { title_h } }
-        all += row_h
-        ends.push(all)
-    }
-    let tall = all + 20.8
-    let (left, top) = match place {
-        .Over => covering(e, near, wide, tall, screen),
-        .On => upon(e, near, wide, tall, screen),
-        .From => from_button(e, near, wide, tall, screen),
-        .Beside => over_row(e, near, wide, tall, screen),
-    }
-    let layer = layer_style(mut v, open, ui.Color.clear())
-    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
-        if !cover && near.h > 0.0 { all_but(mut v, near, std.num.min<f32>(e.theme.shape.card, near.h * 0.5), e.shade(shown)) }
-        if open { dim(mut v, ui.Color.clear(), top - 4.0, send(.None)) }
-        let (hot, picked) = if open { slid_down(mut v, ui.Rect { x: left, y: top + 10.4, w: wide, h: all }, ends) } else { (Option<u64>.None, Option<u64>.None) }
-        if picked is .Some(i) { v.answer(send(.Some(i))) }
-        let full = ui.Rect { x: left, y: top, w: wide, h: tall }
-        let grows = e.theme.forms.menu_grows
-        let round = e.theme.shape.menu
-        let (now, r) = if cover && !grows { droplet(e, p, near, full) } else { (full, round) }
-        v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left: now.x, top: now.y, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let st = round_style(mut v, e, ui.Insets.zero(), shown, 0.0, r)
-            v.stack("panel", ui.Box { w: .Fixed(now.w), h: .Fixed(now.h), style: st }) { mut v =>
-                v.describe_dialog()
-                painted_panel(mut v, e, shown)
-                if !cover || grows { grow_from(mut v, 0.25 + 0.75 * p, near, left, top, wide, tall) }
-                let words = v.style(ui.Style { opacity: if cover { ui.clamp01(p * 1.7 - 0.55) } else { 1.0 }, transition: .Snap, pad: ui.Insets.xy(0.0, 10.4) })
-                v.col("rows", ui.Box { w: .Fixed(wide), h: .Fixed(tall), style: words }) { mut v =>
-                v.shift((now.w - wide) * 0.5, (now.h - tall) * 0.5)
-                if cover && !grows { v.zoom(0.6 + 0.4 * p) }
-                for i in 0..actions.len() {
-                    let on = (checked is .Some(c) && c == i) || (actions[i].tick is .Some(t) && t)
-                    let ink = e.color(action_ink(actions[i].role))
-                    let line = if actions[i].divider && i > 0 { gap } else { 0.0 }
-                    let above = line + if actions[i].header == "" { 0.0 } else if ticks { heading } else { title_h }
-                    v.stack_ix(i, ui.Box { h: .Fixed(row_h + above) }) { mut v =>
-                        if line > 0.0 {
-                            v.col("divider", ui.Box { pad: ui.Insets { left: 24.0, top: (line - 1.0) * 0.5, right: 24.0, bottom: 0.0 } }) { mut v => shape(mut v, "ink", .Fill, .Fixed(1.0), e.of(e.theme.colors.panel_fill), .Sharp, 0.0) }
-                        }
-                        if actions[i].header != "" {
-                            v.col("header", ui.Box { pad: ui.Insets { left: if ticks { 43.5 } else { 28.0 }, top: line + (if ticks { 1.5 } else { e.pt(6.0) }), right: 20.0, bottom: 0.0 } }) { mut v =>
-                                // Beside a column of ticks, a menu's heading is lighter than a page's second line.
-                                let ink = if ticks { e.of(Tone { light: 0x86868a, dark: 0x98989f }) } else { e.color(.Secondary) }
-                                v.text("words", actions[i].header, v.style(ui.Style { font: e.font(.Footnote), color: .Some(ink), pad: ui.Insets.zero() }))
-                            }
-                        }
-                        v.col("part", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v => v.stack("row", ui.Box { h: .Fill }) { mut v =>
-                            let fill = e.of(e.theme.colors.panel_fill)
-                            let lit = e.touch(mut v, v.scope_id().child("action"), hot is .Some(h) && h == i)
-                            v.row("back", ui.Box { h: .Fill, pad: ui.Insets.xy(10.4, 0.0) }) { mut v => shape(mut v, "lit", .Fill, .Fill, fill.with_alpha(fill.a * lit), e.corners(e.theme.shape.control), e.theme.shape.control) }
-                            if open {
-                                v.button_box("action", actions[i].words, .Fill, .Fill, v.style(unseen()), send(.Some(i)))
-                                if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") } else if actions[i].tick is .Some(_) { v.describe(ui.SELECTABLE, "") }
-                            }
-                            let toggle = actions[i].tick is .Some(_)
-                            v.row("over", ui.Box { h: .Fill, align: .Center, gap: 8.4, pad: ui.Insets { left: if toggle { 20.0 } else if icons { 24.0 } else if checked is .Some(_) { 17.0 } else { 28.0 }, top: 0.0, right: 20.0, bottom: 0.0 } }) { mut v =>
-                                v.decorative()
-                                if ticks && !toggle { v.spacer("column", .Fixed(7.0), .Fixed(1.0)) }
-                                let symbol = if on && icons && !toggle { "checkmark" } else { actions[i].symbol.clone() }
-                                if toggle {
-                                    if on { v.system_symbol("check", "checkmark", e.pt(15.0), e.pt(12.0), ui.FACE_SEMIBOLD, .Color { color: ink }) } else { v.spacer("check", .Fixed(e.pt(15.0)), .Fixed(1.0)) }
-                                } else if checked is .Some(_) && !icons {
-                                    if on { v.system_symbol("check", "checkmark", e.pt(18.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: ink }) } else { v.spacer("check", .Fixed(e.pt(18.0)), .Fixed(1.0)) }
-                                } else if symbol != "" { v.system_symbol("icon", symbol, e.pt(32.0), e.pt(17.0), ui.FACE_REGULAR, .Color { color: ink }) }
-                                else if icons { v.spacer("icon", .Fixed(e.pt(32.0)), .Fixed(1.0)) }
-                                let words = v.style(ui.Style { font: e.font(.Body), color: .Some(ink) })
-                                v.text("label", actions[i].words, words)
-                            }
-                        } }
-                    }
-                }
-                }
-            }
-        }
-    }
 }

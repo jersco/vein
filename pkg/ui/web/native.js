@@ -62,6 +62,60 @@ class Call {
     fail(code, words) { this.#native.deliver(this.id, this.module, 'failed', null, code instanceof Error ? failure(code) : new Failure(code, words)) }
 }
 
+/**
+ * Connects a plugin's JavaScript to what its Blood file declares. `plugin` is what the file exports: an object with one
+ * function for each call, and `views`, `live` and `start` where it has them. A function is what the framework's older
+ * files export, which list their calls themselves.
+ */
+export const bound = (plugin, declared) => typeof plugin === 'function' ? plugin : (m) => {
+    // What goes to the app: its name, what writes it, and why it failed. An event is `'held'` or `{ changed: { on } }`.
+    const told = (event) => {
+        const name = typeof event === 'string' ? event : Object.keys(event ?? {})[0]
+        if (name === 'failed') return ['failed', null, failure(event.failed)]
+        const known = declared?.events[name]
+        if (!known) throw new Failure('failed', `${m.name}.${name} is not an event of this plugin`)
+        return [known.name, (w) => known.write(w, event[name])]
+    }
+    // The plugin's own object, with what every plugin can do.
+    const self = Object.assign(Object.create(plugin), {
+        files: m.files, config: m.config,
+        emit: (event) => m.native.deliver(0n, m.name, ...told(event)),
+        sheet: (label) => m.sheet(label),
+    })
+    for (const [wire, call] of Object.entries(declared?.calls ?? {})) {
+        m.on(wire, async (from) => {
+            const body = plugin[call.name]
+            if (!body) throw new Failure('missing', `${m.name}.${wire} does not exist in a browser.`)
+            const say = (event) => m.native.deliver(from.id, m.name, ...told(event))
+            const args = call.args(from.args)
+            if (!call.stays) {
+                const event = await body.call(self, args)
+                if (!call.silent) say(event)
+                return
+            }
+            // Open from the start, so that a stop which comes before the plugin has begun is not lost.
+            let stopped = false, cleanup = null
+            from.onStop = () => { stopped = true; cleanup?.(); cleanup = null }
+            await body.call(self, args, {
+                send: say,
+                fail: (e) => from.fail(e),
+                onStop: (run) => { if (stopped) run(); else cleanup = run },
+                end: () => { from.onStop = null },
+            })
+        })
+    }
+    for (const [wire, view] of Object.entries(declared?.views ?? {})) {
+        const make = plugin.views?.[view.name]
+        if (!make) continue
+        m.view(wire, ({ say, box }) => {
+            const made = make.call(self, { box, say: (event) => say(...told(event)) })
+            return { element: made.element, over: made.over, gone: made.gone, update: (r) => made.update?.(view.args(r)) }
+        })
+    }
+    if (plugin.live) m.live((how) => plugin.live.call(self, how))
+    plugin.start?.call(self)
+}
+
 /** A native module, as its `.js` file sees it. */
 class Module {
     functions = {}
@@ -359,7 +413,7 @@ class Views {
         const clip = document.createElement('div'), box = document.createElement('div')
         clip.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;pointer-events:none;'
         box.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;pointer-events:auto;'
-        const { host } = this.native, view = make({ say: (event, fill) => this.native.deliver(key, 'view', event, fill), box })
+        const { host } = this.native, view = make({ say: (event, fill, failed) => this.native.deliver(key, 'view', event, fill, failed), box })
         if (view.element) box.append(view.element)
         clip.append(box)
         host.views.append(clip)

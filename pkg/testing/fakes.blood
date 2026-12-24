@@ -10,94 +10,66 @@
 /// `fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }`
 namespace testing
 
-/// One answer of the phone's: from which module, what happened, and what comes with it.
-pub struct Answer {
-    pub module: str
-    pub event: str
-    /// What went wrong, if it did.
-    pub error: Option<native.Error> = .None
-    /// What comes with it, packed as the module reads it.
-    pub body: Vec<u8> = []
-    /// Seconds until it arrives.
-    pub after: f32 = 0.0
-}
-
-/// The same answer, `secs` seconds later.
-pub fn Answer.slowly(move a: Answer, secs: f32) -> Answer { a.after = secs; a }
-
 /// What the module `module` says when something happened: `testing.answer("notify", "allowed", native.Args.new().flag(true))`.
-pub fn answer(module: str, event: str, move body: native.Args) -> Answer { Answer { module: module.clone(), event: event.clone(), body: body.packed() } }
+/// A feature's own `fake`, such as `health.fake`, makes these from its declaration.
+pub fn answer(module: str, event: str, move body: native.Args) -> native.Answer { native.answer(module, event, move body) }
 
 /// A call that could not be done. `code` is "denied", "missing", "cancelled", "unavailable" or "failed".
-pub fn failure(module: str, code: str, words: str) -> Answer {
-    Answer { module: module.clone(), event: "failed", error: .Some(native.Error { code: code.clone(), words: words.clone() }) }
-}
+pub fn failure(module: str, code: str, words: str) -> native.Answer { native.failure(module, code, words) }
 
 /// A server's answer to `http.send`.
-pub fn http(status: i64, body: str) -> Answer { answer("http", "got", native.Args.new().int(status).int(0).data(std.bytes.of_str(body))) }
+pub fn http(status: i64, body: str) -> native.Answer { answer("http", "got", native.Args.new().int(status).int(0).data(std.bytes.of_str(body))) }
 /// No answer from a server: no network.
-pub fn offline() -> Answer { failure("http", "failed", "The Internet connection appears to be offline.") }
+pub fn offline() -> native.Answer { failure("http", "failed", "The Internet connection appears to be offline.") }
 /// Where `location.once` or `location.watch` finds the phone.
-pub fn place(latitude: f64, longitude: f64) -> Answer {
+pub fn place(latitude: f64, longitude: f64) -> native.Answer {
     answer("location", "at", native.Args.new().num(latitude).num(longitude).num(5.0).num(0.0).num(-1.0).num(-1.0).num(0.0))
 }
 /// What the person says to "Allow notifications?".
-pub fn notifications(allowed: bool) -> Answer { answer("notify", "allowed", native.Args.new().flag(allowed)) }
+pub fn notifications(allowed: bool) -> native.Answer { answer("notify", "allowed", native.Args.new().flag(allowed)) }
 /// The address a server would send to, after `push.register`.
-pub fn push_token(token: str, service: str = "apns") -> Answer { answer("push", "token", native.Args.new().text(service).text(token)) }
+pub fn push_token(token: str, service: str = "apns") -> native.Answer { answer("push", "token", native.Args.new().text(service).text(token)) }
 /// A message from a server with something for the app, for `Phone.says`. One that comes while the app is not on screen
 /// has a `job` to finish with `native.done`.
-pub fn push_message(data: str, front: bool = true, job: u64 = 0) -> Answer { answer("push", "message", native.Args.new().text(data).flag(front).int(job.to_i64())) }
+pub fn push_message(data: str, front: bool = true, job: u64 = 0) -> native.Answer { answer("push", "message", native.Args.new().text(data).flag(front).int(job.to_i64())) }
 /// The time `background.schedule` asked for has come, for `Phone.says`.
-pub fn due(job: u64 = 1) -> Answer { answer("background", "due", native.Args.new().int(job.to_i64())) }
+pub fn due(job: u64 = 1) -> native.Answer { answer("background", "due", native.Args.new().int(job.to_i64())) }
 /// A background download or upload called `name` is done, with what the server answered.
-pub fn transferred(name: str, status: i64 = 200, body: str = "", job: u64 = 0) -> Answer {
+pub fn transferred(name: str, status: i64 = 200, body: str = "", job: u64 = 0) -> native.Answer {
     answer("background", "finished", native.Args.new().text(name).int(status).data(std.bytes.of_str(body)).int(job.to_i64()))
 }
 /// It did not work out: `code` is "unavailable", "failed" or "cancelled".
-pub fn transfer_failed(name: str, code: str = "unavailable", job: u64 = 0) -> Answer {
+pub fn transfer_failed(name: str, code: str = "unavailable", job: u64 = 0) -> native.Answer {
     answer("background", "transfer_failed", native.Args.new().text(name).text(code).text("").int(job.to_i64()))
 }
 /// The phone went into the `geofence` called `id`, or out of it.
-pub fn crossed(id: str, inside: bool = true, job: u64 = 1) -> Answer { answer("geofence", "crossed", native.Args.new().text(id).flag(inside).int(job.to_i64())) }
+pub fn crossed(id: str, inside: bool = true, job: u64 = 1) -> native.Answer { answer("geofence", "crossed", native.Args.new().text(id).flag(inside).int(job.to_i64())) }
 /// Where the phone is after `geofence.follow`.
-pub fn moved(latitude: f64, longitude: f64, job: u64 = 1) -> Answer {
+pub fn moved(latitude: f64, longitude: f64, job: u64 = 1) -> native.Answer {
     answer("geofence", "moved", native.Args.new().num(latitude).num(longitude).num(10.0).num(0.0).num(-1.0).num(-1.0).num(0.0).int(job.to_i64()))
 }
 /// Who `appleid.sign_in` brings back. Apple gives the name and email only the first time: pass "" for later ones.
-pub fn apple_person(user: str = "001.test", name: str = "Ada Lovelace", email: str = "ada@example.com") -> Answer {
+pub fn apple_person(user: str = "001.test", name: str = "Ada Lovelace", email: str = "ada@example.com") -> native.Answer {
     answer("appleid", "signed_in", native.Args.new().text(user).text(name).text(email).text("test-token").text("test-code"))
 }
 /// What `passkeys.create` brings back, to send to a server.
-pub fn passkey_made(json: str = "{\"id\":\"test\"}") -> Answer { answer("passkeys", "made", native.Args.new().text(json)) }
+pub fn passkey_made(json: str = "{\"id\":\"test\"}") -> native.Answer { answer("passkeys", "made", native.Args.new().text(json)) }
 /// What `passkeys.sign_in` brings back.
-pub fn passkey_used(json: str = "{\"id\":\"test\"}") -> Answer { answer("passkeys", "used", native.Args.new().text(json)) }
-/// What `health.here` says.
-pub fn health_here(yes: bool = true) -> Answer { answer("health", "here", native.Args.new().flag(yes)) }
-/// What `health.today` finds. `kind` is the place of the kind in `health.Kind`, counted from 0, which is steps.
-pub fn health_today(value: f64, kind: i64 = 0) -> Answer { answer("health", "today", native.Args.new().int(kind).num(value)) }
-/// What `health.daily` finds: one value for each day, oldest first.
-pub fn health_days(values: [f64], kind: i64 = 0) -> Answer {
-    let a = native.Args.new().int(kind).int(values.len().to_i64())
-    for i in 0..values.len() { a = a.num(1797940000.0 + i.to_i64().to_f64() * 86400.0).num(values[i]) }
-    answer("health", "daily", a)
-}
-/// The photo `camera.shoot` takes, by its path.
-pub fn photo(path: str) -> Answer { answer("camera", "photo", native.Args.new().text(path)) }
+pub fn passkey_used(json: str = "{\"id\":\"test\"}") -> native.Answer { answer("passkeys", "used", native.Args.new().text(json)) }
 /// How loud it is while `speech.listen` listens, in decibels. The first one means that the microphone is on.
-pub fn loud(decibels: f64) -> Answer { answer("speech", "level", native.Args.new().num(decibels)) }
+pub fn loud(decibels: f64) -> native.Answer { answer("speech", "level", native.Args.new().num(decibels)) }
 /// Everything the person said so far: what stays, and what the recognizer may still change.
-pub fn spoken(settled: str, unsure: str = "") -> Answer { answer("speech", "words", native.Args.new().text(settled).text(unsure).text("en-US")) }
+pub fn spoken(settled: str, unsure: str = "") -> native.Answer { answer("speech", "words", native.Args.new().text(settled).text(unsure).text("en-US")) }
 /// The last words are in, after `speech.finish`.
-pub fn silent() -> Answer { answer("speech", "ended", native.Args.new()) }
+pub fn silent() -> native.Answer { answer("speech", "ended", native.Args.new()) }
 /// What the person picks in `photos.pick` or `photos.take`.
-pub fn picked(paths: Vec<str>) -> Answer {
+pub fn picked(paths: Vec<str>) -> native.Answer {
     let a = native.Args.new().int(paths.len().to_i64())
     for path in paths { a = a.text(path).int(1200).int(900) }
     answer("photos", "picked", a)
 }
 
-struct Fake { call: str, holding: str, answer: Answer }
+struct Fake { call: str, holding: str, answer: native.Answer }
 
 /// A call the app made to the phone.
 struct Asked {
@@ -148,9 +120,12 @@ priv fn Phone.plan<Msg>(mut p: Phone<Msg>, i: u64) {
     }
 }
 
-/// From now on every call `name`, such as "http.send", gets this answer. With `holding`, only the calls with that text
-/// in what they ask for, such as a part of the address. The newest fake that fits wins.
-pub fn Phone.fake<Msg>(mut p: Phone<Msg>, name: str, move answer: Answer, holding: str = "") {
+/// From now on every call `name`, such as "torch.set", gets this answer: the plugin's own event, such as
+/// `torch.Event.Changed { on: true }`. With `holding`, only the calls with that text in what they ask for, such as a
+/// part of an address. The newest fake that fits wins.
+pub fn Phone.fake<E: native.Events, Msg>(mut p: Phone<Msg>, name: str, event: E, holding: str = "", after: f32 = 0.0) {
+    let answer = native.answered(event)
+    if after > 0.0 { answer.after = after }
     p.fakes.push(testing.Fake { call: name.clone(), holding: holding.clone(), answer: move answer })
     for i in 0..p.calls.len() { if p.calls[i].reply is .None && p.calls[i].due is .None { p.plan(i) } }
 }
@@ -194,9 +169,9 @@ fn Phone.view_said<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
     p.deliver(mut app, view, "view", event, .None, body.packed())
 }
 
-/// The phone says something by itself: the app opens (`testing.answer("phone", "started", native.Args.new())`), comes
-/// back ("active"), or a link opens it ("opened", with the link as text).
-pub fn Phone.says<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, what: Answer) {
+/// The phone says something by itself: a plugin's event that nobody asked for, such as `phone.Event.Started`.
+pub fn Phone.says<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, event: E) {
+    let what = native.answered(event)
     if !p.shown { p.show(mut app) }
     p.deliver(mut app, 0, what.module, what.event, what.error, what.body)
     p.show(mut app)
@@ -204,7 +179,8 @@ pub fn Phone.says<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Ms
 
 /// Answers the newest call `name` now, for an answer at a moment of the test's choosing. False when the app has not
 /// made that call.
-pub fn Phone.answer<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, name: str, move answer: Answer) -> bool {
+pub fn Phone.answer<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, name: str, event: E) -> bool {
+    let answer = native.answered(event)
     if !p.shown { p.show(mut app) }
     let k = p.calls.len()
     while k > 0 {
