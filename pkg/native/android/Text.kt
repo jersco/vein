@@ -16,7 +16,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 
 /** Text input that needs Android's own: many lines with selection and spelling, and passwords with autofill. */
-class TextModule : Module() {
+class TextModule : Plugin() {
     override fun view(kind: String) = when (kind) { "editor" -> TextInput(this, false); "secure" -> TextInput(this, true); else -> null }
 }
 
@@ -36,7 +36,7 @@ private class Echo {
 }
 
 @SuppressLint("ViewConstructor")
-class TextInput(module: Module, private val secret: Boolean) : NativeView(module), TextWatcher {
+class TextInput(module: Plugin, private val secret: Boolean) : NativeView(module), TextWatcher {
     private val input = Typed(context)
     private val echo = Echo()
     private var putting = false

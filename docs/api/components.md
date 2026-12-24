@@ -26,6 +26,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Description](#description): `Entry`, `description_list`, `description_list_with`
 - [Dial](#dial): `gauge`
 - [Draw](#draw): `table`, `table_with`
+- [Drop area](#drop-area): `DropTap`, `DropSpec`, `drop_area`
 - [Env](#env): `System`, `System.follow`, `Env`, `System.env`, `Env.say`, `Env.fill`, `Env.count`, `Env.in_language`, `System.say`, `System.fill`, `Env.with`, `Env.in_bar`, `Env.disabled`, `Env.loading`, `Env.is_disabled`, `Env.tuned`, `TextStyle`, `Ink`, `Env.pt`, `Env.face`, `Env.type_at`, `Env.type_of`, `Env.font_in`, `Env.font`, `Env.of`, `Env.lifted`, `Env.card`, `Env.color`, `Env.accent`, `Env.fill_ink`, `Env.on_fill`, `Env.words_in`, `Pane`, `Env.pane`, `pane`, `centered`, `shape`
 - [Extras](#extras): `ToastRole`, `ToastAction`, `ToastSpec`, `toast`, `popover`, `on_hold`, `chip`, `skeleton`, `placeholder`, `rating`
 - [Flow](#flow): `StepEvent`, `Steps`, `steps`
@@ -499,7 +500,7 @@ sui.buttons(mut v, e, "ask") { mut v =>
 ```
 
 ```blood
-pub fn buttons<Msg>(mut v: ui.View<Msg>, _e: Env, key: str, body: |mut ui.View<Msg>| -> ())
+pub fn buttons<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ())
 ```
 
 ### sui.button_row
@@ -2043,6 +2044,42 @@ sui.table_with(mut v, e, "invoices", spec(), s.table, s.invoices, { move t => .T
 
 ```blood
 pub fn table_with<Msg: std.Clone + std.Storable, R: sui.TableRows>(mut v: ui.View<Msg>, e: Env, key: str, spec: TableSpec, state: Table, data: R, send: |move TableTap| -> Msg from {}, cell: |mut ui.View<Msg>, CellAt| -> ())
+```
+
+## Drop area
+
+### DropTap
+
+What `sui.drop_area` reports: it was pressed, so ask for files (`files.pick`), or something was let go on it.
+
+```blood
+pub enum DropTap { Press, Got(ui.Dropped) }
+```
+
+### DropSpec
+
+```blood
+pub struct DropSpec {
+    /// What it takes, as `files.pick` names kinds, plus "public.plain-text" for words and "public.url" for a link. Any
+    /// file when empty. Give the picker the same.
+    pub kinds: Vec<str> = []
+    /// What it says at rest, and under that. It has words of its own for both.
+    pub title: str = ""
+    pub hint: str = ""
+}
+```
+
+### sui.drop_area
+
+A box that takes files dragged onto it and reports a press, for the picker. While something is held over it, it says
+whether it will take it.
+
+```blood
+sui.drop_area(mut v, e, "photos", { move t => .Photos(t) }, sui.DropSpec { kinds: ["public.image"], hint: "PNG or JPEG" })
+```
+
+```blood
+pub fn drop_area<Msg>(mut v: ui.View<Msg>, e: Env, key: str, send: |move DropTap| -> Msg, spec: DropSpec = DropSpec {})
 ```
 
 ## Env
@@ -6582,10 +6619,11 @@ pub fn Table.changed<R: sui.TableRows>(mut t: Table, spec: TableSpec, data: R)
 
 ### sui.text
 
-Words in one of the theme's styles.
+Words in one of the theme's styles. With `lines`, no more than that many: the last ends in "…" where there is
+more. `v.cut_off(key)` then says whether there is.
 
 ```blood
-pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink)
+pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink, lines: u64 = 0)
 ```
 
 ### sui.span

@@ -1,7 +1,7 @@
 name: check
 
-# Everything runs on GitHub's free machines for public repositories: Linux for what needs no Mac, and a Mac with Xcode 27
-# for iPhone and Mac. A pull request from anyone gets the same checks. No job has a secret or may write to the repository.
+# Everything runs on GitHub's free machines for public repositories: Linux for what needs no Mac, and a Mac for iPhone and
+# Mac apps. Many small jobs at the same time, since the whole takes as long as its longest. A pull request from anyone gets the same checks. No job has a secret or may write to the repository.
 on:
   pull_request:
   push:
@@ -11,6 +11,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  VEIN_DOWNLOADS: ${{ github.workspace }}/.downloads
 
 concurrency:
   group: check-${{ github.event.pull_request.number || github.ref }}
@@ -26,10 +29,6 @@ jobs:
         with: { persist-credentials: false }
       - name: No file grows past what a reader can hold
         run: sh scripts/file-size.sh
-      - name: Gaps come from the spacing scale
-        run: sh scripts/spacing.sh
-      - name: The docs name what exists, and say what every public function does
-        run: node scripts/docs.mjs && node scripts/api.mjs --check
       - name: Components take their space from the scale
         run: sh scripts/spacing.sh
       - name: The docs say what the code has
@@ -48,31 +47,41 @@ jobs:
           node --check npm/vein.js
           for f in $(git ls-files 'pkg/ui/web/*.js' 'pkg/testing/*.mjs'); do node --check "$f"; done
 
-  linux:
-    name: Tests on Linux
+  code:
+    name: Every app and starter compiles
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .toolchain/blood-*
-          key: blood-${{ runner.os }}-${{ hashFiles('vein') }}
-      - name: Check every app and starter
-        run: ./vein check
+      - run: ./vein check
+
+  # One run of the tests over several machines. Each compiles for itself: what Blood keeps of a run is half a gigabyte, and
+  # bringing it from the run before saves less than a third of what splitting does.
+  linux:
+    name: Tests on Linux, ${{ matrix.part }} of 6
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - name: Test the packages, the Gallery, the starters and the tool
-        run: ./vein test --junit results.xml --report
+        run: ./vein test --part ${{ matrix.part }}/6 --junit results.xml --report
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: test-report
+          name: test-report-${{ matrix.part }}
           path: |
             results.xml
             .vein/report
           include-hidden-files: true
           if-no-files-found: ignore
 
+  # What this packs is what a release gives people: release.yml takes these files, so that a release waits for no machine.
   install:
     name: Installs on ${{ matrix.runner }}
     strategy:
@@ -84,35 +93,47 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      # Zig's own site is slow. What is kept is checked against the checksum in `vein` again.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .downloads
+          key: downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vein') }}
       - name: Pack the tool as a release does
         run: sh scripts/package.sh out
       - name: Install it with the script and from npm, upgrade it, and make an app
         run: sh scripts/install-test.sh out
       - name: Again on a Linux of 2020 with nothing on it
         run: |
-          docker run --rm -v "$PWD:/vein:ro" ubuntu:20.04 sh -c \
+          docker run --rm -e VEIN_DOWNLOADS=/vein/.downloads -v "$PWD:/vein:ro" ubuntu:20.04 sh -c \
             'apt-get -qq update && apt-get -qq install -y curl xz-utils ca-certificates >/dev/null && sh /vein/scripts/install-test.sh /vein/out'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.runner == 'ubuntu-22.04' && 'vein-linux-x86_64' || 'vein-linux-arm64' }}
+          path: out/vein-*.tar.gz
+          if-no-files-found: error
 
   web:
-    name: Web, tapped in a browser
+    name: Web, ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: tapped in a browser, run: "./vein test gallery --on web" }
+          - { name: scrolled with a finger and dropped on, run: "./vein build gallery web && node scripts/web-touch.mjs build/web/gallery && node scripts/web-drop.mjs build/web/gallery", keep: true }
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .toolchain/blood-*
-          key: blood-${{ runner.os }}-${{ hashFiles('vein') }}
+          path: .downloads
+          key: downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vein') }}
       - name: Get a browser
         run: npm install --global playwright@1.62.1 && playwright install --with-deps chromium
-      - name: Build
-        run: ./vein build gallery web
-      - name: Tap and check in the browser
-        run: ./vein test gallery --on web
-      - name: Scroll with a finger
-        run: node scripts/web-touch.mjs build/web/gallery
+      - run: ${{ matrix.run }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.keep
         with:
           name: gallery-web
           path: build/web/gallery
@@ -144,38 +165,71 @@ jobs:
           name: gallery-android
           path: build/android/Gallery.apk
 
-  apple:
-    name: iPhone and Mac apps, Xcode ${{ matrix.xcode }}
+  # GitHub lends few Macs at a time, so their work is in three short parts.
+  apple-tests:
+    name: Tests on a Mac, ${{ matrix.part }} of 2
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: macos-26, xcode: "26.6" }
-          # GitHub has few of these. When none is free, that says nothing about the change.
-          - { runner: xcode-27, xcode: "27.2", scarce: true }
-    runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.scarce == true }}
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+        part: [1, 2]
+    runs-on: macos-26
+    timeout-minutes: 30
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - run: ./vein test gallery --part ${{ matrix.part }}/2
+
+  apple:
+    name: iPhone and Mac apps
+    runs-on: macos-26
+    timeout-minutes: 30
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Pack the tool as a release does, install it, and make an app
+        run: sh scripts/package.sh out && sh scripts/install-test.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: .toolchain/blood-*
-          key: blood-${{ runner.os }}-${{ hashFiles('vein') }}
-      - name: Test
-        run: ./vein test gallery
-      - name: Build for Mac
+          name: vein-macos-arm64
+          path: out/vein-*.tar.gz
+          if-no-files-found: error
+      - &mac
+        name: Build for Mac
         run: ./vein build gallery mac
       # An app for a real iPhone needs somebody's certificate. The simulator's has the same code and needs none.
-      - name: Build for iPhone
+      - &iphone
+        name: Build for iPhone
         run: |
           set -o pipefail
           xcodebuild -project Apps.xcodeproj -scheme Gallery -configuration Debug -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .vein/xcode/ci ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -40
-      # Here and not in a job of its own, because GitHub lends few Macs at a time.
-      - name: Pack the tool as a release does, install it, and make an app
-        if: ${{ !matrix.scarce }}
-        run: sh scripts/package.sh out && sh scripts/install-test.sh out
+
+  # The newest Xcode. GitHub has few of these: when none is free, that says nothing about the change and holds up nobody.
+  xcode27:
+    name: iPhone and Mac apps, Xcode 27.2
+    runs-on: xcode-27
+    continue-on-error: true
+    timeout-minutes: 45
+    env: { DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - *mac
+      - *iphone
+      - run: ./vein test gallery
+
+  # The one answer that a pull request, and a release, wait for.
+  checked:
+    name: Checked
+    needs: [files, code, linux, install, web, android, apple-tests, apple]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Everything passed
+        env: { RESULTS: "${{ join(needs.*.result, ' ') }}" }
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

@@ -66,10 +66,9 @@ class Call {
 
 /**
  * Connects a plugin's JavaScript to what its Blood file declares. `plugin` is what the file exports: an object with one
- * function for each call, and `views`, `live` and `start` where it has them. A function is what the framework's older
- * files export, which list their calls themselves.
+ * function for each call, and `views`, `live` and `start` where it has them. What comes back connects it to a `Module`.
  */
-export const bound = (plugin, declared) => typeof plugin === 'function' ? plugin : (m) => {
+export const bound = (plugin, declared) => (m) => {
     // What goes to the app: its name, what writes it, and why it failed. An event is `'held'` or `{ changed: { on } }`.
     const told = (event) => {
         const name = typeof event === 'string' ? event : Object.keys(event ?? {})[0]

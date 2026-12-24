@@ -88,6 +88,9 @@ pub fn Project.declared(p: Project, a: App) -> Typed needs { Mac } fails { Stop 
     all
 }
 
+/// The class of a plugin's native code: `TorchPlugin`.
+pub fn class_of(name: str) -> str { "${pascal(name)}Plugin" }
+
 /// The files that answer a plugin's calls on one platform, "swift", "kotlin" or "js".
 fn adapters(m: Module, kind: str) -> Vec<str> { if kind == "js" { if m.info.has("js") { [m.info.word("js", "")] } else { [] } } else { m.info.words(kind) } }
 
@@ -129,9 +132,9 @@ pub fn Project.write_typed(p: Project, a: App, t: Typed) needs { Mac } fails { S
     for m in p.modules(a.name)? {
         if m.info.has("swift") {
             swifts.push(m.name.clone())
-            swift.push("${quoted(m.name)}: ${class_of(m.name, p.adapter_code(m, "swift")?)}.self")
+            swift.push("${quoted(m.name)}: ${class_of(m.name)}.self")
         }
-        if m.info.has("kotlin") { kotlin.push((m.name.clone(), class_of(m.name, p.adapter_code(m, "kotlin")?))) }
+        if m.info.has("kotlin") { kotlin.push((m.name.clone(), class_of(m.name))) }
     }
     let folder = "$MADE/${a.name}"
     write_new(p.path("$folder/Plugins.swift"), "${made_swift(t, swifts)}\n/// Every plugin of the app that has Swift.\nlet bloodModules: [String: Plugin.Type] = [${if swift.len() == 0 { ":" } else { std.text.join(swift, ", ") }}]\n")?
@@ -145,15 +148,12 @@ fn write_new(path: str, words: str) needs { std.sys.Fs } fails { Stop } {
     write(path, words)?
 }
 
-/// The class of a plugin's native code: `TorchPlugin`, or `TorchModule` for one that declares nothing yet.
-pub fn class_of(name: str, code: str) -> str {
-    let plugin = "${pascal(name)}Plugin"
-    if code.contains("class $plugin") { plugin } else { "${pascal(name)}Module" }
-}
-
-/// Calls that a test fakes and no plugin of the app has, in the tests of `folders`.
+/// Calls that a test fakes, answers or counts and no plugin of the app has, in the tests of `folders`. A name that has
+/// changed would otherwise go unanswered and be counted as never asked, and such a test can pass.
 pub fn Project.wrong_fakes(p: Project, a: App, t: Typed, folders: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
     let names = p.modules(a.name)?.map { m => m.name.clone() }
+    // The framework's own, which no plugin declares.
+    names.push("native")
     let real: Vec<str> = []
     for d in t.plugins { for l in d.calls { for c in l.cases { real.push("${d.name}.${c.wire}") } } }
     let wrong: Vec<str> = []
@@ -163,16 +163,20 @@ pub fn Project.wrong_fakes(p: Project, a: App, t: Typed, folders: Vec<str>) -> V
             let n: u64 = 0
             for line in read_text(p.path(join(folder, f)))?.lines() {
                 n += 1
-                for mark in [".fake(\"", ".answer(mut app, \""] {
-                    let open = try { line.find(mark)? + mark.len() } catch { NotFound {} => continue }
-                    let close = try { line.find_from("\"", open)? } catch { NotFound {} => continue }
-                    let name: str = line[open..close]
-                    let dot = try { name.find(".")? } catch { NotFound {} => continue }
-                    let plugin: str = name[0..dot]
-                    let typed = t.plugins.any({ d => d.name == plugin })
-                    if typed && !has(real, name) || !typed && !has(names, plugin) {
-                        let those = if typed { real.filter { r => r.starts_with("$plugin.") } } else { real.clone() }
-                        wrong.push("${join(folder, f)}:$n: no plugin of this app has the call $name. There is: ${std.text.join(those, ", ")}")
+                for mark in [".fake(\"", ".asked(\"", ".answer(mut app, \""] {
+                    let from: u64 = 0
+                    loop {
+                        let open = try { line.find_from(mark, from)? + mark.len() } catch { NotFound {} => break }
+                        let close = try { line.find_from("\"", open)? } catch { NotFound {} => break }
+                        from = close
+                        let name: str = line[open..close]
+                        let dot = try { name.find(".")? } catch { NotFound {} => continue }
+                        let plugin: str = name[0..dot]
+                        let typed = t.plugins.any({ d => d.name == plugin })
+                        if typed && !has(real, name) || !typed && !has(names, plugin) {
+                            let those = if typed { real.filter { r => r.starts_with("$plugin.") } } else { real.clone() }
+                            wrong.push("${join(folder, f)}:$n: no plugin of this app has the call $name. There is: ${std.text.join(those, ", ")}")
+                        }
                     }
                 }
             }

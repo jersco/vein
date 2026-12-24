@@ -2984,6 +2984,44 @@ static CTLineRef copy_truncated(UiMetal *m, Label *slot, CTLineRef line, CTFontR
     return trunc;
 }
 
+// `words`, of which more follows, cut to `room` points with "…", at a word (`UI_RUN_CUT`): an owned line, or NULL.
+// Where that would leave under half the line, as before a long word, it is cut as a single line is.
+static CTLineRef copy_more(CFStringRef words, CTFontRef font, uint16_t word, double room) {
+    CFDictionaryRef attrs = copy_text_attrs(font, word, NULL);
+    CTLineRef out = NULL;
+    CFIndex n = CFStringGetLength(words);
+    while (attrs) {
+        while (n > 0) {
+            UniChar c = CFStringGetCharacterAtIndex(words, n - 1);
+            if (c != ' ' && c != '\n' && c != 0x2028) break;
+            n--;
+        }
+        CFStringRef head = CFStringCreateWithSubstring(NULL, words, CFRangeMake(0, n));
+        CFMutableStringRef shown = head ? CFStringCreateMutableCopy(NULL, 0, head) : NULL;
+        if (head) CFRelease(head);
+        if (!shown) break;
+        CFStringAppend(shown, CFSTR("\u2026"));
+        CFAttributedStringRef as = CFAttributedStringCreate(NULL, shown, attrs);
+        CFRelease(shown);
+        CTLineRef line = as ? CTLineCreateWithAttributedString(as) : NULL;
+        if (as) CFRelease(as);
+        if (!line) break;
+        if (CTLineGetTypographicBounds(line, NULL, NULL, NULL) <= room) { out = line; break; }
+        CFIndex gap = n - 1;
+        while (gap > 0 && CFStringGetCharacterAtIndex(words, gap) != ' ') gap--;
+        if (gap > 0 && CTLineGetOffsetForStringIndex(line, gap, NULL) >= room * 0.5) { n = gap; CFRelease(line); continue; }
+        CFAttributedStringRef eas = CFAttributedStringCreate(NULL, CFSTR("\u2026"), attrs);
+        CTLineRef token = eas ? CTLineCreateWithAttributedString(eas) : NULL;
+        out = token ? CTLineCreateTruncatedLine(line, room, kCTLineTruncationEnd, token) : NULL;
+        if (token) CFRelease(token);
+        if (eas) CFRelease(eas);
+        CFRelease(line);
+        break;
+    }
+    if (attrs) CFRelease(attrs);
+    return out;
+}
+
 // Banded text runs always set UI_RUN_BANDED | UI_RUN_CLIP_INDEX and encode an unclipped run
 // with UI_NO_CLIP in lane 0 so lane 1 can carry the draw band. Non-banded indexed runs still
 // fail closed when lane 0 is out of range.
@@ -3264,7 +3302,7 @@ static bool shape_runs_to_glyphs(
             uint64_t width_milli = w_milli_d > 1e13 ? 10000000000000ull : (uint64_t)w_milli_d;
             uint64_t height_milli = h_milli_d > 1e13 ? 10000000000000ull : (uint64_t)h_milli_d;
             bool settles = (tr->lines & UI_RUN_SETTLED) != 0u;
-            float leading = (float)(tr->lines & 0x7FFFu) / 64.0f;
+            float leading = (float)(tr->lines & 0x3FFFu) / 64.0f;
             if (settles) height_milli |= 1ull << 63;
             CTFrameRef frame = txb_frame_cache_lookup(m, run_text, run_len, tr->size_milli, word, width_milli, height_milli);
             if (!frame) {
@@ -3316,11 +3354,23 @@ static bool shape_runs_to_glyphs(
                 // scratch, so a long paragraph is never cut at an arbitrary line count.
                 CGPoint origins[64];
                 uint8_t al = tr->align & 0x03u;
+                // A limited text with more than the frame holds: its last line says so.
+                CTLineRef more = NULL;
+                if ((tr->lines & UI_RUN_CUT) && nlines > 0) {
+                    CFRange seen = CTFrameGetVisibleStringRange(frame);
+                    CFStringRef all = CFStringCreateWithBytes(NULL, run_text, run_len, kCFStringEncodingUTF8, false);
+                    if (all && seen.location + seen.length < CFStringGetLength(all)) {
+                        CFRange r = CTLineGetStringRange((CTLineRef)CFArrayGetValueAtIndex(lines, nlines - 1));
+                        CFStringRef last = CFStringCreateWithSubstring(NULL, all, r);
+                        if (last) { more = copy_more(last, font, word, tr->rect[2]); CFRelease(last); }
+                    }
+                    if (all) CFRelease(all);
+                }
                 for (CFIndex first = 0; ok && first < nlines; first += 64) {
                     CFIndex chunk = nlines - first < 64 ? nlines - first : 64;
                     CTFrameGetLineOrigins(frame, CFRangeMake(first, chunk), origins);
                     for (CFIndex li = 0; li < chunk; li++) {
-                        CTLineRef ln = (CTLineRef)CFArrayGetValueAtIndex(lines, first + li);
+                        CTLineRef ln = more && first + li == nlines - 1 ? more : (CTLineRef)CFArrayGetValueAtIndex(lines, first + li);
                         float bx = tr->rect[0] + (float)origins[li].x;
                         if (al == 1u || al == 2u) {
                             bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
@@ -3330,6 +3380,7 @@ static bool shape_runs_to_glyphs(
                         if (!ok) break;
                     }
                 }
+                if (more) CFRelease(more);
                 CFRelease(frame);
             }
         } else if (cur_has_features || (tr->byte_len >> 24) || !try_emit_fast_single_line(m, tr, text_bytes + tr->byte_off, run_bytes(tr),
@@ -3342,7 +3393,14 @@ static bool shape_runs_to_glyphs(
             CTLineRef line = copy_label(m, font, tr, text_bytes + tr->byte_off, &tw, &slot);
             if (line) {
                 CTLineRef draw_line = line;
-                if (!self_clipped_scroll && tw > tr->rect[2] + 1.0 && tr->rect[2] > 20.0) {
+                const uint8_t *end = (tr->lines & UI_RUN_CUT) ? memchr(text_bytes + tr->byte_off, '\n', run_bytes(tr)) : NULL;
+                if ((tr->lines & UI_RUN_CUT) && !self_clipped_scroll && (end || (tw > tr->rect[2] + 1.0 && tr->rect[2] > 20.0))) {
+                    CFStringRef first = CFStringCreateWithBytes(NULL, text_bytes + tr->byte_off,
+                        end ? (CFIndex)(end - (text_bytes + tr->byte_off)) : (CFIndex)run_bytes(tr), kCFStringEncodingUTF8, false);
+                    CTLineRef more = first ? copy_more(first, font, run_word(tr), tr->rect[2]) : NULL;
+                    if (first) CFRelease(first);
+                    if (more) { draw_line = more; tw = CTLineGetTypographicBounds(more, NULL, NULL, NULL); }
+                } else if (!self_clipped_scroll && tw > tr->rect[2] + 1.0 && tr->rect[2] > 20.0) {
                     double cut_w = tw;
                     CTLineRef trunc = copy_truncated(m, slot, line, font, run_word(tr), tr->rect[2], &cut_w);
                     if (trunc) { draw_line = trunc; tw = cut_w; }

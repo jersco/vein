@@ -16,6 +16,14 @@ NSURL *BloodStateURL(void) {
     return [dir URLByAppendingPathComponent:@"state.txt"];
 }
 
+// A hit in the phone's search (`search`) carries the address of a place of the app, and no page: it goes to
+// `sui.addresses` under a scheme of its own, which no other app is told of.
+static NSURL *searchHit(NSUserActivity *activity) {
+    if (![activity.activityType isEqualToString:@"com.apple.corespotlightitem"]) return nil;
+    NSString *at = activity.userInfo[@"kCSSearchableItemActivityIdentifier"];
+    return at ? [NSURL URLWithString:[@"vein-search:" stringByAppendingString:at]] : nil;
+}
+
 @implementation SceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
@@ -31,7 +39,7 @@ NSURL *BloodStateURL(void) {
     [self.window makeKeyAndVisible];
     BloodLaunchURL = options.URLContexts.anyObject.URL ?: options.userActivities.anyObject.webpageURL;
     BloodLaunchShortcut = options.shortcutItem;
-    [self page:BloodLaunchURL];
+    [self page:BloodLaunchURL ?: searchHit(options.userActivities.anyObject)];
 }
 // The app's own pages (`sui.addresses`).
 - (void)page:(NSURL *)url { if (url) [(BloodViewController *)self.window.rootViewController openLink:url]; }
@@ -41,7 +49,11 @@ NSURL *BloodStateURL(void) {
     [self page:url];
 }
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts { [self opened:contexts.anyObject.URL]; }
-- (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)activity { [self opened:activity.webpageURL]; }
+- (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)activity {
+    // A hit in Spotlight is a page of the app and no link: `phone` is not told of it.
+    [self page:searchHit(activity)];
+    [self opened:activity.webpageURL];
+}
 @end
 
 // Modules that must be there before the app has finished launching, from "launch" in module.json.

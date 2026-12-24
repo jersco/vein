@@ -2,6 +2,7 @@ package blood
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -65,14 +66,31 @@ class BloodActivity : Activity() {
     @Suppress("DEPRECATION") @Deprecated("Android 13 has another way.")
     override fun onBackPressed() { if (view.takesBack() || view.way() != null) view.backEnded(true) else super.onBackPressed() }
 
-    override fun onResume() { super.onResume(); view.suspended = false; view.native.active(true); view.redraw() }
+    override fun onResume() { super.onResume(); closing = false; view.suspended = false; view.native.active(true); view.redraw() }
     override fun onPause() { view.native.active(false); super.onPause() }
-    override fun onStop() { view.suspended = true; super.onStop() }
+    override fun onStart() { super.onStart(); stopped = false }
+    override fun onStop() {
+        stopped = true
+        if (closing) { closing = false; view.native.views.closed() }
+        view.suspended = true
+        super.onStop()
+    }
+    override fun onUserLeaveHint() { super.onUserLeaveHint(); view.native.views.leave() }
+    // A small window that is closed stops the screen, and one that is opened again resumes it. Android does not say
+    // which of the two it is, and the order differs between versions.
+    private var stopped = false
+    private var closing = false
+    override fun onPictureInPictureModeChanged(small: Boolean, config: Configuration) {
+        super.onPictureInPictureModeChanged(small, config)
+        view.shrink(small)
+        if (!small) if (stopped) view.native.views.closed() else closing = true
+    }
     override fun onDestroy() { dev?.stop(); view.stop(); super.onDestroy() }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.data?.let { view.native.open(it.toString()) }
+        // A hit in the phone's search is a page of the app and no link: `phone` is not told of it.
+        intent.data?.takeIf { it.scheme != "vein-search" }?.let { view.native.open(it.toString()) }
         view.native.intent(intent)
         // What a module waited for, such as a sign-in coming back, is no page of the app's.
         if (!intent.hasExtra("blood.answered")) intent.data?.let { view.link(it.toString()) }

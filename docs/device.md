@@ -33,6 +33,8 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `ble` | [Bluetooth devices](#bluetooth-devices): finding them, reading, writing and hearing what they send |
 | `nfc` | [NFC tags](#nfc-tags): reading what is on one, and writing to it |
 | `shortcuts` | Quick actions on the app's icon, and actions for Siri and the Shortcuts app |
+| `search` | The app's things in [the phone's own search](#the-phones-search) |
+| `model` | [The phone's own language model](#the-phones-language-model): answers, streamed or as a struct of yours |
 | `receive` | Words, links and files that other apps [share into the app](#what-others-share-into-the-app) |
 | `attest` | [Proof for your server](#proving-the-app-to-your-server) that it is your app on a real phone |
 | `tracking` | Apple's [question before following someone](#asking-to-track) between apps |
@@ -499,9 +501,12 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 
 ## Video that goes on
 
-`video.player` stops when the app is left. With `background: true` in its `video.Spec` it goes on, and on an iPhone or
-iPad the person can also keep watching in a small window over other apps. Say so to iOS in app.json:
-`"plist": {"UIBackgroundModes": ["audio"]}`. Apple turns down an app that says it and does not use it.
+`video.player` stops when the app is left. With `background: true` in its `video.Spec` it goes on, and the person keeps
+watching in a small window over other apps. Say so to iOS in app.json: `"plist": {"UIBackgroundModes": ["audio"]}`.
+Apple turns down an app that says it and does not use it.
+
+On Android the window comes when a video that plays is left, as with a swipe to the home screen. Closing the window
+pauses the video. While it is small the app draws nothing, and hears no `Time`.
 
 ## Long listening
 
@@ -661,6 +666,93 @@ the action opens the app. On Android there are only the quick actions on the ico
 the symbol. A web page has neither, and `shortcuts.here` says so. In a test, pick one with `p.says(mut app, shortcuts.Event.Chosen("add"))`.
 The Mac's and Siri's voice were not tried.
 
+## The phone's search
+
+`search` puts the app's things, such as a recipe, a note or a person, in Spotlight on an iPhone or a Mac. Each carries
+the address of its place, so give your places [addresses](components.md#addresses) first: a tap on a hit opens the app
+there, with nothing more to write.
+
+```blood
+pub enum Msg { Saved(u64), Deleted(u64), SignedOut, Search(search.Event) }
+
+// in `update`
+.Saved(n) => { let _ = search.add(mut cmds, [search.item(Place.Recipe(n), "Pancakes", "Breakfast")]) }
+.Deleted(n) => { let _ = search.remove(mut cmds, Place.Recipe(n)) }
+.SignedOut => { let _ = search.clear(mut cmds) }
+.Search(e) => if e is .Failed(x) { s.note = x.words.clone() }
+
+// once, at the end of app.blood
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if search.heard(mut r) is .Some(e) { return .Some(.Search(e)) }
+    .None
+}
+```
+
+Adding the same place again replaces what was there, and an item's `words` are more words to find it by. What is added
+stays until the app takes it away or is deleted. In a test, `p.asked("search.add")` counts the calls, and
+`p.open_address` is a tap on a hit.
+
+Android and the web have none of this: `search.here` answers false, and the other calls `.Failed`. A web page is found
+by search engines. Android has no search an app can count on being shown in: the launcher of an Android 15 emulator did
+not even list an app's shortcut there.
+
+In an iPhone simulator a hit opened the app at its place, both closed and running. On a Mac it was only built.
+
+## The phone's language model
+
+`model` asks the language model that is part of the phone. That is Apple's, from iOS 26 and macOS 26, with Apple
+Intelligence turned on: an iPhone 15 Pro, any iPhone from the 16 on, an iPad or Mac with an M1 or later, an iPad mini with
+A17 Pro. It runs on the device, so what the person wrote stays there, and it adds nothing to the app's size. Android,
+the web and other iPhones answer `.NotThisPhone`. It has been run against the model on a Mac, from the Gallery in an
+iPhone simulator and from a test program, and never on a real iPhone or iPad.
+
+```blood
+@derive(native.Data, model.Answer)
+pub struct Recipe {
+    /// Its name, in a few words.
+    pub title: str = ""
+    /// Minutes from start to table.
+    pub minutes: i64 = 0
+    pub steps: Vec<str> = []
+}
+
+pub struct App { there: model.Availability = .NotThisPhone, said: str = "", recipe: Recipe = Recipe {}, asking: u64 = 0 }
+pub enum Msg { Start, Ask(str), Cook(str), Stop, Model(model.Event) }
+
+// in `update`
+.Start => { let _ = model.here(mut cmds) }
+.Ask(words) => s.asking = model.ask(mut cmds, words, "Answer in two sentences.")
+.Cook(words) => s.asking = model.fill<Recipe, Msg>(mut cmds, words)
+.Stop => native.stop(mut cmds, s.asking)
+.Model(e) => match e {
+    .Here(a) => s.there = a
+    .Writing(words) => s.said = words.clone()
+    .Done(words) => s.said = words.clone()
+    .Filled(packed) => s.recipe = model.read<Recipe>(packed)
+    .Refused(why) => s.said = why.clone()
+    .TooLong => s.said = "Ask with less."
+    .RateLimited => s.said = "Try again in a moment."
+    .Failed(x) => s.said = x.words.clone()
+}
+
+// once, at the end of app.blood
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if model.heard(mut r) is .Some(e) { return .Some(.Model(e)) }
+    .None
+}
+```
+
+`here` answers `.Ready`, `.NeedsDownload` while the phone is still getting the model, `.TurnedOff`, or `.NotThisPhone`:
+ask before you show a button for it. `.Writing` brings the answer so far, longer each time.
+
+`fill` asks for a struct that derives `model.Answer` beside `native.Data`: numbers, flags, text, lists, options, other
+such structs and enums without fields. A field's doc comment tells the model what to put there, and the model can only
+answer in that shape, but what it writes into it can still be wrong.
+
+The model is small: a question and its answer together hold a few thousand words, and it knows little of the world.
+Give it what it should work from. In a test, answer for it with `p.fake("model.ask", model.Event.Done("Tomato"))`, or
+`p.fake("model.fill", model.filled(Recipe { title: "Soup" }))`.
+
 ## What others share into the app
 
 `receive` puts the app in the share sheet of other apps. Name the kinds it takes in `app.json`:
@@ -808,6 +900,11 @@ A message can come while the app is not on screen, or not running at all. Then `
 `job` is not 0. Say `native.done(cmds, job)` when you have finished, after your requests have answered. If `update` asks
 the phone for nothing, that is taken care of. You have about twenty seconds: keep the data in the app and in
 `App.save`, and leave the rest for when the person opens it. `cmds.after` does not run there.
+
+A tap on a notification opens the app, also when it was not running, and `Tapped` reaches `update` once it has started.
+On an iPhone this was tried in the simulator, with messages pushed by Apple's `simctl` and with the app's own
+notifications. A message that wakes a closed iPhone app without the person tapping it has not been tried: the simulator
+does not deliver those, and no real phone has had one.
 
 A test sends one with `p.says(mut app, testing.push_message("sale", false, 7))`.
 

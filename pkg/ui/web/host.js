@@ -10,8 +10,10 @@ const Tick = 1, Resize = 2, Key = 7, Mods = 14, Preedit = 15, Commit = 16, Actio
 const Select = 256, Traits = 257, Answer = 258, Picture = 259, Family = 262, LocaleLines = 266
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of.
 const Pinch = 263, Touch = 264, Wheel = 265
+// ui.EV_CARRY and what happened.
+const Carry = 271, CarryOver = 0, CarryAway = 1, CarryDrop = 2
 const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, OtherButton = 32, Notched = 1
-const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128, HasAddress = 1 << 25
+const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128, HasAddress = 1 << 25, TakesDrop = 1 << 26
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D }
 const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog', 12: 'radio', 13: 'checkbox' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
@@ -22,6 +24,12 @@ const fixed = (x) => Math.round(x * 16)
 const apple = /Mac|iPhone|iPad/.test(navigator.platform)
 const element = (kind, css, parent) => { const e = document.createElement(kind); e.style.cssText = css; parent?.append(e); return e }
 const fill = 'position:absolute;inset:0;'
+// What a dragged thing of a type is, by the names `files.pick` uses, and the type itself.
+const uti = { 'image/png': 'public.png', 'image/jpeg': 'public.jpeg', 'application/pdf': 'com.adobe.pdf', 'text/plain': 'public.plain-text', 'application/json': 'public.json', 'text/csv': 'public.comma-separated-values-text', 'application/zip': 'public.zip-archive' }
+const wider = { image: 'public.image', video: 'public.movie', audio: 'public.audio', text: 'public.text' }
+// What a page or a file's name says cannot pass for one more thing.
+const plain = (words) => words.replace(/[\u001E\u001F]/g, '')
+const conforms = (type) => [type, uti[type], wider[type.split('/')[0]], 'public.item', 'public.data'].filter(Boolean).join(' ')
 
 export class BloodView {
     /**
@@ -190,6 +198,12 @@ export class BloodView {
         on(touch, 'keydown', (e) => this.key(e))
         on(input, 'keydown', (e) => this.key(e))
         on(window, 'keyup', (e) => this.released(e))
+        // Files, links and words dragged in from outside. Beside the app, where it is the page, is the app's too.
+        const page = this.whole ? window : this.box
+        on(page, 'dragenter', (e) => this.over(e))
+        on(page, 'dragover', (e) => this.over(e))
+        on(page, 'dragleave', (e) => { if (!e.relatedTarget || !(this.whole || this.box.contains(e.relatedTarget))) this.send(Carry, CarryAway, 0, 0) })
+        on(page, 'drop', (e) => this.dropped(e))
         // Another window has the keyboard now, and will hear the keys come up instead.
         on(window, 'blur', () => { this.send(Mods, 0, 0, 0); this.send(KeyUp, 0, 0, 0) })
         on(input, 'input', (e) => this.edited(e.isComposing))
@@ -209,6 +223,55 @@ export class BloodView {
             if (!document.hidden) this.redraw()
         })
         document.fonts?.addEventListener?.('loadingdone', () => { this.fonts.metrics.clear(); this.fonts.widths.clear(); this.renderer.bitmaps.clear(); this.renderer.wrapped.clear(); this.redraw() })
+    }
+
+    // MARK: Dragged in from outside
+
+    /** What is held, as far as a browser tells before it is let go: each thing's letter and types. */
+    held(e) {
+        const types = [...e.dataTransfer.types], files = [...e.dataTransfer.items].filter((i) => i.kind === 'file')
+        if (files.length || types.includes('Files')) return (files.length ? files : [{ type: '' }]).map((i) => ['f', conforms(i.type)])
+        if (types.includes('text/uri-list')) return [['l', 'public.url']]
+        return types.includes('text/plain') ? [['w', 'public.plain-text']] : []
+    }
+
+    carry(phase, e, things) {
+        const at = this.place(e), text = things.map(([sort, types, value = '']) => `${plain(sort + ' ' + types)}\u001F${plain(value)}`).join('\u001E')
+        return this.send(Carry, phase, fixed(at.x), fixed(at.y), this.encoder.encode(text))
+    }
+
+    over(e) {
+        const things = this.held(e)
+        if (!things.length) return
+        this.takes = false
+        this.carry(CarryOver, e, things)
+        // Words that nothing here takes may be for one of the page's own fields.
+        if (!this.takes && things[0][0] === 'w') return
+        // Left to itself the browser opens a file or a link that is dropped on the page.
+        e.preventDefault()
+        const allowed = e.dataTransfer.effectAllowed
+        e.dataTransfer.dropEffect = !this.takes ? 'none' : allowed === 'link' || allowed === 'move' ? allowed : 'copy'
+    }
+
+    async dropped(e) {
+        const sort = this.held(e)[0]?.[0]
+        if (!sort || (sort === 'w' && !this.takes)) return
+        e.preventDefault()
+        // All of the event's data is read before anything is awaited: the browser takes it away after.
+        const at = { clientX: e.clientX, clientY: e.clientY }, data = e.dataTransfer
+        let things
+        if (sort === 'l') things = [['l', 'public.url', data.getData('text/uri-list').split(/\r?\n/).find((l) => l && !l.startsWith('#')) ?? '']]
+        else if (sort === 'w') things = [['w', 'public.plain-text', data.getData('text/plain')]]
+        else {
+            // A folder is no file.
+            const files = [...data.items].filter((i) => i.kind === 'file' && !i.webkitGetAsEntry?.()?.isDirectory).map((i) => i.getAsFile()).filter(Boolean)
+            things = await Promise.all(files.map(async (f) => {
+                const path = `tmp:dropped/${Math.random().toString(36).slice(2, 10)}/${plain(f.name)}`
+                await this.native.files.write(path, f)
+                return ['f', conforms(f.type), path]
+            }))
+        }
+        this.carry(CarryDrop, at, things)
     }
 
     // MARK: Size and system settings
@@ -274,6 +337,7 @@ export class BloodView {
             wants = Number(answer & 0xFFFFFFFFn)
             wait = Number(answer >> 32n)
             this.took = (wants & TookKey) !== 0
+            this.takes = (wants & TakesDrop) !== 0
             this.free(p, n)
         } catch (error) {
             this.busy = false

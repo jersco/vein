@@ -26,7 +26,13 @@ Before you send a change:
 - Look at it in light and dark, with a finger and with a mouse.
 
 GitHub runs all of this for every pull request: the tests on Linux, the Gallery in a browser, and builds for Android,
-iPhone and Mac. The web and Android builds can be downloaded from the run.
+iPhone and Mac. The web and Android builds can be downloaded from the run. The tests are shared over
+several machines (`vein test --part 2/6` is one share), and one job, "Checked", says whether everything passed. With `VEIN_DOWNLOADS=FOLDER`, `./vein` keeps the
+compilers it downloads there for the next checkout, and checks their checksums each time.
+
+## A new Blood
+
+`scripts/update-blood.sh VERSION` moves the pin; [what to do with each release](docs/blood-releases.md) says the rest.
 
 ## Releasing
 
@@ -34,9 +40,9 @@ iPhone and Mac. The web and Android builds can be downloaded from the run.
    that commit become `main`.
 2. `git tag v0.2.0 && git push origin v0.2.0`
 
-`.github/workflows/release.yml` packs the tool on a Mac and on both kinds of Linux, installs each and makes an app with it,
-and only then makes the release that `install.sh` reads. After that it installs it once more from the web. To try all of it
-on your own computer: `sh scripts/package.sh out && sh scripts/install-test.sh out`.
+The checks of a commit pack the tool on a Mac and on both kinds of Linux, install each and make an app with it.
+`.github/workflows/release.yml` takes those same files, so it builds nothing and waits for no Mac, and makes the release that
+`install.sh` reads. After that it installs it once more from the web. To try all of it on your own computer: `sh scripts/package.sh out && sh scripts/install-test.sh out`.
 
 The npm packages hold the same files. The workflow sends them once the repository's variable `NPM` is `true` and npm trusts
 `release.yml` for each of the four packages. The first time, somebody signed in to npm runs `sh scripts/publish-npm.sh` with

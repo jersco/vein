@@ -23,6 +23,8 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
     // Android's numbers are too small for Blood's.
     private val ids = HashMap<Long, Int>()
     private val byId = HashMap<Int, Long>()
+    // A scroll that moved nothing, by area and way: offered again only once something there has moved.
+    private val spent = HashMap<Pair<Int, Int>, Int>()
     private var focused = -1
         set(value) { field = value; mark() }
     private var hovered = -1
@@ -143,11 +145,16 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             r.offset(where[0], where[1])
             out.setBoundsInScreen(r)
             out.isVisibleToUser = true
-            out.isScrollable = true
-            out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
-            out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+            out.isEnabled = true
+            val at = places(inside)
+            val forward = spent[id to AccessibilityNodeInfo.ACTION_SCROLL_FORWARD] != at
+            val backward = spent[id to AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD] != at
+            out.isScrollable = forward || backward
+            if (forward) out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+            if (backward) out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
             return out
         }
+        private fun places(inside: List<Node>) = inside.fold(0) { all, n -> 31 * all + n.id.hashCode() + n.y.toInt() }
         private fun inside(id: Int): Pair<List<Node>, Rect>? {
             val key = byId[id] ?: return null
             val inside = host.nodes.filter { it.within == key }
@@ -158,11 +165,15 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
         override fun performAction(id: Int, action: Int, arguments: Bundle?): Boolean {
             if (id == HOST_VIEW_ID) return performAccessibilityAction(action, arguments)
             val n = node(id) ?: run {
-                val (_, r) = inside(id) ?: return false
+                val (there, r) = inside(id) ?: return false
                 if (action != AccessibilityNodeInfo.ACTION_SCROLL_FORWARD && action != AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) return false
+                val at = places(there)
+                if (spent[id to action] == at) return false
                 val by = r.height() / host.scale * 0.8f
                 host.scrollAt(At(r.exactCenterX() / host.scale, r.exactCenterY() / host.scale), if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) -by else by)
-                host.later.postDelayed({ say(id, AccessibilityEvent.TYPE_VIEW_SCROLLED) }, 100)
+                host.later.postDelayed({
+                    if (inside(id)?.let { places(it.first) } == at) { spent[id to action] = at; changed() } else say(id, AccessibilityEvent.TYPE_VIEW_SCROLLED)
+                }, 250)
                 return true
             }
             when (action) {

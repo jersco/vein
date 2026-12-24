@@ -1,6 +1,6 @@
 # Compiler problems we work around
 
-Blood 0.0.19. To be reported upstream.
+Last tried on Blood 0.0.22, where all of these are still there. To be reported upstream.
 
 ## A value with a function in it is lost after a loop
 
@@ -107,3 +107,8 @@ priv fn copied<Msg: std.Clone + std.Storable>(msg: Msg) -> Option<Msg> {
     std.mem.take(mut one[0])
 }
 ```
+
+## Unoptimised WebAssembly stops as it loads
+
+`memory access out of bounds`, in a browser, from a dev build for `wasm32-unknown-unknown` without `--opt`. A test, a
+release build and a native build are fine. `cli/page.blood` compiles the page with `--opt 1`.

@@ -20,9 +20,6 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.startCoroutine
 import kotlin.coroutines.suspendCoroutine
 
-/** The name it had before. */
-typealias Module = Plugin
-
 /**
  * A plugin's native code. Extend it, name it after its package (`torch` -> `TorchPlugin`) and implement the
  * `TorchCalls` that `vein` writes from the plugin's `enum Call`: one function for each call. Everything runs on the
@@ -38,7 +35,6 @@ typealias Module = Plugin
 abstract class Plugin {
     internal lateinit var native: Native
     lateinit var name: String internal set
-    internal val functions = HashMap<String, (Call) -> Unit>()
     /** The screen. There is none while something wakes the app: use `context` where that is enough. */
     val activity: Activity get() = native.view.activity
     val context: Context get() = native.context
@@ -66,16 +62,12 @@ abstract class Plugin {
     internal var declared: (suspend (Call) -> Unit)? = null
     /** Answers every call the plugin declares. `vein` writes it. */
     fun calls(answer: suspend (Call) -> Unit) { declared = answer }
-    /** Answers `module.name`. Answer with `call.reply` or `call.fail`, from any thread, or throw. */
-    fun on(name: String, body: (Call) -> Unit) { functions[name] = body }
-    /** Runs something slow beside the app. What it throws is the answer. */
-    fun work(call: Call, body: () -> Unit) { native.workers.execute { try { body() } catch (e: Throwable) { call.fail(e) } } }
     /** Tells the app about something it did not ask for. */
     fun emit(event: PluginEvent) = event.eventFailure.let { native.deliver(0, event.eventPlugin, event.eventName, it) { event.write(this) } }
     fun emit(event: String, fill: Writes.() -> Unit = {}) = native.deliver(0, name, event, null, fill)
     /** The same for what may come while the app is not on screen. `event` gets the job's number. */
     fun wake(within: Long = 25_000, done: (Boolean) -> Unit = {}, event: (Int) -> PluginEvent) = native.wake(within, done, event)
-    /** The same for a call that goes on. */
+    /** Runs something slow beside the app, for a call that goes on. What it throws is the answer. */
     fun work(answers: Answers<*>, body: () -> Unit) { native.workers.execute { try { body() } catch (e: Throwable) { answers.fail(e) } } }
     /** Runs something beside the app and does not wait, as closing a connection has to. */
     fun beside(body: () -> Unit) { native.workers.execute(body) }
@@ -189,7 +181,7 @@ class Native internal constructor(internal val context: Context) {
     internal val workers = Executors.newCachedThreadPool()
     private val main = later
     internal val running = HashMap<Long, Call>()
-    private val modules = HashMap<String, Module>()
+    private val modules = HashMap<String, Plugin>()
     private val missing = HashSet<String>()
     private class Answered(val id: Long, val packet: ByteArray, val job: Int)
     /** Answers that wait for the app to be on screen again. */
@@ -211,7 +203,7 @@ class Native internal constructor(internal val context: Context) {
     }
 
     /** By name. `Made` is the list that `vein` writes of the app's plugins. */
-    fun module(name: String): Module? {
+    fun module(name: String): Plugin? {
         modules[name]?.let { return it }
         if (name in missing) return null
         // Every app has `text`.
@@ -268,11 +260,8 @@ class Native internal constructor(internal val context: Context) {
         if (name == "native.done") { val job = call.args.int(); finish(job, call.args.flag()); return }
         try {
             val module = module(name.substringBefore('.')) ?: throw Failure("missing", "This app has no module \"${name.substringBefore('.')}\" for Android. It needs a \"kotlin\" file in its module.json.")
-            val f = module.functions[call.function]
-            if (f != null) f(call) else {
-                val declared = module.declared ?: throw Failure("missing", "$name does not exist on Android.")
-                call.run { declared(call) }
-            }
+            val declared = module.declared ?: throw Failure("missing", "$name does not exist on Android.")
+            call.run { declared(call) }
         } catch (e: Exception) { call.fail(e) }
     }
 

@@ -244,34 +244,38 @@ fn kotlin_in(p: Project, folder: str) -> Vec<str> needs { Mac } {
 }
 
 /// Kotlin's compiler over `files`, against `jars`. What it says about its own checks is of no use to anyone.
-fn Kit.kotlinc(k: Kit, jars: Vec<str>, into: str, files: Vec<str>, more: Vec<str>, java: [(str, str)]) -> Ran needs { Mac } {
+fn Kit.kotlinc(k: Kit, jars: Vec<str>, into: str, files: Vec<str>, more: Vec<str>, java: [(str, str)]) -> std.sys.Command needs { Mac } {
     let args: Vec<str> = ["${k.kotlin}/bin/kotlinc", "-nowarn", "-no-reflect", "-Xno-param-assertions", "-Xno-call-assertions", "-jvm-target", "11", "-cp", std.text.join(jars, ":"), "-d", into.clone()]
     for x in more { args.push(x.clone()) }
     for f in files { args.push(f.clone()) }
-    run_command(command(args, "", own_env(java)))
+    command(args, "", own_env(java))
 }
 
-/// The framework's own Kotlin as a jar, made again only when it or a library changed. `Made`, the list of the app's
-/// plugins, is all it takes from the app: it is compiled against an empty one, which is then left out.
-fn Project.framework_kotlin(p: Project, k: Kit, out: str, files: Vec<str>, libs: Vec<str>, java: [(str, str)]) -> str needs { Mac } fails { Stop } {
-    let jar = "$out/framework.jar"
+/// What compiles the framework's own Kotlin into `$out/framework`, and its mark; only when it or a library changed.
+/// `Made`, the list of the app's plugins, is all it takes from the app: it is compiled against an empty one, which
+/// `framework_jar` then leaves out.
+fn Project.framework_kotlin(p: Project, k: Kit, out: str, files: Vec<str>, libs: Vec<str>, java: [(str, str)]) -> Option<(std.sys.Command, str)> needs { Mac } fails { Stop } {
     let none = "$out/NoPlugins.kt"
     write(none, "package blood\n\nobject Made : PluginList {\n    override fun make(name: String): Plugin? = null\n    override fun bind(p: Plugin) {}\n}\n")?
     let all = files.clone()
     all.push(none.clone())
     let inputs = all.clone()
     inputs.push("$out/libs.txt")
-    if stale(jar, inputs)? is .Some(mark) {
-        let classes = "$out/framework"
-        remove(classes)
-        make_dir(classes)?
-        let jars = libs.clone()
-        jars.push(k.jar.clone())
-        p.said(k.kotlinc(jars, classes, all, [], java))?
-        for f in list("$classes/blood") { if f.name == "Made.class" || f.name.starts_with("Made$$") { remove("$classes/blood/${f.name}") } }
-        p.made(jar, mark, run(["${k.java}/bin/jar", "cf", jar.clone(), "-C", classes.clone(), "."]))?
-    }
-    jar
+    let .Some(mark) = stale("$out/framework.jar", inputs)? else { return .None }
+    let classes = "$out/framework"
+    remove(classes)
+    make_dir(classes)?
+    let jars = libs.clone()
+    jars.push(k.jar.clone())
+    .Some((k.kotlinc(jars, classes, all, [], java), mark))
+}
+
+fn Project.framework_jar(p: Project, k: Kit, out: str, compiled: Ran, mark: str) needs { Mac } fails { Stop } {
+    p.said(compiled)?
+    let classes = "$out/framework"
+    for f in list("$classes/blood") { if f.name == "Made.class" || f.name.starts_with("Made$$") { remove("$classes/blood/${f.name}") } }
+    let jar = "$out/framework.jar"
+    p.made(jar, mark, run(["${k.java}/bin/jar", "cf", jar.clone(), "-C", classes, "."]))?
 }
 
 fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>, dev: bool) -> str needs { std.sys.Fs } fails { Stop } {
@@ -316,6 +320,8 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
         links.push("<intent-filter android:autoVerify=\"true\"><action android:name=\"android.intent.action.VIEW\"/><category android:name=\"android.intent.category.DEFAULT\"/><category android:name=\"android.intent.category.BROWSABLE\"/><data android:scheme=\"https\"/>$hosts</intent-filter>")
     }
     links.push(share_filters(receives(a.config)?))
+    // A plugin whose view can go on in a small window over other apps says so: the screen has to allow it.
+    let small = if mods.any({ m => m.info.at("android").flag("small_window") }) { " android:supportsPictureInPicture=\"true\"" } else { "" }
     let bundle = a.bundle()
     let out = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"${attr(bundle)}\" android:versionCode=\"${a.config.word("build", "1")}\" android:versionName=\"${attr(a.config.word("version", "1.0"))}\">\n"
     for n in merged.declared { out.push("  "); xml_write(n, mut out); out.push("\n") }
@@ -324,7 +330,7 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
     for x in features { out.push("  <uses-feature android:name=\"${attr(x)}\" android:required=\"false\"/>\n") }
     out.push("  <uses-feature android:glEsVersion=\"0x00030000\" android:required=\"true\"/>\n")
     out.push("  <application android:label=\"${attr(a.title())}\" android:icon=\"@mipmap/icon\" android:theme=\"@style/Blood\" android:hasCode=\"true\" android:extractNativeLibs=\"true\" android:enableOnBackInvokedCallback=\"true\" android:supportsRtl=\"true\"${if dev { " android:debuggable=\"true\" android:usesCleartextTraffic=\"true\"" } else { "" }}${if p.languages(a).len() > 0 { " android:localeConfig=\"@xml/locales_config\"" } else { "" }}>\n")
-    out.push("    <activity android:name=\"blood.BloodActivity\" android:exported=\"true\" android:launchMode=\"singleTask\" android:windowSoftInputMode=\"adjustResize\" android:configChanges=\"orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection|colorMode\">\n      <intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter>$links\n    </activity>\n")
+    out.push("    <activity android:name=\"blood.BloodActivity\" android:exported=\"true\" android:launchMode=\"singleTask\"$small android:windowSoftInputMode=\"adjustResize\" android:configChanges=\"orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection|colorMode\">\n      <intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter>$links\n    </activity>\n")
     out.push("    <provider android:name=\"blood.Shared\" android:authorities=\"${attr(bundle)}.shared\" android:exported=\"false\" android:grantUriPermissions=\"true\"/>\n    $inside\n  </application>\n")
     if queries != "" { out.push("  <queries>$queries</queries>\n") }
     out.push("</manifest>\n")
@@ -414,8 +420,19 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     let libs = p.libraries(k, a, mods)?
     let listed = "$out/libs.txt"
     write(listed, std.text.join(libs.jars, "\n"))?
+    // The two long parts, the Blood code and the framework's Kotlin, do not need each other.
+    let code = p.android_code(a, k, "$lib/libblood.so", dev, false)?
+    let work: Vec<std.sys.Command> = [code.clone()]
+    let kotlin = p.framework_kotlin(k, out, own, libs.jars, java)?
+    if kotlin is .Some((c, _)) { work.push(c.clone()) }
+    let done = run_together(work)
+    if kotlin is .Some((_, mark)) { p.framework_jar(k, out, done[1], mark)? }
+    // Another build may have come in between, for which `run_blood` tries again.
+    let blood = if done[0].ok || !done[0].superseded() { done[0].clone() } else { run_blood(code) }
+    if !blood.ok { fail Stop { words: p.short(blood.words()) } }
+
     let classes = "$out/classes"
-    let framework = p.framework_kotlin(k, "$out", own, libs.jars, java)?
+    let framework = "$out/framework.jar"
     let sources = kt.clone()
     sources.push(listed.clone())
     sources.push(framework.clone())
@@ -424,12 +441,8 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
         found.push(framework.clone())
         found.push(k.jar.clone())
         // The app's code and the framework's are one program, which may use what is `internal` to it.
-        p.made("$out/classes.jar", mark, k.kotlinc(found, "$out/classes.jar", kt, ["-Xfriend-paths=$framework"], java))?
+        p.made("$out/classes.jar", mark, run_command(k.kotlinc(found, "$out/classes.jar", kt, ["-Xfriend-paths=$framework"], java)))?
     }
-
-    // The Blood code.
-    let r = run_blood(p.android_code(a, k, "$lib/libblood.so", dev, false)?)
-    if !r.ok { fail Stop { words: p.short(r.words()) } }
 
     if drawn { p.widget_library(a, k, "$lib/libveinwidget.so")? }
 

@@ -62,6 +62,10 @@
 #ifndef UI_RUN_SETTLED
 #define UI_RUN_SETTLED 0x8000u
 #endif
+// TextRun.lines bit 14: where there is more than the box shows, the last line ends in "…" (ui.engine.RUN_CUT).
+#ifndef UI_RUN_CUT
+#define UI_RUN_CUT 0x4000u
+#endif
 // TextRun.align bit 2: optically center single-line text on cap height (matches ui.RUN_TRIM_CAP).
 #ifndef UI_RUN_TRIM_CAP
 #define UI_RUN_TRIM_CAP 0x04u

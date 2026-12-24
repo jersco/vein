@@ -742,6 +742,36 @@ test "several answers, a permission and a word from the background" {
 }
 ```
 
+## Privacy
+
+Apple wants every app to say why it uses a few APIs that could be used to tell one phone from another, what it collects,
+and whether it tracks, in a file called `PrivacyInfo.xcprivacy`. App Store Connect refuses an upload that leaves out a
+reason. `vein` writes that file at every build for an iPhone or a Mac, from what Vein's own host says, what each plugin
+the app uses says in its `module.json`, and what the app says in `app.json`. A plugin says it under `"privacy"`:
+
+```json
+{ "privacy": { "UserDefaults": ["CA92.1"] } }
+```
+
+| Kind | What in your Swift asks for it | The reasons an app usually has |
+|---|---|---|
+| `UserDefaults` | `UserDefaults`, `@AppStorage` | `CA92.1`: only your app reads what it writes. `1C8F.1`: your app and its widgets or share page do |
+| `FileTimestamp` | `creationDateKey`, `attributes[.modificationDate]`, `stat` | `C617.1`: files of your app's own. `3B52.1`: files the person picked. `DDA9.1`: to show the person the date |
+| `SystemBootTime` | `systemUptime`, `mach_absolute_time` | `35F9.1`: to measure time within the app |
+| `DiskSpace` | `volumeAvailableCapacity…`, `systemFreeSize`, `statfs` | `E174.1`: to see that there is room to write. `85F4.1`: to show it to the person |
+| `ActiveKeyboards` | `activeInputModes` | `54BD.1`: to fit your screen to the keyboard |
+
+`vein` reads the plugin's Swift. Where it finds one of these and no reason, the build stops and names the plugin, the
+file and the word. Give only a reason that is true: Apple holds you to it, and
+[lists what each one allows](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+
+What a plugin sends off the phone goes beside it, in Apple's own words: `"NSPrivacyCollectedDataTypes"`,
+`"NSPrivacyTracking"` and `"NSPrivacyTrackingDomains"`. An app says the same in `app.json`, also under `"privacy"`: what
+your own app collects, and a reason for a plugin that gives none and that you cannot change.
+
+`vein` does not look inside Swift packages, which bring manifests of their own, or at what your own Blood code calls.
+Whether Apple takes the file is seen only at an upload, which `vein` does not do.
+
 ## What runs on your computer
 
 - `vein add` and `vein update` run nothing that the plugin brings: no scripts, hooks or Makefiles. When it names a Swift
@@ -761,6 +791,7 @@ test "several answers, a permission and a word from the background" {
 - **No answer**: `@native.Calls(silent: true)`. `pkg/modules/haptics` does.
 - **Values of your own** that travel: `@derive(native.Data)` on a struct or an enum.
 - **Entitlements** go under `"entitlements"` in `module.json`, Apple's frameworks under `"frameworks"`.
+- **Privacy.** If your Swift uses `UserDefaults` or a file's date, say why under `"privacy"`: [Privacy](#privacy).
 - **A view**, at length: `pkg/modules/video`.
 
 Vein's own modules in `pkg/modules` are plugins like yours and use nothing that you cannot.

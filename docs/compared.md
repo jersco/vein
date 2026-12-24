@@ -1,6 +1,6 @@
 # Next to Flutter and Expo
 
-An honest list, written December 2026. Vein is a young framework on a pre-alpha language (Blood 0.0.19).
+An honest list, written December 2026. Vein is a young framework on a pre-alpha language (Blood 0.0.22).
 
 ## Ahead
 
@@ -60,7 +60,7 @@ An empty cell was not checked. **Speed has not been compared side by side.** The
 ## Not tried yet
 
 - **iPhone.** One phone was used, an iPhone 15 Pro: signing in, scrolling, reading Apple Health. The rest was seen in the
-  simulator, with iOS 26.5 and 27.2. Purchases, push while the app is closed, passkeys, and controls on the lock screen
+  simulator, with iOS 26.5 and 27.2. Purchases, a push that wakes a closed app, passkeys, and controls on the lock screen
   still need a real phone or an account.
 - **Mac.** Tested on one Mac with macOS 27.2, without the parts that ask for permission: camera, location, contacts,
   notifications, Touch ID. Signing with a Developer ID and notarizing need an account.

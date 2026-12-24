@@ -40,17 +40,8 @@ import UIKit
     /// Nil shows nothing.
     func picture(_ key: String, covering size: CGSize) async -> Data? { nil }
 
-    /// Answers `module.name`. Answer with `call.reply` or `call.fail`, or throw.
+    /// Connects a call the plugin declares. `vein` writes these.
     final func on(_ name: String, _ body: @escaping (Call) throws -> Void) { functions[name] = body }
-
-    /// The same for code that waits.
-    final func on(_ name: String, waiting body: @escaping (Call) async throws -> Void) {
-        functions[name] = { call in
-            Task { @MainActor in
-                do { try await body(call) } catch { call.fail(error) }
-            }
-        }
-    }
 
     /// Tells the app about something it did not ask for.
     final func emit(_ event: some PluginEvent) {
@@ -86,9 +77,6 @@ import UIKit
         return top
     }
 }
-
-/// The name it had before.
-typealias Module = Plugin
 
 /// One thing a plugin can tell the app. `vein` writes the types from the plugin's `enum Event`.
 protocol PluginEvent {
@@ -174,13 +162,13 @@ struct Failure: Error {
 }
 
 /// Modules every app has.
-private let coreModules: [String: Module.Type] = ["text": TextModule.self]
+private let coreModules: [String: Plugin.Type] = ["text": TextModule.self]
 
 /// Finds modules, runs calls and brings the answers back.
 @MainActor final class BloodNative {
     static let shared = BloodNative()
     fileprivate var running: [UInt64: Call] = [:]
-    private var modules: [String: Module] = [:]
+    private var modules: [String: Plugin] = [:]
     private var host: UInt64 = 0
     /// Answers that wait for the app to be on screen again. `job` is not 0 for what may not wait.
     private var waiting: [(id: UInt64, packet: Data, job: Int)] = []
@@ -213,7 +201,7 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         DispatchQueue.main.asyncAfter(wallDeadline: .now() + seconds, execute: item)
     }
 
-    func module(_ name: String) -> Module? {
+    func module(_ name: String) -> Plugin? {
         if let made = modules[name] { return made }
         let made = (bloodModules[name] ?? coreModules[name])?.init(name: name)
         modules[name] = made

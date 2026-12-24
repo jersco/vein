@@ -17,6 +17,9 @@ struct LazyList {
 /// How big layout made a container, for `View.room`.
 struct Room { id: ui.Id, size: ui.Size, draw: u64 }
 
+/// Whether a text in a box did not get all its lines, for `View.cut_off`.
+struct Short { id: ui.Id, yes: bool = false, draw: u64 }
+
 /// Whether a scroll view is past `y`, for `View.scrolled`.
 struct Passed { id: ui.Id, y: f32, past: bool, draw: u64, follow: bool = false, at: f32 = 0.0 }
 
@@ -36,6 +39,7 @@ struct Reveal { id: ui.Id, align: ui.ScrollAlign, turn: u64, done: bool = false,
 pub struct LazyBook {
     items: Vec<ui.engine.LazyList> = []
     rooms: Vec<ui.engine.Room> = []
+    shorts: Vec<ui.engine.Short> = []
     passed: Vec<ui.engine.Passed> = []
     nudges: Vec<ui.engine.Nudge> = []
     reveals: Vec<ui.engine.Reveal> = []
@@ -63,6 +67,13 @@ fn look<Msg>(mut w: ui.Scene<Msg>) -> bool {
             // Whoever guessed less than nothing can wait for the next draw.
             if !(was.h < 0.0) { again = true }
         }
+    }
+    for k in 0..w.slab.v.lazies.shorts.len() {
+        let .Some(node) = w.slab.v.decl.find(w.slab.v.lazies.shorts[k].id) else { continue }
+        let yes = for i in node.to_u64()..std.num.min<u64>(w.slab.v.decl.end[node.to_u64()].to_u64(), w.slab.laid.short.len()) {
+            if w.slab.laid.short[i] { break true }
+        } else { false }
+        if yes != w.slab.v.lazies.shorts[k].yes { w.slab.v.lazies.shorts[k].yes = yes; again = true }
     }
     for k in 0..w.slab.v.lazies.passed.len() {
         let offset = w.eph.scroll_of(w.slab.v.lazies.passed[k].id)
@@ -359,6 +370,32 @@ priv fn room_of<Msg>(mut v: ui.View<Msg>, id: ui.Id, guess: ui.Size) -> ui.Size 
     let size = if guess.w < 0.0 { ui.Size { w: v.vw, h: v.vh } } else { guess }
     v.lazies.rooms.push(ui.engine.Room { id, size, draw })
     size
+}
+
+/// The text `node` takes `lines` lines at most, or any number for 0.
+fn View.at_most<Msg>(mut v: ui.View<Msg>, node: u32, lines: u64) {
+    let n = node.to_u64()
+    if lines > 0 && n < v.decl.len() { v.decl.font[n].max_lines = std.num.min<u64>(lines, 255).to_u8() }
+}
+
+/// Whether the text `key`, or a text inside the box `key`, was cut short by its `lines`: what to show "More" by. The
+/// screen is laid out first, so a new one answers in the draw after.
+///
+/// ```blood
+/// v.text_box("about", s.about, .Fill, .Hug, body, if s.open { 0 } else { 3 })
+/// if v.cut_off("about") || s.open { v.button("more", if s.open { "Less" } else { "More" }, .More) }
+/// ```
+pub fn View.cut_off<Msg>(mut v: ui.View<Msg>, key: str) -> bool {
+    let id = v.scope_id().child(key)
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    v.lazies.draw += 1
+    let draw = v.lazies.draw
+    for r in mut v.lazies.shorts { if r.id == id { r.draw = draw; return r.yes } }
+    // Texts off screen for long make room.
+    if v.lazies.shorts.len() >= 128 { v.lazies.shorts.retain { r => r.draw + 1024 > draw } }
+    v.lazies.shorts.push(ui.engine.Short { id, draw })
+    false
 }
 
 /// Whether the scroll view `key` in the innermost open container is scrolled more than `y` points down. `draw` runs

@@ -14,8 +14,73 @@ pub struct Wanted {
     report: bool = false
     /// Write the results here as JUnit XML.
     junit: str = ""
-    /// Also play the tests that allow it on a real target: "web".
+    /// Play the tests that allow it on a real target: "web". The others are left out.
     on: str = ""
+    /// Only the second of three parts: 2 and 3. A CI gives each machine one.
+    part: u64 = 1
+    parts: u64 = 1
+}
+
+/// Reads "2/3".
+pub fn part_from(words: str) -> (u64, u64) fails { Stop } {
+    let two = words.split("/")
+    if two.len() == 2 {
+        let part = std.num.parse_u64(two[0]) ?? 0u64
+        let parts = std.num.parse_u64(two[1]) ?? 0u64
+        if part >= 1u64 && part <= parts { return (part, parts) }
+    }
+    fail Stop { words: "--part takes which part of how many, such as --part 2/3" }
+}
+
+/// A file of tests, the package it is in, and how many it has.
+pub struct TestFile { folder: str, file: str, tests: u64 }
+
+/// Puts things of these weights in `piles` piles of about the same weight. Says for each which pile it is in, from 0.
+fn spread(weights: Vec<u64>, piles: u64) -> Vec<u64> {
+    let full: Vec<u64> = []
+    for _i in 0..piles { full.push(0u64) }
+    // The heaviest that is left goes on the lightest pile.
+    let out: Vec<u64> = weights.map { _w => piles }
+    for _i in 0..weights.len() {
+        let next: Option<u64> = .None
+        for k in 0..weights.len() { if out[k] == piles && (next is .None || weights[k] > weights[next ?? 0u64]) { next = .Some(k) } }
+        let k = next ?? break
+        let to = 0u64
+        for n in 1..piles { if full[n] < full[to] { to = n } }
+        out[k] = to
+        full[to] += weights[k]
+    }
+    out
+}
+
+/// One of `parts` parts of a run: every file in exactly one, and the same on every machine. Each machine that has a file
+/// of a package compiles that package, so a package stays whole unless it alone has more than a part should.
+pub fn part_of(files: Vec<TestFile>, part: u64, parts: u64) -> Vec<str> {
+    let total = 0u64
+    let folders: Vec<str> = []
+    for f in files { total += f.tests; if !has(folders, f.folder) { folders.push(f.folder.clone()) } }
+    let fair = std.num.max<u64>(total / parts, 1)
+    let pieces: Vec<Vec<str>> = []
+    let weights: Vec<u64> = []
+    for folder in folders {
+        let own = files.filter { f => f.folder == folder }
+        let tests = 0u64
+        for f in own { tests += f.tests }
+        let cuts = std.num.min<u64>(std.num.max<u64>((tests + fair / 2u64) / fair, 1), parts)
+        let cut = spread(own.map { f => f.tests }, cuts)
+        for n in 0..cuts {
+            let piece: Vec<str> = []
+            // To compile a small package takes as long as a few tests.
+            let weight = 8u64
+            for i in 0..own.len() { if cut[i] == n { piece.push(own[i].file.clone()); weight += own[i].tests } }
+            pieces.push(piece)
+            weights.push(weight)
+        }
+    }
+    let mine: Vec<str> = []
+    let piles = spread(weights, parts)
+    for i in 0..pieces.len() { if piles[i] + 1u64 == part { for f in pieces[i] { mine.push(f.clone()) } } }
+    mine
 }
 
 pub struct Case { name: str, ms: u64, failed: bool, unchanged: bool, detail: str, does: Vec<str> = [] }
@@ -113,13 +178,22 @@ fn Suite.take_report(mut suite: Suite, r: Ran, how: Wanted, mut frames: Vec<str>
     if (ran == 0u64 && (how.only == "" || !r.ok)) || (!r.ok && !wrong) { suite.problem = no_report(r) }
 }
 
-/// Runs one package's tests. `.None` when `-k` matches none of them.
-fn Project.run_suite(p: Project, folder: str, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
+/// The files of a package's tests that `how` asks for.
+fn Project.wanted_files(p: Project, folder: str, how: Wanted) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
     // By file: a standalone app's folder has the framework in it, with tests of its own.
     let files: Vec<str> = []
-    // `_slow_tests.blood` is for what takes long or fails on a busy computer.
-    for x in p.test_files(folder) { if how.slow || !x.ends_with("_slow_tests.blood") { files.push(join(folder, x)) } }
-    if files.len() == 0 { say(yellow("No tests in ${if folder == "" { "the app's folder" } else { folder }}.")); return .None }
+    for x in p.test_files(folder) {
+        // `_slow_tests.blood` is for what takes long or fails on a busy computer.
+        if x.ends_with("_slow_tests.blood") && !how.slow { continue }
+        let file = join(folder, x)
+        if how.on != "" && !read_text(p.path(file))?.contains(".replayable()") { continue }
+        files.push(file)
+    }
+    files
+}
+
+/// Runs the tests in `files` of one package. `.None` when `-k` matches none of them.
+fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
     let named = if folder.starts_with("$BRIDGES/") { "${name_of(folder)}: its controls" } else { folder.clone() }
     let suite = Suite { name: if folder == "" { name_of(p.root) } else { named }, folder: folder.clone() }
     let began = std.sys.Clock.now()
@@ -175,8 +249,18 @@ fn Project.say_suite(p: Project, s: Suite, how: Wanted) needs { Mac } {
 pub fn Project.test(p: Project, folders: Vec<str>, how: Wanted) -> bool needs { Mac } fails { Stop } {
     let fine = true
     let suites: Vec<Suite> = []
+    let all: Vec<TestFile> = []
     for f in folders {
-        let ran = p.run_suite(f, how)?
+        let files = p.wanted_files(f, how)?
+        if files.len() == 0 && how.on == "" { say(yellow("No tests in ${if f == "" { "the app's folder" } else { f }}.")) }
+        for x in files { all.push(TestFile { folder: f.clone(), file: x.clone(), tests: read_text(p.path(x))?.split("\ntest \"").len() - 1u64 }) }
+    }
+    let mine = part_of(all, how.part, how.parts)
+    if how.on != "" && all.len() == 0 { say(dim("Nothing to play on the web. A test that starts from the launched app says: p.replayable()")) }
+    for f in folders {
+        let files = p.wanted_files(f, how)?.filter { x => has(mine, x) }
+        if files.len() == 0 { continue }
+        let ran = p.run_suite(f, files, how)?
         let (suite, frames) = ran ?? continue
         p.say_suite(suite, how)
         if how.on != "" && suite.problem == "" { p.on_web(mut suite)? }

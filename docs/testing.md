@@ -54,7 +54,8 @@ vein test -k "water"       only tests with these words in their name
 vein test --watch          again after every change, only what the change can affect
 vein test --junit out.xml  also as JUnit XML, for CI
 vein test --report         also a page, .vein/report/index.html
-vein test --on web         also tap and check in a real browser
+vein test --on web         taps and checks in a real browser
+vein test --part 2/3       the second of three equal parts, for several machines at once
 ```
 
 A second run only repeats the tests that the change since the last one can affect; the others are counted as
@@ -260,7 +261,7 @@ picture, fitted as on a phone; one that the app downloads shows its placeholder.
 
 ## In a real browser
 
-The phone without a screen is fast because nothing on it is real. `vein test --on web` also runs a test against the
+The phone without a screen is fast because nothing on it is real. `vein test --on web` runs a test against the
 built web app in a browser without a window: the same taps, typing and swipes, sent as touches, and the same `p.sees`
 and `p.gone`. A test asks for it where its app is as it is when launched:
 
@@ -279,7 +280,7 @@ It finds things by what a screen reader hears, waits for them, waits for the pag
 A failure says what was on the screen and keeps a picture of it in `.vein/web-tests/`.
 
 The browser starts the app from nothing, with no network. So a test that sets up state in code, or fakes what a server
-says, cannot be played there. Of the checks, only `p.sees` and `p.gone` with words travel: `assert` on your own values
+says, cannot be played there. Files without a `p.replayable()` are left out of such a run, so run `vein test` too. Of the checks, only `p.sees` and `p.gone` with words travel: `assert` on your own values
 stays on the test phone. `p.open_address` and `p.browser_back` travel too. It needs Node and Playwright, like pictures.
 
 ## Time

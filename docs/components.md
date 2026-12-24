@@ -643,6 +643,37 @@ the square too, without the page scrolling. The arrow keys and a screen reader m
 `sui.ColorPanel { rgb: 0x3b82f6 }` in your state and read `rgb` and `alpha` from it. `sui.parse_hex("#38f")` and
 `sui.hex_code(rgb)` read and write the code. There is no eyedropper.
 
+## Files dragged in
+
+```blood
+sui.drop_area(mut v, e, "photos", { move t => .Photos(t) }, sui.DropSpec { kinds: ["public.image"], hint: "PNG or JPEG" })
+// in `on`:
+//   .Photos(t) => match move t {
+//       .Press => files.pick(mut cmds, ["public.image"], true)
+//       .Got(d) => s.photos = d.files
+//   }
+```
+
+`sui.drop_area` is a box that takes what is dragged onto it and, pressed, asks for the same by the picker, so a phone
+has it too. While something is held over it, it says whether it will take it. It is made of `View.on_drop`, which gives
+any part of a screen the same: a button, a chat, a whole page.
+
+```blood
+let lit = v.on_drop(["public.item", "public.url"], { move got => .Added(move got) })
+```
+
+Say it for the node declared last, or as the first call inside a container. It takes up to six kinds, named as
+`files.pick` names them, plus `"public.plain-text"` for dragged words and `"public.url"` for a link; a link from a page
+is a link and not words too. `lit` is 1 while something it takes is held over it and -1 while something nothing there
+takes is, for `v.follow`. Of nested targets the innermost that takes it wins, and only what it takes reaches it. Under
+an open sheet or dialog nothing behind takes a drop. Before the drop only the kinds of what is held can be known.
+
+`ui.Dropped` has `files`, `words` and `link`. Each file is a copy under `tmp:` with its own name last, ready for
+`files.read`; large ones are copied without holding up the screen, and the message comes when all of them are there.
+Folders are not taken. It works in browsers, on an iPhone, an iPad, a Mac and Android. A real drag is tried in Chromium (`scripts/web-drop.mjs`), not yet in Safari or Firefox, with a finger on an iPad, or in Android's split screen. On a phone there is mostly
+nothing to drag from (Android wants two apps side by side), so a press is the sure way there. In a test, `p.drop(mut app, "Choose files", ["photo.jpg"])` lets a file go on what has those words, and
+`p.hold_over` holds it there.
+
 ## Naming people
 
 `sui.mention_field` is a field that grows, where "@" offers names:
@@ -1302,6 +1333,22 @@ v.col("panel", ui.Box {}) { mut v =>
 ```
 
 What `draw` says stays the target: a rest your app does not agree with is left again.
+
+## Text that stops
+
+`sui.text` and `v.text_box` take `lines`, the most lines the words may take. Where there is more, the last line ends in
+"…" at a word; a word so long that this would leave half the line empty is cut inside. 0, the default, is as many as it
+needs. A screen reader still has all of it.
+
+```blood
+sui.text(mut v, e, "about", s.about.clone(), .Body, .Primary, if s.open { 0 } else { 3 })
+if v.cut_off("about") || s.open { sui.button(mut v, e, "more", if s.open { "Less" } else { "More" }, sui.ButtonSpec {}, .More) }
+```
+
+`v.cut_off(key)` says whether the text `key`, or a text in the box `key`, was cut. The screen is laid out first, so a new
+text answers in the draw after, which Vein runs by itself. Opened, nothing is cut, so ask your own state too. `lines`
+limits how high the text grows: a height you give it yourself is kept, and it shows what fits in that. A limited text
+changes without moving.
 
 ## Text that moves
 

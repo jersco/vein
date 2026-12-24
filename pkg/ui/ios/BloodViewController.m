@@ -86,6 +86,8 @@ static const char *stopped(void) {
 @property(nonatomic) UISelectionFeedbackGenerator *ticks;
 @property(nonatomic) UIImpactFeedbackGenerator *knocks;
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
+/// Whether what was last said to be held over the app would be taken (`BloodDrop.inc`).
+- (BOOL)takesDrop;
 // A link from outside that the app has not had yet.
 @property(nonatomic) NSData *opened;
 - (void)tellOpened;
@@ -442,6 +444,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadPinch:)];
     pinch.allowedTouchTypes = @[];
     [self addGestureRecognizer:pinch];
+    [self addInteraction:[[UIDropInteraction alloc] initWithDelegate:(id<UIDropInteractionDelegate>)self]];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(edited:) name:UITextFieldTextDidChangeNotification object:_input];
     [nc addObserver:self selector:@selector(keyboardMoves:) name:UIKeyboardWillChangeFrameNotification object:nil];
@@ -765,6 +768,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [self send:_retry ? Resize : Tick mods:0 a:fixed(_size.width) b:fixed(_size.height) text:nil];
 }
 
+- (BOOL)takesDrop { return (_asked & (1 << 26)) != 0; }
+
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text {
     if (_suspended || !_renderer || !_handle || _inFlight || !NSThread.isMainThread) return NO;
     uint64_t handle = _handle;
@@ -926,6 +931,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 }
 #include "BloodKeys.inc"
 @end
+
+#include "BloodDrop.inc"
 
 @implementation BloodViewController {
     NSURL *_url;

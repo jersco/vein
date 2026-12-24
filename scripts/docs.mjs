@@ -45,8 +45,9 @@ commands.add('help')
 
 // What is said.
 const pages = [join(root, 'README.md'), join(root, 'CONTRIBUTING.md'), join(root, 'GLOSSARY.md'), ...under(join(root, 'docs'), '.md')]
-// The reference names everything: here it is about the pages that explain.
-const said = pages.filter(p => !p.includes('/docs/api/')).map(read).join('\n')
+// The reference names everything, and a plan in docs/design explains nothing that is there: here it is about the pages that do.
+const plan = p => p.includes('/docs/design/')
+const said = pages.filter(p => !p.includes('/docs/api/') && !plan(p)).map(read).join('\n')
 const words = new Set(said.match(/\w+/g))
 
 const missing = [...new Set(functions.filter(([, name]) => !words.has(name)).map(([space, name]) => `${space}.${name}`)), ...bare].sort()
@@ -94,7 +95,7 @@ for (const page of pages) {
       wrong.push(`${name}:${line(c.index + m.index)} uses ${m[1]}.${m[2]}, which does not exist.`)
     }
     for (const m of c[0].matchAll(/(?:^|[`\n]|&& |\$ )(?:\.\/)?vein ([a-z][a-z-]+)/g)) {
-      if (!commands.has(m[1])) wrong.push(`${name}:${line(c.index + m.index)} says "vein ${m[1]}", which is not a command.`)
+      if (!commands.has(m[1]) && !plan(page)) wrong.push(`${name}:${line(c.index + m.index)} says "vein ${m[1]}", which is not a command.`)
     }
   }
 }
