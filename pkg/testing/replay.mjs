@@ -67,13 +67,19 @@ async function until(look, ms = 5000) {
     }
 }
 
+/** Waits until everything stands still. On a slow computer a refresh can take longer than the time between two looks, so
+ *  a page counts as still once it asks for no more refreshes, or three went by without moving it: something else may be
+ *  turning for as long as it is there. */
 async function rest(t) {
-    let before = ''
-    for (let i = 0; i < 40; i++) {
-        const now = JSON.stringify((await t.nodes()).map((n) => [n.x | 0, n.y | 0]))
-        if (now === before) return
+    let before = '', drawn = 0, same = 0
+    for (const end = Date.now() + 40000; Date.now() < end; await sleep(120)) {
+        const { now, moving, at } = await t.page.evaluate(() => {
+            const v = globalThis.blood
+            return { now: v.nodes.map((n) => `${n.x.toFixed(1)} ${n.y.toFixed(1)}`).join(), moving: !!v.waiting, at: v.refreshed }
+        })
+        if (now !== before) same = 0; else if (!moving || (at !== drawn && ++same >= 3)) return
         before = now
-        await sleep(120)
+        drawn = at
     }
 }
 
