@@ -1,0 +1,154 @@
+/// The bar of what is under way: a workout, a timer, a delivery, a download. It floats at the foot of the screen,
+/// over the tabs, and the pages under it keep clear of it. And the strokes that count steps, on the bar and in
+/// `progress_parts`.
+namespace sui
+
+/// What is under way. Plain words and numbers, so that the same value can fill a Live Activity.
+pub struct Now {
+    /// The small line over the title: "Rest".
+    pub label: str = ""
+    pub title: str = ""
+    /// What stands at the end: "80 kg", "Ready".
+    pub figure: str = ""
+    /// A clock under the figure that counts by itself: `.Some(.Up(started))` or `.Some(.Down(ends))`.
+    pub clock: Option<ui.Ticking> = .None
+    /// Steps in all and steps done, drawn as strokes. No strokes while `parts` is 0.
+    pub parts: u64 = 0
+    pub done: u64 = 0
+}
+
+/// Between the bar and what is under it, and between it and the page's last line.
+priv const NOW_GAP: f32 = 8.0
+/// The bar's own space at each side of what it says.
+priv const NOW_SIDE: f32 = 18.0
+
+/// How thick a counted step's stroke is.
+priv fn Env.stroke_h(e: Env) -> f32 { e.theme.size.progress_h * 0.3 }
+
+/// Draws `body` and, while `now` is some, the bar over its foot. It springs up, and is out of the way while the
+/// keyboard is up. A tap on it sends `open`. Give the pages in `body` the `Env` it hands you: they keep clear of the
+/// bar by it. In a `tab_view`, start from `e.above_tabs()`:
+///
+/// ```blood
+/// sui.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+///     let now: Option<sui.Now> = if s.resting { .Some(sui.Now { label: "Rest", title: s.exercise.clone(), clock: .Some(.Down(s.ends)), parts: s.sets, done: s.done }) } else { .None }
+///     sui.now_bar(mut v, e.above_tabs(), "now", now, .Open) { mut v, move e => s.page(mut v, e) }
+/// }
+/// ```
+@inline
+pub fn now_bar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move now: Option<Now>, move open: Msg, body: |mut ui.View<Msg>, move Env| -> ()) {
+    now_bar_with(mut v, e, key, move now, move open, []) { mut v, move e => body(mut v, move e) }
+}
+
+/// `now_bar` with a menu that opens when the bar is held: "Skip rest", "Cancel the order".
+@inline
+pub fn now_bar_with<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move now: Option<Now>, move open: Msg, move hold: Vec<RowAction<Msg>>, body: |mut ui.View<Msg>, move Env| -> ()) {
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        let shown = now is .Some(_) && !e.look.keyboard
+        let high = v.room_at(v.scope_id().child("foot").child("rise"), ui.Size { w: v.width(), h: e.pt(64.0) }).h
+        let safe = e.look.safe
+        let under = if shown { Env { look: ui.ios.Look { safe: ui.Insets { bottom: safe.bottom + high + NOW_GAP, ..safe }, ..e.look }, ..e } } else { e }
+        v.stack("page", ui.Box { h: .Fill }) { mut v => body(mut v, move under) }
+        if e.look.keyboard { return }
+        let .Some(now) = now else { return }
+        let side = e.theme.size.tab_side
+        v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: std.num.max<f32>(side, safe.left), top: 0.0, right: std.num.max<f32>(side, safe.right), bottom: safe.bottom + NOW_GAP } }) { mut v =>
+            v.col("rise", ui.Box { h: .Hug, max_w: e.theme.space.widest }) { mut v =>
+                let up = v.live("up", 1.0, e.theme.motion.reflow, 0.0)
+                v.follow(up, [ui.Stop { at: 0.0, y: high + safe.bottom + NOW_GAP, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                context_menu(mut v, e, "hold", move hold) { mut v => now_face(mut v, e, now, open.clone()) }
+            }
+        }
+    }
+}
+
+priv fn now_face<Msg>(mut v: ui.View<Msg>, e: Env, now: Now, move open: Msg) {
+    let (done, of) = (now.done, now.parts)
+    let said = ""
+    for part in [now.label.clone(), now.title.clone(), now.figure.clone(), if of > 0 { e.fill("{done} of {of} done", [("done", e.whole(done.to_f64())), ("of", e.whole(of.to_f64()))]) } else { "" }] {
+        if part != "" { said.push(if said == "" { part } else { ", $part" }) }
+    }
+    let touched = v.scope_id().child("press").child("plate").child("open")
+    v.col("press", ui.Box { h: .Hug }) { mut v =>
+        let down = v.live("down", if e.held == touched { 1.0 } else { 0.0 }, e.theme.motion.touch)
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.98 }])
+        // The tab bar's own surface: the two float together.
+        let c = e.theme.colors
+        let r = e.theme.shape.bar
+        let shade = e.theme.shadows.float
+        let pane = e.pane(.Bar, r, 0.0)
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(e.picked(c.tab_bar, pane.bg ?? e.of(c.panel))), shadow_blur: shade.blur, shadow_dy: shade.dy, shadow_alpha: shade.alpha, ..pane })
+        v.stack("plate", ui.Box { h: .Hug, style: st }) { mut v =>
+            v.button_box("open", said, .Fill, .Fill, v.style(ui.Style { corners: e.corners(r), radius: r, ..e.ringed(unseen()) }), move open)
+            v.col("in", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(NOW_SIDE, 12.0) }) { mut v =>
+                v.decorative()
+                v.row("top", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        if now.label != "" { one_line(mut v, e, "label", now.label.clone(), e.theme.text.caption, ui.FACE_REGULAR, .Secondary) }
+                        one_line(mut v, e, "title", now.title.clone(), e.theme.text.subheadline, ui.FACE_SEMIBOLD, .Primary)
+                    }
+                    if now.figure != "" || now.clock is .Some(_) {
+                        v.col("figures", ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .End }) { mut v =>
+                            if now.figure != "" { span(mut v, e, "figure", now.figure.clone(), .Headline, .Tint) }
+                            if now.clock is .Some(at) { ticking(mut v, e, "clock", at, .Footnote, .Secondary) }
+                        }
+                    }
+                }
+                if of > 0 {
+                    // The column's own width, less its sides.
+                    let wide = v.room(ui.Size { w: v.width() - e.theme.size.tab_side * 2.0, h: e.stroke_h() }).w - NOW_SIDE * 2.0
+                    strokes(mut v, e, "parts", wide, done.to_f32(), of, true)
+                }
+            }
+        }
+    }
+}
+
+/// Progress in steps that can be counted: `value` from 0 to 1 across `parts` strokes, a part of one filled in part.
+/// Leave `words` empty for the strokes alone.
+///
+/// ```blood
+/// sui.progress_parts(mut v, e, "steps", "Setting up", 4.0 / 9.0, 9)
+/// ```
+pub fn progress_parts<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, parts: u64) {
+    let e = around.tuned(.Progress)
+    cell(mut v, e, key, 0.0, 15.0) { mut v =>
+        v.col("stack", ui.Box { gap: e.theme.space.label_gap }) { mut v =>
+            if words != "" { span(mut v, e, "label", words, .Body, .Primary) }
+            let wide = v.room(ui.Size { w: v.width() - 64.0, h: e.stroke_h() }).w
+            let at = v.spring("at", ui.clamp01(value), e.theme.motion.reflow)
+            v.stack("parts", ui.Box { h: .Fixed(e.stroke_h()) }) { mut v =>
+                // How far, in words only a screen reader has.
+                v.text_box("said", e.percent(ui.clamp01(value).to_f64()), .Fill, .Fill, v.style(ui.Style { font: silent() }))
+                if parts > 0 { strokes(mut v, e, "strokes", wide, at * parts.to_f32(), parts, false) }
+            }
+        }
+    }
+}
+
+/// Words on one line, cut short with "…" where the room ends.
+priv fn one_line<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, size: f32, weight: u8, ink: Ink) {
+    let st = v.style(ui.Style { font: e.type_at(e.pt(size), weight, .Left), color: .Some(e.color(ink)), pad: ui.Insets.zero() })
+    v.text_box(key, words, .Fill, .Fixed(e.pt(size) * 1.3), st)
+}
+
+/// `of` strokes across `wide` points, `done` of them inked; a part of one fills in part. With `marks` the one to do
+/// next stands out. More strokes than have room to be told apart are one.
+priv fn strokes<Msg>(mut v: ui.View<Msg>, e: Env, key: str, wide: f32, done: f32, of: u64, marks: bool) {
+    let high = e.stroke_h()
+    let gap = if of > 24 { high * 0.6 } else { high }
+    let count = if (wide - gap * (of - 1).to_f32()) / of.to_f32() < high * 2.0 { 1u64 } else { of }
+    let each = (wide - gap * (count - 1).to_f32()) / count.to_f32()
+    let filled = if count == 1 { std.num.min<f32>(done / of.to_f32(), 1.0) } else { std.num.min<f32>(done, of.to_f32()) }
+    let (ink, off, next) = (e.accent(), e.of(e.theme.colors.tick), e.color(.Primary))
+    v.canvas(key, ui.Size { w: wide, h: high }) { mut g, _t =>
+        let end = high * 0.5
+        for i in 0..count {
+            let x = i.to_f32() * (each + gap)
+            let share = ui.clamp01(filled - i.to_f32())
+            let rest = if marks && count > 1 && share == 0.0 && filled == i.to_f32() { next } else { off }
+            g.capsule(ui.canvas.Pt.new(x + end, end), ui.canvas.Pt.new(x + each - end, end), high, rest)
+            if share > 0.0 { g.capsule(ui.canvas.Pt.new(x + end, end), ui.canvas.Pt.new(x + std.num.max<f32>(each * share - end, end), end), high, ink) }
+        }
+    }
+}

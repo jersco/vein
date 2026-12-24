@@ -17,7 +17,8 @@ library. To see them, run the Gallery.
 | Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row` |
 | Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `content_unavailable`, `linked_text` (a sentence with links in it) |
 | Charts | `line_chart`, `bar_chart`, `track_chart`, `sparkline`, `ring_chart` |
-| Waiting | `progress_view`, `activity`, `gauge`, `skeleton`, `placeholder` |
+| Waiting | `progress_view`, `progress_parts` (steps that can be counted), `activity`, `gauge`, `skeleton`, `placeholder` |
+| Under way | `now_bar`: a workout, a timer, an order, over the tabs ([below](#what-is-under-way)) |
 | Looks | `glass`, `glass_group`, `shape` |
 
 `maps.map`, `video.player`, `web.page` and `camera.preview` go in a screen the same way. `camera.live` is drawn by Blood, so it can also be animated. See [device.md](device.md).
@@ -140,6 +141,28 @@ sui.icon_button(mut v, e, "back", "Back", "chevron.backward", .Leave)
 
 `.Back` leaves a page. `.Dismiss` closes what lies on top, and comes first.
 
+## What is under way
+
+`now_bar` floats a bar over the foot of the screen for something that goes on while the person does other things. It
+springs up when there is something to show, is out of the way while the keyboard is up, and a tap on it sends your
+message. `now_bar_with` adds a menu for a held finger.
+
+```blood
+pub fn screen(mut v: ui.View<Msg>, e: sui.Env, s: App) {
+    sui.tab_view(mut v, e, "tabs", tabs(), s.tab, { i => .Tab(i) }) { mut v =>
+        let now: Option<sui.Now> = if s.cooking { .Some(sui.Now { label: "Simmering", title: s.dish.clone(), clock: .Some(.Down(s.ready)), parts: 6, done: s.step }) } else { .None }
+        sui.now_bar(mut v, e.above_tabs(), "now", now, .OpenRecipe) { mut v, move e => page(mut v, e, s) }
+    }
+}
+```
+
+Give your pages the `Env` that `now_bar` hands you. It keeps the end of a page clear of the bar, also through a page's
+own `above_tabs()`. Without tabs, pass your plain `e`.
+
+`Now` is plain words and numbers: `label` over `title`, `figure` at the end, a `clock` that counts by itself and
+`done` of `parts` as strokes. The bar is as the tab bar looks. For a bar of its own colors, hand `now_bar` an `Env`
+with them and give your pages your own with only its `look.safe`.
+
 ## Fields
 
 A field in a `section` is a row of it. One that stands alone has a box, a ring while it is written in, and what
@@ -261,6 +284,61 @@ take the keyboard; cmd+K does that by itself.
 - A `tooltip` comes when the mouse rests on its control, at once if another was just up, and goes when it is pressed. A
   finger that holds the control shows it too. It does not come with keyboard focus, and it is drawn where its control is:
   give it the `side` that has room in a card or list that clips.
+
+## Command palette and shortcuts
+
+Say what your app can do once, as a list of `sui.Command`. The palette shows the list, and each command's `keys` work
+from anywhere in the app. Cmd+K (Ctrl+K off Apple's devices) opens the palette.
+
+```blood
+pub enum Msg { Palette(sui.PaletteTap<Msg>), New, PickProject, MoveTo(u64) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    palette: sui.Palette<Msg> = sui.Palette<Msg> {}
+}
+
+fn commands() -> Vec<sui.Command<Msg>> {
+    [
+        sui.Command<Msg> { name: "New note", send: .New, symbol: "square.and.pencil", keys: "cmd+n", group: "Actions" },
+        sui.Command<Msg> { name: "Move to…", send: .PickProject, symbol: "case", keys: "cmd+shift+m", group: "Actions" }
+    ]
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        // Your page, and then, anywhere in `draw`:
+        sui.palette(mut v, e, "palette", s.palette, commands(), { move t => .Palette(t) })
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Palette(t) => s.palette.follow(t, mut cmds)
+            // A further list in the same palette.
+            .PickProject => s.palette.into("Move to", "Which project?", [
+                sui.Command<Msg> { name: "Home", send: .MoveTo(0) }, sui.Command<Msg> { name: "Work", send: .MoveTo(1) }
+            ])
+            .New => {}
+            .MoveTo(_) => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+```
+
+- What is typed is found by its letters in order, the best first. The arrows and Return choose, Escape or a tap outside
+  closes. Backspace in the empty field of a further list goes back, and so does a tap on the list's name.
+- `s.palette.things` is what is searched besides the commands: notes, files, people. It shows once something is typed,
+  50 at most. `s.palette.typed` is what is in the field, and while `s.palette.busy` the line under it runs: for an app
+  that fetches what it finds.
+- On a phone it is the whole screen, the field on the keyboard. Open it from a button by sending `.Palette(.Open)`.
+- For the keys and no palette, call `sui.commands(mut v, commands())`. An alert or sheet holds the keys back.
+- In a browser your app takes a shortcut of the browser's only while it has that one bound.
+- `sui.palette` takes cmd+K. An app whose search field shows cmd+K should give the field another `shortcut`.
+- `vein check` says when two commands in one list have the same keys, or when keys never reach the app, as cmd+Q.
+  A browser keeps cmd+N, cmd+T and cmd+W for itself whatever an app says.
+
+The Gallery's **Overlays** tab has one. `pkg/testing/palette_doc_tests.blood` builds the example above.
 
 ## A component of your own
 

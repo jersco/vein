@@ -10,7 +10,7 @@ const Select = 256, Traits = 257, Answer = 258, Picture = 259, GlassSeen = 261, 
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of.
 const Pinch = 263, Touch = 264, Wheel = 265
 const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, Notched = 1
-const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Pans = 32, FeelsTick = 64, FeelsKnock = 128
+const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D }
 const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
@@ -277,6 +277,7 @@ export class BloodView {
             // What is asked, and above it how long until the next timer.
             wants = Number(answer & 0xFFFFFFFFn)
             wait = Number(answer >> 32n)
+            this.took = (wants & TookKey) !== 0
             this.free(p, n)
         } catch (error) {
             this.busy = false
@@ -475,13 +476,15 @@ export class BloodView {
         if (modifiers.includes(e.key)) { if (!e.repeat) this.send(Mods, held(e), 0, 0); return }
         const typing = e.target === this.input, command = apple ? e.metaKey : e.ctrlKey
         let code = codeOf(e)
-        // While typing, letters, arrows and the browser's own shortcuts belong to the text. So do those of the browser anywhere.
-        if (typing && ![9, 13, 27, 0xF72C, 0xF72D].includes(code) && !(code < 127 && e.key.length === 1 && command && !'acvxzy'.includes(e.key.toLowerCase()))) return
+        // While typing, letters belong to the text, and so do arrows and backspace unless the app has bound them.
+        const unless = typing && [127, 0xF700, 0xF701].includes(code)
+        if (typing && !unless && ![9, 13, 27, 0xF72C, 0xF72D].includes(code) && !(code < 127 && e.key.length === 1 && command && !'acvxzy'.includes(e.key.toLowerCase()))) return
         if (!code || code > 0xFFFF || e.altKey && e.key.length === 1) return
-        if (command && 'rtwnlq0123456789+-=pfgj'.includes(e.key.toLowerCase())) return
-        const mods = held(e) | (e.repeat ? 16 : 0)
-        if (!command) e.preventDefault()
+        const mods = held(e) | (e.repeat ? 16 : 0) | (unless ? IfBound : 0)
+        // The browser loses a shortcut of its own (find, print, reload) only while the app has that one bound.
+        this.took = false
         this.send(Key, mods, code, 0)
+        if (this.took || !command && !unless) e.preventDefault()
     }
 
     /** A key or a modifier came up: what shows the keys held lets it go. */

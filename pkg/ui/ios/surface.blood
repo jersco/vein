@@ -162,7 +162,19 @@ pub fn later(ev: ui.engine.HostEvent, answer: u32) -> bool {
     (ev.kind == EV_TRAITS && (ev.mods & 4) == 4) || ((ev.kind == EV_FAMILY || ev.kind == ui.EV_LOCALE) && (ev.mods & LATER) == LATER) || ((ev.kind == answer || ev.kind == EV_PICTURE) && (ev.mods & LATER) == LATER)
 }
 
+/// In `mods` of `EV_KEY`: the key belongs to the text unless the app has it bound, as a browser's arrows and backspace
+/// do while one types.
+pub const IF_BOUND: u32 = 32
+/// In `requests`: the app had that key bound, so whoever else would take it does not.
+pub const TOOK_KEY: u32 = 16
+
+/// Whether the app has the key of `ev` bound at this moment. A browser loses only those of its own.
+pub fn takes_key<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
+    ev.kind == ui.engine.EV_KEY && ev.a > 0 && w.has_binding(ui.engine.mac_key(ev.a), ui.engine.mac_mods(ev.mods))
+}
+
 pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent) {
+    if ev.kind == ui.engine.EV_KEY && (ev.mods & IF_BOUND) != 0 && !takes_key(w, ev) { return }
     if ev.kind == EV_GLASS { w.behind_glass(ev.mods, ev.a % 2 == 1, if ev.a > 1 { .Some((ev.a / 2 - 1).to_f32() / 63.0) } else { .None }); return }
     if ev.kind == EV_SELECT { select(mut w, ev.a, ev.b); return }
     if ev.kind == EV_TRAITS || ev.kind == ui.EV_LOCALE { w.invalidate(); return }
@@ -170,6 +182,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     if ev.kind == EV_PICTURE { w.pictures.arrived(ev.mods & 0xFFFF, ev.a.to_u32(), ev.b.to_u32(), w.now_ns); w.repaint(); return }
     if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
     w.felt = .None
+    w.glides = false
     if ev.kind == ui.EV_PAN { ui.pan_event(mut w, mut app, ev); return }
     if ev.kind == ui.EV_PINCH { ui.pinch_event(mut w, mut app, ev); return }
     if ev.kind == ui.engine.EV_TICK { ui.pan_tick(mut w, mut app, ev.t_ns); ui.list_tick(mut w, mut app) }
@@ -298,7 +311,7 @@ pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios
 
 /// What the finger rules need to know of the window: see `ui.touch`.
 pub fn seen<Msg>(w: ui.Scene<Msg>) -> ui.touch.Seen {
-    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_) }
+    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_) }
 }
 
 const SOON_NS: u64 = 50_000_000
@@ -318,7 +331,7 @@ pub fn wait_ms<Msg>(w: ui.Scene<Msg>, now_ns: u64) -> u32 {
 }
 
 /// What is asked of the host. Low bits: draw at the next refresh, open the keyboard, save, the finger did more than tap,
-/// a pan has it, and what it should feel. The upper 24 bits are the active editor's UTF-8 budget; zero closes the input
+/// the key was one the app has bound (`TOOK_KEY`, which `app_loop` adds), a pan has it, and what it should feel. The upper 24 bits are the active editor's UTF-8 budget; zero closes the input
 /// session.
 pub fn requests<Msg>(w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u32 {
     // A timer that is nearly due keeps the screen's refreshes coming, so that it fires on time.

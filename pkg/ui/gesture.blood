@@ -52,7 +52,7 @@ pub struct PanEvent {
 }
 
 @derive(Copy)
-struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None, zoom: Option<ui.Zoomed> = .None }
+struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None, zoom: Option<ui.Zoomed> = .None, moves_x: Option<ui.Id> = .None, moves_y: Option<ui.Id> = .None }
 
 /// The moves of a finger that are not told: those that stay in `rect`, or with `within` false those that stay out of it.
 @derive(Copy)
@@ -78,6 +78,16 @@ struct PanNow {
     /// The finger works a turned control that drags: the pan only hands it on.
     carries: bool = false
     bind: Option<ui.Bound> = .None
+    /// Slides that go with the finger while `draw` hears of the pan, and where they were when it began: see `View.pan`.
+    moves_x: Option<ui.Id> = .None
+    moves_y: Option<ui.Id> = .None
+    began_x: f32 = 0.0
+    began_y: f32 = 0.0
+    /// The lists a bound drag shares its finger with, innermost first, and how many; `raw` is where its number would be
+    /// with no give past its ends.
+    under: [u64; 3] = [0u64; 3]
+    deep: u64 = 0u64
+    raw: f32 = 0.0
     /// The fingers zoom or drag something of `View.zoom_by_fingers`.
     zoom: Option<ui.Zooming> = .None
     start: f32 = 0.0
@@ -106,12 +116,20 @@ pub const PAN_SPEED: u32 = 5u32
 /// ```blood
 /// if v.pan(.Sideways) is .Some(ev) { if ev.kind is .End && ev.dx < -80.0 { v.answer(.Next) } }
 /// ```
-pub fn View.pan<Msg>(mut v: ui.View<Msg>, how: Pan) -> Option<PanEvent> {
+///
+/// A pan that sends your app a value at each move costs two draws a move: one hears it, one shows what your app made of
+/// it. That is the price of the picture never trailing the finger. To pay less, send steps and say `View.quiet_within`
+/// about the step the finger is on, or move slides the painter follows: the engine holds `moves_x` where it was when the
+/// pan began plus `dx`, and `moves_y` plus `dy`, `View.follow` shows them, and `draw` runs only for the moves you have
+/// not called quiet. The end of the pan leaves the slides to you.
+pub fn View.pan<Msg>(mut v: ui.View<Msg>, how: Pan, moves_x: Option<ui.Slide> = .None, moves_y: Option<ui.Slide> = .None) -> Option<PanEvent> {
     if v.open.len() == 0 { return .None }
     hold_memo(mut v)
     let node = v.open[v.open.len() - 1]
     let id = v.decl.id[node.to_u64()]
-    v.pans.push(PanAt { id, node, how })
+    let across: Option<ui.Id> = if moves_x is .Some(m) { .Some(m.id) } else { .None }
+    let down: Option<ui.Id> = if moves_y is .Some(m) { .Some(m.id) } else { .None }
+    v.pans.push(PanAt { id, node, how, moves_x: across, moves_y: down })
     let .Some(r) = v.pan_request else { return .None }
     if r.id != id || r.how != how { return .None }
     v.pan_request = .None
@@ -416,7 +434,8 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held
             let (lx, _) = turn.back(x, y)
             let (mx, my) = turn.back_by(dx, dy)
             let sideways = std.f32.abs(mx) > std.f32.abs(my)
-            let fits = match p.how {
+            let shared = !held && !sideways && !two && p.bind is .Some(b) && b.shares && w.lists_in(i, x, y).1 > 0u64
+            let fits = shared || match p.how {
                 .Hold | .Repeat => held
                 .Edge => !held && sideways && mx > 0.0 && lx < r.x + 24.0
                 .Sideways => !held && sideways
@@ -435,7 +454,7 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held
                 if !h.at.contains(x, y) || (w.slab.shown.turned(j) && !w.slab.shown.holds(j, x, y)) { continue }
                 // Under a sheet or a menu.
                 if h.blocks && j >= end { free = false }
-                if p.how is .Down && h.kind is .Scroll && j > i && j < end && w.eph.scroll_of(h.id) > 0.5 { free = false }
+                if !shared && p.how is .Down && h.kind is .Scroll && j > i && j < end && w.eph.scroll_of(h.id) > 0.5 { free = false }
             }
             if free { return .Some((p, r, turn)) }
         }
@@ -476,18 +495,25 @@ fn on_pan<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32) -> ui.eng
     w.eph.pointer_x = x
     w.eph.pointer_y = y
     let cursor = w.pointer_routes_len()
-    loop {
-        let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { return .Idle }
-        // The innermost list that runs this way: a sideways one lets a finger that goes down move the page.
-        let by = s.along(dx, dy)
-        if by != 0.0 {
-            if !w.eph.pan(ui.Id { bits: s.key }, by, s.most, s.height, w.now_ns, w.motion.spring(.Scroll)) { return .Idle }
-            w.scroll_moved = true
-            if w.eph.pointer is .Hovers { w.eph.rolled = true }
-            return .Paint
-        }
+    // The innermost list that runs this way, and what it has no more room for goes to the one it lies in: a sideways one
+    // lets a finger that goes down move the page.
+    let first: Option<ui.engine.ScrollRange> = .None
+    let left = 1.0f32
+    while left > 0.001 {
+        let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { break }
         cursor = idx
+        let by = s.along(dx, dy)
+        if by == 0.0 { continue }
+        if first is .None { first = .Some(s) }
+        left = w.scroll_take(s, by * left) / by
     }
+    let .Some(s) = first else { return .Idle }
+    // At the end of them all, the innermost gives like a rubber band.
+    let moved = left < 1.0
+    if left > 0.001 { moved = w.scroll_take(s, s.along(dx, dy) * left, true) == 0.0 || moved }
+    if !moved { return .Idle }
+    if w.eph.pointer is .Hovers { w.eph.rolled = true }
+    .Paint
 }
 
 priv fn secs_between(a: u64, b: u64) -> f32 { if b > a { (b - a).to_f32() / 1_000_000_000.0 } else { 0.0 } }
@@ -552,6 +578,8 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
         if p.bind is .Some(b) {
             let .Some(at) = w.slide_at(b.of) else { return }
             now.start = at
+            now.raw = at
+            if b.shares { let (keys, n) = w.lists_in(p.node.to_u64(), ox, oy); now.under = keys; now.deep = n }
             now.near = b.nearest(at)
             w.pan = .Some(now)
             w.hold_slide(b.of, at, 0.0)
@@ -561,6 +589,12 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
         }
         w.pan = .Some(now)
         send_pan(mut w, mut app, PanRequest { id: p.id, how: p.how, event: first })
+        // From where the draw that heard the start left it.
+        if w.pan is .Some(cur) && (p.moves_x is .Some(_) || p.moves_y is .Some(_)) {
+            let began_x = if p.moves_x is .Some(of) { w.slide_at(of) ?? 0.0 } else { 0.0 }
+            let began_y = if p.moves_y is .Some(of) { w.slide_at(of) ?? 0.0 } else { 0.0 }
+            w.pan = .Some(PanNow { moves_x: p.moves_x, moves_y: p.moves_y, began_x, began_y, ..cur })
+        }
         return
     }
     let .Some(now) = w.pan else { return }
@@ -602,6 +636,8 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
     }
     if now.bind is .Some(b) { drag_event(mut w, mut app, now, b, e, phase); return }
     if now.zoom is .Some(z) { zoom_event(mut w, z, false, now.from_x, now.from_y, e, phase); return }
+    if phase == PAN_MOVE && now.moves_x is .Some(of) { w.hold_slide(of, now.began_x + e.dx, e.vx); w.repaint() }
+    if phase == PAN_MOVE && now.moves_y is .Some(of) { w.hold_slide(of, now.began_y + e.dy, e.vy); w.repaint() }
     if phase == PAN_MOVE && now.quiet is .Some(q) && q.rect.contains(e.x, e.y) == q.within { return }
     send_pan(mut w, mut app, PanRequest { id: now.id, how: now.how, event: e })
 }

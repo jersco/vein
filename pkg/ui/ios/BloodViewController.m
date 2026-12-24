@@ -12,7 +12,7 @@ enum { Tick = 1, Resize, Move, Down, Up, Scroll, Key };
 // `ui.engine.EV_MODS` and `EV_KEY_UP`: the modifiers held changed, and a key came up.
 enum { Mods = 14, KeyUp = 18 };
 // `Moved`: the finger did more than tap.
-enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, FeelsTick = 64, FeelsKnock = 128 };
+enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, TookKey = 16, FeelsTick = 64, FeelsKnock = 128 };
 // An EV_PAN of Blood's gesture.blood, and its phases.
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
 enum { Pinch = 263, RawTouch = 264, Wheel = 265, SecondFinger = 1 << 8 };

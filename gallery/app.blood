@@ -10,7 +10,9 @@ pub enum Msg {
     Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap)
     ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), Confirm, PickConfirm(Option<u64>)
     ShowSettings, Settings(SettingsMsg)
+    Under(bool), OpenUnder
     Clock(ClockTap), Chat(ChatTap), Language(str)
+    Palette(sui.PaletteTap<Msg>), PickProject, MovedTo(str)
 }
 
 pub struct App {
@@ -29,6 +31,8 @@ pub struct App {
     language: str = ""
     /// The screens pushed on the Lists tab, newest last.
     path: sui.Path<str> = sui.Path<str> {}
+    /// Something is under way, and its bar stands over the tabs.
+    under: bool = false
     wifi: bool = true
     bluetooth: bool = false
     volume: f32 = 0.4
@@ -55,6 +59,7 @@ pub struct App {
     /// The settings window covers the tabs while it is shown.
     windowed: bool = false
     settings: Settings = Settings {}
+    palette: sui.Palette<Msg> = sui.Palette<Msg> {}
 }
 
 /// What the Style tab changes. The theme itself is made in `draw`, so an edit to this file shows at once.
@@ -179,6 +184,8 @@ priv fn App.controls(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         sui.section(mut v, e, "progress", e.say("Progress"), "") { mut v =>
             sui.progress_view(mut v, e, "bar", "", s.volume)
             sui.progress_view(mut v, e, "loading", e.say("Loading"), 0.3)
+            sui.progress_parts(mut v, e, "steps", e.say("In steps"), s.volume, 9)
+            sui.toggle(mut v, e, "under", e.say("Something under way"), s.under) { on => .Under(on) }
             sui.row(mut v, e, "round") { mut v =>
                 sui.activity(mut v, e, "wait")
                 sui.gauge(mut v, e, "cpu", e.say("CPU"), "${(s.volume * 100.0 + 0.5).to_u64()}", s.volume)
@@ -266,7 +273,8 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
 }
 
 priv fn App.overlays(s: App, mut v: ui.View<Msg>, e: sui.Env) {
-    sui.navigation(mut v, e, "overlays", sui.Bar { title: "Overlays" }, { _t => .None }) { mut v =>
+    let bar = sui.Bar { title: "Overlays", action: "magnifyingglass", action_words: "Commands" }
+    sui.navigation(mut v, e, "overlays", bar, { t => if t is .Action { .Palette(.Open) } else { .None } }) { mut v =>
         sui.section(mut v, e, "show", "", "") { mut v =>
             sui.button(mut v, e, "sheet", "Show sheet", sui.ButtonSpec {}, .Sheet)
             sui.button(mut v, e, "tip", "Show small sheet", sui.ButtonSpec {}, .Tip(true))
@@ -341,13 +349,15 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     ]
     v.stack("root", ui.Box.fill()) { mut v =>
         sui.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
-            let inner = e.above_tabs()
-            match s.tab {
-                0 => s.controls(mut v, inner)
-                1 => s.lists(mut v, inner)
-                2 => s.overlays(mut v, inner)
-                3 => s.phone_page(mut v, inner)
-                _ => s.styles(mut v, inner)
+            let now: Option<sui.Now> = if s.under { .Some(sui.Now { label: e.say("Rest"), title: e.say("Bench press"), figure: "80 kg", parts: 12, done: 3 }) } else { .None }
+            sui.now_bar(mut v, e.above_tabs(), "now", now, .OpenUnder) { mut v, move inner =>
+                match s.tab {
+                    0 => s.controls(mut v, inner)
+                    1 => s.lists(mut v, inner)
+                    2 => s.overlays(mut v, inner)
+                    3 => s.phone_page(mut v, inner)
+                    _ => s.styles(mut v, inner)
+                }
             }
         }
         sui.sheet(mut v, e, "sheet", s.sheet, sui.SheetBar { title: "New Task", cancel: "Cancel", done: "Done", detent: .Both }, { t => .SheetTap(t) }) { mut v =>
@@ -378,6 +388,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
             }
         }
         s.moves.over(mut v, e)
+        sui.palette(mut v, e, "palette", s.palette, s.commands(), { move t => .Palette(t) })
         let fonts = [sui.Action { words: x.clone() } for x in FONTS]
         sui.menu(mut v, e, "fonts", s.fonts, fonts, .Some(s.style.font)) { i => .Font(i ?? s.style.font) }
         let sizes = [sui.Action { words: size_words(e, i) } for i in 0u64..3u64]
@@ -388,6 +399,9 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
 pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .None => ()
+        .Palette(t) => s.palette.follow(t, mut cmds)
+        .PickProject => s.pick_project()
+        .MovedTo(x) => s.last = "Moved to $x"
         .Act(a) => s.device.act(a, s.system.now, mut cmds)
         .Heard(h) => s.device.hear(h, mut cmds)
         .Media(m) => s.screens.on(m)
@@ -435,6 +449,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ShowPopover => s.popover = .Some(s.system.pressed)
         .ClosePopover => s.popover = .None
         .Cover(x) => s.cover = x
+        .Under(x) => s.under = x
+        .OpenUnder => { s.tab = 0; s.last = "Opened what is under way" }
         .PickMenu(i) => { s.menu = .None; if i is .Some(k) { s.last = menu_actions()[k].words.clone() } }
         .Confirm => s.confirm = .Some(s.system.pressed)
         .PickConfirm(i) => { s.confirm = .None; if i is .Some(k) { s.last = confirm_actions()[k].words.clone() } }

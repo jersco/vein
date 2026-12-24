@@ -1,0 +1,233 @@
+namespace testing.palette_tests
+
+priv enum Msg {
+    Palette(sui.PaletteTap<Msg>)
+    New
+    PickProject
+    Remove
+    MoveTo(u64)
+    Note(u64)
+    Write(str)
+    Ask(bool)
+}
+
+priv struct App {
+    system: sui.System = sui.System {}
+    palette: sui.Palette<Msg> = sui.Palette<Msg> {}
+    /// What the app was told, in the order it was told.
+    told: str = ""
+    name: str = ""
+    asking: bool = false
+}
+
+priv fn commands() -> Vec<sui.Command<Msg>> {
+    [
+        sui.Command<Msg> { name: "New note", send: .New, symbol: "square.and.pencil", keys: "cmd+n", group: "Actions" },
+        sui.Command<Msg> { name: "Move to…", send: .PickProject, keys: "cmd+shift+m", group: "Actions" },
+        sui.Command<Msg> { name: "Remove from project", send: .Remove, group: "Actions" },
+    ]
+}
+
+priv fn projects() -> Vec<sui.Command<Msg>> {
+    [
+        sui.Command<Msg> { name: "Home", send: .MoveTo(0) },
+        sui.Command<Msg> { name: "Work", send: .MoveTo(1) },
+    ]
+}
+
+priv fn notes(n: u64) -> Vec<sui.Command<Msg>> {
+    let out: Vec<sui.Command<Msg>> = []
+    for i in 0..n { out.push(sui.Command<Msg> { name: "Note $i", send: .Note(i), group: "Notes" }) }
+    out.push(sui.Command<Msg> { name: "Moving house", send: .Note(n), group: "Notes", detail: "Home, changed yesterday" })
+    out
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.form(mut v, e, "page") { mut v =>
+            sui.section(mut v, e, "a", "", "") { mut v =>
+                sui.field(mut v, e, "name", sui.FieldOptions { hint: "Name" }, s.name) { move x => .Write(x) }
+            }
+        }
+        sui.palette(mut v, e, "palette", s.palette, commands(), { move t => .Palette(t) })
+        sui.alert(mut v, e, "ask", s.asking, "Sure?", "", [sui.Action { words: "Cancel", role: .Cancel }]) { _i => .Ask(false) }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Palette(t) => s.palette.follow(t, mut cmds)
+            .PickProject => s.palette.into("Move to", "Which project?", projects())
+            .New => s.told.push("new ")
+            .Remove => s.told.push("remove ")
+            .MoveTo(i) => s.told.push("moved $i ")
+            .Note(i) => s.told.push("note $i ")
+            .Write(x) => s.name = x.clone()
+            .Ask(on) => s.asking = on
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// A Mac's window, with nothing open.
+priv fn desk(mut p: testing.Phone<Msg>, things: u64) -> App {
+    p.mouse()
+    let app = App { system: p.system }
+    app.palette.things = notes(things)
+    p.show(mut app)
+    app
+}
+
+test "cmd+k opens it, a few letters find, and return sends the chosen one and closes" {
+    let p = testing.phone_of<Msg>(900, 640)
+    let app = desk(mut p, 3)
+    assert !p.sees("Move to…")
+    p.key(mut app, "cmd+k")
+    p.settle(mut app)
+    assert app.palette.open
+    assert p.sees("Move to…") && p.sees("Actions") && !p.sees("Moving house, Home, changed yesterday")
+    assert p.tap(mut app, "Search")
+    p.write(mut app, "mov")
+    p.settle(mut app)
+    // Both "Move to…" and "Remove from project" have the letters, and so has a note.
+    assert p.sees("Move to…") && p.sees("Remove from project") && p.sees("Moving house, Home, changed yesterday") && !p.sees("New note")
+    p.key(mut app, "down")
+    p.key(mut app, "enter")
+    p.settle(mut app)
+    assert app.told == "note 3 " || app.told == "remove "
+    assert !app.palette.open && !p.sees("Moving house, Home, changed yesterday")
+}
+
+test "a further list opens in the same palette, and backspace goes back" {
+    let p = testing.phone_of<Msg>(900, 640)
+    let app = desk(mut p, 3)
+    p.key(mut app, "cmd+k")
+    p.settle(mut app)
+    assert p.tap(mut app, "Move to…")
+    p.settle(mut app)
+    assert app.palette.open && p.sees("Which project?") && p.sees("Work") && !p.sees("New note")
+    p.key(mut app, "backspace")
+    p.settle(mut app)
+    assert app.palette.open && p.sees("New note") && !p.sees("Which project?")
+    // The mouse rests where "Move to…" is, so the choice is there again.
+    assert app.palette.at == 1
+    p.hover(mut app, 20.0, 600.0)
+    p.settle(mut app)
+    p.key(mut app, "down")
+    p.settle(mut app)
+    assert app.palette.at == 2
+    p.key(mut app, "up")
+    p.settle(mut app)
+    assert app.palette.at == 1
+    p.key(mut app, "enter")
+    p.settle(mut app)
+    assert app.palette.open && p.sees("Which project?")
+    p.key(mut app, "down")
+    p.key(mut app, "enter")
+    p.settle(mut app)
+    assert app.told == "moved 1 " && !app.palette.open
+    // The command's own keys open the further list at once, and from the top the next time.
+    p.key(mut app, "cmd+shift+m")
+    p.settle(mut app)
+    assert app.palette.open && p.sees("Which project?")
+    p.key(mut app, "backspace")
+    p.settle(mut app)
+    assert p.sees("New note")
+    p.key(mut app, "backspace")
+    p.settle(mut app)
+    assert app.palette.open && p.sees("New note")
+}
+
+test "a command's keys work with the palette closed, and not under an alert" {
+    let p = testing.phone_of<Msg>(900, 640)
+    let app = desk(mut p, 0)
+    p.key(mut app, "cmd+n")
+    assert app.told == "new "
+    app.asking = true
+    p.show(mut app)
+    p.settle(mut app)
+    p.key(mut app, "cmd+n")
+    p.key(mut app, "cmd+k")
+    p.settle(mut app)
+    assert app.told == "new " && !app.palette.open
+}
+
+test "cmd+k opens it while a field is typed in, and closing gives the field back" {
+    let p = testing.phone_of<Msg>(900, 640)
+    let app = desk(mut p, 0)
+    assert p.tap(mut app, "Name")
+    p.write(mut app, "Ada")
+    let field = p.w.focused()
+    p.key(mut app, "cmd+k")
+    p.settle(mut app)
+    assert app.palette.open && p.w.focused() != field
+    p.key(mut app, "escape")
+    p.settle(mut app)
+    assert !app.palette.open && p.w.focused() == field
+    // A tap outside closes it too.
+    p.key(mut app, "cmd+k")
+    p.settle(mut app)
+    p.tap_at(mut app, 20.0, 600.0)
+    p.settle(mut app)
+    assert !app.palette.open
+}
+
+test "of 5,000 things no more than fifty rows are laid out" {
+    let p = testing.phone_of<Msg>(900, 640)
+    let app = desk(mut p, 5000)
+    p.key(mut app, "cmd+k")
+    p.settle(mut app)
+    assert p.tap(mut app, "Search")
+    p.write(mut app, "note 49")
+    p.settle(mut app)
+    let shown = 0u64
+    for i in 4900..5000u64 { if p.sees("Note $i") { shown += 1 } }
+    assert shown > 0 && shown <= 50
+    p.write(mut app, "zzzz")
+    p.settle(mut app)
+    assert p.sees("No results")
+    p.key(mut app, "enter")
+    assert app.told == ""
+}
+
+test "on a phone it is the whole screen with the field at the bottom, and Cancel leaves it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    app.palette.things = notes(2)
+    p.show(mut app)
+    app.palette.into("Move to", "Which project?", projects())
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.sees("Which project?") && p.sees("Work")
+    assert p.rect("Which project?").y > p.rect("Work").y
+    // A finger goes back by the further list's name, which takes it over the whole height of the field.
+    assert p.check(p.rect("Back, Move to").h >= 44.0 && p.rect("Back, Move to").w >= 44.0, "${p.rect("Back, Move to").w} ${p.rect("Back, Move to").h}")
+    assert p.tap(mut app, "Back, Move to")
+    p.settle(mut app)
+    assert app.palette.open && p.sees("New note") && !p.sees("Which project?")
+    assert p.tap(mut app, "Cancel")
+    p.settle(mut app)
+    assert !app.palette.open && !p.sees("Which project?")
+}
+
+/// One key as a host sends it, `mods` as `HostEvent.mods`.
+priv fn key_event(p: testing.Phone<Msg>, code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: p.w.now_ns }
+}
+
+test "a browser learns which keys the app has bound, and keeps the others" {
+    let p = testing.phone_of<Msg>(900, 640)
+    let app = desk(mut p, 3)
+    assert p.check(ui.ios.takes_key(p.w, key_event(p, 107, 1)), "cmd+k")
+    assert p.check(ui.ios.takes_key(p.w, key_event(p, 110, 1)), "cmd+n, a command's own")
+    assert p.check(!ui.ios.takes_key(p.w, key_event(p, 112, 1)), "cmd+p is the browser's, to print")
+    assert p.check(!ui.ios.takes_key(p.w, key_event(p, 114, 1)), "cmd+r is the browser's, to reload")
+    // Backspace while typing is the text's: the engine leaves it alone unless it is bound.
+    let _ = p.tap(mut app, "Name")
+    p.write(mut app, "ab")
+    ui.ios.route(mut p.w, mut app, key_event(p, 127, ui.ios.IF_BOUND))
+    p.show(mut app)
+    assert p.check(app.name == "ab", app.name)
+    ui.ios.route(mut p.w, mut app, key_event(p, 127, 0))
+    p.show(mut app)
+    assert p.check(app.name == "a", app.name)
+}

@@ -7,6 +7,8 @@
     [self send:KeyUp mods:0 a:0 b:0 text:nil];
 }
 
+// `ui.ios.IF_BOUND`: the key is the text's unless the app has it bound.
+enum { IfBound = 32 };
 static uint32_t modsOf(UIKeyModifierFlags held) {
     return (held & UIKeyModifierCommand ? UI_MOD_CMD : 0) | (held & UIKeyModifierShift ? UI_MOD_SHIFT : 0) |
            (held & UIKeyModifierAlternate ? UI_MOD_OPT : 0) | (held & UIKeyModifierControl ? UI_MOD_CTRL : 0);
@@ -44,6 +46,21 @@ static uint32_t modOf(UIKey *key) {
         else if ([self code:key]) [self send:KeyUp mods:modsOf(key.modifierFlags) a:[self code:key] b:0 text:nil];
     }
 }
+// While typing, Up and Down are the text's unless the app has bound them, and UIKit's field would keep them to itself.
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    if (!_input.isFirstResponder) return @[];
+    UIKeyCommand *up = [UIKeyCommand keyCommandWithInput:UIKeyInputUpArrow modifierFlags:0 action:@selector(arrow:)];
+    UIKeyCommand *down = [UIKeyCommand keyCommandWithInput:UIKeyInputDownArrow modifierFlags:0 action:@selector(arrow:)];
+    up.wantsPriorityOverSystemBehavior = down.wantsPriorityOverSystemBehavior = YES;
+    return @[ up, down ];
+}
+- (void)arrow:(UIKeyCommand *)command {
+    BOOL up = [command.input isEqualToString:UIKeyInputUpArrow];
+    if ([self send:Key mods:IfBound a:up ? UI_KEY_UP : UI_KEY_DOWN b:0 text:nil] && (_asked & TookKey)) return;
+    // Not the app's: what a field of one line does with it, to its start or its end.
+    UITextPosition *to = up ? _input.beginningOfDocument : _input.endOfDocument;
+    _input.selectedTextRange = [_input textRangeFromPosition:to toPosition:to];
+}
 // While typing, the arrows and letters belong to the text.
 - (int)code:(UIKey *)key {
     BOOL typing = _input.isFirstResponder;
@@ -51,6 +68,8 @@ static uint32_t modOf(UIKey *key) {
         case UIKeyboardHIDUsageKeyboardEscape: return UI_KEY_ESCAPE;
         case UIKeyboardHIDUsageKeyboardTab: return UI_KEY_TAB;
         case UIKeyboardHIDUsageKeyboardReturnOrEnter: return UI_KEY_ENTER;
+        // In an empty field there is nothing to delete, and the app may want it.
+        case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: return typing && _input.hasText ? 0 : UI_KEY_BACKSPACE;
         case UIKeyboardHIDUsageKeyboardUpArrow: return typing ? 0 : UI_KEY_UP;
         case UIKeyboardHIDUsageKeyboardDownArrow: return typing ? 0 : UI_KEY_DOWN;
         case UIKeyboardHIDUsageKeyboardLeftArrow: return typing ? 0 : UI_KEY_LEFT;

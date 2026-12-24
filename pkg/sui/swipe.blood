@@ -400,16 +400,17 @@ pub fn reorder<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, send: |u6
         let from = v.slide("from", -1.0)
         let hand = v.slide("hand", 0.0)
         let tall = v.slide("tall", 52.0)
-        if from.x >= 0.0 { tell(mut v, LIFTED) }
+        // The place the finger is over.
+        let over = v.slide("over", -1.0)
+        say(mut v, LIFTED, from.x >= 0.0)
         for i in 0..count {
             v.col_ix(i, ui.Box {}) { mut v =>
-                let (x, moved) = reorder_pan(mut v, i, count, from, hand, tall)
+                let moved = reorder_pan(mut v, i, count, from, hand, tall, over)
                 if moved is .Some(to) { if to != i { let msg = send(i, to); v.answer(move msg) } }
                 let up = from.x == i.to_f32()
                 let p = v.spring("lift", if up && hand.held { 1.0 } else { 0.0 }, e.theme.motion.slide)
                 let lifted = if up { v.style(ui.Style { overlay: true, bg: .Some(e.card(v)), corners: e.corners(12.0), radius: 12.0 * ui.clamp01(p), shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.11 * ui.clamp01(p), transition: .Snap, pad: ui.Insets.zero() }) } else { v.style(ui.Style { pad: ui.Insets.zero() }) }
                 v.col(if i == 0 { ROWS } else { MORE }, ui.Box { style: lifted }) { mut v =>
-                    v.shift(0.0, x)
                     if up { v.zoom(1.0 + 0.035 * p) }
                     body(mut v, i)
                 }
@@ -418,39 +419,47 @@ pub fn reorder<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, send: |u6
     }
 }
 
-/// How far row `i` is from its place, and where it was dropped.
-priv fn reorder_pan<Msg>(mut v: ui.View<Msg>, i: u64, count: u64, from: ui.Slide, hand: ui.Slide, tall: ui.Slide) -> (f32, Option<u64>) {
+/// Moves row `i` out of the way, or with the finger, both without `draw`, and says where it was dropped.
+priv fn reorder_pan<Msg>(mut v: ui.View<Msg>, i: u64, count: u64, from: ui.Slide, hand: ui.Slide, tall: ui.Slide, over: ui.Slide) -> Option<u64> {
     let gap = v.slide("gap", 0.0)
     let me = i.to_f32()
     let last = if count > 0 { (count - 1).to_f32() } else { 0.0 }
-    if v.pan(.Hold) is .Some(ev) {
+    if v.pan(.Hold, .None, .Some(hand)) is .Some(ev) {
         if ev.kind is .Start {
+            v.slide_set(over, me)
             v.slide_set(from, me)
             v.slide_set(tall, std.num.max<f32>(ev.rect.h, 1.0))
             v.slide_hold(hand, 0.0, 0.0)
         } else if ev.kind is .Move {
-            if place(from.x + ev.dy / tall.x, last) != place(from.x + hand.x / tall.x, last) { v.feel(.Tick) }
-            v.slide_hold(hand, ev.dy, ev.vy)
+            let to = place(from.x + ev.dy / tall.x, last)
+            if to != over.x { v.feel(.Tick); v.slide_set(over, to) }
+            // Nothing more to say until the row passes a neighbour; past the first and the last there is none.
+            let began = ev.y - ev.dy
+            let top = if to <= 0.0 { -100000.0 } else { began + (to - from.x - 0.5) * tall.x }
+            let end = if to >= last { 100000.0 } else { began + (to - from.x + 0.5) * tall.x }
+            v.quiet_within(ui.Rect { x: -100000.0, y: top, w: 200000.0, h: end - top })
         } else {
             let to = if ev.kind is .End { place(from.x + ev.dy / tall.x, last) } else { me }
             // The row is drawn in its new place from now on.
             v.slide_set(from, to)
             v.slide_hold(hand, ev.dy - (to - me) * tall.x, 0.0)
             v.slide_to(hand, 0.0, ui.motion.SETTLE)
-            return (0.0, .Some(to.to_u64()))
+            return .Some(to.to_u64())
         }
-        return (0.0, .None)
+        return .None
     }
-    if from.x < 0.0 { return (0.0, .None) }
-    if from.x == me { return (hand.x, .None) }
+    if from.x < 0.0 { return .None }
+    // As many points down as the number says.
+    let along = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 1.0 }]
+    if from.x == me { v.follow(hand, along); return .None }
     if !hand.held {
         // Dropped: everyone is where they belong, and the row slides home.
         if gap.x != 0.0 || gap.to != 0.0 { v.slide_set(gap, 0.0) }
         if hand.x == 0.0 { v.slide_set(from, -1.0) }
-        return (0.0, .None)
+        return .None
     }
     let to = place(from.x + hand.x / tall.x, last)
     let away = if me > from.x && me <= to { 0.0 - tall.x } else if me < from.x && me >= to { tall.x } else { 0.0 }
-    v.slide_to(gap, away, ui.motion.SETTLE)
-    (gap.x, .None)
+    v.follow(v.live("gap", away, ui.motion.SETTLE), along)
+    .None
 }
