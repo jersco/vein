@@ -324,56 +324,6 @@ pub fn Registry.right(r: Registry, key: u64) -> Option<Right> {
     .Some(Right { target: r.members[i].target, enabled: r.members[i].eligible })
 }
 
-/// Supersede this owner's slot even at capacity. A ticket belongs to
-/// exactly one member list, so unrelated work never slows retirement.
-@budget(max_heap_allocs: 0)
-pub fn Registry.start(mut r: Registry, owner: Owner, slot: Slot) -> Option<Ticket> {
-    let i = owner_index(r, owner)?.to_u64()
-    let ticket = Ticket { owner, slot, rev: r.next_rev + 1 }
-    let pos = r.members[i].first_job
-    while pos != NO_IDX {
-        let k = pos.to_u64()
-        if r.jobs[k].ticket.slot.id == slot.id {
-            r.jobs[k].ticket = ticket
-            r.next_rev = ticket.rev
-            return .Some(ticket)
-        }
-        pos = r.jobs[k].next
-    }
-    let job = Job { ticket, next: r.members[i].first_job }
-    if r.free_job == NO_IDX {
-        if r.jobs.len() >= r.job_cap { return .None }
-        pos = r.jobs.len().to_u32()
-        r.jobs.push(job)
-    } else {
-        pos = r.free_job
-        r.free_job = r.jobs[pos.to_u64()].next
-        r.jobs[pos.to_u64()] = job
-    }
-    r.members[i].first_job = pos
-    r.next_rev = ticket.rev
-    .Some(ticket)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Registry.consume(mut r: Registry, ticket: Ticket) -> bool {
-    let .Some(slot) = owner_index(r, ticket.owner) else { return false }
-    let i = slot.to_u64()
-    let pos = r.members[i].first_job
-    let prev = NO_IDX
-    while pos != NO_IDX {
-        if r.jobs[pos.to_u64()].ticket == ticket {
-            let next = release_job(mut r, pos)
-            if prev == NO_IDX { r.members[i].first_job = next }
-            else { r.jobs[prev.to_u64()].next = next }
-            return true
-        }
-        prev = pos
-        pos = r.jobs[pos.to_u64()].next
-    }
-    false
-}
-
 fn empty_frame(window: u64, routes: u64, stops: u64) -> RouteTable {
     RouteTable {
         stamp: Stamp { window, rev: 0u64 }

@@ -110,16 +110,11 @@ priv fn Env.knob(e: Env, p: f32, r: f32, zoom: f32) -> ui.Style {
     e.outlined(ui.Style { bg: .Some(solid) }, r)
 }
 
-/// The values a `slider` can take. `step: 0.0` is continuous.
-@derive(Copy)
-pub struct Range { pub min: f32 = 0.0, pub max: f32 = 1.0, pub step: f32 = 0.0 }
-
 /// As wide as the space around it. `words` is what VoiceOver says. The thumb stays under the finger, or catches up with
 /// one that came down beside it, and the bar gives a little past its ends.
 pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, range: Range, send: |f32| -> Msg) {
     let e = around.tuned(.Slider)
-    let spec = ui.kit.SliderSpec { min: range.min, max: range.max, step: range.step }
-    let at = ui.kit.slider_ratio(value, spec)
+    let at = range.share(value)
     let row = e
     cell(mut v, row, key, 0.0, 10.5) { mut v =>
         let s = e.theme.size
@@ -127,16 +122,16 @@ pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
         v.stack("slider", ui.Box { h: .Fixed(s.slider_h), style: dim }) { mut v =>
             let wide = v.room(ui.Size { w: v.width() - 64.0, h: s.slider_h }).w
             let span = std.num.max<f32>(wide - s.thumb_w, 1.0)
-            let (pos, stretch, held, next) = if e.is_disabled() { (at, 0.0f32, false, Option<f32>.None) } else { slider_pan(mut v, e, at, value, spec, span) }
+            let (pos, stretch, held, next) = if e.is_disabled() { (at, 0.0f32, false, Option<f32>.None) } else { slider_pan(mut v, e, at, value, range, span) }
             if next is .Some(x) { v.answer(send(x)) }
             let p = if e.is_disabled() { 0.0 } else { e.lens(mut v, v.scope_id().child("action"), held) }
             if e.is_disabled() {
                 v.text_box("action", words, .Fill, .Fill, v.style(ui.Style { font: silent() }))
                 v.describe(ui.DISABLED, "${(at * 100.0 + 0.5).to_u64()}%")
             } else {
-                v.button_box("action", words, .Fill, .Fill, v.style(unseen()), send(ui.kit.slider_step_by(value, 1, spec)))
+                v.button_box("action", words, .Fill, .Fill, v.style(unseen()), send(range.stepped(value, 1)))
                 v.describe(0u8, "${(at * 100.0 + 0.5).to_u64()}%")
-                v.adjusts(send(ui.kit.slider_step_by(value, -1, spec)), send(ui.kit.slider_step_by(value, 1, spec)))
+                v.adjusts(send(range.stepped(value, -1)), send(range.stepped(value, 1)))
             }
             v.row("rail", ui.Box { w: .Fixed(wide + std.f32.abs(stretch)), h: .Fill, align: .Center }) { mut v =>
                 v.shift(std.num.min<f32>(stretch, 0.0), 0.0)
@@ -167,12 +162,12 @@ pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
 
 /// Follows a finger on the slider. Returns where the thumb is from 0 to 1, how many points the end it is at gives,
 /// whether a finger has it, and the new value to send.
-priv fn slider_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: f32, value: f32, spec: ui.kit.SliderSpec, span: f32) -> (f32, f32, bool, Option<f32>) {
+priv fn slider_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: f32, value: f32, range: Range, span: f32) -> (f32, f32, bool, Option<f32>) {
     let pos = v.slide("at", at)
     let finger = v.slide("finger", 0.0)
     let grip = v.slide("grip", 0.0)
     let past = v.slide("past", 0.0)
-    let stepped = spec.step > 0.0
+    let stepped = range.step > 0.0
     let Option.Some(ev) = v.pan(.Sideways) else {
         if finger.held && !stepped { return (ui.clamp01(finger.x + grip.x), past.x, true, .None) }
         v.slide_to(pos, at, if finger.held { e.theme.motion.follow } else { e.theme.motion.settle })
@@ -194,20 +189,20 @@ priv fn slider_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: f32, value: f32, spec: 
     let over = (aim - ui.clamp01(aim)) * span
     let give = 16.0 * (1.0 - 1.0 / (std.f32.abs(over) / 60.0 + 1.0))
     v.slide_hold(past, if over < 0.0 { 0.0 - give } else { give }, 0.0)
-    let next = ui.kit.slider_from_ratio(ui.clamp01(aim), spec)
+    let next = range.at(aim)
     let done = ev.kind is .End | .Cancel
     if next != value {
-        let to = ui.kit.slider_ratio(next, spec)
-        if !(to > 0.0) || !(to < 1.0) { v.feel(.Knock) } else if stepped && spec.step / std.num.max<f32>(spec.max - spec.min, 0.0001) > 0.015 { v.feel(.Tick) }
+        let to = range.share(next)
+        if !(to > 0.0) || !(to < 1.0) { v.feel(.Knock) } else if stepped && range.step / std.num.max<f32>(range.max - range.min, 0.0001) > 0.015 { v.feel(.Tick) }
     }
     if done {
         v.slide_set(finger, 0.0)
         if !stepped { v.slide_hold(pos, ui.clamp01(shown), 0.0) }
-        v.slide_to(pos, ui.kit.slider_ratio(next, spec), e.theme.motion.follow)
+        v.slide_to(pos, range.share(next), e.theme.motion.follow)
         v.slide_to(past, 0.0, e.theme.motion.slide)
     } else {
         v.slide_hold(finger, raw, ev.vx / span)
-        if stepped { v.slide_to(pos, ui.kit.slider_ratio(next, spec), e.theme.motion.follow) }
+        if stepped { v.slide_to(pos, range.share(next), e.theme.motion.follow) }
     }
     (ui.clamp01(shown), past.x, !done, if next == value || ev.kind is .Cancel { .None } else { .Some(next) })
 }

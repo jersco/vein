@@ -1,7 +1,6 @@
-// vein has no Linux desktop host. These stand in for the host's functions so that `vein test` links on Linux, such as
-// on a CI machine: a test phone never calls them. A real definition in the same program wins over these.
-// Android is Linux to the compiler and has a host of its own.
-#ifndef __ANDROID__
+// Stand in for the host's functions so that `vein test` links on a computer: a test phone never calls them, and no app
+// is built with them. A real definition in the same program wins over these.
+#ifndef __ANDROID__ // which is Linux to the compiler, and has a host of its own
 #define STAND_IN(name) __attribute__((weak)) long name(void) { return 0; }
 STAND_IN(blood_ui_a11y_announce)
 STAND_IN(blood_ui_a11y_update)
@@ -63,4 +62,4 @@ STAND_IN(blood_ui_wait)
 STAND_IN(blood_ui_watch_fd)
 STAND_IN(blood_ui_window_display)
 #endif
-typedef int blood_linux_stand_ins; // C wants something in a file.
+typedef int blood_stand_ins; // C wants something in a file.

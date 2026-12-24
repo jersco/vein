@@ -253,14 +253,6 @@ priv fn clear_entries(mut c: TextMeasureCache) {
     clear_buckets(mut c.buckets)
 }
 
-@inline(always)
-@budget(max_heap_allocs: 0)
-fn TextMeasureCache.host_differs(c: TextMeasureCache, text: HostText) -> bool {
-    c.handle != text.handle
-        || c.fontset_rev != text.fontset_rev
-        || c.fallback_adv.to_bits() != ui.nonneg_f32(text.fallback_adv).to_bits()
-}
-
 /// Synchronizes `c` with `text`. Clears cached and pending entries and bumps `font_epoch`
 /// whenever `handle`, `fontset_rev`, or normalized `fallback_adv` changes.
 @budget(max_heap_allocs: 0)
@@ -293,20 +285,6 @@ fn TextMeasureCache.advance_frame(mut c: TextMeasureCache) {
     } else {
         c.frame_id = next
     }
-}
-
-/// Copies only scalar metadata into an empty placeholder `View` in `take_draft` so an unwinding
-/// `draw` cannot regress `handle`, `font_epoch`, or `fill_rev`.
-@budget(max_heap_allocs: 0)
-fn TextMeasureCache.copy_meta_from(mut dst: TextMeasureCache, src: TextMeasureCache) {
-    dst.handle = src.handle
-    dst.fontset_rev = src.fontset_rev
-    dst.fallback_adv = src.fallback_adv
-    dst.font_epoch = src.font_epoch
-    dst.fill_rev = src.fill_rev
-    dst.drop_rev = src.drop_rev
-    dst.seq = src.seq
-    dst.frame_id = src.frame_id
 }
 
 /// Looks up `(size_pt, face, text)` in `c`. On a warm hit, returns `(width, false)` with zero
@@ -484,11 +462,6 @@ fn prepare_host_measure<Msg>(mut w: ui.Scene<Msg>, text: ui.engine.HostText) nee
     }
 }
 
-/// Internal to `pkg/ui`: `prepare_host_measure` wired to `LiveMeasureTextHost`.
-fn prepare_host_measure_window<Msg>(mut w: ui.Scene<Msg>, text: ui.engine.HostText) needs { ui.WindowHost } {
-    provide { ui.engine.LiveMeasureTextHost } { prepare_host_measure(mut w, text) }
-}
-
 /// Internal to `pkg/ui`: after one `draw` pass into `v`, resolves any queued misses and prepares
 /// `v` for a same-frame retry pass when `pass + 1 < MAX_MEASURE_PASSES` and progress was made.
 /// When `preserve_edit` is true (a `.Consumed` field-edit refresh draw), keeps the accepted probe
@@ -513,18 +486,4 @@ fn finish_or_retry_measure_draw_mode<Msg>(mut v: ui.View<Msg>, pass: u8, preserv
 /// Internal to `pkg/ui`: `finish_or_retry_measure_draw_mode` with `preserve_edit = false`.
 fn finish_or_retry_measure_draw<Msg>(mut v: ui.View<Msg>, pass: u8) -> bool needs { ui.engine.MeasureTextHost } {
     finish_or_retry_measure_draw_mode(mut v, pass, false)
-}
-
-/// Internal to `pkg/ui`: `finish_or_retry_measure_draw` wired to `LiveMeasureTextHost`.
-fn finish_or_retry_measure_window<Msg>(mut v: ui.View<Msg>, pass: u8) -> bool needs { ui.WindowHost } {
-    provide { ui.engine.LiveMeasureTextHost } { finish_or_retry_measure_draw(mut v, pass) }
-}
-
-/// Internal to `pkg/ui`: true when the active committed view read cached text measurements and
-/// `text` differs from the host metadata it was drawn against (used to bail out of live resize
-/// `poll_live` so the main loop can rebuild with the new fontset).
-@budget(max_heap_allocs: 0)
-fn Scene.measure_host_changed<Msg>(w: ui.Scene<Msg>, text: ui.engine.HostText) -> bool {
-    if !w.slab.v.reads_measure { return false }
-    w.slab.v.measure_host_differs(w.draft, text)
 }

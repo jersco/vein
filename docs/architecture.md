@@ -32,7 +32,7 @@ Where the same knowledge was written several times, it goes into one part with a
 | App loop | an event in; a frame and requests out | the order of settings, touch, answers, messages, drawing and saving. The hosts and the test phone both call it, so a test runs what ships |
 | Touch | raw touches in; press, scroll, drag, hold and fling out | the distance before a drag, the time of a hold, speed at release, momentum, stopping a moving list |
 | Overlay | open or not, where it hangs, how it may be dismissed | staying while it leaves, focus, blocking what is under it, screen readers. Sheet, alert, dialog and menu only draw |
-| Feature declaration | calls, answers and permissions, once | how they are packed. The Swift, Kotlin, web and test adapters are checked against it |
+| Plugin | its calls and events, once, in Blood | how they are packed and carried. The typed Swift, Kotlin and JavaScript side is made from it, for our plugins and anybody's alike: [plugins.md](plugins.md) |
 | Host contract | event kinds, flags and roles, once in Blood | the same numbers in each host's language, which are made from it |
 
 Two things vary at each of these seams today: a real host and the test phone, or several overlays. Without a second one there is

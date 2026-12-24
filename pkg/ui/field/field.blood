@@ -121,13 +121,9 @@ pub fn TextField.set(mut f: TextField, text: str) {
     f.line = FieldLine {}
 }
 
-pub fn TextField.selected(f: TextField) -> str {
-    f.value[f.selection.start()..f.selection.end()].clone()
-}
-
 @budget(max_heap_allocs: 0)
 fn field_boundary(s: str, at: u64, forward: bool) -> u64 {
-    ui.doc.boundary(s, at, if forward { .After } else { .Before })
+    grapheme_edge(s, at, forward)
 }
 
 pub fn TextField.unmark(mut f: TextField) {
@@ -160,11 +156,6 @@ pub fn TextField.select(mut f: TextField, anchor: u64, caret: u64) {
     field_place(mut f, a, b)
 }
 
-pub fn TextField.select_all(mut f: TextField) {
-    let end = f.value.len
-    field_place(mut f, 0, end)
-}
-
 fn field_splice(s: str, lo: u64, hi: u64, text: str) -> str {
     let out: str = ""
     std.text.reserve(mut out, s.len - (hi - lo) + text.len)
@@ -172,23 +163,6 @@ fn field_splice(s: str, lo: u64, hi: u64, text: str) -> str {
     out.push(text)
     out.push(s[hi..s.len])
     out
-}
-
-pub fn TextField.preedit(mut f: TextField, text: str, start: u64, end: u64) {
-    if f.read_only { return }
-    f.ended_preedit = f.marked_line.len > 0
-    f.unmark()
-    f.group = .Separate
-    let clean = field_single_line(text)
-    if clean.len == 0 { return }
-    let lo = f.selection.start()
-    f.marked_line = field_splice(f.value, lo, f.selection.end(), clean)
-    f.marked = FieldSelection { anchor: lo, caret: lo + clean.len }
-    f.clause = FieldSelection {
-        anchor: lo + field_boundary(clean, start, false),
-        caret: lo + field_boundary(clean, end, false),
-    }
-    f.line.dirty = true
 }
 
 fn field_edit(mut f: TextField, lo: u64, hi: u64, text: str, kind: FieldEdit, ns: u64) -> FieldAction {
@@ -265,4 +239,27 @@ fn field_history(mut f: TextField, redo: bool) -> FieldAction {
     f.rev += 1
     f.line.dirty = true
     .Changed
+}
+
+/// Clamp `at` to the document, then round it to the edge of a character as a person sees it: the first at or
+/// `after` it, or the last at or before it.
+@budget(max_heap_allocs: 0)
+priv fn grapheme_edge(text: str, at: u64, after: bool) -> u64 {
+    let n: u64 = text.len
+    let p: u64 = if at > n { n } else { at }
+    if p == 0 || p == n { return p }
+    let prev_b: u8 = text.byte(p - 1)
+    let cur_b: u8 = text.byte(p)
+    if prev_b < 128 && cur_b < 128 && !(prev_b == 13 && cur_b == 10) { return p }
+    let cb: u64 = p
+    while cb > 0 && !text.is_char_boundary(cb) { cb -= 1 }
+    let i: u64 = if cb == 0 { 0 } else { std.text.prev_grapheme(text, cb) }
+    while i < p {
+        let next: u64 = std.text.next_grapheme(text, i)
+        if next > p {
+            return if after { next } else { i }
+        }
+        i = next
+    }
+    i
 }
