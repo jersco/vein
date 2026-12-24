@@ -37,9 +37,22 @@ one ends and the other begins, and the app can go on to move it.
 `.apk` for Android 10 or later. Kotlin only passes on what the device can do: Blood draws every pixel, with OpenGL ES.
 
 Apps look the same as on an iPhone, with Android's manners: its Back button and gesture, its font, and Material Symbols
-for icons. So far it was only run in an emulator with Android 15. A bundle for Google Play (`.aab`), Google Play's
-purchases, and the modules `home` and `maps` are missing. `health` needs Android 14, and the permissions named in
-`app.json`: [Health](device.md#health).
+for icons. So far it was only run in an emulator with Android 15. A bundle for Google Play (`.aab`) and the module
+`home` are missing. `health` needs Android 14, and the permissions named in
+`app.json`: [Health](device.md#health). `maps` is the web's map, from OpenStreetMap: [Maps](#maps).
+
+## Maps
+
+The iPhone and the Mac show Apple's maps. Android and the web draw their own from OpenStreetMap's pictures, with the
+same pins, the person's place and the same messages back; there is no key or account to set up, and the SF Symbol of a
+pin is left out. OpenStreetMap's servers are for light use. For a real product use a tile service of yours in `app.json`:
+
+```json
+"tiles": { "standard": "https://tiles.example.com/{z}/{x}/{y}.png", "satellite": "https://…", "credit": "© …" }
+```
+
+Without `"satellite"`, a satellite or hybrid map shows the standard one. Android names the app to the server by its
+`"name"` and `"version"`, and keeps each picture for a week.
 
 ## Mac
 
@@ -70,8 +83,7 @@ readers, and typing goes through a real text field, so other languages' keyboard
 - **Fonts.** The web uses the system font of whoever visits. Fonts listed in `"fonts"` in `app.json` come along and load
   before the first frame.
 - **Other sites** answer `http` only if they allow it (CORS). Your own server can.
-- **Maps** come from OpenStreetMap's servers, which are for light use. For a real product set `"tiles"` in `app.json`
-  to a tile service of yours, such as `"https://tiles.example.com/{z}/{x}/{y}.png"`.
+- **Maps** come from OpenStreetMap: see [Maps](#maps).
 - **The browser's Back button** leaves the app, and screens have no address of their own.
 - **Search engines** see only the app's name. Use an ordinary site for pages that people should find.
 
@@ -106,6 +118,10 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `haptics` | No | A buzz on Android |
 | `store` | In an app from the App Store. [Practice products](device.md#selling-and-practicing-it) in a simulator | Practice products while you develop |
 | `health` | No | No |
+| `shortcuts` | Siri and Shortcuts actions. Quick actions were not tried | No |
+| `receive` | Not tried | No |
+| `attest` | Not tried | No |
+| `tracking` | Not tried | No |
 | `home`: widgets, Live Activities | No | No |
 
 What is missing answers with an `unavailable` error, never a crash, so one `Failed` case covers it.

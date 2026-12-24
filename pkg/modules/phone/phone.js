@@ -28,7 +28,7 @@ export default (m) => {
         const more = await navigator.userAgentData?.getHighEntropyValues?.(['model']).catch(() => null)
         const tablet = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) >= 600
         call.reply('device', (w) => w.text('').text(more?.model ?? '').flag(tablet).flag(false).int((navigator.deviceMemory ?? 0) * 2 ** 30)
-            .int(navigator.hardwareConcurrency ?? 0).text(document.title).text(location.hostname).int(0))
+            .int(navigator.hardwareConcurrency ?? 0).text(document.title).text(location.hostname).int(0).text(''))
     })
     m.on('cellular', (call) => {
         const link = navigator.connection

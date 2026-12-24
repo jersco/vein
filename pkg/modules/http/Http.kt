@@ -16,71 +16,74 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
-class HttpModule : Module() {
+class HttpPlugin : Plugin(), HttpCalls {
     private val sockets = HashMap<Long, WebSocket>()
 
-    override fun setup() {
-        on("send") { call ->
-            val a = call.args; val address = a.text(); val method = a.text(); val body = a.data(); val seconds = a.num(); val path = a.text(); val headers = a.list { a.text() to a.text() }
-            val url = try { URL(address) } catch (_: java.net.MalformedURLException) { throw Failure("failed", "\"$address\" is not a web address.") }
-            if (url.protocol != "http" && url.protocol != "https") throw Failure("failed", "\"$address\" is not a web address.")
-            val c = url.openConnection() as HttpURLConnection
-            var stopped = false
-            call.onStop = { stopped = true; native.workers.execute { c.disconnect() } }
-            fun ended(e: Throwable? = null) = native.later.post { if (stopped) return@post; call.onStop = null; if (e != null) call.fail(e) }
-            native.workers.execute {
-                try {
-                    c.requestMethod = method
-                    val wait = (seconds * 1000).toInt().coerceAtLeast(1)
-                    c.connectTimeout = wait; c.readTimeout = wait
-                    for ((name, value) in headers) c.setRequestProperty(name, value)
-                    if (body.isNotEmpty()) { c.doOutput = true; c.setFixedLengthStreamingMode(body.size); c.outputStream.use { it.write(body) } }
-                    val status = c.responseCode; val from: InputStream? = if (status >= 400) c.errorStream else c.inputStream
-                    val got: ByteArray
-                    if (path.isEmpty() || status >= 400) got = from?.use { it.readBytes() } ?: ByteArray(0)
-                    else {
-                        got = ByteArray(0)
-                        val all = c.contentLengthLong
-                        files.write(path) { to ->
-                            val part = ByteArray(64 shl 10); var done = 0L; var told = 0L
-                            from?.use { while (true) {
-                                val n = it.read(part)
-                                if (n < 0) break
-                                to.write(part, 0, n)
-                                done += n
-                                val now = System.nanoTime()
-                                if (all > 0 && !stopped && now - told > 60_000_000) { told = now; val share = done.toDouble() / all; call.reply("progress") { num(share) } }
-                            } }
-                        }
+    override suspend fun send(request: HttpRequest, answers: Answers<HttpEvent>) {
+        val address = request.url
+        val url = try { URL(address) } catch (_: java.net.MalformedURLException) { throw Failure("failed", "\"$address\" is not a web address.") }
+        if (url.protocol != "http" && url.protocol != "https") throw Failure("failed", "\"$address\" is not a web address.")
+        val c = url.openConnection() as HttpURLConnection
+        var stopped = false
+        answers.onStop { stopped = true; beside(c::disconnect) }
+        work(answers) {
+            try {
+                c.requestMethod = request.method
+                val wait = (request.timeout * 1000).toInt().coerceAtLeast(1)
+                c.connectTimeout = wait; c.readTimeout = wait
+                for (header in request.headers) c.setRequestProperty(header.name, header.value)
+                val body = request.body
+                if (body.isNotEmpty()) { c.doOutput = true; c.setFixedLengthStreamingMode(body.size); c.outputStream.use { it.write(body) } }
+                val status = c.responseCode; val from: InputStream? = if (status >= 400) c.errorStream else c.inputStream
+                val got: ByteArray
+                if (request.saveTo.isEmpty() || status >= 400) got = from?.use { it.readBytes() } ?: ByteArray(0)
+                else {
+                    got = ByteArray(0)
+                    val all = c.contentLengthLong
+                    files.write(request.saveTo) { to ->
+                        val part = ByteArray(64 shl 10); var done = 0L; var told = 0L
+                        from?.use { while (true) {
+                            val n = it.read(part)
+                            if (n < 0) break
+                            to.write(part, 0, n)
+                            done += n
+                            val now = System.nanoTime()
+                            if (all > 0 && !stopped && now - told > 60_000_000) { told = now; answers.send(HttpEvent.Progress(done.toDouble() / all)) }
+                        } }
                     }
-                    val about = c.headerFields.entries.filter { it.key != null }.map { it.key.lowercase() to it.value.joinToString(", ") }
-                    ended()
-                    if (!stopped) call.reply("got") { int(status); list(about) { text(it.first); text(it.second) }; data(got) }
-                } catch (e: Throwable) { ended(e) } finally { c.disconnect() }
-            }
+                }
+                val about = c.headerFields.entries.filter { it.key != null }.map { HttpHeader(it.key.lowercase(), it.value.joinToString(", ")) }
+                if (!stopped) { answers.send(HttpEvent.Got(HttpResponse(status.toLong(), about, got))); answers.end() }
+            } catch (e: Throwable) {
+                if (!stopped) { answers.fail(e); answers.end() }
+            } finally { c.disconnect() }
         }
-        on("socket") { call ->
-            val at = try { URI(call.args.text()) } catch (_: java.net.URISyntaxException) { null }
-            if (at?.scheme != "ws" && at?.scheme != "wss") throw Failure("failed", "A socket address starts with wss://.")
-            val socket = WebSocket(at, call.args.list { call.args.text() to call.args.text() })
-            sockets[call.id] = socket
-            call.onStop = { sockets -= call.id; native.workers.execute { socket.close() } }
-            fun ended(then: () -> Unit) = native.later.post { if (sockets.remove(call.id) != null) { call.onStop = null; then() } }
-            native.workers.execute {
-                try {
-                    socket.open()
-                    call.reply("opened")
-                    while (true) { val (words, bytes) = socket.next() ?: break; if (words != null) call.reply("message") { text(words) } else call.reply("bytes") { data(bytes!!) } }
-                    ended { call.reply("closed") }
-                } catch (e: Throwable) { ended { call.fail(e) } } finally { socket.close() }
-            }
+    }
+    override suspend fun socket(url: String, headers: List<HttpHeader>, answers: Answers<HttpEvent>) {
+        val at = try { URI(url) } catch (_: java.net.URISyntaxException) { null }
+        if (at?.scheme != "ws" && at?.scheme != "wss") throw Failure("failed", "A socket address starts with wss://.")
+        val socket = WebSocket(at, headers)
+        val id = answers.id
+        sockets[id] = socket
+        answers.onStop { sockets -= id; beside(socket::close) }
+        fun ended(then: () -> Unit) = activity.runOnUiThread { if (sockets.remove(id) != null) { then(); answers.end() } }
+        work(answers) {
+            try {
+                socket.open()
+                answers.send(HttpEvent.Opened)
+                while (true) { val (words, bytes) = socket.next() ?: break; answers.send(if (words != null) HttpEvent.Message(words) else HttpEvent.Bytes(bytes!!)) }
+                ended { answers.send(HttpEvent.Closed) }
+            } catch (e: Throwable) { ended { answers.fail(e) } } finally { socket.close() }
         }
-        on("say") { call -> val socket = sockets[call.args.long()]; val words = call.args.text(); if (socket != null) work(call) { socket.say(words) } }
+    }
+    override suspend fun say(socket: Long, words: String) {
+        val open = sockets[socket] ?: return
+        aside { open.say(words) }
     }
 }
 
 /** A WebSocket, as RFC 6455 describes it. Android has none of its own. */
-private class WebSocket(private val at: URI, private val headers: List<Pair<String, String>>) {
+private class WebSocket(private val at: URI, private val headers: List<HttpHeader>) {
     private lateinit var socket: Socket
     private lateinit var from: InputStream
     private lateinit var to: OutputStream
@@ -101,7 +104,7 @@ private class WebSocket(private val at: URI, private val headers: List<Pair<Stri
         to = socket.getOutputStream()
         val key = Base64.encodeToString(ByteArray(16).also(dice::nextBytes), Base64.NO_WRAP)
         val path = (at.rawPath.ifEmpty { "/" }) + (at.rawQuery?.let { "?$it" } ?: "")
-        to.write("GET $path HTTP/1.1\r\nHost: ${at.host}${if (at.port > 0) ":${at.port}" else ""}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n${headers.joinToString("") { (n, v) -> "${n.filter { it >= ' ' && it != ':' }}: ${v.filter { it >= ' ' }}\r\n" }}\r\n".toByteArray())
+        to.write("GET $path HTTP/1.1\r\nHost: ${at.host}${if (at.port > 0) ":${at.port}" else ""}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n${headers.joinToString("") { h -> "${h.name.filter { it >= ' ' && it != ':' }}: ${h.value.filter { it >= ' ' }}\r\n" }}\r\n".toByteArray())
         val status = line(); val answer = HashMap<String, String>()
         while (true) { val l = line(); if (l.isEmpty()) break; answer[l.substringBefore(':').trim().lowercase()] = l.substringAfter(':').trim() }
         val wants = Base64.encodeToString(MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()), Base64.NO_WRAP)

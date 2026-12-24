@@ -34,6 +34,7 @@ class HealthPlugin : Plugin(), HealthCalls {
         if (named().isEmpty()) throw Failure("unavailable", "This app names no Health permission under android.permissions in app.json.")
     }
     override suspend fun ask(read: List<HealthKind>, write: List<HealthKind>, sleep: Boolean, workouts: Boolean): HealthEvent { need(); return Health34.ask(this, read, write, sleep, workouts) }
+    override suspend fun shared(kinds: List<HealthKind>, sleep: Boolean, workouts: Boolean): HealthEvent { need(); return Health34.shared(this, kinds, sleep, workouts) }
     override suspend fun today(kind: HealthKind): HealthEvent { need(); return aside { Health34.today(this, kind) } }
     override suspend fun daily(kind: HealthKind, days: Long, others: Boolean): HealthEvent { need(); return aside { Health34.daily(this, kind, days, others) } }
     override suspend fun entries(kind: HealthKind, days: Long, others: Boolean): HealthEvent { need(); return aside { Health34.entries(this, kind, days, others) } }
@@ -298,6 +299,29 @@ private object Health34 {
         return HealthEvent.Saved(of)
     }
 
+    private const val HISTORY = "${HEALTH}READ_HEALTH_DATA_HISTORY"
+
+    private fun may(m: Plugin, permission: String) = m.context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * When the app was first allowed to read. Health Connect does not say, so it is noted when first seen. Removing the
+     * app takes both this note and the permissions with it.
+     */
+    private fun firstAllowed(m: HealthPlugin): Long {
+        val notes = m.context.getSharedPreferences("blood.health", Context.MODE_PRIVATE)
+        val noted = notes.getLong("allowed", 0)
+        if (noted != 0L) return noted
+        val now = System.currentTimeMillis()
+        if (m.named().any { it != HISTORY && it.startsWith("${HEALTH}READ_") && may(m, it) }) notes.edit().putLong("allowed", now).apply()
+        return now
+    }
+
+    /** Without the history permission, Health Connect gives nothing from more than 30 days before the app was first allowed. */
+    fun shared(m: HealthPlugin, kinds: List<HealthKind>, sleep: Boolean, workouts: Boolean): HealthEvent {
+        val since = if (may(m, HISTORY)) null else (firstAllowed(m) - 30 * 86_400_000L) / 1000.0
+        return HealthEvent.Shared(kinds.map { HealthReach(it, since) }, since.takeIf { sleep }, since.takeIf { workouts })
+    }
+
     /** Asks to read what the app names, and to write only where app.json names writing too. */
     suspend fun ask(m: HealthPlugin, read: List<HealthKind>, write: List<HealthKind>, sleep: Boolean, workouts: Boolean): HealthEvent {
         val named = m.named()
@@ -305,8 +329,10 @@ private object Health34 {
             listOfNotNull("${HEALTH}READ_SLEEP".takeIf { sleep }, "${HEALTH}READ_EXERCISE".takeIf { workouts })
         reads.firstOrNull { it !in named }?.let { throw Failure("failed", "Put \"$it\" under android.permissions in app.json.") }
         val writes = write.mapNotNull { sortFor(it)?.let { kind -> "${HEALTH}WRITE_${kind.permission}" } }.filter { it in named }
+        val history = listOfNotNull(HISTORY.takeIf { it in named && reads.isNotEmpty() })
         // As on an iPhone, the answer does not say what was allowed.
-        m.allow(*(reads + writes).distinct().toTypedArray())
+        m.allow(*(reads + writes + history).distinct().toTypedArray())
+        firstAllowed(m)
         return HealthEvent.Asked
     }
 

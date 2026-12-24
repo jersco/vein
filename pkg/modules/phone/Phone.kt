@@ -64,6 +64,7 @@ class PhoneModule : Module() {
                 text(context.applicationInfo.loadLabel(context.packageManager).toString())
                 text(context.packageName)
                 long(app.firstInstallTime / 1000)
+                text(source())
             }
         }
         on("cellular") { call ->
@@ -137,5 +138,15 @@ class PhoneModule : Module() {
         on("awake") { native.awake(it.args.flag()) }
         // Android's own question for a review comes with a library from Google. The app's page in the store is the plain way.
         on("review") { try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${activity.packageName}"))) } catch (_: android.content.ActivityNotFoundException) {} }
+    }
+
+    /** The store that installed this copy: the app's installer as Android remembers it. */
+    @Suppress("DEPRECATION")
+    private fun source(): String {
+        val by = try {
+            if (Build.VERSION.SDK_INT >= 30) context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
+            else context.packageManager.getInstallerPackageName(context.packageName)
+        } catch (_: Exception) { null }
+        return if (by == "com.android.vending") "store" else by.orEmpty()
     }
 }

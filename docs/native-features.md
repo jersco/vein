@@ -61,8 +61,8 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `mail-composer` | `compose.mail` | ✓ | ✓ | ◐ | ✓ | A browser opens the mail app, without files |
 | `sms` | `compose.message` | ✓ | ✓ | ◐ | ✓ | The same |
 | `print` | `printing` | ✓ | ✓ | ◐ | ✓ | A browser makes a PDF only of pictures |
-| `sharing` | `share` | ◐ | ◐ | ◐ | ◐ | Later: receiving what other apps share |
-| `linking` | `phone.open`, `phone.Event.Opened` | ◐ | ◐ | ◐ | ◐ | Later: asking whether anything opens a link |
+| `sharing` | `share`, and `receive` for what other apps share into yours | ✓ | ✓ | ◐ | ◐ | A web page cannot be shared into. Receiving on a real iPhone and the Mac is not tried |
+| `linking` | `phone.open`, `phone.Event.Opened`, and `"domains"` for your site's links | ◐ | ◐ | ◐ | ◐ | Later: asking whether anything opens a link |
 | `intent-launcher` | Links, and `phone.open_settings` | | ◐ | | | Later: any Android action |
 | `webbrowser` | `web.open`, `web.sign_in` | ✓ | ✓ | ✓ | ✓ | |
 | `webview` | `web.page` | ✓ | ✓ | ✓ | ✓ | |
@@ -73,7 +73,7 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
 |---|---|---|---|---|---|---|
 | `device` | `phone.device`, `phone.about` | ✓ | ✓ | ◐ | ✓ | A browser does not name the phone |
-| `application`, `constants` | `phone.device`, `phone.about` | ✓ | ✓ | ◐ | ✓ | |
+| `application`, `constants` | `phone.device`, `phone.about` | ✓ | ✓ | ◐ | ✓ | `phone.device` also says which store the copy came from |
 | `battery` | `phone.watch_battery` | ✓ | ✓ | ◐ | ✓ | |
 | `network`, `netinfo` | `phone.watch_network`, `phone.address` | ◐ | ◐ | ◐ | ◐ | Later: airplane mode |
 | `cellular` | `phone.cellular` | ◐ | ✓ | ◐ | | iPhones no longer name the carrier. Android names the generation from version 13 |
@@ -105,13 +105,13 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `location` | `location`, `geofence` | ◐ | ◐ | ◐ | ◐ | Later: from a place to its address and back |
 | `apple-authentication` | `appleid` | ✓ | | – | ✓ | On the web, sign in with `web.sign_in` |
 | `auth-session` | `web.sign_in`, `secure.challenge` | ✓ | ✓ | ✓ | ✓ | |
-| `app-integrity` | | – | – | | – | Later: proof that the app is the real one |
-| `tracking-transparency` | | – | – | | | Later: asking before tracking |
+| `app-integrity` | `attest` | ✓ | ✓ | – | ◐ | Not yet tried against Apple's or Google's service |
+| `tracking-transparency` | `tracking` | ✓ | | | ◐ | Android has no such question, and its advertising id takes Google's ads library, which Vein does not bring |
 | `age-range` | | – | – | | | Later: new, and few apps must |
 | `updates`, `manifests` | | – | – | ✓ | – | Later: new code without the store. The web is new on every visit |
 | `widgets` | `home`, and [widgets.md](widgets.md) | ✓ | – | | – | Later: Android widgets |
-| `app-intents` | | – | | | – | Later: Siri, Shortcuts and Spotlight |
-| `maps`, `map-view` | `maps` | ✓ | – | ✓ | ✓ | Later: Android, where maps need a key from Google |
+| `app-intents` | `shortcuts`, with `"actions"` in app.json | ✓ | | | ◐ | Later: Spotlight. Android has no Siri, but gets the quick actions on the icon |
+| `maps`, `map-view` | `maps` | ✓ | ◐ | ✓ | ✓ | Android draws OpenStreetMap's tiles: no key, no satellite pictures without a tile service of yours |
 | `stripe` | `store` sells digital goods | – | – | – | – | No: card payments are a company's own SDK and service |
 
 ## Beyond Expo's SDK
@@ -121,9 +121,10 @@ Apps often want these, which Expo leaves to others.
 | What | In Vein |
 |---|---|
 | Passkeys | `passkeys`, on iPhone, Mac, Android and the web |
-| Health data | `health`: Apple Health. Later: Android |
-| In-app purchases | `store`: the App Store. Android has practice purchases; Google Play is later |
-| NFC, Bluetooth, Home Screen quick actions | Later |
+| Health data | `health`: Apple Health, and Health Connect on Android |
+| In-app purchases | `store`: the App Store and Google Play. No real purchase has been tried |
+| Home Screen quick actions | `shortcuts`, on iPhone and Android |
+| NFC, Bluetooth | Later |
 
 A module of your own is a plugin: [plugins.md](plugins.md).
 

@@ -1,11 +1,12 @@
-/// In-app purchases and subscriptions, with StoreKit 2.
+/// In-app purchases and subscriptions, with StoreKit 2 and Google Play.
 ///
 /// Products listed under `"store"` in app.json are practice ones: a build made for development offers them without asking
 /// the App Store, and buying one moves no money. A build for release does not carry them.
-/// Android has only the practice ones so far.
+/// On the web there are only the practice ones.
 namespace store
 
 /// `price` is written the way the person's country writes it. `period` is "day", "week", "month", "year" or "" for a one-time purchase.
+@derive(native.Data)
 pub struct Product {
     pub id: str, pub name: str, pub about: str, pub price: str, pub period: str
     /// What a year's price comes to each month, rounded down, and "" for every other period.
@@ -14,9 +15,12 @@ pub struct Product {
     pub trial: Option<Trial> = .None
 }
 /// Such as 3 and "day".
+@derive(native.Data)
 pub struct Trial { pub count: i64, pub unit: str }
 /// "3 days", "1 week".
 pub fn Trial.words(t: Trial) -> str { "${t.count} ${t.unit}${if t.count == 1 { "" } else { "s" }}" }
+
+@derive(native.Events)
 pub enum Event {
     Products(Vec<Product>)
     Bought(str)
@@ -27,35 +31,19 @@ pub enum Event {
     Failed(native.Error)
 }
 
-pub fn products<Msg>(mut c: ui.Cmds<Msg>, ids: [str]) -> u64 {
-    let a = native.Args.new().int(ids.len().to_i64())
-    for id in ids { a = a.text(id) }
-    native.call(mut c, "store.products", a)
+@derive(native.Calls)
+pub enum Call {
+    Products { ids: [str] }
+    Buy { id: str }
+    Owned
+    /// For a "Restore Purchases" button. May ask for the App Store password.
+    Restore
 }
-pub fn buy<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.call(mut c, "store.buy", native.Args.new().text(id)) }
-pub fn owned<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "store.owned", native.Args.new()) }
-/// For a "Restore Purchases" button. May ask for the App Store password.
-pub fn restore<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "store.restore", native.Args.new()) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "store" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    .Some(match r.event {
-        "products" => {
-            let all: Vec<Product> = []
-            for _ in 0..r.count() { 
-                let p = Product { id: r.text(), name: r.text(), about: r.text(), price: r.text(), period: r.text(), monthly: r.text() }
-                let t = Trial { count: r.int(), unit: r.text() }
-                if t.count > 0 { p.trial = .Some(t) }
-                all.push(p)
-            }
-            .Products(all)
-        }
-        "bought" => .Bought(r.text()), "pending" => .Pending(r.text())
-        _ => {
-            let ids: Vec<str> = []
-            for _ in 0..r.count() { ids.push(r.text()) }
-            .Owned(ids)
-        }
-    })
-}
+pub fn products<Msg>(mut c: ui.Cmds<Msg>, ids: [str]) -> u64 { native.send(mut c, Call.Products { ids }) }
+pub fn buy<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.send(mut c, Call.Buy { id: id.clone() }) }
+pub fn owned<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Owned) }
+/// For a "Restore Purchases" button. May ask for the App Store password.
+pub fn restore<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Restore) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

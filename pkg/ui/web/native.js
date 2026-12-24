@@ -96,12 +96,20 @@ export const bound = (plugin, declared) => typeof plugin === 'function' ? plugin
             // Open from the start, so that a stop which comes before the plugin has begun is not lost.
             let stopped = false, cleanup = null
             from.onStop = () => { stopped = true; cleanup?.(); cleanup = null }
-            await body.call(self, args, {
-                send: say,
-                fail: (e) => from.fail(e),
-                onStop: (run) => { if (stopped) run(); else cleanup = run },
-                end: () => { from.onStop = null },
-            })
+            try {
+                await body.call(self, args, {
+                    id: Number(from.id),
+                    send: say,
+                    fail: (e) => from.fail(e),
+                    onStop: (run) => { if (stopped) run(); else cleanup = run },
+                    end: () => { from.onStop = null },
+                })
+            } catch (e) {
+                // A call that stays open is over when it could not be begun.
+                cleanup?.()
+                from.onStop = null
+                throw e
+            }
         })
     }
     for (const [wire, view] of Object.entries(declared?.views ?? {})) {

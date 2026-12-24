@@ -17,7 +17,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `screen` | How bright it is, which way it turns, keeping it out of screenshots, the system's bars |
 | `compose` | The phone's sheets for writing an email or a text message |
 | `printing` | Prints a page or a file, and makes PDFs |
-| `maps`, `video`, `web` | Apple Maps, a video player and web pages inside a screen. Sign-in through the browser |
+| `maps`, `video`, `web` | A [map](platforms.md#maps), a video player and web pages inside a screen. Sign-in through the browser |
 | `http` | Requests and web sockets |
 | `sqlite`, `files`, `secure` | A database, files, the Keychain |
 | `store` | In-app purchases and subscriptions |
@@ -30,6 +30,10 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `player` | Music and podcasts that play on when the app is left, with lock screen controls |
 | `speech` | Turns what someone says into words while they say it, with how loud it is |
 | `motion` | Tilt, the accelerometer, gyroscope, compass field, barometer and light sensor, steps |
+| `shortcuts` | Quick actions on the app's icon, and actions for Siri and the Shortcuts app |
+| `receive` | Words, links and files that other apps [share into the app](#what-others-share-into-the-app) |
+| `attest` | [Proof for your server](#proving-the-app-to-your-server) that it is your app on a real phone |
+| `tracking` | Apple's [question before following someone](#asking-to-track) between apps |
 | `haptics`, `clipboard`, `share` | Taps you can feel, copy and paste, the share sheet |
 | `phone` | Model and device, language and place, battery, network and mobile network, links that open the app, reviews. The time, its zone, and how people there write dates. Putting the keyboard away (`phone.hide_keyboard`): a tap on a button leaves it up. A finger dragged down into it (`phone.drag_hides_keyboard`) |
 
@@ -132,8 +136,9 @@ pub enum Msg { Report, Print, Export, Compose(compose.Event), Printing(printing.
 .Printing(e) => match e { .Made { path, .. } => { let _ = share.file(mut cmds, path) }, .Failed(why) => s.note = why.words.clone(), _ => {} }
 ```
 
-Android and browsers do not say what became of a message: `.Done(.Unknown)` is all you get. In a test, answer with
-`testing.composed(0)`, `testing.printed()` and `testing.made_pdf("tmp:receipt.pdf")`.
+Android and browsers do not say what became of a message: `.Done(.Unknown)` is all you get. In a test, answer with the
+plugin's own events, such as `p.fake("compose.mail", compose.Event.Done(.Sent))`, `printing.Event.Printed(true)` and
+`printing.Event.Made { path: "tmp:receipt.pdf", pages: 1 }`.
 
 ## Sensors
 
@@ -185,7 +190,8 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 ## Language, place and the phone itself
 
 `phone.locale` answers with the languages the person asked for, their country and currency, how they write numbers and
-whether they read right to left. `phone.device` says which phone this is, and the app's own name and identifier.
+whether they read right to left. `phone.device` says which phone this is, the app's own name and identifier, and in
+`source` where this copy came from: `"store"`, `"testflight"`, `"web"`, another store's identifier or `""`.
 `phone.cellular` says whether the mobile network is 4G or 5G: an iPhone gives no carrier name, and Android tells the
 kind of network from version 13. `phone.address` is the address on the local network. Each answers once.
 
@@ -360,8 +366,8 @@ Google Play listens to the microphone. In a test, answer `speech.listen` with `t
 
 ## Selling, and practicing it
 
-`store` sells what you set up in App Store Connect. The App Store answers no simulator, so list practice products in
-`app.json` to build and try the page that sells them:
+`store` sells what you set up in App Store Connect, and on Android what you set up in Google Play Console under the same
+ids. Neither answers while you develop, so list practice products in `app.json` to build and try the page that sells them:
 
 ```json
 "store": [
@@ -372,9 +378,21 @@ Google Play listens to the microphone. In a test, answer `speech.listen` with `t
 
 `store.products`, `buy`, `owned` and `restore` then work as they will for real. Buying asks whether to go through, fail or
 cancel, and no money moves. Products with these ids come from the list and not from the App Store, in builds made for development
-only: a release build does not carry the list. Delete the app to own nothing again. On Android only these practice products
-work so far: Google Play is not wired up, and a release build says `unavailable`. In a test, answer `store.products` with
-`p.fake`.
+only: a release build does not carry the list. Delete the app to own nothing again. In a test, answer `store.products`
+with `p.fake`.
+
+On Android:
+
+- Play only answers an app that is in Play Console, installed on a phone with Google Play, by somebody signed in to it.
+  Elsewhere the calls fail with `unavailable`, so read `.Failed` and say so on your page.
+- A one-time product stays owned: things that are used up and bought again are not supported there.
+- The shop confirms every purchase for you. Checking it on a server of yours is up to that server.
+- The first base plan of a subscription is sold, with its free trial if this person can still have one.
+- The module brings Google's Play Billing library and what that needs (`com.google.android.gms`, Google's data transport,
+  Firebase's encoders and AndroidX). It adds about 0.8 MB to the app, under the licences named in its `licenses.txt`, and
+  the library reports on its own working to Google: say so in your Data safety form. An app without `store` gets none of it.
+
+Real purchases on Android were not tried: that takes a Play Console account.
 
 ## Health
 
@@ -402,9 +420,172 @@ What differs from an iPhone:
 - `RestingEnergy` and `ExerciseMinutes` can be read, not saved. Exercise minutes are the length of the workouts.
 - `HeartRateVariability` is Android's measure (RMSSD), not Apple's (SDNN): do not compare the two.
 - `watch` looks for something newer every half minute while the app is on screen.
-- Android shows an app only what was written from 30 days before it was first allowed.
+- Android shows an app only what was written from 30 days before it was first allowed, unless you name
+  `android.permission.health.READ_HEALTH_DATA_HISTORY` and the person agrees.
 
-In a test, answer with `testing.health_here()`, `testing.health_today(value)` and `testing.health_days([...])`.
+An app may not get all of a person's history: an iPhone with iOS 27 lets them share only a stretch of it, and Android has
+the 30 days above. `health.shared(mut cmds, [.Steps, .Weight])` answers with how far back each may be read, and `None`
+means all of it. Say so where you show history, so that nobody takes a short chart for everything they have.
+
+In a test, answer with the plugin's own events, such as `p.fake("health.here", health.Event.Here(true))` and
+`p.fake("health.today", health.Event.Today { kind: .Steps, value: 8000.0 })`.
+
+## Quick actions and Siri
+
+`shortcuts` puts actions on the app's icon, shown when it is held down, and hears which one was picked:
+
+```blood
+pub enum Msg { Notes, Shortcut(shortcuts.Event) }
+
+// in `update`
+.Notes => { let _ = shortcuts.set(mut cmds, [shortcuts.Action { id: "add", title: "Add a note", symbol: "plus" }]) }
+.Shortcut(e) => match e { .Chosen(id) => s.open = id.clone(), _ => () }
+
+// once, at the end of app.blood
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if shortcuts.heard(mut r) is .Some(e) { return .Some(.Shortcut(e)) }
+    .None
+}
+```
+
+On an iPhone or a Mac, Siri and the Shortcuts app can run actions too. These are built into the app, so they are listed
+in `app.json`, at most ten, and come to the app as the same `Chosen`:
+
+```json
+"actions": [{ "id": "add", "title": "Add a note", "phrases": ["Add a note in {app}"], "symbol": "plus" }]
+```
+
+Siri only takes phrases that say the app's name, `{app}`; without `"phrases"` it is the title and the name. Either way
+the action opens the app. On Android there are only the quick actions on the icon, which show the app's icon rather than
+the symbol. A web page has neither, and `shortcuts.here` says so. In a test, pick one with `p.says(mut app, shortcuts.Event.Chosen("add"))`.
+The Mac's and Siri's voice were not tried.
+
+## What others share into the app
+
+`receive` puts the app in the share sheet of other apps. Name the kinds it takes in `app.json`:
+
+```json
+"receives": ["text", "link", "image"]
+```
+
+The kinds are `text`, `link`, `image`, `video` and `file`, which is any file, a PDF too. There is nothing to call:
+
+```blood
+pub enum Msg { Shared(receive.Event) }
+
+// in `update`
+.Shared(e) => match e {
+    .Got(x) => {
+        s.note = if x.link != "" { x.link.clone() } else { x.text.clone() }
+        s.files = x.files.clone()
+    }
+    .Failed(e) => s.note = e.words.clone()
+}
+
+// once, at the end of app.blood
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if receive.heard(mut r) is .Some(e) { return .Some(.Shared(e)) }
+    .None
+}
+```
+
+`files` are copies, as paths for `files.read` and `sui.picture`. They are temporary: keep what matters by writing it
+into your own folder. What is shared comes from another app, so treat it as something a stranger typed.
+
+- **Android** opens the app and hands it over at once.
+- **iPhone, iPad and Mac.** The app gets a small page in the share sheet, which saves what was shared, says so and
+  closes. iOS does not let that page open the app, so `Got` comes when the person next opens it, or at once if it is
+  already in front. The page is a second program, with an identifier of its own (your bundle and `.share`) and an app
+  group. Xcode makes both when it signs, and a free team may only make ten identifiers a week.
+- **A web page** cannot be shared into.
+
+The Gallery has the row but no `"receives"` in its app.json, so that trying it takes no identifier from your team: add
+`"receives": ["text", "link", "image"]` to `gallery/app.json` to turn it on.
+
+In a test, share with `p.says(mut app, receive.Event.Got(receive.Shared { link: "https://blood-lang.org" }))`. A real
+iPhone and the Mac were not tried.
+
+## Proving the app to your server
+
+`attest` gets a statement from Apple or Google that your server can check, so that it can turn away a changed copy or a
+script that pretends to be your app. The phone judges nothing: everything goes to your server, which also makes up the
+challenge. It is slow and limited, so use it for what matters, such as signing up, and not for every request.
+
+```blood
+pub enum Msg { Join, Attest(attest.Event) }
+
+// in `update`
+.Join => { let _ = attest.new_key(mut cmds) }
+.Attest(e) => match e {
+    .Key(id) => { s.key = id.clone(); let _ = attest.prove(mut cmds, id, s.challenge) }
+    .Proof(p) => s.to_server = p.clone()
+    _ => ()
+}
+
+// once, at the end of app.blood
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if attest.heard(mut r) is .Some(e) { return .Some(.Attest(e)) }
+    .None
+}
+```
+
+**iPhone and Mac: App Attest.** `new_key` once and keep the id with `secure`, `prove` it once, then `sign` what you
+send. The words are hashed with SHA-256 before Apple sees them, and your server does the same before it compares.
+[Apple's page](https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server) says
+how to check a proof and a signature. A simulator cannot, and `here` says so. A build you run yourself is answered by
+Apple's sandbox, and one from TestFlight or the store by the real service.
+
+**Android: Play Integrity.** Call `check` with what you are about to send. The answer is sealed: your server hands it to
+Google, which says what it thinks of the app and the phone, and repeats the SHA-256 (base64, URL safe) of your words.
+To set it up, make a Google Cloud project, turn on the Play Integrity API for it, link it to the app in Play Console,
+and name its number in `app.json`:
+
+```json
+"integrity": { "cloud_project": "123456789012" }
+```
+
+The module brings Google's Play Integrity library and what it needs, about 20 libraries, into an Android app that has
+it and into no other; their terms are in the app's `licenses.txt`.
+
+None of this was tried against Apple's or Google's service: it takes a real iPhone, and a project and an app in Play
+Console. Test what your app does with the answers by saying what comes back:
+`p.fake("attest.new_key", attest.Event.Key("k1"))`.
+
+## Asking to track
+
+Apple asks the person before an app follows them into other companies' apps and sites, for ads or anything else.
+`tracking.ask` shows that question and `tracking.state` reads the answer. With a yes comes the advertising id. Say in
+`app.json` why you ask, in your own words:
+
+```json
+"plist": { "NSUserTrackingUsageDescription": "Shows you ads for things you have looked at." }
+```
+
+`here` says no on Android and the web. Android has no such question, and no module of Vein's brings Google's ads library:
+an app that wants Android's advertising id adds it in a plugin of its own, with `play-services-ads-identifier` and the
+`com.google.android.gms.permission.AD_ID` permission. Test with
+`p.fake("tracking.ask", tracking.Event.State { allowed: true, asked: true, id: "test" })`.
+
+## Links to your site
+
+A link with a scheme of your own, such as `myapp://notes/1`, takes `"links": ["myapp"]` in `app.json`. For the
+ordinary links of your site, `https://example.com/notes/1`, name the site:
+
+```json
+"domains": ["example.com"]
+```
+
+Either way the link comes as `phone.Opened(link)`, whether it started the app or found it running. A site has to agree,
+or its links keep opening in the browser:
+
+- **iPhone and Mac.** `/.well-known/apple-app-site-association` on the site holds
+  `{"applinks": {"details": [{"appIDs": ["TEAMID.com.example.app"], "components": [{"/": "/notes/*"}]}]}}`, and for
+  passkeys `"webcredentials": {"apps": [...]}` beside it. It takes the paid Apple Developer Program.
+- **Android.** `/.well-known/assetlinks.json` names your app's bundle and the SHA-256 of the key you sign with, with the
+  relation `delegate_permission/common.handle_all_urls`.
+
+No link from a real site was tried: on Android the app was let open them by hand, on an iPhone only what it claims was
+checked.
 
 ## Messages from a server
 
@@ -594,8 +775,7 @@ and give. `create` makes one and `sign_in` uses one. They work on iPhone, Mac, i
 `here` is false on older Android. A passkey belongs to a web site of yours (`rp.id` in the options), and the site has to
 say that your app is its own:
 
-- **iPhone and Mac.** In `app.json`: `"entitlements": { "com.apple.developer.associated-domains": ["webcredentials:example.com"] }`,
-  which needs the paid Apple Developer Program. On the site, `/.well-known/apple-app-site-association` holds
+- **iPhone and Mac.** In `app.json`: `"domains": ["example.com"]` ([links](#links-to-your-site)), which needs the paid Apple Developer Program. On the site, `/.well-known/apple-app-site-association` holds
   `{"webcredentials": {"apps": ["TEAMID.com.example.app"]}}`.
 - **Android.** On the site, `/.well-known/assetlinks.json` names your app's bundle and the SHA-256 of the key you sign
   with, with the relation `delegate_permission/common.get_login_creds`. Your server has to accept the origin

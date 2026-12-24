@@ -1,6 +1,6 @@
 import Foundation
 
-final class HttpModule: Module, URLSessionDownloadDelegate, URLSessionWebSocketDelegate {
+final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessionWebSocketDelegate {
     private lazy var session: URLSession = {
         // An app signs in with a header. A cookie that comes along makes servers treat it as a browser.
         let how = URLSessionConfiguration.default
@@ -8,127 +8,125 @@ final class HttpModule: Module, URLSessionDownloadDelegate, URLSessionWebSocketD
         how.httpShouldSetCookies = false
         return URLSession(configuration: how, delegate: self, delegateQueue: .main)
     }()
-    private struct Download { let call: Call, file: URL }
-    private var downloads: [Int: Download] = [:], sockets: [UInt64: URLSessionWebSocketTask] = [:], socketCalls: [Int: Call] = [:]
+    private struct Download { let answers: Answers<HttpEvent>, file: URL }
+    private var downloads: [Int: Download] = [:], sockets: [Int: URLSessionWebSocketTask] = [:], socketAnswers: [Int: Answers<HttpEvent>] = [:]
 
-    override func setup() {
-        on("send") { [unowned self] call in
-            let a = call.args, address = a.text()
-            guard let url = URL(string: address), url.scheme != nil else { throw Failure(.failed, "\"\(address)\" is not a web address.") }
-            var request = URLRequest(url: url)
-            request.httpMethod = a.text()
-            let body = a.data()
-            if !body.isEmpty { request.httpBody = body }
-            request.timeoutInterval = a.num()
-            let path = a.text()
-            for (name, value) in a.list({ (a.text(), a.text()) }) { request.setValue(value, forHTTPHeaderField: name) }
+    func send(request asked: HttpRequest, answers: Answers<HttpEvent>) async throws {
+        guard let url = URL(string: asked.url), url.scheme != nil else { throw Failure(.failed, "\"\(asked.url)\" is not a web address.") }
+        var request = URLRequest(url: url)
+        request.httpMethod = asked.method
+        if !asked.body.isEmpty { request.httpBody = asked.body }
+        request.timeoutInterval = asked.timeout
+        for header in asked.headers { request.setValue(header.value, forHTTPHeaderField: header.name) }
 
-            let task: URLSessionTask
-            if path.isEmpty {
-                task = session.dataTask(with: request) { data, answer, error in
-                    MainActor.assumeIsolated {
-                        call.onStop = nil
-                        if let error { HttpModule.fail(call, error) } else { HttpModule.answer(call, answer, data ?? Data()) }
-                    }
+        let task: URLSessionTask
+        if asked.saveTo.isEmpty {
+            task = session.dataTask(with: request) { data, answer, error in
+                MainActor.assumeIsolated {
+                    if let error { HttpPlugin.fail(answers, error) } else { HttpPlugin.got(answers, answer, data ?? Data()) }
                 }
-            } else {
-                task = session.downloadTask(with: request)
-                downloads[task.taskIdentifier] = Download(call: call, file: BloodFiles.url(path))
             }
-            call.onStop = { task.cancel() }
-            task.resume()
+        } else {
+            task = session.downloadTask(with: request)
+            downloads[task.taskIdentifier] = Download(answers: answers, file: BloodFiles.url(asked.saveTo))
         }
-        on("socket") { [unowned self] call in
-            guard let url = URL(string: call.args.text()), ["ws", "wss"].contains(url.scheme) else { throw Failure(.failed, "A socket address starts with wss://.") }
-            var request = URLRequest(url: url)
-            for (name, value) in call.args.list({ (call.args.text(), call.args.text()) }) { request.setValue(value, forHTTPHeaderField: name) }
-            let task = session.webSocketTask(with: request)
-            sockets[call.id] = task
-            socketCalls[task.taskIdentifier] = call
-            call.onStop = { [unowned self] in
-                task.cancel(with: .normalClosure, reason: nil)
-                forget(task)
-            }
-            task.resume()
-            listen(task, call)
+        answers.onStop { task.cancel() }
+        task.resume()
+    }
+    func socket(url address: String, headers: [HttpHeader], answers: Answers<HttpEvent>) async throws {
+        guard let url = URL(string: address), ["ws", "wss"].contains(url.scheme) else { throw Failure(.failed, "A socket address starts with wss://.") }
+        var request = URLRequest(url: url)
+        for header in headers { request.setValue(header.value, forHTTPHeaderField: header.name) }
+        let task = session.webSocketTask(with: request)
+        sockets[answers.id] = task
+        socketAnswers[task.taskIdentifier] = answers
+        answers.onStop { [unowned self] in
+            task.cancel(with: .normalClosure, reason: nil)
+            forget(task)
         }
-        on("say") { [unowned self] call in
-            sockets[UInt64(call.args.int())]?.send(.string(call.args.text())) { error in
-                if let error { DispatchQueue.main.async { MainActor.assumeIsolated { call.fail(error) } } }
-            }
+        task.resume()
+        listen(task, answers)
+    }
+    func say(socket: Int, words: String) async throws {
+        guard let task = sockets[socket], let answers = socketAnswers[task.taskIdentifier] else { return }
+        task.send(.string(words)) { error in
+            if let error { DispatchQueue.main.async { MainActor.assumeIsolated { answers.fail(error) } } }
         }
     }
 
-    private static func answer(_ call: Call, _ answer: URLResponse?, _ body: Data) {
+    private static func got(_ answers: Answers<HttpEvent>, _ answer: URLResponse?, _ body: Data) {
         let http = answer as? HTTPURLResponse
-        call.reply("got") {
-            $0.int(http?.statusCode ?? 200)
-            $0.list(Array(http?.allHeaderFields ?? [:])) { $0.text("\($1.key)".lowercased()); $0.text("\($1.value)") }
-            $0.data(body)
-        }
+        let headers = (http?.allHeaderFields ?? [:]).map { HttpHeader(name: "\($0.key)".lowercased(), value: "\($0.value)") }
+        answers.send(.got(HttpResponse(status: http?.statusCode ?? 200, headers: headers, body: body)))
+        answers.end()
     }
-    private static func fail(_ call: Call, _ error: Error) {
+    private static func fail(_ answers: Answers<HttpEvent>, _ error: Error) {
         switch (error as? URLError)?.code {
-        case .cancelled: call.fail(.cancelled, "Cancelled.")
-        case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .timedOut: call.fail(.unavailable, error.localizedDescription)
-        default: call.fail(error)
+        case .cancelled: answers.fail(Failure(.cancelled, "Cancelled."))
+        case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .timedOut: answers.fail(Failure(.unavailable, error.localizedDescription))
+        default: answers.fail(error)
         }
+        answers.end()
     }
 
-    private func listen(_ task: URLSessionWebSocketTask, _ call: Call) {
+    private func listen(_ task: URLSessionWebSocketTask, _ answers: Answers<HttpEvent>) {
         task.receive { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, self.sockets[call.id] != nil else { return }
+                guard let self, self.sockets[answers.id] != nil else { return }
                 switch result {
-                case .success(.string(let words)): call.reply("message") { $0.text(words) }
-                case .success(.data(let bytes)): call.reply("bytes") { $0.data(bytes) }
+                case .success(.string(let words)): answers.send(.message(words))
+                case .success(.data(let bytes)): answers.send(.bytes(bytes))
                 case .failure: return // didClose or didComplete says why.
                 @unknown default: break
                 }
-                self.listen(task, call)
+                self.listen(task, answers)
             }
         }
     }
     private func forget(_ task: URLSessionTask) {
-        guard let call = socketCalls.removeValue(forKey: task.taskIdentifier) else { return }
-        sockets[call.id] = nil
+        guard let answers = socketAnswers.removeValue(forKey: task.taskIdentifier) else { return }
+        sockets[answers.id] = nil
     }
 
     nonisolated func urlSession(_ session: URLSession, webSocketTask task: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        MainActor.assumeIsolated { socketCalls[task.taskIdentifier]?.reply("opened") }
+        MainActor.assumeIsolated { socketAnswers[task.taskIdentifier]?.send(.opened) }
     }
     nonisolated func urlSession(_ session: URLSession, webSocketTask task: URLSessionWebSocketTask, didCloseWith code: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         MainActor.assumeIsolated {
-            let call = socketCalls[task.taskIdentifier]
+            let answers = socketAnswers[task.taskIdentifier]
             forget(task)
-            call?.onStop = nil
-            call?.reply("closed")
+            answers?.send(.closed)
+            answers?.end()
         }
     }
     nonisolated func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask, didWriteData new: Int64, totalBytesWritten done: Int64, totalBytesExpectedToWrite all: Int64) {
-        if all > 0 { MainActor.assumeIsolated { downloads[task.taskIdentifier]?.call.reply("progress") { $0.num(Double(done) / Double(all)) } } }
+        if all > 0 { MainActor.assumeIsolated { downloads[task.taskIdentifier]?.answers.send(.progress(Double(done) / Double(all))) } }
     }
     nonisolated func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo place: URL) {
         MainActor.assumeIsolated {
             guard let d = downloads.removeValue(forKey: task.taskIdentifier) else { return }
-            d.call.onStop = nil
             do {
                 try FileManager.default.createDirectory(at: d.file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? FileManager.default.removeItem(at: d.file)
                 try FileManager.default.moveItem(at: place, to: d.file)
-                HttpModule.answer(d.call, task.response, Data())
-            } catch { d.call.fail(error) }
+                HttpPlugin.got(d.answers, task.response, Data())
+            } catch {
+                d.answers.fail(error)
+                d.answers.end()
+            }
         }
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
         MainActor.assumeIsolated {
-            let call = downloads.removeValue(forKey: task.taskIdentifier)?.call ?? socketCalls[task.taskIdentifier]
+            let answers = downloads.removeValue(forKey: task.taskIdentifier)?.answers ?? socketAnswers[task.taskIdentifier]
             let refused = task is URLSessionWebSocketTask ? (task.response as? HTTPURLResponse)?.statusCode : nil
             forget(task)
-            call?.onStop = nil
-            guard let call else { return }
-            if refused == 401 || refused == 403 { call.fail(.denied, "The server refused: \(refused!).") } else { HttpModule.fail(call, error) }
+            guard let answers else { return }
+            if refused == 401 || refused == 403 {
+                answers.fail(Failure(.denied, "The server refused: \(refused!)."))
+                answers.end()
+            } else { HttpPlugin.fail(answers, error) }
         }
     }
 }

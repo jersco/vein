@@ -3,8 +3,8 @@ namespace gallery
 
 pub enum Act {
     AskHealth, AddSteps, Locate, Follow(bool), Notify, Protect, Keep, Fetch, Socket, Query, WriteFile, PickPhoto, Share, Copy, Paste
-    Speak, Listen, Browse, PickContact, AddEvent, Products, Tilt, Feel, Review, Workout, EndWorkout, Push, Later, Fence
-    Media(MediaAct), Account(AccountAct)
+    Speak, Listen, Browse, PickContact, AddEvent, Products, Tilt, Feel, Review, Workout, EndWorkout, Push, Later, Fence, Icon
+    Media(MediaAct), Account(AccountAct), Trust(TrustAct)
 }
 
 /// Everything a module can answer, as one message each.
@@ -12,8 +12,8 @@ pub enum Heard {
     Phone(phone.Event), Health(health.Event), Location(location.Event), Notify(notify.Event), Biometrics(biometrics.Event), Secure(secure.Event)
     Http(http.Event), Sqlite(sqlite.Event), Files(files.Event), Photos(photos.Event), Share(share.Event), Clipboard(clipboard.Event)
     Sound(sound.Event), Speech(speech.Event), Web(web.Event), People(people.Event), Store(store.Event), Home(home.Event), Motion(motion.Event)
-    Push(push.Event), Background(background.Event), Geofence(geofence.Event)
-    Media(MediaHeard), Account(AccountHeard)
+    Push(push.Event), Background(background.Event), Geofence(geofence.Event), Shortcuts(shortcuts.Event), Receive(receive.Event)
+    Media(MediaHeard), Account(AccountHeard), Trust(TrustHeard)
 }
 
 pub struct Device {
@@ -21,9 +21,10 @@ pub struct Device {
     steps: str = "", week: Vec<health.Value> = [], health: str = ""
     place: str = "", following: Option<u64> = .None
     note: str = "", face: str = "", secret: str = "", fetched: str = "", socket: str = "", rows: str = "", file: str = "", photo: str = "", shared: str = "", pasted: str = ""
-    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", person: str = "", event: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = "", fence: str = ""
+    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", person: str = "", event: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = "", fence: str = "", icon: str = "", got: str = ""
     more: MediaRows = MediaRows {}
     account: AccountRows = AccountRows {}
+    trust: TrustRows = TrustRows {}
 }
 
 /// Turns an answer into a message.
@@ -35,6 +36,8 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if push.heard(mut r) is .Some(e) { return .Some(.Heard(.Push(e))) }
     if background.heard(mut r) is .Some(e) { return .Some(.Heard(.Background(e))) }
     if geofence.heard(mut r) is .Some(e) { return .Some(.Heard(.Geofence(e))) }
+    if shortcuts.heard(mut r) is .Some(e) { return .Some(.Heard(.Shortcuts(e))) }
+    if receive.heard(mut r) is .Some(e) { return .Some(.Heard(.Receive(e))) }
     if biometrics.heard(mut r) is .Some(e) { return .Some(.Heard(.Biometrics(e))) }
     if secure.heard(mut r) is .Some(e) { return .Some(.Heard(.Secure(e))) }
     if http.heard(mut r) is .Some(e) { return .Some(.Heard(.Http(e))) }
@@ -53,6 +56,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if motion.heard(mut r) is .Some(e) { return .Some(.Heard(.Motion(e))) }
     if media_heard(mut r) is .Some(e) { return .Some(.Heard(.Media(e))) }
     if account_heard(mut r) is .Some(e) { return .Some(.Heard(.Account(e))) }
+    if trust_heard(mut r) is .Some(e) { return .Some(.Heard(.Trust(e))) }
     .None
 }
 
@@ -69,6 +73,10 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .Notify => { let _ = notify.ask(mut c) }
         .Push => { let _ = push.register(mut c) }
         .Fence => { let _ = geofence.ask(mut c) }
+        .Icon => {
+            let _ = shortcuts.set(mut c, [shortcuts.Action { id: "notify", title: "Notify me", symbol: "bell" }])
+            d.icon = "Now press and hold the icon"
+        }
         .Later => {
             let _ = background.schedule(mut c, background.Schedule {})
             d.later = "Asked for, about hourly"
@@ -103,6 +111,7 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .Review => phone.ask_review(mut c)
         .Media(a) => d.more.act(a, d.photo, mut c)
         .Account(a) => d.account.act(a, mut c)
+        .Trust(a) => d.trust.act(a, mut c)
     }
 }
 
@@ -125,6 +134,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
                 let _ = phone.watch_network(mut c)
                 media_start(mut c)
                 account_start(mut c)
+                trust_start(mut c)
             }
             .About(i) => d.model = "${i.model}, ${i.system}"
             .Battery { level, charging, .. } => d.power = if level < 0.0 { "Unknown" } else { "${whole(level * 100.0)}%${if charging { ", charging" } else { "" }}" }
@@ -243,7 +253,10 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
         }
         .Motion(e) => match e { .Tilt { x, y, .. } => d.tilt = "${degrees(x)}, ${degrees(y)}", .Failed(e) => d.tilt = sorry(e), _ => d.more.felt(e) }
         .Media(e) => d.more.hear(e)
+        .Shortcuts(e) => match e { .Chosen(id) => d.icon = "Picked ${id}", .Failed(e) => d.icon = sorry(e), .Here(_) => () }
+        .Receive(e) => match e { .Got(x) => d.got = if x.link != "" { x.link.clone() } else if x.text != "" { x.text.clone() } else { "${x.files.len()} file(s)" }, .Failed(e) => d.got = sorry(e) }
         .Account(e) => d.account.hear(e)
+        .Trust(e) => d.trust.hear(e)
     }
 }
 
@@ -299,11 +312,13 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             ask(mut v, e, "Tell me at a place", d.fence, .Fence)
             sui.toggle(mut v, e, "follow", "Follow me", d.following is .Some(_)) { on => .Act(.Follow(on)) }
         }
-        sui.section(mut v, e, "reach", "Notifications and sharing", "") { mut v =>
+        sui.section(mut v, e, "reach", "Notifications and sharing", "To share into the Gallery, give gallery/app.json \"receives\": [\"text\", \"link\", \"image\"].") { mut v =>
             ask(mut v, e, "Notify me", d.note, .Notify)
             ask(mut v, e, "Register for push", d.push, .Push)
             ask(mut v, e, "Run now and then", d.later, .Later)
+            ask(mut v, e, "Quick actions", d.icon, .Icon)
             ask(mut v, e, "Share a link", d.shared, .Share)
+            sui.labeled_content(mut v, e, "got", "Shared to the app", if d.got == "" { "–" } else { d.got })
             ask(mut v, e, "Copy", "", .Copy)
             ask(mut v, e, "Paste", d.pasted, .Paste)
         }
@@ -332,5 +347,6 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         }
         s.media_rows(mut v, e)
         s.account_rows(mut v, e)
+        s.trust_rows(mut v, e)
     }
 }

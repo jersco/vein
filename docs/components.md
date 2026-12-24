@@ -8,7 +8,7 @@ library. To see them, run the Gallery.
 | Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` and `screen` ([a page's header](#headers-tabs-and-the-button-between-them)), `navigation_link`, `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
 | Groups | `section`, `form`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
 | Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
-| Buttons | `button`, `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
+| Buttons | `button`, `buttons` ([side by side](#buttons-side-by-side)), `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
 | Dates and times | `date_picker` and `week_strip` ([calendars](#calendar-and-week-strip)), `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
 | Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field` |
@@ -126,6 +126,15 @@ sui.tab_view_with(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }, { _v, move _e
     s.page(mut v, e.above_tabs())
 }
 ```
+
+Where the stack of pages stands decides what a pushed page does with the bar. All three follow the finger that swipes
+back, and your app says nothing about the movement:
+
+| You write | The bar |
+| --- | --- |
+| The `tab_view` in the root of a `navigation_stack` | goes with the root: every page comes in over it |
+| A `navigation_stack` inside a tab | stays, also over the pages |
+| The same, and a page drawn with `e.over_tabs()` | sinks, with the `now_bar`, as that page comes in, and rises on the way back |
 
 The last word of `action_button` says whether what it opens is open: the plus is a cross meanwhile. Without tabs,
 `floating_button` puts the same button in the corner.
@@ -477,9 +486,25 @@ keyboard as soon as the alert is up.
 A sheet with `kept: true` in its bar is left only by its buttons: a tap outside does nothing and a pull springs back, as
 with SwiftUI's `interactiveDismissDisabled`. For what would be lost, such as something not yet saved.
 
-An alert's two buttons sit side by side, the one that cancels on the left, and are stacked when their words do not
-fit. Stacked, that one is at the bottom. Its title is in the headings
+An alert's two buttons are laid out as [buttons side by side](#buttons-side-by-side) are, the one that cancels on the
+left, or at the bottom when they are stacked. More than two are always stacked. Its title is in the headings
 design, or in `Type.alert_design`: `sui.Type { headings: .Serif, alert_design: .Some(.System) }`.
+
+## Buttons side by side
+
+Put buttons that belong together in `sui.buttons`. They sit side by side, and when their words do not fit like that,
+in another language or at a large text size, they stand one over the other, each as wide as the row. Write the one that
+goes ahead last: it is at the right end, or on top.
+
+```blood
+sui.buttons(mut v, e, "ask") { mut v =>
+    sui.button(mut v, e, "later", "Not now", sui.ButtonSpec { style: .Bordered, fill: true }, .Later)
+    sui.button(mut v, e, "go", "Allow notifications", sui.ButtonSpec { style: .Prominent, fill: true }, .Allow)
+}
+```
+
+`fill: true` shares the row equally. A label longer than the whole row ends in an ellipsis, and `p.accessible` in a
+test says so. A row of your own does the same as this with `ui.Box { stacks: true }`.
 
 ## Gestures of your own
 

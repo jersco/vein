@@ -1,51 +1,45 @@
 import Security
 import Foundation
 
-final class SecureModule: Module {
-    override func setup() {
-        on("put") { [unowned self] call in
-            let key = call.args.text(), value = Data(call.args.text().utf8)
-            #if targetEnvironment(macCatalyst)
-            if older { try OlderKeychain.put(key, value); call.reply("kept") { $0.text(key) }; return }
-            #endif
-            var status = SecItemUpdate(item(key), [kSecValueData: value] as CFDictionary)
-            if status == errSecItemNotFound {
-                let new = NSMutableDictionary(dictionary: item(key))
-                new[kSecValueData] = value
-                new[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
-                status = SecItemAdd(new, nil)
-            }
-            try check(status)
-            call.reply("kept") { $0.text(key) }
+final class SecurePlugin: Plugin, SecureCalls {
+    func put(key: String, value text: String) async throws -> SecureEvent {
+        let value = Data(text.utf8)
+        #if targetEnvironment(macCatalyst)
+        if older { try OlderKeychain.put(key, value); return .kept(key) }
+        #endif
+        var status = SecItemUpdate(item(key), [kSecValueData: value] as CFDictionary)
+        if status == errSecItemNotFound {
+            let new = NSMutableDictionary(dictionary: item(key))
+            new[kSecValueData] = value
+            new[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
+            status = SecItemAdd(new, nil)
         }
-        on("get") { [unowned self] call in
-            let key = call.args.text(), query = NSMutableDictionary(dictionary: item(key))
-            #if targetEnvironment(macCatalyst)
-            if older { let data = try OlderKeychain.get(key); call.reply("value") { $0.text(key); $0.flag(data != nil); if let data { $0.data(data) } }; return }
-            #endif
-            query[kSecReturnData] = true
-            var found: CFTypeRef?
-            let status = SecItemCopyMatching(query, &found)
-            if status != errSecItemNotFound { try check(status) }
-            call.reply("value") {
-                $0.text(key)
-                $0.flag(found is Data)
-                if let data = found as? Data { $0.data(data) }
-            }
-        }
-        on("seed") { call in
-            var bytes = Data(count: 32)
-            let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
-            guard status == errSecSuccess else { throw Failure(.failed, "The phone gave no random numbers.") }
-            call.reply("seed") { $0.data(bytes) }
-        }
-        on("remove") { [unowned self] call in
-            let key = call.args.text()
-            #if targetEnvironment(macCatalyst)
-            if older { try OlderKeychain.remove(key); return }
-            #endif
-            SecItemDelete(item(key))
-        }
+        try check(status)
+        return .kept(key)
+    }
+    func get(key: String) async throws -> SecureEvent {
+        let text = { (data: Data?) in data.map { String(decoding: $0, as: UTF8.self) } }
+        #if targetEnvironment(macCatalyst)
+        if older { return .value(key: key, value: text(try OlderKeychain.get(key))) }
+        #endif
+        let query = NSMutableDictionary(dictionary: item(key))
+        query[kSecReturnData] = true
+        var found: CFTypeRef?
+        let status = SecItemCopyMatching(query, &found)
+        if status != errSecItemNotFound { try check(status) }
+        return .value(key: key, value: text(found as? Data))
+    }
+    func seed() async throws -> SecureEvent {
+        var bytes = Data(count: 32)
+        let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+        guard status == errSecSuccess else { throw Failure(.failed, "The phone gave no random numbers.") }
+        return .seed(SecureDice(seed: bytes))
+    }
+    func remove(key: String) async throws {
+        #if targetEnvironment(macCatalyst)
+        if older { try OlderKeychain.remove(key); return }
+        #endif
+        SecItemDelete(item(key))
     }
     #if targetEnvironment(macCatalyst)
     /// The keychain iPhone apps use opens only to a Mac app that Apple made a profile for: one from the App Store.

@@ -1,5 +1,6 @@
 #if !targetEnvironment(macCatalyst)
 import CoreTelephony
+import MarketplaceKit
 #endif
 import Network
 import StoreKit
@@ -72,6 +73,8 @@ final class PhoneModule: Module {
             // The app's own folder is made when it is installed.
             let home = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             let installed = (try? home?.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+            Task { @MainActor in
+            let source = await Self.source()
             call.reply("device") {
                 $0.text("Apple")
                 $0.text(process.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine)
@@ -82,6 +85,8 @@ final class PhoneModule: Module {
                 $0.text(info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "")
                 $0.text(Bundle.main.bundleIdentifier ?? "")
                 $0.int(Int(installed?.timeIntervalSince1970 ?? 0))
+                $0.text(source)
+            }
             }
         }
         on("cellular") { call in
@@ -179,6 +184,22 @@ final class PhoneModule: Module {
             found[String(cString: entry.pointee.ifa_name)] = String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         }
         return ["en0", "en1", "pdp_ip0"].compactMap { found[$0] }.first ?? ""
+    }
+    /// Where this copy came from. A simulator was given it by nobody.
+    private static func source() async -> String {
+        // A Mac has no marketplaces to ask about.
+        #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
+        if #available(iOS 17.4, *), let distributor = try? await AppDistributor.current {
+            switch distributor {
+            case .appStore: return "store"
+            case .testFlight: return "testflight"
+            case .web: return "web"
+            case .marketplace(let store): return store
+            default: return ""
+            }
+        }
+        #endif
+        return ""
     }
     #if targetEnvironment(macCatalyst)
     private static var model: String {

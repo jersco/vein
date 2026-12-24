@@ -6,7 +6,9 @@
 /// ```
 namespace http
 
+@derive(native.Data)
 pub struct Header { pub name: str, pub value: str }
+@derive(native.Data)
 pub struct Request {
     pub url: str
     pub method: str = "GET"
@@ -17,6 +19,7 @@ pub struct Request {
     /// Writes the answer to this file, named as in `files`, and leaves `body` empty. For anything large.
     pub save_to: str = ""
 }
+@derive(native.Data)
 pub struct Response { pub status: i64, pub headers: Vec<Header>, pub body: Vec<u8> }
 pub fn Response.ok(r: Response) -> bool { r.status >= 200 && r.status < 300 }
 pub fn Response.text(r: Response) -> str { std.text.from_utf8_slice(r.body) ?? "" }
@@ -26,6 +29,7 @@ pub fn Response.header(r: Response, name: str) -> str {
     ""
 }
 
+@derive(native.Events)
 pub enum Event {
     /// The server answered, whatever the status.
     Got(Response)
@@ -37,11 +41,20 @@ pub enum Event {
     Failed(native.Error)
 }
 
-pub fn send<Msg>(mut c: ui.Cmds<Msg>, q: Request) -> u64 {
-    let a = native.Args.new().text(q.url).text(q.method).data(q.body).num(q.timeout).text(q.save_to).int(q.headers.len().to_i64())
-    for h in q.headers { a = a.text(h.name).text(h.value) }
-    native.call(mut c, "http.send", a)
+@derive(native.Calls)
+pub enum Call {
+    /// Asks a server. Answered with `Got`, and with `Progress` on the way when the answer goes to a file.
+    @native.Calls(stays: true)
+    Send { request: Request }
+    /// Opens a web socket. `native.stop` closes it.
+    @native.Calls(stays: true)
+    Socket { url: str, headers: [Header] }
+    /// Sends words over an open socket, named by what `socket` returned.
+    @native.Calls(silent: true)
+    Say { socket: u64, words: str }
 }
+
+pub fn send<Msg>(mut c: ui.Cmds<Msg>, move q: Request) -> u64 { native.send(mut c, Call.Send { request: q }) }
 pub fn get<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64 { send(mut c, Request { url: url.clone() }) }
 /// Posts JSON, for example from `std.json.encode`.
 pub fn post_json<Msg>(mut c: ui.Cmds<Msg>, url: str, json: str) -> u64 {
@@ -54,24 +67,7 @@ pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
 pub fn socket<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64 { socket_with(mut c, url, []) }
 /// The same with headers, for a server that wants a token. It fails with "denied" when the server answers 401 or 403.
 /// Browsers do not let a page send headers with a socket: there it fails when there are any.
-pub fn socket_with<Msg>(mut c: ui.Cmds<Msg>, url: str, headers: [Header]) -> u64 {
-    let a = native.Args.new().text(url).int(headers.len.to_i64())
-    for h in headers { a = a.text(h.name).text(h.value) }
-    native.call(mut c, "http.socket", a)
-}
-pub fn say<Msg>(mut c: ui.Cmds<Msg>, socket: u64, words: str) { let _ = native.call(mut c, "http.say", native.Args.new().int(socket.to_i64()).text(words)) }
+pub fn socket_with<Msg>(mut c: ui.Cmds<Msg>, url: str, headers: [Header]) -> u64 { native.send(mut c, Call.Socket { url: url.clone(), headers }) }
+pub fn say<Msg>(mut c: ui.Cmds<Msg>, socket: u64, words: str) { let _ = native.send(mut c, Call.Say { socket, words: words.clone() }) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "http" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    .Some(match r.event {
-        "got" => {
-            let res = Response { status: r.int(), headers: [], body: [] }
-            for _ in 0..r.count() { res.headers.push(Header { name: r.text(), value: r.text() }) }
-            res.body = r.data()
-            .Got(res)
-        }
-        "progress" => .Progress(r.num()), "opened" => .Opened, "message" => .Message(r.text()), "bytes" => .Bytes(r.data())
-        _ => .Closed
-    })
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

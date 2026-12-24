@@ -105,6 +105,23 @@ final class HealthPlugin: Plugin, HealthCalls {
         }
     }
 
+    func shared(kinds: [HealthKind], sleep: Bool, workouts: Bool) async throws -> HealthEvent {
+        try await health {
+            let asleep = HKCategoryType(.sleepAnalysis), trained = HKObjectType.workoutType()
+            var types = Set<HKObjectType>(kinds.map { Kind($0).type })
+            if sleep { types.insert(asleep) }
+            if workouts { types.insert(trained) }
+            // Before iOS 27 a person shared all of a kind or none of it.
+            var found: [HKObjectType: Date] = [:]
+            #if compiler(>=6.4)
+            if #available(iOS 27.0, *), !types.isEmpty { found = try await store.earliestAuthorizedSampleDate(for: types) }
+            #endif
+            let since = { (type: HKObjectType) in found[type]?.timeIntervalSince1970 }
+            return .shared(kinds: kinds.map { HealthReach(kind: $0, since: since(Kind($0).type)) },
+                           sleep: sleep ? since(asleep) : nil, workouts: workouts ? since(trained) : nil)
+        }
+    }
+
     func today(kind: HealthKind) async throws -> HealthEvent {
         try await health {
             let found = try await days(Kind(kind), from: Calendar.current.startOfDay(for: .now))

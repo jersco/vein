@@ -5,6 +5,9 @@
 // The link that started the app, or nil.
 extern NSURL *_Nullable BloodLaunchURL;
 
+// The quick action on the icon that started the app, or nil. The shortcuts module takes it.
+extern UIApplicationShortcutItem *_Nullable BloodLaunchShortcut;
+
 // Where the app's state is written down.
 NSURL *_Nonnull BloodStateURL(void);
 

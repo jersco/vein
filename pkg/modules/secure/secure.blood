@@ -1,6 +1,7 @@
 /// The Keychain: passwords, tokens and keys, encrypted by the phone. They stay when the app is deleted.
 namespace secure
 
+@derive(native.Events)
 pub enum Event {
     /// `value` is `.None` when nothing is kept under `key`.
     Value { key: str, value: Option<str> }
@@ -10,25 +11,31 @@ pub enum Event {
     Failed(native.Error)
 }
 
-pub fn put<Msg>(mut c: ui.Cmds<Msg>, key: str, value: str) -> u64 { native.call(mut c, "secure.put", native.Args.new().text(key).text(value)) }
-pub fn get<Msg>(mut c: ui.Cmds<Msg>, key: str) -> u64 { native.call(mut c, "secure.get", native.Args.new().text(key)) }
-pub fn remove<Msg>(mut c: ui.Cmds<Msg>, key: str) { let _ = native.call(mut c, "secure.remove", native.Args.new().text(key)) }
-
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "secure" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    if r.event == "seed" { return .Some(.Seed(Dice.new(r.data()))) }
-    let key = r.text()
-    if r.event == "kept" { return .Some(.Kept(key)) }
-    .Some(.Value { key, value: if r.flag() { .Some(r.text()) } else { .None } })
+@derive(native.Calls)
+pub enum Call {
+    Put { key: str, value: str }
+    Get { key: str }
+    @native.Calls(silent: true)
+    Remove { key: str }
+    /// Asks the phone once for true randomness, answered with `Seed`.
+    Seed
 }
+
+pub fn put<Msg>(mut c: ui.Cmds<Msg>, key: str, value: str) -> u64 { native.send(mut c, Call.Put { key: key.clone(), value: value.clone() }) }
+pub fn get<Msg>(mut c: ui.Cmds<Msg>, key: str) -> u64 { native.send(mut c, Call.Get { key: key.clone() }) }
+pub fn remove<Msg>(mut c: ui.Cmds<Msg>, key: str) { let _ = native.send(mut c, Call.Remove { key: key.clone() }) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
 
 /// Asks the phone once for true randomness, answered with `Seed`. Keep the `Dice` in your app: it gives ids and
 /// secrets at once from then on. A test makes its own with `Dice.new([1, 2, 3])`, and gets the same ones each time.
-pub fn seed<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "secure.seed", native.Args.new()) }
+pub fn seed<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Seed) }
 
 /// Random ids and secrets that nobody can guess: SHA-256 over the phone's seed and a counter.
-pub struct Dice { priv seed: Vec<u8> = [], priv turn: u64 = 0 }
+///
+/// `seed` is what the phone gave. Keep it to yourself: with it, the ids and secrets can be worked out.
+@derive(native.Data)
+pub struct Dice { pub seed: Vec<u8> = [], priv turn: u64 = 0 }
 
 pub fn Dice.new(seed: [u8]) -> Dice {
     let d = Dice {}

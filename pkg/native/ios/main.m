@@ -3,6 +3,7 @@
 
 // The link that started the app. The phone module takes it.
 NSURL *BloodLaunchURL;
+UIApplicationShortcutItem *BloodLaunchShortcut;
 
 NSURL *BloodStateURL(void) {
     NSURL *dir = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
@@ -29,6 +30,7 @@ NSURL *BloodStateURL(void) {
 #endif
     [self.window makeKeyAndVisible];
     BloodLaunchURL = options.URLContexts.anyObject.URL ?: options.userActivities.anyObject.webpageURL;
+    BloodLaunchShortcut = options.shortcutItem;
 }
 - (void)opened:(NSURL *)url { if (url) [NSNotificationCenter.defaultCenter postNotificationName:@"BloodOpenURL" object:url]; }
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts { [self opened:contexts.anyObject.URL]; }

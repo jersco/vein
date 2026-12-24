@@ -1,0 +1,104 @@
+/// What layout does for rows alone: how a row too narrow for its children shares itself out, and when the children of
+/// one that may (`ui.Box.stacks`) stand one over the other.
+namespace ui.engine
+
+/// Whether node `i` is a row that stacks and has to: its children, each as wide as its content asks, do not fit side by
+/// side. Those that fill share the room equally, so each of them needs as much as the widest.
+fn stands(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, laid: ui.engine.Laid, i: u64) -> bool {
+    if !(decl.kind[i] is ui.engine.Kind.Row { align: _, stacks: true }) { return false }
+    let end = decl.end[i].to_u64()
+    let pad = decl.pad_of(i)
+    let room = ui.nonneg_f32(laid.target[i].w - ui.nonneg_f32(pad.left) - ui.nonneg_f32(pad.right))
+    let taken: f32 = 0.0
+    let widest_fill: f32 = 0.0
+    let fills: u64 = 0
+    let count: u64 = 0
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        match widths[j] {
+            ui.Sizing.Fill => {
+                widest_fill = std.num.max<f32>(widest_fill, laid.nat[j].w)
+                fills += 1
+            }
+            ui.Sizing.Fixed { pt } => taken += clamp_w(decl, j, pt)
+            ui.Sizing.Hug => taken += laid.nat[j].w
+        }
+        count += 1
+        continue(decl.end[j].to_u64())
+    }
+    // Half a point to spare: a row as wide as its children may come out a hair narrower than their sum.
+    taken + widest_fill * fills.to_f32() + gaps(decl, i, count) > room + 0.5
+}
+
+/// Children that stand one over the other are each as wide as the row.
+fn stand_w(decl: ui.engine.Decl, i: u64, x0: f32, room: f32, mut laid: ui.engine.Laid) {
+    let end = decl.end[i].to_u64()
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        laid.target[j].x = x0
+        laid.target[j].w = clamp_w(decl, j, room)
+        continue(decl.end[j].to_u64())
+    }
+}
+
+/// How high the children of row `i` are when they stand, with the gaps between them.
+fn stood_h(decl: ui.engine.Decl, i: u64, laid: ui.engine.Laid) -> f32 {
+    let end = decl.end[i].to_u64()
+    let h: f32 = 0.0
+    let count: u64 = 0
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        h += laid.nat[j].h
+        count += 1
+        continue(decl.end[j].to_u64())
+    }
+    h + gaps(decl, i, count)
+}
+
+/// The last child is on top: what goes ahead is written last, at the right end of a row and at the top of a stack.
+fn stand_h(decl: ui.engine.Decl, i: u64, y0: f32, mut laid: ui.engine.Laid) {
+    let end = decl.end[i].to_u64()
+    let gap = std.num.max<f32>(decl.gap[i], 0.0)
+    let below = y0 + stood_h(decl, i, laid)
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        let h = laid.nat[j].h
+        below -= h
+        laid.target[j].h = h
+        laid.target[j].y = below
+        below -= gap
+        continue(decl.end[j].to_u64())
+    }
+}
+
+/// Fair water-filling width cap across multiple `Len.Hug` children in an overflowing `Row`:
+/// compact `Hug` siblings (`nat.w <= remaining / remaining_hugs`) keep their full width, while
+/// wider `Hug` siblings share the rest instead of the first wide child starving later siblings to 0.
+@budget(max_heap_allocs: 0)
+fn row_hug_cap(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, laid: ui.engine.Laid, i: u64, end: u64, available: f32, hugs: u64) -> f32 {
+    let rem_room = available
+    let rem_hugs = hugs
+    let floor: f32 = -1.0
+    loop {
+        if rem_hugs == 0u64 { break available }
+        let share = rem_room / rem_hugs.to_f32()
+        let small_sum: f32 = 0.0
+        let small_count: u64 = 0u64
+        loop (j: u64 = i + 1) {
+            if j >= end { break () } else {
+                if widths[j] is ui.Sizing.Hug {
+                    let w = laid.nat[j].w
+                    if w > floor && w <= share {
+                        small_sum = small_sum + w
+                        small_count = small_count + 1u64
+                    }
+                }
+                continue(decl.end[j].to_u64())
+            }
+        }
+        if small_count == 0u64 { break if share > floor { share } else { floor } }
+        rem_room = ui.nonneg_f32(rem_room - small_sum)
+        rem_hugs = rem_hugs - small_count
+        floor = share
+    }
+}

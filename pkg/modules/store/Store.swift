@@ -1,71 +1,65 @@
 import StoreKit
 import UIKit
 
-final class StoreModule: Module {
-    private var products: [String: Product] = [:]
+final class StorePlugin: Plugin, StoreCalls {
+    private var found: [String: Product] = [:]
 
     override func setup() {
         // Purchases made on another device, approved later, refunded or renewed.
         Task { [weak self] in
             for await result in Transaction.updates {
                 if case .verified(let t) = result { await t.finish() }
-                await self?.owned { fill in self?.emit("owned", fill) }
+                guard let self else { return }
+                await self.emit(StoreEvent.owned(self.mine()))
             }
         }
-        on("products", waiting: { [unowned self] call in
-            let ids = call.args.list { call.args.text() }
-            var all: [String: Offer] = [:]
-            for id in ids { if let p = Practice.all[id] { all[id] = p.offer } }
-            for p in try await find(ids.filter { all[$0] == nil }) { all[p.id] = await offer(p) }
-            call.reply("products") {
-                $0.list(ids.compactMap { all[$0] }) {
-                    $0.text($1.id); $0.text($1.name); $0.text($1.about); $0.text($1.price); $0.text($1.period); $0.text($1.monthly); $0.int($1.trial.count); $0.text($1.trial.unit)
-                }
-            }
-        })
-        on("buy", waiting: { [unowned self] call in
-            let id = call.args.text()
-            if let p = Practice.all[id] {
-                try await p.buy(over: screen)
-                call.reply("bought") { $0.text(id) }
-                return
-            }
-            var product = products[id]
-            if product == nil { product = try await find([id]).first }
-            guard let product else { throw Failure(.missing, "The App Store has no product \(id).") }
-            switch try await product.purchase() {
-            case .success(.verified(let t)):
-                await t.finish()
-                call.reply("bought") { $0.text(id) }
-            case .success(.unverified): throw Failure(.failed, "The App Store's receipt is not valid.")
-            case .pending: call.reply("pending") { $0.text(id) }
-            default: throw Failure(.cancelled, "Cancelled.")
-            }
-        })
-        on("owned", waiting: { [unowned self] call in await owned { call.reply("owned", $0) } })
-        on("restore", waiting: { [unowned self] call in
-            // Practice products need no account, and asking for one would only be in the way.
-            if Practice.all.isEmpty { try await AppStore.sync() }
-            await owned { call.reply("owned", $0) }
-        })
+    }
+    func products(ids: [String]) async throws -> StoreEvent {
+        var all: [String: StoreProduct] = [:]
+        for id in ids { if let p = Practice.all[id] { all[id] = p.offer } }
+        for p in try await find(ids.filter { all[$0] == nil }) { all[p.id] = await offer(p) }
+        return .products(ids.compactMap { all[$0] })
+    }
+    func buy(id: String) async throws -> StoreEvent {
+        if let p = Practice.all[id] {
+            try await p.buy(over: screen)
+            return .bought(id)
+        }
+        var product = found[id]
+        if product == nil { product = try await find([id]).first }
+        guard let product else { throw Failure(.missing, "The App Store has no product \(id).") }
+        switch try await product.purchase() {
+        case .success(.verified(let t)):
+            await t.finish()
+            return .bought(id)
+        case .success(.unverified): throw Failure(.failed, "The App Store's receipt is not valid.")
+        case .pending: return .pending(id)
+        default: throw Failure(.cancelled, "Cancelled.")
+        }
+    }
+    func owned() async throws -> StoreEvent { .owned(await mine()) }
+    func restore() async throws -> StoreEvent {
+        // Practice products need no account, and asking for one would only be in the way.
+        if Practice.all.isEmpty { try await AppStore.sync() }
+        return .owned(await mine())
     }
     private func find(_ ids: [String]) async throws -> [Product] {
         if ids.isEmpty { return [] }
-        let found = try await Product.products(for: ids)
-        for p in found { products[p.id] = p }
-        return ids.compactMap { products[$0] }
+        let all = try await Product.products(for: ids)
+        for p in all { found[p.id] = p }
+        return ids.compactMap { found[$0] }
     }
-    private func owned(_ send: (@escaping (inout PacketWriter) -> Void) -> Void) async {
+    private func mine() async -> [String] {
         var ids = Practice.owned
         for await result in Transaction.currentEntitlements { if case .verified(let t) = result { ids.append(t.productID) } }
-        send { $0.list(ids) { $0.text($1) } }
+        return ids
     }
-    private func offer(_ p: Product) async -> Offer {
-        var o = Offer(id: p.id, name: p.displayName, about: p.description, price: p.displayPrice)
+    private func offer(_ p: Product) async -> StoreProduct {
+        var o = StoreProduct(id: p.id, name: p.displayName, about: p.description, price: p.displayPrice, period: "", monthly: "")
         guard let s = p.subscription else { return o }
         o.period = word(s.subscriptionPeriod).unit
         if s.subscriptionPeriod.unit == .year { o.monthly = (p.price / Decimal(12 * s.subscriptionPeriod.value)).formatted(p.priceFormatStyle.rounded(rule: .down)) }
-        if let first = s.introductoryOffer, first.paymentMode == .freeTrial, await s.isEligibleForIntroOffer { o.trial = word(first.period) }
+        if let first = s.introductoryOffer, first.paymentMode == .freeTrial, await s.isEligibleForIntroOffer { let free = word(first.period); o.trial = StoreTrial(count: free.count, unit: free.unit) }
         return o
     }
     /// The App Store writes a week as 7 days.
@@ -79,9 +73,6 @@ final class StoreModule: Module {
         }
     }
 }
-
-/// What the app is told about a product.
-private struct Offer { var id, name, about, price: String; var period = "", monthly = ""; var trial: (count: Int, unit: String) = (0, "") }
 
 /// A product from `"store"` in app.json. Only a build made for development has any.
 @MainActor private struct Practice: Decodable {
@@ -98,13 +89,13 @@ private struct Offer { var id, name, about, price: String; var period = "", mont
     private static let key = "vein.practice.owned"
     static var owned: [String] { (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { all[$0] != nil } }
 
-    var offer: Offer {
+    var offer: StoreProduct {
         let style = Decimal.FormatStyle.Currency(code: currency ?? "USD")
-        var o = Offer(id: id, name: name ?? id, about: about ?? "", price: price.formatted(style), period: period ?? "")
+        var o = StoreProduct(id: id, name: name ?? id, about: about ?? "", price: price.formatted(style), period: period ?? "", monthly: "")
         if period == "year" { o.monthly = (price / 12).formatted(style.rounded(rule: .down)) }
         // "3 days", for whoever has not had it.
         let words = (trial ?? "").split(separator: " ")
-        if words.count == 2, let n = Int(words[0]), !Self.owned.contains(id) { o.trial = (n, words[1].hasSuffix("s") ? String(words[1].dropLast()) : String(words[1])) }
+        if words.count == 2, let n = Int(words[0]), !Self.owned.contains(id) { o.trial = StoreTrial(count: n, unit: words[1].hasSuffix("s") ? String(words[1].dropLast()) : String(words[1])) }
         return o
     }
 

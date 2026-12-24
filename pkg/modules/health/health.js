@@ -5,5 +5,5 @@ const none = () => { throw new Failure('unavailable', 'Health data is only on an
 
 export default {
     here: () => ({ here: false }),
-    ask: none, today: none, daily: none, entries: none, latest: none, sleep: none, workouts: none, save: none, watch: none,
+    ask: none, today: none, daily: none, entries: none, latest: none, sleep: none, workouts: none, save: none, watch: none, shared: none,
 }

@@ -5,7 +5,7 @@
 namespace vein
 
 const HOST: [str; 10] = ["native/ios/main.m", "ui/ios/BloodViewController.m", "ui/ios/BloodReload.m", "ui/mac/metal_mac.m",
-    "native/ios/Packet.swift", "native/ios/Module.swift", "native/ios/Files.swift", "native/ios/Pictures.swift", "native/ios/Views.swift", "native/ios/Text.swift"]
+    "native/ios/Packet.swift", "native/ios/Module.swift", "native/ios/AppFiles.swift", "native/ios/Pictures.swift", "native/ios/Views.swift", "native/ios/Text.swift"]
 const FRAMEWORKS: [str; 9] = ["UIKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "IOSurface", "CoreVideo", "UniformTypeIdentifiers"]
 
 /// The sizes a widget can have, as WidgetKit calls them.
@@ -169,6 +169,8 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     let live = c.flag("live_activities")
     let widgets = c.at("widgets")
     let extends = live || widgets.fields().len() > 0
+    let kinds = receives(c)?
+    // What the app and the programs it carries both read.
     let share = "group.${a.bundle()}"
     if a.bundle() == "" { fail Stop { words: "${a.path("app.json")} has no \"bundle\", such as \"com.you.${a.name}\"." } }
 
@@ -190,7 +192,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     write(p.path("$made/symbols.json"), std.bytes.of_str(p.symbols(a, "apple")?).view_of())?
     if c.has("links") { plist.set("CFBundleURLTypes", .List([make([("CFBundleURLName", text(a.bundle())), ("CFBundleURLSchemes", c.at("links"))])])) }
     if live { plist.set("NSSupportsLiveActivities", .Flag(true)) }
-    if extends {
+    if extends || kinds.len() > 0 {
         plist.set("BloodAppGroup", text(share))
         entitlements.set("com.apple.security.application-groups", texts([share.clone()]))
     }
@@ -202,6 +204,13 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     let launch = p.launch(a)?
     if launch is .Some(_) || exists(p.path(a.path("icon.png"))) { write("$catalog/Contents.json", "{\"info\":{\"author\":\"xcode\",\"version\":1}}")? }
     if launch is .Some(l) { plist.set("UILaunchScreen", p.apple_launch(a, l, catalog)?) }
+    // Links to these open the app, and with passkeys the site and the app share them. The site has to say so too.
+    let domains = web_domains(c)?
+    if domains.len() > 0 {
+        let claimed = domains.map { d => "applinks:$d" }
+        if used.any({ m => m.name == "passkeys" }) { for d in domains { claimed.push("webcredentials:$d") } }
+        entitlements.join(make([("com.apple.developer.associated-domains", texts(claimed))]))
+    }
     // What iOS and the Mac choose among, and offer in Settings for this app alone.
     let spoken = p.languages(a)
     if spoken.len() > 0 { plist.set("CFBundleLocalizations", texts(spoken)) }
@@ -252,6 +261,12 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     for i in 0..HOST.len() { sources.push("${p.pkg}/${HOST[i]}") }
     sources.push("$made/Modules.swift")
     sources.push("$made/Plugins.swift")
+    // What Siri and Shortcuts can run. It has to be in the app's own code, where the build finds it.
+    if c.at("actions").items().len() > 0 {
+        if !used.any({ m => m.name == "shortcuts" }) { fail Stop { words: "${a.path("app.json")} has \"actions\", which take the shortcuts module: add Dep { name: \"shortcuts\", allow_ffi: true } to package.blood." } }
+        write(p.path("$made/Actions.swift"), action_code(c.at("actions"))?)?
+        sources.push("$made/Actions.swift")
+    }
     for m in used { for f in m.info.words("swift") { sources.push(join(m.folder, f)) } }
     if extends { sources.push("${p.pkg}/widget/ios/Shared.swift") }
     let refs: Vec<str> = []
@@ -294,14 +309,28 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         let ids = x.all_built(side, parts)
         let swift = x.phase(side, "PBXSourcesBuildPhase", ids, .Null)
         let configs = x.configs(side, own, debug, release)
-        let made_ = x.target(side, "app-extension", [compile, swift], configs, [])
-        targets.push(made_.0.clone())
-        products.push(made_.1.clone())
+        x.carried(name, side, "widgets", [compile, swift], configs, mut targets, mut products, mut phases, mut after)
         groups.push(x.group(side, parts))
-        let proxy = x.add("proxy $side", "PBXContainerItemProxy", make([("containerPortal", text("PROJECT")), ("proxyType", text("1")), ("remoteGlobalIDString", text(made_.0)), ("remoteInfo", text(side))]))
-        after.push(x.add("needs $side", "PBXTargetDependency", make([("target", text(made_.0)), ("targetProxy", text(proxy))])))
-        let put = x.built(name, made_.1, make([("ATTRIBUTES", texts(["RemoveHeadersOnCopy"]))]))
-        phases.push(x.phase(name, "PBXCopyFilesBuildPhase", [put], make([("dstPath", text("")), ("dstSubfolderSpec", text("13")), ("name", text("Embed widgets"))])))
+    }
+
+    // The app's page in the share sheet
+    if kinds.len() > 0 {
+        let from = used.filter { m => m.name == "receive" }
+        if from.len() == 0 { fail Stop { words: "${a.path("app.json")} has \"receives\", which takes the receive module: add Dep { name: \"receive\", allow_ffi: true } to package.blood." } }
+        let side = "${name}Share"
+        write(p.path("$made/Share.plist"), share_plist(kinds, share).plist())?
+        write(p.path("$made/Share.entitlements"), make([("com.apple.security.application-groups", texts([share.clone()]))]).plist())?
+        let parts: Vec<str> = [x.file(join(from[0].folder, "Extension.swift"))]
+        let own = common.clone()
+        own.merge(make([
+            ("PRODUCT_BUNDLE_IDENTIFIER", text("${a.bundle()}$$(VEIN_COPY).share")), ("PRODUCT_NAME", text(side)), ("INFOPLIST_FILE", text("$made/Share.plist")),
+            ("CODE_SIGN_ENTITLEMENTS", text("$made/Share.entitlements")), ("SKIP_INSTALL", text("YES")), ("APPLICATION_EXTENSION_API_ONLY", text("YES")),
+            ("LD_RUNPATH_SEARCH_PATHS", texts([inherited.clone(), "@executable_path/Frameworks", "@executable_path/../../Frameworks"]))]))
+        let ids = x.all_built(side, parts)
+        let swift = x.phase(side, "PBXSourcesBuildPhase", ids, .Null)
+        let configs = x.configs(side, own, debug, release)
+        x.carried(name, side, "share page", [swift], configs, mut targets, mut products, mut phases, mut after)
+        groups.push(x.group(side, parts))
     }
 
     let hot = debug.clone()

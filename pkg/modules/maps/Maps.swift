@@ -1,14 +1,14 @@
 import MapKit
 
-final class MapsModule: Module {
-    override func view(_ kind: String) -> NativeView? { kind == "map" ? MapView() : nil }
+final class MapsPlugin: Plugin, MapsViews {
+    func map() -> any MapsMapView { MapView() }
 }
 
 private final class Pin: MKPointAnnotation {
     var index = 0, symbol = ""
 }
 
-private final class MapView: NativeView, MKMapViewDelegate {
+private final class MapView: NativeView, MapsMapView, MKMapViewDelegate {
     private let map = MKMapView()
     private var asked: [Double] = [], pins: [String] = [], moves = true, byHand = false
     override init(frame: CGRect) {
@@ -21,25 +21,24 @@ private final class MapView: NativeView, MKMapViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() { super.layoutSubviews(); map.frame = bounds }
 
-    override func update(_ r: PacketReader) {
-        let place = [r.num(), r.num(), r.num()]
-        switch r.int() {
-        case 1: map.preferredConfiguration = MKImageryMapConfiguration()
-        case 2: map.preferredConfiguration = MKHybridMapConfiguration()
-        default: map.preferredConfiguration = MKStandardMapConfiguration()
+    func update(area: MapsRegion, style: MapsStyle, me: Bool, moves: Bool, pins next: [MapsPin]) {
+        let place = [area.lat, area.lon, area.meters]
+        switch style {
+        case .satellite: map.preferredConfiguration = MKImageryMapConfiguration()
+        case .hybrid: map.preferredConfiguration = MKHybridMapConfiguration()
+        case .standard: map.preferredConfiguration = MKStandardMapConfiguration()
         }
-        map.showsUserLocation = r.flag()
-        moves = r.flag()
+        map.showsUserLocation = me
+        self.moves = moves
         map.isUserInteractionEnabled = moves
-        let next = r.list { (r.num(), r.num(), r.text(), r.text()) }
-        let names = next.map { "\($0.0),\($0.1),\($0.2),\($0.3)" }
+        let names = next.map { "\($0.lat),\($0.lon),\($0.title),\($0.symbol)" }
         if names != pins {
             pins = names
             map.removeAnnotations(map.annotations.filter { $0 is Pin })
             map.addAnnotations(next.enumerated().map { i, p in
                 let pin = Pin()
-                pin.index = i; pin.symbol = p.3; pin.title = p.2
-                pin.coordinate = CLLocationCoordinate2D(latitude: p.0, longitude: p.1)
+                pin.index = i; pin.symbol = p.symbol; pin.title = p.title
+                pin.coordinate = CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon)
                 return pin
             })
         }
@@ -59,7 +58,7 @@ private final class MapView: NativeView, MKMapViewDelegate {
         view.glyphImage = pin.symbol.isEmpty ? nil : UIImage(systemName: pin.symbol)
         return view
     }
-    func mapView(_ map: MKMapView, didSelect note: MKAnnotation) { if let pin = note as? Pin { say("tapped") { $0.int(pin.index) } } }
+    func mapView(_ map: MKMapView, didSelect note: MKAnnotation) { if let pin = note as? Pin { say(MapsEvent.tapped(pin.index)) } }
     func mapView(_ map: MKMapView, regionWillChangeAnimated animated: Bool) {
         byHand = map.subviews.contains { $0.gestureRecognizers?.contains { [.began, .changed, .ended].contains($0.state) } == true }
     }
@@ -69,11 +68,11 @@ private final class MapView: NativeView, MKMapViewDelegate {
         let c = map.region.center
         let meters = map.region.span.latitudeDelta * 111_320
         asked = [c.latitude, c.longitude, meters]
-        say("moved") { $0.num(c.latitude); $0.num(c.longitude); $0.num(meters) }
+        say(MapsEvent.moved(MapsRegion(lat: c.latitude, lon: c.longitude, meters: meters)))
     }
     @objc private func held(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began else { return }
         let c = map.convert(g.location(in: map), toCoordinateFrom: map)
-        say("held") { $0.num(c.latitude); $0.num(c.longitude) }
+        say(MapsEvent.held(c.latitude, c.longitude))
     }
 }

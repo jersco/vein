@@ -505,10 +505,13 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - SQLite 3.55.0 for the web in `pkg/modules/sqlite/web/`, from the npm package `@sqlite.org/sqlite-wasm`: public domain, with
   glue code from Emscripten (MIT). The notice is at the top of `sqlite3.mjs`.
 - Google's and AndroidX's libraries for Android that a module names in `android.libraries` (Firebase Cloud Messaging for
-  `push`, Google Play services' location for `geofence`, and what those need). They are not in this repository: they are
-  downloaded from Google when an app is built. Those under `com.google.android.gms`, `firebase-iid-interop` and
-  `firebase-measurement-connector` are under the [Android Software Development Kit
-  License](https://developer.android.com/studio/terms), the rest under the Apache License 2.0
+  `push`, Google Play services' location for `geofence`, Play Billing for `store`, Play Integrity for `attest`, and what
+  those need). They are not in
+  this repository: they are downloaded from Google when an app is built. Those under `com.google.android.gms` and
+  `com.android.billingclient`, `firebase-iid-interop` and `firebase-measurement-connector` are under the [Android Software Development Kit
+  License](https://developer.android.com/studio/terms). Those under `com.google.android.play` have the [Play Core SDK
+  Terms](https://developer.android.com/guide/playcore/license), and `integrity` the [Play Integrity API
+  Terms](https://developer.android.com/google/play/integrity/overview#tos). The rest are under the Apache License 2.0
   (`native/android/APACHE-2.0.txt`). The build puts their notices into the app's `licenses.txt`.
 
 ## Hex — MIT License

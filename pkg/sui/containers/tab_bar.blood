@@ -18,8 +18,44 @@ priv fn Env.tab_foot(e: Env) -> f32 { std.num.max<f32>(e.theme.size.tab_bottom, 
 pub fn Env.above_tabs(e: Env) -> Env {
     // The keyboard covers the tab bar.
     if e.look.keyboard { return e }
+    e.with_foot(std.num.max<f32>(e.look.safe.bottom, e.tab_foot() + e.theme.size.tab_h))
+}
+
+/// The same `Env` for a page that wants the whole screen, such as a chat, though it is pushed inside a tab: the tab
+/// bar and a `now_bar` sink out of its way as it comes in, with the finger too, and rise again on the way back.
+///
+/// ```blood
+/// sui.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v => s.chats(mut v, e) }) { mut v, _level => s.chat(mut v, e.over_tabs()) }
+/// ```
+///
+/// Where no page should show the bar, put the `tab_view` in the root of the stack instead: pages then cover it.
+pub fn Env.over_tabs(e: Env) -> Env {
+    if e.plain_foot < 0.0 { return Env { alone: true, ..e } }
+    Env { alone: true, look: ui.ios.Look { safe: ui.Insets { bottom: e.plain_foot, ..e.look.safe }, ..e.look }, ..e }
+}
+
+/// Leaves `foot` points at the bottom of the screen for something that floats there.
+fn Env.with_foot(e: Env, foot: f32) -> Env {
     let safe = e.look.safe
-    Env { look: ui.ios.Look { safe: ui.Insets { bottom: std.num.max<f32>(safe.bottom, e.tab_foot() + e.theme.size.tab_h), ..safe }, ..e.look }, ..e }
+    Env { plain_foot: if e.plain_foot < 0.0 { safe.bottom } else { e.plain_foot }, look: ui.ios.Look { safe: ui.Insets { bottom: foot, ..safe }, ..e.look }, ..e }
+}
+
+/// Says that the page being declared wants the foot of the screen. What floats there asks `sinks` after it.
+priv fn stand_alone<Msg>(mut v: ui.View<Msg>, e: Env) {
+    // A sheet lies over the bar anyway.
+    if e.alone && v.on_sheet < 0.0 { v.hand_on(ui.Handed { of: ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }, at: 0.0, low: 1.0, high: 1.0 }) }
+}
+
+/// How what floats at the foot makes room for the pages declared before it: 1 is out of their way, 0 in its place.
+/// `.None` for nothing to do.
+priv fn sinks<Msg>(v: ui.View<Msg>) -> Option<ui.Handed> {
+    let n = v.springs.handed.len()
+    if n == 0 { .None } else { .Some(v.springs.handed[n - 1]) }
+}
+
+/// Binds the innermost open container, which floats at the foot, to that: it goes `far` points down.
+priv fn sink<Msg>(mut v: ui.View<Msg>, by: ui.Handed, far: f32) {
+    if by.low != by.high { v.follow(by.of, [ui.Stop { at: by.at, y: by.low * far }, ui.Stop { at: by.at + 1.0, y: by.high * far }]) }
 }
 
 /// Draws the chosen tab's screen, `body`, under a floating tab bar. Inside it, pass `e.above_tabs()`.
@@ -42,13 +78,17 @@ pub fn tab_view_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab
     v.stack(key, ui.Box { h: .Fill }) { mut v =>
         v.stack("screen", ui.Box { h: .Fill }) { mut v => body(mut v) }
         if e.look.keyboard { return }
+        let by = sinks(v) ?? ui.Handed { of: ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }, at: 0.0, low: 0.0, high: 0.0 }
+        if by.low == 1.0 && by.high == 1.0 { return }
         let foot = e.tab_foot()
         // The page fades out behind the bar and is gone below it, so that the two never run into each other.
         let page = e.of(e.theme.colors.background)
         let bar_h = e.theme.size.tab_h
         let tail = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page.with_alpha(0.0), to: page, vertical: true }), pad: ui.Insets.zero() })
         let solid = v.style(ui.Style { bg: .Some(page), corners: .Sharp, pad: ui.Insets.zero() })
+        let far = foot + bar_h * 1.7 + 24.0
         v.col("bottom", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            sink(mut v, by, far)
             v.rect("fade", ui.Box { h: .Fixed(bar_h * 0.7 + 24.0), style: tail })
             v.rect("solid", ui.Box { h: .Fixed(foot + bar_h * 0.3), style: solid })
         }
@@ -56,6 +96,7 @@ pub fn tab_view_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab
         let side = e.theme.size.tab_side
         let safe = e.look.safe
         v.col("tabs", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: std.num.max<f32>(side, safe.left), top: 0.0, right: std.num.max<f32>(side, safe.right), bottom: foot } }) { mut v =>
+            sink(mut v, by, far)
             // In a wide window the bar is no longer than its names ask for, and stands with its buttons in the middle.
             let most = if v.width() > SPREAD { tabs_width(mut v, e, tabs) } else { 0.0 }
             v.row("line", ui.Box { h: .Fixed(e.theme.size.tab_h), gap: e.theme.size.tab_gap, align: .Center, justify: .Center }) { mut v =>

@@ -6,40 +6,35 @@ fn Env.asking_font(e: Env) -> ui.Font {
     e.type_of(t.alert_design ?? t.headings, e.pt(if t.alert_size > 0.0 { t.alert_size } else { t.headline }), t.headline_weight, .Left)
 }
 
-/// The answers in a line at the end of the panel, Cancel first; one under another when they do not fit beside it.
-/// `sends[i]` is what `actions[i]` sends.
+/// Two answers are a row that stacks, as `buttons` is, at the end of the panel, Cancel first; more stand one over the other, and Cancel comes
+/// last. `sends[i]` is what `actions[i]` sends.
 priv fn answers<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, actions: [Action], sends: Vec<Msg>) {
     let font = e.control_font(e.pt(e.theme.size.button_text), ui.FACE_MEDIUM)
-    let pad = e.theme.size.button_pad
-    let wide = 0.0f32
-    for a in actions { wide += v.measure_text(a.words, font) + pad * 2.0 + 8.0 }
-    let beside = wide <= e.theme.size.alert_w - 48.0
     let h = e.reach(e.pt(e.theme.size.button))
     let order: Vec<u64> = []
     for first in [true, false] { for i in 0..actions.len() { if (actions[i].role is .Cancel) == first { order.push(i) } } }
     // Only one answer is filled: the last that goes ahead.
     let lead = actions.len()
     for i in 0..actions.len() { if actions[i].role is .Normal { lead = i } }
-    if beside {
-        v.row("actions", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End }) { mut v => for i in order { answer(mut v, e, i, actions[i], i == lead, false, h, font, sends[i].clone()) } }
+    let n = order.len()
+    if n <= 2 {
+        // `buttons`, at the end of the panel.
+        v.row("actions", ui.Box { gap: 8.0, justify: .End, stacks: true }) { mut v => for i in order { answer(mut v, e, i, actions[i], i == lead, .Hug, h, font, sends[i].clone()) } }
     } else {
         v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
-            let n = order.len()
-            // Stacked, each is as wide as the panel, and Cancel comes last.
-            for k in 0..n { let i = order[(k + 1) % n]; answer(mut v, e, i, actions[i], i == lead, true, h, font, sends[i].clone()) }
+            for k in 0..n { let i = order[(k + 1) % n]; answer(mut v, e, i, actions[i], i == lead, .Fill, h, font, sends[i].clone()) }
         }
     }
 }
 
-priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, a: Action, leads: bool, wide: bool, h: f32, font: ui.Font, move msg: Msg) {
-    v.col_ix(ix, ui.Box { w: if wide { .Fill } else { .Hug } }) { mut v =>
+priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, a: Action, leads: bool, w: ui.Sizing, h: f32, font: ui.Font, move msg: Msg) {
+    v.col_ix(ix, ui.Box { w }) { mut v =>
         // Filled for the answer that goes ahead, raised for the rest.
         let (bold, on_bold) = e.prominent()
         let ink = if leads { on_bold } else { e.color(if a.role is .Destructive { .Red } else { .Primary }) }
         let pad = e.theme.size.button_pad
-        let w = v.measure_text(a.words, font) + pad * 2.0
         let r = std.num.min<f32>(e.theme.shape.control, h * 0.5)
-        v.stack("choice", ui.Box { w: if wide { .Fill } else { .Fixed(w) }, h: .Fixed(h) }) { mut v =>
+        v.stack("choice", ui.Box { h: .Fixed(h) }) { mut v =>
             let rest = if leads { bold } else { e.of(e.theme.colors.fill) }
             let down = if leads { ui.Color.over_srgb(rest, ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken) } else { e.of(e.theme.colors.fill_pressed) }
             let under = e.theme.shadows.button

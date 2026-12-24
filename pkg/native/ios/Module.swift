@@ -101,6 +101,8 @@ protocol PluginEvent {
         self.call = call
         call.stays()
     }
+    /// The number the app knows this call by: what `native.send` returned.
+    var id: Int { Int(call.id) }
     func send(_ event: Event) { call.reply(event) }
     func fail(_ error: Error) { call.fail(error) }
     /// Runs once, when the app calls `native.stop` or closes. At once, when it has already.
@@ -138,7 +140,13 @@ struct Failure: Error {
     /// Runs code that waits. What it throws is the answer.
     func run(_ body: @escaping @MainActor () async throws -> Void) {
         Task { @MainActor in
-            do { try await body() } catch { fail(error) }
+            do { try await body() } catch {
+                // A call that stays open is over when it could not be begun.
+                let stop = onStop
+                onStop = nil
+                stop?()
+                fail(error)
+            }
         }
     }
     func reply(_ event: some PluginEvent) {

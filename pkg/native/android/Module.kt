@@ -74,6 +74,8 @@ abstract class Plugin {
     fun wake(within: Long = 25_000, done: (Boolean) -> Unit = {}, event: (Int) -> PluginEvent) = native.wake(within, done, event)
     /** The same for a call that goes on. */
     fun work(answers: Answers<*>, body: () -> Unit) { native.workers.execute { try { body() } catch (e: Throwable) { answers.fail(e) } } }
+    /** Runs something beside the app and does not wait, as closing a connection has to. */
+    fun beside(body: () -> Unit) { native.workers.execute(body) }
     /** Runs something slow beside the app and waits for it. */
     suspend fun <T> aside(body: () -> T): T = suspendCoroutine { c -> native.workers.execute { c.resumeWith(runCatching(body)) } }
     /** Asks for the permissions that are missing, and waits. True when the app has them all. */
@@ -83,6 +85,8 @@ abstract class Plugin {
     fun has(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     /** Opens another app's screen. Null in `then` means the person left it. */
     fun visit(intent: Intent, then: (Intent?) -> Unit) = native.visit(intent, then)
+    /** The same, waiting until the person is back. */
+    suspend fun visit(intent: Intent): Intent? = suspendCoroutine { c -> visit(intent) { c.resume(it) } }
     /** The same for a screen that another library hands over ready to start, as Google's do. */
     fun visit(screen: android.content.IntentSender, then: (Intent?) -> Unit) = native.visit(screen, then)
     /**
@@ -112,12 +116,15 @@ interface PluginList {
 /** The answers of a call that goes on, until `native.stop` or `end`. */
 class Answers<E : PluginEvent>(private val call: Call) {
     init { call.stays() }
+    /** The number the app knows this call by: what `native.send` returned. */
+    val id: Long get() = call.id
+    /** `send`, `fail` and `end` may be called from any thread. */
     fun send(event: E) = call.reply(event)
     fun fail(e: Throwable) = call.fail(e)
     /** Runs once, when the app calls `native.stop` or closes. At once, when it has already. Call it on the main thread. */
     fun onStop(run: () -> Unit) = call.whenStopped(run)
     /** No more answers will come. */
-    fun end() { call.onStop = null }
+    fun end() = call.end()
 }
 
 /** Runs a plugin's function on the main thread: at once while it does not wait, and back there after it has. */
@@ -143,10 +150,15 @@ class Call internal constructor(private val native: Native, val id: Long, privat
     private var stopped = false
     private var cleanup: (() -> Unit)? = null
     /** A call that goes on is open from the start, so that a stop which comes before the plugin has begun is not lost. */
+    /** After the answers already sent. */
+    internal fun end() { if (Looper.myLooper() == Looper.getMainLooper()) onStop = null else Handler(Looper.getMainLooper()).post { onStop = null } }
     internal fun stays() { onStop = { stopped = true; cleanup?.invoke(); cleanup = null } }
     internal fun whenStopped(run: () -> Unit) { if (stopped) run() else cleanup = run }
     /** Runs code that may wait. What it throws is the answer. */
-    fun run(body: suspend () -> Unit) = body.startCoroutine(Continuation(OnMain) { it.exceptionOrNull()?.let(::fail) })
+    // A call that stays open is over when it could not be begun.
+    fun run(body: suspend () -> Unit) = body.startCoroutine(Continuation(OnMain) {
+        it.exceptionOrNull()?.let { e -> onStop?.also { onStop = null }?.invoke(); fail(e) }
+    })
     fun reply(event: PluginEvent) {
         val failure = event.failure
         if (failure != null) fail(failure) else reply(event.name) { event.write(this) }
@@ -217,7 +229,7 @@ class Native internal constructor(internal val context: Context) {
         }
         pictures.stop()
         views.place(Reads(ByteArray(0)))
-        for (name in arrayOf("phone", "notify", "home", "push")) module(name)
+        for (name in arrayOf("phone", "notify", "home", "push", "shortcuts", "receive")) module(name)
         deliver(0, "phone", "started", null) {}
         opened?.let { opened = null; open(it) }
         view.activity.intent?.let(::intent)

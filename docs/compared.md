@@ -28,8 +28,8 @@ An empty cell was not checked. **Speed has not been compared side by side.** The
 - **Wide screens.** Cards stay in a column. There are no split views or sidebars.
 - **Text.** No limit on the number of lines, and no cutting in the middle. Words in several styles are one paragraph with
   `sui.rich`, and links in a paragraph work with `sui.linked_text`, but not the two together.
-- **Languages.** `phone.locale` says how somebody writes numbers and dates, but nothing writes them for you. There is no
-  translation system, and right-to-left layout is untested.
+- **Languages written right to left** are not laid out that way. Flutter and SwiftUI do it by themselves. How Vein
+  will is [designed](design/right-to-left.md), not built.
 - **Gestures.** No pinch to zoom, and no turning with two fingers.
 - **Lists** have no masonry layout and report no rows coming into view. Sideways there is `sui.side_scroll`, which draws all
   that is in it.

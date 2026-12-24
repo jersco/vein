@@ -1,62 +1,60 @@
 import UIKit
 
-final class PrintingModule: Module {
+final class PrintingPlugin: Plugin, PrintingCalls {
     private struct Sheet {
         let width: CGFloat, height: CGFloat, margin: CGFloat
         var paper: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
         var inside: CGRect { paper.insetBy(dx: margin, dy: margin) }
-        init(_ a: PacketReader) { width = max(1, a.num()); height = max(1, a.num()); margin = max(0, a.num()) }
+        init(_ p: PrintingPaper) { width = max(1, p.width); height = max(1, p.height); margin = max(0, p.margin) }
     }
 
-    override func setup() {
-        on("page") { [unowned self] call in
-            let controller = try dialog()
-            let layout = Layout()
-            layout.addPrintFormatter(UIMarkupTextPrintFormatter(markupText: call.args.text()), startingAtPageAt: 0)
-            controller.printPageRenderer = layout
-            try show(controller, call)
+    func page(html: String) async throws -> PrintingEvent {
+        let controller = try dialog()
+        let layout = Layout()
+        layout.addPrintFormatter(UIMarkupTextPrintFormatter(markupText: html), startingAtPageAt: 0)
+        controller.printPageRenderer = layout
+        return try await show(controller)
+    }
+    func file(path: String) async throws -> PrintingEvent {
+        let url = BloodFiles.url(path)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file \(path).") }
+        guard UIPrintInteractionController.canPrint(url) else { throw Failure(.failed, "\(path) cannot be printed.") }
+        let controller = try dialog()
+        controller.printingItem = url
+        return try await show(controller)
+    }
+    func pdf(html: String, path: String, paper: PrintingPaper) async throws -> PrintingEvent {
+        let sheet = Sheet(paper)
+        let layout = Layout((sheet.paper, sheet.inside))
+        layout.addPrintFormatter(UIMarkupTextPrintFormatter(markupText: html), startingAtPageAt: 0)
+        let data = NSMutableData()
+        UIGraphicsBeginPDFContextToData(data, sheet.paper, nil)
+        let pages = max(1, layout.numberOfPages)
+        for page in 0..<pages {
+            UIGraphicsBeginPDFPage()
+            layout.drawPage(at: page, in: UIGraphicsGetPDFContextBounds())
         }
-        on("file") { [unowned self] call in
-            let path = call.args.text(), url = BloodFiles.url(path)
-            guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file \(path).") }
-            guard UIPrintInteractionController.canPrint(url) else { throw Failure(.failed, "\(path) cannot be printed.") }
-            let controller = try dialog()
-            controller.printingItem = url
-            try show(controller, call)
+        UIGraphicsEndPDFContext()
+        try PrintingPlugin.keep(data as Data, at: path)
+        return .made(path: path, pages: pages)
+    }
+    func pictures(pictures paths: [String], path: String, paper: PrintingPaper) async throws -> PrintingEvent {
+        let sheet = Sheet(paper)
+        guard !paths.isEmpty else { throw Failure(.failed, "There are no pictures to put in it.") }
+        let pictures = try paths.map { name in
+            guard let picture = UIImage(contentsOfFile: BloodFiles.url(name).path) else { throw Failure(.missing, "There is no picture \(name).") }
+            return picture
         }
-        on("pdf") { call in
-            let html = call.args.text(), path = call.args.text(), sheet = Sheet(call.args)
-            let layout = Layout((sheet.paper, sheet.inside))
-            layout.addPrintFormatter(UIMarkupTextPrintFormatter(markupText: html), startingAtPageAt: 0)
-            let data = NSMutableData()
-            UIGraphicsBeginPDFContextToData(data, sheet.paper, nil)
-            let pages = max(1, layout.numberOfPages)
-            for page in 0..<pages {
-                UIGraphicsBeginPDFPage()
-                layout.drawPage(at: page, in: UIGraphicsGetPDFContextBounds())
+        let data = UIGraphicsPDFRenderer(bounds: sheet.paper).pdfData { context in
+            for picture in pictures {
+                context.beginPage()
+                let fit = min(sheet.inside.width / picture.size.width, sheet.inside.height / picture.size.height)
+                let size = CGSize(width: picture.size.width * fit, height: picture.size.height * fit)
+                picture.draw(in: CGRect(x: sheet.inside.midX - size.width / 2, y: sheet.inside.midY - size.height / 2, width: size.width, height: size.height))
             }
-            UIGraphicsEndPDFContext()
-            try PrintingModule.keep(data as Data, at: path)
-            call.reply("made") { $0.text(path); $0.int(pages) }
         }
-        on("pictures") { call in
-            let paths = call.args.list { call.args.text() }, path = call.args.text(), sheet = Sheet(call.args)
-            guard !paths.isEmpty else { throw Failure(.failed, "There are no pictures to put in it.") }
-            let pictures = try paths.map { name in
-                guard let picture = UIImage(contentsOfFile: BloodFiles.url(name).path) else { throw Failure(.missing, "There is no picture \(name).") }
-                return picture
-            }
-            let data = UIGraphicsPDFRenderer(bounds: sheet.paper).pdfData { context in
-                for picture in pictures {
-                    context.beginPage()
-                    let fit = min(sheet.inside.width / picture.size.width, sheet.inside.height / picture.size.height)
-                    let size = CGSize(width: picture.size.width * fit, height: picture.size.height * fit)
-                    picture.draw(in: CGRect(x: sheet.inside.midX - size.width / 2, y: sheet.inside.midY - size.height / 2, width: size.width, height: size.height))
-                }
-            }
-            try PrintingModule.keep(data, at: path)
-            call.reply("made") { $0.text(path); $0.int(pictures.count) }
-        }
+        try PrintingPlugin.keep(data, at: path)
+        return .made(path: path, pages: pictures.count)
     }
 
     /// Lays out HTML. It can be told how large the paper is, which a renderer outside the print dialog does not know,
@@ -110,17 +108,17 @@ final class PrintingModule: Module {
         controller.printPageRenderer = nil
         return controller
     }
-    private func show(_ controller: UIPrintInteractionController, _ call: Call) throws {
-        let done: UIPrintInteractionController.CompletionHandler = { _, completed, error in
-            MainActor.assumeIsolated {
-                if let error { call.fail(error) } else { call.reply("printed") { $0.flag(completed) } }
+    private func show(_ controller: UIPrintInteractionController) async throws -> PrintingEvent {
+        try await withCheckedThrowingContinuation { told in
+            let done: UIPrintInteractionController.CompletionHandler = { _, completed, error in
+                if let error { told.resume(throwing: error) } else { told.resume(returning: .printed(completed)) }
             }
-        }
-        // An iPad wants to know what the dialog points at.
-        if UIDevice.current.userInterfaceIdiom == .pad, let view = screen?.view {
-            controller.present(from: CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1), in: view, animated: true, completionHandler: done)
-        } else {
-            controller.present(animated: true, completionHandler: done)
+            // An iPad wants to know what the dialog points at.
+            if UIDevice.current.userInterfaceIdiom == .pad, let view = screen?.view {
+                controller.present(from: CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1), in: view, animated: true, completionHandler: done)
+            } else {
+                controller.present(animated: true, completionHandler: done)
+            }
         }
     }
 }
