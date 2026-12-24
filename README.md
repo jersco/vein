@@ -34,7 +34,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | [Next to Flutter and Expo](docs/compared.md) | What is better, what is missing |
 | [Package by package of Expo](docs/native-features.md) | Each one, what to use in Vein, and on which platforms |
 
-![Gallery](docs/gallery.png)
+![The Gallery app, light and dark: controls, a list, a sheet, charts, an alert and a menu](docs/gallery.png)
 
 ## The tool
 
@@ -113,26 +113,15 @@ In this folder every command works on `gallery` and the templates: `vein dev gal
 [CONTRIBUTING.md](CONTRIBUTING.md) says what a change needs, and GitHub checks each one on Linux, in a browser, for Android,
 iPhone and Mac.
 
-## Changes to Blood's `ui` package
+## What comes from Blood
 
-The `package.blood` files just drop references to the removed tests. Outside `pkg/ui/ios/`, Liquid Glass changed
-`gpu/abi.blood`, `gpu/encode.blood`, `mac/shaders.metal.inc`, `mac/metal_mac.m` and `mac/ui_abi.h`. In `pkg/ui/ios/`:
+`pkg/ui`, the engine, grew out of Blood's own `ui` package, and `pkg/abi` is Blood's. Much of the engine is new or
+changed: lists, gestures, pictures, the iPhone's and the browser's side of it, and most of the painter.
+[Its own page](pkg/ui/README.md) says what is where. Typing and the keyboard on the iPhone started from patches by mahope
+in Blood issues [#513](https://github.com/anomalyco/blood/issues/513), [#514](https://github.com/anomalyco/blood/issues/514)
+and [#516](https://github.com/anomalyco/blood/issues/516). The other folders in `pkg/` are not from Blood.
 
-- Typing, deleting, selecting and keyboard handling: patches by mahope from Blood issues
-  [#513](https://github.com/anomalyco/blood/issues/513), [#514](https://github.com/anomalyco/blood/issues/514)
-  and [#516](https://github.com/anomalyco/blood/issues/516).
-- Added here: text goes straight to `v.field`, momentum and rubber-band scrolling, tap to stop a moving list,
-  dark mode and text size (`look`), and no highlight left behind after a touch.
-- Drawing runs edge to edge. `look.safe` says what the status bar and home indicator cover, and `look.keyboard`
-  whether the keyboard is up. `testing.blood` lets tests find controls by their words.
-- The view keeps its height when the keyboard moves, and the page follows the keyboard's edge in every frame. Return
-  closes the keyboard unless the field is in a container with `keeps_focus`. A finger's moves are drawn once a refresh.
-- Also added: pans, holds and values that follow a finger (`gesture.blood`), lists that draw only what is on screen
-  (`lazy.blood`), pictures (`pictures.blood`), UIKit views (`native_view.blood`), and glass that knows how bright it is
-  behind it and melts together (`glass.blood`). The blur behind glass runs in one compute pass.
-
-Before moving to a newer Blood, check whether these are fixed upstream. Then merge the new version
-into `pkg/ui` and `pkg/abi`. The other folders in `pkg/`, and `pkg/ui/web`, are not from Blood.
+A newer Blood is a new compiler and standard library here. What its `ui` fixes is brought over by hand.
 
 ## License
 

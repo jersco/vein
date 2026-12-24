@@ -113,7 +113,6 @@ tab has live sliders for it.
 
 - `sui.glass(mut v, e, key, box, .Bar, radius) { mut v, move e => ... }` puts your own content on glass. `.Panel` blurs
   more, and `.Clear` suits photos. Declare it after what it covers. `button` has `.Glass` and `.GlassProminent` styles.
-- The glass, the controls and how they move were fitted to SwiftUI on iOS 27.2, frame by frame: [side by side](ios27.png).
 - As in iOS 27, glass follows the system's mode. `sui.Glass { adapts: true }` brings back iOS 26, where bars, glass buttons,
   `toast` and your own `.Bar` panes turn light or dark with what is behind them. What you draw on them follows if you use
   the `e` they hand you.
