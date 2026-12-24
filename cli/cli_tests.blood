@@ -195,6 +195,13 @@ test "tests that never ran do not look like tests that passed" {
     assert !vein.no_report(vein.Ran { ok: false, out: "{\"choices\":[]}", err: "" }).contains("choices")
 }
 
+test "how long Android says a start took" {
+    assert vein.android_time("Fully drawn com.x/blood.BloodActivity: +2s30ms") == 2030
+    assert vein.android_time("Displayed com.x/blood.BloodActivity for user 0: +987ms") == 987
+    assert vein.android_time("nothing") == 0
+    assert vein.middle([5u64, 1u64, 9u64]) == 5
+}
+
 test "vein add shows the lines a plugin's README says to write, and nothing that drives the terminal" {
     let readme = "# A\n\n## Use it\n\n```sh\nvein add x\n```\n\n```blood\n.Greet => x\n\nb\u{1b}[2J()\n```\n\n## Work on it\n"
     assert vein.to_write(readme) == "    .Greet => x\n\n    b[2J()\n"
@@ -218,4 +225,36 @@ test "a plugin's example runs its own tests, and the plugin around it does not r
         assert p.own_file(root, "confetti_tests.blood") && p.own_file(root, "parts/a_tests.blood")
         assert !p.own_file(root, "example/app_tests.blood") && p.own_file("example", "app_tests.blood")
     }
+}
+
+test "a test run is as large as the computer's memory allows, and never cuts a file" {
+    // A GitHub Mac has 7 GB, their Linux 16.
+    assert vein.tests_at_once(0) == 40u64 && vein.tests_at_once(7_168) == 120u64 && vein.tests_at_once(15_000) == 240u64
+    let files: Vec<vein.TestFile> = []
+    for n in [30u64, 30, 90, 10, 5] { files.push(vein.TestFile { folder: "a", file: "a/$n", tests: n }) }
+    let runs = vein.in_runs(files, 60)
+    assert runs.map({ r => r.len() }) == [2, 1, 2] && runs[1][0] == "a/90"
+}
+
+test "the parts of a test run hold every file once, and only a big package is cut" {
+    let files: Vec<vein.TestFile> = []
+    for i in 0..20 { files.push(vein.TestFile { folder: "big", file: "big/$i", tests: 10 }) }
+    for i in 0..9 { files.push(vein.TestFile { folder: "small$i", file: "small$i/a", tests: 5 }); files.push(vein.TestFile { folder: "small$i", file: "small$i/b", tests: 5 }) }
+    let all: Vec<str> = []
+    for n in 1..4 {
+        let part = vein.part_of(files, n, 3u64)
+        assert part.len() >= 8
+        for x in part { all.push(x.clone()) }
+        for i in 0..9 { assert part.any({ x => x == "small$i/a" }) == part.any({ x => x == "small$i/b" }) }
+    }
+    assert all.len() == files.len() && vein.part_of(files, 1u64, 1u64).len() == files.len()
+    for f in files { assert all.any { x => x == f.file } }
+    assert (vein.part_from("2/3")?).0 == 2u64
+    for bad in ["", "2", "0/3", "4/3", "a/b"] { assert (try { vein.part_from(bad.clone())? }).ok() is .None }
+}
+
+test "a simulator is an iPhone by what it is, whatever it is called" {
+    assert vein.is_iphone("My test phone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro")
+    assert vein.is_iphone("iPhone 17 Pro", "")
+    assert !vein.is_iphone("iPad Air", "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4")
 }

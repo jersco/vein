@@ -1,0 +1,55 @@
+/// A page with a text field in it, scrolled by a finger that lands on the field.
+namespace testing.field_scroll_tests
+
+pub enum Msg { Name(str) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    name: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Name(x) => s.name = x.clone() } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        v.col("above", ui.Box { h: .Fixed(400.0) }) { mut _v => () }
+        sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(move x) }
+        v.col("below", ui.Box { h: .Fixed(900.0) }) { mut _v => () }
+    }
+}
+
+test "a finger that lands on a text field and scrolls does not bring up the keyboard" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let field = p.rect("Name")
+    let (x, y) = (field.x + field.w / 2.0, field.y + field.h / 2.0)
+    p.finger_down(mut app, x, y)
+    assert !p.typing()
+    p.move_to(mut app, x, y - 200.0, 0.25)
+    // Holding still before letting go: no glide.
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    assert p.rect("Name").y < field.y - 100.0
+    assert !p.typing()
+    // A tap still brings it up, and it stays up while the page is scrolled.
+    assert p.tap(mut app, "Name") && p.typing()
+    let at = p.rect("Name")
+    p.finger_down(mut app, x, at.y + at.h / 2.0)
+    p.move_to(mut app, x, at.y + at.h / 2.0 + 100.0, 0.25)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    assert p.typing()
+}
+
+test "a finger that is held on a text field, then lifted, brings up the keyboard" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.hold(mut app, "Name") && p.typing()
+}

@@ -1,8 +1,9 @@
 /// What every command uses: words on the terminal, files, and running other programs.
 namespace vein
 
-/// Ends a command. `words` say what is wrong and what to do about it.
-pub struct Stop { words: str }
+/// Ends a command. `words` say what is wrong and what to do about it. `code` is what `vein` ends with: 1 it failed,
+/// 2 the command was not understood, 3 something it needs is not there.
+pub struct Stop { words: str, code: u8 = 1 }
 
 /// What the tool may touch.
 pub bundle Mac = { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock }
@@ -126,13 +127,21 @@ pub fn run_command(c: std.sys.Command) -> Ran needs { std.sys.Process } {
     try { ran(std.sys.Process.run_status(c)?) } catch { std.sys.IoError { kind, .. } => Ran { ok: false, out: "", err: "${c.program}: ${kind.message()}" } }
 }
 
+/// Runs programs that do not need each other at the same time. The answers are in the order of `commands`.
+pub fn run_together(commands: Vec<std.sys.Command>) -> Vec<Ran> needs { std.sys.Process } {
+    try { std.sys.run_batch(commands, commands.len())?.map { o => ran(o) } } catch { std.sys.IoError { .. } => commands.map { c => run_command(c) } }
+}
+
+/// Whether Blood's compiler gave up because another build of the same files started.
+pub fn Ran.superseded(r: Ran) -> bool { r.words().contains("superseded by a newer owner") }
+
 /// Runs Blood's compiler. It gives up when another build of the same files starts, as `vein dev` does at every save and
 /// `vein check` does beside a build. Then it is tried again.
 pub fn run_blood(c: std.sys.Command) -> Ran needs { std.sys.Process, std.sys.Clock } {
     let waits: Vec<i64> = [200, 500, 1000, 2000, 4000, 8000]
     for ms in waits {
         let r = run_command(c)
-        if r.ok || !r.words().contains("superseded by a newer owner") { return r }
+        if r.ok || !r.superseded() { return r }
         std.sys.Clock.sleep(std.time.millis(ms))
     }
     run_command(c)

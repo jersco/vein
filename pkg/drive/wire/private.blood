@@ -1,0 +1,182 @@
+/// What an agent is not to read. An agent keeps a transcript, and a transcript is no place for a password or a session:
+/// `state`, `requests` and `why` pass everything through here, inside the app, before it leaves.
+namespace drive.wire
+
+/// What stands in the place of a secret.
+pub const HIDDEN: str = "hidden"
+
+/// Parts of a name that say what it holds is secret. A plugin or an app marks a field of its own by naming it so.
+const MARKS: [str; 11] = ["password", "passwd", "passphrase", "secret", "token", "authorization", "cookie", "apikey", "api_key", "api-key", "credential"]
+
+/// Whether what goes by this name is to be hidden.
+pub fn secret_name(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for mark in MARKS { if low.contains(mark) { return true } }
+    for whole in ["auth", "pwd", "pin", "otp", "cvc", "cvv", "sid", "session", "sessionid", "session_id", "signature", "sig", "code", "private_key", "privatekey", "key"] {
+        if low == whole { return true }
+    }
+    false
+}
+
+/// Whether a text is a secret whatever it is called: a bearer or a signed token, or a key of the usual shapes.
+pub fn secret_value(s: str) -> bool {
+    for start in ["Bearer ", "Basic ", "sk-", "sk_live_", "sk_test_", "rk_live_", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "AKIA"] {
+        if s.starts_with(start) && s.len() > start.len() + 6 { return true }
+    }
+    // A signed token: three parts, the first a JSON object in base64.
+    s.starts_with("eyJ") && s.split(".").len() == 3 && !s.contains(" ")
+}
+
+fn put_value(v: std.json.Value, mut out: str) {
+    match v {
+        .Null => out.push("null"),
+        .Bool(x) => out.push(if x { "true" } else { "false" }),
+        .Number(_) => out.push(v.encode()),
+        .Str(s) => out.push(if secret_value(s.clone()) { "\"$HIDDEN\"" } else { v.encode() }),
+        .List { .. } => {
+            out.push("[")
+            for i in 0..v.len() {
+                if i > 0 { out.push(",") }
+                if v.at_view(i) is .Some(x) { put_value(x, mut out) }
+            }
+            out.push("]")
+        },
+        .Object { keys, values } => {
+            out.push("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push(",") }
+                out.push(std.json.Value.Str { value: keys[i].clone() }.encode())
+                out.push(":")
+                // Under a secret's name nothing is looked at: not its length, not its shape.
+                if secret_name(keys[i].clone()) { out.push("\"$HIDDEN\"") } else { put_value(values[i], mut out) }
+            }
+            out.push("}")
+        },
+    }
+}
+
+/// JSON with every secret in it replaced, or none when the text is not JSON.
+pub fn hide_json(json: str) -> Option<str> {
+    try {
+        let v = std.json.Value.parse(json)?
+        let out = ""
+        put_value(v, mut out)
+        .Some(out)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// `a=1&token=x` with the secret values replaced.
+fn hide_pairs(pairs: str) -> str {
+    let out: Vec<str> = []
+    for pair in pairs.split("&") {
+        let parts = pair.split("=")
+        if parts.len() < 2 { out.push(pair.clone()); continue }
+        let name = parts[0].clone()
+        let value = pair[name.len() + 1..].clone()
+        out.push(if secret_name(name.clone()) || secret_value(value) { "$name=$HIDDEN" } else { pair.clone() })
+    }
+    std.text.join(out, "&")
+}
+
+/// An address without the secrets in it: a password before the host, and values in its query or after `#`.
+pub fn hide_url(url: str) -> str {
+    let marked = url.split("#")
+    let asked = marked[0].split("?")
+    let base = asked[0].clone()
+    let parts = base.split("://")
+    if parts.len() > 1 && parts[1].split("/")[0].contains("@") {
+        let rest = parts[1].clone()
+        let host = rest.split("/")[0].clone()
+        let after = rest[host.len()..].clone()
+        let who = host.split("@")
+        base = "${parts[0]}://$HIDDEN@${who[who.len() - 1]}$after"
+    }
+    let out = base
+    if asked.len() > 1 { out.push("?"); out.push(hide_pairs(marked[0][asked[0].len() + 1..].clone())) }
+    if marked.len() > 1 { out.push("#"); out.push(hide_pairs(url[marked[0].len() + 1..].clone())) }
+    out
+}
+
+/// A header's value, hidden when its name or its shape says so.
+pub fn hide_header(name: str, value: str) -> str {
+    if secret_name(name) || secret_value(value.clone()) { HIDDEN.clone() } else { value.clone() }
+}
+
+/// What was sent or came back, as text with its secrets hidden: JSON, a form, or plain words. Bytes that are no text are
+/// only counted.
+pub fn hide_body(body: [u8], form: bool) -> str {
+    if body.len() == 0 { return "" }
+    let .Some(words) = (try std.text.from_utf8_slice(body)).ok() else { return "(${body.len()} bytes that are not text)" }
+    if hide_json(words.clone()) is .Some(j) { return j }
+    if form || (words.contains("=") && !words.contains(" ") && !words.contains("<")) { return hide_pairs(words) }
+    let out: Vec<str> = []
+    for word in words.split(" ") { out.push(if secret_value(word.clone()) { HIDDEN.clone() } else { word.clone() }) }
+    std.text.join(out, " ")
+}
+
+/// The most of a state or of a body that is said in one answer: about 1,500 tokens.
+pub const LONGEST: u64 = 5_000u64
+
+fn kind_of(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool(_) => "true or false",
+        .Number(_) => "number",
+        .Str(s) => "text of ${s.len()}",
+        .List { .. } => "list of ${v.len()}",
+        .Object { keys, values: _ } => "object with ${keys.len()} fields",
+    }
+}
+
+/// The names of an object's fields.
+fn fields(v: std.json.Value) -> str {
+    let names: Vec<str> = []
+    if v is .Object { keys, values: _ } { for i in 0..keys.len() { names.push(keys[i].clone()) } }
+    std.text.join(names, ", ")
+}
+
+/// What `state` answers: the part of `json` that `path` names (`kept.tasks.0.title`, "" for all of it), with its secrets
+/// hidden. What is too long to say is listed by its fields, to ask for one. The error says what to do.
+pub fn state_at(json: str, path: str) -> Result<str, str> {
+    if json == "" { return .Err("This app does not say its state. Give its App a function that does: `pub fn App.state(s: App) -> str { std.json.encode(s.kept) }`.") }
+    let .Some(safe) = hide_json(json) else { return .Err("What the app says of its state is not JSON.") }
+    try {
+        let at = std.json.Value.parse(safe)?
+        let walked = ""
+        if path != "" {
+            for step in path.split(".") {
+                let next: Option<std.json.Value> = .None
+                if at is .Object { keys, values } { for i in 0..keys.len() { if keys[i] == step { next = .Some(values[i].clone()) } } }
+                else if at is .List { .. } {
+                    if (try std.num.parse_u64(step)).ok() is .Some(i) && at.at_view(i) is .Some(x) { next = .Some(x.to_owned()) }
+                }
+                let .Some(next) = next else {
+                    let there = if at is .Object { .. } { "It has: ${fields(at)}." } else { "It is ${kind_of(at)}." }
+                    return .Err("There is no \"$step\" ${if walked == "" { "in the state" } else { "in $walked" }}. $there")
+                }
+                at = next
+                walked = if walked == "" { step.clone() } else { "$walked.$step" }
+            }
+        }
+        let out = at.encode()
+        if out.len() <= LONGEST { return .Ok(out) }
+        let lines: Vec<str> = ["Too long to say at once: ${kind_of(at)}. Ask for a part, such as `state ${if walked == "" { "" } else { "$walked." }}NAME`."]
+        if at is .Object { keys, values } { for i in 0..std.num.min<u64>(keys.len(), 60) { lines.push("${keys[i]}: ${kind_of(values[i])}") } }
+        else if at is .List { .. } { if at.at_view(0) is .Some(x) { lines.push("0: ${kind_of(x)}") } }
+        else { lines.push(out[0..whole_chars(out, LONGEST)].clone()) }
+        .Ok(std.text.join(lines, "\n"))
+    } catch { std.json.Bad { .. } => .Err("What the app says of its state is not JSON.") }
+}
+
+/// The longest start of `s` within `most` bytes that does not cut a character.
+pub fn whole_chars(s: str, most: u64) -> u64 {
+    if s.len() <= most { return s.len() }
+    let at = most
+    while at > 0 && (s.byte(at) & 0xC0u8) == 0x80u8 { at -= 1 }
+    at
+}
+
+/// The reply to `state`: the app's `json` at `path`, safe to say.
+pub fn state_reply(json: str, path: str) -> str {
+    match state_at(json, path) { .Ok(said) => yes([said]), .Err(why) => no(why) }
+}

@@ -6,6 +6,7 @@
 #import "../mac/ui_abi.h"
 #import <QuartzCore/CAMetalLayer.h>
 #include "BloodWork.inc"
+#include "BloodStart.inc"
 
 // HostEvent on the wire: points in sixteenths, time in monotonic ns.
 enum { Tick = 1, Resize, Move, Down, Up, Scroll, Key };
@@ -546,6 +547,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     if (!_handle) {
         // Started in the background, the app is not drawn until someone looks at it.
         if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+        start_mark("window");
         if (unseen) {
             _handle = unseen;
             unseen = 0;
@@ -558,11 +560,13 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
             shown = self;
             blood_native_start(_handle);
         }
+        start_mark("open");
     }
     if (!_renderer) {
         _renderer = ui_metal_create((__bridge void *)self.layer, full.width, full.height, scale, false);
         if (!_renderer) { NSLog(@"Cannot initialize Metal"); return; }
         [self registerFonts];
+        start_mark("gpu");
     } else {
         ui_metal_resize(_renderer, full.width, full.height, scale);
     }
@@ -570,6 +574,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     _scale = scale;
     [self sendTraits:4];
     [self send:Resize mods:0 a:fixed(size.width) b:fixed(size.height) text:nil];
+    start_drawn();
     [self tellOpened];
 #if BLOOD_BENCH
     [BloodBench start:self];
