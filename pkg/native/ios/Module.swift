@@ -36,6 +36,10 @@ import UIKit
     /// Makes the moving picture that `View.picture` shows for `live:module`.
     func live() -> LivePicture? { nil }
 
+    /// A still picture for the source `plugin:module:key`, at least `size` pixels, as the bytes of a JPEG or a PNG.
+    /// Nil shows nothing.
+    func picture(_ key: String, covering size: CGSize) async -> Data? { nil }
+
     /// Answers `module.name`. Answer with `call.reply` or `call.fail`, or throw.
     final func on(_ name: String, _ body: @escaping (Call) throws -> Void) { functions[name] = body }
 
@@ -108,7 +112,7 @@ protocol PluginEvent {
     /// Runs once, when the app calls `native.stop` or closes. At once, when it has already.
     func onStop(_ run: @escaping () -> Void) { call.whenStopped(run) }
     /// No more answers will come.
-    func end() { call.onStop = nil }
+    func end() { call.over() }
 }
 
 /// Why something could not be done. The codes are the ones `native.Error` promises.
@@ -136,6 +140,8 @@ struct Failure: Error {
             cleanup = nil
         }
     }
+    /// Ended by itself: what would have stopped it is let go, or it may keep the call and all it holds alive.
+    fileprivate func over() { cleanup = nil; onStop = nil }
     fileprivate func whenStopped(_ run: @escaping () -> Void) { if stopped { run() } else { cleanup = run } }
     /// Runs code that waits. What it throws is the answer.
     func run(_ body: @escaping @MainActor () async throws -> Void) {
@@ -235,6 +241,24 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         self.host = host
         for name in bloodEarlyModules { _ = module(name) }
         deliver(id: 0, module: "phone", event: "started")
+        // A Mac and an iPad have a menu bar, which the app fills with its commands.
+        #if targetEnvironment(macCatalyst)
+        deliver(id: 0, module: "@menu", event: "ready")
+        #else
+        if UIDevice.current.userInterfaceIdiom == .pad { deliver(id: 0, module: "@menu", event: "ready") }
+        #endif
+    }
+
+    /// The lines `View.menu_entry` wrote down.
+    private func menu(_ packet: PacketReader) {
+        var lines: [[Any]] = []
+        while true {
+            let id = packet.int()
+            if id == 0 { break }
+            let disabled = packet.flag()
+            lines.append([id, disabled, packet.text(), packet.text(), packet.text()])
+        }
+        blood_menu_set(lines)
     }
 
     fileprivate func wake(module: String, event: String, within: Double, _ fill: (inout PacketWriter, Int) -> Void, done: @escaping (Bool) -> Void) {
@@ -271,6 +295,7 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         if name == "picture.load" { return Pictures.load(host: host, args: PacketReader(args)) }
         if name == "view.place" { return NativeViews.shared.place(PacketReader(args)) }
         if name == "@clock.wake" { return remind(after: PacketReader(args).num()) }
+        if name == "@menu.set" { return menu(PacketReader(args)) }
         let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
         let call = Call(id: id, module: parts[0], args: args)
         if name == "native.done" { return finish(call.args.int(), call.args.flag()) }
@@ -326,6 +351,11 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
 public func blood_native_call(_ host: UInt64, _ id: UInt64, _ name: UnsafePointer<UInt8>?, _ nameSize: Int, _ args: UnsafePointer<UInt8>?, _ size: Int) {
     let name = String(decoding: UnsafeBufferPointer(start: name, count: nameSize), as: UTF8.self)
     let args = args.map { Data(bytes: $0, count: size) } ?? Data()
+    // `vein do`'s answers, which only the app of a `vein dev` build gives: BloodReload.m takes them.
+    if name.hasPrefix("@drive") {
+        DispatchQueue.main.async { NotificationCenter.default.post(name: Notification.Name("BloodDrive"), object: nil, userInfo: ["id": NSNumber(value: id), "name": name, "args": args]) }
+        return
+    }
     DispatchQueue.main.async { BloodNative.shared.run(host: host, id: id, name: name, args: args) }
 }
 

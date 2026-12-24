@@ -1,7 +1,7 @@
 /// The web build: a folder of plain files for any host.
 namespace vein
 
-const EXPORTS: [str; 8] = ["blood_alloc", "blood_free", "blood_ios_open", "blood_ios_close", "blood_ios_adopt", "blood_ios_event", "blood_ios_snapshot", "__blood_last_trap_ptr"]
+const EXPORTS: [str; 9] = ["blood_alloc", "blood_free", "blood_ios_open", "blood_ios_close", "blood_ios_adopt", "blood_ios_event", "blood_ios_snapshot", "blood_ios_address", "__blood_last_trap_ptr"]
 
 /// Where the page's own code is in the project.
 pub fn Project.web(p: Project, file: str) -> str { p.path("${p.pkg}/ui/web/$file") }
@@ -74,6 +74,29 @@ fn Project.picture(p: Project, a: App, out: str) -> (Data, str) needs { Mac } fa
     (.List(icons), "<link rel=\"icon\" href=\"icon-192.png\"><link rel=\"apple-touch-icon\" href=\"icon-180.png\">")
 }
 
+/// Whether the app gives its pages addresses (`sui.addresses`): whoever serves it then has to answer every path with
+/// the page.
+pub fn Project.addressed(p: Project, a: App) -> bool needs { Mac } fails { Stop } {
+    let folders: Vec<str> = [a.folder.clone()]
+    for k in p.used(a.name) { folders.push(k.folder.clone()) }
+    for folder in folders {
+        for f in walk(p.path(folder)) {
+            let file = join(folder, f)
+            if !f.ends_with(".blood") || f.ends_with("_tests.blood") || f.starts_with("build/") || file.starts_with("${p.pkg}/") { continue }
+            for l in read_text(p.path(file))?.lines_views() { if l.contains("sui.addresses(") && !l.trim().starts_with("//") { return true } }
+        }
+    }
+    false
+}
+
+/// The folder of the site the app is served from, "web_base" of app.json: it begins and ends with "/".
+pub fn App.web_base(a: App) -> str {
+    let base = a.config.word("web_base", "/")
+    if !base.starts_with("/") { base = "/$base" }
+    if !base.ends_with("/") { base = "$base/" }
+    base
+}
+
 /// Writes everything but the code: index.html, the manifest, icons and assets.
 pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { Mac } fails { Stop } {
     make_dir(out)?
@@ -97,7 +120,9 @@ pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { 
         for f in list("$out/$code/ui") { if kind_of(f.name) == ".js" && f.name != "dev.js" { head.push("\n<link rel=\"modulepreload\" href=\"$code/ui/${f.name}\">") } }
         head.push("\n<link rel=\"preload\" href=\"$code/app.wasm\" as=\"fetch\" crossorigin>")
     }
-    let words = [("name", html(a.title())), ("head", head.clone()), ("fonts", fonts.rules.clone()), ("code", code.clone()), ("config", config.json().replace("<", "\\u003c")), ("bundle", a.bundle())]
+    // A page at "/recipes/5" still finds what stands beside index.html.
+    let base = if dev { "<base href=\"/\">" } else if p.addressed(a)? { "<base href=\"${html(a.web_base())}\">" } else { "" }
+    let words = [("name", html(a.title())), ("base", base.clone()), ("head", head.clone()), ("fonts", fonts.rules.clone()), ("code", code.clone()), ("config", config.json().replace("<", "\\u003c")), ("bundle", a.bundle())]
     let given: Vec<(str, str)> = []
     for w in words { given.push((w.0.clone(), w.1.clone())) }
     // What goes along with this app: Blood, and the licences of the icons and fonts it brought.
@@ -135,6 +160,11 @@ pub fn Project.build_web(p: Project, a: App) needs { Mac } fails { Stop } {
     let names: Vec<str> = ["./"]
     for f in files { if f != "index.html" { names.push(f.clone()) } }
     write("$out/sw.js", fill(read_text(p.web("sw.js"))?, [("hash", sha256(whole)[0..12].clone()), ("files", texts(names).json())]))?
+    // Every path is the app's: GitHub Pages shows 404.html for those it has no file for, Netlify reads _redirects.
+    if p.addressed(a)? {
+        write("$out/404.html", read("$out/index.html")?)?
+        write("$out/_redirects", "/*  ${a.web_base()}index.html  200\n")?
+    }
     // For Netlify and Cloudflare Pages. Other hosts work without it.
     write("$out/_headers", "/$code/*\n  Cache-Control: public, max-age=31536000, immutable\n")?
     // What a first visit loads: not the extra pages some modules bring.

@@ -115,7 +115,7 @@ fn Dev.make(mut s: Dev) -> bool needs { Mac, Wires } fails { Stop } {
     try {
         s.p.look()?
         s.a = s.p.app(s.a.name)?
-        let app = if s.d.kind == .Android { s.p.android(s.a, true)? } else {
+        let app = if s.d.kind == .Android { s.p.android(s.a, true, false)? } else {
             s.p.generate()?
             s.p.xcode(s.a, s.d, false, "${s.out}/xcode", s.settings)?
         }
@@ -123,10 +123,18 @@ fn Dev.make(mut s: Dev) -> bool needs { Mac, Wires } fails { Stop } {
         s.d.start(app, s.a.bundle(), s.wire.args())?
     } catch { Stop { words } => { say(red(words)); return false } }
     let runs = s.wire.open(s.d, 10_000)
+    // `vein do` comes in through the same door as new code. An Android app has no `do` yet.
+    if let_in(s.d) { s.p.drive_open(s.a, place(s.d), s.wire.port, s.wire.token)? } else { s.p.drive_close(s.a, place(s.d)) }
     if runs is .None && s.d.kind == .Phone { say(yellow("No direct connection to the phone. Changes take a second or two longer.")) }
     s.listen()
     true
 }
+
+/// Whether `vein do` reaches apps here yet.
+fn let_in(d: Device) -> bool { d.kind == .Simulator || d.kind == .Mac }
+
+/// What `vein do --on` calls where an app runs.
+fn place(d: Device) -> str { match d.kind { .Simulator => "sim", .Mac => "mac", .Phone => "phone", .Android => "android" } }
 
 /// Notices when the app goes away.
 fn Dev.listen(mut s: Dev) needs { Wires } { if s.wire.fd >= 0 { s.watch.add(s.wire.fd, APP) } }
@@ -180,7 +188,7 @@ pub fn Project.dev(p: Project, a: App, d: Device, register: bool) needs { Mac, W
             files = s.watch.wait(ms)
         }
         let key = s.watch.key()
-        if key == 'q' || key == 3 || key == 4 { return }
+        if key == 'q' || key == 3 || key == 4 { s.p.drive_close(s.a, place(s.d)); return }
         if s.watch.has(APP) { s.watch.drop(s.wire.fd); s.wire.close() }
         s.watch.ready = []
         if key == 'r' {

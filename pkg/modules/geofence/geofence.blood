@@ -5,9 +5,11 @@
 namespace geofence
 
 /// A circle on the ground. `radius` is in meters, and phones are not sure of less than about 100.
+@derive(native.Data)
 pub struct Fence { pub id: str, pub latitude: f64, pub longitude: f64, pub radius: f64 = 150.0 }
 
 /// How `follow` follows.
+@derive(native.Data)
 pub struct Follow {
     /// Says where the phone is whenever it has moved about this far.
     pub meters: f64 = 50.0
@@ -16,6 +18,7 @@ pub struct Follow {
     pub body: str = ""
 }
 
+@derive(native.Events)
 pub enum Event {
     /// Whether this phone can watch fences.
     Here(bool)
@@ -30,37 +33,39 @@ pub enum Event {
     Failed(native.Error)
 }
 
-pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "geofence.here", native.Args.new()) }
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Here`.
+    Here
+    /// Answered with `Allowed`.
+    Ask
+    @native.Calls(silent: true)
+    Add { fence: Fence }
+    @native.Calls(silent: true)
+    Remove { id: str }
+    /// Answered with `Fences`.
+    List
+    @native.Calls(silent: true)
+    Follow { how: Follow }
+    @native.Calls(silent: true)
+    Unfollow
+}
+
+/// Asks whether this phone can watch fences, answered with `Here`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
 /// Asks for the location, then for it at all times. Android opens its settings page for the second.
-pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "geofence.ask", native.Args.new()) }
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
 /// Watches a fence, also after the app is closed and the phone restarted. One with the same `id` is replaced. An iPhone
 /// watches 20 at most.
-pub fn add<Msg>(mut c: ui.Cmds<Msg>, f: Fence) -> u64 {
-    native.call(mut c, "geofence.add", native.Args.new().text(f.id).num(f.latitude).num(f.longitude).num(f.radius))
-}
-pub fn remove<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.call(mut c, "geofence.remove", native.Args.new().text(id)) }
-pub fn list<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "geofence.list", native.Args.new()) }
+pub fn add<Msg>(mut c: ui.Cmds<Msg>, f: Fence) -> u64 { native.send(mut c, Call.Add { fence: f.clone() }) }
+/// Stops watching the fence `id`.
+pub fn remove<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.send(mut c, Call.Remove { id: id.clone() }) }
+/// The fences being watched, answered with `Fences`.
+pub fn list<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.List) }
 /// Sends `Moved` as the phone moves, on screen or not, until `unfollow`. It takes a lot of battery. Start it while the
 /// app is on screen.
-pub fn follow<Msg>(mut c: ui.Cmds<Msg>, f: Follow) -> u64 {
-    native.call(mut c, "geofence.follow", native.Args.new().num(f.meters).text(f.title).text(f.body))
-}
-pub fn unfollow<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "geofence.unfollow", native.Args.new()) }
+pub fn follow<Msg>(mut c: ui.Cmds<Msg>, f: Follow) -> u64 { native.send(mut c, Call.Follow { how: f.clone() }) }
+/// Ends what `follow` began.
+pub fn unfollow<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Unfollow) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "geofence" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    .Some(match r.event {
-        "here" => .Here(r.flag())
-        "allowed" => .Allowed { while_open: r.flag(), always: r.flag() }
-        "crossed" => .Crossed { id: r.text(), inside: r.flag(), job: r.int().to_u64() }
-        "moved" => .Moved { place: location.Place { latitude: r.num(), longitude: r.num(), accuracy: r.num(), altitude: r.num(), speed: r.num(), course: r.num(), time: r.num() }, job: r.int().to_u64() }
-        "fences" => {
-            let all: Vec<Fence> = []
-            for _ in 0..r.count() { all.push(Fence { id: r.text(), latitude: r.num(), longitude: r.num(), radius: r.num() }) }
-            .Fences(all)
-        }
-        "trouble" => .Failed(native.Error { code: r.text(), words: r.text() })
-        _ => return .None
-    })
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

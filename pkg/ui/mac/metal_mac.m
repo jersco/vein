@@ -2,7 +2,7 @@
 // Zero external dependencies; renders 80-byte QuadInst, 64-byte ImageInst, 64-byte StrokeInst and
 // 32-byte GlyphInst as instanced draws, with a face table (system faces plus registered families
 // and font files), a table of uploaded RGBA8 images, a table of external texture slots an app
-// binds live textures to, and a frosted backdrop under each QUAD_FROST overlay quad.
+// binds live textures to.
 #if !__has_feature(objc_arc)
 #error "pkg/ui/mac requires -fobjc-arc"
 #endif
@@ -83,7 +83,7 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
 // so atlas_tex is never mutated from the CPU while earlier ring frames still sample it).
 #define GLYPH_STAGE_INIT_BYTES (256u << 10)
 #define GLYPH_STAGE_MAX_BYTES  (6u << 20)
-// Release idle staging buffers and frost blur targets after this many consecutive unused frames.
+// Release idle staging buffers after this many consecutive unused frames.
 #define IDLE_RELEASE_FRAMES    60u
 #define FONT_ID_CAP            512u
 #define FONT_CACHE_SIZE        256
@@ -100,14 +100,6 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
 #define FACE_ITALIC       8
 #define FACE_USER         16
 #define FACE_SLOTS        256
-// Overlay quads flagged QUAD_FROST that get a frosted backdrop in one frame; the rest draw unfrosted.
-#define MAX_FROSTED      32
-// A liquid quad's `kind` carries more above its lowest eight bits, see `glass_bits` in abi.blood.
-#define GLASS_SLOTS      64
-// Parts of the screen that glass is measured, copied and blurred in.
-#define MAX_AREAS        6
-#define QUAD_FROST       16u
-
 typedef struct {
     uint64_t key;
     uint16_t ax, ay, w, h;
@@ -199,13 +191,6 @@ enum {
 @interface UiMetalAsyncState : NSObject {
 @public
     _Atomic uint32_t fail_bits;
-    // How it looks behind the glass in each slot: 0 not known, else 1 for light or 2 for dark, and 4 times how bright it
-    // is, from 0 to 63. `glass_night` is the system's mode.
-    _Atomic uint8_t glass[GLASS_SLOTS];
-    _Atomic bool glass_night;
-    // The slot of what the clock is on, 0 for none.
-    _Atomic uint8_t glass_clock;
-    void (^glass_changed)(void);
     // For measuring: how long the GPU took, and when a picture got on the screen, both in seconds.
     void (^gpu_took)(double);
     void (^got_shown)(double);
@@ -293,12 +278,6 @@ static inline uint32_t ui_max32(uint32_t a, uint32_t b) {
     return a > b ? a : b;
 }
 
-// What a piece of glass wants besides being drawn: to be measured into `slot`, and to melt together with its `group`.
-typedef struct { uint8_t slot, gap; uint16_t group; } GlassNote;
-
-// Glass drawn as one body. `melt` is how far apart two pieces still pull on each other. Matches MeldUniforms in the shader.
-typedef struct { uint32_t n; float melt; uint32_t quads[MAX_FROSTED]; } MeldUniforms;
-
 typedef struct {
     bool            valid;
     uint32_t        ri;
@@ -322,25 +301,17 @@ typedef struct {
     uint32_t        base_g_count;
     uint32_t        ov_g_start;
     uint32_t        ov_g_count;
-    uint32_t        frost_n;
-    FrostUniforms   frost[MAX_FROSTED];
-    uint32_t        frost_quad[MAX_FROSTED];
-    GlassNote       glass[MAX_FROSTED];
     FrameUniforms   uniforms;
 } UiLastFrame;
 
 typedef enum {
-    PIPE_QUAD, PIPE_TRI, PIPE_GLYPH, PIPE_ICON, PIPE_STROKE, PIPE_IMAGE, PIPE_FROST, PIPE_COUNT
+    PIPE_QUAD, PIPE_TRI, PIPE_GLYPH, PIPE_ICON, PIPE_STROKE, PIPE_IMAGE, PIPE_COUNT
 } UiPipeline;
-
-// What prepares the picture behind glass.
-typedef enum { GLASS_SHRINK, GLASS_BLUR, GLASS_PROBE, GLASS_KERNELS } GlassKernel;
 
 // One retained snapshot per encode: a frame never mixes a reloaded shader with an old one.
 typedef struct UiMetalPipelines {
     id<MTLLibrary> library;
     id<MTLRenderPipelineState> state[PIPE_COUNT];
-    id<MTLComputePipelineState> glass[GLASS_KERNELS];
 } UiMetalPipelines;
 
 typedef struct {
@@ -430,17 +401,6 @@ struct UiMetal {
     id<MTLCommandQueue>        queue;
     UiMetalPipelines           pipelines;
     UiMaterialPipelines        materials;
-    // Frosted backdrops use a separable blur ping-pong at half-point resolution.
-    id<MTLTexture>             blur_tex_a;
-    id<MTLTexture>             blur_tex_b;
-    id<MTLTexture>             blur_light; // the first, light blur, kept
-    id<MTLTexture>             behind_tex; // a copy of the target at full size
-    id<MTLTexture>             soft_tex;   // the same at half and a quarter of the size
-    id<MTLTexture>             soft_level[2]; // each on its own
-    uint32_t                   blur_w;
-    uint32_t                   blur_h;
-    uint32_t                   blur_idle_frames;
-    id<MTLBuffer>              glass_light[RING_COUNT]; // how bright it is behind each frosted quad of a frame
     CAMetalLayer              *layer;
     // Optional transparent overlay CAMetalLayer drawn above hosted sibling NSViews when live.
     CAMetalLayer              *overlay_layer;
@@ -4388,41 +4348,6 @@ static bool ensure_offscreen_texture(UiMetal *m) {
     return m->offscreen_tex != nil;
 }
 
-// The blur ping-pong targets at half-point resolution (a quarter of a Retina display's pixels).
-static bool ensure_blur_textures(UiMetal *m) {
-    uint32_t w = m->width_pt > 1 ? (m->width_pt / 2u) : 1u;
-    uint32_t h = m->height_pt > 1 ? (m->height_pt / 2u) : 1u;
-    m->blur_idle_frames = 0u;
-    if (m->blur_tex_a && m->blur_tex_b && m->blur_light && m->blur_w == w && m->blur_h == h) return true;
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w height:h mipmapped:NO];
-    td.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModePrivate;
-    m->blur_tex_a = [m->device newTextureWithDescriptor:td];
-    m->blur_tex_b = [m->device newTextureWithDescriptor:td];
-    m->blur_light = [m->device newTextureWithDescriptor:td];
-    m->blur_w = w;
-    m->blur_h = h;
-    return m->blur_tex_a && m->blur_tex_b && m->blur_light;
-}
-
-static bool ensure_behind_texture(UiMetal *m, id<MTLTexture> target) {
-    if (m->soft_tex && m->behind_tex.width == target.width && m->behind_tex.height == target.height && m->behind_tex.pixelFormat == target.pixelFormat) return true;
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat width:target.width height:target.height mipmapped:NO];
-    td.usage = MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModePrivate;
-    m->behind_tex = [m->device newTextureWithDescriptor:td];
-    td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:MAX(target.width / 2u, 2u) height:MAX(target.height / 2u, 2u) mipmapped:YES];
-    td.mipmapLevelCount = 2u;
-    td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    td.storageMode = MTLStorageModePrivate;
-    m->soft_tex = [m->device newTextureWithDescriptor:td];
-    for (NSUInteger k = 0; k < 2; k++) {
-        m->soft_level[k] = [m->soft_tex newTextureViewWithPixelFormat:td.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(k, 1) slices:NSMakeRange(0, 1)];
-    }
-    if (!m->behind_tex || !m->soft_level[0] || !m->soft_level[1]) m->soft_tex = nil;
-    return m->soft_tex != nil;
-}
-
 static void copy_shader_diag(const char *raw, char *dst, size_t cap) {
     if (!dst || cap == 0) return;
     if (!raw || !raw[0]) {
@@ -4484,7 +4409,6 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
         [PIPE_ICON]   = { @"glyph_vs", @"icon_fs" },
         [PIPE_STROKE] = { @"stroke_vs", @"stroke_fs" },
         [PIPE_IMAGE]  = { @"image_vs", @"image_fs" },
-        [PIPE_FROST]  = { @"vs_frosted", @"fs_frosted" },
     };
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = [p->library newFunctionWithName:names[pass][0]];
@@ -4497,12 +4421,11 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
     MTLRenderPipelineColorAttachmentDescriptor *color = pd.colorAttachments[0];
     color.pixelFormat = MTLPixelFormatBGRA8Unorm;
     {
-        // Premultiplied source-over except for the dual-source mask of vibrancy
-        // quads (punch a hole) and the alpha of a frosted composite.
+        // Premultiplied source-over except for the dual-source mask of the quads that punch a hole.
         MTLBlendFactor dst = pass == PIPE_QUAD ? MTLBlendFactorOneMinusSource1Alpha : MTLBlendFactorOneMinusSourceAlpha;
         color.blendingEnabled = YES;
         color.sourceRGBBlendFactor = MTLBlendFactorOne;
-        color.sourceAlphaBlendFactor = pass == PIPE_FROST ? MTLBlendFactorSource1Alpha : MTLBlendFactorOne;
+        color.sourceAlphaBlendFactor = MTLBlendFactorOne;
         color.destinationRGBBlendFactor = dst;
         color.destinationAlphaBlendFactor = dst;
     }
@@ -4510,17 +4433,6 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
     p->state[pass] = [p->library.device newRenderPipelineStateWithDescriptor:pd error:&err];
     if (!p->state[pass]) copy_shader_diag(err.localizedDescription.UTF8String, diag, cap);
     return p->state[pass] != nil;
-}
-
-static bool build_glass(UiMetalPipelines *p, char *diag, size_t cap) {
-    static NSString *const names[GLASS_KERNELS] = { [GLASS_SHRINK] = @"glass_shrink", [GLASS_BLUR] = @"glass_blur", [GLASS_PROBE] = @"glass_probe" };
-    for (GlassKernel i = 0; i < GLASS_KERNELS; i++) {
-        NSError *err = nil;
-        id<MTLFunction> fn = [p->library newFunctionWithName:names[i]];
-        p->glass[i] = fn ? [p->library.device newComputePipelineStateWithFunction:fn error:&err] : nil;
-        if (!p->glass[i]) { copy_shader_diag(err.localizedDescription.UTF8String, diag, cap); return false; }
-    }
-    return true;
 }
 
 // No file or driver-cache prerequisite. A source edit made before regeneration, or
@@ -4547,7 +4459,7 @@ static bool open_ui_pipelines(UiMetal *m, char *diag, size_t cap) {
     return p->library && build_pipeline(p, PIPE_QUAD, diag, cap);
 }
 
-// Reload validates all eight stages, including effects the current window hasn't used.
+// Reload validates every stage, including effects the current window hasn't used.
 static bool build_ui_pipelines(id<MTLDevice> dev, const char *src, size_t len,
                                UiMetalPipelines *out, char *diag, size_t cap) {
     out->library = source_library(dev, src, len, diag, cap);
@@ -4555,17 +4467,16 @@ static bool build_ui_pipelines(id<MTLDevice> dev, const char *src, size_t len,
     for (UiPipeline i = 0; i < PIPE_COUNT; i++) {
         if (!build_pipeline(out, i, diag, cap)) return false;
     }
-    return build_glass(out, diag, cap);
+    return true;
 }
 
-static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, bool frost, UiMetalPipelines *out) {
+static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, UiMetalPipelines *out) {
     const bool needed[PIPE_COUNT] = {
         [PIPE_TRI] = f->base_t_count || f->ov_t_count,
         [PIPE_GLYPH] = f->base_g_count || f->ov_g_count,
         [PIPE_ICON] = f->base_ic_count || f->ov_ic_count,
         [PIPE_STROKE] = f->base_s_count || f->ov_s_count,
         [PIPE_IMAGE] = f->base_i_count || f->ov_i_count,
-        [PIPE_FROST] = frost,
     };
     pthread_mutex_lock(&m->pso_mu);
     *out = m->pipelines;
@@ -4577,14 +4488,6 @@ static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, bool frost, UiMeta
         if (!needed[i] || out->state[i]) continue;
         char diag[512];
         if (!build_pipeline(out, i, diag, sizeof(diag))) {
-            fprintf(stderr, "ui metal PSO error: %s\n", diag);
-            return false;
-        }
-        added = true;
-    }
-    if (frost && !out->glass[GLASS_KERNELS - 1]) {
-        char diag[512];
-        if (!build_glass(out, diag, sizeof(diag))) {
             fprintf(stderr, "ui metal PSO error: %s\n", diag);
             return false;
         }
@@ -4907,29 +4810,6 @@ uint64_t ui_metal_shader_reload_status(UiMetal *m, uint8_t *msg_out, uint64_t ms
     return (uint64_t)gen | (st << 32) | (ms << 36) | ((uint64_t)n << 52);
 }
 
-// A part of the screen, in points.
-typedef struct { float x0, y0, x1, y1; } GlassArea;
-
-// The pixels of `a` in a texture `w` by `h` that shows `m`'s whole screen.
-static MTLScissorRect area_px(const UiMetal *m, GlassArea a, NSUInteger w, NSUInteger h) {
-    float kx = (float)w / (float)MAX(m->width_pt, 1u), ky = (float)h / (float)MAX(m->height_pt, 1u);
-    NSUInteger x0 = MIN((NSUInteger)fmaxf(floorf(a.x0 * kx), 0.0f), w - 1u), y0 = MIN((NSUInteger)fmaxf(floorf(a.y0 * ky), 0.0f), h - 1u);
-    NSUInteger x1 = MIN((NSUInteger)fmaxf(ceilf(a.x1 * kx), 1.0f), w), y1 = MIN((NSUInteger)fmaxf(ceilf(a.y1 * ky), 1.0f), h);
-    return (MTLScissorRect){ x0, y0, MAX(x1, x0 + 1u) - x0, MAX(y1, y0 + 1u) - y0 };
-}
-
-// Writes `dst` from `src` in each area: shrunk, or blurred in one direction. The taps are a step apart, in uv units.
-static void encode_glass_step(const UiMetal *m, id<MTLComputeCommandEncoder> ce, id<MTLTexture> src, id<MTLTexture> dst, float step_x, float step_y, const GlassArea *areas, uint32_t n) {
-    [ce setTexture:src atIndex:0];
-    [ce setTexture:dst atIndex:1];
-    for (uint32_t i = 0; i < n; i++) {
-        MTLScissorRect r = area_px(m, areas[i], dst.width, dst.height);
-        struct { uint32_t x, y; float step[2]; } at = { (uint32_t)r.x, (uint32_t)r.y, { step_x, step_y } };
-        [ce setBytes:&at length:sizeof(at) atIndex:0];
-        [ce dispatchThreadgroups:MTLSizeMake((r.width + 7u) / 8u, (r.height + 7u) / 8u, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    }
-}
-
 // On an Apple Silicon Mac with one built-in GPU, enumeration avoids the cost
 // of default device selection. Keep the OS choice on multi-GPU machines,
 // for headless/external devices, and on platforms without MTLCopyAllDevices.
@@ -5008,8 +4888,7 @@ UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32
         m->layer = (__bridge CAMetalLayer *)ca_metal_layer_or_null;
         m->layer.device = m->device;
         m->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        // Framebuffer-only until a frame first frosts: the blur reads the drawable, and a drawable
-        // still framebuffer-only skips its frost (ui_metal_render) rather than fault.
+        // Framebuffer-only until a post-pass hook wants to read the drawable.
         m->layer.framebufferOnly = YES;
         m->layer.opaque = NO;
         // Tag it sRGB, as all colors are, so that WindowServer performs the exact sRGB -> display gamut transform.
@@ -5046,14 +4925,6 @@ void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float sc
     atomic_store(&m->offscreen_fresh, false);
     m->last_frame.valid = false;
     m->offscreen_tex = nil;
-    m->blur_tex_a = nil;
-    m->blur_tex_b = nil;
-    m->blur_light = nil;
-    m->behind_tex = nil;
-    m->soft_tex = m->soft_level[0] = m->soft_level[1] = nil;
-    m->blur_w = 0u;
-    m->blur_h = 0u;
-    m->blur_idle_frames = 0u;
     if (!m->headless) {
         if (m->layer) {
             m->layer.contentsScale = m->scale;
@@ -5192,7 +5063,7 @@ static void draw_glyphs_range(
     draw_glyphs(m, enc, ri, start, count);
 }
 
-// One layer's instances, drawn in ascending bands. Glass stops between two bands to look at what is there.
+// One layer's instances, drawn in ascending bands.
 typedef struct {
     uint32_t qi, qe, ti, te, ii, ie, si, se, ic_start, ic_count, g_start, g_count, max_band;
     const uint32_t *band_mask;
@@ -5200,11 +5071,10 @@ typedef struct {
 } LayerCursor;
 
 #if BLOOD_BENCH
-// `vein measure` leaves out one part of a picture at a time to see what it costs, and counts what is in one.
-// 1: the blur behind glass and the passes it needs, 2: glass, 4: soft shadows, 8: shapes, 16: words and icons, 32: only the blur.
+// `vein measure` leaves out one part of a picture at a time to see what it costs, and counts the pictures.
+// 4: soft shadows, 8: shapes, 16: words and icons, 64: draws hidden things too.
 uint32_t ui_bench_leave = 0;
 uint32_t ui_bench_tell = 0;           // tells once what is in a picture
-uint32_t ui_bench_count[4] = { 0 };   // pictures, passes ended for glass, pieces of glass, percent of the screen blurred
 #define LEFT_OUT(bit) (ui_bench_leave & (bit))
 #else
 #define LEFT_OUT(bit) false
@@ -5272,165 +5142,18 @@ static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture
     [enc setFragmentBytes:px length:sizeof(px) atIndex:4];
 }
 
-#define GLASS_REACH 52.0f
-
-// The parts of the screen around `count` glass quads. The widest blur reaches about 48 points. Parts that overlap
-// become one, so that a bar at the top and one at the bottom don't cost the whole screen between them.
-static uint32_t glass_areas(const UiMetal *m, const FrostUniforms *f, const bool *unseen, uint32_t count, GlassArea out[MAX_AREAS]) {
-    const float reach = GLASS_REACH, w = (float)m->width_pt, h = (float)m->height_pt;
-    uint32_t n = 0u;
-    for (uint32_t i = 0; i < count; i++) {
-        if (unseen[i]) continue;
-        GlassArea a = { f[i].rect[0] - reach, f[i].rect[1] - reach, f[i].rect[0] + f[i].rect[2] + reach, f[i].rect[1] + f[i].rect[3] + reach };
-        a = (GlassArea){ fmaxf(a.x0, 0.0f), fmaxf(a.y0, 0.0f), fminf(a.x1, w), fminf(a.y1, h) };
-        if (!(a.x1 > a.x0) || !(a.y1 > a.y0)) continue;
-        for (uint32_t k = 0; k < n;) {
-            GlassArea b = out[k];
-            bool apart = b.x0 >= a.x1 || a.x0 >= b.x1 || b.y0 >= a.y1 || a.y0 >= b.y1;
-            if (apart && !(k == 0u && n == MAX_AREAS)) { k++; continue; }
-            a = (GlassArea){ fminf(a.x0, b.x0), fminf(a.y0, b.y0), fmaxf(a.x1, b.x1), fmaxf(a.y1, b.y1) };
-            // It is larger now, and may touch one that it did not before.
-            out[k] = out[--n];
-            k = 0u;
-        }
-        out[n++] = a;
-    }
-    return n;
-}
-
-// How far apart the taps of the wide blur are, in its pixels of two points: enough for the softest of `count` pieces of
-// glass from `first` on. `wide_blur` is the blur that makes, in points.
-static float wide_step(const UiLastFrame *f, uint32_t first, uint32_t count) {
-    float most = 14.5f;
-    for (uint32_t k = 0; k < count; k++) most = fmaxf(most, f->frost[first + k].pad[1]);
-    return fminf(sqrtf(most * most * 0.25f - 6.4f) / 1.69f, 8.0f);
-}
-static float wide_blur(float step) { return 2.0f * sqrtf(6.4f + step * step * 2.856f); }
-
-// Averages the wide blur behind each of `n` quads from `first` on. The frame's completion handler reads the result.
-static void encode_probe(UiMetal *m, id<MTLComputeCommandEncoder> ce, id<MTLComputePipelineState> probe, const UiLastFrame *f, const bool *unseen, uint32_t first, uint32_t n) {
-    bool any = false;
-    float rects[MAX_FROSTED][4];
-    float w = (float)MAX(m->width_pt, 1u), h = (float)MAX(m->height_pt, 1u);
-    for (uint32_t k = 0; k < n; k++) {
-        const FrostUniforms *g = &f->frost[first + k];
-        any |= f->glass[first + k].slot != 0u;
-        rects[k][0] = g->rect[0] / w; rects[k][1] = g->rect[1] / h; rects[k][2] = unseen[first + k] ? 0.0f : g->rect[2] / w; rects[k][3] = g->rect[3] / h;
-    }
-    if (!any || !m->glass_light[f->ri]) return;
-    [ce setComputePipelineState:probe];
-    [ce setTexture:m->blur_tex_b atIndex:0];
-    [ce setBytes:rects length:n * sizeof(rects[0]) atIndex:0];
-    [ce setBuffer:m->glass_light[f->ri] offset:first * sizeof(float) atIndex:1];
-    [ce dispatchThreadgroups:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-}
-
-// What a frame can save. A page or sheet that covers the screen's whole width and is opaque hides what was drawn before it
-// from `hides_y` down, so only the strip above is drawn. And a piece of glass blurs in one go with one before it when
-// nothing drawn between the two is near it: every blur ends the pass, which is most of what glass costs on a phone.
 typedef struct {
     uint32_t hides_key; float hides_y;      // 0: nothing hides anything
-    bool unseen[MAX_FROSTED];
-    uint32_t shares[MAX_FROSTED];           // at the first piece of a band: how many pieces from here on are blurred now, 0 when they were already
 } FramePlan;
 #define DRAW_KEY(layer, band) (((layer) << 16) | (band))
 #define ALL_BANDS (UI_MAX_DRAW_BAND + 1u)
 
 static inline uint32_t quad_key(const UiLastFrame *f, const QuadInst *quads, uint32_t i) { return DRAW_KEY(i >= f->ov_q_start ? 1u : 0u, ui_draw_band(quads[i].flags)); }
-static inline bool apart(GlassArea a, GlassArea b) { return b.x0 >= a.x1 || a.x0 >= b.x1 || b.y0 >= a.y1 || a.y0 >= b.y1; }
-static inline GlassArea grown(const FrostUniforms *g, float by) { return (GlassArea){ g->rect[0] - by, g->rect[1] - by, g->rect[0] + g->rect[2] + by, g->rect[1] + g->rect[3] + by }; }
-static inline GlassArea cut(GlassArea a, blood_f32x4 clip) {
-    if (clip[2] == 0.0f && clip[3] == 0.0f) return a;
-    return (GlassArea){ fmaxf(a.x0, clip[0]), fmaxf(a.y0, clip[1]), fminf(a.x1, clip[0] + clip[2]), fminf(a.y1, clip[1] + clip[3]) };
-}
-
-// Whether something that lies at `it` changes what the glass that looks at `near` sees. What lies on glass of the same
-// blur doesn't count: glass doesn't show the glass beside it.
-static bool touches(GlassArea it, GlassArea near, const UiLastFrame *f, const FramePlan *plan, uint32_t first, uint32_t end) {
-    if (!(it.x1 > it.x0) || !(it.y1 > it.y0) || apart(it, near)) return false;
-    for (uint32_t k = first; k < end; k++) {
-        GlassArea g = grown(&f->frost[k], 2.0f);
-        if (!plan->unseen[k] && it.x0 >= g.x0 && it.y0 >= g.y0 && it.x1 <= g.x1 && it.y1 <= g.y1) return false;
-    }
-    return true;
-}
-
-// Whether anything drawn from the band of piece `first` on, up to that of piece `at`, is near the pieces `at`..`at + n`.
-static bool drawn_between(const UiMetal *m, const UiLastFrame *f, const FramePlan *plan, uint32_t first, uint32_t at, uint32_t n) {
-    const InstanceSlot *slot = &m->slots[f->ri];
-    const QuadInst *quads = slot->quads.items;
-    const ClipRect *clips = slot->clips.items;
-    uint32_t from = quad_key(f, quads, f->frost_quad[first]), to = quad_key(f, quads, f->frost_quad[at]);
-    float inv = 1.0f / fmaxf(m->scale, 0.01f);
-    for (uint32_t p = at; p < at + n; p++) {
-        if (plan->unseen[p]) continue;
-        GlassArea near = grown(&f->frost[p], GLASS_REACH);
-        for (uint32_t k = first; k < at; k++) if (!plan->unseen[k] && !apart(grown(&f->frost[k], 2.0f), grown(&f->frost[p], 0.0f))) return true;
-        for (uint32_t i = 0; i < f->ov_q_start + f->ov_q_count; i++) {
-            uint32_t key = quad_key(f, quads, i);
-            if (key < from || key >= to) continue;
-            const QuadInst *q = &quads[i];
-            // Glass itself is among the pieces.
-            if (q->kind == 6u) continue;
-            float soft = q->kind == 0u && (float)q->shadow[3] > 0.001f ? (float)q->shadow[0] * 1.2f + fabsf((float)q->shadow[1]) : 0.0f;
-            GlassArea it = { q->rect[0] - soft, q->rect[1] - soft, q->rect[0] + q->rect[2] + soft, q->rect[1] + q->rect[3] + soft };
-            uint32_t c = q->flags >> 16;
-            it = cut(it, (q->flags & 32u) == 0u ? q->clip : clips[c].rect);
-            if (touches(it, near, f, plan, first, at)) return true;
-        }
-        for (uint32_t layer = from >> 16; layer <= to >> 16; layer++) {
-            const UiLayerBands *bands = layer ? &slot->ov_bands : &slot->base_bands;
-            // A layer of one band keeps no ranges.
-            UiLayerBands whole = { 0 };
-            if ((layer ? f->ov_max_band : f->base_max_band) == 0u) {
-                whole.icons.start[0] = layer ? f->ov_ic_start : 0u; whole.icons.count[0] = layer ? f->ov_ic_count : f->base_ic_count;
-                whole.glyphs.start[0] = layer ? f->ov_g_start : 0u; whole.glyphs.count[0] = layer ? f->ov_g_count : f->base_g_count;
-                bands = &whole;
-            }
-            uint32_t b0 = layer == from >> 16 ? from & 0xFFFFu : 0u, b1 = layer == to >> 16 ? to & 0xFFFFu : ALL_BANDS;
-            for (uint32_t b = b0; b < b1; b++) for (int icons = 0; icons < 2; icons++) {
-                const UiBandRanges *range = icons ? &bands->icons : &bands->glyphs;
-                const GlyphInst *g = (const GlyphInst *)(icons ? slot->icons.items : slot->glyphs.items) + range->start[b];
-                for (uint32_t i = range->count[b]; i > 0u; i--, g++) {
-                    float w = fabsf((float)g->size[0]), h = fabsf((float)g->size[1]);
-                    if (touches((GlassArea){ g->pos[0] * inv, g->pos[1] * inv, (g->pos[0] + w) * inv, (g->pos[1] + h) * inv }, near, f, plan, first, at)) return true;
-                }
-            }
-        }
-        const ImageInst *images = slot->images.items;
-        for (uint32_t i = 0; i < f->base_i_count + f->ov_i_count; i++) {
-            uint32_t key = DRAW_KEY(i >= f->base_i_count ? 1u : 0u, ui_draw_band(images[i].flags));
-            blood_f32x4 q = images[i].rect;
-            if (key >= from && key < to && touches((GlassArea){ q[0], q[1], q[0] + q[2], q[1] + q[3] }, near, f, plan, first, at)) return true;
-        }
-        const TriInst *tris = slot->tris.items;
-        for (uint32_t i = 0; i < f->base_t_count + f->ov_t_count; i++) {
-            uint32_t key = DRAW_KEY(i >= f->base_t_count ? 1u : 0u, ui_tri_band(&tris[i]));
-            const TriInst *t = &tris[i];
-            if (key >= from && key < to && touches((GlassArea){ fminf(t->a[0], fminf(t->b[0], t->c[0])), fminf(t->a[1], fminf(t->b[1], t->c[1])),
-                fmaxf(t->a[0], fmaxf(t->b[0], t->c[0])), fmaxf(t->a[1], fmaxf(t->b[1], t->c[1])) }, near, f, plan, first, at)) return true;
-        }
-        const StrokeInst *strokes = slot->strokes.items;
-        for (uint32_t i = 0; i < f->ov_s_start + f->ov_s_count; i++) {
-            uint32_t key = DRAW_KEY(i >= f->ov_s_start ? 1u : 0u, ui_stroke_band(&strokes[i]));
-            if (key < from || key >= to) continue;
-            const StrokeInst *l = &strokes[i];
-            float half = l->end_w[2] + 1.0f;
-            GlassArea it;
-            if (l->meta[3] == 2u) { half += l->end_w[0]; it = (GlassArea){ l->ctrl[0] - half, l->ctrl[1] - half, l->ctrl[0] + half, l->ctrl[1] + half }; }
-            else it = (GlassArea){ fminf(l->ctrl[0], fminf(l->ctrl[2], l->end_w[0])) - half, fminf(l->ctrl[1], fminf(l->ctrl[3], l->end_w[1])) - half,
-                fmaxf(l->ctrl[0], fmaxf(l->ctrl[2], l->end_w[0])) + half, fmaxf(l->ctrl[1], fmaxf(l->ctrl[3], l->end_w[1])) + half };
-            if (touches(it, near, f, plan, first, at)) return true;
-        }
-    }
-    return false;
-}
-
-static void plan_frame(const UiMetal *m, const UiLastFrame *f, bool frost, bool hides, FramePlan *plan) {
+static void plan_frame(const UiMetal *m, const UiLastFrame *f, bool hides, FramePlan *plan) {
     memset(plan, 0, sizeof(*plan));
     const QuadInst *quads = m->slots[f->ri].quads.items;
     float w = (float)m->width_pt, h = (float)m->height_pt;
-    if (!quads || LEFT_OUT(64u)) { hides = false; frost = false; }
+    if (!quads || LEFT_OUT(64u)) hides = false;
     for (uint32_t i = 0; hides && i < f->ov_q_start + f->ov_q_count; i++) {
         const QuadInst *q = &quads[i];
         if (q->kind != 0u || (float)q->fill[3] < 0.9999f || q->rect[0] > 0.0f || q->rect[0] + q->rect[2] < w || (q->flags & 32u) != 0u) continue;
@@ -5442,99 +5165,18 @@ static void plan_frame(const UiMetal *m, const UiLastFrame *f, bool frost, bool 
         if (cut_off || y1 < h || y0 > h * 0.9f || key == 0u) continue;
         if (!plan->hides_key || y0 <= plan->hides_y) { plan->hides_key = key; plan->hides_y = fmaxf(y0, 0.0f); }
     }
-    for (uint32_t i = 0; i < f->frost_n; i++) {
-        plan->unseen[i] = plan->hides_key && quad_key(f, quads, f->frost_quad[i]) < plan->hides_key &&
-            (plan->hides_y <= 0.0f || f->frost[i].rect[1] - f->frost[i].pad[0] > plan->hides_y + 8.0f);
-    }
-    if (!frost) for (uint32_t i = 0; i < f->frost_n; i++) plan->unseen[i] = false;
-    uint32_t blur = 0u, prior = UINT32_MAX;
-    for (uint32_t i = 0; i < f->frost_n;) {
-        uint32_t key = quad_key(f, quads, f->frost_quad[i]), n = 1u;
-        while (i + n < f->frost_n && quad_key(f, quads, f->frost_quad[i + n]) == key) n++;
-        bool any = false;
-        for (uint32_t k = i; k < i + n; k++) any |= !plan->unseen[k];
-        if (any) {
-            if (frost && prior != UINT32_MAX && !drawn_between(m, f, plan, blur, i, n)) plan->shares[blur] = i + n - blur;
-            else { blur = i; plan->shares[i] = n; }
-            prior = i;
-        }
-        i += n;
-    }
 }
 
-// Copies what has been drawn around `count` glass quads from `first` on and blurs it, lightly into blur_light and
-// widely into blur_tex_b. All in one pass: starting one costs more than the few pixels in it.
-static bool encode_behind(UiMetal *m, id<MTLCommandBuffer> cb, const UiMetalPipelines *psos, id<MTLTexture> target, const UiLastFrame *f, const FramePlan *plan, uint32_t first, uint32_t count) {
-    if (!ensure_blur_textures(m) || !ensure_behind_texture(m, target)) return false;
-    GlassArea areas[MAX_AREAS];
-    uint32_t n = glass_areas(m, &f->frost[first], &plan->unseen[first], count, areas);
-    if (!n) return false;
-    id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-    if (!be) return false;
-    for (uint32_t i = 0; i < n; i++) {
-        MTLScissorRect r = area_px(m, areas[i], target.width, target.height);
-        [be copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(r.x, r.y, 0) sourceSize:MTLSizeMake(r.width, r.height, 1)
-                  toTexture:m->behind_tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(r.x, r.y, 0)];
-    }
-    [be endEncoding];
-    id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
-    if (!ce) return false;
-    float sx = 1.0f / (float)m->blur_w, sy = 1.0f / (float)m->blur_h;
-    [ce setComputePipelineState:psos->glass[GLASS_SHRINK]];
-    encode_glass_step(m, ce, m->behind_tex, m->soft_level[0], 0.0f, 0.0f, areas, n);
-    encode_glass_step(m, ce, m->soft_level[0], m->soft_level[1], 0.0f, 0.0f, areas, n);
-    encode_glass_step(m, ce, m->soft_level[1], m->blur_tex_b, 0.25f * sx, 0.25f * sy, areas, n);
-    [ce setComputePipelineState:psos->glass[GLASS_BLUR]];
-    encode_glass_step(m, ce, m->blur_tex_b, m->blur_tex_a, 1.5f * sx, 0.0f, areas, n);
-    encode_glass_step(m, ce, m->blur_tex_a, m->blur_light, 0.0f, 1.5f * sy, areas, n);
-    float wide = wide_step(f, first, count);
-    encode_glass_step(m, ce, m->blur_light, m->blur_tex_a, wide * sx, 0.0f, areas, n);
-    encode_glass_step(m, ce, m->blur_tex_a, m->blur_tex_b, 0.0f, wide * sy, areas, n);
-    encode_probe(m, ce, psos->glass[GLASS_PROBE], f, plan->unseen, first, count);
-    [ce endEncoding];
-    return true;
-}
-
-// Turns what a frame measured into light or dark. Between the two is a gap, so glass doesn't flicker at the edge of
-// something, and the system's own mode wins unless what is behind the glass clearly says otherwise.
-static bool settle_glass(UiMetalAsyncState *s, const float *light, const GlassNote *notes, const float *areas, uint32_t n) {
-    float sum[GLASS_SLOTS] = { 0 }, area[GLASS_SLOTS] = { 0 };
-    for (uint32_t i = 0; i < n; i++) {
-        if (!notes[i].slot || !(light[i] >= 0.0f)) continue;
-        sum[notes[i].slot] += light[i] * areas[i];
-        area[notes[i].slot] += areas[i];
-    }
-    bool night = atomic_load(&s->glass_night), changed = false;
-    for (uint32_t k = 1; k < GLASS_SLOTS; k++) {
-        if (!(area[k] > 0.0f)) continue;
-        float l = sum[k] / area[k];
-        uint8_t was = atomic_load(&s->glass[k]);
-        bool dark = was ? (was & 3u) == 2u : night;
-        float to_dark = night ? 0.60f : 0.36f, to_light = night ? 0.72f : 0.48f;
-        dark = dark ? l < to_light : l < to_dark;
-        // A step or less is only noise.
-        float bright = fminf(fmaxf(l, 0.0f), 1.0f) * 63.0f, told = (float)(was >> 2);
-        uint8_t level = was && fabsf(bright - told) < 0.8f ? was >> 2 : (uint8_t)lrintf(bright);
-        uint8_t now = (uint8_t)(level << 2) | (dark ? 2u : 1u);
-        if (now != was) { atomic_store(&s->glass[k], now); changed = true; }
-    }
-    return changed;
-}
-
-void ui_metal_watch_glass(UiMetal *m, void (^changed)(void)) { if (m) m->async_state->glass_changed = [changed copy]; }
 void ui_metal_watch_frames(UiMetal *m, void (^took)(double), void (^shown)(double)) {
     if (!m) return;
     m->async_state->gpu_took = [took copy];
     m->async_state->got_shown = [shown copy];
 }
-void ui_metal_glass_night(UiMetal *m, bool night) { if (m) atomic_store(&m->async_state->glass_night, night); }
-uint8_t ui_metal_glass_clock(UiMetal *m) { return m ? ui_metal_glass(m, atomic_load(&m->async_state->glass_clock)) & 3u : 0u; }
-uint8_t ui_metal_glass(UiMetal *m, uint32_t slot) { return m && slot < GLASS_SLOTS ? atomic_load(&m->async_state->glass[slot]) : 0u; }
 
-// What is drawn before the page or sheet that hides it shows only above it, and as far below its edge as glass looks.
+// What is drawn before the page or sheet that hides it shows only above it.
 static void show_part(id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, const UiMetal *m, const FramePlan *plan, uint32_t key) {
     NSUInteger rows = target.height;
-    if (plan->hides_key && key < plan->hides_key) rows = MIN(rows, (NSUInteger)ceilf((plan->hides_y + GLASS_REACH + 8.0f) * (float)rows / (float)MAX(m->height_pt, 1u)));
+    if (plan->hides_key && key < plan->hides_key) rows = MIN(rows, (NSUInteger)ceilf((plan->hides_y + 1.0f) * (float)rows / (float)MAX(m->height_pt, 1u)));
     [enc setScissorRect:(MTLScissorRect){ 0, 0, target.width, MAX(rows, 1u) }];
 }
 
@@ -5553,99 +5195,12 @@ static void draw_shown(UiMetal *m, id<MTLRenderCommandEncoder> enc, id<MTLTextur
     draw_bands(m, enc, ri, u, psos, mats, c, from, to);
 }
 
-// Draws one layer. Before each band that holds glass, the pass ends, what is on screen so far is blurred,
-// and a new pass lays the glass over it. So glass sees everything painted before it, other glass included.
-static id<MTLRenderCommandEncoder> draw_layer(
-    UiMetal *m, id<MTLCommandBuffer> cb, id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, const UiLastFrame *f,
-    const FrameUniforms *u, const UiMetalPipelines *psos, const UiMaterialPipelines *mats, LayerCursor c, bool frost, const FramePlan *plan, uint32_t layer
+static void draw_layer(
+    UiMetal *m, id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, const UiLastFrame *f,
+    const FrameUniforms *u, const UiMetalPipelines *psos, const UiMaterialPipelines *mats, LayerCursor c, const FramePlan *plan, uint32_t layer
 ) {
-    uint32_t ri = f->ri, from = 0u;
-    // The first piece of the blur that is on hand, and how many it was made for.
-    uint32_t blur = 0u, shared = 0u;
-    if (plan->hides_key >> 16 > layer && plan->hides_y <= 0.0f) return enc;
-    const QuadInst *quads = m->slots[ri].quads.items;
-    bool blurred = m->soft_tex != nil;
-    uint32_t i = 0u;
-    while (frost && i < f->frost_n && f->frost_quad[i] < c.qi) i++;
-    const uint32_t q_end = c.qe;
-    while (frost && i < f->frost_n && f->frost_quad[i] < q_end) {
-        uint32_t band = ui_draw_band(quads[f->frost_quad[i]].flags), n = 1u;
-        while (i + n < f->frost_n && f->frost_quad[i + n] < q_end && ui_draw_band(quads[f->frost_quad[i + n]].flags) == band) n++;
-        bool any = false;
-        for (uint32_t k = i; k < i + n; k++) any |= !plan->unseen[k];
-        if (!any) { i += n; continue; }
-        if (band > from) draw_shown(m, enc, target, ri, u, psos, mats, &c, from, band, plan, layer);
-        from = band;
-        if (plan->shares[i]) { blur = i; shared = plan->shares[i]; }
-        else for (blur = i; blur > 0u && !plan->shares[blur];) { blur--; shared = plan->shares[blur]; }
-#if BLOOD_BENCH
-        ui_bench_count[2] += n;
-        if (plan->shares[i]) ui_bench_count[1]++;
-        GlassArea seen[MAX_AREAS];
-        if (plan->shares[i]) for (uint32_t k = glass_areas(m, &f->frost[i], &plan->unseen[i], shared, seen); k > 0u; k--) {
-            GlassArea a = seen[k - 1u];
-            ui_bench_count[3] += (uint32_t)(100.0f * (a.x1 - a.x0) * (a.y1 - a.y0) / (float)MAX(m->width_pt * m->height_pt, 1u));
-        }
-#endif
-        if (plan->shares[i] && !LEFT_OUT(1u)) {
-            [enc endEncoding];
-            blurred = LEFT_OUT(32u) ? m->soft_tex != nil : encode_behind(m, cb, psos, target, f, plan, i, shared);
-            MTLRenderPassDescriptor *next = [MTLRenderPassDescriptor renderPassDescriptor];
-            next.colorAttachments[0].texture = target;
-            next.colorAttachments[0].loadAction = MTLLoadActionLoad;
-            next.colorAttachments[0].storeAction = MTLStoreActionStore;
-            enc = [cb renderCommandEncoderWithDescriptor:next];
-            if (!enc) return nil;
-            bind_target_px(enc, target);
-        } else if (LEFT_OUT(1u)) blurred = m->soft_tex != nil;
-        if (blurred && !LEFT_OUT(2u) && m->slots[ri].quads.buffer && m->slots[ri].clips.buffer) {
-            [enc setRenderPipelineState:psos->state[PIPE_FROST]];
-            [enc setFragmentTexture:m->blur_tex_b atIndex:0];
-            [enc setFragmentTexture:m->blur_light atIndex:1];
-            [enc setFragmentTexture:m->behind_tex atIndex:2];
-            [enc setFragmentTexture:m->soft_tex atIndex:3];
-            [enc setFragmentBuffer:m->slots[ri].quads.buffer offset:0 atIndex:1];
-            [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2]; [enc setVertexBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
-            show_part(enc, target, m, plan, DRAW_KEY(layer, band));
-            for (uint32_t k = i; k < i + n; k++) {
-                if (plan->unseen[k] && !f->glass[k].group) continue;
-                uint32_t quad_ix = f->frost_quad[k];
-                uint16_t group = f->glass[k].group;
-                FrostUniforms one = f->frost[k];
-                one.pad[1] = wide_blur(wide_step(f, blur, shared));
-                MeldUniforms meld = { .n = 0u };
-                if (group) {
-                    // The first piece draws the whole group, over the box around it.
-                    bool led = false;
-                    for (uint32_t j = i; j < k; j++) led |= f->glass[j].group == group;
-                    if (led) continue;
-                    float x1 = one.rect[0] + one.rect[2], y1 = one.rect[1] + one.rect[3], gap = 0.0f;
-                    for (uint32_t j = k; j < i + n; j++) {
-                        if (f->glass[j].group != group) continue;
-                        const FrostUniforms *g = &f->frost[j];
-                        meld.quads[meld.n++] = f->frost_quad[j];
-                        x1 = fmaxf(x1, g->rect[0] + g->rect[2]); y1 = fmaxf(y1, g->rect[1] + g->rect[3]);
-                        one.rect[0] = fminf(one.rect[0], g->rect[0]); one.rect[1] = fminf(one.rect[1], g->rect[1]);
-                        one.pad[0] = fmaxf(one.pad[0], g->pad[0]);
-                        one.alpha = fmaxf(one.alpha, g->alpha);
-                        gap = fmaxf(gap, (float)f->glass[j].gap);
-                    }
-                    one.rect[2] = x1 - one.rect[0]; one.rect[3] = y1 - one.rect[1];
-                    one.pad[0] = fmaxf(one.pad[0], gap);
-                    meld.melt = gap * 2.0f;
-                    if (meld.n < 2u) meld.n = 0u;
-                }
-                [enc setVertexBytes:&one length:sizeof(one) atIndex:0];
-                [enc setFragmentBytes:&one length:sizeof(one) atIndex:0];
-                [enc setFragmentBytes:&meld length:sizeof(meld) atIndex:5];
-                [enc setFragmentBytes:&quad_ix length:sizeof(quad_ix) atIndex:3];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
-            }
-        }
-        i += n;
-    }
-    draw_shown(m, enc, target, ri, u, psos, mats, &c, from, ALL_BANDS, plan, layer);
-    return enc;
+    if (plan->hides_key >> 16 > layer && plan->hides_y <= 0.0f) return;
+    draw_shown(m, enc, target, f->ri, u, psos, mats, &c, 0u, ALL_BANDS, plan, layer);
 }
 
 static bool encode_frame_passes(
@@ -5661,7 +5216,6 @@ static bool encode_frame_passes(
     if (!target_tex) return false;
     FrameUniforms u = f->uniforms;
 #if BLOOD_BENCH
-    ui_bench_count[0]++;
     if (ui_bench_tell) {
         ui_bench_tell = 0;
         const QuadInst *all = m->slots[ri].quads.items;
@@ -5674,10 +5228,8 @@ static bool encode_frame_passes(
             double area = fmax(x1 - x0, 0) * fmax(y1 - y0, 0) / screen;
             filled += area;
             if (soft) shaded += area;
-            bool glass = false;
-            for (uint32_t k = 0; k < f->frost_n; k++) glass |= f->frost_quad[k] == i;
-            if (glass || area > 0.15) fprintf(stderr, "BENCH_TELL %s %s band %u kind %u at %.0f,%.0f %.0fx%.0f fill %.2f shadow %.1f/%.2f blur %.1f\n", i < f->ov_q_start ? "base" : "over", glass ? "GLASS" : "shape", ui_draw_band(q->flags), q->kind,
-                q->rect[0], q->rect[1], q->rect[2], q->rect[3], (float)q->fill[3], (float)q->shadow[0], (float)q->shadow[3], (float)q->border[2]);
+            if (area > 0.15) fprintf(stderr, "BENCH_TELL %s band %u kind %u at %.0f,%.0f %.0fx%.0f fill %.2f shadow %.1f/%.2f\n", i < f->ov_q_start ? "base" : "over", ui_draw_band(q->flags), q->kind,
+                q->rect[0], q->rect[1], q->rect[2], q->rect[3], (float)q->fill[3], (float)q->shadow[0], (float)q->shadow[3]);
         }
         const StrokeInst *lines = m->slots[ri].strokes.items;
         double traced = 0;
@@ -5701,9 +5253,7 @@ static bool encode_frame_passes(
     UiMetalPipelines psos = {0};
     UiMaterialPipelines mats = {0};
     bool split_overlay = overlay_tex != nil;
-    // Skip cross-view blur when the overlay renders into its own transparent layer above sibling NSViews.
-    bool frost = !split_overlay && !skip_overlay && f->frost_n && !target_tex.framebufferOnly;
-    if (!frame_pipelines(m, f, frost, &psos)) return false;
+    if (!frame_pipelines(m, f, &psos)) return false;
     if (m->pso_mu_init) {
         pthread_mutex_lock(&m->pso_mu);
         mats = m->materials;
@@ -5711,23 +5261,22 @@ static bool encode_frame_passes(
     }
 
     FramePlan plan;
-    plan_frame(m, f, frost, !split_overlay && !skip_overlay, &plan);
+    plan_frame(m, f, !split_overlay && !skip_overlay, &plan);
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     rpd.colorAttachments[0].texture = target_tex;
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
     rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-    // Clear to alpha=0 so macOS NSVisualEffectView vibrancy shines through sidebar!
+    // Clear to alpha=0: what lies under the layer shows where nothing is drawn.
     rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
 
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
     if (!enc) return false;
     bind_target_px(enc, target_tex);
 
-    enc = draw_layer(m, cb, enc, target_tex, f, &u, &psos, &mats, (LayerCursor){
+    draw_layer(m, enc, target_tex, f, &u, &psos, &mats, (LayerCursor){
         0u, f->base_q_end, 0u, f->base_t_count, 0u, f->base_i_count, 0u, f->base_s_count,
         0u, f->base_ic_count, 0u, f->base_g_count, f->base_max_band, f->base_band_mask, &m->slots[ri].base_bands
-    }, frost, &plan, 0u);
-    if (!enc) return false;
+    }, &plan, 0u);
     if (split_overlay) {
         [enc endEncoding];
         enc = nil;
@@ -5741,15 +5290,14 @@ static bool encode_frame_passes(
         bind_target_px(enc, overlay_tex);
     }
     if (!skip_overlay) {
-        enc = draw_layer(m, cb, enc, split_overlay ? overlay_tex : target_tex, f, &u, &psos, &mats, (LayerCursor){
+        draw_layer(m, enc, split_overlay ? overlay_tex : target_tex, f, &u, &psos, &mats, (LayerCursor){
             f->ov_q_start, f->ov_q_start + f->ov_q_count,
             f->base_t_count, f->base_t_count + f->ov_t_count,
             f->base_i_count, f->base_i_count + f->ov_i_count,
             f->ov_s_start, f->ov_s_start + f->ov_s_count,
             f->ov_ic_start, f->ov_ic_count, f->ov_g_start, f->ov_g_count,
             f->ov_max_band, f->ov_band_mask, &m->slots[ri].ov_bands
-        }, frost, &plan, 1u);
-        if (!enc) return false;
+        }, &plan, 1u);
     }
     [enc endEncoding];
 
@@ -6180,7 +5728,7 @@ uint64_t ui_metal_render_frame(
         ImageInst *idst = slot->images.items;
         uint32_t qn = 0;
         if (sidebar) {
-            // In headless offscreen PNG mode, emulate dark frosted NSVisualEffectView behind sidebar.
+            // In headless offscreen PNG mode, a plain dark panel stands for what lies behind a sidebar's hole.
             QuadInst bg;
             memset(&bg, 0, sizeof(bg));
             bg.rect[0] = 0.0f; bg.rect[1] = 0.0f; bg.rect[2] = sidebar_w_pt; bg.rect[3] = (float)m->height_pt;
@@ -6203,59 +5751,12 @@ uint64_t ui_metal_render_frame(
         uint32_t ov_q_start = base_q_end;
         qn = ov_q_start + ov_q_count;
 
-        // Quads flagged QUAD_FROST blur what was drawn under them before (border.w the opacity). Liquid glass
-        // (kind 6) past the limit is a plain tinted pane.
-        FrostUniforms frost[MAX_FROSTED];
-        uint32_t frost_quad[MAX_FROSTED];
-        GlassNote glass[MAX_FROSTED];
-        uint32_t frost_n = 0;
-        bool probes = false;
-        uint8_t clock = 0u;
-        for (uint32_t i = 0; qdst && i < ov_q_start + ov_q_count; i++) {
-            QuadInst *q = &qdst[i];
-            float fa = (float)q->border[3];
-            GlassNote note = { 0 };
-            if (q->kind > 0xFFu && ((q->kind & 0xFFu) == 6u || (q->kind & 0xFFu) == 5u)) {
-                note = (GlassNote){ .slot = (q->kind >> 8) & 63u, .gap = (q->kind >> 14) & 63u, .group = (uint16_t)(q->kind >> 20) };
-                q->kind &= 0xFFu;
-                if (q->kind == 5u && note.gap) clock = note.slot;
-            }
-            if ((q->flags & QUAD_FROST) == 0u || q->kind == 1u || (q->kind == 0u && (float)q->fill[3] >= 0.996f) || !(fa > 0.004f) || !(q->rect[2] >= 1.0f) || !(q->rect[3] >= 1.0f)) continue;
-            if (frost_n == MAX_FROSTED) {
-                if (q->kind == 6u) {
-                    // Its other corners hold settings.
-                    q->kind = 0u; q->border[0] = 0.0f; q->shadow[3] = 0.0f;
-                    q->radii[1] = q->radii[2] = q->radii[3] = q->radii[0];
-                    float a = (float)q->fill[3] > 1.0f ? 1.0f : fmaxf((float)q->fill[3], 0.6f);
-                    for (int c = 0; c < 3; c++) q->fill[c] = fminf((float)q->fill[c] / a, 1.0f) * a;
-                    q->fill[3] = a;
-                }
-                continue;
-            }
-            frost_quad[frost_n] = i;
-            glass[frost_n] = note;
-            probes |= note.slot != 0u;
-            frost[frost_n++] = (FrostUniforms){
-                .rect = { q->rect[0], q->rect[1], q->rect[2], q->rect[3] },
-                .viewport_pt = { (float)m->width_pt, (float)m->height_pt },
-                .radius = (float)q->radii[0],
-                .alpha = fminf(fa, 1.0f),
-                .scale = m->scale,
-                .squircle = q->flags & 1u,
-                .pad = { q->kind == 6u ? (float)q->shadow[0] * 2.8f + 2.0f : 0.0f, q->kind == 6u ? (float)q->border[2] : 0.0f },
-            };
-        }
-        if (probes) {
-            if (!m->glass_light[ri]) m->glass_light[ri] = [m->device newBufferWithLength:MAX_FROSTED * sizeof(float) options:MTLResourceStorageModeShared];
-            float *light = m->glass_light[ri].contents;
-            for (uint32_t i = 0; light && i < MAX_FROSTED; i++) light[i] = -1.0f;
-        }
-        // The blur or a custom post-pass may read the drawable back, so ensure a shader may read it. A
+        // A custom post-pass may read the drawable back, so ensure a shader may read it. A
         // hook set after this check waits for the next frame, whose drawable is readable.
         pthread_mutex_lock(&m->post_pass_mu);
         bool post_pass_on = m->post_pass_fn != NULL;
         pthread_mutex_unlock(&m->post_pass_mu);
-        if (((frost_n > 0 && !m->overlay_layer) || post_pass_on) && !use_offscreen && m->layer.framebufferOnly) m->layer.framebufferOnly = NO;
+        if (post_pass_on && !use_offscreen && m->layer.framebufferOnly) m->layer.framebufferOnly = NO;
 
         // The frame's own clips take slots 0..fb_cn, the ones StrokeInst/TriInst meta[0] name; the
         // clips shaped below for IconRuns and TextRuns follow them, so neither overwrites the other.
@@ -6615,16 +6116,10 @@ uint64_t ui_metal_render_frame(
             .base_g_count = base_g_count,
             .ov_g_start = ov_g_start,
             .ov_g_count = ov_g_count,
-            .frost_n = frost_n,
             .uniforms = u,
         };
         if (base_max_band > 0u) memcpy(lf.base_band_mask, base_band_mask, sizeof(lf.base_band_mask));
         if (ov_max_band > 0u) memcpy(lf.ov_band_mask, ov_band_mask, sizeof(lf.ov_band_mask));
-        if (frost_n > 0) {
-            memcpy(lf.frost, frost, (size_t)frost_n * sizeof(FrostUniforms));
-            memcpy(lf.frost_quad, frost_quad, (size_t)frost_n * sizeof(uint32_t));
-            memcpy(lf.glass, glass, (size_t)frost_n * sizeof(GlassNote));
-        }
         m->encode_ri = ri;
         m->encode_pending = true;
         if (!encode_frame_passes(m, cb, target_tex, overlay_tex, skip_overlay_on_base, &lf, post_pass_on)) {
@@ -6664,21 +6159,6 @@ uint64_t ui_metal_render_frame(
         } else {
             release_idle_buffer(&m->glyph_stage[ri], slot_idle);
         }
-        if (frost_n > 0u && !overlay_tex && !skip_overlay_on_base && !target_tex.framebufferOnly) {
-            m->blur_idle_frames = 0u;
-        } else if (m->blur_tex_a || m->blur_tex_b) {
-            if (m->blur_idle_frames < IDLE_RELEASE_FRAMES) {
-                m->blur_idle_frames++;
-            } else {
-                m->blur_tex_a = nil;
-                m->blur_tex_b = nil;
-                m->blur_light = nil;
-                m->behind_tex = nil;
-                m->soft_tex = m->soft_level[0] = m->soft_level[1] = nil;
-                m->blur_w = 0u;
-                m->blur_h = 0u;
-            }
-        }
         uint32_t cb_flags = 0u;
         if (m->icon_atlas_prev) cb_flags |= UI_ASYNC_FAIL_ICON_GROW;
         if (ov_drawable && !has_overlay && m->overlay_dirty) cb_flags |= UI_ASYNC_FAIL_OVERLAY_CLEAR;
@@ -6698,9 +6178,6 @@ uint64_t ui_metal_render_frame(
         dispatch_semaphore_t done_sem = use_offscreen ? dispatch_semaphore_create(0) : nil;
         dispatch_group_t slot_done = m->slot_done[ri];
         UiMetalAsyncState *astate = m->async_state;
-        id<MTLBuffer> probed = probes && !use_offscreen ? m->glass_light[ri] : nil;
-        struct { GlassNote note[MAX_FROSTED]; float area[MAX_FROSTED]; } seen = { 0 };
-        for (uint32_t i = 0; probed && i < frost_n; i++) { seen.note[i] = glass[i]; seen.area[i] = (float)(frost[i].rect[2] * frost[i].rect[3]); }
         dispatch_group_enter(slot_done);
         m->encode_pending = false;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull done) {
@@ -6711,10 +6188,6 @@ uint64_t ui_metal_render_frame(
                 NSError *cerr = done.error;
                 fprintf(stderr, "ui metal: command buffer failed (status=%lu): %s\n",
                         (unsigned long)done.status, cerr ? cerr.localizedDescription.UTF8String : "unknown");
-            } else if (!use_offscreen) {
-                bool changed = atomic_exchange(&astate->glass_clock, clock) != clock;
-                if (probed) changed |= settle_glass(astate, probed.contents, seen.note, seen.area, frost_n);
-                if (changed && astate->glass_changed) astate->glass_changed();
             }
             if (astate->gpu_took && !use_offscreen) astate->gpu_took(done.GPUEndTime - done.GPUStartTime);
             dispatch_group_leave(slot_done);
@@ -6821,7 +6294,7 @@ uint64_t ui_metal_dropped_quads(UiMetal *m) { return m ? m->dropped_quads : 0; }
 // Let ImageIO choose its usual filters for images and shaded surfaces.
 static bool flat_ui_frame(const UiMetal *m) {
     const UiLastFrame *f = &m->last_frame;
-    if (!f->valid || f->base_i_count || f->ov_i_count || f->base_ic_count || f->ov_ic_count || f->frost_n) return false;
+    if (!f->valid || f->base_i_count || f->ov_i_count || f->base_ic_count || f->ov_ic_count) return false;
     const QuadInst *quads = m->slots[f->ri].quads.items;
     for (uint32_t i = 0; i < f->base_q_end + f->ov_q_count; i++) {
         if (quads[i].kind != 0 || quads[i].shadow[3] > 0) return false;
@@ -7106,12 +6579,6 @@ void ui_metal_destroy(UiMetal *m) {
     m->pipelines = (UiMetalPipelines){0};
     for (uint32_t i = 0; i < UI_MAX_MATERIALS; i++) m->materials.state[i] = nil;
     m->materials.any = false;
-    m->blur_tex_a = nil;
-    m->blur_tex_b = nil;
-    m->blur_light = nil;
-    m->behind_tex = nil;
-    m->soft_tex = m->soft_level[0] = m->soft_level[1] = nil;
-    for (uint32_t i = 0; i < RING_COUNT; i++) m->glass_light[i] = nil;
     for (uint32_t i = 0; i < UI_MAX_EXTERNAL; i++) m->externals[i] = nil;
     m->overlay_layer = nil;
     m->overlay_dirty = false;

@@ -1,11 +1,70 @@
-/// What layout does for rows alone: how a row too narrow for its children shares itself out, and when the children of
-/// one that may (`ui.Box.stacks`) stand one over the other.
+/// What layout does for rows alone: when the children of a row that may (`ui.Box.stacks`, `ui.Box.full`) stand one
+/// over the other or go on to the next line.
 namespace ui.engine
 
-/// Whether node `i` is a row that stacks and has to: its children, each as wide as its content asks, do not fit side by
-/// side. Those that fill share the room equally, so each of them needs as much as the widest.
+/// What `laid.line` holds for a row that folds (`.Stack` or `.Wrap`): how this layout has set it.
+priv const BESIDE: f32 = 0.0
+priv const STOOD: f32 = 1.0
+priv const WRAPPED: f32 = 2.0
+
+/// Whether node `j` is room that pushes what follows it to the far end, in a row that folds.
+@budget(max_heap_allocs: 0)
+fn pushes(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, j: u64) -> bool { widths[j] is ui.Sizing.Fill && decl.kind[j] is ui.engine.Kind.Spacer }
+
+/// In a row that folds, the first child that takes the room left: a spacer, or a column of words. What stands before it,
+/// and it, are words, which give way; what follows keeps its width.
+@budget(max_heap_allocs: 0)
+fn split_of(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, i: u64) -> Option<u64> {
+    let end = decl.end[i].to_u64()
+    loop (j: u64 = i + 1) {
+        if j >= end { break Option<u64>.None }
+        if widths[j] is ui.Sizing.Fill { break Option<u64>.Some { value: j } }
+        continue(decl.end[j].to_u64())
+    }
+}
+
+/// Decides how row `i` stands in `room` points, if it is one that folds, and keeps that for the passes that follow.
+fn fold_row<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, i: u64, room: f32, t: T, mut laid: ui.engine.Laid) needs { HostTextOps } {
+    let full = match decl.kind[i] {
+        ui.engine.Kind.Row { align: _, full } => full
+        _ => return
+    }
+    if !(full is ui.RowFull.Stack | ui.RowFull.Wrap) { return }
+    laid.line[i] = BESIDE
+    let end = decl.end[i].to_u64()
+    let wanted: f32 = 0.0
+    let count: u64 = 0
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        wanted += match widths[j] {
+            ui.Sizing.Fixed { pt } => clamp_w(decl, j, pt)
+            ui.Sizing.Fill | ui.Sizing.Hug => laid.nat[j].w
+        }
+        count += 1
+        continue(decl.end[j].to_u64())
+    }
+    // What fits as it is needs no word measured.
+    if wanted + gaps(decl, i, count) <= room + 0.5 { return }
+    let split = split_of(decl, widths, i)
+    let low: f32 = 0.0
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        low += row_floor(decl, widths, split, j, t, laid)
+        continue(decl.end[j].to_u64())
+    }
+    if low + gaps(decl, i, count) > room + 0.5 {
+        laid.line[i] = if split is .Some(_) || full is ui.RowFull.Stack { STOOD } else { WRAPPED }
+    }
+}
+
+/// Whether node `i` is a row whose children stand one over the other: one that stacks and has to, for its children, each
+/// as wide as its content asks, do not fit side by side, or one that folded.
 fn stands(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, laid: ui.engine.Laid, i: u64) -> bool {
-    if !(decl.kind[i] is ui.engine.Kind.Row { align: _, stacks: true }) { return false }
+    match decl.kind[i] {
+        ui.engine.Kind.Row { align: _, full: .Stack } | ui.engine.Kind.Row { align: _, full: .Wrap } => return laid.line[i] == STOOD
+        ui.engine.Kind.Row { align: _, full: .Stand } => ()
+        _ => return false
+    }
     let end = decl.end[i].to_u64()
     let pad = decl.pad_of(i)
     let room = ui.nonneg_f32(laid.target[i].w - ui.nonneg_f32(pad.left) - ui.nonneg_f32(pad.right))
@@ -30,13 +89,105 @@ fn stands(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, laid: ui.engine.Laid, i:
     taken + widest_fill * fills.to_f32() + gaps(decl, i, count) > room + 0.5
 }
 
-/// Children that stand one over the other are each as wide as the row.
-fn stand_w(decl: ui.engine.Decl, i: u64, x0: f32, room: f32, mut laid: ui.engine.Laid) {
+/// Whether node `i` is a row that went on to further lines.
+@budget(max_heap_allocs: 0)
+fn wraps(decl: ui.engine.Decl, laid: ui.engine.Laid, i: u64) -> bool {
+    decl.kind[i] is ui.engine.Kind.Row { align: _, full: .Wrap } && laid.line[i] == WRAPPED
+}
+
+/// Whether the children of a standing row are as wide as the row and the last on top, as buttons are, and not in the
+/// order written.
+@budget(max_heap_allocs: 0)
+priv fn last_on_top(decl: ui.engine.Decl, i: u64) -> bool { decl.kind[i] is ui.engine.Kind.Row { align: _, full: .Stand } }
+
+/// The gaps between the children of a standing row. A spacer that pushed takes no line of its own.
+@budget(max_heap_allocs: 0)
+priv fn stood_gaps(decl: ui.engine.Decl, i: u64) -> f32 {
+    let end = decl.end[i].to_u64()
+    let count: u64 = 0
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        if last_on_top(decl, i) || !pushes(decl, decl.w, j) { count += 1 }
+        continue(decl.end[j].to_u64())
+    }
+    gaps(decl, i, count)
+}
+
+/// Whether the children of node `i` stand one over the other on the screen, the last on top.
+priv fn stands_on_screen(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64) -> bool {
+    if !last_on_top(decl, i) { return false }
+    let end = decl.end[i].to_u64()
+    if end <= i + 1 || end > shown.laid.len() { return false }
+    let last = i + 1
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        last = j
+        continue(decl.end[j].to_u64())
+    }
+    shown.laid[last].y < shown.laid[i + 1].y
+}
+
+/// Whether any row stands, which is when what is read in the order it was declared has to be put in another.
+fn any_standing(decl: ui.engine.Decl, shown: ui.engine.Shown) -> bool {
+    for i in 0..decl.len() { if stands_on_screen(decl, shown, i) { return true } }
+    false
+}
+
+/// VoiceOver and the Tab key read a screen from the top. That is the order things were declared in, except in a row
+/// that stands, whose last child is on top. `nodes[k]` is the node of `decl` behind entry `k` of a list in declared
+/// order; the answer is the entries in the order they are read.
+fn reading_order(decl: ui.engine.Decl, shown: ui.engine.Shown, nodes: Vec<u32>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for k in 0..nodes.len() { order.push(k) }
+    for i in 0..decl.len() {
+        if !stands_on_screen(decl, shown, i) { continue }
+        let end = decl.end[i].to_u64()
+        // What the row holds is one run of the list.
+        let from = order.len()
+        let count: u64 = 0
+        for k in 0..order.len() {
+            let n = nodes[order[k]].to_u64()
+            if n > i && n < end {
+                if count == 0 { from = k }
+                count += 1
+            }
+        }
+        if count < 2 { continue }
+        let run: Vec<u64> = []
+        for k in from..from + count { run.push(order[k]) }
+        let children: Vec<u64> = []
+        loop (j: u64 = i + 1) {
+            if j >= end { break () }
+            children.push(j)
+            continue(decl.end[j].to_u64())
+        }
+        let at = from
+        for c in 0..children.len() {
+            let child = children[children.len() - 1 - c]
+            for entry in run {
+                let n = nodes[entry].to_u64()
+                if n >= child && n < decl.end[child].to_u64() { order[at] = entry; at += 1 }
+            }
+        }
+    }
+    order
+}
+
+/// Children that stand one over the other are each as wide as the row. In a row that folded they keep their own width,
+/// where they fit it, and only those that fill take all of it.
+fn stand_w(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, i: u64, x0: f32, room: f32, mut laid: ui.engine.Laid) {
     let end = decl.end[i].to_u64()
     loop (j: u64 = i + 1) {
         if j >= end { break () }
+        let w = if last_on_top(decl, i) { room } else if pushes(decl, widths, j) { 0.0 } else {
+            match widths[j] {
+                ui.Sizing.Fill => room
+                ui.Sizing.Fixed { pt } => std.num.min<f32>(pt, room)
+                ui.Sizing.Hug => std.num.min<f32>(laid.nat[j].w, room)
+            }
+        }
         laid.target[j].x = x0
-        laid.target[j].w = clamp_w(decl, j, room)
+        laid.target[j].w = clamp_w(decl, j, w)
         continue(decl.end[j].to_u64())
     }
 }
@@ -45,60 +196,29 @@ fn stand_w(decl: ui.engine.Decl, i: u64, x0: f32, room: f32, mut laid: ui.engine
 fn stood_h(decl: ui.engine.Decl, i: u64, laid: ui.engine.Laid) -> f32 {
     let end = decl.end[i].to_u64()
     let h: f32 = 0.0
-    let count: u64 = 0
     loop (j: u64 = i + 1) {
         if j >= end { break () }
         h += laid.nat[j].h
-        count += 1
         continue(decl.end[j].to_u64())
     }
-    h + gaps(decl, i, count)
+    h + stood_gaps(decl, i)
 }
 
-/// The last child is on top: what goes ahead is written last, at the right end of a row and at the top of a stack.
+/// In a row that stacks the last child is on top: what goes ahead is written last, at the right end of a row and at the
+/// top of a stack. In a row that folded the first is.
 fn stand_h(decl: ui.engine.Decl, i: u64, y0: f32, mut laid: ui.engine.Laid) {
     let end = decl.end[i].to_u64()
     let gap = std.num.max<f32>(decl.gap[i], 0.0)
-    let below = y0 + stood_h(decl, i, laid)
+    let up = last_on_top(decl, i)
+    let at = if up { y0 + stood_h(decl, i, laid) } else { y0 }
     loop (j: u64 = i + 1) {
         if j >= end { break () }
-        let h = laid.nat[j].h
-        below -= h
+        let skipped = !up && pushes(decl, decl.w, j)
+        let h = if skipped { 0.0 } else { laid.nat[j].h }
+        if up { at -= h }
         laid.target[j].h = h
-        laid.target[j].y = below
-        below -= gap
+        laid.target[j].y = at
+        if up { at -= gap } else if !skipped { at += h + gap }
         continue(decl.end[j].to_u64())
-    }
-}
-
-/// Fair water-filling width cap across multiple `Len.Hug` children in an overflowing `Row`:
-/// compact `Hug` siblings (`nat.w <= remaining / remaining_hugs`) keep their full width, while
-/// wider `Hug` siblings share the rest instead of the first wide child starving later siblings to 0.
-@budget(max_heap_allocs: 0)
-fn row_hug_cap(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, laid: ui.engine.Laid, i: u64, end: u64, available: f32, hugs: u64) -> f32 {
-    let rem_room = available
-    let rem_hugs = hugs
-    let floor: f32 = -1.0
-    loop {
-        if rem_hugs == 0u64 { break available }
-        let share = rem_room / rem_hugs.to_f32()
-        let small_sum: f32 = 0.0
-        let small_count: u64 = 0u64
-        loop (j: u64 = i + 1) {
-            if j >= end { break () } else {
-                if widths[j] is ui.Sizing.Hug {
-                    let w = laid.nat[j].w
-                    if w > floor && w <= share {
-                        small_sum = small_sum + w
-                        small_count = small_count + 1u64
-                    }
-                }
-                continue(decl.end[j].to_u64())
-            }
-        }
-        if small_count == 0u64 { break if share > floor { share } else { floor } }
-        rem_room = ui.nonneg_f32(rem_room - small_sum)
-        rem_hugs = rem_hugs - small_count
-        floor = share
     }
 }

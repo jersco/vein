@@ -142,49 +142,39 @@ pub struct QuadInst {
     rect: simd<f32, 4>
     /// The clip rect in points: all-zero leaves the quad unclipped, one with no area hides it.
     clip: simd<f32, 4>
-    /// `QUAD_RECT`, `QUAD_VIBRANCY`, `QUAD_GLASS`, `QUAD_GLASS_PILL` or `QUAD_GLOW`.
+    /// `QUAD_RECT`, `QUAD_HOLE`, `QUAD_GLOW` or `QUAD_GRADIENT`.
     kind: u32
-    /// `QUAD_SQUIRCLE`, `QUAD_OVERLAY` and `QUAD_FROST` bits.
+    /// `QUAD_SQUIRCLE` and `QUAD_OVERLAY` bits.
     flags: u32
     /// Corner radii top-left, top-right, bottom-right, bottom-left in points.
     radii: simd<f16, 4>
-    /// The border (a glass quad's rim) width in points, a glass quad's glow spread in points and
-    /// glow strength, and the frosted backdrop's opacity under `QUAD_FROST`.
+    /// The border's width in points; then how far down it has faded away, or 0 for the same all around.
     border: simd<f16, 4>
     /// Linear-premultiplied sRGB rgba.
     fill: simd<f16, 4>
-    /// The border's (a glass quad's rim's) linear-premultiplied sRGB rgba.
+    /// The border's linear-premultiplied sRGB rgba, or a gradient's second stop.
     second_ink: simd<f16, 4>
-    /// Shadow blur sigma, dy, spread and alpha; on a glass quad its rim sheen, corner catch-light
-    /// and top-down wash.
+    /// Shadow blur sigma, dy, spread and alpha.
     shadow: simd<f16, 4>
 }
 
-/// `QuadInst.kind`: a rect, a vibrancy hole, a glass surface, a glass pill, or a radial Gaussian
+/// `QuadInst.kind`: a rect, a hole that lets through what lies under Blood's picture, or a radial Gaussian
 /// glow (`QUAD_GLOW`: `rect` is the bounding box centered at the glow with half-extents `(rx, ry)`,
 /// `fill` is the peak linear-premultiplied sRGB color, and `shadow.x` is normalized sigma in radius
 /// units, defaulting to `0.45` when `<= 0.01`).
 pub const QUAD_RECT: u32 = 0u32
-pub const QUAD_VIBRANCY: u32 = 1u32
-pub const QUAD_GLASS: u32 = 2u32
-pub const QUAD_GLASS_SURFACE: u32 = 2u32
-pub const QUAD_GLASS_PILL: u32 = 3u32
+pub const QUAD_HOLE: u32 = 1u32
 pub const QUAD_GLOW: u32 = 4u32
 /// Rounded 2-stop linear gradient quad (`fill` -> `second_ink`, `shadow.x > 0.5` vertical, `border.x` + `shadow.y` optional inner rim).
 pub const QUAD_GRADIENT: u32 = 5u32
-/// Liquid glass: bends and blurs what was painted before it (`liquid_quad`). Always with `QUAD_FROST`.
-pub const QUAD_LIQUID: u32 = 6u32
 /// Base `QuadInst.kind` for user-registered per-material fragment pipelines (`1..=MAX_MATERIALS`).
 pub const QUAD_MATERIAL_BASE: u32 = 64u32
 /// Maximum custom per-material fragment pipeline slots (`1..=8`).
 pub const MAX_MATERIALS: u32 = 8u32
 
-/// `QuadInst.flags`: continuous squircle corners, the modal overlay layer, and a frosted backdrop.
-/// A quad flagged `QUAD_FROST` first lays a blur of everything painted before it inside its rounded
-/// rect, at the opacity in `border.w`. It starts a draw band when it covers something in the current one.
+/// `QuadInst.flags`: continuous squircle corners and the modal overlay layer.
 pub const QUAD_SQUIRCLE: u32 = 1u32
 pub const QUAD_OVERLAY: u32 = 4u32
-pub const QUAD_FROST: u32 = 16u32
 /// Bit 5 in `QuadInst.flags` and `ImageInst.flags`: bits 16..31 select `FrameBuffers.clips[slot]`
 /// (supporting per-corner rounded clipping); `clip` retains the inline AABB for CPU readers.
 pub const QUAD_CLIP_INDEX: u32 = 32u32
@@ -228,22 +218,6 @@ pub const ICON_CLIP_INDEX: u8 = 64u8
 
 namespace ui
 
-/// How a box's surface is shaded: flat, a glass surface, or a glass pill (`QUAD_GLASS*`).
-@derive(Show, Hash, Copy)
-pub enum Glass { Flat, Surface, Pill, Liquid }
-
-impl std.Eq for Glass {
-    @inline(always)
-    fn eq(a: Glass, b: Glass) -> bool {
-        match a {
-            .Flat => b is .Flat
-            .Surface => b is .Surface
-            .Pill => b is .Pill
-            .Liquid => b is .Liquid
-        }
-    }
-}
-
 /// How a box's corners are shaped when encoded to GPU quads.
 @derive(Eq, Show, Hash, Copy)
 pub enum CornerShape {
@@ -275,150 +249,6 @@ pub struct Gradient {
     to: ui.Color
     vertical: bool = false
     rim_alpha: f32 = 0.0
-}
-
-/// The light a glass quad catches: its inner rim line's width in points, how far its Fresnel edge
-/// glow reaches in (points) and how bright it is, optional chromatic prism dispersion (packed in
-/// `border.w` when not frosted), the top sheen and corner catch-light on the rim, and the top-down
-/// wash over its fill.
-@derive(Eq, Hash, Copy)
-pub struct GlassRim {
-    width: f32 = 1.0
-    glow_spread: f32 = 14.0
-    glow: f32 = 0.08
-    prism: f32 = 0.0
-    sheen: f32 = 0.6
-    corner: f32 = 0.5
-    wash: f32 = 0.03
-    /// Draws the glass this many points larger than its box on every side, without moving anything.
-    outset: f32 = 0.0
-    /// From `View.behind_glass`: the host reports how bright it is behind this glass. 0 for no.
-    slot: u32 = 0u32
-    /// The glass it melts together with. On a gradient a `gap` of 1 means that the clock is on it.
-    pool: ui.GlassPool = ui.GlassPool {}
-    /// The rest of a `Lens`.
-    bow: f32 = 0.0
-    clarity: f32 = 0.0
-    edge: f32 = 0.0
-    stain: f32 = 0.0
-    lift: f32 = 0.0
-    /// Liquid glass with a point, 13 points high, as a popover has: how far along the lower side, from 0 to 1. Below 0 it is
-    /// on the upper side, and exactly 0 is none.
-    tail: f32 = 0.0
-    /// `Lens.zoom`.
-    zoom: f32 = 0.0
-}
-
-/// How `Glass.Liquid` treats what is behind it. Lengths are in points. The box's fill is the tint, and its
-/// border color is the light its edge catches from above and below. An opaque fill makes colored glass. The defaults are
-/// what small glass of iOS 27 measures in light mode.
-@derive(Eq, Hash, Copy)
-pub struct Lens {
-    /// How wide the curved edge is, and how far it bends light at the very edge. Glass less than 90 points high or wide
-    /// is thinner: it bends less, and its edge is at most a third of that.
-    bezel: f32 = 20.0
-    depth: f32 = 30.0
-    /// 0 is clear. About 28 is the most.
-    blur: f32 = 14.5
-    /// How much of what is lighter than its surroundings stays sharp under the blur, as white words on black do. Below 0
-    /// it is what is darker. 1.4 is 0.4 of both, a little soft.
-    clarity: f32 = 0.54
-    /// How far red and blue part at the edge, as a share of the bend.
-    dispersion: f32 = 0.0
-    /// How much of the color behind it comes through. 1 is all of it.
-    saturation: f32 = 0.92
-    /// Lifts middle grays, at most by this much, and leaves black and white alone.
-    bow: f32 = 0.0
-    /// Lifts everything by this much.
-    lift: f32 = 0.0
-    /// How dark the hairline around it is over white. It is darker over dark colors. 0 is none.
-    edge: f32 = 0.31
-    /// How much colored glass darkens over black. Below 0 it turns pale over white instead.
-    stain: f32 = 0.2
-    shadow_blur: f32 = 12.0
-    shadow: f32 = 0.02
-    /// Not 0 makes it the lens of a control, which shows what is behind it at this size, from 0.2 to 1.9. Its edge is the same
-    /// however large it is, and throws a soft shade into it. It is blurred by 4 points at most.
-    zoom: f32 = 0.0
-}
-
-/// `a` turning into `b`.
-pub fn Lens.mix(a: ui.Lens, b: ui.Lens, t: f32) -> ui.Lens {
-    if t <= 0.0 { return a }
-    if t >= 1.0 { return b }
-    ui.Lens {
-        bezel: a.bezel + (b.bezel - a.bezel) * t, depth: a.depth + (b.depth - a.depth) * t, blur: a.blur + (b.blur - a.blur) * t
-        clarity: a.clarity + (b.clarity - a.clarity) * t, dispersion: a.dispersion + (b.dispersion - a.dispersion) * t
-        saturation: a.saturation + (b.saturation - a.saturation) * t, bow: a.bow + (b.bow - a.bow) * t, lift: a.lift + (b.lift - a.lift) * t
-        edge: a.edge + (b.edge - a.edge) * t, stain: a.stain + (b.stain - a.stain) * t
-        shadow_blur: a.shadow_blur + (b.shadow_blur - a.shadow_blur) * t, shadow: a.shadow + (b.shadow - a.shadow) * t, zoom: a.zoom + (b.zoom - a.zoom) * t
-    }
-}
-
-/// `Lens` in the numbers a box carries for glass (`Style.glass_rim`).
-pub fn Lens.rim(l: ui.Lens) -> ui.GlassRim {
-    ui.GlassRim { width: l.bezel, glow_spread: l.depth, glow: l.blur, prism: l.dispersion, sheen: l.saturation, corner: l.shadow_blur, wash: l.shadow, bow: l.bow, clarity: l.clarity, edge: l.edge, stain: l.stain, lift: l.lift, zoom: l.zoom }
-}
-
-namespace ui.engine
-
-/// One frosted backdrop as `mac/metal_mac.m` hands `vs_frosted` and `fs_frosted`: 48 bytes.
-@repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
-pub struct FrostUniforms {
-    /// x, y, w, h in points.
-    rect: simd<f32, 4>
-    viewport_pt: simd<f32, 2>
-    /// The corner radius in points.
-    radius: f32
-    /// How much of the blur replaces what is under it, 0..1.
-    alpha: f32
-    /// Physical pixels per point.
-    scale: f32
-    /// 1 for continuous squircle corners.
-    squircle: u32
-    /// Zeros, so the uniforms keep the 16-byte alignment of `rect` with no implicit padding.
-    pad: simd<f32, 2>
-}
-
-namespace ui
-
-/// The two looks of the native glass behind a window (`NSGlassEffectView.style`).
-@repr(u32) @derive(Eq, Show, abi.C, Copy)
-pub enum GlassStyle { Regular, Clear }
-
-/// Whether native glass and frost are drawn for dark or light content.
-@repr(u32) @derive(Eq, Show, abi.C, Copy)
-pub enum GlassAppearance { Dark, Light }
-
-/// The native backdrop behind a whole window, as `MacShell.set_glass` hands it to
-/// `blood_mac_set_glass`: 28 bytes. Glass is `NSGlassEffectView` on macOS 26 and later and a
-/// behind-window `NSVisualEffectView` before it; frost is a behind-window `NSVisualEffectView`
-/// under the glass. Either above 0 hides the window's opaque backing, so whatever Metal leaves
-/// clear shows the desktop through the glass.
-@repr(C, nopad) @derive(abi.C, Copy)
-pub struct GlassKnobs {
-    /// The glass view's opacity, 0 none.
-    glass_opacity: f32
-    /// The frost view's opacity, 0 none.
-    frost_opacity: f32
-    /// How strongly `tint_rgb` tints the glass, 0 untinted.
-    tint_alpha: f32
-    /// The corner radius of the window's content, its glass and its frost, in points.
-    corner_radius: f32
-    /// The tint as packed sRGB `0xRRGGBB`.
-    tint_rgb: u32
-    style: ui.GlassStyle
-    appearance: ui.GlassAppearance
-}
-
-/// No glass and no frost: the window's opaque backing shows again.
-pub fn GlassKnobs.off() -> ui.GlassKnobs {
-    ui.GlassKnobs { glass_opacity: 0.0, frost_opacity: 0.0, tint_alpha: 0.0, corner_radius: 0.0, tint_rgb: 0u32, style: ui.GlassStyle.Regular, appearance: ui.GlassAppearance.Dark }
-}
-
-/// Untinted dark glass of `style` at full opacity, its corners `radius` points.
-pub fn GlassKnobs.glass(style: ui.GlassStyle, radius: f32) -> ui.GlassKnobs {
-    ui.GlassKnobs { glass_opacity: 1.0, frost_opacity: 0.0, tint_alpha: 0.0, corner_radius: radius, tint_rgb: 0u32, style, appearance: ui.GlassAppearance.Dark }
 }
 
 namespace ui.engine
@@ -663,7 +493,7 @@ pub const FACE_ITALIC: u8 = 8u8
 /// same in italics four further.
 pub const FACE_FAMILY: u8 = 64u8
 /// How many families an app can have.
-pub const FONT_FAMILIES: u64 = 24u64
+pub const FONT_FAMILIES: u64 = 12u64
 
 namespace ui.engine
 
@@ -800,16 +630,12 @@ pub fn abi_c_header() -> str {
     let ic: Option<ui.engine.IconRun> = .None
     let e: Option<ui.engine.HostEvent> = .None
     let f: Option<ui.engine.FrameUniforms> = .None
-    let fr: Option<ui.engine.FrostUniforms> = .None
     let cr: Option<ui.engine.ClipRect> = .None
-    let gs: Option<ui.GlassStyle> = .None
-    let ga: Option<ui.GlassAppearance> = .None
-    let gk: Option<ui.GlassKnobs> = .None
     let xs: Option<ui.ExternalSource> = .None
     let po: Option<ui.PixelOrder> = .None
     abi.c_header("UI_TYPES_H", [
         abi.C.c_decl(q), abi.C.c_decl(g), abi.C.c_decl(s), abi.C.c_decl(t), abi.C.c_decl(i), abi.C.c_decl(r), abi.C.c_decl(ic), abi.C.c_decl(e), abi.C.c_decl(f),
-        abi.C.c_decl(fr), abi.C.c_decl(cr), abi.C.c_decl(gs), abi.C.c_decl(ga), abi.C.c_decl(gk), abi.C.c_decl(xs), abi.C.c_decl(po),
+        abi.C.c_decl(cr), abi.C.c_decl(xs), abi.C.c_decl(po),
     ])
 }
 
@@ -822,12 +648,11 @@ pub fn abi_metal_header() -> str {
     let i: Option<ui.engine.ImageInst> = .None
     let ic: Option<ui.engine.IconRun> = .None
     let f: Option<ui.engine.FrameUniforms> = .None
-    let fr: Option<ui.engine.FrostUniforms> = .None
     let cr: Option<ui.engine.ClipRect> = .None
     let out: str = "#ifndef UI_TYPES_METAL\n#define UI_TYPES_METAL\n"
     out.push(abi.metal_header([
         abi.Metal.metal_decl(q), abi.Metal.metal_decl(g), abi.Metal.metal_decl(s), abi.Metal.metal_decl(t), abi.Metal.metal_decl(i),
-        abi.Metal.metal_decl(ic), abi.Metal.metal_decl(f), abi.Metal.metal_decl(fr), abi.Metal.metal_decl(cr),
+        abi.Metal.metal_decl(ic), abi.Metal.metal_decl(f), abi.Metal.metal_decl(cr),
     ]))
     out.push("#endif\n")
     out
@@ -847,7 +672,6 @@ pub struct FrameBuffers {
     /// Spliced frame UTF-8 text when an active IME preedit extends `decl.bytes`; empty otherwise.
     text: Vec<u8> = []
     /// Bit 0: base, bit 1: overlay. Written alongside instances; no second quad scan.
-    glass_layers: u8 = 0
     glyph_layers: u8 = 0
     /// CPU-only bindings into this encoding, never part of the GPU ABI.
     priv live_targets: Vec<ui.engine.LiveTarget> = []
@@ -884,7 +708,6 @@ pub fn FrameBuffers.empty() -> ui.engine.FrameBuffers {
         images: Vec.with_capacity<ui.engine.ImageInst>(0u64)
         clips: Vec.with_capacity<ui.engine.ClipRect>(0u64)
         text: Vec.with_capacity<u8>(0u64)
-        glass_layers: 0u8
         glyph_layers: 0u8
         live_targets: Vec.with_capacity<ui.engine.LiveTarget>(0u64)
         live_valid: false
@@ -904,7 +727,6 @@ pub fn FrameBuffers.clear(mut fb: ui.engine.FrameBuffers) {
     fb.images.clear()
     fb.clips.clear()
     fb.text.clear()
-    fb.glass_layers = 0
     fb.glyph_layers = 0
 }
 
@@ -975,60 +797,6 @@ pub fn quad(
     }
 }
 
-/// A glass quad (`QUAD_GLASS` or `QUAD_GLASS_PILL`): `fill`, the rim's ink, and the additive rim
-/// terms (`glow`, `prism`, `wash`) scaled by `alpha_mul` so fading a glass surface out does not
-/// leave Fresnel glow, wash, or dispersion at full brightness (`sheen` and `corner` modulate
-/// already-scaled `second_ink` and `glow` in the shader).
-@budget(max_heap_allocs: 0)
-pub fn glass_quad(rect: ui.Rect, clip: ui.Rect, kind: u32, flags: u32, radius: f32, fill: ui.Color, rim_ink: ui.Color, rim: ui.GlassRim, alpha_mul: f32) -> ui.engine.QuadInst {
-    ui.engine.QuadInst {
-        rect: rect4(rect)
-        clip: rect4(clip)
-        kind
-        flags
-        radii: half4(radius, radius, radius, radius)
-        border: half4(half_border_w(rim.width), rim.glow_spread, rim.glow * alpha_mul, rim.prism * alpha_mul)
-        fill: premul(fill, alpha_mul)
-        second_ink: premul(rim_ink, alpha_mul)
-        shadow: half4(rim.sheen, rim.corner, rim.wash * alpha_mul, 0.0)
-    }
-}
-
-/// `c` times `k`, plus `lift`. The last number is `a`.
-@budget(max_heap_allocs: 0)
-priv fn numbers(c: ui.Color, k: f32, lift: f32, a: f32) -> simd<f16, 4> {
-    half4(c.r * k + lift, c.g * k + lift, c.b * k + lift, a)
-}
-
-/// A `QUAD_LIQUID` quad. `rim` comes from [[ui.Lens.rim]]. The upper corners are
-/// alike and so are the lower ones, `low`, so three of the radii carry settings.
-@budget(max_heap_allocs: 0)
-pub fn liquid_quad(rect: ui.Rect, clip: ui.Rect, flags: u32, radius: f32, low: f32, fill: ui.Color, rim_ink: ui.Color, rim: ui.GlassRim, alpha: f32) -> ui.engine.QuadInst {
-    let end = if rim.tail > 0.0 { -1.0 - std.num.min<f32>(rim.tail, 0.99) } else if rim.tail < 0.0 { -3.0 - std.num.min<f32>(0.0 - rim.tail, 0.99) } else { low }
-    let blur = if rim.zoom > 0.0 { 0.0 - std.num.min<f32>(rim.zoom, 1.9) - 2.0 * std.f32.floor(ui.clamp01(rim.glow / 4.0) * 16.0) } else { rim.glow }
-    ui.engine.QuadInst {
-        rect: rect4(rect)
-        clip: rect4(clip)
-        kind: ui.engine.QUAD_LIQUID | glass_bits(rim)
-        flags: flags | ui.engine.QUAD_FROST
-        radii: half4(radius, rim.bow, rim.clarity, rim.edge)
-        border: half4(rim.width, rim.glow_spread, blur, ui.clamp01(alpha))
-        // Opaque, it is colored glass, which `stain` tells about above 1.
-        fill: if fill.a > 0.985 { numbers(fill, 1.0, 0.0, 2.0 + rim.stain) } else { numbers(fill, fill.a, rim.lift, fill.a) }
-        second_ink: numbers(rim_ink, rim_ink.a, 0.0, end)
-        shadow: half4(rim.corner, rim.prism, rim.sheen, rim.wash * alpha)
-    }
-}
-
-/// The bits of a liquid quad's `kind` above the lowest eight, which the host takes off: 6 of the slot, 6 of the gap in
-/// points, and 12 of the group.
-@budget(max_heap_allocs: 0)
-fn glass_bits(rim: ui.GlassRim) -> u32 {
-    let g = rim.pool.group
-    let group = if g == 0u32 { 0u32 } else { 1u32 + g % 4095u32 }
-    ((rim.slot & 63u32) << 8) | (std.num.min<f32>(ui.nonneg_f32(rim.pool.gap), 63.0).to_u32() << 14) | (group << 20)
-}
-
 /// The same quad with a border that fades away over `reach` points from the top.
 @inline
 fn QuadInst.border_fading(q: ui.engine.QuadInst, reach: f32) -> ui.engine.QuadInst {
@@ -1060,15 +828,7 @@ pub fn glow_quad(cx: f32, cy: f32, rx: f32, ry: f32, clip: ui.Rect, flags: u32, 
     ui.engine.quad(ui.Rect.new(cx - rx, cy - ry, rx * 2.0, ry * 2.0), clip, ui.engine.QUAD_GLOW, flags, 0.0, 0.0, fill, ui.Color.clear(), sigma, 0.0, 0.0, alpha_mul)
 }
 
-/// `q` over a frosted backdrop of opacity `frost` (0..1): `QUAD_FROST`, with the opacity in `border.w`.
-@budget(max_heap_allocs: 0)
-pub fn frosted(q: ui.engine.QuadInst, frost: f32) -> ui.engine.QuadInst {
-    let k: f32 = ui.clamp01(frost)
-    let b = std.simd.f16x4.to_array(q.border)
-    ui.engine.QuadInst { flags: q.flags | ui.engine.QUAD_FROST, border: std.simd.f16x4.from_array([b[0u64], b[1u64], b[2u64], k.to_f16()]), ..q }
-}
-
-/// Replaces `q.radii` with per-corner radii `[tl, tr, br, bl]` in points (`QUAD_FROST` blur uses `tl`).
+/// Replaces `q.radii` with per-corner radii `[tl, tr, br, bl]` in points.
 @budget(max_heap_allocs: 0)
 pub fn QuadInst.with_radii(q: ui.engine.QuadInst, tl: f32, tr: f32, br: f32, bl: f32) -> ui.engine.QuadInst {
     ui.engine.QuadInst { radii: half4(tl, tr, br, bl), ..q }

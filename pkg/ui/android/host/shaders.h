@@ -1,451 +1,17 @@
 // Made by make-shaders.mjs from ../web/shaders.js. Do not edit.
 #pragma once
-constexpr int PIECES = 16;
 struct ShaderSource { const char *name, *vertex, *fragment; };
 static const ShaderSource SHADERS[] = {
-{ "blur", R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); })glsl",
-R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-out vec4 ink; uniform sampler2D from; uniform vec2 size; uniform vec2 apart;
-#define uv (gl_FragCoord.xy / size)
-void main() {
-    ink = texture(from, uv) * 0.2270270270
-        + (texture(from, uv + apart) + texture(from, uv - apart)) * 0.1945945946 + (texture(from, uv + apart * 2.0) + texture(from, uv - apart * 2.0)) * 0.1216216216
-        + (texture(from, uv + apart * 3.0) + texture(from, uv - apart * 3.0)) * 0.0540540541 + (texture(from, uv + apart * 4.0) + texture(from, uv - apart * 4.0)) * 0.0162162162;
-})glsl" },
-{ "glass", R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-
-uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
-vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
-vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
-
-flat out uint turn_slot;
-void turn_by(uint slot) { turn_slot = slot < 16383u && clip_part(slot, 1).x < 0.0 ? slot : 0xFFFFFFFFu; }
-vec2 turned(vec2 p) {
-    if (turn_slot == 0xFFFFFFFFu) return p;
-    vec4 t = clip_part(turn_slot + 1u, 0);
-    return vec2(t.x * p.x - t.y * p.y + t.z, t.y * p.x + t.x * p.y + t.w);
-}
-
-uniform vec4 box;
-void main() { put(box.xy + corner() * box.zw); })glsl",
-R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-
-out vec4 ink;
-vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
-vec2 place() { return pixel() / max(scale, 1e-4); }
-
-float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
-    if (c == vec4(0.0)) return 1.0;
-    float x0 = c.x, y0 = c.y, x1 = c.x + c.z, y1 = c.y + c.w;
-    if (!(c.z > 0.0 && c.w > 0.0 && c.z < 1e9 && c.w < 1e9) || !(pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1)) return 0.0;
-    vec4 r = mix(vec4(0.0), radii, vec4(greaterThan(radii, vec4(0.01))) * vec4(lessThan(radii, vec4(1e9))));
-    if (max(max(r.x, r.y), max(r.z, r.w)) <= 0.01) return pt.x < x1 && pt.y < y1 ? 1.0 : 0.0;
-    vec2 q = vec2(max(x0 - pt.x, pt.x - x1), max(y0 - pt.y, pt.y - y1));
-    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-    if (r.x > 0.0 && pt.x < x0 + r.x && pt.y < y0 + r.x) d = max(d, length(pt - vec2(x0 + r.x, y0 + r.x)) - r.x);
-    if (r.y > 0.0 && pt.x > x1 - r.y && pt.y < y0 + r.y) d = max(d, length(pt - vec2(x1 - r.y, y0 + r.y)) - r.y);
-    if (r.z > 0.0 && pt.x > x1 - r.z && pt.y > y1 - r.z) d = max(d, length(pt - vec2(x1 - r.z, y1 - r.z)) - r.z);
-    if (r.w > 0.0 && pt.x < x0 + r.w && pt.y > y1 - r.w) d = max(d, length(pt - vec2(x0 + r.w, y1 - r.w)) - r.w);
-    return sat(0.5 - d / (2.0 * aa));
-}
-
-float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
-// Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
-vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
-
-flat in uint turn_slot;
-uniform sampler2D clips;
-vec4 turn_texel(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
-vec2 turn_back(vec4 t, vec2 p) { vec2 d = p - t.zw; return vec2(t.x * d.x + t.y * d.y, t.x * d.y - t.y * d.x); }
-// A clip seen in its own turned coordinates: soft on every edge, straight ones too.
-float turn_box(vec4 c, vec4 radii, vec2 p, float aa) {
-    if (c == vec4(0.0)) return 1.0;
-    if (!(c.z > 0.0 && c.w > 0.0)) return 0.0;
-    vec2 h = c.zw * 0.5, at = p - c.xy - h, pair = at.x > 0.0 ? radii.yz : radii.xw;
-    float rad = min(max(at.y > 0.0 ? pair.y : pair.x, 0.0), min(h.x, h.y));
-    vec2 q = abs(at) - (h - vec2(rad));
-    return clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad) / (2.0 * aa), 0.0, 1.0);
-}
-// How much of the pixel the clips let through. For something turned, pt becomes the point in its own coordinates.
-float turn_cover(vec4 c, vec4 radii, inout vec2 pt, float aa) {
-    if (turn_slot == 0xFFFFFFFFu) return clip_coverage(c, radii, pt, aa);
-    vec2 screen = pt;
-    pt = turn_back(turn_texel(turn_slot + 1u, 0), screen);
-    radii.x = -1.0 - radii.x;
-    float cover = turn_box(c, radii, pt, aa), next = turn_texel(turn_slot + 1u, 1).x;
-    // What cuts it from outside: upright on screen, or itself turned.
-    for (int i = 0; i < 4 && next >= 0.0 && next < 16383.0; i++) {
-        uint n = uint(next);
-        vec4 cut = turn_texel(n, 0), corners = turn_texel(n, 1);
-        if (corners.x < 0.0) {
-            corners.x = -1.0 - corners.x;
-            cover *= turn_box(cut, corners, turn_back(turn_texel(n + 1u, 0), screen), aa);
-            next = turn_texel(n + 1u, 1).x;
-        } else {
-            cover *= clip_coverage(cut, corners, screen, aa);
-            next = -1.0;
-        }
-    }
-    return cover;
-}
-
-float poly_erf(float x) {
-    float a = abs(x), t = 1.0 / (1.0 + 0.3275911 * a);
-    return sign(x) * (1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-a * a));
-}
-// A sharp box has the pixels whose middle is in it. One thinner than a pixel would sometimes have none, so it gets the
-// first middle after its start: a hairline is one whole pixel wherever it lies.
-bool within(float at, float start, float size) {
-    if (at >= start && at < start + size) return true;
-    return size > 0.0 && size * scale < 1.0 && at >= start && at < start + 1.0 / scale;
-}
-// The same within 0.0005 and without exp(), for a sum that needs many.
-float quick_erf(float x) {
-    float a = abs(x), d = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + a * 0.078108)));
-    d *= d;
-    return sign(x) * (1.0 - 1.0 / (d * d));
-}
-// Gaussian shadow of a rounded box: exact across, and summed in six slices down where the corners reach. Six stay
-// within 0.015 of the true blur for any radius and sigma, with no step where a corner begins.
-float shadow_rounded_box(vec2 p, vec2 half_size, float r, float sigma, bool sharp) {
-    float s = max(sigma * 0.5, 0.5), inv_s = 1.0 / (1.41421356 * s);
-    vec2 qa = abs(p);
-    if (sharp) {
-        float gx = 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
-        float gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
-        return sat(gx * gy);
-    }
-    float rad = clamp(r, 0.0, min(half_size.x, half_size.y));
-    vec2 q = qa - (half_size - vec2(rad));
-    // Further than the blur reaches from the corners a side is straight.
-    if (q.y < -3.0 * s) return 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
-    if (q.x < -3.0 * s) return 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
-    float from = clamp(-3.0 * s, qa.y - half_size.y, qa.y + half_size.y);
-    float slice = (clamp(3.0 * s, qa.y - half_size.y, qa.y + half_size.y) - from) / 6.0;
-    float sum = 0.0;
-    // The far side of anything but a small box is out of the blur's reach.
-    bool wide = half_size.x - rad + qa.x > 3.0 * s;
-    for (int i = 0; i < 6; i++) {
-        float t = from + (float(i) + 0.5) * slice;
-        float c = max(abs(qa.y - t) - (half_size.y - rad), 0.0);
-        float across = half_size.x - rad + sqrt(max(rad * rad - c * c, 0.0));
-        sum += exp(-t * t * inv_s * inv_s) * (quick_erf((across - qa.x) * inv_s) + (wide ? 1.0 : quick_erf((across + qa.x) * inv_s)));
-    }
-    return sat(sum * slice * 0.19947114 / s);
-}
-// Continuous corners the way iOS draws them: a circular arc, with a soft start half a radius before and after the
-// point where it meets the straight edge. Where an edge has no room for that, as at the ends of a pill, it is an arc.
-float sdf_rrect(vec2 p, vec2 half_size, float r, bool squircle) {
-    float rad = min(r, min(half_size.x, half_size.y));
-    vec2 q = abs(p) - (half_size - vec2(rad));
-    float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;
-    if (squircle && rad > 1.5) {
-        // Along the edge that is nearest, from where the arc begins.
-        bool side = q.x > q.y;
-        float along = side ? q.y : q.x, room = side ? half_size.y - rad : half_size.x - rad;
-        float t = (along / rad - 0.09) / 0.55;
-        float soft = max(1.0 - t * t, 0.0);
-        d += 0.0168 * rad * soft * soft * sat(room / (0.53 * rad));
-    }
-    return d;
-}
-float corner_radius(vec2 p, vec4 radii) {
-    vec2 pair = p.x > 0.0 ? radii.yz : radii.xw;
-    return max(p.y > 0.0 ? pair.y : pair.x, 0.0);
-}
-float most(vec4 v) { return max(max(v.x, v.y), max(v.z, v.w)); }
-const vec3 LUMA = vec3(0.2126390, 0.7151687, 0.0721923);
-
-uniform sampler2D sharp, soft0, soft1, light, wide;
-uniform vec4 pieces[96];  // rect, radii, border, fill, second, shadow
-uniform uint squircles;            // a bit each
-uniform int count;
-uniform uint kind;
-uniform vec4 clip, round;
-uniform float opacity, melt, widest;
-
-vec3 soft(vec2 uv, float lod) { return mix(textureLod(soft0, uv, 0.0).rgb, textureLod(soft1, uv, 0.0).rgb, lod); }
-// What is at uv, blurred by about sigma points.
-vec3 behind(vec2 uv, float sigma) {
-    if (sigma >= 5.0) return mix(textureLod(light, uv, 0.0).rgb, textureLod(wide, uv, 0.0).rgb, sat((sigma - 5.0) / (widest - 5.0)));
-    if (sigma < 0.35) return mix(textureLod(sharp, uv, 0.0).rgb, textureLod(soft0, uv, 0.0).rgb, sat(sigma / 0.35));
-    // Nine taps of a picture that is already a little soft.
-    float fine = min(sigma, 2.0), lod = sat(fine * 1.2 - 0.5);
-    vec2 o = 1.3 * fine / (vec2(textureSize(light, 0)) * 2.0);
-    vec3 c = soft(uv, lod) * 0.4444444;
-    c += (soft(uv + vec2(o.x, 0.0), lod) + soft(uv - vec2(o.x, 0.0), lod)
-        + soft(uv + vec2(0.0, o.y), lod) + soft(uv - vec2(0.0, o.y), lod)) * 0.1111111;
-    c += (soft(uv + o, lod) + soft(uv - o, lod)
-        + soft(uv + vec2(o.x, -o.y), lod) + soft(uv - vec2(o.x, -o.y), lod)) * 0.0277778;
-    return sigma > 2.0 ? mix(c, textureLod(light, uv, 0.0).rgb, (sigma - 2.0) / 3.0) : c;
-}
-
-// Liquid glass (QuadInst kind 6): a clear pane whose edge curves away like a lens. The numbers come from measuring the
-// glass of iOS 27 over plain colors, ramps and lines.
-//   border: how wide the curved edge is, how far it bends light, the blur (all in points), opacity.
-//   shadow: the drop shadow's blur, color dispersion, how much color comes through, the shadow's opacity.
-//   radii: the corners, then how much the middle grays are lifted, how much light (or below 0 dark) detail stays sharp, how dark the
-//   hairline around it is over white.
-//   fill: what it adds, and how much of the light behind it it takes away. 2 and more is colored glass: 2 for none of
-//   what is behind it, more to darken over something dark, less to pale over something light.
-//   second_ink: the light its edge catches from above and below, then the radius of the lower corners. Below 0 there is a
-//   tail instead: -1 to -2 is where along the lower side, -3 to -4 along the upper one.
-struct Glass {
-    vec2 n;      // the way out
-    float d;       // to the edge, negative inside
-    float alpha;
-    float shade;   // of the drop shadow
-    float bezel, lens, sigma, spread, vivid, bow, clarity, edge;
-    float thick;   // from its middle to its nearest edge
-    float stain, solid;
-    float low;     // to its lower side
-    float held;    // 1 for the lens of a control
-    float under;   // how deep it is inside the same shape 6 points further down
-    vec2 away;   // how much further from its middle it shows what is behind it, at this point
-    vec4 fill, ink;
-};
-
-// The point of a popover, 32 points wide and 13 high, grown out of the edge at mid. side is 1 below and -1 above.
-Glass tailed(Glass g, vec2 p, float mid, float half_h, float side) {
-    vec2 at = vec2(p.x - mid, p.y * side - half_h);
-    float x = sqrt(at.x * at.x + 1.7);
-    float d = max(dot(vec2(x, at.y - 14.4), vec2(0.734, 0.679)), -16.0 - at.y);
-    float h = sat(0.5 + 0.125 * (g.d - d));
-    g.d = mix(g.d, d, h) - 4.0 * h * (1.0 - h);
-    vec2 n = mix(g.n, vec2(0.734 * at.x / x, 0.679 * side), h);
-    g.n = n / max(length(n), 0.35);
-    return g;
-}
-
-Glass glass_of(int i, vec2 pt, float aa) {
-    vec4 rect = pieces[i * 6], radii = pieces[i * 6 + 1], border = pieces[i * 6 + 2], shadow = pieces[i * 6 + 5];
-    vec2 half_sz = rect.zw * 0.5;
-    vec2 p = pt - (rect.xy + half_sz);
-    float low = pieces[i * 6 + 4].w;
-    float rad = max(p.y > 0.0 && low > 0.0 ? low : radii.x, 0.0);
-    Glass g;
-    g.d = sdf_rrect(p, half_sz, rad, (squircles >> uint(i) & 1u) != 0u);
-    g.alpha = clamp(border.w, 0.0, 1.0);
-    g.thick = min(half_sz.x, half_sz.y);
-    g.low = half_sz.y - p.y;
-    float turn = min(rad, g.thick);
-    vec2 below = abs(p - vec2(0.0, 6.0)) - (half_sz - turn);
-    g.under = turn - length(max(below, vec2(0.0))) - min(max(below.x, below.y), 0.0);
-    // Small glass is thinner: its edge is narrower and bends less.
-    g.bezel = clamp(border.x, 0.5, max(g.thick * 0.6666667, 0.5));
-    // Except the lens of a control, whose edge is always the same.
-    float z = -border.z;
-    g.held = z > 0.0 ? 1.0 : 0.0;
-    g.lens = border.y * (z > 0.0 ? 1.0 : min(g.thick / 45.0, 1.0));
-    vec2 corner = abs(p) - (half_sz - vec2(min(max(rad, g.bezel), g.thick)));
-    g.n = (corner.x > 0.0 && corner.y > 0.0) ? normalize(corner)
-        : (corner.x > corner.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
-    g.n *= sign(p);
-    g.sigma = z > 0.0 ? floor(z * 0.5) * 0.25 : -z;
-    float size = z > 0.0 ? clamp(z - 2.0 * floor(z * 0.5), 0.2, 2.0) : 1.0;
-    g.away = p * (1.0 / size - 1.0);
-    g.lens /= size;
-    g.spread = shadow.y;
-    g.vivid = shadow.z;
-    g.bow = radii.y;
-    g.clarity = radii.z;
-    g.edge = radii.w;
-    g.fill = pieces[i * 6 + 3];
-    g.solid = g.fill.a > 1.01 ? 1.0 : 0.0;
-    g.stain = g.solid * (g.fill.a - 2.0);
-    g.fill.a = min(g.fill.a, 1.0);
-    g.ink = pieces[i * 6 + 4];
-    float sb = shadow.x;
-    g.shade = (sb > 0.01 && shadow.w > 0.001 && g.d > -aa)
-        ? shadow_rounded_box(p - vec2(0.0, sb * 0.24), half_sz, rad, sb, false) * shadow.w : 0.0;
-    if (low < 0.0) g = tailed(g, p, (fract(-low) - 0.5) * rect.z, half_sz.y, low < -2.5 ? -1.0 : 1.0);
-    return g;
-}
-
-// A piece that is more see-through than its group, most, is smaller instead, so that it can grow out of another.
-Glass thinned(Glass g) {
-    float part = sat(g.alpha / max(opacity, 1e-3));
-    g.d += (1.0 - part) * g.thick;
-    g.under -= (1.0 - part) * g.thick;
-    g.shade *= part;
-    g.alpha = opacity;
-    return g;
-}
-
-// Two pieces of glass as one body. Closer than half of melt a neck grows between them, everything in it changes
-// smoothly from one to the other. Edges that run side by side don't pull on each other, so two pieces in the same
-// place are not thicker than one.
-Glass melted(Glass a, Glass b) {
-    float k = melt * sat(1.0 - dot(a.n, b.n)) + 1e-3;
-    float h = sat(0.5 + 0.5 * (a.d - b.d) / k);
-    Glass g;
-    g.d = mix(a.d, b.d, h) - k * h * (1.0 - h);
-    vec2 n = mix(a.n, b.n, h);
-    // It fades where the two pull opposite ways: the middle of a neck is flat.
-    g.n = n / max(length(n), 0.35);
-    g.alpha = mix(a.alpha, b.alpha, h);
-    g.shade = max(a.shade, b.shade);
-    g.bezel = mix(a.bezel, b.bezel, h);
-    g.lens = mix(a.lens, b.lens, h);
-    g.thick = mix(a.thick, b.thick, h);
-    g.sigma = mix(a.sigma, b.sigma, h);
-    g.spread = mix(a.spread, b.spread, h);
-    g.vivid = mix(a.vivid, b.vivid, h);
-    g.bow = mix(a.bow, b.bow, h);
-    g.clarity = mix(a.clarity, b.clarity, h);
-    g.edge = mix(a.edge, b.edge, h);
-    g.stain = mix(a.stain, b.stain, h);
-    g.solid = mix(a.solid, b.solid, h);
-    g.held = mix(a.held, b.held, h);
-    g.low = mix(a.low, b.low, h);
-    g.under = mix(a.under, b.under, h);
-    g.away = mix(a.away, b.away, h);
-    g.fill = mix(a.fill, b.fill, h);
-    g.ink = mix(a.ink, b.ink, h);
-    return g;
-}
-
-// How much of the light from above and below an edge that faces n catches: none at the sides.
-float facing(vec2 n) {
-    return pow(atan(abs(n.y), abs(n.x) + 1e-4) * 0.6366198, 1.25) * min(length(n), 1.0);
-}
-
-// The hairline of shade right outside the edge, darkest where the edge is not lit and what is around it is dark. Around
-// colored glass that darkens it is a deeper shade of that color.
-vec4 outline(Glass q, vec2 pt) {
-    float line = sat(1.25 - 1.5 * max(q.d, 0.0));
-    if (line <= 0.0 || q.edge <= 0.0) return vec4(0.0);
-    float around = sat(dot(behind((pt + q.n) / max(view, vec2(1.0)), 0.35), LUMA));
-    float top = 0.3 * sat((dot(q.fill.rgb, LUMA) - 0.13) / 0.39);
-    float shade = line * mix(0.9, q.edge, around) * mix(1.0, top, facing(q.n));
-    float own = q.solid * (q.stain > 0.0 ? 1.0 : 0.0);
-    return vec4(q.fill.rgb * (own * (0.57 + 0.29 * around)), mix(shade, line, own) * sat(q.edge * 8.0));
-}
-
-vec3 liquid(Glass q, vec2 pt) {
-    float inset = max(-q.d, 0.0);
-    vec2 n = q.n;
-    float u = 1.0 - sat(inset / q.bezel);
-    float bend = (1.0 - sqrt(max(1.0 - u * u, 0.0))) * q.lens;
-    vec2 vp = max(view, vec2(1.0)), from = pt + q.away, at = (from - n * bend) / vp;
-    vec3 c = behind(at, q.sigma);
-    if (q.spread > 0.001 && bend > 0.05) {
-        c.r = behind((from - n * (bend * (1.0 + q.spread))) / vp, q.sigma).r;
-        c.b = behind((from - n * (bend * (1.0 - q.spread))) / vp, q.sigma).b;
-    }
-    if (abs(q.clarity) > 0.001) {
-        // Light glass keeps the detail that is lighter than what is around it, dark glass what is darker. From 1 on it is
-        // both, a little soft.
-        bool even = q.clarity >= 1.0;
-        vec3 more = behind(at, even ? clamp(1.2 + 0.117 * (q.low - 16.0), 1.2, 5.0) : 0.35) - c;
-        c += even ? more * (q.clarity - 1.0) : more * abs(q.clarity) * mix(vec3(0.15), vec3(1.0), vec3(greaterThan(more * q.clarity, vec3(0.0))));
-    }
-    // The edge catches light: a bright line a point wide, and a glow that fades over the next few.
-    // A lens over a control catches less in the dark.
-    float lit = (max(0.41 - 0.34 * inset, 0.0) + max(0.11 * exp(-inset / 2.7) - 0.004, 0.0)) * facing(n);
-    float base = sat(dot(c, LUMA));
-    c += q.ink.rgb * (lit * q.held) * (c * 1.6 + 0.13);
-    float l = sat(dot(c, LUMA));
-    float curve = 4.0 * q.bow * l * (1.0 - l);
-    vec3 pane = q.fill.rgb + (1.0 - q.fill.a) * l + curve + (c - l) * (q.vivid * (1.0 - min(3.0 * q.bow, 0.35) * l));
-    // A soft shade falls into it from above, a little from the sides and not from below: that of its own shape, 6 points
-    // further down. So the middle, where words are, is its lightest part.
-    float past = q.under - 3.0, bright = dot(pane, LUMA);
-    float fall = past < 0.0 ? 1.0 + 0.089 * past : pow(max(1.0 - past * past / 144.0, 0.0), 1.5);
-    pane -= (0.004 + 0.015 * bright) * max(fall, 0.0) * sat(q.low / 16.0) * min(q.lens, 1.0) * (1.0 - q.held);
-    // The light on its edge is about as strong over anything, less on large dark glass, and fades where the glass is white.
-    // Large light glass also catches some along its lower side, which reaches further in.
-    float night = 1.0 - sat((dot(q.fill.rgb, LUMA) - 0.13) / 0.39), large = sat((q.thick - 35.0) / 32.0);
-    float line = max(1.18 - 0.98 * inset, 0.0);
-    float glow = (line + 0.44 * exp(-inset / 1.5)) * facing(n) * (0.05 + 0.09 * sat(2.2 * bright)) * (1.0 - 0.3 * night * large)
-        + large * (1.0 - night) * max(n.y, 0.0) * (0.2 * line + 0.05 * exp(-inset / 11.0));
-    glow *= sat((1.0 - bright) / 0.06) * (1.0 - q.held);
-    pane = sqrt(max(pane * pane + q.ink.rgb * glow, vec3(0.0)));
-    if (q.solid > 0.0) {
-        float pale = max(-q.stain, 0.0), deep = max(q.stain, 0.0);
-        // White stays white.
-        deep *= 1.0 - smoothstep(0.85, 1.0, dot(q.fill.rgb, LUMA));
-        // It gets darker, not duller.
-        float own = dot(q.fill.rgb, LUMA);
-        vec3 color = mix(max(q.fill.rgb - own * deep * (1.0 - base), vec3(0.0)), vec3(0.8), pale * base);
-        pane = mix(pane, color + q.ink.rgb * lit * (0.55 * q.fill.rgb + max(0.54 - 0.93 * own, 0.0)), q.solid);
-    }
-    // The rim of a control's lens throws a soft shade into it from above, deepest 9.5 points in.
-    float deep_in = max(inset - 9.5, 0.0) * 0.2;
-    pane -= (0.5 + 0.5 * l) * q.held * 0.088 * pow(0.5 - 0.5 * n.y, 1.5) * (inset < 9.5 ? 0.4 + 0.063 * inset : exp(-deep_in * deep_in));
-    return min(pane, vec3(1.0));
-}
-void main() {
-    vec2 pt = place();
-    float aa = half_px, clip_cov = clip_coverage(clip, round, pt, aa);
-    if (clip_cov <= 0.0005) discard;
-    if (kind == 6u) {
-        Glass g = glass_of(0, pt, aa);
-        if (count > 1) { g = thinned(g); for (int i = 1; i < count; i++) g = melted(g, thinned(glass_of(i, pt, aa))); }
-        float cov = sat(0.5 - g.d / (2.0 * aa)), k = cov * clip_cov * g.alpha;
-        // Outside there is only shade: a hairline of it along the edge, and the soft shadow.
-        vec4 edge = k < clip_cov ? outline(g, pt) : vec4(0.0);
-        float dark = sat((1.0 - cov) * clip_cov * (1.0 - (1.0 - g.shade) * (1.0 - edge.a * g.alpha)));
-        if (k + dark <= 0.0005) discard;
-        ink = dithered(vec4((k > 0.0 ? liquid(g, pt) : vec3(0.0)) * k + edge.rgb * dark, k + dark));
-        return;
-    }
-    vec4 rect = pieces[0], radii = pieces[1], fill = pieces[3], second = pieces[4], shadow = pieces[5];
-    vec2 half_sz = rect.zw * 0.5, p = pt - (rect.xy + half_sz);
-    float d = sdf_rrect(p, half_sz, corner_radius(p, radii), (squircles & 1u) != 0u);
-    float cov = most(radii) <= 0.01 ? (pt.x >= rect.x && pt.x < rect.x + rect.z && pt.y >= rect.y && pt.y < rect.y + rect.w ? 1.0 : 0.0) : sat(0.5 - d / (2.0 * aa));
-    float k = cov * clip_cov * sat(opacity);
-    if (k <= 0.0005) discard;
-    if (kind == 5u) {
-        float t = shadow.x > 0.5 ? sat((pt.y - rect.y) / max(rect.w, 1.0)) : sat((pt.x - rect.x) / max(rect.z, 1.0));
-        float m = sat(mix(fill.a, second.a, t) / max(max(fill.a, second.a), 1e-4));
-        k *= sat(m * 3.0);
-        ink = vec4(behind(pt / max(view, vec2(1.0)), m * m * 14.0) * k, k);
-        return;
-    }
-    float edge = exp(-max(-d, 0.0) / 5.0);
-    vec2 across = p / max(half_sz, vec2(1.0));
-    vec4 b = textureLod(wide, (pt - across * (edge * 3.0)) / max(view, vec2(1.0)), 0.0);
-    float up = sat(1.0 - (pt.y - rect.y) / max(rect.w, 1.0));
-    vec3 c = mix(b.rgb, vec3(dot(b.rgb, LUMA)), 0.28) + (0.008 + 0.012 * up * up) * b.a + edge * edge * (0.25 + 0.75 * sat(-across.y)) * 0.06;
-    ink = vec4(c * k, k);
-})glsl" },
 { "glyph", R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -476,12 +42,12 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -568,12 +134,12 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -611,12 +177,12 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -684,37 +250,16 @@ void main() {
     ink = vec4(c.rgb * c.a, c.a) * tint * cover;
     if (ink.a <= 0.0005) discard;
 })glsl" },
-{ "probe", R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); })glsl",
-R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-out vec4 ink; uniform sampler2D from; uniform vec4 area;
-void main() {
-    float sum = 0.0;
-    for (int k = 0; k < 32; k++) sum += sat(dot(texture(from, area.xy + area.zw * (vec2(k % 8, k / 8) + 0.5) / vec2(8.0, 4.0)).rgb, vec3(0.2126390, 0.7151687, 0.0721923)));
-    ink = vec4(sum / 32.0, 0.0, 0.0, 1.0);
-})glsl" },
 { "quad", R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -742,12 +287,12 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -896,8 +441,7 @@ vec4 between(vec4 a, vec4 b, float t) {
 void main() {
     vec2 pt = place();
     float aa = half_px, clip_cov = turn_cover(clip, round, pt, aa);
-    // Liquid glass (6) reads what is under it, which the glass program does.
-    if (clip_cov <= 0.0005 || kind.x == 6u) discard;
+    if (clip_cov <= 0.0005) discard;
     vec2 half_sz = rect.zw * 0.5, p = pt - (rect.xy + half_sz);
     float d = sdf_rrect(p, half_sz, corner_radius(p, radii), (kind.y & 1u) != 0u);
     bool sharp = most(radii) <= 0.01;
@@ -915,37 +459,6 @@ void main() {
         if (d2 >= 1.0) discard;
         float sigma = shadow.x > 0.01 ? shadow.x : 0.45, k = 0.5 / (sigma * sigma), edge = exp(-k);
         vec4 c = fill * (sat((exp(-k * d2) - edge) / max(1.0 - edge, 1e-5)) * (1.0 - d2) * clip_cov);
-        if (c.a <= 0.0005) discard;
-        ink = dithered(c);
-        return;
-    }
-    if (kind.x == 2u || kind.x == 3u) {
-        if (cov <= 0.0005) discard;
-        bool pill = kind.x == 3u;
-        float inset = max(-d, 0.0), bw = max(border.x, 0.5), spread = max(border.y, 1.0);
-        vec2 k = min(vec2(max(most(radii) * 1.25, 12.0)), max(half_sz * 0.85, vec2(2.0)));
-        vec2 raw = exp(-max(half_sz - p, 0.0) / k) - exp(-max(half_sz + p, 0.0) / k), n = raw / sqrt(dot(raw, raw) + 0.015);
-        float top = sat(-n.y), bottom = sat(n.y);
-        float tl = pow(sat(dot(n, normalize(vec2(-0.65, -0.76)))), 2.1), br = pow(sat(dot(n, normalize(vec2(0.65, 0.76)))), 2.4);
-        vec3 tint = vec3(1.0);
-        if (second.a > 0.0005) { vec3 u = sat(second.rgb / max(second.a, 0.0005)); tint = u / max(max(u.r, u.g), max(u.b, 0.001)); }
-        vec4 c = fill * cov;
-        if (shadow.z > 0.0005) {
-            float sheen = exp(-sat((pt.y - rect.y) / max(rect.w, 1.0)) * 5.2) * shadow.z * cov;
-            c = vec4(c.rgb + tint * sheen, sat(c.a + sheen * 0.4));
-        }
-        if (border.z > 0.0005) {
-            float g = exp(-inset / (spread * 0.36)) * cov * border.z * (pill ? 0.45 + 0.65 * top : 0.72 + 0.28 * top + 0.14 * bottom + shadow.y * (0.25 * tl + 0.18 * br));
-            vec4 gc = vec4(tint * g, clamp(g * 0.82, 0.0, 0.88));
-            c = gc + c * (1.0 - gc.a);
-        }
-        float ring = sat(cov - sat(0.5 - (d + bw) / (2.0 * aa)));
-        if (ring > 0.0005 && second.a > 0.0005) {
-            vec4 bc = second * (ring * (pill ? 0.30 + 0.85 * top : 0.45 + 0.55 * top + 0.25 * bottom + shadow.x * (0.35 * tl + 0.22 * br)));
-            if ((kind.y & 16u) == 0u && border.w > 0.0005) bc.rgb += vec3(sat(-n.x), sat(abs(n.y)) * 0.5, sat(n.x)) * (border.w * ring * (0.35 + 0.65 * (tl + br)) * 0.35);
-            c = bc + c * (1.0 - sat(bc.a));
-        }
-        c *= clip_cov;
         if (c.a <= 0.0005) discard;
         ink = dithered(c);
         return;
@@ -978,56 +491,16 @@ void main() {
     if (c.a <= 0.0005) discard;
     ink = shaded && body.a < 1.0 ? dithered(c) : c;
 })glsl" },
-{ "show", R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); })glsl",
-R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-out vec4 ink; uniform sampler2D from;
-void main() {
-    ink = texelFetch(from, ivec2(gl_FragCoord.x, float(textureSize(from, 0).y) - gl_FragCoord.y), 0);
-})glsl" },
-{ "shrink", R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); })glsl",
-R"glsl(#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-uniform vec2 view;    // in points
-uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
-#define sat(x) clamp(x, 0.0, 1.0)
-#define half_px (0.5 / max(scale, 1.0))
-out vec4 ink; uniform sampler2D from; uniform vec2 size; uniform vec2 apart;
-#define uv (gl_FragCoord.xy / size)
-void main() {
-    if (apart.x == 0.0) { ink = texture(from, uv); return; }
-    ink = 0.25 * (texture(from, uv + apart) + texture(from, uv - apart) + texture(from, uv + vec2(apart.x, -apart.y)) + texture(from, uv - vec2(apart.x, -apart.y)));
-})glsl" },
 { "stroke", R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -1072,12 +545,12 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -1219,12 +692,12 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -1254,12 +727,12 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
-uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
+uniform float flip;   // the screen's height in pixels
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {

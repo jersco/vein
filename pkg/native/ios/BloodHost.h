@@ -19,6 +19,10 @@ NSURL *_Nonnull BloodStateURL(void);
 @property(nonatomic, nullable) UIWindow *window;
 @end
 
+// Fills the menu bar: an id, whether it is gray, a title, its menu's title ("" for File) and its shortcut as `sui`
+// writes it, for each line.
+void blood_menu_set(NSArray<NSArray *> *_Nonnull lines);
+
 // The handle of the app, opened without a view if there is none yet. 0 when it cannot be.
 uint64_t blood_native_unseen(void);
 // Runs `update` for an answer or event while the app may not be on screen, without drawing. 0: not taken. 1: done.

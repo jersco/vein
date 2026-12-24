@@ -3,7 +3,7 @@ namespace gallery
 
 pub enum MediaAct {
     Turn(bool), Dim, Undim, Bars(bool), Protect(bool), WatchCapture
-    Flip, Keep, Mail, Text, Print, Pdf
+    Record, Flip, Keep, Mail, Text, Print, Pdf
     Sense(motion.Sensor)
     Voices, Slowly
     Place, Handset, Cell, Address
@@ -24,6 +24,8 @@ pub struct MediaRows {
     scans: bool = false, scanned: str = ""
     lives: bool = false, live: str = "", still: str = "", motion: str = ""
     place: str = "", handset: str = "", cell: str = "", address: str = ""
+    /// Whether the camera was opened for a video, and what came of it.
+    filming: bool = false, film: str = ""
     senses: motion.Here = motion.Here { accelerometer: false, gyroscope: false, magnetometer: false, barometer: false, light: false, steps: false, history: false }
     /// The call that reads a sensor now, or 0.
     sensing: u64 = 0, sensor: motion.Sensor = .Accelerometer, value: str = ""
@@ -58,6 +60,7 @@ pub fn MediaRows.act(mut m: MediaRows, a: MediaAct, photo: str, mut c: ui.Cmds<M
         .Bars(on) => { m.bare = on; let _ = screen.status_bar(mut c, .Auto, on); let _ = screen.bottom_bar(mut c, .Auto, on) }
         .Protect(on) => { m.guarded = on; let _ = screen.protect(mut c, on) }
         .WatchCapture => if !m.watching { m.watching = true; m.seen = "Watching"; let _ = screen.watch_capture(mut c) }
+        .Record => { m.filming = true; let _ = photos.record(mut c, 10) }
         .Flip => if photo != "" { let _ = photos.edit(mut c, photo, photos.Edit { turn: 90.0, longest: 800 }) }
         .Keep => if photo != "" { let _ = library.save(mut c, photo, "Gallery") }
         .Mail => { let _ = compose.mail(mut c, compose.Mail { subject: "Hello from Blood", body: "Sent from the Gallery." }) }
@@ -98,7 +101,7 @@ pub fn MediaRows.hear(mut m: MediaRows, h: MediaHeard) {
             .Recording(on) => if on { m.seen = "The screen is being recorded" }
             .Failed(e) => m.seen = e.words.clone()
         }
-        .Library(e) => m.kept = match e { .Saved(_) => "Saved", .Failed(e) => e.words.clone() }
+        .Library(e) => match e { .Saved(_) => m.kept = "Saved", .Failed(e) => m.kept = e.words.clone(), _ => () }
         .Compose(e) => match e {
             .Can(x) => m.post = x
             .Done(o) => m.sent = match o { .Sent => "Sent", .Saved => "Saved", .Cancelled => "Not sent", .Unknown => "Opened" }
@@ -136,6 +139,14 @@ pub fn MediaRows.felt(mut m: MediaRows, e: motion.Event) {
         .Light(lux) => m.value = "${one(lux)} lux"
         _ => ()
     }
+}
+
+/// What the camera or the library gave. Whether it was the answer to `Record`, so that the rest goes to the Data rows.
+pub fn MediaRows.filmed(mut m: MediaRows, e: photos.Event) -> bool {
+    if !m.filming { return false }
+    m.filming = false
+    m.film = match e { .Picked(all) => if all.len() > 0 { "${all[0].width} by ${all[0].height}" } else { "" }, .Failed(x) => x.words.clone() }
+    true
 }
 
 pub fn MediaRows.listed(mut m: MediaRows, all: Vec<sound.Speaker>) { m.voices = "${all.len()} voice${if all.len() == 1 { "" } else { "s" }}" }
@@ -211,6 +222,7 @@ pub fn App.media_rows(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         }
         if m.post.mail { ask(mut v, e, "Write an email", m.sent, .Media(.Mail)) }
         if m.post.message { ask(mut v, e, "Write a message", "", .Media(.Text)) }
+        ask(mut v, e, "Record a video", m.film, .Media(.Record))
         ask(mut v, e, "Print a page", m.printed, .Media(.Print))
         ask(mut v, e, "Make a PDF", m.paper, .Media(.Pdf))
     }

@@ -10,15 +10,15 @@
 namespace screen
 
 /// Which ways the screen may turn. `Any` hands it back to the phone.
-@derive(Copy, Eq)
+@derive(Copy, Eq, native.Data)
 pub enum Turn { Any, Portrait, Landscape, LandscapeLeft, LandscapeRight }
 
 /// The color of the clock and the icons in a system bar. `Auto` follows the page under it, as it does by itself.
-@derive(Copy, Eq)
+@derive(Copy, Eq, native.Data)
 pub enum Ink { Auto, Light, Dark }
 
 /// What this device can do, so that you can leave out what it cannot.
-@derive(Copy, Eq)
+@derive(Copy, Eq, native.Data)
 pub struct Can {
     /// `lock` works.
     pub turn: bool
@@ -36,6 +36,7 @@ pub struct Can {
     pub bottom_bar: bool
 }
 
+@derive(native.Events)
 pub enum Event {
     /// What `here` asked for.
     Can(Can)
@@ -48,40 +49,47 @@ pub enum Event {
     Failed(native.Error)
 }
 
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Can`.
+    Here
+    @native.Calls(silent: true)
+    Lock { turn: Turn }
+    /// Answered with `Brightness`.
+    Brightness
+    /// Below zero gives the brightness back.
+    @native.Calls(silent: true)
+    Dim { level: f64 }
+    @native.Calls(silent: true)
+    Protect { on: bool }
+    @native.Calls(stays: true)
+    Capture
+    @native.Calls(silent: true)
+    Status { ink: Ink, hidden: bool }
+    @native.Calls(silent: true)
+    Bottom { ink: Ink, hidden: bool }
+}
+
 /// Asks what can be done here, answered with `Can`.
-pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "screen.here", native.Args.new()) }
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
 /// Lets the screen turn only this way, turning it if it is held otherwise. A tablet, or a window that can be resized,
 /// may not obey.
-pub fn lock<Msg>(mut c: ui.Cmds<Msg>, turn: Turn) -> u64 {
-    native.call(mut c, "screen.lock", native.Args.new().int(match turn { .Any => 0, .Portrait => 1, .Landscape => 2, .LandscapeLeft => 3, .LandscapeRight => 4 }))
-}
+pub fn lock<Msg>(mut c: ui.Cmds<Msg>, turn: Turn) -> u64 { native.send(mut c, Call.Lock { turn }) }
 /// How bright the screen is now, answered with `Brightness`.
-pub fn brightness<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "screen.brightness", native.Args.new()) }
+pub fn brightness<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Brightness) }
 /// Sets how bright the screen is while your app is in front, from 0 to 1, for a ticket to scan, say. What the person had
 /// comes back when the app goes away, and with `restore_brightness`.
-pub fn set_brightness<Msg>(mut c: ui.Cmds<Msg>, level: f64) -> u64 { native.call(mut c, "screen.dim", native.Args.new().num(std.f64.max(0.0, std.f64.min(1.0, level)))) }
+pub fn set_brightness<Msg>(mut c: ui.Cmds<Msg>, level: f64) -> u64 { native.send(mut c, Call.Dim { level: std.f64.max(0.0, std.f64.min(1.0, level)) }) }
 /// Gives the brightness back to the phone.
-pub fn restore_brightness<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "screen.dim", native.Args.new().num(-1.0)) }
+pub fn restore_brightness<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Dim { level: -1.0 }) }
 /// Keeps the app out of screenshots, recordings and the app switcher while `on`.
-pub fn protect<Msg>(mut c: ui.Cmds<Msg>, on: bool) -> u64 { native.call(mut c, "screen.protect", native.Args.new().flag(on)) }
+pub fn protect<Msg>(mut c: ui.Cmds<Msg>, on: bool) -> u64 { native.send(mut c, Call.Protect { on }) }
 /// Sends `Screenshot` and `Recording` as they happen, until `native.stop`.
-pub fn watch_capture<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "screen.capture", native.Args.new()) }
+pub fn watch_capture<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Capture) }
 /// The bar with the clock: the color of its text, and whether it is there at all.
-pub fn status_bar<Msg>(mut c: ui.Cmds<Msg>, ink: Ink, hidden: bool = false) -> u64 { native.call(mut c, "screen.status", bar(ink, hidden)) }
+pub fn status_bar<Msg>(mut c: ui.Cmds<Msg>, ink: Ink, hidden: bool = false) -> u64 { native.send(mut c, Call.Status { ink, hidden }) }
 /// The bar at the bottom: Android's navigation bar, with `ink` for its buttons, or an iPhone's home indicator, which
 /// can only be hidden. A hidden one comes back with a swipe.
-pub fn bottom_bar<Msg>(mut c: ui.Cmds<Msg>, ink: Ink, hidden: bool = false) -> u64 { native.call(mut c, "screen.bottom", bar(ink, hidden)) }
+pub fn bottom_bar<Msg>(mut c: ui.Cmds<Msg>, ink: Ink, hidden: bool = false) -> u64 { native.send(mut c, Call.Bottom { ink, hidden }) }
 
-priv fn bar(ink: Ink, hidden: bool) -> native.Args { native.Args.new().int(match ink { .Auto => 0, .Light => 1, .Dark => 2 }).flag(hidden) }
-
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "screen" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    match r.event {
-        "can" => .Some(.Can(Can { turn: r.flag(), brightness: r.flag(), protect: r.flag(), screenshots: r.flag(), recording: r.flag(), status_bar: r.flag(), bottom_bar: r.flag() }))
-        "brightness" => .Some(.Brightness(r.num()))
-        "screenshot" => .Some(.Screenshot)
-        "recording" => .Some(.Recording(r.flag()))
-        _ => .None
-    }
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

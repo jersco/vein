@@ -42,15 +42,38 @@ fn packed(data: Vec<u8>) -> str {
     base64(out.into_vec())
 }
 
+/// A file of the app's `assets` folder that the screen shows in `slot`.
+struct PictureFile { slot: u32, path: str }
+
+/// Answers for the files the screen asks for, as a phone does once it has read them, so that a picture of the screen
+/// shows them. Only files of the app: a test has no network.
+fn Phone.load_pictures<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    p.w.pictures.unfitted = true
+    let _ = ui.ios.frame_with_pictures(mut p.w, p.night)
+    let slots: Vec<u32> = []
+    for c in p.w.pictures.calls {
+        let slot = c.slot
+        p.files.retain { f => f.slot != slot }
+        if !c.source.starts_with("asset:") { continue }
+        p.files.push(testing.PictureFile { slot, path: "assets/${c.source[6..c.source.len()]}" })
+        slots.push(slot)
+    }
+    p.w.pictures.calls.clear()
+    for slot in slots { let _ = p.happen(mut app, p.event(ui.ios.EV_PICTURE, slot, 1, 1), []) }
+}
+
 /// Draws the screen under `name`, which becomes the file's name: `p.picture(mut app, "home")`.
 /// A plain `vein test` only checks that the screen can be drawn.
 pub fn Phone.picture<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, name: str) {
     p.show(mut app)
+    p.load_pictures(mut app)
     let _ = dbg(p.frame_line(if p.name == "" { name.clone() } else { "$name, ${p.name}" }))
 }
 
 /// The frame on the screen now, as `vein test` reads it.
-fn Phone.frame_line<Msg>(p: Phone<Msg>, words: str) -> str {
+fn Phone.frame_line<Msg>(mut p: Phone<Msg>, words: str) -> str {
     let dark: i32 = if p.night { 1 } else { 0 }
-    "VEINPIC ${p.wide} ${p.high} $dark|$words|${packed(ui.ios.frame_bytes(p.w, p.night))}|"
+    let files = ""
+    for f in p.files { files.push("${f.slot}=${f.path};") }
+    "VEINPIC ${p.wide} ${p.high} $dark|$words|${packed(ui.ios.frame_with_pictures(mut p.w, p.night))}|$files|"
 }

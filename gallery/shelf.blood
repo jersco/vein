@@ -1,0 +1,70 @@
+/// The photo library screen: albums, every picture newest first, and the file of the one you tap.
+namespace gallery
+
+pub enum ShelfAct { Open, Show(str), Choose, Take(str), Older }
+
+pub struct Shelf {
+    access: str = ""
+    albums: Vec<library.Album> = []
+    album: str = ""
+    items: Vec<library.Item> = []
+    more: bool = false
+    note: str = ""
+}
+
+priv const PAGE_SIZE: i64 = 90
+
+pub fn Shelf.act(mut s: Shelf, a: ShelfAct, mut c: ui.Cmds<Msg>) {
+    match a {
+        // Its answer says how much the app may see, and then the pictures are asked for.
+        .Open => { let _ = library.ask(mut c) }
+        .Show(album) => {
+            s.album = album.clone()
+            s.items = []
+            s.more = false
+            let _ = library.albums(mut c)
+            let _ = library.page(mut c, album, 0, PAGE_SIZE)
+        }
+        .Choose => { let _ = library.choose(mut c) }
+        .Take(id) => { let _ = library.copy(mut c, id) }
+        .Older => { let _ = library.page(mut c, s.album, s.items.len().to_i64(), PAGE_SIZE) }
+    }
+}
+
+pub fn Shelf.hear(mut s: Shelf, e: library.Event, mut c: ui.Cmds<Msg>) {
+    match e {
+        .Access(a) => {
+            s.access = match a { .All => "Every picture", .Chosen => "Only the ones you chose", .Nothing => "No access" }
+            // What may be seen can have changed.
+            s.act(.Show(s.album.clone()), mut c)
+        }
+        .Albums(all) => s.albums = all.clone()
+        .Page { album, from, items, more } => if album == s.album && from.to_u64() == s.items.len() {
+            for x in items { s.items.push(x.clone()) }
+            s.more = more
+            s.note = if s.items.len() == 0 { "Nothing here." } else { "" }
+        }
+        .Copied { path, .. } => s.note = "Copied to $path"
+        .Failed(x) => s.note = x.words.clone()
+        .Saved(_) => ()
+    }
+}
+
+fn App.shelf_screen(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let shelf = s.device.shelf
+    sui.section(mut v, e, "shelf", "", if shelf.note != "" { shelf.note } else { "Tap a picture to copy it into the app." }) { mut v =>
+        ask(mut v, e, "Show my pictures", shelf.access, .Shelf(.Open))
+        if shelf.access == "Only the ones you chose" { ask(mut v, e, "Choose more", "", .Shelf(.Choose)) }
+        for a in shelf.albums {
+            ask(mut v, e, a.title, "${a.count}", .Shelf(.Show(a.id.clone())))
+        }
+    }
+    let side = (v.width() - 8.0) / 3.0
+    sui.lazy_grid(mut v, "pictures", shelf.items.len(), 3, 4.0, side) { mut v, i =>
+        let x = shelf.items[i]
+        sui.pressable(mut v, e, "cell", if x.video { "A video" } else { "A photo" }, ui.Box { w: .Fixed(side), h: .Fixed(side) }, .Act(.Shelf(.Take(x.id.clone())))) { mut v, _ =>
+            sui.picture(mut v, e, "picture", library.picture(x.id), "", side, side, sui.PictureSpec {})
+        }
+    }
+    if shelf.more { sui.section(mut v, e, "older", "", "") { mut v => ask(mut v, e, "Show older ones", "${shelf.items.len()} shown", .Shelf(.Older)) } }
+}

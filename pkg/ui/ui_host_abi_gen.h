@@ -148,7 +148,6 @@ extern uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli);
 extern float blood_ui_ui_scale(uint64_t host);
 extern uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods);
 extern uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id);
-extern uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs_ptr, uint64_t knobs_len);
 extern uint64_t blood_ui_upload_external_pixels(uint64_t host, uint64_t slot, const uint8_t *pixels_ptr, uint64_t pixels_len, uint64_t w, uint64_t h, uint64_t row_bytes, uint64_t order);
 extern uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot);
 extern uint64_t blood_ui_evict_icon(uint64_t host, const uint8_t *key_ptr, uint64_t key_len);

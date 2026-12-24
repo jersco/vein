@@ -26,15 +26,12 @@ internal object Host {
     /** The place to draw, or null when it goes. True when the pictures have to be loaded again. */
     @JvmStatic external fun surface(to: Surface?): Boolean
     @JvmStatic external fun resize(w: Int, h: Int, scale: Float)
-    @JvmStatic external fun night(on: Boolean)
     @JvmStatic external fun forgetText()
     @JvmStatic external fun presented(): Boolean
     /** Milliseconds the last event spent on drawing. */
     @JvmStatic external fun drawing(): Double
     /** The color of what fills the screen, as 0xRRGGBB, or -1. */
     @JvmStatic external fun ground(): Int
-    /** What is behind each piece of glass, when that changed. */
-    @JvmStatic external fun glass(): ByteArray?
     @JvmStatic external fun picture(slot: Int, bitmap: Bitmap?): Boolean
     /** The same for what a Canvas drew. */
     @JvmStatic external fun copy(slot: Int, bitmap: Bitmap): Boolean

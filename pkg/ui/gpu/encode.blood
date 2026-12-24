@@ -51,7 +51,7 @@ fn resolve_ink_color(st: ui.Style, state: u8 = 0u8) -> Option<ui.Color> {
     pick_state_color(st.color, st.hover_color, st.pressed_color, state)
 }
 
-/// Resolves a flat, non-vibrant surface fill from `st` and interactive state.
+/// Resolves a flat surface fill from `st` and interactive state.
 /// Explicit `Style.pressed_bg` and `Style.hover_bg` win on any node (pressed falls back to
 /// `hover_bg` when `pressed_bg` is `.None`). Explicit `Style.bg` (`.Some(fc)`) renders exact
 /// without implicit hover/press auto-tinting; unset `bg` (`.None`) leaves containers transparent
@@ -175,7 +175,7 @@ priv fn resolve_backdrop_lin_y(decl: ui.engine.Decl, shown: ui.engine.Shown, the
         let pk = shown.kind[p]
         if !(pk is ui.engine.Kind.Text | ui.engine.Kind.Spacer | ui.engine.Kind.Icon | ui.engine.Kind.Surface { slot: _ }) {
             let pa = shown.alpha[p]
-            if !shown.style[p].vibrancy {
+            if !shown.style[p].hole {
                 if shown.style[p].gradient is .Some(g) {
                     if 0.5 * (g.from.a + g.to.a) * pa >= 0.5 {
                         break 0.5 * (lin_y(g.from) + lin_y(g.to))
@@ -224,7 +224,7 @@ priv fn tint_alpha_u8(tint: ui.IconTint, alpha: f32) -> u8 {
     }
 }
 
-/// Returns the colored border overlay emitted for a non-vibrancy gradient node, if any.
+/// Returns the colored border overlay emitted for a gradient node, if any.
 /// `QuadInst` is a fixed 80-byte ABI with two color slots (`fill` and `second_ink`), both used by
 /// `QUAD_GRADIENT` for its two color stops across Metal, WGSL, HLSL, and Canvas 2D (which only
 /// render a white inner rim via `border.x` + `shadow.y`), so an explicit non-clear `border` is
@@ -233,7 +233,7 @@ priv fn tint_alpha_u8(tint: ui.IconTint, alpha: f32) -> u8 {
 @inline
 @budget(max_heap_allocs: 0)
 priv fn gradient_border(st: ui.Style, state: u8) -> Option<ui.Color> {
-    if st.vibrancy || !(st.gradient is .Some(_)) || !(ui.nonneg_f32(st.border_w) > 0.0) { return .None }
+    if st.hole || !(st.gradient is .Some(_)) || !(ui.nonneg_f32(st.border_w) > 0.0) { return .None }
     match resolve_quad_border(st, state) {
         .Some(bc) => if bc.a > 0.0 { .Some(bc) } else { .None }
         .None => .None
@@ -253,7 +253,7 @@ priv fn border_visible(c: Option<ui.Color>) -> bool {
 @inline
 @budget(max_heap_allocs: 0)
 priv fn has_gradient_border(st: ui.Style) -> bool {
-    if st.vibrancy || !(st.gradient is .Some(_)) || !(ui.nonneg_f32(st.border_w) > 0.0) { return false }
+    if st.hole || !(st.gradient is .Some(_)) || !(ui.nonneg_f32(st.border_w) > 0.0) { return false }
     border_visible(st.border) || border_visible(st.hover_border) || border_visible(st.pressed_border)
 }
 
@@ -282,12 +282,12 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
     let ghost_icons = if shown.fade_icons.len() > gi_from { shown.fade_icons.len() - gi_from } else { 0u64 }
     let ghost_bytes = if shown.fade_bytes.len() > gb_from { shown.fade_bytes.len() - gb_from } else { 0u64 }
     if decl.bytes.len() > 0 || shown.field_text.len() > 0 || ghost_runs > 0 || decl.paint_texts.len() > 0 {
-        ui.engine.grow_vec(mut fb.runs, ui.sat_add_u64(ui.sat_add_u64(decl.len(), decl.paint_texts.len()), ghost_runs))
+        ui.engine.grow_vec(mut fb.runs, ui.sat_add_u64(ui.sat_add_u64(decl.len(), decl.paint_texts.len()), ghost_runs + decl.letters.len()))
     }
     if shown.field_text.len() > 0 || ghost_bytes > 0 {
         ui.engine.grow_vec(mut fb.text, ui.sat_add_u64(ui.sat_add_u64(decl.bytes.len(), shown.field_text.len()), ghost_bytes))
     }
-    ui.engine.grow_vec(mut fb.icons, decl.icons.len() + ghost_icons)
+    ui.engine.grow_vec(mut fb.icons, decl.icons.len() + ghost_icons + decl.icon_poses.len())
     ui.engine.grow_vec(mut fb.tris, std.num.max<u64>(decl.tris.len(), shown.tris.len()))
     ui.engine.grow_vec(mut fb.images, decl.images.len())
     ui.engine.grow_vec(mut fb.strokes, std.num.max<u64>(decl.strokes.len(), shown.live.len()))
@@ -301,7 +301,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
         }
     }
     let pt_clip_bound = std.num.min<u64>(decl.paint_texts.len(), shown.id.len())
-    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + turn_room(shown) + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound, ui.engine.MAX_CLIPS))
+    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + turn_room(shown) + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + decl.text_moves.len(), ui.engine.MAX_CLIPS))
     fb.clip_index.ensure()
 }
 
@@ -460,10 +460,6 @@ fn quad_reach(st: ui.Style, focus: bool) -> f32 {
         let shadow = st.shadow_blur * 2.5 + std.num.max<f32>(dy, dy.to_f16().to_f32()) + 2.0
         if shadow > pad { pad = shadow }
     }
-    if st.glass is ui.Glass.Liquid {
-        let blur = match st.glass_rim { .Some(r) => r.corner, .None => ui.Lens {}.shadow_blur }
-        if blur * 2.8 + 2.0 > pad { pad = blur * 2.8 + 2.0 }
-    }
     pad + ui.nonneg_f32(st.border_w)
 }
 
@@ -493,11 +489,6 @@ struct LayerBand {
     band: u32 = 0u32
     count: u32 = 0u32
     boxes: [BandBox; 16] = [BandBox {}; 16]
-    /// Around every quad of this band. Only glass cares, because it has to see what is under it.
-    quads: BandBox = BandBox {}
-    /// The glass group seen last, and the band all of it is drawn in.
-    pool: u32 = 0u32
-    pool_band: u32 = 0u32
 }
 
 /// Tracks independent `base` and `ov` draw bands plus node-ordered sidecar cursors during `encode_gpu`.
@@ -560,7 +551,6 @@ fn LayerBand.place(mut lb: LayerBand, rank: u8, x0: f32, y0: f32, x1: f32, y1: f
     if clash {
         lb.band += 1u32
         lb.count = 0u32
-        lb.quads = BandBox {}
         if lb.band >= ui.engine.MAX_DRAW_BAND { return lb.band }
     }
     if rank > 0u8 {
@@ -600,27 +590,6 @@ fn LayerBand.place(mut lb: LayerBand, rank: u8, x0: f32, y0: f32, x1: f32, y1: f
     lb.band
 }
 
-/// Notes where a quad goes. Glass moves to a new band when it covers anything of the current one: a band's
-/// glass is drawn before the rest of the band, over everything from earlier bands.
-@budget(max_heap_allocs: 0)
-fn LayerBand.place_quad(mut lb: LayerBand, glass: bool, pool: u32, x0: f32, y0: f32, x1: f32, y1: f32) -> u32 {
-    if !(x1 > x0 && y1 > y0) { return lb.band }
-    let q = lb.quads
-    let joins = pool != 0u32 && lb.pool == pool
-    if glass && !joins && x0 < q.x1 && x1 > q.x0 && y0 < q.y1 && y1 > q.y0 && lb.band < ui.engine.MAX_DRAW_BAND {
-        lb.band += 1u32
-        lb.count = 0u32
-        lb.quads = BandBox {}
-    }
-    let band = if joins { lb.pool_band } else { LayerBand.place(mut lb, RANK_QUAD, x0, y0, x1, y1) }
-    if pool != 0u32 { lb.pool = pool; lb.pool_band = band }
-    let had = lb.quads
-    lb.quads = if !(had.x1 > had.x0) { BandBox { x0, y0, x1, y1 } } else {
-        BandBox { x0: std.num.min<f32>(had.x0, x0), y0: std.num.min<f32>(had.y0, y0), x1: std.num.max<f32>(had.x1, x1), y1: std.num.max<f32>(had.y1, y1) }
-    }
-    band
-}
-
 @inline(always)
 @budget(max_heap_allocs: 0)
 priv fn band_current(bands: DrawBands, overlay: bool) -> u32 {
@@ -657,10 +626,10 @@ pub fn quad_flags_for_band(band: u32, overlay: bool) -> u32 {
 
 @inline
 @budget(max_heap_allocs: 0)
-fn quad_band_flags(mut bands: DrawBands, overlay: bool, r: ui.Rect, clip: ui.Rect, advance: bool, glass: bool = false, pool: u32 = 0u32) -> u32 {
+fn quad_band_flags(mut bands: DrawBands, overlay: bool, r: ui.Rect, clip: ui.Rect, advance: bool) -> u32 {
     let band: u32 = if advance {
         let (x0, y0, x1, y1) = bands.pen.screen(clip_aabb(r.x, r.y, r.right(), r.bottom(), clip))
-        if overlay { LayerBand.place_quad(mut bands.ov, glass, pool, x0, y0, x1, y1) } else { LayerBand.place_quad(mut bands.base, glass, pool, x0, y0, x1, y1) }
+        if overlay { LayerBand.place(mut bands.ov, RANK_QUAD, x0, y0, x1, y1) } else { LayerBand.place(mut bands.base, RANK_QUAD, x0, y0, x1, y1) }
     } else {
         band_current(bands, overlay)
     }
@@ -816,30 +785,22 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands: 
 priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_btn: bool,
     keep_clear: bool, rect: ui.Rect, clip: ui.Rect, clip_r: [f32; 4], alpha: f32, mut bands: DrawBands, mut fb: FrameBuffers, state: u8 = 0u8) -> bool {
     let at = rect
-    // Zero-area or NaN bounds paint nothing (prevents 1 px squircle AA hairlines and bogus band/glass bits).
+    // Zero-area or NaN bounds paint nothing (prevents 1 px squircle AA hairlines and bogus band bits).
     if !(at.w > 0.0 && at.h > 0.0) { return false }
-    if shown.style[i].glass_rim is .Some(r) && r.outset != 0.0 {
-        at = at.inset(0.0 - r.outset)
-        if !(at.w > 0.0 && at.h > 0.0) { return false }
-    }
     let focus = shown.focus_anchor.to_u64() == i
     if !touches_clip(at, clip, quad_reach(shown.style[i], focus)) { return false }
     let clear = ui.Color.clear()
     let overlay = shown.style[i].overlay
-    // A turned surface is drawn flat: glass and frost read what is behind them on screen.
-    let flat = bands.pen.k != 0u32
-    let liquid = !flat && shown.style[i].glass is ui.Glass.Liquid
-    let frost: f32 = if flat { 0.0 } else if liquid { alpha } else { shown.style[i].frost * alpha }
-    let is_glass = !flat && (!(shown.style[i].glass is ui.Glass.Flat) || (shown.style[i].glass_rim is .Some(_)))
-    let vibrancy = !flat && shown.style[i].vibrancy
+    // A turned surface cuts no hole: the native view under it does not turn.
+    let hole = bands.pen.k == 0u32 && shown.style[i].hole
     let border_w = ui.nonneg_f32(shown.style[i].border_w)
     let shadow_alpha = shown.style[i].shadow_alpha
     let draw_focus = focus
     let has_body = true
     let fill = clear
-    if !vibrancy && shown.style[i].gradient is .None {
+    if !hole && shown.style[i].gradient is .None {
         fill = resolve_quad_fill(shown.style[i], is_btn, state, theme)
-        if !(frost > 0.0) && !keep_clear && !is_glass && !(fill.a > 0.0) && !(border_w > 0.0) && !(shadow_alpha > 0.0) {
+        if !keep_clear && !(fill.a > 0.0) && !(border_w > 0.0) && !(shadow_alpha > 0.0) {
             has_body = false
             if !draw_focus { return false }
         }
@@ -848,7 +809,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
     let eff_radius: f32 = eff_radii[0u64]
     let asym = shown.style[i].radii is .Some(_)
     let reach = if draw_focus { at.inset(-FOCUS_OUTSET) } else { at }
-    if has_body && !vibrancy && shown.style[i].gradient is .None && !is_glass {
+    if has_body && !hole && shown.style[i].gradient is .None {
         let sblur_raw = shown.style[i].shadow_blur
         let sblur_q = sblur_raw.to_f16().to_f32()
         let sa_q = (shadow_alpha * alpha).to_f16().to_f32()
@@ -874,10 +835,8 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
             }
         }
     }
-    let pool = if liquid && shown.style[i].glass_rim is .Some(r) { r.pool.group } else { 0u32 }
-    // The pills of iOS's glass run into their straight sides as softly as its other corners.
     let flags: u32 = (if eff_squircle { ui.engine.QUAD_SQUIRCLE } else { 0u32 })
-        | quad_band_flags(mut bands, overlay, reach, clip, alpha > 0.0, frost > 0.0, pool)
+        | quad_band_flags(mut bands, overlay, reach, clip, alpha > 0.0)
     if draw_focus {
         // Leave two points of the surface between the control and its
         // 1.5 pt ring. Both contours have the same corner centers.
@@ -892,11 +851,8 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
         fb.quads.push(apply_quad_clip(fq2, clip, clip_r, mut fb))
     }
     if !has_body { return false }
-    if !vibrancy && (frost > 0.0 || is_glass) {
-        fb.glass_layers |= if overlay { 2u8 } else { 1u8 }
-    }
-    if vibrancy {
-        let q = ui.engine.quad(at, clip, ui.engine.QUAD_VIBRANCY, flags, eff_radius, 0.0, clear, clear, 0.0, 0.0, 0.0, alpha)
+    if hole {
+        let q = ui.engine.quad(at, clip, ui.engine.QUAD_HOLE, flags, eff_radius, 0.0, clear, clear, 0.0, 0.0, 0.0, alpha)
         let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
         fb.quads.push(apply_quad_clip(q2, clip, clip_r, mut fb))
     } else if shown.style[i].gradient is .Some(g) {
@@ -905,9 +861,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
         let rim_a: f32 = if grad_border is .Some(_) { 0.0 } else { g.rim_alpha }
         let q = ui.engine.gradient_quad(at, clip, flags, eff_radius, g.from, g.to, g.vertical, rim_w, rim_a, alpha)
         let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
-        let q3 = if frost > 0.0 { ui.engine.frosted(q2, frost) } else { q2 }
-        if frost > 0.0 && shown.style[i].glass_rim is .Some(r) { q3.kind = q3.kind | ui.engine.glass_bits(r) }
-        fb.quads.push(apply_quad_clip(q3, clip, clip_r, mut fb))
+        fb.quads.push(apply_quad_clip(q2, clip, clip_r, mut fb))
         if grad_border is .Some(bc) {
             // `QUAD_GRADIENT` already consumes `second_ink` for its second stop across all backends.
             let bq = ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, border_w, clear, bc, 0.0, 0.0, 0.0, alpha)
@@ -920,27 +874,9 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
             .Some(bc) => bc
             .None => if border_w > 0.0 { theme_palette(theme).border } else { clear }
         }
-        let q = if !is_glass {
-            ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, border_w, fill, b_col, shown.style[i].shadow_blur, shown.style[i].shadow_dy, shadow_alpha, alpha).border_fading(shown.style[i].border_fade)
-        } else {
-            let kind: u32 = if shown.style[i].glass is ui.Glass.Pill { ui.engine.QUAD_GLASS_PILL } else { ui.engine.QUAD_GLASS }
-            let rim_ink = if state_border is .Some(_) || border_w > 0.0 { b_col } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.16) }
-            let rim = match shown.style[i].glass_rim {
-                .Some(r) => r
-                .None => ui.GlassRim { width: if border_w > 0.0 { border_w } else { 1.0 } }
-            }
-            if liquid {
-                ui.engine.liquid_quad(at, clip, flags, eff_radius, eff_radii[2u64], fill, rim_ink, if shown.style[i].glass_rim is .Some(_) { rim } else { ui.Lens {}.rim() }, alpha)
-            } else {
-                ui.engine.glass_quad(at, clip, kind, flags, eff_radius, fill, rim_ink, rim, alpha)
-            }
-        }
-        let q2 = if asym && !liquid { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
-        if frost > 0.0 && !liquid {
-            fb.quads.push(apply_quad_clip(ui.engine.frosted(q2, frost), clip, clip_r, mut fb))
-        } else {
-            fb.quads.push(apply_quad_clip(q2, clip, clip_r, mut fb))
-        }
+        let q = ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, border_w, fill, b_col, shown.style[i].shadow_blur, shown.style[i].shadow_dy, shadow_alpha, alpha).border_fading(shown.style[i].border_fade)
+        let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
+        fb.quads.push(apply_quad_clip(q2, clip, clip_r, mut fb))
     }
     true
 }
@@ -1038,10 +974,27 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
         if node >= limit_node { break }
         bands.icon_cur += 1u64
         if node < pn && node < n && decl.text_len[node] > 0u32 {
-            let before = fb.icons.len()
-            emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
-                shown.style[node], paint_state(shown.state[node], shown.focus_visible), shown.alpha[node], decl.text_at[node], decl.text_len[node], theme, mut bands, mut fb)
-            if node < shown.zoomed.len() && shown.zoomed[node].s != 1.0 && fb.icons.len() > before { let last = fb.icons.len() - 1; fb.icons[last] = fb.icons[last].zoomed(shown.zoomed[node].s) }
+            let zoom: f32 = if node < shown.zoomed.len() { shown.zoomed[node].s } else { 1.0 }
+            // An icon that moves (`View.symbol`, or one becoming another) has a pose for this frame.
+            let lo: u64 = 0
+            let hi = decl.icon_poses.len()
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if decl.icon_poses[mid].icon.to_u64() + 1u64 < bands.icon_cur { lo = mid + 1 } else { hi = mid }
+            }
+            let pose = if lo < decl.icon_poses.len() && decl.icon_poses[lo].icon.to_u64() + 1u64 == bands.icon_cur { decl.icon_poses[lo] }
+                else { ui.engine.IconPose { icon: 0, s: 1.0, a: 1.0, old_at: 0, old_len: 0, old_s: 1.0, old_a: 0.0 } }
+            for turn in 0..2u64 {
+                // What it takes the place of goes first, under it.
+                let (s, a, off, len): (f32, f32, u32, u32) = if turn == 0 { (pose.old_s, pose.old_a, pose.old_at, pose.old_len) } else { (pose.s, pose.a, decl.text_at[node], decl.text_len[node]) }
+                if len == 0u32 || !(a > 0.004) { continue }
+                let at = shown.presented[node]
+                let to = if s == 1.0 { at } else { ui.Rect.new(at.x + at.w * (1.0 - s) * 0.5, at.y + at.h * (1.0 - s) * 0.5, at.w * s, at.h * s) }
+                let before = fb.icons.len()
+                emit_icon(ic.spec, to, safe_clip(shown.clip[node]), shown.clip_radii_at(node),
+                    shown.style[node], paint_state(shown.state[node], shown.focus_visible), shown.alpha[node] * a, off, len, theme, mut bands, mut fb)
+                if zoom * s != 1.0 && fb.icons.len() > before { let last = fb.icons.len() - 1; fb.icons[last] = fb.icons[last].zoomed(zoom * s) }
+            }
         }
     }
     let gi_from = shown.ghost_icons_from.to_u64()
@@ -1146,6 +1099,63 @@ priv fn emit_sidecars_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme
 
 /// Runs between successive live groups. With no bindings, this is one
 /// ordinary pass, with no per-node binding lookup or instance snapshots.
+priv struct LetterInk {
+    tr: ui.Rect, clip: ui.Rect, radii: [f32; 4], size_pt: f32, face: u8, align: u8, rgba: [u8; 4], overlay: bool,
+    word: u16, zoom: ui.engine.Zoomed, zooms: bool
+}
+
+/// Draws the letters `View.transition` placed for node `i`, in place of its text. False when it has none now.
+priv fn emit_letters(decl: ui.engine.Decl, i: u64, ink: LetterInk, mut bands: DrawBands, mut fb: FrameBuffers) -> bool {
+    let lo: u64 = 0
+    let hi = decl.letters.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if decl.letters[mid].node.to_u64() < i { lo = mid + 1 } else { hi = mid }
+    }
+    if !(lo < decl.letters.len() && decl.letters[lo].node.to_u64() == i) { return false }
+    // Rolling letters come and go inside their line, and may reach as far as they need sideways. Letters an app
+    // moves itself go as far as it says.
+    let reach = ink.size_pt * 0.25
+    let left = ink.tr.x
+    let right = ink.tr.x + ink.tr.w
+    let end = lo
+    while end < decl.letters.len() && decl.letters[end].node.to_u64() == i {
+        left = std.num.min<f32>(left, decl.letters[end].x)
+        right = std.num.max<f32>(right, decl.letters[end].x + decl.letters[end].w)
+        if decl.letters[end].h > 0.0 { reach = std.num.max<f32>(reach, std.f32.abs(decl.letters[end].dy)) }
+        if decl.letters[end].zoom > 0.0 { reach = std.num.max<f32>(reach, decl.letters[end].h) }
+        end += 1
+    }
+    let line = ui.Rect.new(left - ink.size_pt, ink.tr.y - reach, right - left + 2.0 * ink.size_pt, ink.tr.h + 2.0 * reach)
+    let (clip, radii) = ui.engine.clip_rounded_to(ink.clip, ink.radii, line, [0.0, 0.0, 0.0, 0.0])
+    // One place in the order for all of them: they overlap each other on purpose.
+    let at = if ink.zooms { ink.zoom.apply(line) } else { line }
+    let band = band_place_rect(mut bands, ink.overlay, RANK_GLYPH, at, clip)
+    for k in lo..end {
+        let l = decl.letters[k]
+        let a = alpha_u8(ink.rgba[3u64].to_f32() / 255.0 * l.a)
+        if a == 0u8 { continue }
+        let high = if l.h > 0.0 { l.h } else { ink.tr.h }
+        // A smaller or larger letter keeps its middle where it is; a size on its way is placed already.
+        let whole = l.zoom > 0.0
+        let spare = if whole { 0.0 } else { 1.0 - l.s }
+        let tr = ui.Rect.new(l.x + l.w * spare * 0.5, ink.tr.y + l.top + (if whole { 0.0 } else { high * spare * 0.5 }), (if whole { l.w } else { l.w * l.s }) + ink.size_pt * l.s, if whole { high } else { high * l.s })
+        let face = if l.face == 255u8 { ink.face } else { l.face }
+        // Each starts at its own left edge.
+        let run = ui.engine.text_run(tr, clip, l.off, l.len, ink.size_pt * l.s, face, ink.align & 252u8, ink.rgba[0u64], ink.rgba[1u64], ink.rgba[2u64], a)
+        if ink.word != 0 { run = run.tracked(ink.word) }
+        if l.dy != 0.0 { run = run.shifted(0.0, l.dy, 0.0) }
+        if whole {
+            // About its anchor first, then as the box itself is zoomed.
+            let z = if ink.zooms { ink.zoom.s } else { 1.0 }
+            let (tx, ty): (f32, f32) = if ink.zooms { (ink.zoom.tx, ink.zoom.ty) } else { (0.0, 0.0) }
+            run = run.zoomed(l.zoom * z, l.ax * (1.0 - l.zoom) * z + tx, l.ay * (1.0 - l.zoom) * z + ty)
+        } else if ink.zooms { run = run.zoomed(ink.zoom.s, ink.zoom.tx, l.dy * ink.zoom.s + ink.zoom.ty) }
+        fb.runs.push(apply_run_clip_and_band(run, clip, radii, band, mut fb))
+    }
+    true
+}
+
 @budget(max_heap_allocs: 0)
 priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme,
     gctx: GhostTextCtx, first: u64, end: u64, mut slide: u64, mut field_slide: u64, mut bands: DrawBands, mut fb: FrameBuffers) {
@@ -1252,6 +1262,11 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
                 if has_preedit { shown.field_text.len().to_u32() } else { decl.text_len[i] }
             } else {
                 ghost_ft.byte_len
+            }
+            // Letters on their way to new words are drawn one by one in place of the text.
+            if live && !has_field && decl.letters.len() > 0 {
+                let ink = LetterInk { tr: run_tr, clip: run_clip, radii: run_r, size_pt, face, align, rgba, overlay, word: if f.tracking != 0.0 { f.word() } else { 0 }, zoom, zooms }
+                if emit_letters(decl, i, ink, mut bands, mut fb) { continue }
             }
             let run = ui.engine.text_run(run_tr, run_clip, run_at, run_len, size_pt, face, align, rgba[0u64], rgba[1u64], rgba[2u64], rgba[3u64])
             // A field places its caret by the letters as they are.

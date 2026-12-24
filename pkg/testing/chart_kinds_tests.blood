@@ -1,0 +1,77 @@
+/// Candles, a second scale, a radar and a funnel: what is written and read of each.
+namespace testing.chart_kinds_tests
+
+pub enum Msg { None }
+
+priv struct Kinds { system: sui.System = sui.System {}, kind: u64 = 0u64 }
+
+impl ui.App<Msg> for Kinds {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            match s.kind {
+                0u64 => sui.chart(mut v, e, "c", sui.Chart { words: "Price", names: ["Mon", "Tue"], marks: [.Candles { open: [10.0, 14.0], high: [15.0, 16.0], low: [9.0, 11.0], close: [14.0, 12.0] }] }),
+                1u64 => sui.chart(mut v, e, "c", sui.Chart { words: "Weight and steps", names: ["Mon", "Tue", "Wed"], aside: sui.Scale { suffix: " st" }, marks: [.Line { values: [180.0, 181.0, 182.0], name: "Weight" }, .Line { values: [4000.0, 9000.0, 6000.0], name: "Steps", aside: true }] }),
+                2u64 => sui.radar(mut v, e, "c", sui.Radar { words: "Skills", axes: ["Speed", "Range", "Comfort", "Price"], series: [sui.Series { name: "Now", values: [7.0, 4.0, 9.0, 2.0] }, sui.Series { name: "Before", values: [5.0, -3.0] }] }),
+                _ => sui.funnel(mut v, e, "c", sui.Funnel { words: "Signups", parts: [sui.Part { words: "Visited", value: 900.0 }, sui.Part { words: "Signed up", value: 450.0 }, sui.Part { words: "Paid", value: 90.0 }] }),
+            }
+            v.text("h", "Below", v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn shown(kind: u64) -> (testing.Phone<Msg>, Kinds) {
+    let p = testing.phone<Msg>()
+    let app = Kinds { system: p.system, kind }
+    assert p.wait_for(mut app, "Below") && p.settle(mut app)
+    (p, app)
+}
+
+/// Where `words` are painted: the names round a radar are only to be seen.
+priv fn painted(p: testing.Phone<Msg>, words: str) -> ui.Rect {
+    for n in ui.ios.letterings(p.w) { if n.words == words && n.points > 0.0 { return n.rect } }
+    ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+test "a candle says where it opened and closed, and how far it went" {
+    let (p, _app) = shown(0u64)
+    assert p.sees("Mon: open 10, high 15, low 9, close 14")
+    assert p.sees("Tue: open 14, high 16, low 11, close 12")
+}
+
+test "a second scale has its numbers on the left, and its line keeps its own values" {
+    let (p, _app) = shown(1u64)
+    assert p.sees("Mon: 180, 4,000")
+    assert p.sees("← Steps") && p.sees("Weight")
+    let left: f32 = 1000.0
+    let found = false
+    for n in ui.ios.letterings(p.w) {
+        if n.words.contains(" st") && n.points > 0.0 { found = true; left = std.f32.min(left, n.rect.x); assert p.check(n.rect.x < 80.0, "${n.words} is at ${n.rect.x}") }
+    }
+    assert p.check(found && left >= 15.5, "the second scale's numbers begin at $left")
+}
+
+test "a radar reads the axis a finger is on" {
+    let (p, app) = shown(2u64)
+    assert p.sees("Skills. Now: Speed 7, Range 4, Comfort 9, Price 2. Before: Speed 5, Range -3, Comfort 0, Price 0")
+    assert p.check(painted(p, "Speed").w > 0.0 && painted(p, "Price").w > 0.0, "the axes are not named")
+    assert !p.sees("9")
+    let below = p.rect("Below").y
+    // Under the middle, where the third axis ends.
+    let web = painted(p, "Comfort")
+    p.finger_down(mut app, web.x + web.w * 0.5 - 30.0, web.y - 30.0)
+    p.move_to(mut app, web.x + web.w * 0.5, web.y - 30.0)
+    assert p.wait_for(mut app, "9")
+    assert p.check(std.f32.abs(p.rect("Below").y - below) < 0.5, "reading moved what is below to ${p.rect("Below").y}")
+    p.lift(mut app)
+    assert p.wait_until_gone(mut app, "9")
+}
+
+test "a funnel writes every stage's number and what part of the first it is" {
+    let (p, _app) = shown(3u64)
+    assert p.sees("Visited") && p.sees("900 · 100%")
+    assert p.sees("450 · 50%") && p.sees("90 · 10%")
+    assert p.sees("Paid: 90 · 10%")
+}

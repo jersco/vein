@@ -58,13 +58,7 @@ fn Project.describe(p: Project, a: App, packs: Vec<(str, str)>, enums: Vec<str>)
     defer { remove(p.path("$folder/package.blood")); remove(p.path("$folder/main.blood")) }
     // Xcode's settings, when it runs this, would confuse Blood's compiler.
     let c = command(["env", "-u", "SDKROOT", "-u", "LIBRARY_PATH", "-u", "CPATH", p.blood(), "run", "${a.name}.declare.main"], p.root, p.env(false))
-    let r = run_command(c)
-    let waits: Vec<i64> = [200, 500, 1000, 2000, 4000]
-    for ms in waits {
-        if r.ok || !r.words().contains("superseded by a newer owner") { break }
-        std.sys.Clock.sleep(std.time.millis(ms))
-        r = run_command(c)
-    }
+    let r = run_blood(c)
     if !r.ok { fail Stop { words: p.short(r.words()) } }
     r.out.clone()
 }
@@ -130,13 +124,17 @@ pub fn Project.all_answered(p: Project, a: App, t: Typed, kind: str) needs { std
 /// author can read what there is to implement.
 pub fn Project.write_typed(p: Project, a: App, t: Typed) needs { Mac } fails { Stop } {
     let swift: Vec<str> = []
+    let swifts: Vec<str> = []
     let kotlin: Vec<(str, str)> = []
     for m in p.modules(a.name)? {
-        if m.info.has("swift") { swift.push("${quoted(m.name)}: ${class_of(m.name, p.adapter_code(m, "swift")?)}.self") }
+        if m.info.has("swift") {
+            swifts.push(m.name.clone())
+            swift.push("${quoted(m.name)}: ${class_of(m.name, p.adapter_code(m, "swift")?)}.self")
+        }
         if m.info.has("kotlin") { kotlin.push((m.name.clone(), class_of(m.name, p.adapter_code(m, "kotlin")?))) }
     }
     let folder = "$MADE/${a.name}"
-    write_new(p.path("$folder/Plugins.swift"), "${made_swift(t)}\n/// Every plugin of the app that has Swift.\nlet bloodModules: [String: Plugin.Type] = [${if swift.len() == 0 { ":" } else { std.text.join(swift, ", ") }}]\n")?
+    write_new(p.path("$folder/Plugins.swift"), "${made_swift(t, swifts)}\n/// Every plugin of the app that has Swift.\nlet bloodModules: [String: Plugin.Type] = [${if swift.len() == 0 { ":" } else { std.text.join(swift, ", ") }}]\n")?
     write_new(p.path("$folder/Plugins.kt"), made_kotlin(t, kotlin))?
     write_new(p.path("$folder/declared.js"), made_js(t))?
 }

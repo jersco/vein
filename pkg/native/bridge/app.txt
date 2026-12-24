@@ -32,6 +32,15 @@ impl app_loop.Wiring<APP.App, APP.Msg> for APP.bridge.Wiring {
     }
 }
 
+fn pass(mut it: APP.App, mut surface: ui.ios.Surface<APP.Msg>, ev: ui.engine.HostEvent, text: [u8], motion: ui.MotionPref, now: f64, zone: f64, handle: u64) -> u32 needs { ui.WindowHost, native.Phone } {
+    let wiring = APP.bridge.Wiring { now, zone }
+    app_loop.event(mut it, mut surface.window, mut surface.shell, mut surface.kept, ev, text, motion, mut wiring,
+        { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, handle) },
+        { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, handle) },
+        { => native.Phone.over() },
+        { id, name, args => native.Phone.call(handle, id, name, args) })
+}
+
 @export("blood_ios_event")
 pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduce: bool, text: [u8]) -> u64 {
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns }
@@ -44,18 +53,19 @@ pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: 
         zone = native.Phone.zone()
     }
     ui.ios.with<APP.App, APP.Msg, u64>(handle, 0u64) { mut it, mut surface =>
-        let wiring = APP.bridge.Wiring { now, zone }
         let asked = 0u32
         provide { ui.WindowHost, native.Phone } {
-            asked = app_loop.event(mut it, mut surface.window, mut surface.shell, mut surface.kept, ev, text, motion, mut wiring,
-                { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, handle) },
-                { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, handle) },
-                { => native.Phone.over() },
-                { id, name, args => native.Phone.call(handle, id, name, args) })
+EVENT
         }
         // Above what is asked: how long until the app's next timer. See `ui.ios.wait_ms`.
         asked.to_u64() | (ui.ios.wait_ms(surface.window, t_ns).to_u64() << 32)
     }
+}
+
+/// Copies out what the address bar is to do, a line each: see `ui.History`. Returns its size, as the next does.
+@export("blood_ios_address")
+pub fn blood_ios_address(handle: u64, mut out: [u8]) -> u64 {
+    ui.ios.with<APP.App, APP.Msg, u64>(handle, 0u64) { mut _it, mut surface => surface.window.history.take(mut out) }
 }
 
 /// Copies the state to save out. Returns its full size, so the caller can retry with more room.

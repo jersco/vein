@@ -12,11 +12,11 @@ enum { Tick = 1, Resize, Move, Down, Up, Scroll, Key };
 // `ui.engine.EV_MODS` and `EV_KEY_UP`: the modifiers held changed, and a key came up.
 enum { Mods = 14, KeyUp = 18 };
 // `Moved`: the finger did more than tap.
-enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, TookKey = 16, FeelsTick = 64, FeelsKnock = 128 };
+enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, TookKey = 16, FeelsTick = 64, FeelsKnock = 128, HasBack = 1 << 24 };
 // An EV_PAN of Blood's gesture.blood, and its phases.
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
 enum { Pinch = 263, RawTouch = 264, Wheel = 265, SecondFinger = 1 << 8 };
-enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8 };
+enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8, OtherButton = 32 };
 enum { Notched = 1, Phased = 2, Begins = 4, Ends = 8 };
 // `native.EV_WAKE`.
 enum { Woken = 270 };
@@ -81,8 +81,6 @@ static const char *stopped(void) {
 // The finger's own time of the raw touch being sent, or 0, and what the last event was answered.
 @property(nonatomic) uint64_t own;
 @property(nonatomic) uint32_t asked;
-@property(nonatomic, copy) void (^clockMoved)(void);
-@property(nonatomic, readonly) uint8_t clock;
 @property(nonatomic) UISelectionFeedbackGenerator *ticks;
 @property(nonatomic) UIImpactFeedbackGenerator *knocks;
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
@@ -117,9 +115,9 @@ static UIAccessibilityTraits a11yTraitsForNode(const UiA11yNode *node, UIAccessi
     UIAccessibilityTraits traits = UIAccessibilityTraitStaticText;
     if (node->flags & UI_A11Y_FLAG_ADJUSTABLE) traits = UIAccessibilityTraitAdjustable;
     else if (node->role == UI_A11Y_ROLE_TEXT_FIELD) traits = field;
-    else if (node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH) {
+    else if (node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH || node->role >= UI_A11Y_ROLE_RADIO) {
         traits = UIAccessibilityTraitButton;
-        if (node->role == UI_A11Y_ROLE_SWITCH) {
+        if (node->role == UI_A11Y_ROLE_SWITCH || node->role == UI_A11Y_ROLE_CHECKBOX) {
             if (@available(iOS 17.0, *)) {
                 traits |= UIAccessibilityTraitToggleButton;
             }
@@ -249,7 +247,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         e.accessibilityTraits = a11yTraitsForNode(node, node->role == UI_A11Y_ROLE_TEXT_FIELD ? s.input.accessibilityTraits : 0);
         e.field = node->role == UI_A11Y_ROLE_TEXT_FIELD;
         e.way = node->way;
-        e.pressable = node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH || node->role == UI_A11Y_ROLE_TEXT_FIELD;
+        e.pressable = node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH || node->role == UI_A11Y_ROLE_TEXT_FIELD || node->role >= UI_A11Y_ROLE_RADIO;
         e.onTop = (node->flags & UI_A11Y_FLAG_ON_TOP) != 0;
         e.accessibilityFrameInContainerSpace = frame;
         next[key] = e;
@@ -284,9 +282,8 @@ uint64_t blood_ui_set_ime_cursor(uint64_t h, const UiImeCursor *cursor, uint64_t
     return 1;
 }
 
-// ui.ios.EV_SELECT, ui.ios.EV_TRAITS, native.EV_NATIVE, ui.ios.EV_PICTURE, ui.ios.EV_GLASS and ui.ios.EV_FAMILY
-enum { Select = 256, Traits = 257, Native = 258, Picture = 259, GlassSeen = 261, Family = 262 };
-enum { GlassSlots = 64 };
+// ui.ios.EV_SELECT, ui.ios.EV_TRAITS, native.EV_NATIVE, ui.ios.EV_PICTURE and ui.ios.EV_FAMILY
+enum { Select = 256, Traits = 257, Native = 258, Picture = 259, Family = 262 };
 enum { Later = 0x10000 }; // ui.ios.LATER
 
 // The Swift half, in pkg/native/ios. It starts over whenever Blood's side does.
@@ -377,11 +374,9 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 #endif
 
 @implementation BloodSurface {
-    uint8_t _told[GlassSlots]; // what Blood knows about the glass in each slot
     NSMutableDictionary<NSNumber *, NSNumber *> *_live; // the size of each moving picture, as Blood knows it
     NSMutableDictionary<NSNumber *, NSNumber *> *_grew; // and as it is now, where that differs
     uint32_t _fresh;           // a slot with a frame that is not on screen yet
-    uint8_t _clock;            // whether the clock is on something light (1) or dark (2)
     NSTimer *_due;             // wakes the screen's refreshes for the app's next timer
 }
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -398,6 +393,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 // VoiceOver's two-finger scrub leaves as Android's Back does: by what closes the thing on top, or else by the page's
 // way back (`View.way_out`). With neither, as over a layer that is kept, it is left to the system.
 - (BOOL)accessibilityPerformEscape {
+    if (_asked & HasBack) return [self send:Key mods:0 a:UI_KEY_BACK b:0 text:nil];
     for (uint32_t way = 1; way <= 2; way++)
         for (BloodElement *e in self.accessibilityElements.reverseObjectEnumerator)
             if (e.pressable && e.way == way
@@ -559,8 +555,6 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         _renderer = ui_metal_create((__bridge void *)self.layer, full.width, full.height, scale, false);
         if (!_renderer) { NSLog(@"Cannot initialize Metal"); return; }
         [self registerFonts];
-        __weak BloodSurface *weak = self;
-        ui_metal_watch_glass(_renderer, ^{ dispatch_async(dispatch_get_main_queue(), ^{ [weak tellGlass]; }); });
     } else {
         ui_metal_resize(_renderer, full.width, full.height, scale);
     }
@@ -568,7 +562,6 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     _scale = scale;
     [self sendTraits:4];
     [self send:Resize mods:0 a:fixed(size.width) b:fixed(size.height) text:nil];
-    [self tellGlass];
 #if BLOOD_BENCH
     [BloodBench start:self];
 #endif
@@ -582,6 +575,9 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     for (uint32_t w = 0; w < 4; w++) {
         UIFontDescriptor *plain = [UIFont systemFontOfSize:17 weight:weights[w]].fontDescriptor;
         for (uint32_t d = 0; d < 3; d++) ui_metal_set_font(_renderer, 16 + d * 4 + w, (__bridge void *)([plain fontDescriptorWithDesign:designs[d]] ?: plain));
+        // `ui.FACE_FIGURES`: the system's four weights with digits of one width.
+        ui_metal_set_font(_renderer, 40 + w, (__bridge void *)plain);
+        ui_metal_set_face_features(_renderer, 40 + w, (const uint8_t *)"tnum", 4);
     }
     NSMutableOrderedSet<NSString *> *unread = [NSMutableOrderedSet new];
     for (NSDictionary *face in [NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodFaces"]) {
@@ -596,7 +592,13 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
             CGAffineTransform lean = CGAffineTransformMake(1, 0, 0.2, 1, 0, 0);
             font = [font fontDescriptorByAddingAttributes:@{ (__bridge NSString *)kCTFontMatrixAttribute: [NSData dataWithBytes:&lean length:sizeof lean] }];
         }
-        ui_metal_set_font(_renderer, [face[@"slot"] unsignedIntValue], (__bridge void *)font);
+        uint32_t slot = [face[@"slot"] unsignedIntValue];
+        ui_metal_set_font(_renderer, slot, (__bridge void *)font);
+        // `ui.FACE_FAMILY_FIGURES`: a family's upright weights once more, with digits of one width.
+        if (slot >= 64 && slot < 160 && (slot - 64) % 8 < 4) {
+            ui_metal_set_font(_renderer, slot + 96, (__bridge void *)font);
+            ui_metal_set_face_features(_renderer, slot + 96, (const uint8_t *)"tnum", 4);
+        }
     }
     // `ui.FACE_WIDE`: SF Pro Expanded, whose two heavier cuts are one step heavier, as Apple sets titles.
     UIFontWeight wide[4] = { UIFontWeightRegular, UIFontWeightMedium, UIFontWeightBold, UIFontWeightHeavy };
@@ -634,28 +636,13 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     if (kept != 2) blood_native_start(_handle);
     [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
     _finger = _other = nil;
-    memset(_told, 0, sizeof _told);
     [self sendTraits];
     [self send:Resize mods:0 a:fixed(_size.width) b:fixed(_size.height) text:nil];
-    [self tellGlass];
     return kept == 2 ? @"state kept" : kept == 1 ? @"data kept, view state reset" : @"restarted from saved data";
 }
 #endif
 
 - (void)sendTraits { [self sendTraits:0]; }
-
-// Tells Blood how bright it is behind glass, where that changed. A slot that could not be told is tried again after the next frame.
-- (void)tellGlass {
-    for (uint32_t slot = 1; slot < GlassSlots; slot++) {
-        uint8_t seen = ui_metal_glass(_renderer, slot);
-        if (seen && seen != _told[slot] && [self send:GlassSeen mods:slot a:(((seen >> 2) + 1) << 1) | ((seen & 3) == 2) b:0 text:nil]) _told[slot] = seen;
-    }
-    uint8_t clock = ui_metal_glass_clock(_renderer);
-    if (clock == _clock) return;
-    _clock = clock;
-    if (self.clockMoved) self.clockMoved();
-}
-- (uint8_t)clock { return _clock; }
 
 // Which font family of app.json has which number, so that `sui.family("Name")` finds its faces.
 - (void)tellFamilies {
@@ -679,7 +666,6 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     uint32_t top = (uint32_t)lrint(in.top) & 0xFFFF, bottom = _covered > 0 ? 0 : (uint32_t)lrint(in.bottom) & 0x7FFF;
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     BOOL keyboard = _covered > 0;
-    if (_renderer) ui_metal_glass_night(_renderer, dark);
     [self tellFamilies];
     blood_tell_locale(self, _handle);
 #if TARGET_OS_MACCATALYST
@@ -808,7 +794,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         [_knocks impactOccurred];
     }
     if (requests & Snapshot) save(_handle, _snapshotURL);
-    _editorBytes = requests >> 8;
+    _editorBytes = requests >> 8 & 0xFFFF;
     if (requests & WantsKeyboard) {
         _mirroring = YES;
         [self mirror:kind == UI_EV_COMMIT || kind == UI_EV_PREEDIT];
@@ -939,17 +925,14 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     if ((self = [super initWithNibName:nil bundle:nil])) _url = url;
     return self;
 }
-// The clock goes with the page under it, like glass does.
-- (UIStatusBarStyle)preferredStatusBarStyle {
-    uint8_t on = _surface.clock;
-    return on == 2 ? UIStatusBarStyleLightContent : on == 1 ? UIStatusBarStyleDarkContent : UIStatusBarStyleDefault;
+// A line of the menu bar was chosen: its number is the hotkey's that does what it does.
+- (void)bloodMenu:(UICommand *)command {
+    [_surface send:UI_EV_HOTKEY mods:0 a:[command.propertyList intValue] b:0 text:nil];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
     BloodSurface *surface = [[BloodSurface alloc] initWithFrame:CGRectZero];
     _surface = surface;
-    __weak BloodViewController *me = self;
-    surface.clockMoved = ^{ [UIView animateWithDuration:0.3 animations:^{ [me setNeedsStatusBarAppearanceUpdate]; }]; };
     surface.snapshotURL = _url;
     surface.translatesAutoresizingMaskIntoConstraints = NO;
     UIView *edge = surface.edge = [UIView new];
@@ -972,6 +955,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     __weak BloodSurface *weak = surface;
     BloodReload *reload = _reload = [[BloodReload alloc] initWithView:self.view swap:^(BloodCode next) { return [weak swap:next] ?: @"no view"; }];
     surface.trapped = ^(NSString *words) { [reload note:words]; };
+    // 280 is `drive.wire.EV_DRIVE`.
+    reload.drive = ^BOOL(uint32_t number, NSData *line) { return [weak send:280 mods:0 a:(int32_t)number b:0 text:line]; };
 #endif
 }
 @end

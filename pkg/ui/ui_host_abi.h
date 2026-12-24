@@ -83,6 +83,7 @@
 #define UI_KEY_TAB        9
 #define UI_KEY_ENTER      13
 #define UI_KEY_ESCAPE     27
+#define UI_KEY_BACK       63488
 #define UI_KEY_SPACE      32
 #define UI_KEY_BACKSPACE  127
 #define UI_KEY_UP         0xF700
@@ -124,6 +125,8 @@
 #define UI_A11Y_ROLE_BUTTON      7u
 #define UI_A11Y_ROLE_TEXT_FIELD  8u
 #define UI_A11Y_ROLE_SWITCH      9u
+#define UI_A11Y_ROLE_RADIO      12u
+#define UI_A11Y_ROLE_CHECKBOX   13u
 #define UI_A11Y_ROLE_DIALOG      10u
 #define UI_A11Y_ROLE_EMBED       11u
 // UiA11yNode.flags bits matching pkg/ui/a11y.blood's CHECKED/EXPANDED/SELECTED/DISABLED/SELECTABLE/READ_ONLY/ADJUSTABLE.
@@ -205,7 +208,6 @@
 #define UI_CAP_DEFINES
 #define UI_CAP_TRIS              (1uLL << 0)
 #define UI_CAP_ICONS             (1uLL << 1)
-#define UI_CAP_GLASS             (1uLL << 2)
 #define UI_CAP_HAPTICS           (1uLL << 3)
 #define UI_CAP_HOTKEYS           (1uLL << 4)
 #define UI_CAP_EXTERNAL_TEX      (1uLL << 5)

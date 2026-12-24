@@ -296,6 +296,8 @@ private object Health34 {
         val wanted = "${HEALTH}WRITE_${kind.permission}"
         if (wanted !in m.named()) throw Failure("denied", "Put \"$wanted\" under android.permissions in app.json.")
         answer<android.health.connect.InsertRecordsResponse> { on, then -> manager(m).insertRecords(listOf(make(value, Instant.now())), on, then) }
+        // Health Connect sends no word of it, and who watches should not wait for the next look.
+        android.os.Handler(android.os.Looper.getMainLooper()).post { for (w in watching.toList()) if (w.kind == of) look(m, w) }
         return HealthEvent.Saved(of)
     }
 

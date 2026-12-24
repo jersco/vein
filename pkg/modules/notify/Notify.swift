@@ -1,86 +1,68 @@
 import UserNotifications
 
-final class NotifyModule: Module, UNUserNotificationCenterDelegate {
+final class NotifyPlugin: Plugin, NotifyCalls, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
 
-    override func setup() {
-        center.delegate = self
-        on("ask", waiting: { [unowned self] call in
-            let yes = try await center.requestAuthorization(options: [.alert, .sound, .badge])
-            call.reply("allowed") { $0.flag(yes) }
-        })
-        on("after", waiting: { [unowned self] call in
-            let note = content(call)
-            try await add(note, UNTimeIntervalNotificationTrigger(timeInterval: max(0.1, call.args.num()), repeats: false), call)
-        })
-        on("at", waiting: { [unowned self] call in
-            let note = content(call)
-            let when = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: call.args.date())
-            try await add(note, UNCalendarNotificationTrigger(dateMatching: when, repeats: false), call)
-        })
-        on("daily", waiting: { [unowned self] call in
-            let note = content(call)
-            try await add(note, UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: call.args.int(), minute: call.args.int()), repeats: true), call)
-        })
-        on("cancel") { [unowned self] call in
-            let id = [call.args.text()]
-            center.removePendingNotificationRequests(withIdentifiers: id)
-            center.removeDeliveredNotifications(withIdentifiers: id)
-        }
-        on("cancel_all") { [unowned self] _ in
-            center.removeAllPendingNotificationRequests()
-            center.removeAllDeliveredNotifications()
-        }
-        on("waiting", waiting: { [unowned self] call in
-            let ids = await center.pendingNotificationRequests().map(\.identifier)
-            call.reply("waiting") { $0.list(ids) { $0.text($1) } }
-        })
-        on("badge", waiting: { [unowned self] call in try await center.setBadgeCount(call.args.int()) })
-        on("category", waiting: { [unowned self] call in
-            let id = call.args.text()
-            let buttons = call.args.list { Self.button(call.args) }
-            let others = await center.notificationCategories().filter { $0.identifier != id }
-            center.setNotificationCategories(others.union([UNNotificationCategory(identifier: id, actions: buttons, intentIdentifiers: [])]))
-        })
-        // Android sorts notifications into channels the person can turn off. Apple devices have no such thing.
-        on("channel") { _ in }
+    override func setup() { center.delegate = self }
+
+    func ask() async throws -> NotifyEvent { .allowed(try await center.requestAuthorization(options: [.alert, .sound, .badge])) }
+
+    func after(note: NotifyNote, seconds: Double) async throws -> NotifyEvent {
+        try await add(note, UNTimeIntervalNotificationTrigger(timeInterval: max(0.1, seconds), repeats: false))
+    }
+    func at(note: NotifyNote, time: Double) async throws -> NotifyEvent {
+        let when = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: time))
+        return try await add(note, UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
+    }
+    func daily(note: NotifyNote, hour: Int, minute: Int) async throws -> NotifyEvent {
+        try await add(note, UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: hour, minute: minute), repeats: true))
+    }
+    func cancel(id: String) async throws {
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+    func cancelAll() async throws {
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+    }
+    func waiting() async throws -> NotifyEvent { .waiting(await center.pendingNotificationRequests().map(\.identifier)) }
+    func badge(count: Int) async throws { try await center.setBadgeCount(count) }
+    func category(id: String, buttons: [NotifyButton]) async throws {
+        let others = await center.notificationCategories().filter { $0.identifier != id }
+        center.setNotificationCategories(others.union([UNNotificationCategory(identifier: id, actions: buttons.map(Self.action), intentIdentifiers: [])]))
+    }
+    // Android sorts notifications into channels the person can turn off. Apple devices have no such thing.
+    func channel(channel: NotifyChannel) async throws {}
+
+    private static func action(_ b: NotifyButton) -> UNNotificationAction {
+        UNNotificationAction(identifier: b.id, title: b.words, options: b.destructive ? [.destructive, .foreground] : .foreground)
     }
 
-    private static func button(_ a: PacketReader) -> UNNotificationAction {
-        UNNotificationAction(identifier: a.text(), title: a.text(), options: a.flag() ? [.destructive, .foreground] : .foreground)
-    }
-
-    private func content(_ call: Call) -> (id: String, content: UNMutableNotificationContent, category: UNNotificationCategory?) {
-        let a = call.args, id = a.text(), note = UNMutableNotificationContent()
-        note.title = a.text()
-        note.body = a.text()
-        note.userInfo = ["data": a.text()]
-        note.sound = a.flag() ? .default : nil
-        let badge = a.int()
-        if badge >= 0 { note.badge = badge as NSNumber }
-        let buttons = a.list { Self.button(a) }
-        _ = a.text() // the Android channel
-        if buttons.isEmpty { return (id, note, nil) }
-        note.categoryIdentifier = buttons.map { "\($0.identifier):\($0.title)" }.joined(separator: "|")
-        return (id, note, UNNotificationCategory(identifier: note.categoryIdentifier, actions: buttons, intentIdentifiers: []))
-    }
-
-    private func add(_ note: (id: String, content: UNMutableNotificationContent, category: UNNotificationCategory?), _ trigger: UNNotificationTrigger, _ call: Call) async throws {
+    private func add(_ note: NotifyNote, _ trigger: UNNotificationTrigger) async throws -> NotifyEvent {
         guard [.authorized, .provisional, .ephemeral].contains(await center.notificationSettings().authorizationStatus) else {
             throw Failure(.denied, "Notifications are not allowed. Call notify.ask first.")
         }
-        if let category = note.category {
+        let content = UNMutableNotificationContent()
+        content.title = note.title
+        content.body = note.body
+        content.userInfo = ["data": note.data]
+        content.sound = note.sound ? .default : nil
+        if note.badge >= 0 { content.badge = note.badge as NSNumber }
+        let actions = note.buttons.map(Self.action)
+        if !actions.isEmpty {
+            content.categoryIdentifier = actions.map { "\($0.identifier):\($0.title)" }.joined(separator: "|")
             // iOS keeps one set of categories for the whole app.
+            let category = UNNotificationCategory(identifier: content.categoryIdentifier, actions: actions, intentIdentifiers: [])
             center.setNotificationCategories(await center.notificationCategories().union([category]))
         }
-        try await center.add(UNNotificationRequest(identifier: note.id, content: note.content, trigger: trigger))
-        call.reply("scheduled") { $0.text(note.id) }
+        try await center.add(UNNotificationRequest(identifier: note.id, content: content, trigger: trigger))
+        return .scheduled(note.id)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent note: UNNotification) async -> UNNotificationPresentationOptions {
         let id = note.request.identifier
         await MainActor.run {
-            emit("arrived") { $0.text(id) }
+            emit(NotifyEvent.arrived(id))
             // A message from a server may carry something for the app. The `push` module passes it on.
             if note.request.trigger is UNPushNotificationTrigger { NotificationCenter.default.post(name: Notification.Name("BloodRemoteShown"), object: note.request.content.userInfo) }
         }
@@ -89,7 +71,7 @@ final class NotifyModule: Module, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive answer: UNNotificationResponse) async {
         let request = answer.notification.request, button = answer.actionIdentifier == UNNotificationDefaultActionIdentifier ? "" : answer.actionIdentifier
         let data = Self.data(request.content.userInfo)
-        await MainActor.run { emit("tapped") { $0.text(request.identifier); $0.text(button); $0.text(data) } }
+        await MainActor.run { emit(NotifyEvent.tapped(id: request.identifier, button: button, data: data)) }
     }
     /// What `Note.data` was, or what a server put under "data".
     nonisolated private static func data(_ info: [AnyHashable: Any]) -> String {

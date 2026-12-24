@@ -2,17 +2,18 @@
 import { Fonts } from './text.js'
 import { Renderer } from './render.js'
 import { Native } from './native.js'
+import { AddressBar } from './address.js'
 import { localeLines } from './locale.js'
 
 const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh does
 const Tick = 1, Resize = 2, Key = 7, Mods = 14, Preedit = 15, Commit = 16, Action = 17, KeyUp = 18
-const Select = 256, Traits = 257, Answer = 258, Picture = 259, GlassSeen = 261, Family = 262, LocaleLines = 266
+const Select = 256, Traits = 257, Answer = 258, Picture = 259, Family = 262, LocaleLines = 266
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of.
 const Pinch = 263, Touch = 264, Wheel = 265
-const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, Notched = 1
-const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128
+const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, OtherButton = 32, Notched = 1
+const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128, HasAddress = 1 << 25
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D }
-const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog' }
+const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog', 12: 'radio', 13: 'checkbox' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
 const codeOf = (e) => keys[e.key] ?? (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0)
 // `HostEvent.mods`: command, shift, option and, on Apple's keyboards, control.
@@ -37,7 +38,7 @@ export class BloodView {
         this.decoder = new TextDecoder()
         if (getComputedStyle(box).position === 'static') box.style.position = 'relative'
         box.style.overflow = 'hidden'
-        // From back to front: views of the page, what Blood draws, what screen readers see, and the glass that takes touches.
+        // From back to front: views of the page, what Blood draws, what screen readers see, and an empty layer on top that takes touches.
         this.views = element('div', fill, box)
         this.canvas = element('canvas', 'position:absolute;left:0;top:0;pointer-events:none;', box)
         this.tree = element('div', `${fill}pointer-events:none;overflow:hidden;`, box)
@@ -56,7 +57,6 @@ export class BloodView {
         this.native = new Native(this, modules)
         this.nodes = []
         this.shown = new Map()
-        this.told = new Uint8Array(64)
         this.covered = 0
         // Moving pictures: the size Blood knows of each, the ones that differ now, and one with a frame not on screen yet.
         this.sizes = new Map()
@@ -68,9 +68,9 @@ export class BloodView {
         // The newest time given to Blood, when the refresh being drawn is seen (0 between refreshes), and when the last one began.
         this.stamp = this.shows = this.refreshed = 0
         this.refresh = 1000 / 60
-        this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw(), glass: () => this.tellGlass() })
+        this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw() })
         this.canvas.addEventListener('webglcontextlost', (e) => e.preventDefault())
-        this.canvas.addEventListener('webglcontextrestored', () => { this.renderer.targets = this.renderer.behind = this.renderer.answer = null; this.renderer.dots = undefined; this.renderer.pictures.clear(); this.renderer.setup(); this.native.reload(); this.redraw() })
+        this.canvas.addEventListener('webglcontextrestored', () => { this.renderer.pictures.clear(); this.renderer.setup(); this.native.reload(); this.redraw() })
         this.imports = { env: this.functions() }
     }
 
@@ -139,6 +139,8 @@ export class BloodView {
         this.open(saved ? Uint8Array.from(atob(saved), (c) => c.charCodeAt(0)) : new Uint8Array(0))
         this.listen()
         this.measure()
+        // An app that is only a part of a page leaves the page's address alone.
+        if (this.whole) { this.bar = new AddressBar(this); this.bar.start() }
         this.native.start()
         this.touch.focus({ preventScroll: true })
     }
@@ -180,7 +182,8 @@ export class BloodView {
         on(touch, 'pointerleave', () => { if (!this.fingers.size) this.send(Touch, HoverPhase | MouseBit, fixed(-1), fixed(-1), undefined, performance.now()) })
         // Every place a finger moves arrives with the frame it is drawn in. Without this, phones scroll or select instead.
         on(touch, 'touchstart', (e) => e.preventDefault(), { passive: false })
-        on(touch, 'contextmenu', (e) => { if (this.felt || e.pointerType === 'touch') e.preventDefault() })
+        // The browser's own menu would lie over the app's.
+        on(touch, 'contextmenu', (e) => e.preventDefault())
         on(this.box, 'wheel', (e) => this.wheel(e), { passive: false })
         // Safari's own words for two fingers on a trackpad. A phone's fingers are heard as touches.
         for (const [phase, name] of ['gesturestart', 'gesturechange', 'gestureend'].entries()) on(this.box, name, (e) => this.gesture(phase, e))
@@ -224,7 +227,6 @@ export class BloodView {
         this.renderer.resize(width, full, scale)
         this.sendTraits(4)
         this.send(Resize, 0, fixed(width), fixed(this.height))
-        this.tellGlass()
         // Moved out of view by the browser to show the invisible input. Blood scrolls to the field itself.
         if (covered && this.whole) scrollTo(0, 0)
     }
@@ -232,7 +234,6 @@ export class BloodView {
     sendTraits(more) {
         const dark = matchMedia('(prefers-color-scheme: dark)').matches, pad = getComputedStyle(this.insets), px = (v) => Math.round(parseFloat(v) || 0)
         const text = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16 || 1
-        this.renderer.night = dark
         this.tellFamilies()
         this.tellLocale()
         const bottom = this.covered ? 0 : px(pad.paddingBottom) & 0x7FFF
@@ -252,11 +253,6 @@ export class BloodView {
     /** How the owner writes numbers and dates: said once to each handle of Blood's, and again when it changes. */
     tellLocale() {
         if (this.localeTold !== this.handle && this.send(LocaleLines, LATER, 0, 0, this.encoder.encode(localeLines(this.config.languages)))) this.localeTold = this.handle
-    }
-
-    tellGlass() {
-        const seen = this.renderer.glasses
-        for (let slot = 1; slot < 64; slot++) if (seen[slot] && seen[slot] !== this.told[slot] && this.send(GlassSeen, slot, ((seen[slot] >> 2) + 1) << 1 | (seen[slot] & 3) === 2, 0)) this.told[slot] = seen[slot]
     }
 
     // MARK: Events
@@ -292,7 +288,8 @@ export class BloodView {
         else if (wait) this.due = setTimeout(() => this.wake(), wait)
         if (wants & (FeelsTick | FeelsKnock) && this.felt) navigator.vibrate?.(wants & FeelsKnock ? 14 : 4)
         if (wants & Snapshot) this.keep()
-        this.room = wants >>> 8
+        if (wants & HasAddress) this.bar?.take()
+        this.room = wants >>> 8 & 0xFFFF
         this.pans = (wants & Pans) !== 0
         if (wants & WantsKeyboard) this.type(kind === Commit || kind === Preedit)
         else if (document.activeElement === this.input) { this.input.value = ''; this.mirrored = 0n; this.touch.focus({ preventScroll: true }) }
@@ -383,7 +380,9 @@ export class BloodView {
     }
 
     began(e) {
-        if (e.button > 0 || this.fingers.has(e.pointerId)) return
+        // The right button, or ctrl and the click on a Mac, asks for what holding shows.
+        const other = e.button === 2 || (e.button === 0 && e.ctrlKey && e.pointerType === 'mouse' && /Mac/.test(navigator.platform))
+        if ((e.button > 0 && !other) || this.fingers.has(e.pointerId)) return
         // The input keeps the focus, and with it the keyboard, until Blood says otherwise. So does a native text field
         // while the press is on something to press.
         e.preventDefault()
@@ -393,7 +392,7 @@ export class BloodView {
         const mouse = e.pointerType === 'mouse', number = this.fingers.size ? this.counted = this.counted % 255 + 1 : (this.counted = 0)
         this.fingers.set(e.pointerId, { number, mouse, ...p })
         this.felt = e.pointerType === 'touch'
-        this.touched(DownPhase, number, mouse, p, e.timeStamp)
+        this.touched(other ? DownPhase | OtherButton : DownPhase, number, mouse, p, e.timeStamp)
     }
     went(e) {
         const f = this.fingers.get(e.pointerId)
@@ -465,7 +464,7 @@ export class BloodView {
     /** The hand over what can be pressed, as on any page. */
     pointer(p) {
         const over = this.nodes.findLast((n) => p.x >= n.x && p.x < n.x + n.w && p.y >= n.y && p.y < n.y + n.h)
-        const cursor = !over || over.flags & 8 ? '' : over.role === 8 ? 'text' : over.role === 7 || over.role === 9 ? 'pointer' : ''
+        const cursor = !over || over.flags & 8 ? '' : over.role === 8 ? 'text' : over.role === 7 || over.role === 9 || over.role >= 12 ? 'pointer' : ''
         if (cursor !== this.cursor) this.touch.style.cursor = this.cursor = cursor
     }
 
@@ -476,8 +475,9 @@ export class BloodView {
         if (modifiers.includes(e.key)) { if (!e.repeat) this.send(Mods, held(e), 0, 0); return }
         const typing = e.target === this.input, command = apple ? e.metaKey : e.ctrlKey
         let code = codeOf(e)
-        // While typing, letters belong to the text, and so do arrows and backspace unless the app has bound them.
-        const unless = typing && [127, 0xF700, 0xF701].includes(code)
+        // While typing, letters belong to the text, and so do arrows and backspace: plain up, down and backspace unless
+        // the app has bound them. With a modifier they move and delete by words and lines, which stays.
+        const unless = typing && [127, 0xF700, 0xF701].includes(code) && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)
         if (typing && !unless && ![9, 13, 27, 0xF72C, 0xF72D].includes(code) && !(code < 127 && e.key.length === 1 && command && !'acvxzy'.includes(e.key.toLowerCase()))) return
         if (!code || code > 0xFFFF || e.altKey && e.key.length === 1) return
         const mods = held(e) | (e.repeat ? 16 : 0) | (unless ? IfBound : 0)
@@ -582,7 +582,7 @@ export class BloodView {
             if (n.value && role === 'button') set('aria-label', `${n.label}, ${n.value}`)
             set('aria-valuenow', adjusts ? parseFloat(n.value) || 0 : null)
             set('tabindex', adjusts ? '-1' : null)
-            set('aria-checked', n.role === 9 ? String(!!(n.flags & 1)) : null)
+            set('aria-checked', n.role === 9 || n.role >= 12 ? String(!!(n.flags & 1)) : null)
             set('aria-pressed', n.role === 7 && n.flags & 16 ? String(!!(n.flags & 4)) : null)
             set('aria-disabled', n.flags & 8 ? 'true' : null)
             set('aria-expanded', n.flags & 2 ? 'true' : null)

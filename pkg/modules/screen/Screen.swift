@@ -1,9 +1,9 @@
 import UIKit
 import ObjectiveC
 
-final class ScreenModule: Module {
+final class ScreenPlugin: Plugin, ScreenCalls {
     private var turns: UIInterfaceOrientationMask?
-    private var statusInk = 0, statusHidden = false, homeHidden = false, adopted = false
+    private var statusInk = ScreenInk.auto, statusHidden = false, homeHidden = false, adopted = false
     private var wanted: CGFloat?, before: CGFloat?
     private var field: UITextField?, cover: UIView?, protecting = false
 
@@ -23,81 +23,82 @@ final class ScreenModule: Module {
         NotificationCenter.default.addObserver(self, selector: #selector(leaving), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(back), name: UIApplication.didBecomeActiveNotification, object: nil)
 
-        on("here") { [unowned self] call in
-            let phone = !mac
-            call.reply("can") { w in for x in [phone, phone, phone, phone, true, phone, phone] { w.flag(x) } }
+    }
+
+    func here() async throws -> ScreenEvent {
+        let phone = !mac
+        return .can(ScreenCan(turn: phone, brightness: phone, protect: phone, screenshots: phone, recording: true, statusBar: phone, bottomBar: phone))
+    }
+    func lock(turn: ScreenTurn) async throws {
+        try needPhone("Which way a Mac's window is, is up to the person.")
+        turns = switch turn {
+        case .any: nil
+        case .portrait: .portrait
+        case .landscape: .landscape
+        case .landscapeLeft: .landscapeLeft
+        case .landscapeRight: .landscapeRight
         }
-        on("lock") { [unowned self] call in
-            let turn = call.args.int()
-            try needPhone("Which way a Mac's window is, is up to the person.")
-            turns = [nil, .portrait, .landscape, .landscapeLeft, .landscapeRight][max(0, min(turn, 4))]
-            guard let window, let scene = window.windowScene, let root = window.rootViewController else { throw Failure(.unavailable, "The app is not on screen.") }
-            adopt(root)
-            root.setNeedsUpdateOfSupportedInterfaceOrientations()
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: turns ?? held)) { error in
-                Task { @MainActor in call.fail(.unavailable, error.localizedDescription) }
-            }
+        guard let window, let scene = window.windowScene, let root = window.rootViewController else { throw Failure(.unavailable, "The app is not on screen.") }
+        adopt(root)
+        root.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: turns ?? held)) { [weak self] error in
+            Task { @MainActor in self?.emit(ScreenEvent.failed(Failure(.unavailable, error.localizedDescription))) }
         }
-        on("brightness") { [unowned self] call in
-            try needPhone("A Mac does not tell how bright it is.")
-            guard let screen = window?.windowScene?.screen else { throw Failure(.unavailable, "The app is not on screen.") }
-            call.reply("brightness") { $0.num(Double(screen.brightness)) }
+    }
+    func brightness() async throws -> ScreenEvent {
+        try needPhone("A Mac does not tell how bright it is.")
+        guard let screen = window?.windowScene?.screen else { throw Failure(.unavailable, "The app is not on screen.") }
+        return .brightness(Double(screen.brightness))
+    }
+    func dim(level: Double) async throws {
+        try needPhone("A Mac's brightness is up to the person.")
+        guard let screen = window?.windowScene?.screen else { throw Failure(.unavailable, "The app is not on screen.") }
+        if level < 0 {
+            if let before { screen.brightness = before }
+            wanted = nil
+            before = nil
+        } else {
+            if before == nil { before = screen.brightness }
+            wanted = level
+            screen.brightness = level
         }
-        on("dim") { [unowned self] call in
-            let level = call.args.num()
-            try needPhone("A Mac's brightness is up to the person.")
-            guard let screen = window?.windowScene?.screen else { throw Failure(.unavailable, "The app is not on screen.") }
-            if level < 0 {
-                if let before { screen.brightness = before }
-                wanted = nil
-                before = nil
-            } else {
-                if before == nil { before = screen.brightness }
-                wanted = level
-                screen.brightness = level
-            }
+    }
+    func protect(on: Bool) async throws {
+        try needPhone("A Mac cannot keep a window out of screenshots.")
+        guard let window else { throw Failure(.unavailable, "The app is not on screen.") }
+        shield(window, on)
+    }
+    func capture(answers: Answers<ScreenEvent>) async throws {
+        guard let window else { throw Failure(.unavailable, "The app is not on screen.") }
+        var said: Bool?
+        let tell = { [weak window] in
+            let now = window?.traitCollection.sceneCaptureState == .active
+            if now != said { said = now; answers.send(.recording(now)) }
         }
-        on("protect") { [unowned self] call in
-            let on = call.args.flag()
-            try needPhone("A Mac cannot keep a window out of screenshots.")
-            guard let window else { throw Failure(.unavailable, "The app is not on screen.") }
-            shield(window, on)
+        let shot = NotificationCenter.default.addObserver(forName: UIApplication.userDidTakeScreenshotNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { answers.send(.screenshot) }
         }
-        on("capture") { [unowned self] call in
-            guard let window else { throw Failure(.unavailable, "The app is not on screen.") }
-            var said: Bool?
-            let tell = { [weak window] in
-                let now = window?.traitCollection.sceneCaptureState == .active
-                if now != said { said = now; call.reply("recording") { $0.flag(now) } }
-            }
-            let shot = NotificationCenter.default.addObserver(forName: UIApplication.userDidTakeScreenshotNotification, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { call.reply("screenshot") }
-            }
-            let traits = window.registerForTraitChanges([UITraitSceneCaptureState.self]) { (_: UIWindow, _: UITraitCollection) in tell() }
-            call.onStop = { [weak window] in
-                NotificationCenter.default.removeObserver(shot)
-                window?.unregisterForTraitChanges(traits)
-            }
-            tell()
+        let traits = window.registerForTraitChanges([UITraitSceneCaptureState.self]) { (_: UIWindow, _: UITraitCollection) in tell() }
+        answers.onStop { [weak window] in
+            NotificationCenter.default.removeObserver(shot)
+            window?.unregisterForTraitChanges(traits)
         }
-        on("status") { [unowned self] call in
-            let ink = call.args.int(), hidden = call.args.flag()
-            try needPhone("A Mac has no status bar.")
-            guard let root = window?.rootViewController else { throw Failure(.unavailable, "The app is not on screen.") }
-            statusInk = ink
-            statusHidden = hidden
-            adopt(root)
-            UIView.animate(withDuration: 0.25) { root.setNeedsStatusBarAppearanceUpdate() }
-        }
-        on("bottom") { [unowned self] call in
-            _ = call.args.int()
-            let hidden = call.args.flag()
-            try needPhone("A Mac has no home indicator.")
-            guard let root = window?.rootViewController else { throw Failure(.unavailable, "The app is not on screen.") }
-            homeHidden = hidden
-            adopt(root)
-            root.setNeedsUpdateOfHomeIndicatorAutoHidden()
-        }
+        tell()
+    }
+    func status(ink: ScreenInk, hidden: Bool) async throws {
+        try needPhone("A Mac has no status bar.")
+        guard let root = window?.rootViewController else { throw Failure(.unavailable, "The app is not on screen.") }
+        statusInk = ink
+        statusHidden = hidden
+        adopt(root)
+        UIView.animate(withDuration: 0.25) { root.setNeedsStatusBarAppearanceUpdate() }
+    }
+    func bottom(ink: ScreenInk, hidden: Bool) async throws {
+        try needPhone("A Mac has no home indicator.")
+        guard let root = window?.rootViewController else { throw Failure(.unavailable, "The app is not on screen.") }
+        homeHidden = hidden
+        adopt(root)
+        root.setNeedsUpdateOfHomeIndicatorAutoHidden()
     }
 
     private func needPhone(_ why: String) throws { if mac { throw Failure(.unavailable, why) } }
@@ -136,9 +137,9 @@ final class ScreenModule: Module {
             let page = unsafeBitCast(method_getImplementation(method), to: Style.self)
             let style: @convention(block) (AnyObject) -> Int = { [unowned self] me in
                 switch statusInk {
-                case 1: UIStatusBarStyle.lightContent.rawValue
-                case 2: UIStatusBarStyle.darkContent.rawValue
-                default: page(me, selector)
+                case .light: UIStatusBarStyle.lightContent.rawValue
+                case .dark: UIStatusBarStyle.darkContent.rawValue
+                case .auto: page(me, selector)
                 }
             }
             class_replaceMethod(kind, selector, imp_implementationWithBlock(style), method_getTypeEncoding(method))

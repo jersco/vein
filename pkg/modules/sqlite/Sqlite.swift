@@ -1,27 +1,18 @@
 import Foundation
 import SQLite3
 
-final class SqliteModule: Module {
+final class SqlitePlugin: Plugin, SqliteCalls {
     private let queue = DispatchQueue(label: "blood.sqlite", qos: .userInitiated)
     private let database = Database()
 
-    override func setup() {
-        on("run") { [queue, database] call in
-            let args = call.args
-            queue.async {
-                let result = Result { try database.run(args) }
-                DispatchQueue.main.async {
-                    switch result {
-                    case .success(let bytes): call.reply("rows") { $0.raw(bytes) }
-                    case .failure(let error): call.fail(error)
-                    }
-                }
-            }
+    func run(sql: String, values: [SqliteValue]) async throws -> SqliteEvent {
+        try await withCheckedThrowingContinuation { [queue, database] done in
+            queue.async { done.resume(with: Result { .rows(try database.run(sql, values)) }) }
         }
     }
 }
 
-/// Used on the module's queue only.
+/// Used on the plugin's queue only.
 private final class Database: @unchecked Sendable {
     private var db: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
@@ -46,45 +37,37 @@ private final class Database: @unchecked Sendable {
         return made
     }
 
-    func run(_ a: PacketReader) throws -> Data {
+    func run(_ sql: String, _ values: [SqliteValue]) throws -> SqliteRows {
         try open()
-        let s = try prepare(a.text())
+        let s = try prepare(sql)
         defer { sqlite3_reset(s) }
         let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for i in 0..<Int32(clamping: a.int()) {
-            switch a.int() {
-            case 1: try check(sqlite3_bind_int64(s, i + 1, Int64(a.int())))
-            case 2: try check(sqlite3_bind_double(s, i + 1, a.num()))
-            case 3: try check(sqlite3_bind_text(s, i + 1, a.text(), -1, copy))
-            case 4:
-                let bytes = a.data()
-                try check(bytes.withUnsafeBytes { sqlite3_bind_blob(s, i + 1, $0.baseAddress, Int32(bytes.count), copy) })
-            default: try check(sqlite3_bind_null(s, i + 1))
+        for (at, value) in values.enumerated() {
+            let i = Int32(at + 1)
+            switch value {
+            case .int(let n): try check(sqlite3_bind_int64(s, i, Int64(n)))
+            case .num(let n): try check(sqlite3_bind_double(s, i, n))
+            case .text(let words): try check(sqlite3_bind_text(s, i, words, -1, copy))
+            case .bytes(let bytes): try check(bytes.withUnsafeBytes { sqlite3_bind_blob(s, i, $0.baseAddress, Int32(bytes.count), copy) })
+            case .null: try check(sqlite3_bind_null(s, i))
             }
         }
         let columns = sqlite3_column_count(s)
-        var rows = PacketWriter(), count = 0
+        var rows: [[SqliteValue]] = []
         while true {
             let step = sqlite3_step(s)
             if step == SQLITE_DONE { break }
             guard step == SQLITE_ROW else { try check(step == SQLITE_OK ? SQLITE_ERROR : step); break }
-            count += 1
-            for i in 0..<columns {
+            rows.append((0..<columns).map { i in
                 switch sqlite3_column_type(s, i) {
-                case SQLITE_INTEGER: rows.int(1); rows.int(Int(sqlite3_column_int64(s, i)))
-                case SQLITE_FLOAT: rows.int(2); rows.num(sqlite3_column_double(s, i))
-                case SQLITE_TEXT: rows.int(3); rows.data(Data(bytes: sqlite3_column_text(s, i), count: Int(sqlite3_column_bytes(s, i))))
-                case SQLITE_BLOB: rows.int(4); rows.data(sqlite3_column_blob(s, i).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(s, i))) } ?? Data())
-                default: rows.int(0)
+                case SQLITE_INTEGER: .int(Int(sqlite3_column_int64(s, i)))
+                case SQLITE_FLOAT: .num(sqlite3_column_double(s, i))
+                case SQLITE_TEXT: .text(String(decoding: UnsafeBufferPointer(start: sqlite3_column_text(s, i), count: Int(sqlite3_column_bytes(s, i))), as: UTF8.self))
+                case SQLITE_BLOB: .bytes(sqlite3_column_blob(s, i).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(s, i))) } ?? Data())
+                default: .null
                 }
-            }
+            })
         }
-        var w = PacketWriter()
-        w.int(Int(sqlite3_changes(db)))
-        w.int(Int(sqlite3_last_insert_rowid(db)))
-        w.list((0..<columns).map { String(cString: sqlite3_column_name(s, $0)) }) { $0.text($1) }
-        w.int(count)
-        w.raw(rows.bytes)
-        return w.bytes
+        return SqliteRows(columns: (0..<columns).map { String(cString: sqlite3_column_name(s, $0)) }, rows: rows, changed: Int(sqlite3_changes(db)), lastId: Int(sqlite3_last_insert_rowid(db)))
     }
 }

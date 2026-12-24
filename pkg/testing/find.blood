@@ -64,16 +64,9 @@ impl testing.Target for testing.By {
     fn by(s: Self) -> testing.By { testing.By { exact: s.exact.clone(), part: s.part.clone(), kind: s.kind, way: s.way, place: s.place, within: s.within.clone(), beside: s.beside.clone(), under: s.under.clone(), spoken: s.spoken } }
 }
 
-priv fn kind_word(r: ui.engine.Role) -> str {
-    match r {
-        .Button => "button", .Switch => "switch", .Heading => "heading", .Label => "text", .TextField => "text field", .Dialog => "dialog"
-        .List => "list", .ListItem => "list item", .ScrollView => "scroll area", .Grid => "grid", .Embed => "view", .Group => "group"
-    }
-}
-
 fn By.say(b: By) -> str {
     let out = if b.exact != "" { "\"${b.exact}\"" } else if b.part != "" { "something with \"${b.part}\" in it" } else { "something" }
-    if b.kind is .Some(k) { out.push(" (a ${kind_word(k)})") }
+    if b.kind is .Some(k) { out.push(" (a ${drive.kind_word(k)})") }
     if b.within != "" { out.push(" inside \"${b.within}\"") }
     if b.beside != "" { out.push(" near \"${b.beside}\"") }
     if b.under != "" { out.push(" below \"${b.under}\"") }
@@ -82,113 +75,33 @@ fn By.say(b: By) -> str {
 }
 
 /// Everything on the screen that has words, from the top.
-pub fn Phone.all<Msg>(p: Phone<Msg>) -> Vec<Found> {
-    let out: Vec<Found> = []
-    for s in ui.ios.spoken(p.w) {
-        if s.words == "" { continue }
-        out.push(Found { words: s.words.clone(), value: s.value.clone(), rect: s.rect, chosen: (s.flags & ui.SELECTED) != 0u8, role: s.role, disabled: (s.flags & ui.DISABLED) != 0u8, way: s.way, id: s.id, parent: s.parent })
-    }
-    // `text_editor` and `secure_field` are Apple's own views, which only a real phone draws. They are known by their hint.
-    for at in p.w.native_places() {
-        let n = p.w.slab.v.natives[at.view]
-        if !n.kind.starts_with("text.") { continue }
-        let packed = native.Args.new().text("").text("").flag(true).packed()
-        for b in n.args { packed.push(b) }
-        let r = native.Reply.read(0, packed)
-        let value = r.text()
-        out.push(Found { words: r.text(), value: if n.kind == "text.secure" { "" } else { value }, rect: at.at.rect, chosen: false, role: .TextField, text_view: n.key })
-    }
-    out
+pub fn Phone.all<Msg>(p: Phone<Msg>) -> Vec<Found> { drive.found(p.w).map { f => seen(f) } }
+
+priv fn seen(f: drive.Found) -> Found {
+    Found { words: f.words.clone(), value: f.value.clone(), rect: f.rect, chosen: f.chosen, role: f.role, disabled: f.disabled, way: f.way, text_view: f.text_view, id: f.id, parent: f.parent }
+}
+
+fn By.want(b: By) -> drive.Want {
+    drive.Want { exact: b.exact.clone(), part: b.part.clone(), kind: b.kind, way: b.way, place: b.place, within: b.within.clone(), beside: b.beside.clone(), under: b.under.clone(), spoken: b.spoken }
 }
 
 /// What is on the screen, a line each. Print it when a test does not find something.
 pub fn Phone.words<Msg>(p: Phone<Msg>) -> str { std.text.join(p.all().map { f => if f.value == "" { f.words.clone() } else { "${f.words}: ${f.value}" } }, "\n") }
 
-priv fn small(s: str) -> str {
-    let out = ""
-    for c in s.chars() { out.push_char(std.text.lower_char(c)) }
-    out
-}
-
-priv fn middle(r: ui.Rect) -> (f32, f32) { (r.x + r.w * 0.5, r.y + r.h * 0.5) }
-priv fn apart(a: ui.Rect, b: ui.Rect) -> f32 {
-    let (ax, ay) = middle(a)
-    let (bx, by) = middle(b)
-    (ax - bx) * (ax - bx) + (ay - by) * (ay - by)
-}
-
-priv fn exactly(all: Vec<Found>, words: str) -> Option<Found> {
-    let last: Option<Found> = .None
-    for f in all { if f.words == words { last = .Some(f.dup()) } }
-    last
-}
-
-/// Whether `f` lies in `outer`. `tree` is everything VoiceOver knows of, with the groups that have no words.
-priv fn held_by(tree: Vec<ui.ios.Spoken>, f: Found, outer: Found) -> bool {
-    if f.id == outer.id && !f.id.is_none() { return false }
-    // Words that come first in their group are its title, and the group is what they name: a section, a row.
-    let group = outer.parent
-    for k in 0..tree.len() {
-        if group.is_none() || tree[k].parent != group { continue }
-        if tree[k].id != outer.id { group = ui.Id.none() }
-        break
-    }
-    let up = f.parent
-    for _ in 0..64 {
-        if up.is_none() { break }
-        if up == outer.id || up == group { return true }
-        let next = ui.Id.none()
-        for k in 0..tree.len() { if tree[k].id == up { next = tree[k].parent; break } }
-        up = next
-    }
-    // A row or a card is often no parent to VoiceOver, so what lies in it counts too.
-    let (x, y) = middle(f.rect)
-    outer.rect.contains(x, y) && f.rect.w * f.rect.h < outer.rect.w * outer.rect.h
-}
-
 /// All that `on` could mean, from the top.
 pub fn Phone.find_all<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> Vec<Found> {
-    let by = T.by(on)
-    let all = p.all()
-    let out: Vec<Found> = []
-    let outer: Option<Found> = .None
-    if by.within != "" { outer = exactly(all, by.within); if outer is .None { return out } }
-    let above: Option<Found> = .None
-    if by.under != "" { above = exactly(all, by.under); if above is .None { return out } }
-    let part = small(by.part)
-    let tree = ui.ios.spoken(p.w)
-    for f in all {
-        // A control of one point is there for a screen reader alone: no finger finds it, and no eye.
-        if !by.spoken && f.rect.w <= 1.5 && f.rect.h <= 1.5 { continue }
-        if by.exact != "" && f.words != by.exact { continue }
-        if by.part != "" && !small(f.words).contains(part) { continue }
-        if by.kind is .Some(k) && f.role.raw() != k.raw() { continue }
-        if by.way != 0u8 && f.way != by.way { continue }
-        if outer is .Some(o) && !held_by(tree, f, o) { continue }
-        if above is .Some(a) && f.rect.y < a.rect.y + a.rect.h - 1.0 { continue }
-        out.push(f.dup())
-    }
-    out
+    let want = T.by(on).want()
+    let all = drive.found(p.w)
+    drive.matching(p.w, all, want).map { i => seen(all[i]) }
 }
 
 /// The one `on` means: the last on the screen, which is the one in front, unless `on` says otherwise.
 pub fn Phone.find<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> Option<Found> {
-    let by = T.by(on)
-    let found = p.find_all(T.by(on))
-    if found.len() == 0 { return .None }
-    let pick = found.len() - 1
-    if by.place is .Some(i) { if i >= found.len() { return .None }; pick = i }
-    else if by.under != "" { pick = 0 }
-    else if by.beside != "" {
-        let .Some(o) = exactly(p.all(), by.beside) else { return .None }
-        let best: f32 = -1.0
-        for i in 0..found.len() {
-            if found[i].id == o.id && !o.id.is_none() { continue }
-            let d = apart(found[i].rect, o.rect)
-            if best < 0.0 || d < best { best = d; pick = i }
-        }
-    }
-    .Some(found[pick].dup())
+    let want = T.by(on).want()
+    let all = drive.found(p.w)
+    let matches = drive.matching(p.w, all, want)
+    if drive.picked(all, matches, want) is .Some(i) { return .Some(seen(all[i])) }
+    .None
 }
 
 /// How many times a screen reader was told `words` so far, by `View.announce` in the app or in a component.
@@ -290,19 +203,19 @@ fn Phone.missing<Msg>(p: Phone<Msg>, action: str, by: By) {
     if !p.shown { p.note("${action}: nothing has been drawn yet. Do something first, or call p.show(mut app)."); return }
     let all = p.all()
     let out = "${action}: nothing on the screen is ${by.say()}."
-    for anchor in [by.within.clone(), by.beside.clone(), by.under.clone()] { if anchor != "" && exactly(all, anchor) is .None { out.push(" There is no \"${anchor}\" either.") } }
+    for anchor in [by.within.clone(), by.beside.clone(), by.under.clone()] { if anchor != "" && !all.any({ f => f.words == anchor }) { out.push(" There is no \"${anchor}\" either.") } }
     let wanted = if by.exact != "" { by.exact.clone() } else { by.part.clone() }
     let near = ""
     if wanted != "" {
         let best = ""
         let least: u64 = 1000
-        let low = small(wanted)
+        let low = drive.lower(wanted)
         for f in all {
-            let d = if small(f.words) == low { 0u64 } else if small(f.words).contains(low) || low.contains(small(f.words)) { 1u64 } else { distance(wanted, f.words) }
+            let d = if drive.lower(f.words) == low { 0u64 } else if drive.lower(f.words).contains(low) || low.contains(drive.lower(f.words)) { 1u64 } else { distance(wanted, f.words) }
             if d < least { least = d; best = f.words.clone() }
         }
         if best != "" && least * 2 <= std.num.max<u64>(wanted.len(), 4u64) {
-            if best == wanted { for f in all { if f.words == best { out.push("\nThere is \"${best}\", a ${kind_word(f.role)}."); break } } }
+            if best == wanted { for f in all { if f.words == best { out.push("\nThere is \"${best}\", a ${drive.kind_word(f.role)}."); break } } }
             else { out.push("\nClosest: \"${best}\"") }
             near = best.clone()
         }
@@ -359,7 +272,7 @@ fn Phone.tree<Msg>(p: Phone<Msg>, mark: str) -> str {
         let f = all[i].dup()
         out.push(if i == 0 { "  " } else { "\n  " })
         for _ in 0..std.num.min<u64>(levels.len() - least, 8) { out.push("  ") }
-        out.push("${f.words}${if f.value == "" { "" } else { ": ${f.value}" }}  (${kind_word(f.role)}${if f.disabled { ", disabled" } else { "" }}${if f.chosen { ", chosen" } else { "" }} at ${f.rect.x.to_i32()}, ${f.rect.y.to_i32()}${if p.on_screen(f.rect) { "" } else { ", off the screen" }})")
+        out.push("${f.words}${if f.value == "" { "" } else { ": ${f.value}" }}  (${drive.kind_word(f.role)}${if f.disabled { ", disabled" } else { "" }}${if f.chosen { ", chosen" } else { "" }} at ${f.rect.x.to_i32()}, ${f.rect.y.to_i32()}${if p.on_screen(f.rect) { "" } else { ", off the screen" }})")
         if mark != "" && f.words == mark { out.push("  <-- closest") }
         last = levels
     }
@@ -382,7 +295,7 @@ pub fn Phone.check<Msg>(p: Phone<Msg>, ok: bool, why: str) -> bool {
 }
 
 fn Phone.on_screen<Msg>(p: Phone<Msg>, r: ui.Rect) -> bool {
-    let (x, y) = middle(r)
+    let (x, y) = drive.middle(r)
     r.w > 0.0 && r.h > 0.0 && x >= 0.0 && y >= 0.0 && x <= p.wide.to_f32() && y <= p.down().to_f32()
 }
 
@@ -397,7 +310,7 @@ fn Phone.locate<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>
             // A person does not tap a button that is still flying in.
             let was = f.rect
             p.frame(mut app)
-            if p.find(testing.By.by(by)) is .Some(g) && apart(was, g.rect) < 0.04 { return .Some(g.dup()) }
+            if p.find(testing.By.by(by)) is .Some(g) && drive.apart(was, g.rect) < 0.04 { return .Some(g.dup()) }
         }
         if p.w.now_ns >= until || !p.expecting() {
             if found is .Some(f) { p.note("${action}: ${by.say()} is off the screen, at ${f.rect.x.to_i32()}, ${f.rect.y.to_i32()}. Use scroll_to first.") }

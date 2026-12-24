@@ -9,7 +9,7 @@ import UIKit
 import IOKit.ps
 #endif
 
-final class PhoneModule: Module {
+final class PhonePlugin: Plugin, PhoneCalls {
     override func setup() {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -21,158 +21,147 @@ final class PhoneModule: Module {
         DispatchQueue.main.async { [self] in
             guard let url = BloodLaunchURL else { return }
             BloodLaunchURL = nil
-            emit("opened") { $0.text(url.absoluteString ?? "") }
+            emit(PhoneEvent.opened(url.absoluteString ?? ""))
         }
 
-        on("about") { call in
-            let device = UIDevice.current, info = Bundle.main.infoDictionary ?? [:]
-            #if targetEnvironment(macCatalyst)
-            // UIKit calls every Mac an iPad.
-            let v = ProcessInfo.processInfo.operatingSystemVersion
-            let machine = Self.model, os = "macOS \(v.majorVersion).\(v.minorVersion)" + (v.patchVersion > 0 ? ".\(v.patchVersion)" : "")
-            #else
-            var system = utsname()
-            uname(&system)
-            let machine = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            let os = "\(device.systemName) \(device.systemVersion)"
-            #endif
-            call.reply("about") {
-                $0.text(ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine)
-                $0.text(os)
-                $0.text(info["CFBundleShortVersionString"] as? String ?? "")
-                $0.text(info["CFBundleVersion"] as? String ?? "")
-                $0.text(Locale.current.language.languageCode?.identifier ?? "en")
-                $0.text(Locale.current.region?.identifier ?? "")
-                $0.text(TimeZone.current.identifier)
-            }
-        }
-        on("locale") { call in
-            let here = Locale.current, languages = Locale.preferredLanguages
-            call.reply("locale") {
-                $0.list(languages) { $0.text($1) }
-                $0.text(here.region?.identifier ?? "")
-                $0.text(here.currency?.identifier ?? "")
-                $0.text(here.decimalSeparator ?? ".")
-                $0.text(here.groupingSeparator ?? ",")
-                $0.flag(!(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: here) ?? "").contains("a"))
-                $0.flag(Locale.Language(identifier: languages.first ?? "en").characterDirection == .rightToLeft)
-                let calendar = "\(Calendar.current.identifier)"
-                $0.text(calendar == "gregorian" ? "gregory" : calendar.hasPrefix("islamic") ? "islamic" : calendar)
-            }
-        }
-        on("device") { call in
-            let info = Bundle.main.infoDictionary ?? [:], process = ProcessInfo.processInfo
-            #if targetEnvironment(macCatalyst)
-            let machine = Self.model, tablet = false
-            #else
-            var system = utsname()
-            uname(&system)
-            let machine = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            let tablet = UIDevice.current.userInterfaceIdiom == .pad
-            #endif
-            // The app's own folder is made when it is installed.
-            let home = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            let installed = (try? home?.resourceValues(forKeys: [.creationDateKey]))?.creationDate
-            Task { @MainActor in
-            let source = await Self.source()
-            call.reply("device") {
-                $0.text("Apple")
-                $0.text(process.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine)
-                $0.flag(tablet)
-                $0.flag(process.environment["SIMULATOR_MODEL_IDENTIFIER"] != nil)
-                $0.int(Int(process.physicalMemory))
-                $0.int(process.processorCount)
-                $0.text(info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "")
-                $0.text(Bundle.main.bundleIdentifier ?? "")
-                $0.int(Int(installed?.timeIntervalSince1970 ?? 0))
-                $0.text(source)
-            }
-            }
-        }
-        on("cellular") { call in
-            #if targetEnvironment(macCatalyst)
-            let generation = ""
-            #else
-            let generation: String = switch CTTelephonyNetworkInfo().serviceCurrentRadioAccessTechnology?.values.first {
-            case nil: ""
-            case CTRadioAccessTechnologyNR, CTRadioAccessTechnologyNRNSA: "5G"
-            case CTRadioAccessTechnologyLTE: "4G"
-            case CTRadioAccessTechnologyGPRS, CTRadioAccessTechnologyEdge, CTRadioAccessTechnologyCDMA1x: "2G"
-            default: "3G"
-            }
-            #endif
-            call.reply("cellular") { $0.text(generation); $0.text("") }
-        }
-        on("address") { call in call.reply("address") { $0.text(Self.address) } }
-        on("now") { call in call.reply("now") { $0.int(Int(Date().timeIntervalSince1970.rounded(.down))) } }
-        on("clock") { call in
-            let send = {
-                let now = Date(), zone = TimeZone.current
-                var at = now.addingTimeInterval(-5 * 366 * 86400), shifts = [(at, zone.secondsFromGMT(for: at))]
-                while let next = zone.nextDaylightSavingTimeTransition(after: at), next < now.addingTimeInterval(2 * 366 * 86400), next > at {
-                    shifts.append((next, zone.secondsFromGMT(for: next)))
-                    at = next
-                }
-                call.reply("time") {
-                    $0.int(Int(now.timeIntervalSince1970.rounded(.down)))
-                    $0.list(shifts) { $0.int(Int($1.0.timeIntervalSince1970.rounded(.up))); $0.int($1.1) }
-                    $0.text(zone.identifier)
-                    $0.int(Calendar.current.firstWeekday - 1)
-                    $0.flag(Locale.current.measurementSystem == .metric)
-                    let order = DateFormatter.dateFormat(fromTemplate: "dMMMM", options: 0, locale: .current) ?? "MMMM d"
-                    $0.flag(order.firstIndex(of: "d") ?? order.endIndex < order.firstIndex(of: "M") ?? order.endIndex)
-                }
-            }
-            let minute = Timer(fire: Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60 + 60.02), interval: 60, repeats: true) { _ in MainActor.assumeIsolated(send) }
-            minute.tolerance = 0.2
-            RunLoop.main.add(minute, forMode: .common)
-            let watching = [UIApplication.didBecomeActiveNotification, .NSSystemTimeZoneDidChange, UIApplication.significantTimeChangeNotification]
-                .map { center.addObserver(forName: $0, object: nil, queue: .main) { _ in MainActor.assumeIsolated(send) } }
-            call.onStop = { minute.invalidate(); watching.forEach(center.removeObserver) }
-            send()
-        }
-        on("battery") { call in
-            UIDevice.current.isBatteryMonitoringEnabled = true
-            let send = {
-                call.reply("battery") {
-                    $0.num(Self.level)
-                    $0.flag([.charging, .full].contains(UIDevice.current.batteryState))
-                    $0.flag(ProcessInfo.processInfo.isLowPowerModeEnabled)
-                }
-            }
-            let watching = [UIDevice.batteryLevelDidChangeNotification, UIDevice.batteryStateDidChangeNotification, .NSProcessInfoPowerStateDidChange]
-                .map { center.addObserver(forName: $0, object: nil, queue: .main) { _ in MainActor.assumeIsolated(send) } }
-            call.onStop = { watching.forEach(center.removeObserver) }
-            send()
-        }
-        on("network") { call in
-            let monitor = NWPathMonitor()
-            monitor.pathUpdateHandler = { path in
-                let kind = [(NWInterface.InterfaceType.wifi, "wifi"), (.cellular, "cellular"), (.wiredEthernet, "wired")].first { path.usesInterfaceType($0.0) }?.1
-                MainActor.assumeIsolated {
-                    call.reply("network") { $0.flag(path.status == .satisfied); $0.text(path.status == .satisfied ? kind ?? "other" : "none"); $0.flag(path.isExpensive) }
-                }
-            }
-            call.onStop = { monitor.cancel() }
-            monitor.start(queue: .main)
-        }
-        on("open", waiting: { call in
-            let link = call.args.text()
-            guard let url = URL(string: link), await UIApplication.shared.open(url) else { throw Failure(.unavailable, "Nothing on this phone opens \(link).") }
-        })
-        on("settings") { _ in UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
-        on("hideKeyboard") { [unowned self] _ in screen?.view.window?.endEditing(true) }
-        on("dragHidesKeyboard") { [unowned self] call in
-            drag.view?.removeGestureRecognizer(drag)
-            if call.args.flag() { screen?.view.window?.addGestureRecognizer(drag) }
-        }
-        on("awake") { UIApplication.shared.isIdleTimerDisabled = $0.args.flag() }
-        on("review") { [unowned self] _ in
-            if let scene = screen?.view.window?.windowScene { AppStore.requestReview(in: scene) }
-        }
     }
+
+    func about() async throws -> PhoneEvent {
+        let info = Bundle.main.infoDictionary ?? [:]
+        #if targetEnvironment(macCatalyst)
+        // UIKit calls every Mac an iPad.
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let machine = Self.model, os = "macOS \(v.majorVersion).\(v.minorVersion)" + (v.patchVersion > 0 ? ".\(v.patchVersion)" : "")
+        #else
+        var system = utsname()
+        uname(&system)
+        let machine = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let os = "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
+        #endif
+        return .about(PhoneInfo(
+            model: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine, system: os,
+            version: info["CFBundleShortVersionString"] as? String ?? "", build: info["CFBundleVersion"] as? String ?? "",
+            language: Locale.current.language.languageCode?.identifier ?? "en", country: Locale.current.region?.identifier ?? "",
+            timeZone: TimeZone.current.identifier))
+    }
+
+    func locale() async throws -> PhoneEvent {
+        let here = Locale.current, languages = Locale.preferredLanguages, calendar = "\(Calendar.current.identifier)"
+        return .locale(PhoneLocale(
+            languages: languages, country: here.region?.identifier ?? "", currency: here.currency?.identifier ?? "",
+            decimal: here.decimalSeparator ?? ".", grouping: here.groupingSeparator ?? ",",
+            hours24: !(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: here) ?? "").contains("a"),
+            rightToLeft: Locale.Language(identifier: languages.first ?? "en").characterDirection == .rightToLeft,
+            calendar: calendar == "gregorian" ? "gregory" : calendar.hasPrefix("islamic") ? "islamic" : calendar))
+    }
+
+    func device() async throws -> PhoneEvent {
+        let info = Bundle.main.infoDictionary ?? [:], process = ProcessInfo.processInfo
+        #if targetEnvironment(macCatalyst)
+        let machine = Self.model, tablet = false
+        #else
+        var system = utsname()
+        uname(&system)
+        let machine = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        #endif
+        // The app's own folder is made when it is installed.
+        let home = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        let installed = (try? home?.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+        return .device(PhoneDevice(
+            maker: "Apple", model: process.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine, tablet: tablet,
+            simulator: process.environment["SIMULATOR_MODEL_IDENTIFIER"] != nil, memory: Int(process.physicalMemory),
+            cores: process.processorCount, app: info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "",
+            id: Bundle.main.bundleIdentifier ?? "", installed: Int(installed?.timeIntervalSince1970 ?? 0), source: await Self.source()))
+    }
+
+    func cellular() async throws -> PhoneEvent {
+        #if targetEnvironment(macCatalyst)
+        let generation = ""
+        #else
+        let generation: String = switch CTTelephonyNetworkInfo().serviceCurrentRadioAccessTechnology?.values.first {
+        case nil: ""
+        case CTRadioAccessTechnologyNR, CTRadioAccessTechnologyNRNSA: "5G"
+        case CTRadioAccessTechnologyLTE: "4G"
+        case CTRadioAccessTechnologyGPRS, CTRadioAccessTechnologyEdge, CTRadioAccessTechnologyCDMA1x: "2G"
+        default: "3G"
+        }
+        #endif
+        return .cellular(PhoneCellular(generation: generation, carrier: ""))
+    }
+
+    func address() async throws -> PhoneEvent { .address(Self.myAddress) }
+    func now() async throws -> PhoneEvent { .now(Int(Date().timeIntervalSince1970.rounded(.down))) }
+
+    func clock(answers: Answers<PhoneEvent>) async throws {
+        let center = NotificationCenter.default
+        let send = {
+            let now = Date(), zone = TimeZone.current
+            var at = now.addingTimeInterval(-5 * 366 * 86400), shifts = [(at, zone.secondsFromGMT(for: at))]
+            while let next = zone.nextDaylightSavingTimeTransition(after: at), next < now.addingTimeInterval(2 * 366 * 86400), next > at {
+                shifts.append((next, zone.secondsFromGMT(for: next)))
+                at = next
+            }
+            let order = DateFormatter.dateFormat(fromTemplate: "dMMMM", options: 0, locale: .current) ?? "MMMM d"
+            answers.send(.time(PhoneClock(
+                now: Int(now.timeIntervalSince1970.rounded(.down)),
+                zone: shifts.map { PhoneShift(from: Int($0.0.timeIntervalSince1970.rounded(.up)), ahead: $0.1) },
+                place: zone.identifier, weekStart: Calendar.current.firstWeekday - 1,
+                metric: Locale.current.measurementSystem == .metric,
+                dayFirst: order.firstIndex(of: "d") ?? order.endIndex < order.firstIndex(of: "M") ?? order.endIndex)))
+        }
+        let minute = Timer(fire: Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60 + 60.02), interval: 60, repeats: true) { _ in MainActor.assumeIsolated(send) }
+        minute.tolerance = 0.2
+        RunLoop.main.add(minute, forMode: .common)
+        let watching = [UIApplication.didBecomeActiveNotification, .NSSystemTimeZoneDidChange, UIApplication.significantTimeChangeNotification]
+            .map { center.addObserver(forName: $0, object: nil, queue: .main) { _ in MainActor.assumeIsolated(send) } }
+        answers.onStop { minute.invalidate(); watching.forEach(center.removeObserver) }
+        send()
+    }
+
+    func battery(answers: Answers<PhoneEvent>) async throws {
+        let center = NotificationCenter.default
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let send = {
+            answers.send(.battery(level: Self.level, charging: [.charging, .full].contains(UIDevice.current.batteryState), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+        }
+        let watching = [UIDevice.batteryLevelDidChangeNotification, UIDevice.batteryStateDidChangeNotification, .NSProcessInfoPowerStateDidChange]
+            .map { center.addObserver(forName: $0, object: nil, queue: .main) { _ in MainActor.assumeIsolated(send) } }
+        answers.onStop { watching.forEach(center.removeObserver) }
+        send()
+    }
+
+    func network(answers: Answers<PhoneEvent>) async throws {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            let kind = [(NWInterface.InterfaceType.wifi, "wifi"), (.cellular, "cellular"), (.wiredEthernet, "wired")].first { path.usesInterfaceType($0.0) }?.1
+            MainActor.assumeIsolated {
+                answers.send(.network(online: path.status == .satisfied, kind: path.status == .satisfied ? kind ?? "other" : "none", expensive: path.isExpensive))
+            }
+        }
+        answers.onStop { monitor.cancel() }
+        monitor.start(queue: .main)
+    }
+
+    func open(link: String) async throws {
+        guard let url = URL(string: link), await UIApplication.shared.open(url) else { throw Failure(.unavailable, "Nothing on this phone opens \(link).") }
+    }
+    func canOpen(link: String) async throws -> PhoneEvent {
+        .canOpen(link: link, can: URL(string: link).map(UIApplication.shared.canOpenURL) ?? false)
+    }
+    func settings() async throws { _ = await UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
+    func hideKeyboard() async throws { screen?.view.window?.endEditing(true) }
+    func dragHidesKeyboard(on: Bool) async throws {
+        drag.view?.removeGestureRecognizer(drag)
+        if on { screen?.view.window?.addGestureRecognizer(drag) }
+    }
+    func awake(on: Bool) async throws { UIApplication.shared.isIdleTimerDisabled = on }
+    func review() async throws {
+        if let scene = screen?.view.window?.windowScene { AppStore.requestReview(in: scene) }
+    }
+
     /// The IPv4 address on Wi-Fi or a cable, else on the mobile network.
-    private static var address: String {
+    private static var myAddress: String {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0 else { return "" }
         defer { freeifaddrs(first) }
@@ -241,12 +230,12 @@ final class PhoneModule: Module {
         window.endEditing(true)
     }
 
-    @objc private func active() { emit("active") }
-    @objc private func inactive() { emit("inactive") }
-    @objc private func opened(_ note: Notification) { if let url = note.object as? URL { emit("opened") { $0.text(url.absoluteString) } } }
+    @objc private func active() { emit(PhoneEvent.active) }
+    @objc private func inactive() { emit(PhoneEvent.inactive) }
+    @objc private func opened(_ note: Notification) { if let url = note.object as? URL { emit(PhoneEvent.opened(url.absoluteString)) } }
 }
 
-extension PhoneModule: UIGestureRecognizerDelegate {
+extension PhonePlugin: UIGestureRecognizerDelegate {
     func gestureRecognizer(_: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer) -> Bool { true }
     // A finger dragged over what is being written selects or scrolls it.
     func gestureRecognizer(_: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

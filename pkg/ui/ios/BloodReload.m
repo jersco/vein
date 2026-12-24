@@ -18,6 +18,9 @@ void BloodExchange(BloodCode a, BloodCode b) { blood_exchange(a.state, b.state);
     NSInteger _last;
     _Atomic BOOL _stopped;
     UILabel *_note;
+    // Requests of `vein do` that wait for the app's answer, by their number.
+    NSMutableDictionary<NSNumber *, void (^)(NSString *)> *_waiting;
+    uint32_t _asked;
 }
 
 - (instancetype)initWithView:(UIView *)view swap:(NSString *(^)(BloodCode))swap {
@@ -29,6 +32,9 @@ void BloodExchange(BloodCode a, BloodCode b) { blood_exchange(a.state, b.state);
     [NSFileManager.defaultManager removeItemAtPath:_dir error:nil];
     [NSFileManager.defaultManager createDirectoryAtPath:_dir withIntermediateDirectories:YES attributes:nil error:nil];
     [self watch];
+    _waiting = [NSMutableDictionary new];
+    // What the app says back to `vein do` comes as a call of its own: see Module.swift.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(driven:) name:@"BloodDrive" object:nil];
     // `vein dev` launches the app with `-BLOOD_HOT port:token`. Remembered, for when you open the app again by hand.
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSArray<NSString *> *parts = [[defaults stringForKey:@"BLOOD_HOT"] componentsSeparatedByString:@":"];
@@ -43,6 +49,7 @@ void BloodExchange(BloodCode a, BloodCode b) { blood_exchange(a.state, b.state);
 }
 - (void)stop {
     _stopped = YES;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     if (_changes) dispatch_source_cancel(_changes);
     _changes = nil;
 }
@@ -61,6 +68,57 @@ static BOOL take(FILE *in, NSString *path, size_t size) {
     return out && fclose(out) == 0 && size == 0;
 }
 
+// The answer of `vein do`'s request, or the box of a picture the app wants taken. On the main thread.
+- (void)driven:(NSNotification *)note {
+    NSNumber *number = note.userInfo[@"id"];
+    void (^answer)(NSString *) = _waiting[number];
+    NSData *args = note.userInfo[@"args"];
+    if (!answer) return;
+    [_waiting removeObjectForKey:number];
+    if (![note.userInfo[@"name"] isEqualToString:@"@drive.picture"]) {
+        answer([[NSString alloc] initWithData:args encoding:NSUTF8StringEncoding] ?: @"no|The app's answer cannot be read.");
+        return;
+    }
+    UIView *view = _view;
+    if (args.length < 32 || !view) { answer(@"no|There is no screen to take a picture of."); return; }
+    double n[4];
+    memcpy(n, args.bytes, 32);
+    CGRect box = CGRectMake(n[0], n[1], n[2], n[3]);
+    // One pixel to a point. Also what the system draws into the app, such as a map or a video.
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat new];
+    format.scale = 1;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(MAX(1, round(box.size.width)), MAX(1, round(box.size.height))) format:format];
+    __block BOOL drawn = NO;
+    NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+        drawn = [view drawViewHierarchyInRect:CGRectOffset(view.bounds, -box.origin.x, -box.origin.y) afterScreenUpdates:YES];
+    }];
+    answer(drawn ? [@"ok|" stringByAppendingString:[png base64EncodedStringWithOptions:0]] : @"no|The screen could not be drawn. Is the app in front?");
+}
+
+// One request, from a connection's own thread: into the app on the main thread, and back with its answer.
+- (NSString *)ask:(NSData *)line {
+#if !TARGET_OS_SIMULATOR && !TARGET_OS_MACCATALYST
+    return @"no|`vein do` does not reach a real iPhone yet.";
+#endif
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSString *said = nil;
+    __block NSNumber *number = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        number = @(++self->_asked);
+        self->_waiting[number] = ^(NSString *words) { said = words; dispatch_semaphore_signal(done); };
+        if (!self.drive || !self.drive(number.unsignedIntValue, line)) {
+            [self->_waiting removeObjectForKey:number];
+            said = @"no|The app cannot take a request now. Is it in front?";
+            dispatch_semaphore_signal(done);
+        }
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 62 * NSEC_PER_SEC))) {
+        dispatch_sync(dispatch_get_main_queue(), ^{ [self->_waiting removeObjectForKey:number]; });
+        return @"no|The app did not answer. It may be in the background.";
+    }
+    return said;
+}
+
 static void talk(BloodReload *__weak weak, int fd, NSString *token) {
     FILE *in = fdopen(fd, "r");
     if (!in) { close(fd); return; }
@@ -73,6 +131,19 @@ static void talk(BloodReload *__weak weak, int fd, NSString *token) {
     char kind[8];
     size_t size;
     while (known && fgets(line, sizeof line, in) && sscanf(line, "%ld %7s %zu", &number, kind, &size) == 3 && (me = weak)) {
+        // A request of `vein do` is words, not a file, and its answer is a line as it is.
+        if (strcmp(kind, "do") == 0) {
+            NSMutableData *request = size <= 1 << 20 ? [NSMutableData dataWithLength:size] : nil;
+            if (!request || fread(request.mutableBytes, 1, size, in) != size) break;
+            NSData *answer = [[[me ask:request] stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+            for (size_t sent = 0; sent < answer.length;) {
+                ssize_t n = write(fd, (const char *)answer.bytes + sent, answer.length - sent);
+                if (n <= 0) break;
+                sent += (size_t)n;
+            }
+            me = nil;
+            continue;
+        }
         NSString *path = [me->_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"net%ld.%s", number, kind]];
         if (!take(in, path, size)) break;
         NSString *words = [me load:path number:number];
@@ -95,11 +166,12 @@ static void serve(BloodReload *__weak weak, uint16_t port, NSString *token) {
 #endif
         int door = socket(((struct sockaddr *)&at)->sa_family, SOCK_STREAM, 0);
         setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
-        if (door >= 0 && bind(door, (struct sockaddr *)&at, sizeof at) == 0 && listen(door, 1) == 0) {
+        if (door >= 0 && bind(door, (struct sockaddr *)&at, sizeof at) == 0 && listen(door, 8) == 0) {
             for (int fd; (fd = accept(door, NULL, NULL)) >= 0;) {
                 setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
                 setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
-                talk(weak, fd, token);
+                // `vein dev` keeps its connection open, and `vein do` comes with one of its own.
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ talk(weak, fd, token); });
             }
         }
         // iOS takes the socket away while the app is in the background.

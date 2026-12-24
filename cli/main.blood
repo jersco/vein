@@ -9,6 +9,7 @@ const HELP: str = """
       vein dev [WHERE]       runs it, and changes it as you save: phone, sim, android, mac or web
       vein build [WHAT]      makes the app to give to people: mac, web, ios or android
       vein test              runs the app's tests
+      vein do TOOL           sees and uses the app that `vein dev` runs: see, tap, wait, picture
       vein check             finds mistakes without running anything
       vein words             what is left to translate
 
@@ -64,6 +65,7 @@ priv fn help_of(command: str) -> str {
               web    a folder of files for any host with https. Windows, Linux and Android install it from the browser
               ios    an archive, opened in Xcode, where you send it to TestFlight or the App Store
               android  an .apk for phones with Android 10 or later
+                       With --bundle, the .aab that Google Play takes. It needs a key of your own
 
             Android wants every app signed. Make a key once, keep it safe, and name it in app.json:
               keytool -genkeypair -keystore my.keystore -alias app -keyalg RSA -validity 10000
@@ -143,7 +145,7 @@ priv fn help_of(command: str) -> str {
             measure.json, a list of [name, [step, ...]]. Steps under the name "" are not measured. The steps are
             "tap LABEL", "drag X Y DX DY MS" (lets go in motion), "pull LABEL DX DY MS" (stops first), "wait MS" and "open LINK",
             as if a link to the app had been tapped. "tell" lists what the next picture holds, and "leave N" draws without a part:
-            1 the blur behind glass, 2 glass, 4 soft shadows, 8 shapes, 16 words. Add them up; 64 draws hidden things too.
+            4 soft shadows, 8 shapes, 16 words. Add them up; 64 draws hidden things too.
 
             It runs as a second app beside yours, so nothing in yours is touched. Delete it when you are done.
 
@@ -303,7 +305,7 @@ fn Project.watched(p: Project, args: Vec<str>) -> u8 needs { Mac, std.sys.Signal
 fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signals } fails { Stop } {
     match name {
         "" | "help" | "--help" | "-h" => {
-            let words = if args.len() > 0 { help_of(args[0]) } else { HELP.clone() }
+            let words = if args.len() > 0 && args[0] == "do" { drive_help() } else if args.len() > 0 { help_of(args[0]) } else { HELP.clone() }
             if words == "" { fail Stop { words: "There is no command \"${args[0]}\". See: vein help" } }
             if words.contains("TEMPLATES") { words = words.replace("TEMPLATES", std.text.join(templates(home()?).map { t => "\n                           ${padded(t.name, 8)}${t.about}" }, "")) }
             say(words.trim_end())
@@ -332,6 +334,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             let place = q.one_of(["phone", "sim", "android", "mac", "web"])
             let p = open_project()?
             p.locked_or_stop()?
+            p.drive = true
             let a = p.app(q.app()?)?
             if place == "web" { p.dev_web(a, q.flag("--lan"), q.flag("--quiet"))? } else {
                 if q.flag("--lan") { fail Stop { words: "--lan goes with web: vein dev web --lan" } }
@@ -339,13 +342,14 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             }
         },
         "build" => {
-            let q = ask(args, ["--register"], ["--notarize"])?
+            let q = ask(args, ["--register", "--bundle"], ["--notarize"])?
             let kind = q.one_of(["mac", "web", "ios", "android"])
             let p = open_project()?
             p.locked_or_stop()?
             let a = p.app(q.app()?)?
             if q.value("--notarize") != "" && kind == "" { kind = "mac" }
-            if kind == "android" { p.build_android(a)?; return 0 }
+            if q.flag("--bundle") && kind != "android" { fail Stop { words: "--bundle goes with android: vein build APP android --bundle" } }
+            if kind == "android" { p.build_android(a, q.flag("--bundle"))?; return 0 }
             // The web build needs no Xcode project, and none of its checks.
             if kind != "web" { p.generate()? }
             if kind == "ios" { p.archive(a, q.flag("--register"))? }
@@ -357,6 +361,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             let p = open_project()?
             p.serve(p.app(q.app()?)?, q.flag("--lan"), q.flag("--quiet"))?
         },
+        "do" => return open_project()?.drive_do(args)?,
         "test" => {
             let q = ask(args, ["--slow", "--pictures", "--update", "--report", "--watch"], ["-k", "--junit", "--on"])?
             let p = open_project()?

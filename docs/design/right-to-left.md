@@ -38,7 +38,7 @@ swapped, and they land where they belong.
 | Maps, video, the camera | The world is as it is. |
 | Panels placed at a rectangle that was measured (menu, popover, tooltip, a dragged row) | The rectangle is already where it is on the screen. |
 
-Charts **are** mirrored, time running from right to left, as Apple's are. `sui.ChartSpec` can say no.
+Charts **are** mirrored, time running from right to left, as Apple's are. `sui.Chart` can say no.
 
 ## Saying "not this one"
 

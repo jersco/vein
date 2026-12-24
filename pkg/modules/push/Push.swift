@@ -2,52 +2,54 @@ import UIKit
 import UserNotifications
 
 /// The device token for Apple's push service, and the messages that carry something for the app.
-final class PushModule: Module {
-    static weak var shared: PushModule?
-    private var asking: [Call] = []
+final class PushPlugin: Plugin, PushCalls {
+    static weak var shared: PushPlugin?
+    private var asking: [CheckedContinuation<PushEvent, Error>] = []
     private var token = ""
 
     override func setup() {
-        PushModule.shared = self
+        PushPlugin.shared = self
         // One the person sees that arrives in front and wakes nobody. `notify` tells of it.
         NotificationCenter.default.addObserver(self, selector: #selector(shown), name: Notification.Name("BloodRemoteShown"), object: nil)
-        on("here") { $0.reply("here") { $0.flag(true) } }
-        on("register") { [unowned self] call in
-            asking.append(call)
+    }
+
+    func here() async throws -> PushEvent { .here(true) }
+    func register() async throws -> PushEvent {
+        try await withCheckedThrowingContinuation { done in
+            asking.append(done)
             UIApplication.shared.registerForRemoteNotifications()
         }
-        on("unregister") { [unowned self] _ in
-            token = ""
-            UIApplication.shared.unregisterForRemoteNotifications()
-        }
+    }
+    func unregister() async throws {
+        token = ""
+        UIApplication.shared.unregisterForRemoteNotifications()
     }
 
     func registered(_ data: Data) {
         let new = data.map { String(format: "%02x", $0) }.joined()
         let asked = asking
         asking = []
-        for call in asked { call.reply("token") { $0.text("apns"); $0.text(new) } }
-        if asked.isEmpty && new != token { emit("token") { $0.text("apns"); $0.text(new) } }
+        for done in asked { done.resume(returning: .token(service: "apns", token: new)) }
+        if asked.isEmpty && new != token { emit(PushEvent.token(service: "apns", token: new)) }
         token = new
     }
     func refused(_ error: Error) {
         let asked = asking
         asking = []
         // Without the Push Notifications capability in the profile, Apple refuses.
-        for call in asked { call.fail(.unavailable, error.localizedDescription) }
+        for done in asked { done.resume(throwing: Failure(.unavailable, error.localizedDescription)) }
     }
 
     func received(_ info: [AnyHashable: Any], done: @escaping (UIBackgroundFetchResult) -> Void) {
         let front = UIApplication.shared.applicationState == .active
         let data = Self.data(info)
         // iOS gives 30 seconds, and counts them against the app.
-        wake("message", { w, job in w.text(data); w.flag(front); w.int(job) }) { done($0 ? .newData : .failed) }
+        wake(done: { done($0 ? .newData : .failed) }) { job in PushEvent.message(data: data, front: front, job: job) }
     }
 
     @objc private func shown(_ note: Notification) {
         guard let info = note.object as? [AnyHashable: Any], (info["aps"] as? [String: Any])?["content-available"] == nil, info["data"] != nil else { return }
-        let data = Self.data(info)
-        emit("message") { $0.text(data); $0.flag(true); $0.int(0) }
+        emit(PushEvent.message(data: Self.data(info), front: true, job: 0))
     }
 
     /// What the server put under "data", as text, or else everything it sent beside "aps", as JSON.
@@ -62,13 +64,13 @@ final class PushModule: Module {
 
 extension AppDelegate {
     @objc func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        PushModule.shared?.registered(deviceToken)
+        PushPlugin.shared?.registered(deviceToken)
     }
     @objc func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        PushModule.shared?.refused(error)
+        PushPlugin.shared?.refused(error)
     }
     @objc func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        guard let push = PushModule.shared else { return completionHandler(.noData) }
+        guard let push = PushPlugin.shared else { return completionHandler(.noData) }
         push.received(userInfo, done: completionHandler)
     }
 }

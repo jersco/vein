@@ -1,19 +1,21 @@
 import { Failure } from 'blood'
-export default (m) => {
-    const turns = () => screen.orientation?.lock && matchMedia('(pointer: coarse)').matches
-    m.on('here', (call) => call.reply('can', (w) => [!!turns(), false, false, false, false, false, false].forEach((x) => w.flag(x))))
-    m.on('lock', async (call) => {
-        const turn = call.args.int()
+
+const turns = () => screen.orientation?.lock && matchMedia('(pointer: coarse)').matches
+const none = (words) => () => { throw new Failure('unavailable', words) }
+const named = { portrait: 'portrait', landscape: 'landscape', landscapeLeft: 'landscape-secondary', landscapeRight: 'landscape-primary' }
+
+export default {
+    here: () => ({ can: { turn: !!turns(), brightness: false, protect: false, screenshots: false, recording: false, statusBar: false, bottomBar: false } }),
+    async lock({ turn }) {
         if (!turns()) throw new Failure('unavailable', 'This browser cannot hold the screen one way.')
-        if (!turn) return screen.orientation.unlock()
+        if (turn === 'any') return screen.orientation.unlock()
         // Only a full screen, or an app installed from the page, may.
-        await screen.orientation.lock(['portrait', 'landscape', 'landscape-secondary', 'landscape-primary'][turn - 1]).catch(() => { throw new Failure('unavailable', 'A browser holds the screen one way only in full screen.') })
-    })
-    const none = (name, words) => m.on(name, () => { throw new Failure('unavailable', words) })
-    none('brightness', 'A browser does not say how bright the screen is.')
-    none('dim', 'A browser cannot change the screen’s brightness.')
-    none('protect', 'A browser cannot keep a page out of screenshots.')
-    none('capture', 'A browser is not told of screenshots.')
-    none('status', 'A browser keeps its bars to itself.')
-    none('bottom', 'A browser keeps its bars to itself.')
+        await screen.orientation.lock(named[turn]).catch(() => { throw new Failure('unavailable', 'A browser holds the screen one way only in full screen.') })
+    },
+    brightness: none('A browser does not say how bright the screen is.'),
+    dim: none('A browser cannot change the screen’s brightness.'),
+    protect: none('A browser cannot keep a page out of screenshots.'),
+    capture: none('A browser is not told of screenshots.'),
+    status: none('A browser keeps its bars to itself.'),
+    bottom: none('A browser keeps its bars to itself.'),
 }

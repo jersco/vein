@@ -1,6 +1,6 @@
-/// A number that matters: large, every figure as wide as the next, its unit small beside it. A new value rolls in, figure
-/// by figure: only those that change move, up when the number grows. The roll costs no `draw`, and with Reduce Motion
-/// the new number is there at once.
+/// A number that matters: large, its unit small beside it. A new value rolls in, figure by figure: only those that
+/// change move, up when the number grows. The roll costs no `draw`, and with Reduce Motion the old number fades into
+/// the new.
 namespace sui
 
 /// How a reading is written beside its number.
@@ -46,54 +46,13 @@ fn aloud<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
 }
 
 /// The figures of a reading, for a component that sets a number of its own: the middle of a dial, the value of a chart.
-/// They say nothing to a screen reader: say the value beside them.
+/// Those that change roll: see `View.transition`. They say nothing to a screen reader: say the value beside them.
 fn figures<Msg>(mut v: ui.View<Msg>, e: Env, key: str, shown: str, font: ui.Font, points: f32, ink: ui.Color) {
-    let box = figure_box(mut v, font)
-    // A numeral keeps its whole box, so that none is cut short, and stands in the middle of its place.
-    let wide = figure_place(box)
-    let in_middle = (wide - box) * 0.5
-    let high = std.f32.ceil(points * 1.22)
-    let st = v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero(), transition: .Snap })
-    let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
-    let text: [u8] = shown
+    let st = v.style(ui.Style { font: font.tabular(), color: .Some(ink), pad: ui.Insets.zero(), transition: .Snap })
     v.row(key, ui.Box { w: .Hug, align: .Baseline }) { mut v =>
         v.decorative()
-        // Which way the figures go: up when the number grows.
-        let value = amount(text, e.locale.decimal)
-        let up = value >= v.slide("value", value).to
-        let _ = v.live("value", value, e.theme.motion.reflow)
-        let i = 0u64
-        while i < text.len() {
-            // Places are counted from the right, so that the ones stay the ones when a number gets longer.
-            let place = text.len() - i
-            if !is_digit(text[i]) {
-                let j = i + 1
-                while j < text.len() && !is_digit(text[j]) { j += 1 }
-                v.text_box("t${place}", std.text.from_utf8_lossy(text[i..j]), .Hug, .Fixed(high), st)
-                i = j
-                continue
-            }
-            let digit = (text[i] - ZERO).to_u64().to_f32()
-            let name = "d${place}"
-            // The drum goes on round: 9 to 0 upwards is one step on, not nine back.
-            let was = v.slide(name, digit)
-            let step = digit - turn(was.to)
-            if step < 0.0 { step += 10.0 }
-            if !up && step > 0.0 { step -= 10.0 }
-            let at = v.live(name, was.to + step, e.theme.motion.reflow)
-            let low = std.f32.floor(std.num.min<f32>(at.x, at.to))
-            let top = std.f32.ceil(std.num.max<f32>(at.x, at.to))
-            if top - low > 10.0 { low = top - 10.0 }
-            v.stack("s${place}", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: cut }) { mut v =>
-                v.col("drum", ui.Box { w: .Fixed(box) }) { mut v =>
-                    for k in 0..(top - low).to_u64() + 1 {
-                        v.text_box("${k}", NUMERALS[turn(low + k.to_f32()).to_u64()], .Fixed(box), .Fixed(high), st)
-                    }
-                    v.follow(at, [ui.Stop { at: low, x: in_middle, y: 0.0 }, ui.Stop { at: low + 1.0, x: in_middle, y: -high }])
-                }
-            }
-            i += 1
-        }
+        v.text_box("t", shown, .Hug, .Fixed(std.f32.ceil(points * 1.22)), st)
+        v.transition(e.theme.text_motion.numbers, amount(shown, e.locale.decimal).to_f64())
     }
 }
 
@@ -110,30 +69,7 @@ fn figure_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> f32 {
 fn figure_place(box: f32) -> f32 { std.f32.round(box * 0.95) }
 
 /// How wide `figures` sets `shown`, for one that must fit a space.
-fn figures_wide<Msg>(mut v: ui.View<Msg>, shown: str, font: ui.Font) -> f32 {
-    let place = figure_place(figure_box(mut v, font))
-    let text: [u8] = shown
-    let wide: f32 = 0.0
-    let i = 0u64
-    while i < text.len() {
-        if is_digit(text[i]) {
-            wide += place
-            i += 1
-            continue
-        }
-        let j = i + 1
-        while j < text.len() && !is_digit(text[j]) { j += 1 }
-        wide += v.measure_text(std.text.from_utf8_lossy(text[i..j]), font)
-        i = j
-    }
-    wide
-}
-
-/// The numeral that stands at `at` of a drum of figures.
-priv fn turn(at: f32) -> f32 {
-    let x = std.f32.round(at)
-    x - 10.0 * std.f32.floor(x / 10.0)
-}
+fn figures_wide<Msg>(mut v: ui.View<Msg>, shown: str, font: ui.Font) -> f32 { v.measure_text(shown, font.tabular()) }
 
 priv const ZERO: u8 = 48u8
 priv fn is_digit(c: u8) -> bool { c >= ZERO && c <= ZERO + 9u8 }

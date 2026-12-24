@@ -51,6 +51,18 @@ fn Phone.tap(mut p: Phone, words: str) -> bool {
 /// Moves the page up by `dy` points, with the finger at 20, 400.
 fn Phone.scroll(mut p: Phone, dy: f32) { p.send(ui.engine.EV_SCROLL, (20u32 << 16) | 400u32, 0, (0.0 - dy * 16.0).to_i32()) }
 
+/// Moves the page down, and then back up, until the control with these words is well on the screen, however much stands
+/// above it.
+fn Phone.reach(mut p: Phone, words: str) -> bool {
+    for way in [1.0f32, -1.0f32] {
+        for _ in 0..120 {
+            if p.find(words) is .Some(s) && s.rect.y > 140.0 && s.rect.y < 640.0 { return true }
+            p.scroll(way * 60.0)
+        }
+    }
+    false
+}
+
 test "buttons send their message, and a disabled one does not" {
     let p = Phone.new()
     for b in ["Prominent", "Bordered", "Plain", "Delete", "Large"] { assert p.tap(b) }
@@ -125,10 +137,10 @@ test "links push a screen, and Back pops it" {
 test "a disclosure group folds, and the date picker changes day and month" {
     let p = Phone.new()
     assert p.tap("Lists")
-    p.scroll(1126.0)
-    assert p.sees("Diagnostics") && p.chosen("23") && p.tap("9") && p.app.date.day == 9 && p.chosen("9")
+    assert p.reach("Previous month")
+    assert p.chosen("23") && p.tap("9") && p.app.date.day == 9 && p.chosen("9")
     assert p.tap("Next month") && p.sees("January 2027") && !p.chosen("9") && p.tap("Previous month") && p.chosen("9")
-    assert p.tap("Advanced") && !p.sees("Diagnostics")
+    assert p.reach("Advanced") && p.sees("Diagnostics") && p.tap("Advanced") && !p.sees("Diagnostics")
 }
 
 test "sheet, alert, confirmation and menu report what was chosen" {
@@ -440,7 +452,7 @@ test "a finger slides over a menu, even the one that opened it by holding" {
 test "a swipe turns the month" {
     let p = Phone.new()
     assert p.tap("Lists")
-    p.scroll(1126.0)
+    assert p.reach("9")
     let .Some(s) = p.find("9") else { assert false; return }
     p.pan(300.0, s.rect.y + 20.0, -200.0, 0.0, false, true)
     assert p.sees("January 2027") && !p.sees("December 2026") && p.app.month == (sui.Month { year: 2027, month: 1u8 })
@@ -509,18 +521,6 @@ test "a row that goes takes its place with it, and the section closes over it" {
     for _ in 0..200 { p.frame() }
     let after = p.y_of("Numbers for the launch")
     assert after < before - 60.0 && mid > after + 1.0
-}
-
-test "glass of a group is drawn together, under everything on it" {
-    let b = ui.engine.LayerBand {}
-    assert b.place_quad(false, 0u32, 0.0, 0.0, 400.0, 800.0) == 0u32
-    let first = b.place_quad(true, 7u32, 10.0, 10.0, 60.0, 60.0)
-    assert first == 1u32
-    // What is on the first piece, then the second piece, then something on that.
-    let _ = b.place_quad(false, 0u32, 20.0, 20.0, 40.0, 40.0)
-    assert b.place_quad(true, 7u32, 50.0, 10.0, 110.0, 60.0) == first
-    // Glass of its own covers both.
-    assert b.place_quad(true, 0u32, 20.0, 20.0, 100.0, 50.0) > first
 }
 
 /// Does what the host does after each frame, and returns what it is asked to load.

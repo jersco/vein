@@ -97,7 +97,8 @@ and writes it all, with checksums, into `vein.lock`. A Swift package's `products
 
 A permission that asks the person for something also says why, in the words they read:
 `"plist": { "NSCameraUsageDescription": "…" }`. Entitlements go under `"entitlements"`, Apple's frameworks under
-`"frameworks"`.
+`"frameworks"`. An Android permission that only older phones need says so after its name, `"BLUETOOTH maxSdkVersion=30"`;
+when anything else asks for the same one without a limit, it has none.
 
 `Confetti.swift`: the class is the plugin's name and `Plugin`, with one function for each call and each view. What it
 returns answers the call, `emit` tells the app something it did not ask for, `say` speaks for a view, and `screen` is

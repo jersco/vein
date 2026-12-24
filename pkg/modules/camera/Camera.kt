@@ -2,6 +2,7 @@ package blood
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.ImageFormat
 import android.graphics.Matrix
@@ -15,6 +16,8 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
@@ -26,7 +29,15 @@ import kotlin.math.max
 
 class CameraPlugin : Plugin(), CameraCalls, CameraViews {
     internal var picture: LiveCamera? = null
-    override suspend fun shoot() { (picture ?: throw Failure("unavailable", "No live camera is on screen.")).shoot() }
+    private fun shown() = picture ?: throw Failure("unavailable", "No live camera is on screen.")
+    override suspend fun shoot() { shown().shoot() }
+    override suspend fun record() {
+        val camera = shown()
+        val declared = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty()
+        // Sound where the app declares the microphone, and the person allows it.
+        camera.record(Manifest.permission.RECORD_AUDIO in declared && allow(Manifest.permission.RECORD_AUDIO))
+    }
+    override suspend fun finish() { shown().finish() }
     override fun preview(): CameraPreviewView = CameraView(this)
     override fun live(): LivePicture = LiveCamera(this).also { picture = it }
 }
@@ -80,19 +91,69 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
         surface = out
         photo = reader
         reader.setOnImageAvailableListener({ r -> r.acquireLatestImage()?.use { i -> val b = i.planes[0].buffer; val bytes = ByteArray(b.remaining()).also(b::get); took(bytes) } }, aside)
+        this.id = id
         manager.openCamera(id, { main.post(it) }, object : CameraDevice.StateCallback() {
             override fun onOpened(d: CameraDevice) {
                 if (mine != turn || !open) { d.close(); return }
                 device = d
-                d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(out), OutputConfiguration(reader.surface)), { main.post(it) }, object : CameraCaptureSession.StateCallback() {
-                    override fun onConfigured(s: CameraCaptureSession) { if (mine == turn && open) { session = s; preview() } }
-                    override fun onConfigureFailed(s: CameraCaptureSession) { problem("unavailable", "The camera did not start.") }
-                }))
+                join(listOf(out, reader.surface), mine) {}
             }
             override fun onDisconnected(d: CameraDevice) { d.close(); if (device === d) { device = null; session = null } }
             override fun onError(d: CameraDevice, code: Int) { d.close(); if (device === d) { device = null; session = null }; problem("unavailable", "The camera stopped.") }
         })
     }
+    /** Sends the camera to `outputs`. A new set takes the place of the old one. */
+    private fun join(outputs: List<Surface>, mine: Int, then: () -> Unit) {
+        val d = device ?: return
+        d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs.map { OutputConfiguration(it) }, { main.post(it) }, object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(s: CameraCaptureSession) { if (mine == turn && open) { session = s; preview(); then() } }
+            override fun onConfigureFailed(s: CameraCaptureSession) { problem("unavailable", "The camera did not start.") }
+        }))
+    }
+
+    private var id = ""
+    private var recorder: MediaRecorder? = null; private var film = ""; private var rolling = false
+    fun record(sound: Boolean) {
+        if (device == null || session == null) throw Failure("unavailable", "The camera is not ready.")
+        if (recorder != null) throw Failure("unavailable", "It is recording already.")
+        val sizes = manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!.getOutputSizes(MediaRecorder::class.java)
+        // The shape of the live picture where the recorder can make it.
+        val fit = sizes.filter { max(it.width, it.height) <= 1920 }.minByOrNull { abs(it.width * size.height - it.height * size.width) * 4 + abs(it.width - size.width) } ?: size
+        @Suppress("DEPRECATION") val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(module.context) else MediaRecorder()
+        val path = "tmp:camera-${UUID.randomUUID()}.mp4"
+        try {
+            val file = module.files.at(path).apply { parentFile?.mkdirs() }
+            if (sound) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+            r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setOutputFile(file.path)
+            r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            r.setVideoSize(fit.width, fit.height)
+            r.setVideoFrameRate(30)
+            r.setVideoEncodingBitRate(fit.width * fit.height * 5)
+            if (sound) { r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC); r.setAudioEncodingBitRate(128_000); r.setAudioSamplingRate(44_100) }
+            r.setOrientationHint(upright())
+            r.prepare()
+        } catch (e: Exception) { r.release(); throw Failure("unavailable", "This phone did not start a recording: ${e.message}") }
+        recorder = r
+        film = path
+        join(listOf(surface!!, r.surface), turn) {
+            if (recorder === r) try { r.start(); rolling = true; tell(CameraEvent.Recording) } catch (e: RuntimeException) { finish(); problem("failed", "The recording did not start.") }
+        }
+    }
+    fun finish() {
+        val r = recorder ?: throw Failure("unavailable", "Nothing is being recorded.")
+        val path = film
+        val kept = rolling && runCatching { r.stop() }.isSuccess
+        r.release()
+        recorder = null
+        rolling = false
+        if (kept) tell(CameraEvent.Video(path)) else { module.files.at(path).delete(); problem("failed", "Nothing was recorded.") }
+        // Back to the pictures a photo needs.
+        val out = surface; val still = photo
+        if (out != null && still != null && session != null) join(listOf(out, still.surface), turn) {}
+    }
+
     private fun CaptureRequest.Builder.look() {
         set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
@@ -100,7 +161,8 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
     }
     private fun preview() {
         val s = session ?: return; val d = device ?: return
-        try { s.setRepeatingRequest(d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(surface!!); look() }.build(), null, aside) } catch (_: Exception) {}
+        val to = recorder?.surface
+        try { s.setRepeatingRequest(d.createCaptureRequest(if (to == null) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface!!); to?.let(::addTarget); look() }.build(), null, aside) } catch (_: Exception) {}
     }
     /** How far to turn a frame so it is upright on the screen as the phone is held now. */
     fun upright(): Int {
@@ -115,7 +177,7 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
         val path = "tmp:camera-${UUID.randomUUID()}.jpg"
         try { module.files.write(path, bytes); main.post { tell(CameraEvent.Photo(path)) } } catch (e: Exception) { problem("failed", e.message ?: "The photo was not saved.") }
     }
-    private fun close() { turn++; session = null; device?.close(); device = null; photo?.close(); photo = null; surface?.release(); surface = null }
+    private fun close() { turn++; session = null; if (recorder != null) finish(); device?.close(); device = null; photo?.close(); photo = null; surface?.release(); surface = null }
     fun stop() { open = false; close(); thread.quitSafely() }
 }
 
@@ -151,6 +213,8 @@ internal class LiveCamera(private val module: CameraPlugin) : LivePicture() {
         show(texture, m, if (sideways) lens.size.height else lens.size.width, if (sideways) lens.size.width else lens.size.height)
     }
     fun shoot() = lens.shoot()
+    fun record(sound: Boolean) = lens.record(sound)
+    fun finish() = lens.finish()
     override fun stop() {
         lens.stop()
         frames?.release()

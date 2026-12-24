@@ -2,49 +2,45 @@
 @preconcurrency import Speech
 
 /// Listens with the phone's own recognizer: `SpeechAnalyzer` from iOS 26, `SFSpeechRecognizer` before.
-final class SpeechModule: Module {
-    private var ears: [UInt64: Ears] = [:]
+final class SpeechPlugin: Plugin, SpeechCalls {
+    private var ears: [Int: Ears] = [:]
 
-    override func setup() {
-        on("listen", waiting: { [unowned self] call in
-            let code = call.args.text(), locale = code.isEmpty ? Locale.current : Locale(identifier: code)
-            if let words = Practice.words { return hear(call, PracticeEars(words: words, language: locale.identifier(.bcp47))) }
-            // Stopped while the phone asks: there is nothing to start any more.
-            var stopped = false
-            call.onStop = { stopped = true }
-            let recognition = await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { @Sendable in done.resume(returning: $0 == .authorized) } }
-            guard !stopped else { return }
-            guard recognition else { call.onStop = nil; return call.reply("denied") { $0.text("recognition") } }
-            let microphone = await AVAudioApplication.requestRecordPermission()
-            guard !stopped else { return }
-            guard microphone else { call.onStop = nil; return call.reply("denied") { $0.text("microphone") } }
-            if #available(iOS 26, macCatalyst 26, *) { hear(call, AnalyzerEars(locale)) } else { hear(call, RecognizerEars(locale)) }
-        })
-        on("finish") { [unowned self] call in ears[UInt64(call.args.int())]?.finish() }
+    func listen(language: String, answers: Answers<SpeechEvent>) async throws {
+        let locale = language.isEmpty ? Locale.current : Locale(identifier: language)
+        if let words = Practice.words { return hear(answers, PracticeEars(words: words, language: locale.identifier(.bcp47))) }
+        // Stopped while the phone asks: there is nothing to start any more.
+        var stopped = false
+        answers.onStop { stopped = true }
+        let recognition = await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { @Sendable in done.resume(returning: $0 == .authorized) } }
+        guard !stopped else { return }
+        guard recognition else { answers.end(); return answers.send(.denied(.recognition)) }
+        let microphone = await AVAudioApplication.requestRecordPermission()
+        guard !stopped else { return }
+        guard microphone else { answers.end(); return answers.send(.denied(.microphone)) }
+        if #available(iOS 26, macCatalyst 26, *) { hear(answers, AnalyzerEars(locale)) } else { hear(answers, RecognizerEars(locale)) }
     }
 
-    private func hear(_ call: Call, _ e: Ears) {
+    func finish(id: Int) async throws { ears[id]?.finish() }
+
+    private func hear(_ answers: Answers<SpeechEvent>, _ e: Ears) {
         // One microphone, one listener.
         for (id, other) in ears { other.stop(); ears[id] = nil }
-        ears[call.id] = e
-        let id = call.id
-        let over = { [weak self, weak call] in
-            self?.ears[id] = nil
-            call?.onStop = nil
-        }
+        let id = answers.id
+        ears[id] = e
         var last = -1.0
-        e.onLevel = { [weak call] level in
+        e.onLevel = { level in
             let now = CACurrentMediaTime()
             guard now - last > 0.03 else { return }
             last = now
-            call?.reply("level") { $0.num(level) }
+            answers.send(.level(level))
         }
-        e.onWords = { [weak call] settled, unsure, language in call?.reply("words") { $0.text(settled); $0.text(unsure); $0.text(language) } }
-        e.onEnd = { [call] failure in
-            over()
-            if let failure { call.fail(failure) } else { call.reply("ended") }
+        e.onWords = { settled, unsure, language in answers.send(.words(settled: settled, unsure: unsure, language: language)) }
+        e.onEnd = { [weak self] failure in
+            self?.ears[id] = nil
+            answers.end()
+            if let failure { answers.fail(failure) } else { answers.send(.ended) }
         }
-        call.onStop = { [weak self] in
+        answers.onStop { [weak self] in
             self?.ears[id] = nil
             e.stop()
         }

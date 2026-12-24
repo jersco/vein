@@ -1,10 +1,10 @@
 /// Button, with SwiftUI's button styles, control sizes and roles.
 namespace sui
 
-/// `Glass` and `GlassProminent` float over other content. In a theme without glass they look like the two before.
+/// `Floating` is a `.Bordered` button to lie over other content: its ground lets nothing through.
 @derive(Copy, Eq)
 pub enum ButtonStyle {
-    Plain, Bordered, Prominent, Glass, GlassProminent
+    Plain, Bordered, Prominent, Floating
     /// A style of your own: its number is a painter's, which `App.paint` draws behind the words. The words are tinted;
     /// the box has the size and corners of a `.Bordered` button.
     Own(u32)
@@ -36,6 +36,7 @@ pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
         tap_cell(mut v, e, key, words, 0.0, if off { .Disabled } else { .Button }, move msg) { mut v =>
             if symbol != "" { v.system_symbol("symbol", symbol, e.pt(24.0), e.pt(e.theme.text.body), ui.FACE_REGULAR, .Color { color: e.color(if off { .Tertiary } else { ink }) }); v.decorative() }
             span(mut v, e, "label", words, .Body, if off { .Tertiary } else { ink })
+            v.transition(e.theme.text_motion.words)
             if e.busy { spacer(mut v); waiting(mut v, "wait", e.color(.Secondary), e.theme.size.activity) }
         }
         return
@@ -79,11 +80,10 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
         .Large => (s.button_large, s.button_large_pad, s.button_large_text)
     }
     let off = spec.disabled || around.busy
-    let glass = around.theme.glass.on && spec.style is .Glass | .GlassProminent
-    let e = if glass && spec.style is .Glass { let id = v.scope_id().child(key); around.on_glass(mut v, id) } else { around }
+    let e = around
     let h = e.tall(tall)
     let side = pad_side
-    let strong = spec.style is .Prominent | .GlassProminent
+    let strong = spec.style is .Prominent
     let plain = spec.style is .Plain
     let r = e.theme.shape.control
     if plain { side = e.theme.size.plain_pad }
@@ -94,10 +94,9 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
     let (bold, on_bold) = if spec.role is .Destructive { (e.fill_ink(.Red), e.color(.OnTint)) } else { e.prominent() }
     let base = ui.Style {
         font: e.control_font(e.pt(size), if e.theme.shape.outline > 1.0 && !plain { ui.FACE_BOLD } else { e.theme.text.control_weight })
-        color: .Some(if off && !glass { e.picked(c.disabled_ink, e.color(.Tertiary)) } else if strong { on_bold } else if glass { e.color(.Primary) } else { quiet })
-        opacity: if off && glass { e.theme.state.disabled } else { 1.0 }, pad: centered(side, h, e.pt(size) * e.theme.text.scale)
+        color: .Some(if off { e.picked(c.disabled_ink, e.color(.Tertiary)) } else if strong { on_bold } else { quiet })
+        opacity: 1.0, pad: centered(side, h, e.pt(size) * e.theme.text.scale)
     }
-    let swollen: f32 = 0.0
     // A button that is painted, or says its words another way, is a stack, so its id is in there.
     let painter = match spec.style { .Own(n) => n, _ => e.theme.parts.button }
     // In some looks a finger can touch more of it than shows.
@@ -107,27 +106,18 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
     let layered = painter != 0u32 || reach > h || marked
     let id = if layered { v.scope_id().child(key).child("face") } else { v.scope_id().child(key) }
     let pushed: f32 = 0.0
-    // How it gives way under a finger follows a live number: all of it, and its ground. A look that paints itself or
-    // is made of glass is told how far in `draw`.
-    let gives = !glass && painter == 0u32 && !off
+    // How it gives way under a finger follows a live number: all of it, and its ground. A look that paints itself is
+    // told how far in `draw`.
+    let gives = painter == 0u32 && !off
     let held: Option<ui.Slide> = if gives { .Some(e.pressing(mut v, id, false)) } else { .None }
     let whole = [ui.Stop { at: 0.0 }; 2]
     let ground = [ui.Stop { at: 0.0 }; 2]
-    let st = if glass {
-        let p = if off { 0.0 } else { e.press(mut v, id) }
-        pushed = p
-        swollen = p * e.theme.glass.swell
-        let pane = e.pane(.Bar, r, if spec.fill { swollen } else { 0.0 })
-        if !strong { pane = e.lit(pane, GLOW * ui.clamp01(p)) }
-        let bright = e.under_mouse(if strong { ui.Color.over_srgb(bold.with_alpha(0.99), ui.Color.from_rgb(0xffffffu32, 1.0), 0.12 * ui.clamp01(p)) } else { pane.bg ?? ui.Color.clear() }, hovered)
-        let words = base.color ?? ui.Color.clear()
-        ui.Style { font: base.font, color: .Some(washed(words, p)), opacity: base.opacity, pad: base.pad, bg: .Some(bright), hover_bg: .Some(bright), pressed_bg: .Some(bright), border: if strong { .Some(ui.Color.over_srgb(bold, ui.Color.from_rgb(0x9ffff0u32, 1.0), 0.5)) } else { pane.border }, ..pane }
-    } else {
+    let st = {
         let p = if off || gives { 0.0 } else { e.touch(mut v, id, false) }
         pushed = p
         let fill = e.lifted(v, e.of(e.theme.colors.fill))
         // It lies over anything, and a fill may be see-through.
-        let own = if plain { ui.Color.clear() } else if off && c.disabled_fill is .Some(_) { e.lifted(v, e.picked(c.disabled_fill, e.of(e.theme.colors.fill))) } else if strong && !off { bold } else if spec.style is .Glass | .GlassProminent { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
+        let own = if plain { ui.Color.clear() } else if off && c.disabled_fill is .Some(_) { e.lifted(v, e.picked(c.disabled_fill, e.of(e.theme.colors.fill))) } else if strong && !off { bold } else if spec.style is .Floating { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
         let bg = e.under_mouse(if plain { own } else { ui.Color.over_srgb(own, ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken * p) }, hovered)
         let full = ui.Style { font: base.font, color: base.color, pad: base.pad, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), opacity: 1.0 - (if plain { e.theme.state.press_fade } else { 0.0 }) * p, transition: .Snap }
         if gives {
@@ -145,8 +135,8 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
             e.keyed(lifted, r, h)
         }
     }
-    // Pressed, it gives way a little. Glass swells instead, with its words when it is as narrow as they are.
-    let give = if plain || off || gives { 0.0 } else if glass { if spec.fill { 0.0 } else { 0.0 - swollen * 2.0 / h } } else { e.theme.state.press_shrink * e.touch(mut v, id, false) }
+    // Pressed, it gives way a little.
+    let give = if plain || off || gives { 0.0 } else { e.theme.state.press_shrink * e.touch(mut v, id, false) }
     let styled = e.ringed(st)
     let told = e.told(painter, .Button, styled, Doing { press: pushed, hovered, index: style_index(spec.style) })
     let mark = e.pt(size)
@@ -168,8 +158,10 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
             let _ = move msg
             v.text_box(key, words, w, .Fixed(h), look)
             v.describe(ui.DISABLED, "")
+            v.transition(e.theme.text_motion.words)
         } else {
             v.button_box(key, words, w, .Fixed(h), look, move msg)
+            v.transition(e.theme.text_motion.words)
             v.zoom_last(1.0 - give)
             if held is .Some(at) {
                 let all = [ui.Stop { fill: ground[0].fill, radius: ground[0].radius, ..whole[0] }, ui.Stop { fill: ground[1].fill, radius: ground[1].radius, shadow: ground[1].shadow, ..whole[1] }]
@@ -209,7 +201,11 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
             let _ = move msg
             v.text_box("face", words, .Fill, .Fixed(reach), front)
             v.describe(ui.DISABLED, "")
-        } else { v.button_box("face", words, .Fill, .Fixed(reach), front, move msg) }
+            v.transition(e.theme.text_motion.words)
+        } else {
+            v.button_box("face", words, .Fill, .Fixed(reach), front, move msg)
+            v.transition(e.theme.text_motion.words)
+        }
         // One whose words stand on their own ground takes its color there.
         if held is .Some(at) && !tall { v.follow_last(at, ground) }
         if marked && !e.busy {
@@ -226,7 +222,7 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
     }
 }
 
-priv fn style_index(s: ButtonStyle) -> u64 { match s { .Plain => 0, .Bordered => 1, .Prominent => 2, .Glass => 3, .GlassProminent => 4, .Own(_) => 5 } }
+priv fn style_index(s: ButtonStyle) -> u64 { match s { .Plain => 0, .Bordered => 1, .Prominent => 2, .Floating => 3, .Own(_) => 4 } }
 
 /// A button made of your own content, like SwiftUI's `Button { } label: { }` with a style of your own. `b` is its box:
 /// size, padding and surface (`b.style`: background, corners). It is as tall as its content unless `b` says otherwise,
@@ -276,16 +272,15 @@ pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words:
     icon_button_with(mut v, around, key, words, symbol, points, .Some(color), move msg)
 }
 
-/// Without a color it is the text's, as the glass under it has it.
+/// Without a color it is the text's.
 priv fn icon_button_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, points: f32, own: Option<ui.Color>, move msg: Msg) {
     let around = around.tuned(.IconButton)
-    if around.barred && !around.theme.glass.on { lone_button(mut v, around, key, words, symbol, own, move msg); return }
+    if around.barred { lone_button(mut v, around, key, words, symbol, own, move msg); return }
     let side = around.theme.size.icon_button
     v.stack(key, ui.Box.fixed(side, side)) { mut v =>
         let id = v.scope_id().child("action")
-        let e = around.on_glass(mut v, id)
+        let e = around
         let off = e.is_disabled()
-        let p = if off { 0.0 } else { e.press(mut v, id) }
         let hovered = e.hovered(mut v, id)
         let base = unbacked(e, e.theme.shape.bar, ui.Insets.zero(), silent())
         let bg = e.under_mouse(base.bg ?? ui.Color.clear(), hovered)
@@ -298,15 +293,14 @@ priv fn icon_button_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words:
             v.text_box("action", words, .Fill, .Fill, st)
             v.describe(ui.DISABLED, "")
         } else { v.button_box("action", words, .Fill, .Fill, st, move msg) }
-        v.painted_last(e.told(painter, .IconButton, shown, Doing { press: p, hovered }))
+        v.painted_last(e.told(painter, .IconButton, shown, Doing { hovered }))
         let color = own ?? e.color(.Primary)
         let box = std.num.min<f32>(std.num.max<f32>(points * 1.34, side * 0.545_454_5), side)
         v.col("over", ui.Box { h: .Fill, pad: ui.Insets.all((side - box) * 0.5) }) { mut v =>
             v.decorative()
             if e.busy { v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", e.color(.Primary), e.theme.size.activity) } }
-            else { v.system_symbol("icon", symbol, box, points, ui.FACE_MEDIUM, .Color { color: if e.theme.glass.on { washed(color, p).with_alpha(e.faint()) } else { color.with_alpha(e.faint()) } }) }
+            else { v.system_symbol("icon", symbol, box, points, ui.FACE_MEDIUM, .Color { color: color.with_alpha(e.faint()) }) }
         }
-        v.zoom(1.0 + p * e.theme.glass.swell / 22.0)
     }
 }
 
@@ -458,18 +452,6 @@ pub fn bar_chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, mov
     }
 }
 
-/// Glass with `share` of white light over it, as it has under a finger.
-fn Env.lit(e: Env, pane: ui.Style, share: f32) -> ui.Style {
-    if !(share > 0.0) { return pane }
-    let bg = pane.bg ?? ui.Color.clear()
-    let rim = pane.glass_rim ?? ui.GlassRim {}
-    let a = 1.0 - (1.0 - bg.a) * (1.0 - share)
-    let light = ui.Color.mix_srgb(bg.with_alpha(1.0), ui.Color.from_rgb(0xffffffu32, 1.0), share / a)
-    ui.Style { bg: .Some(light.with_alpha(a)), glass_rim: .Some(ui.GlassRim { sheen: rim.sheen * (1.0 - share), ..rim }), ..pane }
-}
-/// The same for what is on it, `p` pressed in.
-fn washed(c: ui.Color, p: f32) -> ui.Color { ui.Color.mix_srgb(c, ui.Color.from_rgb(0xffffffu32, c.a), GLOW * ui.clamp01(p)) }
-const GLOW: f32 = 0.35
 
 /// A button with nothing behind it, as those of a bar are: only what is on it.
 fn unbacked(e: Env, r: f32, pad: ui.Insets, font: ui.Font) -> ui.Style {

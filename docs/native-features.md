@@ -27,9 +27,9 @@ details of the Mac and the web.
 |---|---|---|---|---|---|---|
 | `image` | `sui.image`, `sui.picture` | ✓ | ✓ | ✓ | ✓ | |
 | `imagemanipulator` | `photos.edit` | ✓ | ✓ | ✓ | ✓ | |
-| `imagepicker` | `photos.pick`, `pick_videos`, `take` | ◐ | ◐ | ◐ | ◐ | Later: a crop screen, filming |
-| `camera` | `camera` | ◐ | ◐ | ◐ | ◐ | Later: recording video |
-| `media-library` | `library.save`, with albums | ◐ | ◐ | ◐ | ◐ | Later: reading the whole library |
+| `imagepicker` | `photos.pick`, `pick_videos`, `take`, `record` | ◐ | ◐ | ◐ | ◐ | Filming was not tried on an iPhone, whose simulator has no camera. Later: a crop screen |
+| `camera` | `camera`, with `record` and `finish` for video | ◐ | ◐ | ◐ | ◐ | Recording was not tried on an iPhone or a Mac |
+| `media-library` | `library`: albums, pictures newest first, `copy`, `save` | ◐ | ◐ | ◐ | ◐ | A browser only saves. Reading was not tried on a Mac. Later: deleting and changing what is there |
 | `video-thumbnails` | `photos.frame` | ✓ | ✓ | ✓ | ✓ | |
 | `live-photo` | `livephoto` | ✓ | | ◐ | ✓ | A browser shows one but cannot pick it |
 | A document scanner (part of `camera`) | `scanner` | ✓ | ✓ | – | – | Android needs Google Play services |
@@ -62,10 +62,10 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `sms` | `compose.message` | ✓ | ✓ | ◐ | ✓ | The same |
 | `print` | `printing` | ✓ | ✓ | ◐ | ✓ | A browser makes a PDF only of pictures |
 | `sharing` | `share`, and `receive` for what other apps share into yours | ✓ | ✓ | ◐ | ◐ | A web page cannot be shared into. Receiving on a real iPhone and the Mac is not tried |
-| `linking` | `phone.open`, `phone.Event.Opened`, and `"domains"` for your site's links | ◐ | ◐ | ◐ | ◐ | Later: asking whether anything opens a link |
+| `linking` | `phone.open`, `phone.can_open`, `phone.Event.Opened`, and `"domains"` for your site's links | ◐ | ◐ | ◐ | ◐ | A browser only knows web, mail and telephone links |
 | `intent-launcher` | Links, and `phone.open_settings` | | ◐ | | | Later: any Android action |
 | `webbrowser` | `web.open`, `web.sign_in` | ✓ | ✓ | ✓ | ✓ | |
-| `webview` | `web.page` | ✓ | ✓ | ✓ | ✓ | |
+| `webview` | `web.page`, `web.browser` | ✓ | ✓ | ◐ | ✓ | On the web, `web.browser` opens other sites in a tab |
 | `storereview` | `phone.ask_review` | ✓ | ◐ | | ✓ | Android opens the app's page in the store |
 
 ## The device
@@ -102,14 +102,14 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 |---|---|---|---|---|---|---|
 | `notifications` | `notify`, `push` | ✓ | ✓ | ◐ | ✓ | A browser shows local ones only while the app is open |
 | `background-task`, `background-fetch`, `task-manager` | `background` | ✓ | ✓ | ◐ | ✓ | A browser has no schedule |
-| `location` | `location`, `geofence` | ◐ | ◐ | ◐ | ◐ | Later: from a place to its address and back |
+| `location` | `location`, `geofence` | ◐ | ◐ | ◐ | ◐ | `location.address_of` and `find` go from a place to its address and back. A browser cannot, and they have not been tried against Apple's or Google's maps |
 | `apple-authentication` | `appleid` | ✓ | | – | ✓ | On the web, sign in with `web.sign_in` |
 | `auth-session` | `web.sign_in`, `secure.challenge` | ✓ | ✓ | ✓ | ✓ | |
 | `app-integrity` | `attest` | ✓ | ✓ | – | ◐ | Not yet tried against Apple's or Google's service |
 | `tracking-transparency` | `tracking` | ✓ | | | ◐ | Android has no such question, and its advertising id takes Google's ads library, which Vein does not bring |
 | `age-range` | | – | – | | | Later: new, and few apps must |
 | `updates`, `manifests` | | – | – | ✓ | – | Later: new code without the store. The web is new on every visit |
-| `widgets` | `home`, and [widgets.md](widgets.md) | ✓ | – | | – | Later: Android widgets |
+| `widgets` | `home`, and [widgets.md](widgets.md) | ✓ | ◐ | | – | Android: Home Screen only, run in an emulator |
 | `app-intents` | `shortcuts`, with `"actions"` in app.json | ✓ | | | ◐ | Later: Spotlight. Android has no Siri, but gets the quick actions on the icon |
 | `maps`, `map-view` | `maps` | ✓ | ◐ | ✓ | ✓ | Android draws OpenStreetMap's tiles: no key, no satellite pictures without a tile service of yours |
 | `stripe` | `store` sells digital goods | – | – | – | – | No: card payments are a company's own SDK and service |
@@ -124,7 +124,8 @@ Apps often want these, which Expo leaves to others.
 | Health data | `health`: Apple Health, and Health Connect on Android |
 | In-app purchases | `store`: the App Store and Google Play. No real purchase has been tried |
 | Home Screen quick actions | `shortcuts`, on iPhone and Android |
-| NFC, Bluetooth | Later |
+| Bluetooth Low Energy | `ble`: finding, connecting, reading, writing, notifications. Not yet run against a device: it needs a real phone |
+| NFC | `nfc`: reading and writing NDEF tags. Not yet run against a tag: it needs a real phone. An iPhone also needs a paid team |
 
 A module of your own is a plugin: [plugins.md](plugins.md).
 
@@ -135,11 +136,12 @@ Expo wraps the system's own views for these. Vein draws its own, so they need no
 | Expo package | In Vein |
 |---|---|
 | `slider`, `segmented-control`, `picker`, `date-time-picker`, `view-pager` | `sui.slider`, the segmented and menu pickers, `date_picker`, `time_picker`, `pager` |
-| `checkbox` | `sui.toggle`. No checkbox yet |
+| `checkbox` | `sui.toggle`, or `sui.check` for a row with a box to tick |
 | `flash-list` | Lazy lists |
-| `linear-gradient`, `mesh-gradient`, `masked-view`, `blur-view`, `glass-effect`, `skia`, `gl-view`, `svg`, `symbols` | Drawn by the framework: gradients, clipping, glass, shapes, paths and icons |
-| `reanimated`, `gesture-handler`, `keyboard-controller` | Built in. No pinch or rotate gestures yet |
-| `router`, `screens`, `ui` | Navigation in `sui`. No addresses for screens |
+| `linear-gradient`, `mesh-gradient`, `masked-view`, `skia`, `gl-view`, `svg`, `symbols` | Drawn by the framework: gradients, clipping, shapes, paths and icons |
+| `blur-view`, `glass-effect` | Nothing. Vein does not blur what is behind ([compared.md](compared.md)) |
+| `reanimated`, `gesture-handler`, `keyboard-controller` | Built in. Two fingers pinch and turn with `pan(.Pinch)`, and `sui.zoomable` zooms a picture |
+| `router`, `screens`, `ui` | Navigation in `sui`, and `sui.addresses` for the web's address bar. A link does not open a page on a phone yet |
 
 Expo's build tools and services (`expo`, `dev-client`, `dev-menu`, `build-properties`, `brownfield`, `fingerprint`,
 `server`, `observe`) have their counterpart in the `vein` command.

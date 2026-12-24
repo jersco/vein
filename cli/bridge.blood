@@ -6,6 +6,20 @@ pub const BRIDGES: str = ".vein/bridge"
 /// The package that Xcode and the web build compile. It has the app in it.
 pub fn App.entry(a: App) -> str { "${a.name}.bridge" }
 
+/// What an event does, in a build for people.
+const PLAIN: str = "            asked = APP.bridge.pass(mut it, mut surface, ev, text, motion, now, zone, handle)"
+
+/// The same in a `vein dev` build, where `drive` hears every event and may play a finger of its own. A build for people
+/// has none of it: it does not even depend on `drive`.
+const DRIVEN: str = """
+                if ev.kind != drive.wire.EV_DRIVE { asked = APP.bridge.pass(mut it, mut surface, ev, text, motion, now, zone, handle) }
+                let more = drive.step(surface.window, mut surface.kept, ev, text)
+                for e in more.feed { asked = asked | APP.bridge.pass(mut it, mut surface, e, [], motion, now, zone, handle) }
+                for r in more.replies { native.Phone.call(handle, r.0, "@drive", std.bytes.of_str(r.1)) }
+                for x in more.pictures { native.Phone.call(handle, x.0, "@drive.picture", native.Args.new().num(x.1.x.to_f64()).num(x.1.y.to_f64()).num(x.1.w.to_f64()).num(x.1.h.to_f64()).packed()) }
+                if more.busy { asked = asked | 1u32 }
+    """
+
 /// Brings an app's bridge up to date. `App.save` with `App.load`, and `App.heard`, are used when the app has them.
 pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
     let code = ""
@@ -16,12 +30,15 @@ pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
         ("HEARD", if code.contains("fn App.heard(") { "it.heard(mut r)" } else { ".None" })
         ("DIRTY", if saves { "let dirty = it.dirty\n        it.dirty = false" } else { "let dirty = false" })
         ("SAVED", if saves { "_it.save()" } else { "\"\"" })
+        ("EVENT", if p.drive { DRIVEN } else { PLAIN })
         ("APP", a.name.clone())
     ]
     let text = read_text(p.path("${p.pkg}/native/bridge/app.txt"))?
     for w in words { text = text.replace(w.0, w.1) }
     write(p.path("$BRIDGES/${a.name}/bridge.blood"), text)?
-    write(p.path("$BRIDGES/${a.name}/package.blood"), pack_text(a.entry(), [a.name.clone(), "ui", "sui", "native", "app_loop"], "\"blood_ui_*\", \"blood_ios_*\", \"blood_native_*\""))?
+    let deps: Vec<str> = [a.name.clone(), "ui", "sui", "native", "app_loop"]
+    if p.drive { deps.push("drive") }
+    write(p.path("$BRIDGES/${a.name}/package.blood"), pack_text(a.entry(), deps, "\"blood_ui_*\", \"blood_ios_*\", \"blood_native_*\""))?
     if p.pack("${a.name}.widget") is .None { return }
     let widget = read_text(p.path("${p.pkg}/widget/bridge.txt"))?.replace("APP", a.name)
     write(p.path("$BRIDGES/${a.name}.widget/bridge.blood"), widget)?

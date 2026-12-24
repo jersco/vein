@@ -197,6 +197,19 @@ pub fn Phone.double_tap<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testin
     true
 }
 
+/// Clicks `on` with the mouse's right button: what a finger gets by holding.
+pub fn Phone.right_click<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
+    let .Some(f) = p.locate(mut app, "right_click", T.by(on)) else { return false }
+    let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.step("right click \"${f.words}\"", x, y)
+    p.record("right_click", [f.words.clone(), p.after(f)])
+    for phase in [ui.touch.DOWN | ui.touch.OTHER_BUTTON | ui.touch.MOUSE, ui.touch.UP | ui.touch.MOUSE] {
+        p.finger(mut app, phase, x, y)
+        p.show(mut app)
+    }
+    true
+}
+
 /// Presses and holds for `secs` seconds, then lets go.
 pub fn Phone.hold<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, secs: f32 = 0.6) -> bool {
     let .Some(f) = p.locate(mut app, "hold", T.by(on)) else { return false }
@@ -349,7 +362,7 @@ pub fn Phone.scroll_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing
 }
 
 /// What is where, to tell whether a scroll moved anything.
-priv fn Phone.words_at<Msg>(p: Phone<Msg>) -> str {
+fn Phone.words_at<Msg>(p: Phone<Msg>) -> str {
     let out = ""
     for f in p.all() { out.push("${f.words}@${f.rect.y.to_i32()};") }
     out
@@ -432,11 +445,20 @@ pub fn Phone.activate<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.
     true
 }
 
+/// `UI_KEY_BACK`: what a phone sends for its way back while the app has a step of its own.
+priv const KEY_BACK: i32 = 63488
+
 priv fn leaving(way: u8) -> testing.By { testing.By { kind: .Some(.Button), way, spoken: true } }
 
 /// Goes back, as Android's gesture and the swipe from the left edge do: closes what lies on top, or leaves the screen.
 pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {
     if !p.shown { p.show(mut app) }
+    // A step of the app's own comes first (`View.on_back`).
+    if p.w.takes_back() {
+        p.record("back")
+        p.send(mut app, ui.engine.EV_KEY, 0, KEY_BACK, 0)
+        return true
+    }
     let real = p.real
     // As the phones choose (`View.way_out`): what closes something on top, else the page's way back.
     let on_top = p.find(leaving(1u8)) is .Some(_)

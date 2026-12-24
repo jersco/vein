@@ -63,9 +63,12 @@ pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
     // Asked before the key is heard: what it does may take the binding away.
     let taken = ui.ios.takes_key(w, ev)
     if !raw { shell.core.theme = wiring.follow(mut app, mut w, ev) }
+    app_loop.did(mut w, ev)
     w.waits = ui.ios.later(ev, native.EV_NATIVE)
     if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         ui.ios.type_text(mut w, mut app, std.text.from_utf8_slice(text) ?? "")
+    } else if ev.kind == ui.EV_ADDRESS {
+        if w.hear_address(ev.a, ev.b, text) { app_loop.way_back(mut app, mut w, ev.t_ns) }
     } else if ev.kind == native.EV_NATIVE {
         native.deliver(mut w, mut app, native.id_of(ev.a, ev.b), text) { mut it, mut r => wiring.heard(mut it, mut r, text) }
     } else if raw {
@@ -98,6 +101,7 @@ pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
 /// and then the engine.
 priv fn felt<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A, Msg>>(mut app: A, mut w: ui.Scene<Msg>, mut shell: ui.Window, mut wiring: W, ev: ui.engine.HostEvent) -> ui.touch.Seen {
     shell.core.theme = wiring.follow(mut app, mut w, ev)
+    app_loop.did(mut w, ev)
     ui.ios.route(mut w, mut app, ev)
     ui.ios.seen(w)
 }
@@ -114,6 +118,31 @@ priv fn wake<A: ui.App<Msg>, Msg: std.Clone, W: app_loop.Wiring<A, Msg>>(mut app
     (if asked { WOKE_AND_ASKED } else { 0u32 }) | (if dirty { SAVE } else { 0u32 })
 }
 
+/// Notes that the person did something, after which a new address is a new page of theirs: see `ui.History`.
+priv fn did<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+    let k = ev.kind
+    if k == ui.engine.EV_UP || k == ui.engine.EV_KEY || k == ui.engine.EV_COMMIT || k == ui.engine.EV_A11Y_ACTION { w.history.acted(ev.t_ns) }
+}
+
+/// Back in a browser, over a step: the app is asked for it, as a phone's way back would (`View.on_back`), and without
+/// one of its own, the button that closes what lies on top is pressed.
+priv fn way_back<A: ui.App<Msg>, Msg: std.Clone>(mut app: A, mut w: ui.Scene<Msg>, t_ns: u64) {
+    let t = std.num.max<u64>(w.now_ns, t_ns)
+    if w.takes_back() {
+        ui.ios.route(mut w, mut app, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 63488, b: 0, t_ns: t })
+        return
+    }
+    let button = w.way_off_the_top()
+    if button.is_none() { return }
+    ui.ios.route(mut w, mut app, ui.engine.HostEvent { kind: ui.engine.EV_A11Y_ACTION, mods: ui.engine.A11Y_ACT_PRESS, a: app_loop.half(button.bits), b: app_loop.half(button.bits >> 32u64), t_ns: t })
+}
+
+/// The low 32 bits of `x`, as an event carries them.
+priv fn half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+
 /// Sends the messages of `Cmds.at` whose moment has come. The one `draw` after the event covers them too.
 priv fn send_due<A: ui.App<Msg>, Msg: std.Clone>(mut app: A, mut w: ui.Scene<Msg>) {
     if w.wall.due.len() == 0 { return }
@@ -124,6 +153,7 @@ priv fn send_due<A: ui.App<Msg>, Msg: std.Clone>(mut app: A, mut w: ui.Scene<Msg
 /// ticking words that can be seen or a message of `Cmds.at` are due.
 pub fn ask<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|) {
     native.flush(mut w, { => over() }) { id, name, args => call(id, name, args) }
+    if w.menu_news() is .Some(lines) { call(0, "@menu.set", lines) }
     if w.wake_in() is .Some(secs) { call(0, "@clock.wake", native.Args.new().num(secs).packed()) }
 }
 
@@ -139,7 +169,7 @@ pub fn draw<A, Msg: std.Storable>(
 ) {
     if w.waits { return }
     let kind = step(mut w, app, mut shell)
-    if kind is .Idle { return }
+    if kind is .Idle { w.settle_address(); return }
     let clamped = !(kind is .Paint) && clamp_scroll(mut w)
     if reveal(mut w, mut kept) || clamped {
         w.pending = .Paint
@@ -148,6 +178,7 @@ pub fn draw<A, Msg: std.Storable>(
     // The first round finds the rows on screen, the others correct for rows of another height than guessed.
     for _ in 0..3 { if w.settle_lazy() { let _ = step(mut w, app, mut shell) } else { break } }
     put_up(mut w, mut shell, mut kept)
+    w.settle_address()
 }
 
 /// A keyboard dismissal, rotation or deletion can shorten the scroll range.

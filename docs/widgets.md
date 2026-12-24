@@ -1,7 +1,8 @@
 # Widgets and Live Activities
 
-iOS runs a widget in a small process of its own and keeps only a picture of it. So a widget here is a Blood function
-that turns some text into a tree. SwiftUI shows the tree. The app does not have to be running.
+A widget on the Home Screen is not the app: the phone draws it when it likes, mostly while the app is not running. So a
+widget here is a Blood function that turns some text into a tree. The iPhone shows the tree with SwiftUI, Android with
+its own widget views. The same code does for both.
 
 `vein new notes --widget` makes an app that has one, and `vein add widget` adds one to an app you have. `gallery/widget/`
 has two.
@@ -41,8 +42,20 @@ A widget has one string, `c.data`. Its format is up to you.
 - The app sends it with `home.publish(mut cmds, "water", "3")`. The widget draws again.
 - A button changes it through `tap`. The app then hears `home.Event.Data`.
 - `home.load` asks for it, for example when the app starts.
+- A picture goes with `home.share_picture(mut cmds, "cover", "tmp:a.jpg")`, and `v.image("cover", 8.0)` shows it.
 
-`v.refresh_after(30.0)` asks iOS to draw again after 30 minutes. iOS decides when, and allows about 40 to 70 a day.
+`v.refresh_after(30.0)` asks the phone to draw again after 30 minutes. It decides when: iOS allows about 40 to 70 a day.
+
+## On Android
+
+`vein build android` makes the same kinds of widget from the same code and the same `app.json`. What differs:
+
+- Only the Home Screen sizes, `small`, `medium` and `large`. A kind with none of them is not offered.
+- A symbol is the drawing Android has for it, as in the app. Fonts are the phone's, and `.Rounded` is the plain one.
+- A button also draws the app's other widgets again. `v.refresh_after` is at least 5 minutes, and waits until the phone
+  is awake.
+- Before Android 12 the colors of text and symbols follow light and dark only when the widget is next drawn.
+- There is no sample picture in the widget list, and no Live Activities: `home.show_activity` answers `unavailable`.
 
 ## Live Activities
 
@@ -71,7 +84,7 @@ make it, or the app can make the states ahead and send them up. `"event": "end"`
 push (iOS 17.2), ask `home.start_tokens` and add `"attributes-type": "BloodActivity"`,
 `"attributes": { "name": "run" }` and an `alert`.
 
-## On a real phone
+## On a real iPhone
 
 The app and its widgets share data through an App Group, which your Apple team has to allow. Without it the build
 still works, and `vein dev` says what it left out. `vein dev phone --register` registers it.

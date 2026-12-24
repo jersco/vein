@@ -1,6 +1,7 @@
 import { Failure } from 'blood'
-export default (m) => {
+
+export default {
     // A browser has no scanner of its own.
-    m.on('here', (call) => call.reply('here', (w) => w.flag(false)))
-    m.on('scan', () => { throw new Failure('unavailable', 'A browser cannot scan.') })
+    here: () => ({ here: false }),
+    scan() { throw new Failure('unavailable', 'A browser cannot scan.') },
 }

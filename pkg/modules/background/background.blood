@@ -5,6 +5,7 @@
 /// is finished; an app that asks the phone for nothing in that `update` is finished already.
 namespace background
 
+@derive(native.Data)
 pub struct Schedule {
     /// The least time between two runs, in minutes, and never under 15. The phone decides when, and may wait hours.
     pub every: f64 = 60.0
@@ -16,6 +17,7 @@ pub struct Schedule {
     pub charging: bool = false
 }
 
+@derive(native.Data)
 pub struct Transfer {
     /// What you call it. It comes back with every answer, also after the app was closed in between.
     pub name: str
@@ -29,6 +31,7 @@ pub struct Transfer {
     pub wifi_only: bool = false
 }
 
+@derive(native.Events)
 pub enum Event {
     /// Whether the phone runs a `schedule` here, after `here`.
     Here(bool)
@@ -50,48 +53,48 @@ pub enum Event {
     Failed(native.Error)
 }
 
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Here`.
+    Here
+    @native.Calls(silent: true)
+    Schedule { schedule: Schedule }
+    @native.Calls(silent: true)
+    Unschedule
+    /// Answered with `Held`, and with `Expiring` when the time is up.
+    @native.Calls(stays: true)
+    Hold
+    @native.Calls(silent: true)
+    Download { transfer: Transfer }
+    @native.Calls(silent: true)
+    Upload { transfer: Transfer }
+    @native.Calls(silent: true)
+    Cancel { name: str }
+    /// Answered with `Transfers`.
+    Transfers
+}
+
 /// Not in a browser, not on the iPhone simulator, and not when the person has turned background refresh off.
-pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "background.here", native.Args.new()) }
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
 /// Runs the app now and then from here on, also after a restart of the phone. There is one schedule: asking again with
 /// the same one changes nothing, so it can be asked for at every start.
-pub fn schedule<Msg>(mut c: ui.Cmds<Msg>, s: Schedule) -> u64 {
-    native.call(mut c, "background.schedule", native.Args.new().num(s.every).flag(s.long).flag(s.network).flag(s.charging))
-}
-pub fn unschedule<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "background.unschedule", native.Args.new()) }
+pub fn schedule<Msg>(mut c: ui.Cmds<Msg>, s: Schedule) -> u64 { native.send(mut c, Call.Schedule { schedule: s.clone() }) }
+/// Stops the runs that `schedule` asked for.
+pub fn unschedule<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Unschedule) }
 
 /// Keeps the app running after it leaves the screen, to finish what it has begun: about half a minute on iPhone, a few
 /// minutes on Android. Let go with `release` as soon as you have finished.
-pub fn hold<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "background.hold", native.Args.new()) }
+pub fn hold<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Hold) }
+/// Lets go of the `hold` with this id.
 pub fn release<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
 
 /// Hands a download to the phone, which carries on when the app is closed. One with the same name starts over.
-pub fn download<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64 { send(mut c, "background.download", t) }
+pub fn download<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64 { native.send(mut c, Call.Download { transfer: t.clone() }) }
 /// The same for an upload. The file must stay until the answer is in.
-pub fn upload<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64 { send(mut c, "background.upload", t) }
-priv fn send<Msg>(mut c: ui.Cmds<Msg>, call: str, t: Transfer) -> u64 {
-    let a = native.Args.new().text(t.name).text(t.url).text(t.file).text(t.method).flag(t.wifi_only).int(t.headers.len().to_i64())
-    for h in t.headers { a = a.text(h.name).text(h.value) }
-    native.call(mut c, call, a)
-}
-pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, name: str) -> u64 { native.call(mut c, "background.cancel", native.Args.new().text(name)) }
-pub fn transfers<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "background.transfers", native.Args.new()) }
+pub fn upload<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64 { native.send(mut c, Call.Upload { transfer: t.clone() }) }
+/// Stops the download or upload of this name.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, name: str) -> u64 { native.send(mut c, Call.Cancel { name: name.clone() }) }
+/// The names of the downloads and uploads still under way, answered with `Transfers`.
+pub fn transfers<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Transfers) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "background" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    .Some(match r.event {
-        "here" => .Here(r.flag())
-        "due" => .Due { job: r.int().to_u64() }
-        "held" => .Held
-        "expiring" => .Expiring
-        "progress" => .Progress { name: r.text(), value: r.num() }
-        "finished" => .Finished { name: r.text(), status: r.int(), body: r.data(), job: r.int().to_u64() }
-        "transfer_failed" => .TransferFailed { name: r.text(), error: native.Error { code: r.text(), words: r.text() }, job: r.int().to_u64() }
-        "transfers" => {
-            let names: Vec<str> = []
-            for _ in 0..r.count() { names.push(r.text()) }
-            .Transfers(names)
-        }
-        _ => return .None
-    })
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

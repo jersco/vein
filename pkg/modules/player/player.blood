@@ -3,6 +3,7 @@
 namespace player
 
 /// What to play. Say only what you want changed: `player.Track { source: "asset:talk.mp3", title: "A talk" }`.
+@derive(native.Data)
 pub struct Track {
     /// A path as in `files`, or an address that begins with "https://".
     pub source: str
@@ -19,6 +20,7 @@ pub struct Track {
     pub skips: bool = false
 }
 
+@derive(native.Events)
 pub enum Event {
     /// Where it is, twice a second and at once when it pauses or goes on, however that came about.
     At { seconds: f64, length: f64, playing: bool }
@@ -30,25 +32,32 @@ pub enum Event {
     Failed(native.Error)
 }
 
+/// What the app asks for. The functions below make these.
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `At`, again and again, then `Finished`.
+    @native.Calls(stays: true)
+    Play { track: Track }
+    @native.Calls(silent: true)
+    Pause { id: u64 }
+    @native.Calls(silent: true)
+    GoOn { id: u64 }
+    @native.Calls(silent: true)
+    Seek { id: u64, seconds: f64 }
+    @native.Calls(silent: true)
+    SetSpeed { id: u64, speed: f64 }
+}
+
 /// Starts a track, in place of the one before. The number it gives is what the other calls take, and `native.stop` ends
 /// it and takes it off the lock screen.
-pub fn play<Msg>(mut c: ui.Cmds<Msg>, t: Track) -> u64 {
-    native.call(mut c, "player.play", native.Args.new().text(t.source).text(t.title).text(t.artist).text(t.album).text(t.artwork).num(t.from).num(t.speed).flag(t.skips))
-}
-pub fn pause<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = native.call(mut c, "player.pause", native.Args.new().int(id.to_i64())) }
+pub fn play<Msg>(mut c: ui.Cmds<Msg>, t: Track) -> u64 { native.send(mut c, Call.Play { track: t.clone() }) }
+/// Stops where it is. `go_on` goes on from there.
+pub fn pause<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = native.send(mut c, Call.Pause { id }) }
 /// Goes on after `pause`.
-pub fn go_on<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = native.call(mut c, "player.go", native.Args.new().int(id.to_i64())) }
-pub fn seek<Msg>(mut c: ui.Cmds<Msg>, id: u64, seconds: f64) { let _ = native.call(mut c, "player.seek", native.Args.new().int(id.to_i64()).num(seconds)) }
-pub fn set_speed<Msg>(mut c: ui.Cmds<Msg>, id: u64, speed: f64) { let _ = native.call(mut c, "player.speed", native.Args.new().int(id.to_i64()).num(speed)) }
+pub fn go_on<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = native.send(mut c, Call.GoOn { id }) }
+/// Jumps to this second of the track.
+pub fn seek<Msg>(mut c: ui.Cmds<Msg>, id: u64, seconds: f64) { let _ = native.send(mut c, Call.Seek { id, seconds }) }
+/// How fast it plays: 1.0 is as it was recorded.
+pub fn set_speed<Msg>(mut c: ui.Cmds<Msg>, id: u64, speed: f64) { let _ = native.send(mut c, Call.SetSpeed { id, speed }) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "player" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    match r.event {
-        "at" => .Some(.At { seconds: r.num(), length: r.num(), playing: r.flag() })
-        "finished" => .Some(.Finished)
-        "next" => .Some(.Next)
-        "previous" => .Some(.Previous)
-        _ => .None
-    }
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

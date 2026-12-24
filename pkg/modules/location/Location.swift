@@ -40,6 +40,25 @@ final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
         manager.startUpdatingHeading()
     }
 
+    func addressOf(latitude: Double, longitude: Double) async throws -> LocationEvent {
+        let found = try await looked { try await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: latitude, longitude: longitude)) }
+        guard let first = found.first else { throw Failure(.missing, "The map knows no address there.") }
+        return .named(Self.address(first))
+    }
+    func find(words: String) async throws -> LocationEvent {
+        let found = try await looked { try await CLGeocoder().geocodeAddressString(words) }
+        return .found(found.compactMap { p in p.location.map { LocationSpot(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude, address: Self.address(p)) } })
+    }
+    private func looked(_ ask: () async throws -> [CLPlacemark]) async throws -> [CLPlacemark] {
+        do { return try await ask() }
+        catch let e as CLError where e.code == .geocodeFoundNoResult { return [] }
+        catch { throw Failure(.unavailable, "Addresses cannot be looked up right now.") }
+    }
+    private static func address(_ p: CLPlacemark) -> LocationAddress {
+        LocationAddress(name: p.name ?? "", street: [p.subThoroughfare, p.thoroughfare].compactMap { $0 }.joined(separator: " "), city: p.locality ?? "",
+                        area: p.administrativeArea ?? "", postcode: p.postalCode ?? "", country: p.country ?? "", countryCode: p.isoCountryCode ?? "")
+    }
+
     private func allow() async throws {
         if manager.authorizationStatus == .notDetermined {
             manager.requestWhenInUseAuthorization()

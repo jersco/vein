@@ -13,49 +13,50 @@ import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
-class NotifyModule : Module() {
+class NotifyPlugin : Plugin(), NotifyCalls {
     private val manager by lazy { context.getSystemService(NotificationManager::class.java) }
 
-    override fun setup() {
-        Notes.shown = { id -> if (native.screen?.suspended == false) emit("arrived") { text(id) } }
-        on("ask") { call ->
-            if (Build.VERSION.SDK_INT >= 33) ask(Manifest.permission.POST_NOTIFICATIONS) { yes -> call.reply("allowed") { flag(yes) } }
-            else call.reply("allowed") { flag(manager.areNotificationsEnabled()) }
-        }
-        on("after") { call -> val note = read(call); add(call, note.put("at", System.currentTimeMillis() + (maxOf(0.1, call.args.num()) * 1000).toLong())) }
-        on("at") { call -> val note = read(call); add(call, note.put("at", call.args.date())) }
-        on("daily") { call -> val note = read(call); add(call, note.put("hour", call.args.int()).put("minute", call.args.int())) }
-        on("cancel") { call -> val id = call.args.text(); Notes.drop(context, id); manager.cancel(id, 0) }
-        on("cancel_all") { for (id in Notes.waiting(context)) Notes.drop(context, id); manager.cancelAll() }
-        on("waiting") { call -> call.reply("waiting") { list(Notes.waiting(context)) { text(it) } } }
-        // Android counts the notifications that are there by itself.
-        on("badge") { if (it.args.int() == 0) manager.cancelAll() }
-        on("category") { call -> val id = call.args.text(); Notes.category(context, id, buttons(call)) }
-        on("channel") { call ->
-            val a = call.args; val id = a.text(); val name = a.text()
-            val importance = when (a.int()) { 0 -> NotificationManager.IMPORTANCE_LOW; 1 -> NotificationManager.IMPORTANCE_DEFAULT; else -> NotificationManager.IMPORTANCE_HIGH }
-            // Android keeps the first settings of a channel: after that only the person changes them.
-            manager.createNotificationChannel(NotificationChannel(id, name, importance).apply { if (!a.flag()) setSound(null, null); enableVibration(a.flag()) })
-        }
+    override fun setup() { Notes.shown = { id -> if (native.screen?.suspended == false) emit(NotifyEvent.Arrived(id)) } }
+
+    override suspend fun ask(): NotifyEvent {
+        if (Build.VERSION.SDK_INT < 33) return NotifyEvent.Allowed(manager.areNotificationsEnabled())
+        return NotifyEvent.Allowed(suspendCoroutine { c -> ask(Manifest.permission.POST_NOTIFICATIONS) { c.resume(it) } })
     }
-    private fun read(call: Call): JSONObject {
-        val a = call.args
-        return JSONObject().put("id", a.text()).put("title", a.text()).put("body", a.text()).put("data", a.text()).put("sound", a.flag()).put("badge", a.int())
-            .put("buttons", buttons(call)).put("channel", a.text())
+    override suspend fun after(note: NotifyNote, seconds: Double) = add(written(note).put("at", System.currentTimeMillis() + (maxOf(0.1, seconds) * 1000).toLong()))
+    override suspend fun at(note: NotifyNote, time: Double) = add(written(note).put("at", (time * 1000).toLong()))
+    override suspend fun daily(note: NotifyNote, hour: Long, minute: Long) = add(written(note).put("hour", hour).put("minute", minute))
+    override suspend fun cancel(id: String) { Notes.drop(context, id); manager.cancel(id, 0) }
+    override suspend fun cancelAll() { for (id in Notes.waiting(context)) Notes.drop(context, id); manager.cancelAll() }
+    override suspend fun waiting(): NotifyEvent = NotifyEvent.Waiting(Notes.waiting(context))
+    // Android counts the notifications that are there by itself.
+    override suspend fun badge(count: Long) { if (count == 0L) manager.cancelAll() }
+    override suspend fun category(id: String, buttons: List<NotifyButton>) = Notes.category(context, id, written(buttons))
+    override suspend fun channel(channel: NotifyChannel) {
+        val importance = when (channel.importance) {
+            NotifyImportance.Low -> NotificationManager.IMPORTANCE_LOW
+            NotifyImportance.Normal -> NotificationManager.IMPORTANCE_DEFAULT
+            NotifyImportance.High -> NotificationManager.IMPORTANCE_HIGH
+        }
+        // Android keeps the first settings of a channel: after that only the person changes them.
+        manager.createNotificationChannel(NotificationChannel(channel.id, channel.name, importance).apply { if (!channel.sound) setSound(null, null); enableVibration(channel.vibrate) })
     }
-    private fun buttons(call: Call) = JSONArray().also { all -> val a = call.args; a.list { all.put(JSONObject().put("id", a.text()).put("title", a.text()).put("red", a.flag())) } }
-    private fun add(call: Call, note: JSONObject) {
+    private fun written(n: NotifyNote): JSONObject = JSONObject().put("id", n.id).put("title", n.title).put("body", n.body).put("data", n.data).put("sound", n.sound).put("badge", n.badge)
+        .put("buttons", written(n.buttons)).put("channel", n.channel)
+    private fun written(buttons: List<NotifyButton>) = JSONArray().also { all -> for (b in buttons) all.put(JSONObject().put("id", b.id).put("title", b.words).put("red", b.destructive)) }
+    private fun add(note: JSONObject): NotifyEvent {
         if (!manager.areNotificationsEnabled()) throw Failure("denied", "Notifications are not allowed. Call notify.ask first.")
         Notes.plan(context, note)
-        call.reply("scheduled") { text(note.getString("id")) }
+        return NotifyEvent.Scheduled(note.getString("id"))
     }
     override fun intent(intent: Intent) {
         val id = intent.getStringExtra("blood.note") ?: return; val button = intent.getStringExtra("blood.button") ?: ""; val data = intent.getStringExtra("blood.data") ?: ""
         // Once: Android keeps the intent when it starts the app again.
         intent.removeExtra("blood.note")
         manager.cancel(id, 0)
-        emit("tapped") { text(id); text(button); text(data) }
+        emit(NotifyEvent.Tapped(id, button, data))
     }
 }
 

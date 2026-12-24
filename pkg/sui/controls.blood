@@ -25,9 +25,9 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
             // How far the knob goes, between margins that are the same all around it.
             let margin = (s.switch_h - s.switch_knob_h) * 0.5
             let travel = std.num.max<f32>(s.switch_w - s.switch_knob_w - margin * 2.0, 1.0)
-            // Parts that are painted or made of glass are told where the knob is, so `draw` runs while it moves. The
-            // others follow a live number: `draw` runs for the news of it.
-            let told = e.theme.glass.on || e.theme.parts.toggle_track != 0u32 || e.theme.parts.toggle_knob != 0u32
+            // Parts that are painted are told where the knob is, so `draw` runs while it moves. The others follow a
+            // live number: `draw` runs for the news of it.
+            let told = e.theme.parts.toggle_track != 0u32 || e.theme.parts.toggle_knob != 0u32
             let target = if on { 1.0 } else { 0.0 }
             let at = if told { v.slide("at", target) } else { v.live("at", target, e.theme.motion.travel) }
             let held = at.held
@@ -52,9 +52,6 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
             } else if told && !held { v.slide_to(at, target, e.theme.motion.travel) }
             // Where the knob is declared: at its place when told, else at "off", and it follows from there.
             let here: f32 = if told { at.x } else { 0.0 }
-            // It is a lens until it gets there.
-            let p = if e.is_disabled() { 0.0 } else { e.lens(mut v, id, held || std.f32.abs(at.x - (if on { 1.0 } else { 0.0 })) > 0.3) }
-            let (more, high) = (s.knob_swell_w * p, s.knob_swell_h * p)
             let r = e.theme.shape.switch_track
             let c = e.theme.colors
             let own = e.theme.parts.toggle_track
@@ -66,7 +63,7 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
             let look = if own != 0u32 { ui.Style { bg: .Some(mix(e.of(c.switch_off), e.of(c.switch_on ?? c.tint), ui.clamp01(here))), ..off } } else { off }
             let mine = own != 0u32 && own < OVER
             let track = v.style(if mine { look } else { off })
-            let drawn = Doing { on: ui.clamp01(at.x), lift: p }
+            let drawn = Doing { on: ui.clamp01(at.x) }
             v.stack("track", ui.Box { w: .Fixed(s.switch_w), h: .Fixed(s.switch_h), style: track }) { mut v =>
                 if mine { v.painted(e.told(own, .ToggleTrack, look, drawn)) }
                 if !mine {
@@ -79,20 +76,20 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
                         v.decorative()
                     }
                 }
-                // Without glass the thumb stretches toward where it is going.
-                let press = if !told || e.theme.glass.on && e.theme.parts.toggle_knob == 0u32 { 0.0 } else { e.touch(mut v, id, held) }
-                let long = if e.theme.glass.on { 0.0 } else { press * 5.0 }
+                // The thumb stretches toward where it is going.
+                let press = if !told { 0.0 } else { e.touch(mut v, id, held) }
+                let long = press * 5.0
                 v.col("rail", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, margin) }) { mut v =>
-                    let (kw, kh) = (s.switch_knob_w + long + more, s.switch_knob_h + high)
-                    v.shift(margin + travel * here - long * ui.clamp01(here) - more * 0.5, 0.0 - high * 0.5)
+                    let (kw, kh) = (s.switch_knob_w + long, s.switch_knob_h)
+                    v.shift(margin + travel * here - long * ui.clamp01(here), 0.0)
                     if !told { v.follow(at, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: travel }]) }
                     let lip = e.theme.shadows.button
-                    let thumb = ui.Style { transition: .Snap, shadow_blur: lip.blur, shadow_dy: lip.dy, shadow_alpha: if p > 0.01 || e.is_disabled() { 0.0 } else { lip.alpha }, ..e.knob(p, e.theme.shape.switch_knob, 0.58 + 0.26 * p) }
+                    let thumb = ui.Style { transition: .Snap, shadow_blur: lip.blur, shadow_dy: lip.dy, shadow_alpha: if e.is_disabled() { 0.0 } else { lip.alpha }, ..e.knob(e.theme.shape.switch_knob) }
                     let lit = e.picked(c.switch_knob, e.of(c.knob))
                     let unlit = e.picked(c.knob_off, lit)
-                    let colored = !(p > 0.01) && (c.switch_knob is .Some(_) || c.knob_off is .Some(_))
+                    let colored = c.switch_knob is .Some(_) || c.knob_off is .Some(_)
                     if colored { thumb = ui.Style { bg: .Some(mix(unlit, lit, ui.clamp01(here))), ..thumb } }
-                    piece(mut v, e, "thumb", ui.Box { w: .Fixed(kw), h: .Fixed(kh) }, e.theme.parts.toggle_knob, .ToggleKnob, thumb, Doing { on: ui.clamp01(here), press, lift: p })
+                    piece(mut v, e, "thumb", ui.Box { w: .Fixed(kw), h: .Fixed(kh) }, e.theme.parts.toggle_knob, .ToggleKnob, thumb, Doing { on: ui.clamp01(here), press })
                     if !told {
                         if colored { v.follow_last(at, [ui.Stop { at: 0.0, fill: .Some(unlit) }, ui.Stop { at: 1.0, fill: .Some(lit) }]) }
                         // Under a finger it stretches toward the other side.
@@ -108,18 +105,8 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
 /// A radius that runs parallel to `r`, `gap` points further in.
 priv fn inside(r: f32, gap: f32) -> f32 { if r >= CAPSULE { r } else { ui.nonneg_f32(r - gap) } }
 
-/// The moving part of a control. Held, it turns to clear glass: `p` goes from 0 to 1. It shows what is under it at the size
-/// `zoom`.
-fn Env.knob(e: Env, p: f32, r: f32, zoom: f32) -> ui.Style {
-    let solid = e.of(e.theme.colors.knob)
-    if p > 0.01 {
-        let glass = e.pane(.Lens, r, 0.0)
-        let a = std.num.max<f32>(1.0 - p * 1.1, e.of(e.theme.glass.held_tint).a)
-        if glass.glass_rim is .Some(rim) { glass.glass_rim = .Some(ui.GlassRim { zoom, prism: 0.0, sheen: 1.0 - a, glow: if zoom < 1.0 { 5.0 * ui.nonneg_f32(0.9 - p) } else { 0.0 }, ..rim }) }
-        return ui.Style { bg: .Some(solid.with_alpha(a)), ..glass }
-    }
-    e.outlined(ui.Style { bg: .Some(solid) }, r)
-}
+/// The moving part of a control.
+fn Env.knob(e: Env, r: f32) -> ui.Style { e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.knob)) }, r) }
 
 /// A track `wide` points long and `h` high, filled from the left to `at`.
 priv fn bar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, h: f32, track: u32, track_part: PartKind, fill: u32, fill_part: PartKind) {
@@ -211,6 +198,7 @@ pub fn stepper_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str,
     cell(mut v, row, key, 0.0, 4.0) { mut v =>
         if words != "" {
             span(mut v, e, "label", words, .Body, .Primary)
+            rolls(mut v, e, words)
             spacer(mut v)
         }
         let s = e.theme.size
@@ -295,7 +283,7 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
             let under = e.theme.shadows.plate
             let rest = ui.Style { bg: .Some(e.picked(e.theme.colors.segment_chosen, e.picked(e.theme.colors.chosen, e.of(e.theme.colors.plate)))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha }
             let own = e.theme.parts.segment
-            draw_plate(mut v, e, p, w, h - 4.0, -2.5, ui.Size { w: 22.0, h: 18.0 }, r, rest, false, own, .Segment)
+            draw_plate(mut v, e, p, w, h - 4.0, -2.5, r, rest, own, .Segment)
             // In a look whose targets reach past what shows, a choice takes the whole height of the track.
             let whole = e.theme.size.touch > 0.0
             v.row("choices", ui.Box { h: if whole { .Fixed(h) } else { .Fill } }) { mut v =>
@@ -318,7 +306,6 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
                     }
                 }
             }
-            draw_plate(mut v, e, p, w, h - 4.0, -2.5, ui.Size { w: 22.0, h: 18.0 }, r, rest, true, own, .Segment)
         }
     }
 }
@@ -401,6 +388,8 @@ pub struct FieldOptions {
     pub height: f32 = 0.0
     pub size: f32 = 0.0
     pub weight: u8 = ui.FACE_REGULAR
+    /// The words stand on the right, as a number in a column does.
+    pub right: bool = false
     // Around a field that stands alone:
     /// Over the box.
     pub label: str = ""
@@ -418,9 +407,15 @@ pub struct FieldOptions {
 /// sui.field(mut v, e, "weight", sui.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
 /// ```
 pub fn field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg) {
+    field_leaving(mut v, around, key, o, value, false, { move x => send(move x) }, { => .None })
+}
+
+/// `field`, which with `tells` also sends what `left` makes when the keyboard goes from it: somebody tapped elsewhere,
+/// or went on to something else.
+fn field_leaving<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
     let e = around.tuned(.Field)
     let points = if o.size > 0.0 { o.size } else { e.theme.text.body }
-    let font = e.type_at(e.pt(points), o.weight, .Left)
+    let font = e.type_at(e.pt(points), o.weight, if o.right { .Right } else { .Left })
     let text_h = e.pt(points) * e.theme.text.scale
     let (rows, _) = row_place(v)
     let color = Option.Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary }))
@@ -428,32 +423,37 @@ pub fn field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, v
     let name = if o.name == "" { o.label.clone() } else { o.name.clone() }
     if rows {
         let tall = if o.height > 0.0 { e.pt(o.height) } else { e.row_h() - e.theme.shape.line }
-        let st = v.style(ui.Style { font, color, caret_ink, bg: .Some(ui.Color.clear()), pad: centered(e.theme.space.inset, tall, text_h) })
+        let st = v.style(ui.Style { font, color, caret_ink, bg: .Some(ui.Color.clear()), pad: centered(e.theme.space.group, tall, text_h) })
         // The field fills its row, so a tap anywhere in the row starts typing.
         let (_, lined) = row_place(v)
         let place = v.style(moving(true))
         v.col(key, ui.Box { style: place }) { mut v =>
-            if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.inset }) }
+            if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
             if e.is_disabled() { resting(mut v, "field", o.hint, value, tall, st) }
-            else { v.field("field", o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name) }
+            else { v.field("field", o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
         }
         return
     }
-    if o.label == "" && o.note == "" && o.wrong == "" { boxed_field(mut v, e, key, o, name, value, font, text_h) { move x => send(move x) }; return }
+    if o.label == "" && o.note == "" && o.wrong == "" { boxed_field(mut v, e, key, o, name, value, font, text_h, tells, { move x => send(move x) }, { => left() }); return }
     v.col("${key}.around", ui.Box { gap: 6.0 }) { mut v =>
         if o.label != "" {
             v.text_box("label", o.label, .Fill, .Hug, v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.footnote), ui.FACE_MEDIUM, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.xy(2.0, 0.0) }))
             v.decorative()
         }
-        boxed_field(mut v, e, key, o, name, value, font, text_h) { move x => send(move x) }
+        boxed_field(mut v, e, key, o, name, value, font, text_h, tells, { move x => send(move x) }, { => left() })
         if o.wrong != "" || o.note != "" {
             v.text_box("note", if o.wrong != "" { o.wrong } else { o.note }, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(if o.wrong != "" { .Red } else { .Secondary })), pad: ui.Insets.xy(2.0, 0.0) }))
         }
     }
 }
 
+/// Sends what `left` makes when the field declared last loses the keyboard.
+priv fn leaving<Msg>(mut v: ui.View<Msg>, left: || -> Option<Msg>) {
+    v.on_input({ move ev => if ev.kind is .Blur && left() is .Some(msg) { .Send(msg) } else { .Pass } })
+}
+
 /// The field itself in its box, with its symbol and unit.
-priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, name: str, value: str, font: ui.Font, text_h: f32, send: |move str| -> Msg) {
+priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, name: str, value: str, font: ui.Font, text_h: f32, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
     let tall = e.pt(if o.height > 0.0 { o.height } else { e.theme.size.field_h })
     let side = e.theme.size.field_pad
     let mark = e.pt(20.0)
@@ -471,13 +471,13 @@ priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions,
     let st = v.style(if painter == 0u32 { base } else { bare(base) })
     if plain {
         if e.is_disabled() { resting(mut v, key, o.hint, value, tall, st) }
-        else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name) }
+        else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
         return
     }
     v.stack(around, ui.Box { h: .Fixed(tall) }) { mut v =>
         if painter != 0u32 { backing(mut v, base, e.told(painter, .Field, base, Doing {})) }
         if e.is_disabled() { resting(mut v, key, o.hint, value, tall, st) }
-        else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name) }
+        else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
         v.row("beside", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
             v.decorative()
             if o.symbol != "" { v.system_symbol("symbol", o.symbol, mark, mark * 0.86, ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) }) }
@@ -532,7 +532,7 @@ pub fn growing_height(e: Env, lines: u64) -> f32 { e.pt(e.theme.text.body) * e.t
 
 /// SwiftUI's `TextField(axis: .vertical)`, as a chat's box has it: words with no box behind them, `lines` lines high
 /// (`growing_lines` says how many the words need), which scrolls past that. Return starts a new line. The words reach the
-/// sides of the field and stand 12 points under its top. `send` gets the whole new text. On glass or a card give `behind`,
+/// sides of the field and stand 12 points under its top. `send` gets the whole new text. On a card give `behind`,
 /// the color under the words: then what Blood draws there shows through, and the color is only for the first frame. Left out,
 /// what is under the screen shows. With `begins` the keyboard comes up with the field.
 /// `sends` names the Return key Send, for a box that takes a line break as sending.
@@ -552,7 +552,7 @@ pub fn growing_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str,
     let h = growing_height(e, lines)
     v.stack("${key}.held", ui.Box { h: .Fixed(h) }) { mut v =>
         native.view(mut v, key, "text.editor", move a, .Fill, .Fixed(h), 0.0, { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }, behind is .Some(_))
-        // Under a menu or a sheet the words are Blood's own, so that glass over them blurs them.
+        // Under a menu or a sheet the words are Blood's own, so that what covers them lies over them.
         if !v.native_covered(key) { return }
         let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
         v.col("shown", ui.Box { h: .Fixed(h), style: cut, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -575,11 +575,11 @@ priv fn typed<Msg>(mut v: ui.View<Msg>, e: Env, key: str, kind: str, hint: str, 
     let (rows, lined) = row_place(v)
     let a = native.Args.new().text(value).text(hint).num((e.pt(e.theme.text.body) * e.theme.text.scale).to_f64())
     a = e.pack(e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint), c.card)
-    let side = if rows { e.theme.space.inset } else { e.theme.size.field_pad }
+    let side = if rows { e.theme.space.group } else { e.theme.size.field_pad }
     a = a.num(side.to_f64()).flag(flag).flag(false).flag(false)
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>
-        if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.inset }) }
+        if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
         if e.is_disabled() {
             let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tertiary)), pad: ui.Insets.xy(side, 10.0), opacity: e.theme.state.disabled })
             v.text_box("field", if value.len() == 0 { hint } else if kind == "text.secure" { "••••••" } else { value }, .Fill, .Fixed(h), st)
@@ -650,7 +650,7 @@ pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
     let e = around.tuned(.Progress)
     let row = e
     cell(mut v, row, key, 0.0, 15.0) { mut v =>
-        v.col("stack", ui.Box { gap: e.theme.space.label_gap }) { mut v =>
+        v.col("stack", ui.Box { gap: e.space(.Near) }) { mut v =>
             if words != "" { span(mut v, e, "label", words, .Body, .Primary) }
             let s = e.theme.size
             let dots = e.theme.forms.progress is .Dots
@@ -680,19 +680,29 @@ pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str) {
 /// A row with a round box to tick, as in Reminders.
 pub fn check<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg) {
     let e = around.tuned(.Check)
-    let size = e.theme.size.check
     let row = e
     tap_cell(mut v, row, key, words, 34.0, .Choice(on), move msg) { mut v =>
-        let side = e.pt(size) * 1.1
-        let square = e.theme.shape.check
-        v.stack("box", ui.Box.fixed(side, side)) { mut v =>
-            let p = ui.clamp01(v.spring("ticked", if on { 1.0 } else { 0.0 }, e.theme.motion.mark))
-            let edge = v.style(ui.Style { bg: .Some(e.accent().with_alpha(p)), corners: e.corners(square), radius: square, border_w: 2.0, border: .Some(mix(e.color(.Secondary), e.accent(), p)), pad: ui.Insets.zero(), transition: .Snap })
-            v.col("square", ui.Box { h: .Fill, pad: ui.Insets.all(side * 0.09) }) { mut v => v.rect("edge", ui.Box { h: .Fill, style: edge }) }
-            v.decorative()
-            pop_symbol(mut v, e, "mark", on, "checkmark", side, e.pt(size * 0.6), ui.FACE_BOLD, e.color(.OnTint))
-        }
+        ticked_box(mut v, e, "box", on, false, 2.0)
         span(mut v, e, "label", words, .Body, if on { .Secondary } else { .Primary })
+    }
+}
+
+/// How wide a box that is ticked stands.
+priv fn ticked_side(e: Env) -> f32 { e.pt(e.theme.size.check) * 1.1 }
+
+/// The box of a `check` and of a table's rows: empty, ticked, or with a dash where only some of what it stands for is.
+/// `line` is how thick its edge is while it is empty.
+priv fn ticked_box<Msg>(mut v: ui.View<Msg>, e: Env, key: str, on: bool, some: bool, line: f32) {
+    let side = ticked_side(e)
+    let mark = e.pt(e.theme.size.check * 0.6)
+    let square = e.theme.shape.check
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        let p = ui.clamp01(v.spring("ticked", if on || some { 1.0 } else { 0.0 }, e.theme.motion.mark))
+        let edge = v.style(ui.Style { bg: .Some(e.accent().with_alpha(p)), corners: e.corners(square), radius: square, border_w: line, border: .Some(mix(e.color(.Secondary), e.accent(), p)), pad: ui.Insets.zero(), transition: .Snap })
+        v.col("square", ui.Box { h: .Fill, pad: ui.Insets.all(side * 0.09) }) { mut v => v.rect("edge", ui.Box { h: .Fill, style: edge }) }
+        v.decorative()
+        pop_symbol(mut v, e, "mark", on, "checkmark", side, mark, ui.FACE_BOLD, e.color(.OnTint))
+        if some && !on { pop_symbol(mut v, e, "some", true, "minus", side, mark, ui.FACE_BOLD, e.color(.OnTint)) }
     }
 }
 

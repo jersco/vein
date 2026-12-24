@@ -7,13 +7,9 @@
 //   icon/symbol/emoji atlas (icon_fs) sharing glyph_vs.
 // - Instanced 64-byte StrokeInst: quadratic Bézier and circle-arc distance fields, an arc-length
 //   window with a feathered tail, dashes, and round caps, so a canvas line is one instance.
-// - Glass quads (kind 2 a surface, 3 a pill): a smooth outward normal, a top-down wash, a Fresnel edge
-//   glow and an inner specular rim lit from above and at the corners.
 // - Instanced 64-byte ImageInst: an uploaded RGBA8 texture or an external texture slot stretched over
 //   a rect, clipped and tinted.
-// - Frosted backdrop: a 9-tap separable Gaussian ping-pong at half-point resolution, laid inside the
-//   rounded rect of each QUAD_FROST overlay quad, bent toward its centre at the rim and lit along it.
-// QuadInst, GlyphInst, StrokeInst, ImageInst, FrameUniforms and FrostUniforms, with their layout asserts,
+// QuadInst, GlyphInst, StrokeInst, ImageInst and FrameUniforms, with their layout asserts,
 // are ui_types.metal.inc, derived from libs/ui/gpu_abi.blood with the same layouts as ui_types.h.
 #ifndef UI_TYPES_METAL
 #include "ui_types.metal.inc"
@@ -28,7 +24,7 @@ struct QuadVOut {
 
 // Dual-source output for quad_fs: index(0) is premultiplied color, index(1).a is the
 // destination attenuation factor (out = color + dst * (1 - mask.a)). Regular quads set
-// mask.a = color.a (standard premul source-over); QUAD_VIBRANCY sets mask.a = fill_cov
+// mask.a = color.a (standard premul source-over); QUAD_HOLE sets mask.a = fill_cov
 // so it punches a true anti-aliased alpha hole even over opaque background quads.
 struct QuadFOut {
     float4 color [[color(0), index(0)]];
@@ -231,7 +227,7 @@ vertex QuadVOut quad_vs(
     device const QuadInst &q = quads[iid];
     float blur = float(q.shadow.x);
     float dy   = float(q.shadow.y);
-    // Only a plain rect casts a shadow: a glass quad keeps its rim light in the shadow lanes.
+    // Only a plain rect casts a shadow.
     float pad  = (q.kind == 0u && blur > 0.01f && float(q.shadow.w) > 0.001f) ? (blur * 0.5f * shadow_reach(float(q.shadow.w)) + abs(dy) + 2.0f) : 1.5f;
 
     float x0 = q.rect.x - pad;
@@ -315,11 +311,8 @@ fragment QuadFOut quad_fs(
         ? ((within(pt.x, q.rect.x, q.rect.z, u.scale) && within(pt.y, q.rect.y, q.rect.w, u.scale)) ? 1.0f : 0.0f)
         : clamp(0.5f - d / (2.0f * aa), 0.0f, 1.0f);
 
-    // Liquid glass (kind 6) is laid by fs_frosted, which can read what is under it.
-    if (q.kind == 6u) discard_fragment();
-
-    // Vibrancy hole: punch alpha (or replace with optional translucent tint) via dual-source
-    // mask = fill_cov so NSVisualEffectView shines through even over earlier opaque quads.
+    // A hole: punch alpha via the dual-source mask = fill_cov, so what lies under Blood's picture shows even where
+    // opaque quads were drawn before.
     if (q.kind == 1u) {
         float vc = fill_cov * clip_cov;
         if (vc <= 0.0005f) discard_fragment();
@@ -337,74 +330,6 @@ fragment QuadFOut quad_fs(
         float edge = exp(-k);
         float fall = clamp((exp(-k * d2) - edge) / max(1.0f - edge, 1e-5f), 0.0f, 1.0f) * (1.0f - d2);
         float4 out_col = float4(q.fill) * (fall * clip_cov);
-        if (out_col.a <= 0.0005f) discard_fragment();
-        out_col.rgb = dithered(in.pos.xy, out_col);
-        return quad_over(out_col);
-    }
-
-    // Glass (kind 2 a surface, kind 3 a pill). border: rim width, glow spread, glow strength;
-    // shadow: rim sheen, corner catch-light, top-down wash; second_ink: the rim's light.
-    if (q.kind == 2u || q.kind == 3u) {
-        if (fill_cov <= 0.0005f) discard_fragment();
-        float inset = max(-d, 0.0f);
-        float bw = max(float(q.border.x), 0.5f);
-        float glow_spread = max(float(q.border.y), 1.0f);
-        float glow_str = float(q.border.z);
-        float top_sheen = float(q.shadow.x);
-        float corner_boost = float(q.shadow.y);
-        float wash = float(q.shadow.z);
-
-        // A C-infinity smooth two-sided outward normal inside the rounded rect (max_rad prevents midline steps on asymmetric radii).
-        float2 k = min(float2(max(max_rad * 1.25f, 12.0f)), max(half_sz * 0.85f, float2(2.0f)));
-        float2 d_pos = max(half_sz - p, float2(0.0f));
-        float2 d_neg = max(half_sz + p, float2(0.0f));
-        float2 raw_n = exp(-d_pos / k) - exp(-d_neg / k);
-        float2 n = raw_n / sqrt(dot(raw_n, raw_n) + 0.015f);
-        float top_light = clamp(-n.y, 0.0f, 1.0f);
-        float bot_bounce = clamp(n.y, 0.0f, 1.0f);
-        float diag_tl = pow(clamp(dot(n, normalize(float2(-0.65f, -0.76f))), 0.0f, 1.0f), 2.1f);
-        float diag_br = pow(clamp(dot(n, normalize(float2(0.65f, 0.76f))), 0.0f, 1.0f), 2.4f);
-
-        // The highlight takes the rim's hue at full brightness: white when the rim is neutral.
-        float3 hi_tint = float3(1.0f);
-        if (float(q.second_ink.w) > 0.0005f) {
-            float3 unpre = clamp(float3(q.second_ink.rgb) / max(float(q.second_ink.w), 0.0005f), float3(0.0f), float3(1.0f));
-            float mx = max(max(unpre.r, unpre.g), max(unpre.b, 0.001f));
-            hi_tint = unpre / mx;
-        }
-
-        float ny = clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0f), 0.0f, 1.0f);
-        float4 out_col = float4(q.fill) * fill_cov;
-        if (wash > 0.0005f) {
-            float sheen = exp(-ny * 5.2f) * wash * fill_cov;
-            out_col.rgb += hi_tint * sheen;
-            out_col.a = clamp(out_col.a + sheen * 0.4f, 0.0f, 1.0f);
-        }
-        if (glow_str > 0.0005f) {
-            float fresnel = exp(-inset / (glow_spread * 0.36f)) * fill_cov;
-            float dir_w = (q.kind == 3u)
-                ? (0.45f + 0.65f * top_light)
-                : (0.72f + 0.28f * top_light + 0.14f * bot_bounce + corner_boost * (0.25f * diag_tl + 0.18f * diag_br));
-            float g_amt = fresnel * glow_str * dir_w;
-            float4 gc = float4(hi_tint * g_amt, clamp(g_amt * 0.82f, 0.0f, 0.88f));
-            out_col = gc + out_col * (1.0f - gc.a);
-        }
-        float inner_cov = clamp(0.5f - (d + bw) / (2.0f * aa), 0.0f, 1.0f);
-        float ring = clamp(fill_cov - inner_cov, 0.0f, 1.0f);
-        if (ring > 0.0005f && float(q.second_ink.w) > 0.0005f) {
-            float rim_w = (q.kind == 3u)
-                ? (0.30f + 0.85f * top_light)
-                : (0.45f + 0.55f * top_light + 0.25f * bot_bounce + top_sheen * (0.35f * diag_tl + 0.22f * diag_br));
-            float4 bc = float4(q.second_ink) * (ring * rim_w);
-            // Optional chromatic prism dispersion packed in border.w when QUAD_FROST (bit 4) is unset.
-            if ((q.flags & 16u) == 0u && float(q.border.w) > 0.0005f) {
-                float prism = float(q.border.w) * ring * (0.35f + 0.65f * (diag_tl + diag_br));
-                float3 disp = float3(clamp(-n.x, 0.0f, 1.0f), clamp(abs(n.y), 0.0f, 1.0f) * 0.5f, clamp(n.x, 0.0f, 1.0f));
-                bc.rgb += disp * (prism * 0.35f);
-            }
-            out_col = bc + out_col * (1.0f - clamp(bc.a, 0.0f, 1.0f));
-        }
-        out_col *= clip_cov;
         if (out_col.a <= 0.0005f) discard_fragment();
         out_col.rgb = dithered(in.pos.xy, out_col);
         return quad_over(out_col);

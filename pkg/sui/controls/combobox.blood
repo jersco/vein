@@ -1,0 +1,101 @@
+namespace sui
+
+/// What typing, a press or a key did to a `combobox`. Hand it to `Combobox.follow`.
+@derive(Eq)
+pub enum ComboTap { Type(str), To(u64), Pick(str), Open, Close }
+
+/// The words in a `combobox` and whether its suggestions are out. Keep one in your state for each box.
+pub struct Combobox {
+    pub text: str = ""
+    pub open: bool = false
+    /// The suggestion the arrow keys are on.
+    pub at: u64 = 0
+}
+
+/// Does what was typed, pressed or keyed. `text` is then what the box says.
+pub fn Combobox.follow(mut s: Combobox, tap: ComboTap) {
+    match tap {
+        .Type(x) => { s.text = x.clone(); s.open = true; s.at = 0 }
+        .To(i) => s.at = i
+        .Pick(x) => { s.text = x.clone(); s.open = false; s.at = 0 }
+        .Open => { s.open = true; s.at = 0 }
+        .Close => s.open = false
+    }
+}
+
+/// What stands around a `combobox`.
+pub struct ComboSpec {
+    /// Over the box. A screen reader calls the box by it.
+    pub label: str = ""
+    pub hint: str = ""
+    /// Under the box, and what is wrong with what is written, which takes its place.
+    pub note: str = ""
+    pub wrong: str = ""
+    /// Suggestions shown at once. The arrow keys move through the rest, and typing narrows them.
+    pub most: u64 = 6
+}
+
+/// A field that suggests from a list as you type, and takes words of your own too. A press on a suggestion, or the
+/// arrow keys and Return, puts it in the box. Escape and the button beside the box put the list away.
+///
+/// ```blood
+/// sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City", hint: "Type a city" }, s.city, ["Lisbon", "London"], { move t => .City(t) })
+/// // and in `on`:  .City(t) => s.city.follow(t)
+/// ```
+pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, o: ComboSpec, state: Combobox, options: [str], send: |move ComboTap| -> Msg) {
+    // A box that holds one of the options as it stands offers them all again.
+    let all = state.text == "" || options_hold(options, state.text)
+    let offered: Vec<str> = [x.clone() for x in options if all || found(x, state.text)]
+    let n = offered.len()
+    let at = if n == 0 { 0 } else { std.num.min<u64>(state.at, n - 1) }
+    let most = std.num.max<u64>(o.most, 1)
+    let first = if at >= most { at + 1 - most } else { 0 }
+    let shown = std.num.min<u64>(n - first, most)
+    let picks: Vec<Msg> = [send(.Pick(offered[first + i].clone())) for i in 0..shown]
+    let keys: Vec<Msg> = []
+    if state.open && n > 0 {
+        keys.push(send(.To(if at == 0 { n - 1 } else { at - 1 })))
+        keys.push(send(.To((at + 1) % n)))
+        keys.push(send(.Pick(offered[at].clone())))
+    }
+    let away = send(.Close)
+    let toggle = send(if state.open { .Close } else { .Open })
+    v.col(key, ui.Box { w: .Fill, gap: e.space(.Tight) }) { mut v =>
+        if o.label != "" { text(mut v, e, "label", o.label, .Subheadline, .Secondary) }
+        v.row("entry", ui.Box { w: .Fill, align: .Start, gap: e.space(.Tight) }) { mut v =>
+            v.col("box", ui.Box { w: .Fill }) { mut v =>
+                field(mut v, e, "typed", FieldOptions { hint: o.hint.clone(), name: o.label.clone(), note: o.note.clone(), wrong: o.wrong.clone() }, state.text) { move x => send(.Type(x)) }
+                if keys.len() == 3 {
+                    v.key(.Up, ui.Mods {}, keys[0].clone())
+                    v.key(.Down, ui.Mods {}, keys[1].clone())
+                    v.key(.Enter, ui.Mods {}, keys[2].clone())
+                }
+                if state.open { v.key(.Escape, ui.Mods {}, away.clone()) }
+            }
+            icon_button(mut v, e, "more", if state.open { e.say("Hide suggestions") } else { e.say("Show suggestions") }, if state.open { "chevron.up" } else { "chevron.down" }, toggle.clone())
+        }
+        if !state.open { return }
+        if n == 0 { text(mut v, e, "none", e.say("No match"), .Footnote, .Secondary); return }
+        let ground = v.style(e.card_ground(v))
+        v.col("list", ui.Box { w: .Fill, style: ground, pad: ui.Insets.all(e.space(.Tight)) }) { mut v =>
+            v.keeps_focus()
+            let tall = std.num.max<f32>(e.pt(e.theme.size.button_large), e.theme.size.touch)
+            for i in 0..shown {
+                let on = first + i == at
+                let st = v.style(ui.Style {
+                    font: e.type_at(e.pt(e.theme.text.body), ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)),
+                    bg: .Some(if on { e.of(e.theme.colors.track) } else { ui.Color.clear() }), corners: .Rounded, radius: e.theme.shape.inner,
+                    pad: centered(e.space(.Near), tall, e.pt(e.theme.text.body))
+                })
+                v.button_box("o$i", offered[first + i], .Fill, .Fixed(tall), st, picks[i].clone())
+                if on { v.describe(ui.SELECTED, offered[first + i]) }
+            }
+            if n > shown { text(mut v, e, "rest", e.fill("{n} more. Type to narrow them.", [("n", "${n - shown}")]), .Footnote, .Secondary) }
+        }
+    }
+}
+
+priv fn options_hold(options: [str], words: str) -> bool {
+    for x in options { if x == words { return true } }
+    false
+}

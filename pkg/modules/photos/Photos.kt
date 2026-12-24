@@ -10,104 +10,113 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.provider.MediaStore
 import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlin.math.roundToInt
 
-class PhotosModule : Module() {
-    override fun setup() {
-        on("pick") { call -> choose(call, "image/*") { paths -> tell(call, paths) } }
-        on("videos") { call -> choose(call, "video/*") { paths -> call.reply("picked") { list(paths) { val (w, h) = videoSize(files.at(it).path); text(it); int(w); int(h) } } } }
-        on("frame") { call ->
-            val from = call.args.text(); val seconds = call.args.num(); val longest = call.args.int()
-            work(call) {
-                val file = files.at(from)
-                if (!file.exists()) throw Failure("missing", "There is no such video.")
-                val reader = MediaMetadataRetriever()
-                val still = try {
-                    reader.setDataSource(file.path)
-                    reader.getFrameAtTime((maxOf(0.0, seconds) * 1e6).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
-                } catch (_: RuntimeException) { null } finally { reader.release() } ?: throw Failure("failed", "That video can't be read there.")
-                val scale = if (longest > 0) minOf(1f, longest.toFloat() / maxOf(still.width, still.height)) else 1f
-                val made = if (scale < 1f) Bitmap.createScaledBitmap(still, (still.width * scale).roundToInt(), (still.height * scale).roundToInt(), true) else still
-                val path = save(made, false, 85)
-                call.reply("picked") { list(listOf(made)) { text(path); int(it.width); int(it.height) } }
-            }
-        }
-        on("edit") { call ->
-            val a = call.args
-            val from = a.text(); val turn = a.num().toFloat(); val mirror = a.flag()
-            val cx = a.int(); val cy = a.int(); val cw = a.int(); val ch = a.int()
-            val longest = a.int(); val width = a.int(); val height = a.int(); val png = a.flag(); val quality = a.num()
-            work(call) {
-                val at = files.at(from).path
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(at, bounds)
-                if (bounds.outWidth <= 0) throw Failure("failed", "That picture can't be read.")
-                // A large picture is read smaller when what is asked for is small enough to lose nothing by it.
-                val part = if (cw > 0 && ch > 0) maxOf(cw, ch) else maxOf(bounds.outWidth, bounds.outHeight)
-                val asked = if (width > 0 || height > 0) maxOf(width, height) else longest
-                var step = 1
-                while (asked > 0 && part / (step * 2) >= asked) step *= 2
-                val read = BitmapFactory.decodeFile(at, BitmapFactory.Options().apply { inSampleSize = step }) ?: throw Failure("failed", "That picture can't be read.")
-                val upright = upright(at).apply { if (mirror) postScale(-1f, 1f); postRotate(turn) }
-                var made = Bitmap.createBitmap(read, 0, 0, read.width, read.height, upright, true)
-                if (cw > 0 && ch > 0) {
-                    val x = (cx / step).coerceIn(0, made.width); val y = (cy / step).coerceIn(0, made.height)
-                    val w = minOf((cx + cw) / step, made.width) - x; val h = minOf((cy + ch) / step, made.height) - y
-                    if (w <= 0 || h <= 0) throw Failure("failed", "Nothing of the picture is in that crop.")
-                    made = Bitmap.createBitmap(made, x, y, w, h)
-                }
-                var w = made.width; var h = made.height
-                if (width > 0 || height > 0) {
-                    w = if (width > 0) width else (made.width.toDouble() * height / made.height).roundToInt()
-                    h = if (height > 0) height else (made.height.toDouble() * width / made.width).roundToInt()
-                } else if (longest > 0 && maxOf(w, h) > longest) {
-                    val scale = longest.toDouble() / maxOf(w, h)
-                    w = (w * scale).roundToInt(); h = (h * scale).roundToInt()
-                }
-                if (w != made.width || h != made.height) made = Bitmap.createScaledBitmap(made, maxOf(1, w), maxOf(1, h), true)
-                val path = save(made, png, (quality.coerceIn(0.0, 1.0) * 100).roundToInt())
-                call.reply("picked") { list(listOf(made)) { text(path); int(it.width); int(it.height) } }
-            }
-        }
-        on("take") { call ->
-            // An app that names the camera permission has to have it, even to open the camera app.
-            ask(Manifest.permission.CAMERA) { yes ->
-                try {
-                    if (!yes) throw Failure("denied", "The app may not use the camera.")
-                    val path = "tmp:photos/${UUID.randomUUID()}.jpg"
-                    files.write(path, ByteArray(0))
-                    val at = files.share(path)
-                    visit(Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, at).apply { clipData = android.content.ClipData.newRawUri("", at); addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION) }) {
-                        if (it == null || files.at(path).length() == 0L) call.fail("cancelled", "Nothing was picked.") else work(call) { tell(call, listOf(path)) }
-                    }
-                } catch (e: Exception) { call.fail(e) }
-            }
-        }
-        on("jpeg") { call ->
-            val from = call.args.text()
-            val longest = maxOf(1, call.args.int())
-            work(call) {
-                val at = files.at(from).path
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(at, bounds)
-                var step = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / (step * 2) >= longest) step *= 2
-                val read = BitmapFactory.decodeFile(at, BitmapFactory.Options().apply { inSampleSize = step }) ?: throw Failure("failed", "That picture can't be read.")
-                val scale = minOf(1f, longest.toFloat() / maxOf(read.width, read.height))
-                val made = Bitmap.createBitmap(read, 0, 0, read.width, read.height, upright(at).apply { preScale(scale, scale) }, true)
-                tell(call, listOf(save(made, false, 82)))
-            }
-        }
+class PhotosPlugin : Plugin(), PhotosCalls {
+    override suspend fun pick(limit: Long): PhotosEvent { val paths = choose(limit, "image/*"); return aside { pictures(paths) } }
+    override suspend fun videos(limit: Long): PhotosEvent { val paths = choose(limit, "video/*"); return aside { films(paths) } }
+
+    override suspend fun take(): PhotosEvent {
+        val path = shot("jpg", Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+        return aside { pictures(listOf(path)) }
     }
-    private fun choose(call: Call, type: String, then: (List<String>) -> Unit) {
-        val most = maxOf(1, call.args.int())
+
+    override suspend fun record(seconds: Long): PhotosEvent {
+        val camera = Intent(MediaStore.ACTION_VIDEO_CAPTURE)
+        if (seconds > 0) camera.putExtra(MediaStore.EXTRA_DURATION_LIMIT, seconds.toInt())
+        val path = shot("mp4", camera)
+        return aside { films(listOf(path)) }
+    }
+
+    /** Sends the camera app to write one file, and waits for it. */
+    private suspend fun shot(kind: String, camera: Intent): String {
+        // An app that names the camera permission has to have it, even to open the camera app.
+        if (!allow(Manifest.permission.CAMERA)) throw Failure("denied", "The app may not use the camera.")
+        val path = "tmp:photos/${UUID.randomUUID()}.$kind"
+        files.write(path, ByteArray(0))
+        val at = files.share(path)
+        camera.putExtra(MediaStore.EXTRA_OUTPUT, at).apply { clipData = android.content.ClipData.newRawUri("", at); addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        if (answered(camera) == null || files.at(path).length() == 0L) throw Failure("cancelled", "Nothing was picked.")
+        return path
+    }
+
+    private suspend fun answered(intent: Intent): Intent? = suspendCoroutine { c -> visit(intent) { c.resume(it) } }
+
+    override suspend fun frame(path: String, seconds: Double, longest: Long): PhotosEvent = aside {
+        val file = files.at(path)
+        if (!file.exists()) throw Failure("missing", "There is no such video.")
+        val reader = MediaMetadataRetriever()
+        val still = try {
+            reader.setDataSource(file.path)
+            reader.getFrameAtTime((maxOf(0.0, seconds) * 1e6).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+        } catch (_: RuntimeException) { null } finally { reader.release() } ?: throw Failure("failed", "That video can't be read there.")
+        val scale = if (longest > 0) minOf(1f, longest.toFloat() / maxOf(still.width, still.height)) else 1f
+        val made = if (scale < 1f) Bitmap.createScaledBitmap(still, (still.width * scale).roundToInt(), (still.height * scale).roundToInt(), true) else still
+        one(save(made, false, 85), made)
+    }
+
+    override suspend fun edit(path: String, change: PhotosEdit): PhotosEvent = aside {
+        val turn = change.turn.toFloat(); val mirror = change.mirror
+        val cx = change.crop?.x?.toInt() ?: 0; val cy = change.crop?.y?.toInt() ?: 0
+        val cw = change.crop?.width?.toInt() ?: 0; val ch = change.crop?.height?.toInt() ?: 0
+        val longest = change.longest.toInt(); val width = change.width.toInt(); val height = change.height.toInt()
+        val at = files.at(path).path
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(at, bounds)
+        if (bounds.outWidth <= 0) throw Failure("failed", "That picture can't be read.")
+        // A large picture is read smaller when what is asked for is small enough to lose nothing by it.
+        val part = if (cw > 0 && ch > 0) maxOf(cw, ch) else maxOf(bounds.outWidth, bounds.outHeight)
+        val asked = if (width > 0 || height > 0) maxOf(width, height) else longest
+        var step = 1
+        while (asked > 0 && part / (step * 2) >= asked) step *= 2
+        val read = BitmapFactory.decodeFile(at, BitmapFactory.Options().apply { inSampleSize = step }) ?: throw Failure("failed", "That picture can't be read.")
+        val upright = upright(at).apply { if (mirror) postScale(-1f, 1f); postRotate(turn) }
+        var made = Bitmap.createBitmap(read, 0, 0, read.width, read.height, upright, true)
+        if (cw > 0 && ch > 0) {
+            val x = (cx / step).coerceIn(0, made.width); val y = (cy / step).coerceIn(0, made.height)
+            val w = minOf((cx + cw) / step, made.width) - x; val h = minOf((cy + ch) / step, made.height) - y
+            if (w <= 0 || h <= 0) throw Failure("failed", "Nothing of the picture is in that crop.")
+            made = Bitmap.createBitmap(made, x, y, w, h)
+        }
+        var w = made.width; var h = made.height
+        if (width > 0 || height > 0) {
+            w = if (width > 0) width else (made.width.toDouble() * height / made.height).roundToInt()
+            h = if (height > 0) height else (made.height.toDouble() * width / made.width).roundToInt()
+        } else if (longest > 0 && maxOf(w, h) > longest) {
+            val scale = longest.toDouble() / maxOf(w, h)
+            w = (w * scale).roundToInt(); h = (h * scale).roundToInt()
+        }
+        if (w != made.width || h != made.height) made = Bitmap.createScaledBitmap(made, maxOf(1, w), maxOf(1, h), true)
+        one(save(made, change.png, (change.quality.coerceIn(0.0, 1.0) * 100).roundToInt()), made)
+    }
+
+    override suspend fun jpeg(path: String, longest: Long): PhotosEvent = aside {
+        val most = maxOf(1, longest.toInt())
+        val at = files.at(path).path
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(at, bounds)
+        var step = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (step * 2) >= most) step *= 2
+        val read = BitmapFactory.decodeFile(at, BitmapFactory.Options().apply { inSampleSize = step }) ?: throw Failure("failed", "That picture can't be read.")
+        val scale = minOf(1f, most.toFloat() / maxOf(read.width, read.height))
+        val made = Bitmap.createBitmap(read, 0, 0, read.width, read.height, upright(at).apply { preScale(scale, scale) }, true)
+        pictures(listOf(save(made, false, 82)))
+    }
+
+    private suspend fun choose(limit: Long, type: String): List<String> {
+        val most = maxOf(1, limit.toInt())
         val picker = if (Build.VERSION.SDK_INT >= 33) Intent(MediaStore.ACTION_PICK_IMAGES).setType(type).apply { if (most > 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, minOf(most, MediaStore.getPickImagesMaxLimit())) }
             else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, most > 1)
-        visit(picker) { answer ->
-            val from = (answer?.clipData?.let { c -> List(c.itemCount) { c.getItemAt(it).uri } } ?: listOfNotNull(answer?.data)).take(most)
-            if (from.isEmpty()) call.fail("cancelled", "Nothing was picked.") else work(call) { then(from.map { files.take(it, "photos") }) }
-        }
+        val answer = answered(picker)
+        val from = (answer?.clipData?.let { c -> List(c.itemCount) { c.getItemAt(it).uri } } ?: listOfNotNull(answer?.data)).take(most)
+        if (from.isEmpty()) throw Failure("cancelled", "Nothing was picked.")
+        return aside { from.map { files.take(it, "photos") } }
     }
+    private fun one(path: String, made: Bitmap): PhotosEvent = PhotosEvent.Picked(listOf(PhotosPhoto(path, made.width.toLong(), made.height.toLong())))
+    private fun films(paths: List<String>): PhotosEvent =
+        PhotosEvent.Picked(paths.map { val (w, h) = videoSize(files.at(it).path); PhotosPhoto(it, w.toLong(), h.toLong()) })
     /** What turns the file's pixels the way up the camera meant. */
     private fun upright(at: String): Matrix {
         val turn = try { ExifInterface(at).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) } catch (_: java.io.IOException) { 1 }
@@ -137,13 +146,11 @@ class PhotosModule : Module() {
             if (read(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0) h to w else w to h
         } catch (_: RuntimeException) { 0 to 0 } finally { reader.release() }
     }
-    private fun tell(call: Call, paths: List<String>) {
-        val sizes = paths.map {
-            val at = files.at(it).path; val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(at, o)
-            val turned = try { ExifInterface(at).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) >= 5 } catch (_: java.io.IOException) { false }
-            if (turned) o.outHeight to o.outWidth else o.outWidth to o.outHeight
-        }
-        call.reply("picked") { list(paths.zip(sizes)) { text(it.first); int(maxOf(0, it.second.first)); int(maxOf(0, it.second.second)) } }
-    }
+    private fun pictures(paths: List<String>): PhotosEvent = PhotosEvent.Picked(paths.map {
+        val at = files.at(it).path; val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(at, o)
+        val turned = try { ExifInterface(at).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) >= 5 } catch (_: java.io.IOException) { false }
+        val (w, h) = if (turned) o.outHeight to o.outWidth else o.outWidth to o.outHeight
+        PhotosPhoto(it, maxOf(0, w).toLong(), maxOf(0, h).toLong())
+    })
 }

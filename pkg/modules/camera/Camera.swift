@@ -7,6 +7,14 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews {
         guard let picture else { throw Failure(.unavailable, "No live camera is on screen.") }
         picture.shoot()
     }
+    func record() async throws {
+        guard let picture else { throw Failure(.unavailable, "No live camera is on screen.") }
+        try await picture.record()
+    }
+    func finish() throws {
+        guard let picture else { throw Failure(.unavailable, "No live camera is on screen.") }
+        try picture.finish()
+    }
     func preview() -> any CameraPreviewView { CameraView() }
     override func live() -> LivePicture? {
         let made = LiveCamera(self)
@@ -16,7 +24,7 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews {
 }
 
 /// The camera itself, for the view and for the picture that Blood draws.
-@MainActor private final class Lens: NSObject, AVCaptureMetadataOutputObjectsDelegate, AVCapturePhotoCaptureDelegate {
+@MainActor private final class Lens: NSObject, AVCaptureMetadataOutputObjectsDelegate, AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate {
     // Used only on `queue`, apart from what AVFoundation lets any thread do.
     nonisolated(unsafe) let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "blood.camera"), photo = AVCapturePhotoOutput(), scanner = AVCaptureMetadataOutput()
@@ -33,7 +41,64 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews {
         if self.front != front { self.front = front; start() } else if allowed { scan(); light() }
     }
     func shoot() { if allowed, photo.connections.first?.isActive == true { photo.capturePhoto(with: AVCapturePhotoSettings(), delegate: self) } }
-    func stop() { open = false; let s = session; queue.async { s.stopRunning() } }
+    func stop() { open = false; film?.stopRecording(); let s = session; queue.async { s.stopRunning() } }
+
+    /// Added to the camera for one video, with the microphone where the app declares it.
+    private var film: AVCaptureMovieFileOutput?, ear: AVCaptureDeviceInput?
+    func record() async throws {
+        guard allowed else { throw Failure(.unavailable, "The camera is not ready.") }
+        let declared = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil
+        var sound = false
+        if declared { sound = await AVCaptureDevice.requestAccess(for: .audio) }
+        guard film == nil else { throw Failure(.unavailable, "It is recording already.") }
+        let out = AVCaptureMovieFileOutput()
+        session.beginConfiguration()
+        // A photo's size is not one a video can have.
+        if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+        if sound, let mic = AVCaptureDevice.default(for: .audio), let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
+            session.addInput(input)
+            ear = input
+        }
+        guard session.canAddOutput(out) else {
+            put(back: out)
+            session.commitConfiguration()
+            throw Failure(.unavailable, "This camera cannot record while it shows.")
+        }
+        session.addOutput(out)
+        film = out
+        if let c = out.connection(with: .video), c.isVideoRotationAngleSupported(held) { c.videoRotationAngle = held }
+        session.commitConfiguration()
+        out.startRecording(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("camera-\(UUID().uuidString).mov"), recordingDelegate: self)
+    }
+    func finish() throws {
+        guard let film else { throw Failure(.unavailable, "Nothing is being recorded.") }
+        film.stopRecording()
+    }
+    private func put(back out: AVCaptureMovieFileOutput) {
+        if session.outputs.contains(out) { session.removeOutput(out) }
+        if let ear { session.removeInput(ear) }
+        ear = nil
+        if frames != nil, session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
+    }
+    private func filmed(_ from: URL, _ words: String?) {
+        if let film { session.beginConfiguration(); put(back: film); session.commitConfiguration() }
+        film = nil
+        let path = "tmp:\(from.lastPathComponent)"
+        do {
+            if let words { throw Failure(.failed, words) }
+            try FileManager.default.moveItem(at: from, to: BloodFiles.url(path))
+            tell(.video(path))
+        } catch let e as Failure { tell(.failed(e)) } catch { problem(.failed, error.localizedDescription) }
+    }
+    nonisolated func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo at: URL, from connections: [AVCaptureConnection]) {
+        DispatchQueue.main.async { self.tell(.recording) }
+    }
+    nonisolated func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo at: URL, from connections: [AVCaptureConnection], error: (any Error)?) {
+        // An error that says the file was still finished is a video all the same, such as when the disk filled up.
+        let kept = (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool ?? (error == nil)
+        let words = kept ? nil : error?.localizedDescription
+        DispatchQueue.main.async { self.filmed(at, words) }
+    }
     func problem(_ code: Failure.Code, _ words: String) { tell(.failed(Failure(code, words))) }
     func took(_ data: Data, as ending: String) {
         let path = "tmp:camera-\(UUID().uuidString).\(ending)"
@@ -73,6 +138,13 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews {
     /// Keeps Blood's frames upright as the phone turns. The view's own layer does this by itself.
     func turn() {
         guard let c = frames?.connection(with: .video) else { return }
+        let angle = held
+        if angle == turned { return }
+        turned = angle
+        if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
+    }
+    /// How far to turn the camera's picture to be upright as the phone is held.
+    private var held: CGFloat {
         #if targetEnvironment(macCatalyst)
         let angle: CGFloat = 0
         #else
@@ -83,9 +155,7 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews {
         default: 90
         }
         #endif
-        if angle == turned { return }
-        turned = angle
-        if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
+        return angle
     }
     private func scan() {
         let wanted: [AVMetadataObject.ObjectType] = [.qr, .ean13, .ean8, .code128, .code39, .upce, .pdf417, .aztec, .dataMatrix]
@@ -171,6 +241,14 @@ private final class LiveCamera: LivePicture, AVCaptureVideoDataOutputSampleBuffe
         lens.shoot()
         #endif
     }
+    func record() async throws {
+        #if targetEnvironment(simulator)
+        throw Failure(.unavailable, "The simulator has no camera to record with.")
+        #else
+        try await lens.record()
+        #endif
+    }
+    func finish() throws { try lens.finish() }
 
     nonisolated func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let frame = CMSampleBufferGetImageBuffer(sample), newest.put(frame) else { return }

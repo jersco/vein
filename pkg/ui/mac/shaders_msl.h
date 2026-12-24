@@ -5,6 +5,5 @@ static const char ui_shaders_msl[] = {
 #embed "ui_types.metal.inc" suffix(,)
 #embed "turn.metal.inc" suffix(,)
 #embed "shaders.metal.inc" suffix(,)
-#embed "glass.metal.inc" suffix(,)
     0
 };

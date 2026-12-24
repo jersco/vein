@@ -56,7 +56,9 @@
 #if TARGET_OS_MACCATALYST
             _mouse = YES;
 #endif
-            [self touch:DownPhase at:p time:touch.timestamp];
+            // The right button of a mouse or a trackpad asks for what holding shows.
+            uint32_t other = _mouse && (event.buttonMask & UIEventButtonMaskSecondary) ? OtherButton : 0;
+            [self touch:DownPhase | other at:p time:touch.timestamp];
         } else if (!_other && !_mouse) {
             _other = touch;
             [self touch:DownPhase | SecondFinger at:p time:touch.timestamp];

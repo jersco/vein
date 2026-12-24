@@ -2,7 +2,6 @@
 import { Bitmaps } from './text.js'
 import * as shaders from './shaders.js'
 
-const { PIECES } = shaders
 const LAYER = 256  // A key is a layer (0 or 256) and a band in it.
 const NONE = 0xFFFFFFFF
 const lost = () => {}
@@ -85,20 +84,17 @@ class Batch {
 }
 
 export class Renderer {
-    /** `again` asks for another frame, `glass(slot, dark)` tells what is behind a piece of glass. */
-    constructor(canvas, fonts, symbols, { again = lost, glass = lost } = {}) {
+    /** `again` asks for another frame. */
+    constructor(canvas, fonts, symbols, { again = lost } = {}) {
         this.canvas = canvas
         this.fonts = fonts
         this.symbols = symbols
         this.again = again
-        this.tell = glass
         this.pictures = new Map()
-        this.night = false
         // Whether a line a little too wide for its place is drawn smaller, not cut short. A test's layout is not this browser's to the point.
         this.fits = false
         this.decoder = new TextDecoder()
         this.wrapped = new Map()
-        this.glasses = new Uint8Array(64)
         const gl = this.gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false })
         if (!gl) throw Error('This browser has no WebGL 2.')
         this.setup()
@@ -106,7 +102,6 @@ export class Renderer {
 
     setup() {
         const gl = this.gl
-        this.floats = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))
         // Started together, so that a browser that can compiles them side by side.
         const parts = Object.entries({ ...shaders }).filter(([, s]) => s.vertex)
         const started = parts.map(([name, s]) => {
@@ -128,7 +123,7 @@ export class Renderer {
             for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const { name } = gl.getActiveUniform(p, i); at[name.replace('[0]', '')] = gl.getUniformLocation(p, name) }
             this.programs[name] = { p, at }
         }
-        const units = { clips: 0, picture: 1, masks: 1, colors: 2, from: 1, sharp: 1, soft0: 2, soft1: 3, light: 4, wide: 5 }
+        const units = { clips: 0, picture: 1, masks: 1, colors: 2 }
         for (const { p, at } of Object.values(this.programs)) { gl.useProgram(p); for (const name in units) if (at[name]) gl.uniform1i(at[name], units[name]) }
         this.batches = {}
         for (const name in layouts) this.batches[name] = new Batch(gl, name)
@@ -140,9 +135,6 @@ export class Renderer {
         this.glyphs = { bytes: new ArrayBuffer(64 * 256) }
         this.glyphs.f = new Float32Array(this.glyphs.bytes)
         this.glyphs.u = new Uint32Array(this.glyphs.bytes)
-        this.targets = null
-        this.behind = null
-        this.answer = null
     }
 
     resize(width, height, scale) {
@@ -152,18 +144,6 @@ export class Renderer {
         const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale))
         if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h }
     }
-
-    target(w, h, kind) {
-        const gl = this.gl, texture = gl.createTexture(), frame = gl.createFramebuffer()
-        gl.activeTexture(gl.TEXTURE6)
-        gl.bindTexture(gl.TEXTURE_2D, texture)
-        gl.texStorage2D(gl.TEXTURE_2D, 1, kind === 'wide' && this.floats ? gl.RGBA16F : gl.RGBA8, w, h)
-        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
-        return { texture, frame, w, h }
-    }
-    drop(targets) { for (const t of Object.values(targets ?? {})) { this.gl.deleteTexture(t.texture); this.gl.deleteFramebuffer(t.frame) } }
 
     /** Puts a decoded picture in a slot, or empties it. */
     picture(slot, bitmap) {
@@ -195,7 +175,7 @@ export class Renderer {
         gl.useProgram(p)
         if (at.view) gl.uniform2f(at.view, this.width, this.height)
         if (at.scale) gl.uniform1f(at.scale, this.scale)
-        if (at.flip) gl.uniform1f(at.flip, this.flip)
+        if (at.flip) gl.uniform1f(at.flip, this.canvas.height)
         return at
     }
 
@@ -204,11 +184,6 @@ export class Renderer {
         const gl = this.gl
         if (gl.isContextLost() || !this.width) return false
         const w = this.canvas.width, h = this.canvas.height
-        if (this.targets && (this.targets.scene.w !== w || this.targets.scene.h !== h)) {
-            this.drop(this.targets)
-            this.drop(this.behind)
-            this.behind = this.targets = null
-        }
         const bytes = new Uint8Array(memory), ints = new Uint32Array(memory), floats = new Float32Array(memory)
         Object.assign(this, { bytes, ints, floats })
         const { quad, triangle, stroke, image } = this.batches
@@ -239,12 +214,7 @@ export class Renderer {
         this.batches.glyph.load(new Uint8Array(this.glyphs.bytes), 0, this.glyphs.n, (i) => keys[i])
         this.loadClips()
 
-        // Only glass looks at what is drawn: without it a frame goes straight to the screen, with no texture and no copy.
         this.findSpecial()
-        const direct = !this.frosted.size
-        if (!direct) this.targets ??= { scene: this.target(w, h, 'scene') }
-        this.flip = direct ? h : 0
-        gl.bindFramebuffer(gl.FRAMEBUFFER, direct ? null : this.targets.scene.frame)
         gl.viewport(0, 0, w, h)
         gl.disable(gl.SCISSOR_TEST)
         gl.clearColor(0, 0, 0, 0)
@@ -256,31 +226,15 @@ export class Renderer {
 
         const bands = new Set()
         for (const b of Object.values(this.batches)) for (const k of b.ranges.keys()) bands.add(k)
-        this.probes = []
-        const { hides } = this, ordered = [...bands].sort((x, y) => x - y)
-        if (hides) for (const [k, list] of this.frosted) if (k < hides.key) this.frosted.set(k, hides.y <= 0 ? [] : list.filter((g) => g.rect[1] - g.pad <= hides.y + 8))
-        const looks = this.plan(ordered)
-        for (const k of ordered) {
+        const { hides } = this
+        for (const k of [...bands].sort((x, y) => x - y)) {
             const under = hides && k < hides.key
-            // Glass looks 52 points around itself.
             if (under && hides.y <= 0) continue
-            const glass = this.frosted.get(k)
-            if (glass?.length) this.lay(glass, looks.get(k))
-            if (under) { const rows = Math.min(Math.ceil((hides.y + 60) * h / this.height), h); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, direct ? h - rows : 0, w, rows) }
+            if (under) { const rows = Math.min(Math.ceil((hides.y + 1) * h / this.height), h); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, h - rows, w, rows) }
             this.band(k)
             if (under) gl.disable(gl.SCISSOR_TEST)
         }
         gl.disable(gl.BLEND)
-        if (!direct) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-            gl.viewport(0, 0, w, h)
-            this.use('show')
-            gl.activeTexture(gl.TEXTURE1)
-            gl.bindTexture(gl.TEXTURE_2D, this.targets.scene.texture)
-            gl.bindVertexArray(this.empty)
-            gl.drawArrays(gl.TRIANGLES, 0, 3)
-        }
-        this.ask()
         this.bytes = this.ints = this.floats = null
         return true
     }
@@ -304,11 +258,10 @@ export class Renderer {
         }
     }
 
-    /** Finds the quads that are not simply painted: holes for views of the page, and glass, by key. And `hides`: an opaque page
-     *  or sheet over the screen's whole width. From `y` down nothing with a lower key shows. */
+    /** Finds the quads that are not simply painted: holes for views of the page. And `hides`: an opaque page or sheet over
+     *  the screen's whole width. From `y` down nothing with a lower key shows. */
     findSpecial() {
         const { quad } = this.batches
-        this.frosted = new Map()
         this.holes = new Set()
         this.hides = null
         if (!quad.count) return
@@ -316,7 +269,6 @@ export class Renderer {
         const data = quad.data
         const ints = new Uint32Array(data.buffer, data.byteOffset, data.length >> 2), floats = new Float32Array(data.buffer, data.byteOffset, data.length >> 2), halves = new Uint16Array(data.buffer, data.byteOffset, data.length >> 1)
         const four = (i) => [half(halves[i]), half(halves[i + 1]), half(halves[i + 2]), half(halves[i + 3])]
-        let found = 0
         for (const [key, [start, n]] of quad.ranges) {
             for (let i = start; i < start + n; i++) {
                 const at = i * 20, all = ints[at + 8], kind = all & 255, flags = ints[at + 9]
@@ -326,15 +278,6 @@ export class Renderer {
                     const [cx, cy, cw, ch] = floats.subarray(at + 4, at + 8), whole = (!cw && !ch) || (cx <= 0 && cx + cw >= this.width && cy <= y && cy + ch >= this.height)
                     if (whole && foot >= this.height && y < this.height * 0.9 && (!this.hides || y < this.hides.y || (y === this.hides.y && key > this.hides.key))) this.hides = { key, y }
                 }
-                const alpha = half(halves[i * 40 + 27])
-                if (!(flags & 16) || (kind === 0 && half(halves[i * 40 + 31]) >= 0.996) || !(alpha > 0.004) || !(floats[at + 2] >= 1) || !(floats[at + 3] >= 1) || found++ >= 32) continue
-                const border = four(i * 40 + 24), shadow = four(i * 40 + 36)
-                const g = {
-                    rect: floats.slice(at, at + 4), radii: four(i * 40 + 20), border, fill: four(i * 40 + 28), second: four(i * 40 + 32), shadow, kind, flags, clip: floats.slice(at + 4, at + 8),
-                    alpha: Math.min(alpha, 1), pad: kind === 6 ? shadow[0] * 2.8 + 2 : 0, slot: all >> 8 & 63, gap: all >> 14 & 63, group: all >>> 20,
-                }
-                const list = this.frosted.get(key)
-                if (list) list.push(g); else this.frosted.set(key, [g])
             }
         }
     }
@@ -532,221 +475,4 @@ export class Renderer {
         lay(line, gx, trim && cap ? y + (h + cap * size) / 2 : y + (h + (up - down) * size) / 2, tw)
     }
 
-    // MARK: Glass
-
-    /** What to blur before which key. Glass that sees nothing new since the last blur is part of that one: blurring anew
-     *  is most of what glass costs. As `plan_frame` in metal_mac.m. */
-    plan(ordered) {
-        const looks = new Map()
-        let from, seen
-        for (const k of ordered) {
-            const next = this.frosted.get(k)
-            if (!next?.length) continue
-            if (seen && !this.between(from, k, seen, next)) seen.push(...next)
-            else looks.set(from = k, seen = [...next])
-        }
-        return looks
-    }
-    /** Whether anything drawn from the band `from` up to `to` changes what the glass `next` sees. What lies on the glass
-     *  `seen` doesn't count: glass doesn't show the glass beside it. */
-    between(from, to, seen, next) {
-        const boxes = seen.map(({ rect: r }) => [r[0] - 2, r[1] - 2, r[0] + r[2] + 2, r[1] + r[3] + 2])
-        if (next.some(({ rect: r }) => boxes.some((b) => b[0] < r[0] + r[2] && r[0] < b[2] && b[1] < r[1] + r[3] && r[1] < b[3]))) return true
-        const near = next.map(({ rect: r }) => [r[0] - 52, r[1] - 52, r[0] + r[2] + 52, r[1] + r[3] + 52])
-        const touches = (l, t, r, b) => r > l && b > t && near.some((n) => n[0] < r && l < n[2] && n[1] < b && t < n[3]) && !boxes.some((g) => l >= g[0] && t >= g[1] && r <= g[2] && b <= g[3])
-        const any = (batch, look) => {
-            if (!batch.count) return false
-            const { data } = batch, f = new Float32Array(data.buffer, data.byteOffset, data.length >> 2), n = batch.stride >> 2
-            for (const [k, [start, count]] of batch.ranges) if (k >= from && k < to) for (let i = start; i < start + count; i++) if (look(f, i * n)) return true
-            return false
-        }
-        const { quad, triangle, stroke, image, glyph } = this.batches, px = 1 / this.scale, { min, max, abs } = Math
-        const words = (batch) => new Uint32Array(batch.data.buffer, batch.data.byteOffset, batch.data.length >> 2)
-        return any(quad, (f, at) => {
-            const w = words(quad), all = w[at + 8], flags = w[at + 9]
-            // Glass itself is among the pieces.
-            if ((all & 255) === 6) return false
-            const soft = (all & 255) === 0 && half(w[at + 19] >>> 16) > 0.001 ? half(w[at + 18] & 0xFFFF) * 1.2 + abs(half(w[at + 18] >>> 16)) : 0
-            const c = flags & 32 ? this.clipData.subarray((flags >>> 16) * 8, (flags >>> 16) * 8 + 4) : f.subarray(at + 4, at + 8), cut = c[2] !== 0 || c[3] !== 0
-            const l = f[at] - soft, t = f[at + 1] - soft, r = f[at] + f[at + 2] + soft, b = f[at + 1] + f[at + 3] + soft
-            return cut ? touches(max(l, c[0]), max(t, c[1]), min(r, c[0] + c[2]), min(b, c[1] + c[3])) : touches(l, t, r, b)
-        }) || any(glyph, (f, at) => touches(f[at] * px, f[at + 1] * px, (f[at] + abs(f[at + 2])) * px, (f[at + 1] + abs(f[at + 3])) * px))
-            || any(image, (f, at) => touches(f[at], f[at + 1], f[at] + f[at + 2], f[at + 1] + f[at + 3]))
-            || any(triangle, (f, at) => touches(min(f[at], f[at + 2], f[at + 4]), min(f[at + 1], f[at + 3], f[at + 5]), max(f[at], f[at + 2], f[at + 4]), max(f[at + 1], f[at + 3], f[at + 5])))
-            || any(stroke, (f, at) => {
-                const wide = f[at + 6] + 1, far = wide + f[at + 4]
-                if (words(stroke)[at + 15] === 2) return touches(f[at] - far, f[at + 1] - far, f[at] + far, f[at + 1] + far)
-                return touches(min(f[at], f[at + 2], f[at + 4]) - wide, min(f[at + 1], f[at + 3], f[at + 5]) - wide, max(f[at], f[at + 2], f[at + 4]) + wide, max(f[at + 1], f[at + 3], f[at + 5]) + wide)
-            })
-    }
-
-    /** Parts of the screen around some glass, in points. Those that overlap become one. */
-    areas(list) {
-        const reach = 52, out = []
-        for (const { rect: r } of list) {
-            let a = [Math.max(r[0] - reach, 0), Math.max(r[1] - reach, 0), Math.min(r[0] + r[2] + reach, this.width), Math.min(r[1] + r[3] + reach, this.height)]
-            if (!(a[2] > a[0]) || !(a[3] > a[1])) continue
-            for (let k = 0; k < out.length;) {
-                const b = out[k]
-                if ((b[0] >= a[2] || a[0] >= b[2] || b[1] >= a[3] || a[1] >= b[3]) && !(k === 0 && out.length === 6)) { k++; continue }
-                a = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]
-                out.splice(k, 1)
-                k = 0
-            }
-            out.push(a)
-        }
-        return out
-    }
-    pixels(a, t) {
-        const kx = t.w / this.width, ky = t.h / this.height
-        const x = Math.min(Math.max(Math.floor(a[0] * kx), 0), t.w - 1), y = Math.min(Math.max(Math.floor(a[1] * ky), 0), t.h - 1)
-        return [x, y, Math.max(Math.min(Math.ceil(a[2] * kx), t.w), x + 1) - x, Math.max(Math.min(Math.ceil(a[3] * ky), t.h), y + 1) - y]
-    }
-
-    /** Copies what is drawn around some glass and blurs it, a little and a lot. */
-    look(list) {
-        const gl = this.gl, { scene } = this.targets, w2 = Math.max(this.width >> 1, 1), h2 = Math.max(this.height >> 1, 1)
-        this.behind ??= {
-            sharp: this.target(scene.w, scene.h, 'scene'), soft0: this.target(Math.max(scene.w >> 1, 2), Math.max(scene.h >> 1, 2), 'wide'), soft1: this.target(Math.max(scene.w >> 2, 1), Math.max(scene.h >> 2, 1), 'wide'),
-            light: this.target(w2, h2, 'wide'), wide: this.target(w2, h2, 'wide'), spare: this.target(w2, h2, 'wide'), dots: this.target(32, 1, 'plain'),
-        }
-        const b = this.behind, areas = this.areas(list), sx = 1 / b.wide.w, sy = 1 / b.wide.h
-        if (!areas.length) return false
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, scene.frame)
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, b.sharp.frame)
-        for (const a of areas) { const [x, y, w, h] = this.pixels(a, scene); gl.blitFramebuffer(x, y, x + w, y + h, x, y, x + w, y + h, gl.COLOR_BUFFER_BIT, gl.NEAREST) }
-        gl.disable(gl.BLEND)
-        gl.enable(gl.SCISSOR_TEST)
-        gl.activeTexture(gl.TEXTURE1)
-        gl.bindVertexArray(this.empty)
-        const step = (at, from, to, x, y) => {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, to.frame)
-            gl.viewport(0, 0, to.w, to.h)
-            gl.bindTexture(gl.TEXTURE_2D, from.texture)
-            gl.uniform2f(at.size, to.w, to.h)
-            gl.uniform2f(at.apart, x, y)
-            for (const a of areas) { gl.scissor(...this.pixels(a, to)); gl.drawArrays(gl.TRIANGLES, 0, 3) }
-        }
-        let at = this.use('shrink')
-        step(at, b.sharp, b.soft0, 0, 0)
-        step(at, b.soft0, b.soft1, 0, 0)
-        step(at, b.soft1, b.wide, 0.25 * sx, 0.25 * sy)
-        at = this.use('blur')
-        step(at, b.wide, b.spare, 1.5 * sx, 0)
-        step(at, b.spare, b.light, 0, 1.5 * sy)
-        // Enough for the softest glass here.
-        const most = Math.max(14.5, ...list.map((g) => g.kind === 6 ? g.border[2] : 0)), far = Math.min(Math.sqrt(most * most / 4 - 6.4) / 1.69, 8)
-        this.widest = 2 * Math.sqrt(6.4 + far * far * 2.856)
-        step(at, b.light, b.spare, far * sx, 0)
-        step(at, b.spare, b.wide, 0, far * sy)
-        gl.disable(gl.SCISSOR_TEST)
-        if (!this.answer) {
-            const told = list.filter((g) => g.slot && this.probes.length < 32)
-            if (told.length) {
-                at = this.use('probe')
-                gl.bindFramebuffer(gl.FRAMEBUFFER, b.dots.frame)
-                gl.bindTexture(gl.TEXTURE_2D, b.wide.texture)
-                for (const g of told) {
-                    if (this.probes.length === 32) break
-                    gl.viewport(this.probes.length, 0, 1, 1)
-                    gl.enable(gl.SCISSOR_TEST)
-                    gl.scissor(this.probes.length, 0, 1, 1)
-                    gl.uniform4f(at.area, g.rect[0] / this.width, g.rect[1] / this.height, g.rect[2] / this.width, g.rect[3] / this.height)
-                    gl.drawArrays(gl.TRIANGLES, 0, 3)
-                    this.probes.push([g.slot, g.rect[2] * g.rect[3]])
-                }
-                gl.disable(gl.SCISSOR_TEST)
-            }
-        }
-        return true
-    }
-
-    /** Lays glass over what is drawn so far, after blurring what is behind `fresh`, or with the last blur. */
-    lay(list, fresh) {
-        const gl = this.gl, { scene } = this.targets
-        if (fresh) this.blurred = this.look(fresh)
-        const { blurred } = this
-        gl.bindFramebuffer(gl.FRAMEBUFFER, scene.frame)
-        gl.viewport(0, 0, scene.w, scene.h)
-        gl.enable(gl.BLEND)
-        if (!blurred) return
-        const at = this.use('glass'), b = this.behind
-        ;[b.sharp, b.soft0, b.soft1, b.light, b.wide].forEach((t, i) => { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, t.texture) })
-        gl.bindVertexArray(this.empty)
-        gl.uniform1f(at.widest, this.widest)
-        const groups = new Set()
-        for (const g of list) {
-            let pieces = [g], [x, y, w, h] = g.rect, pad = g.pad, alpha = g.alpha, gap = 0
-            if (g.group) {
-                // The first piece draws the whole group, over the box around it.
-                if (groups.has(g.group)) continue
-                groups.add(g.group)
-                pieces = list.filter((o) => o.group === g.group).slice(0, PIECES)
-                let r = x + w, d = y + h
-                for (const o of pieces) {
-                    x = Math.min(x, o.rect[0]); y = Math.min(y, o.rect[1])
-                    r = Math.max(r, o.rect[0] + o.rect[2]); d = Math.max(d, o.rect[1] + o.rect[3])
-                    pad = Math.max(pad, o.pad); alpha = Math.max(alpha, o.alpha); gap = Math.max(gap, o.gap)
-                }
-                w = r - x; h = d - y
-                pad = Math.max(pad, gap)
-            }
-            const data = new Float32Array(pieces.length * 24)
-            let squircles = 0
-            pieces.forEach((o, i) => { [o.rect, o.radii, o.border, o.fill, o.second, o.shadow].forEach((v, k) => data.set(v, i * 24 + k * 4)); if (o.flags & 1) squircles |= 1 << i })
-            gl.uniform4fv(at.pieces, data)
-            gl.uniform1ui(at.squircles, squircles >>> 0)
-            gl.uniform1i(at.count, pieces.length)
-            gl.uniform1ui(at.kind, g.kind)
-            gl.uniform1f(at.opacity, alpha)
-            gl.uniform1f(at.melt, gap * 2)
-            const clip = g.flags & 32 ? this.clipData.subarray((g.flags >>> 16) * 8, (g.flags >>> 16) * 8 + 8) : [...g.clip.map((v) => Math.min(v, 9e8)), 0, 0, 0, 0]
-            gl.uniform4f(at.clip, clip[0], clip[1], clip[2], clip[3])
-            gl.uniform4f(at.round, clip[4], clip[5], clip[6], clip[7])
-            gl.uniform4f(at.box, x - 1 - pad, y - 1 - pad, w + 2 + 2 * pad, h + 2 + 2 * pad)
-            gl.drawArrays(gl.TRIANGLES, 0, 6)
-        }
-    }
-
-    /** Asks the GPU how bright it was behind the glass, without waiting for it. */
-    ask() {
-        const gl = this.gl, notes = this.probes
-        if (!notes.length || this.answer) return
-        this.dots ??= gl.createBuffer()
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.dots)
-        gl.bufferData(gl.PIXEL_PACK_BUFFER, 128, gl.STREAM_READ)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.behind.dots.frame)
-        gl.readPixels(0, 0, 32, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
-        const fence = this.answer = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
-        gl.flush()
-        const check = () => {
-            if (this.answer !== fence || gl.isContextLost()) return
-            const s = gl.clientWaitSync(fence, 0, 0)
-            if (s === gl.TIMEOUT_EXPIRED) { setTimeout(check, 4); return }
-            gl.deleteSync(fence)
-            this.answer = null
-            if (s === gl.WAIT_FAILED) return
-            const got = new Uint8Array(128)
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.dots)
-            gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, got)
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
-            this.settle(notes, got)
-        }
-        setTimeout(check, 4)
-    }
-    /** Between light and dark is a gap, so glass doesn't flicker, and the system's own mode wins when in doubt. */
-    settle(notes, got) {
-        const sum = new Map()
-        notes.forEach(([slot, area], i) => { const s = sum.get(slot) ?? [0, 0]; sum.set(slot, [s[0] + got[i * 4] / 255 * area, s[1] + area]) })
-        const [to_dark, to_light] = this.night ? [0.60, 0.72] : [0.36, 0.48]
-        for (const [slot, [light, area]] of sum) {
-            const l = light / area, was = this.glasses[slot], dark = (was ? (was & 3) === 2 : this.night) ? l < to_light : l < to_dark
-            // As in metal_mac.m: 1 for light or 2 for dark, and 4 times how bright it is.
-            const bright = Math.min(Math.max(l, 0), 1) * 63, level = was && Math.abs(bright - (was >> 2)) < 0.8 ? was >> 2 : Math.round(bright)
-            this.glasses[slot] = level << 2 | (dark ? 2 : 1)
-        }
-        this.tell()
-    }
 }

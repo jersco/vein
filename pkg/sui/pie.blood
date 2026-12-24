@@ -1,0 +1,186 @@
+/// Parts of a whole: a pie, or a donut with the part being read in its middle. A legend beside it, or under it where
+/// there is no room, says each part's name, number and share.
+namespace sui
+
+/// One part of a whole.
+pub struct Part {
+    pub words: str
+    /// What it holds. Nothing below 0 is a part of a whole.
+    pub value: f32
+    /// Parts of one ink are told apart by their shade.
+    pub ink: Ink = .Primary
+}
+
+pub struct Pie {
+    /// What it is, for a screen reader.
+    pub words: str = ""
+    pub parts: Vec<sui.Part> = []
+    /// How wide the hole is, as a share of the whole: 0 is a pie.
+    pub hole: f32 = 0.64
+    /// How wide and high the round is. It is no wider than there is room for.
+    pub size: f32 = 200.0
+    /// Written in the hole, such as "73 GB", in place of the parts' sum. A part being read is written over it.
+    pub middle: str = ""
+    /// A part to read as if a finger were on it.
+    pub mark: Option<u64> = .None
+}
+
+/// A donut of parts, or a pie with a `hole` of 0.
+///
+/// ```blood
+/// sui.pie(mut v, e, "macros", sui.Pie { parts: [sui.Part { words: "Protein", value: 140.0 }, sui.Part { words: "Fat", value: 70.0 }] })
+/// ```
+pub fn pie<Msg>(mut v: ui.View<Msg>, e: Env, key: str, p: sui.Pie) {
+    let n = p.parts.len()
+    let total = 0.0f32
+    for s in p.parts { total += std.num.max<f32>(s.value, 0.0) }
+    let font = e.type_at(12.0, ui.FACE_REGULAR, .Left)
+    let inks: Vec<ui.Color> = [e.fill_ink(s.ink) for s in p.parts]
+    let one = for c in inks { if !c.eq(inks[0]) { break false } } else { true }
+    let ground = e.card(v)
+    let colors: Vec<ui.Color> = [if one { series_shade(ground, inks[i], i) } else { inks[i] } for i in 0..n]
+    let values: Vec<f32> = [s.value for s in p.parts]
+    let whole = shares_of(values)
+    let shares: Vec<str> = [if total > 0.0 { e.percent(whole[i].to_f64() / 100.0) } else { "–" } for i in 0..n]
+    let amounts: Vec<str> = [e.amount(s.value.to_f64(), if std.f32.abs(s.value - std.f32.round(s.value)) < 0.05 { 0u64 } else { 1u64 }, "") for s in p.parts]
+    let (box, side) = in_card(v, e)
+    v.col(key, box) { mut v =>
+        let all = ui.nonneg_f32(v.room(ui.Size { w: v.width() - 32.0, h: 0.0 }).w - side * 2.0)
+        let across_round = std.num.min<f32>(p.size, all)
+        // Beside the round where the longest line of it has room.
+        let widest = 0.0f32
+        for i in 0..n { widest = std.num.max<f32>(widest, v.measure_text("${p.parts[i].words}${amounts[i]}${shares[i]}", font)) }
+        let beside = all - across_round - 24.0 >= std.num.max<f32>(widest + 56.0, 160.0)
+        let at: Option<u64> = part_at(mut v, p, total, across_round)
+        let shown: Option<u64> = if at is .Some(_) { at } else { p.mark }
+        let box = if beside { ui.Box { gap: 24.0, align: .Center } } else { ui.Box { gap: 12.0, align: .Center } }
+        if beside {
+            v.row("body", box) { mut v =>
+                round(mut v, e, p, total, colors, amounts, shares, shown, across_round)
+                keys(mut v, e, p, colors, amounts, shares, shown, all - across_round - 24.0)
+            }
+        } else {
+            v.col("body", box) { mut v =>
+                round(mut v, e, p, total, colors, amounts, shares, shown, across_round)
+                keys(mut v, e, p, colors, amounts, shares, shown, all)
+            }
+        }
+    }
+}
+
+/// The part under a finger sliding over the round.
+priv fn part_at<Msg>(mut v: ui.View<Msg>, p: sui.Pie, total: f32, size: f32) -> Option<u64> {
+    let held = v.kept("on", 1)
+    let now = held[0] - 1.0
+    if v.pan(.Sideways) is .Some(ev) {
+        if ev.kind is .End | .Cancel || !(total > 0.0) { now = -1.0 } else {
+            // The round stands at the top left, or in the middle where the legend is under it.
+            let x = ev.x - ev.rect.x - (if ev.rect.w > size * 1.8 { size * 0.5 } else { ev.rect.w * 0.5 })
+            let y = ev.y - ev.rect.y - size * 0.5
+            // A part of a turn, clockwise from the top.
+            let turn = std.f32.atan2(x, 0.0 - y) / ui.motion.TAU
+            let part = if turn < 0.0 { turn + 1.0 } else { turn }
+            let upto = 0.0f32
+            for i in 0..p.parts.len() {
+                upto += std.num.max<f32>(p.parts[i].value, 0.0) / total
+                if part <= upto + 0.0001 { if i.to_f32() != now { v.feel(.Tick) }; now = i.to_f32(); break }
+            }
+        }
+    }
+    held[0] = now + 1.0
+    v.keep("on", move held)
+    if now < 0.0 || now.to_u64() >= p.parts.len() { .None } else { .Some(now.to_u64()) }
+}
+
+priv fn round<Msg>(mut v: ui.View<Msg>, e: Env, p: sui.Pie, total: f32, colors: [ui.Color], amounts: [str], shares: [str], shown: Option<u64>, size: f32) {
+    let ground = e.card(v)
+    let groove = e.of(e.theme.colors.groove)
+    v.stack("round", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        // Each share goes to its new size.
+        let parts: Vec<f32> = []
+        for i in 0..p.parts.len() {
+            let to = if total > 0.0 { std.num.max<f32>(p.parts[i].value, 0.0) / total } else { 0.0 }
+            parts.push(glide(mut v, "part.${i}", to, to, e.theme.motion.reflow))
+        }
+        v.canvas_static("slices", ui.Size { w: size, h: size }) { mut g =>
+            let out = size * 0.5
+            let wide = std.num.max<f32>(out * (1.0 - std.num.max<f32>(std.num.min<f32>(p.hole, 0.92), 0.0)), 2.0)
+            let radius = out - wide * 0.5
+            let middle = ui.canvas.Pt.new(out, out)
+            let top = 0.0 - ui.motion.TAU * 0.25
+            if !(total > 0.0) { g.arc(middle, radius, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: wide, ink: groove }) }
+            let upto = 0.0f32
+            let ends: Vec<f32> = []
+            for i in 0..parts.len() {
+                if parts[i] <= 0.0005 { continue }
+                let ink = if shown is .Some(j) && j != i { ui.Color.mix_srgb(ground, colors[i], 0.35) } else { colors[i] }
+                g.arc(middle, radius, top + upto * ui.motion.TAU, top + std.num.min<f32>(upto + parts[i], 1.0) * ui.motion.TAU, ui.canvas.StrokeStyle { width: wide, ink })
+                upto += parts[i]
+                ends.push(upto)
+            }
+            // A line of the ground between one slice and the next.
+            if ends.len() > 1 {
+                for part in ends {
+                    let a = top + part * ui.motion.TAU
+                    let (c, s) = (std.f32.cos(a), std.f32.sin(a))
+                    g.line(ui.canvas.Pt.new(out + c * (out - wide - 1.0), out + s * (out - wide - 1.0)), ui.canvas.Pt.new(out + c * (out + 1.0), out + s * (out + 1.0)), ui.canvas.StrokeStyle { width: 2.0, ink: ground })
+                }
+            }
+        }
+        v.decorative()
+        if p.hole >= 0.4 {
+            let (number_of, unit) = in_two(p.middle)
+            let words = if shown is .Some(i) { p.parts[i].words.clone() } else if p.middle != "" { unit } else { "Total" }
+            let amount = if shown is .Some(i) { amounts[i].clone() } else if p.middle != "" { number_of } else { e.amount(total.to_f64(), 0, "") }
+            let big = e.type_at(24.0, ui.FACE_BOLD, .Center).tabular()
+            let small = e.type_at(12.0, ui.FACE_REGULAR, .Center)
+            let inner = std.num.max<f32>(size * p.hole - 8.0, 1.0)
+            // A number too long for the hole is written short, and smaller if it must be.
+            let long = v.measure_text(amount, big) > inner
+            let short = if long { number(e, if shown is .Some(k) { p.parts[k].value } else { total }, 1.0) } else { amount.clone() }
+            let st = v.style(ui.Style { font: if long && v.measure_text(short, big) > inner { e.type_at(15.0, ui.FACE_BOLD, .Center).tabular() } else { big }, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+            let quiet = v.style(ui.Style { font: small, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+            v.col("read", ui.Box { w: .Fixed(inner), h: .Fixed(size), align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+                v.shift((size - inner) * 0.5, 0.0)
+                v.text_box("n", short, .Fill, .Hug, st)
+                v.transition(.Number)
+                v.text_box("w", words, .Fill, .Hug, quiet)
+            }
+            v.decorative()
+        }
+        // A screen reader hears what is in the middle, then the whole at once.
+        if p.middle != "" { v.stack("says", ui.Box.fixed(size, size)) { mut v => aloud(mut v, "middle", p.middle) } }
+        let told = p.words.clone()
+        for i in 0..p.parts.len() { told = "${told}${if i > 0 { ", " } else if told != "" { ": " } else { "" }}${p.parts[i].words} ${shares[i]}" }
+        aloud(mut v, "told", told)
+    }
+}
+
+/// The name of each part, its number and its share.
+priv fn keys<Msg>(mut v: ui.View<Msg>, e: Env, p: sui.Pie, colors: [ui.Color], amounts: [str], shares: [str], shown: Option<u64>, width: f32) {
+    let font = e.type_at(12.0, ui.FACE_REGULAR, .Left)
+    let bold = e.type_at(12.0, ui.FACE_BOLD, .Left)
+    let (figured, figured_bold) = (font.tabular(), bold.tabular())
+    let (amount_w, share_w) = (0.0f32, 0.0f32)
+    for i in 0..amounts.len() {
+        amount_w = std.num.max<f32>(amount_w, std.f32.ceil(v.measure_text(amounts[i], figured_bold)) + 1.0)
+        share_w = std.num.max<f32>(share_w, std.f32.ceil(v.measure_text(shares[i], figured)) + 1.0)
+    }
+    v.col("keys", ui.Box { gap: 8.0, w: .Fixed(std.num.max<f32>(std.num.min<f32>(width, 320.0), 1.0)) }) { mut v =>
+        for i in 0..p.parts.len() {
+            let name_st = v.style(ui.Style { font: if shown == .Some(i) { bold } else { font }, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+            let strong = v.style(ui.Style { font: figured_bold, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+            let quiet = v.style(ui.Style { font: figured, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+            v.stack_ix(i, ui.Box {}) { mut v =>
+                v.row("seen", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    shape(mut v, "dot", .Fixed(10.0), .Fixed(10.0), colors[i], .Circle, 0.0)
+                    v.col("name", ui.Box { w: .Fill }) { mut v => v.text_box("t", p.parts[i].words, .Fill, .Hug, name_st) }
+                    v.col("amount", ui.Box { w: .Fixed(amount_w) }) { mut v => v.text_box("t", amounts[i], .Fill, .Hug, strong) }
+                    v.col("share", ui.Box { w: .Fixed(share_w) }) { mut v => v.text_box("t", shares[i], .Fill, .Hug, quiet) }
+                }
+                v.decorative()
+                aloud(mut v, "told", "${p.parts[i].words}: ${amounts[i]}, ${shares[i]}")
+            }
+        }
+    }
+}

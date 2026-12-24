@@ -208,8 +208,7 @@ void Renderer::clearText() { found.clear(); wrapped.clear(); masks.clear(); colo
 void Renderer::setup() {
     // Whatever was there went with the old context.
     programs.clear(); found.clear(); wrapped.clear(); pictures.clear();
-    scene = sharp = soft0 = soft1 = light = wide = spare = dotsTarget = {};
-    behind = false; answer = nullptr; asked.clear(); clipRows = 0; dots = copier = 0;
+    clipRows = 0; copier = 0;
     // All of them first: a phone's driver compiles several at once.
     std::vector<GLuint> started;
     for (const auto &s : SHADERS) started.push_back(start(s.vertex, s.fragment));
@@ -226,7 +225,7 @@ void Renderer::setup() {
             p.at[name] = place;
         }
         glUseProgram(p.id);
-        for (auto [unit, at] : { std::pair{ "clips", 0 }, { "picture", 1 }, { "masks", 1 }, { "colors", 2 }, { "from", 1 }, { "sharp", 1 }, { "soft0", 2 }, { "soft1", 3 }, { "light", 4 }, { "wide", 5 } })
+        for (auto [unit, at] : { std::pair{ "clips", 0 }, { "picture", 1 }, { "masks", 1 }, { "colors", 2 } })
             if (GLint u = p.of(unit); u >= 0) glUniform1i(u, at);
         programs[s.name] = std::move(p);
     }
@@ -271,7 +270,7 @@ const Program &Renderer::use(const char *name) {
     glUseProgram(p.id);
     if (GLint u = p.of("view"); u >= 0) glUniform2f(u, width, height);
     if (GLint u = p.of("scale"); u >= 0) glUniform1f(u, scale);
-    if (GLint u = p.of("flip"); u >= 0) glUniform1f(u, flip);
+    if (GLint u = p.of("flip"); u >= 0) glUniform1f(u, (float)h);
     return p;
 }
 
@@ -315,11 +314,6 @@ void Renderer::take(uint32_t slot, GLuint external, const float matrix[16], int 
 
 void Renderer::present(const Frame &a) {
     if (!w || !h || programs.empty()) return;
-    if (scene.w && (scene.w != w || scene.h != h)) {
-        for (Target *t : { &scene, &sharp, &soft0, &soft1, &light, &wide, &spare, &dotsTarget }) drop(*t);
-        behind = false;
-        if (answer) { glDeleteSync(answer); answer = nullptr; }
-    }
     const auto clipLimit = (uint32_t)a.clipCount;
     auto layered = [](uint32_t v) { return (v & 4 ? LAYER : 0) | (v >> 8 & 255); };
     auto byFlags = [&](const uint8_t *p, int stride, int flags) { return [=](uint32_t i) { const uint32_t v = u32(p, (size_t)i * stride + flags); return v & 32 && v >> 16 >= clipLimit ? NONE : layered(v); }; };
@@ -345,12 +339,8 @@ void Renderer::present(const Frame &a) {
     glyph.load(glyphData.data(), (uint32_t)glyphKeys.size(), [&](uint32_t i) { return glyphKeys[i]; });
     loadClips();
 
-    // Only glass looks at what is drawn: without it a frame goes straight to the screen, with no texture and no copy.
     findSpecial();
-    const bool direct = frosted.empty();
-    if (!direct && !scene.frame) scene = target(w, h, GL_RGBA8);
-    flip = direct ? (float)h : 0;
-    glBindFramebuffer(GL_FRAMEBUFFER, direct ? 0 : scene.frame);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, w, h);
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
@@ -361,27 +351,14 @@ void Renderer::present(const Frame &a) {
     for (const Batch *b : { &quad, &triangle, &stroke, &image, &glyph }) for (auto &[k, r] : b->ranges) if (r.second) bands.push_back(k);
     std::sort(bands.begin(), bands.end());
     bands.erase(std::unique(bands.begin(), bands.end()), bands.end());
-    probes.clear();
-    for (auto &[k, list] : frosted) if (k < hidesKey) std::erase_if(list, [&](const Glass &one) { return hidesY <= 0 || one.rect[1] - one.pad > hidesY + 8; });
-    std::erase_if(frosted, [](const auto &one) { return one.second.empty(); });
-    const auto looks = plan();
     for (uint32_t k : bands) {
         const bool under = k < hidesKey;
         if (under && hidesY <= 0) continue;
-        if (auto g = frosted.find(k); g != frosted.end()) { auto fresh = looks.find(k); lay(g->second, fresh == looks.end() ? nullptr : &fresh->second); }
-        // Glass looks 52 points around itself.
-        if (under) { const int rows = std::min((int)ceilf((hidesY + 60) * (float)h / height), h); glEnable(GL_SCISSOR_TEST); glScissor(0, direct ? h - rows : 0, w, rows); }
+        if (under) { const int rows = std::min((int)ceilf((hidesY + 1) * (float)h / height), h); glEnable(GL_SCISSOR_TEST); glScissor(0, h - rows, w, rows); }
         band(k);
         if (under) glDisable(GL_SCISSOR_TEST);
     }
     glDisable(GL_BLEND);
-    if (!direct) {
-        glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, w, h);
-        use("show");
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, scene.texture);
-        glBindVertexArray(empty); glDrawArrays(GL_TRIANGLES, 0, 3);
-    }
-    ask();
 }
 
 void Renderer::loadClips() {
@@ -399,13 +376,11 @@ void Renderer::loadClips() {
     for (int y = 0; y < rows && clipCount; y++) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, std::min(256, (int)clipCount - y * 256) * 2, 1, GL_RGBA, GL_FLOAT, clipData.data() + y * 2048);
 }
 
-/// Finds the quads that are not simply painted: holes for Android's own views, and glass, by key. And an opaque page or sheet
-/// over the screen's whole width: from `hidesY` down nothing with a key below `hidesKey` shows.
+/// Finds the quads that are not simply painted: holes for Android's own views. And an opaque page or sheet over the screen's
+/// whole width: from `hidesY` down nothing with a key below `hidesKey` shows.
 void Renderer::findSpecial() {
-    frosted.clear();
     holes.clear();
     hidesKey = 0;
-    int n = 0;
     for (auto &[key, r] : quad.ranges) for (uint32_t i = r.first; i < r.first + r.second; i++) {
         const uint8_t *q = quad.data + (size_t)i * 80;
         const uint32_t all = u32(q, 32), kind = all & 255, flags = u32(q, 36);
@@ -418,16 +393,6 @@ void Renderer::findSpecial() {
             const bool whole = (clip[2] == 0 && clip[3] == 0) || (clip[0] <= 0 && clip[0] + clip[2] >= width && clip[1] <= y && clip[1] + clip[3] >= height);
             if (whole && foot >= height && y < height * 0.9f && (!hidesKey || y < hidesY || (y == hidesY && key > hidesKey))) { hidesKey = key; hidesY = y; }
         }
-        const float alpha = half(q, 54);
-        if (!(flags & 16) || (kind == 0 && half(q, 62) >= 0.996f) || !(alpha > 0.004f) || !(f32(q, 8) >= 1) || !(f32(q, 12) >= 1) || n++ >= 32) continue;
-        Glass g{};
-        memcpy(g.rect, q, 16);
-        memcpy(g.clip, q + 16, 16);
-        halves(q, 40, g.radii); halves(q, 48, g.border); halves(q, 56, g.fill); halves(q, 64, g.second); halves(q, 72, g.shadow);
-        g.kind = kind; g.flags = flags; g.alpha = std::min(alpha, 1.f);
-        g.pad = kind == 6 ? g.shadow[0] * 2.8f + 2 : 0;
-        g.slot = all >> 8 & 63; g.gap = all >> 14 & 63; g.group = all >> 20;
-        frosted[key].push_back(g);
     }
 }
 
@@ -649,233 +614,4 @@ void Renderer::run(const uint8_t *p, const Frame &a) {
         if (ends - begins > 0 && ends - begins < rw0) gx = x + (rw0 - (ends - begins)) / 2 - begins;
     }
     lay(shown, gx, trim && cap > 0 ? y + (rh0 + cap * size) / 2 : y + (rh0 + (up - down) * size) / 2, tw);
-}
-
-// MARK: Glass
-
-/// Parts of the screen around some glass, in points. Those that overlap become one.
-std::vector<Renderer::Area> Renderer::areas(const std::vector<Glass> &list) {
-    constexpr float reach = 52;
-    std::vector<Area> out;
-    for (const auto &g : list) {
-        Area a{ std::max(g.rect[0] - reach, 0.f), std::max(g.rect[1] - reach, 0.f), std::min(g.rect[0] + g.rect[2] + reach, width), std::min(g.rect[1] + g.rect[3] + reach, height) };
-        if (!(a.r > a.l) || !(a.b > a.t)) continue;
-        for (size_t k = 0; k < out.size();) {
-            const Area b = out[k];
-            if ((b.l >= a.r || a.l >= b.r || b.t >= a.b || a.t >= b.b) && !(k == 0 && out.size() == 6)) { k++; continue; }
-            a = { std::min(a.l, b.l), std::min(a.t, b.t), std::max(a.r, b.r), std::max(a.b, b.b) };
-            out.erase(out.begin() + (long)k);
-            k = 0;
-        }
-        out.push_back(a);
-    }
-    return out;
-}
-std::array<int, 4> Renderer::pixels(const Area &a, const Target &t) {
-    const float kx = t.w / width, ky = t.h / height;
-    const int x = std::clamp((int)floorf(a.l * kx), 0, t.w - 1), y = std::clamp((int)floorf(a.t * ky), 0, t.h - 1);
-    return { x, y, std::max(std::min((int)ceilf(a.r * kx), t.w), x + 1) - x, std::max(std::min((int)ceilf(a.b * ky), t.h), y + 1) - y };
-}
-
-/// Copies what is drawn around some glass and blurs it, a little and a lot.
-bool Renderer::look(const std::vector<Glass> &list) {
-    const int w2 = std::max((int)width >> 1, 1), h2 = std::max((int)height >> 1, 1);
-    if (!behind) {
-        behind = true;
-        sharp = target(w, h, GL_RGBA8);
-        soft0 = target(std::max(w >> 1, 2), std::max(h >> 1, 2), GL_RGBA16F);
-        soft1 = target(std::max(w >> 2, 1), std::max(h >> 2, 1), GL_RGBA16F);
-        light = target(w2, h2, GL_RGBA16F);
-        wide = target(w2, h2, GL_RGBA16F);
-        spare = target(w2, h2, GL_RGBA16F);
-        dotsTarget = target(32, 1, GL_RGBA8);
-    }
-    const auto all = areas(list);
-    const float sx = 1.f / wide.w, sy = 1.f / wide.h;
-    if (all.empty()) return false;
-    glDisable(GL_SCISSOR_TEST);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, scene.frame);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sharp.frame);
-    for (const auto &a : all) { const auto [x, y, aw, ah] = pixels(a, scene); glBlitFramebuffer(x, y, x + aw, y + ah, x, y, x + aw, y + ah, GL_COLOR_BUFFER_BIT, GL_NEAREST); }
-    glDisable(GL_BLEND);
-    glEnable(GL_SCISSOR_TEST);
-    glActiveTexture(GL_TEXTURE1);
-    glBindVertexArray(empty);
-    auto step = [&](const Program &p, const Target &from, const Target &to, float x, float y) {
-        glBindFramebuffer(GL_FRAMEBUFFER, to.frame);
-        glViewport(0, 0, to.w, to.h);
-        glBindTexture(GL_TEXTURE_2D, from.texture);
-        glUniform2f(p.of("size"), (float)to.w, (float)to.h);
-        glUniform2f(p.of("apart"), x, y);
-        for (const auto &a : all) { const auto [ax, ay, aw, ah] = pixels(a, to); glScissor(ax, ay, aw, ah); glDrawArrays(GL_TRIANGLES, 0, 3); }
-    };
-    const Program &shrink = use("shrink");
-    step(shrink, sharp, soft0, 0, 0);
-    step(shrink, soft0, soft1, 0, 0);
-    step(shrink, soft1, wide, 0.25f * sx, 0.25f * sy);
-    const Program &blur = use("blur");
-    step(blur, wide, spare, 1.5f * sx, 0);
-    step(blur, spare, light, 0, 1.5f * sy);
-    // Enough for the softest glass here.
-    float most_ = 14.5f;
-    for (const auto &g : list) if (g.kind == 6) most_ = std::max(most_, g.border[2]);
-    const float far = std::min(sqrtf(most_ * most_ / 4 - 6.4f) / 1.69f, 8.f);
-    widest = 2 * sqrtf(6.4f + far * far * 2.856f);
-    step(blur, light, spare, far * sx, 0);
-    step(blur, spare, wide, 0, far * sy);
-    if (!answer) {
-        const Program *p = nullptr;
-        for (const auto &g : list) {
-            if (!g.slot || probes.size() == 32) continue;
-            if (!p) { p = &use("probe"); glBindFramebuffer(GL_FRAMEBUFFER, dotsTarget.frame); glBindTexture(GL_TEXTURE_2D, wide.texture); }
-            const int n = (int)probes.size();
-            glViewport(n, 0, 1, 1);
-            glScissor(n, 0, 1, 1);
-            glUniform4f(p->of("area"), g.rect[0] / width, g.rect[1] / height, g.rect[2] / width, g.rect[3] / height);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            probes.push_back({ g.slot, g.rect[2] * g.rect[3] });
-        }
-    }
-    glDisable(GL_SCISSOR_TEST);
-    return true;
-}
-
-/// What to blur before which key. Glass that sees nothing new since the last blur is part of that one: blurring anew is most
-/// of what glass costs. As `plan_frame` in metal_mac.m.
-std::map<uint32_t, std::vector<Renderer::Glass>> Renderer::plan() {
-    std::map<uint32_t, std::vector<Glass>> looks;
-    auto last = looks.end();
-    for (const auto &[k, next] : frosted) {
-        if (last != looks.end() && !between(last->first, k, last->second, next)) last->second.insert(last->second.end(), next.begin(), next.end());
-        else last = looks.emplace(k, next).first;
-    }
-    return looks;
-}
-/// Whether anything drawn from the band `from` up to `to` changes what the glass `next` sees. What lies on the glass `seen`
-/// doesn't count: glass doesn't show the glass beside it.
-bool Renderer::between(uint32_t from, uint32_t to, const std::vector<Glass> &seen, const std::vector<Glass> &next) {
-    auto around = [](const Glass &g, float by) { return Area{ g.rect[0] - by, g.rect[1] - by, g.rect[0] + g.rect[2] + by, g.rect[1] + g.rect[3] + by }; };
-    auto meet = [](const Area &a, const Area &b) { return a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b; };
-    std::vector<Area> boxes, near;
-    for (const auto &g : seen) boxes.push_back(around(g, 2));
-    for (const auto &g : next) {
-        near.push_back(around(g, 52));
-        for (const auto &b : boxes) if (meet(b, around(g, 0))) return true;
-    }
-    auto touches = [&](Area it) {
-        if (!(it.r > it.l) || !(it.b > it.t) || std::none_of(near.begin(), near.end(), [&](const Area &n) { return meet(n, it); })) return false;
-        return std::none_of(boxes.begin(), boxes.end(), [&](const Area &g) { return it.l >= g.l && it.t >= g.t && it.r <= g.r && it.b <= g.b; });
-    };
-    auto any = [&](const Batch &b, auto look) {
-        for (auto i = b.ranges.lower_bound(from); i != b.ranges.end() && i->first < to; ++i)
-            for (uint32_t k = i->second.first; k < i->second.first + i->second.second; k++) if (touches(look(b.data + (size_t)k * b.stride))) return true;
-        return false;
-    };
-    const float px = 1 / std::max(scale, 0.01f);
-    auto box = [](const uint8_t *p, float by, float k) { return Area{ f32(p, 0) * k - by, f32(p, 4) * k - by, (f32(p, 0) + fabsf(f32(p, 8))) * k + by, (f32(p, 4) + fabsf(f32(p, 12))) * k + by }; };
-    // Three points.
-    auto bend = [](const uint8_t *p, float by) { return Area{ std::min({ f32(p, 0), f32(p, 8), f32(p, 16) }) - by, std::min({ f32(p, 4), f32(p, 12), f32(p, 20) }) - by, std::max({ f32(p, 0), f32(p, 8), f32(p, 16) }) + by, std::max({ f32(p, 4), f32(p, 12), f32(p, 20) }) + by }; };
-    return any(quad, [&](const uint8_t *q) {
-        const uint32_t kind = u32(q, 32) & 255, flags = u32(q, 36);
-        // Glass itself is among the pieces.
-        if (kind == 6) return Area{};
-        Area it = box(q, kind == 0 && half(q, 78) > 0.001f ? half(q, 72) * 1.2f + fabsf(half(q, 74)) : 0, 1);
-        float c[4];
-        memcpy(c, flags & 32 ? (const uint8_t *)(clipData.data() + (flags >> 16) * 8) : q + 16, 16);
-        if (c[2] != 0 || c[3] != 0) it = { std::max(it.l, c[0]), std::max(it.t, c[1]), std::min(it.r, c[0] + c[2]), std::min(it.b, c[1] + c[3]) };
-        return it;
-    }) || any(glyph, [&](const uint8_t *p) { return box(p, 0, px); }) || any(image, [&](const uint8_t *p) { return box(p, 0, 1); }) || any(triangle, [&](const uint8_t *p) { return bend(p, 0); })
-        || any(stroke, [&](const uint8_t *p) {
-            const float by = f32(p, 24) + 1, far = by + f32(p, 16);
-            return u32(p, 60) == 2 ? Area{ f32(p, 0) - far, f32(p, 4) - far, f32(p, 0) + far, f32(p, 4) + far } : bend(p, by);
-        });
-}
-
-/// Lays glass over what is drawn so far, after blurring what is behind `fresh`, or with the last blur.
-void Renderer::lay(const std::vector<Glass> &list, const std::vector<Glass> *fresh) {
-    if (fresh) blurred = look(*fresh);
-    glBindFramebuffer(GL_FRAMEBUFFER, scene.frame);
-    glViewport(0, 0, scene.w, scene.h);
-    glEnable(GL_BLEND);
-    if (!blurred) return;
-    const Program &p = use("glass");
-    int unit = 1;
-    for (const Target *t : { &sharp, &soft0, &soft1, &light, &wide }) { glActiveTexture(GL_TEXTURE0 + unit++); glBindTexture(GL_TEXTURE_2D, t->texture); }
-    glBindVertexArray(empty);
-    glUniform1f(p.of("widest"), widest);
-    std::vector<uint32_t> groups;
-    for (const auto &g : list) {
-        std::vector<const Glass *> pieces{ &g };
-        float x = g.rect[0], y = g.rect[1], gw = g.rect[2], gh = g.rect[3], pad = g.pad, alpha = g.alpha, gap = 0;
-        if (g.group) {
-            // The first piece draws the whole group, over the box around it.
-            if (std::find(groups.begin(), groups.end(), g.group) != groups.end()) continue;
-            groups.push_back(g.group);
-            pieces.clear();
-            float r = x + gw, d = y + gh;
-            for (const auto &o : list) {
-                if (o.group != g.group || pieces.size() == PIECES) continue;
-                pieces.push_back(&o);
-                x = std::min(x, o.rect[0]); y = std::min(y, o.rect[1]);
-                r = std::max(r, o.rect[0] + o.rect[2]); d = std::max(d, o.rect[1] + o.rect[3]);
-                pad = std::max(pad, o.pad); alpha = std::max(alpha, o.alpha); gap = std::max(gap, (float)o.gap);
-            }
-            gw = r - x; gh = d - y;
-            pad = std::max(pad, gap);
-        }
-        float data[PIECES * 24];
-        uint32_t squircles = 0;
-        for (size_t i = 0; i < pieces.size(); i++) { memcpy(data + i * 24, pieces[i]->rect, 96); if (pieces[i]->flags & 1) squircles |= 1u << i; }
-        glUniform4fv(p.of("pieces"), (GLsizei)pieces.size() * 6, data);
-        glUniform1ui(p.of("squircles"), squircles);
-        glUniform1i(p.of("count"), (GLint)pieces.size());
-        glUniform1ui(p.of("kind"), g.kind);
-        glUniform1f(p.of("opacity"), alpha);
-        glUniform1f(p.of("melt"), gap * 2);
-        float clip[8] = {};
-        if (g.flags & 32) memcpy(clip, clipData.data() + (g.flags >> 16) * 8, 32);
-        else for (int i = 0; i < 4; i++) clip[i] = std::min(g.clip[i], 9e8f);
-        glUniform4fv(p.of("clip"), 1, clip);
-        glUniform4fv(p.of("round"), 1, clip + 4);
-        glUniform4f(p.of("box"), x - 1 - pad, y - 1 - pad, gw + 2 + 2 * pad, gh + 2 + 2 * pad);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-    }
-}
-
-/// Asks the GPU how bright it was behind the glass, without waiting for it.
-void Renderer::ask() {
-    if (probes.empty() || answer) return;
-    if (!dots) { glGenBuffers(1, &dots); glBindBuffer(GL_PIXEL_PACK_BUFFER, dots); glBufferData(GL_PIXEL_PACK_BUFFER, 128, nullptr, GL_STREAM_READ); }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, dots);
-    glBindFramebuffer(GL_FRAMEBUFFER, dotsTarget.frame);
-    glReadPixels(0, 0, 32, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    answer = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    asked = probes;
-}
-/// Between light and dark is a gap, so glass doesn't flicker, and the system's own mode wins when in doubt.
-bool Renderer::settle() {
-    if (!answer || glClientWaitSync(answer, GL_SYNC_FLUSH_COMMANDS_BIT, 0) == GL_TIMEOUT_EXPIRED) return false;
-    glDeleteSync(answer);
-    answer = nullptr;
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, dots);
-    const auto *got = (const uint8_t *)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 128, GL_MAP_READ_BIT);
-    std::map<uint32_t, std::pair<float, float>> sum;
-    if (got) for (size_t i = 0; i < asked.size(); i++) { auto &s = sum[asked[i].slot]; s.first += got[i * 4] / 255.f * asked[i].area; s.second += asked[i].area; }
-    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    const float toDark = night ? 0.60f : 0.36f, toLight = night ? 0.72f : 0.48f;
-    bool news = false;
-    for (auto &[slot, s] : sum) {
-        const float l = s.first / s.second;
-        const uint8_t was = glasses[slot];
-        const bool dark = (was ? (was & 3) == 2 : night) ? l < toLight : l < toDark;
-        // As in metal_mac.m: 1 for light or 2 for dark, and 4 times how bright it is.
-        const float bright = std::clamp(l, 0.f, 1.f) * 63;
-        const int level = was && fabsf(bright - (float)(was >> 2)) < 0.8f ? was >> 2 : (int)lroundf(bright);
-        const auto now = (uint8_t)(level << 2 | (dark ? 2 : 1));
-        if (now != was) { glasses[slot] = now; news = true; }
-    }
-    return news;
 }

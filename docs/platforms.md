@@ -41,9 +41,26 @@ one ends and the other begins, and the app can go on to move it.
 `.apk` for Android 10 or later. Kotlin only passes on what the device can do: Blood draws every pixel, with OpenGL ES.
 
 Apps look the same as on an iPhone, with Android's manners: its Back button and gesture, its font, and Material Symbols
-for icons. So far it was only run in an emulator with Android 15. A bundle for Google Play (`.aab`) and the module
-`home` are missing. `health` needs Android 14, and the permissions named in
+for icons. So far it was only run in an emulator with Android 15. [Widgets](widgets.md#on-android) work on the Home
+Screen; Live Activities do not exist there. `health` needs Android 14, and the permissions named in
 `app.json`: [Health](device.md#health). `maps` is the web's map, from OpenStreetMap: [Maps](#maps).
+
+Every app must be signed, and Android installs an update only over one signed with the same key. Make a key once, keep it
+safe, and name it in `app.json`. Its password goes in the environment as `VEIN_KEYSTORE_PASSWORD`, not in a file.
+
+```sh
+keytool -genkeypair -keystore my.keystore -alias app -keyalg RSA -validity 10000
+```
+
+```json
+"android": { "keystore": "my.keystore", "alias": "app" }
+```
+
+### For Google Play
+
+`vein build android --bundle` makes `build/android/Notes.aab`, the file Google Play takes, signed with that key. Upload it
+in Google Play Console, which needs a developer account. Every upload needs a higher `"build"` in `app.json`. Without
+`"alias"` the key file's first key is used. The first bundle downloads Google's `bundletool` (33 MB) into `.toolchain/`.
 
 ## Maps
 
@@ -79,7 +96,7 @@ sheets, menus and alerts.
 starter is about 370 KB to load the first time, compressed, and the Gallery 740 KB. It needs a current Chrome, Edge, Safari or Firefox with
 WebGL 2.
 
-Blood is compiled to WebAssembly and draws with WebGL 2, glass included. Everything on the screen is also there for screen
+Blood is compiled to WebAssembly and draws with WebGL 2. Everything on the screen is also there for screen
 readers, and typing goes through a real text field, so other languages' keyboards work.
 
 - **Icons.** Apple's symbols may not be used outside its systems, and the web ships no icon set. Bring your own drawings,
@@ -88,7 +105,8 @@ readers, and typing goes through a real text field, so other languages' keyboard
   before the first frame.
 - **Other sites** answer `http` only if they allow it (CORS). Your own server can.
 - **Maps** come from OpenStreetMap: see [Maps](#maps).
-- **The browser's Back button** leaves the app, and screens have no address of their own.
+- **Back and addresses** are the browser's once the app says where it is, with [`sui.addresses`](components.md#addresses).
+  Without that, the Back button leaves the app.
 - **Search engines** see only the app's name. Use an ordinary site for pages that people should find.
 
 `"manifest"` in `app.json` is added to the web app's manifest, for example `{ "theme_color": "#dc2626" }`.
@@ -116,6 +134,8 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `people` | Yes. Android has no reminders | Picking a contact in Chrome on Android, and a calendar file to save. No reading |
 | `motion` | No | Tilt on phones, the other sensors in few browsers. No steps |
 | `scanner` | No | No |
+| `nfc` | No | Chrome on Android |
+| `ble` | Not tried | Chrome and Edge, where the person picks from the browser's list. No signal strength |
 | `livephoto` | Yes | Shows and plays one. No picking |
 | `player` | Yes | Yes, with the browser's media buttons |
 | `phone` | Yes. No mobile network | No local address, currency or phone's name |
@@ -126,18 +146,20 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `receive` | Not tried | No |
 | `attest` | Not tried | No |
 | `tracking` | Not tried | No |
-| `home`: widgets, Live Activities | No | No |
+| `home`: widgets, Live Activities | Widgets | No |
 
 What is missing answers with an `unavailable` error, never a crash, so one `Failed` case covers it.
 
 ## Wide windows
 
 `form` and `navigation` keep their cards in a column in the middle, at most `sui.Space { widest: 760.0 }` wide, and a
-sheet becomes a card in the middle. For more on a wide screen, look at the size yourself: `if v.width() > 900.0 { ... }`.
-There is no ready-made sidebar or split view yet.
+sheet becomes a card in the middle. For more on a wide screen there are `sui.split_view`, columns side by side that
+become screens that push where there is no room, and `sui.sidebar_view` for a [window with a
+sidebar](components.md#settings-windows). Or look at the size yourself: `if v.width() > 900.0 { ... }`.
 
 ## Not done
 
 - No native Windows or Linux app, only the installed web app. Blood can draw on both by itself, but not yet with the parts
-  added here: glass, gestures and the modules.
-- No menus of your own in the Mac's menu bar, and no app with several windows.
+  added here: gestures and the modules.
+- No app with several windows. The Mac's menu bar lists your [commands](components.md#command-palette-and-shortcuts),
+  but takes nothing else of yours.

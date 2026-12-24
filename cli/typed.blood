@@ -220,8 +220,9 @@ priv fn swift_views(d: Declared, l: Listing) -> str {
     out
 }
 
-/// Every type, event and call of the app's plugins, and what connects each plugin's class to its calls.
-pub fn made_swift(t: Typed) -> str {
+/// Every type, event and call of the app's plugins, and what connects each plugin's class to its calls. `plugins` are the
+/// names of those that have Swift: one without it has no class to connect.
+pub fn made_swift(t: Typed, plugins: Vec<str>) -> str {
     let out = "// Written by vein from what the plugins declare. Not yours to edit.\nimport Foundation\n"
     for x in t.types { out.push(swift_travels(x)) }
     let bind = ""
@@ -229,7 +230,7 @@ pub fn made_swift(t: Typed) -> str {
         for l in d.events { out.push(swift_events(d, l)) }
         for l in d.calls { out.push(swift_calls(d, l)) }
         for l in d.views { out.push(swift_views(d, l)) }
-        if d.calls.len() == 0 && d.views.len() == 0 { continue }
+        if !has(plugins, d.name) || d.calls.len() == 0 && d.views.len() == 0 { continue }
         bind.push("    if let p = plugin as? ${pascal(d.name)}Plugin {")
         if d.calls.len() > 0 { bind.push(" bind${pascal(d.name)}(p)") }
         if d.views.len() > 0 { bind.push("${if d.calls.len() > 0 { ";" } else { "" }} bind${pascal(d.name)}Views(p)") }
@@ -349,12 +350,12 @@ priv fn kotlin_travels(t: Travels, taken: bool, given: bool) -> str {
 priv fn kotlin_events(d: Declared, l: Listing) -> str {
     let name = host_name(l.path)
     let out = "\n${doc_lines(l.doc, "")}sealed class $name : PluginEvent {\n${kotlin_cases(name, l.cases)}\n"
-    out.push("    override val plugin: String get() = ${quoted(d.name)}\n")
-    out.push("    override val name: String get() = when (this) {\n")
+    out.push("    override val eventPlugin: String get() = ${quoted(d.name)}\n")
+    out.push("    override val eventName: String get() = when (this) {\n")
     for c in l.cases { out.push("        is ${c.name} -> ${quoted(c.wire)}\n") }
     out.push("    }\n")
     let failed = l.cases.any({ c => is_failed(c) })
-    out.push("    override val failure: Failure? get() = ${if failed { "(this as? Failed)?.value" } else { "null" }}\n")
+    out.push("    override val eventFailure: Failure? get() = ${if failed { "(this as? Failed)?.value" } else { "null" }}\n")
     out.push("    override fun write(w: Writes) {\n        when (this) {\n")
     for c in l.cases { out.push("            is ${c.name} -> { ${if is_failed(c) { "" } else { kotlin_writes(c, "w") }} }\n") }
     out.push("        }\n    }\n}\n")
@@ -418,13 +419,14 @@ pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>) -> str {
     let out = "// Written by vein from what the plugins declare. Not yours to edit.\npackage blood\n"
     let taken = t.taken()
     let given = t.given()
+    let with: Vec<str> = plugins.map { x => x.0.clone() }
     for x in t.types { out.push(kotlin_travels(x, has(taken, x.path), has(given, x.path))) }
     let bind = ""
     for d in t.plugins {
         for l in d.events { out.push(kotlin_events(d, l)) }
         for l in d.calls { out.push(kotlin_calls(d, l)) }
         for l in d.views { out.push(kotlin_views(d, l)) }
-        if d.calls.len() == 0 && d.views.len() == 0 { continue }
+        if !has(with, d.name) || d.calls.len() == 0 && d.views.len() == 0 { continue }
         bind.push("        is ${pascal(d.name)}Plugin -> {")
         if d.calls.len() > 0 { bind.push(" bind${pascal(d.name)}(p)") }
         if d.views.len() > 0 { bind.push("${if d.calls.len() > 0 { ";" } else { "" }} bind${pascal(d.name)}Views(p)") }
@@ -444,7 +446,7 @@ priv fn js_take(t: str) -> str {
     if is_list(t) { return "r.list(() => ${js_take(inner(t))})" }
     if is_optional(t) { return "(r.flag() ? ${js_take(inner(t))} : null)" }
     match t {
-        "int" => "r.int()", "num" => "r.num()", "flag" => "r.flag()", "text" => "r.text()", "bytes" => "r.data()", "error" => "new Failure(r.text(), r.text())"
+        "int" => "r.whole()", "num" => "r.num()", "flag" => "r.flag()", "text" => "r.text()", "bytes" => "r.data()", "error" => "new Failure(r.text(), r.text())"
         _ => "read${host_name(t)}(r)"
     }
 }

@@ -277,18 +277,10 @@ JAVA(jboolean, surface)(JNIEnv *e, jclass, jobject to) {
     return fresh;
 }
 JAVA(void, resize)(JNIEnv *, jclass, jint w, jint h, jfloat scale) { renderer.resize(w, h, scale); }
-JAVA(void, night)(JNIEnv *, jclass, jboolean on) { renderer.night = on; }
 JAVA(void, forgetText)(JNIEnv *, jclass) { letters.forget(); if (surface != EGL_NO_SURFACE) renderer.clearText(); }
 JAVA(jboolean, presented)(JNIEnv *, jclass) { return presented; }
 JAVA(jdouble, drawing)(JNIEnv *, jclass) { return drawing; }
 JAVA(jint, ground)(JNIEnv *, jclass) { return ground; }
-/// What is behind each piece of glass, when that changed.
-JAVA(jbyteArray, glass)(JNIEnv *e, jclass) {
-    if (surface == EGL_NO_SURFACE || !renderer.settle()) return nullptr;
-    auto a = e->NewByteArray(64);
-    e->SetByteArrayRegion(a, 0, 64, (const jbyte *)renderer.glasses);
-    return a;
-}
 /// A bitmap with straight alpha, or null to empty the slot.
 JAVA(jboolean, picture)(JNIEnv *e, jclass, jint slot, jobject bitmap) {
     if (surface == EGL_NO_SURFACE) return false;

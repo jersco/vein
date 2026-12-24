@@ -2,9 +2,9 @@
 namespace sui
 
 /// `Both` opens at half height, and pulls up to all of it. `Fit` is as high as what is in it.
-/// How far above a row the panel is that asks about it, and how high the tail between them is.
+/// How far above a row the panel is that asks about it, and how far it stands off a smaller control.
 priv const APART: f32 = 34.0
-priv const TAIL: f32 = 13.0
+priv const OFF: f32 = 17.0
 
 /// How dark `shown` of the way to open.
 fn Env.shade(e: Env, shown: f32) -> ui.Color { let c = e.of(e.theme.colors.dim); c.with_alpha(c.a * ui.clamp01(shown)) }
@@ -27,17 +27,17 @@ priv fn dim<Msg: std.Clone>(mut v: ui.View<Msg>, color: ui.Color, above: f32, mo
 
 /// One choice in an alert, dialog or menu. The rest shows in menus only: `symbol`; `divider`, a line above it;
 /// `header`, the small title of a part of the menu that starts with this choice; and `tick`, which makes it a
-/// `Toggle`, ticked when `.Some(true)`.
+/// `Toggle`, ticked when `.Some(true)`; and `keys`, its shortcut, "cmd+d". A menu that has one does that choice when
+/// the keys are pressed, open or not, for as long as it is declared. A `disabled` one is grey and does nothing.
 @derive(Eq)
-pub struct Action { pub words: str, pub role: Role = .Normal, pub symbol: str = "", pub divider: bool = false, pub header: str = "", pub tick: Option<bool> = .None }
+pub struct Action { pub words: str, pub role: Role = .Normal, pub symbol: str = "", pub divider: bool = false, pub header: str = "", pub tick: Option<bool> = .None, pub keys: str = "", pub disabled: bool = false }
 
 priv fn action_ink(role: Role) -> Ink { if role is .Destructive { .Red } else { .Primary } }
 
-/// `p` is how much of the panel there is. `tail` is where it has a point, as in `ui.GlassRim`.
-priv fn panel_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32, tail: f32) -> ui.StyleId { round_style(mut v, e, pad, p, tail, e.theme.shape.panel) }
-priv fn round_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32, tail: f32, r: f32) -> ui.StyleId {
-    let pane = e.pane(.Panel, r, 0.0)
-    if pane.glass_rim is .Some(rim) { pane.glass_rim = .Some(ui.GlassRim { tail, ..rim }) }
+/// `p` is how much of the panel there is.
+priv fn panel_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32) -> ui.StyleId { round_style(mut v, e, pad, p, e.theme.shape.panel) }
+priv fn round_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32, r: f32) -> ui.StyleId {
+    let pane = e.pane(.Panel, r)
     let base = ui.Style { overlay: true, blocks_input: true, pad, clip_children: true, opacity: ui.clamp01(p), transition: .Snap, ..pane }
     v.style(base)
 }
@@ -46,7 +46,7 @@ priv fn round_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32, ta
 priv fn painted_panel<Msg>(mut v: ui.View<Msg>, e: Env, p: f32, r: f32) {
     let n = e.theme.parts.panel
     if n == 0u32 { return }
-    v.painted(e.told(n, .Panel, e.pane(.Panel, r, 0.0), Doing { on: ui.clamp01(p) }))
+    v.painted(e.told(n, .Panel, e.pane(.Panel, r), Doing { on: ui.clamp01(p) }))
 }
 
 /// A full-screen layer for a panel. Once the panel is on its way out, touches go through it.
@@ -82,7 +82,7 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
         dimmed(mut v, e, at.shown)
         v.col("place", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom } }) { mut v =>
             v.row("middle", ui.Box { justify: .Center }) { mut v =>
-                let st = round_style(mut v, e, ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 }, 1.0, 0.0, e.theme.shape.sheet)
+                let st = round_style(mut v, e, ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 }, 1.0, e.theme.shape.sheet)
                 v.col("panel", ui.Box { w: .Fixed(e.theme.size.alert_w), gap: 20.0, style: st }) { mut v =>
                     settles(mut v, move at)
                     v.describe_dialog()
@@ -90,7 +90,7 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
                     v.col("words", ui.Box { gap: 16.0 }) { mut v =>
                         let heading = e.asking_font()
                         v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: heading, color: .Some(e.color(.Primary)) }))
-                        if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(if e.theme.glass.on { e.of(e.theme.colors.panel_words) } else { e.color(.Secondary) }) })) }
+                        if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(.Secondary)) })) }
                     }
                     if line is .Some(_) {
                         let value: str = line.clone() ?? ""
@@ -123,19 +123,18 @@ priv fn settles<Msg>(mut v: ui.View<Msg>, move at: ui.Stands) {
 
 priv fn between(x: f32, low: f32, high: f32) -> f32 { std.num.max<f32>(low, std.num.min<f32>(x, high)) }
 
-/// Where a panel `w` by `h` goes that points at `from`: its left and top edge, and its tail. It is centred above the
+/// Where a panel `w` by `h` goes that belongs to `from`: its left and top edge. It is centred above the
 /// control when there is room, or below with `under`.
-priv fn pointing(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size, under: bool) -> (f32, f32, f32) {
+priv fn pointing(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size, under: bool) -> (f32, f32) {
     let mid = from.x + from.w * 0.5
     let left = between(mid - w * 0.5, 12.0, screen.w - w - 12.0)
-    let at = between((mid - left) / w, 0.17, 0.83)
     // A row is much higher than the words in it.
     let row = from.h > 44.0
-    let over = from.y - h - (if row { APART } else { TAIL + 4.0 })
-    let below = from.y + from.h + (if row { 1.0 } else { TAIL + 4.0 })
+    let over = from.y - h - (if row { APART } else { OFF })
+    let below = from.y + from.h + (if row { 1.0 } else { OFF })
     let has_over = over >= e.look.safe.top - 6.0
     let has_under = below + h < screen.h - e.look.safe.bottom - 8.0
-    if has_under && (under || !has_over) { (left, below, 0.0 - at) } else if has_over { (left, over, at) } else { (left, between(over, e.look.safe.top + 4.0, screen.h), 0.0) }
+    if has_under && (under || !has_over) { (left, below) } else if has_over { (left, over) } else { (left, between(over, e.look.safe.top + 4.0, screen.h)) }
 }
 
 /// Where a held row's menu goes: centered on the row, below it where there is room and above it where there is not.

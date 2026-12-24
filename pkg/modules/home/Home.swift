@@ -4,77 +4,69 @@ import WidgetKit
 import ActivityKit
 #endif
 
-final class HomeModule: Module {
-    private static let places = ["lock", "compact_leading", "compact_trailing", "minimal", "leading", "trailing", "center", "bottom"]
-
+final class HomePlugin: Plugin, HomeCalls {
     override func setup() {
         NotificationCenter.default.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
         DispatchQueue.main.async { [self] in active() }
-
-        on("publish") { call in
-            let kind = call.args.text(), data = call.args.text()
-            guard BloodShared.data(kind) != data else { return }
-            BloodShared.set(kind, data, byWidget: false)
-            WidgetCenter.shared.reloadTimelines(ofKind: kind)
-        }
-        on("load") { [unowned self] call in tell(call.args.text()) { call.reply("data", $0) } }
-        on("picture") { call in
-            let name = call.args.text(), from = BloodFiles.url(call.args.text())
-            guard let to = BloodShared.picture(name) else { throw Failure(.unavailable, "Widgets cannot see the app's files without its App Group.") }
-            try Data(contentsOf: from).write(to: to, options: .atomic)
-            WidgetCenter.shared.reloadAllTimelines()
-        }
-        #if targetEnvironment(macCatalyst)
-        on("activity") { _ in throw Failure(.unavailable, "A Mac has no Live Activities.") }
-        on("start_tokens") { _ in throw Failure(.unavailable, "A Mac has no Live Activities.") }
-        on("end") { _ in }
-        #else
-        on("activity", waiting: { [unowned self] call in
-            let name = call.args.text()
-            var parts: [String: Data] = [:]
-            for place in HomeModule.places {
-                let tree = call.args.data()
-                if !tree.isEmpty { parts[place] = tree }
-            }
-            let pushed = call.args.flag()
-            let content = ActivityContent(state: BloodActivity.ContentState(parts: parts), staleDate: nil)
-            if let running = HomeModule.running(name) {
-                await running.update(content)
-                return call.reply("started") { $0.text(name) }
-            }
-            guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw Failure(.denied, "Live Activities are turned off for this app.") }
-            let made = try Activity.request(attributes: BloodActivity(name: name), content: content, pushType: pushed ? .token : nil)
-            call.reply("started") { $0.text(name) }
-            if pushed { tokens(made) }
-        })
-        on("start_tokens") { [unowned self] _ in
-            guard #available(iOS 17.2, *) else { throw Failure(.unavailable, "Starting an activity by push needs iOS 17.2.") }
-            Task { @MainActor in
-                for await data in Activity<BloodActivity>.pushToStartTokenUpdates { emit("token") { $0.text(""); $0.text(Self.hex(data)) } }
-            }
-            Task { @MainActor in
-                for await made in Activity<BloodActivity>.activityUpdates { tokens(made) }
-            }
-        }
-        on("end", waiting: { call in
-            let running = HomeModule.running(call.args.text()), seconds = call.args.num()
-            await running?.end(nil, dismissalPolicy: seconds < 0 ? .default : seconds == 0 ? .immediate : .after(.now + seconds))
-        })
-        #endif
     }
-    #if !targetEnvironment(macCatalyst)
+    @objc private func active() { for kind in BloodShared.takeNews() { emit(HomeEvent.data(kind: kind, data: BloodShared.data(kind))) } }
+
+    func publish(kind: String, data: String) async throws {
+        guard BloodShared.data(kind) != data else { return }
+        BloodShared.set(kind, data, byWidget: false)
+        WidgetCenter.shared.reloadTimelines(ofKind: kind)
+    }
+    func load(kind: String) async throws -> HomeEvent { .data(kind: kind, data: BloodShared.data(kind)) }
+    func sharePicture(name: String, path: String) async throws {
+        let from = BloodFiles.url(path)
+        guard let to = BloodShared.picture(name) else { throw Failure(.unavailable, "Widgets cannot see the app's files without its App Group.") }
+        try Data(contentsOf: from).write(to: to, options: .atomic)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    #if targetEnvironment(macCatalyst)
+    func show(name: String, lock: Data, compactLeading: Data, compactTrailing: Data, minimal: Data, leading: Data, trailing: Data, center: Data, bottom: Data, pushed: Bool) async throws -> HomeEvent {
+        throw Failure(.unavailable, "A Mac has no Live Activities.")
+    }
+    func startTokens() async throws { throw Failure(.unavailable, "A Mac has no Live Activities.") }
+    func end(name: String, seconds: Double) async throws {}
+    #else
+    func show(name: String, lock: Data, compactLeading: Data, compactTrailing: Data, minimal: Data, leading: Data, trailing: Data, center: Data, bottom: Data, pushed: Bool) async throws -> HomeEvent {
+        let places = ["lock": lock, "compact_leading": compactLeading, "compact_trailing": compactTrailing, "minimal": minimal,
+                      "leading": leading, "trailing": trailing, "center": center, "bottom": bottom]
+        let content = ActivityContent(state: BloodActivity.ContentState(parts: places.filter { !$0.value.isEmpty }), staleDate: nil)
+        if let running = HomePlugin.running(name) {
+            await running.update(content)
+            return .started(name)
+        }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw Failure(.denied, "Live Activities are turned off for this app.") }
+        let made = try Activity.request(attributes: BloodActivity(name: name), content: content, pushType: pushed ? .token : nil)
+        if pushed { tokens(made) }
+        return .started(name)
+    }
+    func startTokens() async throws {
+        guard #available(iOS 17.2, *) else { throw Failure(.unavailable, "Starting an activity by push needs iOS 17.2.") }
+        Task { @MainActor in
+            for await data in Activity<BloodActivity>.pushToStartTokenUpdates { emit(HomeEvent.activityToken(name: "", token: Self.hex(data))) }
+        }
+        Task { @MainActor in
+            for await made in Activity<BloodActivity>.activityUpdates { tokens(made) }
+        }
+    }
+    func end(name: String, seconds: Double) async throws {
+        await HomePlugin.running(name)?.end(nil, dismissalPolicy: seconds < 0 ? .default : seconds == 0 ? .immediate : .after(.now + seconds))
+    }
+
     private var told: Set<String> = []
     private static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
     private func tokens(_ activity: Activity<BloodActivity>) {
         guard told.insert(activity.id).inserted else { return }
         Task { @MainActor in
-            for await data in activity.pushTokenUpdates { emit("token") { $0.text(activity.attributes.name); $0.text(Self.hex(data)) } }
+            for await data in activity.pushTokenUpdates { emit(HomeEvent.activityToken(name: activity.attributes.name, token: Self.hex(data))) }
         }
     }
     private static func running(_ name: String) -> Activity<BloodActivity>? {
         Activity<BloodActivity>.activities.first { $0.attributes.name == name && ($0.activityState == .active || $0.activityState == .stale) }
     }
     #endif
-    private func tell(_ kind: String, _ send: ((inout PacketWriter) -> Void) -> Void) { send { $0.text(kind); $0.text(BloodShared.data(kind)) } }
-    @objc private func active() { for kind in BloodShared.takeNews() { tell(kind) { emit("data", $0) } } }
 }

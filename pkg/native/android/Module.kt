@@ -55,6 +55,9 @@ abstract class Plugin {
     internal fun make(kind: String): Pair<NativeView, (Reads) -> Unit>? = viewMakers[kind]?.invoke() ?: view(kind)?.let { view -> view to { r: Reads -> view.update(r) } }
     /** Makes the moving picture that `View.picture` shows for `live:module`. */
     open fun live(): LivePicture? = null
+    /** A still picture for the source `plugin:module:key`, at least this many pixels, as the bytes of a JPEG or a PNG.
+     * Null shows nothing. Runs away from the main thread. */
+    open fun picture(key: String, width: Int, height: Int): ByteArray? = null
     /** The app came to the front, or left it. */
     open fun active(on: Boolean) {}
     /** Android started the app again for something the module made, such as a notification. */
@@ -68,7 +71,7 @@ abstract class Plugin {
     /** Runs something slow beside the app. What it throws is the answer. */
     fun work(call: Call, body: () -> Unit) { native.workers.execute { try { body() } catch (e: Throwable) { call.fail(e) } } }
     /** Tells the app about something it did not ask for. */
-    fun emit(event: PluginEvent) = event.failure.let { native.deliver(0, event.plugin, event.name, it) { event.write(this) } }
+    fun emit(event: PluginEvent) = event.eventFailure.let { native.deliver(0, event.eventPlugin, event.eventName, it) { event.write(this) } }
     fun emit(event: String, fill: Writes.() -> Unit = {}) = native.deliver(0, name, event, null, fill)
     /** The same for what may come while the app is not on screen. `event` gets the job's number. */
     fun wake(within: Long = 25_000, done: (Boolean) -> Unit = {}, event: (Int) -> PluginEvent) = native.wake(within, done, event)
@@ -101,9 +104,10 @@ abstract class Plugin {
 
 /** One thing a plugin can tell the app. `vein` writes the types from the plugin's `enum Event`. */
 interface PluginEvent {
-    val plugin: String
-    val name: String
-    val failure: Failure?
+    // Named so that no field of an event can clash with them.
+    val eventPlugin: String
+    val eventName: String
+    val eventFailure: Failure?
     fun write(w: Writes)
 }
 
@@ -149,9 +153,10 @@ class Call internal constructor(private val native: Native, val id: Long, privat
         set(f) { field = f; if (f != null) native.running[id] = this else native.running -= id }
     private var stopped = false
     private var cleanup: (() -> Unit)? = null
+    /** Ended by itself, after the answers already sent. What would have stopped it is let go, with all that holds. */
+    internal fun end() { if (Looper.myLooper() == Looper.getMainLooper()) over() else Handler(Looper.getMainLooper()).post { over() } }
+    private fun over() { cleanup = null; onStop = null }
     /** A call that goes on is open from the start, so that a stop which comes before the plugin has begun is not lost. */
-    /** After the answers already sent. */
-    internal fun end() { if (Looper.myLooper() == Looper.getMainLooper()) onStop = null else Handler(Looper.getMainLooper()).post { onStop = null } }
     internal fun stays() { onStop = { stopped = true; cleanup?.invoke(); cleanup = null } }
     internal fun whenStopped(run: () -> Unit) { if (stopped) run() else cleanup = run }
     /** Runs code that may wait. What it throws is the answer. */
@@ -160,8 +165,8 @@ class Call internal constructor(private val native: Native, val id: Long, privat
         it.exceptionOrNull()?.let { e -> onStop?.also { onStop = null }?.invoke(); fail(e) }
     })
     fun reply(event: PluginEvent) {
-        val failure = event.failure
-        if (failure != null) fail(failure) else reply(event.name) { event.write(this) }
+        val failure = event.eventFailure
+        if (failure != null) fail(failure) else reply(event.eventName) { event.write(this) }
     }
     fun reply(event: String, fill: Writes.() -> Unit = {}) = native.deliver(id, module, event, null, fill)
     fun fail(code: String, words: String) = native.deliver(id, module, "failed", Failure(code, words)) {}
@@ -294,7 +299,7 @@ class Native internal constructor(internal val context: Context) {
             if (screen == null && !Headless.open(context)) { finish(n, false); return@post }
             main.postDelayed({ finish(n, false) }, within)
             val event = make(n)
-            deliver(0, event.plugin, event.name, event.failure, n) { event.write(this) }
+            deliver(0, event.eventPlugin, event.eventName, event.eventFailure, n) { event.write(this) }
         }
     }
     internal fun hold(): Int { jobs[++job] = {}; return job }

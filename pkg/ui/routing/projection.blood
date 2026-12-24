@@ -130,7 +130,7 @@ pub fn clip_rounded_to(parent: ui.Rect, parent_radii: [f32; 4], area: ui.Rect, a
 /// Insets `rect` and `style`'s resolved corner radii strictly inward by `style.border_w`
 /// (matching the GPU shaders' inward `d + bw` border ring). This is a deliberate geometric
 /// width-reservation rule independent of paint eligibility (`border`, opacity fades,
-/// shader width/alpha thresholds, `gradient.rim_alpha`, `vibrancy`, `glass`, and non-surface
+/// shader width/alpha thresholds, `gradient.rim_alpha`, `hole`, and non-surface
 /// `Spacer`-backed `View.canvas` nodes), so clipping never jumps with paint state.
 /// Non-finite or non-positive widths leave `rect` unchanged; borders spanning the full width or
 /// height collapse to `empty_clip()` (never `ui.Rect.zero()`, which means unclipped). Outer radii
@@ -357,7 +357,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                     p_dy = p_dy - eph.scroll_at(decl.id[p_ix], t_ns).x
                 }
                 p_alpha = shown.alpha[p_ix]
-                if clips_kids(decl, p_ix) || shown.style[p_ix].clip_children {
+                if clips_kids(decl, p_ix) || shown.style[p_ix].clip_children || laid.sticks[p_ix] {
                     let (inner, own_r) = inner_clip_box(shown.style[p_ix], p_pres)
                     let (nc, nr) = clip_rounded_to(shown.clip[p_ix], shown.clip_radii_at(p_ix), inner, own_r)
                     p_clip = nc
@@ -398,7 +398,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             r.h = ui.nonneg_f32(l.h + motion.at(id, .OffsetH, t_ns).x)
         }
         shown.presented.push(r)
-        shown.clip.push(p_clip)
+        shown.clip.push(if laid.left_out_at(i) { empty_clip() } else { p_clip })
         shown.clip_radii.push(p_clip_radii)
         push_style_reserved(decl, i, mut shown.style)
         let op = shown.style[i].opacity
@@ -428,7 +428,6 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             if motion.styling { motion.surface_at(id, mut st[0u64], t_ns) }
             if inherit_ov {
                 st[0u64].overlay = true
-                st[0u64].frost = 0.0
             }
             if next_fade != cur_fade { st[0u64].fade_exit = next_fade }
         }
@@ -448,7 +447,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                 eff_op = pick_state_opacity(shown.style[i], paint_state(node_state, show_focus), op)
             }
         }
-        let alpha = p_alpha * shown.style[i].opacity_window.apply(eff_op)
+        let alpha = if laid.left_out_at(i) { 0.0 } else { p_alpha * shown.style[i].opacity_window.apply(eff_op) }
         shown.alpha.push(alpha)
         shown.state.push(node_state)
         if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
@@ -520,8 +519,12 @@ priv fn emit_canvas_rec(decl: ui.engine.Decl, rec: ui.canvas.Rec, t_ns: u64, nod
                 moved = ui.canvas.scaled(moved, zoom)
                 if !is_no_clip(local) { local = ui.Rect { x: local.x * zoom, y: local.y * zoom, w: local.w * zoom, h: local.h * zoom } }
             }
-            let no_local = is_no_clip(local)
-            let (eff, eff_r) = if no_local {
+            // A canvas is cut at its box, but only for what reaches outside it.
+            let boxed = !rec_ov && !(has_style && shown.style[node].bleed) && ui.canvas.sticks_out(moved, at.w, at.h)
+            let no_local = is_no_clip(local) && !boxed
+            let (eff, eff_r) = if boxed {
+                ui.canvas.boxed_clip(clip, clip_r, local, at)
+            } else if no_local {
                 (clip, clip_r)
             } else if !finite_rect(local) || !(local.w > 0.0 && local.h > 0.0) {
                 (empty_clip(), [0.0f32, 0.0, 0.0, 0.0])

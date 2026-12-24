@@ -1,0 +1,82 @@
+/// Cards to pick one of, or several of: the answers to a question.
+namespace sui
+
+/// One answer. `detail` is a second line, `symbol` an SF Symbol before the words.
+pub struct Choice { pub title: str, pub detail: str = "", pub symbol: str = "", pub disabled: bool = false }
+
+/// The answers, and which of them are picked, counted from 0. With `many` any number can be picked.
+pub struct Choices { pub options: Vec<sui.Choice>, pub picked: Vec<u64> = [], pub many: bool = false }
+
+/// A card for each option, with a round mark where one is picked and a square one where several are. The app holds
+/// `picked`: `send` says which card was pressed, and the app picks it, or with `many` takes it back too. Up and down
+/// move the keyboard from card to card and space presses it.
+///
+/// ```blood
+/// let options: Vec<sui.Choice> = [sui.Choice { title: "Oat" }, sui.Choice { title: "Soy", detail: "More protein" }]
+/// sui.choices(mut v, e, "milk", sui.Choices { options, picked: s.milk.clone() }, { i => .Milk(i) })
+/// ```
+pub fn choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move list: Choices, send: |u64| -> Msg) {
+    v.col(key, ui.Box { gap: e.space(.Item) }) { mut v =>
+        v.arrow_keys()
+        for i in 0..list.options.len() {
+            let option = list.options[i].clone()
+            let on = list.picked.any({ p => p == i })
+            choice_card(mut v, e, i, move option, on, list.many, send(i))
+        }
+    }
+}
+
+priv fn choice_card<Msg>(mut v: ui.View<Msg>, e: Env, i: u64, move option: Choice, on: bool, many: bool, move msg: Msg) {
+    let off = option.disabled || e.is_disabled()
+    let faint = if off { v.style(ui.Style { opacity: e.theme.state.disabled, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
+    v.stack_ix(i, ui.Box { h: .Hug, style: faint }) { mut v =>
+        let id = v.scope_id().child("go")
+        let press = if off { 0.0 } else { e.touch(mut v, id, false) }
+        // It goes down under the finger, and its lip with it.
+        v.shift(0.0, 1.5 * press)
+        let p = ui.clamp01(v.spring("picked", if on { 1.0 } else { 0.0 }, e.theme.motion.mark))
+        let r = e.theme.shape.card
+        let under = e.theme.shadows.button
+        let line = std.num.max<f32>(e.theme.shape.outline, 1.0)
+        let edge = e.outlined(ui.Style { bg: .Some(e.card(v)), pad: ui.Insets.zero(), transition: .Snap }, r)
+        let rest = edge.border ?? e.of(e.theme.colors.line)
+        let lip = if off { 0.0 } else { under.alpha * (1.0 - press) }
+        let ground = v.style(ui.Style { border: .Some(mix(rest, e.accent(), p)), border_w: line + (2.0 - line) * p, shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: lip, ..edge })
+        v.rect("ground", ui.Box { h: .Fill, style: ground })
+        v.decorative()
+        v.row("in", ui.Box { pad: ui.Insets.all(e.space(.Group)), gap: e.space(.Item), align: .Center }) { mut v =>
+            if option.symbol != "" { image_in(mut v, e, "symbol", option.symbol, ui.Size { w: e.pt(24.0), h: e.pt(24.0) }, ui.FACE_MEDIUM, .Secondary) }
+            v.col("words", ui.Box { gap: e.space(.Lines) }) { mut v =>
+                v.text_box("title", option.title, .Fill, .Hug, v.style(ui.Style { font: e.font(.Headline), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+                if option.detail != "" { v.text_box("detail", option.detail, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })) }
+            }
+            if many { ticked_box(mut v, e, "mark", on, false, 2.0) } else { radio_mark(mut v, e, p) }
+            v.decorative()
+        }
+        let words = if option.detail == "" { option.title.clone() } else { "${option.title}, ${option.detail}" }
+        if off {
+            let _ = move msg
+            v.text_box("go", words, .Fill, .Fill, v.style(ui.Style { font: silent() }))
+            v.describe(ui.DISABLED, "")
+        } else {
+            v.button_box("go", words, .Fill, .Fill, v.style(e.ringed(unbacked(e, r, ui.Insets.zero(), silent()))), move msg)
+            v.describe_choice(on, many)
+        }
+    }
+}
+
+/// The round mark of one of a set: a ring, with a dot that grows in it as `p` goes to 1.
+priv fn radio_mark<Msg>(mut v: ui.View<Msg>, e: Env, p: f32) {
+    let side = ticked_side(e)
+    v.stack("mark", ui.Box.fixed(side, side)) { mut v =>
+        let ring = side * 0.91
+        let edge = v.style(ui.Style { corners: .Circle, radius: ring * 0.5, border_w: 2.0, border: .Some(mix(e.color(.Secondary), e.accent(), p)), pad: ui.Insets.zero(), transition: .Snap })
+        v.col("ring", ui.Box { h: .Fill, pad: ui.Insets.all((side - ring) * 0.5) }) { mut v => v.rect("edge", ui.Box { h: .Fill, style: edge }) }
+        let dot = ring * 0.5 * p
+        if dot > 0.5 {
+            let fill = v.style(ui.Style { bg: .Some(e.accent()), corners: .Circle, radius: dot * 0.5, pad: ui.Insets.zero(), transition: .Snap })
+            v.col("dot", ui.Box { h: .Fill, pad: ui.Insets.all((side - dot) * 0.5) }) { mut v => v.rect("fill", ui.Box { h: .Fill, style: fill }) }
+        }
+        v.decorative()
+    }
+}

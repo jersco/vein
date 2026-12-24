@@ -27,7 +27,7 @@ abstract class NativeView(val module: Module) : FrameLayout(module.activity) {
     open fun gone() {}
     /** Tells the app something. It arrives in the view's `send`. */
     fun say(event: String, fill: Writes.() -> Unit = {}) = module.native.deliver(key, "view", event, null, fill)
-    fun say(event: PluginEvent) = module.native.deliver(key, "view", event.name, event.failure) { event.write(this) }
+    fun say(event: PluginEvent) = module.native.deliver(key, "view", event.eventName, event.eventFailure) { event.write(this) }
 }
 
 /**

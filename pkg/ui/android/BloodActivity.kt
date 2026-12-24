@@ -55,14 +55,14 @@ class BloodActivity : Activity() {
     }
     private fun back() {
         if (Build.VERSION.SDK_INT < 33) return
-        val wants = view.way() != null
+        val wants = view.takesBack() || view.way() != null
         if (wants == listening) return
         listening = wants
         if (wants) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback as OnBackInvokedCallback)
         else onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback as OnBackInvokedCallback)
     }
     @Suppress("DEPRECATION") @Deprecated("Android 13 has another way.")
-    override fun onBackPressed() { if (view.way() != null) view.backEnded(true) else super.onBackPressed() }
+    override fun onBackPressed() { if (view.takesBack() || view.way() != null) view.backEnded(true) else super.onBackPressed() }
 
     override fun onResume() { super.onResume(); view.suspended = false; view.native.active(true); view.redraw() }
     override fun onPause() { view.native.active(false); super.onPause() }

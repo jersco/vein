@@ -23,10 +23,10 @@ priv const NOW_GAP: f32 = 8.0
 priv const NOW_SIDE: f32 = 18.0
 
 /// How thick a counted step's stroke is.
-priv fn Env.stroke_h(e: Env) -> f32 { e.theme.size.progress_h * 0.3 }
+fn Env.stroke_h(e: Env) -> f32 { e.theme.size.progress_h * 0.3 }
 
-/// Draws `body` and, while `now` is some, the bar over its foot. It springs up, and is out of the way while the
-/// keyboard is up. A tap on it sends `open`. Give the pages in `body` the `Env` it hands you: they keep clear of the
+/// Draws `body` and, while `now` is some, the bar over its foot. It springs up, leaves the way it came, and is out of
+/// the way while the keyboard is up. A tap on it sends `open`. Give the pages in `body` the `Env` it hands you: they keep clear of the
 /// bar by it. In a `tab_view`, start from `e.above_tabs()`:
 ///
 /// ```blood
@@ -45,21 +45,31 @@ pub fn now_bar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: 
 pub fn now_bar_with<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move now: Option<Now>, move open: Msg, move hold: Vec<RowAction<Msg>>, body: |mut ui.View<Msg>, move Env| -> ()) {
     v.stack(key, ui.Box { h: .Fill }) { mut v =>
         let shown = now is .Some(_) && !e.look.keyboard
-        let high = v.room_at(v.scope_id().child("foot").child("rise"), ui.Size { w: v.width(), h: e.pt(64.0) }).h
+        // How tall the bar was last seen to be.
+        let high = v.slide("high", e.pt(64.0))
         let safe = e.look.safe
-        let under = if shown { e.with_foot(safe.bottom + high + NOW_GAP) } else { e }
+        // The pages give it room and take it back as it comes and goes. Under the keyboard there is nothing to see.
+        let room = if e.look.keyboard { 0.0 } else { v.spring("room", if shown { high.x + NOW_GAP } else { 0.0 }, e.theme.motion.reflow) }
+        let under = if room > 0.0 { e.with_foot(safe.bottom + room) } else { e }
         v.stack("page", ui.Box { h: .Fill }) { mut v => body(mut v, move under) }
-        if e.look.keyboard { return }
-        let .Some(now) = now else { return }
         let by = sinks(v)
-        if by is .Some(l) && l.low == 1.0 && l.high == 1.0 { return }
-        let side = e.theme.size.tab_side
-        v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: std.num.max<f32>(side, safe.left), top: 0.0, right: std.num.max<f32>(side, safe.right), bottom: safe.bottom + NOW_GAP } }) { mut v =>
-            if by is .Some(l) { sink(mut v, l, high + safe.bottom + NOW_GAP * 2.0) }
-            v.col("rise", ui.Box { h: .Hug, max_w: e.theme.space.widest }) { mut v =>
-                let up = v.live("up", 1.0, e.theme.motion.reflow, 0.0)
-                v.follow(up, [ui.Stop { at: 0.0, y: high + safe.bottom + NOW_GAP, opacity: 0.0 }, ui.Stop { at: 1.0 }])
-                context_menu(mut v, e, "hold", move hold) { mut v => now_face(mut v, e, now, open.clone()) }
+        // A layer for its way out: once closed it goes down the way it came, with what it said last and no draw from here.
+        let _ = v.present("bar", ui.Layer { open: shown, near: .Key("page"), holds: .Nothing, kept: true, here: true, motion: e.theme.motion.reflow }) { mut v, move at =>
+            let .Some(now) = now else { return }
+            if by is .Some(l) && l.low == 1.0 && l.high == 1.0 { return }
+            let side = e.theme.size.tab_side
+            v.col("foot", ui.Box { w: .Fixed(at.from.w), h: .Fixed(at.from.h), justify: .End, align: .Center, pad: ui.Insets { left: std.num.max<f32>(side, safe.left), top: 0.0, right: std.num.max<f32>(side, safe.right), bottom: safe.bottom + NOW_GAP } }) { mut v =>
+                v.shift(at.from.x, at.from.y)
+                let tall = v.room_at(v.scope_id().child("sinking").child("rise"), ui.Size { w: at.from.w, h: high.x }).h
+                if tall != high.x { v.slide_set(high, tall) }
+                // Down with a page that wants the foot of the screen, and in from below on its own.
+                v.col("sinking", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                    if by is .Some(l) { sink(mut v, l, tall + safe.bottom + NOW_GAP * 2.0) }
+                    v.col("rise", ui.Box { h: .Hug, max_w: e.theme.space.widest }) { mut v =>
+                        v.follow(at.shown, [ui.Stop { at: 0.0, y: tall + safe.bottom + NOW_GAP, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                        context_menu(mut v, e, "hold", move hold) { mut v => now_face(mut v, e, now, open.clone()) }
+                    }
+                }
             }
         }
     }
@@ -79,7 +89,7 @@ priv fn now_face<Msg>(mut v: ui.View<Msg>, e: Env, now: Now, move open: Msg) {
         let c = e.theme.colors
         let r = e.theme.shape.bar
         let shade = e.theme.shadows.float
-        let pane = e.pane(.Bar, r, 0.0)
+        let pane = e.pane(.Bar, r)
         let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(e.picked(c.tab_bar, pane.bg ?? e.of(c.panel))), shadow_blur: shade.blur, shadow_dy: shade.dy, shadow_alpha: shade.alpha, ..pane })
         v.stack("plate", ui.Box { h: .Hug, style: st }) { mut v =>
             v.button_box("open", said, .Fill, .Fill, v.style(ui.Style { corners: e.corners(r), radius: r, ..e.ringed(unseen()) }), move open)
@@ -92,7 +102,7 @@ priv fn now_face<Msg>(mut v: ui.View<Msg>, e: Env, now: Now, move open: Msg) {
                     }
                     if now.figure != "" || now.clock is .Some(_) {
                         v.col("figures", ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .End }) { mut v =>
-                            if now.figure != "" { span(mut v, e, "figure", now.figure.clone(), .Headline, .Tint) }
+                            if now.figure != "" { span(mut v, e, "figure", now.figure.clone(), .Headline, .Tint); rolls(mut v, e, now.figure) }
                             if now.clock is .Some(at) { ticking(mut v, e, "clock", at, .Footnote, .Secondary) }
                         }
                     }
@@ -116,7 +126,7 @@ priv fn now_face<Msg>(mut v: ui.View<Msg>, e: Env, now: Now, move open: Msg) {
 pub fn progress_parts<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, parts: u64) {
     let e = around.tuned(.Progress)
     cell(mut v, e, key, 0.0, 15.0) { mut v =>
-        v.col("stack", ui.Box { gap: e.theme.space.label_gap }) { mut v =>
+        v.col("stack", ui.Box { gap: e.space(.Near) }) { mut v =>
             if words != "" { span(mut v, e, "label", words, .Body, .Primary) }
             let wide = v.room(ui.Size { w: v.width() - 64.0, h: e.stroke_h() }).w
             let at = v.spring("at", ui.clamp01(value), e.theme.motion.reflow)

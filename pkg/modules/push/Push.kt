@@ -20,19 +20,22 @@ import com.google.firebase.messaging.RemoteMessage
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
 
-class PushModule : Module() {
-    override fun setup() {
-        on("here") { it.reply("here") { flag(Push.why(context) == null) } }
-        on("register") { call ->
-            Push.why(context)?.let { throw Failure("unavailable", it) }
+class PushPlugin : Plugin(), PushCalls {
+    override suspend fun here(): PushEvent = PushEvent.Here(Push.why(context) == null)
+    override suspend fun register(): PushEvent {
+        Push.why(context)?.let { throw Failure("unavailable", it) }
+        return suspendCoroutine { c ->
             FirebaseMessaging.getInstance().token.addOnCompleteListener { t ->
-                if (t.isSuccessful) call.reply("token") { text("fcm"); text(t.result) }
-                else call.fail("unavailable", t.exception?.message ?: "Google did not answer.")
+                if (t.isSuccessful) c.resume(PushEvent.Token("fcm", t.result))
+                else c.resumeWithException(Failure("unavailable", t.exception?.message ?: "Google did not answer."))
             }
         }
-        on("unregister") { if (Push.why(context) == null) FirebaseMessaging.getInstance().deleteToken() }
     }
+    override suspend fun unregister() { if (Push.why(context) == null) FirebaseMessaging.getInstance().deleteToken() }
     /** A tap on a notification that Android showed by itself, which it does for one with a `notification` part. */
     override fun intent(intent: Intent) {
         val id = intent.getStringExtra("google.message_id") ?: return
@@ -40,7 +43,7 @@ class PushModule : Module() {
         intent.removeExtra("google.message_id")
         val sent = intent.extras?.keySet().orEmpty().filter { !it.startsWith("google.") && !it.startsWith("gcm.") && it != "from" && it != "collapse_key" }
         val data = Push.data(sent.mapNotNull { key -> intent.getStringExtra(key)?.let { key to it } }.toMap())
-        native.deliver(0, "notify", "tapped", null) { text(id); text(""); text(data) }
+        emit(NotifyEvent.Tapped(id, "", data))
     }
 }
 
@@ -84,14 +87,14 @@ internal object Push {
             val id = sent["id"] ?: m.notification?.tag ?: m.messageId ?: "push"
             if (c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) Notes.show(c, JSONObject().put("id", id).put("title", title ?: "").put("body", body ?: "")
                 .put("data", words).put("channel", sent["channel"] ?: m.notification?.channelId ?: "").put("category", sent["category"] ?: "").put("badge", sent["badge"]?.toIntOrNull() ?: -1))
-            if (front) Headless.current()?.module("notify")?.emit("arrived") { text(id) }
+            if (front) Headless.current()?.module("notify")?.emit(NotifyEvent.Arrived(id))
         }
         // Words alone are for the person: they do not wake the app.
         if (visible && words.isEmpty()) return done()
         val push = Headless.native(c).module("push") ?: return done()
-        if (front) { push.emit("message") { text(words); flag(true); int(0) }; done() }
+        if (front) { push.emit(PushEvent.Message(words, true, 0)); done() }
         // Google gives about twenty seconds.
-        else push.wake("message", 18_000, { done() }) { job -> text(words); flag(false); int(job) }
+        else push.wake(18_000, { done() }) { job -> PushEvent.Message(words, false, job.toLong()) }
     }
 }
 
@@ -107,7 +110,7 @@ class PushStart : ContentProvider() {
 
 class PushService : FirebaseMessagingService() {
     private val main = Handler(Looper.getMainLooper())
-    override fun onNewToken(token: String) { main.post { Headless.current()?.module("push")?.emit("token") { text("fcm"); text(token) } } }
+    override fun onNewToken(token: String) { main.post { Headless.current()?.module("push")?.emit(PushEvent.Token("fcm", token)) } }
     /** On a thread of Google's, which keeps the phone awake until this returns. */
     override fun onMessageReceived(message: RemoteMessage) {
         val done = CountDownLatch(1)

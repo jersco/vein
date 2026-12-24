@@ -1,4 +1,5 @@
 // Swaps new code into the running page. `vein dev web` is on the other side.
+import { Reader } from './native.js'
 
 /**
  * New code shares the memory and the function table of the old code, so everything the app holds stays where it is. The
@@ -13,6 +14,7 @@ export async function develop(view, about) {
     }
     view.tell = (words) => { note(words); say(words) }
     view.failed = (words) => { note(`${words}\nSave a file to go on.`); say(`stopped: ${words}`) }
+    drive(view)
     let { state, number } = about
     const swap = async (bytes) => {
         const old = view.code
@@ -61,11 +63,10 @@ export async function develop(view, about) {
         view.code = exports
         if (kept !== 2) view.native.start()
         view.letGo()
-        view.told.fill(0)
         note(null)
         view.sendTraits(0)
         view.redraw()
-        view.tellGlass()
+        if (kept !== 2) view.bar?.tell(1)
         // What a person sees: the frame with the new code in it.
         await new Promise((r) => requestAnimationFrame(r))
         await say(kept === 2 ? 'state kept' : 'data kept, view state reset')
@@ -78,7 +79,37 @@ export async function develop(view, about) {
         // The first message of a connection: which start of `vein dev` this is, and the newest code it has.
         if (kind === 'run') { if ((run ?? words[0]) !== words[0] || number < words[1]) location.reload(); run = words[0] }
         if (kind === 'page') location.reload()
+        if (kind === 'do') view.asked(words[0], words[1])
         if (kind === 'error') note(words)
         if (kind === 'code') busy = busy.then(() => swap(words)).catch((e) => { console.error(e); say(`failed: ${e.message}`); location.reload() })
+    }
+}
+
+/**
+ * `vein do`: a request goes to the app's code as an event, and what the app says back is posted to the server. The app
+ * takes the pictures' boxes; the page takes the picture, of what Blood draws (not of video, maps and other views of the
+ * page's own).
+ */
+function drive(view) {
+    const DRIVE = 280
+    const done = (id, words) => fetch(`/blood/done?id=${id}`, { method: 'POST', headers: { 'x-vein': '1' }, body: words }).catch(() => {})
+    view.asked = (id, line) => {
+        if (!view.send(DRIVE, 0, id, 0, view.encoder.encode(line))) return done(id, 'no|The app cannot take a request now. Is it still running?')
+        // A page nobody looks at gets no refreshes, and the player needs them.
+        if (document.hidden) { let left = 120; const t = setInterval(() => { view.send(1, 0, fixed(view.width), fixed(view.height)); if (--left === 0) clearInterval(t) }, 50) }
+    }
+    const fixed = (x) => Math.round(x * 16)
+    view.drive = (id, name, args) => {
+        if (name === '@drive') return done(id, new TextDecoder().decode(args))
+        const box = new Reader(args), [x, y, w, h] = [box.num(), box.num(), box.num(), box.num()]
+        // Drawn and read in one turn of the page, or the browser has already thrown the drawing away.
+        view.redraw()
+        const scale = view.canvas.width / view.width
+        const out = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) })
+        const paint = out.getContext('2d')
+        paint.fillStyle = getComputedStyle(document.body).backgroundColor
+        paint.fillRect(0, 0, out.width, out.height)
+        paint.drawImage(view.canvas, x * scale, y * scale, w * scale, h * scale, 0, 0, out.width, out.height)
+        done(id, `ok|${out.toDataURL('image/png').split(',')[1]}`)
     }
 }

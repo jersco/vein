@@ -1,8 +1,9 @@
-/// The app's side of its Home Screen: gives widgets their data, and runs Live Activities.
+/// The app's side of its Home Screen: gives widgets their data, on an iPhone and on Android, and runs Live Activities.
 ///
 /// How a widget looks and what its buttons do is in the app's `widget` folder. See docs/widgets.md.
 namespace home
 
+@derive(native.Events)
 pub enum Event {
     /// What a widget keeps. It comes after `load`, and by itself when a button in the widget changed it.
     Data { kind: str, data: str }
@@ -13,11 +14,30 @@ pub enum Event {
     Failed(native.Error)
 }
 
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    @native.Calls(silent: true)
+    Publish { kind: str, data: str }
+    Load { kind: str }
+    @native.Calls(silent: true)
+    SharePicture { name: str, path: str }
+    Show {
+        name: str, lock: Vec<u8>, compact_leading: Vec<u8>, compact_trailing: Vec<u8>, minimal: Vec<u8>
+        leading: Vec<u8>, trailing: Vec<u8>, center: Vec<u8>, bottom: Vec<u8>, pushed: bool
+    }
+    @native.Calls(silent: true)
+    StartTokens
+    @native.Calls(silent: true)
+    End { name: str, seconds: f64 }
+}
+
 /// Hands `data` to the widgets of this kind and draws them again.
-pub fn publish<Msg>(mut c: ui.Cmds<Msg>, kind: str, data: str) { let _ = native.call(mut c, "home.publish", native.Args.new().text(kind).text(data)) }
-pub fn load<Msg>(mut c: ui.Cmds<Msg>, kind: str) -> u64 { native.call(mut c, "home.load", native.Args.new().text(kind)) }
+pub fn publish<Msg>(mut c: ui.Cmds<Msg>, kind: str, data: str) { let _ = native.send(mut c, Call.Publish { kind: kind.clone(), data: data.clone() }) }
+/// Asks what the widgets of this kind keep, and answers `Data`.
+pub fn load<Msg>(mut c: ui.Cmds<Msg>, kind: str) -> u64 { native.send(mut c, Call.Load { kind: kind.clone() }) }
 /// Puts a picture, named as in `files`, where `widget.View.image` finds it as `name`. Keep it small.
-pub fn share_picture<Msg>(mut c: ui.Cmds<Msg>, name: str, path: str) -> u64 { native.call(mut c, "home.picture", native.Args.new().text(name).text(path)) }
+pub fn share_picture<Msg>(mut c: ui.Cmds<Msg>, name: str, path: str) -> u64 { native.send(mut c, Call.SharePicture { name: name.clone(), path: path.clone() }) }
 
 /// A Live Activity: one tree for each place iOS may show it. Leave out what you do not need.
 pub struct Activity {
@@ -35,16 +55,16 @@ pub struct Activity {
     /// Lets a server change it by push, and sends `ActivityToken`. The app needs the `push` module.
     pub pushed: bool = false
 }
-priv fn Activity.pack(a: Activity, name: str) -> native.Args {
-    native.Args.new().text(name).data(a.lock.packed()).data(a.compact_leading.packed()).data(a.compact_trailing.packed()).data(a.minimal.packed())
-        .data(a.leading.packed()).data(a.trailing.packed()).data(a.center.packed()).data(a.bottom.packed()).flag(a.pushed)
+/// Shows the activity `name`, or changes the one that is showing. Only an iPhone has Live Activities.
+pub fn show_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, a: Activity) -> u64 {
+    native.send(mut c, Call.Show {
+        name: name.clone(), lock: a.lock.packed(), compact_leading: a.compact_leading.packed(), compact_trailing: a.compact_trailing.packed(), minimal: a.minimal.packed()
+        leading: a.leading.packed(), trailing: a.trailing.packed(), center: a.center.packed(), bottom: a.bottom.packed(), pushed: a.pushed
+    })
 }
-
-/// Shows the activity `name`, or changes the one that is showing.
-pub fn show_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, a: Activity) -> u64 { native.call(mut c, "home.activity", a.pack(name)) }
 /// Sends `ActivityToken` with the name "" for starting activities by push, on iOS 17.2 and later, and the token of each
 /// one that a server starts.
-pub fn start_tokens<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "home.start_tokens", native.Args.new()) }
+pub fn start_tokens<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.StartTokens) }
 /// What a server puts under "content-state" in a push that changes or starts an activity: the same trees, as text.
 pub fn content_state(a: Activity) -> str {
     let parts = [
@@ -71,12 +91,6 @@ priv fn base64(b: [u8]) -> str {
     out
 }
 /// Takes it away after some seconds, or when iOS likes if negative.
-pub fn end_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, seconds: f64) { let _ = native.call(mut c, "home.end", native.Args.new().text(name).num(seconds)) }
+pub fn end_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, seconds: f64) { let _ = native.send(mut c, Call.End { name: name.clone(), seconds }) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "home" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    if r.event == "started" { return .Some(.Started(r.text())) }
-    if r.event == "token" { return .Some(.ActivityToken { name: r.text(), token: r.text() }) }
-    .Some(.Data { kind: r.text(), data: r.text() })
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

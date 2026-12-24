@@ -91,16 +91,9 @@ public:
     /// Draws an external texture, such as a camera's, into the one for the slot.
     void take(uint32_t slot, GLuint external, const float matrix[16], int w, int h);
     void clearText();
-    /// Looks at the answer about what is behind glass. True when there is news.
-    bool settle();
-
-    bool night = false;
-    uint8_t glasses[64] = {};
     float width = 0, height = 0, scale = 1;
 private:
-    struct Glass { float rect[4], radii[4], border[4], fill[4], second[4], shadow[4], clip[4]; uint32_t kind, flags, slot, gap, group; float alpha, pad; };
     struct Bitmap { bool there = false; Placed at{}; };
-    struct Area { float l, t, r, b; };
 
     const Program &use(const char *name);
     Target target(int w, int h, GLenum format);
@@ -118,18 +111,11 @@ private:
     const Placed *symbol(std::string_view, int weight, float size, int w, int h);
     const Placed *emoji(std::string_view, int side);
     template <class Draw> const Placed *bitmap(std::string key, Draw draw);
-    std::vector<Area> areas(const std::vector<Glass> &);
-    std::array<int, 4> pixels(const Area &, const Target &);
-    bool look(const std::vector<Glass> &);
-    void lay(const std::vector<Glass> &, const std::vector<Glass> *fresh);
-    std::map<uint32_t, std::vector<Glass>> plan();
-    bool between(uint32_t from, uint32_t to, const std::vector<Glass> &seen, const std::vector<Glass> &next);
-    void ask();
 
     Letters &letters;
     std::unordered_map<std::string, Program> programs;
     Batch quad, triangle, stroke, image, glyph;
-    GLuint empty = 0, clips = 0, dots = 0, copier = 0;
+    GLuint empty = 0, clips = 0, copier = 0;
     int clipRows = 0; uint32_t clipCount = 0;
     std::vector<float> clipData;
     std::vector<uint8_t> glyphData; std::vector<uint32_t> glyphKeys;
@@ -137,10 +123,8 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> wrapped;
     Atlas masks, colors; int most = 0; bool full = false;
     std::unordered_map<uint32_t, Target> pictures;
-    Target scene, sharp, soft0, soft1, light, wide, spare, dotsTarget; bool behind = false; int w = 0, h = 0; float flip = 0;
-    std::map<uint32_t, std::vector<Glass>> frosted; std::vector<uint32_t> holes;
+    int w = 0, h = 0;
+    std::vector<uint32_t> holes;
     uint32_t hidesKey = 0; float hidesY = 0;
-    struct Probe { uint32_t slot; float area; };
-    std::vector<Probe> probes, asked; GLsync answer = nullptr;
-    float widest = 0; bool blurred = false;
+
 };

@@ -114,6 +114,18 @@ fn text_list(d: Data, key: str) -> Option<Vec<str>> {
     .Some(out)
 }
 
+/// A permission is a name, and after it at most the limits that `permission_line` writes.
+priv fn permission_ok(x: str) -> bool {
+    let words = x.split(" ")
+    if !only(words[0], "_.") { return false }
+    for i in 1..words.len() {
+        let w = words[i]
+        // `only` first: a number read by itself would also take a sign.
+        if w != "usesPermissionFlags=neverForLocation" && !(w.starts_with("maxSdkVersion=") && only(w[14..], "") && (std.num.parse_u64(w[14..]) ?? 0) > 0) { return false }
+    }
+    true
+}
+
 /// The first thing wrong with what a plugin's module.json says, or "".
 pub fn manifest_fault(info: Data) -> str {
     if !(info is .Dict(_)) { return "it is not an object" }
@@ -136,7 +148,8 @@ pub fn manifest_fault(info: Data) -> str {
     for key in ["plist", "entitlements", "android"] { if !(info.at(key) is .Null) && !(info.at(key) is .Dict(_)) { return "\"$key\" is not an object" } }
     let droid = info.at("android")
     for key in ["permissions", "features", "libraries", "shared", "without"] { if text_list(droid, key) is .None { return "\"android\".\"$key\" is not a list of words" } }
-    for key in ["permissions", "features"] { for x in droid.words(key) { if !only(x, "_.") { return "\"android\".\"$key\" has \"$x\", which is not a name" } } }
+    for x in droid.words("permissions") { if !permission_ok(x) { return "\"android\".\"permissions\" has \"$x\", which is not a name, or has a limit vein does not know" } }
+    for x in droid.words("features") { if !only(x, "_.") { return "\"android\".\"features\" has \"$x\", which is not a name" } }
     let packages = packages_fault(info.at("packages"))
     if packages != "" { return packages }
     for line in droid.words("libraries") { if coordinate(line) is .None { return "\"$line\" is not a library's address: write group:name:version" } }
@@ -192,7 +205,7 @@ pub fn brings(info: Data) -> Vec<(str, str)> {
         out.push(("Entitlement", "${f.key}$value"))
     }
     let droid = info.at("android")
-    for x in droid.words("permissions") { out.push(("Android may", x.replace("android.permission.", ""))) }
+    for x in droid.words("permissions") { out.push(("Android may", permission_name(x).replace("android.permission.", ""))) }
     let inside = droid.word("application", "")
     for x in droid.words("shared") { inside.push(x) }
     if inside != "" || droid.word("queries", "") != "" { out.push(("Android manifest", "services, receivers or screens of its own")) }

@@ -17,6 +17,8 @@ pub struct Kept {
     revealed_h: f32 = 0.0
     /// The finger on the screen and a page it flicked.
     touch: ui.touch.Touch = ui.touch.Touch {}
+    /// For what a `vein dev` build keeps with the window: the `std.hot` box of `drive`'s player, or 0.
+    tool: u64 = 0
 }
 
 /// A window of no size yet: the host's first event says how large it is.
@@ -29,8 +31,6 @@ pub const EV_SELECT: u32 = 256u32
 /// `a` is the text scale in thousandths and `b` is `bottom << 16 | top`, with the insets in whole points. With `more`
 /// another event follows at once, such as the new size, and only that one is drawn.
 pub const EV_TRAITS: u32 = 257u32
-/// It got dark (`a` is 1) or light (0) behind the glass in slot `mods`.
-pub const EV_GLASS: u32 = 261u32
 /// One of the app's font families: `a` is `family_key` of its name, `mods & 0xFFFF` its place in `"fonts"`. Sent before
 /// `EV_TRAITS`, with `LATER`.
 pub const EV_FAMILY: u32 = 262u32
@@ -44,7 +44,7 @@ pub fn family_key(name: [u8]) -> u32 {
 
 /// Which family is at which place.
 @derive(Copy)
-pub struct Families { pub keys: [u32; 24] = [0u32; 24] }
+pub struct Families { pub keys: [u32; 12] = [0u32; 12] }
 
 pub fn Families.follow(mut f: Families, ev: ui.engine.HostEvent) {
     if ev.kind != EV_FAMILY { return }
@@ -53,7 +53,7 @@ pub fn Families.follow(mut f: Families, ev: ui.engine.HostEvent) {
 }
 
 pub fn Families.place(f: Families, key: u32) -> Option<u8> {
-    for k in 0u64..24u64 { if f.keys[k] == key { return .Some(k.to_u8()) } }
+    for k in 0u64..ui.FONT_FAMILIES { if f.keys[k] == key { return .Some(k.to_u8()) } }
     .None
 }
 
@@ -125,6 +125,17 @@ pub fn pressed_hit<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> Option<(ui
     .None
 }
 
+/// Whether the control `id` is on a page that scrolls. What stands over a page, such as a tab bar, is not on it.
+pub fn on_a_page<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(at) = w.slab.out.hits.find({ h => h.id == id && !(h.kind is .Scroll) }) else { return false }
+    let node = at.node.to_u64()
+    for h in w.slab.out.hits {
+        let page = h.node.to_u64()
+        if h.kind is .Scroll && page <= node && node < w.slab.v.decl.end[page].to_u64() { return true }
+    }
+    false
+}
+
 /// A finger scroll. `mods` packs the touch position in whole points as `x << 16 | y`.
 priv fn pan_of(ev: ui.engine.HostEvent) -> ui.Input {
     .Pan { x: (ev.mods >> 16).to_f32(), y: (ev.mods & 0xFFFF).to_f32(), dx: 0.0 - ev.a.to_f32() / 16.0, dy: 0.0 - ev.b.to_f32() / 16.0 }
@@ -167,6 +178,10 @@ pub fn later(ev: ui.engine.HostEvent, answer: u32) -> bool {
 pub const IF_BOUND: u32 = 32
 /// In `requests`: the app had that key bound, so whoever else would take it does not.
 pub const TOOK_KEY: u32 = 16
+/// In `requests`: the way back is a step of the app's own (`View.on_back`), so a host sends it as the key `UI_KEY_BACK`.
+pub const HAS_BACK: u32 = 1 << 24
+/// In `requests`: the history has something for the host to do, which `blood_ios_address` tells.
+pub const HAS_ADDRESS: u32 = 1 << 25
 
 /// Whether the app has the key of `ev` bound at this moment. A browser loses only those of its own.
 pub fn takes_key<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
@@ -175,7 +190,8 @@ pub fn takes_key<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
 
 pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent) {
     if ev.kind == ui.engine.EV_KEY && (ev.mods & IF_BOUND) != 0 && !takes_key(w, ev) { return }
-    if ev.kind == EV_GLASS { w.behind_glass(ev.mods, ev.a % 2 == 1, if ev.a > 1 { .Some((ev.a / 2 - 1).to_f32() / 63.0) } else { .None }); return }
+    // Only the look of a press, which `sui.System` follows.
+    if ev.kind == ui.touch.EV_LIGHT { return }
     if ev.kind == EV_SELECT { select(mut w, ev.a, ev.b); return }
     if ev.kind == EV_TRAITS || ev.kind == ui.EV_LOCALE { w.invalidate(); return }
     if ev.kind == EV_FAMILY { if ev.a.to_u32() == ui.engine.INTER_KEY { w.inter_at(ev.mods & 0xFFFF) }; return }
@@ -262,6 +278,19 @@ priv fn push_editor<Msg>(w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } 
     let _ = ui.WindowHost.a11y_update(handle, node, removed, bytes, f.id.bits, 0)
 }
 
+/// The outermost thing that scrolls around `parent`, or none. A scroll area has no words of its own, so it is not among
+/// the nodes; Android is told this way what to scroll when TalkBack gets to the last thing on screen.
+priv fn scroller<Msg>(w: ui.Scene<Msg>, parent: ui.Id) -> ui.Id {
+    let at = parent
+    let found = ui.Id.none()
+    while !at.is_none() {
+        let .Some(sem) = w.a11y.node(at) else { break }
+        if sem.role is .ScrollView | .List { found = sem.id }
+        at = sem.parent
+    }
+    found
+}
+
 /// The semantic tree uses parent-relative presentation coordinates. UIKit needs
 /// clipped presentation coordinates, including on paint-only scroll frames.
 pub fn visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>) {
@@ -275,7 +304,7 @@ pub fn visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>) {
             let r = ui.engine.clip_to(w.slab.shown.clip[i], w.slab.shown.presented[i])
             if r.w > 0.0 && r.h > 0.0 {
                 let wire = sem.to_abi(sem.label_at, sem.value_at)
-                nodes.push(ui.engine.A11yNode { x: r.x, y: r.y, w: r.w, h: r.h, ..wire })
+                nodes.push(ui.engine.A11yNode { parent: scroller(w, sem.parent).bits, x: r.x, y: r.y, w: r.w, h: r.h, ..wire })
             }
         }
     }
@@ -331,8 +360,9 @@ pub fn wait_ms<Msg>(w: ui.Scene<Msg>, now_ns: u64) -> u32 {
 }
 
 /// What is asked of the host. Low bits: draw at the next refresh, open the keyboard, save, the finger did more than tap,
-/// the key was one the app has bound (`TOOK_KEY`, which `app_loop` adds), a pan has it, and what it should feel. The upper 24 bits are the active editor's UTF-8 budget; zero closes the input
-/// session.
+/// the key was one the app has bound (`TOOK_KEY`, which `app_loop` adds), a pan has it, and what it should feel. The 16 bits
+/// above are the active editor's UTF-8 budget, where zero closes the input session, and above them
+/// `HAS_BACK`.
 pub fn requests<Msg>(w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u32 {
     // A timer that is nearly due keeps the screen's refreshes coming, so that it fires on time.
     let soon = match w.next_deadline_ns() { .Some(due) => due <= w.now_ns || due - w.now_ns <= SOON_NS, .None => false }
@@ -342,6 +372,8 @@ pub fn requests<Msg>(w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u3
     if dirty { flags = flags | 4 }
     if touch.went_far() { flags = flags | 8 }
     if w.is_panning() { flags = flags | 32 }
+    if w.takes_back() { flags = flags | HAS_BACK }
+    if w.history.has_news() { flags = flags | HAS_ADDRESS }
     match w.felt { .Some(.Tick) => flags = flags | 64, .Some(.Knock) => flags = flags | 128, .None => () }
     if touch.knocks() { flags = flags | 128 }
     flags

@@ -27,46 +27,37 @@ import com.google.android.gms.location.GeofencingEvent
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
 import org.json.JSONObject
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 /** Google's geofencing for the fences, or the system's proximity alerts without it, and a service for the path. */
-class GeofenceModule : Module() {
-    override fun setup() {
-        on("here") { it.reply("here") { flag(true) } }
-        on("ask") { call ->
-            fun tell() = call.reply("allowed") { flag(Fences.may(context, always = false)); flag(Fences.may(context, always = true)) }
-            ask(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION) {
-                // Android wants the second asked for by itself, and shows its settings page for it.
-                if (Build.VERSION.SDK_INT >= 29 && Fences.may(context, always = false) && !Fences.may(context, always = true)) ask(Manifest.permission.ACCESS_BACKGROUND_LOCATION) { tell() }
-                else tell()
-            }
+class GeofencePlugin : Plugin(), GeofenceCalls {
+    override suspend fun here(): GeofenceEvent = GeofenceEvent.Here(true)
+    override suspend fun ask(): GeofenceEvent = suspendCoroutine { c ->
+        fun tell() = c.resume(GeofenceEvent.Allowed(Fences.may(context, always = false), Fences.may(context, always = true)))
+        ask(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION) {
+            // Android wants the second asked for by itself, and shows its settings page for it.
+            if (Build.VERSION.SDK_INT >= 29 && Fences.may(context, always = false) && !Fences.may(context, always = true)) ask(Manifest.permission.ACCESS_BACKGROUND_LOCATION) { tell() }
+            else tell()
         }
-        on("add") { call ->
-            val a = call.args
-            val id = a.text(); val latitude = a.num(); val longitude = a.num(); val radius = a.num()
-            if (!has(Manifest.permission.ACCESS_FINE_LOCATION) || !Fences.may(context, always = true)) throw Failure("denied", "Fences need the exact location at all times. Ask with geofence.ask.")
-            if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0 || radius <= 0) throw Failure("failed", "That is not a place on the earth.")
-            Fences.add(context, id, latitude, longitude, radius) { why -> call.fail("unavailable", why) }
-        }
-        on("remove") { Fences.remove(context, it.args.text()) }
-        on("list") { call ->
-            call.reply("fences") {
-                list(Fences.all(context)) { (id, f) -> text(id); num(f.getDouble("latitude")); num(f.getDouble("longitude")); num(f.getDouble("radius")) }
-            }
-        }
-        on("follow") { call ->
-            val meters = call.args.num(); val title = call.args.text(); val body = call.args.text()
-            if (!Fences.may(context, always = false)) throw Failure("denied", "The app may not use your location.")
-            // For the notification, which Android 13 hides without it. It follows either way.
-            val go = {
-                Fences.kept(context, "follow").edit().putString("follow", JSONObject().put("meters", meters).put("title", title).put("body", body).toString()).commit()
-                try { context.startForegroundService(Intent(context, GeofenceService::class.java)) } catch (e: Exception) { call.fail("unavailable", "Android starts this only while the app is on screen.") }
-            }
-            if (Build.VERSION.SDK_INT >= 33) ask(Manifest.permission.POST_NOTIFICATIONS) { go() } else go()
-        }
-        on("unfollow") {
-            Fences.kept(context, "follow").edit().clear().commit()
-            context.stopService(Intent(context, GeofenceService::class.java))
-        }
+    }
+    override suspend fun add(fence: GeofenceFence) {
+        if (!has(Manifest.permission.ACCESS_FINE_LOCATION) || !Fences.may(context, always = true)) throw Failure("denied", "Fences need the exact location at all times. Ask with geofence.ask.")
+        if (fence.latitude !in -90.0..90.0 || fence.longitude !in -180.0..180.0 || fence.radius <= 0) throw Failure("failed", "That is not a place on the earth.")
+        Fences.add(context, fence.id, fence.latitude, fence.longitude, fence.radius) { why -> emit(GeofenceEvent.Failed(Failure("unavailable", why))) }
+    }
+    override suspend fun remove(id: String) = Fences.remove(context, id)
+    override suspend fun list(): GeofenceEvent = GeofenceEvent.Fences(Fences.all(context).map { (id, f) -> GeofenceFence(id, f.getDouble("latitude"), f.getDouble("longitude"), f.getDouble("radius")) })
+    override suspend fun follow(how: GeofenceFollow) {
+        if (!Fences.may(context, always = false)) throw Failure("denied", "The app may not use your location.")
+        // For the notification, which Android 13 hides without it. It follows either way.
+        if (Build.VERSION.SDK_INT >= 33) suspendCoroutine { c -> ask(Manifest.permission.POST_NOTIFICATIONS) { c.resume(Unit) } }
+        Fences.kept(context, "follow").edit().putString("follow", JSONObject().put("meters", how.meters).put("title", how.title).put("body", how.body).toString()).commit()
+        try { context.startForegroundService(Intent(context, GeofenceService::class.java)) } catch (e: Exception) { throw Failure("unavailable", "Android starts this only while the app is on screen.") }
+    }
+    override suspend fun unfollow() {
+        Fences.kept(context, "follow").edit().clear().commit()
+        context.stopService(Intent(context, GeofenceService::class.java))
     }
 }
 
@@ -131,7 +122,7 @@ class GeofenceAlerts : BroadcastReceiver() {
         val module = Headless.native(c).module("geofence") ?: return
         val pending = goAsync()
         var left = crossed.size
-        for (id in crossed) module.wake("crossed", 8_000, { if (--left == 0) pending.finish() }) { job -> text(id); flag(inside); int(job) }
+        for (id in crossed) module.wake(8_000, { if (--left == 0) pending.finish() }) { job -> GeofenceEvent.Crossed(id, inside, job.toLong()) }
     }
 
     companion object { const val GOOGLE = "blood.geofence" }
@@ -141,10 +132,8 @@ class GeofenceService : Service() {
     @Suppress("OVERRIDE_DEPRECATION")
     private val heard = object : LocationListener {
         override fun onLocationChanged(p: Location) {
-            Headless.native(applicationContext).module("geofence")?.wake("moved") { job ->
-                num(p.latitude); num(p.longitude); num(p.accuracy); num(p.altitude); num(if (p.hasSpeed()) p.speed.toDouble() else -1.0); num(if (p.hasBearing()) p.bearing.toDouble() else -1.0)
-                date(p.time); int(job)
-            }
+            val place = LocationPlace(p.latitude, p.longitude, p.accuracy.toDouble(), p.altitude, if (p.hasSpeed()) p.speed.toDouble() else -1.0, if (p.hasBearing()) p.bearing.toDouble() else -1.0, p.time / 1000.0)
+            Headless.native(applicationContext).module("geofence")?.wake { job -> GeofenceEvent.Moved(place, job.toLong()) }
         }
         override fun onProviderEnabled(name: String) {}
         override fun onProviderDisabled(name: String) {}

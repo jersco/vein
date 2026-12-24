@@ -6,47 +6,6 @@
 /// and motion settlement can update the tree without running layout.
 namespace ui.engine
 
-/// What a node is to a screen reader. A list's rows are `ListItem`s and its pinned group
-/// header a `Heading`; spacers are not in the tree.
-@derive(Eq, Show, std.Name, Copy)
-pub enum Role {
-    Group
-    Grid
-    @std.Name(text: "scroll area")
-    ScrollView
-    List
-    @std.Name(text: "list item")
-    ListItem
-    Heading
-    @std.Name(text: "text")
-    Label
-    Button
-    @std.Name(text: "text field")
-    TextField
-    Switch
-    Dialog
-    Embed
-}
-
-/// Wire discriminant of `Role` matching `UI_A11Y_ROLE_*` in `ui_host_abi.h`.
-@budget(max_heap_allocs: 0)
-pub fn Role.raw(r: ui.engine.Role) -> u8 {
-    match r {
-        ui.engine.Role.Group => 0u8
-        ui.engine.Role.Grid => 1u8
-        ui.engine.Role.ScrollView => 2u8
-        ui.engine.Role.List => 3u8
-        ui.engine.Role.ListItem => 4u8
-        ui.engine.Role.Heading => 5u8
-        ui.engine.Role.Label => 6u8
-        ui.engine.Role.Button => 7u8
-        ui.engine.Role.TextField => 8u8
-        ui.engine.Role.Switch => 9u8
-        ui.engine.Role.Dialog => 10u8
-        ui.engine.Role.Embed => 11u8
-    }
-}
-
 /// C ABI semantic node matching `UiA11yNode` in `ui_host_abi.h`:
 /// 64 bytes, align 8, zero implicit padding. `label_at`/`value_at` index the sibling UTF-8 slice.
 @repr(C, nopad) @derive(Eq, Show, abi.C, Copy)
@@ -267,7 +226,7 @@ priv fn role_of(k: ui.engine.Kind, seat: ui.engine.Seat, clickable: bool) -> Opt
         ui.engine.Seat.Header => Option<ui.engine.Role>.Some { value: ui.engine.Role.Heading }
         ui.engine.Seat.Row { pos: _, of: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.ListItem }
         ui.engine.Seat.Plain => if clickable { Option<ui.engine.Role>.Some { value: ui.engine.Role.Button } } else { match k {
-            ui.engine.Kind.Row { align: _, stacks: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack => Option<ui.engine.Role>.Some { value: ui.engine.Role.Group }
+            ui.engine.Kind.Row { align: _, full: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack | ui.engine.Kind.Fit { mode: _, align: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.Group }
             ui.engine.Kind.Grid { at: _, cols: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.Grid }
             ui.engine.Kind.Scroll => Option<ui.engine.Role>.Some { value: ui.engine.Role.ScrollView }
             ui.engine.Kind.List { at: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.List }
@@ -733,6 +692,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         if early_until != 0u64 && i == early_until { early_to = a.curr.nodes.len(); early_until = 0u64 }
         let k = decl.kind[i]
         let is_switch = false
+        let choice: u8 = 0u8
         let is_dialog = false
         let is_heading = false
         let field_label = Option<(u32, u32)>.None
@@ -748,6 +708,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                     if end > deco_until { deco_until = end }
                 }
                 is_switch = is_switch || mk.is_switch
+                choice = std.num.max<u8>(choice, mk.choice)
                 is_dialog = is_dialog || mk.is_dialog
                 is_heading = is_heading || mk.is_heading
                 if mk.way != 0u8 { way_next = mk.way; way_until = decl.end[i].to_u64() }
@@ -843,7 +804,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             let (pos, of): (u64, u64) = if seat is ui.engine.Seat.Row { pos, of } { (pos, of) } else if place is .Some((at, n)) { (at.to_u64(), n.to_u64()) } else { (0, 0) }
             let id = decl.id[i]
             if id == voice { saw_voice = true }
-            let role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else if is_heading { ui.engine.Role.Heading } else { value }
+            let role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if choice == 1u8 { ui.engine.Role.Radio } else if choice == 2u8 { ui.engine.Role.Checkbox } else if is_dialog { ui.engine.Role.Dialog } else if is_heading { ui.engine.Role.Heading } else { value }
             let way: u8 = 0u8
             if role is .Button && i < way_until { way = way_next; way_until = 0 }
             a.curr.ids.push(id)
@@ -879,6 +840,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     }
     if early_until != 0u64 { early_to = a.curr.nodes.len() }
     if early_to > early_from { read_first(mut a.curr, early_from, early_to) }
+    if any_standing(decl, shown) { read_standing(decl, shown, mut a.curr) }
     if !voice.is_none() && !saw_voice {
         if a.was.find(voice) is .Some(value) && value < a.was.nodes.len() {
             let s = a.was.nodes[value]
@@ -908,6 +870,16 @@ priv fn read_first(mut t: ui.engine.SemTree, from: u64, to: u64) {
     for i in at..from { ids.push(t.ids[i]); nodes.push(t.nodes[i]) }
     for k in 0..to - from { nodes[k].flags = nodes[k].flags | ui.ON_TOP }
     for k in 0..to - at { t.ids[at + k] = ids[k]; t.nodes[at + k] = nodes[k] }
+}
+
+/// Puts what rows that stand hold into the order it is read, from the top.
+priv fn read_standing(decl: ui.engine.Decl, shown: ui.engine.Shown, mut t: ui.engine.SemTree) {
+    let behind: Vec<u32> = []
+    for id in t.ids { behind.push(decl.find(id) ?? ui.NO_NODE) }
+    let ids = [x for x in t.ids]
+    let nodes = [x for x in t.nodes]
+    let order = reading_order(decl, shown, behind)
+    for k in 0..order.len() { t.ids[k] = ids[order[k]]; t.nodes[k] = nodes[order[k]] }
 }
 
 /// The nodes of `curr` new or changed since `was`, and the ids `was` had that `curr` lost.

@@ -60,6 +60,8 @@ pub enum KeyIn {
     F { n: u8 }
     Char { ch: u32 }
     Hotkey { id: u32 }
+    /// The system's way back: Android's Back and VoiceOver's two-finger scrub. See `View.on_back`.
+    Back
 }
 
 /// The modifiers held with a key.
@@ -176,6 +178,9 @@ pub struct Scene<Msg> {
     /// The finger that left just now was on a list, which glides on.
     glides: bool = false
     felt: Option<ui.Feel> = .None
+    /// The host has a menu bar, and what it was last told to list: see `menu_bar.blood`.
+    menu_bar: bool = false
+    menu_told: Vec<u8> = []
     /// The event just handled brings another one, so its frame is not drawn.
     waits: bool = false
     pub pictures: ui.engine.PictureBook = ui.engine.PictureBook {}
@@ -183,6 +188,8 @@ pub struct Scene<Msg> {
     /// The app's words, and the language the owner has them in.
     pub words: ui.Words = ui.Words {}
     priv cmd_pending: Vec<ui.Effect<Msg>>
+    /// A browser's address bar and history: see `address_bar.blood`.
+    pub history: ui.History = ui.History {}
     now_ns: u64
     shown_ns: u64
     frames: u64
@@ -656,6 +663,7 @@ priv fn finalize_build_phase<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) 
 fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
     w.slab.v.finish_build()
     w.slab.v.prune_simple_fields()
+    ui.engine.keep_words(w.slab.v.decl, mut w.slab.v.springs)
     w.slab.v.springs.commit(w.slab.v.now_ns)
     w.layers_committed()
     let need = w.slab.v.decl.len()
@@ -880,6 +888,7 @@ pub fn Scene.drag_id<Msg>(w: Scene<Msg>) -> ui.Id {
 fn finish_refresh_live<Msg>(mut w: Scene<Msg>) {
     w.draft.finish_build()
     w.draft.prune_simple_fields()
+    ui.engine.keep_words(w.draft.decl, mut w.draft.springs)
     w.draft.springs.commit(w.draft.now_ns)
     w.layers_committed()
     let need = w.draft.decl.len()
@@ -1268,6 +1277,10 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             if drafted { ui.engine.place_follows(mut w.slab.v.decl, w.draft.springs, w.now_ns) }
             else { ui.engine.place_follows(mut w.slab.v.decl, w.slab.v.springs, w.now_ns) }
             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
+            if drafted { ui.engine.place_letters(mut w.slab.v.decl, w.slab.shown, mut w.draft.springs, w.now_ns)
+                ui.engine.place_icons(mut w.slab.v.decl, mut w.draft.springs, w.now_ns) }
+            else { ui.engine.place_letters(mut w.slab.v.decl, w.slab.shown, mut w.slab.v.springs, w.now_ns)
+                ui.engine.place_icons(mut w.slab.v.decl, mut w.slab.v.springs, w.now_ns) }
             let live = live_busy(w, w.now_ns)
             // VoiceOver reads the places once the movement is over.
             if live { w.slab.shown.moving = true }
@@ -1289,7 +1302,8 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             w.scroll_moved = false
             // Whatever moved on its own may have left the pointer, or come under it.
             let slid = (w.slab.v.springs.show() || live) && w.eph.pointer is .Hovers
-            let repick = (scrolled || slid) && !w.eph.rolled && w.eph.pointer_x >= 0.0 && w.eph.pointer_y >= 0.0
+            // Only a pointer hovers. A finger that scrolls lights up nothing of what passes under it.
+            let repick = (scrolled || slid) && w.eph.pointer is .Hovers && !w.eph.rolled && w.eph.pointer_x >= 0.0 && w.eph.pointer_y >= 0.0
             ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out)
             let picked_hover = w.routing.prepare_at(mut w.latch, w.members, w.slab.v.decl, w.slab.laid, w.slab.shown,
                 w.slab.out.hits, w.slab.v.fields, w.slab.v.field_stops, repick, w.eph.pointer_x, w.eph.pointer_y,
@@ -3443,23 +3457,7 @@ pub fn Scene.edit_field<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app:
 
 /// Cycle confirmed, still-admitted controls, wrapping in either direction.
 @budget(max_heap_allocs: 0)
-fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
-    let table = w.latch.routes()
-    let n = w.routing.displayed.tabs.len()
-    let first = ui.Id.none()
-    let seen = w.eph.focus.is_none()
-    for k in 0..n {
-        let i = if reverse { n - k - 1 } else { k }
-        let target = w.routing.displayed.tabs[i]
-        let p = ui.authority.Pick { stamp: table.stamp, target }
-        if ui.authority.admit(w.authority, p) is .None { continue }
-        let id = ui.Id { bits: target.owner.key }
-        if first.is_none() { first = id }
-        if seen { return id }
-        if id == w.eph.focus { seen = true }
-    }
-    first
-}
+fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id { tab_focus_from(w, w.eph.focus, reverse) }
 
 /// Initial pose for an `Effect.Animate` track that has no prior motion track yet: reads the
 /// node's current displayed value from `shown` so size/style springs leave from what is on screen.
@@ -3524,6 +3522,10 @@ priv fn bound_scope_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Opti
     let stamp = w.latch.routes().stamp
     let best_ov: Option<(u32, u32)> = .None
     let best_base: Option<u32> = .None
+    // The way back is the topmost one's: nothing under the layer on top has a say, and of those that have one the last
+    // declared wins, as a page pushed over another does.
+    let back = key is ui.KeyIn.Back
+    let floor = if back { layer_floor(w) } else { 0u32 }
     for i in 0..entries.len() {
         let k = entries[i]
         if k.binding.key != key || k.binding.mods != mods { continue }
@@ -3538,7 +3540,12 @@ priv fn bound_scope_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Opti
         if behind || layer.occluded { continue }
         let p = ui.authority.Pick { stamp, target }
         if ui.authority.admit(w.authority, p) is .None { continue }
-        if layer.overlay && layer.node != ui.NO_NODE {
+        if back {
+            let at = if layer.node == ui.NO_NODE { 0u32 } else { layer.node }
+            if at < floor { continue }
+            let later = match best_ov { .None => true, .Some((prev, _)) => at > prev }
+            if later { best_ov = .Some((at, k.binding.msg)) }
+        } else if layer.overlay && layer.node != ui.NO_NODE {
             let take = match best_ov {
                 .None => true
                 .Some((prev_ix, _)) => layer.node > prev_ix
@@ -3559,11 +3566,26 @@ priv fn bound_scope_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Opti
     .None
 }
 
+/// Where the layer on top begins among what is shown, 0 without one that can be left.
+priv fn layer_floor<Msg>(w: Scene<Msg>) -> u32 {
+    let out = w.layer_way_out()
+    if out.is_none() { return 0 }
+    let .Some(node) = w.slab.v.decl.find(out) else { return 0 }
+    w.slab.v.decl.parent[node.to_u64()]
+}
+
+/// Whether the way back is a step of the app's own now: see `View.on_back`.
+pub fn Scene.takes_back<Msg>(w: Scene<Msg>) -> bool { bound_scope_key_slot(w, ui.KeyIn.Back, ui.Mods {}) is .Some(_) }
+
 /// Whether a key would do something the app said it does: see `View.key` and `View.on_key`.
 pub fn Scene.has_binding<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> bool { bound_key_slot(w, key, mods) is .Some(_) }
 
 fn bound_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)> {
     if bound_owned_key_slot(w, key, mods) is .Some(slot) { return .Some(slot) }
+    // Escape is the way back of a keyboard, so a step back comes before what closes the whole.
+    if key is ui.KeyIn.Escape && mods == (ui.Mods {}) {
+        if bound_scope_key_slot(w, ui.KeyIn.Back, mods) is .Some(slot) { return .Some(slot) }
+    }
     bound_scope_key_slot(w, key, mods)
 }
 
@@ -3639,7 +3661,7 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
             (ui.engine.FrameKind.Idle, .Done)
         }
         ui.KeyIn.Up | ui.KeyIn.Down => {
-            if !std.os.macos() || ui.engine.focused_single_field(w) is .None { return (.Idle, .Done) }
+            if !std.os.macos() || ui.engine.focused_single_field(w) is .None { return (ui.move_by_arrow(mut w, key is ui.KeyIn.Down), .Done) }
             (ui.engine.step_caret_key(mut w, .Line, key is ui.KeyIn.Down, mods.shift), .Done)
         }
         ui.KeyIn.Escape => (ui.engine.collapse_field_selection(mut w), .Done)

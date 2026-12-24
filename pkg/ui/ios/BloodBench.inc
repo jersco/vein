@@ -11,7 +11,7 @@
 - (CGPoint)locationInView:(UIView *)view { (void)view; return _at; }
 @end
 
-extern uint32_t ui_bench_leave, ui_bench_tell, ui_bench_count[4];
+extern uint32_t ui_bench_leave, ui_bench_tell;
 static double benchCPU, benchWait; // Milliseconds since the last refresh.
 
 // The slowest events of a part, so that a hitch can be named. `after`: milliseconds since the finger left, or -1 while
@@ -73,7 +73,7 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
     bench->_began = CACurrentMediaTime();
     bench->_lasts = 1.5;
 }
-- (void)clear { _cpu = [NSMutableArray new]; _gpu = [NSMutableArray new]; _shown = [NSMutableArray new]; _waited = 0; memset(ui_bench_count, 0, sizeof(ui_bench_count)); memset(benchWork, 0, sizeof(benchWork)); memset(benchSlow, 0, sizeof(benchSlow)); }
+- (void)clear { _cpu = [NSMutableArray new]; _gpu = [NSMutableArray new]; _shown = [NSMutableArray new]; _waited = 0; memset(benchWork, 0, sizeof(benchWork)); memset(benchSlow, 0, sizeof(benchSlow)); }
 
 - (void)tick:(CADisplayLink *)link {
     if (benchCPU > 0) [_cpu addObject:@(benchCPU)];
@@ -168,13 +168,12 @@ static NSDictionary *spread(NSArray<NSNumber *> *all) {
         kept++;
         late += (int)MAX(lround(d / refresh) - 1, 0);
     }
-    double pictures = MAX(ui_bench_count[0], 1u);
     NSMutableArray<NSDictionary *> *slow = [NSMutableArray new];
     for (int i = 0; i < 4; i++) if (benchSlow[i].ms > 0)
         [slow addObject:@{ @"ms": @(benchSlow[i].ms), @"after": @(benchSlow[i].after), @"chip": @(benchSlow[i].chip),
                            @"picture": @(benchSlow[i].picture), @"event": @(benchSlow[i].kind), @"did": @(benchSlow[i].did) }];
     [slow sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"ms" ascending:NO]]];
-    NSDictionary *all = @{ @"name": name, @"passes": @(ui_bench_count[1] / pictures), @"glass": @(ui_bench_count[2] / pictures), @"blurred": @(ui_bench_count[3] / pictures), @"cpu": spread(_cpu), @"gpu": spread(_gpu), @"held": spread(held), @"frames": @(kept), @"late": @(late),
+    NSDictionary *all = @{ @"name": name, @"cpu": spread(_cpu), @"gpu": spread(_gpu), @"held": spread(held), @"frames": @(kept), @"late": @(late),
                            @"rests": @(resting), @"waited": @(_waited), @"refresh": @(refresh * 1000),
                            @"pictures": @(benchWork[0]), @"drew": @(benchWork[1]), @"changes": @(benchWork[2]), @"motions": @(benchWork[3]), @"fingers": @(benchWork[4]), @"layouts": @(benchWork[5]), @"slow": slow,
                            @"heat": @(NSProcessInfo.processInfo.thermalState), @"saver": @(NSProcessInfo.processInfo.lowPowerModeEnabled) };

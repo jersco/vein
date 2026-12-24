@@ -194,7 +194,8 @@ test "everyone can use the first screen, on every phone" {
 
 - something that can be tapped and has no name for VoiceOver,
 - a target under 44 points wide or high,
-- words that do not fit: they end in "…", are cut away, or one of them is broken in two,
+- words that do not fit: they end in "…", are cut away, or a word or a number is broken in two,
+- something painted outside its card or off the side of the screen, and words that lie on other words,
 - a canvas that leaves shapes out because it is full,
 - words that are hard to read: under 3 in contrast with what is behind them.
 
@@ -202,9 +203,29 @@ test "everyone can use the first screen, on every phone" {
 `p.least_contrast(4.5)` change the limits. Apple asks for 44 points, and its own small buttons, steppers and pickers
 are about 34, which `sui`'s are too: 28 is the least it allows. `p.problems(mut app)` gives the list instead of saying it.
 
-It looks at what is on the screen, so scroll and ask again for the rest. What lies on glass, a gradient or a picture
-is not judged for contrast. Words are measured as the phone lays them out. It does not see a box that
-grows out of the card around it, which is what pictures are for.
+It looks at what is on the screen, so scroll and ask again for the rest. What lies on a gradient or a picture
+is not judged for contrast. Words are measured as the phone lays them out.
+
+## Nothing out of its place
+
+A page that looks right on your phone can still break a number in two on a smaller one. One call walks it for you:
+
+```blood
+test "the log fits every phone" {
+    let p = testing.phone<tasks.Msg>()
+    let app = tasks.App { system: p.system }
+    assert p.fits(mut app)
+}
+```
+
+`p.fits(mut app)` scrolls the page from top to bottom on screens 320, 375, 402 and 440 points wide, with the usual text
+and the larger one, and twice more in long words (`testing.LONG`), and says what is cut off, broken, sticking out of
+its card or lying on other words, with the screen it was first seen on. `p.fits(mut app, ["words"])` excuses what has
+those words, and `p.misfits(mut app)` gives the list. Give it the hard data: long names, big numbers, years of history.
+
+The layout keeps most of this from happening: a row narrows no child under its widest word while another can give
+way, a height in points around text is the least height, a width in points is held to its column, and a card with a
+ground cuts off what still sticks out. `bleed: true` in a style lets a box or a canvas paint outside.
 
 ## Pictures
 
@@ -231,8 +252,8 @@ git, so that a change of a screen shows in a review.
 The drawing is done by the web build's renderer in a browser without a window, so it needs Node and Playwright
 (`npm i -g playwright && npx playwright install chromium`) and says so when they are missing. No simulator is started.
 The same computer draws the same pixels each time. Another system has other fonts, so compare on one kind of machine:
-the one your CI uses. Icons are the web's drawings, not Apple's, and pictures that the app downloads show as empty
-room.
+the one your CI uses. Icons are the web's drawings, not Apple's. A picture from the app's own `assets` folder is in the
+picture, fitted as on a phone; one that the app downloads shows its placeholder.
 
 ## In a real browser
 
@@ -256,7 +277,7 @@ A failure says what was on the screen and keeps a picture of it in `.vein/web-te
 
 The browser starts the app from nothing, with no network. So a test that sets up state in code, or fakes what a server
 says, cannot be played there. Of the checks, only `p.sees` and `p.gone` with words travel: `assert` on your own values
-stays on the test phone. It needs Node and Playwright, like pictures.
+stays on the test phone. `p.open_address` and `p.browser_back` travel too. It needs Node and Playwright, like pictures.
 
 ## Time
 

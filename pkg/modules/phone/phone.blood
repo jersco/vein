@@ -1,9 +1,11 @@
 /// The phone and the app's place on it: starting, going away and coming back, links, battery and network.
 namespace phone
 
+@derive(native.Data)
 pub struct Info { pub model: str, pub system: str, pub version: str, pub build: str, pub language: str, pub country: str, pub time_zone: str }
 
 /// How the phone is set up for where its person is. The units and the order of a date come with `Clock`.
+@derive(native.Data)
 pub struct Locale {
     /// Every language they asked for, the first one first, such as ["fr-CA", "en-US"].
     pub languages: Vec<str>
@@ -19,6 +21,7 @@ pub struct Locale {
     pub calendar: str
 }
 /// The phone, and this app on it.
+@derive(native.Data)
 pub struct Device {
     pub maker: str
     pub model: str
@@ -38,8 +41,11 @@ pub struct Device {
     pub source: str = ""
 }
 /// The mobile network. `generation` is "2G", "3G", "4G" or "5G", and "" with no SIM or where it is not told.
+@derive(native.Data)
 pub struct Cellular { pub generation: str, pub carrier: str }
 
+/// What the phone says.
+@derive(native.Events)
 pub enum Event {
     /// The app opened, or its code was replaced. Start your streams here.
     Started
@@ -53,7 +59,6 @@ pub enum Event {
     Cellular(Cellular)
     /// This phone's address on the network it is on, or "".
     Address(str)
-    /// `level` is 0 to 1.
     /// `level` goes from 0 to 1, and is -1 where the phone doesn't tell, as in the simulator.
     Battery { level: f64, charging: bool, low_power: bool }
     /// `kind` is "wifi", "cellular", "wired" or "none".
@@ -62,10 +67,13 @@ pub enum Event {
     Time(Clock)
     /// The moment, from `now`.
     Now(i64)
+    /// Whether some app on this phone would take `link`, from `can_open`.
+    CanOpen { link: str, can: bool }
     Failed(native.Error)
 }
 
 /// The time and the phone's time zone. `now` is in seconds since 1970, in UTC, as are all moments here.
+@derive(native.Data)
 pub struct Clock {
     pub now: i64 = 0
     /// From each moment on, how many seconds the zone is ahead of UTC, oldest first. Covers five years back and two ahead.
@@ -79,6 +87,7 @@ pub struct Clock {
     /// Whether they write the day before the month: "23 December", not "December 23".
     pub day_first: bool = false
 }
+@derive(native.Data)
 pub struct Shift { pub from: i64, pub ahead: i64 }
 
 /// How many seconds the phone's zone is ahead of UTC at `moment`: summer and winter time included.
@@ -99,70 +108,73 @@ pub fn Clock.at(c: Clock, day: i64, minute: i64) -> i64 {
     local - c.ahead(guess)
 }
 
-pub fn about<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.about", native.Args.new()) }
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    About, Locale, Device, Cellular, Address, Now
+    @native.Calls(stays: true)
+    Battery
+    @native.Calls(stays: true)
+    Network
+    @native.Calls(stays: true)
+    Clock
+    @native.Calls(silent: true)
+    Open { link: str }
+    CanOpen { link: str }
+    @native.Calls(silent: true)
+    Settings
+    @native.Calls(silent: true)
+    HideKeyboard
+    @native.Calls(silent: true)
+    DragHidesKeyboard { on: bool }
+    @native.Calls(silent: true)
+    Awake { on: bool }
+    @native.Calls(silent: true)
+    Review
+}
+
+/// Asks which phone and system this is and which version of the app, and answers `About`.
+pub fn about<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.About) }
 /// Sends `Locale` once.
-pub fn locale<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.locale", native.Args.new()) }
+pub fn locale<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Locale) }
 /// Sends `Device` once.
-pub fn device<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.device", native.Args.new()) }
+pub fn device<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Device) }
 /// Sends `Cellular` once. An iPhone no longer tells apps the carrier's name.
-pub fn cellular<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.cellular", native.Args.new()) }
+pub fn cellular<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Cellular) }
 /// Sends `Address` once. A browser does not tell, and fails with `unavailable`.
-pub fn address<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.address", native.Args.new()) }
+pub fn address<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Address) }
 /// Sends `Battery` now and on every change, until `native.stop`.
-pub fn watch_battery<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.battery", native.Args.new()) }
+pub fn watch_battery<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Battery) }
 /// Sends `Network` now and on every change, until `native.stop`.
-pub fn watch_network<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.network", native.Args.new()) }
+pub fn watch_network<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Network) }
 /// Sends `Time` now, at each new minute, and when the app comes back or the zone changes, until `native.stop`.
-pub fn watch_clock<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.clock", native.Args.new()) }
+pub fn watch_clock<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Clock) }
 /// Sends `Now` once: the moment to the second, for what `watch_clock`'s minutes are too coarse for, such as a stopwatch
 /// that must be right after the app was away.
-pub fn now<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "phone.now", native.Args.new()) }
+pub fn now<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Now) }
 /// Opens a link in whichever app takes it: https, tel:, mailto:, maps:.
-pub fn open<Msg>(mut c: ui.Cmds<Msg>, link: str) -> u64 { native.call(mut c, "phone.open", native.Args.new().text(link)) }
+pub fn open<Msg>(mut c: ui.Cmds<Msg>, link: str) -> u64 { native.send(mut c, Call.Open { link: link.clone() }) }
+/// Asks whether some app on this phone would take `link`, to decide whether to show a button. Sends `CanOpen`.
+/// An iPhone only answers for the schemes the app lists: this module lists tel, sms, mailto, maps, facetime and
+/// itms-apps, and another app's scheme goes in app.json as `LSApplicationQueriesSchemes` in `plist`, and on Android as
+/// an `<intent>` in `android.queries`. A browser only knows for web, mail and telephone links.
+pub fn can_open<Msg>(mut c: ui.Cmds<Msg>, link: str) -> u64 { native.send(mut c, Call.CanOpen { link: link.clone() }) }
 /// This app's page in Settings, for permissions that were refused.
-pub fn open_settings<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.call(mut c, "phone.settings", native.Args.new()) }
+pub fn open_settings<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Settings) }
 /// Puts the keyboard away, as setting a `@FocusState` to false does: whatever is being written in lets go of it, one of
 /// Blood's fields or a native text view. What was written stays. A tap beside a field does this by itself, and one on a
 /// button does not, so call it where a button should, such as for sending a message.
 pub fn hide_keyboard<Msg>(mut c: ui.Cmds<Msg>) {
     c.focus(ui.Id.none())
-    let _ = native.call(mut c, "phone.hideKeyboard", native.Args.new())
+    let _ = native.send(mut c, Call.HideKeyboard)
 }
 /// While `on`, a finger dragged down into the keyboard puts it away, as `scrollDismissesKeyboard(.interactively)` does,
 /// except that the keyboard goes at once rather than following the finger. For a conversation above a native text view,
 /// such as `sui.growing_field`. On iPhone and Android.
-pub fn drag_hides_keyboard<Msg>(mut c: ui.Cmds<Msg>, on: bool) { let _ = native.call(mut c, "phone.dragHidesKeyboard", native.Args.new().flag(on)) }
+pub fn drag_hides_keyboard<Msg>(mut c: ui.Cmds<Msg>, on: bool) { let _ = native.send(mut c, Call.DragHidesKeyboard { on }) }
 /// Keeps the screen from turning off.
-pub fn stay_awake<Msg>(mut c: ui.Cmds<Msg>, on: bool) { let _ = native.call(mut c, "phone.awake", native.Args.new().flag(on)) }
+pub fn stay_awake<Msg>(mut c: ui.Cmds<Msg>, on: bool) { let _ = native.send(mut c, Call.Awake { on }) }
 /// Asks for an App Store review. iOS decides whether to show it.
-pub fn ask_review<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.call(mut c, "phone.review", native.Args.new()) }
+pub fn ask_review<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Review) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "phone" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    match r.event {
-        "started" => .Some(.Started), "active" => .Some(.Active), "inactive" => .Some(.Inactive), "opened" => .Some(.Opened(r.text()))
-        "about" => .Some(.About(Info { model: r.text(), system: r.text(), version: r.text(), build: r.text(), language: r.text(), country: r.text(), time_zone: r.text() }))
-        "locale" => {
-            let languages: Vec<str> = []
-            for _ in 0..r.count() { languages.push(r.text()) }
-            .Some(.Locale(Locale { languages, country: r.text(), currency: r.text(), decimal: r.text(), grouping: r.text(), hours24: r.flag(), right_to_left: r.flag(), calendar: r.text() }))
-        }
-        "device" => .Some(.Device(Device { maker: r.text(), model: r.text(), tablet: r.flag(), simulator: r.flag(), memory: r.int(), cores: r.int(), app: r.text(), id: r.text(), installed: r.int(), source: r.text() }))
-        "cellular" => .Some(.Cellular(Cellular { generation: r.text(), carrier: r.text() }))
-        "address" => .Some(.Address(r.text()))
-        "time" => {
-            let t = Clock { now: r.int() }
-            for _ in 0..r.count() { t.zone.push(Shift { from: r.int(), ahead: r.int() }) }
-            t.place = r.text()
-            t.week_start = r.int()
-            t.metric = r.flag()
-            t.day_first = r.flag()
-            .Some(.Time(t))
-        }
-        "now" => .Some(.Now(r.int()))
-        "battery" => .Some(.Battery { level: r.num(), charging: r.flag(), low_power: r.flag() })
-        "network" => .Some(.Network { online: r.flag(), kind: r.text(), expensive: r.flag() })
-        _ => .None
-    }
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

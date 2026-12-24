@@ -19,12 +19,12 @@ for (const line of readFileSync(job.frames, 'utf8').split('\n')) {
         frames.push({ words, wide: +wide, high: +high, dark: dark === '1', x: +x, y: +y, data })
         continue
     }
-    const found = !job.steps && line.match(/VEINPIC (\d+) (\d+) ([01])\|(.*)\|([A-Za-z0-9+/=]*)\|$/)
+    const found = !job.steps && line.match(/VEINPIC (\d+) (\d+) ([01])\|(.*)\|([A-Za-z0-9+/=]*)\|([^|]*)\|$/)
     if (!found) continue
-    const [, wide, high, dark, words, data] = found, name = words.replace(/[\/\\:|"*?<>]/g, '-')
+    const [, wide, high, dark, words, data, files] = found, name = words.replace(/[\/\\:|"*?<>]/g, '-')
     if (named.has(name)) { console.log(`error\t${name}\tTwo pictures have this name. Give each its own.`); process.exitCode = 1; continue }
     named.add(name)
-    frames.push({ name, wide: +wide, high: +high, dark: dark === '1', data })
+    frames.push({ name, wide: +wide, high: +high, dark: dark === '1', data, files: files.split(';').filter(Boolean).map((f) => [+f.slice(0, f.indexOf('=')), f.slice(f.indexOf('=') + 1)]) })
 }
 if (!frames.length) process.exit(process.exitCode ?? 0)
 
@@ -66,7 +66,33 @@ try {
             return pen.getImageData(0, 0, image.width, image.height)
         }
 
-        globalThis.draw = (frame) => {
+        // A test knows no file's size, so a picture comes with its whole box, and how it fits in the two bits over its
+        // slot (pkg/ui/pictures.blood). Fitted here as `PictureBook.show` does it for a phone.
+        const load = async (renderer, frame, memory, a) => {
+            const files = new Map(), view = new DataView(memory)
+            for (const [slot, path] of frame.files ?? []) {
+                const answer = await fetch(`http://vein.test/${path}`)
+                if (answer.ok) files.set(slot, await createImageBitmap(await answer.blob(), { premultiplyAlpha: 'none' }))
+            }
+            // An image is its box, its clip, what part of the picture it shows, a tint and the slot (ui_types.h).
+            for (let i = 0; i < a.imageCount; i++) {
+                const at = a.images + i * 64, word = view.getUint32(at + 56, true), slot = word & 0x0fffffff, bitmap = files.get(slot)
+                if (!bitmap || word >>> 30) continue
+                const r = [0, 4, 8, 12].map((o) => view.getFloat32(at + o, true))
+                const wide = bitmap.width / bitmap.height, box = r[2] / r[3]
+                if ((word >>> 28) === 0) {
+                    const x = wide > box ? (1 - box / wide) / 2 : 0, y = wide > box ? 0 : (1 - wide / box) / 2
+                    ;[x, y, 1 - x, 1 - y].forEach((v, k) => view.setFloat32(at + 32 + k * 4, v, true))
+                } else if ((word >>> 28) === 1) {
+                    const [w, h] = wide > box ? [r[2], r[2] / wide] : [r[3] * wide, r[3]]
+                    ;[r[0] + (r[2] - w) / 2, r[1] + (r[3] - h) / 2, w, h].forEach((v, k) => view.setFloat32(at + k * 4, v, true))
+                }
+                view.setUint32(at + 56, slot, true)
+            }
+            for (const [slot, bitmap] of files) { renderer.picture(slot, bitmap); bitmap.close() }
+        }
+
+        globalThis.draw = async (frame) => {
             // A zero is followed by how many zeroes it stands for.
             const packed = atob(frame.data), all = []
             for (let i = 0; i < packed.length; i++) {
@@ -84,11 +110,11 @@ try {
             const canvas = document.createElement('canvas'), scale = 2
             // A test phone has Inter at the last place (`testing.phone`), whatever place app.json gives it.
             const faces = [...(families ?? [])]
-            faces[23] = 'Inter'
+            faces[11] = 'Inter'
             const renderer = new Renderer(canvas, new Fonts(font ?? families?.[0], faces), icons)
-            renderer.night = frame.dark
             // Words are not squeezed into their box: what does not fit is cut here as a phone cuts it.
             renderer.resize(frame.wide, frame.high, scale)
+            await load(renderer, frame, memory, a)
             renderer.present(memory, a)
             const flat = document.createElement('canvas')
             flat.width = canvas.width; flat.height = canvas.height

@@ -1,4 +1,4 @@
-/// A reading rolls only the figures that change, up when the number grows, and says itself once to a screen reader.
+/// A reading rolls only the figures that change, by `View.transition`, up when the number grows, and says itself once to a screen reader.
 namespace testing.reading_tests
 
 pub enum Msg { Show(str) }
@@ -55,9 +55,13 @@ priv fn read(p: testing.Phone<Msg>) -> str {
     }
 }
 
-priv fn place_of(p: testing.Phone<Msg>, numeral: str) -> Option<(f32, f32)> {
-    for n in painted(p) {
-        if n.words == numeral { return .Some((n.x, n.y)) }
+/// How far the letter `words`, on its way, stands below its line. `.None` when it is not on its way.
+priv fn off_line(p: testing.Phone<Msg>, words: str) -> Option<f32> {
+    let d = p.w.slab.v.decl
+    let bytes: [u8] = d.bytes.view_of()
+    for l in d.letters {
+        let at = l.off.to_u64()
+        if l.len.to_u64() == words.len() && std.text.from_utf8_lossy(bytes[at..at + words.len()]) == words { return .Some(l.dy) }
     }
     .None
 }
@@ -86,16 +90,11 @@ test "at rest it shows the number and says it once" {
 
 test "only the figure that changes moves and up when the number grows" {
     let (p, app) = ready("72", "73", true)
-    let seven = place_of(p, "7")
-    let two = place_of(p, "2")
     assert p.tap(mut app, "Next")
     for _ in 0..6 { p.frame(mut app) }
-    let still = place_of(p, "7")
-    let old = place_of(p, "2")
-    let new = place_of(p, "3")
-    assert p.check(seven is .Some(a) && still is .Some(b) && a.1 == b.1, "the tens moved")
-    assert p.check(two is .Some(a) && old is .Some(b) && b.1 < a.1, "the 2 did not go up")
-    assert p.check(new is .Some(c) && old is .Some(b) && c.1 > b.1, "the 3 does not come from below")
+    assert p.check(off_line(p, "7") is .Some(seven) && seven == 0.0, "the tens moved")
+    assert p.check(off_line(p, "2") is .Some(two) && two < 0.0, "the 2 did not go up")
+    assert p.check(off_line(p, "3") is .Some(three) && three > 0.0, "the 3 does not come from below")
     assert p.settle(mut app) && p.check(read(p) == "73", "ends at ${read(p)}")
 }
 
@@ -103,9 +102,8 @@ test "a smaller number comes from above" {
     let (p, app) = ready("73", "72", true)
     assert p.tap(mut app, "Next")
     for _ in 0..6 { p.frame(mut app) }
-    let old = place_of(p, "3")
-    let new = place_of(p, "2")
-    assert p.check(new is .Some(c) && old is .Some(b) && c.1 < b.1, "the 2 does not come from above")
+    assert p.check(off_line(p, "2") is .Some(two) && two < 0.0, "the 2 does not come from above")
+    assert p.check(off_line(p, "3") is .Some(three) && three > 0.0, "the 3 does not leave downwards")
     assert p.settle(mut app) && p.check(read(p) == "72", "ends at ${read(p)}")
 }
 

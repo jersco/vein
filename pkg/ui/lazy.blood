@@ -42,6 +42,8 @@ pub struct LazyBook {
     spots: Vec<ui.engine.Spot> = []
     anchors: Vec<ui.engine.Anchor> = []
     lists: Vec<ui.engine.ListState> = []
+    /// What `View.left_out` answers.
+    cut: Vec<ui.engine.Cut> = []
     /// What lists still have to tell the app, and the one a draw is telling it now.
     notices: Vec<ui.engine.ListNotice> = []
     telling: Option<ui.engine.ListNotice> = .None
@@ -266,7 +268,8 @@ pub fn Scene.settle_lazy<Msg>(mut w: ui.Scene<Msg>) -> bool {
     let nudged = w.slab.v.lazies.nudges.len() > 0 && ui.engine.nudge(mut w)
     let revealed = w.slab.v.lazies.reveals.len() > 0 && ui.engine.reveal(mut w)
     let anchored = w.slab.v.springs.layers.entries.len() > 0 && ui.engine.look_anchors(mut w)
-    let looked = ui.engine.look(mut w) || nudged || revealed || anchored
+    let cut = w.slab.v.lazies.cut.len() > 0 && ui.engine.look_cut(mut w)
+    let looked = ui.engine.look(mut w) || nudged || revealed || anchored || cut
     let rows = w.slab.v.lazies.items.len() > 0 && ui.engine.settle(mut w)
     let lists = w.slab.v.lazies.lists.len() > 0 && ui.engine.settle_lists(mut w)
     if !looked && !rows && !lists { return false }
@@ -325,12 +328,21 @@ pub fn View.unanchor<Msg>(mut v: ui.View<Msg>, key: str) {
     v.lazies.anchors.retain { a => a.id != id }
 }
 
-/// How big the innermost open container turned out, or `guess` before its first layout. The frame is laid out again
-/// when that changes, so what you make of it is never shown wrong.
-pub fn View.room<Msg>(mut v: ui.View<Msg>, guess: ui.Size) -> ui.Size { let id = v.scope_id(); room_of(mut v, id, guess) }
+/// How big the innermost open container turned out. The frame is laid out again when that changes, so what you make of
+/// it is never shown wrong. Before its first layout this is `guess`, or the screen's size without one.
+///
+/// Use it, not `width`, for what has to fit inside something: `width` is the screen's.
+///
+/// ```
+/// v.col("card", ui.Box { w: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+///     let wide = v.room().w - 32.0
+///     chart(mut v, wide)
+/// }
+/// ```
+pub fn View.room<Msg>(mut v: ui.View<Msg>, guess: ui.Size = ui.Size { w: -1.0, h: -1.0 }) -> ui.Size { let id = v.scope_id(); room_of(mut v, id, guess) }
 
 /// The same for the container `key` inside it.
-pub fn View.room_in<Msg>(mut v: ui.View<Msg>, key: str, guess: ui.Size) -> ui.Size { let id = v.scope_id().child(key); room_of(mut v, id, guess) }
+pub fn View.room_in<Msg>(mut v: ui.View<Msg>, key: str, guess: ui.Size = ui.Size { w: -1.0, h: -1.0 }) -> ui.Size { let id = v.scope_id().child(key); room_of(mut v, id, guess) }
 
 /// The same for any container. A guess with a height below 0 does not lay the first frame out again.
 pub fn View.room_at<Msg>(mut v: ui.View<Msg>, id: ui.Id, guess: ui.Size) -> ui.Size { room_of(mut v, id, guess) }
@@ -343,8 +355,10 @@ priv fn room_of<Msg>(mut v: ui.View<Msg>, id: ui.Id, guess: ui.Size) -> ui.Size 
     for r in mut v.lazies.rooms { if r.id == id { r.draw = draw; return r.size } }
     // Containers off screen for long make room.
     if v.lazies.rooms.len() >= 128 { v.lazies.rooms.retain { r => r.draw + 1024 > draw } }
-    v.lazies.rooms.push(ui.engine.Room { id, size: guess, draw })
-    guess
+    // No guess is the screen: more room than there can be, so nothing is cut short in the draw that is not shown.
+    let size = if guess.w < 0.0 { ui.Size { w: v.vw, h: v.vh } } else { guess }
+    v.lazies.rooms.push(ui.engine.Room { id, size, draw })
+    size
 }
 
 /// Whether the scroll view `key` in the innermost open container is scrolled more than `y` points down. `draw` runs

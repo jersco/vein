@@ -15,9 +15,10 @@
 namespace speech
 
 /// What a person can say no to. Android has only the microphone.
-@derive(Copy, Eq)
+@derive(Copy, Eq, native.Data)
 pub enum Permission { Microphone, Recognition }
 
+@derive(native.Events)
 pub enum Event {
     /// How loud it is, in decibels: about -50 in a quiet room, -10 close to the microphone.
     Level(f64)
@@ -31,19 +32,20 @@ pub enum Event {
     Failed(native.Error)
 }
 
+/// What the app asks for. The functions below make these.
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Level` and `Words`, again and again, then `Ended`.
+    @native.Calls(stays: true)
+    Listen { language: str }
+    @native.Calls(silent: true)
+    Finish { id: u64 }
+}
+
 /// Starts to listen. `language` is a code such as "en-US", or "" for the phone's own. Asks for permission the first time.
-pub fn listen<Msg>(mut c: ui.Cmds<Msg>, language: str) -> u64 { native.call(mut c, "speech.listen", native.Args.new().text(language)) }
+pub fn listen<Msg>(mut c: ui.Cmds<Msg>, language: str) -> u64 { native.send(mut c, Call.Listen { language: language.clone() }) }
 
 /// Turns the microphone off and lets the last words settle. `Ended` follows.
-pub fn finish<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = native.call(mut c, "speech.finish", native.Args.new().int(id.to_i64())) }
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = native.send(mut c, Call.Finish { id }) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "speech" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    .Some(match r.event {
-        "level" => .Level(r.num())
-        "words" => .Words { settled: r.text(), unsure: r.text(), language: r.text() }
-        "denied" => .Denied(if r.text() == "microphone" { .Microphone } else { .Recognition })
-        _ => .Ended
-    })
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

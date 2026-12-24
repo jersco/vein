@@ -109,13 +109,7 @@ bool     ui_metal_upload_external(UiMetal *m, uint32_t slot, const uint8_t *px, 
 bool     ui_metal_clear_external(UiMetal *m, uint32_t slot);
 uint64_t ui_metal_evict_icon(UiMetal *m, const uint8_t *key, uint64_t key_len);
 void     ui_metal_set_icon_ready_cb(UiMetal *m, void (*cb)(void *), void *ctx);
-// Glass with a slot is measured in every frame. `changed` runs on any thread when a slot turned light (1) or dark (2).
-void     ui_metal_watch_glass(UiMetal *m, void (^changed)(void));
 void     ui_metal_watch_frames(UiMetal *m, void (^took)(double), void (^shown)(double));
-void     ui_metal_glass_night(UiMetal *m, bool night);
-uint8_t  ui_metal_glass(UiMetal *m, uint32_t slot);
-// The same for what the clock is on.
-uint8_t  ui_metal_glass_clock(UiMetal *m);
 void     ui_metal_set_shader_ready_cb(UiMetal *m, void (*cb)(void *), void *ctx);
 void     ui_metal_set_post_pass(UiMetal *m, UiMetalPostPassFn fn, void *ctx);
 void     ui_metal_set_overlay_layer(UiMetal *m, void *ca_metal_layer_or_null);

@@ -1,0 +1,54 @@
+/// The Gallery's pages have addresses: its tabs, the screens pushed on Lists, and the sheet on Overlays. On the web the
+/// address bar follows, Back and Forward work, and a pasted link opens the page.
+namespace gallery
+
+pub enum Page { Tab(u64), Screen(str), NewTask, Lost(sui.Link) }
+
+/// The tabs as they stand in an address. The first is the site itself.
+priv const TABS: [str; 5] = ["", "lists", "overlays", "device", "style"]
+
+impl sui.Address for Page {
+    fn address(p: Self) -> sui.Link {
+        match p {
+            .Tab(i) => if i == 0 || i >= TABS.len() { sui.link([]) } else { sui.link([TABS[i]]) }
+            .Screen(name) => sui.link(["lists", name.clone()])
+            .NewTask => sui.link(["overlays", "new-task"])
+            .Lost(link) => link.clone()
+        }
+    }
+    fn place(a: sui.At) -> Self {
+        for i in 0u64..TABS.len() { if a.is(TABS[i]) { return .Tab(i) } }
+        if a.under("lists") is .Some(rest) && rest.word() is .Some(name) { return .Screen(name) }
+        if a.under("overlays") is .Some(rest) && rest.is("new-task") { return .NewTask }
+        .Lost(a.link())
+    }
+    fn title(p: Self) -> str { match p { .Screen(name) => name.clone(), .NewTask => "New Task", _ => "" } }
+}
+
+pub fn App.here(s: App) -> gallery.Page {
+    if s.tab == 2 && s.sheet { return .NewTask }
+    if s.tab == 1 && s.path.items.len() > 0 { return .Screen(s.path.items[s.path.items.len() - 1].clone()) }
+    .Tab(s.tab)
+}
+
+/// Shows `page`. It comes from outside too, so it only shows: see `sui.addresses`.
+pub fn App.go(mut s: App, page: gallery.Page) {
+    match page {
+        .Tab(i) => { s.tab = i; s.path.clear(); s.sheet = false }
+        .Screen(name) => {
+            s.tab = 1
+            s.sheet = false
+            // A screen further down the stack is gone back to, so it is as it was left.
+            if s.path.items.any({ x => x == name }) { while s.path.items[s.path.items.len() - 1] != name { s.path.pop() } }
+            else {
+                s.path.clear()
+                s.lists.open(name.clone())
+                s.tables.open(name.clone())
+                s.path.push(name.clone())
+            }
+        }
+        .NewTask => { s.tab = 2; s.sheet = true }
+        // An address that leads nowhere here shows the first page.
+        .Lost(_) => { s.tab = 0; s.sheet = false }
+    }
+}

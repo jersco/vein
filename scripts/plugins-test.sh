@@ -16,7 +16,7 @@ fw=$work/vein
 out=$work/outside
 mkdir -p "$fw/.toolchain/bin" "$out"
 for x in "$here"/*; do
-    case $(basename "$x") in mons) ;; *) cp -R "$x" "$fw/" ;; esac
+    cp -R "$x" "$fw/"
 done
 # The compiler and the tools are shared. The copy compiles a `vein` of its own.
 for x in "$here"/.toolchain/*; do

@@ -11,6 +11,8 @@ export class Reader {
     /** A whole number that may not fit in a JavaScript number, as a BigInt. */
     big() { return this.#word((p) => this.view.getBigInt64(p, true)) ?? 0n }
     int() { return Number(this.big()) }
+    /** A plugin's whole number: a BigInt when a JavaScript number cannot hold it. */
+    whole() { const n = this.big(); return n >= Number.MIN_SAFE_INTEGER && n <= Number.MAX_SAFE_INTEGER ? Number(n) : n }
     num() { return this.#word((p) => this.view.getFloat64(p, true)) ?? 0 }
     flag() { return this.at < this.bytes.length && this.bytes[this.at++] !== 0 }
     data() {
@@ -71,7 +73,8 @@ export const bound = (plugin, declared) => typeof plugin === 'function' ? plugin
     // What goes to the app: its name, what writes it, and why it failed. An event is `'held'` or `{ changed: { on } }`.
     const told = (event) => {
         const name = typeof event === 'string' ? event : Object.keys(event ?? {})[0]
-        if (name === 'failed') return ['failed', null, failure(event.failed)]
+        // `failed` is an error, unless the plugin's own event of that name carries something else.
+        if (name === 'failed' && !declared?.events.failed) return ['failed', null, failure(event.failed)]
         const known = declared?.events[name]
         if (!known) throw new Failure('failed', `${m.name}.${name} is not an event of this plugin`)
         return [known.name, (w) => known.write(w, event[name])]
@@ -191,6 +194,8 @@ export class Native {
         if (name === 'view.place') return this.views.place(new Reader(args))
         // The one wake the app asked for: a new one takes its place.
         if (name === '@clock.wake') { clearTimeout(this.clock); this.clock = setTimeout(() => this.woke(), new Reader(args).num() * 1000); return }
+        // `vein do`'s answers, and the pictures it asks for: only a `vein dev` page has them.
+        if (name === '@drive' || name === '@drive.picture') return this.host.drive?.(Number(id), name, args)
         if (name === 'native.done') return // a page goes on running: there is nothing to tell the browser
         const [module, kind] = name.split(/\.(.*)/s), call = new Call(this, id, module, args)
         if (name === 'native.stop') { const id = BigInt.asUintN(64, call.args.big()), stopped = this.running.get(id); this.running.delete(id); stopped?.onStop?.(); return }
@@ -396,7 +401,7 @@ class Views {
             const e = this.entry(key, kind)
             if (!e) continue
             seen.add(key)
-            // On top it is above the canvas and the glass that takes touches, which has a hole there anyway.
+            // On top it is above the canvas and the layer that takes touches, which has a hole there anyway.
             if (e.over !== over) { e.over = over; e.clip.style.zIndex = over ? 1 : 'auto'; e.view.over?.(over) }
             // An all-zero clip is none.
             const all = !clip.x && !clip.y && !clip.w && !clip.h, x = all ? 0 : Math.max(0, clip.x), y = all ? 0 : Math.max(0, clip.y)

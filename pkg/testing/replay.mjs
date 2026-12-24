@@ -22,7 +22,9 @@ class Web {
         await t.context.route('**/*', (route) => {
             const url = new URL(route.request().url())
             if (url.host !== 'vein.test') return route.abort()
-            const file = join(site, normalize(decodeURIComponent(url.pathname)).slice(1) || 'index.html')
+            let file = join(site, normalize(decodeURIComponent(url.pathname)).slice(1) || 'index.html')
+            // A path without an ending is an address of the app's, which its page answers.
+            if (!existsSync(file) && !/\.[^/]*$/.test(url.pathname)) file = join(site, 'index.html')
             if (!existsSync(file)) return route.fulfill({ status: 404 })
             return route.fulfill({ contentType: kinds[file.split('.').pop()] ?? 'application/octet-stream', body: readFileSync(file) })
         })
@@ -145,6 +147,9 @@ const actions = {
         const names = { cmd: 'Meta', shift: 'Shift', opt: 'Alt', alt: 'Alt', ctrl: 'Control', enter: 'Enter', return: 'Enter', escape: 'Escape', esc: 'Escape', tab: 'Tab', space: 'Space', backspace: 'Backspace', delete: 'Delete', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown' }
         await t.key(keys.split('+').map((k) => names[k] ?? k).join('+'))
     },
+    // A link or a typed address, and the browser's own Back: see `sui.addresses`.
+    async open(t, [path]) { await t.page.goto(`https://vein.test${path}`); await t.page.waitForFunction(() => globalThis.blood?.nodes?.length > 0, null, { timeout: 20000 }); await rest(t) },
+    async browser_back(t) { await t.page.evaluate(() => history.back()); await sleep(300); await rest(t) },
     async back(t) {
         const nodes = await t.nodes(), way = matching(nodes, 'exact', 'Dismiss')[0] ?? matching(nodes, 'exact', 'Back')[0]
         if (!way) throw Error('There is nowhere to go back from.')

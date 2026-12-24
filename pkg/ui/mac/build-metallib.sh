@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 lib=shaders.metallib
 header=shaders_metallib.inc
 
-msl() { cat ui_types.metal.inc turn.metal.inc shaders.metal.inc glass.metal.inc; }
+msl() { cat ui_types.metal.inc turn.metal.inc shaders.metal.inc; }
 manifest() {
     source_hash=$(msl | shasum -a 256 | cut -d' ' -f1)
     lib_hash=$(shasum -a 256 "$1" | cut -d' ' -f1)

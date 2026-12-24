@@ -14,57 +14,57 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /** Listens with the phone's own recognizer. It stops at every pause, so a talk is several rounds, one after the other. */
-class SpeechModule : Module() {
+class SpeechPlugin : Plugin(), SpeechCalls {
     private val ears = LinkedHashMap<Long, Ears>()
     private val later get() = native.later
 
-    override fun setup() {
-        on("listen") { call ->
-            val language = call.args.text().ifEmpty { Locale.getDefault().toLanguageTag() }
-            val practice = native.config.optString("speech")
-            if (native.config.optBoolean("dev") && practice.isNotEmpty()) hear(call, Practice(call, practice, language))
-            else if (!SpeechRecognizer.isRecognitionAvailable(activity)) throw Failure("unavailable", "Speech cannot be recognized on this phone.")
-            else {
-                var stopped = false
-                call.onStop = { stopped = true }
-                ask(Manifest.permission.RECORD_AUDIO) { yes ->
-                    if (!stopped) {
-                        if (yes) hear(call, Phone(call, language)) else { call.onStop = null; call.reply("denied") { text("microphone") } }
-                    }
+    override suspend fun listen(language: String, answers: Answers<SpeechEvent>) {
+        val spoken = language.ifEmpty { Locale.getDefault().toLanguageTag() }
+        val practice = native.config.optString("speech")
+        if (native.config.optBoolean("dev") && practice.isNotEmpty()) hear(Practice(answers, practice, spoken))
+        else if (!SpeechRecognizer.isRecognitionAvailable(activity)) throw Failure("unavailable", "Speech cannot be recognized on this phone.")
+        else {
+            var stopped = false
+            answers.onStop { stopped = true }
+            ask(Manifest.permission.RECORD_AUDIO) { yes ->
+                if (!stopped) {
+                    if (yes) hear(Phone(answers, spoken)) else { answers.end(); answers.send(SpeechEvent.Denied(SpeechPermission.Microphone)) }
                 }
             }
         }
-        on("finish") { call -> ears[call.args.long()]?.finish() }
     }
 
-    private fun hear(call: Call, e: Ears) {
+    override suspend fun finish(id: Long) { ears[id]?.finish() }
+
+    private fun hear(e: Ears) {
         // One microphone, one listener.
         for (other in ears.values) other.stop()
         ears.clear()
-        ears[call.id] = e
-        call.onStop = { ears.remove(call.id); e.stop() }
+        val id = e.answers.id
+        ears[id] = e
+        e.answers.onStop { ears.remove(id); e.stop() }
         e.start()
     }
 
-    private abstract inner class Ears(val call: Call) {
+    private abstract inner class Ears(val answers: Answers<SpeechEvent>) {
         var over = false
         abstract fun start()
         /** No more sound. The last words settle, then "ended". */
         abstract fun finish()
         /** At once, without another word. */
         open fun stop() { over = true }
-        fun level(db: Double) { if (!over) call.reply("level") { num(db) } }
-        fun words(settled: String, unsure: String, language: String) { if (!over) call.reply("words") { text(settled); text(unsure); text(language) } }
+        fun level(db: Double) { if (!over) answers.send(SpeechEvent.Level(db)) }
+        fun words(settled: String, unsure: String, language: String) { if (!over) answers.send(SpeechEvent.Words(settled, unsure, language)) }
         fun end(code: String? = null, why: String = "") {
             if (over) return
             stop()
-            ears.remove(call.id)
-            call.onStop = null
-            if (code == null) call.reply("ended") else call.fail(code, why)
+            ears.remove(answers.id)
+            answers.end()
+            if (code == null) answers.send(SpeechEvent.Ended) else answers.fail(Failure(code, why))
         }
     }
 
-    private inner class Phone(call: Call, val language: String) : Ears(call), RecognitionListener {
+    private inner class Phone(answers: Answers<SpeechEvent>, val language: String) : Ears(answers), RecognitionListener {
         private var recognizer: SpeechRecognizer? = null
         private var settled = ""
         private var unsure = ""
@@ -128,7 +128,7 @@ class SpeechModule : Module() {
             when (error) {
                 // Nobody spoke for a while.
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> next()
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> { stop(); ears.remove(call.id); call.onStop = null; call.reply("denied") { text("microphone") } }
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> { stop(); ears.remove(answers.id); answers.end(); answers.send(SpeechEvent.Denied(SpeechPermission.Microphone)) }
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> elsewhere("missing", "Speech in this language cannot be recognized.")
                 else -> {
                     if (finishing) return next()
@@ -148,7 +148,7 @@ class SpeechModule : Module() {
     }
 
     /** The voice app.json names, for emulators: each word unsure until two more came. It finishes by itself. */
-    private inner class Practice(call: Call, text: String, val language: String) : Ears(call) {
+    private inner class Practice(answers: Answers<SpeechEvent>, text: String, val language: String) : Ears(answers) {
         private inner class Said(val word: String, val start: Double, val length: Double)
         private val said = ArrayList<Said>()
         private var until = 0.35

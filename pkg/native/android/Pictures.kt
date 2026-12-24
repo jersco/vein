@@ -14,7 +14,7 @@ import kotlin.math.min
 
 /**
  * A picture that moves: the camera, say. Blood draws it like any other picture, so it can be clipped, zoomed, faded and lie
- * under glass. Extend it, and return it from your module's `live()`. It lasts as long as something on screen shows it.
+ * under a panel. Extend it, and return it from your module's `live()`. It lasts as long as something on screen shows it.
  */
 abstract class LivePicture {
     internal var slot = 0
@@ -84,8 +84,10 @@ internal class Pictures(private val native: Native) {
         if (e.source.isEmpty()) { Host.picture(e.slot, null); return }
         still[e.slot] = e
         val scale = native.view.scale
+        // Found here, on the main thread, as modules are made there.
+        val maker = if (e.source.startsWith("plugin:")) native.module(e.source.drop(7).substringBefore(':')) else null
         native.workers.execute {
-            val made = try { decode(e.source, e.w * scale, e.h * scale) } catch (x: Exception) { Log.w("Blood", "The picture ${e.source} did not load: ${x.message}"); null }
+            val made = try { decode(e.source, e.w * scale, e.h * scale, maker) } catch (x: Exception) { Log.w("Blood", "The picture ${e.source} did not load: ${x.message}"); null }
             native.view.later.post { arrived(e, made) }
         }
     }
@@ -96,8 +98,10 @@ internal class Pictures(private val native: Native) {
         if (!native.view.send(PictureCame, e.slot, made?.width ?: 0, made?.height ?: 0)) { native.view.later.postDelayed({ arrived(e, made) }, 50); return }
         made?.recycle()
     }
-    private fun decode(source: String, w: Double, h: Double): Bitmap {
-        val bytes = if (source.startsWith("http://") || source.startsWith("https://")) {
+    private fun decode(source: String, w: Double, h: Double, maker: Plugin?): Bitmap {
+        val bytes = if (source.startsWith("plugin:")) {
+            maker?.picture(source.drop(7).substringAfter(':'), kotlin.math.ceil(w).toInt(), kotlin.math.ceil(h).toInt()) ?: throw java.io.IOException("there is nothing to show")
+        } else if (source.startsWith("http://") || source.startsWith("https://")) {
             val c = URL(source).openConnection() as HttpURLConnection
             c.connectTimeout = 15_000; c.readTimeout = 30_000
             try { if (c.responseCode !in 200..299) throw java.io.IOException("the server said ${c.responseCode}"); c.inputStream.use { it.readBytes() } } finally { c.disconnect() }

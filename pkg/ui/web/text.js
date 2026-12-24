@@ -9,7 +9,7 @@ const designs = [
 const weights = [400, 500, 600, 700]
 const TABULAR = 6
 // Digits of one width: `ui.FACE_TABULAR_MONO` and the four of `ui.FACE_WIDE_FIGURES`.
-const evenDigits = (face) => face === TABULAR || (face >= 36 && face < 40)
+const evenDigits = (face) => face === TABULAR || (face >= 36 && face < 44) || face >= 160
 const emoji = /\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|[\u{1F1E6}-\u{1F1FF}]/u
 const segments = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 export const clusters = (s) => Array.from(segments.segment(s), (x) => x.segment)
@@ -18,6 +18,9 @@ const spaced = 'letterSpacing' in OffscreenCanvasRenderingContext2D.prototype
 /** Weight and family of a face number, in the order of `ui.FACE_*` and `sui.Design`. `own` is the family of `.Custom`,
     `families` those of app.json. */
 function faceOf(face, own, families) {
+    if (face >= 40 && face < 44) return [weights[face - 40], system]
+    // `ui.FACE_FAMILY_FIGURES`: a family's own face, its digits set one width apart by `digits`.
+    if (face >= 160) face -= 96
     if (face >= 64) {
         const at = face - 64, name = families[at >> 3]
         return [weights[at & 3], name ? `"${name}", ${system}` : system, '', at & 4 ? 'italic ' : '']

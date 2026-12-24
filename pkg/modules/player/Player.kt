@@ -23,10 +23,10 @@ import android.os.IBinder
 import android.os.PowerManager
 
 /** One track at a time, as the lock screen shows one. */
-class PlayerModule : Module() {
-    companion object { internal var current: PlayerModule? = null }
+class PlayerPlugin : Plugin(), PlayerCalls {
+    companion object { internal var current: PlayerPlugin? = null }
 
-    private class Track(val call: Call, val player: MediaPlayer, val session: MediaSession, val job: Int, val skips: Boolean) {
+    private class Playing(val answers: Answers<PlayerEvent>, val player: MediaPlayer, val session: MediaSession, val job: Int, val skips: Boolean) {
         var ready = false
         /** What the person wants, which holds until the player is ready. */
         var playing = true
@@ -34,27 +34,27 @@ class PlayerModule : Module() {
         var title = ""
         var artist = ""
     }
-    private var track: Track? = null
+    private var track: Playing? = null
     internal var service: PlayerService? = null
     private var focus: AudioFocusRequest? = null
     private var unplugged: BroadcastReceiver? = null
     private val tick = object : Runnable { override fun run() { report(); native.later.postDelayed(this, 500) } }
 
-    override fun setup() {
-        current = this
-        on("play") { call -> start(call) }
-        on("pause") { call -> if (mine(call)) play(false) }
-        on("go") { call -> if (mine(call)) play(true) }
-        on("seek") { call -> if (mine(call)) seek((call.args.num() * 1000).toLong()) }
-        on("speed") { call -> if (mine(call)) { track?.let { it.speed = call.args.num().toFloat().coerceIn(0.5f, 2f); play(it.playing) } } }
+    override fun setup() { current = this }
+
+    override suspend fun play(track: PlayerTrack, answers: Answers<PlayerEvent>) = start(track, answers)
+    override suspend fun pause(id: Long) { if (mine(id)) set(false) }
+    override suspend fun goOn(id: Long) { if (mine(id)) set(true) }
+    override suspend fun seek(id: Long, seconds: Double) { if (mine(id)) jump((seconds * 1000).toLong()) }
+    override suspend fun setSpeed(id: Long, speed: Double) {
+        if (mine(id)) track?.let { it.speed = speed.toFloat().coerceIn(0.5f, 2f); set(it.playing) }
     }
 
-    private fun mine(command: Call) = command.args.long() == track?.call?.id
+    private fun mine(id: Long) = id == track?.answers?.id
 
-    private fun start(call: Call) {
-        val a = call.args
-        val source = a.text(); val title = a.text(); val artist = a.text(); val album = a.text(); val artwork = a.text()
-        val from = (a.num() * 1000).toInt(); val speed = a.num().toFloat().coerceIn(0.5f, 2f); val skips = a.flag()
+    private fun start(what: PlayerTrack, answers: Answers<PlayerEvent>) {
+        val source = what.source
+        val from = (what.from * 1000).toInt()
         val remote = source.startsWith("https://") || source.startsWith("http://")
         val file = if (remote) null else files.at(source)
         if (file != null && !file.exists()) throw Failure("missing", "There is no file $source.")
@@ -64,19 +64,19 @@ class PlayerModule : Module() {
         player.setAudioAttributes(sound)
         player.setWakeMode(context.applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
         val session = MediaSession(context, "player")
-        val t = Track(call, player, session, hold(), skips)
-        t.speed = speed; t.title = title; t.artist = artist
+        val t = Playing(answers, player, session, hold(), what.skips)
+        t.speed = what.speed.toFloat().coerceIn(0.5f, 2f); t.title = what.title; t.artist = what.artist
         track = t
-        val about = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title).putString(MediaMetadata.METADATA_KEY_ARTIST, artist).putString(MediaMetadata.METADATA_KEY_ALBUM, album)
-        if (artwork.isNotEmpty()) BitmapFactory.decodeFile(files.at(artwork).path)?.let { about.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
+        val about = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, what.title).putString(MediaMetadata.METADATA_KEY_ARTIST, what.artist).putString(MediaMetadata.METADATA_KEY_ALBUM, what.album)
+        if (what.artwork.isNotEmpty()) BitmapFactory.decodeFile(files.at(what.artwork).path)?.let { about.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
         session.setMetadata(about.build())
         session.setCallback(object : MediaSession.Callback() {
-            override fun onPlay() = play(true)
-            override fun onPause() = play(false)
-            override fun onSeekTo(pos: Long) = seek(pos)
+            override fun onPlay() = set(true)
+            override fun onPause() = set(false)
+            override fun onSeekTo(pos: Long) = jump(pos)
             override fun onStop() = end()
-            override fun onSkipToNext() { track?.call?.reply("next") }
-            override fun onSkipToPrevious() { track?.call?.reply("previous") }
+            override fun onSkipToNext() { track?.answers?.send(PlayerEvent.Next) }
+            override fun onSkipToPrevious() { track?.answers?.send(PlayerEvent.Previous) }
         })
         session.isActive = true
         player.setOnPreparedListener {
@@ -84,12 +84,11 @@ class PlayerModule : Module() {
             t.ready = true
             session.setMetadata(about.putLong(MediaMetadata.METADATA_KEY_DURATION, player.duration.toLong()).build())
             if (from > 0) player.seekTo(from)
-            play(t.playing)
+            set(t.playing)
         }
         player.setOnSeekCompleteListener { report() }
         player.setOnCompletionListener { if (track === t) finished() }
-        player.setOnErrorListener { _, _, _ -> if (track === t) { end(); call.fail("failed", "$source cannot be played.") }; true }
-        call.onStop = { end() }
+        player.setOnErrorListener { _, _, _ -> if (track === t) { end(); answers.fail(Failure("failed", "$source cannot be played.")) }; true }
         try {
             if (file != null) player.setDataSource(file.path) else player.setDataSource(context, Uri.parse(source))
             player.prepareAsync()
@@ -97,16 +96,18 @@ class PlayerModule : Module() {
         val manager = context.getSystemService(AudioManager::class.java)
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(sound)
             // A phone call or another player: stop, and leave it to the person to go on.
-            .setOnAudioFocusChangeListener({ change -> if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) play(false) }, native.later)
+            .setOnAudioFocusChangeListener({ change -> if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) set(false) }, native.later)
             .build().also { manager.requestAudioFocus(it) }
         // Headphones pulled out: it should not go on aloud.
-        unplugged = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) = play(false) }
+        unplugged = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) = set(false) }
             .also { context.registerReceiver(it, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)) }
         context.startForegroundService(Intent(context, PlayerService::class.java))
         native.later.postDelayed(tick, 500)
+        // Last, so that a stop which came already finds all of it.
+        answers.onStop { end() }
     }
 
-    internal fun play(on: Boolean) {
+    private fun set(on: Boolean) {
         val t = track ?: return
         t.playing = on
         if (t.ready) {
@@ -118,7 +119,7 @@ class PlayerModule : Module() {
         show()
     }
 
-    private fun seek(to: Long) { val t = track ?: return; if (t.ready) t.player.seekTo(to.coerceAtLeast(0), MediaPlayer.SEEK_CLOSEST) }
+    private fun jump(to: Long) { val t = track ?: return; if (t.ready) t.player.seekTo(to.coerceAtLeast(0), MediaPlayer.SEEK_CLOSEST) }
 
     private fun report() {
         val t = track ?: return
@@ -128,7 +129,7 @@ class PlayerModule : Module() {
         if (t.skips) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS
         t.session.setPlaybackState(PlaybackState.Builder().setActions(actions)
             .setState(if (t.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, at, if (t.playing) t.speed else 0f).build())
-        t.call.reply("at") { num(at / 1000.0); num(length / 1000.0); flag(t.playing) }
+        t.answers.send(PlayerEvent.At(at / 1000.0, length / 1000.0, t.playing))
     }
 
     /** The notification that Android asks of whatever plays while the app is away. */
@@ -151,7 +152,12 @@ class PlayerModule : Module() {
     }
 
     internal fun press(what: String) {
-        when (what) { "pause" -> play(false); "go" -> play(true); "next" -> track?.call?.reply("next"); "previous" -> track?.call?.reply("previous") }
+        when (what) {
+            "pause" -> set(false)
+            "go" -> set(true)
+            "next" -> track?.answers?.send(PlayerEvent.Next)
+            "previous" -> track?.answers?.send(PlayerEvent.Previous)
+        }
     }
     internal val idle get() = track == null
 
@@ -159,7 +165,7 @@ class PlayerModule : Module() {
         val t = track ?: return
         // The app may `play` the next one as it hears this, so this one is put away first, and the service stays.
         close()
-        t.call.reply("finished")
+        t.answers.send(PlayerEvent.Finished)
         finish(t.job)
         if (track == null) leave()
     }
@@ -174,7 +180,7 @@ class PlayerModule : Module() {
     private fun close() {
         val t = track ?: return
         track = null
-        t.call.onStop = null
+        t.answers.end()
         native.later.removeCallbacks(tick)
         t.player.release()
         t.session.isActive = false
@@ -198,7 +204,7 @@ class PlayerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val player = PlayerModule.current
+        val player = PlayerPlugin.current
         if (player == null) { stopSelf(); return START_NOT_STICKY }
         player.service = this
         // A service started for the foreground has to say so, even when there is nothing left to play.
@@ -208,5 +214,5 @@ class PlayerService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) { PlayerModule.current?.end() }
+    override fun onTaskRemoved(rootIntent: Intent?) { PlayerPlugin.current?.end() }
 }

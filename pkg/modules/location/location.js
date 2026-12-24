@@ -6,7 +6,11 @@ const need = () => { if (!navigator.geolocation) throw new Failure('unavailable'
 const at = ({ coords: c, timestamp }) => ({ at: { latitude: c.latitude, longitude: c.longitude, accuracy: c.accuracy, altitude: c.altitude ?? 0, speed: c.speed ?? -1, course: Number.isFinite(c.heading) ? c.heading ?? -1 : -1, time: timestamp / 1000 } })
 const meters = (a, b) => { const r = Math.PI / 180, x = Math.sin((b.latitude - a.latitude) * r / 2), y = Math.sin((b.longitude - a.longitude) * r / 2); return 12742017.6 * Math.asin(Math.sqrt(x * x + Math.cos(a.latitude * r) * Math.cos(b.latitude * r) * y * y)) }
 
+const noMaps = () => { throw new Failure('unavailable', 'A browser cannot look up addresses.') }
+
 export default {
+    addressOf: noMaps,
+    find: noMaps,
     once() {
         need()
         return new Promise((done, fail) => navigator.geolocation.getCurrentPosition((p) => done(at(p)), (e) => fail(why(e)), options))

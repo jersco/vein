@@ -1,10 +1,10 @@
-/// The live camera as something Blood draws: thrown around, squeezed into a circle, zoomed, with glass over it.
+/// The live camera as something Blood draws: thrown around, squeezed into a circle, zoomed, with buttons over it.
 namespace gallery
 
 @derive(Copy, Eq)
 pub enum Shape { Card, Bubble, Full }
 
-pub enum LensTap { Shape(Shape), Dropped(u64), Turn, Shoot, Zoom(f32), Heard(camera.Event) }
+pub enum LensTap { Shape(Shape), Dropped(u64), Turn, Shoot, Record, Zoom(f32), Heard(camera.Event) }
 
 pub struct Lens {
     shape: Shape = .Card
@@ -15,6 +15,7 @@ pub struct Lens {
     photo: str = ""
     note: str = ""
     shots: u64 = 0
+    recording: bool = false
 }
 
 fn Lens.on(mut l: Lens, x: LensTap, mut cmds: ui.Cmds<Msg>) {
@@ -23,8 +24,15 @@ fn Lens.on(mut l: Lens, x: LensTap, mut cmds: ui.Cmds<Msg>) {
         .Dropped(i) => l.corner = i
         .Turn => l.front = !l.front
         .Shoot => { l.shots += 1; camera.shoot(mut cmds) }
+        .Record => if l.recording { camera.finish(mut cmds) } else { camera.record(mut cmds) }
         .Zoom(z) => l.zoom = z
-        .Heard(e) => match e { .Photo(p) => { l.photo = p.clone(); l.note = "" }, .Failed(why) => l.note = why.words.clone(), .Code(c) => l.note = c.clone() }
+        .Heard(e) => match e {
+            .Photo(p) => { l.photo = p.clone(); l.note = "" }
+            .Recording => { l.recording = true; l.note = "Recording" }
+            .Video(_) => { l.recording = false; l.note = "The video is made" }
+            .Failed(why) => { l.recording = false; l.note = why.words.clone() }
+            .Code(c) => l.note = c.clone()
+        }
     }
 }
 
@@ -83,10 +91,11 @@ fn App.lens_screen(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             }
         }
         v.col("tools", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
-            sui.glass_group(mut v, e, "glass", ui.Box { h: .Fixed(44.0), justify: .Center }, 5.0) { mut v, move e =>
+            v.stack("shutter", ui.Box { h: .Fixed(44.0), justify: .Center }) { mut v =>
                 v.row("row", ui.Box { h: .Fixed(44.0), gap: 14.0, justify: .Center }) { mut v =>
                     sui.icon_button(mut v, e, "turn", "Turn camera", "arrow.triangle.2.circlepath", .Lens(.Turn))
                     sui.icon_button(mut v, e, "shoot", "Take photo", "camera", .Lens(.Shoot))
+                    sui.icon_button(mut v, e, "record", if l.recording { "Stop recording" } else { "Record a video" }, if l.recording { "stop.fill" } else { "video" }, .Lens(.Record))
                     sui.icon_button(mut v, e, "bubble", "Bubble", "circle.dashed", .Lens(.Shape(.Bubble)))
                     sui.icon_button(mut v, e, "card", "Card", "rectangle", .Lens(.Shape(.Card)))
                     sui.icon_button(mut v, e, "full", "Full", "arrow.up.left.and.arrow.down.right", .Lens(.Shape(.Full)))

@@ -1,9 +1,9 @@
 package blood
 
 /** Apple has no sheet of its own on Android: an app there signs in on Apple's web page, with its server. */
-class AppleidModule : Module() {
-    override fun setup() {
-        on("here") { call -> call.reply("here") { flag(false) } }
-        for (name in listOf("sign_in", "check")) on(name) { throw Failure("unavailable", "Sign in with Apple is only on Apple's devices.") }
-    }
+class AppleidPlugin : Plugin(), AppleidCalls {
+    override suspend fun here(): AppleidEvent = AppleidEvent.Here(false)
+    override suspend fun signIn(ask: AppleidAsk): AppleidEvent = no()
+    override suspend fun check(user: String): AppleidEvent = no()
+    private fun no(): Nothing = throw Failure("unavailable", "Sign in with Apple is only on Apple's devices.")
 }

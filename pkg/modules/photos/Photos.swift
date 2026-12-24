@@ -2,59 +2,60 @@ import AVFoundation
 import ImageIO
 import PhotosUI
 
-final class PhotosModule: Module, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-    private var waiting: Call?
+final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    private var waiting: CheckedContinuation<PhotosEvent, any Error>?
     private var videos = false
 
-    override func setup() {
-        on("pick") { [unowned self] call in try choose(call, videos: false) }
-        on("videos") { [unowned self] call in try choose(call, videos: true) }
-        on("take", waiting: { [unowned self] call in
-            guard UIImagePickerController.isSourceTypeAvailable(.camera) else { throw Failure(.unavailable, "This device has no camera.") }
-            guard await AVCaptureDevice.requestAccess(for: .video) else { throw Failure(.denied, "The app may not use the camera.") }
-            let camera = UIImagePickerController()
-            camera.sourceType = .camera
-            camera.delegate = self
-            waiting = call
-            screen?.present(camera, animated: true)
-        })
-        on("jpeg", waiting: { call in
-            let from = BloodFiles.url(call.args.text()), longest = max(1, call.args.int())
-            let path = PhotosModule.path("jpg"), to = BloodFiles.url(path)
-            let size = try await Task.detached { try PhotosModule.copy(from, to: to, longest: longest) }.value
-            call.reply("picked") { $0.list([(path, size)]) { $0.text($1.0); $0.int($1.1.0); $0.int($1.1.1) } }
-        })
-        on("frame", waiting: { call in
-            let from = BloodFiles.url(call.args.text()), seconds = call.args.num(), longest = call.args.int()
-            guard FileManager.default.fileExists(atPath: from.path) else { throw Failure(.missing, "There is no such video.") }
-            let path = PhotosModule.path("jpg"), to = BloodFiles.url(path)
-            let maker = AVAssetImageGenerator(asset: AVURLAsset(url: from))
-            maker.appliesPreferredTrackTransform = true
-            maker.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
-            maker.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
-            if longest > 0 { maker.maximumSize = CGSize(width: longest, height: longest) }
-            let still: CGImage
-            do { still = try await maker.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: 600)).image }
-            catch { throw Failure(.failed, "That video can't be read there.") }
-            try PhotosModule.write(still, to: to, png: false, quality: 0.85)
-            call.reply("picked") { $0.list([(path, (still.width, still.height))]) { $0.text($1.0); $0.int($1.1.0); $0.int($1.1.1) } }
-        })
-        on("edit", waiting: { call in
-            let a = call.args
-            let from = BloodFiles.url(a.text())
-            let change = Change(turn: a.num(), mirror: a.flag(), crop: CGRect(x: a.int(), y: a.int(), width: a.int(), height: a.int()),
-                longest: a.int(), width: a.int(), height: a.int(), png: a.flag(), quality: a.num())
-            let path = PhotosModule.path(change.png ? "png" : "jpg"), to = BloodFiles.url(path)
-            let size = try await Task.detached { try PhotosModule.edit(from, to: to, change) }.value
-            call.reply("picked") { $0.list([(path, size)]) { $0.text($1.0); $0.int($1.1.0); $0.int($1.1.1) } }
-        })
+    func pick(limit: Int) async throws -> PhotosEvent { try await choose(limit, videos: false) }
+    func videos(limit: Int) async throws -> PhotosEvent { try await choose(limit, videos: true) }
+    func take() async throws -> PhotosEvent { try await camera { $0.cameraCaptureMode = .photo } }
+    func record(seconds: Int) async throws -> PhotosEvent {
+        try await camera { camera in
+            camera.mediaTypes = [UTType.movie.identifier]
+            camera.cameraCaptureMode = .video
+            camera.videoQuality = .typeHigh
+            if seconds > 0 { camera.videoMaximumDuration = TimeInterval(seconds) }
+        }
+    }
+
+    func jpeg(path: String, longest: Int) async throws -> PhotosEvent {
+        let from = BloodFiles.url(path), longest = max(1, longest)
+        let made = Self.path("jpg"), to = BloodFiles.url(made)
+        let size = try await Task.detached { try PhotosPlugin.copy(from, to: to, longest: longest) }.value
+        return Self.picked([(made, size)])
+    }
+
+    func frame(path: String, seconds: Double, longest: Int) async throws -> PhotosEvent {
+        let from = BloodFiles.url(path)
+        guard FileManager.default.fileExists(atPath: from.path) else { throw Failure(.missing, "There is no such video.") }
+        let made = Self.path("jpg"), to = BloodFiles.url(made)
+        let maker = AVAssetImageGenerator(asset: AVURLAsset(url: from))
+        maker.appliesPreferredTrackTransform = true
+        maker.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
+        maker.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
+        if longest > 0 { maker.maximumSize = CGSize(width: longest, height: longest) }
+        let still: CGImage
+        do { still = try await maker.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: 600)).image }
+        catch { throw Failure(.failed, "That video can't be read there.") }
+        try Self.write(still, to: to, png: false, quality: 0.85)
+        return Self.picked([(made, (still.width, still.height))])
+    }
+
+    func edit(path: String, change: PhotosEdit) async throws -> PhotosEvent {
+        let from = BloodFiles.url(path)
+        let made = Self.path(change.png ? "png" : "jpg"), to = BloodFiles.url(made)
+        let crop = change.crop.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) } ?? .zero
+        let how = Change(turn: change.turn, mirror: change.mirror, crop: crop, longest: change.longest, width: change.width,
+            height: change.height, png: change.png, quality: change.quality)
+        let size = try await Task.detached { try PhotosPlugin.changed(from, to: to, how) }.value
+        return Self.picked([(made, size)])
     }
 
     private struct Change: Sendable {
         let turn: Double, mirror: Bool, crop: CGRect, longest: Int, width: Int, height: Int, png: Bool, quality: Double
     }
 
-    private nonisolated static func edit(_ from: URL, to: URL, _ change: Change) throws -> (Int, Int) {
+    private nonisolated static func changed(_ from: URL, to: URL, _ change: Change) throws -> (Int, Int) {
         guard let source = CGImageSourceCreateWithURL(from as CFURL, nil), let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let wide = about[kCGImagePropertyPixelWidth] as? Int, let high = about[kCGImagePropertyPixelHeight] as? Int else {
             throw Failure(.failed, "That picture can't be read.")
@@ -113,16 +114,39 @@ final class PhotosModule: Module, PHPickerViewControllerDelegate, UIImagePickerC
         guard CGImageDestinationFinalize(made) else { throw Failure(.failed, "The picture could not be saved.") }
     }
 
-    private func choose(_ call: Call, videos: Bool) throws {
+    private static func picked(_ found: [(String, (Int, Int))]) -> PhotosEvent {
+        .picked(found.map { PhotosPhoto(path: $0.0, width: $0.1.0, height: $0.1.1) })
+    }
+
+    /// One picker at a time: whoever still waited for one hears that nothing came of it.
+    private func shown(_ picker: UIViewController, on screen: UIViewController) async throws -> PhotosEvent {
+        finish([])
+        return try await withCheckedThrowingContinuation { done in
+            waiting = done
+            screen.present(picker, animated: true)
+        }
+    }
+
+    private func choose(_ limit: Int, videos: Bool) async throws -> PhotosEvent {
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         var setup = PHPickerConfiguration()
-        setup.selectionLimit = max(1, call.args.int())
+        setup.selectionLimit = max(1, limit)
         setup.filter = videos ? .videos : .images
         let picker = PHPickerViewController(configuration: setup)
         picker.delegate = self
-        waiting = call
         self.videos = videos
-        screen.present(picker, animated: true)
+        return try await shown(picker, on: screen)
+    }
+
+    private func camera(_ set: (UIImagePickerController) -> Void) async throws -> PhotosEvent {
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else { throw Failure(.unavailable, "This device has no camera.") }
+        guard await AVCaptureDevice.requestAccess(for: .video) else { throw Failure(.denied, "The app may not use the camera.") }
+        guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
+        let camera = UIImagePickerController()
+        camera.sourceType = .camera
+        camera.delegate = self
+        set(camera)
+        return try await shown(camera, on: screen)
     }
 
     private nonisolated static func copy(_ from: URL, to: URL, longest: Int) throws -> (Int, Int) {
@@ -148,8 +172,8 @@ final class PhotosModule: Module, PHPickerViewControllerDelegate, UIImagePickerC
         return (Int(abs(size.width)), Int(abs(size.height)))
     }
     private func finish(_ found: [(String, (Int, Int))]) {
-        if found.isEmpty { waiting?.fail(.cancelled, "Nothing was picked.") }
-        else { waiting?.reply("picked") { $0.list(found) { $0.text($1.0); $0.int($1.1.0); $0.int($1.1.1) } } }
+        if found.isEmpty { waiting?.resume(throwing: Failure(.cancelled, "Nothing was picked.")) }
+        else { waiting?.resume(returning: Self.picked(found)) }
         waiting = nil
     }
 
@@ -162,7 +186,7 @@ final class PhotosModule: Module, PHPickerViewControllerDelegate, UIImagePickerC
                 let kind = videos ? UTType.movie : UTType.image
                 // The library says what a video is called, so that players know its kind.
                 let end = result.itemProvider.registeredContentTypes.first(where: { $0.conforms(to: kind) })?.preferredFilenameExtension
-                let path = PhotosModule.path(videos ? end ?? "mov" : "img"), to = BloodFiles.url(path)
+                let path = PhotosPlugin.path(videos ? end ?? "mov" : "img"), to = BloodFiles.url(path)
                 let copied: Bool = await withCheckedContinuation { done in
                     result.itemProvider.loadFileRepresentation(forTypeIdentifier: kind.identifier) { url, _ in
                         try? FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -170,17 +194,24 @@ final class PhotosModule: Module, PHPickerViewControllerDelegate, UIImagePickerC
                         done.resume(returning: (try? FileManager.default.copyItem(at: url, to: to)) != nil)
                     }
                 }
-                if copied { found.append((path, videos ? await PhotosModule.videoSize(to) : PhotosModule.size(to))) }
+                if copied { found.append((path, videos ? await PhotosPlugin.videoSize(to) : PhotosPlugin.size(to))) }
             }
             finish(found)
         }
     }
     func imagePickerController(_ camera: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         camera.dismiss(animated: true)
-        let path = PhotosModule.path("jpg"), to = BloodFiles.url(path)
+        if let film = info[.mediaURL] as? URL {
+            let path = PhotosPlugin.path(film.pathExtension.isEmpty ? "mov" : film.pathExtension), to = BloodFiles.url(path)
+            try? FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard (try? FileManager.default.moveItem(at: film, to: to)) != nil else { return finish([]) }
+            Task { @MainActor in finish([(path, await PhotosPlugin.videoSize(to))]) }
+            return
+        }
+        let path = PhotosPlugin.path("jpg"), to = BloodFiles.url(path)
         try? FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let data = (info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.9), (try? data.write(to: to)) != nil else { return finish([]) }
-        finish([(path, PhotosModule.size(to))])
+        finish([(path, PhotosPlugin.size(to))])
     }
     func imagePickerControllerDidCancel(_ camera: UIImagePickerController) {
         camera.dismiss(animated: true)

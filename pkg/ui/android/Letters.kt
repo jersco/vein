@@ -33,6 +33,9 @@ private const val TABULAR = 6
 private const val ITALIC = 8
 private const val WIDE = 32
 private const val FAMILY = 64
+/** `ui.FACE_FIGURES` and `ui.gpu.FACE_FAMILY_FIGURES`: digits of one width. */
+private const val FIGURES = 40
+private const val FAMILY_FIGURES = 160
 private val wideWeights = intArrayOf(400, 500, 700, 800)
 /** Where the system font has no width of its own, its letters are stretched by this. */
 private const val STRETCH = 1.15f
@@ -86,6 +89,7 @@ internal class Letters(context: Context, config: JSONObject) {
     /** Typeface of a face number, in the order of `ui.FACE_*` and `sui.Design`. The system's is whatever the phone uses. */
     private fun typeface(face: Int): Typeface {
         own[face]?.let { return it }
+        if (face >= FAMILY_FIGURES) return typeface(face - (FAMILY_FIGURES - FAMILY))
         return when {
             face < 4 -> Typeface.create(Typeface.DEFAULT, weights[face], false)
             face == 4 -> Typeface.MONOSPACE
@@ -99,6 +103,7 @@ internal class Letters(context: Context, config: JSONObject) {
                 Typeface.create(base, weight, false)
             }
             face in WIDE until WIDE + 8 -> Typeface.create(Typeface.DEFAULT, wideWeights[face and 3], false)
+            face in FIGURES until FIGURES + 4 -> Typeface.create(Typeface.DEFAULT, weights[face - FIGURES], false)
             else -> Typeface.DEFAULT
         }
     }
@@ -119,7 +124,7 @@ internal class Letters(context: Context, config: JSONObject) {
             hinting = Paint.HINTING_OFF
             typeface = typeface(face)
             textSize = size
-            if (face == TABULAR || face in WIDE + 4 until WIDE + 8) fontFeatureSettings = "'tnum'"
+            if (face == TABULAR || face in WIDE + 4 until FIGURES + 4 || face >= FAMILY_FIGURES) fontFeatureSettings = "'tnum'"
             if (face in WIDE until WIDE + 8) {
                 if (widens) setFontVariationSettings("'wght' ${wideWeights[face and 3]}, 'wdth' 125") else textScaleX = STRETCH
             }
@@ -257,7 +262,7 @@ internal class Letters(context: Context, config: JSONObject) {
 }
 
 /** The drawings of the icons the app names, from the symbols.json that vein made from Material Symbols and the app's own. */
-private class Symbols(context: Context) {
+internal class Symbols(context: Context) {
     class Icon(val view: FloatArray, val fill: Path?, val line: Path?, val width: Float, val evenodd: Boolean)
     private val drawn: JSONObject
     private val made = HashMap<String, Icon>()

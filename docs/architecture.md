@@ -55,7 +55,7 @@ no seam.
    list does the same by itself). Strokes drawn in a canvas can follow a
    number too: a `Drift.Near` stroke grows as the number comes near its place, a `Drift.Ride` one goes where it is (see
    `ui.canvas.Drift`). Sheets, buttons, the switch, the tab bar, the slider, the progress line and pushed pages do. (*Partly.* A `v.spring` or `v.slide` read in `draw` still runs all of `draw` in every frame while it
-   moves, as menus, swiped rows and painted or glass parts do.)
+   moves, as menus, swiped rows and painted parts do.)
 2. **Every movement can be interrupted.** A new target starts from where the thing is and how fast it goes. Nothing jumps.
 3. **What stands still stands still.** While something else moves, no word or edge shifts by even a quarter of a pixel.
 4. **An idle app draws nothing.**
@@ -91,5 +91,5 @@ the vertex shader turns the corners and the fragment shader turns the pixel back
 What is not turned takes the same path as before. A turn that should run without `draw` is the `turn` of
 `View.follow`'s stops: `commit` sets the angle from the live number while painting.
 
-Not turned: a blur of what is behind (glass, frost) is a plain fill. A map, camera or video is turned by the system, about
+Not turned: a map, camera or video is turned by the system, about
 its middle; what clips it inside the turned thing does not cut it, and in a browser touches on it follow its upright box.

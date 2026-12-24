@@ -2,31 +2,56 @@
 namespace photos
 
 /// A copy the app may keep using until iOS cleans up. `path` works with `files` and `sui.image`.
+@derive(native.Data)
 pub struct Photo { pub path: str, pub width: i64, pub height: i64 }
-pub enum Event { Picked(Vec<Photo>), Failed(native.Error) }
+
+/// What the phone says.
+@derive(native.Events)
+pub enum Event {
+    /// The pictures or videos, from any of the calls below.
+    Picked(Vec<Photo>)
+    Failed(native.Error)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    Pick { limit: i64 }
+    Take
+    Record { seconds: i64 }
+    Videos { limit: i64 }
+    Jpeg { path: str, longest: i64 }
+    Frame { path: str, seconds: f64, longest: i64 }
+    Edit { path: str, change: Edit }
+}
 
 /// Lets the person pick up to `limit` pictures. It needs no permission: the app gets only what they pick.
-pub fn pick<Msg>(mut c: ui.Cmds<Msg>, limit: i64) -> u64 { native.call(mut c, "photos.pick", native.Args.new().int(limit)) }
-pub fn take<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "photos.take", native.Args.new()) }
+pub fn pick<Msg>(mut c: ui.Cmds<Msg>, limit: i64) -> u64 { native.send(mut c, Call.Pick { limit }) }
+/// Opens the camera for one picture.
+pub fn take<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Take) }
+/// Opens the camera for one video, at most `seconds` long, or as long as they like for 0. It answers `Picked` with the
+/// video: its path, and its size in pixels. An iPhone's simulator has no camera. A computer's browser records in a
+/// panel on the page.
+pub fn record<Msg>(mut c: ui.Cmds<Msg>, seconds: i64 = 0) -> u64 { native.send(mut c, Call.Record { seconds }) }
 /// An upright JPEG copy of the picture at `path`, at most `longest` pixels on its longer side, for sending somewhere:
 /// a library's pictures can be large, and a format a server does not take. It answers `Picked` with the one copy.
-pub fn jpeg<Msg>(mut c: ui.Cmds<Msg>, path: str, longest: i64) -> u64 { native.call(mut c, "photos.jpeg", native.Args.new().text(path).int(longest)) }
+pub fn jpeg<Msg>(mut c: ui.Cmds<Msg>, path: str, longest: i64) -> u64 { native.send(mut c, Call.Jpeg { path: path.clone(), longest }) }
 
 /// Videos from the library, up to `limit`. It answers `Picked` like `pick`: the paths are of videos.
-pub fn pick_videos<Msg>(mut c: ui.Cmds<Msg>, limit: i64) -> u64 { native.call(mut c, "photos.videos", native.Args.new().int(limit)) }
+pub fn pick_videos<Msg>(mut c: ui.Cmds<Msg>, limit: i64) -> u64 { native.send(mut c, Call.Videos { limit }) }
 /// A still from the video at `path`, `seconds` into it, as a JPEG at most `longest` pixels on its longer side, or
 /// full size for 0. It answers `Picked` with the one picture.
 pub fn frame<Msg>(mut c: ui.Cmds<Msg>, path: str, seconds: f64, longest: i64 = 0) -> u64 {
-    native.call(mut c, "photos.frame", native.Args.new().text(path).num(seconds).int(longest))
+    native.send(mut c, Call.Frame { path: path.clone(), seconds, longest })
 }
 
 /// A part of a picture, in pixels from its top left corner.
-@derive(Copy, Eq)
+@derive(Copy, Eq, native.Data)
 pub struct Crop { pub x: i64, pub y: i64, pub width: i64, pub height: i64 }
 
 /// What to do to a picture, in this order: mirror, turn, crop, resize. Say only what you want done:
 /// `photos.Edit { turn: 90.0, longest: 1600 }`.
-@derive(Copy)
+@derive(Copy, native.Data)
 pub struct Edit {
     /// Swaps left and right.
     pub mirror: bool = false
@@ -47,16 +72,6 @@ pub struct Edit {
 
 /// A new copy of the picture at `path`, changed as `e` says, upright whichever way the phone was held. It answers
 /// `Picked` with the one copy. The original stays as it is.
-pub fn edit<Msg>(mut c: ui.Cmds<Msg>, path: str, e: Edit) -> u64 {
-    let k = e.crop ?? Crop { x: 0, y: 0, width: 0, height: 0 }
-    let a = native.Args.new().text(path).num(e.turn).flag(e.mirror).int(k.x).int(k.y).int(k.width).int(k.height)
-    native.call(mut c, "photos.edit", a.int(e.longest).int(e.width).int(e.height).flag(e.png).num(e.quality))
-}
+pub fn edit<Msg>(mut c: ui.Cmds<Msg>, path: str, e: Edit) -> u64 { native.send(mut c, Call.Edit { path: path.clone(), change: e }) }
 
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "photos" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    let all: Vec<Photo> = []
-    for _ in 0..r.count() { all.push(Photo { path: r.text(), width: r.int(), height: r.int() }) }
-    .Some(.Picked(all))
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

@@ -23,30 +23,27 @@ import java.net.URL
 import kotlin.concurrent.thread
 
 /** The scheduled run and the time to finish something are jobs; downloads are the system's, uploads a job of ours. */
-class BackgroundModule : Module() {
-    private val holds = HashMap<Long, Pair<Int, Call>>()
+class BackgroundPlugin : Plugin(), BackgroundCalls {
+    private val holds = HashMap<Long, Pair<Int, Answers<BackgroundEvent>>>()
     private val main = Handler(Looper.getMainLooper())
     private var front = false
     private var watching = false
 
-    override fun setup() {
-        on("here") { it.reply("here") { flag(true) } }
-        on("schedule") { call ->
-            val every = maxOf(15.0, call.args.num()); call.args.flag() // every job here may take minutes
-            Jobs.schedule(context, every, call.args.flag(), call.args.flag())
-        }
-        on("unschedule") { Jobs.scheduler(context).cancel(Jobs.DUE) }
-        on("hold") { call ->
-            holds[call.id] = hold() to call
-            call.onStop = { release(call.id) }
-            Jobs.hold(context)
-            call.reply("held")
-        }
-        on("download") { start(it, up = false) }
-        on("upload") { start(it, up = true) }
-        on("cancel") { Transfers.cancel(context, it.args.text()) }
-        on("transfers") { call -> call.reply("transfers") { list(Transfers.names(context)) { text(it) } } }
+    override suspend fun here(): BackgroundEvent = BackgroundEvent.Here(true)
+    // Every job here may take minutes, so `long` changes nothing.
+    override suspend fun schedule(schedule: BackgroundSchedule) = Jobs.schedule(context, maxOf(15.0, schedule.every), schedule.network, schedule.charging)
+    override suspend fun unschedule() = Jobs.scheduler(context).cancel(Jobs.DUE)
+    override suspend fun hold(answers: Answers<BackgroundEvent>) {
+        val id = answers.id
+        holds[id] = hold() to answers
+        answers.onStop { release(id) }
+        Jobs.hold(context)
+        answers.send(BackgroundEvent.Held)
     }
+    override suspend fun download(transfer: BackgroundTransfer) = start(transfer, up = false)
+    override suspend fun upload(transfer: BackgroundTransfer) = start(transfer, up = true)
+    override suspend fun cancel(name: String) = Transfers.cancel(context, name)
+    override suspend fun transfers(): BackgroundEvent = BackgroundEvent.Transfers(Transfers.names(context))
     override fun active(on: Boolean) { front = on; if (on) watch() }
 
     private fun release(id: Long) {
@@ -56,22 +53,21 @@ class BackgroundModule : Module() {
     }
     /** Android is taking the time back. */
     internal fun expire() {
-        for ((id, held) in holds.entries.map { it.key to it.value }) { held.second.reply("expiring"); release(id) }
+        for ((id, held) in holds.entries.map { it.key to it.value }) { held.second.send(BackgroundEvent.Expiring); release(id) }
     }
 
-    private fun start(call: Call, up: Boolean) {
-        val a = call.args
-        val name = a.text(); val url = a.text(); val path = a.text(); val method = a.text(); val wifi = a.flag()
-        val headers = a.list { a.text() to a.text() }
+    private fun start(t: BackgroundTransfer, up: Boolean) {
+        val name = t.name; val url = t.url; val path = t.file
+        val headers = t.headers.map { it.name to it.value }
         val scheme = Uri.parse(url).scheme
         if (scheme != "http" && scheme != "https") throw Failure("failed", "\"$url\" is not a web address.")
         Transfers.cancel(context, name)
         if (up) {
             if (!path.startsWith("asset:") && !files.at(path).isFile) throw Failure("missing", "There is no file $path.")
-            Transfers.upload(context, name, url, path, method.ifEmpty { "POST" }, headers, wifi)
+            Transfers.upload(context, name, url, path, t.method.ifEmpty { "POST" }, headers, t.wifiOnly)
         } else {
             files.at(path) // refuses a path outside the app
-            Transfers.download(context, name, url, path, headers, wifi)
+            Transfers.download(context, name, url, path, headers, t.wifiOnly)
             watch()
         }
     }
@@ -83,7 +79,7 @@ class BackgroundModule : Module() {
         val tick = object : Runnable {
             override fun run() {
                 val at = Transfers.progress(context)
-                for ((name, part) in at) emit("progress") { text(name); num(part) }
+                for ((name, part) in at) emit(BackgroundEvent.Progress(name, part))
                 if (front && at.isNotEmpty()) main.postDelayed(this, 500) else watching = false
             }
         }
@@ -131,8 +127,8 @@ class BackgroundJobs : JobService() {
     override fun onStartJob(p: JobParameters): Boolean {
         when (p.extras.getString("kind")) {
             "due" -> {
-                val background = Headless.native(this).module("background") as? BackgroundModule ?: return false
-                background.wake("due", 9 * 60_000L, { jobFinished(p, false) }) { job -> int(job) }
+                val background = Headless.native(this).module("background") as? BackgroundPlugin ?: return false
+                background.wake(9 * 60_000L, { jobFinished(p, false) }) { job -> BackgroundEvent.Due(job.toLong()) }
             }
             "hold" -> Jobs.held = this to p
             "upload" -> thread { Transfers.send(applicationContext, p.extras) { again -> main.post { jobFinished(p, again) } } }
@@ -144,7 +140,7 @@ class BackgroundJobs : JobService() {
     override fun onStopJob(p: JobParameters): Boolean {
         if (p.extras.getString("kind") == "hold") {
             Jobs.held = null
-            (Headless.current()?.module("background") as? BackgroundModule)?.expire()
+            (Headless.current()?.module("background") as? BackgroundPlugin)?.expire()
         }
         return p.extras.getString("kind") == "upload"
     }
@@ -207,8 +203,8 @@ internal object Transfers {
         }
         downloads(c).remove(id)
         kept(c).edit().remove(name).commit()
-        if (status != 0) tell(c, "finished", done) { job -> text(name); int(status); data(ByteArray(0)); int(job) }
-        else tell(c, "transfer_failed", done) { job -> text(name); text(code); text(words); int(job) }
+        if (status != 0) tell(c, done) { job -> BackgroundEvent.Finished(name, status.toLong(), ByteArray(0), job) }
+        else tell(c, done) { job -> BackgroundEvent.TransferFailed(name, Failure(code, words), job) }
     }
 
     fun upload(c: Context, name: String, url: String, path: String, method: String, headers: List<Pair<String, String>>, wifi: Boolean) {
@@ -255,14 +251,14 @@ internal object Transfers {
         kept(c).edit().remove(name).commit()
         val got = answer
         // Told before the job ends, so the process is still there for it.
-        if (got != null) tell(c, "finished", { done(false) }) { job -> text(name); int(got.first); data(got.second); int(job) }
-        else tell(c, "transfer_failed", { done(false) }) { job -> text(name); text("unavailable"); text(words); int(job) }
+        if (got != null) tell(c, { done(false) }) { job -> BackgroundEvent.Finished(name, got.first.toLong(), got.second, job) }
+        else tell(c, { done(false) }) { job -> BackgroundEvent.TransferFailed(name, Failure("unavailable", words), job) }
     }
 
-    private fun tell(c: Context, event: String, done: () -> Unit, fill: Writes.(Int) -> Unit) {
+    private fun tell(c: Context, done: () -> Unit, event: (Long) -> BackgroundEvent) {
         Handler(Looper.getMainLooper()).post {
             val background = Headless.native(c).module("background") ?: return@post done()
-            background.wake(event, 8_000, { done() }, fill)
+            background.wake(8_000, { done() }) { job -> event(job.toLong()) }
         }
     }
 }

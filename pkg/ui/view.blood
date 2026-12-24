@@ -17,11 +17,14 @@ pub struct View<Msg> {
     priv simple_fields: ui.engine.SimpleFieldBook = ui.engine.SimpleFieldBook {}
     /// The numbers `View.spring` keeps moving. Only one of a scene's two views holds any.
     springs: ui.engine.SpringBook = ui.engine.SpringBook {}
+    kept_ctx: Vec<ui.canvas.Ctx> = []
     /// What is being declared lies on a sheet, whose card floats this far above the screen's edge. Below 0, on none.
     pub on_sheet: f32 = -1.0
     lazies: ui.engine.LazyBook = ui.engine.LazyBook {}
     /// The UIKit views this draw declared, and what one of them told the app.
     pub natives: Vec<ui.NativeAt> = []
+    /// See `View.menu_entry`.
+    menu: Vec<u8> = []
     native_request: Option<ui.NativeRequest> = .None
     pub native_over: ui.NativeOver = ui.NativeOver {}
     pans: Vec<ui.PanAt> = []
@@ -40,6 +43,12 @@ pub struct View<Msg> {
     is_probe: bool = false
     request_consumed: bool = false
     reply: Option<Msg> = .None
+    /// Addresses, see `address_bar.blood`: what came from outside, what the app made of it, and where this draw stands.
+    came: Option<str> = .None
+    came_msg: Option<Msg> = .None
+    stands: str = ""
+    stands_title: str = ""
+    stands_on: bool = false
     open: Vec<u32>
     priv next_ord: Vec<u32>
     priv scopes: Vec<ui.engine.KeyScope> = []
@@ -161,6 +170,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.springs.begin()
     v.on_sheet = -1.0
     v.natives.clear()
+    v.menu.clear()
     v.native_request = .None
     v.pans.clear()
     v.pan_request = .None
@@ -179,6 +189,8 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.last_closed = ui.NO_NODE
     v.request_consumed = false
     v.reply = .None
+    v.came_msg = .None
+    v.stands_on = false
     v.open.clear()
     v.next_ord.clear()
     v.next_ord.push(0u32)
@@ -512,7 +524,7 @@ priv fn put_id_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind,
 
 // Keep `open_box_id` and `View.open_*` out-of-line (never `@inline(always)`) so caller code size
 // and L1i stay flat across dense views.
-priv fn open_box_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, gap: f32, b: ui.Box) -> ui.Group {
+fn open_box_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, gap: f32, b: ui.Box) -> ui.Group {
     let ix = v.decl.id.len()
     let depth = v.open.len()
     let parent = if depth > 0 { v.open[depth - 1] } else { ui.NO_NODE }
@@ -547,7 +559,7 @@ priv fn open_box_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, g
 /// Same identity domain as `item`: opens a repeated row keyed by `ix`. Close with `View.end`.
 pub fn View.open_row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box) -> ui.Group {
     let id = scope_id(v).index(ix)
-    open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, stacks: b.stacks }, b.gap, b)
+    open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
 }
 
 /// Same identity domain as `item`: opens a repeated column keyed by `ix`. Close with `View.end`.
@@ -566,7 +578,7 @@ pub fn View.open_stack_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box) -> ui.Gr
 /// Close with `View.end`.
 pub fn View.open_row_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box) -> ui.Group {
     let id = v.id_at(name, ix)
-    open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, stacks: b.stacks }, b.gap, b)
+    open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
 }
 
 /// Opens a repeated column keyed by `(name, ix)` (`v.id_at(name, ix)`) without allocating a key string.
@@ -587,14 +599,14 @@ pub fn View.open_stack_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Bo
 /// one line. Close with `View.end`.
 pub fn View.open_row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box) -> ui.Group {
     let id = scope_id(v).child(key)
-    open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, stacks: b.stacks }, b.gap, b)
+    open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
 }
 
 /// Opens a row keyed by a byte slice without allocating a `str`. Close with `View.end`.
 /// Produces the identical `Id` as [[View.open_row]] for identical UTF-8 bytes.
 pub fn View.open_row_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box) -> ui.Group {
     let id = scope_id(v).child_bytes(key)
-    open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, stacks: b.stacks }, b.gap, b)
+    open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
 }
 
 /// Opens a vertical column. Close with `View.end`.
@@ -792,7 +804,7 @@ pub fn View.vstack<Msg>(mut v: ui.View<Msg>, gap: f32, body: |mut ui.View<Msg>| 
 @inline
 pub fn View.hstack<Msg>(mut v: ui.View<Msg>, gap: f32, body: |mut ui.View<Msg>| -> ()) {
     let id = next_auto_id(mut v)
-    let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Row { align: .Center, stacks: false }, gap, ui.Box { w: .Fill, h: .Hug, gap, align: .Center })
+    let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Row { align: .Center, full: .Give }, gap, ui.Box { w: .Fill, h: .Hug, gap, align: .Center })
     defer v.end(move g)
     body(mut v)
 }
@@ -819,7 +831,7 @@ pub fn View.vstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<M
 @inline
 pub fn View.hstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     let id = next_auto_id(mut v)
-    let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, stacks: b.stacks }, b.gap, b)
+    let g: ui.Group = open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
     defer v.end(move g)
     body(mut v)
 }
@@ -980,23 +992,6 @@ priv fn scope_sf_abort<Msg>(mut v: ui.View<Msg>, snap: ui.engine.SimpleFieldScop
     v.simple_fields.rollback_scope(snap, was_probe)
 }
 
-namespace ui.engine
-
-/// Zero-allocation placeholder `Decl` used while `View.scope` temporarily moves `v.decl` into
-/// a child writer; leaves `styles` and `palette.buckets` empty and must never be read.
-fn decl_empty() -> ui.engine.Decl {
-    ui.engine.Decl {
-        id: [], kind: [], w: [], h: [], gap: [], parent: [], end: [], style: []
-        justify: [], min_w: [], max_w: [], min_h: [], max_h: [], snap: [], pad: []
-        msg: [], text_at: [], text_len: [], font: [], bytes: []
-        tracks: [], lists: [], shares: [], marks: [], slides: []
-        styles: [], palette: ui.engine.StyleIndex { buckets: [] }
-        canvases: [], strokes: [], canvas_clip: [], drift: []
-        images: [], icons: [], keys: [], sprung: [], owner_gen: []
-    }
-}
-
-namespace ui
 
 priv fn clone_field_request(req: Option<ui.engine.FieldRequest>) -> Option<ui.engine.FieldRequest> {
     match req {
@@ -1047,6 +1042,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         springs: std.mem.replace(mut v.springs, ui.engine.SpringBook {})
         lazies: std.mem.replace(mut v.lazies, ui.engine.LazyBook {})
         natives: std.mem.replace(mut v.natives, [])
+        menu: std.mem.replace(mut v.menu, [])
         native_request: std.mem.replace(mut v.native_request, .None)
         native_over: std.mem.replace(mut v.native_over, ui.NativeOver {})
         pans: std.mem.replace(mut v.pans, [])
@@ -1110,6 +1106,7 @@ priv fn scope_restore_buffers<Msg, Child>(
     v.springs = std.mem.replace(mut child.springs, ui.engine.SpringBook {})
     v.lazies = std.mem.replace(mut child.lazies, ui.engine.LazyBook {})
     v.natives = std.mem.replace(mut child.natives, [])
+    v.menu = std.mem.replace(mut child.menu, [])
     v.native_request = std.mem.replace(mut child.native_request, .None)
     v.native_over = std.mem.replace(mut child.native_over, ui.NativeOver {})
     v.pans = std.mem.replace(mut child.pans, [])
@@ -2520,34 +2517,34 @@ pub fn canvas_begin_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, st
 /// for the canvas node returned by `canvas_begin`. Mixed base and overlay strokes on a non-overlay
 /// node split into a base `Rec` and an overlay `Rec` so `paint_live` keeps base strokes in
 /// declaration z-order without exceeding the 1:1 `Decl.canvases`/`Shown.lives` reservation.
-pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, c: ui.canvas.Ctx) {
+pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, ctx: Vec<ui.canvas.Ctx>) {
     let node_ix = node.to_u64()
     let before = d.strokes.len()
     if node_ix >= d.len() || node_ix >= d.parent.len() || node_ix >= d.style.len() || from.to_u64() > before {
         return
     }
-    let stroke_n = std.num.min<u64>(c.n, ui.canvas.CTX_STROKES)
-    let tri_n = std.num.min<u64>(c.tri_n, ui.canvas.CTX_TRIS)
+    let stroke_n = std.num.min<u64>(ctx[0].n, ui.canvas.CTX_STROKES)
+    let tri_n = std.num.min<u64>(ctx[0].tri_n, ui.canvas.CTX_TRIS)
     let has_base = false
     let has_ov = false
     for i in 0..stroke_n {
-        if ui.canvas.stroke_is_overlay(c.strokes[i]) { has_ov = true } else { has_base = true }
+        if ui.canvas.stroke_is_overlay(ctx[0].strokes[i]) { has_ov = true } else { has_base = true }
     }
     for i in 0..tri_n {
-        d.tris.push(ui.engine.TriAt { node, tri: c.tris[i], clip: c.tri_clips[i] })
+        d.tris.push(ui.engine.TriAt { node, tri: ctx[0].tris[i], clip: ctx[0].tri_clips[i] })
     }
     let node_ov = decl_node_overlay(d, node_ix)
-    let dropped: u32 = if c.dropped > 4294967295u64 { 4294967295u32 } else { c.dropped.to_u32() }
+    let dropped: u32 = if ctx[0].dropped > 4294967295u64 { 4294967295u32 } else { ctx[0].dropped.to_u32() }
     if !node_ov && from.to_u64() == before && has_base && has_ov {
         let (base_drifts, base_follows) = (false, false)
         for i in 0..stroke_n {
-            let st = c.strokes[i]
+            let st = ctx[0].strokes[i]
             if !ui.canvas.stroke_is_overlay(st) {
                 d.strokes.push(st)
-                d.canvas_clip.push(c.clips[i])
-                d.drift.push(c.drifts[i])
-                if c.drifts[i].by_time() { base_drifts = true }
-                if c.drifts[i].by_number() { base_follows = true }
+                d.canvas_clip.push(ctx[0].clips[i])
+                d.drift.push(ctx[0].drifts[i])
+                if ctx[0].drifts[i].by_time() { base_drifts = true }
+                if ctx[0].drifts[i].by_number() { base_follows = true }
             }
         }
         let mid = d.strokes.len().to_u32()
@@ -2563,13 +2560,13 @@ pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, c: ui.canvas.C
         })
         let (ov_drifts, ov_follows) = (false, false)
         for i in 0..stroke_n {
-            let st = c.strokes[i]
+            let st = ctx[0].strokes[i]
             if ui.canvas.stroke_is_overlay(st) {
                 d.strokes.push(st)
-                d.canvas_clip.push(c.clips[i])
-                d.drift.push(c.drifts[i])
-                if c.drifts[i].by_time() { ov_drifts = true }
-                if c.drifts[i].by_number() { ov_follows = true }
+                d.canvas_clip.push(ctx[0].clips[i])
+                d.drift.push(ctx[0].drifts[i])
+                if ctx[0].drifts[i].by_time() { ov_drifts = true }
+                if ctx[0].drifts[i].by_number() { ov_follows = true }
             }
         }
         d.canvases.push(ui.canvas.Rec {
@@ -2587,14 +2584,14 @@ pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, c: ui.canvas.C
     let drifts = false
     let follows = false
     for i in 0..stroke_n {
-        let st = c.strokes[i]
+        let st = ctx[0].strokes[i]
         d.strokes.push(st)
-        d.canvas_clip.push(c.clips[i])
-        d.drift.push(c.drifts[i])
-        if c.drifts[i].by_time() { drifts = true }
-        if c.drifts[i].by_number() { follows = true }
+        d.canvas_clip.push(ctx[0].clips[i])
+        d.drift.push(ctx[0].drifts[i])
+        if ctx[0].drifts[i].by_time() { drifts = true }
+        if ctx[0].drifts[i].by_number() { follows = true }
     }
-    let overlay = node_ov || has_ov || (stroke_n == 0u64 && c.overlay)
+    let overlay = node_ov || has_ov || (stroke_n == 0u64 && ctx[0].overlay)
     d.canvases.push(ui.canvas.Rec {
         node
         from
@@ -2613,21 +2610,19 @@ pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, c: ui.canvas.C
 /// drift, accumulated clip, opacity (`shown.alpha`), and `Style.overlay` into `Shown.live` and
 /// `encode_gpu` translates them to `shown.presented[node]`, allocating nothing warm. A stroke
 /// whose style has a `Drift` sets `Rec.drifts` so subsequent `Paint` frames re-evaluate it with no `draw`.
-@inline
 pub fn View.canvas<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     size: ui.Size,
     paint: |mut ui.canvas.Ctx, ui.Time| -> (),
 ) {
-    let box = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size.w, size.h), v.now_ns)
-    paint(mut box, ui.Time.from_ns(v.now_ns))
+    v.ready_ctx(size.w, size.h, v.now_ns)
+    paint(mut v.kept_ctx[0], ui.Time.from_ns(v.now_ns))
     let (node, from) = ui.canvas_begin(mut v, key, size)
-    ui.canvas_finish(mut v.decl, node, from, box)
+    ui.canvas_finish(mut v.decl, node, from, v.kept_ctx)
 }
 
 /// Like `View.canvas`, attaching `style` upfront.
-@inline
 pub fn View.canvas_styled<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -2635,10 +2630,10 @@ pub fn View.canvas_styled<Msg>(
     style: ui.StyleId,
     paint: |mut ui.canvas.Ctx, ui.Time| -> (),
 ) {
-    let box = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size.w, size.h), v.now_ns)
-    paint(mut box, ui.Time.from_ns(v.now_ns))
+    v.ready_ctx(size.w, size.h, v.now_ns)
+    paint(mut v.kept_ctx[0], ui.Time.from_ns(v.now_ns))
     let (node, from) = ui.canvas_begin_styled(mut v, key, size, style)
-    ui.canvas_finish(mut v.decl, node, from, box)
+    ui.canvas_finish(mut v.decl, node, from, v.kept_ctx)
 }
 
 /// A timeless box `size` points large whose `paint` fills it with strokes at `Ctx.t_ns == 0`.
@@ -2647,23 +2642,21 @@ pub fn View.canvas_styled<Msg>(
 /// state match; callers must include every visual input in their memo stamp. A painter using
 /// `View.canvas_static` that emits a drifting stroke or is mixed with a time-dependent
 /// [[View.canvas]] inside one memo stays uncached and re-runs every draw.
-@inline
 pub fn View.canvas_static<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     size: ui.Size,
     paint: |mut ui.canvas.Ctx| -> (),
 ) {
-    let box = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size.w, size.h), 0u64)
-    if !v.is_probe { paint(mut box) }
+    v.ready_ctx(size.w, size.h, 0u64)
+    if !v.is_probe { paint(mut v.kept_ctx[0]) }
     let (node, from) = ui.canvas_begin(mut v, key, size)
     let c0 = v.decl.canvases.len()
-    ui.canvas_finish(mut v.decl, node, from, box)
+    ui.canvas_finish(mut v.decl, node, from, v.kept_ctx)
     for ci in c0..v.decl.canvases.len() { v.decl.canvases[ci].pure = true }
 }
 
 /// Like `View.canvas_static`, attaching `style` upfront.
-@inline
 pub fn View.canvas_static_styled<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -2671,11 +2664,11 @@ pub fn View.canvas_static_styled<Msg>(
     style: ui.StyleId,
     paint: |mut ui.canvas.Ctx| -> (),
 ) {
-    let box = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size.w, size.h), 0u64)
-    if !v.is_probe { paint(mut box) }
+    v.ready_ctx(size.w, size.h, 0u64)
+    if !v.is_probe { paint(mut v.kept_ctx[0]) }
     let (node, from) = ui.canvas_begin_styled(mut v, key, size, style)
     let c0 = v.decl.canvases.len()
-    ui.canvas_finish(mut v.decl, node, from, box)
+    ui.canvas_finish(mut v.decl, node, from, v.kept_ctx)
     for ci in c0..v.decl.canvases.len() { v.decl.canvases[ci].pure = true }
 }
 

@@ -72,43 +72,26 @@ fn Project.test_files(p: Project, folder: str) -> Vec<str> needs { std.sys.Fs } 
     found
 }
 
-/// Runs one package's tests. `.None` when `-k` matches none of them.
-fn Project.run_suite(p: Project, folder: str, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
-    // By file: a standalone app's folder has the framework in it, with tests of its own.
-    // The tool is a project of its own.
-    let root = if folder == "cli" { p.path(folder) } else { p.root.clone() }
-    let files: Vec<str> = []
-    // `_slow_tests.blood` is for what takes long or fails on a busy computer.
-    for x in p.test_files(folder) { if how.slow || !x.ends_with("_slow_tests.blood") { files.push(join(if folder == "cli" { "" } else { folder }, x)) } }
-    if files.len() == 0 { say(yellow("No tests in ${if folder == "" { "the app's folder" } else { folder }}.")); return .None }
-    let suite = Suite { name: if folder == "" { name_of(p.root) } else { folder.clone() }, folder: folder.clone() }
-    let began = std.sys.Clock.now()
-    // Its test phones speak for the app under test.
-    if folder != "cli" {
-        let tested = ""
-        for a in p.apps { if a.folder == folder { tested = a.name.clone() } }
-        p.write_words(tested)?
-    }
-    // A mistake in the code is found once and in seconds here. Each test would compile it again and say it again.
-    let looked: Vec<str> = [p.blood(), "check"]
-    for x in files { looked.push(x.clone()) }
-    let c = run_command(command(looked, root, p.env(false)))
-    if !c.ok { suite.problem = c.words(); return .Some((suite, "")) }
-    let args: Vec<str> = [p.blood(), "--json", "test"]
-    for x in files { args.push(x.clone()) }
-    args.push("--slowest")
-    args.push("100000")
-    if how.only != "" { args.push("-k"); args.push(how.only.clone()) }
-    // The frames of pictures are in what a test prints, which is otherwise only kept for a failed one.
-    if how.pictures || how.on != "" { args.push("--show-output") }
-    let r = run_command(command(args, root, p.env(false)))
-    suite.ms = (std.sys.Clock.now() - began) / 1_000_000u64
-    if how.only != "" && r.words().contains("no matching tests") { return .None }
+/// Why there are no results. Never empty: tests that did not run must not look like tests that passed. A program that is
+/// stopped for want of memory says nothing at all.
+pub fn no_report(r: Ran) -> str {
+    let said = if r.out.trim().starts_with("{") { r.err.trim() } else { r.words() }
+    let why = "Blood ended without saying how the tests went. If the computer ran out of memory, run fewer at a time."
+    if said == "" { why } else { "$said\n$why" }
+}
+
+/// How many files Blood gets at once. It keeps in memory what it compiles for all of them: 33 tests took 3.5 GB, 170 took 11,
+/// and in parts they are no slower.
+const AT_ONCE: u64 = 8
+
+/// Adds what Blood reports of some files' tests, or why there is no report.
+fn Suite.take_report(mut suite: Suite, r: Ran, how: Wanted, mut frames: Vec<str>) {
     let found = dict()
-    try { found = parse(r.out.trim(), "Blood's report")? } catch { Stop { .. } => { suite.problem = r.words() } }
+    try { found = parse(r.out.trim(), "Blood's report")? } catch { Stop { .. } => { suite.problem = no_report(r); return } }
     let times: Map<str, u64> = Map.new()
     for t in found.at("slowest").items() { times.insert(t.word("name", ""), std.num.parse_u64(t.word("elapsed_ms", "0")) ?? 0u64) }
-    let frames: Vec<str> = []
+    let ran: u64 = 0
+    let wrong = false
     for t in found.at("choices").items() {
         let full = t.word("name", "")
         let seen = t.at("observation")
@@ -119,9 +102,48 @@ fn Project.run_suite(p: Project, folder: str, how: Wanted) -> Option<(Suite, str
         let failed = refused != "" || stop != "Complete"
         let detail = if refused != "" { refused } else { seen.word("detail", "") }
         if failed && detail == "" { detail = "It did not finish: $stop." }
+        ran += 1
+        if failed { wrong = true }
         suite.cases.push(Case { name: plain_name(full), ms: times.lookup(full) ?? 0u64, failed, unchanged: t.flag("cached"), detail, does })
     }
-    if suite.cases.len() == 0 && suite.problem == "" { if how.only != "" { return .None }; suite.problem = r.words() }
+    if (ran == 0u64 && (how.only == "" || !r.ok)) || (!r.ok && !wrong) { suite.problem = no_report(r) }
+}
+
+/// Runs one package's tests. `.None` when `-k` matches none of them.
+fn Project.run_suite(p: Project, folder: str, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
+    // By file: a standalone app's folder has the framework in it, with tests of its own.
+    let files: Vec<str> = []
+    // `_slow_tests.blood` is for what takes long or fails on a busy computer.
+    for x in p.test_files(folder) { if how.slow || !x.ends_with("_slow_tests.blood") { files.push(join(folder, x)) } }
+    if files.len() == 0 { say(yellow("No tests in ${if folder == "" { "the app's folder" } else { folder }}.")); return .None }
+    let suite = Suite { name: if folder == "" { name_of(p.root) } else { folder.clone() }, folder: folder.clone() }
+    let began = std.sys.Clock.now()
+    // Its test phones speak for the app under test.
+    let tested = ""
+    for a in p.apps { if a.folder == folder { tested = a.name.clone() } }
+    p.write_words(tested)?
+    // A mistake in the code is found once and in seconds here. Each test would compile it again and say it again.
+    let looked: Vec<str> = [p.blood(), "check"]
+    for x in files { looked.push(x.clone()) }
+    let c = run_command(command(looked, p.root, p.env(false)))
+    if !c.ok { suite.problem = c.words(); return .Some((suite, "")) }
+    let frames: Vec<str> = []
+    let from = 0u64
+    while from < files.len() && suite.problem == "" {
+        let to = if from + AT_ONCE < files.len() { from + AT_ONCE } else { files.len() }
+        let args: Vec<str> = [p.blood(), "--json", "test"]
+        for x in files[from..to] { args.push(x.clone()) }
+        args.push("--slowest")
+        args.push("100000")
+        if how.only != "" { args.push("-k"); args.push(how.only.clone()) }
+        // The frames of pictures are in what a test prints, which is otherwise only kept for a failed one.
+        if how.pictures || how.on != "" { args.push("--show-output") }
+        let r = run_blood(command(args, p.root, p.env(false)))
+        if how.only == "" || !r.words().contains("no matching tests") { suite.take_report(r, how, mut frames) }
+        from = to
+    }
+    suite.ms = (std.sys.Clock.now() - began) / 1_000_000u64
+    if suite.cases.len() == 0 && suite.problem == "" { return .None }
     .Some((suite, std.text.join(frames, "\n")))
 }
 
@@ -159,6 +181,8 @@ pub fn Project.test(p: Project, folders: Vec<str>, how: Wanted) -> bool needs { 
         if how.pictures && suite.problem == "" && !p.pictures(f, suite.name, frames, how.update && ok, how.only == "" && ok)? { fine = false }
         suites.push(suite)
     }
+    // Words that fit no test must not look like tests that passed either.
+    if how.only != "" && suites.len() == 0 { say("${red("✗")} No test has \"${how.only}\" in its name."); fine = false }
     if how.junit != "" { write(p.path(how.junit), junit(suites))? }
     if how.report {
         let at = p.report(suites)?

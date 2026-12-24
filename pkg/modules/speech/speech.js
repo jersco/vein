@@ -1,32 +1,33 @@
 import { Failure } from 'blood'
 // Chrome, Edge and Safari can turn speech into words. Firefox cannot.
-export default (m) => {
-    const ears = new Map()
-    const hear = (call, make) => {
-        // One microphone, one listener.
-        for (const e of ears.values()) e.stop()
-        ears.clear()
-        let over = false
-        const close = () => { over = true; ears.delete(call.id); call.onStop = null }
-        const e = make({
-            level: (db) => { if (!over) call.reply('level', (w) => w.num(db)) },
-            words: (settled, unsure, language) => { if (!over) call.reply('words', (w) => w.text(settled).text(unsure).text(language)) },
-            end: (f) => { if (over) return; close(); if (!f) call.reply('ended'); else if (f === 'denied') call.reply('denied', (w) => w.text('microphone')); else call.fail(f) },
-        })
-        ears.set(call.id, e)
-        call.onStop = () => { close(); e.stop() }
-    }
-    m.on('listen', async (call) => {
-        const language = call.args.text() || navigator.language, practice = m.config.dev && m.config.speech
-        if (practice) return hear(call, (to) => rehearse(practice, language, to))
-        const Recognition = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition
-        if (!Recognition) throw new Failure('unavailable', 'This browser cannot turn speech into words.')
-        hear(call, (to) => listen(Recognition, language, to))
+const ears = new Map()
+const hear = (answers, make) => {
+    // One microphone, one listener.
+    for (const e of ears.values()) e.stop()
+    ears.clear()
+    let over = false
+    const close = () => { over = true; ears.delete(answers.id); answers.end() }
+    const e = make({
+        level: (db) => { if (!over) answers.send({ level: db }) },
+        words: (settled, unsure, language) => { if (!over) answers.send({ words: { settled, unsure, language } }) },
+        end: (f) => { if (over) return; close(); if (!f) answers.send('ended'); else if (f === 'denied') answers.send({ denied: 'microphone' }); else answers.fail(f) },
     })
-    m.on('finish', (call) => { ears.get(BigInt.asUintN(64, call.args.big()))?.finish() })
+    ears.set(answers.id, e)
+    answers.onStop(() => { close(); e.stop() })
 }
 
-const listen = (Recognition, language, to) => {
+export default {
+    listen({ language }, answers) {
+        const spoken = language || navigator.language, practice = this.config.dev && this.config.speech
+        if (practice) return hear(answers, (to) => rehearse(practice, spoken, to))
+        const Recognition = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition
+        if (!Recognition) throw new Failure('unavailable', 'This browser cannot turn speech into words.')
+        hear(answers, (to) => recognize(Recognition, spoken, to))
+    },
+    finish({ id }) { ears.get(id)?.finish() },
+}
+
+const recognize = (Recognition, language, to) => {
     let settled = '', unsure = '', finishing = false, stopped = false, timer, stream, context, late
     const r = new Recognition()
     r.lang = language

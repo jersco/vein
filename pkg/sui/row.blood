@@ -15,11 +15,24 @@ priv fn row_place<Msg>(v: ui.View<Msg>) -> (bool, bool) {
         let owner = v.decl.id[v.open[depth - 2 - wrappers].to_u64()]
         let more = v.decl.id[at] == owner.child(MORE)
         // A line, if more than the wrappers around this one is among the rows already.
-        if more || v.decl.id[at] == owner.child(ROWS) { return (true, more || v.decl.len() > at + 1 + wrappers) }
+        if more || v.decl.id[at] == owner.child(ROWS) { return (true, more || rows_before(v, at, wrappers)) }
         if !plain(v, at) { break }
         wrappers += 1
     }
     (false, false)
+}
+
+/// Whether rows stand before this one among those that begin at node `at`, past the `wrappers` around it. The room a
+/// `lazy` list leaves for rows it has not declared counts when it has a height: at the first row it has none.
+priv fn rows_before<Msg>(v: ui.View<Msg>, at: u64, wrappers: u64) -> bool {
+    let empty: u64 = 0
+    for i in at + 1..v.decl.len() {
+        match v.decl.h[i] {
+            ui.Sizing.Fixed { pt } => if v.decl.kind[i] is .Spacer && !(pt > 0.0) { empty += 1 }
+            _ => ()
+        }
+    }
+    v.decl.len() > at + 1 + wrappers + empty
 }
 
 /// A column that only holds: no style, air, gap, limits or alignment, and as wide as what it is in.
@@ -67,10 +80,10 @@ pub fn row<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| 
 @inline
 priv fn cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, lead: f32, air: f32, body: |mut ui.View<Msg>| -> ()) {
     let (rows, lined) = row_place(v)
-    let side = if rows { e.theme.space.inset } else { 0.0 }
+    let side = if rows { e.theme.space.group } else { 0.0 }
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>
-        if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.inset + lead }) }
+        if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group + lead }) }
         let st = v.style(ui.Style { pad: ui.Insets.xy(side, if rows { air } else { 0.0 }) })
         v.row("content", ui.Box { min_h: if rows { e.row_h() - e.theme.shape.line } else { 0.0 }, align: .Center, gap: 12.0, style: st }) { mut v => body(mut v) }
     }
@@ -78,7 +91,7 @@ priv fn cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, lead: f32, air: f32, bo
 
 /// What VoiceOver should call a pressable row.
 @derive(Copy)
-priv enum Kind { Button, Disabled, Switch(bool), Choice(bool), Fold(bool), Grows(bool) }
+priv enum Kind { Button, Disabled, Switch(bool), Choice(bool), Fold(bool), Grows(bool), Head(bool) }
 
 /// A row that is one button. `body` only draws.
 @inline
@@ -90,14 +103,14 @@ priv fn tap_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, lead: f
 @inline
 priv fn said_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, said: str, lead: f32, kind: Kind, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
     let (rows, lined) = row_place(v)
-    let side = if rows { e.theme.space.inset } else { 0.0 }
+    let side = if rows { e.theme.space.group } else { 0.0 }
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>
-        if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.inset + lead }) }
+        if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group + lead }) }
         // Outside a card too, a finger gets its 44 points.
         let one = if rows { e.row_h() - e.theme.shape.line } else { std.num.max<f32>(e.pt(32.0), e.theme.size.touch) }
         // `.Grows` is as tall as its words need, and never less than one line's row.
-        let grows = kind is .Grows(_)
+        let grows = kind is .Grows(_) | .Head(_)
         v.stack("row", ui.Box { h: if grows { .Hug } else { .Fixed(one) } }) { mut v =>
             if kind is .Disabled | .Grows(true) || e.is_disabled() {
                 let _ = move msg
@@ -116,7 +129,7 @@ priv fn said_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, said: 
                     // Outside a card it stands out past the words, which stay where they are.
                     if rows { v.rect("chosen", ui.Box { h: .Fill, style: lit }) }
                     else {
-                        let out = e.theme.space.inset * 0.5
+                        let out = e.theme.space.group * 0.5
                         let wide = v.room(ui.Size { w: v.width(), h: one }).w
                         v.row("lit", ui.Box { h: .Fill }) { mut v =>
                             v.shift(0.0 - out, 0.0)
@@ -136,6 +149,8 @@ priv fn said_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, said: 
                     .Fold(on) => v.describe(if on { ui.EXPANDED } else { 0u8 }, "")
                     .Button | .Disabled => ()
                     .Grows(_) => v.describe(0u8, said)
+                    // A head of two lines that opens what is under it.
+                    .Head(on) => v.describe(if on { ui.EXPANDED } else { 0u8 }, said)
                 }
             }
             let pad = v.style(ui.Style { opacity: if e.off { e.theme.state.disabled } else { 1.0 }, pad: ui.Insets { left: side, top: if grows { 12.0 } else { 0.0 }, right: if rows && kind is .Switch(_) { side - 2.0 } else { side }, bottom: if grows { 12.0 } else { 0.0 } } })
@@ -153,15 +168,38 @@ priv fn capitals(s: str) -> str {
     out
 }
 
+/// Takes the room that is left in a row, and so pushes what follows to the end.
 pub fn spacer<Msg>(mut v: ui.View<Msg>) { v.spacer("push", .Fill, .Fixed(0.0)) }
+
+/// What a section puts over itself, so that it stands `Space.section` under what is above it in the column: the
+/// column's own gap is part of that. The first thing on a page, and the first under its title, gets nothing.
+fn apart<Msg>(v: ui.View<Msg>, e: Env) -> f32 {
+    let depth = v.open.len()
+    let wrappers: u64 = 0
+    while depth >= wrappers + 1 {
+        let at = v.open[depth - 1 - wrappers].to_u64()
+        // A column that only holds one of many, as in a loop, is not the page's.
+        if depth >= wrappers + 2 && plain(v, at) { wrappers += 1; continue }
+        if !(v.decl.kind[at] is .Col(_) | .Scroll) { return 0.0 }
+        let owner = v.decl.id[at]
+        let above = v.decl.len() - at - 1 - wrappers
+        // The page's room under its bar and its large title are above the first thing on it, not before it.
+        let head: u64 = 0
+        for i in at + 1..v.decl.len() {
+            if v.decl.id[i] == owner.child("under_bar") || v.decl.id[i] == owner.child("head") { head += v.decl.end[i].to_u64() - i }
+        }
+        return if above > head { std.num.max<f32>(e.space(.Section) - v.decl.gap[at], 0.0) } else { 0.0 }
+    }
+    0.0
+}
 
 /// SwiftUI's `Section`: a rounded card of rows with lines between them.
 @inline
 pub fn section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, header: str, footer: str, body: |mut ui.View<Msg>| -> ()) {
-    let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 }, fade_enter: true })
+    let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: apart(v, e), right: 0.0, bottom: 0.0 }, fade_enter: true })
     v.col(key, ui.Box { style: place }) { mut v =>
         if header != "" {
-            let st = v.style(ui.Style { font: e.section_font(), color: .Some(e.picked(e.theme.colors.header, e.color(.Secondary))), pad: ui.Insets { left: e.theme.space.inset, top: 10.0, right: e.theme.space.inset, bottom: 9.7 } })
+            let st = v.style(ui.Style { font: e.section_font(), color: .Some(e.picked(e.theme.colors.header, e.color(.Secondary))), pad: ui.Insets { left: e.theme.space.group, top: 0.0, right: e.theme.space.group, bottom: e.space(.Near) } })
             v.text_box("header", if e.theme.text.caps { capitals(header) } else { header.clone() }, .Fill, .Hug, st)
             v.describe_heading()
         }
@@ -172,7 +210,7 @@ pub fn section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, header: str, footer: 
         let h = settling(mut v, "card")
         cut_off(mut v, "card", h, st) { mut v => v.col(ROWS, ui.Box {}) { mut v => body(mut v) } }
         if footer != "" {
-            let st = v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)), pad: ui.Insets { left: e.theme.space.inset, top: 8.0, right: e.theme.space.inset, bottom: 0.0 } })
+            let st = v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)), pad: ui.Insets { left: e.theme.space.group, top: e.space(.Near), right: e.theme.space.group, bottom: 0.0 } })
             v.text_box("footer", footer, .Fill, .Hug, st)
         }
     }
@@ -181,14 +219,17 @@ pub fn section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, header: str, footer: 
 /// SwiftUI's `Form`, and `List` in its inset grouped style: a scrolling page of sections.
 @inline
 pub fn form<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
-    let page = form_box(mut v, e)
+    let page = form_box(mut v, e, key)
     v.scroll(key, page) { mut v => body(mut v) }
 }
 
 /// The box of a `form`: the page's margins, and no wider than reads well.
-fn form_box<Msg>(mut v: ui.View<Msg>, e: Env) -> ui.Box {
+fn form_box<Msg>(mut v: ui.View<Msg>, e: Env, key: str) -> ui.Box {
     let s = e.theme.space
-    let spare = (v.room(ui.Size { w: v.width(), h: v.height() }).w - s.widest) / 2.0
-    let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets { left: std.num.max<f32>(s.margin + e.look.safe.left, spare), top: 0.0, right: std.num.max<f32>(s.margin + e.look.safe.right, spare), bottom: 24.0 + e.look.safe.bottom } })
-    ui.Box { w: .Fill, h: .Fill, gap: s.section, style: st }
+    // The page's own room, which in a column of a split window is not the window's.
+    let wide = v.room_in(key, ui.Size { w: v.width(), h: v.height() }).w
+    let spare = (wide - s.widest) / 2.0
+    let margin = e.margin(wide)
+    let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets { left: std.num.max<f32>(margin + e.look.safe.left, spare), top: 0.0, right: std.num.max<f32>(margin + e.look.safe.right, spare), bottom: e.space(.Section) + e.look.safe.bottom } })
+    ui.Box { w: .Fill, h: .Fill, gap: e.space(.Item), style: st }
 }

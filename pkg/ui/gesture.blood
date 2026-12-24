@@ -109,6 +109,8 @@ pub const PAN_HOLD: u32 = 4u32
 /// Just before `PAN_END`: `a` and `b` are how fast the finger let go, in sixteenths of a point a second, from its own
 /// samples. A pan ended without it was let go still.
 pub const PAN_SPEED: u32 = 5u32
+/// The other button of a mouse came down: what would be held is held at once, and nothing is dragged by it.
+pub const PAN_MENU: u32 = 6u32
 
 /// Listens for pans over the innermost open container. Call it first inside the container, in every draw, and act on
 /// the event it returns:
@@ -159,6 +161,14 @@ fn Scene.pass_on<Msg>(mut w: ui.Scene<Msg>) {
     let said = move w.slab.v.reply
     w.slab.v.reply = .None
     if move said is .Some(msg) { w.later.push(ui.engine.Later<Msg> { due_ns: w.now_ns, msg: move msg }) }
+    let there = move w.slab.v.came_msg
+    w.slab.v.came_msg = .None
+    if move there is .Some(msg) {
+        w.later.push(ui.engine.Later<Msg> { due_ns: w.now_ns, msg: move msg })
+        w.history.landed()
+        w.draft.came = .None
+        w.slab.v.came = .None
+    }
 }
 
 /// Keeps `msg` for buttons that are drawn further in and do not know it: what this gives is their `View.button_held`.
@@ -234,8 +244,7 @@ pub fn View.zoom_last<Msg>(mut v: ui.View<Msg>, scale: f32) {
 /// quarter turn, -5.0 leans left; for radians multiply by 57.29578), about the point `ax`, `ay` of its box:
 /// 0.5, 0.5 is the middle, 0.0, 0.0 the top left corner. Fills, borders, shadows, text, icons, pictures, drawings,
 /// clips, touches and VoiceOver frames follow, and turns inside turns add up. Nothing is laid out again and
-/// neighbours stay, so it is cheap to change in every frame. A blur of what is behind (glass, frost) is drawn as a
-/// plain fill while turned.
+/// neighbours stay, so it is cheap to change in every frame.
 ///
 /// ```
 /// v.card(fn(mut v: ui.View<Msg>) { v.turn(-4.0); v.text("pinned") })
@@ -419,7 +428,7 @@ pub fn Scene.pans_a_list<Msg>(w: ui.Scene<Msg>) -> bool { w.pan is .Some(p) && p
 
 /// The container that gets a pan which began at `x`, `y` and went `dx`, `dy`, and its turn: which way is sideways,
 /// left or down goes by the container's own coordinates.
-priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held: bool, two: bool = false) -> Option<(PanAt, ui.Rect, ui.Turn)> {
+priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held: bool, two: bool = false, menu: bool = false) -> Option<(PanAt, ui.Rect, ui.Turn)> {
     let n = w.slab.v.pans.len()
     for edge in [true, false] {
         for k in 0..n {
@@ -436,7 +445,9 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held
             let sideways = std.f32.abs(mx) > std.f32.abs(my)
             let shared = !held && !sideways && !two && p.bind is .Some(b) && b.shares && w.lists_in(i, x, y).1 > 0u64
             let fits = shared || match p.how {
-                .Hold | .Repeat => held
+                // A right click is a held finger to what only listens, not to what a hold lifts or a button that repeats.
+                .Hold => held && (!menu || (p.moves_x is .None && p.moves_y is .None && p.bind is .None))
+                .Repeat => held && !menu
                 .Edge => !held && sideways && mx > 0.0 && lx < r.x + 24.0
                 .Sideways => !held && sideways
                 .Left => !held && sideways && mx < 0.0
@@ -548,7 +559,7 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
     let x = ev.a.to_f32() / 16.0
     let y = ev.b.to_f32() / 16.0
     let phase = ev.mods >> 28
-    if phase == PAN_BEGIN || phase == PAN_HOLD {
+    if phase == PAN_BEGIN || phase == PAN_HOLD || phase == PAN_MENU {
         let ox = ((ev.mods >> 14) & 0x3FFF).to_f32()
         let oy = (ev.mods & 0x3FFF).to_f32()
         w.pan = .None
@@ -558,7 +569,7 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
             w.input(mut app, .Move { x, y })
             return
         }
-        let target = pan_target(w, ox, oy, x - ox, y - oy, phase == PAN_HOLD)
+        let target = pan_target(w, ox, oy, x - ox, y - oy, phase != PAN_BEGIN, false, phase == PAN_MENU)
         let scroll: Option<ui.engine.ScrollRange> = if target is .None && phase == PAN_BEGIN { sideways_scroll(w, ox, oy, x - ox, y - oy) } else { .None }
         if target is .None && scroll is .None { return }
         // The press under the finger is over.
@@ -713,12 +724,28 @@ pub fn View.keeps_focus<Msg>(mut v: ui.View<Msg>) { let _ = v.slide(KEEPS_FOCUS,
 /// The text field declared last takes the keyboard when it first appears, as a sheet with one thing to type does. It
 /// does not take it back later: leave the field out of a draw and it is new again.
 pub fn View.takes_focus<Msg>(mut v: ui.View<Msg>) {
-    let field = v.last_id()
+    let field = last_field(v)
     let mark = field.child("ui.takes_focus")
     let count = v.springs.slides.len()
     let i = v.springs.slide(mark, 0.0)
     if v.springs.slides.len() > count { v.springs.slides[i].types = field }
     hold_memo(mut v)
+}
+
+/// The text field in what was declared last. A field with a label, a symbol or a unit has more around it, and the last
+/// of that is not the field.
+priv fn last_field<Msg>(v: ui.View<Msg>) -> ui.Id {
+    let n = v.decl.len()
+    if n == 0 { return ui.Id.none() }
+    let top = if v.open.len() > 0 { v.open[v.open.len() - 1].to_u64() } else { 0 }
+    let first = n - 1
+    while v.decl.parent[first].to_u64() > top { first = v.decl.parent[first].to_u64() }
+    let i = n
+    while i > first {
+        i -= 1
+        if ui.engine.field_flags(v.decl, i).1 { return v.decl.id[i] }
+    }
+    v.decl.id[n - 1]
 }
 
 /// Gives the keyboard to the field that asked for it in the draw just committed.

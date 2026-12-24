@@ -11,6 +11,9 @@ const OLDEST: str = "29"
 
 struct Get { name: str, address: str, sha: str }
 
+/// Google's tool that packs a bundle for Google Play. Fetched the first time one is made.
+fn bundler() -> Get { Get { name: "bundletool (33 MB)", address: "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar", sha: "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29" } }
+
 fn jdk() -> Get {
     let from = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk"
     if std.os.target() is .MacOs { Get { name: "Java (200 MB)", address: "${from}_aarch64_mac_hotspot_21.0.13.1_2.tar.gz", sha: "48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14" } }
@@ -64,7 +67,8 @@ fn need_kit(home: str) -> Kit needs { Mac } fails { Stop } {
     k
 }
 
-/// Downloads and checks a file, and unpacks it into a new `folder`. A folder around everything in it is left out.
+/// Downloads and checks a file, and unpacks it into a new `folder`. A folder around everything in it is left out. A
+/// `.jar` is not unpacked: `folder` is then the file.
 fn fetch(g: Get, folder: str) needs { Mac } fails { Stop } {
     say("Downloading ${g.name}...")
     let file = "$folder.download"
@@ -76,7 +80,9 @@ fn fetch(g: Get, folder: str) needs { Mac } fails { Stop } {
     let _ = or_stop(run(["curl", "-fsSL", "--retry", "5", "--retry-delay", "2", "--proto", "=https", "-o", file.clone(), g.address.clone()]))?
     let sum = run(if std.os.target() is .MacOs { ["shasum", "-a", "256", file.clone()] } else { ["sha256sum", file.clone()] })
     if !sum.out.starts_with(g.sha) { fail Stop { words: "The download of ${g.name} is not the file it should be. Try again." } }
-    let _ = or_stop(run(if g.address.ends_with(".zip") { ["unzip", "-q", file.clone(), "-d", fresh.clone()] } else { ["tar", "xzf", file.clone(), "-C", fresh.clone()] }))?
+    let _ = or_stop(run(if g.address.ends_with(".zip") { ["unzip", "-q", file.clone(), "-d", fresh.clone()] }
+        else if g.address.ends_with(".jar") { ["cp", file.clone(), "$fresh/${name_of(g.address)}"] }
+        else { ["tar", "xzf", file.clone(), "-C", fresh.clone()] }))?
     let inside = list(fresh)
     remove(folder)
     make_dir(folder_of(folder))?
@@ -277,7 +283,7 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
     let all: Vec<Data> = mods.map { m => m.info.at("android") }
     all.push(mine.clone())
     for m in all {
-        for x in m.words("permissions") { if !has(permits, x) && !has(not, x) { permits.push(x.clone()) } }
+        for x in m.words("permissions") { if !has(not, permission_name(x)) { permit(mut permits, x) } }
         for x in m.words("features") { if !has(features, x) { features.push(x.clone()) } }
         // A module cannot know the app's name, which a provider of its own needs. What it brings is read as XML and written
         // again, so it can only ever be what it says it is.
@@ -287,10 +293,11 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
         Merged.own(mut merged.queries, manifest_part(m.word("queries", ""), true)?)?
     }
     for (name, file) in libs { merged.library(read_text(file)?, name, a.bundle(), std.num.parse_u64(OLDEST) ?? 0)? }
-    for x in merged.permissions { if !has(permits, x) && !has(not, x) { permits.push(x.clone()) } }
+    for x in merged.permissions { if !has(not, x) { permit(mut permits, x) } }
     for x in merged.features { if !has(features, x) { features.push(x.clone()) } }
     let inside = ""
     for n in merged.application { xml_write(n, mut inside) }
+    inside.push(widget_receivers(home_widgets(a)))
     let queries = ""
     for n in merged.queries { xml_write(n, mut queries) }
     let links = ""
@@ -307,7 +314,7 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
     let bundle = a.bundle()
     let out = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"${attr(bundle)}\" android:versionCode=\"${a.config.word("build", "1")}\" android:versionName=\"${attr(a.config.word("version", "1.0"))}\">\n"
     for n in merged.declared { out.push("  "); xml_write(n, mut out); out.push("\n") }
-    for x in permits { out.push("  <uses-permission android:name=\"${attr(if x.contains(".") { x.clone() } else { "android.permission.$x" })}\"/>\n") }
+    for x in permits { out.push("  ${permission_line(x)}\n") }
     // Asked for, but a phone without one can still have the app.
     for x in features { out.push("  <uses-feature android:name=\"${attr(x)}\" android:required=\"false\"/>\n") }
     out.push("  <uses-feature android:glEsVersion=\"0x00030000\" android:required=\"true\"/>\n")
@@ -354,9 +361,13 @@ fn Kit.dex(k: Kit, into: str, args: Vec<str>) -> Ran needs { Mac } {
 }
 
 /// Everything but the Blood code, then all of it together, signed. Parts that did not change are not made again.
-pub fn Project.android(p: Project, a: App, dev: bool) -> str needs { Mac } fails { Stop } {
+/// Makes the app and returns where it is: an .apk, or with `packed` the .aab that Google Play takes.
+pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs { Mac } fails { Stop } {
     let k = need_kit(p.home)?
     if a.bundle() == "" || !a.bundle().contains(".") { fail Stop { words: "app.json needs a \"bundle\", such as com.you.notes." } }
+    // Said before the long part: without the key there is nothing Google Play would take.
+    if packed && a.config.at("android").word("keystore", "") == "" { fail Stop { words: "Google Play takes only a bundle signed with a key of your own. Make one and name it in app.json: vein help build" } }
+    if packed && (std.sys.Env.var("VEIN_KEYSTORE_PASSWORD") ?? "") == "" { fail Stop { words: "To sign the bundle, put the key's password in the environment as VEIN_KEYSTORE_PASSWORD." } }
     let out = p.work("android/${a.name}")
     let kind = if dev { "dev" } else { "release" }
     let mods = p.modules(a.name)?
@@ -388,6 +399,8 @@ pub fn Project.android(p: Project, a: App, dev: bool) -> str needs { Mac } fails
     p.all_answered(a, t, "kotlin")?
     p.write_typed(a, t)?
     kt.push(p.path("$MADE/${a.name}/Plugins.kt"))
+    let widgets = home_widgets(a)
+    if widgets.len() > 0 { for f in p.widget_kotlin(a, widgets)? { kt.push(f.clone()) } }
     let java = [("JAVA_HOME", k.java.clone()), ("PATH", "${k.java}/bin:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}")]
     // What a module takes from Google and AndroidX. A list of it stands for it in what is made from it.
     let libs = p.libraries(k, a, mods)?
@@ -407,8 +420,10 @@ pub fn Project.android(p: Project, a: App, dev: bool) -> str needs { Mac } fails
     }
 
     // The Blood code.
-    let r = run_command(p.android_code(a, k, "$lib/libblood.so", dev, false)?)
+    let r = run_blood(p.android_code(a, k, "$lib/libblood.so", dev, false)?)
     if !r.ok { fail Stop { words: p.short(r.words()) } }
+
+    if widgets.len() > 0 { p.widget_library(a, k, "$lib/libveinwidget.so")? }
 
     // Pictures, texts and the manifest.
     let res = "$out/res"
@@ -417,6 +432,7 @@ pub fn Project.android(p: Project, a: App, dev: bool) -> str needs { Mac } fails
     p.android_icon(a, res)?
     p.android_languages(a, res)?
     if p.launch(a)? is .Some(l) { p.android_launch(a, l, res)? }
+    if widgets.len() > 0 { widget_resources(res, widgets)? }
     write("$out/AndroidManifest.xml", p.manifest(a, mods, libs.manifests, dev)?)?
     let assets = "$out/assets"
     remove(assets)
@@ -441,6 +457,8 @@ pub fn Project.android(p: Project, a: App, dev: bool) -> str needs { Mac } fails
     let link: Vec<str> = ["${k.tools}/aapt2", "link", "-o", base.clone(), "-I", k.jar.clone(), "--manifest", "$out/AndroidManifest.xml"]
     for x in libs.res { link.push(x.clone()) }
     for x in [zip.clone(), "-A", assets.clone(), "--auto-add-overlay", "--min-sdk-version", OLDEST, "--target-sdk-version", PLATFORM] { link.push(x.clone()) }
+    // A bundle holds the manifest and the resources the way Google's tools pass them on, not the way a phone reads them.
+    if packed { link.push("--proto-format") }
     // Libraries look their resources up in an R of their own, which this writes. It also says what the manifest needs kept.
     let kept = "$out/manifest-keep.txt"
     let gen = "$out/gen"
@@ -508,7 +526,9 @@ pub fn Project.android(p: Project, a: App, dev: bool) -> str needs { Mac } fails
     let pack = "$out/pack"
     remove(pack)
     make_dir("$pack/lib/arm64-v8a")?
-    for f in ["libveinhost.so", "libblood.so"] { let _ = or_stop(run(["cp", "$lib/$f", "$pack/lib/arm64-v8a/$f"]))? }
+    let ours: Vec<str> = ["libveinhost.so", "libblood.so"]
+    if widgets.len() > 0 { ours.push("libveinwidget.so") }
+    for f in ours { let _ = or_stop(run(["cp", "$lib/$f", "$pack/lib/arm64-v8a/$f"]))? }
     for f in libs.natives { let _ = or_stop(run(["cp", f.clone(), "$pack/lib/arm64-v8a/${name_of(f)}"]))? }
     let n = 0u64
     let folders: Vec<str> = [dex.clone()]
@@ -520,6 +540,7 @@ pub fn Project.android(p: Project, a: App, dev: bool) -> str needs { Mac } fails
             let _ = or_stop(run(["cp", "$folder/${f.name}", "$pack/classes${if n == 1 { "" } else { "$n" }}.dex"]))?
         }
     }
+    if packed { return p.pack_bundle(a, k, out, base, pack)? }
     let _ = or_stop(run(["${k.java}/bin/jar", "uf0", base.clone(), "-C", pack, "."]))?
     let even = "$out/even.apk"
     let _ = or_stop(run(["${k.tools}/zipalign", "-f", "-P", "16", "4", base, even.clone()]))?
@@ -539,6 +560,47 @@ pub fn Project.android(p: Project, a: App, dev: bool) -> str needs { Mac } fails
     apk
 }
 
+/// Lays what was made out as a bundle's one module, has bundletool pack it, and signs it with the app's key. `base` holds
+/// the manifest, resources and assets, `pack` the code.
+fn Project.pack_bundle(p: Project, a: App, k: Kit, out: str, base: str, pack: str) -> str needs { Mac } fails { Stop } {
+    let tool = "${p.home}/.toolchain/android/bundletool.jar"
+    if !exists(tool) { fetch(bundler(), tool.clone())? }
+    let module = "$out/module"
+    remove(module)
+    make_dir("$module/manifest")?
+    make_dir("$module/dex")?
+    // With Java's own tool: a Linux box need not have `unzip`.
+    let _ = or_stop(run_command(command(["${k.java}/bin/jar", "xf", base.clone()], module.clone(), [])))?
+    let _ = or_stop(run(["mv", "$module/AndroidManifest.xml", "$module/manifest/AndroidManifest.xml"]))?
+    let _ = or_stop(run(["cp", "-R", "$pack/lib", "$module/lib"]))?
+    for f in list(pack) { if kind_of(f.name) == ".dex" { let _ = or_stop(run(["cp", "$pack/${f.name}", "$module/dex/${f.name}"]))? } }
+    let zip = "$out/module.zip"
+    let unsigned = "$out/unsigned.aab"
+    remove(zip)
+    remove(unsigned)
+    let _ = or_stop(run(["${k.java}/bin/jar", "cMf", zip.clone(), "-C", module, "."]))?
+    let _ = or_stop(run(["${k.java}/bin/java", "-jar", tool, "build-bundle", "--modules=$zip", "--output=$unsigned"]))?
+
+    let store = p.path(a.path(a.config.at("android").word("keystore", "")))
+    let pass = std.sys.Env.var("VEIN_KEYSTORE_PASSWORD") ?? ""
+    let name = a.config.at("android").word("alias", "")
+    if name == "" { name = first_key(k, store, pass)? }
+    let aab = p.build("android/${a.title()}.aab")
+    make_dir(folder_of(aab))?
+    // A bundle is signed the way a .jar is: apksigner is for .apk files only.
+    let sign = command(["${k.java}/bin/jarsigner", "-keystore", store, "-storepass:env", "VEIN_PASS", "-sigalg", "SHA256withRSA", "-digestalg", "SHA-256", "-signedjar", aab.clone(), unsigned, name], "", [("VEIN_PASS", pass)])
+    let _ = or_stop(run_command(sign))?
+    aab
+}
+
+/// The name of the first private key in `store`: most hold only the one.
+fn first_key(k: Kit, store: str, pass: str) -> str needs { Mac } fails { Stop } {
+    let list = command(["${k.java}/bin/keytool", "-J-Duser.language=en", "-list", "-keystore", store.clone(), "-storepass:env", "VEIN_PASS"], "", [("VEIN_PASS", pass.clone())])
+    let said = or_stop(run_command(list))?
+    for l in said.out.lines() { if l.contains("PrivateKeyEntry") { return before(l, ",") } }
+    fail Stop { words: "There is no private key in $store." }
+}
+
 /// The key that apps are signed with while you work on them. It says nothing about who made them.
 fn debug_key(home: str, k: Kit) -> str needs { Mac } fails { Stop } {
     let file = "$home/.toolchain/android/debug.keystore"
@@ -549,11 +611,12 @@ fn debug_key(home: str, k: Kit) -> str needs { Mac } fails { Stop } {
     file
 }
 
-/// `vein build android`
-pub fn Project.build_android(p: Project, a: App) needs { Mac } fails { Stop } {
+/// `vein build android`, and with `packed` `vein build android --bundle`.
+pub fn Project.build_android(p: Project, a: App, packed: bool) needs { Mac } fails { Stop } {
     say("Building ${a.title()} for Android...")
-    let apk = p.android(a, false)?
+    let apk = p.android(a, false, packed)?
     let size = try { std.sys.Fs.stat(apk)?.len } catch { std.sys.IoError { .. } => 0 }
     say("${green(p.short(apk))}  ${size / 100_000 / 10}.${size / 100_000 % 10} MB")
+    if packed { say("Upload it in Google Play Console. Raise \"build\" in app.json for every upload.") }
     if a.config.at("android").word("keystore", "") == "" { say(yellow("It is signed with a key for trying things out. To give it to people, make a key of your own and name it in app.json: vein help build")) }
 }

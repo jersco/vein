@@ -3,7 +3,7 @@ import { Failure } from 'blood'
 /** The camera itself, for the view and for the picture that Blood draws. */
 const lens = (m, say) => {
     const video = Object.assign(document.createElement('video'), { autoplay: true, muted: true, playsInline: true })
-    let stream = null, front, last = '', torch = false, codes = false, scan = 0, open = true
+    let stream = null, front, last = '', torch = false, codes = false, scan = 0, open = true, recorder = null
     const problem = (code, words) => say({ failed: new Failure(code, words) })
     const stop = () => stream?.getTracks().forEach((t) => t.stop())
     const light = () => { const t = stream?.getVideoTracks()[0]; if (t?.getCapabilities?.().torch) t.applyConstraints({ advanced: [{ torch }] }).catch(() => {}) }
@@ -40,7 +40,30 @@ const lens = (m, say) => {
             p.getContext('2d').drawImage(video, 0, 0)
             p.toBlob(async (blob) => { const path = `tmp:camera-${crypto.randomUUID()}.jpg`; await m.files.write(path, blob); say({ photo: path }) }, 'image/jpeg', 0.92)
         },
-        stop() { open = false; clearInterval(scan); stop() },
+        async record() {
+            if (!stream) throw new Failure('unavailable', 'The camera is not ready.')
+            if (!window.MediaRecorder) throw new Failure('unavailable', 'This browser cannot record video.')
+            if (recorder) throw new Failure('unavailable', 'It is recording already.')
+            // Without sound where the microphone is refused.
+            const ear = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null)
+            const type = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm', parts = []
+            const r = recorder = new MediaRecorder(new MediaStream([...stream.getVideoTracks(), ...(ear?.getTracks() ?? [])]), { mimeType: type })
+            r.ondataavailable = (e) => parts.push(e.data)
+            r.onstart = () => say('recording')
+            r.onstop = async () => {
+                recorder = null
+                ear?.getTracks().forEach((t) => t.stop())
+                const path = `tmp:camera-${crypto.randomUUID()}.${type.slice(6)}`
+                await m.files.write(path, new Blob(parts, { type }))
+                say({ video: path })
+            }
+            r.start()
+        },
+        finish() {
+            if (!recorder) throw new Failure('unavailable', 'Nothing is being recorded.')
+            recorder.stop()
+        },
+        stop() { open = false; clearInterval(scan); recorder?.stop(); stop() },
     }
     return it
 }
@@ -52,6 +75,14 @@ export default {
     shoot() {
         if (!now) throw new Failure('unavailable', 'No live camera is on screen.')
         now.shoot()
+    },
+    record() {
+        if (!now) throw new Failure('unavailable', 'No live camera is on screen.')
+        return now.record()
+    },
+    finish() {
+        if (!now) throw new Failure('unavailable', 'No live camera is on screen.')
+        now.finish()
     },
     views: {
         preview({ say }) {

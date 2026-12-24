@@ -1,0 +1,73 @@
+/// Bars of several series and bars lying down.
+namespace testing.chart_bars_tests
+
+pub enum Msg { None }
+pub struct App { system: sui.System = sui.System {}, down: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn three() -> Vec<sui.Mark> {
+    [.Bars { values: [30.0, 42.0, 25.0, 38.0], name: "Protein" }, .Bars { values: [50.0, 35.0, 44.0, 20.0], name: "Carbohydrate" }, .Bars { values: [14.0, 22.0, 18.0, 30.0], name: "Fat" }]
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.scroll("s", ui.Box {}) { mut v =>
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 16.0 }) { mut v =>
+            if s.down {
+                sui.chart(mut v, e, "lie", sui.Chart { words: "Visits", lying: true, names: ["Home", "Settings and privacy, the long way round", "Search", "Nothing"],
+                    marks: [.Bars { values: [12500.0, 830.0, -240.0, 0.0] }] })
+                sui.chart(mut v, e, "lie3", sui.Chart { words: "Macros", lying: true, stacked: true, names: ["Mon", "Tue", "Wed", "Thu"], marks: three() })
+                sui.chart(mut v, e, "lie4", sui.Chart { words: "Macros", lying: true, names: ["Mon", "Tue", "Wed", "Thu"], marks: three() })
+            } else {
+                sui.chart(mut v, e, "stack", sui.Chart { words: "Macros stacked", stacked: true, names: ["Mon", "Tue", "Wed", "Thu"], marks: three() })
+                sui.chart(mut v, e, "group", sui.Chart { words: "Macros side by side", names: ["Mon", "Tue", "Wed", "Thu"], marks: three() })
+                sui.chart(mut v, e, "under", sui.Chart { words: "Change", names: ["Mon", "Tue", "Wed", "Thu"], marks: [.Bars { values: [400.0, -250.0, 120.0, -500.0] }] })
+            }
+            v.text("end", "Below", v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+        }
+    }
+}
+
+/// The screen on a phone, and on the narrowest at larger text, light and dark.
+priv fn shows(down: bool, name: str) {
+    for narrow in [false, true] {
+        let p: testing.Phone<Msg> = if narrow { testing.phone_of(320, 1500) } else { testing.phone_of(402, 1300) }
+        if narrow { p.text_size(1.35); p.dark() }
+        let app = App { system: p.system, down }
+        assert p.wait_for(mut app, "Below")
+        assert p.settle(mut app)
+        p.picture(mut app, "chart ${name}${if narrow { " narrow" } else { "" }}")
+        assert p.check(ui.ios.overfull(p.w).len() == 0, "a canvas is full")
+        let wide: f32 = if narrow { 320.0 } else { 402.0 }
+        for n in ui.ios.letterings(p.w) {
+            if n.points > 0.0 { assert p.check(n.rect.x >= 15.5 && n.rect.x + n.rect.w <= wide - 15.5, "${n.words} is out at ${n.rect.x}, ${n.rect.w} wide") }
+        }
+    }
+}
+
+test "bars stand beside and on each other, with what each shade stands for" {
+    shows(false, "series")
+    let p: testing.Phone<Msg> = testing.phone_of(402, 1300)
+    let app = App { system: p.system }
+    assert p.wait_for(mut app, "Below")
+    // Each step is read with all its series, and the sum of a stack sets the scale.
+    assert p.check(p.sees("Mon: Protein 30, Carbohydrate 50, Fat 14"), "read:\n${p.words()}")
+    assert p.check(p.sees("Carbohydrate") && p.sees("Thu: -500"), "words:\n${p.words()}")
+}
+
+test "bars lying down write every name and number" {
+    shows(true, "lying")
+    let p: testing.Phone<Msg> = testing.phone_of(402, 1300)
+    let app = App { system: p.system, down: true }
+    assert p.wait_for(mut app, "Below")
+    for words in ["Settings and privacy, the long way round", "12,500", "830", "-240", "94", "Nothing"] {
+        let written = for n in ui.ios.letterings(p.w) { if n.words == words && n.points > 0.0 { break true } } else { false }
+        assert p.check(written, "${words} is not written")
+    }
+    assert p.check(p.sees("Settings and privacy, the long way round: 830") && p.sees("Mon: Protein 30, Carbohydrate 50, Fat 14"), "read:\n${p.words()}")
+}

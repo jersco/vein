@@ -1,0 +1,556 @@
+/// How text that changes moves. `draw` runs once for the change; the painter places the letters on their way.
+///
+/// `View.transition` after a text says how it goes from what it says to what it says next. Blood measures where each
+/// letter stands, and while something moves, draws each letter as a small run of its own. At rest the text is drawn as
+/// it always is, so nothing about a still page differs. Nothing moves the first time a text is drawn: what moves is a
+/// change to a text that was on the screen, known by its key.
+namespace ui
+
+/// How a text goes from what it says to what it says next.
+@derive(Copy, Eq)
+pub enum TextChange {
+    /// A number: only the digits that changed move, up when it grows and down when it falls, one after another from
+    /// the right. Its unit glides to its new place and grouping signs come and go.
+    Number,
+    /// The old words fade out as the new fade in.
+    Fade,
+    /// The old words leave upward and the new come in from below.
+    Swap,
+    /// The new words push the old ones out to the side.
+    Push,
+    /// No movement, where a component would have moved by itself.
+    None,
+}
+
+/// Has the text declared last move when it changes. `value` tells a number's way where its digits do not, such as a
+/// countdown written as a time.
+///
+/// ```blood
+/// v.text_box("total", "${s.steps} steps", .Hug, .Hug, big)
+/// v.transition(.Number)
+/// ```
+///
+/// `.Number` gives the text digits of one width (`ui.Font.tabular`). A number that changes many times a second, under a finger on a slider or a chart, is simply right at once and only
+/// glides to its width. With Reduce Motion on, everything is a plain fade. A screen reader hears the new words once.
+pub fn View.transition<Msg>(mut v: ui.View<Msg>, how: ui.TextChange, value: f64 = std.f64.NAN) {
+    if how == ui.TextChange.None || v.decl.len() == 0 { return }
+    let node = v.decl.len() - 1
+    if !(v.decl.kind[node] is .Text | .Button) { return }
+    // A number that rolls has digits of one width, so that it stays where it is. So it is laid out, whether or not
+    // anything can move.
+    if how == ui.TextChange.Number { v.decl.font[node] = v.decl.font[node].tabular() }
+    if v.springs.probing || v.springs.pref is .Instant { return }
+    // A ticking text changes without `draw`, and is kept as its longest words: it does not roll.
+    if v.decl.ticks_since(node) { return }
+    let id = v.decl.id[node]
+    let text = letter_copy(v.decl.bytes.view_of(), v.decl.text_at[node].to_u64(), v.decl.text_len[node].to_u64())
+    let font = v.decl.font[node]
+    let size = font.effective_pt()
+    v.decl.text_moves.push(ui.engine.TextMoveAt { node: node.to_u32() })
+    let found: Option<u64> = .None
+    for i in 0..v.springs.words.len() { if v.springs.words[i].id == id { found = .Some(i); break } }
+    let .Some(k) = found else {
+        v.springs.words.push(ui.engine.TextMove { id, seen: v.springs.draw, text: move text, size, value, face: font.face })
+        return
+    }
+    if same_bytes(v.springs.words[k].text.view_of(), text.view_of()) {
+        v.springs.words[k].value = value
+        if v.springs.words[k].size != size || v.springs.words[k].face != font.face { v.resize_words(k, text.view_of(), font) }
+        return
+    }
+    // Widths come from the host. Where one is not known yet, the draw is run again with it, and this waits for that.
+    let missed_before = v.measure_miss
+    v.measure_miss = false
+    let made = v.change(k, how, text.view_of(), font, value)
+    let missed = v.measure_miss
+    v.measure_miss = missed_before || missed
+    if missed { return }
+    let changed = v.now_ns
+    match move made {
+        .Some(c) => {
+            v.springs.words[k].pool = move c.pool
+            v.springs.words[k].letters = move c.letters
+            v.springs.words[k].width = c.width
+            v.springs.words[k].ends = c.ends
+            v.springs.words[k].start_ns = 0
+            v.springs.words[k].on = true
+            v.springs.keep = true
+            v.springs.changed = true
+        }
+        .None => v.springs.words[k].on = false
+    }
+    v.springs.words[k].kind = 0u8
+    v.springs.words[k].face = font.face
+    v.springs.words[k].text = move text
+    v.springs.words[k].size = size
+    v.springs.words[k].value = value
+    v.springs.words[k].changed_ns = changed
+}
+
+/// The same words in another size or weight: the whole run is zoomed from the size it had, and one weight fades into
+/// the other. Nothing is shaped anew while it moves.
+priv fn View.resize_words<Msg>(mut v: ui.View<Msg>, k: u64, text: [u8], font: ui.Font) {
+    let missed_before = v.measure_miss
+    v.measure_miss = false
+    let width = v.measure_bytes(text, font)
+    let missed = v.measure_miss
+    v.measure_miss = missed_before || missed
+    if missed { return }
+    let size = font.effective_pt()
+    let pool = letter_copy(text, 0, text.len())
+    v.springs.words[k].from_k = if v.springs.pref is .Reduced || !(size > 0.0) { 1.0 } else { v.springs.words[k].size / size }
+    v.springs.words[k].old_face = v.springs.words[k].face
+    v.springs.words[k].face = font.face
+    v.springs.words[k].size = size
+    v.springs.words[k].width = width
+    v.springs.words[k].pool = move pool
+    v.springs.words[k].letters = []
+    v.springs.words[k].kind = 3u8
+    v.springs.words[k].ends = LASTS
+    v.springs.words[k].start_ns = std.num.max<u64>(v.now_ns, 1)
+    v.springs.words[k].on = true
+    v.springs.keep = true
+    v.springs.changed = true
+}
+
+/// Changes that come closer together than this are not rolled: the digits are right at once.
+priv const QUICK_NS: u64 = 150_000_000
+/// How long a letter takes to arrive, and how far apart the digits of a number start.
+const LASTS: f32 = 0.42
+priv const APART: f32 = 0.03
+priv const BEHIND_WORDS: f32 = 0.07
+
+priv struct LetterWay { pool: Vec<u8>, letters: Vec<ui.engine.MovingLetter>, width: f32, ends: f32 }
+
+struct LetterSpan { at: u64, len: u64, cp: u32 }
+
+/// A letter as it stands on the screen at the moment of a change, from the left of the text as it was.
+@derive(Copy)
+priv struct LetterStood { at: u64, len: u64, x: f32, y: f32, a: f32, w: f32 }
+
+fn letter_copy(bytes: [u8], at: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for i in at..at + len { out.push(bytes[i]) }
+    out
+}
+
+fn same_bytes(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && for i in 0..a.len() { if a[i] != b[i] { break false } } else { true }
+}
+
+/// The text's characters, and whether it may be cut into them. Joined scripts, what reads from the right, and emoji
+/// are only ever moved whole.
+fn letter_spans(bytes: [u8], mut out: Vec<LetterSpan>) -> bool {
+    let apart = true
+    let p: u64 = 0
+    while p < bytes.len() {
+        let (cp, step) = ui.utf8_scalar(bytes, p, bytes.len())
+        if step == 0 { break }
+        let whole = cp < 0x0300u32 || (cp >= 0x0370u32 && cp < 0x0590u32) || (cp >= 0x2000u32 && cp < 0x200Du32)
+            || (cp >= 0x2010u32 && cp < 0x2300u32) || (cp >= 0x3000u32 && cp < 0x3100u32)
+            || (cp >= 0x4E00u32 && cp < 0xA000u32) || (cp >= 0xAC00u32 && cp < 0xD7B0u32) || (cp >= 0xFF00u32 && cp < 0xFF61u32)
+        if !whole { apart = false }
+        out.push(LetterSpan { at: p, len: step, cp })
+        p += step
+    }
+    apart
+}
+
+priv fn digit(cp: u32) -> bool { cp >= 0x30u32 && cp <= 0x39u32 }
+
+/// The parts of a number in words: what stands before its digits, its whole part, its decimals with their mark, and
+/// what follows. Each is given by the index of its first character; the last ends the text.
+@derive(Copy)
+priv struct NumberParts { whole: u64, mark: u64, after: u64 }
+
+priv fn number_parts(s: Vec<LetterSpan>) -> Option<NumberParts> {
+    let n = s.len()
+    let first = n
+    let last: u64 = 0
+    for i in 0..n {
+        if !digit(s[i].cp) { continue }
+        if first == n { first = i }
+        last = i + 1
+    }
+    if first == n { return .None }
+    // A point or comma with one or two digits after it parts the decimals. With three it groups thousands.
+    let mark = last
+    for back in 1..4u64 {
+        if back + 1 > last - first { break }
+        let i = last - 1 - back
+        if s[i].cp == 0x2Eu32 || s[i].cp == 0x2Cu32 { if back < 3 { mark = i }; break }
+    }
+    .Some(NumberParts { whole: first, mark, after: last })
+}
+
+/// The number a text says, for telling which way it went.
+priv fn said(s: Vec<LetterSpan>, p: NumberParts) -> f64 {
+    let x: f64 = 0.0
+    let below: f64 = 1.0
+    for i in p.whole..p.after {
+        if !digit(s[i].cp) { continue }
+        x = x * 10.0 + (s[i].cp - 0x30u32).to_f64()
+        if i > p.mark { below = below * 10.0 }
+    }
+    for i in 0..p.whole { if s[i].cp == 0x2Du32 || s[i].cp == 0x2212u32 { return -(x / below) } }
+    x / below
+}
+
+/// Where the character `j` of the new number stood in the old one, if it did: what surrounds the digits counts from
+/// its own start, the whole part from the right, and the decimals from their mark.
+priv fn stood(j: u64, new: Vec<LetterSpan>, a: NumberParts, old: Vec<LetterSpan>, b: NumberParts) -> Option<u64> {
+    let i = if j < a.whole {
+        if a.whole != b.whole { return .None }
+        j
+    } else if j < a.mark {
+        let back = a.mark - j
+        if back > b.mark - b.whole { return .None }
+        b.mark - back
+    } else if j < a.after {
+        let at = b.mark + (j - a.mark)
+        if at >= b.after { return .None }
+        at
+    } else {
+        if new.len() - a.after != old.len() - b.after { return .None }
+        b.after + (j - a.after)
+    }
+    if i < old.len() && old[i].cp == new[j].cp { .Some(i) } else { .None }
+}
+
+/// The left edge of each character and, last, the width of the whole.
+priv fn View.places<Msg>(mut v: ui.View<Msg>, bytes: [u8], s: Vec<LetterSpan>, font: ui.Font) -> Vec<f32> {
+    let xs: Vec<f32> = Vec.with_capacity(s.len() + 1)
+    xs.push(0.0)
+    for c in s { xs.push(v.measure_bytes(bytes[0u64..c.at + c.len], font)) }
+    xs
+}
+
+fn letter_ease(t: f32) -> f32 {
+    if !(t > 0.0) { return 0.0 }
+    if t >= LASTS { return 1.0 }
+    ui.motion.sample(ui.motion.SETTLE.enter, 0.0, 0.0, 1.0, t).x
+}
+
+/// Makes the way from what stands on the screen to `text`. `.None` when there is nothing to see of it.
+priv fn View.change<Msg>(mut v: ui.View<Msg>, k: u64, how: ui.TextChange, text: [u8], font: ui.Font, value: f64) -> Option<LetterWay> {
+    let was = letter_copy(v.springs.words[k].text.view_of(), 0, v.springs.words[k].text.len())
+    let new: Vec<LetterSpan> = []
+    let old: Vec<LetterSpan> = []
+    let apart = letter_spans(text, mut new)
+    let apart_old = letter_spans(was.view_of(), mut old)
+    let size = font.effective_pt()
+    let calm = v.springs.pref is .Reduced
+    let number = how == ui.TextChange.Number && apart && apart_old && !calm
+    let a: Option<NumberParts> = if number { number_parts(new) } else { .None }
+    let b: Option<NumberParts> = if number { number_parts(old) } else { .None }
+    let quick = v.now_ns - v.springs.words[k].changed_ns < QUICK_NS && v.springs.words[k].changed_ns != 0
+
+    // What stands there now: the letters on their way, or the old text at rest.
+    let pool: Vec<u8> = []
+    let stands: Vec<LetterStood> = []
+    let going: Vec<LetterStood> = []
+    let now = v.now_ns
+    let cut = a is .Some(_) && b is .Some(_)
+    if v.springs.words[k].on {
+        let start = v.springs.words[k].start_ns
+        let t: f32 = if start == 0 || now < start { 0.0 } else { ((now - start).to_f64() / 1.0e9).to_f32() }
+        for i in 0..v.springs.words[k].letters.len() {
+            let l = v.springs.words[k].letters[i]
+            let p = letter_ease(t - l.delay)
+            let at = pool.len()
+            for j in 0..l.len.to_u64() { pool.push(v.springs.words[k].pool[l.at.to_u64() + j]) }
+            let s = LetterStood { at, len: l.len.to_u64(), x: l.from_x + (l.x - l.from_x) * p, y: l.from_y + (l.y - l.from_y) * p, a: l.from_a + (l.a - l.from_a) * p, w: l.w }
+            if l.leaves { if s.a > 0.05 { going.push(s) } } else { stands.push(s) }
+        }
+    } else {
+        let at = pool.len()
+        for x in was { pool.push(x) }
+        if cut {
+            let xs = v.places(was.view_of(), old, font)
+            for i in 0..old.len() { stands.push(LetterStood { at: at + old[i].at, len: old[i].len, x: xs[i], y: 0.0, a: 1.0, w: xs[i + 1] - xs[i] }) }
+        } else {
+            stands.push(LetterStood { at, len: was.len(), x: 0.0, y: 0.0, a: 1.0, w: v.measure_bytes(was.view_of(), font) })
+        }
+    }
+    // A change of kind in mid-flight: what stands there leaves as it is.
+    let matched_old = cut && stands.len() == old.len()
+
+    let letters: Vec<ui.engine.MovingLetter> = []
+    let width = v.measure_bytes(text, font)
+    let base = pool.len()
+    for x in text { pool.push(x) }
+    let lift = size * 0.55
+    let used: Vec<bool> = Vec.with_capacity(stands.len())
+    for _ in 0..stands.len() { used.push(false) }
+    let last: f32 = 0.0
+    let up: f32 = 1.0
+    if a is .Some(ap) && b is .Some(bp) {
+        let (before, after) = if std.f64.is_nan(value) || std.f64.is_nan(v.springs.words[k].value) { (said(old, bp), said(new, ap)) }
+            else { (v.springs.words[k].value, value) }
+        if after < before { up = -1.0 }
+    }
+    if matched_old && a is .Some(ap) && b is .Some(bp) {
+        let xs = v.places(text, new, font)
+        // The digits that change start one after another, from the right.
+        let rolling: u64 = 0
+        let delays: Vec<f32> = Vec.with_capacity(new.len())
+        for _ in 0..new.len() { delays.push(0.0) }
+        for back in 0..new.len() {
+            let j = new.len() - 1 - back
+            if stood(j, new, ap, old, bp) is .None && digit(new[j].cp) {
+                delays[j] = std.num.min<f32>(rolling.to_f32() * APART, 0.12)
+                rolling += 1
+            }
+        }
+        for j in 0..new.len() {
+            let w = xs[j + 1] - xs[j]
+            let l = ui.engine.MovingLetter { at: (base + new[j].at).to_u32(), len: new[j].len.to_u32(), x: xs[j], from_x: xs[j], w, delay: delays[j] }
+            match stood(j, new, ap, old, bp) {
+                .Some(i) => {
+                    used[i] = true
+                    l.from_x = stands[i].x
+                    l.from_y = stands[i].y
+                    l.from_a = stands[i].a
+                    l.old = true
+                    // Under a finger the digits are simply right; only their places glide.
+                    if quick { l.from_y = 0.0; l.from_a = 1.0 }
+                }
+                .None => {
+                    if quick { l.from_a = 1.0 }
+                    else { l.from_a = 0.0; l.from_y = if digit(new[j].cp) { up * lift } else { 0.0 } }
+                }
+            }
+            if quick { l.delay = 0.0 }
+            if l.delay > last { last = l.delay }
+            letters.push(l)
+        }
+        if !quick {
+            for i in 0..stands.len() {
+                if used[i] { continue }
+                let s = stands[i]
+                // It leaves as its place is taken.
+                let delay: f32 = if i < bp.mark && i >= bp.whole && bp.mark - i <= ap.mark - ap.whole { delays[ap.mark - (bp.mark - i)] } else { 0.0 }
+                let to_y = if digit(old[i].cp) { s.y - up * lift } else { s.y }
+                letters.push(ui.engine.MovingLetter { at: s.at.to_u32(), len: s.len.to_u32(), x: s.x, from_x: s.x, y: to_y, from_y: s.y, a: 0.0, from_a: s.a, w: s.w, delay, old: true, leaves: true })
+            }
+        }
+    } else {
+        // Whole words: the old go as the new come.
+        let dy: f32 = if calm { 0.0 } else if how == ui.TextChange.Swap || how == ui.TextChange.Number { up * lift } else { 0.0 }
+        let dx: f32 = if calm || how != ui.TextChange.Push { 0.0 } else { std.num.min<f32>(width, size * 1.2) }
+        // A number changing under a finger is right at once, whatever it is made of.
+        if quick && how == ui.TextChange.Number { return .None }
+        // The new words start a moment later, so that the two are not both strong on top of each other.
+        letters.push(ui.engine.MovingLetter { at: base.to_u32(), len: text.len().to_u32(), x: 0.0, from_x: dx, from_y: dy, from_a: 0.0, w: width, delay: BEHIND_WORDS })
+        for s in stands {
+            letters.push(ui.engine.MovingLetter { at: s.at.to_u32(), len: s.len.to_u32(), x: s.x - dx, from_x: s.x, y: s.y - dy, from_y: s.y, a: 0.0, from_a: s.a, w: s.w, old: true, leaves: true })
+        }
+    }
+    // What was still on its way out is gone at once when the changes come fast.
+    let still = if quick { 0 } else { going.len() }
+    for n in 0..still {
+        let s = going[n]
+        letters.push(ui.engine.MovingLetter { at: s.at.to_u32(), len: s.len.to_u32(), x: s.x, from_x: s.x, y: s.y, from_y: s.y, a: 0.0, from_a: s.a, w: s.w, old: true, leaves: true })
+    }
+    if !(a is .Some(_) && b is .Some(_)) { last = BEHIND_WORDS }
+    .Some(LetterWay { pool, letters, width, ends: last + LASTS })
+}
+
+namespace ui.engine
+
+/// One letter, or one run of words, on its way. Places are from the left of the new text; `old` ones are still from the
+/// left of the old one, until the painter knows where both are.
+@derive(Copy)
+struct MovingLetter {
+    at: u32
+    len: u32
+    x: f32
+    from_x: f32
+    w: f32
+    y: f32 = 0.0
+    from_y: f32 = 0.0
+    a: f32 = 1.0
+    from_a: f32 = 1.0
+    delay: f32 = 0.0
+    old: bool = false
+    leaves: bool = false
+    /// The line of a wrapped text it is on, and how wide that line is: for `View.fade_in` and `View.letters`.
+    line: u32 = 0
+    line_w: f32 = 0.0
+}
+
+/// What is kept of a text that moves when it changes, between draws.
+struct TextMove {
+    id: ui.Id
+    seen: u64
+    text: Vec<u8>
+    size: f32
+    value: f64
+    pool: Vec<u8> = []
+    letters: Vec<ui.engine.MovingLetter> = []
+    width: f32 = 0.0
+    /// Where the text's left edge was painted last.
+    left: f32 = 0.0
+    start_ns: u64 = 0
+    changed_ns: u64 = 0
+    /// Seconds after the start when everything has arrived.
+    ends: f32 = 0.0
+    on: bool = false
+    /// 0 goes from old words to new (`View.transition`), 1 brings in what is added (`View.fade_in`), 2 moves letter
+    /// by letter as the app says (`View.letters`).
+    kind: u8 = 0u8
+    calm: bool = false
+    /// The face the words are in, and, for a change of size or weight (`kind` 3), the one they were in and how large
+    /// they were next to now.
+    face: u8 = 0u8
+    old_face: u8 = 0u8
+    from_k: f32 = 1.0
+    /// The room for a line as last laid out, the room the lines were cut for, how many there were and their height.
+    room: f32 = 0.0
+    cut_for: f32 = 0.0
+    lines: u32 = 1
+    line_h: f32 = 0.0
+    waves: Vec<ui.engine.Wave> = []
+    stops: Vec<ui.Letter> = []
+}
+
+/// A node of this draw whose text moves when it changes.
+@derive(Copy)
+pub struct TextMoveAt { node: u32 }
+
+/// One letter to paint in this frame, in place of its node's text.
+@derive(Copy)
+pub struct LetterAt {
+    node: u32
+    off: u32
+    len: u32
+    x: f32
+    dy: f32
+    a: f32
+    w: f32
+    /// How far below the text's top its line starts, and how high the line is. 0 is the whole box.
+    top: f32 = 0.0
+    h: f32 = 0.0
+    /// Its size next to the text's own.
+    s: f32 = 1.0
+    /// Above 0 the run is drawn as it is placed here, then scaled by this about (`ax`, `ay`): a size on its way.
+    zoom: f32 = 0.0
+    ax: f32 = 0.0
+    ay: f32 = 0.0
+    /// Another face than the text's, for the weight it had. 255 is its own.
+    face: u8 = 255u8
+}
+
+/// Places the letters that are on their way at `now_ns`, after everything was laid out. Their bytes go at the end of
+/// the frame's text.
+fn place_letters(mut decl: ui.engine.Decl, shown: ui.engine.Shown, mut book: ui.engine.SpringBook, now_ns: u64) {
+    decl.letters.clear()
+    if decl.letters_from != std.u32.MAX { decl.bytes.truncate(decl.letters_from.to_u64()); decl.letters_from = std.u32.MAX }
+    for n in 0..decl.text_moves.len() {
+        let node = decl.text_moves[n].node.to_u64()
+        if node >= shown.presented.len() || node >= decl.len() { continue }
+        let id = decl.id[node]
+        for k in 0..book.words.len() {
+            if book.words[k].id != id { continue }
+            place_one(mut decl, shown, node, mut book.words[k], now_ns)
+            break
+        }
+    }
+}
+
+priv fn place_one(mut decl: ui.engine.Decl, shown: ui.engine.Shown, node: u64, mut m: ui.engine.TextMove, now_ns: u64) {
+    let at = if node < shown.zoomed.len() { shown.zoomed[node].rest } else { shown.presented[node] }
+    let pad = shown.style[node].pad
+    let align = match shown.style[node].text_align { .Some(a) => a, .None => decl.font[node].align }
+    let room = at.w - pad.left - pad.right
+    let part: f32 = match align { .Left => 0.0, .Center => 0.5, .Right => 1.0 }
+    m.room = room
+    if m.on && m.kind == 3u8 {
+        place_size(mut decl, node, mut m, ui.Rect.new(at.x + pad.left, at.y + pad.top, room, at.h - pad.top - pad.bottom), part, now_ns)
+        return
+    }
+    if m.on && m.kind != 0u8 { place_come(mut decl, shown, node, mut m, at.x + pad.left, at.h - pad.top - pad.bottom, part, now_ns); return }
+    if !m.on {
+        // Where it stands, for the next change. Only an aligned text needs its width to tell.
+        m.left = at.x + pad.left + (if part == 0.0 { 0.0 } else { (room - m.width) * part })
+        return
+    }
+    let left = at.x + pad.left + (room - m.width) * part
+    if m.start_ns == 0 {
+        let shift = m.left - left
+        for l in mut m.letters {
+            if !l.old { continue }
+            l.from_x += shift
+            if l.leaves { l.x += shift }
+            l.old = false
+        }
+        m.start_ns = now_ns
+    }
+    m.left = left
+    let t = if now_ns > m.start_ns { ((now_ns - m.start_ns).to_f64() / 1.0e9).to_f32() } else { 0.0 }
+    if t >= m.ends { m.on = false; return }
+    let base = decl.bytes.len()
+    if decl.letters_from == std.u32.MAX { decl.letters_from = base.to_u32() }
+    for x in m.pool { decl.bytes.push(x) }
+    let first = decl.letters.len()
+    for l in m.letters {
+        let p = ui.letter_ease(t - l.delay)
+        let a = l.from_a + (l.a - l.from_a) * p
+        if !(a > 0.004) { continue }
+        decl.letters.push(LetterAt { node: node.to_u32(), off: (base + l.at.to_u64()).to_u32(), len: l.len,
+            x: left + l.from_x + (l.x - l.from_x) * p, dy: l.from_y + (l.y - l.from_y) * p, a, w: l.w })
+    }
+    hold_unseen(mut decl, node, first)
+}
+
+/// A node with no letter placed from `first` on draws its whole text. When all of them are still unseen, one that
+/// draws nothing holds that off.
+fn hold_unseen(mut decl: ui.engine.Decl, node: u64, first: u64) {
+    if decl.letters.len() == first { decl.letters.push(LetterAt { node: node.to_u32(), off: 0, len: 0, x: 0.0, dy: 0.0, a: 0.0, w: 0.0 }) }
+}
+
+/// The marks of a block that is taken as it was, or of a layer, moved to where it now stands.
+fn append_text_moves(src: Vec<ui.engine.TextMoveAt>, from: u64, nodes: u64, base: u64, mut dst: Vec<ui.engine.TextMoveAt>) {
+    for i in from..src.len() { dst.push(ui.engine.TextMoveAt { node: (src[i].node.to_u64() - nodes + base).to_u32() }) }
+}
+
+/// Keeps what is known of the texts that are in this frame, those a memo gave again among them, before the draw is
+/// committed.
+fn keep_words(decl: ui.engine.Decl, mut book: ui.engine.SpringBook) {
+    for n in 0..decl.text_moves.len() {
+        let node = decl.text_moves[n].node.to_u64()
+        if node >= decl.len() { continue }
+        let id = decl.id[node]
+        for k in 0..book.words.len() { if book.words[k].id == id { book.words[k].seen = book.draw; break } }
+    }
+}
+
+/// Whether a text is still on its way at `now_ns`: the screen has to be painted again.
+fn SpringBook.letters_busy(b: ui.engine.SpringBook, now_ns: u64) -> bool {
+    for m in b.words {
+        if m.on && (m.start_ns == 0 || now_ns < m.start_ns + (m.ends.to_f64() * 1.0e9).to_u64()) { return true }
+    }
+    false
+}
+
+/// A text of one line on its way to another size or weight, in `box`.
+fn place_size(mut decl: ui.engine.Decl, node: u64, mut m: ui.engine.TextMove, box: ui.Rect, part: f32, now_ns: u64) {
+    let t = if now_ns > m.start_ns { ((now_ns - m.start_ns).to_f64() / 1.0e9).to_f32() } else { 0.0 }
+    // A wrapped paragraph changes at once.
+    if t >= m.ends || box.h > m.size * 1.7 { m.on = false; return }
+    let p = ui.letter_ease(t)
+    // Set in the larger of the two sizes, so that it is never stretched.
+    let big = std.num.max<f32>(m.from_k, 1.0)
+    let zoom = (m.from_k + (1.0 - m.from_k) * p) / big
+    let (ax, ay) = (box.x + box.w * part, box.y + box.h * 0.5)
+    let base = decl.bytes.len()
+    if decl.letters_from == std.u32.MAX { decl.letters_from = base.to_u32() }
+    for x in m.pool { decl.bytes.push(x) }
+    let wide = m.width * big
+    let one = LetterAt { node: node.to_u32(), off: base.to_u32(), len: m.pool.len().to_u32(), x: ax - wide * part, dy: 0.0, a: 1.0, w: wide,
+        top: box.h * (1.0 - big) * 0.5, h: box.h * big, s: big, zoom, ax, ay }
+    if m.old_face != m.face {
+        decl.letters.push(LetterAt { a: 1.0 - p, face: m.old_face, ..one })
+        decl.letters.push(LetterAt { a: p, ..one })
+    } else { decl.letters.push(one) }
+}

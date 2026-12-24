@@ -2,17 +2,19 @@
 namespace gallery
 
 pub enum Msg {
-    Tab(u64), Open(str), Back, None
+    Tab(u64), Open(str), Back, None, Go(Page)
     Wifi(bool), Bluetooth(bool), Volume(f32), Guests(i64), Span(u64), Size(u64), Plan(u64), Name(str), Search(str)
     Advanced, Date(sui.DateTap), Tapped
     Sheet, SheetTap(sui.SheetTap), Tip(bool), Alert, AlertTap(u64)
     Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64)
-    Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap)
-    ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), Confirm, PickConfirm(Option<u64>)
+    Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap), Words(WordsTap), Fit(FitTap), Tint(bool)
+    ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), ShowCommands, PickCommand(sui.Picked<Msg>), Confirm, PickConfirm(Option<u64>)
     ShowSettings, Settings(SettingsMsg)
+    ShowComponents, Components(CatalogMsg)
     Under(bool), OpenUnder
-    Clock(ClockTap), Chat(ChatTap), Language(str)
-    Palette(sui.PaletteTap<Msg>), PickProject, MovedTo(str)
+    Clock(ClockTap), Chat(ChatTap), Language(str), Cards(CardsMsg), Questions(QuestionsMsg)
+    Tables(TablesTap)
+    Palette(sui.PaletteTap<Msg>), Browser(web.BrowserTap), Visit(str, web.Shown), EditAddress(bool), PickProject, MovedTo(str)
 }
 
 pub struct App {
@@ -23,10 +25,17 @@ pub struct App {
     screens: Screens = Screens {}
     moves: Moves = Moves {}
     turning: Turning = Turning {}
+    words: Words = Words {}
+    fit: Fitting = Fitting {}
+    /// Whether the Layout page shades the spaces.
+    tint: bool = false
     lens: Lens = Lens {}
     clocks: Clocks = Clocks {}
     chat: Chat = Chat {}
     lists: Lists = Lists {}
+    cards: Cards = Cards {}
+    questions: Questions = Questions {}
+    tables: Tables = Tables {}
     /// What the globe on the first page chose, or "" for the phone's own language.
     language: str = ""
     /// The screens pushed on the Lists tab, newest last.
@@ -52,6 +61,8 @@ pub struct App {
     sizes: Option<ui.Rect> = .None
     fonts: Option<ui.Rect> = .None
     menu: Option<ui.Rect> = .None
+    /// Where the menu of the app's commands opens.
+    command_menu: Option<ui.Rect> = .None
     popover: Option<ui.Rect> = .None
     cover: bool = false
     confirm: Option<ui.Rect> = .None
@@ -59,7 +70,10 @@ pub struct App {
     /// The settings window covers the tabs while it is shown.
     windowed: bool = false
     settings: Settings = Settings {}
+    components: bool = false
+    catalog: Catalog = Catalog {}
     palette: sui.Palette<Msg> = sui.Palette<Msg> {}
+    browser: web.Browser = web.Browser {}
 }
 
 /// What the Style tab changes. The theme itself is made in `draw`, so an edit to this file shows at once.
@@ -143,8 +157,8 @@ priv fn matches(name: str, typed: str) -> bool {
 
 priv fn menu_actions() -> Vec<sui.Action> {
     [
-        sui.Action { words: "Copy", symbol: "doc.on.doc" }, sui.Action { words: "Share", symbol: "square.and.arrow.up" }
-        sui.Action { words: "Delete", symbol: "trash", role: .Destructive, divider: true }
+        sui.Action { words: "Copy", symbol: "doc.on.doc", keys: "cmd+shift+c" }, sui.Action { words: "Share", symbol: "square.and.arrow.up" }
+        sui.Action { words: "Delete", symbol: "trash", role: .Destructive, divider: true, keys: "cmd+backspace" }
     ]
 }
 priv fn confirm_actions() -> Vec<sui.Action> { [sui.Action { words: "Discard", role: .Destructive }, sui.Action { words: "Save Draft" }] }
@@ -204,6 +218,12 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         if s.clock_screen(mut v, e, title) { return }
         if title == "Chat" { s.chat_page(mut v, e); return }
         if s.turning_screen(mut v, e, title) { return }
+        if s.words_screen(mut v, e, title) { return }
+        if s.fit_screen(mut v, e, title) { return }
+        if s.layout_screen(mut v, e, title) { return }
+        if title == "Cards" { s.card_screen(mut v, e); return }
+        if title == "Questions" { s.questions_screen(mut v, e); return }
+        if title == "Table" { s.table_page(mut v, e); return }
         sui.navigation(mut v, e, "detail", sui.Bar { title: title.clone(), large: false, back: true, action: "plus", action_words: "Add" }, { t => if t is .Back { .Back } else { .Tapped } }) { mut v =>
             if title == "Fonts and icons" { s.type_screen(mut v, e); return }
             if title == "Pictures" { s.pictures(mut v, e); return }
@@ -244,9 +264,13 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         sui.section(mut v, e, "moves", "Under your finger", "Hold a row for its menu. Swipe from the left edge to go back.") { mut v =>
             for (name, symbol) in MOVES { sui.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
             sui.navigation_link(mut v, e, "turning", "Turning", "arrow.triangle.2.circlepath", "", .Open("Turning"))
+            sui.navigation_link(mut v, e, "words", "Text", "square.and.pencil", "", .Open("Text"))
+            sui.navigation_link(mut v, e, "fit", "What fits", "square.grid.2x2", "", .Open("What fits"))
+            sui.navigation_link(mut v, e, "cards", "Cards", "square.grid.2x2", "", .Open("Cards"))
+            sui.navigation_link(mut v, e, "questions", "Questions", "checkmark.circle", "", .Open("Questions"))
         }
         sui.section(mut v, e, "native", "Native views", "") { mut v =>
-            for (name, symbol) in [("Map", "map"), ("Web page", "globe"), ("Video", "play.rectangle"), ("Live camera", "camera.viewfinder"), ("Camera", "camera"), ("Writing", "square.and.pencil")] {
+            for (name, symbol) in [("Map", "map"), ("Web page", "globe"), ("Browser", "globe"), ("Video", "play.rectangle"), ("Live camera", "camera.viewfinder"), ("Camera", "camera"), ("Photo library", "photo"), ("Bluetooth", "dot.radiowaves.left.and.right"), ("NFC tags", "tag"), ("Writing", "square.and.pencil")] {
                 sui.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone()))
             }
         }
@@ -264,10 +288,13 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             for (name, symbol) in LISTS { sui.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
         }
         sui.section(mut v, e, "looks", "", "") { mut v =>
+            sui.navigation_link(mut v, e, "components", "Components", "square.grid.2x2", "", .ShowComponents)
+            sui.navigation_link(mut v, e, "layout", "Layout", "square.grid.2x2", "", .Open("Layout"))
             sui.navigation_link(mut v, e, "type", "Fonts and icons", "textformat", "", .Open("Fonts and icons"))
             sui.navigation_link(mut v, e, "window", "Settings window", "gear", "", .ShowSettings)
             sui.navigation_link(mut v, e, "clocks", "Clocks", "clock", "", .Open("Clocks"))
             sui.navigation_link(mut v, e, "chat", "Chat", "bubble.left", "", .Open("Chat"))
+            sui.navigation_link(mut v, e, "table", "Table", "list.bullet.rectangle", "", .Open("Table"))
         }
     }
 }
@@ -281,6 +308,7 @@ priv fn App.overlays(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             sui.button(mut v, e, "alert", "Show alert", sui.ButtonSpec {}, .Alert)
             sui.button(mut v, e, "confirm", "Show confirmation", sui.ButtonSpec {}, .Confirm)
             sui.button(mut v, e, "menu", "Show menu", sui.ButtonSpec {}, .ShowMenu)
+            sui.button(mut v, e, "commands", "Show commands", sui.ButtonSpec {}, .ShowCommands)
             sui.button(mut v, e, "popover", "Show popover", sui.ButtonSpec {}, .ShowPopover)
             sui.button(mut v, e, "cover", "Show cover", sui.ButtonSpec {}, .Cover(true))
             sui.labeled_content(mut v, e, "last", "Last choice", s.last)
@@ -340,8 +368,10 @@ impl ui.App<Msg> for App {
 
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     if s.windowed { s.settings_window(mut v); return }
+    if s.components { s.catalog_window(mut v); return }
     let here = s.system.env(s.style.theme())
     let e = if s.language == "" { here } else { here.in_language(s.language) }
+    sui.addresses(mut v, s.here()) { a => .Go(gallery.Page.place(a)) }
     let tabs = [
         sui.Tab { words: e.say("Controls"), symbol: "slider.horizontal.3" }, sui.Tab { words: e.say("Lists"), symbol: "list.bullet" }
         sui.Tab { words: e.say("Overlays"), symbol: "square.stack.fill" }
@@ -360,6 +390,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                 }
             }
         }
+        s.questions_flow(mut v, e)
         sui.sheet(mut v, e, "sheet", s.sheet, sui.SheetBar { title: "New Task", cancel: "Cancel", done: "Done", detent: .Both }, { t => .SheetTap(t) }) { mut v =>
             sui.section(mut v, e, "fields", "", "") { mut v =>
                 sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(move x) }
@@ -374,6 +405,10 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
         sui.alert(mut v, e, "alert", s.alert, "Delete task?", "This can’t be undone.", alert_actions()) { i => .AlertTap(i) }
         sui.confirmation_dialog(mut v, e, "confirm", s.confirm, "Discard changes?", confirm_actions()) { i => .PickConfirm(i) }
         sui.menu(mut v, e, "menu", s.menu, menu_actions(), .None) { i => .PickMenu(i) }
+        if s.command_menu is .Some(_) || s.tab == 2 {
+            let commands = s.commands()
+            sui.command_menu(mut v, e, "command-menu", s.command_menu, commands.view_of()) { move picked => .PickCommand(move picked) }
+        }
         sui.popover(mut v, e, "popover", s.popover, 260.0, 0.0, .ClosePopover) { mut v =>
             sui.text(mut v, e, "title", "Volume", .Headline, .Primary)
             sui.slider(mut v, e, "volume", "Volume", s.volume, sui.Range {}) { x => .Volume(x) }
@@ -389,6 +424,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
         }
         s.moves.over(mut v, e)
         sui.palette(mut v, e, "palette", s.palette, s.commands(), { move t => .Palette(t) })
+        web.browser(mut v, e, s.browser) { move t => .Browser(t) }
         let fonts = [sui.Action { words: x.clone() } for x in FONTS]
         sui.menu(mut v, e, "fonts", s.fonts, fonts, .Some(s.style.font)) { i => .Font(i ?? s.style.font) }
         let sizes = [sui.Action { words: size_words(e, i) } for i in 0u64..3u64]
@@ -399,7 +435,11 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
 pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .None => ()
+        .Go(page) => s.go(page.clone())
         .Palette(t) => s.palette.follow(t, mut cmds)
+        .Browser(t) => s.browser.follow(t, mut cmds)
+        .Visit(url, shown) => { s.browser.shown = shown; s.browser.open(url) }
+        .EditAddress(on) => s.browser.edit_address = on
         .PickProject => s.pick_project()
         .MovedTo(x) => s.last = "Moved to $x"
         .Act(a) => s.device.act(a, s.system.now, mut cmds)
@@ -409,14 +449,22 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Clock(x) => s.clocks.on(x, mut cmds)
         .Chat(x) => s.chat.on(x, mut cmds)
         .Lists(x) => s.lists.on(x, mut cmds)
+        .Cards(x) => s.cards.on(x)
+        .Questions(x) => s.questions.on(x)
+        .Tables(x) => s.tables.on(x)
         .Language(tag) => s.language = tag.clone()
         .Tab(i) => { if s.tab == i { s.path.clear() }; s.tab = i }
-        .Open(x) => { s.lists.open(x); s.path.push(x.clone()) }
+        .Open(x) => { s.lists.open(x); s.tables.open(x); s.path.push(x.clone()) }
         .Back => s.path.pop()
         .Move(m) => s.moves.on(m, s.system.pressed, mut cmds)
         .Turning(t) => s.turning.on(t)
+        .Words(t) => s.words.on(t, mut cmds)
+        .Fit(t) => s.fit.on(t)
+        .Tint(on) => s.tint = on
         .Tapped => s.taps += 1
         .ShowSettings => s.windowed = true
+        .ShowComponents => s.components = true
+        .Components(m) => { if m is .Close { s.components = false }; s.catalog.on(m, mut cmds) }
         .Settings(m) => {
             if m is .Close { s.windowed = false }
             s.settings.on(m, s.system.pressed, mut cmds)
@@ -446,6 +494,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AlertTap(i) => { s.alert = false; s.last = alert_actions()[i].words.clone() }
         .ShowSizes => s.sizes = .Some(s.system.pressed)
         .ShowMenu => s.menu = .Some(s.system.pressed)
+        .ShowCommands => s.command_menu = .Some(s.system.pressed)
+        .PickCommand(picked) => { s.command_menu = .None; picked.run(mut cmds) }
         .ShowPopover => s.popover = .Some(s.system.pressed)
         .ClosePopover => s.popover = .None
         .Cover(x) => s.cover = x

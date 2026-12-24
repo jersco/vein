@@ -19,6 +19,8 @@ typedef struct {
 // (`N-SIZE.dylib` and `N-SIZE.txt`, answered in `tmp/hot/status`). `swap` says what became of the app's state.
 @interface BloodReload : NSObject
 - (instancetype)initWithView:(UIView *)view swap:(NSString *(^)(BloodCode code))swap;
+// `vein do`: sends a request into the running app, on the main thread. NO when it cannot take one now.
+@property(nonatomic, copy) BOOL (^drive)(uint32_t number, NSData *line);
 - (void)stop;
 // Shows words over the app, or takes them away.
 - (void)note:(NSString *)words;

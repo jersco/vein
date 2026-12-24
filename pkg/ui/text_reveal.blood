@@ -1,0 +1,303 @@
+/// Text that comes in: `View.fade_in` for words that are added, as an answer that streams in, and `View.letters` for
+/// an app's own motion of each letter.
+///
+/// The lines of a paragraph are cut here as the hosts cut them, between words, from the widths of the words. Each
+/// line, or what is new on it, is an ordinary run of text. Where the count of lines is not the layout's, nothing
+/// moves: the text is drawn as it always is.
+namespace ui
+
+/// What comes in as one.
+@derive(Copy, Eq)
+pub enum TextUnit { Words, Lines, Letters }
+
+/// Where each letter is at a moment of its way in: `at` seconds after it starts, moved, sized and as strong as this.
+/// The last one is where it stays, which is as it is written. `each` on the first is how long after one letter the
+/// next starts.
+@derive(Copy)
+pub struct Letter {
+    pub at: f32
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub alpha: f32 = 1.0
+    pub each: f32 = 0.0
+}
+
+/// Brings in what is added to the text declared last: the words that are new fade in and rise a little, those that
+/// were there stay as they are. For an answer that streams in.
+///
+/// ```blood
+/// v.text_box("answer", s.answer, .Fill, .Hug, body)
+/// v.fade_in(.Words)
+/// ```
+///
+/// Nothing moves the first time a text is drawn, so a chat that is opened again is just there: declare the answer
+/// while it is still empty to have its first words come in too. A text that only wraps anew plays nothing. With
+/// Reduce Motion on, the new words fade without rising.
+pub fn View.fade_in<Msg>(mut v: ui.View<Msg>, by: ui.TextUnit) {
+    v.come(by, move [], 1u8)
+}
+
+/// Moves each letter of the text declared last as `stops` say, when the text first appears and when it changes; added
+/// letters come alone.
+///
+/// ```blood
+/// v.text_box("title", "Well done", .Hug, .Hug, big)
+/// v.letters([ui.Letter { at: 0.0, dy: 8.0, alpha: 0.0, each: 0.02 }, ui.Letter { at: 0.3 }])
+/// ```
+///
+/// A text of several lines moves once it has been on the screen. With Reduce Motion on, the letters only fade.
+pub fn View.letters<Msg>(mut v: ui.View<Msg>, stops: [ui.Letter]) {
+    if stops.len() == 0 { return }
+    let own: Vec<ui.Letter> = [s for s in stops]
+    v.come(.Letters, move own, 2u8)
+}
+
+/// How long after one unit the next one starts, at most, and how long all of them take to have started.
+priv const SPREAD: f32 = 0.4
+
+priv struct Line { from: u64, to: u64, w: f32 }
+
+priv struct Unit { line: u64, from: u64, to: u64, wave: u64, nth: u64 }
+
+priv fn View.come<Msg>(mut v: ui.View<Msg>, by: ui.TextUnit, move stops: Vec<ui.Letter>, kind: u8) {
+    if v.springs.probing || v.springs.pref is .Instant || v.decl.len() == 0 { return }
+    let node = v.decl.len() - 1
+    if !(v.decl.kind[node] is .Text) || v.decl.ticks_since(node) { return }
+    let id = v.decl.id[node]
+    let text = letter_copy(v.decl.bytes.view_of(), v.decl.text_at[node].to_u64(), v.decl.text_len[node].to_u64())
+    let font = v.decl.font[node]
+    let size = font.effective_pt()
+    v.decl.text_moves.push(ui.engine.TextMoveAt { node: node.to_u32() })
+    let found: Option<u64> = .None
+    for i in 0..v.springs.words.len() { if v.springs.words[i].id == id { found = .Some(i); break } }
+    let k = match found {
+        .Some(i) => i
+        .None => {
+            let first = if kind == 1u8 { letter_copy(text.view_of(), 0, text.len()) } else { [] }
+            v.springs.words.push(ui.engine.TextMove { id, seen: v.springs.draw, text: move first, size, value: 0.0 })
+            // What is read back is at rest; an entrance of letters plays at once.
+            if kind == 1u8 { return }
+            v.springs.words.len() - 1
+        }
+    }
+    if same_bytes(v.springs.words[k].text.view_of(), text.view_of()) {
+        if v.springs.words[k].size != size { v.springs.words[k].size = size; v.springs.words[k].on = false }
+        return
+    }
+    let kept = kept_of(v.springs.words[k].text.view_of(), text.view_of(), by)
+    let now = std.num.max<u64>(v.now_ns, 1)
+    let each: f32 = if kind == 2u8 { std.num.max<f32>(stops[0].each, 0.0) } else if by == ui.TextUnit.Words { 0.035 } else if by == ui.TextUnit.Lines { 0.08 } else { 0.012 }
+    let lasts: f32 = if kind == 2u8 { std.num.max<f32>(stops[stops.len() - 1].at, 0.0) } else { LASTS }
+    // What is still on its way goes on: each wave of new words keeps the moment it came.
+    let waves: Vec<ui.engine.Wave> = []
+    for w in v.springs.words[k].waves {
+        let done = w.born + ((lasts + SPREAD + each).to_f64() * 1.0e9).to_u64()
+        if done > now && w.from.to_u64() < kept { waves.push(ui.engine.Wave { from: w.from, to: std.num.min<u64>(w.to.to_u64(), kept).to_u32(), born: w.born }) }
+    }
+    if kept < text.len() { waves.push(ui.engine.Wave { from: kept.to_u32(), to: text.len().to_u32(), born: now }) }
+
+    let hugs = v.decl.w[node] is .Hug
+    let room: f32 = if hugs || !(v.springs.words[k].room > 0.0) { 1000000.0 } else { v.springs.words[k].room }
+    let missed_before = v.measure_miss
+    v.measure_miss = false
+    let lines: Vec<Line> = []
+    let fits = v.wrapped(text.view_of(), font, room, mut lines)
+    let letters: Vec<ui.engine.MovingLetter> = []
+    let ends: f32 = 0.0
+    if fits && waves.len() > 0 {
+        let units: Vec<Unit> = []
+        let in_wave: Vec<u64> = [0u64 for _ in waves]
+        let first = waves[0].from.to_u64()
+        for li in 0..lines.len() {
+            let (a, b) = (lines[li].from, lines[li].to)
+            // What was there before stands as one run.
+            if first > a {
+                let upto = std.num.min<u64>(first, b)
+                if upto > a { letters.push(ui.engine.MovingLetter { at: a.to_u32(), len: (upto - a).to_u32(), x: 0.0, from_x: 0.0, w: v.measure_bytes(text[a..upto], font), line: li.to_u32(), line_w: lines[li].w }) }
+            }
+            for j in 0..waves.len() {
+                let from = std.num.max<u64>(waves[j].from.to_u64(), a)
+                let to = std.num.min<u64>(waves[j].to.to_u64(), b)
+                let p = from
+                while p < to {
+                    let end = unit_end(text.view_of(), p, to, by)
+                    if !(end == p + 1 && text[p] == 32u8) {
+                        units.push(Unit { line: li, from: p, to: end, wave: j, nth: in_wave[j] })
+                        in_wave[j] += 1
+                    }
+                    p = end
+                }
+            }
+        }
+        let calm = v.springs.pref is .Reduced
+        let rise: f32 = if calm || by == ui.TextUnit.Letters { 0.0 } else { size * 0.25 }
+        for u in units {
+            let count = std.num.max<u64>(in_wave[u.wave], 1)
+            let step = if kind == 2u8 { each } else { std.num.min<f32>(each, SPREAD / count.to_f32()) }
+            let born = waves[u.wave].born
+            let delay = -((now - born).to_f64() / 1.0e9).to_f32() + u.nth.to_f32() * step
+            let x = v.along(text.view_of(), font, lines[u.line].from, u.from)
+            letters.push(ui.engine.MovingLetter { at: u.from.to_u32(), len: (u.to - u.from).to_u32(), x, from_x: x, w: v.measure_bytes(text[u.from..u.to], font),
+                from_y: rise, from_a: 0.0, delay, line: u.line.to_u32(), line_w: lines[u.line].w })
+            ends = std.num.max<f32>(ends, delay + lasts)
+        }
+    }
+    let missed = v.measure_miss
+    v.measure_miss = missed_before || missed
+    // Where a width is not known yet, the draw is run again with it, and this waits for that.
+    if missed { return }
+    let count = std.num.max<u64>(lines.len(), 1).to_u32()
+    let go = fits && ends > 0.0
+    v.springs.words[k].pool = letter_copy(text.view_of(), 0, text.len())
+    v.springs.words[k].text = move text
+    v.springs.words[k].size = size
+    v.springs.words[k].kind = kind
+    v.springs.words[k].letters = move letters
+    v.springs.words[k].waves = move waves
+    v.springs.words[k].stops = move stops
+    v.springs.words[k].cut_for = room
+    v.springs.words[k].lines = count
+    v.springs.words[k].ends = ends
+    v.springs.words[k].start_ns = now
+    v.springs.words[k].calm = v.springs.pref is .Reduced
+    v.springs.words[k].on = go
+    if go { v.springs.keep = true; v.springs.changed = true }
+}
+
+/// How much of the old words stays put: all of it where the new ones only add to it. Where they differ, up to the
+/// word the difference is in.
+priv fn kept_of(old: [u8], new: [u8], by: ui.TextUnit) -> u64 {
+    let n = std.num.min<u64>(old.len(), new.len())
+    let same: u64 = 0
+    while same < n && old[same] == new[same] { same += 1 }
+    if same == old.len() { return same }
+    if by == ui.TextUnit.Letters {
+        while same > 0 && same < new.len() && new[same] >= 128u8 && new[same] < 192u8 { same -= 1 }
+        return same
+    }
+    while same > 0 && new[same - 1] != 32u8 && new[same - 1] != 10u8 { same -= 1 }
+    same
+}
+
+/// Where the unit that starts at `p` ends: the line, the word with the space before it, or the letter.
+priv fn unit_end(text: [u8], p: u64, to: u64, by: ui.TextUnit) -> u64 {
+    if by == ui.TextUnit.Lines { return to }
+    if by == ui.TextUnit.Letters {
+        let (_, n) = ui.utf8_scalar(text, p, to)
+        let apart: Vec<LetterSpan> = []
+        // Joined scripts and emoji are never cut into letters: the word goes as one.
+        if letter_spans(text[p..to], mut apart) { return p + std.num.max<u64>(n, 1) }
+    }
+    if text[p] == 32u8 { return p + 1 }
+    let end = p
+    while end < to && text[end] != 32u8 { end += 1 }
+    end
+}
+
+/// The width of the words from `from` to `to`, word by word and space by space, as the lines are cut.
+priv fn View.along<Msg>(mut v: ui.View<Msg>, text: [u8], font: ui.Font, from: u64, to: u64) -> f32 {
+    let space = v.measure_text(" ", font)
+    let sum: f32 = 0.0
+    let start = from
+    for i in from..to {
+        if text[i] != 32u8 { continue }
+        if i > start { sum += v.measure_bytes(text[start..i], font) }
+        sum += space
+        start = i + 1
+    }
+    if to > start { sum += v.measure_bytes(text[start..to], font) }
+    sum
+}
+
+/// Cuts `text` into lines no wider than `room`, between words and at line breaks. False where a word is longer than
+/// a line, which hosts cut in ways of their own.
+priv fn View.wrapped<Msg>(mut v: ui.View<Msg>, text: [u8], font: ui.Font, room: f32, mut lines: Vec<Line>) -> bool {
+    let space = v.measure_text(" ", font)
+    let from: u64 = 0
+    let line: f32 = 0.0
+    let spaces: f32 = 0.0
+    let end: u64 = 0
+    let empty = true
+    let start: u64 = 0
+    for i in 0..text.len() + 1 {
+        let c: u8 = if i < text.len() { text[i] } else { 10u8 }
+        if c != 32u8 && c != 10u8 { continue }
+        if i > start {
+            let word = v.measure_bytes(text[start..i], font)
+            if word > room + 0.5 { return false }
+            if !empty && line + spaces + word > room + 0.01 {
+                lines.push(Line { from, to: end, w: line })
+                from = start
+                line = word
+            } else { line += spaces + word }
+            spaces = 0.0
+            empty = false
+            end = i
+        }
+        start = i + 1
+        if c == 32u8 { spaces += space }
+        else if i < text.len() {
+            lines.push(Line { from, to: end, w: line })
+            from = i + 1; end = i + 1; line = 0.0; spaces = 0.0; empty = true
+        }
+    }
+    lines.push(Line { from, to: std.num.max<u64>(end, from), w: line })
+    true
+}
+
+/// Where `stops` have a letter `t` seconds after it starts.
+priv fn posed(stops: Vec<ui.Letter>, t: f32) -> ui.Letter {
+    let n = stops.len()
+    if !(t > stops[0].at) { return stops[0] }
+    for i in 1..n {
+        let b = stops[i]
+        if t >= b.at { continue }
+        let a = stops[i - 1]
+        let p = (t - a.at) / std.num.max<f32>(b.at - a.at, 0.0001)
+        let s = p * p * (3.0 - 2.0 * p)
+        return ui.Letter { at: t, dx: a.dx + (b.dx - a.dx) * s, dy: a.dy + (b.dy - a.dy) * s, scale: a.scale + (b.scale - a.scale) * s, alpha: a.alpha + (b.alpha - a.alpha) * s }
+    }
+    ui.Letter { at: t }
+}
+
+namespace ui.engine
+
+/// Words that came together, from `from` to `to` of the text, at `born`.
+@derive(Copy)
+struct Wave { from: u32, to: u32, born: u64 }
+
+/// Places what is coming in at `now_ns`: `left` and `high` are the text's content box as it was laid out.
+fn place_come(mut decl: ui.engine.Decl, shown: ui.engine.Shown, node: u64, mut m: ui.engine.TextMove, left: f32, high: f32, part: f32, now_ns: u64) {
+    let size = m.size
+    let lead = decl.font[node].leading
+    let n = m.lines.to_f32()
+    let line_h = (high - (n - 1.0) * lead) / n
+    // The layout has to agree on the lines, or nothing moves.
+    let hugs = decl.h[node] is .Hug
+    let agrees = if hugs { line_h > size * 1.0 && line_h < size * 1.7 && (m.line_h == 0.0 || std.f32.abs(line_h - m.line_h) < 0.6) } else { m.lines == 1 }
+    let rewrapped = m.lines > 1 && std.f32.abs(m.room - m.cut_for) > 0.5
+    if !agrees || rewrapped { m.on = false; return }
+    if hugs { m.line_h = line_h }
+    let t = if now_ns > m.start_ns { ((now_ns - m.start_ns).to_f64() / 1.0e9).to_f32() } else { 0.0 }
+    if t >= m.ends { m.on = false; return }
+    let calm = m.calm
+    let base = decl.bytes.len()
+    if decl.letters_from == std.u32.MAX { decl.letters_from = base.to_u32() }
+    for x in m.pool { decl.bytes.push(x) }
+    let first = decl.letters.len()
+    for l in m.letters {
+        let (x, dy, a, s): (f32, f32, f32, f32) = if m.kind == 2u8 && l.from_a == 0.0 {
+            let p = ui.posed(m.stops, t - l.delay)
+            if calm { (l.x, 0.0, p.alpha, 1.0) } else { (l.x + p.dx, p.dy, p.alpha, std.f32.round(p.scale * 32.0) / 32.0) }
+        } else {
+            let p = ui.letter_ease(t - l.delay)
+            (l.x, l.from_y * (1.0 - p), l.from_a + (l.a - l.from_a) * p, 1.0)
+        }
+        if !(a > 0.004) || !(s > 0.0) { continue }
+        decl.letters.push(LetterAt { node: node.to_u32(), off: (base + l.at.to_u64()).to_u32(), len: l.len,
+            x: left + (m.room - l.line_w) * part + x, dy, a: std.num.min<f32>(a, 1.0), w: l.w,
+            top: l.line.to_f32() * (line_h + lead), h: if hugs { line_h } else { 0.0 }, s })
+    }
+    ui.engine.hold_unseen(mut decl, node, first)
+}

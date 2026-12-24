@@ -6,20 +6,21 @@ library. To see them, run the Gallery.
 | For | `sui` |
 |---|---|
 | Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` and `screen` ([a page's header](#headers-tabs-and-the-button-between-them)), `navigation_link`, `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
-| Groups | `section`, `form`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
+| Groups | `section`, `form`, `card` ([cards](#cards-and-what-stands-on-a-page)), `accordion`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
 | Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
 | Buttons | `button`, `buttons` ([side by side](#buttons-side-by-side)), `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
 | Dates and times | `date_picker` and `week_strip` ([calendars](#calendar-and-week-strip)), `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
 | Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field` |
 | A chat | `composer`, `working` ([below](#a-chat)) |
-| Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast` |
-| Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row` |
-| Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `content_unavailable`, `linked_text` (a sentence with links in it) |
-| Charts | `line_chart`, `bar_chart`, `track_chart`, `sparkline`, `ring_chart` |
+| Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast`, `web.browser` ([a browser](device.md#a-browser-and-pages-in-a-screen)) |
+| Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row`, `card_grid` ([below](#cards-a-person-lays-out)) |
+| Tables | `table`, `table_with`, `status` ([below](#tables)) |
+| Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `description_list`, `stat` and `tiles`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `callout`, `content_unavailable`, `linked_text` (a sentence with links in it) |
+| Charts | `chart`, `pie`, `heat`, `radar`, `funnel` ([below](#charts)), `ring_chart` |
 | Waiting | `progress_view`, `progress_parts` (steps that can be counted), `activity`, `gauge`, `skeleton`, `placeholder` |
 | Under way | `now_bar`: a workout, a timer, an order, over the tabs ([below](#what-is-under-way)) |
-| Looks | `glass`, `glass_group`, `shape` |
+| Looks | `pane`, `shape` |
 
 `maps.map`, `video.player`, `web.page` and `camera.preview` go in a screen the same way. `camera.live` is drawn by Blood, so it can also be animated. See [device.md](device.md).
 
@@ -42,11 +43,16 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   the control just tapped, so save that when you open it. `menu_beside` leaves the control in sight, for a menu
   opened with `on_hold`. For what can be done with a row or a picture, `context_menu` keeps its own state: see
   [lists](lists.md).
+  A mouse's right button (or ctrl and the click on a Mac) does what holding does, on rows, cards and anything with a
+  `context_menu` or `on_hold`: there is nothing to add. It never drags and never presses.
+  `button_menu` is SwiftUI's `Menu`, opening at the button that was tapped, and `menu_on` opens on a button that was
+  held, its top just above it, as iOS does.
   A menu opens under its button, or above it where there is more room, and is as wide as its longest line.
   `Action { divider: true, ... }` draws a line above a choice, and `header: "Exercises"` titles the part it starts.
+- `icon_button_sized` is `icon_button` with its symbol at a size and in a color of its own, and
+  `picker_segmented_sized` is `picker_segmented` at a height and text size of its own: a small one beside a card's title.
 - A `SheetBar` can put a sheet aside with a symbol (`cancel_symbol: "chevron.down"`), and have a filled confirm
   (`prominent: true`) that is faint and dead until it can be used (`disabled: true`).
-- A `.Medium` sheet is glass where the theme has it. `solid: true` hides what is behind it.
 - A body that opens with a large title of its own gives the bar `collapses: 44.0`: the bar shows `title` only once
   the body has scrolled that far.
 - **Open at a row**: `v.reveal()`, called first in the row's body, scrolls the scroll view around it so the row is in
@@ -67,17 +73,22 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   fades out above the box, however far it grows, and `sui.sheet_foot_h(mut v, key, guess)` says how tall it turned out
   where the page has to know. What floats over the end of the chat, such as a key back to the newest message, goes in
   `over`: `sui.icon_button(mut v, e.in_bar(), …)` stands on a ground of its own there.
-- **A title of your own in a sheet**, such as a running clock that opens a menu: `sui.headed_sheet`. Here the bar's
-  middle is any view, and its foot stays under the scrolling body.
+- **Buttons and a title of your own in a sheet's bar**: `sui.sheet_with` takes what stands at the start of the bar and at
+  its end, before the confirm. A title of your own, such as a running clock that opens a menu, goes at the start, with
+  `title` left empty. `sui.cover_with` is the same for a cover. The last block is the foot, held under the scrolling body;
+  a sheet that only needs that is a `sui.footed_sheet`.
 
 ```blood
-sui.headed_sheet(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", cancel_symbol: "chevron.down", done: "Finish", prominent: true },
-    { t => .Sheet(t) }, { mut v, move e, _k => sui.icon_button(mut v, e, "more", "More", "ellipsis", .More) },
-    { mut v => sui.span(mut v, e, "clock", "12:04", .Title2, .Primary) }, { mut _v => () })
+sui.sheet_with(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", done: "Finish" }, { t => .Sheet(t) },
+    { mut v, move e => sui.span(mut v, e, "clock", "12:04", .Title2, .Primary) },
+    { mut v, move e => sui.icon_button(mut v, e, "more", "More", "ellipsis", .More) },
+    { mut v => summary(mut v) }, { mut _v => () })
 ```
-- **Buttons of your own in a sheet's bar**: `sui.tooled_sheet` is a `headed_sheet` that also takes `tools`, drawn at
-  the far end before the confirm. `sui.bar_group(mut v, e, "tools", 2) { mut v, move e => ... }` gives two or more of
-  them one capsule of glass, each a `sui.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)`.
+- **Several buttons as one** in a page's or a sheet's bar: `sui.bar_group(mut v, e, "tools", 2) { mut v, move e => ... }`
+  puts them on one ground, each a `sui.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)`.
+- **A head of your own in a sheet**, such as a search field over the list: the `head` of a `layered_sheet`. Leave its
+  `SheetBar` empty and draw a `sui.sheet_bar` in the head where you want the bar.
+- **A bar of your own over a page**: `sui.scroll_edge` is the fade that Vein's own bars have over what scrolls under them.
 - A field's `keyboard: .Decimal` (or `.Number`, `.Email`, `.Url`, `.Phone`) picks the keyboard on iPhone, Android
   and in a phone's browser. It doesn't limit what can be typed: check the text yourself.
 - A component of your own is a function that takes a `body` and draws it inside `sui`'s parts:
@@ -150,11 +161,83 @@ sui.icon_button(mut v, e, "back", "Back", "chevron.backward", .Leave)
 
 `.Back` leaves a page. `.Dismiss` closes what lies on top, and comes first.
 
+Something with steps of its own, such as a browser, a wizard in a sheet or pages inside a menu, says what the way back
+does while there is a step to go back. It is one call for Android's Back, Escape on a computer and VoiceOver's scrub:
+
+```blood
+if s.step > 0 { v.on_back(.Earlier) }
+```
+
+Declare it anywhere in the pushed page or in what the layer shows. The topmost one wins: nothing under a sheet, a menu
+or a dialog has a say while it is up. Without it the way back closes the layer or leaves the page as ever, and a pushed
+page follows Android's predictive back only then. `web.Browser` and the command palette declare their own.
+
+## Addresses
+
+One line in `draw` gives an app's pages addresses, so that on the web the address bar, Back, Forward, reload and a
+pasted link work:
+
+```blood
+sui.addresses(mut v, s.here()) { a => .Go(Place.place(a)) }
+```
+
+`here` is the place the person is looking at, and the app's `on` shows the place that `.Go` carries: it picks the tab,
+sets that tab's stack, opens the sheet. Do it so that going to where the app already is changes nothing. The places are
+an enum that implements `sui.Address`:
+
+```blood
+@derive(Eq)
+pub enum Place { Recipes, Recipe(u64), Search(str), Lost(sui.Link) }
+
+impl sui.Address for Place {
+    fn address(p: Self) -> sui.Link {
+        match p {
+            .Recipes => sui.link([])
+            .Recipe(n) => sui.link(["recipes", "$n"])
+            .Search(words) => sui.link(["search"]).query("q", words.clone())
+            .Lost(link) => link.clone()
+        }
+    }
+    fn place(a: sui.At) -> Self {
+        if a.is("") { return .Recipes }
+        if a.is("search") { return .Search(a.query("q") ?? "") }
+        if a.under("recipes") is .Some(rest) && rest.number() is .Some(n) { return .Recipe(n) }
+        .Lost(a.link())
+    }
+}
+```
+
+- **Writing.** `sui.link(["recipes", name])` takes any words as parts, also "", "/" or "..", and encodes them;
+  `.query("q", words)` adds to the query. `title` is what the browser calls the page; the app's name if you leave it.
+- **Reading.** `a.is("settings")` is the whole address, `a.is("")` the first page. `a.under("recipes")` is what follows,
+  and there `rest.number()` is a number and `rest.word()` any words. `a.query("q")` is from the query.
+- **Unknown addresses** are a place of yours: keep `a.link()` in it and the browser goes on showing what was typed, or
+  show your first page and the address becomes its own.
+- **A link is a stranger's.** Anybody can write one and send it. Take its numbers and words as untrusted, and let what
+  it opens only show: never delete, pay or sign somebody in because of an address. One that is too long or not well
+  formed matches nothing, so it ends at your unknown place.
+- **Going elsewhere.** A new place gets an entry of its own when the person did something just before. When they did
+  not (a session that ran out), when only the query changed, or when the app shows another place than the one asked for
+  (not signed in), it takes the old entry's place, so Back never bounces. Going back inside the app goes back in the
+  browser too, and a page still in a `navigation_stack` is found as it was left.
+- **Back and what is open.** While a sheet, a menu or anything with a Dismiss button is up, or `v.on_back` is declared,
+  the browser's Back takes that step and the address stays. A sheet with an address of its own is closed the same way.
+- **A reload** shows the address's place. The site's own address, opened anew, shows the app as it was left.
+- **The server** has to answer every path with the page. `vein dev` and `vein serve` do. `vein build web` writes
+  `404.html`, which GitHub Pages shows, and `_redirects` for Netlify; Cloudflare Pages serves `404.html` for such a
+  path, which works with a 404 status. In a subfolder of a site, say `"web_base": "/app/"` in app.json.
+- **Testing.** `p.open_address(app, "/recipes/5")`, `p.address()`, `p.browser_back(app)` and `p.history()`;
+  `testing.round_trips(places, { a => Place.place(a) })` is "" when every place comes back from its address, and else the
+  first address that does not. The Gallery's own are in `gallery/addresses.blood`.
+- **Phones** do not open these from outside yet. A link you were given, such as a notification's or a scanned code's,
+  is read with `sui.At.read("/recipes/5")`, or a whole one with `sui.At.from_url(url, ["example.com"], ["myapp"])`,
+  which is `.None` for another site or scheme.
+
 ## What is under way
 
 `now_bar` floats a bar over the foot of the screen for something that goes on while the person does other things. It
-springs up when there is something to show, is out of the way while the keyboard is up, and a tap on it sends your
-message. `now_bar_with` adds a menu for a held finger.
+springs up when there is something to show and leaves the way it came when that ends, is out of the way while the
+keyboard is up, and a tap on it sends your message. `now_bar_with` adds a menu for a held finger.
 
 ```blood
 pub fn screen(mut v: ui.View<Msg>, e: sui.Env, s: App) {
@@ -171,6 +254,196 @@ own `above_tabs()`. Without tabs, pass your plain `e`.
 `Now` is plain words and numbers: `label` over `title`, `figure` at the end, a `clock` that counts by itself and
 `done` of `parts` as strokes. The bar is as the tab bar looks. For a bar of its own colors, hand `now_bar` an `Env`
 with them and give your pages your own with only its `look.safe`.
+
+## Cards and what stands on a page
+
+Each of these fills the width it is given and fits a phone 320 points wide with large text. The Gallery's **Components**
+page shows them all, on a stage you can drag narrower.
+
+```blood
+sui.card(mut v, e, "plan", sui.CardSpec { title: "This week", symbol: "calendar" }) { mut v =>
+    sui.text(mut v, e, "about", "Three runs and a long ride.", .Body, .Secondary)
+    sui.card_foot(mut v, e, "foot") { mut v => sui.button(mut v, e, "go", "Start", sui.ButtonSpec { style: .Prominent }, .Start) }
+}
+```
+
+- `card_with` adds actions at the end of the head. `card_link` is a card that is one button: give it the words a screen
+  reader says.
+- A `card_grid` with `bare` cards takes these as they are.
+
+```blood
+let today = [sui.Stat { name: "Steps", value: e.whole(8240.0), change: "+12%", news: .Good }, sui.Stat { name: "Sleep", value: "7.4", unit: "h" }]
+sui.tiles(mut v, e, "today", today.len(), 150.0) { mut v, i => sui.stat(mut v, e, "stat", today[i]) { mut _v, _wide => () } }
+```
+
+- A `stat` is one number on a card's ground. It rolls to a new value, and a screen reader reads it with its name. What
+  its block draws goes under it, such as a [chart](#charts) as wide as it is told. `stat_link` is a button.
+- `tiles` is any blocks in as many columns as fit where they are, never narrower than the points you give.
+
+```blood
+let folds: Vec<sui.Fold> = [sui.Fold { title: "Delivery", detail: "Tomorrow" }, sui.Fold { title: "Payment" }]
+sui.accordion(mut v, e, "order", folds, s.open, { i => .Open(i) }) { mut v, i =>
+    sui.text(mut v, e, "inside", if i == 0 { "To your door." } else { "Card ending 4242." }, .Body, .Secondary)
+}
+```
+
+One head is open at a time. It sends the head to open, or `.None` for the one that was open. For heads that open on
+their own, use `disclosure_group`.
+
+```blood
+sui.callout(mut v, e, "trial", "Your trial ends on Friday.", sui.CalloutSpec { kind: .Warning }) { mut v =>
+    sui.button(mut v, e, "keep", "Keep it", sui.ButtonSpec { style: .Bordered, size: .Small }, .Keep)
+}
+```
+
+The kinds are `.Note`, `.Good`, `.Warning` and `.Error`. A screen reader says the kind of a warning and of an error, and
+says an error as soon as it appears. `close` gives it a cross.
+
+```blood
+sui.description_list(mut v, e, "order", [sui.Entry { name: "Order", value: "#4821" }, sui.Entry { name: "Paid with", value: "Card ending 4242" }])
+```
+
+Names and values stand side by side from 440 points of width, and each value under its name below that.
+`description_list_with` draws what you like at the end of a line, such as a `copy_button`.
+
+`content_unavailable_with` is the empty state with something to do about it, and `small: true` for one inside a card.
+
+## Choosing, waiting and finding the way
+
+The Gallery's **Components** page shows each of these too.
+
+```blood
+sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City", hint: "Type a city" }, s.city, ["Lisbon", "London", "Porto"], { move t => .City(t) })
+// in `on`:  .City(t) => s.city.follow(t)
+```
+
+A `combobox` suggests from your list as you type and takes other words too. Its state is a `Combobox` you keep:
+`s.city.text` is what the box says. A press picks a suggestion, and so do the arrow keys and Return. Escape and the
+button beside the box put the list away.
+
+```blood
+s.toasts.add(sui.Notice { words: "Note deleted", undo: .Some(id) })   // in `on`, where it is removed
+sui.toasts(mut v, e, "toasts", s.toasts, { move t => .Toasts(t) })    // once, anywhere in `draw`
+// in `on`:  .Toasts(t) => if s.toasts.follow(t) is .Some(id) { s.restore(id) }
+```
+
+`toasts` shows one `Notice` at a time and the next as it leaves. One with a number in `undo` offers Undo, and
+`Toasts.follow` hands the number back when it is chosen. For a single message with a state of your own, use `toast`.
+
+```blood
+sui.section(mut v, e, "coming", "", "") { mut v => for i in 0..3 { sui.skeleton_row(mut v, e, "coming $i") } }
+sui.skeleton_card(mut v, e, "plan")
+```
+
+`skeleton_row` and `skeleton_card` have the shape of a row and of a card that are on their way. `skeleton` is lines of
+text, and `placeholder` one bar of any size.
+
+```blood
+sui.breadcrumb(mut v, e, "path", ["Library", "Recipes", "Soups"], { i => .Up(i) })
+sui.pagination(mut v, e, "pages", s.page, 20, { i => .Page(i) })
+```
+
+A `breadcrumb` that does not fit where it is becomes one button up a step, and the name of where you are.
+`pagination` counts pages from 0. It shows their numbers where there is room, and "Page 3 of 20" between two arrows
+where there is not.
+
+```blood
+sui.avatar_group(mut v, e, "team", [sui.Member { name: "Ann Lee" }, sui.Member { name: "Bo Cruz" }])
+```
+
+`avatar_group` overlaps round pictures, four of them unless you say otherwise, then how many more there are.
+
+## Cards a person lays out
+
+`card_grid` is a page of cards in an order of the person's own: a home screen, a dashboard. Hold a card until it lifts
+and drag it; the others make room, and the page scrolls when the card is held near its top or bottom. While
+`arranging`, every card has a key that takes it away, and what is on it takes no touch and fades to half, so that the
+keys read first. The card in the hand is shown in full.
+
+```blood
+pub enum Msg { Cards(sui.CardEvent) }
+
+pub fn home(mut v: ui.View<Msg>, e: sui.Env, order: Vec<u64>, half: bool, arranging: bool) {
+    let cards: Vec<sui.Card> = [sui.Card { id, wide: id == 0 && !half, label: card_name(id), resizes: id == 0 } for id in order]
+    sui.card_grid(mut v, e, "home", sui.CardGrid { cards, arranging }, { x => .Cards(x) }) { mut v, at =>
+        sui.text(mut v, e, "name", card_name(at.id), .Headline, .Primary)
+    }
+}
+
+pub fn card_name(id: u64) -> str { match id { 0 => "Energy", 1 => "Protein", _ => "Water" } }
+
+pub fn moved(mut order: Vec<u64>, mut half: bool, x: sui.CardEvent) {
+    match x {
+        .Move(from, to) => sui.move_item(mut order, from, to)
+        .Remove(i) => { try { let _ = order.remove(i)? } catch { NotFound {} => () } }
+        .Resize(i) => if order[i] == 0 { half = !half }
+    }
+}
+```
+
+- Your app keeps the order, as cards with an `id` of their own, and whether it is arranged. Offer a way back for the
+  cards that were taken away.
+- A `wide` card takes two columns where the others take one. A phone has two columns; a wider window has as many of
+  `theme.size.card_min` points as fit, so more cards stand side by side.
+- A card is as tall as what is on it, and a row as tall as its tallest. A lone card at the end of a row stretches
+  across, except while the page is arranged.
+- A card that `resizes` also has a key at its foot while the page is arranged. You get `.Resize`: give the card its
+  other size, `wide` or what is on it. It grows or shrinks on a spring while the others make room, and ticks once when
+  it gets there. While arranged, such a card is at least 76 points tall. Offer the same in its `context_menu`.
+- With `bare`, your body draws the whole card, ground and padding, `at.w` wide and as tall as it likes: for photos and
+  coloured cards. Round it with `e.theme.shape.card`, which the shadow and the edge of a lifted card follow; the marks
+  and lines stand half the gap between cards outside it.
+- Holding a card lifts it, also when the page is not `arranging`. A card with a `context_menu` of its own keeps that
+  menu instead: put "Arrange" in it.
+- `label` is what VoiceOver calls the card. It offers "Move up" and "Move down" on every card, and says which place
+  that is.
+
+## A flow of questions
+
+`choices` is the answers to a question, one card each, to pick one of or, with `many`, several. `steps` is the flow they
+usually stand in: the way back and how far one is, the question, and "Continue" at the foot.
+
+```blood
+pub enum Msg { Step(sui.StepEvent), Goal(u64), Day(u64) }
+
+pub struct Plan { at: u64 = 0, goal: Vec<u64> = [], days: Vec<u64> = [] }
+
+pub fn ask(mut v: ui.View<Msg>, e: sui.Env, s: Plan) {
+    let titles = ["What are you after?", "Which days do you train?"]
+    let ready = s.at != 0 || s.goal.len() > 0
+    let flow = sui.Steps { at: s.at, of: 2, title: titles[s.at], skip: if s.at == 1 { "Skip" } else { "" }, ready }
+    sui.steps(mut v, e, "ask", flow, { x => .Step(x) }) { mut v, at =>
+        if at == 0 {
+            let options: Vec<sui.Choice> = [sui.Choice { title: "Lose weight" }, sui.Choice { title: "Build muscle", detail: "With enough protein" }]
+            sui.choices(mut v, e, "goal", sui.Choices { options, picked: s.goal.clone() }, { i => .Goal(i) })
+        } else {
+            let options: Vec<sui.Choice> = [sui.Choice { title: "Monday" }, sui.Choice { title: "Friday" }]
+            sui.choices(mut v, e, "days", sui.Choices { options, picked: s.days.clone(), many: true }, { i => .Day(i) })
+        }
+    }
+}
+```
+
+The app holds what is picked and which page is up. `send` of `choices` says which card was pressed: put it in `picked`,
+or with `many` take it out again if it is there. Picking never goes on by itself. A `Choice` can have a `symbol` before
+its words and can be `disabled`.
+
+`steps` says `.Next`, `.Back` or `.Skip`, and the app moves `at`, so it can pass over a question that does not apply or
+close the flow at either end. `of` counts the questions on this path. The button is off until `ready`, waits while
+`busy`, and says "Continue" unless `next` says otherwise. The body is given the number of the page it draws, which for
+a moment is the one on its way out: draw from that number, not from `s.at`.
+
+It fills what it is in. For a first run over a whole app, put it in a `cover` at the root, beside the tabs:
+
+- Back is also Android's Back and a swipe from the left edge. Return is "Continue".
+- Up and down move the keyboard from card to card, space presses one.
+- A screen reader hears "Step 2 of 5" and the question when the page changes, and the cards as radio buttons or
+  checkboxes.
+- Pages slide forward and back, and only fade for someone who asked for less motion.
+
+A card of your own that is one of a set, or one of several to tick, says which after its button with
+`v.describe_choice(on)` or `v.describe_choice(on, true)`. `v.arrow_keys()` in the column that holds them gives them the
+up and down keys.
 
 ## Fields
 
@@ -206,6 +479,23 @@ pub fn chat_foot(mut v: ui.View<Talking>, e: sui.Env, draft: str, answering: boo
     }
 }
 ```
+
+## Columns
+
+`sui.split_view` shows a list and what was chosen in it side by side, as a mail app does, and as screens that push where
+there is no room for both. Keep `mail: sui.Split<u64> = sui.Split {}` in your app, and in `on` pass what it sends:
+`.Mail(t) => s.mail.follow(t)`.
+
+```blood
+sui.split_view(mut v, e, "mail", s.mail, sui.SplitSpec {}, { t => .Mail(t) }) { mut v, move e, column =>
+    if column == 0 { inbox(mut v, e, s) } else { letter(mut v, e, s.mail.shown(column)) }
+}
+```
+
+- `sui.SplitSpec { columns: 3 }` has one more in the middle, such as folders, letters and the letter.
+- `s.mail.show(1, id)` chooses, and `e.chosen(s.mail.chosen(1) == .Some(id))` lights the chosen row.
+- Give each column its own `sui.navigation` or `sui.screen`: the back button comes by itself where one is needed.
+- The edges between columns can be dragged.
 
 ## Settings windows
 
@@ -288,6 +578,8 @@ take the keyboard; cmd+K does that by itself.
 - `key_hint(mut v, e, "caps", "cmd+k")` draws one keycap for each key, and each goes down while you hold its key.
   `s.system.follow` keeps the keys held, so there is nothing to wire up. `chord_words("cmd+k")` is "⌘K" for your own
   words. Android has no key releases yet: a cap goes down for a moment and comes back.
+- For keycaps of your own: `chord("cmd+k")` reads a shortcut as Vein writes it, `chord_signs` gives its signs one by
+  one, and `hint_down` which of them are down.
 - `copy_button` shows a check mark for two seconds, and `copy_words_button` the word "Copied". Neither copies by itself:
   in `on`, copy with the [clipboard](device.md) and `s.copied.mark(key)` on a `copied: sui.Copied`.
 - A `tooltip` comes when the mouse rests on its control, at once if another was just up, and goes when it is pressed. A
@@ -309,8 +601,8 @@ pub struct App {
 
 fn commands() -> Vec<sui.Command<Msg>> {
     [
-        sui.Command<Msg> { name: "New note", send: .New, symbol: "square.and.pencil", keys: "cmd+n", group: "Actions" },
-        sui.Command<Msg> { name: "Move to…", send: .PickProject, symbol: "case", keys: "cmd+shift+m", group: "Actions" }
+        sui.Command<Msg> { words: "New note", send: .New, symbol: "square.and.pencil", keys: "cmd+n", group: "Actions" },
+        sui.Command<Msg> { words: "Move to…", send: .PickProject, symbol: "case", keys: "cmd+shift+m", group: "Actions" }
     ]
 }
 
@@ -325,7 +617,7 @@ impl ui.App<Msg> for App {
             .Palette(t) => s.palette.follow(t, mut cmds)
             // A further list in the same palette.
             .PickProject => s.palette.into("Move to", "Which project?", [
-                sui.Command<Msg> { name: "Home", send: .MoveTo(0) }, sui.Command<Msg> { name: "Work", send: .MoveTo(1) }
+                sui.Command<Msg> { words: "Home", send: .MoveTo(0) }, sui.Command<Msg> { words: "Work", send: .MoveTo(1) }
             ])
             .New => {}
             .MoveTo(_) => {}
@@ -341,8 +633,18 @@ impl ui.App<Msg> for App {
   50 at most. `s.palette.typed` is what is in the field, and while `s.palette.busy` the line under it runs: for an app
   that fetches what it finds.
 - On a phone it is the whole screen, the field on the keyboard. Open it from a button by sending `.Palette(.Open)`.
+- **The same list as a menu.** `sui.command_menu(mut v, e, "more", s.more, commands()) { move picked => .More(move picked) }`
+  opens them at a button; `.More(picked) => { s.more = .None; picked.run(mut cmds) }` closes it and sends the chosen
+  command's message. A `disabled` command is grey there and in the palette (`sui.Action` has `disabled` too).
 - For the keys and no palette, call `sui.commands(mut v, commands())`. An alert or sheet holds the keys back.
+- A Mac and an iPad list the same commands in the menu bar: a menu for each `group`, in your words, before Window, and
+  those without a group at the start of File. A disabled one is gray. Edit, Window and the other standard menus are the
+  system's own, in its language. When the system already uses a shortcut, the line is there without it.
 - In a browser your app takes a shortcut of the browser's only while it has that one bound.
+- A menu's choices take `keys` too: `sui.Action { words: "Delete", keys: "cmd+backspace" }`. With a mouse the menu
+  shows them, and they work with the menu open or closed, for as long as it is declared in `draw`. So give them to a
+  menu whose choices mean one thing wherever you are, not to the menu of one row among many.
+- While one types, arrows and backspace with a modifier stay with the text, whatever is bound to them.
 - `sui.palette` takes cmd+K. An app whose search field shows cmd+K should give the field another `shortcut`.
 - `vein check` says when two commands in one list have the same keys, or when keys never reach the app, as cmd+Q.
   A browser keeps cmd+N, cmd+T and cmd+W for itself whatever an app says.
@@ -380,6 +682,156 @@ Three rules make it compile. [blood-bugs.md](blood-bugs.md) says what goes wrong
 
 `pkg/testing/component_tests.blood` builds this example, and a group around it, three parts deep.
 
+## Tables
+
+```blood
+sui.table(mut v, e, "invoices", spec(), s.table, s.invoices) { move t => .Table(move t) }
+```
+
+The rows are your data, through three functions (`sui.TableRows`): how many there are, what each is known by, and what it
+has in a column. Only the rows on screen are built, so 100,000 are as quick as ten.
+
+```blood
+impl sui.TableRows for Invoices {
+    fn row_count(rows: Self) -> u64 { rows.all.len() }
+    fn row_key(rows: Self, row: u64) -> u64 { rows.all[row].number }
+    fn row_cell(rows: Self, row: u64, col: u64) -> sui.Cell {
+        if col == 0 { .Words(rows.all[row].client.clone()) } else { .Number(rows.all[row].amount) }
+    }
+}
+
+fn spec() -> sui.TableSpec {
+    sui.TableSpec {
+        columns: [
+            sui.Column { head: "Client", rank: 1 },
+            sui.Column { head: "Amount", number: true, places: 2, sum: true, rank: 2 }
+        ],
+        select: .Many
+    }
+}
+```
+
+`s.table` is a `sui.Table`: the sorting, the choice and the keyboard's row. Hand it each tap, and act on what comes back:
+
+```blood
+.Table(t) => {
+    if s.table.follow(t, spec(), s.invoices) is .Some(did) {
+        match &did {
+            &.Open(row) => s.open(row),
+            _ => (),
+        }
+    }
+}
+```
+
+`.Open` comes from enter, from a finger's tap on a row, and from a click where nothing can be chosen (`select: .None`).
+
+- **Call `s.table.changed(spec(), s.invoices)` when your rows are there and when they change.** Sums and the sorted
+  order are kept, not made again in every frame.
+- **Cells.** `.Words`, `.Number` (right, digits under each other, `places` and `unit`) and `.Value`, shown as written and
+  sorted by the number. For cells of your own, mark the column `own: true` and use `sui.table_with`;
+  `sui.status(mut v, e, "state", "Late", .Red)` is a state as a dot and its word.
+- **Sorting.** A press on a head, and again for the other way. With shift, by several.
+- **Choosing.** `select: .One`: a press chooses the row. `.Many`: boxes, a range with shift, and the foot adds up the chosen
+  rows. A click chooses; under a finger only the box does, and a tap on the row opens it.
+- **Narrow.** `narrow: .Scroll` keeps the first column and moves the others sideways. `.Rows` shows a list, where each
+  column's `rank` says its place: 1 the title, 2 the value beside it, 3 and 4 the line under them. It also becomes a list
+  where the first column would not fit beside the others, as on a small phone with large text.
+- **Columns.** Hold a head, or click it with the right button, to sort, pin it at the start, move, hide or resize it. A
+  mouse also drags a column's edge. After "Resize" the head says "Done" beside a handle to drag; "Done", or a press on
+  a row or another head, leaves it (and does nothing more). What the person did is in `s.table.arranged`, `hidden`, `pinned` and `widths`: keep
+  those to open the table as it was left.
+- **Editing in place.** `edits: true` on a column: a finger taps a cell, a mouse clicks it again in the chosen row, and it
+  becomes a field. Return, "Done" at its head or a press anywhere else (a row, a button, a tab) keeps what was typed;
+  escape drops it. Scrolled out of sight, the field waits with what is in it.
+  `did` is then `.Edit(row, col, cell)`, a `.Number` for a number column: put it in your data and call `changed`. The
+  list form has no editing: open the row.
+- **Row menus.** `actions`, the same `sui.Action` list as elsewhere: hold a row, or press the button at its end under a
+  mouse. `did` is then `.Act(action, row)`.
+- **Keys.** Arrows (with shift to choose), space, enter, shift+enter for the menu, escape, cmd+a, cmd+c. Left and right
+  (Home and End for the first and last column) pick a cell in the row: it is outlined, enter types in it if its column
+  `edits`, and escape goes back to the row. Copying gives your app the text (`.Copy`), for `clipboard.copy`.
+- **Waiting and failing.** `loading`, `failed` (with a button to try again: `.Retry`) and `empty`.
+- **Height.** It takes the height there is, or `h` points.
+
+The Gallery's **Lists** tab has one with 100,000 invoices.
+
+## Charts
+
+```blood
+sui.chart(mut v, e, "weight", sui.trend([181.0, 180.4, 179.8]))
+```
+
+One part, `sui.chart`, draws them all. `sui.trend`, `sui.bars` and `sui.sparkline` are the plain ones; past those, say
+what to draw as `marks`, each with a value for every step:
+
+```blood
+sui.chart(mut v, e, "weight", sui.Chart {
+    words: "Weight",
+    marks: [
+        .Dots { values: s.weighed.clone() },
+        .Line { values: s.trend.clone(), fill: true, end: true },
+        .Rule { value: s.goal, words: "Goal ${s.goal} lb" },
+    ],
+    at: s.days.clone(), names: s.day_names.clone(), dates: s.dates.clone(), window: 90.0,
+})
+```
+
+| Mark | Draws |
+| --- | --- |
+| `.Line` | A smooth line; `fill` shades under it, `end` lights its last value. A long one is averaged |
+| `.Band` | The stretch between two values: a likely range |
+| `.Dots` | What a line was drawn from, while no more than 62 are in view |
+| `.Bars` | Solid bars standing on 0, under it for a value below. Several stand side by side, or on each other with `stacked`; `name` puts each under the chart |
+| `.Candles` | A candle for each step from `open`, `high`, `low` and `close`: hollow where it closed higher, solid where lower |
+| `.Rule` | A dashed line: a plan or an average. With `words`, a goal: far from a line's values it is a chip in the corner |
+
+`at` places the steps (days, so that a gap stays a gap), `names` says what each is called, `window` shows that much and
+lets the rest scroll back, `columns` with `today` is a week, and `axes: false` leaves only the marks. A finger reads one
+step: `sui.chart_with(…) { mut v, move at => … }` hands it to what stands over the chart, so that one number on the page
+shows the latest value and then the one being read, and `tells` sets a slide of yours to it. A screen reader reads the
+chart step by step from `names`. A change of `marks` moves there from what was drawn.
+
+A second axis is a line that is `aside`: it is read on a scale of its own, whose numbers are on the left, and the
+legend points to them. Name both lines.
+
+```blood
+sui.chart(mut v, e, "both", sui.Chart { names: s.days.clone(), marks: [
+    .Line { values: s.weight.clone(), name: "Weight" },
+    .Line { values: s.steps.clone(), name: "Steps", aside: true },
+] })
+```
+
+`lying: true` lays the bars down, a row for each step with its name and number: for names too long to stand under a bar.
+
+Parts of a whole are a donut, or a pie with `hole: 0.0`. Each part's name, number and share stand beside the round, or
+under it where there is no room, and the donut's middle says the part a finger is on:
+
+```blood
+sui.pie(mut v, e, "macros", sui.Pie { parts: [sui.Part { words: "Protein", value: 140.0 }, sui.Part { words: "Fat", value: 70.0 }] })
+```
+
+How much, by day or by row and column, is a heat map: a calendar from `first`, its first day counted from 1970, or a
+grid of `rows` and `columns`:
+
+```blood
+sui.heat(mut v, e, "year", sui.Heat { words: "Steps", values: s.steps.clone(), first: .Some(s.first_day) })
+```
+
+`sui.heat_with(…) { mut v, move at => … }` hands the cell a finger is on to what stands over the map, as
+`chart_with` does a step.
+
+Bars and parts of one ink are told apart by their shade, so they read without colour.
+
+A few things set against each other on several counts are a radar: a shape for each `sui.Series` over `axes` from the
+middle. A finger reads one axis. What is left at each stage of a way is a funnel, each stage with its number and what
+part of the first it is:
+
+```blood
+sui.radar(mut v, e, "phones", sui.Radar { axes: ["Speed", "Camera", "Battery"], top: 10.0, series: [sui.Series { name: "This one", values: [8.0, 9.0, 6.0] }] })
+sui.funnel(mut v, e, "checkout", sui.Funnel { parts: [sui.Part { words: "Saw the offer", value: 4200.0 }, sui.Part { words: "Paid", value: 640.0 }] })
+```
+
 ## Pieces of your own
 
 - **Anything that can be pressed**: `sui.pressable` is a button around your own content, as tall as the content unless
@@ -396,8 +848,7 @@ sui.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
   `const PROTEIN: sui.Ink = .Own(0)` and `sui.Colors { own: [sui.tone(0xe0245eu32, 0xff5c8au32); 8] }`. `.Of(tone)` is
   one that no theme changes.
 - **More from a control**: `sui.field` (a name apart from the hint, a keyboard, another height and size),
-  `sui.stepper_with` (steps of 5), `sui.sparkline_with` (curve, shade, fade, dot with a ring, a dashed goal line and its `goal_words`, `goal_clear` to put them where the line is not, a scale of your own), `sui.sparkline_at` (values placed by day), `sui.line_chart_at` (the same with a scale, dots and dates under it) and `sui.series_chart`. A chart’s `goal`
-  is a dashed line across it, taken into its scale.
+  `sui.stepper_with` (steps of 5) and `sui.chart` with marks ([Charts](#charts)).
 
 ## Themes
 
@@ -409,7 +860,6 @@ let theme = sui.Theme {
     text: sui.Type { design: .Rounded }
     shape: sui.Shape { card: 14.0, control: 10.0, outline: 1.0 }
     space: sui.Space { density: 0.9 }
-    glass: sui.Glass { on: true, lens: ui.Lens { blur: 8.0, depth: 30.0 } }
 }
 ```
 
@@ -418,23 +868,60 @@ On an iPad, a Mac or in a browser, `space: sui.Space { widest: 760.0 }` is as wi
 [Styling and animation](styling.md) says how to change one kind of component or one place, draw a knob or a track your
 own way, and hook into the animations. `pkg/sui/theme.blood` and `pkg/sui/tokens/` list every field.
 
-Bars, sheets and menus are solid panels. `glass: sui.Glass { on: true }` makes them Liquid Glass.
+Bars, sheets and menus are solid panels, and a page that scrolls goes under a bar with a hairline.
 
-- `sui.glass(mut v, e, key, box, .Bar, radius) { mut v, move e => ... }` puts your own content on glass. `.Panel` blurs
-  more, and `.Clear` suits photos. Declare it after what it covers. `button` has `.Glass` and `.GlassProminent` styles.
-- As in iOS 27, glass follows the system's mode. `sui.Glass { adapts: true }` brings back iOS 26, where bars, glass buttons,
-  `toast` and your own `.Bar` panes turn light or dark with what is behind them. What you draw on them follows if you use
-  the `e` they hand you.
-- A page that scrolls goes under a bar with a hairline. `sui.Glass { edges: .Soft }` lets it dissolve and blur instead, and `.None`
-  leaves it as it is.
-- `held` is the lens that a slider, toggle, segmented picker or tab bar turns to under a finger. It has its own numbers in
-  `ui.Lens`; `zoom` other than 0 is what makes it one.
-- `sui.glass_group(mut v, e, key, box, gap) { mut v, move e => ... }` melts glass together where two pieces come within
-  `gap` points of each other, like SwiftUI's `GlassEffectContainer`. A piece that fades in grows out of its neighbor. Use
-  the `e` it hands you. Pieces turn light or dark together, are clipped as the first one is, and lie under everything else
-  in the group.
+- `sui.pane(mut v, e, key, box, .Bar, radius) { mut v, move e => ... }` puts your own content on a panel like theirs, with
+  its color and shadow. Declare it after what it covers. A `button` of style `.Floating` is such a panel too.
 - For your own fonts, list the files under `"fonts"` in `app.json` and use `design: sui.family("Name")`. See
   [fonts and icons](fonts-and-icons.md), which is also about icons on each platform.
+
+## Room, and what fits in it
+
+`v.room()` is the size of the container you are in; `v.room_in("key")` of one inside it. Use it for whatever has to
+fit inside something. `v.width()` and `v.height()` are the screen's, so inside a card they are too large by the card's
+margins, and words cut to them are cut wrong.
+
+```blood
+v.col("card", ui.Box { w: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+    let wide = v.room().w - 32.0
+    sui.rich(mut v, e, "left", [sui.Run { words: s.words.clone(), color: e.color(.Primary) }], 17.0, wide, 3.0)
+}
+```
+
+A box with `h: .Hug` is as high as what is in it, so ask it rather than adding up heights: a card that must know the
+height of its rows gives them a `key` and asks `v.room_in("rows").h`. Before the first layout the answer is the screen,
+or the guess you pass (`v.room(ui.Size { w: 320.0, h: 40.0 })`); the frame is laid out again before it is shown, so a
+wrong guess is never seen. Ask a box whose width comes from outside it (`.Fill` or `.Fixed`): one that is as wide as
+what you put in it cannot tell you how wide that may be.
+
+Often there is nothing to measure. Three containers choose by their own size:
+
+```blood
+// The first child that fits with its words unbroken, else the last.
+v.first_that_fits("head", ui.Box { w: .Fill }) { mut v =>
+    v.row("wide", ui.Box { gap: 8.0, align: .Center }) { mut v => title(mut v, e); actions(mut v, e) }
+    v.col("tall", ui.Box { gap: 8.0 }) { mut v => title(mut v, e); actions(mut v, e) }
+}
+
+// As many rows as fit the height, and a line for the rest.
+v.col("card", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
+    v.fit_rows("meals", ui.Box { w: .Fill, h: .Fill }) { mut v => for i in 0..s.meals.len() { meal(mut v, e, s, i) } }
+    let more = v.left_out("meals")
+    if more > 0 { sui.text(mut v, e, "more", "and $more more", .Footnote, .Secondary) }
+}
+
+// A row that goes on to the next line.
+v.wrap_row("tags", ui.Box { w: .Fill, gap: 8.0 }) { mut v => for i in 0..s.tags.len() { tag(mut v, e, s, i) } }
+```
+
+What a box leaves out is not painted, cannot be touched or tabbed to, and is not read out.
+
+- `first_that_fits` asks each child how wide and high it would like to be: words on one line, fixed sizes as given. Put
+  the roomiest first. The last is shown when none fits, so make it one that always does.
+- `fit_rows` needs a height from outside: `.Fill`, `.Fixed` or `max_h`. `left_out` is the answer for this same frame,
+  also when the line it draws takes room that pushes one more row out.
+- In a `wrap_row`, `gap` is between children and between lines, `align` places a child within its line, `justify` places
+  the line, and a `.Fill` child takes what is left of its line.
 
 ## Motion and drags
 
@@ -453,9 +940,8 @@ nothing for it. With Reduce Motion on, values jump instead.
 | `week_strip` | The week turns with the finger |
 | `sheet` | Pull up to grow, down to close |
 | `list`, `swipe_row`, `reorder`, `pager`, `wheel` | Swipe, lift and drop, page, spin |
-| `line_chart`, `bar_chart` | Slide along to read values |
-| `track_chart` | Smooth lines over a few labelled steps, one marked as today; a line may stop early |
-| `under_finger` | The value under a finger sliding sideways, to hand a chart as its `mark` (`track_chart`, `Spark`) and say under it |
+| `chart` | Slide along to read values; with a `window`, drag back through history, press and hold to read |
+| `under_finger` | The value under a finger sliding sideways, to hand a chart as its `mark` and say under it |
 
 `sui.growing_field` is a chat's box: no fill behind the words, as high as they need up to a count of lines, which
 `sui.growing_lines(mut v, e, text, width, most)` works out and `sui.growing_height(e, lines)` turns into points.
@@ -466,7 +952,7 @@ short word alone: a word is taken down to it.
 
 ```blood
 let ink = e.color(.Primary)
-sui.rich(mut v, e, "left", [sui.Run { words: "You have ", color: ink }, sui.Run { words: "560 kcal", color: ink, face: ui.FACE_BOLD }, sui.Run { words: " left.", color: ink }], 17.0, v.width() - 32.0, 3.0)
+sui.rich(mut v, e, "left", [sui.Run { words: "You have ", color: ink }, sui.Run { words: "560 kcal", color: ink, face: ui.FACE_BOLD }, sui.Run { words: " left.", color: ink }], 17.0, v.room().w, 3.0)
 ```
 
 Rows in a `section` slide to their new places when others come or go. The page follows the keyboard as it moves.
@@ -526,9 +1012,6 @@ for the same job: `zoom` scales, `feel` ticks or knocks, `pan(.Repeat)` reports 
 first appears, as a sheet with one thing to type does. `v.adjusts(less, more)` makes the button before it a value that
 VoiceOver and the arrow keys take up and down, as a slider's is.
 
-`v.width()` is the width of the screen. What a view inside a card has to itself is
-`v.room(ui.Size { w: v.width(), h: 0.0 })`: the size of the container you are in, or the guess you give it until that was
-laid out once.
 `pkg/ui/gesture.blood` explains the rest, and `pkg/sui/swipe.blood` is built with it.
 
 Two fingers pinch and turn with `pan(.Pinch)`. `scale` is how many times as far apart they are as when it began, `turn`
@@ -572,7 +1055,8 @@ sui.zoomable(mut v, e, "plan", sui.Zoomable { h: 300.0, turns: true }) { mut v =
 
 `slide` and `spring` hand `draw` a number, so `draw` runs in every frame while it moves. To move, grow, fade or recolor
 a box, give `draw` only the target: `v.live` is the number, and `v.follow` says how the box looks at two or three of its
-values. The screen is then only painted until the number has arrived, and touches and VoiceOver go along.
+values. The screen is then only painted until the number has arrived, and touches and VoiceOver go along. With one
+stop or more than three nothing would follow, so a test fails on it and says so.
 
 ```blood
 let up = v.live("up", if s.open { 1.0 } else { 0.0 }, ui.motion.SETTLE, 0.0)
@@ -602,6 +1086,76 @@ v.col("panel", ui.Box {}) { mut v =>
 ```
 
 What `draw` says stays the target: a rest your app does not agree with is left again.
+
+## Text that moves
+
+Components move their own numbers and words when they change. The digits that changed in a `labeled_content` value, a
+badge, a stepper's number, a `reading`, a dial, a gauge or the now bar's figure roll, up when the number grows and down
+when it falls. A screen's title and a button's words fade into the new ones. A theme turns this off or picks another way:
+
+```blood
+sui.Theme { text_motion: sui.TextMotion { numbers: .Fade, words: .None } }
+```
+
+For text of your own, say it after the text:
+
+```blood
+v.text_box("total", "${s.steps} steps", .Hug, .Hug, big)
+v.transition(.Number)
+
+v.text_box("state", s.state.clone(), .Hug, .Hug, small)
+v.transition(.Swap)
+```
+
+| Way | What happens |
+|---|---|
+| `.Number` | Only the digits that changed move, one after another from the right |
+| `.Fade` | The old words fade out as the new fade in |
+| `.Swap` | The old words leave upward and the new come from below |
+| `.Push` | The new words push the old ones to the side |
+
+A number that rolls has digits of one width, as with `ui.Font.tabular`, so that it stays where it is. So do the clocks
+of `sui.ticking`.
+
+A number whose digits do not say which way it went, such as a countdown written as a time, takes its value too:
+`v.transition(.Number, seconds_left)`.
+
+Nothing moves the first time a text is drawn, and a text is known by its key. So a list that is sorted, with rows keyed
+by what they show, moves no digits. A row keyed by its place (`row_ix`) would roll to the number that took its place.
+Typed text and `ui.ticking` text do not move. A number that changes many times a second, under a finger on a slider, is
+right at once. A change of size or weight glides.
+
+`fade_in` is for words that are added, such as an answer that streams in. Only the new ones come in, by word, line or
+letter, and a text that only wraps anew plays nothing. Declare the answer while it is still empty to have its first
+words come in too:
+
+```blood
+v.text_box("answer", s.answer.clone(), .Fill, .Hug, body)
+v.fade_in(.Words)
+```
+
+`letters` is your own motion for each letter, as stops: where a letter is `at` seconds after it starts, and `each`, on
+the first stop, how long after one letter the next starts. The last stop is where it stays:
+
+```blood
+v.text_box("title", "Well done", .Hug, .Hug, big)
+v.letters([ui.Letter { at: 0.0, dy: 8.0, alpha: 0.0, each: 0.02 }, ui.Letter { at: 0.3 }])
+```
+
+An icon that becomes another cross-fades into it by itself. `symbol` makes one bounce each time a number changes, or
+pulse while something goes on:
+
+```blood
+v.system_symbol("bell", "bell", 24.0, 17.0, ui.FACE_REGULAR, .StyleInk)
+v.symbol(.Bounce(s.added))
+v.system_symbol("mic", "mic", 24.0, 17.0, ui.FACE_REGULAR, .StyleInk)
+v.symbol(.Pulse)
+```
+
+`draw` runs once for each change, and the painter moves the letters. With Reduce Motion on, everything is a plain fade
+and nothing bounces or pulses. A screen reader hears the new words once. A paragraph that Vein cannot cut into the same
+lines as the screen does, such as one with a word longer than a line, changes without moving. Letters that join, as in
+Arabic, and emoji are never cut apart: they come in by word.
 
 ## What changes out of sight
 
@@ -730,6 +1284,19 @@ minutes in a pocket, and `p.set_time(mut app, t)` is the person changing the pho
 
 ## Speed
 
+`sui.table` with 100,000 rows of three columns, one of them summed. A release build in the test harness on a Mac: layout
+and the app's own work, without the graphics.
+
+| | Time |
+|---|---|
+| Open, the column added up | 5 ms |
+| One step of scrolling | under 0.5 ms |
+| Sort by a number, and draw | 13 ms |
+| Sort by words, and draw | 15 ms |
+
+Sums and the sorted order are kept: a frame adds and sorts nothing. Call `changed` when your rows are there and when
+they change, or the columns are added up again in every frame.
+
 `vein measure gallery` lets a scripted finger use a Release build for about 50 seconds. On the iPhone 17 Pro **simulator**
 on a Mac, in milliseconds a frame:
 
@@ -740,9 +1307,6 @@ on a Mac, in milliseconds a frame:
 | Scroll a page of controls | 1.7 | 3.2 | 6.6 | 0.3 |
 | Pull a sheet up and down | 0.6 | 2.2 | 7.9 | 0.2 |
 | Slide along the tab bar | 1.9 | 2.7 | 8.8 | 0.4 |
-| Scroll a page full of glass | 1.4 | 2.9 | 3.7 | 0.3 |
-| Drag glass that melts | 1.6 | 2.6 | 13.4 | 0.4 |
-| The same page without glass | 1.1 | 1.9 | 2.7 | 0.1 |
 
 A 120 Hz screen gives 8.3 ms. The first frame after launch takes 16
 to 18 ms.

@@ -3,7 +3,7 @@
 /// Nothing runs until you ask, and `native.stop` ends it.
 namespace motion
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, native.Data)
 pub enum Sensor {
     /// The pull on the phone, gravity included, in g. Lying on its back it reads z -1.
     Accelerometer
@@ -18,7 +18,7 @@ pub enum Sensor {
 }
 
 /// Which of them this device has, so that you can leave out what it lacks.
-@derive(Copy, Eq)
+@derive(Copy, Eq, native.Data)
 pub struct Here {
     pub accelerometer: bool, pub gyroscope: bool, pub magnetometer: bool, pub barometer: bool, pub light: bool
     /// `watch_steps` works.
@@ -27,6 +27,7 @@ pub struct Here {
     pub history: bool
 }
 
+@derive(native.Events)
 pub enum Event {
     /// `x`, `y`, `z` point where gravity pulls, 1.0 long. `push` is the movement without gravity, in g.
     Tilt { x: f64, y: f64, z: f64, push_x: f64, push_y: f64, push_z: f64 }
@@ -45,33 +46,32 @@ pub enum Event {
     Failed(native.Error)
 }
 
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Tilt`, again and again.
+    @native.Calls(stays: true)
+    Watch { times_per_second: f64 }
+    /// Answered with `Steps`, again and again.
+    @native.Calls(stays: true)
+    Steps
+    /// Answered with `Reading`, `Pressure` or `Light`, again and again.
+    @native.Calls(stays: true)
+    Sense { sensor: Sensor, times_per_second: f64 }
+    /// Answered with `History`. In seconds since 1970.
+    History { from: i64, to: i64 }
+    /// Answered with `Here`.
+    Here
+}
+
 /// Sends `Tilt` that many times a second, until `native.stop`.
-pub fn watch<Msg>(mut c: ui.Cmds<Msg>, times_per_second: f64) -> u64 { native.call(mut c, "motion.watch", native.Args.new().num(times_per_second)) }
-pub fn watch_steps<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "motion.steps", native.Args.new()) }
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>, times_per_second: f64) -> u64 { native.send(mut c, Call.Watch { times_per_second }) }
+/// Sends `Steps`, those taken since now, as they are counted, until `native.stop`.
+pub fn watch_steps<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Steps) }
 /// Sends what `sensor` reads that many times a second, until `native.stop`.
-pub fn sense<Msg>(mut c: ui.Cmds<Msg>, sensor: Sensor, times_per_second: f64) -> u64 {
-    native.call(mut c, "motion.sense", native.Args.new().int(number(sensor)).num(times_per_second))
-}
+pub fn sense<Msg>(mut c: ui.Cmds<Msg>, sensor: Sensor, times_per_second: f64) -> u64 { native.send(mut c, Call.Sense { sensor, times_per_second }) }
 /// The steps counted between two moments, in seconds since 1970, answered with `History`. An iPhone remembers a week.
-pub fn steps_between<Msg>(mut c: ui.Cmds<Msg>, from: i64, to: i64) -> u64 { native.call(mut c, "motion.history", native.Args.new().int(from).int(to)) }
+pub fn steps_between<Msg>(mut c: ui.Cmds<Msg>, from: i64, to: i64) -> u64 { native.send(mut c, Call.History { from, to }) }
 /// Asks which sensors there are, answered with `Here`.
-pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.call(mut c, "motion.here", native.Args.new()) }
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
 
-priv fn number(s: Sensor) -> i64 { match s { .Accelerometer => 0, .Gyroscope => 1, .Magnetometer => 2, .Barometer => 3, .Light => 4 } }
-
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "motion" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    match r.event {
-        "steps" => .Some(.Steps { steps: r.int(), meters: r.num() })
-        "history" => .Some(.History { steps: r.int(), meters: r.num() })
-        "reading" => {
-            let sensor: Sensor = match r.int() { 0 => .Accelerometer, 1 => .Gyroscope, _ => .Magnetometer }
-            .Some(.Reading { sensor, x: r.num(), y: r.num(), z: r.num() })
-        }
-        "pressure" => .Some(.Pressure { hpa: r.num(), meters: r.num() })
-        "light" => .Some(.Light(r.num()))
-        "here" => .Some(.Here(Here { accelerometer: r.flag(), gyroscope: r.flag(), magnetometer: r.flag(), barometer: r.flag(), light: r.flag(), steps: r.flag(), history: r.flag() }))
-        _ => .Some(.Tilt { x: r.num(), y: r.num(), z: r.num(), push_x: r.num(), push_y: r.num(), push_z: r.num() })
-    }
-}
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

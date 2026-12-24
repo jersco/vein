@@ -55,13 +55,83 @@ sui.Theme { text: sui.Type { design: .System, headings: .System } }
 
 Android's own manners, such as the back gesture and the shape of the keyboard's action key, stay Android's.
 
+## Spacing
+
+One scale (`sui.Gap`), named by what it separates. A component asks for a step, never a number; `e.space(.Near)`
+gives its points, which grow with large text and follow the theme's density.
+
+| `sui.Gap` | finger | mouse | what it separates |
+|---|---|---|---|
+| `.Lines` | 2 | 2 | two lines of one entry |
+| `.Tight` | 4 | 4 | an icon from its words in a small control, a number from its note |
+| `.Near` | 8 | 6 | an icon from its words, controls side by side, a heading from what it heads |
+| `.Item` | 12 | 8 | entries in a card, card from card |
+| `.Group` | 16 | 12 | groups in a card, and the inside of a card |
+| `.Part` | 24 | 20 | parts of a page, a side from the main part |
+| `.Section` | 32 | 24 | section from section |
+| `.Alone` | 48 | 32 | the air round what stands alone on a page |
+
+The sides of a page are 16 points up to 600 wide, 24 from there and 32 from 1000 (`space.margin`, `margin_medium`,
+`margin_large`), whatever the size of the text. The sides inside a card and a row (`space.group`) keep their size
+too, so their words stay on one edge and a narrow phone keeps its room. `theme.space.density` makes every step, row and button denser (below 1)
+or airier; what a finger touches stays at least 44 points, and text does not change.
+
+The rules:
+
+- **Closer means belongs together.** Inside a thing < between things in a group < between groups < between sections.
+- **What the eye sees counts.** The air over the first capitals and under the last baseline equals the air at the
+  sides. A row that is first or last in a card adds none of its own to the card's.
+- **Edges line up.** Headings, card content, row words, lines and charts share the same left and right edges.
+- **Nested corners** are the outer corner less the padding.
+- **Nothing left over**: no box keeps height for what it does not show.
+
+`sh scripts/spacing.sh` fails when a component in `pkg/sui` types a new gap or padding as a number.
+
+## Lay out a page
+
+A form gives the page its margins, keeps it readable in a wide window and sets its sections 32 apart. Inside, say how
+things stand, and how closely they belong together:
+
+```blood
+sui.form(mut v, e, "page") { mut v =>
+    sui.card(mut v, e, "today", sui.CardSpec { title: "Today" }) { mut v =>
+        sui.column(mut v, e, "figure", .Lines) { mut v =>
+            sui.span(mut v, e, "n", "1,840 kcal", .LargeTitle, .Primary)
+            sui.span(mut v, e, "about", "460 left of your target", .Subheadline, .Secondary)
+        }
+        sui.beside(mut v, e, "protein", .Near) { mut v =>
+            sui.span(mut v, e, "name", "Protein", .Body, .Primary)
+            sui.spacer(mut v)
+            sui.span(mut v, e, "amount", "92 of 140 g", .Body, .Secondary)
+        }
+    }
+    sui.section(mut v, e, "meals", "Meals", "") { mut v =>
+        for meal in ["Breakfast", "Lunch"] { sui.navigation_link(mut v, e, meal, meal, "fork.knife", "", .Tapped) }
+    }
+}
+```
+
+| part | what it does |
+|---|---|
+| `sui.column(.., gap)` | under each other |
+| `sui.beside(.., gap)`, `beside_with` | side by side; words give way first, then wrap. With a `sui.spacer` the rest stands at the far end, and goes under the words when they would take more than two lines |
+| `sui.aside(.., sui.Aside {}, side, main)` | a side beside the main part, over it where narrow |
+| `sui.tiles(.., count, narrowest)` | as many columns as fit, as high as each other |
+| `sui.padded(.., pad)`, `sui.card` | room inside, without and with a ground |
+| `sui.middle` | in the middle of what is there |
+| `sui.framed(.., wide_by_high)` | a fixed proportion: a picture, a video |
+
+The Gallery's Layout page shows each one, with a switch that shades the room they make:
+
+![The Gallery's Layout page with its spaces shaded](layout.png)
+
 ## All, one kind, one place
 
 ```blood
 // Everything.
 let theme = sui.Theme { colors: sui.Colors { tint: sui.tone(0x7c3aedu32, 0xa78bfau32) }, shape: sui.Shape { control: 8.0 } }
 
-// Every component of one kind: corners, tint, or no glass.
+// Every component of one kind: corners or tint.
 let theme = sui.Theme {}.only(.Button, sui.Only { radius: .Some(6.0) }).only(.Toggle, sui.Only { tint: .Some(.Purple) })
 
 // One place: one line, around the one control.
@@ -83,7 +153,6 @@ component, so set it in the theme as usual.
 | `motion` | The springs, by name |
 | `state` | How pressed, hovered and disabled look |
 | `shadows` | Under thumbs, plates, floating buttons and panels |
-| `glass` | Solid panels, or `on: true` for Liquid Glass |
 | `rows` | How the rows of a `list` look ([lists.md](lists.md)) |
 | `parts` | Which painter of yours draws which part |
 | `mouse` | The sizes of parts and of text where the pointer is a mouse |
@@ -134,7 +203,7 @@ does not have still shows every part; the first time, a line in the log says so.
 A painter draws all of the part's background. `sui.over(n)` keeps what the theme draws and paints on top of it, as for a
 glint on a button. A theme is a value, so `e.with { t => t.parts.toggle_knob = SQUARE }` paints one place only.
 
-`ui.Painted` has the size `w` and `h`, how far the part is `on`, `press` and `lift` (all from 0 to 1, animated),
+`ui.Painted` has the size `w` and `h`, how far the part is `on`, `press` (both from 0 to 1, animated),
 `hovered`, `disabled`, `loading`, where the finger came down (`touch_x`, `touch_y`), `index` among several, how dark it
 is (`night`), and colors that are already right for that: `tint`, `on_tint`, `ink`, `faint`, `fill`, `surface` and
 `outline`, with the theme's `radius`. `sui.part_of(p)` says which part it is, so one painter can serve several.
@@ -164,6 +233,9 @@ A theme holds no functions, only numbers: see [blood-bugs.md](blood-bugs.md) for
 - **Disabled and loading** come from the `Env`: `sui.toggle(mut v, e.disabled(!s.online), ...)`,
   `sui.button(mut v, e.loading(s.saving), ...)`. A loading button shows a spinner and takes no touches.
 - **Pressed** is how much a control darkens, fades or shrinks: `theme.state`.
+  On a page that scrolls it shows once the finger has rested for 120 ms, so a scroll lights up nothing it begins on; a
+  quicker tap is heard at once and shows it for a moment after. What stands over a page, such as a tab bar, shows it at
+  once, and so does a mouse. A component of your own gets all this from `s.system.held`, which `e.held` is.
 - **Hovered**, on a Mac and the web: nothing by default, as SwiftUI. `sui.Theme { state: sui.States { hover: 0.06 } }`.
 - **Focused**: the keyboard gets a ring. `colors.focus` colors it.
 
@@ -177,7 +249,21 @@ sui.Theme { motion: sui.Motion {}.paced(1.5) }                      // everythin
 ```
 
 `sui.spring(seconds, bounce)` makes one, and `sui.springs(...)` one that comes and goes differently. With Reduce Motion
-on, everything jumps to its end; you write nothing for that. Changing the spring for one kind or one place works like
+on, everything jumps to its end; you write nothing for that.
+
+Vein's own springs, for parts of yours that should move like the rest:
+
+| | For |
+|---|---|
+| `sui.instant_spring()` | What is tied to the pointer: hover, a press taking hold |
+| `sui.snap_spring()` | Small controls answering a tap |
+| `sui.settle_spring()` | The usual change of state |
+| `sui.reflow_spring()` | Layout moving out of the way |
+| `sui.glide_spring()` | Large surfaces: sheets, drawers, screens |
+| `sui.morph_spring()` | One shape becoming another: a menu out of its button |
+| `sui.pop_spring()` | A release with a little life in it |
+
+Changing the spring for one kind or one place works like
 any other field.
 
 ### A component's own animation
@@ -267,10 +353,10 @@ own.
 | Component | Size and shape | Color | Motion | Your own drawing |
 |---|---|---|---|---|
 | `button`, `button_row` | `size.button*` (height, padding, text), `shape.control`, `shape.outline` | `tint`, `fill`, `on_tint`, `danger`, `key_light` | `press`, `touch` | `parts.button`, `.Own(n)` |
-| `icon_button` | `size.icon_button`, `size.icon_button_symbol`, `shape.bar` | `primary`, glass | `press` | `parts.icon_button` |
+| `icon_button` | `size.icon_button`, `size.icon_button_symbol`, `shape.bar` | `primary` | `press` | `parts.icon_button` |
 | `action_button`, `floating_button` | `size.fab`, `size.fab_symbol`, `shape.fab`, `shadows.float` | `fab`, `on_fab` | `touch`, `press` | — |
 | `pressable` | your `ui.Box`, `state.press_shrink` | your box, `pressed` | `touch` | your own body |
-| `toggle` | `size.switch_*`, `size.knob_swell_*`, `shape.control` | `switch_on`, `switch_off`, `knob` | `slide`, `travel`, `lift` | `parts.toggle_track`, `parts.toggle_knob` |
+| `toggle` | `size.switch_*`, `shape.control` | `switch_on`, `switch_off`, `knob` | `slide`, `travel` | `parts.toggle_track`, `parts.toggle_knob` |
 | `slider` | `pulse`, `size.slider_h` | `tint`, `tick`, `primary` | `follow`, `lift` | `parts.slider_track`, `parts.slider_fill`, `parts.slider_thumb` |
 | `stepper` | `size.stepper_*`, `shape.control` | `groove`, `fill_pressed` | `settle`, `touch` | `parts.groove` |
 | `picker_segmented` | `size.segmented_*`, `shape.control`, `shadows.plate` | `groove`, `plate` | `slide`, `snap` | `parts.groove`, `parts.segment` |
@@ -284,7 +370,7 @@ own.
 | `rating`, `skeleton` | `size.star`, `shape.skeleton` | `yellow`, `fill` | — | — |
 | `wheel_picker` | `size.wheel_*`, `shape.wheel`, `text.title2`, `pulse` (the scale of a lone wheel of amounts) | `primary`, `wheel`, `tint`, `tertiary`, `tick` | `reflow`, `spin` | — |
 | `date_picker`, `week_strip` | `size.day`, `size.day_text`, `size.touch`, `shape.control`, `pulse` (marks, today’s ring), `text.title3`, `text.footnote`, `text.caption` | `primary`, `secondary`, `tertiary`, `tint`, `on_tint`, `tick`, `run`, `fill_pressed` | `mark`, `turn` | — |
-| `toast` | `size.toast_h`, glass | `panel`, `tint` | `toast` | `parts.toast` |
+| `toast` | `size.toast_h` | `panel`, `tint` | `toast` | `parts.toast` |
 | `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber` |
 | `alert`, `confirmation_dialog`, `popover` | `size.alert_w`, `shape.panel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear` | `parts.panel` |
 | `menu` and its like | `size.menu_*`, `shape.menu`, `shadows.panel` | `panel`, `panel_fill`, `line` | `droplet`, `follow` | `parts.panel` |
@@ -292,6 +378,7 @@ own.
 | `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
 | `disclosure_group`, `navigation_link` | — | `primary`, `tertiary` | `reflow` | your own body |
 | `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
+| `card_grid` | `size.card_*`, `space.group`, `shape.card`, `shape.badge`, `shadows.float` | `card`, `tertiary` (marks), `tint` (the card in the hand, its place), `plate` | `lift`, `tick` | — |
 | charts | your size, `size.chart_reading`, `pulse` (the strokes of bars) | each series' `Ink`, `line`, `tick`, `secondary`, `tertiary` | `grow`, `reflow` | — |
 
 What stays fixed: the padding and gaps inside sheets, alerts, menus and bars, which were measured from iOS 27, and the

@@ -1,10 +1,22 @@
 namespace library.library_tests
 
 test "saving answers with the path, a refusal says why" {
-    let ok = native.Reply.read(1u64, native.Args.new().text("library").text("saved").flag(true).text("tmp:a.jpg").packed())
-    let .Some(.Saved(path)) = library.heard(mut ok) else { assert false; return }
+    let .Some(.Saved(path)) = library.heard(mut native.reply(library.Event.Saved("tmp:a.jpg"))) else { assert false; return }
     assert path == "tmp:a.jpg"
-    let no = native.Reply.read(1u64, native.Args.new().text("library").text("failed").flag(false).text("denied").text("No").packed())
+    let no = native.reply(library.Event.Failed(native.Error { code: "denied", words: "No" }))
     let .Some(.Failed(e)) = library.heard(mut no) else { assert false; return }
     assert e.code == "denied"
+}
+
+test "a page of the library arrives newest first, with how to show each item" {
+    let c = ui.Cmds<bool>.new()
+    let _ = library.page(mut c, "", 0, 60)
+    let _ = library.copy(mut c, "3-7")
+    assert c.calls[0].name == "library.page" && c.calls[1].name == "library.copy"
+    let films: Vec<library.Item> = [library.Item { id: "3-7", video: true, width: 720, height: 1280, taken: 1_798_000_000, seconds: 4.5 }]
+    let .Some(.Page { items, more, .. }) = library.heard(mut native.reply(library.Event.Page { album: "", from: 0, items: films, more: true })) else { assert false; return }
+    assert items.len() == 1u64 && items[0].video && items[0].seconds == 4.5 && more
+    assert library.picture(items[0].id) == "plugin:library:3-7"
+    let .Some(.Access(a)) = library.heard(mut native.reply(library.Event.Access(library.Access.Chosen))) else { assert false; return }
+    assert a is .Chosen
 }

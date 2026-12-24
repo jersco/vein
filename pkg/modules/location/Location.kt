@@ -6,6 +6,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -42,6 +43,22 @@ class LocationPlugin : Plugin(), LocationCalls {
         override fun onProviderDisabled(name: String) {}
         override fun onStatusChanged(name: String?, status: Int, more: Bundle?) {}
     }
+
+    override suspend fun addressOf(latitude: Double, longitude: Double): LocationEvent = aside {
+        val first = looked { it.getFromLocation(latitude, longitude, 1) }.firstOrNull() ?: throw Failure("missing", "The map knows no address there.")
+        LocationEvent.Named(address(first))
+    }
+    override suspend fun find(words: String): LocationEvent = aside {
+        LocationEvent.Found(looked { it.getFromLocationName(words, 5) }.map { LocationSpot(it.latitude, it.longitude, address(it)) })
+    }
+    // The newer calls that answer later are only on Android 13. These are already off the main thread.
+    @Suppress("DEPRECATION")
+    private fun looked(ask: (Geocoder) -> List<android.location.Address>?): List<android.location.Address> {
+        if (!Geocoder.isPresent()) throw Failure("unavailable", "This phone cannot look up addresses.")
+        return try { ask(Geocoder(context)).orEmpty() } catch (e: java.io.IOException) { throw Failure("unavailable", "Addresses cannot be looked up right now.") }
+    }
+    private fun address(a: android.location.Address) = LocationAddress(a.featureName ?: "", listOfNotNull(a.subThoroughfare, a.thoroughfare).joinToString(" "),
+        a.locality ?: "", a.adminArea ?: "", a.postalCode ?: "", a.countryName ?: "", a.countryCode ?: "")
 
     override suspend fun once(): LocationEvent {
         allowed()

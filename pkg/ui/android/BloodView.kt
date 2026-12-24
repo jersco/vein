@@ -48,22 +48,23 @@ import kotlin.math.roundToInt
 
 private const val Tick = 1; private const val Resize = 2
 private const val Scroll = 6; private const val Key = 7; private const val Commit = 16; private const val Action = 17
-private const val Select = 256; private const val Traits = 257; internal const val Answer = 258; internal const val PictureCame = 259; internal const val Later = 0x10000 /* ui.ios.LATER */; private const val Pan = 260; private const val GlassSeen = 261
+private const val Select = 256; private const val Traits = 257; internal const val Answer = 258; internal const val PictureCame = 259; internal const val Later = 0x10000 /* ui.ios.LATER */; private const val Pan = 260
 private const val Family = 262 // ui.ios.EV_FAMILY
 // Android's back gesture is the system's own, so the host pans with it itself.
 private const val PanBegin = 0; private const val PanMove = 1; private const val PanEnd = 2; private const val PanCancel = 3
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
 private const val RawTouch = 264; private const val Wheel = 265; private const val Notched = 1
 private const val DownPhase = 0; private const val MovePhase = 1; private const val UpPhase = 2; private const val CancelPhase = 3; private const val HoverPhase = 4
-private const val MouseBit = 8; private const val Taken = 16
+private const val MouseBit = 8; private const val Taken = 16; private const val OtherButton = 32
 // `Moved`: the finger did more than tap.
 private const val WantsFrame = 1; private const val WantsKeyboard = 2; private const val Snapshot = 4; private const val Moved = 8
 private const val Panning = 32; private const val FeelsTick = 64; private const val FeelsKnock = 128
+private const val HasBack = 1 shl 24; private const val BackKey = 63488
 private const val Enter = 13
 
 internal class At(val x: Float, val y: Float)
 /** What a screen reader hears about one place on screen. */
-internal class Node(val id: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int, val way: Int) {
+internal class Node(val id: Long, val within: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int, val way: Int) {
     fun has(p: At) = p.x >= x && p.x < x + w && p.y >= y && p.y < y + h
 }
 
@@ -171,7 +172,6 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         }
         if (kept != 2) native.start()
         letGo()
-        told.fill(0)
         sendTraits(0)
         redraw()
         return if (kept == 2) "state kept" else if (kept == 1) "data kept, view state reset" else "restarted from saved data"
@@ -203,7 +203,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
 
     /** Shows one of Android's views over Blood's drawing. That is above the window, so this needs one above it. */
     fun showOver(v: View, at: LayoutParams) {
-        val box = android.view.WindowManager.LayoutParams(at.width, at.height, android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL, if (v is TextView) android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0, PixelFormat.TRANSLUCENT)
+        val box = android.view.WindowManager.LayoutParams(at.width, at.height, android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL, if (v is TextView || v.importantForAccessibility == IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0, PixelFormat.TRANSLUCENT)
         box.gravity = at.gravity.coerceAtLeast(0)
         box.token = windowToken
         activity.windowManager.addView(v, box)
@@ -255,7 +255,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private val night get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private val calm get() = Settings.Global.getFloat(activity.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     private val readers = activity.getSystemService(AccessibilityManager::class.java)
-    private val exploring = AccessibilityManager.TouchExplorationStateChangeListener { if (shown) sendTraits(0) }
+    private val exploring = AccessibilityManager.TouchExplorationStateChangeListener { if (shown) sendTraits(0); reader.mark() }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); readers.addTouchExplorationStateChangeListener(exploring) }
     override fun onDetachedFromWindow() { readers.removeTouchExplorationStateChangeListener(exploring); super.onDetachedFromWindow() }
     private var sliding = false
@@ -284,7 +284,6 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
     fun sendTraits(more: Int) {
         val dark = night
-        Host.night(dark)
         tellFamilies()
         tellLocale()
         fun points(px: Int) = (px / scale).roundToInt()
@@ -345,18 +344,18 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         val wants = answer.toInt(); val wait = answer ushr 32
         later.removeCallbacks(due)
         if (wants and WantsFrame != 0) wake() else if (wait > 0) later.postDelayed(due, wait)
+        if ((wants xor asked) and HasBack != 0) { later.removeCallbacks(tellWay); later.post(tellWay) }
         asked = wants
         if (finger) {
             if (wants and FeelsKnock != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             else if (wants and FeelsTick != 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
         if (wants and Snapshot != 0) { later.removeCallbacks(keep); later.postDelayed(keep, 100) }
-        room = wants ushr 8
+        room = wants ushr 8 and 0xFFFF
         if (wants and WantsKeyboard != 0) type(kind, tapped = kind == RawTouch && mods and 7 == UpPhase && wants and Moved == 0) else if (mirrored != 0L) quiet()
         if (Host.presented()) {
             val color = Host.ground()
             if (color != ground) { ground = color; barsOver(color) }
-            sawGlass()
         }
         native.flush()
         return true
@@ -377,19 +376,6 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             window.decorView.systemUiVisibility = if (light) now or both else now and both.inv()
         }
     }
-    private val told = ByteArray(64)
-    private var asking = false
-    /** What is behind glass comes from the GPU a little after the frame. */
-    private fun sawGlass() { if (!asking) { asking = true; later.postDelayed(answer, 24) } }
-    private val answer = Runnable {
-        asking = false
-        val seen = Host.glass() ?: return@Runnable
-        for (slot in 1 until 64) {
-            val s = seen[slot].toInt() and 255
-            if (s != 0 && seen[slot] != told[slot] && send(GlassSeen, slot, ((s shr 2) + 1 shl 1) or (if (s and 3 == 2) 1 else 0), 0)) told[slot] = seen[slot]
-        }
-    }
-
     private var waiting = false
     private val frame = Choreographer.FrameCallback { time ->
         waiting = false
@@ -495,7 +481,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
                 if (mirrored == 0L && !isFocused && !native.views.typing()) requestFocus()
                 finger = true
                 mouse = e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
-                touched(DownPhase, number, place(e, 0), at)
+                // The right button asks for what holding shows.
+                val other = mouse && e.buttonState and MotionEvent.BUTTON_SECONDARY != 0
+                touched(if (other) DownPhase or OtherButton else DownPhase, number, place(e, 0), at)
             }
             MotionEvent.ACTION_POINTER_DOWN -> touched(DownPhase, number, place(e, e.actionIndex), at)
             // Every place since the last one, each with its time.
@@ -538,6 +526,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     /** What Android's back gesture means here (`View.way_out`): what closes something on top, or a page's way back. Null leaves the app. */
     fun way(): Node? = nodes.lastOrNull { it.role == 7 && it.way == 1 } ?: nodes.lastOrNull { it.role == 7 && it.way == 2 && it.flags and 8 == 0 }
     var wayChanged: () -> Unit = {}
+    /** Whether the way back is a step of the app's own now (`View.on_back`), before anything is closed or left. */
+    fun takesBack() = asked and HasBack != 0
     private var backing = false
     /** Tells Blood that the finger may be panning, and whether something wants that. */
     private fun pan(phase: Int, p: At): Boolean {
@@ -547,7 +537,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
     /** The page follows the finger from the edge, as with Blood's own gesture. False when there is no page to move. */
     fun backBegan(y: Float): Boolean {
-        if (finger || way()?.way != 2) return false
+        if (finger || takesBack() || way()?.way != 2) return false
         origin = At(1f, (y / scale).coerceIn(1f, full - 1))
         backing = pan(PanBegin, At(12f, origin.y))
         return backing
@@ -560,7 +550,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             // Nothing is left highlighted.
             mouse = false
             touched(HoverPhase, 0, At(-1f, -1f), System.nanoTime())
-        } else if (gone) way()?.let(::press)
+        } else if (gone) { if (takesBack()) send(Key, 0, BackKey, 0) else way()?.let(::press) }
     }
     fun press(n: Node) = act(n, 1)
     /** 1 presses, 2 puts the keyboard there, 4 and 5 take its value down and up. */
@@ -672,7 +662,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         fun words(at: Int, size: Int): String { if (size <= 0) return ""; val b = ByteArray(size); text.position(at); text.get(b); return String(b) }
         fun read(i: Int): Node {
             val p = i * 64
-            return Node(nodes.getLong(p), nodes.getFloat(p + 16), nodes.getFloat(p + 20), nodes.getFloat(p + 24), nodes.getFloat(p + 28), words(nodes.getInt(p + 32), nodes.getInt(p + 36)), words(nodes.getInt(p + 40), nodes.getInt(p + 44)), nodes.get(p + 56).toInt(), nodes.get(p + 57).toInt() and 255, nodes.getInt(p + 60))
+            return Node(nodes.getLong(p), nodes.getLong(p + 8), nodes.getFloat(p + 16), nodes.getFloat(p + 20), nodes.getFloat(p + 24), nodes.getFloat(p + 28), words(nodes.getInt(p + 32), nodes.getInt(p + 36)), words(nodes.getInt(p + 40), nodes.getInt(p + 44)), nodes.get(p + 56).toInt(), nodes.get(p + 57).toInt() and 255, nodes.getInt(p + 60))
         }
         val count = nodes.capacity() / 64
         // The focused field comes last and alone, without a size.

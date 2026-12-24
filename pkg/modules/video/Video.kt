@@ -13,10 +13,10 @@ import android.widget.MediaController
 import kotlin.math.max
 import kotlin.math.min
 
-class VideoModule : Module() { override fun view(kind: String) = if (kind == "player") VideoView(this) else null }
+class VideoPlugin : Plugin(), VideoViews { override fun player(): VideoPlayerView = VideoView(this) }
 
 @SuppressLint("ViewConstructor")
-class VideoView(module: Module) : NativeView(module), TextureView.SurfaceTextureListener, MediaController.MediaPlayerControl {
+class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTextureListener, MediaController.MediaPlayerControl {
     private val screen = TextureView(context)
     private val buttons = MediaController(context)
     private var player: MediaPlayer? = null
@@ -24,7 +24,7 @@ class VideoView(module: Module) : NativeView(module), TextureView.SurfaceTexture
     /** Whether it goes on while the app is away. */
     private var behind = false
     private var source = ""; private var loops = false; private var playing = false; private var mute = false; private var fills = false; private var shows = false
-    private val clock = object : Runnable { override fun run() { if (ready && isPlaying) say("time") { num(currentPosition / 1000.0) }; postDelayed(this, 500) } }
+    private val clock = object : Runnable { override fun run() { if (ready && isPlaying) say(VideoEvent.Time(currentPosition / 1000.0)); postDelayed(this, 500) } }
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -35,27 +35,27 @@ class VideoView(module: Module) : NativeView(module), TextureView.SurfaceTexture
         setOnClickListener { if (shows && ready) { if (buttons.isShowing) buttons.hide() else buttons.show(3000) } }
         post(clock)
     }
-    override fun update(r: Reads) {
-        val next = r.text(); val play = r.flag()
-        shows = r.flag(); loops = r.flag(); mute = r.flag(); fills = r.flag(); behind = r.flag()
+    override fun update(source: String, playing: Boolean, controls: Boolean, loops: Boolean, muted: Boolean, fill: Boolean, background: Boolean) {
+        val next = source; val play = playing
+        shows = controls; this.loops = loops; mute = muted; fills = fill; behind = background
         if (!shows) buttons.hide()
-        if (next != source) {
-            source = next
-            playing = false
+        if (next != this.source) {
+            this.source = next
+            this.playing = false
             player?.release()
             ready = false
             player = MediaPlayer().also { p ->
-                p.setOnPreparedListener { ready = true; fit(); volume(); say("ready") { num(max(0, p.duration) / 1000.0) }; if (playing) p.start() else p.seekTo(1) }
+                p.setOnPreparedListener { ready = true; fit(); volume(); say(VideoEvent.Ready(max(0, p.duration) / 1000.0)); if (this.playing) p.start() else p.seekTo(1) }
                 p.setOnVideoSizeChangedListener { _, _, _ -> fit() }
-                p.setOnErrorListener { _, _, _ -> ready = false; say("problem") { text("The video did not open.") }; true }
-                p.setOnCompletionListener { p.seekTo(0); if (loops) p.start() else { playing = false; say("ended") } }
+                p.setOnErrorListener { _, _, _ -> ready = false; say(VideoEvent.Failed("The video did not open.")); true }
+                p.setOnCompletionListener { p.seekTo(0); if (this.loops) p.start() else { this.playing = false; say(VideoEvent.Ended) } }
                 screen.surfaceTexture?.let { p.setSurface(Surface(it)) }
-                try { if (next.startsWith("http")) p.setDataSource(context, Uri.parse(next)) else p.setDataSource(module.files.at(next).path); p.prepareAsync() } catch (_: Exception) { say("problem") { text("There is no video $next.") } }
+                try { if (next.startsWith("http")) p.setDataSource(context, Uri.parse(next)) else p.setDataSource(module.files.at(next).path); p.prepareAsync() } catch (_: Exception) { say(VideoEvent.Failed("There is no video $next.")) }
             }
         }
         fit(); volume()
         // Only a change of the app's mind: the person may have used the buttons since.
-        if (play != playing) { playing = play; if (ready) if (play) player?.start() else player?.pause() }
+        if (play != this.playing) { this.playing = play; if (ready) if (play) player?.start() else player?.pause() }
     }
     private fun volume() { val v = if (mute) 0f else 1f; player?.setVolume(v, v) }
     private fun fit() {

@@ -51,65 +51,6 @@ pub fn gauge<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, shown:
     }
 }
 
-/// One part of a `ring_chart`.
-pub struct Part { pub words: str, pub value: f32, pub ink: Ink }
-
-/// Parts of a whole as a dial `size` points across, each part a run of ticks in its ink, with `middle` inside it as a
-/// reading: "73 GB" is the number 73 and its unit.
-pub fn ring_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, parts: [Part], middle: str, size: f32) {
-    let sum: f32 = 0.0
-    for p in parts { sum += ui.nonneg_f32(p.value) }
-    let values: Vec<f32> = [p.value for p in parts]
-    let whole = shares_of(values)
-    let line = e.theme.pulse
-    let off = e.of(e.theme.colors.tick)
-    v.row(key, ui.Box { gap: 20.0, align: .Center, pad: ui.Insets.all(e.theme.space.inset) }) { mut v =>
-        v.stack("ring", ui.Box.fixed(size, size)) { mut v =>
-            let shares = [if sum > 0.0 { ui.nonneg_f32(p.value) / sum } else { 0.0 } for p in parts]
-            let shown: Vec<f32> = [glide(mut v, "v.${i}", 0.0, shares[i], e.theme.motion.grow) for i in 0..shares.len()]
-            let long = size * 0.11
-            v.canvas_static("canvas", ui.Size { w: size, h: size }) { mut g =>
-                let mid = ui.canvas.Pt.new(size * 0.5, size * 0.5)
-                let inner = size * 0.5 - long
-                let count = std.num.max<f32>(std.f32.floor(ui.motion.TAU * (inner + long * 0.5) / (line.pitch * 0.85)), 8.0)
-                let step = ui.motion.TAU / count
-                let start: f32 = -0.25 * ui.motion.TAU
-                let done: f32 = 0.0
-                let drawn: u64 = 0
-                for i in 0..parts.len() {
-                    done += shown[i]
-                    let to = std.f32.round(ui.clamp01(done) * count).to_u64()
-                    // One tick is left out between a part and the next.
-                    let gap: u64 = if to > drawn + 2 { 1 } else { 0 }
-                    if to > drawn { line.ticks(mut g, mid, inner, long, start, step, drawn, to - gap, e.fill_ink(parts[i].ink)) }
-                    drawn = std.num.max<u64>(drawn, to)
-                }
-                line.ticks(mut g, mid, inner, long, start, step, drawn, count.to_u64(), off)
-            }
-            v.decorative()
-            let (number, unit) = in_two(middle)
-            // As large as the dial asks, whatever the text size is, and smaller for a long one.
-            let points = size * 0.18
-            let wide = v.measure_text(middle, e.type_at(points, ui.FACE_MEDIUM, .Center))
-            let room = size - long * 2.0 - size * 0.08
-            if wide > room { points = points * room / wide }
-            v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                reading(mut v, e, "words", number, ReadingSpec { unit, size: points / e.pt(1.0) })
-            }
-        }
-        v.col("names", ui.Box { gap: 6.0 }) { mut v =>
-            for i in 0..parts.len() {
-                v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    shape(mut v, "dot", .Fixed(line.width + 1.0), .Fixed(12.0), e.fill_ink(parts[i].ink), .Rounded, 1.0)
-                    span(mut v, e, "name", parts[i].words, .Subheadline, .Primary)
-                    spacer(mut v)
-                    span(mut v, e, "part", if sum > 0.0 { e.percent(whole[i].to_f64() / 100.0) } else { "–" }, .Subheadline, .Secondary)
-                }
-            }
-        }
-    }
-}
-
 /// "73 GB" as "73" and "GB". Words with no unit after a last space stay whole.
 priv fn in_two(words: str) -> (str, str) {
     let text: [u8] = words

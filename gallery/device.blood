@@ -2,9 +2,9 @@
 namespace gallery
 
 pub enum Act {
-    AskHealth, AddSteps, Locate, Follow(bool), Notify, Protect, Keep, Fetch, Socket, Query, WriteFile, PickPhoto, Share, Copy, Paste
-    Speak, Listen, Browse, Products, Tilt, Feel, Review, Workout, EndWorkout, Push, Later, Fence, Icon
-    Media(MediaAct), Account(AccountAct), Trust(TrustAct), People(PeopleAct)
+    AskHealth, AddSteps, Locate, FindPlace, Follow(bool), Notify, Protect, Keep, Fetch, Socket, Query, WriteFile, PickPhoto, Share, Copy, Paste
+    Speak, Listen, Browse, Products, Tilt, Feel, Review, AskMail, Workout, EndWorkout, Push, Later, Fence, Icon
+    Media(MediaAct), Account(AccountAct), Trust(TrustAct), People(PeopleAct), Shelf(ShelfAct), Radio(RadioAct), Tags(TagAct)
 }
 
 /// Everything a module can answer, as one message each.
@@ -12,7 +12,7 @@ pub enum Heard {
     Phone(phone.Event), Health(health.Event), Location(location.Event), Notify(notify.Event), Biometrics(biometrics.Event), Secure(secure.Event)
     Http(http.Event), Sqlite(sqlite.Event), Files(files.Event), Photos(photos.Event), Share(share.Event), Clipboard(clipboard.Event)
     Sound(sound.Event), Speech(speech.Event), Web(web.Event), People(people.Event), Store(store.Event), Home(home.Event), Motion(motion.Event)
-    Push(push.Event), Background(background.Event), Geofence(geofence.Event), Shortcuts(shortcuts.Event), Receive(receive.Event)
+    Push(push.Event), Background(background.Event), Geofence(geofence.Event), Shortcuts(shortcuts.Event), Receive(receive.Event), Ble(ble.Event), Nfc(nfc.Event)
     Media(MediaHeard), Account(AccountHeard), Trust(TrustHeard)
 }
 
@@ -21,8 +21,11 @@ pub struct Device {
     steps: str = "", week: Vec<health.Value> = [], health: str = ""
     place: str = "", following: Option<u64> = .None
     note: str = "", face: str = "", secret: str = "", fetched: str = "", socket: str = "", rows: str = "", file: str = "", photo: str = "", shared: str = "", pasted: str = ""
-    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = "", fence: str = "", icon: str = "", got: str = ""
+    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = "", fence: str = "", icon: str = "", got: str = "", found: str = "", mail: str = ""
     more: MediaRows = MediaRows {}
+    shelf: Shelf = Shelf {}
+    radio: Radio = Radio {}
+    tags: Tags = Tags {}
     account: AccountRows = AccountRows {}
     trust: TrustRows = TrustRows {}
     people: PeopleRows = PeopleRows {}
@@ -55,6 +58,8 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if home.heard(mut r) is .Some(e) { return .Some(.Heard(.Home(e))) }
     if camera.heard(mut r) is .Some(e) { return .Some(.Lens(.Heard(e))) }
     if motion.heard(mut r) is .Some(e) { return .Some(.Heard(.Motion(e))) }
+    if ble.heard(mut r) is .Some(e) { return .Some(.Heard(.Ble(e))) }
+    if nfc.heard(mut r) is .Some(e) { return .Some(.Heard(.Nfc(e))) }
     if media_heard(mut r) is .Some(e) { return .Some(.Heard(.Media(e))) }
     if account_heard(mut r) is .Some(e) { return .Some(.Heard(.Account(e))) }
     if trust_heard(mut r) is .Some(e) { return .Some(.Heard(.Trust(e))) }
@@ -67,6 +72,7 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .AskHealth => { let _ = health.ask(mut c, [.Steps, .HeartRate], [.Steps], false) }
         .AddSteps => { let _ = health.save(mut c, .Steps, 500.0) }
         .Locate => { let _ = location.once(mut c) }
+        .FindPlace => { let _ = location.find(mut c, "Tower of London") }
         .Follow(on) => {
             if d.following is .Some(id) { native.stop(mut c, id) }
             d.following = if on { .Some(location.watch(mut c, 5.0)) } else { .None }
@@ -108,7 +114,11 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .EndWorkout => { d.workout = ""; home.end_activity(mut c, "workout", 0.0) }
         .Feel => haptics.outcome(mut c, .Success)
         .Review => phone.ask_review(mut c)
+        .AskMail => { let _ = phone.can_open(mut c, "mailto:someone@example.com") }
         .Media(a) => d.more.act(a, d.photo, mut c)
+        .Shelf(a) => d.shelf.act(a, mut c)
+        .Radio(a) => d.radio.act(a, mut c)
+        .Tags(a) => d.tags.act(a, mut c)
         .Account(a) => d.account.act(a, mut c)
         .Trust(a) => d.trust.act(a, mut c)
         .People(a) => d.people.act(a, d.photo, mut c)
@@ -141,12 +151,14 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Battery { level, charging, .. } => d.power = if level < 0.0 { "Unknown" } else { "${whole(level * 100.0)}%${if charging { ", charging" } else { "" }}" }
             .Network { kind, .. } => d.network = kind.clone()
             .Opened(link) => d.web = link.clone()
+            .CanOpen { can, .. } => d.mail = if can { "Yes" } else { "No" }
             .Failed(e) => d.web = sorry(e)
             _ => d.more.told(e)
         }
         .Health(e) => match e {
-            .Asked => { let _ = health.today(mut c, .Steps); let _ = health.daily(mut c, .Steps, 7); let _ = health.watch(mut c, .Steps) }
-            .Today { value, .. } => { d.steps = whole(value); d.health = "" }
+            .Asked => { d.health = ""; let _ = health.today(mut c, .Steps); let _ = health.daily(mut c, .Steps, 7); let _ = health.watch(mut c, .Steps) }
+            // Saving reads again, and what was said of the saving stays.
+            .Today { value, .. } => d.steps = whole(value)
             .Daily { days, .. } => {
                 d.week = days.clone()
                 home.publish(mut c, "steps", std.text.join([whole(x.value) for x in days], ","))
@@ -158,6 +170,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
         }
         .Location(e) => match e {
             .At(p) => d.place = "${degrees(p.latitude)}, ${degrees(p.longitude)}"
+            .Found(spots) => d.found = if spots.len() == 0 { "Not found" } else { "${degrees(spots[0].latitude)}, ${degrees(spots[0].longitude)}" }
             .Failed(e) => { d.place = sorry(e); d.following = .None }
             _ => ()
         }
@@ -227,11 +240,11 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Failed(e) => d.file = sorry(e)
             _ => ()
         }
-        .Photos(e) => match e { .Picked(all) => if all.len() > 0 { d.photo = all[0].path.clone() }, .Failed(e) => d.photo = sorry(e) }
+        .Photos(e) => if !d.more.filmed(e) { match e { .Picked(all) => if all.len() > 0 { d.photo = all[0].path.clone() }, .Failed(e) => d.photo = sorry(e) } }
         .Share(e) => match e { .Done { sent, .. } => d.shared = if sent { "Shared" } else { "Not shared" }, .Failed(e) => d.shared = sorry(e) }
         .Clipboard(e) => match e { .Text(x) => d.pasted = x.clone(), .Picture(path) => d.people.picture = path.clone(), .Failed(e) => d.pasted = sorry(e) }
         .Sound(e) => match e { .Finished => d.spoken = "Done", .Voices(all) => d.more.listed(all), .Failed(e) => d.spoken = sorry(e), _ => () }
-        .Web(e) => d.web = match e { .Closed => "Closed", .Back(x) => x.clone(), .Failed(e) => sorry(e) }
+        .Web(e) => match e { .Closed => d.web = "Closed", .Back(x) => d.web = x.clone(), .Failed(e) => d.web = sorry(e), _ => () }
         .People(e) => d.people.hear(e)
         .Store(e) => match e { .Products(all) => d.store = "${all.len()} products", .Failed(e) => d.store = sorry(e), _ => () }
         .Home(e) => match e {
@@ -248,11 +261,16 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Failed(e) => { d.ears = .None; d.said = sorry(e) }
         }
         .Motion(e) => match e { .Tilt { x, y, .. } => d.tilt = "${degrees(x)}, ${degrees(y)}", .Failed(e) => d.tilt = sorry(e), _ => d.more.felt(e) }
-        .Media(e) => d.more.hear(e)
+        .Media(e) => {
+            if e is .Library(x) { d.shelf.hear(x, mut c) }
+            d.more.hear(e)
+        }
         .Shortcuts(e) => match e { .Chosen(id) => d.icon = "Picked ${id}", .Failed(e) => d.icon = sorry(e), .Here(_) => () }
         .Receive(e) => match e { .Got(x) => d.got = if x.link != "" { x.link.clone() } else if x.text != "" { x.text.clone() } else { "${x.files.len()} file(s)" }, .Failed(e) => d.got = sorry(e) }
         .Account(e) => d.account.hear(e)
         .Trust(e) => d.trust.hear(e)
+        .Ble(e) => d.radio.hear(e)
+        .Nfc(e) => d.tags.hear(e)
     }
 }
 
@@ -305,6 +323,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         }
         sui.section(mut v, e, "place", "Location", "") { mut v =>
             ask(mut v, e, "Where am I?", d.place, .Locate)
+            ask(mut v, e, "Find the Tower of London", d.found, .FindPlace)
             ask(mut v, e, "Tell me at a place", d.fence, .Fence)
             sui.toggle(mut v, e, "follow", "Follow me", d.following is .Some(_)) { on => .Act(.Follow(on)) }
         }
@@ -338,6 +357,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             ask(mut v, e, "Tilt", d.tilt, .Tilt)
             ask(mut v, e, "Feel a tap", "", .Feel)
             ask(mut v, e, "Ask for a review", "", .Review)
+            ask(mut v, e, "Is there an app for mail?", d.mail, .AskMail)
         }
         s.media_rows(mut v, e)
         s.account_rows(mut v, e)

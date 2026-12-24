@@ -2,7 +2,7 @@ import ImageIO
 import UIKit
 
 /// A picture that moves: the camera, say. Blood draws it like any other picture, so it can be clipped, zoomed, faded and
-/// lie under glass. Subclass it, and return it from your module's `live()`. It lasts as long as something on screen shows it.
+/// lie under a panel. Subclass it, and return it from your module's `live()`. It lasts as long as something on screen shows it.
 @MainActor class LivePicture: NSObject {
     fileprivate var slot: UInt32 = 0, host: UInt64 = 0, name = "", open = true
 
@@ -63,8 +63,9 @@ import UIKit
         let scale = UIScreen.main.scale
         running[slot] = Task {
             let pixels = await Task.detached(priority: .userInitiated) { () -> Pixels? in
-                guard let data = await bytes(source) else { return nil }
-                return Pixels(data, covering: CGSize(width: w * scale, height: h * scale))
+                let size = CGSize(width: w * scale, height: h * scale)
+                guard let data = await bytes(source, covering: size) else { return nil }
+                return Pixels(data, covering: size)
             }.value
             if Task.isCancelled { return }
             let ok = pixels?.bytes.withUnsafeBufferPointer { blood_native_picture(host, slot, UInt32(pixels!.width), UInt32(pixels!.height), $0.baseAddress) } ?? false
@@ -77,7 +78,11 @@ import UIKit
         }
     }
 
-    private nonisolated static func bytes(_ source: String) async -> Data? {
+    private nonisolated static func bytes(_ source: String, covering size: CGSize) async -> Data? {
+        if source.hasPrefix("plugin:") {
+            let parts = source.dropFirst(7).split(separator: ":", maxSplits: 1).map(String.init)
+            return parts.count == 2 ? await BloodNative.shared.module(parts[0])?.picture(parts[1], covering: size) : nil
+        }
         if source.hasPrefix("https:") || source.hasPrefix("http:") {
             guard let url = URL(string: source), let (data, answer) = try? await web.data(from: url) else { return nil }
             return (answer as? HTTPURLResponse)?.statusCode == 200 ? data : nil

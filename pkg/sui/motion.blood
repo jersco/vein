@@ -36,11 +36,8 @@ priv fn rubber_by(x: f32, low: f32, high: f32, give: f32) -> f32 {
 priv struct Plate {
     /// The number what stands for it follows, when `draw` need not place it.
     slide: Option<ui.Slide> = .None
-    /// Where it is, in places. `rush` is how many points longer its speed makes it.
+    /// Where it is, in places.
     at: f32
-    rush: f32
-    /// How far it has lifted off as a lens, from 0 to 1.
-    lift: f32
     /// The place to show as chosen, which is the one under the finger during a drag.
     lit: u64
     /// A finger is on it, or on one of the places.
@@ -76,45 +73,28 @@ priv fn plate<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, chosen: u64, pressed
             if ev.kind is .End { picked = .Some(to.to_u64()) }
         }
     } else if !held && !live { v.slide_to(at, chosen.to_f32(), e.theme.motion.slide) }
-    let off = std.f32.abs(x - chosen.to_f32())
-    let lift = v.spring("lift", if e.theme.glass.on && (held || pressed || off > 0.05) { 1.0 } else { 0.0 }, e.theme.motion.slide)
-    // Moving, it is longer and flatter.
-    let rush: f32 = if live { 0.0 } else { v.spring("rush", std.num.min<f32>(std.f32.abs(speed) * 6.0, 13.0), e.theme.motion.snap) }
-    Plate { slide: if live { .Some(at) } else { .None }, at: x, rush: ui.nonneg_f32(rush), lift, lit: if held { place(x, last).to_u64() } else { chosen }, down: held || pressed, picked }
+    Plate { slide: if live { .Some(at) } else { .None }, at: x, lit: if held { place(x, last).to_u64() } else { chosen }, down: held || pressed, picked }
 }
 
-/// Where the plate is in a container as big as all the places together. What its speed adds to its width it loses in height.
-priv fn lens_at(p: Plate, w: f32, h: f32, grow: f32, swell: ui.Size) -> ui.Rect {
-    let wide = w + p.rush * p.lift + 2.0 * grow + swell.w * p.lift
-    let high = h + swell.h * p.lift - p.rush * 0.5 * p.lift
-    ui.Rect { x: p.at * w + (w - wide) * 0.5, y: (h - high) * 0.5, w: wide, h: high }
+/// Where the plate is in a container as big as all the places together, `grow` points wider than a place at either side.
+priv fn plate_at(p: Plate, w: f32, h: f32, grow: f32) -> ui.Rect {
+    ui.Rect { x: p.at * w - grow, y: 0.0, w: w + 2.0 * grow, h }
 }
 
-/// Draws the plate in a container as big as all the places together, `w` by `h` for one. Call it before the labels
-/// with `over: false`, and after them with `over: true`: it lies under them at rest and bends them as a lens. It is
-/// `grow` points wider than a place at either side, and `swell` larger than that as a lens.
-priv fn draw_plate<Msg>(mut v: ui.View<Msg>, e: Env, p: Plate, w: f32, h: f32, grow: f32, swell: ui.Size, r: f32, rest: ui.Style, over: bool, painter: u32, part: PartKind) {
-    // A part of your own has no lens: it stays where the plate is, and gets `lift` to do as it likes with.
-    if painter != 0u32 {
-        if over { return }
-        let at = lens_at(p, w, h, grow, ui.Size { w: 0.0, h: 0.0 })
-        v.row("under", ui.Box { h: .Fixed(at.h) }) { mut v =>
-            v.shift(at.x, at.y)
-            let base = ui.Style { corners: e.corners(r), radius: r, transition: .Snap, ..rest }
-            piece(mut v, e, "plate", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h) }, painter, part, base, Doing { on: 1.0, lift: ui.clamp01(p.lift), index: p.lit, press: if p.down { 1.0 } else { 0.0 } })
-        }
-        v.decorative()
-        return
-    }
-    if if over { !(p.lift > 0.01) } else { p.lift > 0.99 } { return }
+/// Draws the plate in a container as big as all the places together, `w` by `h` for one. Call it before the labels.
+priv fn draw_plate<Msg>(mut v: ui.View<Msg>, e: Env, p: Plate, w: f32, h: f32, grow: f32, r: f32, rest: ui.Style, painter: u32, part: PartKind) {
     // One that follows is declared at the first place.
-    let q = if p.slide is .Some(_) { Plate { at: 0.0, ..p } } else { p }
-    let at = if over { lens_at(q, w, h, grow, swell) } else { lens_at(q, w, h, grow, ui.Size { w: 0.0, h: 0.0 }) }
-    v.row(if over { "above" } else { "under" }, ui.Box { h: .Fixed(at.h) }) { mut v =>
+    let at = plate_at(if painter == 0u32 && p.slide is .Some(_) { Plate { at: 0.0, ..p } } else { p }, w, h, grow)
+    v.row("under", ui.Box { h: .Fixed(at.h) }) { mut v =>
         v.shift(at.x, at.y)
-        if p.slide is .Some(s) { v.follow(s, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: w }]) }
-        let st = v.style(if over { ui.Style { opacity: ui.clamp01(p.lift * 2.0), transition: .Snap, bg: .Some(ui.Color.clear()), ..e.pane(.Lens, r, 0.0) } } else { ui.Style { corners: e.corners(r), radius: r, opacity: ui.clamp01(1.0 - p.lift), transition: .Snap, ..rest } })
-        v.rect("plate", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: st })
+        if painter != 0u32 {
+            let base = ui.Style { corners: e.corners(r), radius: r, transition: .Snap, ..rest }
+            piece(mut v, e, "plate", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h) }, painter, part, base, Doing { on: 1.0, index: p.lit, press: if p.down { 1.0 } else { 0.0 } })
+        } else {
+            if p.slide is .Some(s) { v.follow(s, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: w }]) }
+            let st = v.style(ui.Style { corners: e.corners(r), radius: r, transition: .Snap, ..rest })
+            v.rect("plate", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: st })
+        }
     }
     v.decorative()
 }

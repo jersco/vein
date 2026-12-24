@@ -5,7 +5,8 @@ namespace vein
 const EVENTS: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
 
 /// One browser connection: what it asked so far, and what it still has to get.
-struct Visit { asked: std.bytes.Bytes, answer: std.bytes.Bytes, sent: u64 = 0, stream: bool = false }
+/// `waits` is the number of a `vein do` request whose answer has not come from the page yet.
+struct Visit { asked: std.bytes.Bytes, answer: std.bytes.Bytes, sent: u64 = 0, stream: bool = false, waits: u64 = 0 }
 
 struct Page {
     p: Project
@@ -29,6 +30,11 @@ struct Page {
     wrong: str = ""
     /// The last save: its files, when it was, and how long the build took.
     saved: Option<(str, u64, u64)> = .None
+    /// What `vein do` must know to be heard, "" when it is not: with `--lan`, and `vein serve`.
+    token: str = ""
+    /// The number of the last request of `vein do`, and the page it goes to: the one opened last.
+    asked: u64 = 0
+    newest: i32 = -1
 }
 
 /// Starts to listen on the first free port from 8400. Returns the socket and the port.
@@ -146,6 +152,7 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
     if first.len() < 2 || !has(s.names, host) { v.refuse("403 Forbidden"); return }
     let query = try { first[1].split_once("?")?.after } catch { NotFound {} => "" }
     let path = plain(before(first[1], "?"))
+    if first[0] == "POST" && !s.done && (path == "/blood/do" || path == "/blood/done") { s.relay(mut v, lines, path, query, body); return }
     if first[0] == "POST" {
         if s.done || path != "/blood/said" { v.refuse("403 Forbidden"); return }
         v.answer.push_str("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
@@ -189,11 +196,58 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
     let file: Option<str> = .None
     if !s.done && path.starts_with("/code/") { for f in s.files { if f.0 == path[6..] { file = .Some(f.1.clone()) } } }
     else if !s.done && path.starts_with("/assets/") { file = inside(s.p.path(s.a.path("assets")), path[8..]) }
-    else { file = inside(s.home, if path == "/" { "index.html" } else { path[1..].clone() }) }
+    else {
+        // A built app under "web_base" is asked for there.
+        let from = if s.done { s.a.web_base() } else { "/" }
+        let at = if path.starts_with(from) { path[from.len() - 1..].clone() } else { path.clone() }
+        file = inside(s.home, if at == "/" { "index.html" } else { at[1..].clone() })
+        // An address of the app's own (`sui.addresses`) has no file: the page answers it.
+        let last = std.text.split(at, "/")
+        if file is .None && !last[last.len() - 1].contains(".") && (!s.done || exists("${s.home}/404.html")) { file = inside(s.home, "index.html") }
+    }
     match file {
         .Some(f) => v.give(read(f)?, mime(f), ""),
         .None => v.refuse("404 Not Found"),
     }
+}
+
+/// A request of `vein do` on its way to the page, and the page's answer on its way back. Only who has the token of this
+/// run may ask. A page of another site cannot send either of these: the headers make a browser ask first, and it is told no.
+fn Page.relay(mut s: Page, mut v: Visit, lines: Vec<str>, path: str, query: str, body: [u8]) {
+    let token = ""
+    let ours = false
+    for l in lines {
+        let low = std.text.ascii_lower_str(l)
+        if low.starts_with("x-vein-token:") { token = l[13..].trim() }
+        if low.starts_with("x-vein:") { ours = true }
+    }
+    if path == "/blood/done" {
+        if !ours { v.refuse("403 Forbidden"); return }
+        v.answer.push_str("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        let number = asked_for(query, "id")
+        for fd in s.visits.keys() {
+            let .Some(w) = s.visits.remove(fd) else { continue }
+            if number != 0 && w.waits == number { w.waits = 0; w.give(body, "text/plain; charset=utf-8", "") }
+            s.visits.insert(fd, w)
+        }
+        return
+    }
+    if s.token == "" || token != s.token { v.refuse("403 Forbidden"); return }
+    s.asked += 1
+    let number = s.asked
+    // The page opened last, if it is still there.
+    if !s.visits.contains(s.newest) {
+        for fd in s.visits.keys() {
+            let .Some(w) = s.visits.remove(fd) else { continue }
+            if w.stream { s.newest = fd }
+            s.visits.insert(fd, w)
+        }
+    }
+    if !s.visits.contains(s.newest) { v.give(std.bytes.of_str(drive.wire.no("No page is open. Open ${s.names[0]} in a browser.")), "text/plain; charset=utf-8", ""); return }
+    let .Some(page) = s.visits.remove(s.newest) else { return }
+    page.tell("do", .List([.Number("$number"), text(std.text.from_utf8_lossy(body))]))
+    s.visits.insert(s.newest, page)
+    v.waits = number
 }
 
 /// Sends what a connection still has to get. Closes it when that was all.
@@ -236,7 +290,9 @@ fn Page.hear(mut s: Page, mut w: Watch, listener: i32) needs { Mac, Wires } {
             let n: i64 = try { std.sys.Net.recv_upto(c, mut v.asked, 65536)?.to_i64() } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { -1 } else { 0 } }
             let _ = std.os.into_raw(move c)
             // Gone, or sending more than any page of ours does.
-            if n == 0 || v.asked.len() > 1_048_576 { w.drop(fd); shut(fd); continue }
+            // A picture for `vein do` is the one thing that is larger.
+            let most: u64 = if v.asked.len() > 16 && std.bytes.eq(v.asked.view_of()[0..16], std.bytes.of_str("POST /blood/done")) { 33_554_432 } else { 1_048_576 }
+            if n == 0 || v.asked.len() > most { w.drop(fd); shut(fd); continue }
             if !v.stream && v.answer.len() == 0 {
                 let words = std.text.from_utf8_lossy(v.asked)
                 if (try words.find("\r\n\r\n")).ok() is .Some(end) {
@@ -246,12 +302,15 @@ fn Page.hear(mut s: Page, mut w: Watch, listener: i32) needs { Mac, Wires } {
                     if v.asked.len() >= end + 4 + long {
                         let body = v.asked.view_of()[end + 4..].to_vec()
                         try { s.answer(mut v, head, body)? } catch { Stop { words } => { say(red(words)); v.answer.clear(); v.refuse("500 Internal Server Error") } }
+                        if v.stream { s.newest = fd }
                     }
                 }
             }
             s.visits.insert(fd, v)
         }
         s.push(mut w, fd)
+        // What this one said may be for another: a request for a page, or a page's answer.
+        for other in s.visits.keys() { if other != fd { s.push(mut w, other) } }
     }
 }
 
@@ -269,12 +328,14 @@ pub fn Project.dev_web(p: Project, a: App, lan: bool, quiet: bool) needs { Mac, 
     w.add(d.0, DOOR)
     if std.sys.Stdio.is_tty(0) { w.add(0, KEYS) }
     let address = s.greet(d.1, lan)?
+    // `vein do` reaches the page through this server, from this computer only.
+    if !lan { s.token = secret(16)?; p.drive_open(a, "web", d.1, s.token)? } else { p.drive_close(a, "web") }
     if !quiet { let _ = run(["open", address.clone()]) }
     let beat = std.sys.Clock.now()
     loop {
         let files = w.wait(1000)
         let key = w.key()
-        if key == 'q' || key == 3 || key == 4 { return }
+        if key == 'q' || key == 3 || key == 4 { p.drive_close(a, "web"); return }
         if key == 'o' { let _ = run(["open", address.clone()]) }
         if key == 'r' { s.make()?; s.tell(mut w, "page", .Null) }
         s.hear(mut w, d.0)
