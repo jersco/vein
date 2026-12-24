@@ -2,6 +2,51 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.2.3
+
+**Building blocks**
+
+- Text can stop after a number of lines, the last argument of `sui.text` and `v.text_box`: it ends in "…" at a word, and
+  `v.cut_off(key)` says whether to show "More".
+- `sui.state_tile` and `sui.viewer`: a tile for one thing with a state (ready, on its way, failed), and anything full screen,
+  with a pinch and a pull to leave.
+- `sui.entry_box` and `sui.hold_button`: the composer's box and its key, for a box of your own.
+- On Android 13 and later, Back closes an open "@" list before the keyboard, and the list follows its field when the screen
+  turns.
+- `sui.drop_area` lights up while something is held over it: before, it only did when something else drew the screen.
+  Dragging was tried with real files in Chromium.
+- A finger that comes down on a text field and scrolls no longer brings up the keyboard. A tap still does.
+- `sui.unfold`, what `disclosure_group` and `accordion` are made of, and `v.spoken_action`: what a gesture does, offered to a
+  screen reader by name.
+
+**The device**
+
+- `model` works on Android too, on the few phones that have Gemini Nano, through Google's ML Kit. Google's terms bind you: not
+  for an app that people under 18 are likely to use, nor for medical advice, and ML Kit sends Google metrics about its use.
+  [Read this first](docs/device.md). It has never answered on a real phone yet. An app without `model` carries none of it.
+
+**The painter**
+
+- What Blood 0.0.22 fixed in its own `ui` is in ours, and `scripts/update-blood.sh ui VERSION` brings the next release's.
+
+**The tool**
+
+- `vein dev web sim mac` runs several places at once: a save is compiled once for each kind of machine and goes to all of
+  them. While it runs, `i`, `a`, `w`, `m` and `p` open more places, and `?` lists the keys.
+- New commands: `vein devices`, `vein open FILE|ADDRESS`, `vein run WHERE` and `vein config`, the first and last with `--json`.
+  A mistyped word gets the nearest right one, and a command ends with 0, 1, 2 or 3 by what went wrong.
+- `vein test` is much faster for a package with many tests: it compiles them in one run, as large as the computer's free
+  memory allows, and no longer checks the code twice.
+- From a checkout, `./vein` compiles itself again only when its code is different, not when git gave the files a new time.
+- `vein test --part 2/6` runs one share of the tests, for several machines at once. `--on web` plays only the tests that
+  start from the launched app, and no longer runs all others first.
+- `vein do` and `vein mcp` have the rest of a hand (`hold`, `swipe`, `drag`, `pinch`, `scroll`, `key`, `back`) and say what an
+  app did: `why`, `state` and `requests`, with passwords and tokens hidden inside the app. They work on Android too.
+- `vein mcp --install` shows what it changes in a file, and changes nothing else in it. `--dry-run` only shows it.
+- A control that is switched off is still what it is to a screen reader, and says that it is unavailable.
+- `vein measure APP android|web|phone|sim` says how long a cold start takes, step by step.
+- The first Android build is shorter: Blood and Kotlin compile at the same time.
+
 ## 0.2.2
 
 **To change**, only if you wrote a plugin before 0.2.0: calls are declared in the plugin's `enum Call`, and that is the one way

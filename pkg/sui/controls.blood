@@ -241,7 +241,13 @@ priv fn step_half<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol
         let bg = v.style(ui.Style { bg: .Some(e.under_mouse(full.with_alpha(full.a * p), hovered)), transition: .Snap, pad: ui.Insets.zero() })
         v.rect("down", ui.Box { h: .Fill, style: bg })
         v.decorative()
-        if go { v.answer(move msg) } else if on { v.button_box("action", words, .Fill, .Fill, v.style(unseen()), move msg) } else { let _ = move msg }
+        if go { v.answer(move msg) }
+        else if on { v.button_box("action", words, .Fill, .Fill, v.style(unseen()), move msg) }
+        else {
+            let _ = move msg
+            v.text_box("action", words, .Fill, .Fill, v.style(ui.Style { font: silent() }))
+            v.describe_disabled()
+        }
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.zoom(1.0 - 0.14 * p)
@@ -298,11 +304,11 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
                         })
                         if e.is_disabled() {
                             v.text_box("choice", choices[i], .Fill, .Fill, item)
-                            v.describe(ui.DISABLED | (if i == chosen { ui.SELECTED } else { 0u8 }), "")
+                            v.describe_disabled()
                         } else {
                             v.button_box("choice", choices[i], .Fill, .Fill, item, send(i))
-                            v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                         }
+                        v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                     }
                 }
             }
@@ -363,7 +369,8 @@ fn swatch_dot<Msg>(mut v: ui.View<Msg>, e: Env, rgb: u32, name: str, on: bool, m
     if e.is_disabled() {
         let _ = move msg
         v.text_box("action", name, .Fill, .Fill, st)
-        v.describe(ui.DISABLED | (if on { ui.SELECTED } else { 0u8 }), "")
+        v.describe_disabled()
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     } else {
         v.button_box("action", name, .Fill, .Fill, st, move msg)
         v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
@@ -445,7 +452,7 @@ fn field_leaving<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOption
         let place = v.style(moving(true))
         v.col(key, ui.Box { style: place }) { mut v =>
             if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
-            if e.is_disabled() { resting(mut v, "field", o.hint, value, tall, st) }
+            if e.is_disabled() { resting(mut v, "field", name, o.hint, value, tall, st) }
             else { v.field("field", o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
         }
         return
@@ -486,13 +493,13 @@ priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions,
     }
     let st = v.style(if painter == 0u32 { base } else { bare(base) })
     if plain {
-        if e.is_disabled() { resting(mut v, key, o.hint, value, tall, st) }
+        if e.is_disabled() { resting(mut v, key, name, o.hint, value, tall, st) }
         else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
         return
     }
     v.stack(around, ui.Box { h: .Fixed(tall) }) { mut v =>
         if painter != 0u32 { backing(mut v, base, e.told(painter, .Field, base, Doing {})) }
-        if e.is_disabled() { resting(mut v, key, o.hint, value, tall, st) }
+        if e.is_disabled() { resting(mut v, key, name, o.hint, value, tall, st) }
         else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
         v.row("beside", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
             v.decorative()
@@ -598,8 +605,9 @@ priv fn typed<Msg>(mut v: ui.View<Msg>, e: Env, key: str, kind: str, hint: str, 
         if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
         if e.is_disabled() {
             let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tertiary)), pad: ui.Insets.xy(side, 10.0), opacity: e.theme.state.disabled })
-            v.text_box("field", if value.len() == 0 { hint } else if kind == "text.secure" { "••••••" } else { value }, .Fill, .Fixed(h), st)
-            v.describe(ui.DISABLED, "")
+            let held = if value.len() == 0 { "" } else if kind == "text.secure" { "••••••" } else { value }
+            v.text_box("field", if value.len() == 0 { hint } else { held }, .Fill, .Fixed(h), st)
+            v.describe_disabled_field(hint, held)
             return
         }
         native.view(mut v, "field", kind, move a, .Fill, .Fixed(h), if rows { 0.0 } else { e.theme.shape.inner }) { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }
@@ -632,7 +640,7 @@ pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, 
         let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: side + glass + e.theme.space.near, right: e.theme.space.near, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
         // The field stops short of the clear button, so that VoiceOver can find both.
         v.row("type", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: held + (if value.len() > 0 { slot } else { 0.0 }), bottom: 0.0 } }) { mut v =>
-            if e.is_disabled() { resting(mut v, "field", hint, value, h, st) }
+            if e.is_disabled() { resting(mut v, "field", hint, hint, value, h, st) }
             else { v.field("field", hint, value, ui.FieldSpec { h: .Fixed(h), style: st }) { move x => send(move x) } }
         }
         v.row("glass", ui.Box { w: .Fixed(side + glass), h: .Fill, align: .Center, justify: .End }) { mut v =>
@@ -722,10 +730,10 @@ priv fn ticked_box<Msg>(mut v: ui.View<Msg>, e: Env, key: str, on: bool, some: b
     }
 }
 
-/// What a disabled field shows: its words, or the hint, where the field would be.
-priv fn resting<Msg>(mut v: ui.View<Msg>, key: str, hint: str, value: str, h: f32, style: ui.StyleId) {
+/// What a disabled field shows: its words, or the hint, where the field would be. A screen reader calls it `name`.
+priv fn resting<Msg>(mut v: ui.View<Msg>, key: str, name: str, hint: str, value: str, h: f32, style: ui.StyleId) {
     v.text_box(key, if value.len() == 0 { hint } else { value }, .Fill, .Fixed(h), style)
-    v.describe(ui.DISABLED, "")
+    v.describe_disabled_field(if name.len() == 0 { hint } else { name }, value)
 }
 
 /// A style that only fades, for a disabled control, and none for any other.

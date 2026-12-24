@@ -198,6 +198,8 @@ pub const HAS_BACK: u32 = 1 << 24
 pub const TAKES_DROP: u32 = 1 << 26
 /// In `requests`: the history has something for the host to do, which `blood_ios_address` tells.
 pub const HAS_ADDRESS: u32 = 1 << 25
+/// A list is open at a caret: a way back closes it, and Android has to hear it before the keyboard does.
+pub const HAS_LIST: u32 = 1 << 27
 
 /// Whether the app has the key of `ev` bound at this moment. A browser loses only those of its own.
 pub fn takes_key<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
@@ -216,7 +218,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     if ev.kind == EV_SELECT { select(mut w, ev.a, ev.b); return }
     if ev.kind == EV_TRAITS || ev.kind == ui.EV_LOCALE { w.invalidate(); return }
     if ev.kind == EV_FAMILY { if ev.a.to_u32() == ui.engine.INTER_KEY { w.inter_at(ev.mods & 0xFFFF) }; return }
-    if ev.kind == EV_PICTURE { w.pictures.arrived(ev.mods & 0xFFFF, ev.a.to_u32(), ev.b.to_u32(), w.now_ns); w.repaint(); return }
+    if ev.kind == EV_PICTURE { w.pictures.arrived(ev.mods & 0xFFFF, ev.a.to_u32(), ev.b.to_u32(), w.now_ns); w.learn_shape(ev.mods & 0xFFFF); w.repaint(); return }
     if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
     w.felt = .None
     w.glides = false
@@ -363,6 +365,12 @@ pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios
     shell.core.restore_auto_loose()
 }
 
+/// Whether a finger at this place comes down on a text field.
+pub fn on_field<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    let .Some(p) = w.pick(.Control, x, y) else { return false }
+    ui.engine.current_field(w, ui.Id { bits: p.target.owner.key }) is .Some(_)
+}
+
 /// What the finger rules need to know of the window: see `ui.touch`.
 pub fn seen<Msg>(w: ui.Scene<Msg>) -> ui.touch.Seen {
     ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_), elsewhere: w.elsewhere }
@@ -398,6 +406,7 @@ pub fn requests<Msg>(w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u3
     if touch.went_far() { flags = flags | 8 }
     if w.is_panning() { flags = flags | 32 }
     if w.takes_back() { flags = flags | HAS_BACK }
+    if w.lists_open() { flags = flags | HAS_LIST }
     if w.history.has_news() { flags = flags | HAS_ADDRESS }
     if w.takes_held() { flags = flags | TAKES_DROP }
     match w.felt { .Some(.Tick) => flags = flags | 64, .Some(.Knock) => flags = flags | 128, .None => () }

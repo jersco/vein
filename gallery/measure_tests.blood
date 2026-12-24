@@ -1,0 +1,67 @@
+/// gallery/measure.json is what `vein measure gallery` plays on a phone. Here it is played without a screen, so that a
+/// change to the gallery that moves or covers what the plan taps fails at once, not on the next run on a phone.
+namespace gallery.measure_tests
+
+/// The last thing whose label is exactly this, as the player on the phone picks it.
+priv fn labelled(p: testing.Phone<gallery.Msg>, words: str) -> Option<ui.Rect> {
+    let out: Option<ui.Rect> = .None
+    for f in p.find_all(words) { if f.words == words { out = .Some(f.rect) } }
+    out
+}
+
+priv fn number(words: [str], i: u64) -> f32 { (std.num.parse_f64(words[i]) ?? 0.0).to_f32() }
+
+priv fn text_of(v: std.json.Value) -> str { match v { .Str(s) => s.clone(), _ => "" } }
+
+/// One step, in the words of pkg/ui/ios/BloodBench.inc. False when what it names is not on the screen.
+priv fn take(mut p: testing.Phone<gallery.Msg>, mut app: gallery.App, step: str) -> bool needs { std.sys.Stdio } {
+    let words: Vec<str> = [w.clone() for w in step.split(" ")]
+    let n = words.len()
+    if words[0] == "wait" { p.wait(mut app, number(words, 1) / 1000.0); return true }
+    let pulled = words[0] == "pull"
+    let (x, y, dx, dy, ms) = if words[0] == "drag" { (number(words, 1), number(words, 2), number(words, 3), number(words, 4), number(words, 5)) } else {
+        // "tap LABEL" and "pull LABEL DX DY MS": the label is what is left.
+        let label = std.text.join([words[i].clone() for i in 1..if pulled { n - 3 } else { n }], " ")
+        let .Some(r) = labelled(p, label) else { return false }
+        let (dx, dy, ms) = if pulled { (number(words, n - 3), number(words, n - 2), number(words, n - 1)) } else { (0.0f32, 0.0f32, 30.0f32) }
+        (r.x + r.w / 2.0, r.y + r.h / 2.0, dx, dy, ms)
+    }
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + dx, y + dy, ms / 1000.0)
+    // "pull" holds still before it lets go.
+    if pulled { p.rest(mut app, 0.1) }
+    p.lift(mut app)
+    true
+}
+
+/// Plays the whole plan on a phone of this size. It says where it stops.
+priv fn replay(wide: i32, high: i32) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = testing.phone_of<gallery.Msg>(wide, high)
+    let app = gallery.App { system: p.system }
+    p.animations()
+    p.wait(mut app, 1.0)
+    let plan = std.json.Value.parse(std.sys.Fs.read_text("gallery/measure.json")?)?
+    let done = plan.len() > 0
+    for i in 0..plan.len() {
+        let .Some(part) = plan.at_view(i) else { continue }
+        let .Some(name) = part.at_view(0) else { continue }
+        let .Some(steps) = part.at_view(1) else { continue }
+        for k in 0..steps.len() {
+            let .Some(said) = steps.at_view(k) else { continue }
+            if !done { continue }
+            let step = text_of(said)
+            // A keyboard on a phone covers the tabs, so no step may bring one up.
+            let wrong = if !take(mut p, mut app, step) { "nothing on the screen is what it names" } else if p.typing() { "a text field takes the keyboard" } else { "" }
+            if wrong != "" {
+                std.sys.Stdio.eprintln("${wide}x${high}, part \"${text_of(name)}\", step \"${step}\": ${wrong}.")
+                done = false
+            }
+        }
+    }
+    done
+}
+
+test "measure.json plays through on a 402 point iPhone" { provide { std.sys.Host } { assert replay(402, 874)? } }
+test "measure.json plays through on a 393 point iPhone" { provide { std.sys.Host } { assert replay(393, 852)? } }
+test "measure.json plays through on a 375 point iPhone" { provide { std.sys.Host } { assert replay(375, 812)? } }
+test "measure.json plays through on a 440 point iPhone" { provide { std.sys.Host } { assert replay(440, 956)? } }

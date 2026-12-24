@@ -22,7 +22,8 @@ private val wider = mapOf("image" to "public.image", "video" to "public.movie", 
 /** What a file of a MIME type is, as `View.on_drop` may name it. */
 private fun conforms(mime: String) = listOfNotNull(mime, uti[mime], wider[mime.substringBefore('/')], "public.item", "public.data").joinToString(" ")
 
-private fun thing(sort: Char, types: String, value: String = "") = "$sort $types\u001F${value.replace("\u001E", "").replace("\u001F", "")}"
+private fun clean(words: String) = words.replace("\u001E", "").replace("\u001F", "")
+private fun thing(sort: Char, types: String, value: String = "") = "$sort ${clean(types)}\u001F${clean(value)}"
 private fun addressItem(value: String = "") = thing('l', "public.url", value)
 private fun wordsItem(value: String = "") = thing('w', "public.plain-text", value)
 

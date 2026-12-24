@@ -533,6 +533,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   Terms](https://developer.android.com/guide/playcore/license), and `integrity` the [Play Integrity API
   Terms](https://developer.android.com/google/play/integrity/overview#tos). The rest are under the Apache License 2.0
   (`native/android/APACHE-2.0.txt`). The build puts their notices into the app's `licenses.txt`.
+- What `model` takes on Android besides: ML Kit, under the [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms)
+  and [GenAI terms](https://developers.google.com/ml-kit/genai-terms), and Guava (Google) and
+  [kotlinx-coroutines](https://github.com/Kotlin/kotlinx.coroutines), core and guava (JetBrains), under the Apache License
+  2.0 (`native/android/APACHE-2.0.txt`). Downloaded when an app with `model` is built, and in no other app.
 
 ## Hex — MIT License
 

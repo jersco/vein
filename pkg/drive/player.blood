@@ -9,8 +9,8 @@ const LONGEST_NS: u64 = 5_000_000_000u64
 priv enum Phase {
     /// Looking for the target, scrolling to it.
     Seek
-    /// The finger is down until then.
-    Press { until: u64 }
+    /// The fingers are at work, since then.
+    Playing { start: u64 }
     /// Waiting for the screen to rest, then answering.
     Settle
 }
@@ -18,24 +18,26 @@ priv enum Phase {
 priv struct Job {
     id: u64
     tool: str
+    /// What it was given, by the names of the tool's table.
+    names: Vec<str>
+    args: Vec<str>
     want: drive.Want
     handle: str = ""
-    gone: bool = false
     phase: Phase
     ends: u64 = 0
     /// Frames in a row in which nothing moved.
     still: u64 = 0
     scrolls: u64 = 0
-    x: f32 = 0.0
-    y: f32 = 0.0
+    beats: Vec<drive.Beat> = []
+    next: u64 = 0
     said: str = ""
-    /// What `type` is to put in the field, and whether it has.
-    text: str = ""
-    enter: bool = false
     typed: bool = false
+    /// What `why` will say of it, when it does something to the app.
+    why: Option<drive.Why> = .None
+    drawn: u64 = 0
 }
 
-struct Player { jobs: Vec<Job>, dark: bool = false }
+struct Player { jobs: Vec<Job> = [], log: drive.Exchanges = drive.Exchanges {}, dark: bool = false, last: Option<drive.Why> = .None }
 
 /// What the bridge does after an event.
 pub struct Step {
@@ -45,52 +47,76 @@ pub struct Step {
     pub replies: Vec<(u64, str)>
     /// A request's number and the box to take a picture of, which the host does.
     pub pictures: Vec<(u64, ui.Rect)>
+    /// A request's number and the path into the app's state it asks for, which only the bridge can read: see
+    /// `drive.wire.state_reply`.
+    pub states: Vec<(u64, str)>
     /// Keep the screen's refreshes coming.
     pub busy: bool = false
 }
 
 priv fn word(f: Vec<str>, i: u64) -> str { if i < f.len() { f[i].clone() } else { "" } }
 
+priv fn Job.arg(j: Job, name: str) -> str {
+    for i in 0..j.names.len() { if j.names[i] == name { return j.args[i].clone() } }
+    ""
+}
+
+/// A number it was given, or `or`, held between `least` and `most`.
+priv fn Job.number(j: Job, name: str, or: f64, least: f64, most: f64) -> f64 {
+    let said = (try std.num.parse_f64(j.arg(name))).ok() ?? or
+    std.num.min<f64>(std.num.max<f64>(said, least), most)
+}
+
+priv fn secs_ns(secs: f64) -> u64 { (secs * 1_000_000_000.0).to_u64() }
+
+/// Words or a handle, as the thing something is done to or dropped on.
+priv fn meaning(words: str, mut want: drive.Want, mut handle: str) {
+    if words.starts_with("@") { handle = words.clone() } else { want.exact = words.clone() }
+}
+
 /// Reads a request: its arguments are in the order of `drive.wire.tools()`.
 priv fn read(id: u64, line: str, now: u64) -> Result<Job, str> {
     let f = drive.wire.unpack(line)
     let tool = word(f, 0)
-    let job = Job { id, tool: tool.clone(), want: drive.Want {}, phase: .Seek, ends: now + LONGEST_NS }
-    if tool == "see" { job.phase = .Settle; job.ends = now + 1_000_000_000u64; return .Ok(job) }
-    if tool != "tap" && tool != "type" && tool != "wait" && tool != "picture" { return .Err("This app has no tool \"$tool\". Run it with the same vein that built it.") }
-    let target = word(f, 1)
-    if target.starts_with("@") { job.handle = target.clone() } else { job.want.exact = target.clone() }
-    let role = word(f, 2)
+    let names: Vec<str> = []
+    if drive.wire.tool(tool) is .Some(t) { for a in t.args { names.push(a.name.clone()) } }
+    else { return .Err("This app has no tool \"$tool\". Run it with the same vein that built it.") }
+    if tool == "run" { return .Err("`run` is for `vein do`, which asks for its steps one by one.") }
+    let args: Vec<str> = []
+    for i in 0..names.len() { args.push(word(f, i + 1)) }
+    let job = Job { id, tool: tool.clone(), names, args, want: drive.Want {}, phase: .Seek, ends: now + LONGEST_NS }
+    meaning(job.arg("target"), mut job.want, mut job.handle)
+    let role = job.arg("role")
     if role != "" { job.want.kind = drive.kind_named(role); if job.want.kind is .None { return .Err("There is no kind \"$role\".") } }
-    job.want.beside = word(f, 3)
-    job.want.within = word(f, 4)
-    if word(f, 5) != "" { job.want.place = .Some(std.num.parse_u64(word(f, 5)) ?? 0u64) }
-    if tool == "type" {
-        job.text = word(f, 6)
-        job.enter = word(f, 7) == "1"
-        // The words over a field can be a heading too: the field is meant.
-        if role == "" && job.handle == "" { job.want.kind = .Some(.TextField) }
-    }
+    job.want.beside = job.arg("near")
+    job.want.within = job.arg("inside")
+    if job.arg("nth") != "" { job.want.place = .Some(std.num.parse_u64(job.arg("nth")) ?? 0u64) }
+    // The words over a field can be a heading too: the field is meant.
+    if tool == "type" && role == "" && job.handle == "" { job.want.kind = .Some(.TextField) }
+    if tool == "see" || tool == "find" { job.phase = .Settle; job.ends = now + 1_000_000_000u64 }
     if tool == "wait" {
-        job.gone = word(f, 6) == "1"
-        if (try std.num.parse_f64(word(f, 7))).ok() is .Some(secs) { job.ends = now + (std.num.min<f64>(std.num.max<f64>(secs, 0.0), 60.0) * 1_000_000_000.0).to_u64() }
-        if target == "" { job.phase = .Settle }
+        job.ends = now + secs_ns(job.number("seconds", 5.0, 0.0, 60.0))
+        if job.arg("target") == "" && job.arg("request") == "" { job.phase = .Settle }
     }
+    if tool == "swipe" && drive.way_of(job.arg("way")) is .None { return .Err("swipe goes left, right, up or down, not \"${job.arg("way")}\".") }
+    if tool == "scroll" && job.arg("target") == "" && drive.way_of(job.arg("way")) is .None { return .Err("Say what to scroll to, or --way up, down, left or right.") }
+    if tool == "drag" && job.arg("to") == "" && job.arg("by") == "" { return .Err("Say where to drag it: words or a handle, or --by x,y.") }
+    if tool == "key" { if drive.key_of(job.arg("keys")) is .Err(why) { return .Err("Not a key: $why. Such as enter, escape, tab, cmd+n.") } }
     .Ok(job)
 }
 
 /// The words of a request's target, for what is said about it.
 priv fn named(j: Job) -> str { if j.handle != "" { j.handle.clone() } else { "\"${j.want.exact}\"" } }
 
-/// The thing a job means: by handle, by the exact words, or else by part of them.
-priv fn target<Msg>(w: ui.Scene<Msg>, j: Job) -> Option<drive.Found> {
+/// The thing that `want` or `handle` means: by handle, by the exact words, or else by part of them.
+priv fn meant<Msg>(w: ui.Scene<Msg>, asked: drive.Want, handle: str) -> Option<drive.Found> {
     let all = drive.found(w)
-    if j.handle != "" {
-        for f in all { if drive.handle_of(f.id) == j.handle { return .Some(clone_found(f)) } }
+    if handle != "" {
+        for f in all { if drive.handle_of(f.id) == handle { return .Some(clone_found(f)) } }
         return .None
     }
-    if j.want.exact == "" && j.want.kind is .None { return .None }
-    let want = copy_want(j.want)
+    if asked.exact == "" && asked.kind is .None { return .None }
+    let want = copy_want(asked)
     let matches = drive.matching(w, all, want)
     if matches.len() == 0 && want.exact != "" {
         want.part = want.exact.clone()
@@ -101,6 +127,8 @@ priv fn target<Msg>(w: ui.Scene<Msg>, j: Job) -> Option<drive.Found> {
     .None
 }
 
+priv fn target<Msg>(w: ui.Scene<Msg>, j: Job) -> Option<drive.Found> { meant(w, j.want, j.handle) }
+
 priv fn copy_want(w: drive.Want) -> drive.Want {
     drive.Want { exact: w.exact.clone(), part: w.part.clone(), kind: w.kind, way: w.way, place: w.place, within: w.within.clone(), beside: w.beside.clone(), under: w.under.clone(), spoken: w.spoken }
 }
@@ -110,39 +138,194 @@ priv fn clone_found(f: drive.Found) -> drive.Found {
 }
 
 /// What to do next when it is not there.
-priv fn missing<Msg>(w: ui.Scene<Msg>, j: Job) -> str {
+priv fn missing<Msg>(w: ui.Scene<Msg>, words: str, said: str) -> str {
     let near: Vec<str> = []
-    let wanted = drive.lower(j.want.exact)
+    let wanted = drive.lower(words)
     for f in drive.found(w) {
         if near.len() >= 6 { break }
         let low = drive.lower(f.words)
         if wanted != "" && (low.contains(wanted) || wanted.contains(low)) { near.push("\"${f.words}\"") }
     }
     let hint = if near.len() > 0 { " Close: ${std.text.join(near, ", ")}." } else { "" }
-    "${named(j)} is not on the screen.$hint Run `see` (with --all for what is further down)."
+    "$said is not on the screen.$hint Run `see` (with --all for what is further down)."
 }
 
-priv fn finger(phase: u32, x: f32, y: f32, t_ns: u64) -> ui.engine.HostEvent {
-    ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns }
+priv fn finger(phase: u32, number: u32, x: f32, y: f32, t_ns: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: (number << 8) | phase, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns }
 }
+
+priv fn event(kind: u32, mods: u32, a: i32, b: i32, t_ns: u64) -> ui.engine.HostEvent { ui.engine.HostEvent { kind, mods, a, b, t_ns } }
 
 /// One trackpad push that moves the content under `x`, `y` on by `dx`, `dy`.
 priv fn wheel(x: f32, y: f32, dx: f32, dy: f32, t_ns: u64) -> ui.engine.HostEvent {
     let flags = ui.touch.PHASED | ui.touch.BEGINS | ui.touch.ENDS
     let mods = (flags << 28) | (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
-    ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods, a: (0.0 - dx * 16.0).to_i32(), b: (0.0 - dy * 16.0).to_i32(), t_ns }
+    event(ui.touch.EV_WHEEL, mods, (0.0 - dx * 16.0).to_i32(), (0.0 - dy * 16.0).to_i32(), t_ns)
 }
 
 priv fn clamped(v: f32, most: f32) -> f32 { std.num.max<f32>(std.num.min<f32>(v, most), 0.0 - most) }
 
+/// The low 32 bits of `x`, as an event carries them.
+priv fn half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+
+/// The button that closes what lies on top, else the page's way back: `View.way_out`.
+priv fn way_back<Msg>(w: ui.Scene<Msg>) -> Option<drive.Found> {
+    let close: Option<drive.Found> = .None
+    let back: Option<drive.Found> = .None
+    for f in drive.found(w) {
+        if f.way == 1u8 { close = .Some(clone_found(f)) }
+        else if f.way == 2u8 && !f.disabled { back = .Some(clone_found(f)) }
+    }
+    if close is .Some(_) { close } else { back }
+}
+
+priv fn Job.answer<Msg>(j: Job, w: ui.Scene<Msg>, dark: bool, still: bool, late: bool, mut out: Step) {
+    if j.tool == "see" { out.replies.push((j.id, drive.wire.yes(drive.listing(w, dark, !still)))) }
+    else if j.tool == "find" {
+        let all = drive.found(w)
+        let want = copy_want(j.want)
+        want.part = want.exact.clone()
+        want.exact = ""
+        let which = drive.matching(w, all, want)
+        if which.len() == 0 { out.replies.push((j.id, drive.wire.no(missing(w, j.want.exact, named(j))))) }
+        else { out.replies.push((j.id, drive.wire.yes(drive.listing_of(w, all, which, dark, !still)))) }
+    } else if j.tool == "wait" {
+        out.replies.push((j.id, if late && j.still < 2 { drive.wire.no("Something was still moving after ${LONGEST_NS / 1_000_000_000u64} seconds, such as a spinner.") } else { drive.wire.yes(["still"]) }))
+    } else {
+        out.replies.push((j.id, drive.wire.yes([if j.still < 2 { "${j.said}; something is still moving" } else { j.said.clone() }])))
+    }
+}
+
+/// What a tool without a target does, to the middle of the screen or to none of it. False when it has answered.
+priv fn Job.aimless<Msg>(mut j: Job, w: ui.Scene<Msg>, now: u64, mut out: Step) -> bool {
+    let (wide, high) = drive.screen_size(w)
+    let (x, y) = (wide * 0.5, high * 0.5)
+    match j.tool {
+        "picture" => { out.pictures.push((j.id, ui.Rect { x: 0.0, y: 0.0, w: wide, h: high })); false },
+        "scroll" => {
+            let (dx, dy) = drive.way_of(j.arg("way")) ?? (0.0, 0.0)
+            out.feed.push((wheel(x, y, dx * wide * 0.6, dy * high * 0.6, now), ""))
+            j.said = "scrolled ${j.arg("way")}"
+            j.phase = .Settle
+            true
+        },
+        "back" => {
+            // A step of the app's own comes first (`View.on_back`).
+            if w.takes_back() { out.feed.push((event(ui.engine.EV_KEY, 0u32, drive.KEY_BACK, 0, now), "")); j.said = "went back" }
+            else {
+                let .Some(f) = way_back(w) else { out.replies.push((j.id, drive.wire.no("There is nowhere to go back from: no button closes or leaves this."))); return false }
+                out.feed.push((event(ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, half(f.id.bits), half(f.id.bits >> 32u64), now), ""))
+                j.said = "went back with button \"${f.words}\""
+            }
+            j.phase = .Settle
+            true
+        },
+        "key" => {
+            match drive.key_of(j.arg("keys")) {
+                .Ok(k) => out.feed.push((event(ui.engine.EV_KEY, k.1, k.0, 0, now), "")),
+                .Err(_) => {},
+            }
+            j.said = "pressed ${j.arg("keys")}"
+            j.phase = .Settle
+            true
+        },
+        "open" => {
+            out.feed.push((event(ui.EV_ADDRESS, 0u32, 0, ui.AT_LINK, now), j.arg("url")))
+            j.said = "opened ${j.arg("url")}"
+            j.phase = .Settle
+            true
+        },
+        _ => { j.gesture(w, x, y, "the screen", now, mut out) },
+    }
+}
+
+/// Starts the fingers on `what`, at `x`, `y`. False when it has answered.
+priv fn Job.gesture<Msg>(mut j: Job, w: ui.Scene<Msg>, x: f32, y: f32, what: str, now: u64, mut out: Step) -> bool {
+    match j.tool {
+        "tap" => { j.beats = drive.press(x, y, PRESS_NS); j.said = "tapped $what" },
+        "type" => { j.beats = drive.press(x, y, PRESS_NS); j.said = "typed \"${j.arg("text")}\" into $what${if j.arg("enter") == "1" { " and pressed Return" } else { "" }}" },
+        "hold" => {
+            let secs = j.number("seconds", 0.6, 0.1, 10.0)
+            j.beats = drive.press(x, y, secs_ns(secs))
+            j.said = "held $what"
+        },
+        "swipe" => {
+            let (dx, dy) = drive.way_of(j.arg("way")) ?? (0.0, 0.0)
+            let far = j.number("far", 120.0, 8.0, 2000.0).to_f32()
+            j.beats = drive.slide(x, y, x + dx * far, y + dy * far, 16_000_000u64, 200_000_000u64, 0u64)
+            j.said = "swiped ${j.arg("way")} on $what"
+        },
+        "drag" => {
+            let to_x = x
+            let to_y = y
+            let onto = ""
+            if j.arg("by") != "" {
+                let parts = j.arg("by").split(",")
+                if parts.len() != 2 { out.replies.push((j.id, drive.wire.no("--by takes x,y in points, such as --by 0,120."))); return false }
+                let dx = (try std.num.parse_f64(parts[0].trim())).ok() ?? 0.0
+                let dy = (try std.num.parse_f64(parts[1].trim())).ok() ?? 0.0
+                to_x += dx.to_f32()
+                to_y += dy.to_f32()
+                onto = "by ${j.arg("by")}"
+            } else {
+                let want = drive.Want {}
+                let handle = ""
+                meaning(j.arg("to"), mut want, mut handle)
+                let .Some(there) = meant(w, want, handle) else { out.replies.push((j.id, drive.wire.no(missing(w, want.exact, "\"${j.arg("to")}\"")))); return false }
+                let r = drive.reach(w, there)
+                if r.off { out.replies.push((j.id, drive.wire.no("\"${there.words}\" is off the screen. A drag needs both ends on it: `scroll` first."))); return false }
+                to_x = r.x
+                to_y = r.y
+                onto = "onto ${drive.kind_word(there.role)} \"${there.words}\""
+            }
+            // Held, it lifts off first, as a list that is put in order wants. Still when let go, so it is not thrown.
+            let wait: u64 = if j.arg("hold") == "1" { 500_000_000u64 } else { 16_000_000u64 }
+            j.beats = drive.slide(x, y, to_x, to_y, wait, 400_000_000u64, 100_000_000u64)
+            j.said = "dragged $what $onto"
+        },
+        "pinch" => {
+            let scale = j.number("scale", 1.0, 0.1, 10.0).to_f32()
+            j.beats = drive.spread(x, y, scale, 0.0)
+            j.said = "pinched $what to ${j.arg("scale")} times"
+        },
+        "turn" => {
+            j.beats = drive.spread(x, y, 1.0, j.number("degrees", 0.0, -720.0, 720.0).to_f32())
+            j.said = "turned $what by ${j.arg("degrees")} degrees"
+        },
+        _ => { out.replies.push((j.id, drive.wire.no("`${j.tool}` needs a target."))); return false },
+    }
+    j.next = 0
+    j.phase = .Playing { start: now }
+    true
+}
+
 /// Moves one job on by a frame. True when it is finished.
-priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, still: bool, now: u64, mut out: Step) -> bool {
+priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, log: drive.Exchanges, dark: bool, still: bool, now: u64, mut out: Step) -> bool {
     j.still = if still { j.still + 1 } else { 0 }
     let late = now >= j.ends
+    // What is kept is said at once: nothing on the screen has to rest for it.
+    if j.tool == "state" { out.states.push((j.id, j.arg("path"))); return true }
+    if j.tool == "requests" {
+        out.replies.push((j.id, match log.told(j.arg("n"), j.arg("match"), j.arg("failed") == "1", now) { .Ok(words) => drive.wire.yes([words]), .Err(why) => drive.wire.no(why) }))
+        return true
+    }
+    if j.tool == "wait" && j.arg("request") != "" {
+        let part = j.arg("request")
+        if log.answered(part) { out.replies.push((j.id, drive.wire.yes(["a request with \"$part\" was answered"]))); return true }
+        if late { out.replies.push((j.id, drive.wire.no("No request with \"$part\" in its address was answered in time. `requests` lists those made."))); return true }
+        return false
+    }
     match j.phase {
-        .Press { until } => {
-            if now < until { return false }
-            out.feed.push((finger(ui.touch.UP, j.x, j.y, now), ""))
+        .Playing { start } => {
+            while j.next < j.beats.len() && start + j.beats[j.next].at <= now {
+                let b = j.beats[j.next]
+                out.feed.push((finger(b.phase, b.finger, b.x, b.y, start + b.at), ""))
+                j.next += 1
+            }
+            if j.next < j.beats.len() { return false }
             j.phase = .Settle
             j.still = 0
             j.ends = now + LONGEST_NS
@@ -153,41 +336,38 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, still: bool, 
             if j.tool == "type" {
                 if !j.typed {
                     // As the keyboard does: the field's whole text, into the field that has the keyboard.
-                    out.feed.push((ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: 0u32, a: 0, b: 0, t_ns: now }, j.text.clone()))
-                    if j.enter { out.feed.push((ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: ui.tokens.KEY_ENTER.to_i32(), b: 0, t_ns: now }, "")) }
+                    out.feed.push((event(ui.engine.EV_COMMIT, 0u32, 0, 0, now), j.arg("text")))
+                    if j.arg("enter") == "1" { out.feed.push((event(ui.engine.EV_KEY, 0u32, ui.tokens.KEY_ENTER.to_i32(), 0, now), "")) }
                     j.typed = true
                     j.still = 0
                     j.ends = now + LONGEST_NS
                     return false
                 }
                 // Return often empties a field. Without it the field has to hold what was typed.
-                if !j.enter && target(w, j) is .Some(f) && f.value != j.text {
+                if j.arg("enter") != "1" && target(w, j) is .Some(f) && f.value != j.arg("text") {
                     out.replies.push((j.id, drive.wire.no("The field did not take it: it holds \"${f.value}\". It may not allow these characters, or be read only.")))
                     return true
                 }
             }
-            if j.tool == "see" { out.replies.push((j.id, drive.wire.yes(drive.listing(w, dark, !still)))) }
-            else if j.tool == "wait" { out.replies.push((j.id, if late && j.still < 2 { drive.wire.no("Something was still moving after ${LONGEST_NS / 1_000_000_000u64} seconds, such as a spinner.") } else { drive.wire.yes(["still"]) })) }
-            else { out.replies.push((j.id, drive.wire.yes([if j.still < 2 { "${j.said}; something is still moving" } else { j.said.clone() }]))) }
+            j.answer(w, dark, still, late, mut out)
             true
         },
         .Seek => {
-            if j.tool == "picture" && j.handle == "" && j.want.exact == "" {
+            let gone = j.tool == "wait" && j.arg("gone") == "1"
+            if j.handle == "" && j.want.exact == "" && j.want.kind is .None {
                 if j.still < 2 && !late { return false }
-                let (wide, high) = drive.screen_size(w)
-                out.pictures.push((j.id, ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }))
-                return true
+                return !j.aimless(w, now, mut out)
             }
             let seen = target(w, j)
             if j.tool == "wait" {
-                if (seen is .None) == j.gone { out.replies.push((j.id, drive.wire.yes([if j.gone { "${named(j)} is gone" } else { "${named(j)} is there" }]))); return true }
-                if late { out.replies.push((j.id, drive.wire.no(if j.gone { "${named(j)} is still there." } else { missing(w, j) }))); return true }
+                if (seen is .None) == gone { out.replies.push((j.id, drive.wire.yes([if gone { "${named(j)} is gone" } else { "${named(j)} is there" }]))); return true }
+                if late { out.replies.push((j.id, drive.wire.no(if gone { "${named(j)} is still there." } else { missing(w, j.want.exact, named(j)) }))); return true }
                 return false
             }
             let .Some(f) = seen else {
                 // What is still on its way in gets time; a screen at rest does not have it.
                 if j.still < 6 && !late { return false }
-                out.replies.push((j.id, drive.wire.no(missing(w, j))))
+                out.replies.push((j.id, drive.wire.no(missing(w, j.want.exact, named(j)))))
                 return true
             }
             if j.still < 2 && !late { return false }
@@ -203,18 +383,14 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, still: bool, 
                 return false
             }
             if j.tool == "picture" { out.pictures.push((j.id, f.rect)); return true }
+            if j.tool == "scroll" { out.replies.push((j.id, drive.wire.yes(["$what is in view"]))); return true }
             if r.covered { out.replies.push((j.id, drive.wire.no("$what is under something else, such as a sheet, a dialog or a bar. Close that first."))); return true }
-            if f.disabled { out.replies.push((j.id, drive.wire.no("$what is disabled."))); return true }
+            if f.disabled && (j.tool == "tap" || j.tool == "hold" || j.tool == "type") { out.replies.push((j.id, drive.wire.no("$what is disabled."))); return true }
             if j.tool == "type" && (f.role.raw() != ui.engine.Role.TextField.raw() || f.text_view != 0) {
                 out.replies.push((j.id, drive.wire.no(if f.text_view != 0 { "$what is the system's own view, which vein cannot type into yet." } else { "$what is not a text field." })))
                 return true
             }
-            j.x = r.x
-            j.y = r.y
-            j.said = if j.tool == "type" { "typed \"${j.text}\" into $what${if j.enter { " and pressed Return" } else { "" }}" } else { "tapped $what" }
-            out.feed.push((finger(ui.touch.DOWN, r.x, r.y, now), ""))
-            j.phase = .Press { until: now + PRESS_NS }
-            false
+            !j.gesture(w, r.x, r.y, what, now, mut out)
         },
     }
 }
@@ -222,15 +398,49 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, still: bool, 
 /// Whether anything on the screen still moves.
 priv fn resting<Msg>(w: ui.Scene<Msg>, kept: ui.ios.Kept) -> bool { !w.wants_frame_now() && !kept.touch.coasting() }
 
-/// Gives the player an event the app loop has had, or a request (`drive.wire.EV_DRIVE`, with the line in `text`).
-pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEvent, text: [u8]) -> Step {
-    let out = Step { feed: [], replies: [], pictures: [] }
-    let asked = ev.kind == drive.wire.EV_DRIVE
-    if kept.tool == 0 && !asked { return out }
-    let player: Option<Player> = if kept.tool != 0 { std.hot.try_box_take<Player>(kept.tool) } else { .None }
+/// The player of this window, made when there is first something for it.
+priv fn taken(mut kept: ui.ios.Kept) -> Player {
+    let had: Option<Player> = if kept.tool != 0 { std.hot.try_box_take<Player>(kept.tool) } else { .None }
     // A reload can lose the box of code that is gone.
-    if player is .None { kept.tool = 0 }
-    let p = player ?? Player { jobs: [] }
+    if had is .None { kept.tool = 0 }
+    had ?? Player {}
+}
+
+priv fn put_back(mut kept: ui.ios.Kept, move p: Player) {
+    if kept.tool != 0 { std.hot.box_put<Player>(kept.tool, move p) } else { kept.tool = std.hot.box_new<Player>(move p) }
+}
+
+/// Takes note of what happened while the app loop had what the player fed it: the calls the app made, the names of the
+/// messages `on` was handed, and whether the finger only stopped a gliding page.
+pub fn note(mut kept: ui.ios.Kept, sent: Vec<drive.Sent>, heard: Vec<str>, now: u64) {
+    if kept.tool == 0 && sent.len() == 0 { return }
+    let caught = kept.touch.only_stopped()
+    let p = taken(mut kept)
+    for c in sent { p.log.sent(c, now) }
+    if p.jobs.len() > 0 {
+        for job in mut p.jobs {
+            if job.why is .Some(had) {
+                let y = had.clone()
+                y.caught = y.caught || caught
+                for name in heard { y.sent.push(name.clone()) }
+                job.why = .Some(y)
+            }
+            break
+        }
+    }
+    put_back(mut kept, move p)
+}
+
+/// Gives the player an event the app loop has had, with the calls the app made in it, or a request
+/// (`drive.wire.EV_DRIVE`, with the line in `text`). `state` reads what the app holds, as JSON, or "".
+pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEvent, text: [u8], sent: Vec<drive.Sent>, state: || -> str) -> Step {
+    let out = Step { feed: [], replies: [], pictures: [], states: [] }
+    let asked = ev.kind == drive.wire.EV_DRIVE
+    if kept.tool == 0 && !asked && sent.len() == 0 { return out }
+    let p = taken(mut kept)
+    let now = std.num.max<u64>(ev.t_ns, w.now_ns)
+    for c in sent { p.log.sent(c, now) }
+    p.log.heard(ev, text, now)
     if ev.kind == ui.ios.EV_TRAITS { p.dark = (ev.mods & 1u32) != 0u32 }
     if asked {
         let id = ev.a.to_i64().to_u64() & 0xFFFFFFFFu64
@@ -241,13 +451,36 @@ pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEven
     }
     // One job at a time, and only the screen's refresh or a new request moves it.
     if asked || ev.kind == ui.engine.EV_TICK {
-        let now = std.num.max<u64>(ev.t_ns, w.now_ns)
         try {
             let job = p.jobs.remove(0)?
-            if !job.advance(w, p.dark, resting(w, kept), now, mut out) { p.jobs.insert(0, move job)? }
+            if job.tool == "why" {
+                out.replies.push((job.id, match p.last {
+                    .Some(y) => drive.wire.yes([y.told(p.log.since(y.requests, now))]),
+                    .None => drive.wire.no("Nothing has been done to the app yet since it started: `tap`, `type` or another action comes first."),
+                }))
+            } else {
+                // What the app holds is read before anything is done to it, and after.
+                if job.why is .None && drive.wire.tool(job.tool.clone()) is .Some(t) && t.acts {
+                    job.why = .Some(drive.Why { tool: job.tool.clone(), before: state(), requests: p.log.count })
+                    job.drawn = w.drawn
+                }
+                let answered = out.replies.len()
+                if !job.advance(w, p.log, p.dark, resting(w, kept), now, mut out) { p.jobs.insert(0, move job)? }
+                else if job.why is .Some(had) {
+                    let y = had.clone()
+                    if out.replies.len() > answered {
+                        let reply = drive.wire.unpack(out.replies[answered].1.clone())
+                        y.done = word(reply, 0) == "ok"
+                        y.said = word(reply, 1)
+                    }
+                    if y.before != "" { y.changed = drive.wire.changes(y.before.clone(), state()) }
+                    y.drew = w.drawn.wrapping_sub(job.drawn)
+                    p.last = .Some(y)
+                }
+            }
         } catch { std.NotFound {} => () }
     }
     out.busy = p.jobs.len() > 0
-    if kept.tool != 0 { std.hot.box_put<Player>(kept.tool, move p) } else { kept.tool = std.hot.box_new<Player>(move p) }
+    put_back(mut kept, move p)
     out
 }

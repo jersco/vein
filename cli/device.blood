@@ -5,7 +5,7 @@ namespace vein
 pub enum Kind { Phone, Simulator, Mac, Android }
 
 /// `id` is what Xcode or adb calls it. `signer` is the certificate its apps are signed with, for an iPhone, and where adb is, for Android.
-pub struct Device { kind: Kind, id: str, name: str, signer: str = "" }
+pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false }
 
 /// As Xcode names its folders of built apps.
 pub fn Device.platform(d: Device) -> str { match d.kind { .Phone => "iphoneos", .Simulator => "iphonesimulator", .Mac => "maccatalyst", .Android => "android" } }
@@ -15,6 +15,9 @@ pub fn Device.triple(d: Device) -> str { match d.kind { .Phone => "arm64-apple-i
 
 pub fn this_mac() -> Device { Device { kind: .Mac, id: "", name: "this Mac" } }
 
+/// Whether a simulator is an iPhone: somebody may have named theirs anything.
+pub fn is_iphone(name: str, kind: str) -> bool { name.contains("iPhone") || kind.contains(".iPhone-") }
+
 /// Every iPhone simulator, the ones that are on first.
 pub fn simulators() -> Vec<Device> needs { Mac } {
     let on: Vec<Device> = []
@@ -23,9 +26,9 @@ pub fn simulators() -> Vec<Device> needs { Mac } {
     for runtime in all.at("devices").fields() {
         for d in runtime.value.items() {
             let name = d.word("name", "")
-            if !name.contains("iPhone") { continue }
+            if !is_iphone(name, d.word("deviceTypeIdentifier", "")) { continue }
             let one = Device { kind: .Simulator, id: d.word("udid", ""), name }
-            if d.word("state", "") == "Booted" { on.push(one) } else { off.push(one) }
+            if d.word("state", "") == "Booted" { let booted = one; booted.on = true; on.push(booted) } else { off.push(one) }
         }
     }
     for d in off { on.push(d.clone()) }
@@ -168,7 +171,7 @@ fn Device.boot(d: Device) needs { Mac } {
 /// Puts the app on the device and opens it.
 pub fn Device.start(mut d: Device, app: str, bundle: str, args: Vec<str>) needs { Mac } fails { Stop } {
     match d.kind {
-        .Android => d.start_android(app, bundle)?,
+        .Android => d.start_android(app, bundle, args)?,
         .Simulator => {
             d.boot()
             let _ = or_stop(run(["xcrun", "simctl", "install", d.id.clone(), app.clone()]))?

@@ -19,6 +19,7 @@ The first time, `vein` downloads the Blood compiler (about 120 MB) and checks it
 second. `vein dev` opens it on your iPhone if one is connected, and else in a simulator.
 
 Open `app.blood`, change a text and save. The running app changes in well under a second and keeps its state.
+While it runs, `i`, `a`, `w` and `m` open it in more places too, and every save goes to all of them; `?` lists the keys.
 
 ## What is in the folder
 

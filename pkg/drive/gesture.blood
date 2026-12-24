@@ -1,0 +1,112 @@
+/// What fingers do, moment by moment, for each gesture: the player plays it in real time, and the test phone uses the
+/// same figures. What it means is for `ui.touch` to say, as on a phone.
+namespace drive
+
+/// One thing a finger does, `at` nanoseconds after the gesture began. `phase` is one of `ui.touch`'s.
+@derive(Copy)
+pub struct Beat { pub at: u64, pub phase: u32, pub finger: u32, pub x: f32, pub y: f32 }
+
+/// How often a moving finger says where it is: every frame of a 120 Hz screen.
+const BEAT_NS: u64 = 8_333_333u64
+
+/// One finger that comes down and lifts `held` later: a tap, or a hold.
+pub fn press(x: f32, y: f32, held: u64) -> Vec<Beat> {
+    [Beat { at: 0, phase: ui.touch.DOWN, finger: 0, x, y }, Beat { at: held, phase: ui.touch.UP, finger: 0, x, y }]
+}
+
+/// One finger that comes down at `x`, `y`, waits `wait`, goes to `to_x`, `to_y` in `over`, stays `rest` and lifts. A
+/// swipe waits and rests for nothing and is thrown; a drag rests, so that it lands where it is.
+pub fn slide(x: f32, y: f32, to_x: f32, to_y: f32, wait: u64, over: u64, rest: u64) -> Vec<Beat> {
+    let out: Vec<Beat> = [Beat { at: 0, phase: ui.touch.DOWN, finger: 0, x, y }]
+    let n = std.num.max<u64>(over / BEAT_NS, 1)
+    for k in 1..=n {
+        let t = k.to_f32() / n.to_f32()
+        out.push(Beat { at: wait + over * k / n, phase: ui.touch.MOVE, finger: 0, x: x + (to_x - x) * t, y: y + (to_y - y) * t })
+    }
+    out.push(Beat { at: wait + over + rest, phase: ui.touch.UP, finger: 0, x: to_x, y: to_y })
+    out
+}
+
+/// How far from the middle of a pinch each finger starts.
+pub const SPREAD: f32 = 40.0
+
+/// Where the two fingers of a pinch are, from its middle, when `t` (0 to 1) of the way to `scale` times as far apart and
+/// `turn` degrees round clockwise. One finger is that far one way, the other the other.
+pub fn spread_at(scale: f32, turn: f32, t: f32) -> (f32, f32) {
+    let far = SPREAD * (1.0 + (scale - 1.0) * t)
+    let angle = turn * t / 57.29578
+    (far * std.f32.cos(angle), far * std.f32.sin(angle))
+}
+
+/// Two fingers round `x`, `y` that spread and turn, and lift.
+pub fn spread(x: f32, y: f32, scale: f32, turn: f32) -> Vec<Beat> {
+    let out: Vec<Beat> = [Beat { at: 0, phase: ui.touch.DOWN, finger: 0, x: x - SPREAD, y }, Beat { at: 16_000_000u64, phase: ui.touch.DOWN, finger: 1, x: x + SPREAD, y }]
+    // In small steps, so that a turn goes round the middle and not across it.
+    let steps: u64 = 36
+    for k in 1..=steps {
+        let (dx, dy) = spread_at(scale, turn, k.to_f32() / steps.to_f32())
+        let at = 32_000_000u64 + k * BEAT_NS
+        out.push(Beat { at, phase: ui.touch.MOVE, finger: 0, x: x - dx, y: y - dy })
+        out.push(Beat { at, phase: ui.touch.MOVE, finger: 1, x: x + dx, y: y + dy })
+    }
+    let (dx, dy) = spread_at(scale, turn, 1.0)
+    let end = 32_000_000u64 + (steps + 8) * BEAT_NS
+    out.push(Beat { at: end, phase: ui.touch.UP, finger: 1, x: x + dx, y: y + dy })
+    out.push(Beat { at: end + 8_000_000u64, phase: ui.touch.UP, finger: 0, x: x - dx, y: y - dy })
+    out
+}
+
+/// Which way `"left"`, `"right"`, `"up"` or `"down"` points.
+pub fn way_of(name: str) -> Option<(f32, f32)> {
+    match name {
+        "left" => .Some((-1.0, 0.0)), "right" => .Some((1.0, 0.0)), "up" => .Some((0.0, -1.0)), "down" => .Some((0.0, 1.0))
+        _ => .None
+    }
+}
+
+/// The code and the modifiers of a key or a shortcut: `"escape"`, `"cmd+n"`, `"shift+tab"`. The error says which part is
+/// no key.
+pub fn key_of(keys: str) -> Result<(i32, u32), str> {
+    let mods: u32 = 0
+    let code: i32 = 0
+    for part in keys.split("+") {
+        match part {
+            "cmd" => mods = mods | 1, "shift" => mods = mods | 2, "opt" | "alt" => mods = mods | 4, "ctrl" => mods = mods | 8
+            "enter" | "return" => code = 13
+            "escape" | "esc" => code = 27
+            "tab" => code = 9
+            "space" => code = 32
+            "backspace" => code = 127
+            "delete" => code = 63272
+            "up" => code = 63232
+            "down" => code = 63233
+            "left" => code = 63234
+            "right" => code = 63235
+            "home" => code = 63273
+            "end" => code = 63275
+            "pageup" => code = 63276
+            "pagedown" => code = 63277
+            "f1" => code = 63236
+            "f2" => code = 63237
+            "f3" => code = 63238
+            "f4" => code = 63239
+            "f5" => code = 63240
+            "f6" => code = 63241
+            "f7" => code = 63242
+            "f8" => code = 63243
+            "f9" => code = 63244
+            "f10" => code = 63245
+            "f11" => code = 63246
+            "f12" => code = 63247
+            _ => {
+                if part.len() != 1 { return .Err("there is no key \"${part}\"") }
+                code = part.byte(0).to_i32()
+            }
+        }
+    }
+    if code == 0 { return .Err("\"${keys}\" names no key") }
+    .Ok((code, mods))
+}
+
+/// What a phone sends for its way back while the app has a step of its own (`UI_KEY_BACK`).
+pub const KEY_BACK: i32 = 63488

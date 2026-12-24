@@ -143,6 +143,17 @@ export class Fonts {
         if (Array.from(last).length > 10 || wide > limit || first < w || first < wide * 0.6) return
         lines.splice(-2, 2, over.slice(0, gap), both)
     }
+    /** `words`, of which more follows, cut to `room` with an ellipsis, at a word; inside one where a word would leave
+        under half the line. */
+    more(face, size, words, room) {
+        let shown = words.trimEnd()
+        while (this.width(face, size, shown + '…') > room) {
+            const gap = shown.lastIndexOf(' ')
+            if (gap <= 0 || this.width(face, size, shown.slice(0, gap)) < room * 0.5) return this.cut(face, size, shown, room)
+            shown = shown.slice(0, gap).trimEnd()
+        }
+        return shown + '…'
+    }
     /** `words` cut to `room` with an ellipsis. */
     cut(face, size, words, room) {
         const all = clusters(words)

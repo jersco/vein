@@ -21,7 +21,8 @@ struct FieldAsk { id: u64, native: bool, caret: bool = false, claimed: bool = fa
 
 /// Where an editor last said its caret is.
 @derive(Copy)
-struct CaretSeen { id: u64, native: bool, at: u64, rect: ui.Rect }
+/// `inner` is where a phone's editor said its caret is from its own corner: it says that once, wherever it then moves.
+struct CaretSeen { id: u64, native: bool, at: u64, rect: ui.Rect, inner: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
 
 /// A caret to be set along with the words of the frame that carries it.
 @derive(Copy)
@@ -272,6 +273,7 @@ fn View.begin_after<Msg>(mut v: ui.View<Msg>, shown: ui.View<Msg>) {
 /// to an app that asked. Draws again when that changed.
 pub fn Scene.settle_caret<Msg>(mut w: ui.Scene<Msg>) {
     w.put_carets()
+    w.follow_editors()
     let now: Option<CaretSeen> = .None
     let at = w.eph.focus
     for a in w.slab.v.native_over.talk.asks {
@@ -315,12 +317,26 @@ priv fn Scene.told_caret<Msg>(mut w: ui.Scene<Msg>, move seen: Vec<CaretSeen>) {
     w.invalidate()
 }
 
-/// A key of the engine's own field, before it does anything with it: Up, Down and Escape belong to an open list.
+/// A key of the engine's own field, before it does anything with it: Up, Down and Escape belong to an open list, and
+/// so does a phone's way back, which closes it before anything else.
 pub fn Scene.turns_list<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if key is ui.KeyIn.Back { return w.close_lists() }
     let focus = w.eph.focus
     if mods != (ui.Mods {}) || (w.eph.preedit is .Some(p) && p.field == focus) { return false }
     let code: i64 = match key { .Up => 0, .Down => 1, .Escape => 3, _ => return false }
     w.turn_list(focus.bits, code)
+}
+
+/// Whether a list is open at a caret.
+pub fn Scene.lists_open<Msg>(w: ui.Scene<Msg>) -> bool { w.slab.v.native_over.talk.lists.any({ l => l.called && !l.closed && l.count > 0 }) }
+
+priv fn Scene.close_lists<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    if !w.lists_open() { return false }
+    for i in 0..w.slab.v.native_over.talk.lists.len() {
+        if w.slab.v.native_over.talk.lists[i].called { w.slab.v.native_over.talk.lists[i].closed = true }
+    }
+    w.invalidate()
+    true
 }
 
 /// Whether the frame that shows takes keys from the field or editor `id`.
@@ -342,22 +358,42 @@ pub fn Scene.move_caret<Msg>(mut w: ui.Scene<Msg>, at: u64) {
 /// editor's corner. `has` is false once it has no keyboard or words are selected.
 pub fn Scene.editor_caret<Msg>(mut w: ui.Scene<Msg>, id: u64, has: bool, words: str, units: u64, x: f32, y: f32, h: f32) {
     let now: Option<CaretSeen> = .None
-    if has {
-        for p in w.native_places() {
-            if w.slab.v.natives[p.view].key != id { continue }
-            let r = p.at.rect
-            let tall = std.num.min<f32>(h, r.h)
-            let left = std.num.min<f32>(std.num.max<f32>(r.x + x, r.x), r.right())
-            let top = std.num.min<f32>(std.num.max<f32>(r.y + y, r.y), r.bottom() - tall)
-            now = .Some(CaretSeen { id, native: true, at: byte_of_utf16(words, units), rect: ui.Rect.new(left, top, 2.0, tall) })
-        }
-    }
+    let inner = ui.Rect.new(x, y, 2.0, h)
+    if has && w.caret_in(id, inner) is .Some(rect) { now = .Some(CaretSeen { id, native: true, at: byte_of_utf16(words, units), rect, inner }) }
     let kept: Option<CaretSeen> = .None
     for s in w.slab.v.native_over.talk.seen { if s.id == id { kept = .Some(s) } }
     if same(kept, now) { return }
     let seen: Vec<CaretSeen> = [s for s in w.slab.v.native_over.talk.seen if s.id != id]
     if now is .Some(s) { seen.push(s) }
     w.told_caret(move seen)
+}
+
+/// Where the editor `id` stands now, with the caret `inner` of it.
+priv fn Scene.caret_in<Msg>(w: ui.Scene<Msg>, id: u64, inner: ui.Rect) -> Option<ui.Rect> {
+    for p in w.native_places() {
+        if w.slab.v.natives[p.view].key != id { continue }
+        let r = p.at.rect
+        let tall = std.num.min<f32>(inner.h, r.h)
+        let left = std.num.min<f32>(std.num.max<f32>(r.x + inner.x, r.x), r.right())
+        let top = std.num.min<f32>(std.num.max<f32>(r.y + inner.y, r.y), r.bottom() - tall)
+        return .Some(ui.Rect.new(left, top, 2.0, tall))
+    }
+    .None
+}
+
+/// A phone's editor moves with its page, a turn of the screen or the keyboard without saying its caret again.
+priv fn Scene.follow_editors<Msg>(mut w: ui.Scene<Msg>) {
+    let seen = w.slab.v.native_over.talk.seen.clone()
+    let moved = false
+    for i in 0..seen.len() {
+        let s = seen[i]
+        if !s.native { continue }
+        if w.caret_in(s.id, s.inner) is .Some(rect) && rect != s.rect {
+            seen[i] = CaretSeen { rect, ..s }
+            moved = true
+        }
+    }
+    if moved { w.told_caret(move seen) }
 }
 
 /// A key the phone's editor `id` was told to leave alone, numbered as `ListKey` is, with Tab as 4.

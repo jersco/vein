@@ -47,20 +47,6 @@ pub struct Composer<Msg> {
 /// ```
 @inline
 pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box {}) { mut v =>
-        v.col("above", ui.Box { gap: around.space(.Near) }) { mut v =>
-            let before = v.node_count()
-            above(mut v)
-            // With the gap, room between what is above and the box.
-            if v.node_count() > before { v.spacer("apart", .Fill, .Fixed(0.0)) }
-        }
-        let offer = composer_box(mut v, around, what, { move x => typed(move x) })
-        if offer is .Some(o) { name_list(mut v, around.tuned(.Field), move o) }
-    }
-}
-
-/// The box itself, and what it offers to name at its caret.
-priv fn composer_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, move what: Composer<Msg>, typed: |move str| -> Msg from {}) -> Option<Offer<Msg>> {
     let e = around.tuned(.Field)
     let Composer { words, hint, send, ready, now, plus, talk, talks, lines, names } = move what
     // The keys at both ends: their sign, what they are called, and what they send.
@@ -86,44 +72,38 @@ priv fn composer_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
     let loud_msg: Option<Msg> = if recording { done } else if stops { stop } else if has { .Some(move send) } else { .None }
     let mic_msg: Option<Msg> = if mic { talk } else { .None }
 
-    let width = v.room(ui.Size { w: v.width() - 32.0, h: side + 8.0 }).w
-    let before: f32 = if first == "" { 8.0 } else { side }
-    let ends = (if mic { side } else { 0.0 }) + (if loud != "" { side } else { 0.0 })
-    let field_w = std.num.max<f32>(width - 8.0 - before - std.num.max<f32>(ends, 8.0), 40.0)
-    let rows: u64 = if words == "" || recording { 1 } else { growing_lines(mut v, e, words, field_w, lines) }
-    let tall = v.spring("tall", growing_height(e, rows), e.theme.motion.reflow)
+    // The first key, or the room it would have.
+    let key_first = First { sign: first, words: first_words, msg: first_msg }
+    let key_ends = Ends { mic, mic_words: heard_as, mic_msg, starts, lets_go: after, loud, loud_words, loud_msg }
+    entry_box(mut v, around, key, EntryBox { words, hint: asks, lines, names }, { move x => typed(move x) }, { mut v => above(mut v) }, { mut v => composer_first(mut v, e, key_first) }, { mut v, wide =>
+        if recording { heard_line(mut v, e, "heard", heard, wide - 6.0, growing_height(e, 1)) }
+    }, { mut v => composer_ends(mut v, e, key_ends) })
+}
 
-    // The keyboard is what says the field is being written in.
-    let lit = e.look.keyboard && !recording
-    let r = e.theme.shape.bar
-    let st = v.style(ui.Style { radius: r, corners: e.corners(r), pad: ui.Insets.zero(), ..e.field_box(lit, false) })
-    let c = e.theme.colors
-    let behind: Tone = if lit { c.background } else { c.field }
-    let offer: Option<Offer<Msg>> = .None
-    v.row("box", ui.Box { pad: ui.Insets.all(e.theme.space.tight), align: .End, style: st }) { mut v =>
-        if first == "" { v.spacer("lead", .Fixed(e.space(.Near)), .Fixed(side)) }
-        else { composer_key(mut v, e, "first", ["plus", "xmark"], first, first_words, false, first_msg, .None, .None) }
-        let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
-        v.col("field", ui.Box { w: .Fill, h: .Fixed(tall), justify: .End, style: cut }) { mut v =>
-            if recording { heard_line(mut v, e, "heard", heard, field_w - 6.0, growing_height(e, 1)) }
-            else {
-                growing_field(mut v, e, "type", asks, words, rows, { move x => typed(move x) }, .Some(behind))
-                if names.len() > 0 { offer = offered(mut v, "type", words, names, "@", { move x => typed(move x) }) }
-            }
-        }
-        // The two places at the end open and close, so that the microphone slides over for the key beside it.
-        let talking = ui.clamp01(v.spring("talking", if mic { 1.0 } else { 0.0 }, e.theme.motion.reflow))
-        let sending = ui.clamp01(v.spring("sending", if loud != "" { 1.0 } else { 0.0 }, e.theme.motion.reflow))
-        v.row("mic", ui.Box { w: .Fixed(side * talking), h: .Fixed(side), style: cut }) { mut v =>
-            composer_key(mut v, e, "key", ["mic"], if mic { "mic" } else { "" }, heard_as, false, mic_msg, starts, after)
-        }
-        v.row("loud", ui.Box { w: .Fixed(side * sending), h: .Fixed(side), style: cut }) { mut v =>
-            composer_key(mut v, e, "key", ["arrow.up", "stop.fill", "checkmark"], loud, loud_words, loud != "", loud_msg, .None, .None)
-        }
-        // Words never run to the box's end.
-        v.spacer("tail", .Fixed(std.num.max<f32>(8.0 - side * (talking + sending), 0.0)), .Fixed(side))
+priv struct First<Msg> { sign: str, words: str, msg: Option<Msg> }
+
+priv struct Ends<Msg> { mic: bool, mic_words: str, mic_msg: Option<Msg>, starts: Option<Msg>, lets_go: Option<Msg>, loud: str, loud_words: str, loud_msg: Option<Msg> }
+
+priv fn composer_first<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, k: First<Msg>) {
+    let side = e.theme.size.icon_button
+    if k.sign == "" { v.spacer("lead", .Fixed(e.space(.Near)), .Fixed(side)) }
+    else { hold_button(mut v, e, "first", k.words, k.sign, k.msg, false, .None, .None, ["plus", "xmark"]) }
+}
+
+/// The two places at the end open and close, so that the microphone slides over for the key beside it.
+priv fn composer_ends<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, k: Ends<Msg>) {
+    let side = e.theme.size.icon_button
+    let talking = ui.clamp01(v.spring("talking", if k.mic { 1.0 } else { 0.0 }, e.theme.motion.reflow))
+    let sending = ui.clamp01(v.spring("sending", if k.loud != "" { 1.0 } else { 0.0 }, e.theme.motion.reflow))
+    let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+    v.row("mic", ui.Box { w: .Fixed(side * talking), h: .Fixed(side), style: cut }) { mut v =>
+        hold_button(mut v, e, "key", k.mic_words, if k.mic { "mic" } else { "" }, k.mic_msg, false, k.starts, k.lets_go, ["mic"])
     }
-    offer
+    v.row("loud", ui.Box { w: .Fixed(side * sending), h: .Fixed(side), style: cut }) { mut v =>
+        hold_button(mut v, e, "key", k.loud_words, k.loud, k.loud_msg, k.loud != "", .None, .None, ["arrow.up", "stop.fill", "checkmark"])
+    }
+    // Words never run to the box's end.
+    v.spacer("tail", .Fixed(std.num.max<f32>(8.0 - side * (talking + sending), 0.0)), .Fixed(side))
 }
 
 /// The parts of `now`: how loud it is, and the messages that end a recording or a reply.
@@ -132,47 +112,6 @@ priv fn composing<Msg: std.Clone + std.Storable>(move now: Composing<Msg>) -> (f
         .Writing => (0.0, .None, .None, .None)
         .Answering { stop } => (0.0, .None, .None, copied(stop))
         .Recording { heard, done, cancel } => (heard, copied(done), copied(cancel), .None)
-    }
-}
-
-/// A key of the composer. Its sign, one of `signs` or none, grows out of the one before; a `loud` key stands on a plate
-/// of the accent. Held, it sends `starts` and on letting go `ends`.
-priv fn composer_key<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, signs: [str], sign: str, words: str, loud: bool, move msg: Option<Msg>, move starts: Option<Msg>, move ends: Option<Msg>) {
-    let side = e.theme.size.icon_button
-    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
-        // The keyboard stays up under a finger on a key.
-        v.keeps_focus()
-        let held = v.slide("held", 0.0)
-        if v.pan(.Hold) is .Some(ev) {
-            match ev.kind {
-                .Start => if starts is .Some(m) { if copied(m) is .Some(one) { v.slide_set(held, 1.0); v.feel(.Tick); v.answer(move one) } }
-                .Move => {}
-                _ => if held.x > 0.5 { v.slide_set(held, 0.0); if ends is .Some(m) { if copied(m) is .Some(one) { v.answer(move one) } } }
-            }
-        }
-        let down = e.held == v.scope_id().child("go") || held.x > 0.5
-        if sign != "" { if msg is .Some(m) { if copied(m) is .Some(one) { v.button_box("go", words, .Fill, .Fill, v.style(unseen()), move one) } } }
-        let press = v.spring("down", if down { 1.0 } else { 0.0 }, ui.motion.SNAP)
-        let on = ui.clamp01(v.spring("loud", if loud { 1.0 } else { 0.0 }, e.theme.motion.mark))
-        let (fill, ink) = e.prominent()
-        if on > 0.01 {
-            v.col("under", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.decorative()
-                v.zoom(0.6 + 0.4 * on - 0.06 * press)
-                // Parallel to the box's corners, 4 points in.
-                let r = std.num.max<f32>(e.theme.shape.bar - 4.0, 0.0)
-                let plate = v.style(e.keyed(ui.Style { bg: .Some(fill.with_alpha(fill.a * on)), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }, r, 2.0))
-                v.col("plate", ui.Box { w: .Fixed(side - 8.0), h: .Fixed(side - 8.0), style: plate }) { mut _v => }
-            }
-        }
-        v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            v.zoom(1.0 - 0.1 * press)
-            v.stack("signs", ui.Box.fixed(24.0, 24.0)) { mut v =>
-                let color = if loud { ink } else { e.color(.Secondary) }
-                for s in signs { pop_symbol(mut v, e, s, s == sign, s, 24.0, 18.0, ui.FACE_SEMIBOLD, color) }
-            }
-        }
     }
 }
 
