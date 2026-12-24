@@ -123,6 +123,17 @@ sui.tab_view_with(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }, { _v, move _e
 The last word of `action_button` says whether what it opens is open: the plus is a cross meanwhile. Without tabs,
 `floating_button` puts the same button in the corner.
 
+Android's Back gesture and VoiceOver's two-finger scrub press the way out of what is on the screen. The headers, sheets,
+menus and dialogs here mark their own. A back or close button that you draw says so itself, just before it, and is found
+by that whatever its words are and in whatever language:
+
+```blood
+v.way_out(.Back)
+sui.icon_button(mut v, e, "back", "Back", "chevron.backward", .Leave)
+```
+
+`.Back` leaves a page. `.Dismiss` closes what lies on top, and comes first.
+
 ## Fields
 
 A field in a `section` is a row of it. One that stands alone has a box, a ring while it is written in, and what

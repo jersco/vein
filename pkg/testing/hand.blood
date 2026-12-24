@@ -432,21 +432,28 @@ pub fn Phone.activate<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.
     true
 }
 
+priv fn leaving(way: u8) -> testing.By { testing.By { kind: .Some(.Button), way, spoken: true } }
+
 /// Goes back, as Android's gesture and the swipe from the left edge do: closes what lies on top, or leaves the screen.
 pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {
     if !p.shown { p.show(mut app) }
     let real = p.real
-    if p.find(testing.button("Dismiss")) is .Some(_) || p.find(testing.button("Back")) is .Some(_) { p.record("back") }
+    // As the phones choose (`View.way_out`): what closes something on top, else the page's way back.
+    let on_top = p.find(leaving(1u8)) is .Some(_)
+    let back: Option<u64> = .None
+    let all = p.find_all(leaving(2u8))
+    for i in 0..all.len() { if !all[i].disabled { back = .Some(i) } }
+    if on_top || back is .Some(_) { p.record("back") }
     // What the test phone does to go back is its own business.
     p.real = false
     defer { p.real = real }
-    if p.find(testing.button("Dismiss")) is .Some(_) { return p.activate(mut app, testing.button("Dismiss")) }
-    if p.find(testing.button("Back")) is .None { p.note("back: there is nowhere to go back from. No button says \"Back\" or \"Dismiss\"."); return false }
+    if on_top { return p.activate(mut app, leaving(1u8)) }
+    let .Some(n) = back else { p.note("back: there is nowhere to go back from. No button is a way out: see `View.way_out`."); return false }
     let y = p.down().to_f32() * 0.5
     p.finger_down(mut app, 5.0, y)
     p.move_to(mut app, 25.0, y, 0.05)
     // A stack of screens follows the finger. A screen with only a Back button has the button pressed, as on Android.
-    if !p.w.is_panning() { p.lose_touch(mut app); return p.activate(mut app, testing.button("Back")) }
+    if !p.w.is_panning() { p.lose_touch(mut app); return p.activate(mut app, leaving(2u8).nth(n)) }
     p.move_to(mut app, p.wide.to_f32() * 0.75, y, 0.25)
     p.lift(mut app)
     true

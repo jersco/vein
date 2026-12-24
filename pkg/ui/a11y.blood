@@ -65,8 +65,10 @@ pub struct A11yNode {
     set_size: u32
     role: u8
     flags: u8
+    /// The keyboard of the focused field, in the record that reports it.
     reserved: u16
-    pad: u32
+    /// As `Sem.way`.
+    way: u32
 }
 
 @budget(max_heap_allocs: 0)
@@ -107,6 +109,8 @@ pub struct Sem {
     value_len: u32
     value: u64
     flags: u8
+    /// 1 for the button that closes what lies on top, 2 for a page's way back, else 0: see `View.way_out`.
+    way: u8
     pos_in_set: u64
     set_size: u64
     bounds: ui.Rect
@@ -722,6 +726,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     let early_from: u64 = 0
     let early_to: u64 = 0
     let early_until: u64 = 0
+    // A way out said of a box, waiting for the button in it.
+    let way_next: u8 = 0u8
+    let way_until: u64 = 0
     for i in 0..decl.len() {
         if early_until != 0u64 && i == early_until { early_to = a.curr.nodes.len(); early_until = 0u64 }
         let k = decl.kind[i]
@@ -743,6 +750,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 is_switch = is_switch || mk.is_switch
                 is_dialog = is_dialog || mk.is_dialog
                 is_heading = is_heading || mk.is_heading
+                if mk.way != 0u8 { way_next = mk.way; way_until = decl.end[i].to_u64() }
                 if mk.reads_first { early_from = a.curr.nodes.len(); early_until = decl.end[i].to_u64() }
                 if mk.field_label is .Some(_) { field_label = mk.field_label }
                 if mk.place is .Some(_) { place = mk.place }
@@ -835,11 +843,14 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             let (pos, of): (u64, u64) = if seat is ui.engine.Seat.Row { pos, of } { (pos, of) } else if place is .Some((at, n)) { (at.to_u64(), n.to_u64()) } else { (0, 0) }
             let id = decl.id[i]
             if id == voice { saw_voice = true }
+            let role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else if is_heading { ui.engine.Role.Heading } else { value }
+            let way: u8 = 0u8
+            if role is .Button && i < way_until { way = way_next; way_until = 0 }
             a.curr.ids.push(id)
             a.curr.nodes.push(ui.engine.Sem {
                 id
                 parent: sem_parent
-                role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else if is_heading { ui.engine.Role.Heading } else { value }
+                role
                 label_at: lat
                 label_len: llen
                 label: if llen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, label_at, llen) }
@@ -847,6 +858,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 value_len: vcopied
                 value: if vcopied == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, vat, vcopied) }
                 flags
+                way
                 pos_in_set: pos
                 set_size: of
                 bounds: ui.Rect { x: r.x - o.x, y: r.y - o.y, w: r.w, h: r.h }
@@ -1004,7 +1016,7 @@ pub fn Sem.to_abi(s: ui.engine.Sem, label_at: u32, value_at: u32) -> ui.engine.A
         role: s.role.raw()
         flags: s.flags
         reserved: 0u16
-        pad: 0u32
+        way: s.way.to_u32()
     }
 }
 

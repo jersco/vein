@@ -109,6 +109,7 @@ static void save(uint64_t handle, NSURL *url) {
 @property(nonatomic) BOOL field;
 @property(nonatomic) BOOL onTop; // read ahead of what it covers
 @property(nonatomic) BOOL pressable; // a button, a switch or a field
+@property(nonatomic) uint32_t way; // `View.way_out`: 1 closes what lies on top, 2 leaves a page
 @end
 
 // `field`: what the system's own text field is to VoiceOver.
@@ -247,6 +248,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         e.accessibilityValue = span(p, n, node->value_at, node->value_len);
         e.accessibilityTraits = a11yTraitsForNode(node, node->role == UI_A11Y_ROLE_TEXT_FIELD ? s.input.accessibilityTraits : 0);
         e.field = node->role == UI_A11Y_ROLE_TEXT_FIELD;
+        e.way = node->way;
         e.pressable = node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH || node->role == UI_A11Y_ROLE_TEXT_FIELD;
         e.onTop = (node->flags & UI_A11Y_FLAG_ON_TOP) != 0;
         e.accessibilityFrameInContainerSpace = frame;
@@ -393,12 +395,12 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
             if (e.onTop == (top == 1) && CGRectContainsPoint(e.accessibilityFrameInContainerSpace, p)) return e;
     return nil;
 }
-// VoiceOver's two-finger scrub leaves as Android's Back does: by the Dismiss of what lies on top, or else by the page's
-// Back button. With neither, as over a layer that is kept, it is left to the system.
+// VoiceOver's two-finger scrub leaves as Android's Back does: by what closes the thing on top, or else by the page's
+// way back (`View.way_out`). With neither, as over a layer that is kept, it is left to the system.
 - (BOOL)accessibilityPerformEscape {
-    for (NSString *label in @[@"Dismiss", @"Back"])
+    for (uint32_t way = 1; way <= 2; way++)
         for (BloodElement *e in self.accessibilityElements.reverseObjectEnumerator)
-            if (e.pressable && [e.accessibilityLabel isEqualToString:label]
+            if (e.pressable && e.way == way
                 && !(e.accessibilityTraits & UIAccessibilityTraitNotEnabled)) return [e accessibilityActivate];
     return NO;
 }

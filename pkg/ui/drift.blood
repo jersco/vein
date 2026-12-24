@@ -1,9 +1,69 @@
-/// Strokes that move with time by themselves: how, where one is at a given moment, and whether any can be seen.
+/// Strokes that move by themselves, with time or with a number: how, where one is at a given moment, and whether any
+/// that move with time can be seen.
 namespace ui.canvas
 
-/// How a stroke moves with the frame's present time once it is drawn, read again on every frame
-/// (`Paint` frames too, with no `draw`). Every motion is a function of the absolute time, so a
-/// rebuild in the middle of one never restarts it.
+/// The row of places that `Near` and `Ride` strokes stand on. The number they read runs from 0 to 1 along it.
+@derive(Eq, Show, Copy)
+pub struct Scale {
+    /// How many places there are from a number of 0 to one of 1, and the points from one place to the next, to the right.
+    pub places: f32
+    pub pitch: f32
+    /// From how many places away the number moves a stroke, and how many more with the whole swell.
+    pub reach: f32
+    pub more_reach: f32 = 0.0
+}
+
+/// Which places a `Near` stroke is drawn at.
+@derive(Eq, Show, Copy)
+pub enum Stands {
+    /// Its own, always: a tick of a dial, a bar of a chart.
+    Always
+    /// Its own, while the number is out of reach of it.
+    Beyond
+    /// `at` places past the first one within reach: it is moved there, to the right, and not drawn past the last. A few
+    /// such strokes are the raised part of a line of any length. Draw each at its place with a number of 0.
+    Within
+}
+
+/// What of a `Ride` stroke goes where the number is.
+@derive(Eq, Show, Copy)
+pub enum Rides {
+    /// All of it: a needle, a thumb.
+    Whole
+    /// Its end, to the last place before those within reach: what the number has passed, as one dashed line. Draw it
+    /// with one dash. Not drawn while there is no such place.
+    Behind
+    /// Its start, to the first place after those within reach. Draw it over every place.
+    Ahead
+}
+
+/// What a canvas's `Near` and `Ride` strokes are drawn by: `at` along their scale, and `swell` from 0 to 1.
+@derive(Copy)
+pub struct Numbers { pub at: f32 = 0.0, pub swell: f32 = 0.0 }
+
+/// How a stroke moves once it is drawn, read again on every frame (`Paint` frames too, with no `draw`).
+///
+/// Most move with the frame's present time. Every such motion is a function of the absolute time, so a rebuild in the
+/// middle of one never restarts it.
+///
+/// `Near` and `Ride` move with numbers that live on springs or under a finger. Draw the strokes as they are for a number
+/// of 0 and bind the canvas to the numbers with `View.follow_last`, each with the stops `[ui.Stop { at: 0.0 },
+/// ui.Stop { at: 1.0 }]`. In this order, those missing being 0: the value; what is added to it (the two together stay
+/// from 0 to 1); how far past an end it gives, as a part of the whole; and the swell. Follow the canvas for nothing
+/// else; move or fade a box around it.
+///
+/// ```blood
+/// let at = v.live("at", value, ui.motion.SETTLE)
+/// v.canvas_static("scale", size) { mut g =>
+///     let scale = ui.canvas.Scale { places: 40.0, pitch: size.w / 40.0, reach: 3.0 }
+///     for i in 0..41u64 {
+///         let x = i.to_f32() * scale.pitch
+///         let tick: ui.canvas.Drift = .Near { scale, at: i.to_f32(), stands: .Always, grow: 8.0, more_grow: 0.0, past: ink, ahead: quiet, hide: 0.0 }
+///         g.line(ui.canvas.Pt.new(x, 8.0), ui.canvas.Pt.new(x, 16.0), ui.canvas.StrokeStyle { width: 2.0, ink: quiet, drift: tick })
+///     }
+/// }
+/// v.follow_last(at, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0 }])
+/// ```
 @derive(Eq, Show, Copy)
 pub enum Drift {
     Still
@@ -19,12 +79,32 @@ pub enum Drift {
     /// The window shrinks to `low` of itself about its middle and grows back every `period_ns`, `phase` (0 to 1) of a
     /// turn ahead: strokes in a row with a phase each are a wave going through them.
     Swell { period_ns: u64, low: f32, phase: f32 }
+    /// A straight stroke that grows as the number comes near its place: a tick of a scale, a bar under a finger.
+    /// `at` is where it stands on the `scale`, in places. It gets `grow` points longer, half at each end, with the
+    /// number right on it, and `more_grow` more with the whole swell, less the farther the number is, round at both ends.
+    /// Its ink turns from `ahead`, which it is drawn in, to `past` as the number goes by. Within `hide` points of the
+    /// number it is not drawn: under a needle.
+    Near { scale: ui.canvas.Scale, at: f32, stands: ui.canvas.Stands, grow: f32, more_grow: f32, past: ui.Color, ahead: ui.Color, hide: f32 }
+    /// A straight level or upright stroke that goes along the `scale` with the number. One that goes whole gets
+    /// `more_grow` points longer with the whole swell.
+    Ride { scale: ui.canvas.Scale, rides: ui.canvas.Rides, more_grow: f32 }
 }
 
 /// Where `t_ns` falls in a cycle of `period_ns`, from 0 up to (not including) 1.
 @budget(max_heap_allocs: 0)
 priv fn cycle(t_ns: u64, period_ns: u64) -> f32 {
     if period_ns == 0u64 { 0.0 } else { (t_ns % period_ns).to_f32() / period_ns.to_f32() }
+}
+
+/// A `Near` stroke's two inks under the same `Ctx.set_alpha` as the one it is drawn in.
+@budget(max_heap_allocs: 0)
+fn faded_drift(d: ui.canvas.Drift, alpha: f32) -> ui.canvas.Drift {
+    if alpha >= 1.0 { return d }
+    match d {
+        ui.canvas.Drift.Near { scale, at, stands, grow, more_grow, past, ahead, hide } =>
+            .Near { scale, at, stands, grow, more_grow, past: ui.Color { a: past.a * alpha, ..past }, ahead: ui.Color { a: ahead.a * alpha, ..ahead }, hide }
+        _ => d
+    }
 }
 
 /// `st` as `d` moves it at present time `t_ns`.
@@ -34,7 +114,7 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
     let s0: f32 = a[0u64].to_f32()
     let s1: f32 = a[1u64].to_f32()
     match d {
-        ui.canvas.Drift.Still => st
+        ui.canvas.Drift.Still | ui.canvas.Drift.Near | ui.canvas.Drift.Ride => st
         ui.canvas.Drift.Slide { period_ns } => {
             let w: f32 = ui.nonneg_f32(s1 - s0)
             let at: f32 = cycle(t_ns, period_ns) * (1.0 + w) - w
@@ -75,6 +155,82 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
     }
 }
 
+/// Whether `d` moves with a number and not with time.
+@budget(max_heap_allocs: 0)
+pub fn Drift.by_number(d: ui.canvas.Drift) -> bool { d is ui.canvas.Drift.Near | ui.canvas.Drift.Ride }
+
+/// Whether `d` moves with time, so every frame must paint.
+@budget(max_heap_allocs: 0)
+pub fn Drift.by_time(d: ui.canvas.Drift) -> bool { !(d is ui.canvas.Drift.Still) && !d.by_number() }
+
+/// Moves `st`, drawn for a number of 0, to where `n` has it, as `d` says. False when it is not to be drawn.
+@budget(max_heap_allocs: 0)
+pub fn followed(d: ui.canvas.Drift, n: ui.canvas.Numbers, mut st: ui.engine.StrokeInst) -> bool {
+    match d {
+        ui.canvas.Drift.Near { scale, at, stands, grow, more_grow, past, ahead, hide } => {
+            let head = n.at * scale.places
+            let far = scale.reach + scale.more_reach * n.swell
+            let i = at
+            if stands is .Within {
+                let first = std.num.max<f32>(std.f32.ceil(head - far), 0.0)
+                i = first + at
+                if i > std.num.min<f32>(std.f32.floor(head + far), scale.places) { return false }
+            }
+            let away = i - head
+            if stands is .Beyond && std.f32.abs(away) < far { return false }
+            if std.f32.abs(away) * scale.pitch < hide { return false }
+            let near = ui.clamp01(1.0 - std.f32.abs(away) / std.num.max<f32>(far, 0.01))
+            let longer = (grow + more_grow * n.swell) * near * near * (3.0 - 2.0 * near)
+            stretched(mut st, (i - at) * scale.pitch, longer)
+            let by = ui.clamp01(away + 0.5)
+            let ink = if by <= 0.0 { past } else if by >= 1.0 { ahead } else { ui.Color.mix_srgb(past, ahead, by) }
+            st.ink = ui.engine.premul(ink, 1.0)
+        }
+        ui.canvas.Drift.Ride { scale, rides, more_grow } => {
+            let head = n.at * scale.places
+            let far = scale.reach + scale.more_reach * n.swell
+            match rides {
+                ui.canvas.Rides.Whole => stretched(mut st, head * scale.pitch, more_grow * n.swell)
+                ui.canvas.Rides.Behind => {
+                    let first = std.num.max<f32>(std.f32.ceil(head - far), 0.0)
+                    if first < 1.0 { return false }
+                    moved_ends(mut st, 0.0, (first - 1.0) * scale.pitch)
+                }
+                ui.canvas.Rides.Ahead => {
+                    let from = std.num.min<f32>(std.num.max<f32>(std.f32.floor(head + far), 0.0), scale.places) + 1.0
+                    if from > scale.places { return false }
+                    moved_ends(mut st, from * scale.pitch, 0.0)
+                }
+            }
+        }
+        _ => ()
+    }
+    true
+}
+
+/// Moves a level or upright line `dx` points to the right and makes it `longer` points longer, half at each end.
+@budget(max_heap_allocs: 0)
+priv fn stretched(mut st: ui.engine.StrokeInst, dx: f32, longer: f32) {
+    let c = std.simd.f32x4.to_array(st.ctrl)
+    let e = std.simd.f32x4.to_array(st.end_w)
+    let (mx, my) = ((c[0u64] + e[0u64]) * 0.5, (c[1u64] + e[1u64]) * 0.5)
+    let len = std.num.max<f32>(e[3u64], 0.0001)
+    let k = (len + longer) / len
+    let (hx, hy) = ((e[0u64] - mx) * k, (e[1u64] - my) * k)
+    st.ctrl = std.simd.f32x4.from_array([mx + dx - hx, my - hy, mx + dx, my])
+    st.end_w = std.simd.f32x4.from_array([mx + dx + hx, my + hy, e[2u64], std.num.max<f32>(len + longer, 0.0)])
+}
+
+/// Moves the start of a level line `a` points to the right and its end `b`.
+@budget(max_heap_allocs: 0)
+priv fn moved_ends(mut st: ui.engine.StrokeInst, a: f32, b: f32) {
+    let c = std.simd.f32x4.to_array(st.ctrl)
+    let e = std.simd.f32x4.to_array(st.end_w)
+    let (x0, x1) = (c[0u64] + a, e[0u64] + b)
+    st.ctrl = std.simd.f32x4.from_array([x0, c[1u64], (x0 + x1) * 0.5, c[3u64]])
+    st.end_w = std.simd.f32x4.from_array([x1, e[1u64], e[2u64], std.f32.abs(x1 - x0)])
+}
+
 @budget(max_heap_allocs: 0)
 priv fn with_window(st: ui.engine.StrokeInst, s0: f32, s1: f32) -> ui.engine.StrokeInst {
     let a = std.simd.f16x4.to_array(st.arc)
@@ -82,6 +238,18 @@ priv fn with_window(st: ui.engine.StrokeInst, s0: f32, s1: f32) -> ui.engine.Str
 }
 
 namespace ui.engine
+
+/// The numbers the canvas at `node` follows, for its `Near` and `Ride` strokes.
+@budget(max_heap_allocs: 0)
+fn Decl.numbers(d: ui.engine.Decl, node: u32) -> ui.canvas.Numbers {
+    let x = [0.0f32; 4]
+    let k: u64 = 0
+    for f in d.follows {
+        if f.node > node { break }
+        if f.node == node && k < 4 { x[k] = f.x; k += 1 }
+    }
+    ui.canvas.Numbers { at: ui.clamp01(x[0u64] + x[1u64]) + x[2u64], swell: ui.clamp01(x[3u64]) }
+}
 
 /// Whether a canvas declared a stroke that moves with time, so every frame must paint.
 @budget(max_heap_allocs: 0)

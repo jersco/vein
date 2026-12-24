@@ -1,6 +1,6 @@
 # Vein
 
-[![check](https://github.com/jersco/vein/actions/workflows/check.yml/badge.svg)](https://github.com/jersco/vein/actions/workflows/check.yml)
+[![check](https://github.com/jersco/vein/actions/workflows/check.yml/badge.svg?branch=ci%2Ffirst)](https://github.com/jersco/vein/actions/workflows/check.yml)
 
 A framework for apps written in [Blood](https://blood-lang.org): screens, gestures, widgets, the phone's own features
 and one tool to make, run, test and build them. No Swift, no JavaScript, no other UI library. One app runs on iPhone and

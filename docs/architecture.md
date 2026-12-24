@@ -49,8 +49,9 @@ no seam.
 
 1. **An app's `draw` never runs just to animate.** It says where things should be. The engine moves them there, in the paint
    step, and runs `draw` again only when the app's data, the size of the window or what is in a list changes. What a finger
-   drags is bound to the finger the same way: `v.live`, `v.follow` and `v.drag`. Sheets, buttons, the switch, the tab bar
-   and pushed pages do. (*Partly.* A `v.spring` or `v.slide` read in `draw` still runs all of `draw` in every frame while it
+   drags is bound to the finger the same way: `v.live`, `v.follow` and `v.drag`. Strokes drawn in a canvas can follow a
+   number too: a `Drift.Near` stroke grows as the number comes near its place, a `Drift.Ride` one goes where it is (see
+   `ui.canvas.Drift`). Sheets, buttons, the switch, the tab bar, the slider, the progress line and pushed pages do. (*Partly.* A `v.spring` or `v.slide` read in `draw` still runs all of `draw` in every frame while it
    moves, as menus, swiped rows and painted or glass parts do.)
 2. **Every movement can be interrupted.** A new target starts from where the thing is and how fast it goes. Nothing jumps.
 3. **What stands still stands still.** While something else moves, no word or edge shifts by even a quarter of a pixel.

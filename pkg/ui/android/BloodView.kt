@@ -63,7 +63,7 @@ private const val Enter = 13
 
 internal class At(val x: Float, val y: Float)
 /** What a screen reader hears about one place on screen. */
-internal class Node(val id: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int) {
+internal class Node(val id: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int, val way: Int) {
     fun has(p: At) = p.x >= x && p.x < x + w && p.y >= y && p.y < y + h
 }
 
@@ -535,8 +535,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
 
     // MARK: The way back
 
-    /** What Android's back gesture means here: `Dismiss` for something on top, `Back` for a page. Null leaves the app. */
-    fun way(): Node? = nodes.lastOrNull { it.role == 7 && it.label == "Dismiss" } ?: nodes.lastOrNull { it.role == 7 && it.label == "Back" && it.flags and 8 == 0 }
+    /** What Android's back gesture means here (`View.way_out`): what closes something on top, or a page's way back. Null leaves the app. */
+    fun way(): Node? = nodes.lastOrNull { it.role == 7 && it.way == 1 } ?: nodes.lastOrNull { it.role == 7 && it.way == 2 && it.flags and 8 == 0 }
     var wayChanged: () -> Unit = {}
     private var backing = false
     /** Tells Blood that the finger may be panning, and whether something wants that. */
@@ -547,7 +547,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
     /** The page follows the finger from the edge, as with Blood's own gesture. False when there is no page to move. */
     fun backBegan(y: Float): Boolean {
-        if (finger || way()?.label != "Back") return false
+        if (finger || way()?.way != 2) return false
         origin = At(1f, (y / scale).coerceIn(1f, full - 1))
         backing = pan(PanBegin, At(12f, origin.y))
         return backing
@@ -672,7 +672,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         fun words(at: Int, size: Int): String { if (size <= 0) return ""; val b = ByteArray(size); text.position(at); text.get(b); return String(b) }
         fun read(i: Int): Node {
             val p = i * 64
-            return Node(nodes.getLong(p), nodes.getFloat(p + 16), nodes.getFloat(p + 20), nodes.getFloat(p + 24), nodes.getFloat(p + 28), words(nodes.getInt(p + 32), nodes.getInt(p + 36)), words(nodes.getInt(p + 40), nodes.getInt(p + 44)), nodes.get(p + 56).toInt(), nodes.get(p + 57).toInt() and 255)
+            return Node(nodes.getLong(p), nodes.getFloat(p + 16), nodes.getFloat(p + 20), nodes.getFloat(p + 24), nodes.getFloat(p + 28), words(nodes.getInt(p + 32), nodes.getInt(p + 36)), words(nodes.getInt(p + 40), nodes.getInt(p + 44)), nodes.get(p + 56).toInt(), nodes.get(p + 57).toInt() and 255, nodes.getInt(p + 60))
         }
         val count = nodes.capacity() / 64
         // The focused field comes last and alone, without a size.
