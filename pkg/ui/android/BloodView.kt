@@ -45,13 +45,19 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private const val Tick = 1; private const val Resize = 2; private const val Move = 3; private const val Down = 4; private const val Up = 5
-private const val Scroll = 6; private const val Key = 7; private const val Blur = 12; private const val Commit = 16; private const val Action = 17
+private const val Tick = 1; private const val Resize = 2
+private const val Scroll = 6; private const val Key = 7; private const val Commit = 16; private const val Action = 17
 private const val Select = 256; private const val Traits = 257; internal const val Answer = 258; internal const val PictureCame = 259; internal const val Later = 0x10000 /* ui.ios.LATER */; private const val Pan = 260; private const val GlassSeen = 261
 private const val Family = 262 // ui.ios.EV_FAMILY
-private const val PanBegin = 0; private const val PanMove = 1; private const val PanEnd = 2; private const val PanCancel = 3; private const val PanHold = 4
-private const val WantsFrame = 1; private const val WantsKeyboard = 2; private const val Snapshot = 4; private const val Dragging = 8
-private const val PastEnd = 16; private const val Panning = 32; private const val FeelsTick = 64; private const val FeelsKnock = 128
+// Android's back gesture is the system's own, so the host pans with it itself.
+private const val PanBegin = 0; private const val PanMove = 1; private const val PanEnd = 2; private const val PanCancel = 3
+// Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
+private const val RawTouch = 264; private const val Wheel = 265; private const val Notched = 1
+private const val DownPhase = 0; private const val MovePhase = 1; private const val UpPhase = 2; private const val CancelPhase = 3; private const val HoverPhase = 4
+private const val MouseBit = 8; private const val Taken = 16
+// `Moved`: the finger did more than tap.
+private const val WantsFrame = 1; private const val WantsKeyboard = 2; private const val Snapshot = 4; private const val Moved = 8
+private const val Panning = 32; private const val FeelsTick = 64; private const val FeelsKnock = 128
 private const val Enter = 13
 
 internal class At(val x: Float, val y: Float)
@@ -162,8 +168,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             if (handle == 0L) handle = Host.open(null)
         }
         if (kept != 2) native.start()
-        finger = false
-        coast = 0f
+        letGo()
         told.fill(0)
         sendTraits(0)
         redraw()
@@ -237,11 +242,11 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             val most = activity.display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
             holder.surface.setFrameRate(most, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
         }
-        finger = false
         if (again) { native.pictures.reload(); native.views.reload() }
         down = full - covered
         sendTraits(4)
         redraw()
+        letGo()
         native.flush()
     }
 
@@ -301,31 +306,28 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private var stamp = 0L
     private var began = 0L
     private var frameTime = 0L
-    /** When the last frame began. A fling goes on from there, so that its first step is as long as the rest. */
-    private var last = 0L
-    /** Sends an event and draws what changed. False when Blood cannot take one now. */
-    fun send(kind: Int, mods: Int, a: Int, b: Int, data: ByteArray? = null): Boolean {
+    /** Sends an event and draws what changed. False when Blood cannot take one now. `at` is a finger's own time, for a
+     *  raw touch: other events happen when the frame they lead to is shown. */
+    fun send(kind: Int, mods: Int, a: Int, b: Int, data: ByteArray? = null, at: Long = 0): Boolean {
         if (broken || handle == 0L || busy || !shown || (suspended && kind != Answer)) return false
         busy = true
         began = System.nanoTime()
-        stamp = max(stamp, if (frameTime > 0) frameTime else System.nanoTime())
+        if (at == 0L) stamp = max(stamp, if (frameTime > 0) frameTime else System.nanoTime())
         field = 0
         fieldText = null
-        val wants = Host.event(handle, kind, mods, a, b, stamp, calm, data)
+        val wants = Host.event(handle, kind, mods, a, b, if (at == 0L) stamp else at, calm, data)
         busy = false
         Host.trap()?.let { fail("Blood stopped: $it"); return false }
         timed?.invoke((System.nanoTime() - began) / 1e6, Host.drawing(), kind)
         if (wants and WantsFrame != 0) wake()
-        grabbed = wants and Dragging != 0
-        pastEnd = wants and PastEnd != 0
-        panning = wants and Panning != 0
+        asked = wants
         if (finger) {
             if (wants and FeelsKnock != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             else if (wants and FeelsTick != 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
         if (wants and Snapshot != 0) { later.removeCallbacks(keep); later.postDelayed(keep, 100) }
         room = wants ushr 8
-        if (wants and WantsKeyboard != 0) type(kind) else if (mirrored != 0L) quiet()
+        if (wants and WantsKeyboard != 0) type(kind, tapped = kind == RawTouch && mods and 7 == UpPhase && wants and Moved == 0) else if (mirrored != 0L) quiet()
         if (Host.presented()) {
             val color = Host.ground()
             if (color != ground) { ground = color; barsOver(color) }
@@ -367,10 +369,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private val frame = Choreographer.FrameCallback { time ->
         waiting = false
         frameTime = time
-        last = time
         val start = System.nanoTime()
         showFresh()
-        tock(time)
+        tock()
         frameTime = 0
         slow = System.nanoTime() - start > 30_000_000
     }
@@ -384,21 +385,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
     fun redraw() { send(Resize, 0, fixed(across), fixed(down)) }
 
-    private var hover: At? = null
-    private fun tock(time: Long) {
-        if (moving) { follow(); return }
-        hover?.let { hover = null; point(Move, it); return }
-        if (coast != 0f) {
-            val dt = min(max((time - coasted) / 1e6f, 0f), 50f)
-            coasted = time
-            coast *= 0.998f.pow(dt)
-            if (pastEnd) coast *= 0.6f
-            scroll(coast * dt / 1000)
-            if (abs(coast) < 10) { coast = 0f; leave() } else wake()
-            return
-        }
-        send(Tick, 0, fixed(across), fixed(down))
-    }
+    private fun tock() { send(Tick, 0, fixed(across), fixed(down)) }
 
     // Moving pictures: the size Blood knows of each, the ones that differ now, and one with a frame not on screen yet.
     private val sizes = HashMap<Int, Pair<Int, Int>>()
@@ -419,40 +406,17 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
 
     // MARK: Fingers and mice
+    // Where they are and when, and no more: what that means is decided in Blood (`ui.touch`).
 
-    private var finger = false; private var mouse = false; private var pointer = 0
-    private var origin = At(0f, 0f); private var previous = At(0f, 0f); private var latest = At(0f, 0f)
-    private var dragging = false; private var steering = false; private var pans = false; private var moving = false; private var caught = false; private var held = false
-    private var grabbed = false; private var pastEnd = false; private var panning = false
-    private var coast = 0f; private var coasted = 0L; private var remainder = 0f; private var moved = 0L; private var sampled = 0f
-    private var speeds = floatArrayOf(0f, 0f, 0f)
-    private val rest = Runnable {
-        if (finger && !dragging && !steering && !pans && !caught && pan(PanHold, previous) && !mouse) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-    }
+    private var finger = false; private var mouse = false; private var asked = 0
+    private var origin = At(0f, 0f); private var previous = At(0f, 0f)
     private fun place(e: MotionEvent, i: Int) = At(e.getX(i) / scale, e.getY(i) / scale)
+    private fun touched(phase: Int, number: Int, p: At, at: Long) { send(RawTouch, phase or (if (mouse) MouseBit else 0) or (number shl 8), fixed(p.x), fixed(p.y), null, at) }
+    /** Takes the finger away, and stops a page that is still gliding. */
+    private fun letGo() { touched(CancelPhase, 0, previous, System.nanoTime()); finger = false }
 
-    private fun point(kind: Int, p: At) {
-        // While typing, a press waits: outside the field it would take the focus and close the keyboard.
-        if (kind == Down) { held = mirrored != 0L; if (held) return }
-        else if (held) { held = false; if (finger) send(if (kind == Blur) Move else Down, 0, fixed(origin.x), fixed(origin.y)) }
-        send(kind, 0, fixed(p.x), fixed(p.y))
-    }
-    private fun pan(phase: Int, p: At): Boolean {
-        fun clamp(v: Float) = v.toInt().coerceIn(0, 0x3FFF)
-        send(Pan, phase shl 28 or (clamp(origin.x) shl 14) or clamp(origin.y), fixed(p.x), fixed(p.y))
-        if (phase == PanBegin || phase == PanHold) pans = panning
-        if (pans) held = false
-        return pans
-    }
-    private fun scroll(by: Float) {
-        val dy = by + remainder; val b = fixed(dy)
-        remainder = dy - b / 16f
-        send(Scroll, max(0, origin.x.toInt()) shl 16 or (max(0, origin.y.toInt()) and 0xFFFF), 0, b)
-    }
-    fun scrollAt(p: At, by: Float) { origin = p; scroll(by) }
-    private fun glide(v: Float) { coast = v.coerceIn(-12000f, 12000f); coasted = if (frameTime > 0) frameTime else System.nanoTime().let { now -> if (now - last < 40_000_000) last else now }; wake() }
-    /** A finger leaves nothing highlighted. A mouse stays where it is. */
-    private fun leave() = point(Move, if (mouse) previous else At(-1f, -1f))
+    /** A native view scrolls the page: a reader, or a field that must be seen. */
+    fun scrollAt(p: At, by: Float) { send(Scroll, max(0, p.x.toInt()) shl 16 or (max(0, p.y.toInt()) and 0xFFFF), 0, fixed(by)) }
 
     /** `phone.drag_hides_keyboard`: a finger dragged down into the keyboard puts it away. */
     var dragHidesKeyboard = false
@@ -466,7 +430,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             val p = place(e, 0)
             theirs = native.views.covers(p)
             passing = false
-            origin = p; previous = p; latest = p
+            origin = p; previous = p
             if (theirs) return super.dispatchTouchEvent(e)
         }
         if (dragHidesKeyboard && covered > 0 && e.actionMasked == MotionEvent.ACTION_MOVE) {
@@ -478,123 +442,64 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (theirs) {
             val p = place(e, 0)
             if (passing) {
-                if (e.actionMasked == MotionEvent.ACTION_MOVE) scroll(p.y - previous.y)
-                previous = p
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> touched(MovePhase, 0, p, e.eventTimeNanos)
+                    MotionEvent.ACTION_UP -> touched(UpPhase, 0, p, e.eventTimeNanos)
+                    MotionEvent.ACTION_CANCEL -> touched(CancelPhase, 0, p, e.eventTimeNanos)
+                }
                 return true
             }
             if (e.actionMasked == MotionEvent.ACTION_MOVE && abs(p.y - origin.y) > 7 && abs(p.y - origin.y) > abs(p.x - origin.x) && native.views.passes(origin, p.y > origin.y)) {
                 passing = true
-                previous = p
                 super.dispatchTouchEvent(MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL })
+                // The page takes the finger over: it scrolls from where it is, and presses nothing.
+                mouse = false
+                send(RawTouch, DownPhase or Taken, fixed(origin.x), fixed(origin.y), null, e.downTime * 1_000_000)
+                touched(MovePhase, 0, p, e.eventTimeNanos)
                 return true
             }
             return super.dispatchTouchEvent(e)
         }
+        // The first finger is number 0, and every finger down is passed on with its own.
+        val number = e.getPointerId(e.actionIndex)
+        val at = e.eventTimeNanos
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> began(e)
-            MotionEvent.ACTION_MOVE -> { val i = e.findPointerIndex(pointer); if (finger && i >= 0) {
-                // Every place since the last frame tells how fast the finger is. Only the newest is drawn.
-                for (h in 0 until e.historySize) sample(e.getHistoricalY(i, h) / scale, e.getHistoricalEventTime(h) * 1_000_000)
-                latest = place(e, i)
-                sample(latest.y, e.eventTimeNanos)
-                moving = true
-                wake()
-            } }
-            MotionEvent.ACTION_UP -> ended(e, e.actionIndex)
-            MotionEvent.ACTION_POINTER_UP -> if (e.getPointerId(e.actionIndex) == pointer) ended(e, e.actionIndex)
-            MotionEvent.ACTION_CANCEL -> cancelled()
+            MotionEvent.ACTION_DOWN -> {
+                // Taking the focus from a native text view would close its keyboard.
+                if (mirrored == 0L && !isFocused && !native.views.typing()) requestFocus()
+                finger = true
+                mouse = e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+                touched(DownPhase, number, place(e, 0), at)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> touched(DownPhase, number, place(e, e.actionIndex), at)
+            // Every place since the last one, each with its time.
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
+                for (h in 0 until e.historySize) touched(MovePhase, e.getPointerId(i), At(e.getHistoricalX(i, h) / scale, e.getHistoricalY(i, h) / scale), e.getHistoricalEventTime(h) * 1_000_000)
+                touched(MovePhase, e.getPointerId(i), place(e, i), at)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val end = place(e, e.actionIndex)
+                // A tap beside a native text view closes its keyboard, unless it is on something to press: a button keeps it. So does a drag.
+                val beside = mirrored == 0L && native.views.typing() && !pressable(end)
+                touched(UpPhase, number, end, at)
+                if (e.actionMasked == MotionEvent.ACTION_UP) finger = false
+                if (beside && asked and Moved == 0) { requestFocus(); keyboard.hideSoftInputFromWindow(windowToken, 0) }
+            }
+            MotionEvent.ACTION_CANCEL -> { for (i in 0 until e.pointerCount) touched(CancelPhase, e.getPointerId(i), place(e, i), at); finger = false }
         }
         return true
     }
     private val MotionEvent.eventTimeNanos get() = if (Build.VERSION.SDK_INT >= 34) getEventTimeNanos() else eventTime * 1_000_000
     /** Whether something to press is there, by what a screen reader is told: a button, a field or a switch. */
     private fun pressable(p: At) = nodes.any { it.role in 7..9 && p.x >= it.x && p.x < it.x + it.w && p.y >= it.y && p.y < it.y + it.h }
-    private fun began(e: MotionEvent) {
-        // Taking the focus from a native text view would close its keyboard.
-        if (mirrored == 0L && !isFocused && !native.views.typing()) requestFocus()
-        pointer = e.getPointerId(0)
-        finger = true
-        hover = null
-        mouse = e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
-        dragging = false; steering = false; pans = false; moving = false
-        remainder = 0f
-        sampled = origin.y
-        speeds = floatArrayOf(0f, 0f, 0f)
-        later.removeCallbacks(rest)
-        later.postDelayed(rest, 420)
-        moved = e.eventTimeNanos
-        // A finger on a moving list stops it. A click means what it points at.
-        caught = !mouse && coast != 0f
-        coast = 0f
-        if (!caught) point(Down, origin)
-    }
-    private fun follow() {
-        moving = false
-        if (!finger) return
-        val p = latest
-        if (held && abs(p.x - origin.x) > max(7f, abs(p.y - origin.y))) point(Move, origin)
-        track(p)
-        wake()
-    }
-    /** Remembers how fast the finger went, newest first. */
-    private fun sample(y: Float, time: Long) {
-        val dt = (time - moved) / 1e9f
-        if (dt <= 0) return
-        speeds = floatArrayOf((y - sampled) / dt, speeds[0], speeds[1])
-        sampled = y
-        moved = time
-    }
-    /** How fast UIScrollView lets go of a page: see BloodViewController.m. */
-    private fun letGo(): Float { val (a, b, c) = speeds; return 0.25f * (0.2f * a + 0.8f * b) + 0.75f * (0.2f * b + 0.8f * c) }
-    private fun track(p: At) {
-        val dx = p.x - origin.x; val dy = p.y - origin.y
-        if (pans) { previous = p; pan(PanMove, p); return }
-        if (steering) { point(Move, p); return }
-        if (!dragging && hypot(dx, dy) > 7) {
-            // A sideways drag belongs to the control under the finger, an up or down drag to the list.
-            if (grabbed && abs(dx) > abs(dy)) { steering = true; point(Move, p); return }
-            later.removeCallbacks(rest)
-            if (pan(PanBegin, p)) return
-            // A mouse has a wheel to scroll with. Held down, it only presses.
-            if (mouse) { steering = true; point(Move, p); return }
-            dragging = true
-            previous = p
-            if (!caught) point(Blur, origin)
-        }
-        if (dragging) { val by = p.y - previous.y; previous = p; if (by != 0f) scroll(by) }
-    }
-    private fun ended(e: MotionEvent, i: Int) {
-        if (!finger) return
-        // A quick flick can be over before its first frame.
-        if (moving) { moving = false; track(latest) }
-        val still = (e.eventTimeNanos - moved) / 1e6; val end = place(e, i)
-        later.removeCallbacks(rest)
-        fun dropped(): Boolean { if (!pans) return false; pan(PanEnd, end); pans = false; finger = false; previous = end; leave(); return true }
-        if (dropped()) return
-        if (steering || !dragging || end.y != previous.y) track(end)
-        if (dropped()) return
-        // A tap beside a native text view closes its keyboard, unless it is on something to press: a button keeps it. So does a drag.
-        if (!dragging && !steering && !pans && mirrored == 0L && native.views.typing() && !pressable(end)) { requestFocus(); keyboard.hideSoftInputFromWindow(windowToken, 0) }
-        if (!dragging && !caught) point(Up, end)
-        finger = false
-        if (mouse) previous = end
-        if (dragging && still < 60 && abs(letGo()) > 30) glide(letGo()) else leave()
-    }
-    private fun cancelled() {
-        if (!finger) return
-        later.removeCallbacks(rest)
-        moving = false
-        if (pans) pan(PanCancel, previous)
-        pans = false
-        finger = false
-        if (!caught) point(Blur, origin)
-        leave()
-    }
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (!e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
         when (e.actionMasked) {
-            MotionEvent.ACTION_HOVER_MOVE -> if (!finger) { mouse = true; previous = place(e, 0); hover = previous; wake() }
-            MotionEvent.ACTION_SCROLL -> { origin = place(e, 0); val by = e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 64; glide((if (coast * by > 0) coast else 0f) + by * 2) }
+            MotionEvent.ACTION_HOVER_MOVE -> if (!finger) { mouse = true; val p = place(e, 0); previous = p; touched(HoverPhase, 0, p, e.eventTimeNanos) }
+            MotionEvent.ACTION_SCROLL -> {
+                val p = place(e, 0); val by = e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 64
+                send(Wheel, (Notched shl 28) or (p.x.toInt().coerceIn(0, 0x3FFF) shl 14) or p.y.toInt().coerceIn(0, 0x3FFF), 0, fixed(by), null, e.eventTimeNanos)
+            }
             else -> return super.onGenericMotionEvent(e)
         }
         return true
@@ -606,6 +511,12 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     fun way(): Node? = nodes.lastOrNull { it.role == 7 && it.label == "Dismiss" } ?: nodes.lastOrNull { it.role == 7 && it.label == "Back" && it.flags and 8 == 0 }
     var wayChanged: () -> Unit = {}
     private var backing = false
+    /** Tells Blood that the finger may be panning, and whether something wants that. */
+    private fun pan(phase: Int, p: At): Boolean {
+        fun clamp(v: Float) = v.toInt().coerceIn(0, 0x3FFF)
+        send(Pan, phase shl 28 or (clamp(origin.x) shl 14) or clamp(origin.y), fixed(p.x), fixed(p.y))
+        return asked and Panning != 0
+    }
     /** The page follows the finger from the edge, as with Blood's own gesture. False when there is no page to move. */
     fun backBegan(y: Float): Boolean {
         if (finger || way()?.label != "Back") return false
@@ -618,8 +529,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (backing) {
             backing = false
             if (gone) { pan(PanMove, At(across * 0.7f, origin.y)); pan(PanEnd, At(across * 0.7f, origin.y)) } else pan(PanCancel, previous)
-            pans = false
-            leave()
+            // Nothing is left highlighted.
+            mouse = false
+            touched(HoverPhase, 0, At(-1f, -1f), System.nanoTime())
         } else if (gone) way()?.let(::press)
     }
     fun press(n: Node) = act(n, 1)
@@ -683,7 +595,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         override fun afterTextChanged(s: Editable) { if (!mirroring) edited() }
     }
     /** Blood's field is the truth, except for the selection right after Android made an edit. */
-    private fun type(kind: Int) {
+    private fun type(kind: Int, tapped: Boolean) {
         val text = fieldText ?: return
         mirroring = true
         val switched = mirrored != field; val now = input.text.toString()
@@ -702,7 +614,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (input.selectionStart != min(start, end) || input.selectionEnd != max(start, end)) input.setSelection(min(start, end), max(start, end))
         mirroring = false
         // Someone who put the keyboard away gets it back with a tap in the field.
-        if (switched || (kind == Up && covered == 0f)) later.post { if (mirrored != 0L) keyboard.showSoftInput(input, 0) }
+        if (switched || (tapped && covered == 0f)) later.post { if (mirrored != 0L) keyboard.showSoftInput(input, 0) }
     }
     private fun quiet() {
         mirrored = 0

@@ -15,7 +15,7 @@ fn family(size: str) -> str {
 }
 
 /// The things a project file lists, by their id, in the order they were added.
-struct Xcode { objects: Map<str, Data>, grouped: Set<str> }
+struct Xcode { objects: Map<str, Data>, grouped: Set<str>, packages: Vec<str> = [] }
 
 fn make(move fields: Vec<(str, Data)>) -> Data {
     let out: Vec<Field> = []
@@ -120,6 +120,7 @@ pub fn Project.generate(p: Project) needs { Mac } fails { Stop } {
     let project = x.add("project", "PBXProject", make([
         ("attributes", make([("LastUpgradeCheck", text("2720"))])), ("buildConfigurationList", text(none)), ("developmentRegion", text("en")), ("hasScannedForEncodings", text("0")),
         ("knownRegions", texts(["en", "Base"])), ("mainGroup", text(main)), ("productRefGroup", text(made)), ("projectDirPath", text("")), ("projectRoot", text("")), ("targets", texts(targets))]))
+    if x.packages.len() > 0 { x.put(project, "packageReferences", texts(x.packages)) }
     let objects: Vec<Field> = []
     for id in x.objects.keys() {
         let o = x.objects.lookup(id) ?? .Null
@@ -128,6 +129,33 @@ pub fn Project.generate(p: Project) needs { Mac } fails { Stop } {
     }
     let all = make([("archiveVersion", text("1")), ("classes", dict()), ("objectVersion", text("77")), ("objects", .Dict(objects)), ("rootObject", text(project))])
     write(p.path("${p.xcodeproj()}/project.pbxproj"), "// !$$*UTF8*$$!\n${all.project(0)}\n")?
+    p.put_resolved()?
+}
+
+/// Sets one more thing on an object that is there.
+fn Xcode.put(mut x: Xcode, id: str, key: str, move value: Data) {
+    let o = x.objects.lookup(id) ?? .Null
+    o.set(key, value)
+    x.objects.insert(id.clone(), o)
+}
+
+/// The Swift packages of one target: what to link from each, as (the build phase's files, the target's dependencies).
+fn Xcode.packages_for(mut x: Xcode, owner: str, packages: Vec<Package>) -> (Vec<str>, Vec<str>) {
+    let files: Vec<str> = []
+    let needs_: Vec<str> = []
+    for p in packages {
+        let requirement = if p.kind == "from" { make([("kind", text("upToNextMajorVersion")), ("minimumVersion", text(p.value))]) }
+            else if p.kind == "exact" { make([("kind", text("exactVersion")), ("version", text(p.value))]) }
+            else { make([("kind", text(p.kind)), (p.kind.clone(), text(p.value))]) }
+        let ref = x.add("swift package ${p.url}", "XCRemoteSwiftPackageReference", make([("repositoryURL", text(p.url)), ("requirement", requirement)]))
+        if !has(x.packages, ref) { x.packages.push(ref.clone()) }
+        for name in p.products {
+            let dep = x.add("swift product $owner $name ${p.url}", "XCSwiftPackageProductDependency", make([("package", text(ref)), ("productName", text(name))]))
+            needs_.push(dep.clone())
+            files.push(x.add("built swift product $owner $name ${p.url}", "PBXBuildFile", make([("productRef", text(dep))])))
+        }
+    }
+    (files, needs_)
 }
 
 /// The one Xcode project, for all apps in this folder.
@@ -181,9 +209,12 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     for f in c.at("entitlements").fields() { if f.value is .Flag(false) { entitlements.drop(f.key) } }
     write(p.path("$made/Info.plist"), plist.plist())?
     write(p.path("$made/App.entitlements"), entitlements.plist())?
-    let t = p.declared(a)?
-    p.all_answered(a, t, "swift")?
-    p.write_typed(a, t)?
+    // Reading what plugins declare runs them. A build does it (and `vein for-xcode` again, before Swift is compiled).
+    if !p.adding {
+        let t = p.declared(a)?
+        p.all_answered(a, t, "swift")?
+        p.write_typed(a, t)?
+    }
     let early = std.text.join(used.filter { m => m.info.flag("early") }.map { m => quoted(m.name) }, ", ")
     let launch = std.text.join(used.filter { m => m.info.flag("launch") }.map { m => quoted(m.name) }, ", ")
     write(p.path("$made/Modules.swift"), "// Written by vein from the deps in package.blood.\nlet bloodEarlyModules: [String] = [$early]\nlet bloodLaunchModules: [String] = [$launch]\n")?
@@ -237,6 +268,10 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     let files = x.all_built(name, resources)
     phases.push(x.phase(name, "PBXResourcesBuildPhase", files, .Null))
     let after: Vec<str> = []
+    let asked: Vec<Package> = []
+    for m in used { for one in packages_of(m) { asked.push(one.clone()) } }
+    let (linked, products_) = x.packages_for(name, merged_packages(asked)?)
+    if linked.len() > 0 { phases.push(x.phase(name, "PBXFrameworksBuildPhase", linked, .Null)) }
 
     // The widgets, a process of their own with their own Blood code
     if extends {
@@ -272,6 +307,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     hot.merge(make([("GCC_PREPROCESSOR_DEFINITIONS", texts(["BLOOD_RELOAD=1", inherited.clone()])), ("GCC_SYMBOLS_PRIVATE_EXTERN", text("NO"))]))
     let configs = x.configs(name, settings, hot, release)
     let made_ = x.target(name, "application", phases, configs, after)
+    if products_.len() > 0 { x.put(made_.0, "packageProductDependencies", texts(products_)) }
     targets.push(made_.0.clone())
     products.push(made_.1.clone())
     let shown: Vec<str> = []

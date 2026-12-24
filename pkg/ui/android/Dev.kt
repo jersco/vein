@@ -4,8 +4,11 @@ import android.graphics.Typeface
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.widget.FrameLayout
 import android.widget.TextView
 import org.json.JSONArray
@@ -18,6 +21,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Takes what `vein` sends while an app is made: newer code, a compile error to show, or a question about what is on screen.
+ * It also plays fingers, for `scripts/android-touch.mjs`.
  * Only in debug builds, and only from adb. A message is "number kind size\n" and that many bytes. Each gets one line back.
  */
 internal class Dev(private val view: BloodView) {
@@ -52,8 +56,39 @@ internal class Dev(private val view: BloodView) {
                 "nodes" -> main { nodes() }
                 "press" -> main { val id = String(bytes).toLong(); view.nodes.find { it.id == id }?.let { view.press(it); "pressed" } ?: "nothing there" }
                 "times" -> main { times() }
+                "finger" -> { fingers(String(bytes)); "done" }
                 else -> "what is $kind?"
             })
+        }
+    }
+    private var downTime = 0L; private var touchTime = 0L
+    /**
+     * Puts a finger on the view as Android would, so that the host's own code takes it. A line is one event: how many
+     * milliseconds after the one before, `down`, `move`, `up` or `cancel`, then places in points. Of two places, the
+     * first is an earlier sample that came with the event, as Android sends them. The times are the plan's own, as a
+     * screen's are the finger's: an app that is busy takes the events late, and they still say when the finger was there.
+     */
+    private fun fingers(plan: String) {
+        touchTime = maxOf(touchTime, SystemClock.uptimeMillis())
+        for (line in plan.lineSequence()) {
+            val words = line.split(' ')
+            if (words.size < 4) continue
+            val wait = words[0].toLong()
+            touchTime += wait
+            Thread.sleep(maxOf(0L, touchTime - SystemClock.uptimeMillis()))
+            val now = touchTime
+            val action = mapOf("down" to MotionEvent.ACTION_DOWN, "move" to MotionEvent.ACTION_MOVE, "up" to MotionEvent.ACTION_UP, "cancel" to MotionEvent.ACTION_CANCEL)[words[1]] ?: continue
+            val places = words.drop(2).chunked(2).map { (x, y) -> x.toFloat() * view.scale to y.toFloat() * view.scale }
+            main {
+                if (action == MotionEvent.ACTION_DOWN) downTime = now
+                val first = places.first()
+                val event = MotionEvent.obtain(downTime, if (places.size > 1) now - wait / 2 else now, action, first.first, first.second, 0)
+                places.drop(1).forEach { (x, y) -> event.addBatch(now, x, y, 1f, 1f, 0) }
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                view.dispatchTouchEvent(event)
+                event.recycle()
+                ""
+            }
         }
     }
     /** Runs on the main thread and waits for it. */

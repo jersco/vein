@@ -1,5 +1,6 @@
-/// The app loop: what one event does, from start to end. Settings, the event itself, the app's messages, `draw`, the
-/// frame and what is asked of the host, in that order. Every host and the test phone run this, so a test runs what ships.
+/// The app loop: what one event does, from start to end. Settings, the finger, the event itself, the app's messages,
+/// `draw`, the frame and what is asked of the host, in that order. Every host and the test phone run this, so a test runs
+/// what ships.
 ///
 /// A host puts an event in and gets back a number that says what is asked of it: see `ui.ios.requests`. On the way the
 /// frame goes to the host's window and the app's calls go to its phone, through four things the host hands in:
@@ -51,22 +52,47 @@ pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
     wiring.clock(mut app)
     // Something came while the app is not on screen: nothing is drawn.
     if ev.kind == native.EV_WAKE { return app_loop.wake(mut app, mut w, ev, text, mut wiring) { id, name, args => call(id, name, args) } }
-    // Settings first, so that what the event does is done with the settings it came with.
+    // Settings first, so that what the event does is done with the settings it came with. A raw touch says nothing about
+    // them: what it turns out to be does, below.
     w.prefer(motion)
-    shell.core.theme = wiring.follow(mut app, mut w, ev)
+    let raw = ev.kind == ui.touch.EV_TOUCH || ev.kind == ui.touch.EV_WHEEL
+    if !raw { shell.core.theme = wiring.follow(mut app, mut w, ev) }
     w.waits = ui.ios.later(ev, native.EV_NATIVE)
     if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         ui.ios.type_text(mut w, mut app, std.text.from_utf8_slice(text) ?? "")
     } else if ev.kind == native.EV_NATIVE {
         native.deliver(mut w, mut app, native.id_of(ev.a, ev.b), text) { mut it, mut r => wiring.heard(mut it, mut r, text) }
+    } else if raw {
+        // A finger that only moved is drawn at the next refresh, with whatever else came until then.
+        let phase = ev.mods & 7u32
+        w.waits = ev.kind == ui.touch.EV_TOUCH && (phase == ui.touch.MOVE || phase == ui.touch.HOVER)
+        let before = ui.ios.seen(w)
+        kept.touch.hear(ev, before) { kind, mods, a, b =>
+            app_loop.felt(mut app, mut w, mut shell, mut wiring, ui.engine.HostEvent { kind, mods, a, b, t_ns: std.num.max<u64>(w.now_ns, ev.t_ns) })
+        }
     } else {
+        if ev.kind == ui.engine.EV_TICK {
+            // What a finger did since the last frame, and what a flicked page does by itself.
+            let before = ui.ios.seen(w)
+            kept.touch.frame(ev.t_ns, before) { kind, mods, a, b =>
+                app_loop.felt(mut app, mut w, mut shell, mut wiring, ui.engine.HostEvent { kind, mods, a, b, t_ns: std.num.max<u64>(w.now_ns, ev.t_ns) })
+            }
+        }
         ui.ios.route(mut w, mut app, ev)
     }
     app_loop.draw(mut app, mut w, mut shell, mut kept,
         { mut w, app, mut shell => step(mut w, app, mut shell) }, { mut w, mut shell, mut kept => put_up(mut w, mut shell, mut kept) })
     app_loop.ask(mut w, { => over() }) { id, name, args => call(id, name, args) }
     let dirty = wiring.dirty(mut app)
-    ui.ios.requests(w, dirty)
+    ui.ios.requests(w, kept.touch, dirty)
+}
+
+/// One thing the finger rules made of the raw touches: a press, a scroll, a pan. The app hears of it as a system event,
+/// and then the engine.
+priv fn felt<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A, Msg>>(mut app: A, mut w: ui.Scene<Msg>, mut shell: ui.Window, mut wiring: W, ev: ui.engine.HostEvent) -> ui.touch.Seen {
+    shell.core.theme = wiring.follow(mut app, mut w, ev)
+    ui.ios.route(mut w, mut app, ev)
+    ui.ios.seen(w)
 }
 
 priv fn wake<A: ui.App<Msg>, Msg: std.Clone, W: app_loop.Wiring<A, Msg>>(mut app: A, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent, text: [u8], mut wiring: W, call: |u64, str, [u8]|) -> u32 {

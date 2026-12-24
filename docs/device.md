@@ -404,8 +404,7 @@ What differs from an iPhone:
 - `watch` looks for something newer every half minute while the app is on screen.
 - Android shows an app only what was written from 30 days before it was first allowed.
 
-In a test, answer with what `health.fake` makes, such as `health.fake.here()`, `health.fake.today(.Steps, 8000.0)` and
-`health.fake.daily(.Steps, [health.Value { at: 1797940000.0, value: 100.0 }])`.
+In a test, answer with `testing.health_here()`, `testing.health_today(value)` and `testing.health_days([...])`.
 
 ## Messages from a server
 
@@ -617,83 +616,7 @@ In a test, answer with `testing.passkey_made()`, `testing.passkey_used()` and `t
 
 ## Writing your own
 
-Four small files in a folder of your app, such as `torch/`. Then `vein add torch`. This exact example has been built and run.
-
-`package.blood`
-
-```blood
-Package { name: "torch", deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "native", allow_ffi: true }] }
-```
-
-`module.json`. It can also have `frameworks`, `plist` and `entitlements`.
-
-```json
-{ "swift": ["Torch.swift"] }
-```
-
-`torch.blood`
-
-```blood
-namespace torch
-
-pub enum Event { On(bool), Failed(native.Error) }
-
-pub fn set<Msg>(mut c: ui.Cmds<Msg>, on: bool) -> u64 { native.call(mut c, "torch.set", native.Args.new().flag(on)) }
-
-pub fn heard(mut r: native.Reply) -> Option<Event> {
-    if r.module != "torch" { return .None }
-    if r.error is .Some(e) { return .Some(.Failed(e.clone())) }
-    .Some(.On(r.flag()))
-}
-```
-
-`Torch.swift`. The class is the module's name and `Module`.
-
-```swift
-import AVFoundation
-
-final class TorchModule: Module {
-    override func setup() {
-        on("set") { call in
-            guard let light = AVCaptureDevice.default(for: .video), light.hasTorch else {
-                throw Failure(.unavailable, "This device has no light.")
-            }
-            let on = call.args.flag()
-            try light.lockForConfiguration()
-            light.torchMode = on ? .on : .off
-            light.unlockForConfiguration()
-            call.reply("changed") { $0.flag(on) }
-        }
-    }
-}
-```
-
-Both sides read values in the order they were written: `int`, `num`, `flag`, `text`, `data`. **Nothing checks that the
-two sides agree**, so keep them next to each other and change them together.
-
-- `on("name", waiting:) { call in ... }` is for Swift code with `await`.
-- For more than one answer, set `call.onStop` and keep calling `call.reply`. `emit` sends something nobody asked for.
-
-## The same for the web
-
-Without this file every call to the module fails in a browser. Add `"js": "torch.js"` to `module.json`:
-
-```js
-import { Failure } from 'blood'
-
-export default (m) => {
-    m.on('set', async (call) => {
-        const on = call.args.flag()
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
-        const light = stream.getVideoTracks()[0]
-        if (!light.getCapabilities?.().torch) throw new Failure('unavailable', 'This device has no light.')
-        await light.applyConstraints({ advanced: [{ torch: on }] })
-        call.reply('changed', (w) => w.flag(on))
-    })
-}
-```
-
-It has the same names and order as the Swift. `m.view(name, ...)` gives a view: `pkg/modules/video/video.js` is a short one.
+A module of your own is a plugin: [plugins.md](plugins.md) takes you from `vein new plugin` to one that others add.
 
 ## The camera, and other pictures that move
 

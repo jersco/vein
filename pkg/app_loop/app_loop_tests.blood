@@ -1,12 +1,14 @@
 /// What the app loop does with an event, seen by a host of the test's own: a window without a screen.
 namespace app_loop.app_loop_tests
 
-pub enum Msg { Draft(str), Load, Heard, Flip }
+pub enum Msg { Draft(str), Load, Heard, Flip, LetGo(f32) }
 
 pub struct App {
     draft: str = ""
     flipped: bool = false
     heard: bool = false
+    /// How fast the pan on the grip was let go.
+    let_go: f32 = 0.0
     /// What happened, in the order it happened.
     log: Vec<str> = []
 }
@@ -22,6 +24,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Load => { s.log.push("load"); let _ = native.call(mut cmds, "http.send", native.Args.new().text("https://example.com")) }
         .Heard => s.heard = true
         .Flip => { s.log.push("flip"); s.flipped = !s.flipped }
+        .LetGo(speed) => s.let_go = speed
     }
 }
 
@@ -35,6 +38,9 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
             let at = v.slide("at", 0.0)
             v.slide_to(at, if s.flipped { 100.0 } else { 0.0 }, ui.motion.Token { enter: ui.motion.Spring { duration: 0.3, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.3, bounce: 0.0 } })
             v.col("knob", ui.Box { w: .Fixed(10.0 + v.slide_now(at).x), h: .Fixed(10.0) }) { mut _v => }
+            v.col("grip", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }) { mut v =>
+                if v.pan(.Down) is .Some(p) && p.kind is .End { v.answer(.LetGo(p.vy)) }
+            }
         }
         v.field("say", "Reply", s.draft, ui.FieldSpec {}) { move x => .Draft(move x) }
         v.col("below", ui.Box { h: .Fixed(40.0) }) { mut _v => }
@@ -73,7 +79,15 @@ priv fn opened(mut app: App) -> Window {
 /// One event through the loop, and what it asks of the host.
 priv fn Window.send(mut s: Window, mut app: App, kind: u32, a: i32, b: i32, text: Vec<u8> = []) -> u32 {
     s.now += 8_333_333
-    let ev = ui.engine.HostEvent { kind, mods: 0u32, a, b, t_ns: s.now }
+    s.event(mut app, ui.engine.HostEvent { kind, mods: 0u32, a, b, t_ns: s.now }, text.clone())
+}
+
+/// A raw touch, with the finger's own time.
+priv fn Window.finger(mut s: Window, mut app: App, phase: u32, x: f32, y: f32, t_ns: u64) {
+    let _ = s.event(mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns }, [])
+}
+
+priv fn Window.event(mut s: Window, mut app: App, ev: ui.engine.HostEvent, text: Vec<u8>) -> u32 {
     let frames = 0u64
     let calls: Vec<str> = []
     let motion = s.motion
@@ -154,4 +168,19 @@ test "what comes while the app is away is heard without a frame, and what it ask
     let frames = s.frames
     let out = s.send(mut app, native.EV_WAKE, 0, 0, native.Args.new().text("push").text("message").flag(true).packed())
     assert out == app_loop.WOKE_AND_ASKED && s.frames == frames && app.log.len() == 1 && s.calls.len() == 1 && s.calls[0] == "http.send"
+}
+
+test "a pan's speed is the finger's, however far ahead the screen is" {
+    let app = App {}
+    let s = opened(mut app)
+    let y = s.find("Flip").bottom() + 60.0
+    // A refresh 40 ms after what the finger will say, as after a frame that took long.
+    let from = s.now
+    s.now += 40_000_000
+    let _ = s.refresh(mut app)
+    s.finger(mut app, ui.touch.DOWN, 100.0, y, from)
+    // Ten points every 8 ms, several samples before the next refresh: 1250 points a second.
+    for i in 1..=5 { s.finger(mut app, ui.touch.MOVE, 100.0, y + 10.0 * i.to_f32(), from + i * 8_000_000) }
+    s.finger(mut app, ui.touch.UP, 100.0, y + 50.0, from + 41_000_000)
+    assert app.let_go > 1100.0 && app.let_go < 1400.0
 }

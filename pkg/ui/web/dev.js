@@ -60,8 +60,7 @@ export async function develop(view, about) {
         view.table = table
         view.code = exports
         if (kept !== 2) view.native.start()
-        view.finger = null
-        view.coast = 0
+        view.letGo()
         view.told.fill(0)
         note(null)
         view.sendTraits(0)

@@ -1,61 +1,33 @@
-/// What a hand can do. The finger here follows the rules the phone and the browser have: 7 points of play before a
-/// drag, 0.42 seconds for a long press, a page that glides on when it is flicked.
+/// What a hand can do. It puts raw touches in, as a phone's host does, so the rules are the phone's own: 7 points of
+/// play before a drag, 0.42 seconds for a long press, a page that glides on when it is flicked.
 namespace testing
 
 /// Which way a swipe goes.
 @derive(Copy, Eq)
 pub enum Way { Left, Right, Up, Down }
 
-/// The finger, and the page that glides on after it. The rules are those of `pkg/ui/web/host.js`.
+/// Where the test's finger is. What it means is worked out by `ui.touch`, as on a phone.
 struct Hand {
     down: bool = false
-    x0: f32 = 0.0
-    y0: f32 = 0.0
     x: f32 = 0.0
     y: f32 = 0.0
-    last_y: f32 = 0.0
-    pans: bool = false
-    sliding: bool = false
-    dragging: bool = false
-    held: bool = false
-    caught: bool = false
-    since_ns: u64 = 0
-    moved_ns: u64 = 0
-    sampled: f32 = 0.0
-    speeds: [f32; 3] = [0.0, 0.0, 0.0]
-    coast: f32 = 0.0
-    spare: f32 = 0.0
 }
 
 priv fn sixteenths(x: f32) -> i32 { std.f32.floor(x * 16.0 + 0.5).to_i32() }
-priv fn whole(x: f32) -> u32 { std.num.min<f32>(std.num.max<f32>(x, 0.0), 16383.0).to_u32() }
 
-/// Something happens under the finger. No time passes.
-priv fn Phone.touched<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, kind: u32, mods: u32, a: i32, b: i32) {
-    let _ = p.happen(mut app, p.event(kind, mods, a, b), [])
-}
-
-priv fn Phone.point<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, kind: u32, x: f32, y: f32) { p.touched(mut app, kind, 0u32, sixteenths(x), sixteenths(y)) }
-
-priv fn Phone.pan<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, phase: u32, x: f32, y: f32) {
-    p.touched(mut app, ui.EV_PAN, (phase << 28) | (whole(p.hand.x0) << 14) | whole(p.hand.y0), sixteenths(x), sixteenths(y))
-}
-
-priv fn Phone.scrolled<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, dy: f32) {
-    let all = dy + p.hand.spare
-    let b = sixteenths(all)
-    p.hand.spare = all - b.to_f32() / 16.0
-    p.touched(mut app, ui.engine.EV_SCROLL, (whole(p.hand.x0) << 16) | whole(p.hand.y0), 0, b)
+/// What a host says of a finger: `phase` is one of `ui.touch`'s, `after` how long from now it is. After `Phone.mouse` it
+/// is a mouse, whose drag does not scroll.
+priv fn Phone.finger<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, phase: u32, x: f32, y: f32, after: u64 = 0) {
+    let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: if p.pointer { phase | ui.touch.MOUSE } else { phase }, a: sixteenths(x), b: sixteenths(y), t_ns: p.w.now_ns + after }
+    let _ = p.happen(mut app, ev, [])
 }
 
 /// A finger comes down at `x`, `y` and stays there until `lift`.
 pub fn Phone.finger_down<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
     if !p.shown { p.show(mut app) }
     if p.hand.down { p.lift(mut app) }
-    // A finger on a moving list only stops it.
-    let caught = p.hand.coast != 0.0
-    p.hand = testing.Hand { down: true, x0: x, y0: y, x, y, last_y: y, sampled: y, since_ns: p.w.now_ns, moved_ns: p.w.now_ns, caught }
-    if !caught { p.point(mut app, ui.engine.EV_DOWN, x, y) }
+    p.hand = testing.Hand { down: true, x, y }
+    p.finger(mut app, ui.touch.DOWN, x, y)
     p.frame(mut app)
 }
 
@@ -66,58 +38,18 @@ pub fn Phone.touch<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Tar
     true
 }
 
-/// A finger that has not moved for long enough: the long press.
-fn Phone.finger_waits<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
-    if !p.hand.down || p.hand.held || p.hand.dragging || p.hand.sliding || p.hand.pans || p.hand.caught { return }
-    if p.w.now_ns - p.hand.since_ns < 420_000_000 { return }
-    p.hand.held = true
-    p.pan(mut app, ui.PAN_HOLD, p.hand.x, p.hand.y)
-    p.hand.pans = p.w.is_panning()
-}
-
-/// The finger has moved to `x`, `y`.
-priv fn Phone.follow<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
-    let dt = (p.w.now_ns - p.hand.moved_ns).to_f32() / 1_000_000_000.0
-    if dt > 0.0 {
-        p.hand.speeds = [(y - p.hand.sampled) / dt, p.hand.speeds[0], p.hand.speeds[1]]
-        p.hand.sampled = y
-        p.hand.moved_ns = p.w.now_ns
-    }
-    p.hand.x = x
-    p.hand.y = y
-    p.track(mut app, x, y)
-}
-
-priv fn Phone.track<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
-    let (dx, dy) = (x - p.hand.x0, y - p.hand.y0)
-    if p.hand.pans { p.pan(mut app, ui.PAN_MOVE, x, y); return }
-    if p.hand.sliding { p.point(mut app, ui.engine.EV_MOVE, x, y); return }
-    if !p.hand.dragging && dx * dx + dy * dy > 49.0 {
-        // A sideways drag belongs to the control under the finger, an up or down drag to the list.
-        if p.w.is_dragging() && std.f32.abs(dx) > std.f32.abs(dy) { p.hand.sliding = true; p.point(mut app, ui.engine.EV_MOVE, x, y); return }
-        p.hand.held = true
-        p.pan(mut app, ui.PAN_BEGIN, x, y)
-        if p.w.is_panning() { p.hand.pans = true; return }
-        p.hand.dragging = true
-        p.hand.last_y = y
-        if !p.hand.caught { p.point(mut app, ui.engine.EV_BLUR, p.hand.x0, p.hand.y0) }
-    }
-    if p.hand.dragging {
-        let by = y - p.hand.last_y
-        p.hand.last_y = y
-        if by != 0.0 { p.scrolled(mut app, by) }
-    }
-}
-
 /// Moves the finger that is down to `x`, `y`, taking `secs` seconds. It stays down.
 pub fn Phone.move_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, secs: f32 = 0.25) {
     if !p.hand.down { p.note("move_to: no finger is down. Use finger_down or touch first."); return }
     let (from_x, from_y) = (p.hand.x, p.hand.y)
     let n = std.num.max<u64>(std.f32.floor(ui.nonneg_f32(secs) * 120.0 + 0.5).to_u64(), 1)
     for k in 1..=n {
-        p.frame(mut app)
         let t = k.to_f32() / n.to_f32()
-        p.follow(mut app, from_x + (x - from_x) * t, from_y + (y - from_y) * t)
+        p.hand.x = from_x + (x - from_x) * t
+        p.hand.y = from_y + (y - from_y) * t
+        // The finger is there when the next frame is shown, so what is dragged lands on it.
+        p.finger(mut app, ui.touch.MOVE, p.hand.x, p.hand.y, testing.FRAME)
+        p.frame(mut app)
     }
 }
 
@@ -129,7 +61,8 @@ pub fn Phone.move_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone
 /// Moves the mouse to `x`, `y` with no button down, after `Phone.mouse`.
 pub fn Phone.hover<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
     if !p.shown { p.show(mut app) }
-    p.send(mut app, ui.engine.EV_MOVE, 0u32, sixteenths(x), sixteenths(y))
+    p.finger(mut app, ui.touch.HOVER | ui.touch.MOUSE, x, y)
+    p.frame(mut app)
 }
 
 /// The finger stays where it is for `secs` seconds. After 0.42 that is a long press.
@@ -138,29 +71,13 @@ pub fn Phone.rest<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Ms
     for _ in 0..n { p.frame(mut app) }
 }
 
-/// How fast UIScrollView lets go of a page.
-priv fn Hand.let_go(h: Hand) -> f32 {
-    let (a, b, c) = (h.speeds[0], h.speeds[1], h.speeds[2])
-    0.25 * (0.2 * a + 0.8 * b) + 0.75 * (0.2 * b + 0.8 * c)
-}
-
 /// The finger comes up. A page that was flicked glides on.
 pub fn Phone.lift<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
     if !p.hand.down { return }
-    let (x, y) = (p.hand.x, p.hand.y)
     p.hand.down = false
-    if p.hand.pans {
-        p.pan(mut app, ui.PAN_END, x, y)
-        p.hand.pans = false
-    } else if !p.hand.dragging {
-        if !p.hand.caught { p.point(mut app, ui.engine.EV_UP, x, y) }
-    } else if p.w.now_ns - p.hand.moved_ns < 60_000_000 && std.f32.abs(p.hand.let_go()) > 30.0 {
-        p.hand.coast = std.num.max<f32>(-12000.0, std.num.min<f32>(p.hand.let_go(), 12000.0))
-    }
-    // A finger leaves nothing highlighted.
-    p.point(mut app, ui.engine.EV_MOVE, -1.0, -1.0)
+    p.finger(mut app, ui.touch.UP, p.hand.x, p.hand.y)
     if !p.lively {
-        for _ in 0..600 { if p.hand.coast == 0.0 { break }; p.frame(mut app) }
+        for _ in 0..600 { if !p.kept.touch.coasting() { break }; p.frame(mut app) }
         p.show(mut app)
     }
 }
@@ -169,20 +86,8 @@ pub fn Phone.lift<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Ms
 pub fn Phone.lose_touch<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
     if !p.hand.down { return }
     p.hand.down = false
-    if p.hand.pans { p.pan(mut app, ui.PAN_CANCEL, p.hand.x, p.hand.y) }
-    p.hand.pans = false
-    if !p.hand.caught { p.point(mut app, ui.engine.EV_BLUR, p.hand.x0, p.hand.y0) }
+    p.finger(mut app, ui.touch.CANCEL, p.hand.x, p.hand.y)
     p.show(mut app)
-}
-
-/// One frame of a page gliding on.
-fn Phone.glide<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
-    if p.hand.coast == 0.0 || p.hand.down { return }
-    // 0.998 to the power of a frame's 8.33 ms.
-    p.hand.coast = p.hand.coast * 0.98345
-    if ui.ios.springing_back(p.w) { p.hand.coast = p.hand.coast * 0.6 }
-    p.scrolled(mut app, p.hand.coast / 120.0)
-    if std.f32.abs(p.hand.coast) < 10.0 { p.hand.coast = 0.0 }
 }
 
 /// Taps the thing with these words. False when it is not on the screen.
@@ -205,8 +110,12 @@ pub fn Phone.tap_at<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<
 }
 
 fn Phone.tap_point<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
-    p.send(mut app, ui.engine.EV_DOWN, 0u32, sixteenths(x), sixteenths(y))
-    p.send(mut app, ui.engine.EV_UP, 0u32, sixteenths(x), sixteenths(y))
+    if !p.shown { p.show(mut app) }
+    for phase in [ui.touch.DOWN, ui.touch.UP] {
+        p.finger(mut app, phase, x, y)
+        // As after any event a test sends: see `Phone.exactly`.
+        if !(p.exact && p.lively) { p.show(mut app) }
+    }
 }
 
 /// Taps twice, quickly.
@@ -226,8 +135,8 @@ pub fn Phone.hold<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Targ
     let .Some(f) = p.locate(mut app, "hold", T.by(on)) else { return false }
     p.step("hold \"${f.words}\"", f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
     p.record("hold", [f.words.clone(), p.after(f), "$secs"])
+    p.kept.touch.still()
     p.finger_down(mut app, f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
-    if std.f32.abs(p.hand.coast) < 10.0 { p.hand.coast = 0.0 }
     p.rest(mut app, secs)
     p.lift(mut app)
     true
@@ -470,7 +379,7 @@ pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Ms
     p.finger_down(mut app, 5.0, y)
     p.move_to(mut app, 25.0, y, 0.05)
     // A stack of screens follows the finger. A screen with only a Back button has the button pressed, as on Android.
-    if !p.hand.pans { p.lose_touch(mut app); return p.activate(mut app, testing.button("Back")) }
+    if !p.w.is_panning() { p.lose_touch(mut app); return p.activate(mut app, testing.button("Back")) }
     p.move_to(mut app, p.wide.to_f32() * 0.75, y, 0.25)
     p.lift(mut app)
     true

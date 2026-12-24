@@ -5,13 +5,16 @@ const HELP: str = """
     Makes apps in Blood for iPhone, iPad, Android, Mac and the web.
 
       vein new NAME          makes an app in a new folder
+      vein new plugin NAME   makes a plugin: your own Swift, Kotlin and JavaScript
       vein dev [WHERE]       runs it, and changes it as you save: phone, sim, android, mac or web
       vein build [WHAT]      makes the app to give to people: mac, web, ios or android
       vein test              runs the app's tests
       vein check             finds mistakes without running anything
 
       vein modules           lists what an app can use: camera, health, maps, purchases...
-      vein add MODULE        adds one of them. `vein remove` takes it out
+      vein add MODULE        adds one of them, or a plugin from a git address or a folder
+      vein update            gets newer versions of the plugins from git
+      vein remove NAME       takes a module or a plugin out
       vein icons             lists the app's icons, and fetches icons from free sets
       vein serve             opens the finished web app
       vein measure           times every frame while the app uses itself
@@ -26,6 +29,7 @@ priv fn help_of(command: str) -> str {
     match command {
         "new" => """
             vein new NAME ["Title"]
+            vein new plugin NAME      a plugin: vein help plugin
 
             Makes an app in a new folder. NAME is the folder and the Blood package: small letters, digits and _.
             The title is what people see under the icon.
@@ -83,14 +87,52 @@ priv fn help_of(command: str) -> str {
               --pictures         draw the screens the tests take with p.picture and compare them with the saved ones
               --update           with --pictures: save what the screens look like now
             """,
-        "add" | "remove" => """
+        "add" => """
             vein add MODULE...
-            vein remove MODULE...
+            vein add github.com/you/vein-torch
+            vein add ../torch
 
-            Puts a module in the app's package.blood, or takes it out, and brings its native code along.
-            A folder of your own with a package.blood works too. `vein add widget` gives the app a home screen widget.
+            Puts a module or a plugin in the app's package.blood and brings its native code along. It then says what
+            a plugin of somebody else's brings: permissions, native files, libraries, and where it does not work.
+            Vein runs no script that a plugin brings. Its Swift, Kotlin and JavaScript do run as part of your app.
+
+              a module's name    one of vein's own: vein modules lists them
+              a git address      the newest version tag, or else the main branch. Choose one with @v1.2.0, @a_branch
+                                 or @a_commit. The exact commit is kept in package.lock: commit that file
+              a folder           a plugin of your own. Inside your project it is used where it is; outside it is
+                                 copied into .vein each time, so that a save there is seen here
+              widget             a home screen widget for the app
 
               --app NAME         which app, when there are several
+            """,
+        "update" => """
+            vein update [NAME...]
+
+            Gets the newer versions of plugins that come from git, all of them without a name, and says what changed.
+            A plugin added at a version stays within its first number: 1.2.0 goes to 1.9.0, not to 2.0.0.
+            Until you run this, every build takes the commit that package.lock names.
+
+              --app NAME         which app, when there are several
+            """,
+        "remove" => """
+            vein remove NAME...
+
+            Takes a module or a plugin out of the app.
+
+              --app NAME         which app, when there are several
+            """,
+        "plugin" => """
+            vein new plugin NAME [--platforms ios,android,web] [--only-blood]
+
+            Makes a plugin that works at once: the Blood that apps call, the Swift, Kotlin and JavaScript behind it,
+            a test with a fake, and an example app. NAME has small letters, digits and _. A folder called vein-torch
+            holds the plugin torch. Inside an app it becomes a folder of the app; elsewhere a folder of its own,
+            ready for GitHub, where `vein dev`, `vein test` and `vein check` work on its example app.
+
+              --platforms LIST   only these of ios, android and web. ios is iPhone, iPad and Mac
+              --only-blood       a component without native code, which works everywhere
+
+            docs/plugins.md in vein's folder is the guide.
             """,
         "measure" => """
             vein measure [APP] [phone | sim]
@@ -204,6 +246,8 @@ fn Project.tested(p: Project) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = if p.own() { ["cli"] } else { [] }
     for k in p.packs {
         if !p.own() && k.folder.starts_with(p.pkg) { continue }
+        // Somebody else's plugin, or the copy of one: its tests are run in its own folder.
+        if k.url != "" || k.source != "" { continue }
         if p.test_files(k.folder).len() > 0 { found.push(k.folder.clone()) }
     }
     found
@@ -248,6 +292,11 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             say(words.trim_end())
         },
         "version" | "--version" | "-v" => say("vein $VERSION, with Blood $BLOOD"),
+        "new" if args.len() > 0 && args[0] == "plugin" => {
+            let q = ask(args, ["--only-blood"], ["--platforms"])?
+            if q.words.len() != 2 { fail Stop { words: "What is the plugin called? For example: vein new plugin torch" } }
+            new_plugin(q.words[1], q.value("--platforms"), q.flag("--only-blood"))?
+        },
         "new" => {
             let q = ask(args, ["--widget"], ["--template", "--bundle"])?
             if q.words.len() == 0 { fail Stop { words: "What is the app called? For example: vein new notes" } }
@@ -265,6 +314,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             let q = ask(args, ["--register", "--lan", "--quiet"], ["--device"])?
             let place = q.one_of(["phone", "sim", "android", "mac", "web"])
             let p = open_project()?
+            p.locked_or_stop()?
             let a = p.app(q.app()?)?
             if place == "web" { p.dev_web(a, q.flag("--lan"), q.flag("--quiet"))? } else {
                 if q.flag("--lan") { fail Stop { words: "--lan goes with web: vein dev web --lan" } }
@@ -275,6 +325,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             let q = ask(args, ["--register"], ["--notarize"])?
             let kind = q.one_of(["mac", "web", "ios", "android"])
             let p = open_project()?
+            p.locked_or_stop()?
             let a = p.app(q.app()?)?
             if q.value("--notarize") != "" && kind == "" { kind = "mac" }
             if kind == "android" { p.build_android(a)?; return 0 }
@@ -292,6 +343,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         "test" => {
             let q = ask(args, ["--slow", "--pictures", "--update", "--report", "--watch"], ["-k", "--junit", "--on"])?
             let p = open_project()?
+            p.locked_or_stop()?
             let what = q.app()?
             let folders = p.tested()
             if what != "" {
@@ -313,6 +365,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "check" => {
             let p = open_project()?
+            p.locked_or_stop()?
             let name = ask(args, [], [])?.app()?
             let fine = true
             // Checking an app passes over what it does not call. This does not.
@@ -343,11 +396,11 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             for w in wrong { say("${red("✗")} $w") }
             if !fine || wrong.len() > 0 { return 1 }
         },
-        "add" | "remove" => {
+        "add" | "remove" | "update" => {
             let q = ask(args, [], ["--app"])?
             let p = open_project()?
             let a = p.app(q.value("--app"))?
-            if name == "add" { p.add(a, q.words)? } else { p.drop(a, q.words)? }
+            if name == "add" { p.add(a, q.words)? } else if name == "update" { p.update(a, q.words)? } else { p.drop(a, q.words)? }
         },
         "icons" => {
             let q = ask(args, ["--for-web"], ["--as", "--app"])?
@@ -381,6 +434,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "xcode" => {
             let p = open_project()?
+            p.locked_or_stop()?
             p.generate()?
             let _ = or_stop(run(["open", p.path(p.xcodeproj())]))?
         },

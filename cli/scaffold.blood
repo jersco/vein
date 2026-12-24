@@ -1,0 +1,136 @@
+/// `vein new plugin`: a plugin that works at once, from templates/plugin, or one of only Blood from templates/component.
+/// Those two are a plugin and a component of their own that the framework checks and tests, under names that the new one
+/// replaces.
+namespace vein
+
+/// What is only for a plugin that stands in a folder of its own, ready for GitHub.
+const ALONE: [str; 4] = ["README.md", "LICENSE", "gitignore", "workflow.yml"]
+
+/// A template's text, with the names of the new plugin in place of the template's.
+pub fn named_for(text: str, template: str, name: str) -> str {
+    let shown = if template == "plugin" { "My Plugin" } else { "My Component" }
+    let word = "my$template"
+    text.replace("com.example.$word", "com.example.${name.replace("_", "")}").replace(shown, titled(name)).replace("My$template", pascal(name)).replace(word, name)
+}
+
+/// The platforms named by `--platforms`, as (iPhone and Mac, Android, web).
+pub fn platforms_named(words: str) -> (bool, bool, bool) fails { Stop } {
+    if words == "" { return (true, true, true) }
+    let out = (false, false, false)
+    for w in words.split(",") {
+        let x = w.trim().clone()
+        if x == "ios" || x == "mac" { out.0 = true }
+        else if x == "android" { out.1 = true }
+        else if x == "web" { out.2 = true }
+        else { fail Stop { words: "--platforms takes ios, android and web, not \"$x\"." } }
+    }
+    out
+}
+
+/// The package name for a folder: "vein-torch" holds torch.
+pub fn plugin_name(folder: str) -> str {
+    let name = name_of(folder)
+    if name.starts_with("vein-") || name.starts_with("vein_") { name[5..].clone() } else { name }
+}
+
+/// Refuses a name that another package has already.
+fn Project.fresh_name(home: str, name: str) needs { Mac } fails { Stop } {
+    let wrong = wrong_name(name)
+    if wrong != "" { fail Stop { words: wrong.replace("An app's name", "A plugin's name") } }
+    for f in walk("$home/pkg") {
+        if name_of(f) == "package.blood" && read_pack(read_text("$home/pkg/$f")?, "").name == name { fail Stop { words: "$name is one of vein's own. Pick another name, such as my_$name." } }
+    }
+    if has(["std", "core", "test", "vein", "example"], name) { fail Stop { words: "A plugin cannot be called $name. Pick another name, such as my_$name." } }
+}
+
+/// The template's files, as (where in the template, where in the new folder).
+fn plugin_files(home: str, template: str, name: str, on: (bool, bool, bool), alone: bool) -> Vec<(str, str)> needs { Mac } {
+    let out: Vec<(str, str)> = []
+    for f in walk("$home/templates/$template") {
+        if !alone && (f.starts_with("example/") || has(list_of(ALONE), f)) { continue }
+        if (!on.0 && kind_of(f) == ".swift") || (!on.1 && kind_of(f) == ".kt") || (!on.2 && kind_of(f) == ".js") { continue }
+        let to = if f == "gitignore" { ".gitignore" } else if f == "workflow.yml" { ".github/workflows/check.yml" } else { named_for(f, template, name) }
+        out.push((f.clone(), to))
+    }
+    out
+}
+
+/// Writes the plugin's files into `folder`.
+fn write_plugin(home: str, folder: str, template: str, name: str, on: (bool, bool, bool), alone: bool) -> Vec<str> needs { Mac } fails { Stop } {
+    let made: Vec<str> = []
+    for (from, to) in plugin_files(home, template, name, on, alone) {
+        write("$folder/$to", named_for(read_text("$home/templates/$template/$from")?, template, name))?
+        made.push(to.clone())
+    }
+    made.sort()
+    made
+}
+
+/// What each file of a new plugin is for.
+fn file_about(file: str, name: str) -> str {
+    if file == "$name.blood" { "what apps call" } else if kind_of(file) == ".swift" { "iPhone and Mac" } else if kind_of(file) == ".kt" { "Android" }
+    else if file == "$name.js" { "web" } else if file.ends_with("_tests.blood") { "its test" }
+    else { "" }
+}
+
+fn say_files(made: Vec<str>, name: str) needs { std.sys.Stdio } {
+    let gap = "                        "
+    for f in made {
+        let what = file_about(f, name)
+        if what != "" { say("  $f${gap[std.num.min(f.len(), 23)..]}${dim(what)}") }
+    }
+}
+
+/// `vein new plugin NAME`: inside an app a folder of the app's, elsewhere a folder of its own.
+pub fn new_plugin(where_: str, platforms: str, only_blood: bool) needs { Mac } fails { Stop } {
+    let home = home()?
+    if only_blood && platforms != "" { fail Stop { words: "A component of only Blood works everywhere: leave out --platforms." } }
+    let on = platforms_named(platforms)?
+    let template = if only_blood { "component" } else { "plugin" }
+    let at = here()
+    let folder = if where_.starts_with("/") { where_.clone() } else { "$at/$where_" }
+    while folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
+    let name = plugin_name(folder)
+    Project.fresh_name(home, name)?
+
+    // Inside an app, it is a folder of that app.
+    let inside = ""
+    let up = folder_of(folder)
+    while up != "" && up != "." {
+        if up == home { fail Stop { words: "This is vein's own folder, and its modules are in pkg/modules. Make your plugin somewhere else: vein new plugin ~/vein-$name" } }
+        if inside == "" && (exists("$up/workspace.blood") || exists("$up/app.json")) { inside = up.clone() }
+        up = folder_of(up)
+    }
+    if inside != "" {
+        let p = open_project()?
+        let a = p.app("")?
+        let target = p.path(a.path(name_of(folder)))
+        if exists(target) && list(target).len() > 0 { fail Stop { words: "There is already something in $target." } }
+        if p.pack(name) is .Some(_) { fail Stop { words: "There is a package called $name already." } }
+        let made = write_plugin(home, target, template, name, on, false)?
+        p.look()?
+        p.add(p.app(a.name)?, [name.clone()])?
+        say("${green("Made $name")} in ${p.short(target)}, and added it to ${a.title()}.\n")
+        say_files(made, name)
+        say(if only_blood { "\nUse it in a screen: $name.badge(mut v, e, \"key\", \"Unread\", 3, .Open)" } else { "\nUse it: native.send(mut cmds, $name.Call.Greet { name: \"you\" }) in update, and $name.heard(mut r) in App.heard." })
+        return
+    }
+
+    if exists(folder) && list(folder).len() > 0 { fail Stop { words: "There is already something in $folder." } }
+    let made = write_plugin(home, folder, template, name, on, true)?
+    // The example looks like a new app: with the look's font, and its license.
+    write("$folder/example/assets/fonts/Inter.ttf", read("$home/pkg/sui/fonts/Inter.ttf")?.view_of())?
+    write("$folder/example/assets/licenses/Inter.txt", read("$home/pkg/sui/fonts/Inter-OFL.txt")?.view_of())?
+    let app = parse(read_text("$folder/example/app.json")?, "app.json")?
+    app.set("fonts", Data.List([make([("file", text("assets/fonts/Inter.ttf")), ("family", text("Inter"))])]))
+    write("$folder/example/app.json", app.pretty())?
+    // So that vein finds the project before it has looked at it.
+    write("$folder/workspace.blood", "Workspace { members: [\".\"] }\n")?
+    let p = open_at(folder)?
+    p.generate()?
+    say("${green("Made $name")} in $folder\n")
+    say_files(made, name)
+    say("  example/                ${dim("an app that shows it")}")
+    say("\n  cd ${way(at, folder)}\n  vein dev        ${dim("runs the example, and builds it again as you save")}\n  vein test\n")
+    say("In an app beside it: vein add ../${name_of(folder)}${if only_blood { "" } else { ", or once it is on GitHub: vein add github.com/you/vein-$name" }}")
+}

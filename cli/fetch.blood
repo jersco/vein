@@ -1,0 +1,608 @@
+/// Plugins from elsewhere. `blood pkg` fetches them from git and writes each one's commit and checksum into
+/// package.lock, and vein builds with exactly that. A folder outside the project is copied into .vein/plugins before
+/// each build, as Blood only takes packages from inside it. Nothing a plugin brings is run.
+namespace vein
+
+/// Where copies of folders outside the project are.
+pub const COPIES: str = ".vein/plugins"
+/// Where `blood pkg` puts what it fetched, one folder per checksum.
+const FETCHED: str = ".blood/pkgs"
+
+// package.blood
+
+/// One `Dep { ... }` of a package.blood, and where it is in the text. `url` is "" for one that is found by name.
+pub struct Wish { name: str, url: str, pin: str, start: u64, end: u64 }
+
+/// The same text with comments turned into spaces, so that places stay the same.
+fn without_comments(blood: str) -> str {
+    let code = ""
+    let quoted_ = false
+    let comment = false
+    let i: u64 = 0
+    while i < blood.len() {
+        let c = blood.byte(i)
+        if c == 10 { comment = false }
+        else if !comment && c == '"' && (i == 0 || blood.byte(i - 1) != '\\') { quoted_ = !quoted_ }
+        else if !comment && !quoted_ && c == '/' && i + 1 < blood.len() && blood.byte(i + 1) == '/' { comment = true }
+        if comment { code.push(" ") } else {
+            let j = i + 1
+            while j < blood.len() && (blood.byte(j) & 0xC0) == 0x80 { j += 1 }
+            code.push(blood[i..j])
+            i = j
+            continue
+        }
+        i += 1
+    }
+    code
+}
+
+/// Where the bracket at `open` is closed. Brackets in quotes do not count.
+fn closes(code: str, open: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let quoted_ = false
+    for i in open..code.len() {
+        let c = code.byte(i)
+        if c == '"' && (i == 0 || code.byte(i - 1) != '\\') { quoted_ = !quoted_ }
+        if quoted_ { continue }
+        if c == '{' || c == '[' { depth += 1 }
+        if c == '}' || c == ']' { if depth <= 1 { return .Some(i) }; depth -= 1 }
+    }
+    .None
+}
+
+/// Where the list after `deps:` starts and ends, without its brackets.
+fn deps_of(code: str) -> Option<(u64, u64)> {
+    let at = found_at(code, "deps:", 0) ?? return .None
+    let open = found_at(code, "[", at) ?? return .None
+    let close = closes(code, open) ?? return .None
+    .Some((open + 1, close))
+}
+
+/// Every package a package.blood names under `deps`.
+pub fn wishes(blood: str) -> Vec<Wish> {
+    let code = without_comments(blood)
+    let .Some(d) = deps_of(code) else { return [] }
+    let out: Vec<Wish> = []
+    let at = d.0
+    loop {
+        let start = found_at(code, "Dep {", at) ?? break
+        if start >= d.1 { break }
+        let end = (closes(code, start + 4) ?? break) + 1
+        let part = code[start..end].clone()
+        let name = (next_quoted(part, "name:", 0) ?? ("", 0)).0
+        let url = if part.contains(".Git") { (next_quoted(part, "url:", 0) ?? ("", 0)).0 } else { "" }
+        let pin = ""
+        for key in ["tag:", "branch:", "rev:"] { if next_quoted(part, key.clone(), 0) is .Some(x) { if url != "" { pin = x.0.clone() } } }
+        out.push(Wish { name, url, pin, start, end })
+        at = end
+    }
+    out
+}
+
+/// How another package.blood has to name `name`, so that the compiler finds it: one fetched from git by the same words
+/// as whoever asked for it, any other by its name, which is all this gives.
+pub fn Project.dep_of(p: Project, name: str) -> str needs { std.sys.Fs } fails { Stop } {
+    if !(p.pack(name) is .Some(k) && k.url != "") { return name.clone() }
+    for k in p.packs {
+        let file = p.path(join(k.folder, "package.blood"))
+        if !exists(file) { continue }
+        let text = read_text(file)?
+        for w in wishes(text) { if w.name == name && w.url != "" { return text[w.start..w.end].clone() } }
+    }
+    name.clone()
+}
+
+/// The text of a package.blood with one more package in it.
+pub fn with_dep(blood: str, name: str) -> Option<str> {
+    let .Some(d) = deps_of(without_comments(blood)) else { return .None }
+    let had = blood[d.0..d.1].trim_end().clone()
+    if had.ends_with(",") { had = had[0..had.len() - 1].clone() }
+    let comma = if had.trim() == "" { "" } else { "," }
+    let lead = if had.contains("\n") || had.trim() == "" { "\n        " } else { " " }
+    let close = if had.contains("\n") || had.trim() == "" { "\n    " } else { "" }
+    .Some("${blood[0..d.0]}$had$comma${lead}Dep { name: \"$name\", allow_ffi: true }$close${blood[d.1..]}")
+}
+
+/// And with one less.
+pub fn without_dep(blood: str, name: str) -> Option<str> {
+    for w in wishes(blood) {
+        if w.name != name { continue }
+        // Its comma or line goes with it.
+        let before_ = blood[0..w.start].trim_end().clone()
+        let after = blood[w.end..].clone()
+        if before_.ends_with("[") { after = after.trim_start().clone(); if after.starts_with(",") { after = after[1..].trim_start().clone() } }
+        else if before_.ends_with(",") { before_ = before_[0..before_.len() - 1].clone() }
+        return .Some("$before_$after")
+    }
+    .None
+}
+
+// package.lock
+
+/// A plugin as package.lock has it: from where, which commit, and the checksum of its files.
+pub struct Locked { name: str, url: str, pin: str, commit: str, hash: str }
+
+pub fn read_lock(text: str) -> Vec<Locked> {
+    let out: Vec<Locked> = []
+    let parts = text.split("LockedDep {")
+    for i in 1..parts.len() {
+        let part = parts[i].clone()
+        let get: Vec<str> = []
+        for key in ["name:", "url:", "ref:", "commit:", "hash:"] { get.push((next_quoted(part, key.clone(), 0) ?? ("", 0)).0.clone()) }
+        let hash = get[4].replace("blake3:", "")
+        // It becomes a folder's name.
+        if !only(hash, "") { continue }
+        out.push(Locked { name: get[0].clone(), url: get[1].clone(), pin: get[2].clone(), commit: get[3].clone(), hash })
+    }
+    out
+}
+
+pub fn Project.locked(p: Project) -> Vec<Locked> needs { std.sys.Fs } {
+    let file = p.path("package.lock")
+    if !exists(file) { return [] }
+    let bytes = std.sys.Fs.read(file) ?? []
+    read_lock(std.text.from_utf8_lossy(bytes))
+}
+
+pub fn Locked.folder(l: Locked) -> str { "$FETCHED/${l.hash}" }
+
+// Fetching
+
+fn Project.pkg(p: Project, folder: str, move args: Vec<str>) -> Ran needs { Mac } {
+    let all: Vec<str> = [p.blood(), "pkg"]
+    for x in args { all.push(x.clone()) }
+    let env = p.env(false)
+    // A wrong address would otherwise wait for a password that nobody types.
+    env.push(("GIT_TERMINAL_PROMPT", "0"))
+    run_command(command(all, p.path(folder), env))
+}
+
+/// Gets what package.lock says and this computer does not have yet. Once fetched it needs no network.
+pub fn Project.fetch(p: Project, locked: Vec<Locked>) needs { Mac } fails { Stop } {
+    let missing = locked.filter { l => !exists(p.path("${l.folder()}/package.blood")) }
+    if missing.len() == 0 { return }
+    let from = ""
+    for a in p.apps {
+        if wishes(read_text(p.path(a.path("package.blood")))?).any({ w => w.url != "" }) { from = a.folder.clone(); break }
+    }
+    let r = p.pkg(from, ["fetch"])
+    if !r.ok {
+        let names = std.text.join(missing.map { l => "${l.name} at ${short_commit(l.commit)} from ${l.url}" }, "\n  ")
+        fail Stop { words: "This build needs, as package.lock says:\n  $names\nand it is not on this computer and could not be fetched.\n${p.short(r.words())}" }
+    }
+}
+
+fn short_commit(commit: str) -> str { if commit.len() > 10 { commit[0..10].clone() } else { commit.clone() } }
+
+/// Before a build: what package.blood asks for from git has to be what package.lock holds.
+pub fn Project.locked_or_stop(p: Project) needs { Mac } fails { Stop } {
+    let locked = p.locked()
+    for a in p.apps {
+        for w in wishes(read_text(p.path(a.path("package.blood")))?) {
+            if w.url == "" { continue }
+            let fine = locked.any { l => l.name == w.name && l.url == w.url && (l.pin == "refs/tags/${w.pin}" || l.pin == "refs/heads/${w.pin}" || l.commit == w.pin) }
+            if !fine { fail Stop { words: "package.blood asks for ${w.name} ${w.pin} from ${w.url}, and package.lock has something else or nothing.\nTake the package.lock that goes with it, or write it anew with: vein update ${w.name}" } }
+        }
+    }
+}
+
+// What someone typed after `vein add`
+
+pub enum Spec { Name(str), Git { url: str, pin: str }, Folder(str) }
+
+/// A name of a module or folder in the project, a git address with "@version" after it if one is wanted, or a folder.
+pub fn spec(word: str, is_folder: bool) -> Spec {
+    if word.starts_with(".") || word.starts_with("/") || word.starts_with("~") { return .Folder(word.clone()) }
+    let scp = word.starts_with("git@")
+    let whole = word.contains("://")
+    let host = !whole && !scp && before(word, "/").contains(".") && word.contains("/")
+    if !scp && !whole && !host { return if is_folder && word.contains("/") { .Folder(word.clone()) } else { .Name(word.clone()) } }
+    // The "@" that says which version comes after the host and its path, not before them.
+    let from: u64 = if scp { found_at(word, ":", 0) ?? word.len() } else if whole { found_at(word, "/", (found_at(word, "://", 0) ?? 0) + 3) ?? word.len() } else { found_at(word, "/", 0) ?? 0 }
+    let at = found_at(word, "@", from)
+    let url = if at is .Some(i) { word[0..i].clone() } else { word.clone() }
+    let pin = if at is .Some(i) { word[i + 1..].clone() } else { "" }
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if host { url = "https://$url" }
+    .Git { url, pin }
+}
+
+/// The name a plugin at `url` is likely to have: "vein-torch.git" holds torch.
+pub fn likely_name(url: str) -> str {
+    let last = name_of(url.replace(":", "/"))
+    if last.ends_with(".git") { last = last[0..last.len() - 4].clone() }
+    if last.starts_with("vein-") || last.starts_with("vein_") { last = last[5..].clone() }
+    let out = ""
+    for c in std.text.lower(last).chars() { if c >= 97 && c <= 122 || c >= 48 && c <= 57 { out.push_scalar(c) } else if out != "" && !out.ends_with("_") { out.push("_") } }
+    while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    if out == "" { "plugin" } else { out }
+}
+
+/// The numbers of "v1.2.3" or "1.2.3". Versions that are not finished, such as "2.0.0-beta", are none.
+pub fn version_of(tag: str) -> Option<str> {
+    let t = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+    let parts = t.split(".")
+    if parts.len() < 2 { return .None }
+    for x in parts { if x == "" || !std.text.is_ascii_digit(x.byte(0)) { return .None }; for i in 0..x.len() { if !std.text.is_ascii_digit(x.byte(i)) { return .None } } }
+    .Some(t)
+}
+
+/// Which versions can be gone to without the app's code changing: the same first number, or the same first two while
+/// that is 0.
+fn same_line(a: str, b: str) -> bool {
+    let x = a.split(".")
+    let y = b.split(".")
+    x[0] == y[0] && (x[0] != "0" || (x.len() > 1 && y.len() > 1 && x[1] == y[1]))
+}
+
+/// The newest of `tags`, and the newest of those on the same line as `now`.
+pub fn newest_of(tags: Vec<str>, now: str) -> (str, str) {
+    let (all, near) = ("", "")
+    for t in tags {
+        let .Some(v) = version_of(t) else { continue }
+        if all == "" || newer(v, version_of(all) ?? "0") { all = t.clone() }
+        if version_of(now) is .Some(n) { if same_line(v, n) && (near == "" || newer(v, version_of(near) ?? "0")) { near = t.clone() } }
+    }
+    (all, near)
+}
+
+/// What a repository has: its default branch, its branches and its tags.
+pub struct Remote { main: str, branches: Vec<str>, tags: Vec<str> }
+
+pub fn read_remote(listing: str) -> Remote {
+    let r = Remote { main: "", branches: [], tags: [] }
+    for l in listing.lines() {
+        let line = l.clone()
+        if line.starts_with("ref: refs/heads/") { r.main = before(line["ref: refs/heads/".len()..].clone(), "\t"); continue }
+        let tab = found_at(line, "\t", 0) ?? continue
+        let name = line[tab + 1..].clone()
+        if name.starts_with("refs/heads/") { r.branches.push(name["refs/heads/".len()..].clone()) }
+        if name.starts_with("refs/tags/") && !name.ends_with("^{}") { r.tags.push(name["refs/tags/".len()..].clone()) }
+    }
+    r
+}
+
+fn remote(url: str) -> Remote needs { Mac } fails { Stop } {
+    let r = run_command(command(["git", "ls-remote", "--symref", "--", url.clone()], "", [("GIT_TERMINAL_PROMPT", "0")]))
+    if !r.ok { fail Stop { words: "git could not read $url:\n${r.err.trim()}" } }
+    read_remote(r.out)
+}
+
+/// The words for `blood pkg add` that say which version: a tag, a branch or a commit.
+fn chosen(url: str, r: Remote, pin: str) -> (str, str) fails { Stop } {
+    if pin != "" {
+        if has(r.tags, pin) { return ("--tag", pin.clone()) }
+        if has(r.branches, pin) { return ("--branch", pin.clone()) }
+        if pin.len() == 40 && only(pin, "") { return ("--rev", pin.clone()) }
+        let some = [r.tags[i].clone() for i in 0..std.num.min<u64>(r.tags.len(), 8)]
+        fail Stop { words: "$url has no tag or branch called $pin.${if some.len() == 0 { "" } else { " Its tags: ${std.text.join(some, ", ")}" }}" }
+    }
+    let newest = newest_of(r.tags, "").0
+    if newest != "" { return ("--tag", newest) }
+    if r.main == "" { fail Stop { words: "$url has no version tag and no default branch. Say which: vein add $url@BRANCH" } }
+    ("--branch", r.main.clone())
+}
+
+/// What `blood pkg add` said no to, in words about plugins.
+fn refused(name: str, url: str, words: str) -> str {
+    if words.contains("missing transitive lock entry ") {
+        let listed = before(words[(found_at(words, "entry ", 0) ?? 0) + 6..].clone(), " ")
+        return "$name lists $listed in its package.blood, and a published plugin cannot list vein's own packages: Blood finds them by name anyway. Its author has to take $listed out of \"deps\"."
+    }
+    if words.contains("refusing to export symbolic link") { return "$url has a link in it, which could lead anywhere. Blood does not fetch it." }
+    "Could not add $url:\n$words"
+}
+
+// Names that are taken
+
+/// Refuses a plugin that would be a second package of its name. `from` is where the new one comes from.
+fn Project.free_name(p: Project, a: App, name: str, from: str) needs { Mac } fails { Stop } {
+    if has(["std", "core", "test", "vein"], name) { fail Stop { words: "A plugin cannot be called $name: that name has a meaning in Blood." } }
+    for w in wishes(read_text(p.path(a.path("package.blood")))?) {
+        if w.name != name { continue }
+        if w.url != "" && w.url != from { fail Stop { words: "Two plugins are called $name: ${a.title()} already has the one from ${w.url}. Remove that first: vein remove $name" } }
+        if w.url == "" && p.pack(name) is .Some(k) && (k.source != from || from == "") { fail Stop { words: "Two plugins are called $name: ${a.title()} already uses the one in ${k.from_words(p)}. Remove that first: vein remove $name" } }
+    }
+    if p.pack(name) is .Some(k) {
+        if k.url == "" && k.source == "" { fail Stop { words: if k.folder.starts_with(p.pkg) { "vein has a module called $name already (vein add $name adds that one). A plugin of your own needs another name." } else { "Two packages are called $name: there is one in ${k.folder} already." } } }
+    }
+}
+
+fn Pack.from_words(k: Pack, p: Project) -> str { if k.url != "" { k.url.clone() } else if k.source != "" { k.source.clone() } else { p.short(p.path(k.folder)) } }
+
+// Adding
+
+/// What package.blood, package.lock and app.json held, to go back to when a plugin is not taken.
+struct Before { files: Vec<(str, Option<str>)> }
+
+fn Project.snapshot(p: Project, a: App) -> Before needs { Mac } fails { Stop } {
+    let files: Vec<(str, Option<str>)> = []
+    let kept: Vec<str> = [a.path("package.blood"), "package.lock", a.path("app.json"), VEIN_LOCK]
+    for other in p.apps { if other.name != a.name { kept.push(other.path("package.blood")) } }
+    for f in kept {
+        files.push((f.clone(), if exists(p.path(f)) { .Some(read_text(p.path(f))?) } else { .None }))
+    }
+    Before { files }
+}
+
+fn Project.restore(mut p: Project, b: Before) needs { Mac } fails { Stop } {
+    for f in b.files { if f.1 is .Some(words) { write(p.path(f.0), words)? } else { remove(p.path(f.0)) } }
+    p.look()?
+}
+
+/// The first line of the comment above the package.
+pub fn about(blood: str) -> str {
+    for l in blood.lines() { if l.starts_with("/// ") { return l[4..].clone() } }
+    ""
+}
+
+/// Says what comes into the app: each new plugin and what it brings, with what its libraries ask of the phone.
+fn Project.say_added(p: Project, a: App, names: Vec<str>, asked_by_libraries: Vec<str>) needs { Mac } fails { Stop } {
+    let mine = a.config.at("plist")
+    let asked: Vec<str> = []
+    let entitled = false
+    for name in names {
+        let .Some(k) = p.pack(name) else { continue }
+        // A plugin's own words stand where its author writes: over its code.
+        let words = about(read_text(p.path(join(k.folder, "package.blood")))?)
+        let main = p.path(join(k.folder, "${k.name}.blood"))
+        if words == "" && exists(main) { words = about(read_text(main)?) }
+        say("  ${bold(k.name)}  $words")
+        let info = p.plugin_info(k.name, k.folder)?
+        if info.fields().len() == 0 { say("    Only Blood: it asks for nothing and brings no native code."); continue }
+        say_brings(info)
+        for f in info.at("plist").fields() { if f.key.ends_with("UsageDescription") && !mine.has(f.key) { asked.push(f.key.clone()) } }
+        if info.at("entitlements").fields().len() > 0 { entitled = true }
+    }
+    say_libraries_ask(asked_by_libraries)
+    if asked.len() > 0 { say(dim("  People are asked for permission with the plugin's words. Put your own in app.json, under \"plist\".")) }
+    if entitled { say(dim("  On a real iPhone Apple has to allow the entitlements for your app: run `vein dev phone --register` once.")) }
+}
+
+/// `vein add` of a git address.
+pub fn Project.add_git(mut p: Project, a: App, url: str, pin: str) needs { Mac } fails { Stop } {
+    say("Reading $url...")
+    let has_ = chosen(url, remote(url)?, pin)?
+    let had: Vec<str> = p.locked().map { l => l.name.clone() }
+    let name = likely_name(url)
+    for w in wishes(read_text(p.path(a.path("package.blood")))?) { if w.url == url { name = w.name.clone() } }
+    let back = p.snapshot(a)?
+    let r = p.pkg(a.folder, ["add", url.clone(), has_.0.clone(), has_.1.clone(), "--name", name.clone(), "--allow-ffi"])
+    if !r.ok && r.words().contains("declares '") {
+        name = before(r.words()[(found_at(r.words(), "declares '", 0) ?? 0) + 10..].clone(), "'")
+        if wrong_name(name) != "" { fail Stop { words: "The package at $url is called \"$name\", which is not a name a plugin can have." } }
+        p.free_name(a, name, url)?
+        r = p.pkg(a.folder, ["add", url.clone(), has_.0.clone(), has_.1.clone(), "--name", name.clone(), "--allow-ffi"])
+    }
+    if !r.ok { p.restore(back)?; fail Stop { words: refused(name, url, p.short(r.words())) } }
+    let asked: Vec<str> = []
+    try {
+        // Only now is the name known for certain; what was there before is what counts.
+        let after = read_text(p.path(a.path("package.blood")))?
+        write(p.path(a.path("package.blood")), back.files[0].1 ?? "")?
+        p.look()?
+        p.free_name(a, name, url)?
+        write(p.path(a.path("package.blood")), after)?
+        p.look()?
+        asked = p.take(a)?
+        let new = p.locked().map { l => l.name.clone() }.filter { n => !has(had, n) || n == name }.map { n => n.clone() }
+        p.say_added(a, new, asked)?
+        p.generate()?
+        p.resolve_swift(a)?
+    } catch { Stop { words } => { p.restore(back)?; fail Stop { words } } }
+    let l = p.locked().filter { x => x.name == name }.map { x => x.commit.clone() }
+    say("${green("Added $name")} ${has_.1} from $url, commit ${short_commit(if l.len() > 0 { l[0].clone() } else { "" })}. package.lock holds it: keep that file with your app.")
+}
+
+/// Reads and checks every plugin of the app, and writes down what their libraries turn out to be. Refuses before an
+/// app is left with something it cannot build.
+/// Returns what the Android libraries ask of the phone now and did not before.
+pub fn Project.take(mut p: Project, a: App) -> Vec<str> needs { Mac } fails { Stop } {
+    // Two plugins that want different things of one Swift package are refused here, not at the next build.
+    let _ = p.swift_packages()?
+    let before_ = p.library_permissions(a)?
+    let _ = p.android_lines(a, p.modules(a.name)?, true)?
+    p.library_permissions(a)?.filter { x => !has(before_, x) }.map { x => x.clone() }
+}
+
+pub fn say_libraries_ask(asked: Vec<str>) needs { std.sys.Stdio } {
+    for x in asked { say("    Its libraries ask $x") }
+}
+
+/// The way from the folder `from` to `to`, both from the top.
+pub fn way(from: str, to: str) -> str {
+    let a = from.split("/")
+    let b = to.split("/")
+    let same: u64 = 0
+    while same < a.len() && same < b.len() && a[same] == b[same] { same += 1 }
+    let out: Vec<str> = []
+    for _i in same..a.len() { out.push("..") }
+    for i in same..b.len() { out.push(b[i].clone()) }
+    std.text.join(out, "/")
+}
+
+fn full(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let at = if path.starts_with("~") { "${std.sys.Env.var("HOME") ?? ""}${path[1..]}" } else if path.starts_with("/") { path.clone() } else { "${here()}/$path" }
+    std.sys.Fs.resolve(at) ?? at
+}
+
+/// `vein add` of a folder.
+pub fn Project.add_folder(mut p: Project, a: App, path: str) needs { Mac } fails { Stop } {
+    let at = full(path)
+    if !is_dir(at) { fail Stop { words: "There is no folder $path." } }
+    if !exists("$at/package.blood") { fail Stop { words: "$path has no package.blood, so it is not a plugin. Make one with: vein new plugin NAME" } }
+    let name = read_pack(read_text("$at/package.blood")?, "").name
+    if wrong_name(name) != "" { fail Stop { words: "The package in $path is called \"$name\", which is not a name a plugin can have." } }
+    let top = full(p.root)
+    if at == top { fail Stop { words: "That is this project itself." } }
+    // Inside the project Blood finds it by name.
+    if "$at/".starts_with("$top/") { p.add(a, [name])?; return }
+    p.free_name(a, name, at)?
+    if wishes(read_text(p.path(a.path("package.blood")))?).any({ w => w.name == name }) { say("${a.title()} already uses $name."); return }
+    let back = p.snapshot(a)?
+    let asked: Vec<str> = []
+    try {
+        let config = a.config.clone()
+        let plugins = config.at("plugins")
+        if plugins is .Null { plugins = dict() }
+        plugins.set(name, text(way(full(p.path(a.folder)), at)))
+        config.set("plugins", plugins)
+        write(p.path(a.path("app.json")), config.pretty())?
+        let file = p.path(a.path("package.blood"))
+        write(file, with_dep(read_text(file)?, name) ?? fail Stop { words: "There is no list of deps in ${p.short(file)}." })?
+        p.look()?
+        asked = p.take(p.app(a.name)?)?
+        p.say_added(a, [name.clone()], asked)?
+        p.generate()?
+        p.resolve_swift(a)?
+    } catch { Stop { words } => { p.restore(back)?; remove(p.path("$COPIES/$name")); fail Stop { words } } }
+    say("${green("Added $name")} from $path. vein takes what is in that folder at every build.")
+}
+
+// Copies of folders outside the project
+
+/// Every file of the plugin in `from`, without what is not part of it: hidden things, what was built, and packages of
+/// their own inside it, such as its example app.
+fn files_of(from: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let found: Vec<str> = []
+    let todo: Vec<str> = [""]
+    while todo.len() > 0 {
+        let at = todo.pop() ?? ""
+        for f in list(join(from, at)) {
+            if f.name.starts_with(".") || f.name == "build" || f.name.ends_with(".xcodeproj") { continue }
+            let path = join(at, f.name)
+            if f.kind is .Symlink { fail Stop { words: "$name: $path is a link, which could lead out of the plugin's folder." } }
+            if f.kind is .Dir {
+                if !exists("$from/$path/package.blood") && !exists("$from/$path/workspace.blood") { todo.push(path) }
+            } else if path != "workspace.blood" { found.push(path) }
+        }
+    }
+    found.sort()
+    found
+}
+
+/// Makes .vein/plugins/`name` hold what `from` holds. A file that did not change is left alone, so it is not built again.
+fn Project.copy_plugin(p: Project, name: str, from: str) needs { Mac } fails { Stop } {
+    let into = p.path("$COPIES/$name")
+    let files = files_of(from, name)?
+    for f in files { write("$into/$f", read("$from/$f")?.view_of())? }
+    for f in walk(into) { if !has(files, f) { remove("$into/$f") } }
+}
+
+/// The folders outside the project that its apps add, by app.json's "plugins", copied in.
+pub fn Project.copies(p: Project) -> Vec<Pack> needs { Mac } fails { Stop } {
+    let found: Vec<Pack> = []
+    for a in p.apps {
+        for f in a.config.at("plugins").fields() {
+            let name = f.key.clone()
+            if wrong_name(name) != "" { fail Stop { words: "${a.path("app.json")}: \"plugins\" has \"$name\", which is not a plugin's name." } }
+            if found.any({ k => k.name == name }) { continue }
+            let where_ = f.value.str_or("")
+            let from = full(if where_.starts_with("/") || where_.starts_with("~") { where_.clone() } else { join(p.path(a.folder), where_) })
+            if !exists("$from/package.blood") { fail Stop { words: "${a.title()} uses $name from $where_ (\"plugins\" in ${a.path("app.json")}), and it is not there. Put it there, or take it out: vein remove $name" } }
+            let pack = read_pack(read_text("$from/package.blood")?, "$COPIES/$name")
+            if pack.name != name { fail Stop { words: "$where_ holds the package ${pack.name}, and ${a.path("app.json")} calls it $name." } }
+            p.copy_plugin(name, from)?
+            found.push(Pack { name, folder: "$COPIES/$name", deps: pack.deps.clone(), source: from })
+        }
+    }
+    found
+}
+
+// Removing
+
+/// Takes the plugin `name` out of the app. False when it is one that only package.blood knows.
+pub fn Project.drop_plugin(mut p: Project, a: App, name: str) needs { Mac } fails { Stop } {
+    let file = p.path(a.path("package.blood"))
+    let mine = wishes(read_text(file)?).filter { w => w.name == name }.map { w => w.url.clone() }
+    if mine.len() == 0 { fail Stop { words: "${a.title()} does not use $name." } }
+    if mine[0] != "" {
+        let r = p.pkg(a.folder, ["remove", name.clone()])
+        if !r.ok { fail Stop { words: p.short(r.words()) } }
+    } else {
+        write(file, without_dep(read_text(file)?, name) ?? fail Stop { words: "${a.title()} does not use $name." })?
+    }
+    let plugins = a.config.at("plugins")
+    if plugins.has(name) {
+        let config = a.config.clone()
+        plugins.drop(name)
+        if plugins.fields().len() == 0 { config.drop("plugins") } else { config.set("plugins", plugins) }
+        write(p.path(a.path("app.json")), config.pretty())?
+        if !p.apps.any({ other => other.name != a.name && other.config.at("plugins").has(name) }) { remove(p.path("$COPIES/$name")) }
+    }
+    say(green("Removed $name."))
+}
+
+// Updating
+
+/// `vein update`: the newest version of each plugin that fits what the app was written for.
+pub fn Project.update(mut p: Project, a: App, names: Vec<str>) needs { Mac } fails { Stop } {
+    p.adding = true
+    let file = p.path(a.path("package.blood"))
+    let mine = wishes(read_text(file)?).filter { w => w.url != "" }.map { w => (w.name.clone(), w.url.clone(), w.pin.clone()) }
+    let folders = a.config.at("plugins").fields().map { f => f.key.clone() }
+    for n in names {
+        if !mine.any({ m => m.0 == n }) && !has(folders, n) { fail Stop { words: "${a.title()} has no plugin $n from git or a folder. Vein's own modules come with vein." } }
+    }
+    if names.len() == 0 && mine.len() == 0 { say("${a.title()} has no plugins from git. Vein's own modules come with vein, and folders are read at every build.") }
+    // All or nothing: a lock that is half new would build something nobody has seen.
+    let back = p.snapshot(a)?
+    let report: Vec<str> = []
+    try {
+        let had: Vec<str> = p.locked().map { l => l.name.clone() }
+        // What each asked for, so that only what is new is pointed out.
+        let before_: Vec<(str, str, str, Vec<(str, str)>)> = []
+        for m in mine {
+            let (name, url, pin) = (m.0.clone(), m.1.clone(), m.2.clone())
+            if names.len() > 0 && !has(names, name) { continue }
+            let old = p.locked().filter { l => l.name == name }.map { l => (l.commit.clone(), l.folder()) }
+            let was = if old.len() > 0 { old[0].0.clone() } else { "" }
+            let asked = if old.len() > 0 { brings(p.plugin_info(name, old[0].1)?) } else { [] }
+            before_.push((name.clone(), was.clone(), pin.clone(), asked))
+            let r = remote(url)?
+            let next = newest_of(r.tags, pin)
+            let tagged = has(r.tags, pin)
+            let go = if tagged && next.1 != "" && next.1 != pin { next.1.clone() } else { "" }
+            let done = if go != "" { p.pkg(a.folder, ["add", url.clone(), "--tag", go.clone(), "--name", name.clone(), "--allow-ffi"]) }
+                else { p.pkg(a.folder, ["update", name.clone()]) }
+            if !done.ok { fail Stop { words: refused(name, url, p.short(done.words())) } }
+            p.look()?
+            let commit = p.locked().filter { l => l.name == name }.map { l => l.commit.clone() }
+            let now = if commit.len() > 0 { commit[0].clone() } else { "" }
+            if go != "" { report.push("${green(name)}  $pin → $go  ${dim(short_commit(now))}") }
+            else if was != "" && was != now {
+                if tagged { report.push(yellow("$name: the tag $pin was moved by its author: commit ${short_commit(was)} → ${short_commit(now)}. Look at what changed.")) }
+                else { report.push("${green(name)}  $pin  ${dim("${short_commit(was)} → ${short_commit(now)}")}") }
+            } else { report.push("$name  $pin  ${dim("is the newest")}") }
+            let taken = if go == "" { pin.clone() } else { go.clone() }
+            if next.0 != "" && tagged && next.0 != taken && newer(version_of(next.0) ?? "0", version_of(taken) ?? "0") {
+                report.push(dim("  ${next.0} is out, which may need changes in your code: vein add $url@${next.0}"))
+            }
+        }
+        // Every app of the project that uses one of them gets its libraries written down again.
+        let asked = p.take(p.app(a.name)?)?
+        for other in p.apps.map({ o => o.name.clone() }) {
+            if other == a.name { continue }
+            let uses = wishes(read_text(p.path(p.app(other)?.path("package.blood")))?)
+            if uses.any({ w => before_.any({ b => b.0 == w.name }) }) { let _ = p.take(p.app(other)?)? }
+        }
+        for b in before_ {
+            let now = p.locked().filter { l => l.name == b.0 }.map { l => l.folder() }
+            if now.len() == 0 { continue }
+            for line in brings(p.plugin_info(b.0, now[0])?) {
+                if !b.3.any({ h => h.0 == line.0 && h.1 == line.1 }) { report.push("    ${yellow("new:")} ${b.0}: ${line.0}  ${line.1}") }
+            }
+        }
+        for x in asked { report.push("    ${yellow("new:")} its libraries ask $x") }
+        let arrived = p.locked().map { l => l.name.clone() }.filter { n => !has(had, n) }.map { n => n.clone() }
+        if arrived.len() > 0 {
+            report.push("    ${yellow("new:")} it now needs ${std.text.join(arrived, ", ")}:")
+            for line in report { say(line) }
+            report.clear()
+            p.say_added(a, arrived, [])?
+        }
+        p.generate()?
+        p.resolve_swift(a)?
+    } catch { Stop { words } => { p.restore(back)?; fail Stop { words: "$words\nNothing was updated." } } }
+    for line in report { say(line) }
+}

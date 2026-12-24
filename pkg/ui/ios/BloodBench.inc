@@ -88,6 +88,7 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
         NSSet *touches = [NSSet setWithObject:_finger];
         if (gone < _lasts) { _finger.timestamp = now; [s touchesMoved:touches withEvent:nil]; return; }
         if (gone < _lasts + _still) return;
+        _finger.timestamp = now;
         benchLifted = now;
         benchPictures = 0;
         [s touchesEnded:touches withEvent:nil];

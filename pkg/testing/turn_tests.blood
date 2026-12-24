@@ -1,7 +1,7 @@
 /// `View.turn`: what a finger, a screen reader and a test find on a turned thing.
 namespace testing.turn_tests
 
-pub enum Msg { Front, Back, Dragged(f32, f32), Touched(f32, f32), Panned(f32, f32) }
+pub enum Msg { Front, Back, Dragged(f32, f32), Touched(f32, f32), Panned(ui.PanEvent) }
 
 pub enum What { Button, Drag, Input, Pan, Cut, Sideways, Leaving, Follows, Spinner }
 
@@ -16,6 +16,8 @@ pub struct App {
     back: u64 = 0
     dx: f32 = 0.0
     dy: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
     gone: bool = false
 }
 
@@ -27,7 +29,7 @@ impl ui.App<Msg> for App {
             .Back => s.back += 1
             .Dragged(x, y) => { s.dx = x; s.dy = y }
             .Touched(x, y) => { s.dx = x; s.dy = y }
-            .Panned(x, y) => { s.dx = x; s.dy = y }
+            .Panned(e) => { s.dx = e.dx; s.dy = e.dy; s.vx = e.vx; s.vy = e.vy }
         }
     }
 }
@@ -70,7 +72,7 @@ pub fn App.thing(s: App, mut v: ui.View<Msg>) {
                 }
             }
             .Pan => {
-                if v.pan(.Sideways) is .Some(ev) { v.answer(.Panned(ev.dx, ev.dy)) }
+                if v.pan(.Sideways) is .Some(ev) { v.answer(.Panned(ev)) }
                 v.button_box("front", "Front", .Fixed(200.0), .Fixed(40.0), ui.StyleId.none(), .Front)
             }
             _ => {
@@ -191,6 +193,17 @@ test "a pan in a turned container goes by the container's sideways" {
     p.lift(mut app)
     // A pan counts from where the finger had gone far enough to be one, so a little less than the 80 it moved.
     assert p.check(app.dx > 68.0 && app.dx <= 80.0 && near(app.dy, 0.0) && app.front == 0, "panned ${app.dx}, ${app.dy}, front ${app.front}")
+}
+
+test "a finger lets go of a turned container at the container's own speed" {
+    let p = testing.phone<Msg>()
+    let app = App { what: .Pan, angle: 90.0 }
+    p.show(mut app)
+    p.finger_down(mut app, 200.0, 260.0)
+    p.move_to(mut app, 200.0, 340.0, 0.1)
+    p.lift(mut app)
+    // 80 points down the screen in a tenth of a second are 800 a second to the container's right.
+    assert p.check(app.vx > 600.0 && app.vx < 1000.0 && std.f32.abs(app.vy) < 1.0, "let go at ${app.vx}, ${app.vy}")
 }
 
 test "a list lying on its side follows a finger that goes across it" {

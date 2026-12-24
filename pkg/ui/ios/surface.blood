@@ -15,6 +15,8 @@ pub struct Kept {
     /// The focused control and surface height the app loop last scrolled into view.
     revealed: ui.Id = ui.Id.none()
     revealed_h: f32 = 0.0
+    /// The finger on the screen and a page it flicked.
+    touch: ui.touch.Touch = ui.touch.Touch {}
 }
 
 /// A window of no size yet: the host's first event says how large it is.
@@ -286,17 +288,22 @@ pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios
     shell.core.restore_auto_loose()
 }
 
-/// Low bits drive the display link, keyboard, snapshot, drag, scroll-past-end, pan and
-/// touch feedback. The upper 24 bits
-/// are the active editor's UTF-8 budget; zero closes the input session.
-pub fn requests<Msg>(w: ui.Scene<Msg>, dirty: bool) -> u32 {
-    let flags: u32 = if w.wants_frame() { 1 } else { 0 }
+/// What the finger rules need to know of the window: see `ui.touch`.
+pub fn seen<Msg>(w: ui.Scene<Msg>) -> ui.touch.Seen {
+    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), past_end: past_end(w), typing: editor(w) is .Some(_) }
+}
+
+/// What is asked of the host. Low bits: draw at the next refresh, open the keyboard, save, the finger did more than tap,
+/// a pan has it, and what it should feel. The upper 24 bits are the active editor's UTF-8 budget; zero closes the input
+/// session.
+pub fn requests<Msg>(w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u32 {
+    let flags: u32 = if w.wants_frame() || touch.wants_frame() { 1 } else { 0 }
     // Room for a long line while an editable field has the focus.
     if editor(w) is .Some(_) { flags = flags | 2 | (0xFFFF << 8) }
     if dirty { flags = flags | 4 }
-    if w.is_dragging() { flags = flags | 8 }
-    if past_end(w) { flags = flags | 16 }
+    if touch.went_far() { flags = flags | 8 }
     if w.is_panning() { flags = flags | 32 }
     match w.felt { .Some(.Tick) => flags = flags | 64, .Some(.Knock) => flags = flags | 128, .None => () }
+    if touch.knocks() { flags = flags | 128 }
     flags
 }

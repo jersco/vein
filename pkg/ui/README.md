@@ -21,6 +21,7 @@ When only springs move, phase 4 alone runs.
 | `step.blood` | one frame from start to end, and one event |
 | `slab/` | the frame's arrays and the phases: `slab`, `layout`, `motion`, `memo` (parts drawn again only when they change) |
 | `routing/`, `authority/` | what is under a finger, who owns a touch, and that a tap reaches what was on the screen when it began |
+| `touch/` | what a finger or a mouse means: tap or drag, hold, momentum. Every host sends it raw touches |
 | `gesture.blood` | pans, holds and values that a component moves by itself |
 | `list.blood`, `lazy.blood`, `slab/fenwick.blood` | long lists: only the rows near the screen exist |
 | `motion/` | the springs |

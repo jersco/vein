@@ -1,0 +1,96 @@
+/// Where a finger was and when. Two things come from it: how fast it went when it let go, and where it is at the time
+/// a frame is shown, which is after the last thing the system said about it.
+namespace ui.touch
+
+@derive(Copy)
+pub struct Sample { pub t_ns: u64 = 0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// The last places of one finger. 32 are 100 ms at 320 places a second.
+pub struct Trail { kept: [ui.touch.Sample; 32] = [ui.touch.Sample {}; 32], len: u64 = 0, next: u64 = 0 }
+
+/// The speed at release is read from this much of the way.
+priv const HORIZON: u64 = 100_000_000
+/// A finger that was still for this long has no speed any more.
+priv const RESTED: u64 = 40_000_000
+/// Places closer in time than this say too little about where it goes.
+priv const CLOSE: u64 = 2_000_000
+/// Places further apart than this say nothing about where it goes next.
+priv const APART: u64 = 20_000_000
+priv const AHEAD: u64 = 8_000_000
+
+pub fn Trail.clear(mut t: ui.touch.Trail) { t.len = 0; t.next = 0 }
+
+/// The `k`th place from the newest, which is 0.
+pub fn Trail.back(t: ui.touch.Trail, k: u64) -> ui.touch.Sample { t.kept[(t.next + 63 - k) % 32] }
+
+/// A new place of the finger. A second one for the same time replaces the first.
+pub fn Trail.add(mut t: ui.touch.Trail, t_ns: u64, x: f32, y: f32) {
+    let s = ui.touch.Sample { t_ns, x, y }
+    if t.len > 0 && t_ns <= t.back(0).t_ns { t.kept[(t.next + 31) % 32] = ui.touch.Sample { t_ns: t.back(0).t_ns, x, y }; return }
+    t.kept[t.next] = s
+    t.next = (t.next + 1) % 32
+    if t.len < 32 { t.len += 1 }
+}
+
+priv fn rooted(work: f32) -> f32 {
+    let v = std.f32.sqrt(2.0 * std.f32.abs(work))
+    if work < 0.0 { 0.0 - v } else { v }
+}
+
+/// How fast the finger went when it came up at `at_ns`, in points a second: by the "impulse" method, which takes the
+/// finger to have pushed the page with each step it made. A finger that rested first gives 0.
+pub fn Trail.speed(t: ui.touch.Trail, at_ns: u64) -> (f32, f32) {
+    if t.len < 2 || at_ns > t.back(0).t_ns + RESTED { return (0.0, 0.0) }
+    let newest = t.back(0).t_ns
+    // How far back the finger moved without resting.
+    let n: u64 = 1
+    while n < t.len {
+        let older = t.back(n)
+        if newest - older.t_ns > HORIZON || t.back(n - 1).t_ns - older.t_ns > RESTED { break }
+        n += 1
+    }
+    let across: f32 = 0.0
+    let along: f32 = 0.0
+    let k = n - 1
+    while k > 0 {
+        let (a, b) = (t.back(k), t.back(k - 1))
+        let secs = (b.t_ns - a.t_ns).to_f32() / 1_000_000_000.0
+        let (vx, vy) = ((b.x - a.x) / secs, (b.y - a.y) / secs)
+        across += (vx - rooted(across)) * std.f32.abs(vx)
+        along += (vy - rooted(along)) * std.f32.abs(vy)
+        // The first step had no speed before it.
+        if k == n - 1 { across = across * 0.5; along = along * 0.5 }
+        k -= 1
+    }
+    (rooted(across), rooted(along))
+}
+
+/// Where a dragged thing belongs in a frame shown at `shown_ns`: between the last places if the finger has said more
+/// since, else ahead of the newest by at most half the time between the last two and 8 ms. Places more than 20 ms apart
+/// lead nowhere.
+pub fn Trail.shown(t: ui.touch.Trail, shown_ns: u64) -> (f32, f32) {
+    if t.len == 0 { return (0.0, 0.0) }
+    let n = t.back(0)
+    if shown_ns <= n.t_ns {
+        let k: u64 = 1
+        while k < t.len {
+            let (a, b) = (t.back(k), t.back(k - 1))
+            if a.t_ns <= shown_ns {
+                let part = (shown_ns - a.t_ns).to_f32() / (b.t_ns - a.t_ns).to_f32()
+                return (a.x + (b.x - a.x) * part, a.y + (b.y - a.y) * part)
+            }
+            k += 1
+        }
+        let oldest = t.back(t.len - 1)
+        return (oldest.x, oldest.y)
+    }
+    let k: u64 = 1
+    while k < t.len && n.t_ns - t.back(k).t_ns < CLOSE { k += 1 }
+    if k >= t.len { return (n.x, n.y) }
+    let p = t.back(k)
+    let gap = n.t_ns - p.t_ns
+    if gap > APART { return (n.x, n.y) }
+    let ahead = std.num.min<u64>(shown_ns - n.t_ns, std.num.min<u64>(gap / 2, AHEAD))
+    let part = ahead.to_f32() / gap.to_f32()
+    (n.x + (n.x - p.x) * part, n.y + (n.y - p.y) * part)
+}

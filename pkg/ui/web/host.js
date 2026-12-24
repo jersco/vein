@@ -4,10 +4,12 @@ import { Renderer } from './render.js'
 import { Native } from './native.js'
 
 const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh does
-const Tick = 1, Resize = 2, Move = 3, Down = 4, Up = 5, Scroll = 6, Key = 7, Blur = 12, Mods = 14, Preedit = 15, Commit = 16, Action = 17, KeyUp = 18
-const Select = 256, Traits = 257, Answer = 258, Picture = 259, Pan = 260, GlassSeen = 261, Family = 262
-const PanBegin = 0, PanMove = 1, PanEnd = 2, PanCancel = 3, PanHold = 4
-const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 8, PastEnd = 16, Panning = 32, FeelsTick = 64, FeelsKnock = 128
+const Tick = 1, Resize = 2, Key = 7, Mods = 14, Preedit = 15, Commit = 16, Action = 17, KeyUp = 18
+const Select = 256, Traits = 257, Answer = 258, Picture = 259, GlassSeen = 261, Family = 262
+// Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of.
+const Touch = 264, Wheel = 265
+const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, Notched = 1
+const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, FeelsTick = 64, FeelsKnock = 128
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D }
 const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
@@ -52,15 +54,14 @@ export class BloodView {
         this.nodes = []
         this.shown = new Map()
         this.told = new Uint8Array(64)
-        this.covered = this.coast = this.sampled = this.remainder = this.coasted = this.moved = 0
-        this.speeds = [0, 0, 0]
-        this.origin = this.previous = { x: 0, y: 0 }
-        this.hover = null
+        this.covered = 0
         // Moving pictures: the size Blood knows of each, the ones that differ now, and one with a frame not on screen yet.
         this.sizes = new Map()
         this.grew = new Map()
         this.newest = 0
-        this.finger = null
+        // The fingers that are down, by the browser's numbers, each with Blood's number for it and where it was last.
+        this.fingers = new Map()
+        this.counted = 0
         // The newest time given to Blood, when the refresh being drawn is seen (0 between refreshes), and when the last one began.
         this.stamp = this.shows = this.refreshed = 0
         this.refresh = 1000 / 60
@@ -167,11 +168,11 @@ export class BloodView {
         on(touch, 'pointerdown', (e) => this.began(e))
         on(touch, 'pointermove', (e) => this.went(e))
         on(touch, 'pointerup', (e) => this.ended(e))
-        on(touch, 'pointercancel', (e) => this.cancelled(e))
-        on(touch, 'pointerleave', () => { if (!this.finger) { this.hover = { x: -1, y: -1 }; this.wake() } })
+        on(touch, 'pointercancel', (e) => this.ended(e, CancelPhase))
+        on(touch, 'pointerleave', () => { if (!this.fingers.size) this.send(Touch, HoverPhase | MouseBit, fixed(-1), fixed(-1), undefined, performance.now()) })
         // Every place a finger moves arrives with the frame it is drawn in. Without this, phones scroll or select instead.
         on(touch, 'touchstart', (e) => e.preventDefault(), { passive: false })
-        on(touch, 'contextmenu', (e) => { if (this.finger?.pointerType === 'touch' || e.pointerType === 'touch') e.preventDefault() })
+        on(touch, 'contextmenu', (e) => { if (this.felt || e.pointerType === 'touch') e.preventDefault() })
         on(this.box, 'wheel', (e) => this.wheel(e), { passive: false })
         on(touch, 'keydown', (e) => this.key(e))
         on(input, 'keydown', (e) => this.key(e))
@@ -189,8 +190,9 @@ export class BloodView {
         const density = () => on(matchMedia(`(resolution: ${devicePixelRatio}dppx)`), 'change', () => { this.measure(); density() }, { once: true })
         density()
         on(document, 'visibilitychange', () => {
+            if (document.hidden) this.letGo()
             this.suspended = document.hidden
-            if (document.hidden) { this.finger = null; this.coast = 0 } else this.redraw()
+            if (!document.hidden) this.redraw()
         })
         document.fonts?.addEventListener?.('loadingdone', () => { this.fonts.metrics.clear(); this.fonts.widths.clear(); this.renderer.bitmaps.clear(); this.renderer.wrapped.clear(); this.redraw() })
     }
@@ -205,7 +207,7 @@ export class BloodView {
         const covered = hidden > 100 ? hidden : 0
         if (this.width === width && this.full === full && this.scale === scale && this.covered === covered) return
         Object.assign(this, { width, full, scale, covered, height: full - covered })
-        this.finger = null
+        if (this.fingers.size) this.letGo()
         this.canvas.style.width = `${width}px`
         this.canvas.style.height = `${full}px`
         this.renderer.resize(width, full, scale)
@@ -243,11 +245,12 @@ export class BloodView {
     // MARK: Events
 
     /** Sends an event and draws what changed. False when Blood cannot take one now. */
-    send(kind, mods, a, b, data) {
+    /** `at` is a finger's own time, for a raw touch. Other events happen when the frame they lead to is shown. */
+    send(kind, mods, a, b, data, at) {
         if (this.broken || !this.handle || this.busy || !this.width || (this.suspended && kind !== Answer)) return false
         this.busy = true
         const [p, n] = data?.length ? this.lend(data) : [0, 0]
-        const began = performance.now(), now = this.stamp = Math.max(this.stamp, this.shows || began)
+        const began = performance.now(), now = at ?? (this.stamp = Math.max(this.stamp, this.shows || began))
         let wants = 0
         this.field = 0n
         this.fieldText = null
@@ -263,10 +266,7 @@ export class BloodView {
         this.busy = false
         this.timed?.(performance.now() - began, this.drawing, kind)
         if (wants & WantsFrame) this.wake()
-        this.grabbed = !!(wants & Dragging)
-        this.pastEnd = !!(wants & PastEnd)
-        this.panning = !!(wants & Panning)
-        if (wants & (FeelsTick | FeelsKnock) && this.finger?.pointerType === 'touch') navigator.vibrate?.(wants & FeelsKnock ? 14 : 4)
+        if (wants & (FeelsTick | FeelsKnock) && this.felt) navigator.vibrate?.(wants & FeelsKnock ? 14 : 4)
         if (wants & Snapshot) this.keep()
         this.room = wants >>> 8
         if (wants & WantsKeyboard) this.type(kind === Commit || kind === Preedit)
@@ -343,196 +343,66 @@ export class BloodView {
         if (size) this.send(259, slot | LATER, ...size.split(' ').map(Number))
     }
     redraw() { this.send(Resize, 0, fixed(this.width), fixed(this.height)) }
-    tock(now) {
-        if (this.moving) { this.follow(); return }
-        if (this.hover) { const p = this.hover; this.hover = null; this.point(Move, p); this.pointer(p); return }
-        if (this.coast) {
-            const dt = Math.min(Math.max(now - this.coasted, 0), 50)
-            this.coasted = now
-            this.coast *= 0.998 ** dt
-            if (this.pastEnd) this.coast *= 0.6
-            this.scroll(this.coast * dt / 1000)
-            if (Math.abs(this.coast) < 10) { this.coast = 0; this.leave() } else this.wake()
-            return
-        }
-        this.send(Tick, 0, fixed(this.width), fixed(this.height))
-    }
+    tock() { this.send(Tick, 0, fixed(this.width), fixed(this.height)) }
 
     // MARK: Fingers and mice
+    // Where they are and when, and no more: what that means is decided in Blood (`ui.touch`).
 
     place(e) { const b = this.touch.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
-    point(kind, p) {
-        // While typing, a press waits: outside the field it would take the focus and close the keyboard.
-        if (kind === Down) {
-            this.held = document.activeElement === this.input
-            if (this.held) return
-        } else if (this.held) {
-            this.held = false
-            if (this.finger) this.send(kind === Blur ? Move : Down, 0, fixed(this.origin.x), fixed(this.origin.y))
-        }
-        this.send(kind, 0, fixed(p.x), fixed(p.y))
+    touched(phase, number, mouse, p, at) { this.send(Touch, (phase | (mouse ? MouseBit : 0) | number << 8) >>> 0, fixed(p.x), fixed(p.y), undefined, at) }
+    /** Takes every finger away, and stops a page that is still gliding. */
+    letGo() {
+        for (const f of this.fingers.values()) this.touched(CancelPhase, f.number, f.mouse, f, performance.now())
+        if (!this.fingers.size) this.touched(CancelPhase, 0, false, { x: 0, y: 0 }, performance.now())
+        this.fingers.clear()
     }
-    pan(phase, p) {
-        const clamp = (v) => Math.max(0, Math.min(v | 0, 0x3FFF))
-        this.send(Pan, phase << 28 | clamp(this.origin.x) << 14 | clamp(this.origin.y), fixed(p.x), fixed(p.y))
-        if (phase === PanBegin || phase === PanHold) this.pans = this.panning
-        if (this.pans) this.held = false
-        return this.pans
-    }
-    scroll(dy) {
-        dy += this.remainder
-        const b = fixed(dy)
-        this.remainder = dy - b / 16
-        this.send(Scroll, Math.max(0, this.origin.x) << 16 | Math.max(0, this.origin.y) & 0xFFFF, 0, b)
-    }
-    scrollAt(p, dy) { this.origin = p; this.scroll(dy) }
-    glide(v) {
-        const now = performance.now()
-        this.coast = Math.max(-12000, Math.min(12000, v))
-        // From the frame that showed the finger last, so that the first step is as long as the rest.
-        this.coasted = now - this.refreshed < 40 ? this.refreshed : now
-        this.wake()
-    }
-    /** A finger leaves nothing highlighted. A mouse stays where it is. */
-    leave() { this.point(Move, this.mouse ? this.previous : { x: -1, y: -1 }) }
 
     began(e) {
-        if (this.finger || e.button > 0) return
+        if (e.button > 0 || this.fingers.has(e.pointerId)) return
         // The input keeps the focus, and with it the keyboard, until Blood says otherwise. So does a native text field
         // while the press is on something to press.
         e.preventDefault()
-        const writing = document.activeElement !== this.input && /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName)
-        if (document.activeElement !== this.input && !(writing && this.pressable(this.place(e)))) this.touch.focus({ preventScroll: true })
+        const p = this.place(e), writing = document.activeElement !== this.input && /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName)
+        if (document.activeElement !== this.input && !(writing && this.pressable(p))) this.touch.focus({ preventScroll: true })
         this.touch.setPointerCapture?.(e.pointerId)
-        this.finger = e
-        this.hover = null
-        this.mouse = e.pointerType === 'mouse'
-        this.origin = this.previous = this.place(e)
-        this.dragging = this.sliding = this.pans = this.moving = false
-        this.remainder = 0
-        this.sampled = this.origin.y
-        this.speeds = [0, 0, 0]
-        clearTimeout(this.resting)
-        this.resting = setTimeout(() => {
-            if (this.finger && !this.dragging && !this.sliding && !this.pans && !this.caught && this.pan(PanHold, this.previous) && !this.mouse) navigator.vibrate?.(14)
-        }, 420)
-        this.moved = e.timeStamp
-        // A finger on a moving list stops it. A click means what it points at.
-        this.caught = !this.mouse && this.coast !== 0
-        this.coast = 0
-        if (!this.caught) this.point(Down, this.origin)
+        const mouse = e.pointerType === 'mouse', number = this.fingers.size ? this.counted = this.counted % 255 + 1 : (this.counted = 0)
+        this.fingers.set(e.pointerId, { number, mouse, ...p })
+        this.felt = e.pointerType === 'touch'
+        this.touched(DownPhase, number, mouse, p, e.timeStamp)
     }
     went(e) {
-        if (!this.finger) { if (e.pointerType === 'mouse' && !this.wheeling) { this.mouse = true; this.hover = this.previous = this.place(e); this.wake() } return }
-        if (e.pointerId !== this.finger.pointerId) return
-        this.last = e
-        this.moving = true
-        this.wake()
-    }
-    follow() {
-        this.moving = false
-        if (!this.finger || !this.last) return
-        const p = this.place(this.last)
-        if (this.held && Math.abs(p.x - this.origin.x) > Math.max(7, Math.abs(p.y - this.origin.y))) this.point(Move, this.origin)
-        this.sample(p.y, this.last.timeStamp)
-        this.track(this.last, p)
-        this.wake()
-    }
-    /** Remembers how fast the finger went, newest first. */
-    sample(y, time) {
-        const dt = (time - this.moved) / 1000
-        if (dt <= 0) return
-        this.speeds = [(y - this.sampled) / dt, this.speeds[0], this.speeds[1]]
-        this.sampled = y
-        this.moved = time
-    }
-    /** How fast UIScrollView lets go of a page: see BloodViewController.m. */
-    letGo() { const [a, b, c] = this.speeds; return 0.25 * (0.2 * a + 0.8 * b) + 0.75 * (0.2 * b + 0.8 * c) }
-    track(e, p) {
-        const { origin } = this, dx = p.x - origin.x, dy = p.y - origin.y
-        if (this.pans) { this.previous = p; this.pan(PanMove, p); return }
-        if (this.sliding) { this.point(Move, p); return }
-        if (!this.dragging && Math.hypot(dx, dy) > 7) {
-            // A sideways drag belongs to the control under the finger, an up or down drag to the list.
-            if (this.grabbed && Math.abs(dx) > Math.abs(dy)) { this.sliding = true; this.point(Move, p); return }
-            clearTimeout(this.resting)
-            if (this.pan(PanBegin, p)) return
-            // A mouse has a wheel to scroll with. Held down, it only presses.
-            if (this.mouse) { this.sliding = true; this.point(Move, p); return }
-            this.dragging = true
-            this.previous = p
-            if (!this.caught) this.point(Blur, origin)
-        }
-        if (this.dragging) {
-            const by = p.y - this.previous.y
-            this.previous = p
-            if (by) this.scroll(by)
-        }
-    }
-    ended(e) {
-        if (!this.finger || e.pointerId !== this.finger.pointerId) return
-        // A move that no frame has taken yet still counts for the speed: with slow frames it is the newest there is.
-        if (this.moving) this.follow()
-        const still = e.timeStamp - this.moved, end = this.place(e)
-        clearTimeout(this.resting)
-        if (this.pans) { this.pan(PanEnd, end); this.pans = false; this.finger = null; this.previous = end; this.leave(); return }
-        if (this.sliding || !this.dragging || end.y !== this.previous.y) this.track(e, end)
-        if (this.pans) { this.pan(PanEnd, end); this.pans = false; this.finger = null; this.previous = end; this.leave(); return }
-        if (!this.dragging && !this.caught) this.point(Up, end)
-        this.finger = null
-        if (this.mouse) this.previous = end
-        if (this.dragging && still < 60 && Math.abs(this.letGo()) > 30) this.glide(this.letGo())
-        else this.leave()
-    }
-    cancelled(e) {
-        if (!this.finger || e.pointerId !== this.finger.pointerId) return
-        clearTimeout(this.resting)
-        this.moving = false
-        if (this.pans) this.pan(PanCancel, this.previous)
-        this.pans = false
-        this.finger = null
-        if (!this.caught) this.point(Blur, this.origin)
-        this.leave()
-    }
-
-    /** Wheels jump and trackpads glide by themselves. Sideways, two fingers move what one would: a swiped row, the page to go back. */
-    wheel(e) {
-        if (e.ctrlKey || this.finger) return
-        if (e.target.closest?.('[data-scrolls]')) return
-        e.preventDefault()
-        const line = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? this.height : 1, dx = -e.deltaX * line, dy = -e.deltaY * line, p = this.place(e), now = performance.now()
-        const fresh = now - (this.wheeled ?? 0) > 140
-        this.wheeled = now
-        if (fresh) { this.over = false; this.pushed = 0 }
-        if (this.wheeling || (fresh && Math.abs(dx) > Math.abs(dy))) {
-            if (!this.wheeling) {
-                this.coast = 0
-                this.origin = p
-                this.by = dx
-                const begin = () => this.pan(PanBegin, { x: this.origin.x + Math.sign(dx) * Math.max(8, Math.abs(dx)), y: p.y })
-                let taken = begin()
-                // Going back starts at the screen's edge for a finger, and anywhere for two on a trackpad.
-                if (!taken && dx > 0) { this.origin = { x: 1, y: p.y }; taken = begin() }
-                this.wheeling = taken ? 'pans' : 'nothing'
-            } else { this.by += dx; if (this.wheeling === 'pans') this.pan(PanMove, { x: this.origin.x + this.by, y: this.origin.y }) }
-            clearTimeout(this.resting)
-            this.resting = setTimeout(() => {
-                if (this.wheeling === 'pans') this.pan(PanEnd, { x: this.origin.x + this.by, y: this.origin.y })
-                this.wheeling = null
-                this.pans = false
-            }, 90)
+        const f = this.fingers.get(e.pointerId)
+        if (!f) {
+            if (e.pointerType !== 'mouse') return
+            const p = this.place(e)
+            this.touched(HoverPhase, 0, true, p, e.timeStamp)
+            this.pointer(p)
             return
         }
-        if (!dy) return
-        this.origin = p
-        // A notched wheel sends the same large step again and again. A push of v slides v / 2 far.
-        if (e.deltaMode === 1 || (Math.abs(e.deltaY) >= 60 && Number.isInteger(e.wheelDeltaY / 120))) { this.glide((this.coast * dy > 0 ? this.coast : 0) + dy * 2); return }
-        this.coast = 0
-        // Past the end, what is left of a flick would hold the page there. Only a new push moves it again.
-        if (this.over) { if (Math.abs(dy) <= Math.abs(this.pushed) * 1.3 + 1 && dy * this.pushed >= 0) { this.pushed = dy; return } this.over = false }
-        this.pushed = dy
-        this.scroll(dy)
-        if (this.pastEnd) this.over = true
+        // Every place since the last one, each with its time.
+        const all = e.getCoalescedEvents?.()
+        for (const one of all?.length ? all : [e]) {
+            Object.assign(f, this.place(one))
+            this.touched(MovePhase, f.number, f.mouse, f, one.timeStamp)
+        }
+    }
+    ended(e, phase = UpPhase) {
+        const f = this.fingers.get(e.pointerId)
+        if (!f) return
+        this.fingers.delete(e.pointerId)
+        this.touched(phase, f.number, f.mouse, this.place(e), e.timeStamp)
+    }
+
+    /** Wheels jump and trackpads glide by themselves. */
+    wheel(e) {
+        if (e.ctrlKey || this.fingers.size) return
+        if (e.target.closest?.('[data-scrolls]')) return
+        e.preventDefault()
+        const line = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? this.height : 1, p = this.place(e)
+        // A notched wheel sends the same large step again and again.
+        const notched = e.deltaMode === 1 || (Math.abs(e.deltaY) >= 60 && Number.isInteger(e.wheelDeltaY / 120))
+        const at = (v) => Math.max(0, Math.min(v | 0, 0x3FFF))
+        this.send(Wheel, (((notched ? Notched : 0) << 28) | at(p.x) << 14 | at(p.y)) >>> 0, fixed(-e.deltaX * line), fixed(-e.deltaY * line), undefined, e.timeStamp)
     }
 
     /** Whether something to press is there, by what a screen reader is told: a button, a field or a switch. */

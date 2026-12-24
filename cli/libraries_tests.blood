@@ -1,0 +1,107 @@
+/// Working out what Android libraries need, and putting their manifests into the app's. Nothing is fetched here.
+namespace vein.libraries_tests
+
+fn dep(of: str, rest: str) -> str {
+    let part = of.split(":")
+    "<dependency><groupId>${part[0]}</groupId><artifactId>${part[1]}</artifactId><version>${part[2]}</version>$rest</dependency>"
+}
+
+fn put(mut r: vein.Repo, of: str, head: str, needs: str) {
+    let part = of.split(":")
+    r.read.insert(vein.library_path(part[0], part[1], part[2], "pom"), "<project><groupId>${part[0]}</groupId><artifactId>${part[1]}</artifactId><version>${part[2]}</version>$head<dependencies>$needs</dependencies></project>")
+}
+
+fn named(found: Vec<vein.Artifact>) -> str { std.text.join(found.map { f => "${f.name}:${f.version}:${f.kind}" }, " ") }
+
+fn need(name: str, version: str) -> vein.Need { vein.Need { group: "g", name: name.clone(), version: version.clone() } }
+
+/// What `r` finds for `name`, "refused", or what it would have had to ask a server for.
+fn found(mut r: vein.Repo, name: str) -> str {
+    try { named(r.resolve([need(name, "1.0")])?) } catch {
+        vein.Stop { .. } => "refused"
+        vein.Missing { name, version, .. } => "no $name $version"
+    }
+}
+
+test "what a library needs is found, the newest of each, without what is only for its makers" {
+    let r = vein.Repo.new("")
+    put(mut r, "g:a:1.0", "<packaging>aar</packaging>", "${dep("g:b:1.0", "")}${dep("g:c:1.0", "<scope>runtime</scope>")}${dep("g:t:1.0", "<scope>test</scope>")}${dep("g:o:1.0", "<optional>true</optional>")}${dep("org.jetbrains.kotlin:kotlin-stdlib:1.9.0", "")}")
+    put(mut r, "g:b:1.0", "<properties><c.version>[2.0]</c.version></properties>", dep("g:c:$${c.version}", ""))
+    put(mut r, "g:c:1.0", "", dep("g:old:1.0", ""))
+    put(mut r, "g:c:2.0", "", "")
+    put(mut r, "g:old:1.0", "", "")
+    // Only what the newest of c needs counts, and the one only the old one needed is left out.
+    assert found(mut r, "a") == "a:1.0:aar b:1.0:jar c:2.0:jar"
+}
+
+test "versions from a parent's list, and what is excluded" {
+    let r = vein.Repo.new("")
+    put(mut r, "g:up:1.0", "<dependencyManagement><dependencies>${dep("g:b:1.5", "")}</dependencies></dependencyManagement>", "")
+    put(mut r, "g:a:1.0", "<parent><groupId>g</groupId><artifactId>up</artifactId><version>1.0</version></parent>", "<dependency><groupId>g</groupId><artifactId>b</artifactId><exclusions><exclusion><groupId>g</groupId><artifactId>x</artifactId></exclusion></exclusions></dependency>")
+    put(mut r, "g:b:1.5", "", dep("g:x:1.0", ""))
+    assert found(mut r, "a") == "a:1.0:jar b:1.5:jar"
+}
+
+test "a library for several platforms gives Android's file" {
+    let module = vein.parse("{\"variants\": [{\"attributes\": {\"org.gradle.usage\": \"java-runtime\", \"org.jetbrains.kotlin.platform.type\": \"jvm\"}, \"available-at\": {\"group\": \"g\", \"module\": \"a-jvm\", \"version\": \"2.0\"}}, {\"attributes\": {\"org.gradle.usage\": \"java-runtime\", \"org.jetbrains.kotlin.platform.type\": \"androidJvm\"}, \"available-at\": {\"group\": \"g\", \"module\": \"a-android\", \"version\": \"2.0\"}}]}", "it")?
+    let .Some(said) = vein.about_module(module, "jar")? else { assert false; return }
+    assert said.kind == "" && said.needs.len() == 1 && said.needs[0].name == "a-android"
+}
+
+test "a release comes after its previews" {
+    assert vein.newer("1.0.0", "1.0.0-rc01") && vein.newer("1.0.0-rc01", "1.0.0-alpha02") && vein.newer("1.10.0", "1.9.9") && !vein.newer("1.0.0-alpha01", "1.0.0") && !vein.newer("2.1", "2.1")
+}
+
+test "a name that would make another address is refused" {
+    let r = vein.Repo.new("")
+    put(mut r, "g:a:1.0", "", dep("g:b/../../x:1.0", ""))
+    assert found(mut r, "a") == "refused"
+}
+
+const LIBRARY: str = "<manifest xmlns:android=\"a\" xmlns:tools=\"t\" package=\"com.lib\"><uses-sdk android:minSdkVersion=\"21\"/><uses-permission android:name=\"android.permission.WAKE_LOCK\"/><application><provider android:name=\"androidx.startup.InitializationProvider\" android:authorities=\"$${applicationId}.androidx-startup\" tools:node=\"merge\"><meta-data android:name=\"two\" android:value=\"b\"/></provider><service android:name=\".Run\" android:exported=\"false\"/><service android:name=\"com.lib.Unwanted\" tools:node=\"remove\"/></application></manifest>"
+
+test "a library's manifest goes into the app's, and the plugin's own words win" {
+    let all = vein.Merged {}
+    vein.Merged.own(mut all.application, "<service android:name=\"com.lib.Run\" android:exported=\"true\"/><provider android:name=\"androidx.startup.InitializationProvider\"><meta-data android:name=\"one\" android:value=\"a\"/></provider>")?
+    all.library(LIBRARY, "com.lib:lib", "com.example.app", 29)?
+    assert all.permissions.len() == 1 && all.permissions[0] == "android.permission.WAKE_LOCK" && all.application.len() == 2
+    let written = ""
+    for n in all.application { vein.xml_write(n, mut written) }
+    assert written.contains("android:exported=\"true\"") && !written.contains("exported=\"false\"") && !written.contains("Unwanted") && !written.contains("tools:")
+    assert written.contains("com.example.app.androidx-startup") && written.contains("\"one\"") && written.contains("\"two\"")
+    assert (try all.library("<manifest package=\"p\"><uses-sdk android:minSdkVersion=\"33\"/></manifest>", "p:p", "com.example.app", 29)).ok() is .None
+}
+
+fn pkg(by: str, kind: str, value: str) -> vein.Package { vein.Package { url: "https://host.example/Lottie.git", kind: kind.clone(), value: value.clone(), products: [by.clone()], by: by.clone() } }
+
+fn one(all: Vec<vein.Package>) -> str {
+    try {
+        let out = vein.merged_packages(all)?
+        "${out.len()} ${out[0].kind} ${out[0].value} ${out[0].products.len()}"
+    } catch { vein.Stop { words } => words.clone() }
+}
+
+test "a Swift package two plugins ask for is taken once, in a version both allow" {
+    assert one([pkg("a", "from", "4.0.0"), pkg("b", "from", "4.5.0")]) == "1 from 4.5.0 2"
+    assert one([pkg("a", "from", "4.0.0"), pkg("b", "exact", "4.2.0")]) == "1 exact 4.2.0 2"
+    assert one([pkg("a", "from", "4.0.0"), pkg("b", "exact", "3.0.0")]).contains("do not fit together")
+    assert vein.identity("git@host.example:you/Lottie.git") == "lottie"
+}
+
+test "the lock covers a package when it has a version that is allowed" {
+    let lock = vein.parse("{\"pins\": [{\"identity\": \"lottie\", \"state\": {\"version\": \"4.6.0\", \"revision\": \"abc\"}}]}", "it")?
+    assert vein.uncovered(lock, [pkg("a", "from", "4.5.0")]) is .None
+    assert vein.uncovered(lock, [pkg("a", "from", "4.7.0")]) is .Some(_) && vein.uncovered(lock, [pkg("a", "exact", "4.5.0")]) is .Some(_)
+    assert vein.uncovered(.Null, [pkg("a", "from", "4.5.0")]) is .Some(_)
+}
+
+fn said(json: str) -> str fails { vein.Stop } { vein.packages_fault(vein.parse(json, "it")?) }
+
+test "a Swift package's address and version are only what they may be" {
+    assert said("[{\"url\": \"https://github.com/airbnb/lottie-spm\", \"from\": \"4.5.0\", \"products\": [\"Lottie\"]}]")? == ""
+    for bad in [
+        "{}", "[{\"url\": \"/tmp/x\", \"from\": \"1.0.0\", \"products\": [\"X\"]}]", "[{\"url\": \"https://a/b\\\"; rm\", \"from\": \"1.0.0\", \"products\": [\"X\"]}]",
+        "[{\"url\": \"https://a/b\", \"products\": [\"X\"]}]", "[{\"url\": \"https://a/b\", \"from\": \"1.0.0\", \"exact\": \"1.0.0\", \"products\": [\"X\"]}]",
+        "[{\"url\": \"https://a/b\", \"from\": \"1.0.0\"}]", "[{\"url\": \"https://a/b\", \"from\": \"1.0.0\", \"products\": [\"X Y\"]}]", "[{\"url\": \"https://a/b\", \"from\": \"--x\", \"products\": [\"X\"]}]",
+    ] { assert said(bad.clone())? != "" }
+}

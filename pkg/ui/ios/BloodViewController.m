@@ -11,9 +11,13 @@
 enum { Tick = 1, Resize, Move, Down, Up, Scroll, Key };
 // `ui.engine.EV_MODS` and `EV_KEY_UP`: the modifiers held changed, and a key came up.
 enum { Mods = 14, KeyUp = 18 };
-enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 8, PastEnd = 16, Panning = 32, FeelsTick = 64, FeelsKnock = 128 };
+// `Moved`: the finger did more than tap.
+enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, FeelsTick = 64, FeelsKnock = 128 };
 // An EV_PAN of Blood's gesture.blood, and its phases.
-enum { Pan = 260, PanBegin = 0, PanMove, PanEnd, PanCancel, PanHold };
+// Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
+enum { RawTouch = 264, Wheel = 265 };
+enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8 };
+enum { Notched = 1, Phased = 2, Begins = 4, Ends = 8 };
 // `native.EV_WAKE`.
 enum { Woken = 270 };
 
@@ -56,8 +60,7 @@ static const char *stopped(void) {
 // A press that waits until the touch turns out not to be a scroll.
 @property(nonatomic) BOOL held;
 @property(nonatomic, weak) UITouch *finger;
-@property(nonatomic) CGPoint origin, previous;
-@property(nonatomic) BOOL dragging, suspended, retry, inFlight;
+@property(nonatomic) BOOL suspended, retry, inFlight;
 @property(nonatomic) CGSize size;
 // Its top is the keyboard's top. `covered` is how much of the bottom the keyboard hides in this frame, or 0 when that is
 // no more than a tab bar, and `following` is until when the keyboard moves.
@@ -66,24 +69,17 @@ static const char *stopped(void) {
 @property(nonatomic) CFTimeInterval following;
 @property(nonatomic) BOOL leaving;
 @property(nonatomic) CGFloat scale;
-// `grabbed`: the pressed control has an on_drag route. `sliding`: it keeps this touch.
-@property(nonatomic) BOOL grabbed, sliding;
-// The finger moved since the last frame, and when the touch now being drawn happened.
-@property(nonatomic) BOOL moving;
 // In a refresh, when the screen shows it, and the last time given to Blood.
 @property(nonatomic) CFTimeInterval shows;
 @property(nonatomic) uint64_t stamp;
 @property(nonatomic) NSTimeInterval touched;
 // When the last tick was, or 0 when it asked for no other. `BLOOD_TIMES` counts the refreshes in between.
 @property(nonatomic) NSTimeInterval ticked;
-// Momentum after a flick, in points per second. `caught`: this touch stopped a moving list.
-@property(nonatomic) CGFloat sampled, coast, remainder;
-@property(nonatomic) NSTimeInterval moved, coasted;
-@property(nonatomic) BOOL caught, pastEnd;
-// A mouse or trackpad presses. `wheeling`: two fingers on a trackpad slide something sideways.
-@property(nonatomic) BOOL mouse, wheeling;
-// `panning`: Blood's last answer. `pans`: this touch is a pan.
-@property(nonatomic) BOOL panning, pans;
+// The pointer is a mouse's or a trackpad's.
+@property(nonatomic) BOOL mouse;
+// The finger's own time of the raw touch being sent, or 0, and what the last event was answered.
+@property(nonatomic) uint64_t own;
+@property(nonatomic) uint32_t asked;
 @property(nonatomic, copy) void (^clockMoved)(void);
 @property(nonatomic, readonly) uint8_t clock;
 @property(nonatomic) UISelectionFeedbackGenerator *ticks;
@@ -373,7 +369,6 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 
 @implementation BloodSurface {
     uint8_t _told[GlassSlots]; // what Blood knows about the glass in each slot
-    CGFloat _speeds[3];        // of the finger, in points a second, newest first
     NSMutableDictionary<NSNumber *, NSNumber *> *_live; // the size of each moving picture, as Blood knows it
     NSMutableDictionary<NSNumber *, NSNumber *> *_grew; // and as it is now, where that differs
     uint32_t _fresh;           // a slot with a frame that is not on screen yet
@@ -462,8 +457,9 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 
 - (void)suspend:(NSNotification *)notification {
     (void)notification;
+    // Takes the finger away and stops a page that is still gliding.
+    [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
     _finger = nil;
-    _coast = 0;
     _suspended = YES;
     _link.paused = YES;
 }
@@ -600,8 +596,8 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     }
     code = next;
     if (kept != 2) blood_native_start(_handle);
+    [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
     _finger = nil;
-    _coast = 0;
     memset(_told, 0, sizeof _told);
     [self sendTraits];
     [self send:Resize mods:0 a:fixed(_size.width) b:fixed(_size.height) text:nil];
@@ -663,16 +659,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     [self sendTraits];
 }
 
-- (void)scroll:(CGFloat)dy {
-    dy += _remainder;
-    int32_t b = fixed(dy);
-    _remainder = dy - b / 16.0;
-    uint32_t x = (uint32_t)MAX(0, _origin.x), y = (uint32_t)MAX(0, _origin.y);
-    [self send:Scroll mods:x << 16 | (y & 0xFFFF) a:0 b:b text:nil];
-}
 
-// Touch has no hover: leave nothing highlighted once the finger is up and the list is still. A mouse stays where it is.
-- (void)leave { if (_mouse) [self send:Move mods:0 a:fixed(_previous.x) b:fixed(_previous.y) text:nil]; else [self send:Move mods:0 a:fixed(-1) b:fixed(-1) text:nil]; }
 
 // When what is drawn now is seen, in nanoseconds: in a refresh, the moment the screen shows it. Everything that moves
 // is placed for that moment, so it steps evenly however late in the refresh its turn comes. It never goes back.
@@ -728,19 +715,6 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
         if (link.timestamp > _following) _following = 0;
         if (moved) return;
     }
-    // The finger's last place is all this refresh needs, and drawing it draws everything else that moves.
-    if (_moving) { [self follow]; return; }
-    if (_coast) {
-        CFTimeInterval dt = MIN(MAX(link.timestamp - _coasted, 0), 0.05);
-        _coasted = link.timestamp;
-        // UIScrollView's normal deceleration rate, per millisecond.
-        _coast *= pow(UIScrollViewDecelerationRateNormal, dt * 1000);
-        if (_pastEnd) _coast *= 0.6;
-        [self scroll:_coast * dt];
-        if (fabs(_coast) < 10) { _coast = 0; [self leave]; }
-        else _link.paused = NO;
-        return;
-    }
     [self send:_retry ? Resize : Tick mods:0 a:fixed(_size.width) b:fixed(_size.height) text:nil];
 }
 
@@ -756,13 +730,11 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     BENCH_BEGIN();
     _together = blood_native_shows();
     if (_together) [CATransaction begin];
-    uint32_t requests = code.event(handle, kind, mods, a, b, [self seenAt],
+    uint32_t requests = code.event(handle, kind, mods, a, b, _own ?: [self seenAt],
                                    UIAccessibilityIsReduceMotionEnabled(), text.bytes, text.length);
     if (_together) [CATransaction commit];
     waited = blood_waited_for_screen - waited;
     [self timed:CACurrentMediaTime() - began - waited waited:waited kind:kind];
-    // Closing the keyboard resizes the surface, which cancels a press. Close it on the release.
-    if (kind == Down && _input.isFirstResponder) requests |= WantsKeyboard;
     if ([active objectForKey:key] == self) [active removeObjectForKey:key];
     _inFlight = NO;
     const char *trap = stopped();
@@ -771,14 +743,17 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     if (trap && self.trapped) self.trapped(@(trap));
 #endif
     if (trap) { NSLog(@"Blood frame failed: %s", trap); _link.paused = YES; return NO; }
-    // A list that glides on needs every frame, whatever else was sent in between.
-    _link.paused = !_retry && !(requests & WantsFrame) && !(_following > 0) && !_moving && _coast == 0;
+    _asked = requests;
+    _link.paused = !_retry && !(requests & WantsFrame) && !(_following > 0);
     if (_link.paused) _ticked = 0;
-    _grabbed = (requests & Dragging) != 0;
-    _pastEnd = (requests & PastEnd) != 0;
-    _panning = (requests & Panning) != 0;
-    if (requests & FeelsTick) [_ticks selectionChanged];
-    if (requests & FeelsKnock) [_knocks impactOccurred];
+    if (requests & FeelsTick) {
+        if (!_ticks) _ticks = [UISelectionFeedbackGenerator new];
+        [_ticks selectionChanged];
+    }
+    if (requests & FeelsKnock) {
+        if (!_knocks) _knocks = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        [_knocks impactOccurred];
+    }
     if (requests & Snapshot) save(_handle, _snapshotURL);
     _editorBytes = requests >> 8;
     if (requests & WantsKeyboard) {
@@ -813,7 +788,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     if (on > 1 && took > 0.004) NSLog(@"Blood slow: event %u took %.1f ms, of which %.1f ms to draw", kind, took * 1000, blood_drawing - waited * 1000);
     blood_drawing = 0;
     static double late;
-    if (_touched > 0) { late = MAX(late, (CACurrentMediaTime() - _touched) * 1000); _touched = 0; }
+    if (_touched > 0 && kind == Tick) { late = MAX(late, (CACurrentMediaTime() - _touched) * 1000); _touched = 0; }
     longest = MAX(longest, waited * 1000);
     all[n++] = took * 1000;
     if (n < 240) return;
@@ -872,64 +847,37 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     if (!NSEqualRanges(r, _fieldSelection)) [self send:Select mods:0 a:(int32_t)r.location b:(int32_t)NSMaxRange(r) text:nil];
 }
 
-- (void)point:(uint32_t)kind at:(CGPoint)p {
-    // While editing, a press waits: outside the field it would take the focus and close the keyboard.
-    if (kind == Down) {
-        _held = _input.isFirstResponder;
-        if (_held) return;
-    } else if (_held) {
-        _held = NO;
-        // A scroll goes to what is under the pointer, so it needs the position without the press.
-        if (_finger) [self send:kind == UI_EV_BLUR ? Move : Down mods:0 a:fixed(_origin.x) b:fixed(_origin.y) text:nil];
-    }
-    [self send:kind mods:0 a:fixed(p.x) b:fixed(p.y) text:nil];
+// Where a finger or the pointer is and when, and no more: what that means is decided in Blood.
+- (void)touch:(uint32_t)phase at:(CGPoint)p time:(NSTimeInterval)time {
+    _own = (uint64_t)(time * 1e9);
+    [self send:RawTouch mods:phase | (_mouse ? MouseBit : 0) a:fixed(p.x) b:fixed(p.y) text:nil];
+    _own = 0;
+}
+- (void)scrolled:(uint32_t)flags at:(CGPoint)at by:(CGPoint)by {
+    uint32_t x = (uint32_t)MAX(0, MIN(at.x, 0x3FFF)), y = (uint32_t)MAX(0, MIN(at.y, 0x3FFF));
+    _own = (uint64_t)(CACurrentMediaTime() * 1e9);
+    [self send:Wheel mods:flags << 28 | x << 14 | y a:fixed(by.x) b:fixed(by.y) text:nil];
+    _own = 0;
 }
 - (void)hover:(UIHoverGestureRecognizer *)recognizer {
-    if (_finger || _wheeling) return;
+    if (_finger) return;
+    _mouse = YES;
     CGPoint p = [recognizer locationInView:self];
-    if (_mouse) _previous = p;
-    [self point:Move at:recognizer.state == UIGestureRecognizerStateEnded ? CGPointMake(-1, -1) : p];
+    [self touch:HoverPhase at:recognizer.state == UIGestureRecognizerStateEnded ? CGPointMake(-1, -1) : p time:CACurrentMediaTime()];
 }
-// Up and down scrolls what is under the pointer and glides on. Sideways it moves what a finger would: a swiped row, a carousel, the page to go back.
+// Two fingers on a trackpad, which say when they begin and end, and a mouse wheel, which steps.
 - (void)trackpad:(UIPanGestureRecognizer *)g {
     if (_finger) return;
-    CGPoint by = [g translationInView:self], at = [g locationInView:self];
-    if (g.state == UIGestureRecognizerStateBegan) {
-        _coast = _remainder = 0;
-        _origin = at;
-        _wheeling = NO;
-        if (fabs(by.x) > fabs(by.y)) _wheeling = [self pan:PanBegin at:CGPointMake(at.x + by.x, at.y + by.y)];
-        // Going back starts at the screen's edge for a finger, and anywhere for two on a trackpad.
-        if (!_wheeling && by.x > fabs(by.y)) { _origin.x = 1; _wheeling = [self pan:PanBegin at:CGPointMake(1 + by.x, at.y)]; }
-        if (_wheeling) return;
-    }
-    if (_wheeling) {
-        BOOL over = g.state != UIGestureRecognizerStateBegan && g.state != UIGestureRecognizerStateChanged;
-        [self pan:over ? g.state == UIGestureRecognizerStateEnded ? PanEnd : PanCancel : PanMove at:CGPointMake(_origin.x + by.x, _origin.y)];
-        if (over) { _wheeling = _pans = NO; [self point:Move at:at]; }
-        return;
-    }
-    _origin = at;
+    CGPoint by = [g translationInView:self];
     [g setTranslation:CGPointZero inView:self];
-    if (by.y) [self scroll:by.y];
-    if (g.state != UIGestureRecognizerStateEnded) return;
-    CGFloat v = [g velocityInView:self].y;
-    if (fabs(v) > 60) [self glide:v];
+    uint32_t stage = g.state == UIGestureRecognizerStateBegan ? Begins : g.state == UIGestureRecognizerStateChanged ? 0 : Ends;
+    [self scrolled:Phased | stage at:[g locationInView:self] by:by];
 }
-// A notch of the wheel is a small push, so the page slides instead of jumping.
 - (void)wheel:(UIPanGestureRecognizer *)g {
     if (_finger) return;
-    _origin = [g locationInView:self];
     CGFloat by = [g translationInView:self].y;
     [g setTranslation:CGPointZero inView:self];
-    // At the normal deceleration rate, a speed of v goes v / 2 points far.
-    if (by) [self glide:(_coast * by > 0 ? _coast : 0) + by * 2];
-}
-- (void)glide:(CGFloat)v {
-    _coast = MAX(-12000, MIN(12000, v));
-    // From the frame that showed the finger last, so that the first step is as long as the rest.
-    _coasted = _ticked > 0 ? _ticked : CACurrentMediaTime();
-    _link.paused = _suspended;
+    if (by) [self scrolled:Notched at:[g locationInView:self] by:CGPointMake(0, by)];
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
@@ -938,136 +886,35 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 #if TARGET_OS_MACCATALYST
     _mouse = YES;
 #endif
-    _origin = _previous = [_finger locationInView:self];
-    _dragging = _sliding = _pans = _moving = NO;
-    _remainder = 0;
-    _sampled = _origin.y;
-    memset(_speeds, 0, sizeof _speeds);
-    [self unrest];
-    [self performSelector:@selector(rest) withObject:nil afterDelay:0.42 inModes:@[NSRunLoopCommonModes]];
-    _moved = _finger.timestamp;
-    // A finger on a moving list stops it, and does not press what is under it. A click means what it points at.
-    _caught = !_mouse && _coast != 0;
-    _coast = 0;
-    if (!_caught) [self point:Down at:_origin];
-}
-// Tells Blood that the finger may be panning. Blood answers with Panning when something under it wants that.
-- (BOOL)pan:(uint32_t)phase at:(CGPoint)p {
-    uint32_t x = (uint32_t)MAX(0, MIN(_origin.x, 0x3FFF)), y = (uint32_t)MAX(0, MIN(_origin.y, 0x3FFF));
-    [self send:Pan mods:phase << 28 | x << 14 | y a:fixed(p.x) b:fixed(p.y) text:nil];
-    if (phase == PanBegin || phase == PanHold) _pans = _panning;
-    if (_pans) _held = NO;
-    return _pans;
-}
-- (void)rest {
-    if (!_finger || _dragging || _sliding || _pans || _caught) return;
-    if (!_knocks) _knocks = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-    if ([self pan:PanHold at:_previous]) [_knocks impactOccurred];
-}
-- (void)unrest { [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(rest) object:nil]; }
-// Remembers how fast the finger went, newest first.
-- (void)sample:(CGFloat)y at:(NSTimeInterval)time {
-    NSTimeInterval dt = time - _moved;
-    if (dt <= 0) return;
-    _speeds[2] = _speeds[1];
-    _speeds[1] = _speeds[0];
-    _speeds[0] = (y - _sampled) / dt;
-    _sampled = y;
-    _moved = time;
-}
-// How fast UIScrollView lets go of a page. The weights were found by comparing it with the touches it got: they are
-// UIPanGestureRecognizer's own, smoothed once more. The place where the finger is lifted does not count.
-- (CGFloat)letGo {
-    CGFloat now = 0.2 * _speeds[0] + 0.8 * _speeds[1], before = 0.2 * _speeds[1] + 0.8 * _speeds[2];
-    return 0.25 * now + 0.75 * before;
-}
-- (void)track:(UITouch *)touch {
-    CGPoint p = [touch locationInView:self];
-    if (_pans) { _previous = p; [self pan:PanMove at:p]; return; }
-    if (_sliding) { [self point:Move at:p]; return; }
-    if (!_dragging && hypot(p.x - _origin.x, p.y - _origin.y) > 7) {
-        // A sideways drag belongs to the control under the finger, an up or down drag to the list.
-        if (_grabbed && fabs(p.x - _origin.x) > fabs(p.y - _origin.y)) {
-            _sliding = YES;
-            [self point:Move at:p];
-            return;
-        }
-        [self unrest];
-        if (!_ticks) _ticks = [UISelectionFeedbackGenerator new];
-        if ([self pan:PanBegin at:p]) return;
-        // A mouse has a wheel to scroll with. Held down, it only presses.
-        if (_mouse) { _sliding = YES; [self point:Move at:p]; return; }
-        _dragging = YES;
-        _previous = p;
-        if (!_caught) [self point:UI_EV_BLUR at:_origin];
-    }
-    if (_dragging) {
-        // EV_SCROLL uses content-motion sign (+b moves content down, matching AppKit scrollingDeltaY).
-        CGFloat dy = p.y - _previous.y;
-        _previous = p;
-        if (dy) [self scroll:dy];
-    }
+    [self touch:DownPhase at:[_finger locationInView:self] time:_finger.timestamp];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
     if (!_finger || ![touches containsObject:_finger]) return;
-    // Drawn by the next tick, once for each time the screen refreshes. Drawing here as well would use up the frames
-    // Metal has to give, and then wait for one.
-    _moving = YES;
-    _link.paused = NO;
-}
-- (void)follow {
-    if (!_moving) return;
-    _moving = NO;
-    if (!_finger) return;
+    // Every place since the last one, each with its time. Nothing is drawn until the screen next refreshes: drawing
+    // here as well would use up the frames Metal has to give, and then wait for one.
+    for (UITouch *t in [event coalescedTouchesForTouch:_finger] ?: @[_finger])
+        [self touch:MovePhase at:[t locationInView:self] time:t.timestamp];
     _touched = _finger.timestamp;
-    CGPoint p = [_finger locationInView:self];
-    // Sideways is not a scroll.
-    if (_held && fabs(p.x - _origin.x) > MAX(7, fabs(p.y - _origin.y))) [self point:Move at:_origin];
-    [self sample:p.y at:_touched];
-    [self track:_finger];
-    // A finger that keeps moving wants the next one too.
-    _link.paused = NO;
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     if (!_finger || ![touches containsObject:_finger]) return;
-    _moving = NO;
-    NSTimeInterval still = _finger.timestamp - _moved;
     CGPoint end = [_finger locationInView:self];
-    [self unrest];
-    if (_pans) {
-        [self pan:PanEnd at:end];
-        _pans = NO;
-        _finger = nil;
-        _previous = end;
-        [self leave];
-        return;
-    }
-    if (_sliding || !_dragging || end.y != _previous.y) [self track:_finger];
     // A tap beside a native text view closes its keyboard, unless it is on something to press: a button keeps it.
-    if (!_dragging && !_input.isFirstResponder && ![self pressableAt:end]) [self.window endEditing:YES];
-    if (!_dragging && !_caught) [self point:Up at:end];
+    BOOL beside = !_input.isFirstResponder && ![self pressableAt:end];
+    [self touch:UpPhase at:end time:_finger.timestamp];
     _finger = nil;
-    if (_mouse) _previous = end;
-    // Resting the finger before lifting it stops the list.
-    if (_dragging && still < 0.06 && fabs([self letGo]) > 30) {
-        [self glide:[self letGo]];
-    } else [self leave];
+    if (beside && !(_asked & Moved)) [self.window endEditing:YES];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)touches; (void)event;
-    _moving = NO;
-    [self unrest];
-    if (_pans) [self pan:PanCancel at:_previous];
-    _pans = NO;
+    (void)event;
+    if (!_finger || ![touches containsObject:_finger]) return;
+    [self touch:CancelPhase at:[_finger locationInView:self] time:_finger.timestamp];
     _finger = nil;
-    if (!_caught) [self point:UI_EV_BLUR at:_origin];
-    [self leave];
 }
 - (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {
     if (direction != UIAccessibilityScrollDirectionDown && direction != UIAccessibilityScrollDirectionUp) return NO;
-    [self point:Move at:CGPointMake(_size.width / 2, _size.height / 2)];
+    [self send:Move mods:0 a:fixed(_size.width / 2) b:fixed(_size.height / 2) text:nil];
     CGFloat delta = _size.height / 3 * (direction == UIAccessibilityScrollDirectionDown ? -1 : 1);
     [self send:Scroll mods:(uint32_t)(_size.width / 2) << 16 | (uint32_t)(_size.height / 2) a:0 b:fixed(delta) text:nil];
     UIAccessibilityPostNotification(UIAccessibilityPageScrolledNotification, nil);

@@ -125,7 +125,7 @@ Apps often want these, which Expo leaves to others.
 | In-app purchases | `store`: the App Store. Android has practice purchases; Google Play is later |
 | NFC, Bluetooth, Home Screen quick actions | Later |
 
-A module of your own is a package with a little Swift, Kotlin and JavaScript: [device.md](device.md#writing-your-own).
+A module of your own is a plugin: [plugins.md](plugins.md).
 
 ## Components
 
