@@ -70,3 +70,17 @@ no seam.
 5. Painting makes one list of boxes, words and pictures, and the graphics chip draws it.
 
 Steps 4 and 5 alone are a normal frame of an animation.
+
+## Turned things
+
+`v.turn` (`rotationEffect`) turns a container and all in it at paint time; layout knows nothing of it. A turned row keeps its
+box and clips in its own, unturned coordinates, and the frame holds a short table of turns (`ui.engine.Turned`: the turn,
+and the upright clip that cuts it from outside). Hit tests take a touch back through the turn. The painters do the same
+without a bigger instance: a quad, word or picture names a clip entry as always, an entry that is marked turned says how,
+the vertex shader turns the corners and the fragment shader turns the pixel back before it computes a shape
+(`pkg/ui/gpu/turned.blood`, `pkg/ui/mac/turn.metal.inc`, `pkg/ui/web/turn.js`). No layer is drawn and turned.
+What is not turned takes the same path as before. A turn that should run without `draw` is the `turn` of
+`View.follow`'s stops: `commit` sets the angle from the live number while painting.
+
+Not turned: a blur of what is behind (glass, frost) is a plain fill. A map, camera or video is turned by the system, about
+its middle; what clips it inside the turned thing does not cut it, and in a browser touches on it follow its upright box.

@@ -11,6 +11,34 @@ fn corner_radius(v: f32) -> f32 {
     if std.f32.is_finite(v) && v > 0.01 && v < 1.0e9 { v } else { 0.0 }
 }
 
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn turned(r: Region) -> bool { r.turn_s != 0.0 || r.turn_c != 1.0 || r.turn_x != 0.0 || r.turn_y != 0.0 }
+
+/// The screen point in the region's own coordinates.
+@budget(max_heap_allocs: 0)
+priv fn own_point(r: Region, x: f32, y: f32) -> (f32, f32) {
+    if !turned(r) { return (x, y) }
+    let dx = x - r.turn_x
+    let dy = y - r.turn_y
+    (r.turn_c * dx + r.turn_s * dy, r.turn_c * dy - r.turn_s * dx)
+}
+
+/// Whether the screen point is within what cuts the region from outside.
+@budget(max_heap_allocs: 0)
+priv fn within_cut(r: Region, x: f32, y: f32) -> bool {
+    if r.cut_x == 0.0 && r.cut_y == 0.0 && r.cut_w == 0.0 && r.cut_h == 0.0 { return true }
+    x >= r.cut_x && y >= r.cut_y && x < r.cut_x + r.cut_w && y < r.cut_y + r.cut_h
+}
+
+/// Whether the screen point is on the region.
+@budget(max_heap_allocs: 0)
+priv fn holds_point(r: Region, x: f32, y: f32) -> bool {
+    if !turned(r) { return rect_holds(r, x, y) }
+    let (ox, oy) = own_point(r, x, y)
+    within_cut(r, x, y) && rect_holds(r, ox, oy)
+}
+
 /// Exact half-open AABB containment intersected with each active corner-local circle.
 /// Mirrors `clip_coverage` in Metal/WGSL/HLSL: radii are never shrunk to `(cw, ch)` so
 /// inherited arcs stay tight on small children and have zero midline discontinuity.
@@ -63,7 +91,7 @@ pub fn pick_region_below(stamp: Stamp, rows: [Region], lane: Lane, x: f32, y: f3
         i = i - 1u64
         let row = rows[i]
         if !rect_ok(row) { continue }
-        if !rect_holds(row, x, y) { continue }
+        if !holds_point(row, x, y) { continue }
         let .Some(target) = row.target else { return .None }
         if row.lane != lane { continue }
         return .Some((Pick { stamp, target }, i))
@@ -95,14 +123,16 @@ priv fn pick_near(stamp: Stamp, rows: [Region], x: f32, y: f32) -> Option<Pick> 
         let row = rows[i]
         if !rect_ok(row) { continue }
         let .Some(target) = row.target else {
-            if rect_holds(row, x, y) { break }
+            if holds_point(row, x, y) { break }
             continue
         }
         if row.lane != Lane.Control { continue }
-        // Not past the edge of what it is scrolled in.
-        if row.clip_w > 0.0 && row.clip_h > 0.0 && (x < row.clip_x || y < row.clip_y || x >= row.clip_x + row.clip_w || y >= row.clip_y + row.clip_h) { continue }
-        let dx = std.num.max<f32>(std.num.max<f32>(row.x - x, x - (row.x + row.w)), 0.0)
-        let dy = std.num.max<f32>(std.num.max<f32>(row.y - y, y - (row.y + row.h)), 0.0)
+        // Not past the edge of what it is scrolled in. Turning keeps distances, so the rest is told in the row's own.
+        if turned(row) && !within_cut(row, x, y) { continue }
+        let (ox, oy) = own_point(row, x, y)
+        if row.clip_w > 0.0 && row.clip_h > 0.0 && (ox < row.clip_x || oy < row.clip_y || ox >= row.clip_x + row.clip_w || oy >= row.clip_y + row.clip_h) { continue }
+        let dx = std.num.max<f32>(std.num.max<f32>(row.x - ox, ox - (row.x + row.w)), 0.0)
+        let dy = std.num.max<f32>(std.num.max<f32>(row.y - oy, oy - (row.y + row.h)), 0.0)
         if dx > std.num.max<f32>((TOUCH - row.w) * 0.5, 0.0) || dy > std.num.max<f32>((TOUCH - row.h) * 0.5, 0.0) { continue }
         let far = dx * dx + dy * dy
         if far < near { near = far; best = .Some(Pick { stamp, target }) }

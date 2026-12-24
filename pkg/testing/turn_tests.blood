@@ -1,0 +1,314 @@
+/// `View.turn`: what a finger, a screen reader and a test find on a turned thing.
+namespace testing.turn_tests
+
+pub enum Msg { Front, Back, Dragged(f32, f32), Touched(f32, f32), Panned(f32, f32) }
+
+pub enum What { Button, Drag, Input, Pan, Cut, Sideways, Leaving, Follows, Spinner }
+
+pub struct App {
+    what: What = .Button
+    angle: f32 = 0.0
+    inner: f32 = 0.0
+    scale: f32 = 1.0
+    /// How far down its own box the thing is turned about.
+    pivot: f32 = 0.5
+    front: u64 = 0
+    back: u64 = 0
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    gone: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Front => s.front += 1
+            .Back => s.back += 1
+            .Dragged(x, y) => { s.dx = x; s.dy = y }
+            .Touched(x, y) => { s.dx = x; s.dy = y }
+            .Panned(x, y) => { s.dx = x; s.dy = y }
+        }
+    }
+}
+
+/// A button over the whole screen, and in front of it a 200 by 40 thing at 100, 300.
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        v.button_box("back", "Back", .Fill, .Fill, ui.StyleId.none(), .Back)
+        v.col("at", ui.Box { pad: ui.Insets { left: 100.0, top: 300.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            if s.what is .Cut {
+                v.scroll("cut", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) }) { mut v => s.thing(mut v) }
+            } else if s.what is .Sideways {
+                v.col("lying", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }) { mut v =>
+                    v.turn(s.angle)
+                    v.scroll("list", ui.Box { h: .Fixed(200.0) }) { mut v =>
+                        for i in 0..20u64 { v.button_box("row ${i}", "Row ${i}", .Fill, .Fixed(40.0), ui.StyleId.none(), .Front) }
+                    }
+                }
+            } else if !s.gone {
+                s.thing(mut v)
+            }
+        }
+    }
+}
+
+pub fn App.thing(s: App, mut v: ui.View<Msg>) {
+    v.col("thing", ui.Box { w: .Fixed(200.0) }) { mut v =>
+        v.zoom(s.scale)
+        v.turn(if s.what is .Follows { 0.0 } else { s.angle }, 0.5, s.pivot)
+        match s.what {
+            .Follows => {
+                let at = v.live("at", s.angle / 90.0, ui.motion.SETTLE)
+                v.follow(at, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, turn: 90.0 }])
+                v.button_box("front", "Front", .Fixed(200.0), .Fixed(40.0), ui.StyleId.none(), .Front)
+            }
+            .Spinner => {
+                v.canvas("spin", ui.Size { w: 20.0, h: 20.0 }) { mut g, _t =>
+                    let turning: ui.canvas.Drift = .Spin { rad_per_s: ui.motion.TAU }
+                    g.arc(ui.canvas.Pt.new(10.0, 10.0), 8.0, 0.0, 4.0, ui.canvas.StrokeStyle { width: 2.4, ink: ui.Color.from_rgb(0x3b82f6u32, 1.0), drift: turning })
+                }
+            }
+            .Pan => {
+                if v.pan(.Sideways) is .Some(ev) { v.answer(.Panned(ev.dx, ev.dy)) }
+                v.button_box("front", "Front", .Fixed(200.0), .Fixed(40.0), ui.StyleId.none(), .Front)
+            }
+            _ => {
+                let look = if s.what is .Leaving {
+                    v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3b82f6u32, 1.0)), fade_exit: true, transition: .Curve(ui.motion.Spring { duration: 0.5, bounce: 0.0 }) })
+                } else { ui.StyleId.none() }
+                v.button_box("front", "Front", .Fixed(200.0), .Fixed(40.0), look, .Front)
+                v.turn_last(s.inner)
+                if s.what is .Drag { v.on_drag({ ev => .Some(Msg.Dragged(ev.dx, ev.dy)) }) }
+                if s.what is .Input {
+                    v.on_input({ move ev => if ev.kind is .Down { button: _, clicks: _ } { .Send(Msg.Touched(ev.x, ev.y)) } else { .Pass } })
+                }
+            }
+        }
+    }
+}
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.1 }
+
+fn is_at(p: testing.Phone<Msg>, r: ui.Rect, x: f32, y: f32, w: f32, h: f32) -> bool {
+    p.check(near(r.x, x) && near(r.y, y) && near(r.w, w) && near(r.h, h), "at ${r.x}, ${r.y}, ${r.w} x ${r.h} and not ${x}, ${y}, ${w} x ${h}")
+}
+
+test "quarter turns are exact and go clockwise" {
+    let t = ui.Turn.about(90.0, 50.0, 50.0)
+    assert t.point(100.0, 50.0) == (50.0, 100.0)
+    assert t.back(50.0, 100.0) == (100.0, 50.0)
+    assert t.around(ui.Rect.new(0.0, 25.0, 100.0, 50.0)) == ui.Rect.new(25.0, 0.0, 50.0, 100.0)
+    let half = ui.Turn.about(180.0, 0.0, 0.0)
+    assert half.point(3.0, 4.0) == (-3.0, -4.0)
+    assert t.after(t).point(100.0, 50.0) == (0.0, 50.0)
+    assert ui.Turn.about(360.0, 7.0, 9.0).is_none() && ui.Turn.about(0.0, 7.0, 9.0).is_none()
+}
+
+test "a turned button is found, and hit, where it is shown" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    assert is_at(p, p.rect("Front"), 100.0, 300.0, 200.0, 40.0)
+    app.angle = 90.0
+    p.show(mut app)
+    assert is_at(p, p.rect("Front"), 180.0, 220.0, 40.0, 200.0)
+    p.tap_at(mut app, 200.0, 240.0)
+    p.tap_at(mut app, 200.0, 400.0)
+    assert app.front == 2 && app.back == 0
+    // The corners of where it was laid out are empty now, and what is behind takes the finger.
+    p.tap_at(mut app, 120.0, 320.0)
+    p.tap_at(mut app, 280.0, 320.0)
+    assert app.front == 2 && app.back == 2
+}
+
+test "half a right angle: the frame is the upright box, its corners are not the button" {
+    let p = testing.phone<Msg>()
+    let app = App { angle: 45.0 }
+    p.show(mut app)
+    let r = p.rect("Front")
+    assert near(r.w, 169.7056) && near(r.h, 169.7056)
+    p.tap_at(mut app, r.x + 8.0, r.y + r.h - 8.0)
+    assert app.front == 0 && app.back == 1
+    p.tap_at(mut app, r.x + 30.0, r.y + 30.0)
+    assert app.front == 1
+    assert p.tap(mut app, "Front") && app.front == 2
+    app.angle = 180.0
+    assert p.tap(mut app, "Front") && app.front == 3
+}
+
+test "a turn inside a turn adds up, and goes with zoom" {
+    let p = testing.phone<Msg>()
+    let app = App { angle: 45.0, inner: 45.0 }
+    p.show(mut app)
+    assert is_at(p, p.rect("Front"), 180.0, 220.0, 40.0, 200.0)
+    app.scale = 0.5
+    p.show(mut app)
+    assert is_at(p, p.rect("Front"), 190.0, 270.0, 20.0, 100.0)
+    p.tap_at(mut app, 200.0, 280.0)
+    assert app.front == 1
+}
+
+test "what cuts a turned card from outside stays upright" {
+    let p = testing.phone<Msg>()
+    let app = App { what: .Cut, angle: 90.0 }
+    p.show(mut app)
+    // The list is 80 high: of the card standing in it, what is below 300 and above 380 shows. A screen reader can
+    // still reach the rest, as it reaches a row scrolled out of sight.
+    assert is_at(p, p.rect("Front"), 180.0, 220.0, 40.0, 200.0)
+    p.tap_at(mut app, 200.0, 280.0)
+    assert app.front == 0 && app.back == 1
+    p.tap_at(mut app, 200.0, 370.0)
+    assert app.front == 1
+    p.tap_at(mut app, 200.0, 400.0)
+    assert app.front == 1 && app.back == 2
+}
+
+test "a drag in a turned card is told in the card's own directions" {
+    let p = testing.phone<Msg>()
+    let app = App { what: .Drag, angle: 90.0 }
+    p.show(mut app)
+    p.finger_down(mut app, 200.0, 260.0)
+    p.move_to(mut app, 200.0, 320.0)
+    assert p.check(near(app.dx, 60.0) && near(app.dy, 0.0), "dragged ${app.dx}, ${app.dy}")
+    p.lift(mut app)
+}
+
+test "raw input in a turned node is told in its own coordinates" {
+    let p = testing.phone<Msg>()
+    let app = App { what: .Input, angle: 180.0 }
+    p.show(mut app)
+    p.tap_at(mut app, 110.0, 330.0)
+    assert near(app.dx, 190.0) && near(app.dy, 10.0)
+}
+
+test "a pan in a turned container goes by the container's sideways" {
+    let p = testing.phone<Msg>()
+    let app = App { what: .Pan, angle: 90.0 }
+    p.show(mut app)
+    p.finger_down(mut app, 200.0, 260.0)
+    p.move_to(mut app, 200.0, 340.0)
+    p.lift(mut app)
+    // A pan counts from where the finger had gone far enough to be one, so a little less than the 80 it moved.
+    assert p.check(app.dx > 68.0 && app.dx <= 80.0 && near(app.dy, 0.0) && app.front == 0, "panned ${app.dx}, ${app.dy}, front ${app.front}")
+}
+
+test "a list lying on its side follows a finger that goes across it" {
+    let p = testing.phone<Msg>()
+    let app = App { what: .Sideways, angle: 90.0 }
+    p.show(mut app)
+    // Its top is on the right now, and its rows go from there to the left.
+    let first = p.rect("Row 0")
+    assert first.w > 39.0 && first.w < 41.0 && first.x > 250.0
+    p.finger_down(mut app, 150.0, 400.0)
+    p.move_to(mut app, 250.0, 400.0)
+    p.lift(mut app)
+    let after = p.rect("Row 2")
+    assert after.x > first.x - 40.0
+}
+
+/// What the graphics chip is given for the screen as it is.
+fn drawn(p: testing.Phone<Msg>) -> ui.engine.FrameBuffers {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(p.w.slab.v.decl, p.w.slab.shown)
+    ui.engine.encode_gpu(p.w.slab.v.decl, p.w.slab.shown, ui.tokens.Theme.Light, mut fb)
+    fb
+}
+
+/// The clip slots of the quads that are turned: those whose clip has a first radius below zero.
+fn turned_quads(fb: ui.engine.FrameBuffers) -> Vec<u64> {
+    let slots: Vec<u64> = []
+    for q in fb.quads {
+        if (q.flags & ui.engine.QUAD_CLIP_INDEX) == 0u32 { continue }
+        let at = (q.flags >> 16u32).to_u64()
+        if std.simd.f32x4.to_array(fb.clips[at].radii)[0u64] < 0.0 { slots.push(at) }
+    }
+    slots
+}
+
+test "what is turned names a turned clip, and nothing else does" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let still = drawn(p)
+    assert turned_quads(still).len() == 0
+    app.angle = 90.0
+    p.show(mut app)
+    let fb = drawn(p)
+    let slots = turned_quads(fb)
+    // The button behind is not turned; the one in front is.
+    assert fb.quads.len() == still.quads.len() && slots.len() > 0 && slots.len() < fb.quads.len()
+    let turn = std.simd.f32x4.to_array(fb.clips[slots[0u64] + 1u64].rect)
+    assert near(turn[0u64], 0.0) && near(turn[1u64], 1.0)
+    assert std.simd.f32x4.to_array(fb.clips[slots[0u64] + 1u64].radii)[0u64] == -1.0
+}
+
+test "a turned thing names what cuts it from outside" {
+    let p = testing.phone<Msg>()
+    let app = App { what: .Cut, angle: 90.0 }
+    p.show(mut app)
+    let fb = drawn(p)
+    let slots = turned_quads(fb)
+    assert slots.len() > 0
+    let cut = std.simd.f32x4.to_array(fb.clips[slots[0u64] + 1u64].radii)[0u64]
+    assert cut >= 0.0
+    let by = fb.clips[cut.to_u64()]
+    let r = std.simd.f32x4.to_array(by.rect)
+    assert p.check(near(r[0u64], 100.0) && near(r[1u64], 300.0) && near(r[2u64], 200.0) && near(r[3u64], 80.0), "cut by ${r[0u64]}, ${r[1u64]}, ${r[2u64]} x ${r[3u64]}")
+}
+
+test "a turned thing that leaves stays turned while it fades" {
+    let p = testing.phone<Msg>()
+    let app = App { what: .Leaving, angle: 90.0 }
+    p.animations()
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    app.gone = true
+    p.show(mut app)
+    let shown = p.w.slab.shown
+    let ghosts: u64 = 0
+    for i in shown.exiting_from.to_u64()..shown.id.len() {
+        ghosts += 1
+        assert shown.turn_index(i) != 0u32
+    }
+    assert ghosts > 0u64 && turned_quads(drawn(p)).len() > 0
+}
+
+test "a turn that follows a number turns while draw runs once, and is touched where it is shown" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { what: .Follows }
+    assert p.settle(mut app)
+    assert is_at(p, p.rect("Front"), 100.0, 300.0, 200.0, 40.0)
+    app.angle = 90.0
+    let before = p.work()
+    p.show(mut app)
+    assert p.settle(mut app)
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0 && spent.changes <= 2 && spent.frames > 20, "draw ran ${spent.draws()} times in ${spent.frames} frames, ${spent.motions} to move")
+    assert is_at(p, p.rect("Front"), 180.0, 220.0, 40.0, 200.0)
+    p.tap_at(mut app, 200.0, 240.0)
+    assert app.front == 1 && app.back == 0
+}
+
+/// Frames in a second in which nothing is touched.
+fn frames(mut p: testing.Phone<Msg>, mut app: App) -> u64 {
+    p.show(mut app)
+    p.wait(mut app, 0.5)
+    let before = p.work()
+    p.wait(mut app, 1.0)
+    p.work().since(before).frames
+}
+
+test "a spinner turned out of sight asks for no frames, and one still on screen does" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { what: .Spinner, angle: 90.0 }
+    let seen = frames(mut p, mut app)
+    assert p.check(seen > 30, "it turns: $seen frames")
+    // Half way round a point far below it: it is below the screen now, though it was laid out on it.
+    app.angle = 180.0
+    app.pivot = 100.0
+    let gone = frames(mut p, mut app)
+    assert p.check(gone == 0, "out of sight: $gone frames")
+}

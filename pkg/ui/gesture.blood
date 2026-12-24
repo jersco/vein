@@ -52,7 +52,25 @@ struct PanRequest { id: ui.Id, how: Pan, event: PanEvent, news: Option<ui.DragNe
 
 /// The pan going on. `start` is where a bound number was when it began, and `near` the rest it is nearest to.
 @derive(Copy)
-struct PanNow { id: ui.Id, how: Pan, last: PanEvent, from_x: f32, from_y: f32, t_ns: u64, since_ns: u64, bind: Option<ui.Bound> = .None, start: f32 = 0.0, near: f32 = 0.0, trail: ui.Trail = ui.Trail {} }
+struct PanNow {
+    id: ui.Id
+    how: Pan
+    last: PanEvent
+    from_x: f32
+    from_y: f32
+    t_ns: u64
+    since_ns: u64
+    /// The turn of the container when the pan began: its events are told in its own coordinates.
+    turn: ui.Turn = ui.Turn {}
+    /// The key of the sideways scroll view this pan moves itself; 0 when the app gets the pan.
+    scroll: u64 = 0u64
+    /// The finger works a turned control that drags: the pan only hands it on.
+    carries: bool = false
+    bind: Option<ui.Bound> = .None
+    start: f32 = 0.0
+    near: f32 = 0.0
+    trail: ui.Trail = ui.Trail {}
+}
 
 /// A finger moving on its way to being a pan, or a pan. `mods` is `phase << 28 | x << 14 | y` with the point the
 /// finger went down on, in whole points. `a` and `b` are where it is now, in sixteenths.
@@ -142,6 +160,44 @@ pub fn View.zoom_last<Msg>(mut v: ui.View<Msg>, scale: f32) {
     if !std.f32.is_finite(scale) { return }
     hold_memo(mut v)
     if scale != 1.0 { add_zoom(mut v, ui.engine.ZoomAt { node, s: std.num.max<f32>(scale, 0.01), ax: 0.5, ay: 0.5 }) }
+}
+
+/// `rotationEffect`: draws the innermost open container and everything in it turned `degrees` clockwise (90.0 is a
+/// quarter turn, -5.0 leans left; for radians multiply by 57.29578), about the point `ax`, `ay` of its box:
+/// 0.5, 0.5 is the middle, 0.0, 0.0 the top left corner. Fills, borders, shadows, text, icons, pictures, drawings,
+/// clips, touches and VoiceOver frames follow, and turns inside turns add up. Nothing is laid out again and
+/// neighbours stay, so it is cheap to change in every frame. A blur of what is behind (glass, frost) is drawn as a
+/// plain fill while turned.
+///
+/// ```
+/// v.card(fn(mut v: ui.View<Msg>) { v.turn(-4.0); v.text("pinned") })
+/// ```
+pub fn View.turn<Msg>(mut v: ui.View<Msg>, degrees: f32, ax: f32 = 0.5, ay: f32 = 0.5) {
+    if v.open.len() == 0 || !std.f32.is_finite(degrees) { return }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    add_turn(mut v, ui.engine.TurnAt { node, degrees, ax, ay })
+}
+
+/// The same for the last node, which need not be a container: a button, an icon.
+pub fn View.turn_last<Msg>(mut v: ui.View<Msg>, degrees: f32, ax: f32 = 0.5, ay: f32 = 0.5) {
+    let .Some(node) = ui.last_scoped_node(v) else { return }
+    if !std.f32.is_finite(degrees) { return }
+    hold_memo(mut v)
+    add_turn(mut v, ui.engine.TurnAt { node, degrees, ax, ay })
+}
+
+/// `commit` reads them in tree order. One at 0 is kept, so that the angle has a place to change later.
+fn add_turn<Msg>(mut v: ui.View<Msg>, t: ui.engine.TurnAt) {
+    let node = t.node
+    v.decl.turns.push(t)
+    let i = v.decl.turns.len() - 1
+    while i > 0 && v.decl.turns[i - 1].node > node {
+        let before = v.decl.turns[i - 1]
+        v.decl.turns[i - 1] = v.decl.turns[i]
+        v.decl.turns[i] = before
+        i -= 1
+    }
 }
 
 /// What the phone does under the finger: a light tick, as a wheel passing a number gives, or a knock.
@@ -272,7 +328,11 @@ pub fn Scene.press_away<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     let owner = w.slab.v.springs.owner
     if owner == ui.Id.none() { owner = w.draft.springs.owner }
     if owner == ui.Id.none() { return false }
-    if w.slab.v.decl.find(owner) is .Some(n) { if w.slab.shown.presented[n.to_u64()].contains(x, y) { return false } }
+    if w.slab.v.decl.find(owner) is .Some(n) {
+        let i = n.to_u64()
+        let on = if w.slab.shown.turned(i) { w.slab.shown.holds(i, x, y) } else { w.slab.shown.presented[i].contains(x, y) }
+        if on { return false }
+    }
     w.end_claim()
     true
 }
@@ -280,9 +340,9 @@ pub fn Scene.press_away<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
 /// Whether a pan is going on.
 pub fn Scene.is_panning<Msg>(w: ui.Scene<Msg>) -> bool { w.pan is .Some(_) }
 
-/// The container that gets a pan which began at `x`, `y` and went `dx`, `dy`.
-priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held: bool) -> Option<(PanAt, ui.Rect)> {
-    let sideways = std.f32.abs(dx) > std.f32.abs(dy)
+/// The container that gets a pan which began at `x`, `y` and went `dx`, `dy`, and its turn: which way is sideways,
+/// left or down goes by the container's own coordinates.
+priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held: bool) -> Option<(PanAt, ui.Rect, ui.Turn)> {
     let n = w.slab.v.pans.len()
     for edge in [true, false] {
         for k in 0..n {
@@ -291,31 +351,60 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held
             let i = p.node.to_u64()
             if i >= w.slab.v.decl.len() { continue }
             let r = w.slab.shown.presented[i]
+            let turn = w.slab.shown.turn_at(i)
+            let (lx, _) = turn.back(x, y)
+            let (mx, my) = turn.back_by(dx, dy)
+            let sideways = std.f32.abs(mx) > std.f32.abs(my)
             let fits = match p.how {
                 .Hold | .Repeat => held
-                .Edge => !held && sideways && dx > 0.0 && x < r.x + 24.0
+                .Edge => !held && sideways && mx > 0.0 && lx < r.x + 24.0
                 .Sideways => !held && sideways
-                .Left => !held && sideways && dx < 0.0
-                .Right => !held && sideways && dx > 0.0
+                .Left => !held && sideways && mx < 0.0
+                .Right => !held && sideways && mx > 0.0
                 .Vertical => !held && !sideways
                 .Any => !held
-                .Down => !held && !sideways && dy > 0.0
+                .Down => !held && !sideways && my > 0.0
             }
-            let seen = ui.engine.clip_to(w.slab.shown.clip[i], r)
-            if !fits || !seen.contains(x, y) { continue }
+            if !fits || !w.slab.shown.holds(i, x, y) { continue }
             let end = w.slab.v.decl.end[i].to_u64()
             let free = true
             for h in w.slab.out.hits {
                 let j = h.node.to_u64()
-                if !h.at.contains(x, y) { continue }
+                if !h.at.contains(x, y) || (w.slab.shown.turned(j) && !w.slab.shown.holds(j, x, y)) { continue }
                 // Under a sheet or a menu.
                 if h.blocks && j >= end { free = false }
                 if p.how is .Down && h.kind is .Scroll && j > i && j < end && w.eph.scroll_of(h.id) > 0.5 { free = false }
             }
-            if free { return .Some((p, r)) }
+            if free { return .Some((p, r, turn)) }
         }
     }
     .None
+}
+
+/// A scroll view turned on its side under a finger that went across. The host scrolls by up and down only, so the
+/// engine takes the pan and moves the list itself.
+priv fn sideways_scroll<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32) -> Option<ui.engine.ScrollRange> {
+    if std.f32.abs(dx) <= std.f32.abs(dy) { return .None }
+    let s = w.scroll_range(x, y)?
+    if s.most > 0.0 && std.f32.abs(s.s) > std.f32.abs(s.c) { .Some(s) } else { .None }
+}
+
+/// Whether a finger that went `dx`, `dy` runs along the turned control it is dragging. A host takes an up or down
+/// movement for scrolling, and on a control turned on its side that is the control's own left and right.
+priv fn drags_along<Msg>(w: ui.Scene<Msg>, dx: f32, dy: f32) -> bool {
+    let .Some(g) = w.eph.drag else { return false }
+    let turn = ui.engine.drag_turn_in(w.routing.displayed.drags, g.owner.key)
+    if turn.is_none() { return false }
+    let (mx, my) = turn.back_by(dx, dy)
+    std.f32.abs(mx) > std.f32.abs(my)
+}
+
+/// Moves the list of scroll view `key` with a finger that went `dx`, `dy` on screen.
+priv fn pan_scroll<Msg>(mut w: ui.Scene<Msg>, key: u64, dx: f32, dy: f32) {
+    let .Some(s) = w.scroll_range_for(key) else { return }
+    if !w.eph.pan(ui.Id { bits: key }, 0.0 - s.along(dx, dy), s.most, s.height, w.now_ns, w.motion.spring(.Scroll)) { return }
+    w.scroll_moved = true
+    w.pending = w.pending.join(.Paint)
 }
 
 priv fn secs_between(a: u64, b: u64) -> f32 { if b > a { (b - a).to_f32() / 1_000_000_000.0 } else { 0.0 } }
@@ -354,13 +443,29 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
         let ox = ((ev.mods >> 14) & 0x3FFF).to_f32()
         let oy = (ev.mods & 0x3FFF).to_f32()
         w.pan = .None
-        let .Some((p, rect)) = pan_target(w, ox, oy, x - ox, y - oy, phase == PAN_HOLD) else { return }
+        if phase == PAN_BEGIN && drags_along(w, x - ox, y - oy) {
+            let first = PanEvent { kind: .Start, x, y, rect: ui.Rect.zero() }
+            w.pan = .Some(PanNow { id: ui.Id.none(), how: .Any, last: first, from_x: x, from_y: y, t_ns: ev.t_ns, since_ns: ev.t_ns, carries: true })
+            w.input(mut app, .Move { x, y })
+            return
+        }
+        let target = pan_target(w, ox, oy, x - ox, y - oy, phase == PAN_HOLD)
+        let scroll: Option<ui.engine.ScrollRange> = if target is .None && phase == PAN_BEGIN { sideways_scroll(w, ox, oy, x - ox, y - oy) } else { .None }
+        if target is .None && scroll is .None { return }
         // The press under the finger is over.
         if w.is_dragging() { w.input(mut app, .Cancel) }
         else if w.eph.press_to(ui.Id.none()) { w.pending = w.pending.join(.Paint) }
-        let first = PanEvent { kind: .Start, x, y, rect }
-        let now = PanNow { id: p.id, how: p.how, last: first, from_x: x, from_y: y, t_ns: ev.t_ns, since_ns: ev.t_ns, bind: p.bind }
-        now.trail.add(ev.t_ns, x, y)
+        if scroll is .Some(s) {
+            let first = PanEvent { kind: .Start, x, y, rect: ui.Rect.zero() }
+            w.pan = .Some(PanNow { id: ui.Id { bits: s.key }, how: .Any, last: first, from_x: x, from_y: y, t_ns: ev.t_ns, since_ns: ev.t_ns, scroll: s.key })
+            pan_scroll(mut w, s.key, x - ox, y - oy)
+            return
+        }
+        let .Some((p, rect, turn)) = target else { return }
+        let (lx, ly) = turn.back(x, y)
+        let first = PanEvent { kind: .Start, x: lx, y: ly, rect }
+        let now = PanNow { id: p.id, how: p.how, last: first, from_x: lx, from_y: ly, t_ns: ev.t_ns, since_ns: ev.t_ns, turn, bind: p.bind }
+        now.trail.add(ev.t_ns, lx, ly)
         if p.bind is .Some(b) {
             let .Some(at) = w.slide_at(b.of) else { return }
             now.start = at
@@ -376,7 +481,16 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
         return
     }
     let .Some(now) = w.pan else { return }
+    if now.carries {
+        if phase == PAN_MOVE { w.input(mut app, .Move { x, y }) }
+        else {
+            w.pan = .None
+            if phase == PAN_END { w.input(mut app, .Up { x, y }) } else { w.input(mut app, .Cancel) }
+        }
+        return
+    }
     let last = now.last
+    let (x, y) = now.turn.back(x, y)
     let e = PanEvent { kind: .Move, x, y, dx: x - now.from_x, dy: y - now.from_y, mx: x - last.x, my: y - last.y, vx: last.vx, vy: last.vy, secs: secs_between(now.since_ns, ev.t_ns), rect: last.rect }
     let dt = secs_between(now.t_ns, ev.t_ns)
     if x != last.x || y != last.y {
@@ -399,6 +513,10 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
             e.vx = vx
             e.vy = vy
         }
+    }
+    if now.scroll != 0u64 {
+        pan_scroll(mut w, now.scroll, x - last.x, y - last.y)
+        return
     }
     if now.bind is .Some(b) { drag_event(mut w, mut app, now, b, e, phase); return }
     send_pan(mut w, mut app, PanRequest { id: now.id, how: now.how, event: e })

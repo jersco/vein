@@ -1,0 +1,84 @@
+/// A list in a sheet scrolls under a finger and under a wheel, as one on a page does.
+namespace testing.sheet_scroll_tests
+
+pub enum Msg { Sheet(sui.SheetTap) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    /// How many rows the list has, and how high each is.
+    rows: u64 = 60
+    high: f32 = 44.0
+    /// A chat: the list sticks to its end and passes under a head that hangs over it.
+    chat: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Sheet(_) => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn App.lines(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let high = s.high
+    let spec = sui.ListSpec { count: s.rows, plain: true, stays_at_end: s.chat, pin_top: if s.chat { .Some(60.0) } else { .None }, under: if s.chat { 100.0 } else { 0.0 } }
+    sui.list(mut v, e, "list", spec, { i => i }, { _x => .Sheet(.Done) }) { mut v, r =>
+        if r.part is .Row {
+            v.col("row", ui.Box { h: .Fixed(high) }) { mut v =>
+                sui.text(mut v, e, "words", "Line ${r.row}", .Body, .Primary)
+                if high > 100.0 {
+                    v.spacer("between", .Fill, .Fill)
+                    sui.text(mut v, e, "end", "End of line ${r.row}", .Body, .Primary)
+                }
+            }
+        }
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        let bar = sui.SheetBar { done: "", detent: .Large, floats: if s.chat { 84.0 } else { 0.0 }, hangs: if s.chat { 60.0 } else { 0.0 } }
+        sui.layered_sheet(mut v, e, "sheet", true, bar, { t => .Sheet(t) }, { mut _v => () }, { mut v => s.lines(mut v, e) }, { mut _v => () }, { mut _v => () })
+    }
+}
+
+test "a list in a sheet is scrolled to a row far down it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.scroll_to(mut app, "Line 50")
+}
+
+test "a finger swipes a list in a sheet along" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let start = p.rect("Line 5").y
+    assert p.swipe(mut app, "Line 5", .Up, 150.0)
+    p.wait(mut app, 1.0)
+    assert p.check(p.rect("Line 5").y < start - 100.0, "it went up with the finger")
+}
+
+test "a chat in a sheet shows its newest line, and a finger brings the older ones back" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, chat: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.sees("Line 59")
+    let end = p.rect("Line 55").y
+    assert p.swipe(mut app, "Line 55", .Down, 150.0)
+    p.wait(mut app, 1.0)
+    assert p.check(!p.sees("Line 59") || p.rect("Line 55").y > end + 100.0, "the newest line went down and away")
+}
+
+test "one row taller than a sheet, a long reply, shows its end and scrolls" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, rows: 1, high: 2000.0, chat: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let start = p.rect("End of line 0").y
+    assert p.check(start < 874.0, "the end shows, not at $start")
+    assert p.swipe(mut app, "End of line 0", .Down, 150.0)
+    p.wait(mut app, 1.0)
+    assert p.check(p.rect("End of line 0").y > start + 100.0, "it went down with the finger, from $start to ${p.rect("End of line 0").y}")
+}

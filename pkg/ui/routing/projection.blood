@@ -295,45 +295,6 @@ priv fn inherit_hover_bits(decl: ui.engine.Decl, i: u64, n: u64, hover_ix: u64, 
     bits
 }
 
-/// Scales what `View.zoom` asked for, and moves what follows a number: boxes, clips and the lengths in styles. Text and icons keep the size they
-/// rest at, which `encode_gpu` hands to the shell together with the scale, so no glyph is drawn anew.
-@budget(max_heap_allocs: 0)
-priv fn zoom_rows(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
-    let n = shown.presented.len()
-    for i in 0..n { shown.zoomed.push(ui.engine.Zoomed { rest: shown.presented[i] }) }
-    // The innermost first.
-    for k in 0..decl.zooms.len() {
-        let z = decl.zooms[decl.zooms.len() - 1 - k]
-        let top = z.node.to_u64()
-        if top >= n || z.rests() { continue }
-        let step = z.step(shown.presented[top])
-        let outer = shown.clip[top]
-        let outer_r = shown.clip_radii_at(top)
-        let end = std.num.min<u64>(decl.end[top].to_u64(), n)
-        for i in top..std.num.max<u64>(end, top + 1) {
-            let old = shown.zoomed[i]
-            shown.zoomed[i] = ui.engine.Zoomed { rest: old.rest, s: old.s * z.s, tx: old.tx * z.s + step.tx, ty: old.ty * z.s + step.ty }
-            shown.presented[i] = step.apply(shown.presented[i])
-            // What clips the whole of it from outside stays.
-            if i > top && shown.clip[i] != outer {
-                if !is_no_clip(shown.clip[i]) {
-                    let cr = shown.clip_radii_at(i)
-                    let (c, r2) = clip_rounded_to(outer, outer_r, step.apply(shown.clip[i]), [cr[0u64] * z.s, cr[1u64] * z.s, cr[2u64] * z.s, cr[3u64] * z.s])
-                    shown.clip[i] = c
-                    if i < shown.clip_radii.len() { shown.clip_radii[i] = r2 }
-                }
-            }
-            let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
-            st[0u64].radius = st[0u64].radius * z.s
-            st[0u64].border_w = st[0u64].border_w * z.s
-            st[0u64].shadow_blur = st[0u64].shadow_blur * z.s
-            st[0u64].shadow_dy = st[0u64].shadow_dy * z.s
-            if st[0u64].radii is .Some(q) { st[0u64].radii = .Some(ui.CornerRadii.new(q.tl * z.s, q.tr * z.s, q.br * z.s, q.bl * z.s)) }
-            if st[0u64].glass_rim is .Some(g) && g.outset != 0.0 { st[0u64].glass_rim = .Some(ui.GlassRim { outset: g.outset * z.s, ..g }) }
-        }
-    }
-}
-
 /// Phase 3 seals Shown for both the scheduler and synchronous live resize.
 /// Projection, accessibility and native encoding only borrow the sealed result.
 /// What this frame shows at its present time `t_ns`. Reads `decl`, `laid`, `eph` and
@@ -395,10 +356,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                     p_dy = p_dy - eph.scroll_at(decl.id[p_ix], t_ns).x
                 }
                 p_alpha = shown.alpha[p_ix]
-                let clips = decl.clips_children(p_ix)
-                    || decl.kind[p_ix] is ui.engine.Kind.Scroll
-                    || decl.kind[p_ix] is ui.engine.Kind.List { at: _ }
-                if clips {
+                if clips_kids(decl, p_ix) {
                     let (inner, own_r) = inner_clip_box(shown.style[p_ix], p_pres)
                     let (nc, nr) = clip_rounded_to(shown.clip[p_ix], shown.clip_radii_at(p_ix), inner, own_r)
                     p_clip = nc
@@ -502,9 +460,11 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
     }
     shown.has_hover_effects = any_hover_fx
     if decl.zooms.len() > 0 { zoom_rows(decl, mut shown) }
+    if decl.turns.len() > 0 { turn_rows(decl, mut shown) }
     for s in decl.shares { shown.tags.push(s) }
     ui.engine.hand_off(decl, motion, t_ns, mut shown)
     ui.engine.keep_ghosts(decl, prev, mut motion, animate, t_ns, mut shown)
+    if prev.turn_of.len() > 0 || shown.turn_of.len() > 0 { turn_ghosts(prev, mut shown) }
     motion.morph.pending = false
     paint_live(decl, t_ns, mut shown)
     collect_surfaces(decl, mut shown)
@@ -668,7 +628,7 @@ priv fn is_clickable(decl: ui.engine.Decl, i: u64, k: ui.engine.Kind) -> bool {
 /// one as well, so Tab, direct activation and host targets see the same scene.
 /// Partly visible buttons remain usable. No extra pass without an overlay.
 @budget(max_heap_allocs: 0)
-priv fn remove_covered(mut hits: Vec<ui.engine.Hit>) {
+priv fn remove_covered(shown: ui.engine.Shown, mut hits: Vec<ui.engine.Hit>) {
     // One scan per backdrop, not per button. Clip to zero first so blocker
     // indices are stable, then compact once in declaration order.
     for i in 0..hits.len() {
@@ -676,7 +636,8 @@ priv fn remove_covered(mut hits: Vec<ui.engine.Hit>) {
         if !block.blocks { continue }
         for j in 0..hits.len() {
             let h = hits[j]
-            if h.kind is ui.engine.Kind.Button && (!h.overlay || i > j) && clip_to(block.at, h.at) == h.at {
+            let covered = if shown.turned(block.node.to_u64()) { hides(shown, block.node.to_u64(), h.at) } else { clip_to(block.at, h.at) == h.at }
+            if h.kind is ui.engine.Kind.Button && (!h.overlay || i > j) && covered {
                 hits[j].at = ui.engine.empty_clip()
             }
         }
@@ -762,7 +723,8 @@ pub fn project_frame(decl: ui.engine.Decl, shown: ui.engine.Shown, mode: Project
             let interactive = clickable || k is ui.engine.Kind.Scroll
             let backdrop = any_overlay && is_modal_backdrop(decl, i)
             if interactive || backdrop {
-                let clipped = clip_to(clip, at)
+                // A turned one is the upright box around what shows of it; `Shown.holds` says which points are it.
+                let clipped = shown.seen(i)
                 if clipped.w > 0.0 && clipped.h > 0.0 {
                     let disabled = i < disabled_until
                     let overlay = any_overlay && shown.style[i].overlay
@@ -782,7 +744,7 @@ pub fn project_frame(decl: ui.engine.Decl, shown: ui.engine.Shown, mode: Project
         if paint && quad { out.quads.push(ui.engine.Quad { at, clip, state: shown.state[i], alpha }) }
         if paint && run { out.runs.push(ui.engine.Run { at, clip, text_at: decl.text_at[i], text_len: decl.text_len[i], alpha }) }
     }
-    if has_backdrop { remove_covered(mut out.hits) }
+    if has_backdrop { remove_covered(shown, mut out.hits) }
 }
 
 /// Whether declared node `k` is a modal backdrop candidate: an overlay container that blocks input.
@@ -799,19 +761,8 @@ fn is_modal_backdrop(d: Decl, k: u64) -> bool {
 fn modal_backdrop_cover(d: Decl, s: Shown, k: u64) -> Option<ui.Rect> {
     if !is_modal_backdrop(d, k) { return .None }
     if !std.f32.is_finite(s.alpha[k]) || !(s.alpha[k] > 0.0) { return .None }
-    let cover = clip_to(s.clip[k], s.presented[k])
+    let cover = s.seen(k)
     if cover.w > 0.0 && cover.h > 0.0 { .Some(cover) } else { .None }
-}
-
-/// Effective screen footprint of node `i` for modal backdrop coverage: clips `area` to any
-/// enclosing `Scroll`/`List`/`clip_children` viewport (`s.clip[i]`), falling back to that
-/// viewport itself when `i` is an offscreen row inside a scroll/list.
-@budget(max_heap_allocs: 0)
-fn backdrop_area(s: Shown, i: u64, area: ui.Rect) -> ui.Rect {
-    let clip = s.clip[i]
-    if is_no_clip(clip) { return area }
-    let vis = clip_to(clip, area)
-    if vis.w > 0.0 && vis.h > 0.0 { vis } else { clip }
 }
 
 @budget(max_heap_allocs: 0)
@@ -820,7 +771,8 @@ priv fn button_covered(d: Decl, s: Shown, i: u64, at: ui.Rect) -> bool {
     for k in 0..d.len() {
         if s.style[i].overlay && k <= i { continue }
         let .Some(cover) = modal_backdrop_cover(d, s, k) else { continue }
-        if clip_to(cover, at) == at { return true }
+        let under = if s.turned(k) { hides(s, k, at) } else { clip_to(cover, at) == at }
+        if under { return true }
     }
     false
 }
@@ -838,7 +790,7 @@ fn ring_visible(d: Decl, s: Shown, focus: ui.Id) -> bool {
     let i = node.to_u64()
     if !is_focusable_node(d, i) || !(s.alpha[i] > 0.0) || !std.f32.is_finite(s.alpha[i]) { return false }
     if has_any_disabled(d) && is_disabled_node(d, i) { return false }
-    let at = clip_to(s.clip[i], s.presented[i])
+    let at = s.seen(i)
     if !(at.w > 0.0 && at.h > 0.0) { return false }
     !button_covered(d, s, i, at)
 }
@@ -851,7 +803,7 @@ fn focus_zero_alpha_node(d: Decl, s: Shown, focus: ui.Id) -> Option<u64> {
     let i = node.to_u64()
     if !is_focusable_node(d, i) || s.alpha[i] != 0.0 { return .None }
     if has_any_disabled(d) && is_disabled_node(d, i) { return .None }
-    let at = clip_to(s.clip[i], s.presented[i])
+    let at = s.seen(i)
     if !(at.w > 0.0 && at.h > 0.0) || button_covered(d, s, i, at) { return .None }
     .Some(i)
 }

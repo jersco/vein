@@ -492,7 +492,7 @@ bool Renderer::clipOf(const uint8_t *p, bool indexed, const Frame &a, uint32_t &
     if (s == NONE) return true;
     if (s >= a.clipCount) return false;
     const float *c = clipData.data() + s * 8;
-    if (c[0] != 0 || c[1] != 0 || c[2] != 0 || c[3] != 0) { slot = s; memcpy(rect, c, 16); }
+    if (c[4] < 0 || c[0] != 0 || c[1] != 0 || c[2] != 0 || c[3] != 0) { slot = s; memcpy(rect, c, 16); }  // c[4] < 0: View.turn
     return true;
 }
 uint32_t Renderer::addClip(float x, float y, float cw, float ch, uint32_t like) {
@@ -586,8 +586,8 @@ void Renderer::run(const uint8_t *p, const Frame &a) {
     const auto [up, down, lead, cap] = letters.of(face);
     const bool trim = flags & 4;
 
-    // Every line of a run has the same clip, made when one needs it.
-    int64_t made = -1;
+    // Every line of a run has the same clip, made when one needs it. A turned run keeps the one it names.
+    int64_t made = -1; const bool turned = ref != NONE && clipData[ref * 8 + 4] < 0;
     auto emit = [&](std::string_view part, float gx, float gy) {
         gx *= scale;
         gy *= scale;
@@ -600,8 +600,8 @@ void Renderer::run(const uint8_t *p, const Frame &a) {
         const float mid = (top + rh0 / 2) * scale, qx = bx - b->left * zoom, qw = b->w * zoom, qh = b->h * zoom * flat;
         const float qy = flat != 1 ? mid + (by - b->up - mid) * flat : by - b->up * zoom;
         auto within = [&](float le, float t, float ri, float bo) { return qx >= le * scale && qy >= t * scale && qx + qw <= ri * scale && qy + qh <= bo * scale; };
-        uint32_t slot = 0xFFFF;
-        if (feather || !within(x0, y0, x1, y1)) {
+        uint32_t slot = turned ? ref : 0xFFFF;
+        if (!turned && (feather || !within(x0, y0, x1, y1))) {
             if (!feather && ref != NONE && within(left, top, left + reach, top + rh0 * zoom)) slot = ref;
             else { if (made < 0) made = addClip(x0, y0, x1 - x0, y1 - y0, ref); slot = (uint32_t)made; }
         }

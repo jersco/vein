@@ -1,0 +1,97 @@
+/// Canvas strokes and triangles are encoded in node order; when both layers are in one buffer, the base ones
+/// are moved first, in place and without losing their order.
+namespace ui.engine
+
+@budget(max_heap_allocs: 0)
+priv fn reverse_strokes(mut v: Vec<StrokeInst>, lo: u64, hi: u64) {
+    let l = lo
+    let r = hi
+    while l + 1u64 < r {
+        r -= 1u64
+        let tmp = v[l]
+        v[l] = v[r]
+        v[r] = tmp
+        l += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rotate_strokes(mut v: Vec<StrokeInst>, lo: u64, mid: u64, hi: u64) {
+    if lo < mid && mid < hi {
+        reverse_strokes(mut v, lo, mid)
+        reverse_strokes(mut v, mid, hi)
+        reverse_strokes(mut v, lo, hi)
+    }
+}
+
+/// Restores strict base-before-overlay order inside `fb.strokes` in-place (O(n log n), zero allocs)
+/// when an overlay canvas preceded a base canvas in node order, preserving each stroke's stamped band
+/// and relative order within its layer.
+@budget(max_heap_allocs: 0)
+fn stable_partition_strokes_base_first(mut v: Vec<StrokeInst>) {
+    let n = v.len()
+    if n <= 1u64 { return }
+    let width: u64 = 1u64
+    while width < n {
+        let lo: u64 = 0u64
+        while lo + width < n {
+            let mid = lo + width
+            let hi = if mid + width < n { mid + width } else { n }
+            let left_ov = lo
+            while left_ov < mid && !ui.canvas.stroke_is_overlay(v[left_ov]) { left_ov += 1u64 }
+            let right_ov = mid
+            while right_ov < hi && !ui.canvas.stroke_is_overlay(v[right_ov]) { right_ov += 1u64 }
+            rotate_strokes(mut v, left_ov, mid, right_ov)
+            lo = hi
+        }
+        if width > n / 2u64 { break }
+        width *= 2u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reverse_tris(mut v: Vec<ui.engine.TriInst>, lo: u64, hi: u64) {
+    let l = lo
+    let r = hi
+    while l + 1u64 < r {
+        r -= 1u64
+        let tmp = v[l]
+        v[l] = v[r]
+        v[r] = tmp
+        l += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rotate_tris(mut v: Vec<ui.engine.TriInst>, lo: u64, mid: u64, hi: u64) {
+    if lo < mid && mid < hi {
+        reverse_tris(mut v, lo, mid)
+        reverse_tris(mut v, mid, hi)
+        reverse_tris(mut v, lo, hi)
+    }
+}
+
+/// Restores strict base-before-overlay order inside `fb.tris` in-place (O(n log n), zero allocs)
+/// when an overlay triangle preceded a base triangle in node order, preserving each triangle's
+/// stamped band and relative order within its layer.
+@budget(max_heap_allocs: 0)
+fn stable_partition_tris_base_first(mut v: Vec<ui.engine.TriInst>) {
+    let n = v.len()
+    if n <= 1u64 { return }
+    let width: u64 = 1u64
+    while width < n {
+        let lo: u64 = 0u64
+        while lo + width < n {
+            let mid = lo + width
+            let hi = if mid + width < n { mid + width } else { n }
+            let left_ov = lo
+            while left_ov < mid && !ui.canvas.tri_is_overlay(v[left_ov]) { left_ov += 1u64 }
+            let right_ov = mid
+            while right_ov < hi && !ui.canvas.tri_is_overlay(v[right_ov]) { right_ov += 1u64 }
+            rotate_tris(mut v, left_ov, mid, right_ov)
+            lo = hi
+        }
+        if width > n / 2u64 { break }
+        width *= 2u64
+    }
+}

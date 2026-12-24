@@ -62,7 +62,7 @@ private final class Clip: UIView {
         CATransaction.setDisableActions(true)
         for _ in 0..<n {
             let key = UInt64(bitPattern: Int64(r.int())), kind = r.text(), args = r.data()
-            let at = rect(), bounds = rect(), radius = r.num(), visible = r.flag(), over = r.flag(), covers = r.list(rect)
+            let at = rect(), bounds = rect(), radius = r.num(), turn = r.num(), visible = r.flag(), over = r.flag(), covers = r.list(rect)
             guard let e = entry(key, kind) else { continue }
             e.seen = true
             e.covers = covers
@@ -77,7 +77,10 @@ private final class Clip: UIView {
             e.clip.isHidden = !visible || clip.isNull || clip.isEmpty
             if !e.clip.isHidden {
                 e.clip.frame = clip.offsetBy(dx: layer.frame.minX, dy: layer.frame.minY)
+                // A frame means nothing on a turned view: stand it up, place it, turn it about its middle.
+                e.view.transform = .identity
                 e.view.frame = at.offsetBy(dx: -clip.minX, dy: -clip.minY)
+                if turn != 0 { e.view.transform = CGAffineTransform(rotationAngle: turn * .pi / 180) }
                 e.view.layer.cornerRadius = min(radius, min(at.width, at.height) / 2)
             }
             if e.args != args { e.args = args; e.update(PacketReader(args)) }

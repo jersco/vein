@@ -333,7 +333,8 @@ priv fn a11y_covered_by_backdrop(
         let k = ov.at
         if (i >= k && i < ov.end) || (i < k && k < i_end) { continue }
         if own_overlay && k <= i { continue }
-        if ui.engine.clip_to(ov.cover, test_area) == test_area { return true }
+        let under = if shown.turned(k) { ui.engine.hides(shown, k, test_area) } else { ui.engine.clip_to(ov.cover, test_area) == test_area }
+        if under { return true }
     }
     false
 }
@@ -350,7 +351,7 @@ fn a11y_inner_clip_rect(shown: ui.engine.Shown, i: u64) -> ui.Rect {
 
 @budget(max_heap_allocs: 0)
 fn a11y_viewport_open(shown: ui.engine.Shown, i: u64, area: ui.Rect) -> bool {
-    let vp = ui.engine.clip_to(area, a11y_inner_clip_rect(shown, i))
+    let vp = ui.engine.clip_to(area, shown.turn_at(i).around(a11y_inner_clip_rect(shown, i)))
     vp.w > 0.0 && vp.h > 0.0
 }
 
@@ -404,21 +405,6 @@ priv fn a11y_edges_to_rect(e: A11yClipEdges) -> ui.Rect {
     } else {
         ui.engine.empty_clip()
     }
-}
-
-@inline(always)
-@budget(max_heap_allocs: 0)
-priv fn a11y_node_rect(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64) -> ui.Rect {
-    let raw = shown.presented[i]
-    if !(decl.kind[i] is ui.engine.Kind.Text) || !std.f32.is_finite(raw.w) || !std.f32.is_finite(raw.h) {
-        return raw
-    }
-    let pad = shown.style[i].pad
-    let l = ui.nonneg_f32(pad.left)
-    let t = ui.nonneg_f32(pad.top)
-    let r = ui.nonneg_f32(pad.right)
-    let b = ui.nonneg_f32(pad.bottom)
-    ui.Rect.new(raw.x + l, raw.y + t, ui.nonneg_f32(raw.w - l - r), ui.nonneg_f32(raw.h - t - b))
 }
 
 /// Visible bounds of node `i` under explicit `clip_children` containers up to the nearest
@@ -585,7 +571,7 @@ priv fn a11y_emitted_ancestor_overflow(
                 if decl.clips_children(au) { in_inner_clip = true }
                 anc = decl.parent[au]
             }
-            let r = a11y_local_area(decl, shown, cu, in_scroll, in_inner_clip)
+            let r = if shown.turned(cu) { a11y_turned_area(decl, shown, cu, in_scroll) } else { a11y_local_area(decl, shown, cu, in_scroll, in_inner_clip) }
             if r.w > 0.0 && r.h > 0.0 {
                 return (cid, ui.Rect.new(r.x, r.y, 0.0, 0.0))
             }
@@ -611,6 +597,7 @@ priv fn a11y_node_area(
     in_inner_clip: bool,
     clips: view A11yClipStack,
 ) -> ui.Rect {
+    if shown.turned(i) { return a11y_turned_area(decl, shown, i, in_scroll) }
     if !in_scroll { return a11y_local_area(decl, shown, i, false, false) }
     if i < clips.overflow_until { return a11y_local_area(decl, shown, i, true, in_inner_clip) }
     if i >= shown.presented.len() { return ui.engine.empty_clip() }

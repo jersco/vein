@@ -301,14 +301,14 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
         }
     }
     let pt_clip_bound = std.num.min<u64>(decl.paint_texts.len(), shown.id.len())
-    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound, ui.engine.MAX_CLIPS))
+    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + turn_room(shown) + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound, ui.engine.MAX_CLIPS))
     fb.clip_index.ensure()
 }
 
 /// Non-finite clip bounds become the explicit empty clip (never all-zero "no clip"):
 /// shader comparisons against NaN are false, so a NaN clip would otherwise draw unclipped.
 @budget(max_heap_allocs: 0)
-priv fn safe_clip(clip: ui.Rect) -> ui.Rect {
+fn safe_clip(clip: ui.Rect) -> ui.Rect {
     if std.f32.is_finite(clip.x) && std.f32.is_finite(clip.y)
         && std.f32.is_finite(clip.w) && std.f32.is_finite(clip.h) {
         clip
@@ -345,7 +345,7 @@ fn resolve_band_clip(raw_ix: u32, cull_clip: ui.Rect) -> ui.Rect {
 /// Interns a rounded `ClipRect` into `fb.clips` through the frame's `ClipIndex` (O(1) per clip),
 /// returning `ui.MAX_CLIPS` on overflow (fail closed).
 @budget(max_heap_allocs: 0)
-priv fn intern_fb_clip(mut fb: FrameBuffers, clip: ui.Rect, radii: [f32; 4]) -> u32 {
+fn intern_fb_clip(mut fb: FrameBuffers, clip: ui.Rect, radii: [f32; 4]) -> u32 {
     let cr = ui.engine.clip_rect_rounded(safe_clip(clip), radii[0u64], radii[1u64], radii[2u64], radii[3u64])
     fb.clip_index.intern(mut fb.clips, cr)
 }
@@ -518,11 +518,12 @@ struct DrawBands {
     saw_ov_stroke: bool = false
     strokes_mixed: bool = false
     clip_n: u64 = 0u64
+    pen: ui.engine.TurnPen = ui.engine.TurnPen {}
 }
 
 @inline
 @budget(max_heap_allocs: 0)
-priv fn clip_aabb(x0: f32, y0: f32, x1: f32, y1: f32, clip: ui.Rect) -> (f32, f32, f32, f32) {
+fn clip_aabb(x0: f32, y0: f32, x1: f32, y1: f32, clip: ui.Rect) -> (f32, f32, f32, f32) {
     if !std.f32.is_finite(x0) || !std.f32.is_finite(y0) || !std.f32.is_finite(x1) || !std.f32.is_finite(y1)
         || !(x1 > x0 && y1 > y0) {
         return (0.0, 0.0, 0.0, 0.0)
@@ -629,7 +630,7 @@ priv fn band_current(bands: DrawBands, overlay: bool) -> u32 {
 @inline
 @budget(max_heap_allocs: 0)
 priv fn band_place_aabb(mut bands: DrawBands, overlay: bool, rank: u8, x0: f32, y0: f32, x1: f32, y1: f32, clip: ui.Rect) -> u32 {
-    let (cx0, cy0, cx1, cy1) = clip_aabb(x0, y0, x1, y1, clip)
+    let (cx0, cy0, cx1, cy1) = bands.pen.screen(clip_aabb(x0, y0, x1, y1, clip))
     if overlay {
         LayerBand.place(mut bands.ov, rank, cx0, cy0, cx1, cy1)
     } else {
@@ -658,7 +659,7 @@ pub fn quad_flags_for_band(band: u32, overlay: bool) -> u32 {
 @budget(max_heap_allocs: 0)
 fn quad_band_flags(mut bands: DrawBands, overlay: bool, r: ui.Rect, clip: ui.Rect, advance: bool, glass: bool = false, pool: u32 = 0u32) -> u32 {
     let band: u32 = if advance {
-        let (x0, y0, x1, y1) = clip_aabb(r.x, r.y, r.right(), r.bottom(), clip)
+        let (x0, y0, x1, y1) = bands.pen.screen(clip_aabb(r.x, r.y, r.right(), r.bottom(), clip))
         if overlay { LayerBand.place_quad(mut bands.ov, glass, pool, x0, y0, x1, y1) } else { LayerBand.place_quad(mut bands.base, glass, pool, x0, y0, x1, y1) }
     } else {
         band_current(bands, overlay)
@@ -694,100 +695,6 @@ fn push_shifted_strokes(src: Vec<StrokeInst>, rec: ui.canvas.Rec, shown: ui.engi
             }
             dst.push(ui.canvas.shifted(stroke, at.x, at.y).with_band(band))
         }
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn reverse_strokes(mut v: Vec<StrokeInst>, lo: u64, hi: u64) {
-    let l = lo
-    let r = hi
-    while l + 1u64 < r {
-        r -= 1u64
-        let tmp = v[l]
-        v[l] = v[r]
-        v[r] = tmp
-        l += 1u64
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn rotate_strokes(mut v: Vec<StrokeInst>, lo: u64, mid: u64, hi: u64) {
-    if lo < mid && mid < hi {
-        reverse_strokes(mut v, lo, mid)
-        reverse_strokes(mut v, mid, hi)
-        reverse_strokes(mut v, lo, hi)
-    }
-}
-
-/// Restores strict base-before-overlay order inside `fb.strokes` in-place (O(n log n), zero allocs)
-/// when an overlay canvas preceded a base canvas in node order, preserving each stroke's stamped band
-/// and relative order within its layer.
-@budget(max_heap_allocs: 0)
-priv fn stable_partition_strokes_base_first(mut v: Vec<StrokeInst>) {
-    let n = v.len()
-    if n <= 1u64 { return }
-    let width: u64 = 1u64
-    while width < n {
-        let lo: u64 = 0u64
-        while lo + width < n {
-            let mid = lo + width
-            let hi = if mid + width < n { mid + width } else { n }
-            let left_ov = lo
-            while left_ov < mid && !ui.canvas.stroke_is_overlay(v[left_ov]) { left_ov += 1u64 }
-            let right_ov = mid
-            while right_ov < hi && !ui.canvas.stroke_is_overlay(v[right_ov]) { right_ov += 1u64 }
-            rotate_strokes(mut v, left_ov, mid, right_ov)
-            lo = hi
-        }
-        if width > n / 2u64 { break }
-        width *= 2u64
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn reverse_tris(mut v: Vec<ui.engine.TriInst>, lo: u64, hi: u64) {
-    let l = lo
-    let r = hi
-    while l + 1u64 < r {
-        r -= 1u64
-        let tmp = v[l]
-        v[l] = v[r]
-        v[r] = tmp
-        l += 1u64
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn rotate_tris(mut v: Vec<ui.engine.TriInst>, lo: u64, mid: u64, hi: u64) {
-    if lo < mid && mid < hi {
-        reverse_tris(mut v, lo, mid)
-        reverse_tris(mut v, mid, hi)
-        reverse_tris(mut v, lo, hi)
-    }
-}
-
-/// Restores strict base-before-overlay order inside `fb.tris` in-place (O(n log n), zero allocs)
-/// when an overlay triangle preceded a base triangle in node order, preserving each triangle's
-/// stamped band and relative order within its layer.
-@budget(max_heap_allocs: 0)
-priv fn stable_partition_tris_base_first(mut v: Vec<ui.engine.TriInst>) {
-    let n = v.len()
-    if n <= 1u64 { return }
-    let width: u64 = 1u64
-    while width < n {
-        let lo: u64 = 0u64
-        while lo + width < n {
-            let mid = lo + width
-            let hi = if mid + width < n { mid + width } else { n }
-            let left_ov = lo
-            while left_ov < mid && !ui.canvas.tri_is_overlay(v[left_ov]) { left_ov += 1u64 }
-            let right_ov = mid
-            while right_ov < hi && !ui.canvas.tri_is_overlay(v[right_ov]) { right_ov += 1u64 }
-            rotate_tris(mut v, left_ov, mid, right_ov)
-            lo = hi
-        }
-        if width > n / 2u64 { break }
-        width *= 2u64
     }
 }
 
@@ -919,10 +826,12 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
     if !touches_clip(at, clip, quad_reach(shown.style[i], focus)) { return false }
     let clear = ui.Color.clear()
     let overlay = shown.style[i].overlay
-    let liquid = shown.style[i].glass is ui.Glass.Liquid
-    let frost: f32 = if liquid { alpha } else { shown.style[i].frost * alpha }
-    let is_glass = !(shown.style[i].glass is ui.Glass.Flat) || (shown.style[i].glass_rim is .Some(_))
-    let vibrancy = shown.style[i].vibrancy
+    // A turned surface is drawn flat: glass and frost read what is behind them on screen.
+    let flat = bands.pen.k != 0u32
+    let liquid = !flat && shown.style[i].glass is ui.Glass.Liquid
+    let frost: f32 = if flat { 0.0 } else if liquid { alpha } else { shown.style[i].frost * alpha }
+    let is_glass = !flat && (!(shown.style[i].glass is ui.Glass.Flat) || (shown.style[i].glass_rim is .Some(_)))
+    let vibrancy = !flat && shown.style[i].vibrancy
     let border_w = ui.nonneg_f32(shown.style[i].border_w)
     let shadow_alpha = shown.style[i].shadow_alpha
     let draw_focus = focus
@@ -1227,6 +1136,7 @@ priv fn emit_sidecars_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme
         }
         if next >= limit_node { break }
         let step = next + 1u64
+        turn_mark(mut bands.pen, shown, next, mut fb)
         emit_tris_before(shown, step, mut bands, mut fb)
         emit_images_before(decl, shown, step, mut bands, mut fb)
         emit_strokes_before(shown, step, mut bands, mut fb)
@@ -1270,6 +1180,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
         if !has_surface && !is_run { continue }
         let state: u8 = if live { paint_state(shown.state[i], shown.focus_visible) } else { 0u8 }
         emit_sidecars_before(decl, shown, theme, gctx, i, mut bands, mut fb)
+        turn_mark(mut bands.pen, shown, i, mut fb)
         let at = shown.presented[i]
         let clip = safe_clip(shown.clip[i])
         let clip_r = shown.clip_radii_at(i)
@@ -1399,7 +1310,9 @@ fn encode_through(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
             if cur.row < i { encode_rows(decl, shown, theme, gctx, cur.row, i, mut cur.slide, mut cur.field_slide, mut bands, mut fb) }
             let at = shown.presented[i]
             emit_sidecars_before(decl, shown, theme, gctx, i, mut bands, mut fb)
+            turn_mark(mut bands.pen, shown, i, mut fb)
             if at.w > 0.0 && at.h > 0.0 && emit_surface(shown, theme, i, false, true, at, safe_clip(shown.clip[i]), shown.clip_radii_at(i), shown.alpha[i], mut bands, mut fb, paint_state(shown.state[i], shown.focus_visible)) {
+                turn_flush(mut bands.pen, shown, mut fb)
                 record_live(mut fb, item, shown)
             }
             cur.row = i + 1
@@ -1484,6 +1397,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
         }
         if cur.row <= target { encode_through(decl, shown, theme, gctx, target + 1, mut cur, mut bands, mut fb) }
         emit_sidecars_before(decl, shown, theme, gctx, target, mut bands, mut fb)
+        turn_mark(mut bands.pen, shown, target, mut fb)
         while pi < decl.paints.len() && decl.paints[pi].node.to_u64() == target {
             emit_paint_rect(decl.paints[pi].mark, target, shown, false, mut bands, mut fb)
             pi += 1
@@ -1509,6 +1423,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
     }
     encode_through(decl, shown, theme, gctx, shown.id.len(), mut cur, mut bands, mut fb)
     emit_sidecars_before(decl, shown, theme, gctx, std.u64.MAX, mut bands, mut fb)
+    turn_mark(mut bands.pen, shown, std.u64.MAX, mut fb)
     if bands.tris_mixed { stable_partition_tris_base_first(mut fb.tris) }
     if bands.strokes_mixed { stable_partition_strokes_base_first(mut fb.strokes) }
 }

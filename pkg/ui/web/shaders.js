@@ -2,6 +2,7 @@
 //
 // All colors are sRGB numbers as the screen shows them, and are blended as such. Everything is drawn into a texture
 // whose first row is the top of the screen: a fragment's position over the scale is its place in points.
+import { turnFragment, turnVertex } from './turn.js'
 
 const common = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
@@ -16,7 +17,7 @@ uniform sampler2D clips;  // two texels each: rect, radii
 void put(vec2 pt) { gl_Position = vec4(pt / max(view, vec2(1.0)) * 2.0 - 1.0, 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
-`
+` + turnVertex
 
 const fragment = common + `
 out vec4 ink;
@@ -40,7 +41,7 @@ float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
 float dither() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
 // Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
-`
+` + turnFragment
 
 const shapes = `
 float poly_erf(float x) {
@@ -120,10 +121,10 @@ flat out vec4 rect, clip, round, radii, border, fill, second, shadow; flat out u
 void main() {
     rect = i_rect; radii = i_radii; border = i_border; fill = i_fill; second = i_second; shadow = i_shadow;
     kind = uvec2(i_kind.x & 255u, i_kind.y);
-    round = vec4(0.0); clip = min(i_clip, vec4(9e8));
-    if ((i_kind.y & 32u) != 0u) { clip = clip_part(i_kind.y >> 16u, 0); round = clip_part(i_kind.y >> 16u, 1); }
+    round = vec4(0.0); clip = min(i_clip, vec4(9e8)); turn_slot = 0xFFFFFFFFu;
+    if ((i_kind.y & 32u) != 0u) { clip = clip_part(i_kind.y >> 16u, 0); round = clip_part(i_kind.y >> 16u, 1); turn_by(i_kind.y >> 16u); }
     float pad = kind.x == 0u && shadow.x > 0.01 && shadow.w > 0.001 ? shadow.x * 0.5 * clamp(sqrt(2.0 * log(max(250.0 * shadow.w, 1.0))), 1.0, 3.6) + abs(shadow.y) + 2.0 : 1.5;
-    put(rect.xy - pad + corner() * (rect.zw + 2.0 * pad));
+    put(turned(rect.xy - pad + corner() * (rect.zw + 2.0 * pad)));
 }`,
     fragment: fragment + shapes + `
 flat in vec4 rect, clip, round, radii, border, fill, second, shadow; flat in uvec2 kind;
@@ -150,13 +151,13 @@ vec4 between(vec4 a, vec4 b, float t) {
 }
 void main() {
     vec2 pt = place();
-    float aa = half_px, clip_cov = clip_coverage(clip, round, pt, aa);
+    float aa = half_px, clip_cov = turn_cover(clip, round, pt, aa);
     // Liquid glass (6) reads what is under it, which the glass program does.
     if (clip_cov <= 0.0005 || kind.x == 6u) discard;
     vec2 half_sz = rect.zw * 0.5, p = pt - (rect.xy + half_sz);
     float d = sdf_rrect(p, half_sz, corner_radius(p, radii), (kind.y & 1u) != 0u);
     bool sharp = most(radii) <= 0.01;
-    float cov = sharp ? (within(pt.x, rect.x, rect.z) && within(pt.y, rect.y, rect.w) ? 1.0 : 0.0) : sat(0.5 - d / (2.0 * aa));
+    float cov = sharp && turn_slot == 0xFFFFFFFFu ? (within(pt.x, rect.x, rect.z) && within(pt.y, rect.y, rect.w) ? 1.0 : 0.0) : sat(0.5 - d / (2.0 * aa));
 
     if (kind.x == 1u) {  // A hole for a view of the page. The blend mode takes the alpha away.
         float k = cov * clip_cov;
@@ -237,7 +238,10 @@ void main() {
 
 const own_clip = `
 flat out vec4 clip, round;
-void clip_by(uint slot) { clip = vec4(0.0); round = vec4(0.0); if (slot < 16384u) { clip = clip_part(slot, 0); round = clip_part(slot, 1); } }
+void clip_by(uint slot) {
+    clip = vec4(0.0); round = vec4(0.0); turn_slot = 0xFFFFFFFFu;
+    if (slot < 16384u) { clip = clip_part(slot, 0); round = clip_part(slot, 1); turn_by(slot); }
+}
 `
 
 export const triangle = {
@@ -248,7 +252,7 @@ void main() {
     ab = i_ab; c = i_c; ink_a = i_ink_a; ink_b = i_ink_b; ink_c = i_ink_c; flags = i_meta.y;
     clip_by(i_meta.x);
     vec2 lo = min(ab.xy, min(ab.zw, c)) - 1.5, hi = max(ab.xy, max(ab.zw, c)) + 1.5;
-    put(mix(lo, hi, corner()));
+    put(turned(mix(lo, hi, corner())));
 }`,
     fragment: fragment + `
 flat in vec4 clip, round, ab, ink_a, ink_b, ink_c; flat in vec2 c; flat in uint flags;
@@ -274,10 +278,11 @@ void main() {
     vec2 pt = place(), a = ab.xy, b = ab.zw, e0 = b - a, e1 = c - b, e2 = a - c;
     float aa = half_px, area2 = cross2(e0, c - a), s = area2 >= 0.0 ? 1.0 : -1.0;
     if (abs(area2) < 1e-5) discard;
+    float cut = turn_cover(clip, round, pt, aa);
     float c0 = edge(s * side(a, b, pt) / max(length(e0), 1e-5), e0, pt - a, s, aa, (flags & 8u) != 0u);
     float c1 = edge(s * side(b, c, pt) / max(length(e1), 1e-5), e1, pt - b, s, aa, (flags & 16u) != 0u);
     float c2 = edge(s * side(c, a, pt) / max(length(e2), 1e-5), e2, pt - c, s, aa, (flags & 32u) != 0u);
-    float cov = min(c0, min(c1, c2)) * clip_coverage(clip, round, pt, aa);
+    float cov = min(c0, min(c1, c2)) * cut;
     if (cov <= 0.0005) discard;
     float wa = cross2(e1, pt - b) / area2, wc = cross2(e0, pt - a) / area2;
     vec3 w = max(vec3(wa, 1.0 - wa - wc, wc), 0.0);
@@ -311,7 +316,7 @@ void main() {
         lo = ctrl.xy + lo * end.x - pad; hi = ctrl.xy + hi * end.x + pad;
     }
     else { lo = min(ctrl.xy, min(ctrl.zw, end.xy)) - pad; hi = max(ctrl.xy, max(ctrl.zw, end.xy)) + pad; }
-    put(mix(lo, hi, corner()));
+    put(turned(mix(lo, hi, corner())));
 }`,
     fragment: fragment + `
 flat in vec4 clip, round, ctrl, end, arc, tone; flat in uvec3 meta;
@@ -348,7 +353,7 @@ float t_for(vec2 a, vec2 b, float total, float target) {
 }
 void main() {
     vec2 p = place();
-    float aa = 0.75 / max(scale, 1.0), clip_cov = clip_coverage(clip, round, p, half_px);
+    float aa = 0.75 / max(scale, 1.0), clip_cov = turn_cover(clip, round, p, half_px);
     if (clip_cov <= 0.0005) discard;
     float hw = end.z, s0 = arc.x, s1 = arc.y, feather = arc.z, period = arc.w, d, t, total = 0.0;
     bool dashed = (meta.y & 16u) != 0u && period > 0.01, is_arc = meta.z == 2u, by_len = false;
@@ -400,23 +405,29 @@ export const image = {
     vertex: vertex + own_clip + `
 layout(location=0) in vec4 i_rect; layout(location=1) in vec4 i_clip; layout(location=2) in vec4 i_uv; layout(location=3) in vec4 i_tint; layout(location=4) in uvec2 i_meta;
 uniform highp sampler2D picture;
-flat out vec4 tint; out vec2 uv;
+flat out vec4 tint, area, span; out vec2 uv;
 void main() {
     tint = i_tint;
-    if ((i_meta.y & 32u) != 0u) clip_by(i_meta.y >> 16u); else { clip = min(i_clip, vec4(9e8)); round = vec4(0.0); }
+    if ((i_meta.y & 32u) != 0u) clip_by(i_meta.y >> 16u); else { clip = min(i_clip, vec4(9e8)); round = vec4(0.0); turn_slot = 0xFFFFFFFFu; }
     vec2 o = corner();
+    area = i_rect; span = i_uv;
+    // Turned, the edges are softened in the fragment shader and want a point of room around them.
+    if (turn_slot != 0xFFFFFFFFu) o = (o * (i_rect.zw + 2.0) - 1.0) / max(i_rect.zw, vec2(1e-3));
     uv = mix(i_uv.xy, i_uv.zw, o);
     // A picture as large as its place, such as a text view's, goes onto whole pixels and stays sharp.
     vec2 size = vec2(textureSize(picture, 0)), at = i_rect.xy, wide = i_rect.zw;
-    if (all(lessThan(abs(wide * scale - size), vec2(1.0))) && i_uv == vec4(0.0, 0.0, 1.0, 1.0)) { at = floor(at * scale + 0.5) / scale; wide = size / scale; }
-    put(at + o * wide);
+    if (turn_slot == 0xFFFFFFFFu && all(lessThan(abs(wide * scale - size), vec2(1.0))) && i_uv == vec4(0.0, 0.0, 1.0, 1.0)) { at = floor(at * scale + 0.5) / scale; wide = size / scale; }
+    put(turned(at + o * wide));
 }`,
     fragment: fragment + `
 uniform highp sampler2D picture;
-flat in vec4 clip, round, tint; in vec2 uv;
+flat in vec4 clip, round, tint, area, span; in vec2 uv;
 void main() {
-    vec4 c = texture(picture, uv);
-    ink = vec4(c.rgb * c.a, c.a) * tint * clip_coverage(clip, round, place(), half_px);
+    vec2 pt = place(), from = uv;
+    float cover = turn_cover(clip, round, pt, half_px);
+    if (turn_slot != 0xFFFFFFFFu) { cover *= turn_box(area, vec4(0.0), pt, half_px); from = clamp(uv, min(span.xy, span.zw), max(span.xy, span.zw)); }
+    vec4 c = texture(picture, from);
+    ink = vec4(c.rgb * c.a, c.a) * tint * cover;
     if (ink.a <= 0.0005) discard;
 }`,
 }
@@ -432,7 +443,7 @@ void main() {
     clip_by(i_how.x);
     vec2 grow = i_uv.zw / max(i_rect.zw, vec2(1e-3)), at = corner() * (i_rect.zw + 2.0) - 1.0;
     uv = i_uv.xy + at * grow;
-    put((i_rect.xy + at) / scale);
+    put(turned((i_rect.xy + at) / scale));
 }`,
     fragment: fragment + `
 uniform sampler2D masks, colors;
@@ -441,7 +452,7 @@ float mask(ivec2 t) { return any(lessThan(t, ivec2(0))) || any(greaterThanEqual(
 vec4 color(ivec2 t) { return any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(box.zw))) ? vec4(0.0) : texelFetch(colors, ivec2(box.xy) + t, 0); }
 void main() {
     vec2 pt = place(), t = uv - box.xy - 0.5, f = fract(t);
-    float cov = clip_coverage(clip, round, pt, half_px);
+    float cov = turn_cover(clip, round, pt, half_px);
     if (cov <= 0.0005) discard;
     if (how.y != 0u) cov *= sat(min(pt.y - clip.y, clip.y + clip.w - pt.y) * (64.0 / float(how.y)));
     ivec2 i = ivec2(floor(t));

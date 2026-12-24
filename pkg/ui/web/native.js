@@ -378,7 +378,7 @@ class Views {
     place(r) {
         const { host } = this.native, rect = () => ({ x: r.num(), y: r.num(), w: r.num(), h: r.num() }), seen = new Set(), open = []
         for (let n = r.int(); n > 0; n--) {
-            const key = BigInt.asUintN(64, r.big()), kind = r.text(), args = r.data(), at = rect(), clip = rect(), radius = r.num(), visible = r.flag(), over = r.flag(), covers = r.list(rect)
+            const key = BigInt.asUintN(64, r.big()), kind = r.text(), args = r.data(), at = rect(), clip = rect(), radius = r.num(), turn = r.num(), visible = r.flag(), over = r.flag(), covers = r.list(rect)
             const e = this.entry(key, kind)
             if (!e) continue
             seen.add(key)
@@ -391,7 +391,7 @@ class Views {
             e.clip.style.display = shown ? 'block' : 'none'
             if (shown) {
                 Object.assign(e.clip.style, { transform: `translate(${x}px,${y}px)`, width: `${w}px`, height: `${h}px` })
-                Object.assign(e.box.style, { transform: `translate(${at.x - x}px,${at.y - y}px)`, width: `${at.w}px`, height: `${at.h}px`, borderRadius: `${Math.min(radius, Math.min(at.w, at.h) / 2)}px` })
+                Object.assign(e.box.style, { transform: `translate(${at.x - x}px,${at.y - y}px)${turn ? ` rotate(${turn}deg)` : ''}`, width: `${at.w}px`, height: `${at.h}px`, borderRadius: `${Math.min(radius, Math.min(at.w, at.h) / 2)}px` })
                 const l = Math.max(x, at.x), t = Math.max(y, at.y), hole = { x: l, y: t, w: Math.min(x + w, at.x + at.w) - l, h: Math.min(y + h, at.y + at.h) - t }
                 if (hole.w > 0 && hole.h > 0) open.push(...covers.reduce((left, c) => left.flatMap((r) => without(r, c)), [hole]))
             }

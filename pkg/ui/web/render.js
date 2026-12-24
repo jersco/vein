@@ -405,7 +405,8 @@ export class Renderer {
             if (slot === NONE) return [NONE, 0, 0, 0, 0]
             if (slot >= a.clipCount) return null
             const c = this.clipData.subarray(slot * 8, slot * 8 + 4)
-            return c[0] || c[1] || c[2] || c[3] ? [slot, ...c] : [NONE, 0, 0, 0, 0]
+            // A turned clip (a first radius below zero) is named even when it cuts nothing: it says how things turn.
+            return this.clipData[slot * 8 + 4] < 0 || c[0] || c[1] || c[2] || c[3] ? [slot, ...c] : [NONE, 0, 0, 0, 0]
         }
         return [NONE, ...this.floats.subarray(at, at + 4)]
     }
@@ -474,8 +475,9 @@ export class Renderer {
         const words = this.decoder.decode(bytes.subarray(from, from + len))
         const [up, down, lead, cap] = fonts.of(face), trim = flags & 4
 
-        // Every line of a run has the same clip, made when one needs it.
+        // Every line of a run has the same clip, made when one needs it. A turned run keeps the one it names.
         let made = -1, drawn = size
+        const turned = ref !== NONE && this.clipData[ref * 8 + 4] < 0
         const emit = (line, gx, gy) => {
             gx *= scale
             gy *= scale
@@ -487,8 +489,8 @@ export class Renderer {
             const mid = (top + h / 2) * scale, qx = bx - b.left * zoom, qw = b.w * zoom, qh = b.h * zoom * flat
             const qy = flat !== 1 ? mid + (by - b.up - mid) * flat : by - b.up * zoom
             const within = (l, t, r, b) => qx >= l * scale && qy >= t * scale && qx + qw <= r * scale && qy + qh <= b * scale
-            let slot = 0xFFFF
-            if (feather || !within(x0, y0, x1, y1)) {
+            let slot = turned ? ref : 0xFFFF
+            if (!turned && (feather || !within(x0, y0, x1, y1))) {
                 if (!feather && ref !== NONE && within(left, top, left + reach, top + h * zoom)) slot = ref
                 else slot = made = made < 0 ? this.addClip(x0, y0, x1 - x0, y1 - y0, ref) : made
             }

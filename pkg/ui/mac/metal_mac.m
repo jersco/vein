@@ -3510,7 +3510,7 @@ static bool shape_runs_to_glyphs(
         ClipRect ref_clip = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } };
         float rclip[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         uint32_t ref_ix = MAX_CLIPS;
-        bool has_clip = false;
+        bool has_clip = false, turned = false; // turned: View.turn, a first radius below zero
         if (clip_indexed) {
             uint32_t raw_ix = 0u;
             memcpy(&raw_ix, &tr->clip, sizeof(raw_ix));
@@ -3522,7 +3522,7 @@ static bool shape_runs_to_glyphs(
                     !isfinite(ref_clip.rect[2]) || !isfinite(ref_clip.rect[3])) continue;
                 rclip[0] = ref_clip.rect[0]; rclip[1] = ref_clip.rect[1];
                 rclip[2] = ref_clip.rect[2]; rclip[3] = ref_clip.rect[3];
-                has_clip = (rclip[0] != 0.0f || rclip[1] != 0.0f || rclip[2] != 0.0f || rclip[3] != 0.0f);
+                has_clip = (rclip[0] != 0.0f || rclip[1] != 0.0f || rclip[2] != 0.0f || rclip[3] != 0.0f); turned = ref_clip.radii[0] < 0.0f;
             }
         } else if (tr->clip[0] != 0.0f || tr->clip[1] != 0.0f || tr->clip[2] != 0.0f || tr->clip[3] != 0.0f) {
             if (!isfinite(tr->clip[0]) || !isfinite(tr->clip[1]) ||
@@ -3565,7 +3565,7 @@ static bool shape_runs_to_glyphs(
             };
         }
         // Empty or out-of-range effective clip discards every fragment in clip_coverage.
-        if (!(want_clip.rect[2] > 0.0f && want_clip.rect[3] > 0.0f &&
+        if (!turned && !(want_clip.rect[2] > 0.0f && want_clip.rect[3] > 0.0f &&
               want_clip.rect[2] < 1e9f && want_clip.rect[3] < 1e9f)) continue;
         uint32_t clip_ix = 0u; // Stamped after emission via resolve_run_clip.
 
@@ -3733,7 +3733,7 @@ static bool shape_runs_to_glyphs(
                 .rect = { at_x, at_y, reach_w, tr->rect[3] * zoom },
                 .radii = { 0.0f, 0.0f, 0.0f, 0.0f },
             };
-            uint32_t base_slot = resolve_run_clip(m, g_items + g_start, g_end - g_start,
+            uint32_t base_slot = turned ? ref_ix : resolve_run_clip(m, g_items + g_start, g_end - g_start,
                 want_clip, &run_box, clip_indexed && has_clip, ref_ix, &ref_clip,
                 feather_bits, out_clips, out_clip_count);
             if (base_slot == MAX_CLIPS) {
@@ -3747,7 +3747,7 @@ static bool shape_runs_to_glyphs(
             uint32_t final_clip = base_slot | feather_bits;
             for (uint32_t gi = g_start; gi < g_end; gi++) g_items[gi].clip_ix = final_clip;
             // A negative size tells glyph_vs not to put it on whole pixels.
-            if (zoom != 1.0f || flat != 1.0f) for (uint32_t gi = g_start; gi < g_end; gi++) g_items[gi].size[0] = -g_items[gi].size[0];
+            if (zoom != 1.0f || flat != 1.0f || turned) for (uint32_t gi = g_start; gi < g_end; gi++) g_items[gi].size[0] = -g_items[gi].size[0];
         }
     }
     if (cur_font) CFRelease(cur_font);
@@ -4578,7 +4578,7 @@ static void shape_icons_to_insts(
         // Alpha 0 is faded out for every kind; a full-color color of all zeros would draw it opaque.
         if (ir->rgba[3] == 0u) continue;
 
-        uint32_t clip_ix = UI_NO_CLIP;
+        uint32_t clip_ix = UI_NO_CLIP; bool turned = false;
         if (clip_indexed) {
             uint32_t ref_ix = 0u;
             memcpy(&ref_ix, &ir->clip, sizeof(ref_ix));
@@ -4586,7 +4586,7 @@ static void shape_icons_to_insts(
             const ClipRect *ref = &out_clips[ref_ix];
             if (!isfinite(ref->rect[0]) || !isfinite(ref->rect[1]) ||
                 !isfinite(ref->rect[2]) || !isfinite(ref->rect[3])) continue;
-            if (ref->rect[0] != 0.0f || ref->rect[1] != 0.0f ||
+            turned = ref->radii[0] < 0.0f; if (turned) clip_ix = ref_ix; else if (ref->rect[0] != 0.0f || ref->rect[1] != 0.0f ||
                 ref->rect[2] != 0.0f || ref->rect[3] != 0.0f) {
                 if (!(ref->rect[2] > 0.0f) || !(ref->rect[3] > 0.0f)) continue;
                 clip_ix = ref_ix;
@@ -4617,9 +4617,9 @@ static void shape_icons_to_insts(
         if (!e || e->w == 0u || e->h == 0u) continue;
 
         GlyphInst *inst = &out_insts[(*out_count)++];
-        inst->pos[0] = zoom == 1.0f ? roundf(ir->rect[0] * m->scale) : ir->rect[0] * m->scale;
-        inst->pos[1] = zoom == 1.0f ? roundf(ir->rect[1] * m->scale) : ir->rect[1] * m->scale;
-        inst->size[0] = (_Float16)(zoom == 1.0f ? quad_wf : -quad_wf);
+        inst->pos[0] = zoom == 1.0f && !turned ? roundf(ir->rect[0] * m->scale) : ir->rect[0] * m->scale;
+        inst->pos[1] = zoom == 1.0f && !turned ? roundf(ir->rect[1] * m->scale) : ir->rect[1] * m->scale;
+        inst->size[0] = (_Float16)(zoom == 1.0f && !turned ? quad_wf : -quad_wf);
         inst->size[1] = (_Float16)quad_hf;
         inst->uv_pos[0] = (_Float16)((float)e->ax * inv_atlas);
         inst->uv_pos[1] = (_Float16)((float)e->ay * inv_atlas);
@@ -5083,7 +5083,7 @@ static void draw_quads_range(
     [enc setVertexBytes:u length:sizeof(*u) atIndex:1];
     [enc setFragmentBuffer:quad_buf offset:0 atIndex:0];
     [enc setFragmentBytes:u length:sizeof(*u) atIndex:1];
-    [enc setFragmentBuffer:clip_buf offset:0 atIndex:2];
+    [enc setFragmentBuffer:clip_buf offset:0 atIndex:2]; [enc setVertexBuffer:clip_buf offset:0 atIndex:2];
     if (!mats || !mats->any) {
         [enc setRenderPipelineState:default_pso];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:count baseInstance:start];
@@ -5390,7 +5390,7 @@ static void draw_images(UiMetal *m, id<MTLRenderPipelineState> image_pso, id<MTL
     [enc setVertexBuffer:buf offset:0 atIndex:0];
     [enc setVertexBytes:u length:sizeof(*u) atIndex:1];
     [enc setFragmentBuffer:buf offset:0 atIndex:0];
-    [enc setFragmentBuffer:clips_buf offset:0 atIndex:2];
+    [enc setFragmentBuffer:clips_buf offset:0 atIndex:2]; [enc setVertexBuffer:clips_buf offset:0 atIndex:2];
     [enc setFragmentBytes:u length:sizeof(*u) atIndex:3];
     uint32_t i = first;
     uint32_t end = first + count;
@@ -5427,7 +5427,7 @@ static void draw_tris(UiMetal *m, id<MTLRenderPipelineState> tri_pso, id<MTLRend
     [enc setVertexBytes:u length:sizeof(*u) atIndex:1];
     [enc setFragmentBuffer:m->slots[ri].tris.buffer offset:0 atIndex:0];
     [enc setFragmentBytes:u length:sizeof(*u) atIndex:1];
-    [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
+    [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2]; [enc setVertexBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:count baseInstance:start];
 }
 
@@ -5438,7 +5438,7 @@ static void draw_strokes(UiMetal *m, id<MTLRenderPipelineState> stroke_pso, id<M
     [enc setVertexBytes:u length:sizeof(*u) atIndex:1];
     [enc setFragmentBuffer:m->slots[ri].strokes.buffer offset:0 atIndex:0];
     [enc setFragmentBytes:u length:sizeof(*u) atIndex:1];
-    [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
+    [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2]; [enc setVertexBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:count baseInstance:start];
 }
 
@@ -5474,7 +5474,7 @@ static void draw_icons_range(
     [enc setVertexBytes:u length:sizeof(*u) atIndex:1];
     [enc setFragmentBytes:u length:sizeof(*u) atIndex:1];
     [enc setFragmentTexture:m->icon_atlas_tex atIndex:0];
-    [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
+    [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2]; [enc setVertexBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:count baseInstance:start];
 }
 
@@ -5492,7 +5492,7 @@ static void draw_glyphs_range(
     [enc setVertexBuffer:m->slots[ri].glyphs.buffer offset:0 atIndex:0];
     [enc setVertexBytes:u length:sizeof(*u) atIndex:1];
     [enc setFragmentBytes:u length:sizeof(*u) atIndex:1];
-    [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
+    [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2]; [enc setVertexBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
     draw_glyphs(m, enc, ri, start, count);
 }
 
@@ -5909,7 +5909,7 @@ static id<MTLRenderCommandEncoder> draw_layer(
             [enc setFragmentTexture:m->behind_tex atIndex:2];
             [enc setFragmentTexture:m->soft_tex atIndex:3];
             [enc setFragmentBuffer:m->slots[ri].quads.buffer offset:0 atIndex:1];
-            [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
+            [enc setFragmentBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2]; [enc setVertexBuffer:m->slots[ri].clips.buffer offset:0 atIndex:2];
             show_part(enc, target, m, plan, DRAW_KEY(layer, band));
             for (uint32_t k = i; k < i + n; k++) {
                 if (plan->unseen[k] && !f->glass[k].group) continue;

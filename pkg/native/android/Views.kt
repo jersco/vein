@@ -43,7 +43,7 @@ internal class Views(private val native: Native) {
         fun rect(): RectF { val x = r.num().toFloat(); val y = r.num().toFloat(); return RectF(x, y, x + r.num().toFloat(), y + r.num().toFloat()) }
         for (e in entries.values) e.seen = false
         for (i in 0 until r.int()) {
-            val key = r.long(); val kind = r.text(); val args = r.data(); val at = rect(); val clip = rect(); val radius = r.num().toFloat(); val visible = r.flag(); val over = r.flag(); val covers = r.list(::rect)
+            val key = r.long(); val kind = r.text(); val args = r.data(); val at = rect(); val clip = rect(); val radius = r.num().toFloat(); val turn = r.num().toFloat(); val visible = r.flag(); val over = r.flag(); val covers = r.list(::rect)
             val e = entry(key, kind) ?: continue
             e.seen = true
             e.covers = covers
@@ -64,6 +64,7 @@ internal class Views(private val native: Native) {
                 e.clip.translationX = e.bounds.left * s; e.clip.translationY = e.bounds.top * s
                 size(e.view, at.width(), at.height())
                 e.view.translationX = (at.left - e.bounds.left) * s; e.view.translationY = (at.top - e.bounds.top) * s
+                e.view.rotation = turn
                 val round = min(radius, min(at.width(), at.height()) / 2) * s
                 if (round != e.radius) { e.radius = round; e.view.clipToOutline = round > 0; e.view.invalidateOutline() }
             }

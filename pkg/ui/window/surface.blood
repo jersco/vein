@@ -19,6 +19,9 @@ pub struct SurfacePlacement {
     clip: ui.Rect
     visible: bool
     overlay: bool
+    /// Degrees clockwise to turn the view about its middle (`View.turn`). `rect` is then where it would be upright
+    /// with that middle, and `clip` is only what cuts the turned thing from outside.
+    turn: f32 = 0.0
 }
 
 /// One local-space `TriInst` attached to `node` in `Decl.tris`, with an optional local `clip`
@@ -55,6 +58,7 @@ priv fn same_placement(a: ui.engine.SurfacePlacement, b: ui.engine.SurfacePlacem
         && rect_close(a.rect, b.rect)
         && radii_close(a.radii, b.radii)
         && rect_close(a.clip, b.clip)
+        && f32_close(a.turn, b.turn)
 }
 
 /// True when any `SurfacePlacement` appeared, disappeared, changed visibility/layer, or moved by
@@ -103,6 +107,18 @@ pub fn collect_surfaces(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
         let visible = std.f32.is_finite(alpha) && alpha > 0.0
             && rect.w > 0.0 && rect.h > 0.0
             && (ui.engine.is_no_clip(clip) || (clipped.w > 0.0 && clipped.h > 0.0))
+        let turn: f32 = 0.0
+        let k = shown.turn_index(i)
+        if k != 0u32 {
+            // What clips it inside the turn does not clip a native view; it only decides whether it shows at all.
+            let on = shown.seen_through(k, if ui.engine.is_no_clip(clip) { rect } else { clipped })
+            visible = visible && on.w > 0.0 && on.h > 0.0
+            let t = shown.turns[k.to_u64()].turn
+            let (cx, cy) = t.point(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+            rect = ui.Rect { x: cx - rect.w * 0.5, y: cy - rect.h * 0.5, w: rect.w, h: rect.h }
+            turn = std.f32.atan2(t.s, t.c) * 57.29578
+            clip = shown.cut_box(k)
+        }
         shown.surfaces.push(ui.engine.SurfacePlacement {
             slot_id: sa.slot_id
             rect
@@ -110,6 +126,7 @@ pub fn collect_surfaces(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
             clip
             visible
             overlay: st.overlay
+            turn
         })
     }
 }

@@ -434,7 +434,7 @@ pub fn Scene.rect_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect> {
     if u >= w.slab.shown.presented.len() || u >= w.slab.shown.id.len() || w.slab.shown.id[u] != id {
         return .None
     }
-    .Some(w.slab.shown.presented[u])
+    .Some(w.slab.shown.turn_at(u).around(w.slab.shown.presented[u]))
 }
 
 /// Returns the target vertical scroll offset (in logical points) for `id`, or `0.0` if never scrolled.
@@ -833,7 +833,7 @@ fn begin_request<Msg>(mut w: Scene<Msg>, move req: ui.engine.FieldRequest) {
 /// Starts a scratch drag request draw without advancing or disturbing the live memo book.
 fn begin_drag_request<Msg>(mut w: Scene<Msg>, req: ui.engine.DragRequest) {
     begin_probe_draw(mut w)
-    w.draft.drag_request = .Some(req)
+    w.draft.drag_request = .Some(w.turned_drag(req))
 }
 
 /// Finishes a scratch drag probe draw and returns `(reply, consumed, unconsumed_key)`.
@@ -862,7 +862,7 @@ fn finish_drag_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, bool, u64) {
 /// Starts a scratch `View.on_input` probe draw without advancing or disturbing the live memo book.
 fn begin_input_request<Msg>(mut w: Scene<Msg>, key: u64, move event: ui.InputEvent) {
     begin_probe_draw(mut w)
-    w.draft.input_request = .Some(ui.engine.InputRequest { key, event: move event })
+    w.draft.input_request = .Some(ui.engine.InputRequest { key, event: w.turned_input(key, move event) })
 }
 
 /// Finishes a scratch `View.on_input` probe draw and returns `(reply_msg, reply_kind)`.
@@ -1129,7 +1129,7 @@ priv fn decl_style_sig(d: ui.engine.Decl) -> u64 {
     h = mix_decl(h, d.strokes.len() ^ (d.surfaces.len() << 32u64))
     h = mix_decl(h, d.tris.len() ^ (d.slides.len() << 32u64))
     h = mix_decl(h, d.live_boxes.len() ^ (d.paints.len() << 32u64))
-    h = mix_decl(h, d.paint_texts.len() ^ (d.shifts.len() << 32u64) ^ (d.zooms.len() << 48u64))
+    h = mix_decl(h, d.paint_texts.len() ^ (d.shifts.len() << 32u64) ^ (d.zooms.len() << 48u64) ^ (d.turns.len() << 56u64))
     h = mix_decl(h, d.images.len() ^ (d.icons.len() << 32u64))
     h = mix_decl(h, d.follows.len())
     if d.style.len() != n || d.justify.len() != n || d.snap.len() != n || d.pad.len() != n
@@ -3745,16 +3745,16 @@ priv fn sync_hover_state(mut shown: ui.engine.Shown, mut out: ui.engine.Projecte
 }
 
 @budget(max_heap_allocs: 0)
-fn on_wheel<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32) -> ui.engine.FrameKind {
+fn on_wheel<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32, dx: f32) -> ui.engine.FrameKind {
     w.hover_only_paint = false
     w.eph.pointer_x = x
     w.eph.pointer_y = y
-    if !std.f32.is_finite(dy) || dy == 0.0 { return .Idle }
+    if !std.f32.is_finite(dy) || !std.f32.is_finite(dx) || (dy == 0.0 && dx == 0.0) { return .Idle }
     let cursor = w.pointer_routes_len()
     let moved = false
     loop {
         let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { break () }
-        if s.most > 0.0 && w.eph.scroll_by(ui.Id { bits: s.key }, dy, s.most, w.now_ns) {
+        if s.most > 0.0 && s.along(dx, dy) != 0.0 && w.eph.scroll_by(ui.Id { bits: s.key }, s.along(dx, dy), s.most, w.now_ns) {
             moved = true
             break ()
         }
@@ -3770,7 +3770,7 @@ fn on_pan<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32) -> ui.engine.FrameKin
     w.eph.pointer_x = x
     w.eph.pointer_y = y
     let .Some(s) = w.scroll_range(x, y) else { return .Idle }
-    let moved = w.eph.pan(ui.Id { bits: s.key }, dy, s.most, s.height, w.now_ns, w.motion.spring(.Scroll))
+    let moved = w.eph.pan(ui.Id { bits: s.key }, s.along(0.0, dy), s.most, s.height, w.now_ns, w.motion.spring(.Scroll))
     if moved { w.scroll_moved = true }
     paint_if(moved)
 }
@@ -3949,7 +3949,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             }
             (need, .Done)
         }
-        ui.Input.Wheel { x, y, dy } => (on_wheel(mut w, x, y, dy), .Done)
+        ui.Input.Wheel { x, y, dy, dx, .. } => (on_wheel(mut w, x, y, dy, dx), .Done)
         ui.Input.Pan { x, y, dy } => (on_pan(mut w, x, y, dy), .Done)
         ui.Input.Key { key, mods } => {
             let reveal = w.eph.pointer_focus

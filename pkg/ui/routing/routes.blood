@@ -67,22 +67,23 @@ pub fn Scene.bind_messages<Msg>(mut w: Scene<Msg>) {
 
 namespace ui.engine
 
+/// A scroll view as last shown. `c`, `s` are its turn (1, 0 when it is not turned).
 @derive(Copy)
-pub struct ScrollRange { key: u64, height: f32, most: f32 }
+pub struct ScrollRange { key: u64, height: f32, most: f32, c: f32 = 1.0, s: f32 = 0.0 }
 
 /// Unclipped presented bounds of one draggable control captured under a confirmed route stamp.
 @derive(Copy, Eq)
-pub struct DisplayedDrag { key: u64, rect: ui.Rect }
+pub struct DisplayedDrag { key: u64, rect: ui.Rect, turn: ui.Turn = ui.Turn {} }
 
 /// Unclipped presented bounds of one `View.on_input` node captured under a confirmed route stamp.
 @derive(Copy, Eq)
-pub struct DisplayedInput { key: u64, rect: ui.Rect }
+pub struct DisplayedInput { key: u64, rect: ui.Rect, turn: ui.Turn = ui.Turn {} }
 
 /// Focused, enabled, non-occluded `View.on_input` node clipped out of the visible viewport.
 /// Kept separate from `RouteTable.rows` so offscreen nodes stay unpickable while keyboard and
 /// IME events continue to route through `View.on_input` with unclipped bounds.
 @derive(Copy, Eq)
-pub struct FocusedInputRoute { target: ui.authority.Target, rect: ui.Rect }
+pub struct FocusedInputRoute { target: ui.authority.Target, rect: ui.Rect, turn: ui.Turn = ui.Turn {} }
 
 /// The editor's lifetime belongs to its document, separate from the control
 /// that currently presents it in this window.
@@ -260,7 +261,10 @@ fn add_region(mut r: Routing, overlay: bool, area: ui.authority.Region) {
 
 fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, shown: Shown,
     fields: [FieldBinding], stops: [ui.authority.GlyphStop], mut slide: u64) {
-    let rect = h.at
+    // A turned control's region is told in its own coordinates, with the way there and what cuts it from outside.
+    let node = h.node.to_u64()
+    let turned = shown.turned(node)
+    let rect = if turned { clip_to(shown.clip[node], shown.presented[node]) } else { h.at }
     let area = if ui.has_clip_radii(h.clip_radii.to_array()) {
         ui.authority.Region {
             x: rect.x
@@ -280,6 +284,7 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
     } else {
         ui.authority.Region { x: rect.x, y: rect.y, w: rect.w, h: rect.h, target: .None }
     }
+    if turned { area = shown.turned_region(node, area) }
     if h.blocks { add_region(mut r, h.overlay, area) }
     if !(h.kind is .Button | .Scroll) { return }
     let .Some(target) = m.projected(h) else { return }
@@ -293,18 +298,19 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
         let height = scroll_viewport_h(decl, i, laid.target[i])
         let extent = content_h_laid(decl, i, laid.target)
         let most = if height > 0.0 { ui.nonneg_f32(extent - height) } else { 0.0 }
-        r.staged.scrolls.push(ScrollRange { key: h.id.bits, height, most })
+        let turn = shown.turn_at(i)
+        r.staged.scrolls.push(ScrollRange { key: h.id.bits, height, most, c: turn.c, s: turn.s })
     } else if target.action == Action.Field.to_u32() {
         push_field(mut r, target, decl, laid, shown, fields, stops, mut slide)
     } else if is_draggable_node(decl, h.node.to_u64()) {
         let i = h.node.to_u64()
         let at = if i < shown.presented.len() { shown.presented[i] } else { h.at }
-        r.staged.drags.push(DisplayedDrag { key: target.owner.key, rect: at })
+        r.staged.drags.push(DisplayedDrag { key: target.owner.key, rect: at, turn: shown.turn_at(i) })
     }
     if !(h.kind is .Scroll) && is_input_handler_node(decl, h.node.to_u64()) {
         let i = h.node.to_u64()
         let at = if i < shown.presented.len() { shown.presented[i] } else { h.at }
-        r.staged.inputs.push(DisplayedInput { key: target.owner.key, rect: at })
+        r.staged.inputs.push(DisplayedInput { key: target.owner.key, rect: at, turn: shown.turn_at(i) })
     }
 }
 
@@ -383,7 +389,7 @@ priv fn focused_offscreen_input(window: u64, m: Membership, d: Decl, shown: Show
     }
     if m.projected(probe) is .Some(target) && target.window == window
         && (target.action == Action.Press.to_u32() || target.action == Action.Field.to_u32()) {
-        return .Some(FocusedInputRoute { target, rect: at })
+        return .Some(FocusedInputRoute { target, rect: at, turn: shown.turn_at(i) })
     }
     .None
 }
@@ -718,22 +724,6 @@ namespace ui.engine
 fn scroll_in_list(list: Vec<ScrollRange>, key: u64) -> Option<ScrollRange> {
     for s in list {
         if s.key == key { return .Some(s) }
-    }
-    .None
-}
-
-@budget(max_heap_allocs: 0)
-fn drag_in_list(list: Vec<DisplayedDrag>, key: u64) -> Option<ui.Rect> {
-    for d in list {
-        if d.key == key { return .Some(d.rect) }
-    }
-    .None
-}
-
-@budget(max_heap_allocs: 0)
-fn input_in_list(list: Vec<DisplayedInput>, key: u64) -> Option<ui.Rect> {
-    for item in list {
-        if item.key == key { return .Some(item.rect) }
     }
     .None
 }
