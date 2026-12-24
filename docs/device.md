@@ -22,6 +22,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `sqlite`, `files`, `secure` | A database, files, the Keychain |
 | `store` | In-app purchases and subscriptions |
 | `biometrics` | Face ID and Touch ID |
+| `appleid`, `passkeys` | Sign in with Apple, and passkeys |
 | `people` | Contacts and calendar |
 | `sound` | Play, record, read aloud in a chosen voice, speed and pitch |
 | `speech` | Turns what someone says into words while they say it, with how loud it is |
@@ -378,6 +379,59 @@ An iPhone shows its location mark. It takes a lot of battery: stop when you have
 `app.json` can say why in your words: `"plist": { "NSLocationAlwaysAndWhenInUseUsageDescription": "…" }`. `here` is
 false in a browser: `add` fails there, and `follow` lasts as long as the page. A test says
 `p.says(mut app, testing.crossed("home"))` or `testing.moved(37.33, -122.0)`.
+
+## Signing in
+
+`vein add passkeys` and `vein add appleid`. Ask `here` before you show a button. Your server does the deciding: it makes
+the challenge, and checks what comes back.
+
+```blood
+pub enum Msg { Start, Keys(passkeys.Event), Apple(appleid.Event), Options(str), Press, Tapped }
+
+// in `update`
+.Start => { let _ = passkeys.here(mut cmds); let _ = appleid.here(mut cmds) }
+.Keys(e) => match e {
+    .Here(yes) => s.keys = yes
+    // Send these to your server as they are. It answers with a session for this person.
+    .Made(json) => s.send = json.clone()
+    .SignedIn(json) => s.send = json.clone()
+    .Failed(e) => if e.code != "cancelled" { s.problem = e.words.clone() }
+}
+.Apple(e) => match e {
+    .Here(yes) => s.apple = yes
+    .SignedIn(person) => s.send = person.token.clone()
+    .Failed(e) => if e.code != "cancelled" { s.problem = e.words.clone() }
+    _ => ()
+}
+// Your server's answer to "sign me in": `PublicKeyCredentialRequestOptionsJSON`.
+.Options(json) => { let _ = passkeys.sign_in(mut cmds, json) }
+.Press => { let _ = appleid.sign_in(mut cmds, appleid.Ask {}) }
+```
+
+**Passkeys** speak the JSON of the Web Authentication standard both ways, which is what server libraries for passkeys take
+and give. `create` makes one and `sign_in` uses one. They work on iPhone, Mac, in browsers and on Android 14 or later;
+`here` is false on older Android. A passkey belongs to a web site of yours (`rp.id` in the options), and the site has to
+say that your app is its own:
+
+- **iPhone and Mac.** In `app.json`: `"entitlements": { "com.apple.developer.associated-domains": ["webcredentials:example.com"] }`,
+  which needs the paid Apple Developer Program. On the site, `/.well-known/apple-app-site-association` holds
+  `{"webcredentials": {"apps": ["TEAMID.com.example.app"]}}`.
+- **Android.** On the site, `/.well-known/assetlinks.json` names your app's bundle and the SHA-256 of the key you sign
+  with, with the relation `delegate_permission/common.get_login_creds`. Your server has to accept the origin
+  `android:apk-key-hash:…` of that key, not only `https://example.com`.
+- **Web.** Nothing: the page is the site. `rp.id` has to be its domain.
+
+**Sign in with Apple** is on iPhone, iPad and Mac. It needs the paid Apple Developer Program; to sign an app that has the
+module on a free team, put `"entitlements": { "com.apple.developer.applesignin": false }` in `app.json`. `token` is a
+JSON Web Token that your server checks against Apple's keys. Apple gives the name and the email only the first time, so
+keep them then. `appleid.check(cmds, user)` says whether someone still lets you.
+
+**Google**, and Apple on Android and the web, sign in on their own web pages: `web.sign_in` opens the page, and your
+server receives the answer. For Google's sheet inside an Android app instead, write a module (below) that lists Google's
+`androidx.credentials` and `googleid` libraries under `android.libraries` in its `module.json`, each as
+`group:name:version:aar:sha256` with all that they depend on.
+
+In a test, answer with `testing.passkey_made()`, `testing.passkey_used()` and `testing.apple_person()`.
 
 ## Writing your own
 

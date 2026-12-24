@@ -94,6 +94,8 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `background` | Yes | Transfers while the page is open. No schedule |
 | `geofence` | Yes | Follows while the page is open. No fences |
 | `biometrics` | Touch ID | No |
+| `passkeys` | Yes, with a site of yours | Yes |
+| `appleid` | Yes, on a paid Apple team | No. Use `web.sign_in` with your server |
 | `people` | Yes | Contacts in Chrome on Android. No calendar |
 | `motion` | No | Tilt on phones. No steps |
 | `haptics` | No | A buzz on Android |
