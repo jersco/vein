@@ -6,16 +6,24 @@ pub enum MediaAct {
     Flip, Keep, Mail, Text, Print, Pdf
     Sense(motion.Sensor)
     Voices, Slowly
+    Place, Handset, Cell, Address
+    Tune, Hold(bool)
+    Scan, Live
 }
-pub enum MediaHeard { Screen(screen.Event), Library(library.Event), Compose(compose.Event), Printing(printing.Event) }
+pub enum MediaHeard { Screen(screen.Event), Library(library.Event), Compose(compose.Event), Printing(printing.Event), Player(player.Event), Scanner(scanner.Event), Live(livephoto.Event) }
 
 pub struct MediaRows {
     wide: bool = false, dim: bool = false, bare: bool = false, guarded: bool = false, watching: bool = false
     screen: screen.Can = screen.Can { turn: false, brightness: false, protect: false, screenshots: false, recording: false, status_bar: false, bottom_bar: false }
     post: compose.Can = compose.Can { mail: false, message: false }
-    light: str = "", seen: str = "", kept: str = "", sent: str = "", paper: str = ""
+    light: str = "", seen: str = "", kept: str = "", sent: str = "", paper: str = "", printed: str = ""
     /// How many voices there are to read with, or "" before asking.
     voices: str = ""
+    /// The call that plays the tune, or 0.
+    tune: u64 = 0, held: bool = false, at: str = ""
+    scans: bool = false, scanned: str = ""
+    lives: bool = false, live: str = "", still: str = "", motion: str = ""
+    place: str = "", handset: str = "", cell: str = "", address: str = ""
     senses: motion.Here = motion.Here { accelerometer: false, gyroscope: false, magnetometer: false, barometer: false, light: false, steps: false, history: false }
     /// The call that reads a sensor now, or 0.
     sensing: u64 = 0, sensor: motion.Sensor = .Accelerometer, value: str = ""
@@ -26,6 +34,9 @@ pub fn media_heard(mut r: native.Reply) -> Option<MediaHeard> {
     if library.heard(mut r) is .Some(e) { return .Some(.Library(e)) }
     if compose.heard(mut r) is .Some(e) { return .Some(.Compose(e)) }
     if printing.heard(mut r) is .Some(e) { return .Some(.Printing(e)) }
+    if player.heard(mut r) is .Some(e) { return .Some(.Player(e)) }
+    if scanner.heard(mut r) is .Some(e) { return .Some(.Scanner(e)) }
+    if livephoto.heard(mut r) is .Some(e) { return .Some(.Live(e)) }
     .None
 }
 
@@ -34,6 +45,8 @@ pub fn media_start(mut c: ui.Cmds<Msg>) {
     let _ = screen.here(mut c)
     let _ = compose.here(mut c)
     let _ = motion.here(mut c)
+    let _ = scanner.here(mut c)
+    let _ = livephoto.here(mut c)
 }
 
 /// `photo` is the picture picked in the Data rows.
@@ -52,6 +65,19 @@ pub fn MediaRows.act(mut m: MediaRows, a: MediaAct, photo: str, mut c: ui.Cmds<M
         .Print => { let _ = printing.page(mut c, PAGE) }
         .Pdf => { let _ = printing.pdf(mut c, PAGE, "tmp:gallery.pdf") }
         .Voices => { let _ = sound.voices(mut c) }
+        .Tune => {
+            if m.tune != 0 { native.stop(mut c, m.tune); m.tune = 0; m.at = "" } else {
+                m.held = false
+                m.tune = player.play(mut c, player.Track { source: "asset:tune.wav", title: "A tune from the Gallery", artist: "Vein", artwork: "asset:hills.jpg" })
+            }
+        }
+        .Hold(on) => if m.tune != 0 { if on { player.pause(mut c, m.tune) } else { player.go_on(mut c, m.tune) } }
+        .Scan => { let _ = scanner.scan(mut c, 0) }
+        .Live => { let _ = livephoto.pick(mut c) }
+        .Place => { let _ = phone.locale(mut c) }
+        .Handset => { let _ = phone.device(mut c) }
+        .Cell => { let _ = phone.cellular(mut c) }
+        .Address => { let _ = phone.address(mut c) }
         .Slowly => { let _ = sound.speak(mut c, "Hello from Blood, said slowly.", sound.Voice { language: "en-US", rate: 0.6 }) }
         // A second tap on the one that reads stops it.
         .Sense(sensor) => {
@@ -78,7 +104,27 @@ pub fn MediaRows.hear(mut m: MediaRows, h: MediaHeard) {
             .Done(o) => m.sent = match o { .Sent => "Sent", .Saved => "Saved", .Cancelled => "Not sent", .Unknown => "Opened" }
             .Failed(e) => m.sent = e.words.clone()
         }
-        .Printing(e) => m.paper = match e { .Printed(yes) => if yes { "Printed" } else { "Not printed" }, .Made { pages, .. } => "A PDF of $pages page${if pages == 1 { "" } else { "s" }}", .Failed(e) => e.words.clone() }
+        .Player(e) => match e {
+            .At { seconds, length, playing } => { m.at = "${clock(seconds)} of ${clock(length)}"; m.held = !playing }
+            .Finished => { m.tune = 0; m.at = "Played" }
+            .Failed(e) => { m.tune = 0; m.at = e.words.clone() }
+            _ => ()
+        }
+        .Scanner(e) => match e {
+            .Here(x) => m.scans = x
+            .Pages(all) => m.scanned = "${all.len()} page${if all.len() == 1 { "" } else { "s" }}"
+            .Failed(e) => m.scanned = e.words.clone()
+        }
+        .Live(e) => match e {
+            .Here(x) => m.lives = x
+            .Picked { still, video } => { m.still = still.clone(); m.motion = video.clone(); m.live = "Press it" }
+            .Failed(e) => m.live = e.words.clone()
+        }
+        .Printing(e) => match e {
+            .Printed(yes) => m.printed = if yes { "Printed" } else { "Not printed" }
+            .Made { pages, .. } => m.paper = "A PDF of $pages page${if pages == 1 { "" } else { "s" }}"
+            .Failed(e) => m.paper = e.words.clone()
+        }
     }
 }
 
@@ -93,6 +139,21 @@ pub fn MediaRows.felt(mut m: MediaRows, e: motion.Event) {
 }
 
 pub fn MediaRows.listed(mut m: MediaRows, all: Vec<sound.Speaker>) { m.voices = "${all.len()} voice${if all.len() == 1 { "" } else { "s" }}" }
+
+pub fn MediaRows.told(mut m: MediaRows, e: phone.Event) {
+    match e {
+        .Locale(l) => m.place = "${std.text.join(l.languages.clone(), ", ")}; ${l.currency} ${if l.hours24 { "24" } else { "12" }}h"
+        .Device(d) => m.handset = "${if d.tablet { "Tablet" } else { "Phone" }}, ${(d.memory + 500_000_000) / 1_000_000_000} GB, ${d.cores} cores"
+        .Cellular(x) => m.cell = if x.generation == "" { "None told" } else { "${x.generation} ${x.carrier}" }
+        .Address(at) => m.address = if at == "" { "None" } else { at.clone() }
+        _ => ()
+    }
+}
+
+priv fn clock(seconds: f64) -> str {
+    let n = (seconds + 0.5).to_i64()
+    "${n / 60}:${if n % 60 < 10 { "0" } else { "" }}${n % 60}"
+}
 
 /// One decimal.
 priv fn one(x: f64) -> str {
@@ -128,14 +189,29 @@ pub fn App.media_rows(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         ask(mut v, e, "Read it slowly", "", .Media(.Slowly))
         ask(mut v, e, "Voices", m.voices, .Media(.Voices))
     }
+    sui.section(mut v, e, "long", "Long listening", "It plays on when you leave the app, with buttons on the lock screen.") { mut v =>
+        ask(mut v, e, if m.tune == 0 { "Play a tune" } else { "Stop the tune" }, m.at, .Media(.Tune))
+        if m.tune != 0 { ask(mut v, e, if m.held { "Go on" } else { "Pause" }, "", .Media(.Hold(!m.held))) }
+    }
+    sui.section(mut v, e, "handset", "This phone", "") { mut v =>
+        ask(mut v, e, "Language and place", m.place, .Media(.Place))
+        ask(mut v, e, "What it is", m.handset, .Media(.Handset))
+        ask(mut v, e, "Mobile network", m.cell, .Media(.Cell))
+        ask(mut v, e, "Local address", m.address, .Media(.Address))
+    }
     sui.section(mut v, e, "out", "Out and about", "") { mut v =>
         if s.device.photo.starts_with("tmp:") {
             ask(mut v, e, "Turn the photo", "", .Media(.Flip))
             ask(mut v, e, "Save it to Photos", m.kept, .Media(.Keep))
         }
+        if m.scans { ask(mut v, e, "Scan a document", m.scanned, .Media(.Scan)) }
+        if m.lives {
+            ask(mut v, e, "Pick a Live Photo", m.live, .Media(.Live))
+            if m.still != "" { livephoto.photo(mut v, "live", m.still, m.motion, .Fill, .Fixed(220.0), e.theme.shape.card) }
+        }
         if m.post.mail { ask(mut v, e, "Write an email", m.sent, .Media(.Mail)) }
         if m.post.message { ask(mut v, e, "Write a message", "", .Media(.Text)) }
-        ask(mut v, e, "Print a page", "", .Media(.Print))
+        ask(mut v, e, "Print a page", m.printed, .Media(.Print))
         ask(mut v, e, "Make a PDF", m.paper, .Media(.Pdf))
     }
 }

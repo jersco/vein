@@ -155,7 +155,8 @@ class PrintingModule : Module() {
             override fun onWrite(pages: Array<out PageRange>, to: ParcelFileDescriptor, cancel: CancellationSignal, to2: WriteResultCallback) = adapter.onWrite(pages, to, cancel, to2)
             override fun onFinish() {
                 adapter.onFinish()
-                call.reply("printed") { flag(job?.let { !it.isCancelled && !it.isFailed } ?: false) }
+                // A dialog that was closed leaves a job that does not yet say it was cancelled: ask what did happen.
+                call.reply("printed") { flag(job?.let { it.isQueued || it.isStarted || it.isBlocked || it.isCompleted } ?: false) }
                 done()
             }
         }

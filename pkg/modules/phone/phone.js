@@ -14,6 +14,27 @@ export default (m) => {
         const system = navigator.userAgentData?.platform || (/iPhone|iPad/.test(agent) ? 'iOS' : /Android/.test(agent) ? 'Android' : /Mac/.test(agent) ? 'macOS' : /Win/.test(agent) ? 'Windows' : 'Linux')
         call.reply('about', (w) => w.text(more?.model || system).text(`${name} ${parseInt(browser?.[2]) || ''} on ${system}`).text(m.config.version).text(String(m.config.build)).text(locale.language).text(new Intl.Locale(navigator.language).region ?? locale.region ?? '').text(Intl.DateTimeFormat().resolvedOptions().timeZone))
     })
+    m.on('locale', (call) => {
+        const tag = new Intl.Locale(navigator.language), here = tag.maximize()
+        const parts = new Intl.NumberFormat().formatToParts(1234567.5), part = (type) => parts.find((p) => p.type === type)?.value ?? ''
+        const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions()
+        const direction = (tag.getTextInfo?.() ?? tag.textInfo)?.direction ?? (['ar', 'fa', 'he', 'ur'].includes(tag.language) ? 'rtl' : 'ltr')
+        const calendar = Intl.DateTimeFormat().resolvedOptions().calendar
+        call.reply('locale', (w) => w.list([...navigator.languages], (w, l) => w.text(l)).text(tag.region ?? here.region ?? '').text('')
+            .text(part('decimal')).text(part('group')).flag(clock.hourCycle === 'h23' || clock.hourCycle === 'h24').flag(direction === 'rtl')
+            .text(calendar.startsWith('islamic') ? 'islamic' : calendar))
+    })
+    m.on('device', async (call) => {
+        const more = await navigator.userAgentData?.getHighEntropyValues?.(['model']).catch(() => null)
+        const tablet = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) >= 600
+        call.reply('device', (w) => w.text('').text(more?.model ?? '').flag(tablet).flag(false).int((navigator.deviceMemory ?? 0) * 2 ** 30)
+            .int(navigator.hardwareConcurrency ?? 0).text(document.title).text(location.hostname).int(0))
+    })
+    m.on('cellular', (call) => {
+        const link = navigator.connection
+        call.reply('cellular', (w) => w.text(link?.type === 'cellular' ? (link.effectiveType ?? '').replace('slow-', '').toUpperCase() : '').text(''))
+    })
+    m.on('address', (call) => call.fail('unavailable', 'A browser does not tell a page its address.'))
     m.on('hideKeyboard', () => {
         const e = document.activeElement
         // Not the unseen input behind Blood's own fields: they let go by losing Blood's focus.

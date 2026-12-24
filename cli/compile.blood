@@ -19,7 +19,8 @@ pub fn Project.env(p: Project, warm: bool) -> Vec<(str, str)> {
 pub fn Project.web_env(p: Project, warm: bool, folder: str) -> Vec<(str, str)> needs { std.sys.Env } {
     let env = p.env(warm)
     env.push(("PATH", "${p.home}/.toolchain/web/$folder:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"))
-    env.push(("BLOOD_WASM_LD", ""))
+    // Named as well as first in PATH: on Linux, Blood would take the system's `wasm-ld-22` before it.
+    env.push(("BLOOD_WASM_LD", "${p.home}/.toolchain/web/$folder/wasm-ld"))
     env
 }
 
@@ -60,7 +61,11 @@ pub fn for_xcode() needs { Mac } fails { Stop } {
 // Downloads
 
 const ZIG: str = "0.17.1"
-const ZIG_SHA: str = "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
+/// Its name for this computer, and the checksum that ziglang.org gives.
+fn zig_here() -> (str, str) {
+    if std.os.target() is .MacOs { ("zig-aarch64-macos-$ZIG", "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d") }
+    else { ("zig-x86_64-linux-$ZIG", "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a") }
+}
 
 /// Finds the linker that web builds need, or downloads one and checks it.
 pub fn web_linker(home: str) needs { Mac } fails { Stop } {
@@ -71,13 +76,14 @@ pub fn web_linker(home: str) needs { Mac } fails { Stop } {
     let wasm_ld = run(["which", "wasm-ld"])
     let zig = run(["which", "zig"])
     let linker = if wasm_ld.ok { "\"${wasm_ld.out.trim()}\"" } else if zig.ok { "\"${zig.out.trim()}\" wasm-ld" } else if rust != "" { "\"$rust\" -flavor wasm" } else {
-        say("Downloading a linker for WebAssembly (Zig $ZIG, 54 MB)...")
+        let (name, sum) = zig_here()
+        say("Downloading a linker for WebAssembly (Zig $ZIG, about 55 MB)...")
         let file = "$home/.toolchain/zig.tar.xz"
         defer remove(file)
-        or_stop(run(["curl", "-fsSL", "--retry", "5", "--retry-delay", "2", "--proto", "=https", "-o", file.clone(), "https://ziglang.org/download/$ZIG/zig-aarch64-macos-$ZIG.tar.xz"]))?
-        if sha256(read(file)?) != ZIG_SHA { fail Stop { words: "The download of Zig is not the file it should be. Try again." } }
+        or_stop(run(["curl", "-fsSL", "--retry", "5", "--retry-delay", "2", "--proto", "=https", "-o", file.clone(), "https://ziglang.org/download/$ZIG/$name.tar.xz"]))?
+        if sha256(read(file)?) != sum { fail Stop { words: "The download of Zig is not the file it should be. Try again." } }
         or_stop(run(["tar", "xJf", file.clone(), "-C", "$home/.toolchain"]))?
-        "\"$home/.toolchain/zig-aarch64-macos-$ZIG/zig\" wasm-ld"
+        "\"$home/.toolchain/$name/zig\" wasm-ld"
     }
     script("$web/link", "exec $linker \"$$@\"\n")?
     // What the page provides is not known when Blood links.

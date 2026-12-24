@@ -6,7 +6,7 @@ final class VideoModule: Module {
 
 private final class VideoView: NativeView {
     private let player = AVPlayer(), screen = AVPlayerViewController()
-    private var source = "", loops = false, playing = false, clock: Any?, watch: NSKeyValueObservation?
+    private var source = "", loops = false, playing = false, background = false, clock: Any?, watch: NSKeyValueObservation?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -34,6 +34,13 @@ private final class VideoView: NativeView {
         loops = r.flag()
         player.isMuted = r.flag()
         screen.videoGravity = r.flag() ? .resizeAspectFill : .resizeAspect
+        let on = r.flag()
+        // Picture in picture and playing on both need the app to say it plays sound.
+        screen.allowsPictureInPicturePlayback = on
+        screen.canStartPictureInPictureAutomaticallyFromInline = on
+        player.audiovisualBackgroundPlaybackPolicy = on ? .continuesIfPossible : .pauses
+        if on && !background { try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback) }
+        background = on
         if next != source {
             source = next
             let url = next.hasPrefix("http") ? URL(string: next) : BloodFiles.url(next)

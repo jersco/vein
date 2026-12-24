@@ -38,7 +38,8 @@ one ends and the other begins, and the app can go on to move it.
 
 Apps look the same as on an iPhone, with Android's manners: its Back button and gesture, its font, and Material Symbols
 for icons. So far it was only run in an emulator with Android 15. A bundle for Google Play (`.aab`), Google Play's
-purchases, and the modules `health`, `home` and `maps` are missing.
+purchases, and the modules `home` and `maps` are missing. `health` needs Android 14, and the permissions named in
+`app.json`: [Health](device.md#health).
 
 ## Mac
 
@@ -97,7 +98,11 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `passkeys` | Yes, with a site of yours | Yes |
 | `appleid` | Yes, on a paid Apple team | No. Use `web.sign_in` with your server |
 | `people` | Yes | Contacts in Chrome on Android. No calendar |
-| `motion` | No | Tilt on phones. No steps |
+| `motion` | No | Tilt on phones, the other sensors in few browsers. No steps |
+| `scanner` | No | No |
+| `livephoto` | Yes | Shows and plays one. No picking |
+| `player` | Yes | Yes, with the browser's media buttons |
+| `phone` | Yes. No mobile network | No local address, currency or phone's name |
 | `haptics` | No | A buzz on Android |
 | `store` | In an app from the App Store. [Practice products](device.md#selling-and-practicing-it) in a simulator | Practice products while you develop |
 | `health` | No | No |

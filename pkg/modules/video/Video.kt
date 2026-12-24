@@ -21,6 +21,8 @@ class VideoView(module: Module) : NativeView(module), TextureView.SurfaceTexture
     private val buttons = MediaController(context)
     private var player: MediaPlayer? = null
     private var ready = false
+    /** Whether it goes on while the app is away. */
+    private var behind = false
     private var source = ""; private var loops = false; private var playing = false; private var mute = false; private var fills = false; private var shows = false
     private val clock = object : Runnable { override fun run() { if (ready && isPlaying) say("time") { num(currentPosition / 1000.0) }; postDelayed(this, 500) } }
 
@@ -35,7 +37,7 @@ class VideoView(module: Module) : NativeView(module), TextureView.SurfaceTexture
     }
     override fun update(r: Reads) {
         val next = r.text(); val play = r.flag()
-        shows = r.flag(); loops = r.flag(); mute = r.flag(); fills = r.flag()
+        shows = r.flag(); loops = r.flag(); mute = r.flag(); fills = r.flag(); behind = r.flag()
         if (!shows) buttons.hide()
         if (next != source) {
             source = next
@@ -63,6 +65,13 @@ class VideoView(module: Module) : NativeView(module), TextureView.SurfaceTexture
         screen.setTransform(Matrix().apply { setScale(p.videoWidth * s / w, p.videoHeight * s / h, w / 2, h / 2) })
     }
     override fun onSizeChanged(w: Int, h: Int, a: Int, b: Int) { super.onSizeChanged(w, h, a, b); fit() }
+    // Without this Android would go on playing the sound of a video nobody can see.
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE && !behind) { if (ready && player?.isPlaying == true) { player?.pause(); paused = true } }
+        else if (visibility == VISIBLE && paused) { paused = false; player?.start() }
+    }
+    private var paused = false
     override fun gone() { removeCallbacks(clock); buttons.hide(); player?.release(); player = null }
 
     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { player?.setSurface(Surface(t)); fit() }

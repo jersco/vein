@@ -1,3 +1,6 @@
+#if !targetEnvironment(macCatalyst)
+import CoreTelephony
+#endif
 import Network
 import StoreKit
 import UIKit
@@ -42,6 +45,60 @@ final class PhoneModule: Module {
                 $0.text(TimeZone.current.identifier)
             }
         }
+        on("locale") { call in
+            let here = Locale.current, languages = Locale.preferredLanguages
+            call.reply("locale") {
+                $0.list(languages) { $0.text($1) }
+                $0.text(here.region?.identifier ?? "")
+                $0.text(here.currency?.identifier ?? "")
+                $0.text(here.decimalSeparator ?? ".")
+                $0.text(here.groupingSeparator ?? ",")
+                $0.flag(!(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: here) ?? "").contains("a"))
+                $0.flag(Locale.Language(identifier: languages.first ?? "en").characterDirection == .rightToLeft)
+                let calendar = "\(Calendar.current.identifier)"
+                $0.text(calendar == "gregorian" ? "gregory" : calendar.hasPrefix("islamic") ? "islamic" : calendar)
+            }
+        }
+        on("device") { call in
+            let info = Bundle.main.infoDictionary ?? [:], process = ProcessInfo.processInfo
+            #if targetEnvironment(macCatalyst)
+            let machine = Self.model, tablet = false
+            #else
+            var system = utsname()
+            uname(&system)
+            let machine = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            let tablet = UIDevice.current.userInterfaceIdiom == .pad
+            #endif
+            // The app's own folder is made when it is installed.
+            let home = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            let installed = (try? home?.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+            call.reply("device") {
+                $0.text("Apple")
+                $0.text(process.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine)
+                $0.flag(tablet)
+                $0.flag(process.environment["SIMULATOR_MODEL_IDENTIFIER"] != nil)
+                $0.int(Int(process.physicalMemory))
+                $0.int(process.processorCount)
+                $0.text(info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "")
+                $0.text(Bundle.main.bundleIdentifier ?? "")
+                $0.int(Int(installed?.timeIntervalSince1970 ?? 0))
+            }
+        }
+        on("cellular") { call in
+            #if targetEnvironment(macCatalyst)
+            let generation = ""
+            #else
+            let generation: String = switch CTTelephonyNetworkInfo().serviceCurrentRadioAccessTechnology?.values.first {
+            case nil: ""
+            case CTRadioAccessTechnologyNR, CTRadioAccessTechnologyNRNSA: "5G"
+            case CTRadioAccessTechnologyLTE: "4G"
+            case CTRadioAccessTechnologyGPRS, CTRadioAccessTechnologyEdge, CTRadioAccessTechnologyCDMA1x: "2G"
+            default: "3G"
+            }
+            #endif
+            call.reply("cellular") { $0.text(generation); $0.text("") }
+        }
+        on("address") { call in call.reply("address") { $0.text(Self.address) } }
         on("now") { call in call.reply("now") { $0.int(Int(Date().timeIntervalSince1970.rounded(.down))) } }
         on("clock") { call in
             let send = {
@@ -108,6 +165,20 @@ final class PhoneModule: Module {
         on("review") { [unowned self] _ in
             if let scene = screen?.view.window?.windowScene { AppStore.requestReview(in: scene) }
         }
+    }
+    /// The IPv4 address on Wi-Fi or a cable, else on the mobile network.
+    private static var address: String {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return "" }
+        defer { freeifaddrs(first) }
+        var found: [String: String] = [:]
+        for entry in sequence(first: first, next: { $0?.pointee.ifa_next }) {
+            guard let entry, let at = entry.pointee.ifa_addr, at.pointee.sa_family == UInt8(AF_INET) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(at, socklen_t(at.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            found[String(cString: entry.pointee.ifa_name)] = String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        }
+        return ["en0", "en1", "pdp_ip0"].compactMap { found[$0] }.first ?? ""
     }
     #if targetEnvironment(macCatalyst)
     private static var model: String {

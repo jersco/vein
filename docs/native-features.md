@@ -1,0 +1,144 @@
+# Vein next to Expo
+
+What an app can do with the phone, package by package of Expo's SDK (version 58, December 2026), and how to do the same
+in Vein. [device.md](device.md) shows how to call each module, and [platforms.md](platforms.md#what-works-where) has the
+details of the Mac and the web.
+
+✓ all of it, ◐ part of it, – not there. Blank: it means nothing on that platform.
+
+## The screen
+
+| Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
+|---|---|---|---|---|---|---|
+| `keep-awake` | `phone.stay_awake` | ✓ | ✓ | ✓ | ✓ | |
+| `screen-orientation` | `screen.lock` | ✓ | ✓ | ◐ | | A browser holds it only in full screen. iPads and large Android screens may not listen |
+| `brightness` | `screen.set_brightness` | ✓ | ✓ | – | – | Browsers cannot |
+| `screen-capture` | `screen.protect`, `screen.watch_capture` | ✓ | ✓ | – | ◐ | |
+| `status-bar` | `screen.status_bar` | ✓ | ✓ | – | | |
+| `navigation-bar` | `screen.bottom_bar` | | ✓ | – | | |
+| `system-ui` | The theme's ground colors the window and bars | ✓ | ✓ | ✓ | ✓ | |
+| `safe-area-context` | `safe` in layout | ✓ | ✓ | ✓ | ✓ | |
+| `splash-screen` | A launch picture | ◐ | ◐ | ◐ | | Later: holding it. An app's first frame is quick |
+| `hinge` | | – | – | – | | Later: few phones fold |
+
+## Pictures and video
+
+| Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
+|---|---|---|---|---|---|---|
+| `image` | `sui.image`, `sui.picture` | ✓ | ✓ | ✓ | ✓ | |
+| `imagemanipulator` | `photos.edit` | ✓ | ✓ | ✓ | ✓ | |
+| `imagepicker` | `photos.pick`, `pick_videos`, `take` | ◐ | ◐ | ◐ | ◐ | Later: a crop screen, filming |
+| `camera` | `camera` | ◐ | ◐ | ◐ | ◐ | Later: recording video |
+| `media-library` | `library.save`, with albums | ◐ | ◐ | ◐ | ◐ | Later: reading the whole library |
+| `video-thumbnails` | `photos.frame` | ✓ | ✓ | ✓ | ✓ | |
+| `live-photo` | `livephoto` | ✓ | | ◐ | ✓ | A browser shows one but cannot pick it |
+| A document scanner (part of `camera`) | `scanner` | ✓ | ✓ | – | – | Android needs Google Play services |
+| `video` | `video.player` | ✓ | ◐ | ✓ | ✓ | Later: picture in picture on Android, which would shrink the whole app |
+
+## Sound
+
+| Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
+|---|---|---|---|---|---|---|
+| `audio` | `sound` for short sounds and recording, `player` for long listening with lock screen controls | ✓ | ✓ | ✓ | ✓ | Later: recording while the app is away |
+| `speech` | `sound.speak`, `sound.voices` | ✓ | ✓ | ✓ | ✓ | |
+
+Turning what someone says into words is `speech` in Vein, which Expo's SDK does not have.
+
+## Sensors
+
+| Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
+|---|---|---|---|---|---|---|
+| `accelerometer`, `gyroscope`, `magnetometer` | `motion.sense` | ✓ | ✓ | ◐ | – | Few browsers hand these out |
+| `barometer` | `motion.sense` | ✓ | ✓ | – | – | |
+| `light-sensor` | `motion.sense` | | ✓ | ◐ | | iPhones tell apps nothing about the room's light |
+| `devicemotion` | `motion.watch` and `motion.sense` | ◐ | ◐ | ◐ | | Later: the phone's attitude as angles of its own |
+| `pedometer` | `motion.watch_steps`, `motion.steps_between` | ✓ | ◐ | – | | Android keeps no history of steps |
+
+## Going out to other apps
+
+| Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
+|---|---|---|---|---|---|---|
+| `mail-composer` | `compose.mail` | ✓ | ✓ | ◐ | ✓ | A browser opens the mail app, without files |
+| `sms` | `compose.message` | ✓ | ✓ | ◐ | ✓ | The same |
+| `print` | `printing` | ✓ | ✓ | ◐ | ✓ | A browser makes a PDF only of pictures |
+| `sharing` | `share` | ◐ | ◐ | ◐ | ◐ | Later: receiving what other apps share |
+| `linking` | `phone.open`, `phone.Event.Opened` | ◐ | ◐ | ◐ | ◐ | Later: asking whether anything opens a link |
+| `intent-launcher` | Links, and `phone.open_settings` | | ◐ | | | Later: any Android action |
+| `webbrowser` | `web.open`, `web.sign_in` | ✓ | ✓ | ✓ | ✓ | |
+| `webview` | `web.page` | ✓ | ✓ | ✓ | ✓ | |
+| `storereview` | `phone.ask_review` | ✓ | ◐ | | ✓ | Android opens the app's page in the store |
+
+## The device
+
+| Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
+|---|---|---|---|---|---|---|
+| `device` | `phone.device`, `phone.about` | ✓ | ✓ | ◐ | ✓ | A browser does not name the phone |
+| `application`, `constants` | `phone.device`, `phone.about` | ✓ | ✓ | ◐ | ✓ | |
+| `battery` | `phone.watch_battery` | ✓ | ✓ | ◐ | ✓ | |
+| `network`, `netinfo` | `phone.watch_network`, `phone.address` | ◐ | ◐ | ◐ | ◐ | Later: airplane mode |
+| `cellular` | `phone.cellular` | ◐ | ✓ | ◐ | | iPhones no longer name the carrier. Android names the generation from version 13 |
+| `localization` | `phone.locale`, `phone.watch_clock` | ✓ | ✓ | ◐ | ✓ | A browser does not say the currency |
+| `crypto` | Blood's `std.crypto`, with `secure.seed` for randomness | ✓ | ✓ | ✓ | ✓ | |
+| `haptics` | `haptics` | ✓ | ✓ | ◐ | | |
+| `clipboard` | `clipboard` | ◐ | ◐ | ◐ | ◐ | Later: pictures |
+| `local-authentication` | `biometrics` | ✓ | ✓ | – | ✓ | |
+
+## Data and files
+
+| Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
+|---|---|---|---|---|---|---|
+| `filesystem` | `files`, `http` with `save_to` | ✓ | ✓ | ✓ | ✓ | Later: watching a folder |
+| `document-picker` | `files.pick` | ✓ | ✓ | ✓ | ✓ | |
+| `sqlite` | `sqlite` | ✓ | ✓ | ✓ | ✓ | |
+| `securestore` | `secure` | ✓ | ✓ | ✓ | ✓ | |
+| `async-storage` | Saved app state, `sqlite`, `files` | ✓ | ✓ | ✓ | ✓ | |
+| `blob`, `asset`, `font` | In the framework | ✓ | ✓ | ✓ | ✓ | |
+| `calendar` | `people.add`, `people.agenda` | ◐ | ◐ | – | ◐ | Later: reminders |
+| `contacts` | `people.pick` | ◐ | ◐ | ◐ | ◐ | Later: reading them all |
+
+## Messages, background and accounts
+
+| Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
+|---|---|---|---|---|---|---|
+| `notifications` | `notify`, `push` | ✓ | ✓ | ◐ | ✓ | A browser shows local ones only while the app is open |
+| `background-task`, `background-fetch`, `task-manager` | `background` | ✓ | ✓ | ◐ | ✓ | A browser has no schedule |
+| `location` | `location`, `geofence` | ◐ | ◐ | ◐ | ◐ | Later: from a place to its address and back |
+| `apple-authentication` | `appleid` | ✓ | | – | ✓ | On the web, sign in with `web.sign_in` |
+| `auth-session` | `web.sign_in`, `secure.challenge` | ✓ | ✓ | ✓ | ✓ | |
+| `app-integrity` | | – | – | | – | Later: proof that the app is the real one |
+| `tracking-transparency` | | – | – | | | Later: asking before tracking |
+| `age-range` | | – | – | | | Later: new, and few apps must |
+| `updates`, `manifests` | | – | – | ✓ | – | Later: new code without the store. The web is new on every visit |
+| `widgets` | `home`, and [widgets.md](widgets.md) | ✓ | – | | – | Later: Android widgets |
+| `app-intents` | | – | | | – | Later: Siri, Shortcuts and Spotlight |
+| `maps`, `map-view` | `maps` | ✓ | – | ✓ | ✓ | Later: Android, where maps need a key from Google |
+| `stripe` | `store` sells digital goods | – | – | – | – | No: card payments are a company's own SDK and service |
+
+## Beyond Expo's SDK
+
+Apps often want these, which Expo leaves to others.
+
+| What | In Vein |
+|---|---|
+| Passkeys | `passkeys`, on iPhone, Mac, Android and the web |
+| Health data | `health`: Apple Health. Later: Android |
+| In-app purchases | `store`: the App Store. Android has practice purchases; Google Play is later |
+| NFC, Bluetooth, Home Screen quick actions | Later |
+
+A module of your own is a package with a little Swift, Kotlin and JavaScript: [device.md](device.md#writing-your-own).
+
+## Components
+
+Expo wraps the system's own views for these. Vein draws its own, so they need no native code.
+
+| Expo package | In Vein |
+|---|---|
+| `slider`, `segmented-control`, `picker`, `date-time-picker`, `view-pager` | `sui.slider`, the segmented and menu pickers, `date_picker`, `time_picker`, `pager` |
+| `checkbox` | `sui.toggle`. No checkbox yet |
+| `flash-list` | Lazy lists |
+| `linear-gradient`, `mesh-gradient`, `masked-view`, `blur-view`, `glass-effect`, `skia`, `gl-view`, `svg`, `symbols` | Drawn by the framework: gradients, clipping, glass, shapes, paths and icons |
+| `reanimated`, `gesture-handler`, `keyboard-controller` | Built in. No pinch or rotate gestures yet |
+| `router`, `screens`, `ui` | Navigation in `sui`. No addresses for screens |
+
+Expo's build tools and services (`expo`, `dev-client`, `dev-menu`, `build-properties`, `brownfield`, `fingerprint`,
+`server`, `observe`) have their counterpart in the `vein` command.

@@ -52,6 +52,8 @@ abstract class Module {
     fun has(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     /** Opens another app's screen. Null in `then` means the person left it. */
     fun visit(intent: Intent, then: (Intent?) -> Unit) = native.visit(intent, then)
+    /** The same for a screen that another library hands over ready to start, as Google's do. */
+    fun visit(screen: android.content.IntentSender, then: (Intent?) -> Unit) = native.visit(screen, then)
     /**
      * Tells the app about something that came while it may not be on screen. `fill` gets the job's number, which the
      * event carries so that the app can say `native.done`. `done` runs then, or after `within` milliseconds with false.
@@ -218,6 +220,12 @@ class Native internal constructor(internal val context: Context) {
         visits[n] = then
         @Suppress("DEPRECATION")
         try { view.activity.startActivityForResult(intent, n) } catch (e: android.content.ActivityNotFoundException) { visits -= n; throw Failure("unavailable", "No app on this device can do that.") }
+    }
+    internal fun visit(screen: android.content.IntentSender, then: (Intent?) -> Unit) {
+        val n = number++
+        visits[n] = then
+        @Suppress("DEPRECATION")
+        try { view.activity.startIntentSenderForResult(screen, n, null, 0, 0, 0) } catch (e: android.content.IntentSender.SendIntentException) { visits -= n; throw Failure("unavailable", "That screen could not be opened.") }
     }
     internal fun returned(code: Int, result: Int, data: Intent?) { visits.remove(code)?.invoke(if (result == Activity.RESULT_OK) data ?: Intent() else null) }
 

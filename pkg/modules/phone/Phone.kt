@@ -35,6 +35,51 @@ class PhoneModule : Module() {
                 text(TimeZone.getDefault().id)
             }
         }
+        on("locale") { call ->
+            val here = Locale.getDefault(); val list = android.os.LocaleList.getDefault()
+            val signs = java.text.DecimalFormatSymbols.getInstance(here)
+            call.reply("locale") {
+                list((0 until list.size()).map { list[it].toLanguageTag() }) { text(it) }
+                text(here.country)
+                // A locale without a country has no currency, which Java says by throwing.
+                text(runCatching { java.util.Currency.getInstance(here).currencyCode }.getOrDefault(""))
+                text(signs.decimalSeparator.toString())
+                text(signs.groupingSeparator.toString())
+                flag(android.text.format.DateFormat.is24HourFormat(context))
+                flag(android.text.TextUtils.getLayoutDirectionFromLocale(here) == android.view.View.LAYOUT_DIRECTION_RTL)
+                val calendar = android.icu.util.Calendar.getInstance().type
+                text(if (calendar == "gregorian") "gregory" else if (calendar.startsWith("islamic")) "islamic" else calendar)
+            }
+        }
+        on("device") { call ->
+            val app = context.packageManager.getPackageInfo(context.packageName, 0)
+            val memory = android.app.ActivityManager.MemoryInfo().also { context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it) }
+            call.reply("device") {
+                text(Build.MANUFACTURER.replaceFirstChar { it.uppercase() })
+                text(Build.MODEL)
+                flag(context.resources.configuration.smallestScreenWidthDp >= 600)
+                flag(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
+                long(memory.totalMem)
+                int(Runtime.getRuntime().availableProcessors())
+                text(context.applicationInfo.loadLabel(context.packageManager).toString())
+                text(context.packageName)
+                long(app.firstInstallTime / 1000)
+            }
+        }
+        on("cellular") { call ->
+            val phone = context.getSystemService(android.telephony.TelephonyManager::class.java)
+            // Before Android 13 the kind of network is only told to apps that may read the whole phone's state.
+            val type = try { phone?.dataNetworkType ?: 0 } catch (_: SecurityException) { 0 }
+            val generation = when (type) {
+                0 -> ""; 20 -> "5G"; 13, 19 -> "4G"; 1, 2, 4, 7, 11, 16 -> "2G"; else -> "3G"
+            }
+            call.reply("cellular") { text(generation); text(phone?.networkOperatorName ?: "") }
+        }
+        on("address") { call ->
+            val net = context.getSystemService(ConnectivityManager::class.java)
+            val all = net.getLinkProperties(net.activeNetwork)?.linkAddresses ?: emptyList()
+            call.reply("address") { text(all.map { it.address }.firstOrNull { it is java.net.Inet4Address }?.hostAddress ?: "") }
+        }
         on("now") { call -> call.reply("now") { long(System.currentTimeMillis() / 1000) } }
         on("clock") { call ->
             fun send() {

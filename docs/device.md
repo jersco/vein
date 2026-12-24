@@ -25,10 +25,13 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `appleid`, `passkeys` | Sign in with Apple, and passkeys |
 | `people` | Contacts and calendar |
 | `sound` | Play, record, read aloud in a chosen voice, speed and pitch |
+| `livephoto` | Pick a Live Photo and show it move |
+| `scanner` | Paper scanned into flat, straight pictures |
+| `player` | Music and podcasts that play on when the app is left, with lock screen controls |
 | `speech` | Turns what someone says into words while they say it, with how loud it is |
 | `motion` | Tilt, the accelerometer, gyroscope, compass field, barometer and light sensor, steps |
 | `haptics`, `clipboard`, `share` | Taps you can feel, copy and paste, the share sheet |
-| `phone` | Model, battery, network, links that open the app, reviews. The time, its zone, and how people there write dates. Putting the keyboard away (`phone.hide_keyboard`): a tap on a button leaves it up. A finger dragged down into it (`phone.drag_hides_keyboard`) |
+| `phone` | Model and device, language and place, battery, network and mobile network, links that open the app, reviews. The time, its zone, and how people there write dates. Putting the keyboard away (`phone.hide_keyboard`): a tap on a button leaves it up. A finger dragged down into it (`phone.drag_hides_keyboard`) |
 
 ## Calling one
 
@@ -179,6 +182,156 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 ```
 
+## Language, place and the phone itself
+
+`phone.locale` answers with the languages the person asked for, their country and currency, how they write numbers and
+whether they read right to left. `phone.device` says which phone this is, and the app's own name and identifier.
+`phone.cellular` says whether the mobile network is 4G or 5G: an iPhone gives no carrier name, and Android tells the
+kind of network from version 13. `phone.address` is the address on the local network. Each answers once.
+
+```blood
+pub enum Msg { Start, Phone(phone.Event) }
+pub struct App { currency: str = "", tablet: bool = false }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = phone.locale(mut cmds); let _ = phone.device(mut cmds) }
+        .Phone(e) => match e {
+            .Locale(l) => s.currency = l.currency.clone()
+            .Device(d) => s.tablet = d.tablet
+            _ => ()
+        }
+    }
+}
+```
+
+## Hashes, random ids and encryption
+
+No module is needed to hash or to encrypt: Blood's `std.crypto` has SHA-1 to SHA-3, HMAC, AES-GCM, ChaCha20-Poly1305,
+Argon2, Ed25519 and X25519, and it runs the same on every platform. What only the phone can give is true randomness:
+ask `secure.seed` once, keep the `Dice` it answers with, and take keys, nonces and ids from it. Keep a key in `secure`.
+
+```blood
+/// Twelve bytes of fresh nonce, then what was sealed. `key` is 32 bytes, kept in `secure`.
+pub fn lock(mut dice: secure.Dice, key: [u8], text: str) -> str {
+    let nonce = dice.roll()
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(nonce[0..12])
+    try { std.crypto.aes_gcm_seal(key, nonce[0..12], [], std.bytes.of_str(text).view_of(), mut out)? } catch { _ => return "" }
+    std.enc.base64_str(out.view_of(), .UrlNoPad)
+}
+
+/// `.None` when the key is wrong or the text was changed on the way.
+pub fn unlock(key: [u8], sealed: str) -> Option<str> {
+    let text = std.bytes.of_str(sealed)
+    let all = try { std.enc.base64_decode_vec(text.view_of(), .UrlNoPad)? } catch { _ => return .None }
+    let out = std.bytes.Bytes.new()
+    let bytes = all.view_of()
+    if bytes.len() < 12 { return .None }
+    try { std.crypto.aes_gcm_open(key, bytes[0..12], [], bytes[12..bytes.len()], mut out)? } catch { _ => return .None }
+    .Some(std.text.from_utf8_slice(out.view_of()) ?? "")
+}
+
+pub fn fingerprint(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text).view_of())) }
+```
+
+## Scanning paper
+
+`scanner.scan` opens the phone's own document scanner: it finds the edges of the page, takes the picture, straightens it
+and cleans it up, page after page. `Pages` brings a picture for each.
+`printing.pdf_of_pictures` makes one PDF of them. Ask `scanner.here` before showing a button: a browser and a Mac
+cannot scan, and Android needs Google Play services. On Android it is Google's ML Kit scanner, under
+[its terms](https://developers.google.com/ml-kit/terms): it sends Google figures on how it is used, so say so in your
+privacy notice.
+
+```blood
+pub enum Msg { Start, Scan, Scanner(scanner.Event), Printing(printing.Event) }
+pub struct App { scans: bool = false, pages: Vec<str> = [], pdf: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = scanner.here(mut cmds) }
+        .Scan => { let _ = scanner.scan(mut cmds, 0) }
+        .Scanner(e) => match e {
+            .Here(yes) => s.scans = yes
+            .Pages(all) => {
+                s.pages = all.clone()
+                let _ = printing.pdf_of_pictures(mut cmds, s.pages.clone(), "scan.pdf")
+            }
+            .Failed(_) => ()
+        }
+        .Printing(e) => match e { .Made { path, .. } => s.pdf = path.clone(), _ => () }
+    }
+}
+```
+
+## Live Photos
+
+`livephoto.pick` lets the person choose one Live Photo and answers with its two files, the picture and the moment of
+video. `livephoto.photo` shows them: it moves while a finger rests on it, and in a browser too. Ask `livephoto.here`
+before showing the button: Android and browsers cannot pick one.
+
+```blood
+pub enum Msg { Start, Pick, Live(livephoto.Event) }
+pub struct App { lives: bool = false, still: str = "", video: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = livephoto.here(mut cmds) }
+        .Pick => { let _ = livephoto.pick(mut cmds) }
+        .Live(e) => match e {
+            .Here(yes) => s.lives = yes
+            .Picked { still, video } => { s.still = still.clone(); s.video = video.clone() }
+            .Failed(_) => ()
+        }
+    }
+}
+
+// In `view`, once there is one:
+// livephoto.photo(mut v, "moment", s.still, s.video, .Fill, .Fixed(240.0), 12.0)
+```
+
+## Video that goes on
+
+`video.player` stops when the app is left. With `background: true` in its `video.Spec` it goes on, and on an iPhone or
+iPad the person can also keep watching in a small window over other apps. Say so to iOS in app.json:
+`"plist": {"UIBackgroundModes": ["audio"]}`. Apple turns down an app that says it and does not use it.
+
+## Long listening
+
+`sound.play` is for sounds that belong to a screen. For music, a podcast or a talk, use `player`: it plays on when the
+person leaves the app or locks the phone, shows the title and picture there, and answers to the lock screen's buttons
+and to headphones. It takes a file or an "https://" address. One track plays at a time.
+
+`At` says where it is and whether it is playing, however that changed. With `skips`, `Next` and `Previous` arrive while
+the app is away too: `play` the next track when you hear one, or `Finished`. `native.stop` ends it.
+
+Only add `player` to an app that plays this way. It declares background audio to the App Store, and on Android a
+service that plays in front of the person, and Apple turns down an app that declares it and does not use it.
+
+```blood
+pub enum Msg { Listen, Toggle, Player(player.Event) }
+pub struct App { track: u64 = 0, playing: bool = false, episode: u64 = 0, episodes: Vec<str> = [] }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Listen => s.begin(mut cmds)
+        .Toggle => if s.playing { player.pause(mut cmds, s.track) } else { player.go_on(mut cmds, s.track) }
+        .Player(e) => match e {
+            .At { playing, .. } => s.playing = playing
+            .Finished => { s.episode += 1; s.begin(mut cmds) }
+            .Next => { s.episode += 1; s.begin(mut cmds) }
+            _ => ()
+        }
+    }
+}
+
+fn App.begin(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.episode >= s.episodes.len() { return }
+    s.track = player.play(mut cmds, player.Track { source: s.episodes[s.episode].clone(), title: "Episode ${s.episode + 1}", skips: true })
+}
+```
+
 ## Time and place
 
 `phone.watch_clock(mut cmds)` sends `phone.Event.Time(clock)` now, at every minute, and when the zone changes. Keep the
@@ -223,7 +376,35 @@ only: a release build does not carry the list. Delete the app to own nothing aga
 work so far: Google Play is not wired up, and a release build says `unavailable`. In a test, answer `store.products` with
 `p.fake`.
 
-`health.here` says whether there is a Health at all, so that you can leave the page about it out in a browser.
+## Health
+
+`vein add health`: Apple Health on an iPhone, Health Connect on Android 14 or later. `health.here` says whether there is
+one to ask, so that you can leave the page about it out where there is none. `health.ask` asks, and does not say what was
+allowed.
+
+On Android, name each permission you use in `app.json`. Google Play asks why for every one, so the module names none, and
+an app that names none has no Health there:
+
+```json
+"android": { "permissions": ["android.permission.health.READ_STEPS", "android.permission.health.READ_WEIGHT", "android.permission.health.WRITE_WEIGHT"] }
+```
+
+It is `READ_` or `WRITE_` and then `STEPS`, `DISTANCE`, `FLOORS_CLIMBED`, `ACTIVE_CALORIES_BURNED`,
+`BASAL_METABOLIC_RATE`, `EXERCISE`, `HEART_RATE`, `RESTING_HEART_RATE`, `HEART_RATE_VARIABILITY`, `OXYGEN_SATURATION`,
+`RESPIRATORY_RATE`, `WEIGHT`, `HEIGHT`, `BODY_FAT`, `BODY_TEMPERATURE`, `BLOOD_GLUCOSE`, `HYDRATION` (water), `NUTRITION`
+(food, calories and caffeine) or `SLEEP`. `ask` asks to write only where `WRITE_` is named. Workouts also show energy,
+distance and heart rate if you name those.
+
+What differs from an iPhone:
+
+- `CyclingDistance` and `SwimmingDistance` do not exist: Health Connect keeps one distance. Calls about them fail with
+  `unavailable`.
+- `RestingEnergy` and `ExerciseMinutes` can be read, not saved. Exercise minutes are the length of the workouts.
+- `HeartRateVariability` is Android's measure (RMSSD), not Apple's (SDNN): do not compare the two.
+- `watch` looks for something newer every half minute while the app is on screen.
+- Android shows an app only what was written from 30 days before it was first allowed.
+
+In a test, answer with `testing.health_here()`, `testing.health_today(value)` and `testing.health_days([...])`.
 
 ## Messages from a server
 
