@@ -44,6 +44,8 @@ pub struct Layer {
     /// Composed where it is declared and not over everything: what is declared after it stays on top, such as an app's
     /// own notice or photo viewer over a sheet. Leaving, it is over everything.
     pub here: bool = false
+    /// `shown` still moves for someone who asked for less motion. For a body that only fades with it then.
+    pub fades: bool = false
 }
 
 /// What the body is told: `shown` goes from 0, gone, to 1, there, and back; `came` goes there with it and stays, for
@@ -163,6 +165,16 @@ priv fn follow_before<Msg>(mut v: ui.View<Msg>, node: u64, count: u64, f: ui.eng
         if next <= at { break }
         at = next
     }
+}
+
+/// Whether layer `i` may be composed where it is declared: no overlay opened before it is still to come, which would
+/// then lie over it.
+fn in_place(book: ui.engine.LayerBook, i: u64, draw: u64) -> bool {
+    let mine = book.entries[i].order
+    for k in 0..book.entries.len() {
+        if k != i && book.entries[k].open && !(book.entries[k].holds is .Nothing) && book.entries[k].order < mine && book.entries[k].placed != draw { return false }
+    }
+    true
 }
 
 /// Composes layer `i` here, in the group that is open. What was declared before it in this group draws back behind it.
@@ -391,8 +403,8 @@ pub fn View.open_layer<Msg>(mut v: ui.View<Msg>, key: str, l: ui.Layer) -> Optio
             }
         }
     }
-    let shown = layer_number(mut v, id.child("shown"), l.motion)
-    let came = layer_number(mut v, id.child("came"), l.motion)
+    let shown = layer_number(mut v, id.child("shown"), l.motion, l.fades)
+    let came = layer_number(mut v, id.child("came"), l.motion, l.fades)
     let stands = ui.Stands { shown, came, from, window }
     v.springs.layers.entries[i].out.clear()
     v.springs.layers.entries[i].behind = .None
@@ -412,7 +424,11 @@ pub fn View.close_layer<Msg>(mut v: ui.View<Msg>, move open: ui.Presented) -> Op
     v.end(move root)
     v.layer_end(move aside, entry)
     v.springs.layers.building = outer
-    if v.springs.layers.entries[entry].here && v.open.len() > 0 { ui.engine.place_layer(mut v, entry) }
+    // One declared inside another overlay is over everything: in that one's panel it would be cut off.
+    if v.springs.layers.entries[entry].here && v.open.len() > 0 {
+        if outer is .None && ui.engine.in_place(v.springs.layers, entry, v.springs.draw) { ui.engine.place_layer(mut v, entry) }
+        else { v.springs.layers.entries[entry].under = ui.Id.none() }
+    }
     left
 }
 
@@ -443,9 +459,10 @@ pub fn View.page_follows<Msg>(mut v: ui.View<Msg>, of: ui.Slide, stops: [ui.Stop
 }
 
 /// A number on its way to 1 that is 0 when new.
-priv fn layer_number<Msg>(mut v: ui.View<Msg>, id: ui.Id, motion: ui.motion.Token) -> ui.Slide {
+priv fn layer_number<Msg>(mut v: ui.View<Msg>, id: ui.Id, motion: ui.motion.Token, fades: bool) -> ui.Slide {
     let i = v.springs.slide(id, 0.0)
     v.springs.slides[i].live = true
+    v.springs.slides[i].fades = fades
     if !v.springs.slides[i].held { v.springs.aim_slide(i, 1.0, motion, v.now_ns) }
     v.springs.slides[i].read(v.now_ns)
 }

@@ -119,37 +119,40 @@ priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key
 @inline
 pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, w: f32, h: f32, move closed: Msg, body: |mut ui.View<Msg>| -> ()) {
     let e = around.tuned(.Popover)
-    let near = kept(mut v, key, from)
-    let open = from is .Some(_)
-    let p = presence(mut v, key, open, e.theme.motion.point)
-    if !open && !(p > 0.01) { let _ = move closed; return }
-    let screen = ui.Size { w: v.width(), h: v.height() }
-    // A height that is not known yet cannot say whether the panel fits, so it takes the side with more room.
-    let fit = h == 0.0
-    let under = !fit || screen.h - e.look.safe.bottom - near.y - near.h >= near.y - e.look.safe.top
-    let (left, top, tail) = pointing(e, near, w, h, screen, under)
-    // Above, a panel of unknown height hangs from its bottom edge, which is where `top` then is.
-    let hung = fit && !under
-    let place = if hung { ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: screen.h - top } } } else { ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } } }
-    let layer = layer_style(mut v, open, ui.Color.clear())
-    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
-        if open { dim(mut v, ui.Color.clear(), if hung { e.look.safe.top + 44.0 } else { top - 4.0 }, move closed) } else { let _ = move closed }
+    let tapped = closed.clone()
+    // It opens as a menu does, and goes back the same way: the painter does, from the layer's own number.
+    let left = v.present(key, ui.Layer { open: from is .Some(_), motion: e.theme.motion.droplet }) { mut v, move at =>
+        let near = from ?? ui.Rect.zero()
+        let screen = at.window
+        // A height that is not known yet cannot say whether the panel fits, so it takes the side with more room.
+        let fit = h == 0.0
+        let under = !fit || screen.h - e.look.safe.bottom - near.y - near.h >= near.y - e.look.safe.top
+        let (x, top, tail) = pointing(e, near, w, h, ui.Size { w: screen.w, h: screen.h }, under)
+        // Above, a panel of unknown height hangs from its bottom edge, which is where `top` then is.
+        let hung = fit && !under
+        let place = if hung { ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: screen.h - top } } } else { ui.Box { h: .Hug, pad: ui.Insets { left: x, top, right: 0.0, bottom: 0.0 } } }
+        // A screen reader's Dismiss stays above the panel, and a finger anywhere beside it closes.
+        v.way_out_above(if hung { e.look.safe.top + 44.0 } else { top - 4.0 })
+        v.rect("beside", ui.Box { h: .Fill, style: v.style(unseen()) })
+        v.on_click(tapped.clone())
+        v.decorative()
         v.col("place", place) { mut v =>
-            let st = panel_style(mut v, e, ui.Insets.zero(), p * 1.4, tail)
+            let st = panel_style(mut v, e, ui.Insets.zero(), 1.0, tail)
             v.stack("panel", ui.Box { w: .Fixed(w), h: if fit { .Hug } else { .Fixed(h) }, style: st }) { mut v =>
                 v.describe_dialog()
-                painted_panel(mut v, e, p * 1.4, e.theme.shape.panel)
-                grow_from_tail(mut v, p, tail, if fit { w } else { h })
+                opens_from(mut v, at.shown, ui.clamp01((near.x + near.w * 0.5 - x) / w), if under { 0.0 } else { 1.0 }, !under)
+                painted_panel(mut v, e, 1.0, e.theme.shape.panel)
                 v.col("inside", ui.Box { h: if fit { .Hug } else { .Fill }, gap: e.theme.space.label_gap * 0.5, pad: ui.Insets.all(e.theme.space.inset) }) { mut v => body(mut v) }
-                if !open { v.col("shut", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }) }) { mut _v => } }
             }
         }
     }
+    if left is .Some(_) { v.answer(move closed) } else { let _ = move closed }
 }
 
-/// `contextMenu`: holding a finger on what `body` draws sends where it is. Keep that and open a `menu_beside` there.
+/// Holding a finger on what `body` draws sends where it is, for something of your own that opens there. For a menu of
+/// things to do, `context_menu` keeps its own state.
 @inline
-pub fn context_menu<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+pub fn on_hold<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, body: |mut ui.View<Msg>| -> ()) {
     let (rows, lined) = row_place(v)
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>

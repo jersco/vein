@@ -300,11 +300,11 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(sui.Theme {})
     sui.navigation(mut v, e, "home", sui.Bar { title: "Confetti" }, { _t => .Throw }) { mut v =>
-        sui.section(mut v, e, "start", "", "Tap the box, or the button.") { mut v =>
+        sui.section(mut v, e, "start", "", "Tap the button, or the box below.") { mut v =>
             sui.labeled_content(mut v, e, "said", "Last", s.said)
             sui.button(mut v, e, "throw", "Throw confetti", sui.ButtonSpec { style: .Prominent, size: .Large }, .Throw)
-            native.show(mut v, "cannon", confetti.View.Cannon { label: "Tap me" }, .Fill, .Fixed(160.0), 12.0) { x => .Some(.Heard(x)) }
         }
+        native.show(mut v, "cannon", confetti.View.Cannon { label: "Tap me" }, .Fill, .Fixed(160.0), 12.0) { x => .Some(.Heard(x)) }
     }
 }
 
@@ -321,8 +321,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 ## 3. Test it without a phone
 
-`p.fake` says what the phone answers, with the plugin's own events, and `p.says` says something by itself. A fake of a
-call that the plugin does not have fails the test.
+`p.fake` says what the phone answers, with the plugin's own events, `p.says` says something by itself, and
+`p.view_says` speaks for a view in the screen. A fake of a call that the plugin does not have fails the test.
 
 <!-- file: confetti_tests.blood -->
 ```blood
@@ -346,6 +346,7 @@ test "what the phone answers is shown" {
     assert p.tap(mut app, "Throw confetti") && p.wait_for(mut app, "60 pieces")
     p.says(mut app, confetti.Event.Settled)
     assert p.sees("All fallen")
+    assert p.view_says(mut app, "confetti.cannon", confetti.Event.Tapped) && p.sees("Tapped")
 }
 
 test "and what goes wrong" {
@@ -391,6 +392,335 @@ without a network once it has fetched.
 Then use it as `example/app.blood` does: `native.send` in `update`, `confetti.heard(mut r)` in `App.heard`, and
 `native.show` in a screen.
 
+## More: several answers, a moving picture, the background, a permission
+
+A second plugin, `pulse`, with one short example of each. `vein new plugin vein-pulse`, then these files.
+
+| | Where to look |
+|---|---|
+| Several answers to one call | `count`. The call is marked `stays: true` and sends until the app says `native.stop` |
+| Work in the background | `wake` in place of `emit`: `update` runs while the app is away, until it says `native.done` |
+| A permission | `allow`, and what `module.json` says about it |
+| A moving picture | `live`, which Blood draws like any box |
+
+<!-- pulse: pulse.blood -->
+```blood
+/// A clock that ticks, a permission, a moving picture and a word from the background.
+namespace pulse
+
+@derive(native.Calls)
+pub enum Call {
+    /// Ticks every `seconds`, until the app says `native.stop` with the number `native.send` gave it.
+    @native.Calls(stays: true)
+    Count { seconds: f64 }
+    /// Asks the person whether the app may use the camera.
+    Allow
+}
+
+@derive(native.Events)
+pub enum Event {
+    Tick(i64)
+    Allowed(bool)
+    /// The app left the screen. Say `native.done(mut cmds, job)` when you have saved what you must.
+    Left(i64)
+    Failed(native.Error)
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+
+/// The moving picture, `size` points large.
+pub fn picture<Msg>(mut v: ui.View<Msg>, key: str, size: f32) { v.picture(key, ui.Size { w: size, h: size }, "live:pulse", .Fill) }
+```
+
+A permission that asks the person says why, in the words they read. Android's is asked for with `ask`.
+
+<!-- pulse: module.json -->
+```json
+{
+  "plist": { "NSCameraUsageDescription": "To show that a plugin can ask." },
+  "android": { "permissions": ["CAMERA"] }
+}
+```
+
+A call that stays gets `answers`, with `send`, `fail`, `onStop` and `end`. A moving picture is a `LivePicture`: `update`
+starts it, `show` puts a frame on screen and `stop` ends it.
+
+<!-- pulse: Pulse.swift -->
+```swift
+import AVFoundation
+import UIKit
+
+final class PulsePlugin: Plugin, PulseCalls {
+    /// Runs once, when the app first asks the plugin for something.
+    override func setup() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.wake { job in PulseEvent.left(job) } }
+        }
+    }
+
+    func count(seconds: Double, answers: Answers<PulseEvent>) async throws {
+        let ticking = Task { @MainActor in
+            var ticks = 0
+            while true {
+                try await Task.sleep(for: .seconds(seconds))
+                ticks += 1
+                answers.send(.tick(ticks))
+            }
+        }
+        answers.onStop { ticking.cancel() }
+    }
+
+    func allow() async throws -> PulseEvent { .allowed(await AVCaptureDevice.requestAccess(for: .video)) }
+
+    override func live() -> LivePicture? { Colors() }
+}
+
+private final class Colors: LivePicture {
+    private var painting: Task<Void, Error>?
+
+    override func update(_ options: [String]) {
+        painting?.cancel()
+        painting = Task { @MainActor [weak self] in
+            var step = 0
+            while true {
+                self?.paint(step)
+                step += 1
+                try await Task.sleep(for: .milliseconds(33))
+            }
+        }
+    }
+
+    override func stop() { painting?.cancel() }
+
+    private func paint(_ step: Int) {
+        var made: CVPixelBuffer?
+        let surface = [kCVPixelBufferIOSurfacePropertiesKey: [String: Any]()] as CFDictionary
+        CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, surface, &made)
+        guard let frame = made else { return }
+        CVPixelBufferLockBaseAddress(frame, [])
+        memset(CVPixelBufferGetBaseAddress(frame), Int32(step * 4 % 256), CVPixelBufferGetDataSize(frame))
+        CVPixelBufferUnlockBaseAddress(frame, [])
+        show(frame)
+    }
+}
+```
+
+On Android a moving picture is a texture that you draw into, here with a canvas.
+
+<!-- pulse: Pulse.kt -->
+```kotlin
+package blood
+
+import android.Manifest
+import android.graphics.Color
+import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
+import android.view.Surface
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
+
+class PulsePlugin : Plugin(), PulseCalls {
+    private val later = Handler(Looper.getMainLooper())
+    private var front = true
+
+    /** The app came to the front, or left it. */
+    override fun active(on: Boolean) {
+        front = on
+        if (!on) wake { job -> PulseEvent.Left(job.toLong()) }
+    }
+
+    override suspend fun count(seconds: Double, answers: Answers<PulseEvent>) {
+        var ticks = 0L
+        val tick = object : Runnable {
+            override fun run() {
+                answers.send(PulseEvent.Tick(++ticks))
+                later.postDelayed(this, (seconds * 1000).toLong())
+            }
+        }
+        later.postDelayed(tick, (seconds * 1000).toLong())
+        answers.onStop { later.removeCallbacks(tick) }
+    }
+
+    override suspend fun allow(): PulseEvent =
+        PulseEvent.Allowed(suspendCoroutine { c -> ask(Manifest.permission.CAMERA) { c.resume(it) } })
+
+    override fun live(): LivePicture = Colors(later) { front }
+}
+
+private class Colors(private val later: Handler, private val front: () -> Boolean) : LivePicture() {
+    private var texture = 0
+    private var frames: SurfaceTexture? = null
+    private var surface: Surface? = null
+    private var step = 0
+    private val paint = object : Runnable {
+        override fun run() {
+            val to = surface ?: return
+            if (front()) {
+                val canvas = to.lockCanvas(null)
+                canvas.drawColor(Color.HSVToColor(floatArrayOf(step++ * 6f % 360, 0.8f, 1f)))
+                to.unlockCanvasAndPost(canvas)
+            }
+            later.postDelayed(this, 33)
+        }
+    }
+
+    override fun update(options: List<String>) {
+        if (frames != null) return
+        texture = texture()
+        if (texture == 0) return
+        val made = SurfaceTexture(texture)
+        made.setDefaultBufferSize(64, 64)
+        val matrix = FloatArray(16)
+        made.setOnFrameAvailableListener({
+            if (open && front()) {
+                made.updateTexImage()
+                made.getTransformMatrix(matrix)
+                show(texture, matrix, 64, 64)
+            }
+        }, later)
+        frames = made
+        surface = Surface(made)
+        later.post(paint)
+    }
+
+    override fun stop() {
+        later.removeCallbacks(paint)
+        surface?.release()
+        frames?.release()
+        surface = null
+        frames = null
+        if (texture != 0) drop(texture)
+    }
+}
+```
+
+On the web a call that stays gets the same `answers`, and `start` runs once when the app first asks for something.
+
+<!-- pulse: pulse.js -->
+```js
+export default {
+    start() {
+        document.addEventListener('visibilitychange', () => document.hidden && this.emit({ left: 0 }))
+    },
+
+    async count({ seconds }, answers) {
+        let ticks = 0
+        const timer = setInterval(() => answers.send({ tick: ++ticks }), seconds * 1000)
+        answers.onStop(() => clearInterval(timer))
+    },
+
+    async allow() {
+        try {
+            const camera = await navigator.mediaDevices.getUserMedia({ video: true })
+            for (const track of camera.getTracks()) track.stop()
+            return { allowed: true }
+        } catch {
+            return { allowed: false }
+        }
+    },
+
+    live({ show }) {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 64 })
+        const paint = canvas.getContext('2d')
+        let timer, step = 0
+        return {
+            update() {
+                clearInterval(timer)
+                timer = setInterval(() => {
+                    paint.fillStyle = `hsl(${step++ * 6} 80% 60%)`
+                    paint.fillRect(0, 0, 64, 64)
+                    show(canvas, 64, 64)
+                }, 33)
+            },
+            stop() { clearInterval(timer) },
+        }
+    },
+}
+```
+
+<!-- pulse: example/app.blood -->
+```blood
+/// Shows what pulse does.
+namespace pulse_example
+
+pub enum Msg { Count, Allow, Heard(pulse.Event) }
+
+pub struct App {
+    ticks: i64 = 0
+    camera: str = "Not asked yet"
+    system: sui.System = sui.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if pulse.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
+    .None
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "home", sui.Bar { title: "Pulse" }, { _t => .Count }) { mut v =>
+        sui.section(mut v, e, "start", "", "") { mut v =>
+            sui.labeled_content(mut v, e, "ticks", "Ticks", "${s.ticks} so far")
+            sui.labeled_content(mut v, e, "camera", "Camera", s.camera)
+            sui.button(mut v, e, "count", "Start counting", sui.ButtonSpec { style: .Prominent, size: .Large }, .Count)
+            sui.button(mut v, e, "allow", "Ask for the camera", sui.ButtonSpec { size: .Large }, .Allow)
+        }
+        pulse.picture(mut v, "picture", 160.0)
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Count => { let _ = native.send(mut cmds, pulse.Call.Count { seconds: 1.0 }) }
+        .Allow => { let _ = native.send(mut cmds, pulse.Call.Allow) }
+        .Heard(.Tick(ticks)) => s.ticks = ticks
+        .Heard(.Allowed(yes)) => s.camera = if yes { "Allowed" } else { "Refused" }
+        .Heard(.Left(job)) => native.done(mut cmds, job.to_u64())
+        .Heard(.Failed(error)) => s.camera = error.words.clone()
+    }
+}
+```
+
+<!-- pulse: pulse_tests.blood -->
+```blood
+namespace pulse.pulse_tests
+
+test "what the phone says is read" {
+    assert pulse.heard(mut native.reply(pulse.Event.Tick(3))) is .Some(.Tick(3))
+}
+```
+
+`p.says` also stands for the answers of a call that stays.
+
+<!-- pulse: example/app_tests.blood -->
+```blood
+namespace pulse_example.app_tests
+
+test "several answers, a permission and a word from the background" {
+    let p = testing.phone<pulse_example.Msg>()
+    let app = pulse_example.App { system: p.system }
+    p.fake("pulse.allow", pulse.Event.Allowed(true))
+    assert p.tap(mut app, "Ask for the camera") && p.wait_for(mut app, "Allowed")
+    assert p.tap(mut app, "Start counting")
+    p.says(mut app, pulse.Event.Tick(1))
+    p.says(mut app, pulse.Event.Tick(2))
+    assert p.sees("2 so far")
+    p.says(mut app, pulse.Event.Left(7))
+    assert p.asked("native.done") == 1
+}
+```
+
 ## What runs on your computer
 
 - `vein add` and `vein update` run nothing that the plugin brings: no scripts, hooks or Makefiles. When it names a Swift
@@ -401,19 +731,15 @@ Then use it as `example/app.blood` does: `native.send` in `update`, `confetti.he
   and your tests included. Add what you would put into your app yourself.
 - A Swift package can carry macros and build plugins. Xcode builds them only after you allow them (`vein xcode`); vein
   never passes the switches that skip that question.
-- An Android library's rules for R8 that would read or write files are refused.
+- An Android library brings rules for R8, which shrinks the app you give to people. A rule that would read or write
+  files on your computer is refused: by vein in a library's `proguard.txt`, and by R8 itself in the rules inside a
+  jar. The others, such as what to keep, apply to your app.
 
 ## Further
 
-- **More than one answer**: mark the call `@native.Calls(stays: true)`. Its function gets `answers`, with `send`,
-  `onStop` and `end`. The app ends it with `native.stop`. `pkg/modules/location` does.
 - **No answer**: `@native.Calls(silent: true)`. `pkg/modules/haptics` does.
 - **Values of your own** that travel: `@derive(native.Data)` on a struct or an enum.
-- **Work while the app is away**: `wake` instead of `emit`. `pkg/modules/geofence` does.
-- **A picture that moves**, which Blood draws like any box: `live()` and `LivePicture`. `pkg/modules/camera` does.
-- **A permission** that asks the person for something also says why, in the words they read:
-  `"plist": { "NSCameraUsageDescription": "…" }`. Entitlements go under `"entitlements"`, Apple's frameworks under
-  `"frameworks"`.
+- **Entitlements** go under `"entitlements"` in `module.json`, Apple's frameworks under `"frameworks"`.
 - **A view**, at length: `pkg/modules/video`.
 
 Vein's own modules in `pkg/modules` are plugins like yours and use nothing that you cannot.

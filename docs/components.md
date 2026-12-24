@@ -12,9 +12,9 @@ library. To see them, run the Gallery.
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker` |
 | Dates and times | `date_picker`, `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
 | Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field` |
-| Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `toast` |
+| Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast` |
 | Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row` |
-| Showing | `text`, `span`, `label`, `labeled_content`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `content_unavailable`, `linked_text` (a sentence with links in it) |
+| Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `content_unavailable`, `linked_text` (a sentence with links in it) |
 | Charts | `line_chart`, `bar_chart`, `track_chart`, `sparkline`, `ring_chart` |
 | Waiting | `progress_view`, `activity`, `gauge`, `skeleton`, `placeholder` |
 | Looks | `glass`, `glass_group`, `shape` |
@@ -32,8 +32,12 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   kept up to date for you, and start `draw` with `let e = s.system.env(theme)`, as the gallery does.
 - Inside a `section`, a control becomes a full-width row. Use `row` to put several in one row.
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
+- A `cover` takes the whole window, under the bar of a sheet, until it is left there. Its body fills the window and is
+  told what to keep clear of: `v.col("page", ui.Box { h: .Fill, pad: clear })`. `kept` leaves only your own buttons.
 - Draw sheets, alerts and menus last, in a full-screen `stack`. A menu opens over `s.system.pressed`,
-  the control just tapped, so save that when you open it. `menu_beside` leaves the control in sight, for a `context_menu`.
+  the control just tapped, so save that when you open it. `menu_beside` leaves the control in sight, for a menu
+  opened with `on_hold`. For what can be done with a row or a picture, `context_menu` keeps its own state: see
+  [lists](lists.md).
   A menu opens under its button, or above it where there is more room, and is as wide as its longest line.
   `Action { divider: true, ... }` draws a line above a choice, and `header: "Exercises"` titles the part it starts.
 - A `SheetBar` can put a sheet aside with a symbol (`cancel_symbol: "chevron.down"`), and have a filled confirm
@@ -310,7 +314,8 @@ nothing for it. With Reduce Motion on, values jump instead.
 | `slider` | Follows from where you grab it, stretches a little past its ends with a knock, ticks at each step |
 | `stepper` | Hold to repeat, faster after a while, until its limit; with no words, the minus and plus alone |
 | `picker_segmented`, `tab_view`, `color_picker`, `rating` | Slide along the choices |
-| `menu`, `context_menu` | Slide over the rows and let go, also with the finger that opened it |
+| `menu` | Slide over the rows and let go, also with the finger that opened it (`on_hold` opens one) |
+| `context_menu` | Hold, then tap a line |
 | `date_picker` | Swipe between months |
 | `sheet` | Pull up to grow, down to close |
 | `list`, `swipe_row`, `reorder`, `pager`, `wheel` | Swipe, lift and drop, page, spin |

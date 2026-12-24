@@ -1,0 +1,194 @@
+/// The full-window cover: what lies over what, the ways out of it, and what the page under it costs.
+namespace testing.cover_tests
+
+pub enum Msg { OpenSheet, OpenCover, OpenOver, OpenInner, Sheet(sui.SheetTap), Cover(sui.SheetTap), Over(sui.SheetTap), Inner(sui.SheetTap) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    sheet: bool = false
+    cover: bool = false
+    over: bool = false
+    inner: bool = false
+    kept: bool = false
+    done: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .OpenSheet => s.sheet = true, .OpenCover => s.cover = true, .OpenOver => s.over = true, .OpenInner => s.inner = true,
+        .Sheet(_) => s.sheet = false, .Cover(_) => s.cover = false, .Over(_) => s.over = false, .Inner(_) => s.inner = false,
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        v.col("page", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(16.0, 80.0) }) { mut v =>
+            for k in 0..12u64 { sui.text(mut v, e, "r$k", "Row ${k + 1} of the page", .Body, .Primary) }
+            sui.button(mut v, e, "sheet", "A sheet", sui.ButtonSpec {}, .OpenSheet)
+            sui.button(mut v, e, "cover", "A cover", sui.ButtonSpec {}, .OpenCover)
+        }
+        // Declared before the cover, and opened from it: it is over it all the same.
+        sui.sheet(mut v, e, "over", s.over, sui.SheetBar { title: "Over", cancel: "Not now", detent: .Large }, { t => .Over(t) }) { mut v =>
+            sui.text(mut v, e, "w", "Over the cover", .Body, .Primary)
+        }
+        sui.sheet(mut v, e, "sheet", s.sheet, sui.SheetBar { title: "Sheet", cancel: "Leave", detent: .Large }, { t => .Sheet(t) }) { mut v =>
+            sui.button(mut v, e, "inner", "A cover from here", sui.ButtonSpec {}, .OpenInner)
+            sui.cover(mut v, e, "inner_cover", s.inner, sui.SheetBar { title: "Inner", cancel: "Back out" }, { t => .Inner(t) }) { mut v, move clear =>
+                v.col("body", ui.Box { h: .Fill, pad: clear }) { mut v => sui.text(mut v, e, "w", "Covering the sheet", .Body, .Primary) }
+            }
+        }
+        sui.cover(mut v, e, "cover", s.cover, sui.SheetBar { title: "Cover", cancel: "End", done: s.done.clone(), kept: s.kept }, { t => .Cover(t) }) { mut v, move clear =>
+            v.col("body", ui.Box { h: .Fill, pad: clear, gap: 8.0 }) { mut v =>
+                sui.text(mut v, e, "w", "In the cover", .Body, .Primary)
+                sui.button(mut v, e, "over", "A sheet from here", sui.ButtonSpec {}, .OpenOver)
+            }
+        }
+    }
+}
+
+priv fn started() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+/// Quads and runs of text the graphics chip is given.
+priv fn given(p: testing.Phone<Msg>) -> u64 {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(p.w.slab.v.decl, p.w.slab.shown)
+    ui.engine.encode_gpu(p.w.slab.v.decl, p.w.slab.shown, ui.tokens.Theme.Light, mut fb)
+    fb.quads.len() + fb.runs.len()
+}
+
+test "a cover fills the window, hides the page from a screen reader and costs nothing for it" {
+    let (p, app) = started()
+    let page = given(p)
+    assert p.tap(mut app, "A cover") && p.settle(mut app)
+    let title = p.rect("In the cover")
+    assert p.check(title.y > 50.0 && title.y < 160.0, "the words are at ${title.y}")
+    assert !p.sees("Row 1 of the page")
+    let up = given(p)
+    assert p.check(page > 12 && up < 10, "${page} things for the page, ${up} with the cover over it")
+    assert p.tap(mut app, "End") && p.settle(mut app)
+    assert !app.cover && p.sees("Row 1 of the page") && given(p) == page
+}
+
+test "a cover is left by its button, by Escape and by a screen reader, and one that is kept only by its button" {
+    let (p, app) = started()
+    for way in 0..2u64 {
+        assert p.tap(mut app, "A cover") && p.settle(mut app)
+        if way == 0 { assert p.key(mut app, "esc") } else { assert p.activate(mut app, "Dismiss") }
+        assert p.settle(mut app)
+        assert p.check(!app.cover, "way $way: still up")
+    }
+    app.kept = true
+    assert p.tap(mut app, "A cover") && p.settle(mut app)
+    let _ = p.key(mut app, "esc")
+    assert p.settle(mut app) && app.cover && !p.sees("Dismiss")
+    assert p.tap(mut app, "End") && p.settle(mut app) && !app.cover
+}
+
+test "a sheet opened from a cover lies over it, and is left first" {
+    let (p, app) = started()
+    for way in 0..3u64 {
+        if !app.cover { assert p.tap(mut app, "A cover") && p.settle(mut app) }
+        assert p.tap(mut app, "A sheet from here") && p.settle(mut app)
+        assert p.check(app.over && p.sees("Over the cover"), "way $way: no sheet")
+        if way == 0 { assert p.key(mut app, "esc") }
+        else if way == 1 { assert p.activate(mut app, "Dismiss") }
+        else { p.tap_at(mut app, 200.0, 20.0) }
+        assert p.settle(mut app)
+        assert p.check(!app.over && app.cover && p.sees("In the cover"), "way $way: sheet ${app.over}, cover ${app.cover}")
+    }
+}
+
+test "a cover opened from a sheet covers all of the window, and leaves the sheet as it was" {
+    let (p, app) = started()
+    assert p.tap(mut app, "A sheet") && p.settle(mut app)
+    assert p.tap(mut app, "A cover from here") && p.settle(mut app)
+    let words = p.rect("Covering the sheet")
+    assert p.check(words.y > 50.0 && words.y < 160.0, "inside the sheet's panel, at ${words.y}")
+    assert !p.sees("A cover from here")
+    assert p.tap(mut app, "Back out") && p.settle(mut app)
+    assert !app.inner && app.sheet && p.sees("A cover from here")
+}
+
+test "for less motion a cover fades where it stands" {
+    let p = testing.phone<Msg>()
+    p.less_motion()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "A cover")
+    p.frame(mut app)
+    p.frame(mut app)
+    p.frame(mut app)
+    let early = p.rect("In the cover")
+    assert p.settle(mut app)
+    let there = p.rect("In the cover")
+    assert p.check(std.f32.abs(early.y - there.y) < 0.5, "it slid, from ${early.y} to ${there.y}")
+}
+
+test "a cover comes and goes with no more draws than opening and closing it take" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.exactly()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    let before = p.work()
+    assert p.tap(mut app, "A cover") && p.settle(mut app)
+    assert p.tap(mut app, "End") && p.settle(mut app)
+    let spent = p.work().since(before)
+    assert p.check(!app.cover && spent.motions == 0 && spent.draws() <= 8, "open ${app.cover}, draw ran ${spent.draws()} times, ${spent.motions} to move, in ${spent.frames} frames")
+}
+
+test "a cover opened while a sheet is up lies over it" {
+    let (p, app) = started()
+    assert p.tap(mut app, "A sheet") && p.settle(mut app)
+    app.cover = true
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.sees("In the cover") && !p.sees("A cover from here")
+    assert p.tap(mut app, "End") && p.settle(mut app)
+    assert !app.cover && app.sheet && p.sees("A cover from here")
+}
+
+test "a cover fills a wide window too" {
+    let p = testing.phone_of<Msg>(1200, 800)
+    let app = App { system: p.system, done: "Finish" }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "A cover") && p.settle(mut app)
+    let end = p.rect("End")
+    let finish = p.rect("Finish")
+    assert p.check(end.x < 40.0 && finish.x + finish.w > 1150.0, "End at ${end.x}, Finish to ${finish.x + finish.w}")
+    assert !p.sees("Row 1 of the page")
+}
+
+// What a reader's scrub and Android's Back press: the Dismiss on top, or else a page's Back.
+test "going back leaves a cover, but not one that is kept" {
+    let (p, app) = started()
+    assert p.tap(mut app, "A cover") && p.settle(mut app)
+    assert p.back(mut app) && p.settle(mut app) && !app.cover
+    app.kept = true
+    assert p.tap(mut app, "A cover") && p.settle(mut app)
+    assert !p.back(mut app)
+    assert p.settle(mut app) && app.cover
+}
+
+test "a touch beside a cover on its way does not send it back" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "A cover")
+    for _ in 0..6 { p.frame(mut app) }
+    p.tap_at(mut app, 200.0, 20.0)
+    assert p.settle(mut app) && app.cover
+}

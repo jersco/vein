@@ -334,7 +334,8 @@ test "a slow and a failing answer" {
 `testing.http(200, "{...}")`, `offline()`, `place(lat, lon)`, `notifications(false)`, `photo(path)`, `picked(paths)`,
 `loud(decibels)`, `spoken(settled, unsure)` and `silent()` for speech, `failure(module, code, words)` and, for any other module, `answer(module, event, args)`. A third argument makes a
 fake fit only calls with that text in them. `p.answer(mut app, "http.send", testing.http(500, ""))` answers a call that is
-waiting, and `p.asked("http.send")` counts the calls.
+waiting, and `p.asked("http.send")` counts the calls. `p.says(mut app, event)` says something that no
+call asked for, and `p.view_says(mut app, "maps.map", event)` speaks for a plugin's view in the screen.
 
 Text editors and password fields are the phone's own views. A test finds them by their hint and types into them, but
 cannot see how they look.

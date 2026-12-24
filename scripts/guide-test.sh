@@ -16,19 +16,36 @@ mac=${1:-}
 check() { if [ "$mac" != --mac ]; then "$vein" "$1"; fi; }
 build() {
     if [ "$mac" = --mac ]; then "$vein" build mac; return; fi
-    "$vein" build web
+    # A fresh app, and the page's plugin in it, build without a warning.
+    "$vein" build web >"$work/web.log" 2>&1 || { cat "$work/web.log"; exit 1; }
+    cat "$work/web.log"
+    if grep -q "No icon" "$work/web.log"; then echo "FAILED: the web build warns"; exit 1; fi
     if [ -e "$here/.toolchain/android" ] || [ -n "${ANDROID_HOME:-}" ]; then "$vein" build android
     else echo "No Android tools here: the Android build was not tried."; fi
 }
 
+# Each `<!-- TAG: PATH -->` of the page, and the block under it.
+page() {
+    awk -v out="$PWD" -v tag="$1:" '
+        $1 == "<!--" && $2 == tag { path = out "/" $3; next }
+        path != "" && /^```/ { if (inside) { close(path); path = ""; inside = 0 } else { inside = 1; printf "" > path }; next }
+        inside { print >> path }
+    ' "$here/docs/plugins.md"
+}
+
+# The second plugin of the page, with a short example of each thing more.
+"$vein" new plugin vein-pulse
+cd vein-pulse
+page pulse
+if command -v node >/dev/null; then node --input-type=module --check <pulse.js; fi
+check check
+check test
+build
+cd "$work"
+
 "$vein" new plugin vein-confetti
 cd vein-confetti
-# Each `<!-- file: PATH -->` of the page, and the block under it.
-awk -v out="$PWD" '
-    /^<!-- file: / { path = out "/" $3; next }
-    path != "" && /^```/ { if (inside) { close(path); path = ""; inside = 0 } else { inside = 1; printf "" > path }; next }
-    inside { print >> path }
-' "$here/docs/plugins.md"
+page file
 if command -v node >/dev/null; then node --input-type=module --check <confetti.js; fi
 check check
 check test

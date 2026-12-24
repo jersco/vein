@@ -10,6 +10,12 @@ fn swaps(p: Project, file: str) -> bool {
     kind_of(file) == ".blood" && name_of(file) != "package.blood" && !has(p.short(file).split("/"), "widget")
 }
 
+/// Whether a saved file is part of what runs on `kind`: an iPhone has nothing of the Kotlin, Android nothing of the Swift.
+pub fn built_for(kind: Kind, file: str) -> bool {
+    let k = kind_of(file)
+    if kind == .Android { k != ".swift" && k != ".m" } else { k != ".kt" && k != ".cpp" }
+}
+
 fn names_of(files: Vec<str>) -> str {
     let names: Vec<str> = []
     for f in files { if !has(names, name_of(f)) { names.push(name_of(f)) } }
@@ -89,7 +95,8 @@ fn Dev.unless_changed(mut s: Dev, c: std.sys.Command, mut changed: Vec<str>) -> 
         let job = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
         loop {
             if (job.try_wait() ?? .Some(.Unknown)) is .Some(_) { break }
-            changed = s.watch.wait(20)
+            let on = s.d.kind
+            changed = s.watch.wait(20).filter { f => built_for(on, f) }
             if changed.len() > 0 {
                 std.sys.Process.kill(job.pid().to_u64(), 2) ?? ()
                 let _ = std.sys.IoChild.close(move job)?
@@ -198,6 +205,13 @@ pub fn Project.dev(p: Project, a: App, d: Device, register: bool) needs { Mac, W
                     let _ = s.send(file, number, code)
                 } }
             }
+            continue
+        }
+        let on = s.d.kind
+        let theirs = files.filter { f => !built_for(on, f) }
+        files = files.filter { f => built_for(on, f) }
+        if files.len() == 0 {
+            say(dim("${names_of(theirs)}  is no part of what runs on ${s.d.name}."))
             continue
         }
         let names = names_of(files)

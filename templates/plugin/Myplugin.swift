@@ -17,6 +17,8 @@ private final class GreetingButton: NativeView, MypluginButtonView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // The color of text, so that it sits well in light and dark.
+        button.tintColor = .label
         button.addAction(UIAction { [weak self] _ in self?.say(MypluginEvent.pressed) }, for: .touchUpInside)
         addSubview(button)
     }

@@ -288,11 +288,12 @@ own.
 | `picker`, `swatches` | `size.swatch`, `size.check` | `tint` | `mark` | — |
 | `text_field`, `field`, `secure_field`, `text_editor` | `size.field_h`, `size.field_pad`, `shape.inner` | `field`, `field_edge`, `field_focus`, `danger` | — | `parts.field` (`text_field` only) |
 | `search_field` | `size.search_h`, `shape.control` | `field`, `secondary` | `mark` | `parts.field` |
-| `progress_view`, `activity`, `gauge` | `pulse`, `size.activity`, `size.gauge` | `tint`, `tick` | `reflow` | `parts.progress_track`, `parts.progress_fill` |
+| `progress_view`, `activity`, `gauge` | `pulse`, `size.activity`, `size.gauge` | `tint`, `tick`, a gauge's words `primary` and `secondary` | `reflow` | `parts.progress_track`, `parts.progress_fill` |
 | `chip` | `size.chip_*`, `shape.control`, `state.chip_shrink` | `fill`, `tint`, `on_tint` | `settle`, `touch` | `parts.chip` |
 | `badge` | `size.badge`, `size.badge_text` | `danger`, `white` | — | `parts.badge` |
+| `reading` | `size.reading`, `size.reading_unit` (or its own `size`) | `primary` or its `ink`, `secondary` | `reflow` | — |
 | `rating`, `skeleton` | `size.star`, `shape.skeleton` | `yellow`, `fill` | — | — |
-| `wheel_picker` | `size.wheel_*`, `shape.wheel`, `text.title2` | `primary`, `wheel` | `reflow`, `spin` | — |
+| `wheel_picker` | `size.wheel_*`, `shape.wheel`, `text.title2`, `pulse` (the scale of a lone wheel of amounts) | `primary`, `wheel`, `tint`, `tertiary`, `tick` | `reflow`, `spin` | — |
 | `date_picker` | `shape.control`, `text.title3`, `text.footnote` | `primary`, `tint`, `fill` | `mark`, `turn` | — |
 | `toast` | `size.toast_h`, glass | `panel`, `tint` | `toast` | `parts.toast` |
 | `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber` |
@@ -302,7 +303,7 @@ own.
 | `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
 | `disclosure_group`, `navigation_link` | — | `primary`, `tertiary` | `reflow` | your own body |
 | `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
-| charts | your size | each series' `Ink`, `line`, `secondary` | `grow`, `follow`, `reflow` | — |
+| charts | your size, `size.chart_reading`, `pulse` (the strokes of bars) | each series' `Ink`, `line`, `tick`, `secondary`, `tertiary` | `grow`, `reflow` | — |
 
 What stays fixed: the padding and gaps inside sheets, alerts, menus and bars, which were measured from iOS 27, and the
 size of the text in a gauge.

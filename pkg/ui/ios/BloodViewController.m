@@ -392,6 +392,15 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
             if (e.onTop == (top == 1) && CGRectContainsPoint(e.accessibilityFrameInContainerSpace, p)) return e;
     return nil;
 }
+// VoiceOver's two-finger scrub leaves as Android's Back does: by the Dismiss of what lies on top, or else by the page's
+// Back button. With neither, as over a layer that is kept, it is left to the system.
+- (BOOL)accessibilityPerformEscape {
+    for (NSString *label in @[@"Dismiss", @"Back"])
+        for (BloodElement *e in self.accessibilityElements.reverseObjectEnumerator)
+            if (e.pressable && [e.accessibilityLabel isEqualToString:label]
+                && !(e.accessibilityTraits & UIAccessibilityTraitNotEnabled)) return [e accessibilityActivate];
+    return NO;
+}
 // Whether something to press is there, by what a screen reader is told.
 - (BOOL)pressableAt:(CGPoint)p {
     for (BloodElement *e in self.accessibilityElements)

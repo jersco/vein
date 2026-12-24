@@ -83,3 +83,122 @@ test "a chart whose values have places reads the one nearest the finger along th
     p.move_by(mut app, 40.0, 0.0)
     assert p.wait_for(mut app, "July: 82")
 }
+
+priv struct Bars { system: sui.System = sui.System {}, count: u64 = 7, goal: Option<f32> = .None }
+
+impl ui.App<Msg> for Bars {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            let values: Vec<f32> = [1000.0 + (i * 137 % 900).to_f32() for i in 0..s.count]
+            let days: Vec<str> = ["Day ${i + 1}" for i in 0..s.count]
+            sui.bar_chart(mut v, e, "bars", "Water", values, days, sui.ChartSpec { goal: s.goal })
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "over a bar chart stands the latest value, and under a finger the one it is on" {
+    let p = testing.phone<Msg>()
+    let app = Bars { system: p.system }
+    // The seventh: 1000 + 822.
+    assert p.wait_for(mut app, "Day 7: 1822") && p.sees("Water")
+    let y = p.rect("Day 7: 1822").y + 120.0
+    p.finger_down(mut app, 200.0, y)
+    p.move_by(mut app, -20.0, 0.0)
+    assert p.wait_for(mut app, "Day 4: 1411") && !p.sees("Water")
+    p.lift(mut app)
+    assert p.wait_for(mut app, "Day 7: 1822") && p.sees("Water")
+}
+
+test "a finger moving on over one bar draws nothing, and each bar it passes to draws once or twice" {
+    let p = testing.phone<Msg>()
+    let app = Bars { system: p.system }
+    assert p.wait_for(mut app, "Day 7: 1822")
+    let y = p.rect("Day 7: 1822").y + 120.0
+    p.exactly()
+    p.finger_down(mut app, 200.0, y)
+    p.move_by(mut app, -20.0, 0.0)
+    assert p.wait_for(mut app, "Day 4: 1411")
+    p.rest(mut app, 0.6)
+    let before = p.work()
+    // A bar is some 40 points wide.
+    for _ in 0..6 { p.move_by(mut app, -1.0, 0.0) }
+    p.rest(mut app, 0.2)
+    let still = p.work().since(before)
+    assert p.check(still.draws() == 0, "draw ran ${still.draws()} times over one bar")
+    let before_next = p.work()
+    p.move_by(mut app, -40.0, 0.0)
+    assert p.wait_for(mut app, "Day 3: 1274")
+    p.rest(mut app, 0.6)
+    let next = p.work().since(before_next)
+    assert p.check(next.draws() <= 2, "draw ran ${next.draws()} times for one bar more")
+}
+
+test "a year of days fits its canvas, with dots up to a goal" {
+    let p = testing.phone<Msg>()
+    let app = Bars { system: p.system, count: 365, goal: .Some(1700.0) }
+    assert p.wait_for(mut app, "Water")
+    assert p.settle(mut app)
+    let lost = ui.ios.overfull(p.w)
+    assert p.check(lost.len() == 0, "left out ${if lost.len() > 0 { lost[0].1 } else { 0 }} shapes")
+    let y = p.rect("Water").y + 150.0
+    p.finger_down(mut app, 250.0, y)
+    p.move_by(mut app, -30.0, 0.0)
+    p.rest(mut app, 0.3)
+    assert p.check(p.words().contains("Day "), "nothing is read:\n${p.words()}")
+}
+
+test "a chart is swept in without draw running again" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Bars { system: p.system }
+    p.show(mut app)
+    let before = p.work()
+    assert p.settle(mut app)
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0 && spent.frames > 10, "draw ran ${spent.motions} times to move, in ${spent.frames} frames")
+}
+
+priv struct Ends { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for Ends {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            sui.line_chart(mut v, e, "c", "", [80.0, 81.0, 82.0], ["First of May", "First of June", "First of July"], sui.ChartSpec { loose: true })
+            sui.line_chart_at(mut v, e, "at", "", [80.0, 82.0], [0.0, 1.0], ["", ""], [(0.0, "Mid April"), (1.0, "Mid August")], sui.ChartSpec { loose: true })
+            sui.gauge(mut v, e, "gauge", "kg", "31", 0.6)
+            sui.ring_chart(mut v, e, "ring", [sui.Part { words: "Photos", value: 3.0, ink: .Yellow }], "73 GB", 130.0)
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Where `words` are painted. What is written under a chart is for the eye alone.
+priv fn painted(p: testing.Phone<Msg>, words: str) -> ui.Rect {
+    for n in ui.ios.letterings(p.w) { if n.words == words { return n.rect } }
+    let _ = p.check(false, "$words is not painted")
+    ui.Rect.zero()
+}
+
+test "the first and last thing written under a chart end with the plot" {
+    let p = testing.phone<Msg>()
+    let app = Ends { system: p.system }
+    assert p.wait_for(mut app, "31") && p.settle(mut app)
+    // The plot starts at the chart's left edge; its numbers stand to the right of it.
+    let (may, april) = (painted(p, "First of May"), painted(p, "Mid April"))
+    assert p.check(std.f32.abs(may.x - 16.0) < 0.5 && std.f32.abs(april.x - 16.0) < 0.5, "they start at ${may.x} and ${april.x}")
+    let (july, august) = (painted(p, "First of July"), painted(p, "Mid August"))
+    assert p.check(std.f32.abs(july.x + july.w - (august.x + august.w)) < 1.5 && august.x + august.w < 380.0, "they end at ${july.x + july.w} and ${august.x + august.w}")
+}
+
+test "a gauge and a ring say what is in their middles" {
+    let p = testing.phone<Msg>()
+    let app = Ends { system: p.system }
+    assert p.wait_for(mut app, "31")
+    assert p.sees("kg") && p.sees("73 GB") && p.sees("Photos")
+    assert p.settle(mut app) && p.check(ui.ios.overfull(p.w).len() == 0, "a dial does not fit its canvas")
+}

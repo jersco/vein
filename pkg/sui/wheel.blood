@@ -1,11 +1,13 @@
 /// Picker in its wheel style, and the time and duration pickers made of it.
 namespace sui
 
-/// `count` choices on a wheel, `chosen` in the middle. `text` gives the words of one. Several go side by side in a
+/// `count` choices on a wheel, `chosen` in the middle. `text` gives the words of one. A wheel of amounts, whose first and
+/// last choice start with a figure ("5", "120 cm", "-3"), has a scale of ticks at its side that passes a mark as it
+/// turns (`theme.pulse`); a wheel of names has none. Several go side by side in a
 /// `row`. `words` is what VoiceOver calls it.
 @inline
 pub fn wheel<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, count: u64, chosen: u64, text: |u64| -> str, send: |u64| -> Msg) {
-    drum(mut v, around.tuned(.Wheel), key, words, Drum { count, chosen, usable: count }, { i => text(i) }) { i => send(i) }
+    drum(mut v, around.tuned(.Wheel), key, words, Drum { count, chosen, usable: count, big: 1.2 }, { i => text(i) }) { i => send(i) }
 }
 
 /// One wheel. In a row of them that share a band only the row draws it.
@@ -29,13 +31,15 @@ struct Drum {
 /// The numbers sit on a drum of this share of the wheel's height, seen from the front.
 priv const DRUM: f32 = 0.4
 
-@inline
 fn drum<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, d: Drum, text: |u64| -> str, send: |u64| -> Msg) {
     let (line, tall) = (e.theme.size.wheel_line, e.theme.size.wheel_h)
     v.stack(key, ui.Box { h: .Fixed(tall), style: v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() }) }) { mut v =>
         let (at, picks) = wheel_pan(mut v, e, d)
         let wide = v.room(ui.Size { w: v.width(), h: tall }).w
-        if d.band { band(mut v, e, wide) }
+        if d.band {
+            band(mut v, e, wide)
+            if d.count > 0 && is_amount(text(0)) && is_amount(text(d.count - 1)) { scale(mut v, e, d, at) }
+        }
         let said = ""
         let size = e.pt(if d.size > 0.0 { d.size } else { e.theme.text.title2 })
         let ink = e.color(.Primary)
@@ -59,7 +63,8 @@ fn drum<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, d: Drum, text: |
                 // Larger about the middle of the wheel, like under a magnifying glass.
                 let k = if inside { d.big } else { 1.0 }
                 let (left, right) = (wide * 0.5 - (wide * 0.5 - d.left) * k, wide * 0.5 - (wide * 0.5 - d.right) * k)
-                let face = e.type_at(size * (if inside { d.big } else { small }), ui.FACE_REGULAR, d.align)
+                // The one in the band is set as a reading is.
+                let face = e.type_at(size * (if inside { d.big } else { small }), if inside { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, d.align)
                 let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(left, (tall - line) * 0.5, ui.nonneg_f32(wide - left - right), line), color: ink.with_alpha(ink.a * a), font: face, shift_y: tall * DRUM * std.f32.sin(turn) })
             }
         }
@@ -90,6 +95,38 @@ fn drum<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, d: Drum, text: |
 fn band<Msg>(mut v: ui.View<Msg>, e: Env, wide: f32) {
     let (line, tall) = (e.theme.size.wheel_line, e.theme.size.wheel_h)
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(9.0, (tall - line) * 0.5, ui.nonneg_f32(wide - 18.0), line), fill: e.of(e.theme.colors.wheel), radius: std.num.min<f32>(e.theme.shape.wheel, line * 0.5) })
+}
+
+/// Whether `words` start with a figure, a sign before it or not.
+priv fn is_amount(words: str) -> bool {
+    let text: [u8] = words
+    let i: u64 = 0
+    // A plus, a minus, or the longer minus sign.
+    if text.len() > 0 && (text[0] == 43u8 || text[0] == 45u8) { i = 1 }
+    if text.len() > 2 && text[0] == 226u8 && text[1] == 136u8 && text[2] == 146u8 { i = 3 }
+    i < text.len() && text[i] >= 48u8 && text[i] <= 57u8
+}
+
+/// A lone wheel's scale, on the same drum as its choices: a long tick for each, three short ones between, and the
+/// mark they pass. It ends where the choices do.
+priv fn scale<Msg>(mut v: ui.View<Msg>, e: Env, d: Drum, at: f32) {
+    let tall = e.theme.size.wheel_h
+    let line = e.theme.size.wheel_line
+    let tick = e.theme.pulse
+    let (major, minor) = (e.color(.Tertiary), e.of(e.theme.colors.tick))
+    let x: f32 = 18.0
+    let first = (std.f32.floor(at).to_i64() - 4) * 4
+    let end = d.count.to_i64() * 4 - 4
+    for q in first..first + 40 {
+        if !d.round && (q < 0 || q > end) { continue }
+        let turn = (q.to_f32() * 0.25 - at) * line * 0.945 / (tall * DRUM)
+        if std.f32.abs(turn) >= 1.45 { continue }
+        let shows = ui.clamp01(2.6 * std.f32.cos(turn) - 0.4)
+        let ink = if q % 4 == 0 { major } else { minor }
+        let y = std.f32.round(tall * 0.5 + tall * DRUM * std.f32.sin(turn) - tick.width * 0.5)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, if q % 4 == 0 { tick.crest } else { tick.rest }, tick.width), fill: ink.with_alpha(ink.a * shows) })
+    }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 4.0, std.f32.round(tall * 0.5 - tick.width * 0.5), tick.crest + 8.0, tick.width), fill: e.accent() })
 }
 
 /// What is at `k` steps from the first, if anything is.

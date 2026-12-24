@@ -27,8 +27,8 @@ The words are in [GLOSSARY.md](../GLOSSARY.md).
 ## One of each
 
 Where the same knowledge was written several times, it goes into one part with a small interface. The app loop and Touch
-are there, and so is the overlay (`View.present`, `pkg/ui/layer.blood`), which the alert and the dialog use; sheet,
-cover and menu still keep their own. The others are *planned*, in this order:
+are there, and so is the overlay (`View.present`, `pkg/ui/layer.blood`), which the alert, the dialog, the sheet, the
+popover and the cover use; the menu still keeps its own. The others are *planned*, in this order:
 
 | Part | Its interface | What it hides |
 |---|---|---|

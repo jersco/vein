@@ -177,6 +177,25 @@ pub fn weight_row(mut v: ui.View<Meal>, e: sui.Env, kilos: str) {
 }
 ```
 
+## A menu where it is held
+
+`sui.item_row` and `sui.row_button` also open their `actions` as a menu when the row is held. `sui.context_menu` does
+the same around anything else you draw. It keeps itself open and closes itself, so there is nothing to keep in your app:
+the line chosen sends its `msg`.
+
+```blood
+pub fn held_note(mut v: ui.View<Meal>, e: sui.Env, id: u64, words: str) {
+    let inside = e
+    sui.context_menu(mut v, e, "note.${id}", [sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]) { mut v =>
+        sui.text(mut v, inside, "words", words.clone(), .Body, .Primary)
+    }
+}
+```
+
+For something of your own that opens at a held place, `sui.on_hold` sends you where it is.
+
+## Toasts that undo
+
 A toast can undo what a row did. With an `action` it sends `closed` by itself after 8 seconds (`seconds` to choose),
 so there is nothing to time yourself. While a screen reader is on it stays, with a button that dismisses it, which only
 the screen reader reads.
