@@ -27,6 +27,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Dial](#dial): `gauge`
 - [Draw](#draw): `table`, `table_with`
 - [Drop area](#drop-area): `DropTap`, `DropSpec`, `drop_area`
+- [Entry](#entry): `EntryBox`, `entry_box`, `hold_button`
 - [Env](#env): `System`, `System.follow`, `Env`, `System.env`, `Env.say`, `Env.fill`, `Env.count`, `Env.in_language`, `System.say`, `System.fill`, `Env.with`, `Env.in_bar`, `Env.disabled`, `Env.loading`, `Env.is_disabled`, `Env.tuned`, `TextStyle`, `Ink`, `Env.pt`, `Env.face`, `Env.type_at`, `Env.type_of`, `Env.font_in`, `Env.font`, `Env.of`, `Env.lifted`, `Env.card`, `Env.color`, `Env.accent`, `Env.fill_ink`, `Env.on_fill`, `Env.words_in`, `Pane`, `Env.pane`, `pane`, `centered`, `shape`
 - [Extras](#extras): `ToastRole`, `ToastAction`, `ToastSpec`, `toast`, `popover`, `on_hold`, `chip`, `skeleton`, `placeholder`, `rating`
 - [Flow](#flow): `StepEvent`, `Steps`, `steps`
@@ -46,7 +47,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Mention](#mention): `Mention`, `mentioned`, `MentionField`, `mention_field`
 - [Menu](#menu): `menu`, `menu_on`, `button_menu`, `menu_beside`, `Picked`, `Picked.run`, `command_menu`
 - [Metrics](#metrics): `Shape`, `Mouse`, `Sizes`
-- [Motion](#motion): `glide`
+- [Motion](#motion): `glide`, `unfold`
 - [Navigation](#navigation): `navigation_link`, `disclosure_group`, `Path`, `Path.push`, `Path.pop`, `Path.clear`, `Path.at`, `Path.len`, `navigation_stack`
 - [Now](#now): `Now`, `now_bar`, `now_bar_with`, `progress_parts`
 - [Numbers](#numbers): `DateStyle`, `Env.whole`, `Env.decimal`, `Env.percent`, `Env.short`, `Env.amount`, `Env.parse_decimal`, `Env.date`, `Env.day`, `Env.today`, `Env.date_of`, `Env.clock`, `Env.first_weekday`, `Env.month_name`, `Env.weekday_name`
@@ -74,6 +75,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Split](#split): `Split`, `SplitTap`, `Split.follow`, `Split.clear`, `Split.back`, `Split.show`, `Split.shown`, `Split.chosen`, `SplitSpec`, `Columns`, `split_columns`, `split_view`, `Env.beside`, `Env.shows_back`, `Env.chosen`
 - [Split button](#split-button): `SplitButton`, `SplitButtonTap`, `SplitButton.follow`, `split_button`
 - [Springs](#springs): `spring`, `springs`, `instant_spring`, `snap_spring`, `settle_spring`, `reflow_spring`, `glide_spring`, `morph_spring`, `pop_spring`, `Motion`, `Motion.paced`
+- [State tile](#state-tile): `TileState`, `TileEvent`, `StateTile`, `state_tile`
 - [Swipe](#swipe): `SwipeSide`, `RowAction`, `Face`, `delete_action`, `SwipeSpec`, `SwipeStage`, `swipe_row`, `Pages`, `pager`, `carousel`, `scroll_row`
 - [Tab bar](#tab-bar): `Tab`, `Env.above_tabs`, `Env.over_tabs`, `tab_view`, `tab_view_with`
 - [Table](#table): `Cell`, `Column`, `CellAt`, `TableSelect`, `TableNarrow`, `TableSpec`, `TableSort`, `Chosen`, `Chosen.has`, `Chosen.count`, `Chosen.clear`, `Chosen.set`, `Table`, `Table.row`, `TablePress`, `TableTap`, `TableDid`, `Table.follow`, `Table.changed`
@@ -85,6 +87,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Tooltip](#tooltip): `TipPhase`, `TipEvent`, `tip_step`, `TipSide`, `TipSpec`, `tooltip`
 - [Tree](#tree): `TreeItem`, `Tree`, `TreeTap`, `TreeEdit`, `TreeSpec`, `TreeNews`, `opened_tree`, `Tree.is_open`, `Tree.set_open`, `Tree.follow`, `Tree.edit`, `tree`, `editable_tree`
 - [Type](#type): `Design`, `family`, `Type`
+- [Viewer](#viewer): `Viewer`, `viewer`
 - [Week strip](#week-strip): `WeekSpec`, `week_strip`
 - [Wheel](#wheel): `wheel`, `time_picker`, `date_wheel`, `duration_picker`
 - [Wrap](#wrap): `Bit`, `Piece`, `rich_starts`
@@ -2080,6 +2083,60 @@ sui.drop_area(mut v, e, "photos", { move t => .Photos(t) }, sui.DropSpec { kinds
 
 ```blood
 pub fn drop_area<Msg>(mut v: ui.View<Msg>, e: Env, key: str, send: |move DropTap| -> Msg, spec: DropSpec = DropSpec {})
+```
+
+## Entry
+
+### EntryBox
+
+What an `entry_box` holds.
+
+```blood
+pub struct EntryBox {
+    pub words: str
+    /// Shown while there are no words.
+    pub hint: str = ""
+    /// How many lines the field grows to before it scrolls.
+    pub lines: u64 = 6
+    /// Whom "@" offers to name, in a list at the caret: see `mention_field`.
+    pub names: Vec<sui.Mention> = []
+}
+```
+
+### sui.entry_box
+
+A box to write in, with places around the words. `middle`, when it draws something, takes the field's place.
+
+`above` stands over the box. `before` and `after` draw what stands at its two ends, at the foot when it is tall, such
+as `icon_button`s and `hold_button`s: the words get the room they leave. `middle` is told how wide that room is.
+`typed` gets the whole new text. A `composer` is made of this. A place that holds boxes with boxes of their own, such
+as a row of keys, draws them in a function of yours that the block calls: Blood takes no block within a block here.
+
+```blood
+sui.entry_box(mut v, e, "note", sui.EntryBox { words: s.note, hint: "Note" }, { move w => .Note(move w) }, { mut _v => }, { mut _v => }, { mut _v, _wide => }, { mut v =>
+    sui.hold_button(mut v, e, "save", "Save", "checkmark", .Some(.Save), true, .None, .None, [])
+})
+```
+
+```blood
+pub fn entry_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: EntryBox, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> (), before: |mut ui.View<Msg>| -> (), middle: |mut ui.View<Msg>, f32| -> (), after: |mut ui.View<Msg>| -> ())
+```
+
+### sui.hold_button
+
+A key with one symbol that can be pressed and held. `words` is what a screen reader calls it.
+
+A press sends `msg`. Held, it sends `starts`, and on letting go `ends`, as a microphone does. Without `msg` there is
+no button, for a finger or a screen reader, so a key that can be held needs one too. A `loud` key stands on
+a plate of the accent. To change its symbol in place, give `signs` all it changes among: the new one grows out of
+the old, and `""` is none, with nothing to press.
+
+```blood
+sui.hold_button(mut v, e, "talk", "Talk", "mic", .Some(.Talk), false, .Some(.Talk), .Some(.Done), [])
+```
+
+```blood
+pub fn hold_button<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, words: str, sign: str, msg: Option<Msg> = .None, loud: bool = false, starts: Option<Msg> = .None, ends: Option<Msg> = .None, signs: [str] = [])
 ```
 
 ## Env
@@ -4266,6 +4323,22 @@ the end.
 pub fn glide<Msg>(mut v: ui.View<Msg>, name: str, start: f32, target: f32, token: ui.motion.Token) -> f32
 ```
 
+### sui.unfold
+
+What opens out from under what stands above it: as high as the part of its way it is on and cut off meanwhile, so
+that what follows moves with it, and not there at all while it is shut. Turned around midway it goes back from where
+it is. `disclosure_group`, `accordion` and `folding` are made of it.
+
+```blood
+sui.unfold(mut v, e, "reply", s.replying) { mut v =>
+    sui.button(mut v, e, "send", "Send", sui.ButtonSpec {}, .Send)
+}
+```
+
+```blood
+pub fn unfold<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, body: |mut ui.View<Msg>| -> ())
+```
+
 ## Navigation
 
 ### sui.navigation_link
@@ -4278,7 +4351,7 @@ pub fn navigation_link<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: s
 
 ### sui.disclosure_group
 
-A row that opens to show more rows.
+A row that opens to show more rows. Made of a `tap_cell` and `unfold`.
 
 ```blood
 pub fn disclosure_group<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, open: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ())
@@ -5316,6 +5389,7 @@ pub fn heading<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str)
 ### sui.folding
 
 A heading that opens and closes what is under it: an arrow beside the words turns, and what follows moves with it.
+Made of a button and `unfold`.
 
 ```blood
 sui.folding(mut v, e, "dictation", "Dictation", s.dictation, .OpenDictation) { mut v =>
@@ -6122,6 +6196,67 @@ Every spring taking `k` times as long. 0.5 is snappy, 2 is for looking at.
 pub fn Motion.paced(m: Motion, k: f32) -> Motion
 ```
 
+## State tile
+
+### TileState
+
+How far the thing on a `state_tile` has got.
+
+```blood
+pub enum TileState {
+    /// On its way: how much of it is there, from 0 to 1.
+    Going(f32)
+    Failed
+    Done
+}
+```
+
+### TileEvent
+
+```blood
+pub enum TileEvent {
+    /// A tap on the tile.
+    Open
+    Remove
+    /// The key on one that failed.
+    Retry
+}
+```
+
+### StateTile
+
+What a `state_tile` is about, besides what its body draws.
+
+```blood
+pub struct StateTile {
+    /// What a screen reader calls it, such as "Photo, 2 of 3".
+    pub words: str
+    pub state: sui.TileState = .Done
+    /// It has a cross that takes it off, at once: adding it again undoes that.
+    pub removable: bool = false
+    /// Its side in points. A removable tile stands 12 points higher and wider, for the cross.
+    pub side: f32 = 80.0
+    /// The name its place is known by (`View.shared`), for a `viewer` to open out of it.
+    pub from: str = ""
+}
+```
+
+### sui.state_tile
+
+A tile `what.side` points square that `body` draws, cut to the theme's inner corners; `body` is told the side. Over
+it: a ring while it goes, a key to try again when it failed, and a cross when it can be removed. A row of them in a
+`scroll_row` is a strip of attachments.
+
+```blood
+sui.state_tile(mut v, e, "photo", sui.StateTile { words: "Photo", state: s.state, removable: true }, { x => .Tile(x) }) { mut v, side =>
+    sui.picture(mut v, e, "p", s.path.clone(), "", side, side, sui.PictureSpec {})
+}
+```
+
+```blood
+pub fn state_tile<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, what: StateTile, send: |TileEvent| -> Msg, body: |mut ui.View<Msg>, f32| -> ())
+```
+
 ## Swipe
 
 ### SwipeSide
@@ -6619,10 +6754,11 @@ pub fn Table.changed<R: sui.TableRows>(mut t: Table, spec: TableSpec, data: R)
 
 ### sui.text
 
-Words in one of the theme's styles.
+Words in one of the theme's styles. With `lines`, no more than that many: the last ends in "…" where there is
+more. `v.cut_off(key)` then says whether there is.
 
 ```blood
-pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink)
+pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink, lines: u64 = 0)
 ```
 
 ### sui.span
@@ -7338,6 +7474,42 @@ pub struct Type {
     pub caption: f32 = 13.0
     pub caption2: f32 = 12.0
 }
+```
+
+## Viewer
+
+### Viewer
+
+What a `viewer` shows.
+
+```blood
+pub struct Viewer {
+    /// The one that shows, `.None` while it is closed.
+    pub open: Option<u64>
+    pub count: u64
+    /// The name of each one's place on the screen (`View.shared`), for it to open out of and go back into. Without, it
+    /// only fades and can be pulled away.
+    pub from: Vec<str> = []
+    /// Each one's width and height, in any unit, such as a picture's pixels (`View.picture_shape`): it is drawn in a box
+    /// of that shape. Without, or 0 by 0, its box is the whole window.
+    pub shapes: Vec<ui.Size> = []
+}
+```
+
+### sui.viewer
+
+Full screen on the theme's dark ground, a swipe apart, over the whole window: pinch or tap twice to look closer, pull down or press
+Escape to leave. `body` is told which one to draw, and the width and height of the box it has for it. `send` gets the one swiped to, or `.None`
+to close. Draw it after what it opens out of.
+
+```blood
+sui.viewer(mut v, e, "look", sui.Viewer { open: s.open, count: s.paths.len(), from: s.paths.clone() }, { at => .Look(at) }) { mut v, i, w, h =>
+    v.picture("p", ui.Size { w, h }, s.paths[i].clone(), .Contain)
+}
+```
+
+```blood
+pub fn viewer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, what: Viewer, send: |Option<u64>| -> Msg, body: |mut ui.View<Msg>, u64, f32, f32| -> ())
 ```
 
 ## Week strip

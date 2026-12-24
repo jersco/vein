@@ -14,7 +14,7 @@ extern "C" {
 // blood_mac_set_external_texture's flags: the texels are premultiplied already.
 #define UI_EXT_PREMULTIPLIED 1u
 
-// macOS-only unsafe native-pointer binding (extern service MacUnsafeHost in pkg/ui/host_abi.blood):
+// macOS-only unsafe native-pointer binding (extern service MacUnsafeHost in pkg/ui/host/abi.blood):
 // binds id<MTLTexture>, CVPixelBufferRef, or IOSurfaceRef (retained until replaced or cleared) to
 // external slot 1..UI_MAX_EXTERNAL with UI_EXT_* flags. Returns 1 when bound.
 uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t kind, uint64_t object, uint64_t flags);

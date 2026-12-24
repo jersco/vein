@@ -67,3 +67,44 @@ test "the documented app keeps what the model says" {
     k.update(.Model(.Here(.Ready)), mut c)
     assert k.recipe.title == "Soup" && k.there is .Ready && c.calls[0].name == "model.fill"
 }
+
+/// What Kotlin sends when Android's model has answered a `fill`.
+fn wrote(said: str) -> model.Event {
+    let body = native.Args.new().text(Recipe.shape(.None)).text(said).packed()
+    let .Some(e) = model.heard(mut native.Answer { module: "model", event: "written", body }.reply()) else { return .TooLong }
+    e
+}
+
+test "what Android's model wrote is taken when all of it fits" {
+    let said = "```json\n{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Much\", \"steps\": [{\"words\": \"Boil\"}]}\n```"
+    let .Filled(bytes) = wrote(said) else { assert false; return }
+    let got = model.read<Recipe>(bytes)
+    assert got.title == "Soup" && got.minutes == 20 && got.care is .Much && got.steps.len() == 1u64 && got.steps[0].words == "Boil"
+    assert got.tip is .None
+}
+
+test "what does not fit the struct is a failure that says where" {
+    let whole = "{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Much\", \"steps\": []"
+    let tries: Vec<(str, str)> = [
+        ("Here is your recipe: $whole}", "did not answer with JSON"),
+        ("$whole} Enjoy!", "did not answer with JSON"),
+        ("$whole, \"extra\": 1}", "has extra, which was not asked for"),
+        ("$whole, \"title\": \"Stew\"}", "has title twice"),
+        ("{\"title\": \"Soup\", \"minutes\": \"20\", \"care\": \"Much\", \"steps\": []}", "answer.minutes is not a whole number"),
+        ("{\"title\": \"Soup\", \"minutes\": 2.5, \"care\": \"Much\", \"steps\": []}", "answer.minutes is not a whole number"),
+        ("{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Medium\", \"steps\": []}", "answer.care is none of the choices"),
+        ("{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Much\", \"steps\": [{}]}", "answer.steps[0] has no words"),
+        ("{\"title\": null, \"minutes\": 20, \"care\": \"Much\", \"steps\": []}", "answer.title is not text"),
+        ("{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Much\"}", "answer has no steps"),
+        ("[1, 2]", "answer is not an object"),
+    ]
+    let wrong: Vec<str> = []
+    for t in tries {
+        let said: str = match wrote(t.0) {
+            .Failed(x) => x.words.clone()
+            _ => "it was taken"
+        }
+        if !said.contains(t.1) { wrong.push("${t.1}: $said") }
+    }
+    if wrong.len() > 0u64 { std.test.fail_msg(std.text.join(wrong, "; ")) }
+}

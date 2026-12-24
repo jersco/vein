@@ -44,10 +44,14 @@ static NSString *dragged(NSItemProvider *item, UTType **of) {
     return *of ? @"f" : nil;
 }
 
+// Without the two marks that part one thing from the next.
+static NSString *clean(NSString *words) {
+    return [[words stringByReplacingOccurrencesOfString:@"\x1E" withString:@""] stringByReplacingOccurrencesOfString:@"\x1F" withString:@""];
+}
+
 static NSString *thing(NSString *sort, UTType *type, NSString *value) {
     NSString *types = [sort isEqualToString:@"f"] ? conforms(type) : [sort isEqualToString:@"l"] ? @"public.url" : @"public.plain-text";
-    NSString *clean = [[value stringByReplacingOccurrencesOfString:@"\x1E" withString:@""] stringByReplacingOccurrencesOfString:@"\x1F" withString:@""];
-    return [NSString stringWithFormat:@"%@ %@\x1F%@", sort, types, clean];
+    return [NSString stringWithFormat:@"%@ %@\x1F%@", sort, types, clean(value)];
 }
 
 @interface BloodSurface (Drop) <UIDropInteractionDelegate>
@@ -101,7 +105,7 @@ static NSString *thing(NSString *sort, UTType *type, NSString *value) {
             [item loadFileRepresentationForTypeIdentifier:type.identifier completionHandler:^(NSURL *url, NSError *error) {
                 if (!url) return came(nil);
                 NSString *folder = [@"dropped" stringByAppendingPathComponent:[NSUUID.UUID.UUIDString substringToIndex:8]];
-                NSString *path = [folder stringByAppendingPathComponent:url.lastPathComponent];
+                NSString *path = [folder stringByAppendingPathComponent:clean(url.lastPathComponent)];
                 [NSFileManager.defaultManager createDirectoryAtURL:[temporary() URLByAppendingPathComponent:folder] withIntermediateDirectories:YES attributes:nil error:nil];
                 BOOL copied = [NSFileManager.defaultManager copyItemAtURL:url toURL:[temporary() URLByAppendingPathComponent:path] error:nil];
                 came(copied ? [@"tmp:" stringByAppendingString:path] : nil);

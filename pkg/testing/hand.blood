@@ -92,14 +92,11 @@ pub fn Phone.second_lift<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: P
 pub fn Phone.pinch<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, scale: f32, turn: f32 = 0.0) -> bool {
     let .Some(f) = p.locate(mut app, "pinch", T.by(on)) else { return false }
     let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
-    p.finger_down(mut app, x - 40.0, y)
-    p.second_down(mut app, x + 40.0, y)
+    p.finger_down(mut app, x - drive.SPREAD, y)
+    p.second_down(mut app, x + drive.SPREAD, y)
     // In small steps, so that a turn goes round the middle and not across it.
     for k in 1..=12u64 {
-        let t = k.to_f32() / 12.0
-        let far = 40.0 * (1.0 + (scale - 1.0) * t)
-        let angle = turn * t / 57.29578
-        let (dx, dy) = (far * std.f32.cos(angle), far * std.f32.sin(angle))
+        let (dx, dy) = drive.spread_at(scale, turn, k.to_f32() / 12.0)
         p.both_to(mut app, x - dx, y - dy, x + dx, y + dy, 0.025)
     }
     p.second_lift(mut app)
@@ -386,33 +383,14 @@ pub fn Phone.write<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
 /// The Return key.
 pub fn Phone.enter<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) { p.send(mut app, ui.engine.EV_KEY, 0u32, ui.tokens.KEY_ENTER.to_i32(), 0) }
 
-priv fn code_of(name: str) -> Option<i32> {
-    .Some(match name {
-        "enter" | "return" => 13, "escape" | "esc" => 27, "tab" => 9, "space" => 32, "backspace" => 127, "delete" => 63272
-        "up" => 63232, "down" => 63233, "left" => 63234, "right" => 63235, "home" => 63273, "end" => 63275, "pageup" => 63276, "pagedown" => 63277
-        "f1" => 63236, "f2" => 63237, "f3" => 63238, "f4" => 63239, "f5" => 63240, "f6" => 63241
-        "f7" => 63242, "f8" => 63243, "f9" => 63244, "f10" => 63245, "f11" => 63246, "f12" => 63247
-        _ => {
-            if name.len() != 1 { return .None }
-            name.byte(0).to_i32()
-        }
-    })
-}
-
 /// Presses a key or a shortcut: `"escape"`, `"cmd+n"`, `"shift+tab"`.
 pub fn Phone.key<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, keys: str) -> bool {
-    let mods: u32 = 0
     let code: i32 = 0
-    for part in keys.split("+") {
-        match part {
-            "cmd" => mods = mods | 1, "shift" => mods = mods | 2, "opt" | "alt" => mods = mods | 4, "ctrl" => mods = mods | 8
-            _ => {
-                let .Some(c) = code_of(part) else { p.note("key: there is no key \"${part}\""); return false }
-                code = c
-            }
-        }
+    let mods: u32 = 0
+    match drive.key_of(keys) {
+        .Ok(k) => { code = k.0; mods = k.1 },
+        .Err(why) => { p.note("key: $why"); return false },
     }
-    if code == 0 { p.note("key: \"${keys}\" names no key"); return false }
     if !p.shown { p.show(mut app) }
     p.step("press $keys")
     p.record("key", [keys.clone()])
@@ -451,18 +429,15 @@ pub fn Phone.activate<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.
     true
 }
 
-/// `UI_KEY_BACK`: what a phone sends for its way back while the app has a step of its own.
-priv const KEY_BACK: i32 = 63488
-
 priv fn leaving(way: u8) -> testing.By { testing.By { kind: .Some(.Button), way, spoken: true } }
 
 /// Goes back, as Android's gesture and the swipe from the left edge do: closes what lies on top, or leaves the screen.
 pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {
     if !p.shown { p.show(mut app) }
     // A step of the app's own comes first (`View.on_back`).
-    if p.w.takes_back() {
+    if p.w.takes_back() || p.w.lists_open() {
         p.record("back")
-        p.send(mut app, ui.engine.EV_KEY, 0, KEY_BACK, 0)
+        p.send(mut app, ui.engine.EV_KEY, 0, drive.KEY_BACK, 0)
         return true
     }
     let real = p.real

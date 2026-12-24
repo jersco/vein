@@ -1,0 +1,30 @@
+/// What an agent never reads.
+namespace drive.wire.private_tests
+
+test "a password, a token or a cookie comes out as hidden, whatever holds it" {
+    let said = drive.wire.hide_json("{\"email\":\"a@b.co\",\"Password\":\"hunter2\",\"session\":{\"id\":\"9\"},\"list\":[{\"apiKey\":\"abc\",\"note\":\"Bearer abcdefghij\"}],\"n\":2}") ?? ""
+    assert said == "{\"email\":\"a@b.co\",\"Password\":\"hidden\",\"session\":\"hidden\",\"list\":[{\"apiKey\":\"hidden\",\"note\":\"hidden\"}],\"n\":2}"
+    assert drive.wire.hide_json("not json") is .None
+}
+
+test "an address, a header and a form keep their names and lose their secrets" {
+    assert drive.wire.hide_url("https://me:pw@x.co/a?page=2&access_token=abc#key=1") == "https://hidden@x.co/a?page=2&access_token=hidden#key=hidden"
+    assert drive.wire.hide_url("https://x.co/a") == "https://x.co/a"
+    assert drive.wire.hide_header("Authorization", "x") == "hidden"
+    assert drive.wire.hide_header("Set-Cookie", "s=1") == "hidden"
+    assert drive.wire.hide_header("Content-Type", "text/plain") == "text/plain"
+    assert drive.wire.hide_body(std.bytes.of_str("user=me&password=pw").view_of(), true) == "user=me&password=hidden"
+    assert drive.wire.hide_body(std.bytes.of_str("{\"token\":\"t\"}").view_of(), false) == "{\"token\":\"hidden\"}"
+}
+
+test "state is walked by a path and a long one is listed" {
+    let json = "{\"kept\":{\"tasks\":[{\"title\":\"Milk\"}],\"token\":\"t\"}}"
+    assert drive.wire.state_at(json, "kept.tasks.0.title") is .Ok(said) && said == "\"Milk\""
+    assert drive.wire.state_at(json, "kept.token") is .Ok(hidden) && hidden == "\"hidden\""
+    assert drive.wire.state_at(json, "kept.nope") is .Err(why) && why.contains("It has: tasks, token")
+    assert drive.wire.state_at("", "") is .Err(none) && none.contains("App.state")
+    let letters = ""
+    for _ in 0..6000 { letters.push("a") }
+    let long = "{\"words\":\"$letters\",\"n\":1}"
+    assert drive.wire.state_at(long, "") is .Ok(listed) && listed.contains("words: text of 6000") && listed.len() < 300
+}

@@ -56,6 +56,33 @@ fn more_shown(mut v: ui.View<Msg>, e: sui.Env, c: Catalog, name: str) {
                 sui.text(mut v, e, "named", if who.len() == 0 { "Nobody named yet." } else { "Named: $named" }, .Footnote, .Secondary)
             }
         }
+        "Tile and viewer" => {
+            // A strip of attachments is a row of tiles.
+            sui.scroll_row(mut v, "strip", 92.0, e.space(.Item)) { mut v =>
+                for i in 0..c.pictures.len() {
+                    let n = c.pictures[i]
+                    v.col_ix(n, ui.Box {}) { mut v =>
+                        let what = sui.StateTile { words: "Photo ${i + 1}", state: tile_state(c, n), removable: true, from: "gallery.photo.$n" }
+                        sui.state_tile(mut v, e, "tile", what, { x => .Components(.Tiled(n, x)) }) { mut v, side =>
+                            sui.picture(mut v, e, "p", "asset:hills.jpg", "", side, side, sui.PictureSpec {})
+                        }
+                    }
+                }
+            }
+            if c.pictures.len() == 0 { sui.button(mut v, e, "again", "Add the pictures again", sui.ButtonSpec {}, .Components(.Restore)) }
+            let shape = v.picture_shape("asset:hills.jpg") ?? ui.Size { w: 3.0, h: 2.0 }
+            let what = sui.Viewer { open: c.looking, count: c.pictures.len(), from: ["gallery.photo.$n" for n in c.pictures], shapes: [shape for _ in c.pictures] }
+            sui.viewer(mut v, e, "look", what, { at => .Components(.Look(at)) }) { mut v, _i, w, h => v.picture("p", ui.Size { w, h }, "asset:hills.jpg", .Contain) }
+        }
+        "Writing box" => {
+            // Each place takes what an app draws there; a place left empty takes no room.
+            let written = c.note.trim() != ""
+            sui.entry_box(mut v, e, "note", sui.EntryBox { words: c.note.clone(), hint: "Add a note" }, { move w => .Components(.Note(move w)) },
+                { mut v => if c.kept != "" { sui.text(mut v, e, "kept", "Kept: ${c.kept}", .Footnote, .Secondary) } },
+                { mut v => sui.hold_button(mut v, e, "clear", "Clear", if written { "xmark" } else { "" }, .Some(.Components(.NoteCleared)), false, .None, .None, ["xmark"]) },
+                { mut v, _wide => if c.listening { sui.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
+                { mut v => keep_key(mut v, e, written, c.listening) })
+        }
         "Code field" => {
             let wrong = if c.code.len() == 6 && c.code != "123456" { "That is not the code. Try 123456." } else { "" }
             sui.code_field(mut v, e, "code", c.code, { move x => .Components(.Code(x)) }, sui.CodeSpec { label: "Code from the message", wrong })
@@ -72,6 +99,11 @@ fn more_shown(mut v: ui.View<Msg>, e: sui.Env, c: Catalog, name: str) {
 }
 
 /// Whom the mention stage offers.
+/// The second picture is on its way, and the third failed until it is tried again.
+fn tile_state(c: Catalog, n: u64) -> sui.TileState {
+    if n == 1 { .Going(0.4) } else if n == 2 && !c.retried { .Failed } else if n == 2 { .Going(0.1) } else { .Done }
+}
+
 fn crew() -> Vec<sui.Mention> {
     [
         sui.Mention { name: "Ann Lee", detail: "Design" }
@@ -133,3 +165,13 @@ fn card_name(id: u64) -> str {
 }
 
 fn plan_card(mut v: ui.View<Msg>, e: sui.Env, id: u64) { sui.text(mut v, e, "words", card_name(id), .Subheadline, .Primary) }
+
+/// The key at the end of the writing box: it listens while held, or from one press to the next, and once there are
+/// words it keeps them.
+priv fn keep_key(mut v: ui.View<Msg>, e: sui.Env, written: bool, listening: bool) {
+    let words = if written { "Keep" } else if listening { "Done" } else { "Talk" }
+    let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
+    let press: Msg = if written { .Components(.NoteKept) } else { .Components(.Listen(!listening)) }
+    let starts: Option<Msg> = if written { .None } else { .Some(.Components(.Listen(true))) }
+    sui.hold_button(mut v, e, "go", words, sign, .Some(move press), written || listening, starts, .Some(.Components(.Listen(false))), ["mic", "arrow.up", "checkmark"])
+}
