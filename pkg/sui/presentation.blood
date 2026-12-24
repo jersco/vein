@@ -119,7 +119,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
     // What is in it is known once it was laid out, below the screen's edge.
     let h = if bar.detent is .Fit { std.num.min<f32>(tall, topped + e.theme.size.sheet_inset + 16.0 + e.look.safe.bottom + v.room_at(v.scope_id().child(key).child("place").child("panel").child("body").child("fit"), ui.Size { w: 0.0, h: full * 0.6 }).h) } else { full }
     let most = e.theme.size.sheet_max
-    let side: f32 = if wide { (v.width() - most) / 2.0 } else { 8.0 * part }
+    let side: f32 = if wide { (v.width() - most) / 2.0 } else { e.theme.size.sheet_side * part }
     let below: f32 = if wide { (screen - h) / 2.0 } else { side }
     let away = (1.0 - up) * (h + below)
     // Under another sheet it draws back at its sides.
@@ -127,7 +127,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
     let pulled: f32 = if wide { 0.0 } else { 16.0 * back }
     // A half sheet is inset at its sides, and iOS lays out what is in it at the screen's full width and draws all of it
     // that much smaller, rather than laying it out narrower.
-    let shrink: f32 = if wide { 1.0 } else { 1.0 - 16.0 * part / v.width() }
+    let shrink: f32 = if wide { 1.0 } else { 1.0 - 2.0 * e.theme.size.sheet_side * part / v.width() }
     let layer = v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
         // Over another sheet the page is dimmed already, and the one under shades itself.
@@ -140,7 +140,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
             let r = e.theme.shape.panel
             // The lower corners follow the screen's own.
             let low = (if r > 20.0 { 52.0 } else { r }) / shrink
-            let radii: ui.CornerRadii = if wide { ui.CornerRadii.new(r, r, r, r) } else if medium { ui.CornerRadii.new(r / shrink, r / shrink, low, low) } else { ui.CornerRadii.new(r, r, 0.0, 0.0) }
+            let radii: ui.CornerRadii = if wide { ui.CornerRadii.new(r, r, r, r) } else if medium && e.theme.size.sheet_side > 0.0 { ui.CornerRadii.new(r / shrink, r / shrink, low, low) } else { ui.CornerRadii.new(r, r, 0.0, 0.0) }
             let glassy = medium && e.theme.glass.on && !bar.grouped && !bar.solid
             let pane = if glassy { e.pane(.Panel, r, 0.0) } else { e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.sheet)) }, r) }
             let base = ui.Style { overlay: true, blocks_input: true, radii: .Some(radii), transition: .Snap, clip_children: true, pad: ui.Insets.zero(), ..pane }
@@ -174,7 +174,7 @@ priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str,
                 if !bare { v.stack("bar", ui.Box { h: .Fixed(e.theme.size.sheet_bar), pad: ui.Insets { left: 15.0 + e.look.safe.left, top: 5.8, right: 15.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
                     let words = v.style(ui.Style { opacity: named, transition: .Snap, pad: ui.Insets.zero() })
                     v.row("middle", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center, style: words }) { mut v => if named > 0.004 { middle(mut v, move e, 1.0) } }
-                    v.row("buttons", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
+                    v.row("buttons", ui.Box { h: .Fixed(e.reach(44.0)), align: .Center }) { mut v =>
                         let symbol = if bar.cancel_symbol != "" { bar.cancel_symbol.clone() } else if bar.icons { "xmark" } else { "" }
                         if bar.cancel != "" && symbol != "" { icon_button_sized(mut v, e, "cancel", bar.cancel, symbol, BAR_SYMBOL, e.color(.Primary), taps[0].clone()) }
                         else if bar.cancel != "" { bar_button(mut v, e, "cancel", bar.cancel, ui.FACE_MEDIUM, taps[0].clone()) }
@@ -284,11 +284,12 @@ priv fn confirm_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, m
 priv fn bar_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, face: u8, move msg: Msg) {
     let off = e.is_disabled()
     let p = if off { 0.0 } else { e.press(mut v, v.scope_id().child(key)) }
-    let (h, size) = (e.theme.size.icon_button, e.theme.text.body)
+    let (h, size) = (e.reach(e.theme.size.icon_button), e.theme.text.body)
     let base = e.ringed(floating(e, p, e.theme.glass.swell, e.theme.shape.bar, centered(16.0, h, size * e.theme.text.scale), e.type_at(size, face, .Center)))
     // One that can't be used keeps its glass and greys its words, as a toolbar's does.
     // Faint ink of the text's own color, whatever a theme's tertiary is for its words.
-    let look = ui.Style { color: .Some(if off { e.color(.Primary).with_alpha(0.33) } else { e.color(.Primary) }), ..base }
+    let ink = e.color(if e.theme.forms.icons_bare { .Tint } else { .Primary })
+    let look = ui.Style { color: .Some(if off { e.color(.Primary).with_alpha(0.33) } else { ink }), ..base }
     if off { unavailable(mut v, key, words, look, h) } else { v.button_box(key, words, .Hug, .Fixed(h), v.style(look), move msg) }
 }
 
@@ -388,14 +389,15 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
     v.col(key, ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom }, style: layer }) { mut v =>
         if open { for i in 0..actions.len() { if actions[i].role is .Cancel { v.key(.Escape, ui.Mods {}, send(i)) } } }
         v.row("middle", ui.Box { justify: .Center }) { mut v =>
-            let st = panel_style(mut v, e, ui.Insets { left: 16.0, top: 22.0, right: 16.0, bottom: 16.0 }, p, 0.0)
+            let text = e.theme.forms.ask is .Text
+            let st = panel_style(mut v, e, if text { ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 } } else { ui.Insets { left: 16.0, top: 22.0, right: 16.0, bottom: 16.0 } }, p, 0.0)
             v.col("panel", ui.Box { w: .Fixed(e.theme.size.alert_w), gap: 20.0, style: st }) { mut v =>
                 // It settles onto the screen, and fades away in its place.
-                if open { v.zoom(1.22 - 0.22 * p) }
+                if open { v.zoom(if text { 0.9 + 0.1 * p } else { 1.22 - 0.22 * p }) }
                 v.describe_dialog()
                 painted_panel(mut v, e, p)
-                v.col("words", ui.Box { gap: 7.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-                    let heading = e.type_of(e.theme.text.alert_design ?? e.theme.text.headings, e.pt(e.theme.text.headline), ui.FACE_SEMIBOLD, .Left)
+                v.col("words", ui.Box { gap: if text { 16.0 } else { 7.0 }, pad: ui.Insets.xy(if text { 0.0 } else { 14.0 }, 0.0) }) { mut v =>
+                    let heading = e.asking_font()
                     v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: heading, color: .Some(e.color(.Primary)) }))
                     if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(if e.theme.glass.on { e.of(e.theme.colors.panel_words) } else { e.color(.Secondary) }) })) }
                 }
@@ -406,7 +408,12 @@ priv fn asking<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open:
                 }
                 let room = (e.theme.size.alert_w - 40.0) * 0.5 - 24.0
                 let face = e.type_at(e.pt(e.theme.text.body), ui.FACE_MEDIUM, .Center)
-                if actions.len() == 2 && v.measure_text(actions[0].words, face) <= room && v.measure_text(actions[1].words, face) <= room {
+                if text {
+                    let sends: Vec<Msg> = []
+                    for i in 0..actions.len() { sends.push(send(i)) }
+                    answers(mut v, e, open, actions, sends)
+                }
+                else if actions.len() == 2 && v.measure_text(actions[0].words, face) <= room && v.measure_text(actions[1].words, face) <= room {
                     let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
                     // The one that cancels is on the left, however they were given.
                     let left: u64 = if actions[1].role is .Cancel { 1 } else { 0 }
@@ -492,6 +499,12 @@ priv fn covering(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32
 /// `.None` hides it. `send` gets the index, or `.None` for a tap outside.
 pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, title: str, actions: [Action], send: |Option<u64>| -> Msg) {
     let e = around.tuned(.Dialog)
+    if e.theme.forms.ask is .Text {
+        let sends: Vec<Msg> = []
+        for i in 0..actions.len() { sends.push(send(.Some(i))) }
+        asked(mut v, e, key, from is .Some(_), title, actions, sends, send(.None))
+        return
+    }
     let near = kept(mut v, key, from)
     let open = from is .Some(_)
     let p = presence(mut v, key, open, e.theme.motion.point)
@@ -618,17 +631,19 @@ priv fn choices<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from
         let (hot, picked) = if open { slid_down(mut v, ui.Rect { x: left, y: top + 10.4, w: wide, h: all }, ends) } else { (Option<u64>.None, Option<u64>.None) }
         if picked is .Some(i) { v.answer(send(.Some(i))) }
         let full = ui.Rect { x: left, y: top, w: wide, h: tall }
-        let (now, r) = if cover { droplet(e, p, near, full) } else { (full, e.theme.shape.panel) }
+        let grows = e.theme.forms.menu_grows
+        let round = if e.theme.shape.menu >= 0.0 { e.theme.shape.menu } else { e.theme.shape.panel }
+        let (now, r) = if cover && !grows { droplet(e, p, near, full) } else { (full, round) }
         v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left: now.x, top: now.y, right: 0.0, bottom: 0.0 } }) { mut v =>
             let st = round_style(mut v, e, ui.Insets.zero(), shown, 0.0, r)
             v.stack("panel", ui.Box { w: .Fixed(now.w), h: .Fixed(now.h), style: st }) { mut v =>
                 v.describe_dialog()
                 painted_panel(mut v, e, shown)
-                if !cover { grow_from(mut v, 0.25 + 0.75 * p, near, left, top, wide, tall) }
+                if !cover || grows { grow_from(mut v, 0.25 + 0.75 * p, near, left, top, wide, tall) }
                 let words = v.style(ui.Style { opacity: if cover { ui.clamp01(p * 1.7 - 0.55) } else { 1.0 }, transition: .Snap, pad: ui.Insets.xy(0.0, 10.4) })
                 v.col("rows", ui.Box { w: .Fixed(wide), h: .Fixed(tall), style: words }) { mut v =>
                 v.shift((now.w - wide) * 0.5, (now.h - tall) * 0.5)
-                if cover { v.zoom(0.6 + 0.4 * p) }
+                if cover && !grows { v.zoom(0.6 + 0.4 * p) }
                 for i in 0..actions.len() {
                     let on = (checked is .Some(c) && c == i) || (actions[i].tick is .Some(t) && t)
                     let ink = e.color(action_ink(actions[i].role))

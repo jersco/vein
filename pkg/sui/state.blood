@@ -1,0 +1,57 @@
+/// What a theme's `forms` and `state` ask for, shared by the components.
+namespace sui
+
+/// A color that a look may set, or else `rest`.
+fn Env.picked(e: Env, own: Option<Tone>, rest: ui.Color) -> ui.Color {
+    if own is .Some(t) { e.of(t) } else { rest }
+}
+
+/// How high what a finger touches is, for a control that shows `h` high: `Sizes.touch` at least.
+fn Env.reach(e: Env, h: f32) -> f32 { std.num.max<f32>(h, e.theme.size.touch) }
+
+/// The same as `e` for a control that shows `inside` points below what is touched: where the finger is, for its ripple.
+fn Env.lowered(e: Env, inside: f32) -> Env { Env { touch_y: e.touch_y - inside, ..e } }
+
+/// The ground of a control that shows smaller than what is touched, in the middle of it: what `look` paints.
+fn shown_ground<Msg>(mut v: ui.View<Msg>, h: f32, look: ui.Style) {
+    let st = v.style(ui.Style { pad: ui.Insets.zero(), ..look })
+    v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+        v.rect("ground", ui.Box { h: .Fixed(h), style: st })
+        v.decorative()
+    }
+}
+
+/// The ripple of a look that has one (`States.ripple`): a disc that spreads from where the finger came down on the
+/// control `id`, and fades when it lifts. Call it in every draw of the control, inside its box, which must clip to the
+/// control's own corners. It does nothing in a look without one, and draws nothing while no finger is or was there.
+fn Env.ripple<Msg>(e: Env, mut v: ui.View<Msg>, id: ui.Id, ink: ui.Color, size: ui.Size) {
+    let strength = e.theme.state.ripple
+    if !(strength > 0.0) { return }
+    let down = e.held == id && !e.is_disabled()
+    let a = v.spring("ink.${id.bits}", if down { 1.0 } else { 0.0 }, FADE)
+    if !down && !(a > 0.01) { return }
+    let grown = v.slide("ripple.${id.bits}", 0.0)
+    if down && !(a > 0.06) { v.slide_set(grown, 0.0) }
+    v.slide_to(grown, 1.0, SPREAD)
+    // As far as the corner farthest from the finger.
+    let (x, y) = (e.touch_x, e.touch_y)
+    let (dx, dy) = (std.num.max<f32>(x, size.w - x), std.num.max<f32>(y, size.h - y))
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    let r = far * (0.3 + 0.7 * ui.clamp01(v.slide_now(grown).x))
+    let st = v.style(ui.Style { bg: .Some(ink.with_alpha(ink.a * strength * ui.clamp01(a))), corners: .Circle, radius: r, transition: .Snap, pad: ui.Insets.zero() })
+    v.col("ripple", ui.Box { h: .Fill }) { mut v =>
+        v.shift(x - r, y - r)
+        v.rect("disc", ui.Box { w: .Fixed(r * 2.0), h: .Fixed(r * 2.0), style: st })
+    }
+    v.decorative()
+}
+
+/// The same for a control as large as the box that is open.
+fn Env.ripple_over<Msg>(e: Env, mut v: ui.View<Msg>, id: ui.Id, ink: ui.Color) {
+    if !(e.theme.state.ripple > 0.0) { return }
+    let size = v.room(ui.Size { w: 96.0, h: 48.0 })
+    e.ripple(mut v, id, ink, size)
+}
+
+priv const FADE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.1, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.45, bounce: 0.0 } }
+priv const SPREAD: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.3, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.3, bounce: 0.0 } }

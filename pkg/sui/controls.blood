@@ -43,6 +43,7 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
             let c = e.theme.colors
             let own = e.theme.parts.toggle_track
             let off = e.outlined(ui.Style { bg: .Some(e.of(c.switch_off)), pad: ui.Insets.zero() }, r)
+            if c.switch_edge is .Some(edge) && !(at.x > 0.5) { off = ui.Style { border_w: 2.0, border: .Some(e.of(edge)), ..off } }
             let look = if own != 0u32 { ui.Style { bg: .Some(mix(e.of(c.switch_off), e.of(c.switch_on), ui.clamp01(at.x))), ..off } } else { off }
             let mine = own != 0u32 && own < OVER
             let track = v.style(if mine { look } else { off })
@@ -61,12 +62,31 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
                 }
                 // Without glass the thumb stretches toward where it is going.
                 let press = if e.theme.glass.on && e.theme.parts.toggle_knob == 0u32 { 0.0 } else { e.touch(mut v, id, held) }
-                let long = if e.theme.glass.on { 0.0 } else { press * 5.0 }
+                // A knob that is smaller while off, or larger under a finger, stays round about the same middle.
+                let resizes = s.switch_knob_off > 0.0
+                let long = if e.theme.glass.on || resizes { 0.0 } else { press * 5.0 }
                 v.col("rail", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, margin) }) { mut v =>
-                    v.shift(margin + travel * at.x - long * ui.clamp01(at.x) - more * 0.5, 0.0 - high * 0.5)
+                    let side = if resizes {
+                        let lies = s.switch_knob_off + (s.switch_knob_w - s.switch_knob_off) * ui.clamp01(at.x)
+                        lies + (s.switch_knob_press - lies) * (if s.switch_knob_press > 0.0 { ui.clamp01(press) } else { 0.0 })
+                    } else { 0.0 }
+                    let (kw, kh) = if resizes { (side, side) } else { (s.switch_knob_w + long + more, s.switch_knob_h + high) }
+                    let left = if resizes { margin + s.switch_knob_w * 0.5 + travel * at.x - side * 0.5 } else { margin + travel * at.x - long * ui.clamp01(at.x) - more * 0.5 }
+                    let top = if resizes { (s.switch_knob_h - side) * 0.5 } else { 0.0 - high * 0.5 }
+                    v.shift(left, top)
                     let thumb = ui.Style { transition: .Snap, ..e.knob(p, inside(r, margin), 0.58 + 0.26 * p) }
-                    let (kw, kh) = (s.switch_knob_w + long + more, s.switch_knob_h + high)
+                    if !(p > 0.01) && (c.switch_knob is .Some(_) || c.knob_off is .Some(_)) {
+                        let lit = e.picked(c.switch_knob, e.of(c.knob))
+                        thumb = ui.Style { bg: .Some(mix(e.picked(c.knob_off, lit), lit, ui.clamp01(at.x))), ..thumb }
+                    }
                     piece(mut v, e, "thumb", ui.Box { w: .Fixed(kw), h: .Fixed(kh) }, e.theme.parts.toggle_knob, .ToggleKnob, thumb, Doing { on: ui.clamp01(at.x), press, lift: p })
+                    if s.switch_icon > 0.0 && at.x > 0.5 {
+                        v.row("tick", ui.Box { w: .Fixed(kw), h: .Fixed(0.0), justify: .Center, align: .Center }) { mut v =>
+                            v.shift(0.0, 0.0 - kh * 0.5)
+                            v.system_symbol("icon", "checkmark", s.switch_icon, s.switch_icon * 0.8, ui.FACE_BOLD, .Color { color: e.color(.Tint) })
+                        }
+                        v.decorative()
+                    }
                 }
             }
         }
@@ -120,7 +140,8 @@ pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
             }
             v.row("rail", ui.Box { w: .Fixed(wide + std.f32.abs(stretch)), h: .Fill, align: .Center }) { mut v =>
                 v.shift(std.num.min<f32>(stretch, 0.0), 0.0)
-                bar(mut v, e, "bar", pos, s.slider_track - std.f32.abs(stretch) * 0.1, e.theme.parts.slider_track, .SliderTrack, e.theme.parts.slider_fill, .SliderFill)
+                if s.slider_gap > 0.0 { split_track(mut v, e, "split", pos * span + s.thumb_w * 0.5, wide, s.slider_track, s.thumb_w * 0.5 + s.slider_gap, s.slider_gap + s.thumb_w * 0.5, s.slider_stop) }
+                else { bar(mut v, e, "bar", pos, s.slider_track - std.f32.abs(stretch) * 0.1, e.theme.parts.slider_track, .SliderTrack, e.theme.parts.slider_fill, .SliderFill) }
             }
             v.decorative()
             let action = v.scope_id().child("action")
@@ -130,9 +151,14 @@ pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
                 let under = e.theme.shadows.thumb
                 let hovered = e.hovered(mut v, action)
                 let base = ui.Style { shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: if e.theme.shape.outline > 0.0 { 0.0 } else { under.alpha }, transition: .Snap, ..e.knob(p, e.theme.shape.control, 1.0) }
+                if !(p > 0.01) && e.theme.colors.thumb is .Some(own) { base.bg = .Some(e.of(own)) }
                 if hovered { base.bg = .Some(e.under_mouse(base.bg ?? ui.Color.clear(), true)) }
                 let h = s.thumb_h + s.knob_swell_h * p
-                piece(mut v, e, "thumb", ui.Box { h: .Fixed(h) }, e.theme.parts.slider_thumb, .SliderThumb, base, Doing { on: pos, lift: p, hovered })
+                // A thumb that stands in a gap of the track narrows under the finger.
+                let narrow = if s.slider_gap > 0.0 { s.thumb_w * 0.5 * ui.clamp01(e.touch(mut v, action, held)) } else { 0.0 }
+                if narrow > 0.0 {
+                    v.row("narrow", ui.Box { h: .Fixed(h), justify: .Center }) { mut v => piece(mut v, e, "thumb", ui.Box { w: .Fixed(s.thumb_w - narrow), h: .Fixed(h) }, e.theme.parts.slider_thumb, .SliderThumb, base, Doing { on: pos, lift: p, hovered }) }
+                } else { piece(mut v, e, "thumb", ui.Box { h: .Fixed(h) }, e.theme.parts.slider_thumb, .SliderThumb, base, Doing { on: pos, lift: p, hovered }) }
             }
             v.decorative()
         }
@@ -202,6 +228,89 @@ priv fn bar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, h: f32, track: 
     }
 }
 
+/// A track in two parts with a space between them, where a slider's thumb stands or what is done ends: `at` points from
+/// the left, with `before` of it and `after` of it left out, and a dot at the far end.
+priv fn split_track<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, wide: f32, h: f32, before: f32, after: f32, stop: f32) {
+    let done = ui.nonneg_f32(at - before)
+    let from = std.num.min<f32>(at + after, wide)
+    let rest = ui.nonneg_f32(wide - from)
+    let r = std.num.min<f32>(inside(e.theme.shape.control, 0.0), h * 0.5)
+    // The ends by the space are nearly square.
+    let near = std.num.min<f32>(2.0, r)
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(h) }) { mut v =>
+        if done > 0.5 {
+            let st = v.style(ui.Style { bg: .Some(e.color(.Tint)), radii: .Some(ui.CornerRadii.new(r, near, near, r)), pad: ui.Insets.zero(), transition: .Snap })
+            v.col("done", ui.Box { h: .Fill }) { mut v => v.rect("ink", ui.Box { w: .Fixed(done), h: .Fixed(h), style: st }) }
+        }
+        if rest > 0.5 {
+            let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.track)), radii: .Some(ui.CornerRadii.new(near, r, r, near)), pad: ui.Insets.zero(), transition: .Snap })
+            v.col("rest", ui.Box { h: .Fill }) { mut v =>
+                v.shift(from, 0.0)
+                v.rect("ink", ui.Box { w: .Fixed(rest), h: .Fixed(h), style: st })
+            }
+        }
+        if stop > 0.0 && rest > stop * 2.0 {
+            let inset = (h - stop) * 0.5
+            let st = v.style(ui.Style { bg: .Some(e.color(.Tint)), corners: .Circle, radius: stop * 0.5, pad: ui.Insets.zero() })
+            v.col("stop", ui.Box { h: .Fill }) { mut v =>
+                v.shift(wide - stop - std.num.max<f32>(inset, 0.0), inset)
+                v.rect("dot", ui.Box { w: .Fixed(stop), h: .Fixed(stop), style: st })
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// Progress as a field of dots in a recessed capsule, after the Dot Scope of Hex (see THIRD-PARTY-NOTICES.md): the
+/// middle row is lit up to `at`, and the dots rise around its head. Nothing in it moves by itself.
+priv fn dot_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, h: f32) {
+    let wide = v.room(ui.Size { w: v.width() - 64.0, h }).w
+    let r = h * 0.5
+    let well = v.style(ui.Style {
+        bg: .Some(e.of(e.theme.colors.track)), corners: .Capsule, radius: r, border_w: 0.75, border: .Some(e.of(e.theme.colors.line))
+        border_fade: h * 0.4, pad: ui.Insets.zero()
+    })
+    let (ink, speck) = (e.color(.Tint), e.color(.Tertiary).with_alpha(0.32))
+    // Across, as many as fit inside the round ends; down, up to five.
+    let pitch: f32 = 5.8
+    let cols = ui.nonneg_f32((wide - r) / pitch).to_u64()
+    let lead = (wide - cols.to_f32() * pitch) * 0.5 + pitch * 0.5
+    let step = std.num.min<f32>(5.5, h / 6.5)
+    let head = (at * cols.to_f32() + 0.5).to_u64()
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(h), style: well }) { mut v =>
+        v.canvas_static("dots", ui.Size { w: wide, h }) { mut g =>
+            let rise: [u64; 9] = [1, 0, 2, 1, 2, 2, 1, 1, 0]
+            for row in 0..5u64 {
+                let off = if row >= 2 { row - 2 } else { 2 - row }
+                let y = r + (row.to_f32() - 2.0) * step
+                // The capsule's ends are round: only the middle row reaches them.
+                let (first, end) = if off == 0 { (0u64, cols) } else { (1u64, if cols > 1 { cols - 1 } else { 1u64 }) }
+                dots(mut g, lead, y, pitch, first, end, speck)
+                if off == 0 { dots(mut g, lead, y, pitch, 0, std.num.min<u64>(head, cols), ink); continue }
+                // Around the head the lit dots rise: each run of them is one mark.
+                let from: u64 = 0
+                let running = false
+                for i in 0..10u64 {
+                    let col = head + i
+                    let lit = i < 9 && col >= 9 + first && col < end + 9 && rise[i] >= off
+                    if lit && !running { from = col - 9; running = true }
+                    if !lit && running { dots(mut g, lead, y, pitch, from, col - 9, ink); running = false }
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// The dots of columns `from` to `to`, `pitch` apart, as one dashed line: hundreds of round marks of their own would
+/// cost a millisecond in every frame that is drawn.
+priv fn dots(mut g: ui.canvas.Ctx, lead: f32, y: f32, pitch: f32, from: u64, to: u64, ink: ui.Color) {
+    if to <= from { return }
+    let side: f32 = 2.3
+    let (a, b) = (lead + from.to_f32() * pitch - side * 0.5, lead + (to - 1).to_f32() * pitch + side * 0.5)
+    g.line(ui.canvas.Pt.new(a, y), ui.canvas.Pt.new(b, y), ui.canvas.StrokeStyle { width: side, ink, dash_period: pitch, dash_duty: side / pitch, caps: ui.CAP_DASH })
+}
+
 /// A label with minus and plus. `send` gets the new value, always between `min` and `max`. Holding one repeats it.
 pub fn stepper<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, min: i64, max: i64, send: |i64| -> Msg) {
     stepper_with(mut v, around, key, words, value, min, max, StepSpec {}, { n => send(n) })
@@ -233,11 +342,17 @@ pub fn stepper_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str,
         let groove = e.theme.parts.groove
         let st = v.style(ui.Style { opacity: e.faint(), ..base })
         let half = (s.stepper_w - 1.0) * 0.5
-        v.row("stepper", ui.Box { w: .Fixed(s.stepper_w), h: .Fixed(s.stepper_h), align: .Center, style: st }) { mut v =>
+        let reach = e.reach(s.stepper_h)
+        let tall = reach > s.stepper_h
+        v.stack("stepper", ui.Box { w: .Fixed(s.stepper_w), h: .Fixed(reach) }) { mut v =>
+        if tall { shown_ground(mut v, s.stepper_h, ui.Style { opacity: e.faint(), ..base }) }
+        let holds = if tall { ui.StyleId.none() } else { st }
+        v.row("halves", ui.Box { h: .Fill, align: .Center, style: holds }) { mut v =>
             v.painted(e.told(groove, .Groove, base, Doing {}))
             step_half(mut v, e, "less", "Decrement ${said}", "minus", half, value > min && !e.is_disabled(), send(if value > min { less } else { value }))
             shape(mut v, "line", .Fixed(1.0), .Fixed(s.stepper_h * 0.75), ui.Color.over_srgb(e.of(e.theme.colors.groove), e.color(.Primary), if e.look.dark { 0.275 } else { 0.22 }), .Sharp, 0.0)
             step_half(mut v, e, "more", "Increment ${said}", "plus", half, value < max && !e.is_disabled(), send(if value < max { more } else { value }))
+        }
         }
     }
 }
@@ -283,6 +398,7 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
     if choices.len() == 0 { return }
     let e = around.tuned(.Segmented)
     let h = e.tall(height)
+    if e.theme.size.segment_gap > 0.0 { segmented_apart(mut v, e, key, choices, chosen, h, text, send); return }
     let groove = e.theme.colors.segment_groove ?? e.theme.colors.groove
     let edge = e.theme.colors.segment_edge
     let unpicked = e.theme.colors.segment_rest
@@ -302,16 +418,19 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
             if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
             let r = inside(e.theme.shape.control, 2.0)
             let under = e.theme.shadows.plate
-            let rest = ui.Style { bg: .Some(e.of(e.theme.colors.plate)), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha }
+            let rest = ui.Style { bg: .Some(e.picked(e.theme.colors.segment_chosen, e.picked(e.theme.colors.chosen, e.of(e.theme.colors.plate)))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha }
             let own = e.theme.parts.segment
             draw_plate(mut v, e, p, w, h - 4.0, -2.5, ui.Size { w: 22.0, h: 18.0 }, r, rest, false, own, .Segment)
-            v.row("choices", ui.Box { h: .Fill }) { mut v =>
+            // In a look whose targets reach past what shows, a choice takes the whole height of the track.
+            let whole = e.theme.size.touch > 0.0
+            v.row("choices", ui.Box { h: if whole { .Fixed(h) } else { .Fill } }) { mut v =>
+                if whole { v.shift(0.0, -2.0) }
                 for i in 0..choices.len() {
                     v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
                         let face = if i == p.lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
-                        let ink = if i == p.lit { e.color(.Primary) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
+                        let ink = if i == p.lit { e.picked(e.theme.colors.on_chosen, e.color(.Primary)) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
                         let item = v.style(ui.Style {
-                            font: e.type_at(e.pt(text), face, .Center), color: .Some(ink), corners: .Capsule, pad: centered(0.0, h - 4.0, e.pt(text) * e.theme.text.scale)
+                            font: e.control_font(e.pt(text), face), color: .Some(ink), corners: .Capsule, pad: centered(0.0, h - 4.0, e.pt(text) * e.theme.text.scale)
                             bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
                         })
                         if e.is_disabled() {
@@ -325,6 +444,57 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
                 }
             }
             draw_plate(mut v, e, p, w, h - 4.0, -2.5, ui.Size { w: 22.0, h: 18.0 }, r, rest, true, own, .Segment)
+        }
+    }
+}
+
+/// Segments that stand apart, each a button of its own: the chosen one is round all over and filled, the others are
+/// round only at the outer ends.
+priv fn segmented_apart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, choices: [str], chosen: u64, h: f32, text: f32, send: |u64| -> Msg) {
+    let c = e.theme.colors
+    let groove = c.segment_groove ?? c.groove
+    let gap = e.theme.size.segment_gap
+    let joined = e.theme.shape.joined
+    let count = choices.len()
+    // A finger can touch more of them than shows.
+    let reach = e.reach(h)
+    cell(mut v, e, key, 0.0, 15.0) { mut v =>
+        v.row("segments", ui.Box { h: .Fixed(reach), gap, style: faded(mut v, e) }) { mut v =>
+            let wide = v.room(ui.Size { w: v.width() - 64.0, h }).w
+            let w = ui.nonneg_f32(wide - gap * (count - 1).to_f32()) / count.to_f32()
+            for i in 0..count {
+                v.stack_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                    let id = v.scope_id().child("choice")
+                    let on = ui.clamp01(v.spring("on", if i == chosen { 1.0 } else { 0.0 }, e.theme.motion.snap))
+                    let down = e.touch(mut v, id, false)
+                    let round = h * 0.5
+                    let inner = joined * (1.0 - 0.5 * down)
+                    // The corners at the two ends of the row are round all the time.
+                    let near = inner + (round - inner) * on
+                    let (first, last) = (if i == 0 { round } else { near }, if i + 1 == count { round } else { near })
+                    let radii = ui.CornerRadii.new(first, last, last, first)
+                    let bg = mix(e.of(groove), e.color(.Tint), on)
+                    let ink = mix(e.picked(c.segment_rest, e.color(.Secondary)), e.color(.OnTint), on)
+                    let ripples = e.theme.state.ripple > 0.0
+                    v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                        let clip = v.style(ui.Style { bg: .Some(bg), radii: .Some(radii), clip_children: ripples, pad: ui.Insets.zero(), transition: .Snap })
+                        v.stack("face", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
+                            if ripples { e.lowered((reach - h) * 0.5).ripple_over(mut v, id, ink) }
+                        }
+                    }
+                    let item = v.style(ui.Style {
+                        font: e.control_font(e.pt(text), ui.FACE_MEDIUM), color: .Some(ink), radii: .Some(radii), pad: centered(0.0, reach, e.pt(text) * e.theme.text.scale)
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+                    })
+                    if e.is_disabled() {
+                        v.text_box("choice", choices[i], .Fill, .Fill, item)
+                        v.describe(ui.DISABLED | (if i == chosen { ui.SELECTED } else { 0u8 }), "")
+                    } else {
+                        v.button_box("choice", choices[i], .Fill, .Fill, item, send(i))
+                        v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    }
+                }
+            }
         }
     }
 }
@@ -427,6 +597,7 @@ priv fn one_line<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, nam
     let ink: Ink = if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary }
     let color = Option.Some(e.color(ink))
     let caret_ink = Option.Some(e.color(.Tint))
+    if e.theme.forms.field != .Box { labelled_field(mut v, e, key, hint, name, value, keyboard, if height > 0.0 { e.pt(height) } else { e.pt(e.theme.size.field_h) }, font, text_h) { move x => send(move x) }; return }
     if rows {
         let tall = if height > 0.0 { e.pt(height) } else { e.row_h() - e.theme.shape.line }
         let st = v.style(ui.Style { font, color, caret_ink, bg: .Some(ui.Color.clear()), pad: centered(e.theme.space.inset, tall, text_h) })
@@ -442,9 +613,14 @@ priv fn one_line<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, nam
         let r = e.theme.shape.inner
         let edge = std.num.max<f32>(e.theme.shape.outline, 0.5)
         let tall = e.pt(if height > 0.0 { height } else { e.theme.size.field_h })
+        let line = if edge > 0.5 { e.of(e.theme.colors.outline) } else { e.color(.Tertiary) }
+        // In some looks the field being typed in has a line of its own.
+        let (focus, hair) = (e.theme.colors.field_focus, e.theme.colors.field_edge)
+        let at = focus is .Some(_) && !e.is_disabled() && e.focused == v.scope_id().child(key)
+        let (width, ring): (f32, ui.Color) = if at { (2.0, e.picked(focus, line)) } else if hair is .Some(tone) { (1.0, e.of(tone)) } else { (edge, line) }
         let base = ui.Style {
-            font, color, caret_ink, bg: .Some(e.of(e.theme.colors.card)), radius: r, corners: e.corners(r), border_w: edge
-            border: .Some(if edge > 0.5 { e.of(e.theme.colors.outline) } else { e.color(.Tertiary) }), pad: centered(10.0, tall, text_h)
+            font, color, caret_ink, bg: .Some(e.of(e.theme.colors.card)), radius: r, corners: e.corners(r), border_w: width
+            border: .Some(ring), pad: centered(10.0, tall, text_h)
         }
         let painter = e.theme.parts.field
         let look = ui.Style { opacity: e.faint(), ..base }
@@ -459,6 +635,58 @@ priv fn one_line<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, nam
             let st = v.style(bare(look))
             if e.is_disabled() { resting(mut v, key, hint, value, tall, st) }
             else { v.field(key, hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard }) { move x => send(move x) }; v.name_field(name) }
+        }
+    }
+}
+
+/// A field whose hint is a label that moves up, out of the way of what is typed: `Forms.field`.
+priv fn labelled_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, hint: str, name: str, value: str, keyboard: ui.Keyboard, tall: f32, font: ui.Font, text_h: f32, send: |move str| -> Msg) {
+    let (rows, _) = row_place(v)
+    let filled = e.theme.forms.field is .Filled
+    let c = e.theme.colors
+    let place = v.style(moving(rows))
+    v.col(key, ui.Box { style: place, pad: ui.Insets.xy(if rows { e.theme.space.inset } else { 0.0 }, if rows { 6.0 } else { 0.0 }) }) { mut v =>
+        let r = e.theme.shape.inner
+        v.stack("box", ui.Box { h: .Fixed(tall) }) { mut v =>
+            let id = v.scope_id().child("field")
+            let at = !e.is_disabled() && e.focused == id
+            let up = ui.clamp01(v.spring("label", if at || value.len() > 0 { 1.0 } else { 0.0 }, e.theme.motion.snap))
+            let edge = e.picked(c.field_edge, e.of(c.outline))
+            let lit = e.picked(c.field_focus, e.color(.Tint))
+            let line = if at { lit } else { edge }
+            let thick: f32 = if at { 2.0 } else { 1.0 }
+            if filled {
+                let ground = v.style(ui.Style { bg: .Some(e.of(c.field)), radii: .Some(ui.CornerRadii.new(r, r, 0.0, 0.0)), opacity: e.faint(), pad: ui.Insets.zero() })
+                v.rect("ground", ui.Box { h: .Fill, style: ground })
+                v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => shape(mut v, "line", .Fill, .Fixed(thick), line, .Sharp, 0.0) }
+                v.decorative()
+            } else {
+                let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), corners: e.corners(r), radius: r, border_w: thick, border: .Some(line), opacity: e.faint(), pad: ui.Insets.zero() })
+                v.rect("ring", ui.Box { h: .Fill, style: ring })
+            }
+            // Typed words stand under the label.
+            let low: f32 = if filled { 16.0 } else { 0.0 }
+            let st = v.style(ui.Style { font, color: .Some(e.color(if e.is_disabled() { .Tertiary } else { .Primary })), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), opacity: e.faint(), pad: ui.Insets { left: 16.0, right: 16.0, top: (tall - text_h * 1.193) * 0.5 + low * 0.5, bottom: (tall - text_h * 1.193) * 0.5 - low * 0.5 } })
+            if e.is_disabled() {
+                v.text_box("field", value, .Fill, .Fixed(tall), st)
+                v.describe(ui.DISABLED, "")
+            } else {
+                v.field("field", "", value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard }) { move x => send(move x) }
+                v.name_field(if name == "" { hint } else { name })
+            }
+            let small = e.pt(12.0)
+            let size = font.size_pt + (small - font.size_pt) * up
+            let ink = if at { lit } else { e.color(.Secondary) }
+            let words = v.style(ui.Style { font: e.type_at(size, ui.FACE_REGULAR, .Left), color: .Some(ink), opacity: e.faint(), pad: ui.Insets.zero(), transition: .Snap })
+            let rest = (tall - size * 1.193) * 0.5
+            let top: f32 = if filled { 8.0 } else { 0.0 - size * 0.6 }
+            let notch = !filled && up > 0.5
+            let back = v.style(ui.Style { bg: .Some(if notch { e.of(if rows { c.card } else { c.background }) } else { ui.Color.clear() }), pad: ui.Insets.xy(4.0, 0.0), transition: .Snap })
+            v.col("label", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                v.shift(0.0, rest + (top - rest) * up)
+                v.row("line", ui.Box { w: .Hug, h: .Fixed(size * 1.193), style: back }) { mut v => v.text("words", hint, words) }
+            }
+            v.decorative()
         }
     }
 }
@@ -595,7 +823,12 @@ pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
         v.col("stack", ui.Box { gap: 5.0 }) { mut v =>
             if words != "" { span(mut v, e, "label", words, .Body, .Primary) }
             let at = v.spring("at", ui.clamp01(value), e.theme.motion.reflow)
-            bar(mut v, e, "bar", at, e.theme.size.progress_h, e.theme.parts.progress_track, .ProgressTrack, e.theme.parts.progress_fill, .ProgressFill)
+            let s = e.theme.size
+            if e.theme.forms.progress is .Dots { dot_field(mut v, e, "dots", ui.clamp01(at), s.progress_h) }
+            else if s.progress_gap > 0.0 {
+                let wide = v.room(ui.Size { w: v.width() - 64.0, h: s.progress_h }).w
+                split_track(mut v, e, "split", ui.clamp01(at) * wide, wide, s.progress_h, 0.0, s.progress_gap, s.progress_stop)
+            } else { bar(mut v, e, "bar", at, s.progress_h, e.theme.parts.progress_track, .ProgressTrack, e.theme.parts.progress_fill, .ProgressFill) }
             v.describe(0u8, "${(ui.clamp01(value) * 100.0 + 0.5).to_u64()}%")
         }
     }
@@ -604,19 +837,25 @@ pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
 /// `ProgressView()`: the turning spokes, for a wait of unknown length.
 pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str) {
     let e = around.tuned(.Activity)
-    spinner(mut v, key, e.color(.Secondary), e.theme.size.activity)
+    spinner(mut v, key, if e.theme.forms.spinner is .Spokes { e.color(.Secondary) } else { e.color(.Tint) }, e.theme.size.activity, e.theme.forms.spinner)
 }
 
-priv fn spinner<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, side: f32) {
+/// Every part of it is turned by the graphics chip, so it costs no frames of its own.
+priv fn spinner<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, side: f32, form: SpinnerForm) {
     let k = side / 20.0
+    let turning: ui.canvas.Drift = .Spin { rad_per_s: ui.motion.TAU }
     v.canvas(key, ui.Size { w: side, h: side }) { mut g, _t =>
-        for i in 0..8u64 {
+        let mid = ui.canvas.Pt.new(10.0 * k, 10.0 * k)
+        if form is .Arc {
+            // Material's circular indicator: most of a ring, going round.
+            g.arc(mid, 8.0 * k, 0.0, ui.motion.TAU * 0.7, ui.canvas.StrokeStyle { width: 2.4 * k, ink: c, caps: ui.CAP_ROUND, drift: turning })
+        } else { for i in 0..8u64 {
             let a = i.to_f32() * ui.motion.TAU / 8.0
             // A short, thick arc is a spoke, and only arcs can spin without a redraw.
             g.arc(ui.canvas.Pt.new(10.0 * k, 10.0 * k), 7.0 * k, a - 0.16, a + 0.16, ui.canvas.StrokeStyle {
-                width: 5.0 * k, ink: c.with_alpha(0.2 + 0.1 * i.to_f32()), drift: .Spin { rad_per_s: ui.motion.TAU }
+                width: 5.0 * k, ink: c.with_alpha(0.2 + 0.1 * i.to_f32()), drift: turning
             })
-        }
+        } }
     }
     v.decorative()
 }
@@ -659,9 +898,18 @@ pub fn check<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bo
     let row = e
     tap_cell(mut v, row, key, words, 34.0, .Choice(on), move msg) { mut v =>
         let side = e.pt(size) * 1.1
+        let square = e.theme.shape.check
         v.stack("box", ui.Box.fixed(side, side)) { mut v =>
-            image(mut v, e, "ring", "circle", size, .Tertiary)
-            pop_symbol(mut v, e, "mark", on, "checkmark.circle.fill", side, e.pt(size), ui.FACE_REGULAR, e.color(.Tint))
+            if square < 0.0 {
+                image(mut v, e, "ring", "circle", size, .Tertiary)
+                pop_symbol(mut v, e, "mark", on, "checkmark.circle.fill", side, e.pt(size), ui.FACE_REGULAR, e.color(.Tint))
+            } else {
+                let p = ui.clamp01(v.spring("ticked", if on { 1.0 } else { 0.0 }, e.theme.motion.mark))
+                let edge = v.style(ui.Style { bg: .Some(e.color(.Tint).with_alpha(p)), corners: e.corners(square), radius: square, border_w: 2.0, border: .Some(mix(e.color(.Secondary), e.color(.Tint), p)), pad: ui.Insets.zero(), transition: .Snap })
+                v.col("square", ui.Box { h: .Fill, pad: ui.Insets.all(side * 0.09) }) { mut v => v.rect("edge", ui.Box { h: .Fill, style: edge }) }
+                v.decorative()
+                pop_symbol(mut v, e, "mark", on, "checkmark", side, e.pt(size * 0.6), ui.FACE_BOLD, e.color(.OnTint))
+            }
         }
         span(mut v, e, "label", words, .Body, if on { .Secondary } else { .Primary })
     }

@@ -7,6 +7,7 @@ pub fn toast<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, words:
     let e = around.tuned(.Toast)
     let at = v.slide(key, 0.0)
     if !open && !(at.x > 0.004) && !at.held { v.slide_to(at, 0.0, e.theme.motion.toast); let _ = move closed; return }
+    if e.theme.forms.toast is .Bottom { snackbar(mut v, e, key, open, at, words, symbol, move closed); return }
     let tall = e.pt(e.theme.size.toast_h)
     let layer = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.col(key, ui.Box { pad: ui.Insets { left: 16.0, top: e.look.safe.top + 6.0, right: 16.0, bottom: 0.0 }, style: layer }) { mut v =>
@@ -34,6 +35,43 @@ pub fn toast<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, words:
                 v.painted(on.told(painter, .Toast, base, Doing { on: ui.clamp01(at.x) }))
                 if symbol != "" { image(mut v, on, "icon", symbol, 18.0, .Tint) }
                 span(mut v, on, "words", words, .Subheadline, .Primary)
+            }
+        }
+    }
+}
+
+/// A toast that rises from the bottom, across the screen: `Forms.toast`. Pushing it down sends `closed`.
+priv fn snackbar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, at: ui.Slide, words: str, symbol: str, move closed: Msg) {
+    let tall = e.pt(e.theme.size.toast_h)
+    let c = e.theme.colors
+    let under = e.look.safe.bottom + 12.0
+    let layer = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
+    v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 12.0 + e.look.safe.left, top: 0.0, right: 12.0 + e.look.safe.right, bottom: under }, style: layer }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed(tall) }) { mut v =>
+            v.shift(0.0, (1.0 - at.x) * (tall + under))
+            if v.pan(.Vertical) is .Some(ev) {
+                let x = at.x - ev.my / (tall * 2.0)
+                if x > 1.0 { x = 1.0 + (x - 1.0) * 0.5 }
+                v.slide_hold(at, x, 0.0 - ev.vy / (tall * 2.0))
+                if ev.kind is .End | .Cancel {
+                    let away = x < 0.8 || ev.vy > 200.0
+                    v.slide_to(at, if away { 0.0 } else { 1.0 }, e.theme.motion.toast)
+                    if away { v.answer(move closed) } else { let _ = move closed }
+                } else { let _ = move closed }
+            } else {
+                let _ = move closed
+                if !at.held { v.slide_to(at, if open { 1.0 } else { 0.0 }, e.theme.motion.toast) }
+            }
+            let ink = e.picked(c.on_toast, e.color(.Primary))
+            let shadow = e.theme.shadows.float
+            let r = if e.theme.shape.toast >= 0.0 { e.theme.shape.toast } else { tall * 0.5 }
+            let base = ui.Style { overlay: true, blocks_input: true, bg: .Some(e.picked(c.toast, e.of(c.panel))), corners: e.corners(r), radius: r, shadow_blur: shadow.blur, shadow_dy: shadow.dy, shadow_alpha: shadow.alpha, pad: ui.Insets.zero() }
+            let painter = e.theme.parts.toast
+            let st = v.style(base)
+            v.row("panel", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
+                v.painted(e.told(painter, .Toast, base, Doing { on: ui.clamp01(at.x) }))
+                if symbol != "" { v.system_symbol("icon", symbol, e.pt(20.0), e.pt(18.0), ui.FACE_REGULAR, .Color { color: e.picked(c.toast_mark, ink) }); v.decorative() }
+                v.text("words", words, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(ink), pad: ui.Insets.zero() }))
             }
         }
     }
@@ -87,18 +125,30 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
     let id = if painter == 0u32 { v.scope_id().child(key) } else { v.scope_id().child(key).child("face") }
     let p = if off { 0.0 } else { e.touch(mut v, id, false) }
     let hovered = e.hovered(mut v, id)
-    let own = mix(e.of(e.theme.colors.fill), e.of(e.theme.colors.tint), lit)
+    let c = e.theme.colors
+    let checked = e.theme.forms.chip_check && on
+    let edge = c.chip_edge
+    // One with an edge has nothing behind it until it is chosen.
+    let rest = if edge is .Some(_) { e.of(c.fill).with_alpha(0.0) } else { e.of(c.fill) }
+    let own = mix(rest, e.picked(c.chosen, e.color(.Tint)), lit)
     let bg = e.under_mouse(ui.Color.over_srgb(own, e.color(.Primary), e.theme.state.press_tint * p), hovered)
-    let ink = mix(e.color(.Primary), e.color(.OnTint), lit)
-    let r = std.num.min<f32>(e.theme.shape.control, h * 0.5)
+    let ink = mix(e.color(.Primary), e.picked(c.on_chosen, e.color(.OnTint)), lit)
+    let r = std.num.min<f32>(if e.theme.shape.chip >= 0.0 { e.theme.shape.chip } else { e.theme.shape.control }, h * 0.5)
     let size = e.pt(s.chip_text)
+    let tick = e.pt(18.0)
+    let left = s.chip_pad + (if checked { tick + 8.0 } else { 0.0 })
     let base = e.ringed(e.outlined(ui.Style {
-        font: e.type_at(size, ui.FACE_MEDIUM, .Center), color: .Some(ink), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), pad: centered(s.chip_pad, h, size * e.theme.text.scale)
+        font: e.control_font(size, ui.FACE_MEDIUM), color: .Some(ink), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), pad: ui.Insets { left, ..centered(s.chip_pad, h, size * e.theme.text.scale) }
     }, r))
+    if edge is .Some(line) { base = ui.Style { border_w: 1.0, border: .Some(e.of(line).with_alpha(e.of(line).a * (1.0 - lit))), ..base } }
     let look = ui.Style { opacity: e.faint(), ..base }
     let shrink = if off { 1.0 } else { 1.0 - e.theme.state.chip_shrink * p }
     let traits = if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
-    if painter == 0u32 {
+    let ripples = e.theme.state.ripple > 0.0
+    let reach = e.reach(h)
+    let tall = reach > h
+    let layered = painter != 0u32 || ripples || e.theme.forms.chip_check || tall
+    if !layered {
         let st = v.style(look)
         if off {
             let _ = move msg
@@ -112,17 +162,38 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
         return
     }
     let told = e.told(painter, .Chip, base, Doing { on: lit, press: p, hovered })
-    v.stack(key, ui.Box { w: .Hug, h: .Fixed(h) }) { mut v =>
-        backing(mut v, look, told)
-        let front = v.style(bare(look))
+    let clip = if ripples { v.style(ui.Style { clip_children: true, corners: e.corners(r), radius: r, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
+    let outer = if tall { ui.StyleId.none() } else { clip }
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(reach), style: outer }) { mut v =>
+        if tall {
+            v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                v.stack("cut", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
+                    if painter != 0u32 { backing(mut v, look, told) }
+                    else {
+                        let ground = v.style(ui.Style { pad: ui.Insets.zero(), ..look })
+                        v.rect("ground", ui.Box { h: .Fill, style: ground })
+                    }
+                    if ripples { e.lowered((reach - h) * 0.5).ripple_over(mut v, id, ink) }
+                }
+            }
+        } else if painter != 0u32 { backing(mut v, look, told) }
+        let plate = if painter != 0u32 || tall { bare(look) } else { look }
+        let front = v.style(if tall { ui.Style { pad: ui.Insets { left, ..centered(s.chip_pad, reach, size * e.theme.text.scale) }, ..plate } } else { plate })
         if off {
             let _ = move msg
-            v.text_box("face", words, .Hug, .Fixed(h), front)
+            v.text_box("face", words, .Hug, .Fixed(reach), front)
             v.describe(ui.DISABLED, "")
         } else {
-            v.button_box("face", words, .Hug, .Fixed(h), front, move msg)
+            v.button_box("face", words, .Hug, .Fixed(reach), front, move msg)
             v.describe(traits, "")
         }
+        if checked {
+            v.row("tick", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: s.chip_pad, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.system_symbol("check", "checkmark", tick, e.pt(14.0), ui.FACE_SEMIBOLD, .Color { color: ink })
+            }
+        }
+        if ripples && !tall { e.ripple_over(mut v, v.scope_id().child("face"), ink) }
         v.zoom(shrink)
     }
 }

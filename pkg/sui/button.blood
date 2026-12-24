@@ -35,7 +35,7 @@ pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
         let off = spec.disabled || e.busy
         tap_cell(mut v, e, key, words, 0.0, if off { .Disabled } else { .Button }, move msg) { mut v =>
             span(mut v, e, "label", words, .Body, if off { .Tertiary } else { ink })
-            if e.busy { spacer(mut v); spinner(mut v, "wait", e.color(.Secondary), e.theme.size.activity) }
+            if e.busy { spacer(mut v); spinner(mut v, "wait", e.color(.Secondary), e.theme.size.activity, e.theme.forms.spinner) }
         }
         return
     }
@@ -52,13 +52,13 @@ pub fn button_row<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, v
         span(mut v, e, "label", words, .Body, if e.is_disabled() { .Tertiary } else { .Tint })
         spacer(mut v)
         span(mut v, e, "value", value, .Subheadline, .Secondary)
-        if e.busy { spinner(mut v, "wait", e.color(.Secondary), e.theme.size.activity) }
+        if e.busy { spinner(mut v, "wait", e.color(.Secondary), e.theme.size.activity, e.theme.forms.spinner) }
     }
 }
 
 priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: ButtonSpec, ink: Ink, move msg: Msg) {
     let s = around.theme.size
-    let (tall, side, size): (f32, f32, f32) = match spec.size {
+    let (tall, pad_side, size): (f32, f32, f32) = match spec.size {
         .Small => (s.button_small, s.button_small_pad, s.button_small_text)
         .Regular => (s.button, s.button_pad, s.button_text)
         .Large => (s.button_large, s.button_large_pad, s.button_large_text)
@@ -67,19 +67,26 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
     let glass = around.theme.glass.on && spec.style is .Glass | .GlassProminent
     let e = if glass && spec.style is .Glass { let id = v.scope_id().child(key); around.on_glass(mut v, id) } else { around }
     let h = e.tall(tall)
+    let side = pad_side
     let strong = spec.style is .Prominent | .GlassProminent
     let plain = spec.style is .Plain
     let r = e.theme.shape.control
+    if plain { side = e.theme.size.plain_pad }
     let hovered = e.hovered(mut v, v.scope_id().child(key))
+    let c = e.theme.colors
+    let quiet = if plain || strong || spec.role is .Destructive { e.color(ink) } else { e.picked(c.on_fill, e.color(ink)) }
     let base = ui.Style {
-        font: e.type_at(e.pt(size), if e.theme.shape.outline > 1.0 && !plain { ui.FACE_BOLD } else { ui.FACE_REGULAR }, .Center)
-        color: .Some(if off && !glass { e.color(.Tertiary) } else if strong { e.color(.OnTint) } else if glass { e.color(.Primary) } else { e.color(ink) })
-        opacity: if off && glass { e.theme.state.disabled } else { 1.0 }, pad: centered(if plain { 0.0 } else { side }, h, e.pt(size) * e.theme.text.scale)
+        font: e.control_font(e.pt(size), if e.theme.shape.outline > 1.0 && !plain { ui.FACE_BOLD } else { e.theme.text.control_weight })
+        color: .Some(if off && !glass { e.picked(c.disabled_ink, e.color(.Tertiary)) } else if strong { e.color(.OnTint) } else if glass { e.color(.Primary) } else { quiet })
+        opacity: if off && glass { e.theme.state.disabled } else { 1.0 }, pad: centered(side, h, e.pt(size) * e.theme.text.scale)
     }
     let swollen: f32 = 0.0
-    // A painted button has its words in a stack over the painter's box, so its id is in there.
+    // A button that is painted, ripples or says its words another way is a stack, so its id is in there.
     let painter = match spec.style { .Own(n) => n, _ => e.theme.parts.button }
-    let id = if painter == 0u32 { v.scope_id().child(key) } else { v.scope_id().child(key).child("face") }
+    // In some looks a finger can touch more of it than shows.
+    let reach = e.reach(h)
+    let layered = painter != 0u32 || e.theme.state.ripple > 0.0 || reach > h
+    let id = if layered { v.scope_id().child(key).child("face") } else { v.scope_id().child(key) }
     let pushed: f32 = 0.0
     let st = if glass {
         let p = if off { 0.0 } else { e.press(mut v, id) }
@@ -95,17 +102,20 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
         pushed = p
         let fill = e.of(e.theme.colors.fill)
         // It lies over anything, and a fill may be see-through.
-        let own = if plain { ui.Color.clear() } else if strong && !off { e.color(ink) } else if spec.style is .Glass | .GlassProminent { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
+        let own = if plain { ui.Color.clear() } else if off && c.disabled_fill is .Some(_) { e.picked(c.disabled_fill, fill) } else if strong && !off { e.color(ink) } else if spec.style is .Glass | .GlassProminent { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
         let bg = e.under_mouse(if plain { own } else { ui.Color.over_srgb(own, ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken * p) }, hovered)
         let full = ui.Style { font: base.font, color: base.color, pad: base.pad, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), opacity: 1.0 - (if plain { e.theme.state.press_fade } else { e.theme.state.press_dim }) * p, transition: .Snap }
-        if plain { full } else { e.outlined(full, r) }
+        // In some looks its corners turn squarer under a finger.
+        let to = e.theme.shape.control_pressed
+        let corner = if to >= 0.0 { let at = std.num.min<f32>(r, h * 0.5); at + (to - at) * ui.clamp01(p) } else { r }
+        if plain { ui.Style { corners: if to >= 0.0 { e.corners(r) } else { full.corners }, radius: if to >= 0.0 { r } else { full.radius }, ..full } } else { e.outlined(full, corner) }
     }
     // Pressed, it gives way a little. Glass swells instead, with its words when it is as narrow as they are.
     let give = if plain || off { 0.0 } else if glass { if spec.fill { 0.0 } else { 0.0 - swollen * 2.0 / h } } else { e.theme.state.press_shrink * e.touch(mut v, id, false) }
     let styled = e.ringed(st)
     let told = e.told(painter, .Button, styled, Doing { press: pushed, hovered, index: style_index(spec.style) })
     let w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
-    if painter == 0u32 {
+    if !layered {
         let look = v.style(styled)
         if e.busy {
             let _ = move msg
@@ -114,7 +124,7 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
             v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
                 v.text_box("words", words, w, .Fixed(h), v.style(ui.Style { color: .Some(ui.Color.clear()), ..styled }))
                 v.describe(ui.DISABLED, "Loading")
-                v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => spinner(mut v, "spin", spin, e.theme.size.activity) }
+                v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => spinner(mut v, "spin", spin, e.theme.size.activity, e.theme.forms.spinner) }
             }
         } else if spec.disabled {
             let _ = move msg
@@ -127,21 +137,39 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
         return
     }
     // A painted button is its painter's box with the words over it. Painted over, it stays within its corners.
-    let clip = v.style(ui.Style { clip_children: painter >= OVER, corners: styled.corners, radius: styled.radius, pad: ui.Insets.zero() })
+    let ripples = e.theme.state.ripple > 0.0
+    let clip = v.style(ui.Style { clip_children: ripples || painter >= OVER, corners: styled.corners, radius: styled.radius, pad: ui.Insets.zero() })
     let spin = styled.color ?? e.color(.Primary)
-    v.stack(key, ui.Box { w, h: .Fixed(h), style: clip }) { mut v =>
-        backing(mut v, styled, told)
-        let front = v.style(if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..bare(styled) } } else { bare(styled) })
+    let tall = reach > h
+    let outer = if tall { ui.StyleId.none() } else { clip }
+    v.stack(key, ui.Box { w, h: .Fixed(reach), style: outer }) { mut v =>
+        if tall {
+            // The ground shows in the middle, and its words stand over all that can be touched.
+            v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                v.stack("cut", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
+                    if painter != 0u32 { backing(mut v, styled, told) }
+                    else {
+                        let ground = v.style(ui.Style { pad: ui.Insets.zero(), ..styled })
+                        v.rect("ground", ui.Box { h: .Fill, style: ground })
+                    }
+                    if ripples { e.lowered((reach - h) * 0.5).ripple_over(mut v, id, styled.color ?? e.color(.Primary)) }
+                }
+            }
+        } else if painter != 0u32 { backing(mut v, styled, told) }
+        let plate = if painter != 0u32 || tall { bare(styled) } else { styled }
+        let words_only = if tall { ui.Style { pad: centered(side, reach, e.pt(size) * e.theme.text.scale), ..plate } } else { plate }
+        let front = v.style(if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
         if e.busy {
             let _ = move msg
-            v.text_box("face", words, w, .Fixed(h), front)
+            v.text_box("face", words, w, .Fixed(reach), front)
             v.describe(ui.DISABLED, "Loading")
-            v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => spinner(mut v, "spin", spin, e.theme.size.activity) }
+            v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => spinner(mut v, "spin", spin, e.theme.size.activity, e.theme.forms.spinner) }
         } else if spec.disabled {
             let _ = move msg
-            v.text_box("face", words, w, .Fixed(h), front)
+            v.text_box("face", words, w, .Fixed(reach), front)
             v.describe(ui.DISABLED, "")
-        } else { v.button_box("face", words, w, .Fixed(h), front, move msg) }
+        } else { v.button_box("face", words, w, .Fixed(reach), front, move msg) }
+        if ripples && !tall { e.ripple_over(mut v, id, styled.color ?? e.color(.Primary)) }
         v.zoom(1.0 - give)
     }
 }
@@ -166,7 +194,9 @@ pub fn pressable<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, b:
     let e = around.tuned(.Button)
     let off = e.is_disabled()
     let look = v.lookup_style(b.style)
-    let fade = v.style(ui.Style { opacity: e.faint(), pad: ui.Insets.zero() })
+    let ripples = e.theme.state.ripple > 0.0
+    let faint = ui.Style { opacity: e.faint(), pad: ui.Insets.zero() }
+    let fade = v.style(if ripples { ui.Style { clip_children: true, corners: look.corners, radius: look.radius, ..faint } } else { faint })
     v.stack(key, ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
         let id = v.scope_id().child("press")
         let p = v.spring("down", if !off && e.held == id { 1.0 } else { 0.0 }, e.theme.motion.touch)
@@ -179,6 +209,7 @@ pub fn pressable<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, b:
             v.describe(ui.DISABLED, "")
         } else { v.button_box("press", words, .Fill, .Fill, face, move msg) }
         v.col("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v => body(mut v, p) }
+        if ripples { e.ripple_over(mut v, id, e.color(.Primary)) }
         v.zoom(1.0 - e.theme.state.press_shrink * p)
     }
 }
@@ -204,7 +235,10 @@ priv fn icon_button_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words:
         let off = e.is_disabled()
         let p = if off { 0.0 } else { e.press(mut v, id) }
         let hovered = e.hovered(mut v, id)
-        let base = floating(e, p, 0.0, e.theme.shape.bar, ui.Insets.zero(), silent())
+        let bare = e.theme.forms.icons_bare
+        let shape = e.theme.size.icon_face
+        let r = if shape > 0.0 && e.theme.shape.bar >= CAPSULE { CAPSULE } else { e.theme.shape.bar }
+        let base = floating(e, p, 0.0, r, ui.Insets.zero(), silent())
         let bg = e.under_mouse(base.bg ?? ui.Color.clear(), hovered)
         let face = if hovered { ui.Style { bg: .Some(bg), hover_bg: .Some(bg), ..base } } else { base }
         let painter = e.theme.parts.icon_button
@@ -217,10 +251,22 @@ priv fn icon_button_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words:
         } else { v.button_box("action", words, .Fill, .Fill, st, move msg) }
         v.painted_last(e.told(painter, .IconButton, shown, Doing { press: p, hovered }))
         let color = own ?? e.color(.Primary)
+        if e.theme.state.ripple > 0.0 {
+            // A round ripple as large as what shows of the button.
+            let seen = if shape > 0.0 { shape } else { side }
+            let ring = v.style(ui.Style { clip_children: true, corners: .Circle, radius: seen * 0.5, pad: ui.Insets.zero() })
+            v.col("touched", ui.Box { h: .Fill, pad: ui.Insets.all((side - seen) * 0.5) }) { mut v =>
+                v.decorative()
+                v.stack("ring", ui.Box { w: .Fixed(seen), h: .Fixed(seen), style: ring }) { mut v =>
+                    let was = Env { touch_x: e.touch_x - (side - seen) * 0.5, touch_y: e.touch_y - (side - seen) * 0.5, ..e }
+                    was.ripple(mut v, id, color, ui.Size { w: seen, h: seen })
+                }
+            }
+        }
         let box = std.num.min<f32>(std.num.max<f32>(points * 1.34, side * 0.545_454_5), side)
         v.col("over", ui.Box { h: .Fill, pad: ui.Insets.all((side - box) * 0.5) }) { mut v =>
             v.decorative()
-            if e.busy { v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => spinner(mut v, "spin", e.color(.Primary), e.theme.size.activity) } }
+            if e.busy { v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => spinner(mut v, "spin", e.color(.Primary), e.theme.size.activity, e.theme.forms.spinner) } }
             else { v.system_symbol("icon", symbol, box, points, ui.FACE_MEDIUM, .Color { color: if e.theme.glass.on { washed(color, p).with_alpha(e.faint()) } else { color.with_alpha(e.faint()) } }) }
         }
         v.zoom(1.0 + p * e.theme.glass.swell / 22.0)
@@ -242,10 +288,73 @@ const GLOW: f32 = 0.35
 
 /// A button that floats: `p` is how far it is pressed in, and `swell` how many points of glass it gains on every side then.
 priv fn floating(e: Env, p: f32, swell: f32, r: f32, pad: ui.Insets, font: ui.Font) -> ui.Style {
+    // Some looks have nothing behind such a button: only what is on it, and the ripple over that.
+    if e.theme.forms.icons_bare {
+        let none = ui.Color.clear()
+        return ui.Style { font, color: .Some(e.color(.Primary)), pad, bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), corners: e.corners(r), radius: r }
+    }
     let pane = e.pane(.Bar, r, p * swell)
     if e.theme.glass.on { pane = e.lit(pane, GLOW * ui.clamp01(p)) }
     let bg = pane.bg ?? ui.Color.clear()
     let down = if e.theme.glass.on { bg } else { e.of(e.theme.colors.fill_pressed) }
     let up = if e.theme.glass.on { down } else { bg }
     ui.Style { font, color: .Some(if e.theme.glass.on { washed(e.color(.Primary), p) } else { e.color(.Primary) }), pad, bg: .Some(up), hover_bg: .Some(up), pressed_bg: .Some(down), shadow_blur: e.theme.shadows.float.blur, shadow_dy: e.theme.shadows.float.dy, shadow_alpha: if e.theme.shape.outline > 0.0 { 0.0 } else { e.theme.shadows.float.alpha }, ..pane }
+}
+
+/// The font of the words of a button.
+fn Env.control_font(e: Env, size: f32, weight: u8) -> ui.Font {
+    let t = e.theme.text
+    e.type_of(t.control_design ?? t.design, size, weight, .Center).tracked(t.control_tracking)
+}
+
+/// A round button that floats over the page at the bottom end of the `stack` it is declared in, for the one thing a
+/// screen is for. `words` is what VoiceOver says, and with `labelled` the button says it too, beside its icon. Declare
+/// it after the page, and give it the `Env` with room for a tab bar (`above_tabs`) when there is one.
+///
+/// ```blood
+/// v.stack("screen", ui.Box { h: .Fill }) { mut v =>
+///     page(mut v, e)
+///     sui.floating_button(mut v, e, "add", "Add bed", "plus", .Add)
+/// }
+/// ```
+pub fn floating_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg, labelled: bool = false) {
+    let e = around.tuned(.Button)
+    let c = e.theme.colors
+    let side = e.theme.size.fab
+    let shape = e.theme.shape
+    let r = if shape.fab >= 0.0 { shape.fab } else { shape.control }
+    let off = e.is_disabled()
+    let font = e.control_font(e.pt(e.theme.size.button_large_text), e.theme.text.control_weight)
+    let pad = ui.Insets { left: 20.0, top: 0.0, right: 16.0, bottom: 16.0 + e.look.safe.bottom }
+    v.col(key, ui.Box { h: .Fill, justify: .End, align: .End, pad }) { mut v =>
+        v.row("line", ui.Box { justify: .End }) { mut v =>
+            let high = e.tall(side)
+            let wide = if labelled { high * 0.5 * 2.0 + e.pt(24.0) + 8.0 + v.measure_text(words, font) } else { high }
+            let ripples = e.theme.state.ripple > 0.0
+            let clip = v.style(ui.Style { clip_children: ripples, corners: e.corners(r), radius: r, pad: ui.Insets.zero() })
+            v.stack("button", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: clip }) { mut v =>
+                let id = v.scope_id().child("action")
+                let p = if off { 0.0 } else if e.theme.glass.on { e.press(mut v, id) } else { e.touch(mut v, id, false) }
+                let bg = e.picked(c.fab, e.color(.Tint))
+                let ink = e.picked(c.on_fab, e.color(.OnTint))
+                let look = if e.theme.glass.on {
+                    let pane = e.pane(.Bar, r, 0.0)
+                    ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), border: pane.border, ..pane }
+                } else {
+                    let under = e.theme.shadows.float
+                    e.outlined(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: if shape.outline > 0.0 { 0.0 } else { under.alpha }, pad: ui.Insets.zero() }, r)
+                }
+                let st = v.style(e.ringed(ui.Style { opacity: e.faint(), ..look }))
+                if off { let _ = move msg; v.text_box("action", words, .Fill, .Fill, st); v.describe(ui.DISABLED, "") }
+                else { v.button_box("action", words, .Fill, .Fill, st, move msg) }
+                v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                    v.decorative()
+                    v.system_symbol("icon", symbol, e.pt(24.0), e.pt(20.0), ui.FACE_MEDIUM, .Color { color: ink.with_alpha(e.faint()) })
+                    if labelled { v.text("words", words, v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() })) }
+                }
+                if ripples { e.ripple_over(mut v, id, ink) }
+                v.zoom(1.0 + p * (if e.theme.glass.on { e.theme.glass.swell / side } else { 0.0 - e.theme.state.press_shrink }))
+            }
+        }
+    }
 }

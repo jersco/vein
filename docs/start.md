@@ -120,4 +120,5 @@ First choose a bundle identifier of your own in `app.json`. More in [platforms.m
 
 - [Components](components.md), themes and gestures. `gallery/` in the framework's folder shows all of them: `vein dev gallery`
 - `vein new shop --template tabs` starts with tabs, search, a sheet and settings
+- `vein new shop --look automatic` takes the phone's own look; [the three looks](styling.md#three-looks)
 - `vein help dev`, and the same for every other command

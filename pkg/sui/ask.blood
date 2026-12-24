@@ -1,0 +1,67 @@
+/// Alerts and confirmation dialogs whose answers are words at their end, the title on the left: `Forms.ask`.
+namespace sui
+
+fn Env.asking_font(e: Env) -> ui.Font {
+    let t = e.theme.text
+    e.type_of(t.alert_design ?? t.headings, e.pt(if t.alert_size > 0.0 { t.alert_size } else { t.headline }), t.headline_weight, .Left)
+}
+
+/// The answers in a line at the end of the panel, Cancel first; one under another when they do not fit beside it.
+/// `sends[i]` is what `actions[i]` sends.
+priv fn answers<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, open: bool, actions: [Action], sends: Vec<Msg>) {
+    let font = e.control_font(e.pt(e.theme.size.button_text), ui.FACE_MEDIUM)
+    let wide = 0.0f32
+    for a in actions { wide += v.measure_text(a.words, font) + 24.0 + 8.0 }
+    let beside = wide <= e.theme.size.alert_w - 48.0
+    let h = e.reach(e.pt(std.num.max<f32>(e.theme.size.button, 40.0)))
+    let order: Vec<u64> = []
+    for first in [true, false] { for i in 0..actions.len() { if (actions[i].role is .Cancel) == first { order.push(i) } } }
+    if beside {
+        v.row("actions", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End }) { mut v => for i in order { answer(mut v, e, i, open, actions[i], h, font, sends[i].clone()) } }
+    } else {
+        v.col("actions", ui.Box { gap: 4.0, align: .End }) { mut v =>
+            let n = order.len()
+            // Stacked, Cancel comes last.
+            for k in 0..n { let i = order[(k + 1) % n]; answer(mut v, e, i, open, actions[i], h, font, sends[i].clone()) }
+        }
+    }
+}
+
+priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, open: bool, a: Action, h: f32, font: ui.Font, move msg: Msg) {
+    v.col_ix(ix, ui.Box { w: .Hug }) { mut v =>
+        let ink = e.color(if a.role is .Destructive { .Red } else { .Tint })
+        let w = v.measure_text(a.words, font) + 24.0
+        let r = std.num.min<f32>(e.theme.shape.control, h * 0.5)
+        let ripples = e.theme.state.ripple > 0.0
+        let clip = v.style(ui.Style { clip_children: ripples, corners: e.corners(r), radius: r, pad: ui.Insets.zero() })
+        v.stack("choice", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
+            let clear = ui.Color.clear()
+            let st = v.style(e.ringed(ui.Style { font, color: .Some(ink), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(if ripples { clear } else { e.of(e.theme.colors.fill) }), corners: e.corners(r), radius: r, pad: centered(12.0, h, font.size_pt) }))
+            if open { v.button_box("choice", a.words, .Fill, .Fill, st, move msg) }
+            else { let _ = move msg; v.text_box("choice", a.words, .Fill, .Fill, st) }
+            if ripples { e.ripple_over(mut v, v.scope_id().child("choice"), ink) }
+        }
+    }
+}
+
+/// A `confirmation_dialog` as a dialog in the middle of the screen: its title, then its answers. A tap outside sends
+/// `none`.
+priv fn asked<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, title: str, actions: [Action], sends: Vec<Msg>, move none: Msg) {
+    let p = presence(mut v, key, open, e.theme.motion.alert)
+    if !open && !(p > 0.01) { return }
+    let layer = layer_style(mut v, open, ui.Color.clear())
+    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
+        let shade = e.of(e.theme.colors.dim)
+        if open { dim(mut v, shade.with_alpha(shade.a * ui.clamp01(p)), v.height(), none) } else { let _ = move none }
+        v.col("place", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            let st = panel_style(mut v, e, ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 }, p, 0.0)
+            v.col("panel", ui.Box { w: .Fixed(e.theme.size.alert_w), gap: 24.0, style: st }) { mut v =>
+                if open { v.zoom(0.9 + 0.1 * p) }
+                v.describe_dialog()
+                painted_panel(mut v, e, p)
+                if title != "" { v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: e.asking_font(), color: .Some(e.color(.Primary)) })) }
+                answers(mut v, e, open, actions, sends)
+            }
+        }
+    }
+}
