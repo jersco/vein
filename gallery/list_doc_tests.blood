@@ -47,8 +47,8 @@ pub enum MailMsg { Mail(sui.ListEvent) }
 pub fn mail_list(mut v: ui.View<MailMsg>, e: sui.Env, subjects: [str]) {
     let spec = sui.ListSpec {
         count: subjects.len()
-        leading: [sui.Swipe { words: "Read", symbol: "envelope.open", color: .Some(e.theme.colors.tint), id: 1 }]
-        trailing: [sui.delete_action(), sui.Swipe { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)), id: 2, face: .Over, width: 80.0 }]
+        leading: [sui.RowAction { words: "Read", symbol: "envelope.open", color: .Some(e.theme.colors.tint), swipe: .Leading, msg: 1u64 }]
+        trailing: [sui.delete_action(), sui.RowAction { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)), face: .Over, width: 80.0, msg: 2u64 }]
         swipe: sui.SwipeSpec { give: 0.5, far: 0.6 }
     }
     sui.list(mut v, e, "mail", spec, { i => i }, { x => .Mail(x) }) { mut v, r =>
@@ -74,6 +74,43 @@ pub fn cards() -> sui.RowLook {
 
 pub fn bouncy() -> sui.ListMotion {
     sui.ListMotion { make_room: ui.motion.SETTLE, leave: ui.motion.SETTLE }
+}
+
+pub enum NoteMsg { Pin(u64), Delete(u64) }
+
+pub fn note_row(mut v: ui.View<NoteMsg>, e: sui.Env, id: u64, words: str) {
+    let actions: Vec<sui.RowAction<NoteMsg>> = [
+        sui.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .Pin(id) }
+        sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }
+    ]
+    sui.swipe_row(mut v, e, "note.${id}", actions) { mut v =>
+        sui.row(mut v, e, "row") { mut v => sui.text(mut v, e, "words", words, .Body, .Primary) }
+    }
+}
+
+pub enum Meal { Open(u64), Again(u64), Delete(u64), Undo, Kept }
+
+pub fn meal_row(mut v: ui.View<Meal>, e: sui.Env, id: u64, name: str, at: str) {
+    sui.item_row(mut v, e, "meal.${id}", sui.Item {
+        lead: at.clone(), title: name.clone(), picture: .Symbol("fork.knife")
+        detail: [.Mark("P", e.theme.colors.tint, "14 g"), .Words("320 g")], value: "410", unit: "kcal"
+        button: .Some(sui.ItemButton { symbol: "plus", words: "Log again", msg: .Again(id) })
+        hint: "Opens the meal", tap: .Open(id)
+        actions: [sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]
+    })
+}
+
+pub fn weight_row(mut v: ui.View<Meal>, e: sui.Env, kilos: str) {
+    let inside = e
+    sui.row_button(mut v, e, "weight", sui.RowButton { hint: "Opens the trend" }, .Open(0)) { mut v =>
+        sui.span(mut v, inside, "name", "Weight", .Body, .Primary)
+        sui.spacer(mut v)
+        sui.span(mut v, inside, "value", kilos, .Body, .Secondary)
+    }
+}
+
+pub fn meal_gone(mut v: ui.View<Meal>, e: sui.Env, gone: bool) {
+    sui.toast(mut v, e, "gone", gone, "Meal deleted", "trash", .Kept, .Some(sui.ToastSpec { action: .Some(sui.ToastAction { words: "Undo", msg: .Undo }) }))
 }
 
 // Blood only checks what is reached, so every example is used here.
@@ -116,6 +153,62 @@ impl ui.App<BoardMsg> for BoardApp {
         sui.navigation(mut v, e, "page", sui.Bar { title: "Docs" }, { _t => .Board(.More) }) { mut v => board(mut v, e) }
     }
     fn on(mut s: Self, msg: BoardMsg, mut _cmds: ui.Cmds<BoardMsg>) {  }
+}
+
+priv struct NoteApp { system: sui.System = sui.System {}, pinned: u64 = 0, deleted: u64 = 0 }
+
+impl ui.App<NoteMsg> for NoteApp {
+    fn draw(s: Self, mut v: ui.View<NoteMsg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.navigation(mut v, e, "page", sui.Bar { title: "Docs" }, { _t => .Pin(0) }) { mut v =>
+            sui.section(mut v, e, "notes", "", "") { mut v => note_row(mut v, e, 4, "Milk") }
+        }
+    }
+    fn on(mut s: Self, msg: NoteMsg, mut _cmds: ui.Cmds<NoteMsg>) {
+        match msg { .Pin(id) => s.pinned = id, .Delete(id) => s.deleted = id }
+    }
+}
+
+test "list docs: a row of its own says which action was chosen, pulled either way" {
+    let p = testing.phone<NoteMsg>()
+    let app = NoteApp { system: p.system }
+    p.show(mut app)
+    assert p.swipe_across(mut app, "Milk", .Left)
+    assert app.deleted == 4 && app.pinned == 0
+    p.wait(mut app, 1.0)
+    assert p.swipe_across(mut app, "Milk", .Right)
+    assert app.pinned == 4
+}
+
+priv struct MealApp { system: sui.System = sui.System {}, got: str = "" }
+
+impl ui.App<Meal> for MealApp {
+    fn draw(s: Self, mut v: ui.View<Meal>) {
+        let e = s.system.env(sui.Theme {})
+        sui.navigation(mut v, e, "page", sui.Bar { title: "Docs" }, { _t => .Kept }) { mut v =>
+            sui.section(mut v, e, "meals", "", "") { mut v =>
+                meal_row(mut v, e, 4, "Porridge", "08:10")
+                weight_row(mut v, e, "82 kg")
+            }
+        }
+        meal_gone(mut v, e, s.got == "deleted")
+    }
+    fn on(mut s: Self, msg: Meal, mut _cmds: ui.Cmds<Meal>) {
+        s.got = match msg { .Open(id) => "open ${id}", .Again(id) => "again ${id}", .Delete(_) => "deleted", .Undo => "undone", .Kept => "kept" }
+    }
+}
+
+test "list docs: a meal's row, a row of its own, and Undo" {
+    let p = testing.phone<Meal>()
+    let app = MealApp { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Log again") && app.got == "again 4"
+    assert p.tap(mut app, testing.containing("82 kg")) && app.got == "open 0"
+    assert p.swipe_across(mut app, testing.containing("Porridge"), .Left)
+    assert app.got == "deleted"
+    p.wait(mut app, 1.0)
+    assert p.sees("Meal deleted")
+    assert p.tap(mut app, "Undo") && app.got == "undone"
 }
 
 test "list docs: a fruit is deleted by swiping" {

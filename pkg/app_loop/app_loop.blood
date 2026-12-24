@@ -16,8 +16,8 @@ namespace app_loop
 
 /// What differs from one app to the next. `vein` writes it for each app, and the test phone has one for apps in tests.
 pub trait Wiring<A, Msg> {
-    /// The time the app may read, before anything else happens.
-    fn clock(mut _s: Self, mut _app: A) {}
+    /// The wall clock, before anything else happens: for the app to read, and for the scene with `Scene.set_wall`.
+    fn clock(mut _s: Self, mut _app: A, mut _w: ui.Scene<Msg>) {}
     /// Lets the app know of an event, such as a touch, dark mode or the safe area, before the event does anything to
     /// the page. Says which theme the app is in.
     fn follow(mut s: Self, mut app: A, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> ui.tokens.Theme
@@ -49,7 +49,7 @@ pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
     over: || -> u32,
     call: |u64, str, [u8]|,
 ) -> u32 {
-    wiring.clock(mut app)
+    wiring.clock(mut app, mut w)
     // Something came while the app is not on screen: nothing is drawn.
     if ev.kind == native.EV_WAKE { return app_loop.wake(mut app, mut w, ev, text, mut wiring) { id, name, args => call(id, name, args) } }
     // Settings first, so that what the event does is done with the settings it came with. A raw touch says nothing about
@@ -80,6 +80,7 @@ pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
         }
         ui.ios.route(mut w, mut app, ev)
     }
+    app_loop.send_due(mut app, mut w)
     app_loop.draw(mut app, mut w, mut shell, mut kept,
         { mut w, app, mut shell => step(mut w, app, mut shell) }, { mut w, mut shell, mut kept => put_up(mut w, mut shell, mut kept) })
     app_loop.ask(mut w, { => over() }) { id, name, args => call(id, name, args) }
@@ -96,7 +97,10 @@ priv fn felt<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
 }
 
 priv fn wake<A: ui.App<Msg>, Msg: std.Clone, W: app_loop.Wiring<A, Msg>>(mut app: A, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent, text: [u8], mut wiring: W, call: |u64, str, [u8]|) -> u32 {
+    // Nothing is drawn, so the next frame that is must ask the host to wake it again.
+    w.woke()
     let asked = native.wake(mut w, mut app, native.id_of(ev.a, ev.b), text) { mut it, mut r => wiring.heard(mut it, mut r, text) }
+    for msg in w.take_due() { if native.asleep(mut w, mut app, msg) { asked = true } }
     // Also what the last frame asked for and the host has not taken yet.
     for c in w.native { call(c.id, c.name, c.args) }
     w.native.clear()
@@ -104,9 +108,17 @@ priv fn wake<A: ui.App<Msg>, Msg: std.Clone, W: app_loop.Wiring<A, Msg>>(mut app
     (if asked { WOKE_AND_ASKED } else { 0u32 }) | (if dirty { SAVE } else { 0u32 })
 }
 
-/// Makes the calls the app and the engine asked for.
+/// Sends the messages of `Cmds.at` whose moment has come. The one `draw` after the event covers them too.
+priv fn send_due<A: ui.App<Msg>, Msg: std.Clone>(mut app: A, mut w: ui.Scene<Msg>) {
+    if w.wall.due.len() == 0 { return }
+    for msg in w.take_due() { ui.dispatch(mut w, mut app, msg) }
+}
+
+/// Makes the calls the app and the engine asked for. One of the engine's asks the host to wake the app, once, when
+/// ticking words that can be seen or a message of `Cmds.at` are due.
 pub fn ask<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|) {
     native.flush(mut w, { => over() }) { id, name, args => call(id, name, args) }
+    if w.wake_in() is .Some(secs) { call(0, "@clock.wake", native.Args.new().num(secs).packed()) }
 }
 
 /// Draws what there is to draw, brings the focused field above the keyboard, keeps the scroll in range and shows the

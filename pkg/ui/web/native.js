@@ -165,10 +165,14 @@ export class Native {
         for (const call of [...this.running.values()]) call.onStop?.()
         this.running.clear()
         this.waiting = []
+        clearTimeout(this.clock)
+        // A timer of a page put away can run late: the clock is looked at when the page is seen again.
+        this.seen ??= (document.addEventListener('visibilitychange', () => { if (!document.hidden) this.woke() }), true)
         this.stopPictures()
         for (const name of ['phone', 'notify', 'home']) this.module(name)
         this.deliver(0n, 'phone', 'started')
     }
+    woke() { this.deliver(0n, '@clock', 'woke') }
     /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
     asked(id, name, args) {
         this.queue.push([BigInt.asUintN(64, id), name, args])
@@ -177,6 +181,8 @@ export class Native {
     async run(id, name, args) {
         if (name === 'picture.load') return this.picture(new Reader(args))
         if (name === 'view.place') return this.views.place(new Reader(args))
+        // The one wake the app asked for: a new one takes its place.
+        if (name === '@clock.wake') { clearTimeout(this.clock); this.clock = setTimeout(() => this.woke(), new Reader(args).num() * 1000); return }
         if (name === 'native.done') return // a page goes on running: there is nothing to tell the browser
         const [module, kind] = name.split(/\.(.*)/s), call = new Call(this, id, module, args)
         if (name === 'native.stop') { const id = BigInt.asUintN(64, call.args.big()), stopped = this.running.get(id); this.running.delete(id); stopped?.onStop?.(); return }

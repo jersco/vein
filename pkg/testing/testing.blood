@@ -31,11 +31,16 @@ pub struct Phone<Msg> {
     bottom: u32 = 34
     night: bool = false
     calm: bool = false
+    spoken: bool = false
     pointer: bool = false
     /// The text size, in thousandths of the normal one.
     letters: i32 = 1000
     keys_up: bool = false
     shown: bool = false
+    /// The phone's clock when the test began, in seconds since 1970: 23 December 2026, 12:00 UTC.
+    epoch: f64 = 1_798_027_200.0
+    /// The moment the app asked to be woken at, in seconds since 1970.
+    wake: Option<f64> = .None
     /// The app has not heard of the settings yet.
     untold: bool = true
     /// The text view of Apple's that was tapped last, 0 for none.
@@ -77,6 +82,8 @@ pub fn phone_of<Msg>(wide: i32, high: i32) -> Phone<Msg> {
     p.w.prefer(.Instant)
     p.system.follow(mut p.w, p.family(INTER_PLACE, ui.engine.INTER_KEY))
     p.system.follow(mut p.w, p.traits())
+    p.system.now = p.epoch
+    p.w.set_wall(p.epoch)
     p
 }
 
@@ -108,6 +115,9 @@ pub fn Phone.less_motion<Msg>(mut p: Phone<Msg>) { p.calm = true; p.settings() }
 /// The same screen with a mouse, as a Mac or a desktop browser is. An app reads it in `system.look.mouse`.
 pub fn Phone.mouse<Msg>(mut p: Phone<Msg>) { p.pointer = true; p.settings() }
 
+/// The same phone with a screen reader on, which an app reads in `system.look.screen_reader`.
+pub fn Phone.screen_reader<Msg>(mut p: Phone<Msg>) { p.spoken = true; p.settings() }
+
 /// The room the status bar and the home indicator take, in points: 0 and 0 for a browser.
 pub fn Phone.safe_area<Msg>(mut p: Phone<Msg>, top: u32, bottom: u32) { p.top = top; p.bottom = bottom; p.settings() }
 
@@ -117,7 +127,7 @@ fn Phone.settings<Msg>(mut p: Phone<Msg>) {
 }
 
 fn Phone.traits<Msg>(p: Phone<Msg>) -> ui.engine.HostEvent {
-    let mods = (if p.night { 1u32 } else { 0u32 }) | (if p.keys_up { 2u32 } else { 0u32 }) | (if p.calm { 8u32 } else { 0u32 }) | (if p.pointer { 16u32 } else { 0u32 })
+    let mods = (if p.night { 1u32 } else { 0u32 }) | (if p.keys_up { 2u32 } else { 0u32 }) | (if p.calm { 8u32 } else { 0u32 }) | (if p.pointer { 16u32 } else { 0u32 }) | (if p.spoken { 32u32 } else { 0u32 })
     // The keyboard covers the home indicator.
     let bottom = if p.keys_up { 0u32 } else { p.bottom }
     p.event(ui.ios.EV_TRAITS, mods, p.letters, ((bottom << 16) | p.top).to_i32())
@@ -157,6 +167,7 @@ pub fn Phone.show<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Ms
     if !p.lively {
         for _ in 0..4 { p.tick(mut app, 8_000_000) }
         p.answer_due(mut app)
+        p.timer_due(mut app)
     }
 }
 
@@ -173,6 +184,14 @@ pub fn Phone.turn<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Ms
     p.high = high
     p.top = if wide > high { 0 } else { 62 }
     p.bottom = if wide > high { 0 } else { 34 }
+    p.settings()
+    p.send(mut app, ui.engine.EV_RESIZE, 0u32, wide * 16, p.down() * 16)
+}
+
+/// The window gets another size: it is dragged wider, the screen is shared with another app, or a foldable opens.
+pub fn Phone.resize<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, wide: i32, high: i32) {
+    p.wide = wide
+    p.high = high
     p.settings()
     p.send(mut app, ui.engine.EV_RESIZE, 0u32, wide * 16, p.down() * 16)
 }

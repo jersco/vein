@@ -12,6 +12,8 @@ pub struct FollowAt {
     count: u64
     ax: f32
     ay: f32
+    /// Laid on the page behind a layer: its radius rounds off a box that fills the window, and no other.
+    page: bool = false
 }
 
 /// Puts the numbers as they are at `t_ns` into what follows them, and moves, scales and turns their entries.
@@ -74,16 +76,41 @@ fn FollowAt.grown(f: ui.engine.FollowAt) -> (f32, f32) {
     (lerp(a.wider, b.wider, t), lerp(a.taller, b.taller, t))
 }
 
+/// How far a follow that made node `i` wider or taller moved its left and top. What is in it stays where it was laid.
+@budget(max_heap_allocs: 0)
+fn Decl.grown_from(d: ui.engine.Decl, i: u64) -> (f32, f32) {
+    // Follows are in the order of their nodes: find the first of `i`.
+    let (low, high) = (0u64, d.follows.len())
+    while low < high {
+        let mid = (low + high) / 2u64
+        if d.follows[mid].node.to_u64() < i { low = mid + 1u64 } else { high = mid }
+    }
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    while low < d.follows.len() && d.follows[low].node.to_u64() == i {
+        let f = d.follows[low]
+        low += 1u64
+        let (wider, taller) = f.grown()
+        x += wider * f.ax
+        y += taller * f.ay
+    }
+    (x, y)
+}
+
 /// Writes opacity, corner, colors and shadow into `st` and returns the opacity it multiplied by.
 @budget(max_heap_allocs: 0)
-fn FollowAt.dress(f: ui.engine.FollowAt, mut st: ui.Style) -> f32 {
+fn FollowAt.dress(f: ui.engine.FollowAt, mut st: ui.Style, whole: bool) -> f32 {
     let (a, b, t) = f.between()
     let held = ui.clamp01(t)
     let faded = ui.clamp01(lerp(a.opacity, b.opacity, held))
     st.opacity = st.opacity * faded
-    if a.radius is .Some(_) || b.radius is .Some(_) {
+    if (a.radius is .Some(_) || b.radius is .Some(_)) && (!f.page || whole) {
         st.radius = ui.nonneg_f32(lerp(a.radius ?? st.radius, b.radius ?? st.radius, held))
         st.radii = .None
+        // A page is cut to its corners only while it has some: at home it costs nothing.
+        if f.page && st.radius > 0.0 {
+            st.corners = .Rounded
+            st.clip_children = true
+        }
     }
     if a.fill is .Some(_) || b.fill is .Some(_) {
         let was = st.bg
@@ -118,7 +145,8 @@ fn Decl.follow_into(d: ui.engine.Decl, mut shown: ui.engine.Shown, i: u64, mut n
         next = next + 1u64
         if f.node.to_u64() != i { continue }
         let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
-        op = op * f.dress(mut st[0u64])
+        let window = shown.presented[0u64]
+        op = op * f.dress(mut st[0u64], shown.presented[i].w >= window.w - 0.5 && shown.presented[i].h >= window.h - 0.5)
         let (wider, taller) = f.grown()
         if wider != 0.0 || taller != 0.0 {
             let at = shown.presented[i]

@@ -6,32 +6,76 @@ namespace sui
 @derive(Copy, Eq)
 pub enum ToastRole { Normal, Warning, Destructive }
 
-/// A short message that rises from the bottom. Keep drawing it with `open: false` so that it can leave. Send yourself
-/// a message with `cmds.after` to close it. Pushing it down sends `closed` at once.
+/// The button of a toast, such as Undo.
+pub struct ToastAction<Msg> {
+    pub words: str
+    /// What choosing it sends. Close the toast when you hear it.
+    pub msg: Msg
+}
+
+/// What a toast is beyond its words.
+pub struct ToastSpec<Msg> {
+    pub role: ToastRole = .Normal
+    pub action: Option<ToastAction<Msg>> = .None
+    /// It sends `closed` by itself after this long. At 0 one with an action does after 8 seconds, and one without stays
+    /// until you close it. New words start its time again.
+    pub seconds: f32 = 0.0
+}
+
+/// A short message that rises from the bottom. Keep drawing it with `open: false` so that it can leave. It sends `closed` when
+/// it is pushed down, and by itself after `seconds`, or after 8 with an action. While a screen reader is on, one with an
+/// action stays and has a button that dismisses it, which only that reads.
 ///
 /// ```blood
-/// sui.toast(mut v, e, "toast", s.failed, "Could not save", "", .Hide, .Destructive)
+/// sui.toast(mut v, e, "toast", s.gone, "Deleted", "trash", .UndoGone, .Some(sui.ToastSpec { action: .Some(sui.ToastAction { words: "Undo", msg: .Undo }) }))
 /// ```
-pub fn toast<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, words: str, symbol: str, move closed: Msg, role: ToastRole = .Normal) {
+pub fn toast<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, words: str, symbol: str, move closed: Msg, move spec: Option<ToastSpec<Msg>> = .None) {
     let e = around.tuned(.Toast)
+    let ToastSpec { role, action, seconds } = spec ?? ToastSpec<Msg> {}
+    let held = action is .Some(_) && e.look.screen_reader
     let at = v.slide(key, 0.0)
+    // Someone using a screen reader puts away a toast with an action themselves: it does not leave under them.
+    let waits: f32 = if held { 0.0 } else if seconds > 0.0 { seconds } else if action is .Some(_) { 8.0 } else { 0.0 }
+    if toast_due(mut v, key, open && !at.held, words, waits) { if copied(closed) is .Some(msg) { v.answer(move msg) } }
     if !open && !(at.x > 0.004) && !at.held { v.slide_to(at, 0.0, e.theme.motion.toast); let _ = move closed; return }
-    snackbar(mut v, e, key, open, at, words, symbol, role, move closed)
+    let inside = e
+    // Over the window, so that it rises from the foot of the screen wherever the app calls it. It takes no touches but its
+    // own, and no screen reader is kept in it.
+    let _ = v.present(key, ui.Layer { open: true, holds: .Nothing, kept: true }) { mut v, move _at =>
+        if copied(closed) is .Some(msg) { snackbar(mut v, inside, key, open, at, words, symbol, role, action, held, move msg) }
+    }
+    let _ = move closed
+}
+
+/// Whether the toast's time has just run out: true in one draw only, for words that have been up `seconds`.
+priv fn toast_due<Msg>(mut v: ui.View<Msg>, key: str, showing: bool, words: str, seconds: f32) -> bool {
+    let what = v.slide("$key.words", 0.0)
+    let mark = (words.hash() % 1_000_000u64).to_f32()
+    let since = "$key.since"
+    if what.x != mark { v.slide_set(what, mark); let _ = waited(mut v, since, false, seconds) }
+    let told = v.slide("$key.told", 0.0)
+    if !waited(mut v, since, showing && seconds > 0.0, seconds) { v.slide_set(told, 0.0); return false }
+    if told.x > 0.0 { return false }
+    v.slide_set(told, 1.0)
+    true
 }
 
 /// The toast itself, across the screen.
-priv fn snackbar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, at: ui.Slide, words: str, symbol: str, role: ToastRole, move closed: Msg) {
+priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, at: ui.Slide, words: str, symbol: str, role: ToastRole, action: Option<ToastAction<Msg>>, held: bool, move closed: Msg) {
     let c = e.theme.colors
     let symbol = if symbol != "" { symbol } else if role is .Warning { "exclamationmark.triangle" } else if role is .Destructive { "exclamationmark.circle" } else { "" }
     let font = e.font(.Subheadline)
     // As high as its words need: the sides of the screen, its own padding and its symbol are not theirs.
-    let room = v.width() - 24.0 - e.look.safe.left - e.look.safe.right - 32.0 - (if symbol == "" { 0.0 } else { e.pt(20.0) + 12.0 })
+    let beside: f32 = if action is .Some(a) { v.measure_text(a.words, e.font(.Body)) + 36.0 } else { 0.0 }
+    let room = v.width() - 24.0 - e.look.safe.left - e.look.safe.right - 32.0 - (if symbol == "" { 0.0 } else { e.pt(20.0) + 12.0 }) - beside
     let lines = std.f32.ceil(v.measure_text(words, font) / std.num.max<f32>(room, 1.0))
     let line = e.pt(e.theme.text.subheadline) * e.theme.text.scale * 1.3
     let tall = e.pt(e.theme.size.toast_h) + line * std.num.max<f32>(std.num.min<f32>(lines, 3.0) - 1.0, 0.0)
     let under = e.look.safe.bottom + 12.0
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 12.0 + e.look.safe.left, top: 0.0, right: 12.0 + e.look.safe.right, bottom: under }, style: layer }) { mut v =>
+        // A screen reader has no push down to put it away with.
+        if held && open { if copied(closed) is .Some(msg) { spoken_action(mut v, 0, "Dismiss", 0.0, move msg) } }
         v.row("line", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.shift(0.0, (1.0 - at.x) * (tall + under))
             if v.pan(.Vertical) is .Some(ev) {
@@ -48,24 +92,26 @@ priv fn snackbar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, at: ui.
                 if !at.held { v.slide_to(at, if open { 1.0 } else { 0.0 }, e.theme.motion.toast) }
             }
             let ink = e.picked(c.on_toast, e.color(.Primary))
-            let shadow = e.theme.shadows.float
             let r = e.theme.shape.toast
-            let base = ui.Style { overlay: true, blocks_input: true, bg: .Some(e.picked(c.toast, e.of(c.panel))), corners: e.corners(r), radius: r, shadow_blur: shadow.blur, shadow_dy: shadow.dy, shadow_alpha: shadow.alpha, pad: ui.Insets.zero() }
+            let pane = ui.Style { overlay: true, blocks_input: true, ..e.pane(.Panel, r, 0.0) }
+            let base = if c.toast is .Some(t) { ui.Style { bg: .Some(e.of(t)), ..pane } } else { pane }
             let painter = e.theme.parts.toast
             let st = v.style(base)
             v.row("panel", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
                 v.painted(e.told(painter, .Toast, base, Doing { on: ui.clamp01(at.x) }))
-                let mark = if role is .Warning { e.color(.Orange) } else if role is .Destructive { e.color(.Red) } else { e.picked(c.toast_mark, ink) }
+                let mark = if role is .Warning { e.color(.Orange) } else if role is .Destructive { e.color(.Red) } else { e.picked(c.toast_mark, e.picked(c.on_toast, e.color(.Secondary))) }
                 if symbol != "" { v.system_symbol("icon", symbol, e.pt(20.0), e.pt(18.0), ui.FACE_REGULAR, .Color { color: mark }); v.decorative() }
                 v.text_box("words", words, .Fill, .Hug, v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() }))
-                let kind = if role is .Warning { "warning" } else if role is .Destructive { "error" } else { "" }
+                let kind = if role is .Warning { e.theme.said.warning.text() } else if role is .Destructive { e.theme.said.error.text() } else { "" }
                 if kind != "" { v.describe(0u8, kind) }
+                if action is .Some(a) { if copied(a.msg) is .Some(msg) { button(mut v, e, "action", a.words, ButtonSpec { style: .Plain }, move msg) } }
                 // Nothing else tells whoever cannot see it that it came up.
                 if open { v.announce(if kind == "" { words.clone() } else { "$words, $kind" }, role is .Destructive) }
             }
         }
     }
 }
+
 
 /// Any content in a panel `w` wide next to `from`, usually the `System.pressed` you saved. `.None` hides it.
 /// An `h` of 0 is as high as what is in it, below `from` or above it, wherever there is more room. A tap outside
@@ -92,9 +138,9 @@ pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from:
             let st = panel_style(mut v, e, ui.Insets.zero(), p * 1.4, tail)
             v.stack("panel", ui.Box { w: .Fixed(w), h: if fit { .Hug } else { .Fixed(h) }, style: st }) { mut v =>
                 v.describe_dialog()
-                painted_panel(mut v, e, p * 1.4)
+                painted_panel(mut v, e, p * 1.4, e.theme.shape.panel)
                 grow_from_tail(mut v, p, tail, if fit { w } else { h })
-                v.col("inside", ui.Box { h: if fit { .Hug } else { .Fill }, pad: ui.Insets.all(e.theme.space.inset) }) { mut v => body(mut v) }
+                v.col("inside", ui.Box { h: if fit { .Hug } else { .Fill }, gap: e.theme.space.label_gap * 0.5, pad: ui.Insets.all(e.theme.space.inset) }) { mut v => body(mut v) }
                 if !open { v.col("shut", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }) }) { mut _v => } }
             }
         }
@@ -112,7 +158,7 @@ pub fn context_menu<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, 
     }
 }
 
-/// A small capsule to choose or filter by. Put several in a `scroll_row`.
+/// A small key to choose or filter by, which stays down while it is chosen. Put several in a `scroll_row`.
 pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg, said: str = "") {
     let e = around.tuned(.Chip)
     let s = e.theme.size
@@ -127,6 +173,10 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
     let hovered = e.hovered(mut v, id)
     let c = e.theme.colors
     let edge = c.chip_edge
+    let lip = e.theme.shadows.button
+    let keyed = edge is .None && lip.alpha > 0.0
+    // How far down it is: all the way while chosen, and under a finger.
+    let down = ui.clamp01(std.num.max<f32>(lit, p))
     // One with an edge has nothing behind it until it is chosen.
     let rest = if edge is .Some(_) { e.of(c.fill).with_alpha(0.0) } else { e.of(c.fill) }
     let own = mix(rest, e.picked(c.chosen, e.accent()), lit)
@@ -134,16 +184,20 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
     let ink = mix(e.color(.Primary), e.picked(c.on_chosen, e.color(.OnTint)), lit)
     let r = std.num.min<f32>(e.theme.shape.chip, h * 0.5)
     let size = e.pt(s.chip_text)
-    let base = e.ringed(e.outlined(ui.Style {
+    let face = ui.Style {
         font: e.control_font(size, ui.FACE_MEDIUM), color: .Some(ink), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), pad: centered(s.chip_pad, h, size * e.theme.text.scale)
-    }, r))
+    }
+    let lifted = if keyed && !off { ui.Style { shadow_blur: lip.blur, shadow_dy: lip.dy, shadow_alpha: lip.alpha * (1.0 - down), ..face } } else { face }
+    let base = e.ringed(if keyed && down < 0.5 { e.keyed(lifted, r, h) } else { e.outlined(lifted, r) })
     if edge is .Some(line) { base = ui.Style { border_w: 1.0, border: .Some(e.of(line).with_alpha(e.of(line).a * (1.0 - lit))), ..base } }
     let look = ui.Style { opacity: e.faint(), ..base }
-    let shrink = if off { 1.0 } else { 1.0 - e.theme.state.chip_shrink * p }
+    // A key goes down onto its lip. Anything else gives way a little.
+    let sink = if keyed { lip.dy * down } else { 0.0 }
+    let shrink = if off || keyed { 1.0 } else { 1.0 - e.theme.state.chip_shrink * p }
     let traits = if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
     let reach = e.reach(h)
     let tall = reach > h
-    let layered = painter != 0u32 || tall || apart
+    let layered = painter != 0u32 || tall || apart || keyed
     let w: ui.Sizing = if apart { .Fixed(s.chip_pad * 2.0 + v.measure_text(words, base.font)) } else { .Hug }
     if !layered {
         let st = v.style(look)
@@ -160,6 +214,7 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
     }
     let told = e.told(painter, .Chip, base, Doing { on: lit, press: p, hovered })
     v.stack(key, ui.Box { w, h: .Fixed(reach) }) { mut v =>
+        v.shift(0.0, sink)
         if tall {
             v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
                 v.stack("cut", ui.Box { h: .Fixed(h) }) { mut v =>
@@ -242,7 +297,7 @@ pub fn placeholder<Msg>(mut v: ui.View<Msg>, around: Env, key: str, w: ui.Sizing
 pub fn rating<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: u64, most: u64, send: |u64| -> Msg) {
     let e = around.tuned(.Rating)
     let row = e
-    cell(mut v, row, key, 0.0, 15.0) { mut v =>
+    cell(mut v, row, key, 0.0, 4.0) { mut v =>
         if words != "" { span(mut v, e, "label", words, .Body, .Primary); spacer(mut v) }
         let size = e.theme.size.star
         let dim = faded(mut v, e)

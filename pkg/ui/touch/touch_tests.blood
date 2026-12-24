@@ -171,3 +171,42 @@ priv fn all(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
 }
 
 test "the browser's host gives Blood what it did" { provide { std.sys.Host } { assert all("pkg/ui/touch/traces/web.txt")? == 0 } }
+
+/// How fast `ui.touch.Trail` takes a finger to have gone when it lifts at 100 ms: 10 points down every 8 ms, then, from
+/// `rests_ms` before the lift on, the same place said over and over.
+priv fn flicked(rests_ms: u64) -> f32 {
+    let t = ui.touch.Trail {}
+    let y: f32 = 0.0
+    for k in 0..13u64 {
+        let at = k * 8_000_000
+        if at + rests_ms * 1_000_000 < 100_000_000 { y += 10.0 }
+        t.add(at, 0.0, y)
+    }
+    let (_, speed) = t.speed(100_000_000)
+    speed
+}
+
+test "a finger that rested flicks nothing, though the system goes on saying its place" {
+    assert flicked(0) > 1100.0
+    assert flicked(24) > 1100.0
+    assert flicked(48) == 0.0
+}
+
+test "two fingers that flick sideways say how fast before they end the pan" {
+    let t = ui.touch.Touch {}
+    let speed: f32 = 0.0
+    let after = false
+    // Something that pans is under them: every pan is taken.
+    let seen = ui.touch.Seen { panning: true }
+    for k in 0..6u64 {
+        let flags = ui.touch.PHASED | (if k == 0 { ui.touch.BEGINS } else if k == 5 { ui.touch.ENDS } else { 0u32 })
+        let ev = ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods: (flags << 28) | (200u32 << 14) | 300u32, a: 0 - 160, b: 0, t_ns: 1_000_000_000 + k * 8_000_000 }
+        t.hear(ev, seen) { kind, mods, a, _ =>
+            if kind == ui.EV_PAN && (mods >> 28) == ui.PAN_SPEED { speed = a.to_f32() / 16.0 }
+            if kind == ui.EV_PAN && (mods >> 28) == ui.PAN_END { after = speed != 0.0 }
+            seen
+        }
+    }
+    // 10 points every 8 ms.
+    assert after && speed < -1100.0 && speed > -1400.0
+}

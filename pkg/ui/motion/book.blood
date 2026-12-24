@@ -51,10 +51,15 @@ pub struct SpringBook {
     types: ui.Id = ui.Id.none()
     /// The pan event this draw handles.
     finger: Option<ui.PanEvent> = .None
+    /// Where that finger may go on without this being told.
+    quiet: Option<ui.Quiet> = .None
     /// The glass that wants to know how bright it is behind it.
     glass: Vec<ui.engine.GlassSpot> = []
     /// This draw wants another after it.
     keep: bool = false
+    /// When this draw asks to be made again, and when the last committed one did; 0 for not asked. See `View.draw_in`.
+    asking_ns: u64 = 0
+    due_ns: u64 = 0
     items: Vec<ui.engine.NamedSpring> = []
     pref: ui.MotionPref = ui.MotionPref.Full
     /// This draw only looks for who answers an input: it retargets nothing, and nothing it adds stays.
@@ -69,16 +74,23 @@ pub struct SpringBook {
     moving: bool = false
     /// Whether a spring moved since the last frame shown, and whether one moved in that frame.
     moved: bool = false
+    /// Set by whatever writes something the next draw reads: a number it keeps, a claim, what it asks to be shown.
+    /// What only follows a live number is painted, not drawn, so that does not set it. See `send_pan`.
+    changed: bool = false
     slid: bool = false
     /// When the last frame was shown, and how long one frame is shown for.
     shown_ns: u64 = 0
     period_ns: u64 = 8_333_333
+    /// What comes over the screen: see `View.present`.
+    layers: ui.engine.LayerBook = ui.engine.LayerBook {}
 }
 
 @budget(max_heap_allocs: 0)
 fn SpringBook.begin(mut b: ui.engine.SpringBook) {
     b.draw = b.draw.wrapping_add(1u64)
+    b.asking_ns = 0
     b.next = 0
+    b.layers.written.clear()
     b.near = 0
 }
 
@@ -150,7 +162,7 @@ fn SpringBook.aim_slide(mut b: ui.engine.SpringBook, i: u64, target: f32, token:
     b.slides[i].fresh = b.slides[i].live && !under_way
     b.moved = true
     // Who asked before this has the old number. What only follows it reads it while painting.
-    if !b.slides[i].live { b.keep = true }
+    if !b.slides[i].live { b.keep = true; b.changed = true }
 }
 
 /// Keeps what the draw at `now_ns` asked for and drops the springs it left out.
@@ -163,6 +175,7 @@ fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
     b.moved = b.moved || b.moving
     b.moving = b.keep
     b.keep = false
+    b.due_ns = b.asking_ns
     for s in mut b.slides {
         if !s.live && s.track.is_active(now_ns) { b.moving = true }
         if s.types != ui.Id.none() { b.types = s.types; s.types = ui.Id.none() }
@@ -253,6 +266,7 @@ fn SpringBook.slides(b: ui.engine.SpringBook) -> bool { b.moved || b.slid }
 /// Puts the springs back as they were before a draw that was thrown away.
 @budget(max_heap_allocs: 0)
 fn SpringBook.undo(mut b: ui.engine.SpringBook) {
+    b.asking_ns = 0
     // Not the book in use, and counting a draw would make it look like it.
     if b.draw == 0 { return }
     let draw = b.draw
@@ -265,6 +279,7 @@ fn SpringBook.undo(mut b: ui.engine.SpringBook) {
 /// Moves springs started before the host's clock was known onto it.
 @budget(max_heap_allocs: 0)
 fn SpringBook.rebase(mut b: ui.engine.SpringBook, now_ns: u64) {
+    if b.due_ns != 0 { b.due_ns += now_ns }
     for s in mut b.items { s.track.rebase(now_ns) }
     for s in mut b.slides { s.track.rebase(now_ns); if s.born != 0 { s.born = now_ns } }
 }

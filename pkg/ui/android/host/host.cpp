@@ -18,7 +18,7 @@ namespace {
 struct Code {
     uint64_t (*open)(const uint8_t *, size_t);
     void (*close)(uint64_t);
-    uint32_t (*event)(uint64_t, uint32_t, uint32_t, int32_t, int32_t, uint64_t, bool, const uint8_t *, size_t);
+    uint64_t (*event)(uint64_t, uint32_t, uint32_t, int32_t, int32_t, uint64_t, bool, const uint8_t *, size_t);
     uint64_t (*snapshot)(uint64_t, uint8_t *, size_t);
     int32_t (*trap)();
     const char *(*trapWords)();
@@ -246,11 +246,11 @@ JAVA(jint, swap)(JNIEnv *, jclass, jlong handle, jlong to) {
 }
 JAVA(jlong, open)(JNIEnv *e, jclass, jbyteArray saved) { const std::string s = words(e, saved); return (jlong)code.open((const uint8_t *)s.data(), s.size()); }
 JAVA(void, close)(JNIEnv *, jclass, jlong handle) { code.close((uint64_t)handle); }
-JAVA(jint, event)(JNIEnv *e, jclass, jlong handle, jint kind, jint mods, jint a, jint b, jlong t, jboolean reduce, jbyteArray data) {
+JAVA(jlong, event)(JNIEnv *e, jclass, jlong handle, jint kind, jint mods, jint a, jint b, jlong t, jboolean reduce, jbyteArray data) {
     const std::string s = words(e, data);
     drawing = 0;
     presented = false;
-    return (jint)code.event((uint64_t)handle, (uint32_t)kind, (uint32_t)mods, a, b, (uint64_t)t, reduce, (const uint8_t *)s.data(), s.size());
+    return (jlong)code.event((uint64_t)handle, (uint32_t)kind, (uint32_t)mods, a, b, (uint64_t)t, reduce, (const uint8_t *)s.data(), s.size());
 }
 JAVA(jstring, trap)(JNIEnv *e, jclass) { return code.trap && code.trap() ? e->NewStringUTF(code.trapWords ? code.trapWords() : "unknown") : nullptr; }
 JAVA(jbyteArray, snapshot)(JNIEnv *e, jclass, jlong handle) {

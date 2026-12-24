@@ -23,6 +23,9 @@ pub enum Pan {
     /// The same, and `Move` arrives in every frame until the finger lifts, for a button that repeats. `secs` tells how
     /// long that has been. Draw with `keep_drawing` meanwhile.
     Repeat
+    /// Two fingers, to pinch and turn: `scale` and `turn` say how far, and `x`, `y` is the middle between them. Comes
+    /// when the second finger does, also for a container that already has the first by another pan, which is cancelled.
+    Pinch
 }
 
 @derive(Copy)
@@ -40,12 +43,20 @@ pub struct PanEvent {
     pub vy: f32 = 0.0
     /// Seconds since the pan began.
     pub secs: f32 = 0.0
+    /// For `.Pinch`: how many times as far apart the fingers are as when it began, and how many degrees clockwise they
+    /// have turned. `dx` and `dy` are how far their middle went.
+    pub scale: f32 = 1.0
+    pub turn: f32 = 0.0
     /// The container on screen when the pan began.
     pub rect: ui.Rect
 }
 
 @derive(Copy)
-struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None }
+struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None, zoom: Option<ui.Zoomed> = .None }
+
+/// The moves of a finger that are not told: those that stay in `rect`, or with `within` false those that stay out of it.
+@derive(Copy)
+struct Quiet { rect: ui.Rect, within: bool }
 
 @derive(Copy)
 struct PanRequest { id: ui.Id, how: Pan, event: PanEvent, news: Option<ui.DragNews> = .None }
@@ -67,11 +78,14 @@ struct PanNow {
     /// The finger works a turned control that drags: the pan only hands it on.
     carries: bool = false
     bind: Option<ui.Bound> = .None
+    /// The fingers zoom or drag something of `View.zoom_by_fingers`.
+    zoom: Option<ui.Zooming> = .None
     start: f32 = 0.0
     near: f32 = 0.0
-    trail: ui.Trail = ui.Trail {}
-    /// How fast the finger let go, as the container sees it, when whoever sends the pan says so.
+    /// How fast the finger let go, as the container sees it.
     let_go: Option<(f32, f32)> = .None
+    /// What the last event's draw asked not to be told of.
+    quiet: Option<Quiet> = .None
 }
 
 /// A finger moving on its way to being a pan, or a pan. `mods` is `phase << 28 | x << 14 | y` with the point the
@@ -83,7 +97,7 @@ pub const PAN_END: u32 = 2u32
 pub const PAN_CANCEL: u32 = 3u32
 pub const PAN_HOLD: u32 = 4u32
 /// Just before `PAN_END`: `a` and `b` are how fast the finger let go, in sixteenths of a point a second, from its own
-/// samples. Without it the speed is worked out from the places the pan went, one a frame.
+/// samples. A pan ended without it was let go still.
 pub const PAN_SPEED: u32 = 5u32
 
 /// Listens for pans over the innermost open container. Call it first inside the container, in every draw, and act on
@@ -109,8 +123,39 @@ pub fn View.pan<Msg>(mut v: ui.View<Msg>, how: Pan) -> Option<PanEvent> {
 /// it. There is one only while a pan event is handled, so act on it at once.
 pub fn View.finger<Msg>(mut v: ui.View<Msg>) -> Option<PanEvent> { hold_memo(mut v); v.springs.finger }
 
-/// Sends `msg` to the app from the code that handles a pan.
+/// Says, while handling a pan event, that no more moves of this finger matter while it stays in `area`: only which line
+/// or tab it is over does, say. `draw` then runs when it passes out, not at every move. `area` is where the event's `x`
+/// and `y` are. Say it at every event that it holds for; the end of the pan is always told.
+pub fn View.quiet_within<Msg>(mut v: ui.View<Msg>, area: ui.Rect) { v.springs.quiet = .Some(Quiet { rect: area, within: true }) }
+
+/// The same for a finger that has nothing to say until it comes into `area`.
+pub fn View.quiet_outside<Msg>(mut v: ui.View<Msg>, area: ui.Rect) { v.springs.quiet = .Some(Quiet { rect: area, within: false }) }
+
+/// Sends `msg` to the app from `draw`: from the code that handles a pan at once, and from any other draw with the next
+/// frame, as when `sui.waited` says the time is up. Say it only in the draw in which something came to pass: one that
+/// says it every time sends it with every frame. Of what one draw says, the last counts.
 pub fn View.answer<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.reply = .Some(move msg) }
+
+/// What the draw on the screen said goes to the app with the next frame, like a timer that is due.
+fn Scene.pass_on<Msg>(mut w: ui.Scene<Msg>) {
+    let said = move w.slab.v.reply
+    w.slab.v.reply = .None
+    if move said is .Some(msg) { w.later.push(ui.engine.Later<Msg> { due_ns: w.now_ns, msg: move msg }) }
+}
+
+/// Keeps `msg` for buttons that are drawn further in and do not know it: what this gives is their `View.button_held`.
+/// It holds for this draw.
+pub fn View.hold_msg<Msg>(mut v: ui.View<Msg>, move msg: Msg) -> u32 {
+    let at = v.msgs.len().to_u32()
+    v.msgs.push(move msg)
+    at
+}
+
+/// `View.button_box` that answers the message `View.hold_msg` kept at `at`.
+pub fn View.button_held<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId, at: u32) {
+    v.decl.has_routes = true
+    let _ = put_styled(mut v, key, .Button, w, h, 0.0, .Some(at), label, style)
+}
 
 /// Draws the innermost open container and everything in it `dx` and `dy` points from where layout put it. Touches
 /// and VoiceOver follow. Neighbours stay.
@@ -213,7 +258,7 @@ pub enum Feel { Tick, Knock }
 pub fn View.feel<Msg>(mut v: ui.View<Msg>, f: Feel) { v.felt = .Some(f) }
 
 /// Has the next frame drawn again, for something that moves by the clock.
-pub fn View.keep_drawing<Msg>(mut v: ui.View<Msg>) { hold_memo(mut v); v.springs.keep = true }
+pub fn View.keep_drawing<Msg>(mut v: ui.View<Msg>) { hold_memo(mut v); v.springs.keep = true; v.springs.changed = true }
 
 /// Seconds since a draw first asked for `name`, for a movement worked out from the clock: a character that breathes, a
 /// scene that plays. The screen is drawn at every refresh for as long as draws ask, so stop asking when it is over, and
@@ -248,6 +293,7 @@ pub fn View.kept<Msg>(mut v: ui.View<Msg>, name: str, size: u64) -> Vec<f32> {
 pub fn View.keep<Msg>(mut v: ui.View<Msg>, name: str, move numbers: Vec<f32>) {
     let id = v.scope_id().child(name)
     let draw = v.springs.draw
+    v.springs.changed = true
     for i in 0..v.springs.numbers.len() { if v.springs.numbers[i].id == id { v.springs.numbers[i].numbers = numbers; v.springs.numbers[i].seen = draw; return } }
     v.springs.numbers.push(ui.engine.KeptNumbers { id, numbers, seen: draw })
 }
@@ -293,7 +339,7 @@ pub fn View.slide_hold<Msg>(mut v: ui.View<Msg>, s: Slide, x: f32, speed: f32) {
     v.springs.slides[i].speed = speed
     v.springs.slides[i].held = true
     v.springs.moved = true
-    if !v.springs.slides[i].live { v.springs.keep = true }
+    if !v.springs.slides[i].live { v.springs.keep = true; v.springs.changed = true }
 }
 
 /// Lets go: the slide goes on to `target` from where it is and as fast as it was. Asking again on the way changes
@@ -311,12 +357,15 @@ pub fn View.slide_set<Msg>(mut v: ui.View<Msg>, s: Slide, x: f32) {
     v.springs.slides[i].speed = 0.0
     v.springs.slides[i].held = false
     v.springs.moved = true
-    if !v.springs.slides[i].live { v.springs.keep = true }
+    if !v.springs.slides[i].live { v.springs.keep = true; v.springs.changed = true }
 }
 
 /// Makes the innermost open container the one that is open: the last swipe row pulled aside, say. A press outside it
 /// ends that.
-pub fn View.claim<Msg>(mut v: ui.View<Msg>) { v.springs.owner = v.scope_id() }
+pub fn View.claim<Msg>(mut v: ui.View<Msg>) {
+    if v.springs.owner != v.scope_id() { v.springs.changed = true }
+    v.springs.owner = v.scope_id()
+}
 pub fn View.has_claim<Msg>(v: ui.View<Msg>) -> bool { v.springs.owner == v.scope_id() }
 /// The touch is over. A button inside the open container was tapped, and that closes it too.
 pub fn Scene.end_claim<Msg>(mut w: ui.Scene<Msg>) {
@@ -325,7 +374,7 @@ pub fn Scene.end_claim<Msg>(mut w: ui.Scene<Msg>) {
     w.draft.springs.owner = ui.Id.none()
     w.invalidate()
 }
-pub fn View.drop_claim<Msg>(mut v: ui.View<Msg>) { if v.has_claim() { v.springs.owner = ui.Id.none() } }
+pub fn View.drop_claim<Msg>(mut v: ui.View<Msg>) { if v.has_claim() { v.springs.owner = ui.Id.none(); v.springs.changed = true } }
 
 /// Ends a claim when `x`, `y` is outside the container that has it. True when it did: the press only closes.
 pub fn Scene.press_away<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
@@ -344,14 +393,22 @@ pub fn Scene.press_away<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
 /// Whether a pan is going on.
 pub fn Scene.is_panning<Msg>(w: ui.Scene<Msg>) -> bool { w.pan is .Some(_) }
 
+/// Whether two fingers pinch something.
+pub fn Scene.is_pinching<Msg>(w: ui.Scene<Msg>) -> bool { w.pan is .Some(p) && p.how is .Pinch }
+
+/// Whether that pan moves a sideways list, which glides on when it is flicked.
+pub fn Scene.pans_a_list<Msg>(w: ui.Scene<Msg>) -> bool { w.pan is .Some(p) && p.scroll != 0u64 }
+
 /// The container that gets a pan which began at `x`, `y` and went `dx`, `dy`, and its turn: which way is sideways,
 /// left or down goes by the container's own coordinates.
-priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held: bool) -> Option<(PanAt, ui.Rect, ui.Turn)> {
+priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held: bool, two: bool = false) -> Option<(PanAt, ui.Rect, ui.Turn)> {
     let n = w.slab.v.pans.len()
     for edge in [true, false] {
         for k in 0..n {
             let p = w.slab.v.pans[n - 1 - k]
-            if (p.how is .Edge) != edge { continue }
+            if (p.how is .Edge) != edge || (p.how is .Pinch) != two { continue }
+            // One finger moves what is zoomed in; otherwise it scrolls the page.
+            if !two && p.zoom is .Some(z) && (w.slide_at(z.scale) ?? 1.0) <= 1.01 { continue }
             let i = p.node.to_u64()
             if i >= w.slab.v.decl.len() { continue }
             let r = w.slab.shown.presented[i]
@@ -368,6 +425,7 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held
                 .Vertical => !held && !sideways
                 .Any => !held
                 .Down => !held && !sideways && my > 0.0
+                .Pinch => true
             }
             if !fits || !w.slab.shown.holds(i, x, y) { continue }
             let end = w.slab.v.decl.end[i].to_u64()
@@ -385,8 +443,8 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held
     .None
 }
 
-/// A scroll view turned on its side under a finger that went across. The host scrolls by up and down only, so the
-/// engine takes the pan and moves the list itself.
+/// A scroll view turned on its side under a finger that went across. The finger rules scroll by up and down only, so the
+/// engine takes the pan and moves the list itself. A flick of it glides on by `on_pan`.
 priv fn sideways_scroll<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32) -> Option<ui.engine.ScrollRange> {
     if std.f32.abs(dx) <= std.f32.abs(dy) { return .None }
     let s = w.scroll_range(x, y)?
@@ -409,6 +467,27 @@ priv fn pan_scroll<Msg>(mut w: ui.Scene<Msg>, key: u64, dx: f32, dy: f32) {
     if !w.eph.pan(ui.Id { bits: key }, 0.0 - s.along(dx, dy), s.most, s.height, w.now_ns, w.motion.spring(.Scroll)) { return }
     w.scroll_moved = true
     w.pending = w.pending.join(.Paint)
+}
+
+/// A scroll by a finger or by a glide, at `x`, `y`: `dx` and `dy` are how far the content goes back under it.
+@budget(max_heap_allocs: 0)
+fn on_pan<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32) -> ui.engine.FrameKind {
+    w.hover_only_paint = false
+    w.eph.pointer_x = x
+    w.eph.pointer_y = y
+    let cursor = w.pointer_routes_len()
+    loop {
+        let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { return .Idle }
+        // The innermost list that runs this way: a sideways one lets a finger that goes down move the page.
+        let by = s.along(dx, dy)
+        if by != 0.0 {
+            if !w.eph.pan(ui.Id { bits: s.key }, by, s.most, s.height, w.now_ns, w.motion.spring(.Scroll)) { return .Idle }
+            w.scroll_moved = true
+            if w.eph.pointer is .Hovers { w.eph.rolled = true }
+            return .Paint
+        }
+        cursor = idx
+    }
 }
 
 priv fn secs_between(a: u64, b: u64) -> f32 { if b > a { (b - a).to_f32() / 1_000_000_000.0 } else { 0.0 } }
@@ -469,14 +548,14 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
         let (lx, ly) = turn.back(x, y)
         let first = PanEvent { kind: .Start, x: lx, y: ly, rect }
         let now = PanNow { id: p.id, how: p.how, last: first, from_x: lx, from_y: ly, t_ns: ev.t_ns, since_ns: ev.t_ns, turn, bind: p.bind }
-        now.trail.add(ev.t_ns, lx, ly)
+        if p.zoom is .Some(z) { now.zoom = .Some(w.zooming(z)); w.pan = .Some(now); return }
         if p.bind is .Some(b) {
             let .Some(at) = w.slide_at(b.of) else { return }
             now.start = at
             now.near = b.nearest(at)
             w.pan = .Some(now)
             w.hold_slide(b.of, at, 0.0)
-            let _ = send_news(mut w, mut app, PanRequest { id: p.id, how: p.how, event: first, news: .Some(.Began) })
+            if !b.quiet { let _ = send_news(mut w, mut app, PanRequest { id: p.id, how: p.how, event: first, news: .Some(.Began) }) }
             w.repaint()
             return
         }
@@ -504,17 +583,15 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
             e.vy = last.vy * 0.3 + (y - last.y) / dt * 0.7
         }
     } else if dt > 0.07 { e.vx = 0.0; e.vy = 0.0 }
-    let trail = now.trail
-    if phase != PAN_CANCEL { trail.add(ev.t_ns, x, y) }
     if phase == PAN_MOVE {
-        w.pan = .Some(PanNow { last: e, t_ns: ev.t_ns, trail, ..now })
+        w.pan = .Some(PanNow { last: e, t_ns: ev.t_ns, ..now })
     } else {
         w.pan = .None
         e.kind = if phase == PAN_END { .End } else { .Cancel }
         e.vx = 0.0
         e.vy = 0.0
         if phase == PAN_END {
-            let (vx, vy) = now.let_go ?? trail.speed(ev.t_ns)
+            let (vx, vy) = now.let_go ?? (0.0, 0.0)
             e.vx = vx
             e.vy = vy
         }
@@ -524,21 +601,71 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
         return
     }
     if now.bind is .Some(b) { drag_event(mut w, mut app, now, b, e, phase); return }
+    if now.zoom is .Some(z) { zoom_event(mut w, z, false, now.from_x, now.from_y, e, phase); return }
+    if phase == PAN_MOVE && now.quiet is .Some(q) && q.rect.contains(e.x, e.y) == q.within { return }
+    send_pan(mut w, mut app, PanRequest { id: now.id, how: now.how, event: e })
+}
+
+/// Two fingers, from the finger rules. `mods` is `phase << 28 | scale` in 4096ths, `a` the turn in 4096ths of a degree,
+/// and `b` the middle between them, `x << 16 | y` in sixteenths.
+pub const EV_PINCH: u32 = 263u32
+
+/// Follows an `EV_PINCH`.
+pub fn pinch_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent) {
+    let phase = ev.mods >> 28
+    let scale = (ev.mods & 0x0FFFFFFF).to_f32() / 4096.0
+    let turned = ev.a.to_f32() / 4096.0
+    let middle = ev.b.to_u32()
+    let x = (middle >> 16).to_f32() / 16.0
+    let y = (middle & 0xFFFF).to_f32() / 16.0
+    if phase == PAN_BEGIN {
+        let .Some((p, rect, turn)) = pan_target(w, x, y, 0.0, 0.0, false, true) else { return }
+        // What the first finger was doing is over.
+        if w.pan is .Some(now) {
+            w.pan = .None
+            let e = PanEvent { kind: .Cancel, vx: 0.0, vy: 0.0, ..now.last }
+            if now.bind is .Some(b) { drag_event(mut w, mut app, now, b, e, PAN_CANCEL) }
+            else if now.scroll == 0u64 && !now.carries && now.zoom is .None { send_pan(mut w, mut app, PanRequest { id: now.id, how: now.how, event: e }) }
+        }
+        if w.is_dragging() { w.input(mut app, .Cancel) }
+        else if w.eph.press_to(ui.Id.none()) { w.pending = w.pending.join(.Paint) }
+        let (lx, ly) = turn.back(x, y)
+        let first = PanEvent { kind: .Start, x: lx, y: ly, rect }
+        let now = PanNow { id: p.id, how: p.how, last: first, from_x: lx, from_y: ly, t_ns: ev.t_ns, since_ns: ev.t_ns, turn }
+        if p.zoom is .Some(z) { now.zoom = .Some(w.zooming(z)); w.pan = .Some(now); return }
+        w.pan = .Some(now)
+        send_pan(mut w, mut app, PanRequest { id: p.id, how: p.how, event: first })
+        return
+    }
+    let .Some(now) = w.pan else { return }
+    if !(now.how is .Pinch) { return }
+    let (lx, ly) = now.turn.back(x, y)
+    let kind: ui.DragKind = if phase == PAN_MOVE { .Move } else if phase == PAN_END { .End } else { .Cancel }
+    let e = PanEvent { kind, x: lx, y: ly, dx: lx - now.from_x, dy: ly - now.from_y, mx: lx - now.last.x, my: ly - now.last.y, scale, turn: turned, secs: secs_between(now.since_ns, ev.t_ns), rect: now.last.rect }
+    w.pan = if phase == PAN_MOVE { .Some(PanNow { last: e, t_ns: ev.t_ns, ..now }) } else { .None }
+    if now.zoom is .Some(z) { zoom_event(mut w, z, true, now.from_x, now.from_y, e, phase); return }
     send_pan(mut w, mut app, PanRequest { id: now.id, how: now.how, event: e })
 }
 
 priv fn send_pan<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, r: PanRequest) {
     begin_probe_draw(mut w)
+    w.draft.springs.changed = false
     w.draft.pan_request = .Some(r)
     w.draft.springs.finger = .Some(r.event)
+    w.draft.springs.quiet = .None
     ui.App.draw(app, mut w.draft)
     w.draft.pan_request = .None
     w.draft.springs.finger = .None
+    if w.pan is .Some(now) { w.pan = .Some(PanNow { quiet: w.draft.springs.quiet, ..now }) }
     w.felt = w.draft.felt
     let (reply, _kind) = finish_input_draft(mut w)
     if move reply is .Some(msg) { dispatch(mut w, mut app, msg) }
-    // What moved is known only to the component.
-    w.invalidate()
+    // What moved is known only to the component. `draw` runs again only when the finger left or the component wrote
+    // something it reads: a finger that moves along one line of a menu draws nothing, and what follows a live number
+    // is only painted.
+    let wrote = w.slab.v.springs.changed || w.draft.springs.changed
+    if wrote || r.event.kind is .End | .Cancel { w.invalidate() }
+    else { w.pending = w.pending.join(.Paint) }
 }
 
 priv const KEEPS_FOCUS: str = "ui.keeps_focus"

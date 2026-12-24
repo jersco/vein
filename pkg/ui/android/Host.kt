@@ -20,7 +20,7 @@ internal object Host {
     @JvmStatic external fun swap(handle: Long, code: Long): Int
     @JvmStatic external fun open(saved: ByteArray?): Long
     @JvmStatic external fun close(handle: Long)
-    @JvmStatic external fun event(handle: Long, kind: Int, mods: Int, a: Int, b: Int, time: Long, reduce: Boolean, data: ByteArray?): Int
+    @JvmStatic external fun event(handle: Long, kind: Int, mods: Int, a: Int, b: Int, time: Long, reduce: Boolean, data: ByteArray?): Long
     @JvmStatic external fun trap(): String?
     @JvmStatic external fun snapshot(handle: Long): ByteArray?
     /** The place to draw, or null when it goes. True when the pictures have to be loaded again. */

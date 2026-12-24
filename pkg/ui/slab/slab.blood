@@ -787,92 +787,6 @@ namespace ui.engine
 @derive(Eq, Show, Copy)
 pub struct GlyphMetrics { w: f32, h: f32, base: f32, cap: f32 = 0.0 }
 
-namespace ui
-
-/// Typography for a text node: either relative `scale` against 13 pt body or an explicit
-/// `size_pt` (e.g. 44 pt display numerals), a `ui.FACE_*` weight/family slot (`FACE_REGULAR`,
-/// `FACE_MEDIUM`, `FACE_SEMIBOLD`, `FACE_BOLD`, `FACE_MONO`, `FACE_LIGHT`, `FACE_TABULAR_MONO`, `FACE_HEAVY`,
-/// or a registered `FACE_USER`+ slot), horizontal `align`, and `tracking`, the letter spacing in points.
-@derive(Eq, Show, Hash, Copy)
-pub struct Font {
-    scale: f32 = 1.0
-    face: u8 = 0u8
-    size_pt: f32 = 0.0
-    align: ui.TextAlign = ui.TextAlign.Left
-    explicit_face: bool = false
-    tracking: f32 = 0.0
-    /// Points between two lines of text that wraps, on top of the font's own height.
-    leading: f32 = 0.0
-    /// Text of two lines does not end in one short word: another comes down to it, as in Apple's apps.
-    settled: bool = false
-}
-
-/// The same font with `points` of room added after every letter, or taken away below 0. Kept in tenths, from -12.7 to 12.7.
-@budget(max_heap_allocs: 0)
-pub fn Font.tracked(f: ui.Font, points: f32) -> ui.Font { ui.Font { tracking: points, ..f } }
-
-/// The same font with `leading` points between the lines of text that wraps. `settled` keeps a last line from being
-/// one short word. Editors take neither, since a caret goes by the lines as they are.
-@budget(max_heap_allocs: 0)
-pub fn Font.lines(f: ui.Font, leading: f32, settled: bool) -> ui.Font { ui.Font { leading: ui.nonneg_f32(leading), settled, ..f } }
-
-/// The same font in italics. The system font and families of your own have them. Rounded, serif, mono and wide do not.
-@budget(max_heap_allocs: 0)
-pub fn Font.italic(f: ui.Font) -> ui.Font {
-    let face = if f.face < 4u8 { ui.FACE_ITALIC + f.face } else if f.face >= ui.FACE_FAMILY && (f.face - ui.FACE_FAMILY) % 8u8 < 4u8 { f.face + 4u8 } else { f.face }
-    ui.Font { face, explicit_face: true, ..f }
-}
-
-/// The face and the letter spacing in one number, which is how a host is asked to measure: `face | tenths << 8`.
-@budget(max_heap_allocs: 0)
-pub fn Font.word(f: ui.Font) -> u16 { f.face.to_u16() | (ui.tracking_byte(f.tracking).to_u16() << 8u16) }
-
-/// Points of letter spacing as tenths in a signed byte.
-@budget(max_heap_allocs: 0)
-pub fn tracking_byte(points: f32) -> u8 {
-    if !std.f32.is_finite(points) { return 0u8 }
-    let t = std.f32.floor(std.num.max<f32>(-127.0, std.num.min<f32>(points * 10.0, 127.0)) + 0.5)
-    if t >= 0.0 { t.to_u8() } else { 255u8 - (0.0 - t).to_u8() + 1u8 }
-}
-
-/// Points of letter spacing in a number from `Font.word`.
-@budget(max_heap_allocs: 0)
-pub fn tracking_of(word: u16) -> f32 {
-    let b = (word >> 8u16).to_u32()
-    if b < 128u32 { b.to_f32() / 10.0 } else { 0.0 - (256u32 - b).to_f32() / 10.0 }
-}
-
-@inline(always)
-@budget(max_heap_allocs: 0)
-pub fn Font.body() -> ui.Font { ui.Font { scale: 1.0 } }
-
-/// Explicit point size (up to 48 pt+) and `ui.FACE_*` slot; sets `scale` proportionally so
-/// layout measurement and GPU emission stay in lockstep.
-@budget(max_heap_allocs: 0)
-pub fn Font.sized(size_pt: f32, face: u8) -> ui.Font {
-    ui.Font.aligned(size_pt, face, ui.TextAlign.Left)
-}
-
-/// Explicit point size, `ui.FACE_*` slot, and horizontal alignment inside the laid-out box.
-@budget(max_heap_allocs: 0)
-pub fn Font.aligned(size_pt: f32, face: u8, align: ui.TextAlign) -> ui.Font {
-    ui.Font { scale: ui.nonneg_f32(size_pt) / 13.0, face, size_pt, align, explicit_face: true }
-}
-
-/// Effective font size in points: explicit finite `size_pt` when positive, else `13.0 * scale`.
-@budget(max_heap_allocs: 0)
-pub fn Font.effective_pt(f: ui.Font) -> f32 {
-    let pt = ui.nonneg_f32(f.size_pt)
-    if pt > 0.0 { pt } else { 13.0 * ui.nonneg_f32(f.scale) }
-}
-
-/// Effective scale factor relative to 13 pt body text for layout metrics.
-@budget(max_heap_allocs: 0)
-pub fn Font.effective_scale(f: ui.Font) -> f32 {
-    let pt = ui.nonneg_f32(f.size_pt)
-    if pt > 0.0 { pt / 13.0 } else { ui.nonneg_f32(f.scale) }
-}
-
 namespace ui.engine
 
 /// Pure text metrics for layout. `OutlineText` is the deterministic arm tests use;
@@ -919,6 +833,9 @@ pub struct Decl {
     marks: Vec<ui.engine.Mark>
     slides: Vec<ui.engine.TextSlide>
     live_boxes: Vec<ui.engine.LiveAt> = []
+    /// Text that counts by itself, and the wall clock its words are written for. `clear` keeps the clock.
+    clocks: Vec<ui.engine.ClockAt> = []
+    wall: f64 = 0.0
     /// Where `View.shift` moves nodes, in tree order.
     shifts: Vec<ui.engine.ShiftAt> = []
     /// What `View.zoom` scales, in tree order.
@@ -953,6 +870,8 @@ pub struct Decl {
     has_overlay: bool = false
     /// Nodes whose fixed axes participate in placement springs, in declaration order.
     sprung: Vec<u32>
+    /// The roots of what is only there to be seen going: see `View.present`. Nothing in them answers.
+    inert: Vec<u32> = []
     /// Owner generation paired with this declaration; zero for unowned decoration.
     /// Empty in trees with no controls.
     owner_gen: Vec<u64>
@@ -1101,6 +1020,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
     d.marks.clear()
     d.slides.clear()
     d.live_boxes.clear()
+    d.clocks.clear()
     d.shifts.clear()
     d.zooms.clear()
     d.turns.clear()
@@ -1121,6 +1041,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
     d.has_routes = false
     d.has_overlay = false
     d.sprung.clear()
+    d.inert.clear()
     d.owner_gen.clear()
     d.styles.push(ui.Style.plain())
 }

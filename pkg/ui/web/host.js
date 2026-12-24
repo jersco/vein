@@ -7,9 +7,9 @@ const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh doe
 const Tick = 1, Resize = 2, Key = 7, Mods = 14, Preedit = 15, Commit = 16, Action = 17, KeyUp = 18
 const Select = 256, Traits = 257, Answer = 258, Picture = 259, GlassSeen = 261, Family = 262
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of.
-const Touch = 264, Wheel = 265
+const Pinch = 263, Touch = 264, Wheel = 265
 const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, Notched = 1
-const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, FeelsTick = 64, FeelsKnock = 128
+const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Pans = 32, FeelsTick = 64, FeelsKnock = 128
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D }
 const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
@@ -181,6 +181,8 @@ export class BloodView {
         on(touch, 'touchstart', (e) => e.preventDefault(), { passive: false })
         on(touch, 'contextmenu', (e) => { if (this.felt || e.pointerType === 'touch') e.preventDefault() })
         on(this.box, 'wheel', (e) => this.wheel(e), { passive: false })
+        // Safari's own words for two fingers on a trackpad. A phone's fingers are heard as touches.
+        for (const [phase, name] of ['gesturestart', 'gesturechange', 'gestureend'].entries()) on(this.box, name, (e) => this.gesture(phase, e))
         on(touch, 'keydown', (e) => this.key(e))
         on(input, 'keydown', (e) => this.key(e))
         on(window, 'keyup', (e) => this.released(e))
@@ -258,12 +260,15 @@ export class BloodView {
         this.busy = true
         const [p, n] = data?.length ? this.lend(data) : [0, 0]
         const began = performance.now(), now = at ?? (this.stamp = Math.max(this.stamp, this.shows || began))
-        let wants = 0
+        let wants = 0, wait = 0
         this.field = 0n
         this.fieldText = null
         this.drawing = 0
         try {
-            wants = this.code.blood_ios_event(this.handle, kind, mods, a, b, BigInt(Math.round(now * 1e6)), matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0, p, n) >>> 0
+            const answer = this.code.blood_ios_event(this.handle, kind, mods, a, b, BigInt(Math.round(now * 1e6)), matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0, p, n)
+            // What is asked, and above it how long until the next timer.
+            wants = Number(answer & 0xFFFFFFFFn)
+            wait = Number(answer >> 32n)
             this.free(p, n)
         } catch (error) {
             this.busy = false
@@ -272,10 +277,14 @@ export class BloodView {
         }
         this.busy = false
         this.timed?.(performance.now() - began, this.drawing, kind)
+        // While nothing moves, a timer is waited for without refreshes.
+        clearTimeout(this.due)
         if (wants & WantsFrame) this.wake()
+        else if (wait) this.due = setTimeout(() => this.wake(), wait)
         if (wants & (FeelsTick | FeelsKnock) && this.felt) navigator.vibrate?.(wants & FeelsKnock ? 14 : 4)
         if (wants & Snapshot) this.keep()
         this.room = wants >>> 8
+        this.pans = (wants & Pans) !== 0
         if (wants & WantsKeyboard) this.type(kind === Commit || kind === Preedit)
         else if (document.activeElement === this.input) { this.input.value = ''; this.mirrored = 0n; this.touch.focus({ preventScroll: true }) }
         this.native.flush()
@@ -402,14 +411,43 @@ export class BloodView {
 
     /** Wheels jump and trackpads glide by themselves. */
     wheel(e) {
-        if (e.ctrlKey || this.fingers.size) return
+        if (this.fingers.size) return
         if (e.target.closest?.('[data-scrolls]')) return
+        if (e.ctrlKey) return this.wheelPinch(e)
         e.preventDefault()
         const line = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? this.height : 1, p = this.place(e)
         // A notched wheel sends the same large step again and again.
         const notched = e.deltaMode === 1 || (Math.abs(e.deltaY) >= 60 && Number.isInteger(e.wheelDeltaY / 120))
         const at = (v) => Math.max(0, Math.min(v | 0, 0x3FFF))
         this.send(Wheel, (((notched ? Notched : 0) << 28) | at(p.x) << 14 | at(p.y)) >>> 0, fixed(-e.deltaX * line), fixed(-e.deltaY * line), undefined, e.timeStamp)
+    }
+
+    /** What two fingers on a screen would say (`gesture.blood`): `scale` times as far apart as when they began.
+     *  Answers whether something is pinched. Where nothing is, the browser zooms its page. */
+    pinch(phase, e, scale, turn = 0) {
+        const p = this.place(e), at = (v) => Math.max(0, Math.min(fixed(v), 0xFFFF))
+        const much = Math.min(Math.round(scale * 4096), 0x0FFFFFFF)
+        this.send(Pinch, ((phase << 28) | much) >>> 0, Math.round(turn * 4096), ((at(p.x) << 16) | at(p.y)) >>> 0, undefined, e.timeStamp)
+        return this.pans
+    }
+
+    /** A trackpad's pinch, or the wheel with Ctrl down. Neither says when it ends, so a pause ends it. */
+    wheelPinch(e) {
+        const now = this.pinched ??= { scale: 1, taken: this.pinch(0, e, 1) }
+        clearTimeout(now.end)
+        now.end = setTimeout(() => { this.pinched = null; if (now.taken) this.pinch(2, e, now.scale) }, 200)
+        if (!now.taken) return
+        e.preventDefault()
+        const step = Math.max(-50, Math.min(e.deltaY * (e.deltaMode === 1 ? 20 : 1), 50))
+        now.scale *= Math.exp(-step / 100)
+        this.pinch(1, e, now.scale)
+    }
+
+    gesture(phase, e) {
+        if (phase === 0) this.gesturing = !this.fingers.size && this.pinch(0, e, 1)
+        if (!this.gesturing) return
+        e.preventDefault()
+        if (phase > 0) this.pinch(phase, e, e.scale, e.rotation)
     }
 
     /** Whether something to press is there, by what a screen reader is told: a button, a field or a switch. */

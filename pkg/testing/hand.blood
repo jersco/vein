@@ -11,14 +11,15 @@ struct Hand {
     down: bool = false
     x: f32 = 0.0
     y: f32 = 0.0
+    second: Option<(f32, f32)> = .None
 }
 
 priv fn sixteenths(x: f32) -> i32 { std.f32.floor(x * 16.0 + 0.5).to_i32() }
 
 /// What a host says of a finger: `phase` is one of `ui.touch`'s, `after` how long from now it is. After `Phone.mouse` it
 /// is a mouse, whose drag does not scroll.
-priv fn Phone.finger<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, phase: u32, x: f32, y: f32, after: u64 = 0) {
-    let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: if p.pointer { phase | ui.touch.MOUSE } else { phase }, a: sixteenths(x), b: sixteenths(y), t_ns: p.w.now_ns + after }
+priv fn Phone.finger<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, phase: u32, x: f32, y: f32, after: u64 = 0, number: u32 = 0) {
+    let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: (number << 8) | (if p.pointer { phase | ui.touch.MOUSE } else { phase }), a: sixteenths(x), b: sixteenths(y), t_ns: p.w.now_ns + after }
     let _ = p.happen(mut app, ev, [])
 }
 
@@ -53,6 +54,59 @@ pub fn Phone.move_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone
     }
 }
 
+/// A second finger comes down at `x`, `y` while the first is down, for `both_to`.
+pub fn Phone.second_down<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+    if !p.hand.down { p.note("second_down: no finger is down. Use finger_down or touch first."); return }
+    p.hand.second = .Some((x, y))
+    p.finger(mut app, ui.touch.DOWN, x, y, 0, 1)
+    p.frame(mut app)
+}
+
+/// Moves both fingers at once, the first to `x`, `y` and the second to `x2`, `y2`, taking `secs` seconds.
+pub fn Phone.both_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, x2: f32, y2: f32, secs: f32 = 0.25) {
+    let .Some((from_x2, from_y2)) = p.hand.second else { p.note("both_to: use second_down first."); return }
+    let (from_x, from_y) = (p.hand.x, p.hand.y)
+    let n = std.num.max<u64>(std.f32.floor(ui.nonneg_f32(secs) * 120.0 + 0.5).to_u64(), 1)
+    for k in 1..=n {
+        let t = k.to_f32() / n.to_f32()
+        p.hand.x = from_x + (x - from_x) * t
+        p.hand.y = from_y + (y - from_y) * t
+        let (bx, by) = (from_x2 + (x2 - from_x2) * t, from_y2 + (y2 - from_y2) * t)
+        p.hand.second = .Some((bx, by))
+        p.finger(mut app, ui.touch.MOVE, p.hand.x, p.hand.y, testing.FRAME)
+        p.finger(mut app, ui.touch.MOVE, bx, by, testing.FRAME, 1)
+        p.frame(mut app)
+    }
+}
+
+/// The second finger comes up.
+pub fn Phone.second_lift<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    let .Some((x, y)) = p.hand.second else { return }
+    p.hand.second = .None
+    p.finger(mut app, ui.touch.UP, x, y, 0, 1)
+    p.frame(mut app)
+}
+
+/// Two fingers on the middle of `on`, 80 points apart, that end `scale` times as far apart and turned `turn` degrees
+/// clockwise about the same middle, and lift. False when `on` is not on the screen.
+pub fn Phone.pinch<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, scale: f32, turn: f32 = 0.0) -> bool {
+    let .Some(f) = p.locate(mut app, "pinch", T.by(on)) else { return false }
+    let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.finger_down(mut app, x - 40.0, y)
+    p.second_down(mut app, x + 40.0, y)
+    // In small steps, so that a turn goes round the middle and not across it.
+    for k in 1..=12u64 {
+        let t = k.to_f32() / 12.0
+        let far = 40.0 * (1.0 + (scale - 1.0) * t)
+        let angle = turn * t / 57.29578
+        let (dx, dy) = (far * std.f32.cos(angle), far * std.f32.sin(angle))
+        p.both_to(mut app, x - dx, y - dy, x + dx, y + dy, 0.025)
+    }
+    p.second_lift(mut app)
+    p.lift(mut app)
+    true
+}
+
 /// Moves the finger that is down by `dx`, `dy` points.
 pub fn Phone.move_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, dx: f32, dy: f32, secs: f32 = 0.25) {
     p.move_to(mut app, p.hand.x + dx, p.hand.y + dy, secs)
@@ -63,6 +117,19 @@ pub fn Phone.hover<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
     if !p.shown { p.show(mut app) }
     p.finger(mut app, ui.touch.HOVER | ui.touch.MOUSE, x, y)
     p.frame(mut app)
+}
+
+/// A trackpad or a mouse wheel moves what is under `x`, `y` on by `dy` points (down the page), in `steps` steps one frame
+/// apart. `notched` is a mouse's wheel, whose pushes glide on.
+pub fn Phone.wheel<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, dy: f32, steps: u64 = 1, notched: bool = false) {
+    if !p.shown { p.show(mut app) }
+    for k in 0..steps {
+        let flags = if notched { ui.touch.NOTCHED } else { ui.touch.PHASED | (if k == 0 { ui.touch.BEGINS } else if k + 1 == steps { ui.touch.ENDS } else { 0u32 }) }
+        let mods = (flags << 28) | (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
+        let ev = ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods, a: 0, b: sixteenths(0.0 - dy / steps.to_f32()), t_ns: p.w.now_ns + testing.FRAME }
+        let _ = p.happen(mut app, ev, [])
+        p.frame(mut app)
+    }
 }
 
 /// The finger stays where it is for `secs` seconds. After 0.42 that is a long press.

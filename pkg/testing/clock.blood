@@ -7,6 +7,34 @@ const FRAME: u64 = 8_333_333
 /// Seconds since the test began.
 pub fn Phone.now<Msg>(p: Phone<Msg>) -> f64 { p.w.now_ns.to_f64() / 1_000_000_000.0 }
 
+/// The phone's clock as the app reads it, in seconds since 1970. A test starts on 23 December 2026 at 12:00 UTC.
+pub fn Phone.time<Msg>(p: Phone<Msg>) -> f64 { p.epoch + p.w.now_ns.to_f64() / 1_000_000_000.0 }
+
+/// The person sets the phone's clock to `time`, in seconds since 1970. The phone tells the app that its time changed.
+pub fn Phone.set_time<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, time: f64) {
+    if !p.shown { p.show(mut app) }
+    p.epoch = p.epoch + (time - p.time())
+    p.deliver(mut app, 0, "@clock", "woke", .None, [])
+}
+
+/// The app is in the background for `secs` seconds while the phone sleeps, and comes back.
+pub fn Phone.away<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, secs: f64) {
+    if !p.shown { p.show(mut app) }
+    p.record("away", ["$secs"])
+    p.epoch = p.epoch + secs
+    p.timer_due(mut app)
+    let _ = p.happen(mut app, p.traits(), [])
+}
+
+/// The phone wakes the app when the moment it asked for has come.
+fn Phone.timer_due<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    if p.wake is .Some(at) && p.time() >= at - 0.000001 {
+        p.wake = .None
+        // As a real host does: more may follow, so the event itself draws nothing.
+        p.deliver(mut app, 0, "@clock", "woke", .None, [], ui.ios.LATER)
+    }
+}
+
 /// Lets animations run, at 120 frames a second of the test's clock. Without this everything ends at once.
 pub fn Phone.animations<Msg>(mut p: Phone<Msg>) {
     p.lively = true
@@ -16,16 +44,19 @@ pub fn Phone.animations<Msg>(mut p: Phone<Msg>) {
 /// One refresh of the screen: the clock moves on by 8.3 ms, and what moves is drawn.
 pub fn Phone.frame<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
     if !p.shown { p.show(mut app) }
-    p.pass_one(mut app, p.w.now_ns + FRAME)
+    p.pass_one(mut app, p.w.now_ns + FRAME, true)
 }
 
-fn Phone.pass_one<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, to: u64) {
-    p.tick(mut app, to - p.w.now_ns)
+fn Phone.pass_one<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, to: u64, refresh: bool) {
+    // While time passes by itself a phone hands out its screen's refreshes only while the app asks for them.
+    if refresh || p.w.wants_frame() || p.hand.down || p.kept.touch.wants_frame() { p.tick(mut app, to - p.w.now_ns) }
+    else { p.w.now_ns = to }
     p.answer_due(mut app)
+    p.timer_due(mut app)
 }
 
 /// Whether something is still to happen by itself: a movement, a timer of the app's or an answer on its way.
-fn Phone.expecting<Msg>(p: Phone<Msg>) -> bool { p.w.wants_frame() || p.next_answer() is .Some(_) }
+fn Phone.expecting<Msg>(p: Phone<Msg>) -> bool { p.w.wants_frame() || p.next_answer() is .Some(_) || p.wake is .Some(_) }
 
 /// Moves on to the next thing that happens, but no further than `end`. Still time is skipped.
 fn Phone.next<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, end: u64) {
@@ -35,9 +66,13 @@ fn Phone.next<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, 
     else {
         if p.w.next_deadline_ns() is .Some(t) && t < to { to = t }
         if p.next_answer() is .Some(t) && t < to { to = t }
+        if p.wake is .Some(at) {
+            let t = (std.num.max<f64>(at - p.epoch, 0.0) * 1_000_000_000.0).ceil().to_u64()
+            if t < to { to = t }
+        }
     }
     if to <= now { to = now + FRAME }
-    p.pass_one(mut app, std.num.min<u64>(to, std.num.max<u64>(end, now + 1)))
+    p.pass_one(mut app, std.num.min<u64>(to, std.num.max<u64>(end, now + 1)), false)
 }
 
 /// Lets `secs` seconds pass. Timers fire, answers arrive, and with `animations` things move.
@@ -109,8 +144,11 @@ pub fn Phone.watch<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Tar
     let id = ui.Id.none()
     let end = p.w.now_ns + (ui.nonneg_f32(secs).to_f64() * 1_000_000_000.0).to_u64()
     // What is still on its way in is watched from the first frame it is there.
-    while p.find(testing.By.by(by)) is .None && p.w.now_ns < end && (p.moving() || p.expecting()) { p.frame(mut app) }
-    if p.find(testing.By.by(by)) is .Some(f) { id = f.id } else { p.missing("watch", testing.By.by(by)); return out }
+    // What is on its way out is no longer spoken, and is found by what is written, at once.
+    while p.find(testing.By.by(by)) is .None && !(by.exact != "" && p.written(by.exact) is .Some(_)) && p.w.now_ns < end && (p.moving() || p.expecting()) { p.frame(mut app) }
+    if p.find(testing.By.by(by)) is .Some(f) { id = f.id }
+    else if by.exact != "" && p.written(by.exact) is .Some(w) { id = w }
+    else { p.missing("watch", testing.By.by(by)); return out }
     let still: u64 = 0
     while p.w.now_ns < end && still < 3 {
         let .Some(at) = p.live(id) else { break }
@@ -119,6 +157,16 @@ pub fn Phone.watch<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Tar
         still = if p.moving() { 0 } else { still + 1 }
     }
     out
+}
+
+/// What is drawn with `words` and no longer spoken, such as a text in a sheet that is on its way out.
+fn Phone.written<Msg>(p: Phone<Msg>, words: str) -> Option<ui.Id> {
+    let d = p.w.slab.v.decl
+    for i in 0..d.len() {
+        let (at, len) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
+        if len == words.len() && at + len <= d.bytes.len() && std.bytes.eq(d.bytes[at..at + len], words) { return .Some(d.id[i]) }
+    }
+    .None
 }
 
 /// Where the thing is drawn right now.

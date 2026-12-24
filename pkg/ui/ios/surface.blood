@@ -25,7 +25,7 @@ pub fn Surface.new<Msg>(capacity: u64, theme: ui.tokens.Theme) -> Surface<Msg> {
 /// The system input session moved its caret or selection: `a` and `b` are the UTF-16 ends.
 pub const EV_SELECT: u32 = 256u32
 /// The system appearance or safe area changed. `mods` is
-/// `dark | keyboard << 1 | more << 2 | calm << 3 | mouse << 4 | left << 8 | right << 16`,
+/// `dark | keyboard << 1 | more << 2 | calm << 3 | mouse << 4 | screen_reader << 5 | left << 8 | right << 16`,
 /// `a` is the text scale in thousandths and `b` is `bottom << 16 | top`, with the insets in whole points. With `more`
 /// another event follows at once, such as the new size, and only that one is drawn.
 pub const EV_TRAITS: u32 = 257u32
@@ -74,6 +74,10 @@ pub struct Look {
     pub calm: bool = false
     /// The pointer is a mouse or trackpad, as on a Mac or in a desktop browser. Controls can be drawn smaller for it.
     pub mouse: bool = false
+    /// A screen reader is on: what would leave by itself should wait to be put away. An iPhone or iPad says so for
+    /// VoiceOver and Switch Control, a Mac for VoiceOver, Android for TalkBack and whatever else explores by touch, and
+    /// each says so again when it is switched. A browser cannot know: it is false there.
+    pub screen_reader: bool = false
 }
 
 pub fn Look.theme(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }
@@ -87,6 +91,7 @@ pub fn Look.of(ev: ui.engine.HostEvent) -> Option<Look> {
         keyboard: (ev.mods & 2) == 2
         calm: (ev.mods & 8) == 8
         mouse: (ev.mods & 16) == 16
+        screen_reader: (ev.mods & 32) == 32
         text_scale: ev.a.to_f32() / 1000.0
         safe: ui.Insets {
             left: ((ev.mods >> 8) & 0xFF).to_f32(), top: (edges & 0xFFFF).to_f32()
@@ -122,7 +127,7 @@ pub fn pressed_hit<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> Option<(ui
 
 /// A finger scroll. `mods` packs the touch position in whole points as `x << 16 | y`.
 priv fn pan_of(ev: ui.engine.HostEvent) -> ui.Input {
-    .Pan { x: (ev.mods >> 16).to_f32(), y: (ev.mods & 0xFFFF).to_f32(), dy: 0.0 - ev.b.to_f32() / 16.0 }
+    .Pan { x: (ev.mods >> 16).to_f32(), y: (ev.mods & 0xFFFF).to_f32(), dx: 0.0 - ev.a.to_f32() / 16.0, dy: 0.0 - ev.b.to_f32() / 16.0 }
 }
 
 /// Replaces the focused field's text with the input session's and sends the field's message.
@@ -166,7 +171,9 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
     w.felt = .None
     if ev.kind == ui.EV_PAN { ui.pan_event(mut w, mut app, ev); return }
+    if ev.kind == ui.EV_PINCH { ui.pinch_event(mut w, mut app, ev); return }
     if ev.kind == ui.engine.EV_TICK { ui.pan_tick(mut w, mut app, ev.t_ns); ui.list_tick(mut w, mut app) }
+    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP { ui.zoom_tap(mut w, ev) }
     // A press beside an open swipe row only closes it.
     if ev.kind == ui.engine.EV_DOWN && w.press_away(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) { return }
     // EV_BLUR decodes to Input.Cancel below; clearing grip early would suppress DragKind.Cancel.
@@ -291,14 +298,32 @@ pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios
 
 /// What the finger rules need to know of the window: see `ui.touch`.
 pub fn seen<Msg>(w: ui.Scene<Msg>) -> ui.touch.Seen {
-    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), past_end: past_end(w), typing: editor(w) is .Some(_) }
+    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_) }
+}
+
+const SOON_NS: u64 = 50_000_000
+/// How long before a timer is due the host should wake, so that the refresh it fires on is not late.
+const EARLY_NS: u64 = 30_000_000
+
+/// Milliseconds until the host should ask for a screen refresh again for the app's next timer, or 0 when none waits.
+/// Until then, unless `requests` asks for the next refresh, it stops them and sets one timer of its own. `now_ns` is
+/// the time of the event just handled.
+pub fn wait_ms<Msg>(w: ui.Scene<Msg>, now_ns: u64) -> u32 {
+    let .Some(due) = w.next_deadline_ns() else { return 0 }
+    let now = std.num.max<u64>(w.now_ns, now_ns)
+    let left = if due > now + EARLY_NS { due - now - EARLY_NS } else { 0u64 }
+    // At least 1, and short enough for every host's timer.
+    let ms = std.num.min<u64>(left / 1_000_000u64 + 1u64, 2_000_000_000u64)
+    ms.to_u32()
 }
 
 /// What is asked of the host. Low bits: draw at the next refresh, open the keyboard, save, the finger did more than tap,
 /// a pan has it, and what it should feel. The upper 24 bits are the active editor's UTF-8 budget; zero closes the input
 /// session.
 pub fn requests<Msg>(w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u32 {
-    let flags: u32 = if w.wants_frame() || touch.wants_frame() { 1 } else { 0 }
+    // A timer that is nearly due keeps the screen's refreshes coming, so that it fires on time.
+    let soon = match w.next_deadline_ns() { .Some(due) => due <= w.now_ns || due - w.now_ns <= SOON_NS, .None => false }
+    let flags: u32 = if w.wants_frame_now() || touch.wants_frame() || soon { 1 } else { 0 }
     // Room for a long line while an editable field has the focus.
     if editor(w) is .Some(_) { flags = flags | 2 | (0xFFFF << 8) }
     if dirty { flags = flags | 4 }

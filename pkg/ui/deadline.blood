@@ -1,0 +1,42 @@
+/// When the window next has something to do by itself: a timer the app asked for with `Cmds.after`, or a draw that
+/// asked to be made again later with `View.draw_in`. Until then a host stops the screen's refreshes and sleeps: see
+/// `ui.ios.wait_ms`.
+namespace ui
+
+/// Has the screen drawn again in `secs` seconds, for something that only waits, such as a message that stays a moment.
+/// Nothing is drawn in between. Of what one draw asks, the earliest counts, and a later draw that does not ask drops
+/// it, so ask in every draw for as long as you wait. `sui.waited` does that. What moves by the clock wants
+/// `View.keep_drawing`.
+pub fn View.draw_in<Msg>(mut v: ui.View<Msg>, secs: f32) {
+    if !(secs >= 0.0) { return }
+    hold_memo(mut v)
+    let ns = (std.num.min<f32>(secs, 1.0e9).to_f64() * 1_000_000_000.0).to_u64()
+    let due = v.now_ns + std.num.max<u64>(ns, 1)
+    if v.springs.asking_ns == 0 || due < v.springs.asking_ns { v.springs.asking_ns = due }
+}
+
+/// When the draw on the screen asked to be made again, or 0.
+fn draw_due_ns<Msg>(w: ui.Scene<Msg>) -> u64 {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.due_ns } else { w.slab.v.springs.due_ns }
+}
+
+/// The earliest of what is waited for: a queued `Cmds.after` timer, or the draw asked for with `View.draw_in`. `.None`
+/// when nothing waits.
+@budget(max_heap_allocs: 0)
+pub fn Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
+    let drawn = draw_due_ns(w)
+    let best: Option<u64> = if drawn != 0 { .Some(drawn) } else { .None }
+    for i in 0..w.later.len() {
+        let due = w.later[i].due_ns
+        best = .Some(match best { .Some(b) => std.num.min<u64>(b, due), .None => due })
+    }
+    best
+}
+
+/// Whether anything is still to happen by itself: a frame is asked for, something shown in the last one is still
+/// moving, a canvas stroke drifts, or a timer or a later draw is waited for. A host asks for the next screen refresh
+/// only for `wants_frame_now`, and sleeps until `next_deadline_ns` for the rest.
+@budget(max_heap_allocs: 0)
+pub fn Scene.wants_frame<Msg>(w: ui.Scene<Msg>) -> bool {
+    w.wants_frame_now() || w.next_deadline_ns() is .Some(_)
+}

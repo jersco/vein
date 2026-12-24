@@ -3,7 +3,8 @@
 //   node scripts/web-touch.mjs build/web/gallery [6]
 // A number makes the computer that many times slower: a flick must go on there too.
 // A flicked page must follow the finger, go on by itself in even steps and come to rest. A slider must go with a
-// finger and leave the page alone. A held row must lift and be carried.
+// finger and leave the page alone. A held row must lift and be carried. Ctrl and the wheel must pinch what can be
+// pinched, and leave the rest to the browser.
 import http from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
@@ -65,9 +66,9 @@ const watch = () => {
             const exports = new Proxy({}, { get: (_, key) => key === 'blood_ios_event'
                 ? (...a) => {
                     at = Number(a[5]) / 1e6
-                    const reply = inside[key](...a) >>> 0
-                    if (reply & 128) window.knocks++
-                    return reply
+                    const answer = inside[key](...a)
+                    if (Number(answer & 128n)) window.knocks++
+                    return answer
                 }
                 : inside[key] })
             const instance = Object.create(r.instance ?? r, { exports: { value: exports } })
@@ -167,6 +168,30 @@ const checks = []
     checks.push(
         ['a finger held still is a long press', knocked > 0],
         [`the row it holds is carried along (${carried.toFixed(0)} points)`, carried > 60])
+    await context.close()
+}
+// A trackpad's pinch, which a browser tells as Ctrl and the wheel. No finger is down.
+{
+    const { context, page } = await open()
+    await page.evaluate(() => addEventListener('wheel', (e) => { window.took = e.defaultPrevented }))
+    const pinch = async (y) => {
+        await page.mouse.move(200, y)
+        await page.keyboard.down('Control')
+        for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, -20); await page.waitForTimeout(16) }
+        await page.keyboard.up('Control')
+        await page.waitForTimeout(1200)
+        return page.evaluate(() => window.took)
+    }
+    const elsewhere = await pinch(300)
+    for (const name of ['Lists', 'Pictures']) { await page.getByRole('button', { name }).click({ force: true }); await page.waitForTimeout(1500) }
+    const place = await page.evaluate(() => [...window.now.values()].find((n) => n.label === 'Hills to look into'))
+    const clip = { x: 24, y: place.y + 8, width: 340, height: 200 }
+    const before = await page.screenshot({ clip })
+    const taken = await pinch(place.y + 110)
+    const after = await page.screenshot({ clip, path: process.env.PINCHED })
+    checks.push(
+        ['Ctrl and the wheel zoom a picture that can be pinched', taken === true && !before.equals(after)],
+        ['elsewhere they are left to the browser', elsewhere === false])
     await context.close()
 }
 checks.unshift([`the page loads without an error${broken.length ? ': ' + broken[0] : ''}`, broken.length === 0])

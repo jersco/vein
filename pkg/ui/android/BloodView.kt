@@ -25,6 +25,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -148,6 +149,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         requestFocus()
     }
     fun stop() {
+        later.removeCallbacks(due)
         failure?.let(::hideOver)
         native.close()
         if (handle != 0L && !broken) Host.close(handle)
@@ -252,6 +254,10 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
 
     private val night get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private val calm get() = Settings.Global.getFloat(activity.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    private val readers = activity.getSystemService(AccessibilityManager::class.java)
+    private val exploring = AccessibilityManager.TouchExplorationStateChangeListener { if (shown) sendTraits(0) }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); readers.addTouchExplorationStateChangeListener(exploring) }
+    override fun onDetachedFromWindow() { readers.removeTouchExplorationStateChangeListener(exploring); super.onDetachedFromWindow() }
     private var sliding = false
     /** The bars, a camera in the screen, and the keyboard: `keyboard` pixels of it while it slides. */
     @Suppress("DEPRECATION")
@@ -282,7 +288,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         tellFamilies()
         fun points(px: Int) = (px / scale).roundToInt()
         val bottom = if (covered > 0) 0 else points(bars.bottom) and 0x7FFF
-        send(Traits, (if (dark) 1 else 0) or (if (covered > 0) 2 else 0) or (if (calm) 8 else 0) or more or (points(bars.left) and 0xFF shl 8) or (points(bars.right) and 0xFF shl 16), (resources.configuration.fontScale * 1000).roundToInt(), bottom shl 16 or (points(bars.top) and 0xFFFF))
+        send(Traits, (if (dark) 1 else 0) or (if (covered > 0) 2 else 0) or (if (calm) 8 else 0) or (if (readers.isTouchExplorationEnabled) 32 else 0) or more or (points(bars.left) and 0xFF shl 8) or (points(bars.right) and 0xFF shl 16), (resources.configuration.fontScale * 1000).roundToInt(), bottom shl 16 or (points(bars.top) and 0xFFFF))
     }
     /** Which font family of app.json has which number, so that `sui.family("Name")` finds its faces. */
     private fun tellFamilies() {
@@ -315,11 +321,14 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (at == 0L) stamp = max(stamp, if (frameTime > 0) frameTime else System.nanoTime())
         field = 0
         fieldText = null
-        val wants = Host.event(handle, kind, mods, a, b, if (at == 0L) stamp else at, calm, data)
+        val answer = Host.event(handle, kind, mods, a, b, if (at == 0L) stamp else at, calm, data)
         busy = false
         Host.trap()?.let { fail("Blood stopped: $it"); return false }
         timed?.invoke((System.nanoTime() - began) / 1e6, Host.drawing(), kind)
-        if (wants and WantsFrame != 0) wake()
+        // Above what is asked: how long until the next timer. While nothing moves it is waited for without frames.
+        val wants = answer.toInt(); val wait = answer ushr 32
+        later.removeCallbacks(due)
+        if (wants and WantsFrame != 0) wake() else if (wait > 0) later.postDelayed(due, wait)
         asked = wants
         if (finger) {
             if (wants and FeelsKnock != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -384,6 +393,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (slow) later.post { Choreographer.getInstance().postFrameCallback(frame) } else Choreographer.getInstance().postFrameCallback(frame)
     }
     fun redraw() { send(Resize, 0, fixed(across), fixed(down)) }
+    private val due = Runnable { wake() }
 
     private fun tock() { send(Tick, 0, fixed(across), fixed(down)) }
 
@@ -474,7 +484,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             MotionEvent.ACTION_POINTER_DOWN -> touched(DownPhase, number, place(e, e.actionIndex), at)
             // Every place since the last one, each with its time.
             MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
-                for (h in 0 until e.historySize) touched(MovePhase, e.getPointerId(i), At(e.getHistoricalX(i, h) / scale, e.getHistoricalY(i, h) / scale), e.getHistoricalEventTime(h) * 1_000_000)
+                for (h in 0 until e.historySize) touched(MovePhase, e.getPointerId(i), At(e.getHistoricalX(i, h) / scale, e.getHistoricalY(i, h) / scale), e.historicalNanos(h))
                 touched(MovePhase, e.getPointerId(i), place(e, i), at)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
@@ -490,6 +500,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         return true
     }
     private val MotionEvent.eventTimeNanos get() = if (Build.VERSION.SDK_INT >= 34) getEventTimeNanos() else eventTime * 1_000_000
+    // Whole milliseconds, before Android 14, are a poor clock for places a few milliseconds apart.
+    private fun MotionEvent.historicalNanos(h: Int) = if (Build.VERSION.SDK_INT >= 34) getHistoricalEventTimeNanos(h) else getHistoricalEventTime(h) * 1_000_000
     /** Whether something to press is there, by what a screen reader is told: a button, a field or a switch. */
     private fun pressable(p: At) = nodes.any { it.role in 7..9 && p.x >= it.x && p.x < it.x + it.w && p.y >= it.y && p.y < it.y + it.h }
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {

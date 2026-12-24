@@ -8,7 +8,7 @@ fn Env.asking_font(e: Env) -> ui.Font {
 
 /// The answers in a line at the end of the panel, Cancel first; one under another when they do not fit beside it.
 /// `sends[i]` is what `actions[i]` sends.
-priv fn answers<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, open: bool, actions: [Action], sends: Vec<Msg>) {
+priv fn answers<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, actions: [Action], sends: Vec<Msg>) {
     let font = e.control_font(e.pt(e.theme.size.button_text), ui.FACE_MEDIUM)
     let pad = e.theme.size.button_pad
     let wide = 0.0f32
@@ -21,17 +21,17 @@ priv fn answers<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, open: bool, actions
     let lead = actions.len()
     for i in 0..actions.len() { if actions[i].role is .Normal { lead = i } }
     if beside {
-        v.row("actions", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End }) { mut v => for i in order { answer(mut v, e, i, open, actions[i], i == lead, false, h, font, sends[i].clone()) } }
+        v.row("actions", ui.Box { h: .Fixed(h), gap: 8.0, justify: .End }) { mut v => for i in order { answer(mut v, e, i, actions[i], i == lead, false, h, font, sends[i].clone()) } }
     } else {
         v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
             let n = order.len()
             // Stacked, each is as wide as the panel, and Cancel comes last.
-            for k in 0..n { let i = order[(k + 1) % n]; answer(mut v, e, i, open, actions[i], i == lead, true, h, font, sends[i].clone()) }
+            for k in 0..n { let i = order[(k + 1) % n]; answer(mut v, e, i, actions[i], i == lead, true, h, font, sends[i].clone()) }
         }
     }
 }
 
-priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, open: bool, a: Action, leads: bool, wide: bool, h: f32, font: ui.Font, move msg: Msg) {
+priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, a: Action, leads: bool, wide: bool, h: f32, font: ui.Font, move msg: Msg) {
     v.col_ix(ix, ui.Box { w: if wide { .Fill } else { .Hug } }) { mut v =>
         // Filled for the answer that goes ahead, raised for the rest.
         let (bold, on_bold) = e.prominent()
@@ -47,8 +47,7 @@ priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, open: bool, a: Action,
                 font, color: .Some(ink), bg: .Some(rest), hover_bg: .Some(rest), pressed_bg: .Some(down), pad: centered(pad, h, font.size_pt)
                 shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha
             }, r, h)))
-            if open { v.button_box("choice", a.words, .Fill, .Fill, st, move msg) }
-            else { let _ = move msg; v.text_box("choice", a.words, .Fill, .Fill, st) }
+            v.button_box("choice", a.words, .Fill, .Fill, st, move msg)
         }
     }
 }
@@ -56,29 +55,26 @@ priv fn answer<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, open: bool, a: Action,
 /// A `confirmation_dialog` as a dialog in the middle of the screen: its title, then its answers. A tap outside sends
 /// `none`, and so does the Cancel it adds when the app gave no answer of that role: there is always a button to leave by.
 priv fn asked<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, title: str, actions: [Action], sends: Vec<Msg>, move none: Msg) {
-    let p = presence(mut v, key, open, e.theme.motion.alert)
-    if !open && !(p > 0.01) { return }
-    let layer = layer_style(mut v, open, ui.Color.clear())
     let back = none.clone()
-    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
-        let shade = e.of(e.theme.colors.dim)
-        if open { dim(mut v, shade.with_alpha(shade.a * ui.clamp01(p)), v.height(), none) } else { let _ = move none }
+    let left = v.present(key, ui.Layer { open, motion: e.theme.motion.alert }) { mut v, move at =>
+        dimmed(mut v, e, at.shown)
         v.col("place", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
-            let st = panel_style(mut v, e, ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 }, p, 0.0)
+            let st = round_style(mut v, e, ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 16.0 }, 1.0, 0.0, e.theme.shape.sheet)
             v.col("panel", ui.Box { w: .Fixed(e.theme.size.alert_w), gap: 24.0, style: st }) { mut v =>
-                if open { v.zoom(0.9 + 0.1 * p) }
+                settles(mut v, move at)
                 v.describe_dialog()
-                painted_panel(mut v, e, p)
+                painted_panel(mut v, e, 1.0, e.theme.shape.sheet)
                 if title != "" { v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: e.asking_font(), color: .Some(e.color(.Primary)) })) }
-                if actions.any({ a => a.role is .Cancel }) { answers(mut v, e, open, actions, sends) }
+                if actions.any({ a => a.role is .Cancel }) { answers(mut v, e, actions, sends) }
                 else {
                     let with_cancel = [a.clone() for a in actions]
                     with_cancel.push(Action { words: e.theme.said.cancel.text(), role: .Cancel })
                     let their_sends = [x.clone() for x in sends]
                     their_sends.push(back.clone())
-                    answers(mut v, e, open, with_cancel, their_sends)
+                    answers(mut v, e, with_cancel, their_sends)
                 }
             }
         }
     }
+    if left is .Some(_) { v.answer(move none) }
 }

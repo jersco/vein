@@ -14,6 +14,8 @@ pub enum Effect<Msg> {
     Send { msg: Msg },
     /// Deliver `msg` after `delay_ns` nanoseconds via a one-shot runner timer.
     After { delay_ns: u64, msg: Msg },
+    /// Deliver `msg` when the wall clock reaches `at`, in seconds since 1970.
+    At { at: f64, msg: Msg },
     /// Move keyboard focus to `key` (`NO_KEY` clears focus).
     Focus { key: ui.Id },
     Animate { key: ui.Id, prop: ui.Prop, to: f32, token: ui.motion.Token },
@@ -27,9 +29,11 @@ pub enum Effect<Msg> {
 /// Transform the message carried by `Send` or `After` through `wrap`, preserving all other effects.
 @inline
 pub fn Effect.map<Msg, Out>(move e: ui.Effect<Msg>, wrap: |move Msg| -> Out) -> ui.Effect<Out> {
-    let (is_after, delay_ns, payload): (bool, u64, Msg) = match move e {
-        .Send { msg } => (false, 0u64, move msg)
-        .After { delay_ns, msg } => (true, delay_ns, move msg)
+    // `wrap` is called in one place, so the message and when it is for come out of the match first.
+    let (delay_ns, at, payload): (Option<u64>, Option<f64>, Msg) = match move e {
+        .Send { msg } => (.None, .None, move msg)
+        .After { delay_ns, msg } => (.Some(delay_ns), .None, move msg)
+        .At { at, msg } => (.None, .Some(at), move msg)
         .Focus { key } => return .Focus { key }
         .Animate { key, prop, to, token } => return .Animate { key, prop, to, token }
         .Quit => return .Quit
@@ -37,7 +41,9 @@ pub fn Effect.map<Msg, Out>(move e: ui.Effect<Msg>, wrap: |move Msg| -> Out) -> 
         .Authority { change } => return .Authority { change }
     }
     let mapped = wrap(move payload)
-    if is_after { .After { delay_ns, msg: move mapped } } else { .Send { msg: move mapped } }
+    if delay_ns is .Some(delay_ns) { .After { delay_ns, msg: move mapped } }
+    else if at is .Some(at) { .At { at, msg: move mapped } }
+    else { .Send { msg: move mapped } }
 }
 
 /// Reusable command sink passed to `ui.App.on(mut s, msg, mut cmds)`.
@@ -48,6 +54,8 @@ pub struct Cmds<Msg> {
     /// Calls to the platform, and the number of the last one.
     calls: Vec<ui.NativeCall> = []
     serial: u64 = 0
+    /// The wall clock at the event being handled: see `Cmds.now`.
+    wall: f64 = 0.0
 }
 
 /// A call to platform code. The host makes it after the frame; its answers arrive as events that carry `id`.
@@ -116,6 +124,22 @@ pub fn Cmds.after<Msg>(mut c: ui.Cmds<Msg>, delay: std.time.Duration, move msg: 
     c.items.push(ui.Effect<Msg>.After { delay_ns, msg: move msg })
 }
 
+/// Seconds since 1970 at the event being handled.
+pub fn Cmds.now<Msg>(c: ui.Cmds<Msg>) -> f64 { c.wall }
+
+/// Sends `msg` when the wall clock reaches `moment`, in seconds since 1970. Unlike `after` it counts the time the phone
+/// sleeps or the app is in the background: what came due then is sent at once on return. It is not tied to what is on
+/// screen. To call it off, let `on` look whether the moment still stands. A message that comes due while the app is off
+/// screen may only call the phone and ask for another moment: `send` and `after` are dropped there.
+///
+/// ```blood
+/// .Rest     => { s.ends = cmds.now() + 90.0; cmds.at(s.ends, .RestOver) }
+/// .RestOver => if cmds.now() >= s.ends { s.resting = false }
+/// ```
+pub fn Cmds.at<Msg>(mut c: ui.Cmds<Msg>, moment: f64, move msg: Msg) {
+    c.items.push(ui.Effect<Msg>.At { at: moment, msg: move msg })
+}
+
 /// Move keyboard focus to `key` (`ui.Id.none()` clears focus).
 pub fn Cmds.focus<Msg>(mut c: ui.Cmds<Msg>, key: ui.Id) {
     c.items.push(ui.Effect<Msg>.Focus { key })
@@ -144,6 +168,7 @@ pub fn Cmds.fullscreen<Msg>(mut c: ui.Cmds<Msg>) {
 pub fn Cmds.scope<Msg, Child, R>(mut c: ui.Cmds<Msg>, wrap: |move Child| -> Msg, body: |mut ui.Cmds<Child>| -> R from { body }) -> R {
     let child = ui.Cmds.new<Child>()
     child.serial = c.serial
+    child.wall = c.wall
     let out = body(mut child)
     c.serial = child.serial
     loop {
@@ -158,9 +183,10 @@ pub fn Cmds.scope<Msg, Child, R>(mut c: ui.Cmds<Msg>, wrap: |move Child| -> Msg,
         }
         c.items.reserve(child.items.len())
         for e in move child.items {
-            let (is_after, delay_ns, payload): (bool, u64, Child) = match move e {
-                .Send { msg } => (false, 0u64, move msg)
-                .After { delay_ns, msg } => (true, delay_ns, move msg)
+            let (delay_ns, at, payload): (Option<u64>, Option<f64>, Child) = match move e {
+                .Send { msg } => (.None, .None, move msg)
+                .After { delay_ns, msg } => (.Some(delay_ns), .None, move msg)
+                .At { at, msg } => (.None, .Some(at), move msg)
                 .Focus { key } => { c.items.push(.Focus { key }); continue }
                 .Animate { key, prop, to, token } => { c.items.push(.Animate { key, prop, to, token }); continue }
                 .Quit => { c.items.push(.Quit); continue }
@@ -168,7 +194,8 @@ pub fn Cmds.scope<Msg, Child, R>(mut c: ui.Cmds<Msg>, wrap: |move Child| -> Msg,
                 .Authority { change } => { c.items.push(.Authority { change }); continue }
             }
             let mapped = wrap(move payload)
-            if is_after { c.items.push(.After { delay_ns, msg: move mapped }) }
+            if delay_ns is .Some(delay_ns) { c.items.push(.After { delay_ns, msg: move mapped }) }
+            else if at is .Some(at) { c.items.push(.At { at, msg: move mapped }) }
             else { c.items.push(.Send { msg: move mapped }) }
         }
         done = true

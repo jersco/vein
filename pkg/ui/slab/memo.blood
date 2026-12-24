@@ -62,6 +62,10 @@ struct MemoStart {
     fields: u64 = 0
     canvases: u64 = 0
     strokes: u64 = 0
+    shifts: u64 = 0
+    zooms: u64 = 0
+    turns: u64 = 0
+    follows: u64 = 0
     start_ord: u32 = 0u32
 }
 
@@ -151,6 +155,7 @@ fn memo_start<Msg>(v: ui.View<Msg>, start_ord: u32) -> MemoStart {
         keys: v.decl.keys.len(), sprung: v.decl.sprung.len()
         fields: v.fields.len(), canvases: v.decl.canvases.len()
         strokes: v.decl.strokes.len()
+        shifts: v.decl.shifts.len(), zooms: v.decl.zooms.len(), turns: v.decl.turns.len(), follows: v.decl.follows.len()
         start_ord
     }
 }
@@ -382,24 +387,6 @@ pub fn View.memo_edit<Msg>(mut v: View<Msg>, node: u64) {
 }
 
 namespace ui.engine
-@inline(always)
-priv fn reserve_tail<T>(src_len: u64, from: u64, mut dst: Vec<T>) {
-    if src_len > from { dst.reserve(src_len - from) }
-}
-
-fn append_tail<T: std.Copy>(src: Vec<T>, from: u64, mut dst: Vec<T>) {
-    let n = src.len() - from
-    if n == 0 { return }
-    let at = dst.len()
-    dst.reserve(n)
-    std.buf.copy_from_slice(mut dst.items, at, src, from, n)
-}
-
-@inline(always)
-@budget(max_heap_allocs: 0)
-fn shifted_index(i: u32, from: u64, base: u64) -> u32 {
-    (i.to_u64() - from + base).to_u32()
-}
 
 /// The same copy normalizes a new record and relocates a hit. On replay
 /// intern each distinct style once rather than hashing every row.
@@ -407,6 +394,7 @@ fn shifted_index(i: u32, from: u64, base: u64) -> u32 {
 /// only when replaying a full captured entry proven at capture time to contain
 /// no `Kind.Grid` (even `cols == 0`) or `Kind.List` nodes; otherwise every kind
 /// is scanned and shifted (returning `true` if any `Grid` or `List` appeared).
+@inline(always)
 priv fn append_nodes_with(src: Decl, a: MemoStart, parent: u32, msgs: u64, styles: [u32], bulk_kind: bool, mut dst: Decl) -> bool {
     let base = dst.len()
     let bytes = dst.bytes.len()
@@ -488,6 +476,10 @@ priv fn has_extras(src: Decl, a: MemoStart) -> bool {
         || src.keys.len() > a.keys
         || src.canvases.len() > a.canvases
         || src.strokes.len() > a.strokes
+        || src.shifts.len() > a.shifts
+        || src.zooms.len() > a.zooms
+        || src.turns.len() > a.turns
+        || src.follows.len() > a.follows
 }
 
 fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
@@ -522,7 +514,9 @@ fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
         let m = src.marks[i]
         if m.draggable || m.input_handler { dst.has_routes = true }
         let value_at = if m.is_switch || m.is_dialog || m.is_heading || m.decorative || m.draggable || m.input_handler { 0u32 } else { shifted_index(m.value_at, a.bytes, bytes) }
-        dst.marks.push(Mark { node: shifted_index(m.node, a.nodes, base), value_at, ..m })
+        // A field's label is in the same bytes. A memo never holds a field; a layer that is appended does.
+        let field_label = if m.field_label is .Some((at, len)) { Option<(u32, u32)>.Some((shifted_index(at, a.bytes, bytes), len)) } else { Option<(u32, u32)>.None }
+        dst.marks.push(Mark { node: shifted_index(m.node, a.nodes, base), field_label, value_at, ..m })
     }
     reserve_tail(src.shares.len(), a.shares, mut dst.shares)
     for i in a.shares..src.shares.len() {
@@ -549,6 +543,7 @@ fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
         let t = src.tris[i]
         dst.tris.push(TriAt { node: shifted_index(t.node, a.nodes, base), ..t })
     }
+    append_moves(src, a, base, mut dst)
     reserve_tail(src.sprung.len(), a.sprung, mut dst.sprung)
     for i in a.sprung..src.sprung.len() {
         dst.sprung.push(shifted_index(src.sprung[i], a.nodes, base))
@@ -586,7 +581,7 @@ fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
 /// captured and replayed with their strokes and rec indices shifted.
 @budget(max_heap_allocs: 0)
 fn memo_closed<Msg>(v: ui.View<Msg>, a: MemoStart) -> bool {
-    if v.fields.len() != a.fields { return false }
+    if v.fields.len() != a.fields || v.decl.ticks_since(a.nodes) { return false }
     let canvas_n = v.decl.canvases.len()
     let stroke_n = v.decl.strokes.len()
     if canvas_n < a.canvases || stroke_n < a.strokes { return false }

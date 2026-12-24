@@ -5,7 +5,7 @@
 typedef struct {
     uint64_t (*open)(const uint8_t *data, size_t size);
     void (*close)(uint64_t handle);
-    uint32_t (*event)(uint64_t handle, uint32_t kind, uint32_t mods, int32_t a, int32_t b, uint64_t t_ns, bool reduce, const uint8_t *text, size_t size);
+    uint64_t (*event)(uint64_t handle, uint32_t kind, uint32_t mods, int32_t a, int32_t b, uint64_t t_ns, bool reduce, const uint8_t *text, size_t size);
     uint64_t (*snapshot)(uint64_t handle, uint8_t *out, size_t size);
     uint32_t (*adopt)(uint64_t handle);
 #if BLOOD_RELOAD

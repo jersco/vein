@@ -19,7 +19,23 @@ priv fn row_place<Msg>(v: ui.View<Msg>) -> (bool, bool) {
 priv fn line<Msg>(mut v: ui.View<Msg>, e: Env, left: f32) {
     let (left, right) = e.line_ends(left)
     let st = v.style(ui.Style { pad: ui.Insets { left, top: 0.0, right, bottom: 0.0 } })
-    v.row("line", ui.Box { h: .Fixed(e.theme.shape.line), style: st }) { mut v => shape(mut v, "ink", .Fill, .Fill, e.picked(e.theme.colors.gap, e.of(e.theme.colors.line)), .Sharp, 0.0) }
+    let by = swiped_by(v)
+    v.row("line", ui.Box { h: .Fixed(e.theme.shape.line), style: st }) { mut v =>
+        if by != 0.0 { v.place(0.0 - by, 0.0) }
+        shape(mut v, "ink", .Fill, .Fill, e.picked(e.theme.colors.gap, e.of(e.theme.colors.line)), .Sharp, 0.0)
+    }
+}
+
+/// How far the row around here is swiped aside: a `swipe_row` moves its rows' container. A divider is the list's and
+/// not the row's, so it moves back by this.
+priv fn swiped_by<Msg>(v: ui.View<Msg>) -> f32 {
+    for d in 1..v.open.len() {
+        let at = v.open[d].to_u64()
+        let owner = v.decl.id[v.open[d - 1].to_u64()]
+        if v.decl.id[at] != owner.child(MORE) && v.decl.id[at] != owner.child(ROWS) { continue }
+        for s in v.decl.shifts { if s.node == v.open[d] { return s.dx } }
+    }
+    0.0
 }
 
 /// A row of a section moves over when others come and go, and fades in when it is new.
@@ -65,7 +81,8 @@ priv fn said_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, said: 
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>
         if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.inset + lead }) }
-        let one = if rows { e.row_h() - e.theme.shape.line } else { e.pt(32.0) }
+        // Outside a card too, a finger gets its 44 points.
+        let one = if rows { e.row_h() - e.theme.shape.line } else { std.num.max<f32>(e.pt(32.0), e.theme.size.touch) }
         // `.Grows` is as tall as its words need, and never less than one line's row.
         let grows = kind is .Grows(_)
         v.stack("row", ui.Box { h: if grows { .Hug } else { .Fixed(one) } }) { mut v =>
@@ -80,7 +97,22 @@ priv fn said_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, said: 
                 let lights = rows && !(kind is .Switch(_))
                 let bg = ui.Color.clear()
                 let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() })
+                if e.row_chosen {
+                    let r = if rows { 0.0 } else { e.theme.shape.inner }
+                    let lit = v.style(ui.Style { bg: .Some(e.picked(e.theme.colors.chosen, e.of(e.theme.colors.fill))), corners: if rows { .Sharp } else { e.corners(r) }, radius: r, pad: ui.Insets.zero() })
+                    // Outside a card it stands out past the words, which stay where they are.
+                    if rows { v.rect("chosen", ui.Box { h: .Fill, style: lit }) }
+                    else {
+                        let out = e.theme.space.inset * 0.5
+                        let wide = v.room(ui.Size { w: v.width(), h: one }).w
+                        v.row("lit", ui.Box { h: .Fill }) { mut v =>
+                            v.shift(0.0 - out, 0.0)
+                            v.rect("chosen", ui.Box { w: .Fixed(wide + out * 2.0), h: .Fill, style: lit })
+                        }
+                    }
+                }
                 v.button_box("action", label, .Fill, .Fill, st, move msg)
+                if e.row_chosen { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
                 if lights {
                     let held = e.pressing(mut v, v.scope_id().child("action"), false)
                     v.follow_last(held, [ui.Stop { at: 0.0, fill: .Some(full.with_alpha(0.0)) }, ui.Stop { at: 1.0, fill: .Some(full) }])
@@ -122,7 +154,7 @@ pub fn section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, header: str, footer: 
         }
         let t = e.theme.shape
         let lifted = told(mut v, LIFTED)
-        let card = ui.Style { bg: .Some(e.of(e.theme.colors.card)), clip_children: !lifted, pad: ui.Insets.zero(), shadow_blur: t.shadow_blur, shadow_dy: t.shadow_dy, shadow_alpha: t.shadow }
+        let card = ui.Style { bg: .Some(e.card(v)), clip_children: !lifted, pad: ui.Insets.zero(), shadow_blur: t.shadow_blur, shadow_dy: t.shadow_dy, shadow_alpha: t.shadow }
         let st = v.style(e.boxed(card, t.card))
         let h = settling(mut v, "card")
         cut_off(mut v, "card", h, st) { mut v => v.col(ROWS, ui.Box {}) { mut v => body(mut v) } }

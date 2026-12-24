@@ -1,10 +1,10 @@
 /// The components that follow a finger, and charts.
 namespace gallery
 
-priv const MOVES: [(str, str); 5] = [("Mail", "envelope"), ("Pages", "rectangle.on.rectangle"), ("Order", "arrow.up.arrow.down"), ("Wheels", "clock"), ("Charts", "chart.xyaxis.line")]
+priv const MOVES: [(str, str); 6] = [("Mail", "envelope"), ("Rows", "list.bullet.rectangle"), ("Pages", "rectangle.on.rectangle"), ("Order", "arrow.up.arrow.down"), ("Wheels", "clock"), ("Charts", "chart.xyaxis.line")]
 
 pub enum Move {
-    Load, Loaded, Swiped(u64, sui.SwipeTap), Held(u64, ui.Rect), Picked(Option<u64>)
+    Load, Loaded, Read(u64), Flag(u64), Drop(u64), Meal(str), Remove(u64), Undo, Kept, Held(u64, ui.Rect), Picked(Option<u64>)
     Page(u64), Chip(u64), Stars(u64), Reorder(u64, u64), Time(i64), Length(i64), Born(std.time.Date), Hush
 }
 
@@ -33,6 +33,9 @@ pub struct Moves {
     /// Feb 29, 1996, in days since 1970.
     born: i64 = 9555
     length: i64 = 90
+    /// What the Rows page last did, and the meal it took away.
+    did: str = ""
+    removed: Option<u64> = .None
 }
 
 priv const MAIL_MENU: [(str, str); 3] = [("Reply", "arrowshape.turn.up.left"), ("Flag", "flag"), ("Delete", "trash")]
@@ -52,17 +55,15 @@ fn Moves.on(mut m: Moves, x: Move, _pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
             for a in m.mail { new.push(a.clone()) }
             m.mail = move new
         }
-        .Swiped(id, t) => match t {
-            .Trailing(0) => m.drop(id, mut cmds)
-            .Trailing(_) => for a in mut m.mail { if a.id == id { a.flag = !a.flag } }
-            .Leading(_) => for a in mut m.mail { if a.id == id { a.unread = !a.unread } }
-        }
+        .Read(id) => for a in mut m.mail { if a.id == id { a.unread = !a.unread } }
+        .Flag(id) => for a in mut m.mail { if a.id == id { a.flag = !a.flag } }
+        .Drop(id) => m.drop(id)
         .Held(id, r) => m.held = .Some((id, r))
         .Picked(i) => {
             let id: u64 = if m.held is .Some((k, _)) { k } else { 0 }
             m.held = .None
             if i is .Some(1) { for a in mut m.mail { if a.id == id { a.flag = !a.flag } } }
-            if i is .Some(2) { m.drop(id, mut cmds) }
+            if i is .Some(2) { m.drop(id) }
         }
         .Page(i) => m.page = i
         .Chip(i) => m.chip = i
@@ -76,14 +77,18 @@ fn Moves.on(mut m: Moves, x: Move, _pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
         .Born(d) => m.born = std.time.days_from_civil(d)
         .Length(t) => m.length = t
         .Hush => m.toasting = false
+        .Meal(what) => m.did = what.clone()
+        .Remove(id) => m.removed = .Some(id)
+        .Undo => m.removed = .None
+        // The toast has left. What was taken away stays so until Undo.
+        .Kept => m.did = "Deleted for good"
     }
 }
 
-priv fn Moves.drop(mut m: Moves, id: u64, mut cmds: ui.Cmds<Msg>) {
+priv fn Moves.drop(mut m: Moves, id: u64) {
     m.mail.retain { a => a.id != id }
     m.toast = "Message deleted"
     m.toasting = true
-    cmds.after(std.time.millis(2200), .Move(.Hush))
 }
 
 /// The menu for a held message and the toast, over everything.
@@ -91,7 +96,7 @@ fn Moves.over(m: Moves, mut v: ui.View<Msg>, e: sui.Env) {
     let from: Option<ui.Rect> = if m.held is .Some((_, r)) { .Some(r) } else { .None }
     let choices = [sui.Action { words: w.clone(), symbol: s.clone(), role: if s == "trash" { .Destructive } else { .Normal } } for (w, s) in MAIL_MENU]
     sui.menu_beside(mut v, e, "mail_menu", from, choices) { i => .Move(.Picked(i)) }
-    sui.toast(mut v, e, "toast", m.toasting, m.toast, "checkmark.circle.fill", .Move(.Hush))
+    sui.toast(mut v, e, "toast", m.toasting, m.toast, "checkmark.circle.fill", .Move(.Hush), .Some(sui.ToastSpec { seconds: 2.2 }))
 }
 
 /// Draws the screen `title` when it is one of these.
@@ -104,6 +109,7 @@ fn App.move_screen(s: App, mut v: ui.View<Msg>, e: sui.Env, title: str) -> bool 
     sui.navigation(mut v, e, title, bar, { t => match t { .Refresh => .Move(.Load), .Back => .Back, .Action => .None } }) { mut v =>
         match title {
             "Mail" => s.mail(mut v, e)
+            "Rows" => s.rows(mut v, e)
             "Pages" => s.pages(mut v, e)
             "Order" => s.order(mut v, e)
             "Wheels" => s.wheels(mut v, e)
@@ -113,12 +119,43 @@ fn App.move_screen(s: App, mut v: ui.View<Msg>, e: sui.Env, title: str) -> bool 
     true
 }
 
+/// `sui.item_row`, `sui.row_button` and a toast that can be undone.
+fn App.rows(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let gone: u64 = s.moves.removed ?? 0
+    sui.section(mut v, e, "meals", "Item rows", "Tap a row, press its plus, or swipe it.") { mut v =>
+        for meal in [(1u64, "08:10", "Porridge with berries", "14 g", "320 g", "410"), (2u64, "12:30", "Lentil soup", "22 g", "450 g", "380"), (3u64, "19:05", "Salmon, rice and greens", "41 g", "520 g", "640")] {
+            let (id, at, name, protein, grams, energy) = meal.clone()
+            if gone != id {
+                sui.item_row(mut v, e, "meal.${id}", sui.Item {
+                    lead: at, title: name, picture: .Symbol("fork.knife"), detail: [.Mark("P", e.theme.colors.tint, protein), .Words(grams)]
+                    value: energy, unit: "kcal", hint: "Opens the meal", tap: .Move(.Meal("Opened ${name}"))
+                    button: .Some(sui.ItemButton { symbol: "plus", words: "Log again", msg: .Move(.Meal("Logged ${name}")) })
+                    actions: [sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Move(.Remove(id)) }]
+                })
+            }
+        }
+    }
+    let inside = e
+    sui.section(mut v, e, "own", "A row of your own", s.moves.did) { mut v =>
+        sui.row_button(mut v, e, "weight", sui.RowButton { hint: "Opens the trend" }, .Move(.Meal("Opened the trend"))) { mut v =>
+            sui.span(mut v, inside, "name", "Weight", .Body, .Primary)
+            sui.spacer(mut v)
+            sui.span(mut v, inside, "value", "82 kg", .Body, .Secondary)
+            sui.image(mut v, inside, "more", "chevron.right", 14.0, .Tertiary)
+        }
+    }
+    sui.toast(mut v, e, "removed", gone != 0, "Meal deleted", "trash", .Move(.Kept), .Some(sui.ToastSpec { action: .Some(sui.ToastAction { words: "Undo", msg: .Move(.Undo) }) }))
+}
+
 fn App.mail(s: App, mut v: ui.View<Msg>, e: sui.Env) {
     sui.section(mut v, e, "mail", "", "Pull down to refresh. Swipe a message either way, or hold it.") { mut v =>
         for a in s.moves.mail {
-            let left = [sui.Swipe { words: if a.unread { "Read" } else { "Unread" }, symbol: if a.unread { "envelope.open" } else { "envelope.badge" }, color: .Some(e.theme.colors.tint) }]
-            let right = [sui.Swipe { words: "Delete", symbol: "trash", role: .Destructive }, sui.Swipe { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)) }]
-            sui.swipe_row(mut v, e, "mail.${a.id}", left, right, { t => .Move(.Swiped(a.id, t)) }) { mut v =>
+            let swipes: Vec<sui.RowAction<Msg>> = [
+                sui.RowAction { words: if a.unread { "Read" } else { "Unread" }, symbol: if a.unread { "envelope.open" } else { "envelope.badge" }, color: .Some(e.theme.colors.tint), swipe: .Leading, msg: .Move(.Read(a.id)) }
+                sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Move(.Drop(a.id)) }
+                sui.RowAction { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)), msg: .Move(.Flag(a.id)) }
+            ]
+            sui.swipe_row(mut v, e, "mail.${a.id}", swipes) { mut v =>
                 sui.context_menu(mut v, "hold", { r => .Move(.Held(a.id, r)) }) { mut v =>
                     sui.row(mut v, e, "row") { mut v =>
                         sui.avatar(mut v, e, "face", "", a.from, 40.0)

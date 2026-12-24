@@ -1,4 +1,4 @@
-/// A sheet with its own middle, a filled confirm that can be off, and a menu with titled groups.
+/// A sheet's bar with parts of its own and a confirm that can be off, and a menu with titled groups.
 namespace testing.sheet_tests
 
 pub enum Msg { Sheet(sui.SheetTap), Menu, Picked(Option<u64>), Title, Ready }
@@ -32,8 +32,11 @@ pub fn App.update(mut s: App, msg: Msg) {
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(sui.Theme {})
     v.stack("app", ui.Box { h: .Fill }) { mut v =>
-        let bar = sui.SheetBar { cancel: "Minimize", cancel_symbol: "chevron.down", done: "Finish", detent: .Large, prominent: true, disabled: !s.ready }
-        sui.headed_sheet(mut v, e, "run", true, bar, { t => .Sheet(t) }, { mut v, move e, _wide => sui.button(mut v, e, "title", "0:12", sui.ButtonSpec {}, .Title) }, { mut v =>
+        let bar = sui.SheetBar { done: "Finish", detent: .Large, disabled: !s.ready }
+        sui.sheet_with(mut v, e, "run", true, bar, { t => .Sheet(t) }, { mut v, move e =>
+            sui.icon_button(mut v, e, "away", "Minimize", "chevron.down", .Sheet(.Dismiss))
+            sui.button(mut v, e, "title", "0:12", sui.ButtonSpec {}, .Title)
+        }, { mut _v, move _e => () }, { mut v =>
             sui.button(mut v, e, "more", "More", sui.ButtonSpec {}, .Menu)
             sui.button(mut v, e, "ready", "Get ready", sui.ButtonSpec {}, .Ready)
         }, { mut _v => () })
@@ -41,7 +44,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-test "a sheet's own title, its symbol to close and a confirm that waits" {
+test "a title of one's own at the start of a sheet's bar, a button that puts it away and a confirm that waits" {
     let p = testing.phone<Msg>()
     let app = App { system: p.system }
     assert p.tap(mut app, "0:12") && app.titles == 1
@@ -177,8 +180,8 @@ impl ui.App<Tool> for Summary {
     fn draw(s: Self, mut v: ui.View<Tool>) {
         let e = s.system.env(sui.Theme {})
         v.stack("app", ui.Box { h: .Fill }) { mut v =>
-            let bar = sui.SheetBar { cancel: "Close", cancel_symbol: "xmark", done: "Done", detent: .Large, icons: true }
-            sui.tooled_sheet(mut v, e, "done", true, bar, { t => .Closed(t) }, { mut v, move e, _wide => sui.span(mut v, e, "title", "Summary", .Headline, .Primary) }, { mut v, move e =>
+            let bar = sui.SheetBar { title: "Summary", done: "Done", detent: .Large }
+            sui.sheet_with(mut v, e, "done", true, bar, { t => .Closed(t) }, { mut _v, move _e => () }, { mut v, move e =>
                 sui.bar_group(mut v, e, "tools", 2) { mut v, move e =>
                     sui.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Tapped(0))
                     sui.bar_item(mut v, e, "more", "More", "ellipsis", .Tapped(1))
@@ -233,7 +236,7 @@ impl ui.App<Held> for Notice {
     fn draw(s: Self, mut v: ui.View<Held>) {
         let e = s.system.env(sui.Theme {})
         v.stack("app", ui.Box { h: .Fill }) { mut v =>
-            sui.sheet(mut v, e, "notice", s.open, sui.SheetBar { done: "", detent: .Large, kept: s.kept }, { t => .Sheet(t) }) { mut v =>
+            sui.sheet(mut v, e, "notice", s.open, sui.SheetBar { detent: .Large, kept: s.kept }, { t => .Sheet(t) }) { mut v =>
                 sui.button(mut v, e, "agree", "Agree", sui.ButtonSpec {}, .Agree)
             }
         }
@@ -268,4 +271,39 @@ test "a pull puts a sheet away, but not a kept one, which only its own button cl
     assert q.tap(mut held, "Agree")
     q.wait(mut held, 1.0)
     assert q.gone("Agree")
+}
+
+priv struct Barred { system: sui.System = sui.System {}, bar: sui.SheetBar = sui.SheetBar {}, sent: Vec<sui.SheetTap> = [] }
+
+impl ui.App<Held> for Barred {
+    fn draw(s: Self, mut v: ui.View<Held>) {
+        let e = s.system.env(sui.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            sui.sheet(mut v, e, "barred", true, s.bar.clone(), { t => .Sheet(t) }) { mut v => sui.text(mut v, e, "words", "Body", .Body, .Primary) }
+        }
+    }
+    fn on(mut s: Self, msg: Held, mut _cmds: ui.Cmds<Held>) { if msg is .Sheet(t) { s.sent.push(t) } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Held>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a sheet's bar ends with a cross unless words or a way back leave it, or nothing may" {
+    let p = testing.phone<Held>()
+    let plain = Barred { system: p.system, bar: sui.SheetBar { title: "Beds", detent: .Large } }
+    assert p.tap(mut plain, "Close") && plain.sent.len() == 1 && plain.sent[0] == sui.SheetTap.Dismiss
+    let (title, close) = (p.rect("Beds"), p.rect("Close"))
+    assert p.check(title.x < 20.0 && close.x + close.w > 380.0, "the title at the start, the cross at the end: ${title.x}, ${close.x}")
+
+    let q = testing.phone<Held>()
+    let worded = Barred { system: q.system, bar: sui.SheetBar { title: "Beds", cancel: "Cancel", done: "Save", detent: .Large } }
+    assert q.tap(mut worded, "Save") && q.tap(mut worded, "Cancel") && worded.sent.len() == 2
+    assert q.check(worded.sent[0] == sui.SheetTap.Done && worded.sent[1] == sui.SheetTap.Dismiss && q.gone("Close"), "two words and no cross")
+    assert q.rect("Cancel").x < q.rect("Beds").x && q.rect("Beds").x < q.rect("Save").x
+
+    let r = testing.phone<Held>()
+    let deeper = Barred { system: r.system, bar: sui.SheetBar { title: "Beds", back: true, detent: .Large } }
+    assert r.tap(mut deeper, "Back") && deeper.sent[0] == sui.SheetTap.Dismiss && r.gone("Close")
+
+    let k = testing.phone<Held>()
+    let kept = Barred { system: k.system, bar: sui.SheetBar { title: "Beds", kept: true, detent: .Large } }
+    assert k.wait_for(mut kept, "Beds") && k.gone("Close")
 }

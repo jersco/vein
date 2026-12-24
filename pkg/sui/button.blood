@@ -77,7 +77,7 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
     let c = e.theme.colors
     let quiet = if plain || strong || spec.role is .Destructive { e.color(ink) } else { e.picked(c.on_fill, e.color(ink)) }
     // What a prominent button is filled with, and its words.
-    let (bold, on_bold) = if spec.role is .Destructive { (e.color(.Red), e.color(.OnTint)) } else { e.prominent() }
+    let (bold, on_bold) = if spec.role is .Destructive { (e.fill_ink(.Red), e.color(.OnTint)) } else { e.prominent() }
     let base = ui.Style {
         font: e.control_font(e.pt(size), if e.theme.shape.outline > 1.0 && !plain { ui.FACE_BOLD } else { e.theme.text.control_weight })
         color: .Some(if off && !glass { e.picked(c.disabled_ink, e.color(.Tertiary)) } else if strong { on_bold } else if glass { e.color(.Primary) } else { quiet })
@@ -111,9 +111,9 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
     } else {
         let p = if off || gives { 0.0 } else { e.touch(mut v, id, false) }
         pushed = p
-        let fill = e.of(e.theme.colors.fill)
+        let fill = e.lifted(v, e.of(e.theme.colors.fill))
         // It lies over anything, and a fill may be see-through.
-        let own = if plain { ui.Color.clear() } else if off && c.disabled_fill is .Some(_) { e.picked(c.disabled_fill, fill) } else if strong && !off { bold } else if spec.style is .Glass | .GlassProminent { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
+        let own = if plain { ui.Color.clear() } else if off && c.disabled_fill is .Some(_) { e.lifted(v, e.picked(c.disabled_fill, e.of(e.theme.colors.fill))) } else if strong && !off { bold } else if spec.style is .Glass | .GlassProminent { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
         let bg = e.under_mouse(if plain { own } else { ui.Color.over_srgb(own, ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken * p) }, hovered)
         let full = ui.Style { font: base.font, color: base.color, pad: base.pad, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), opacity: 1.0 - (if plain { e.theme.state.press_fade } else { 0.0 }) * p, transition: .Snap }
         if gives {
@@ -301,13 +301,24 @@ priv fn bar_ground<Msg>(mut v: ui.View<Msg>, e: Env, down: Option<ui.Slide>, hov
     let c = e.theme.colors
     let r = e.theme.shape.control
     let under = e.theme.shadows.button
-    let fill = e.under_mouse(e.of(c.fill), hovered)
+    let fill = e.lifted(v, e.of(c.fill))
+    // Under the mouse it lights up as a menu's line does, at once, and goes out softly. It does not lift. A finger or
+    // the button that presses it shows the pressed fill instead.
+    let lit = ui.Color.over_srgb(fill, e.of(c.panel_fill).with_alpha(1.0), e.of(c.panel_fill).a)
+    let over = hovered && !(down is .Some(at) && at.to > 0.5)
     let high = std.num.min<f32>(e.theme.size.button, e.theme.size.icon_button)
     let base = e.keyed(ui.Style { bg: .Some(fill), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: if e.is_disabled() { 0.0 } else { under.alpha }, pad: ui.Insets.zero(), transition: .Snap }, r, high)
     v.col("ground", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.xy((e.theme.size.icon_button - high) * 0.5, 0.0) }) { mut v =>
         v.decorative()
         v.rect("fill", ui.Box { h: .Fixed(high), style: v.style(base) })
         if down is .Some(at) { v.follow_last(at, [ui.Stop { at: 0.0, fill: .Some(fill) }, ui.Stop { at: 1.0, fill: .Some(e.of(c.fill_pressed)), shadow: .Some(0.0) }]) }
+    }
+    if down is .None { return }
+    v.col("lit", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.xy((e.theme.size.icon_button - high) * 0.5, 0.0) }) { mut v =>
+        v.decorative()
+        let glow = v.live("glow", if over { 1.0 } else { 0.0 }, e.theme.motion.touch)
+        v.rect("fill", ui.Box { h: .Fixed(high), style: v.style(e.keyed(ui.Style { bg: .Some(lit), pad: ui.Insets.zero() }, r, high)) })
+        v.follow_last(glow, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
     }
 }
 
@@ -320,6 +331,34 @@ priv fn lone_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symb
         bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
         bar_face(mut v, e, words, symbol, own, move msg)
         v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
+    }
+}
+
+/// The back button of a column that says nothing itself: it gives the answer its `split_view` holds, at `at`.
+priv fn held_back<Msg>(mut v: ui.View<Msg>, around: Env, words: str, at: u32) {
+    let e = around.tuned(.IconButton)
+    let side = e.theme.size.icon_button
+    v.stack("back", ui.Box.fixed(side, side)) { mut v =>
+        let id = v.scope_id().child("action")
+        let down = e.pressing(mut v, id, false)
+        bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
+        v.button_held("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.ringed(unseen()) }), at)
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let points = e.theme.size.bar_symbol
+            v.system_symbol("icon", "chevron.backward", points + 8.0, points, ui.FACE_MEDIUM, .Color { color: e.color(.Primary) })
+        }
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
+    }
+}
+
+/// What the mouse is over, `inset` points inside its box: the plate of a menu's line.
+priv fn hover_plate<Msg>(mut v: ui.View<Msg>, e: Env, key: str, over: bool, inset: f32, r: f32) {
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets.all(inset) }) { mut v =>
+        v.decorative()
+        let shown = v.live("lit", if over { 1.0 } else { 0.0 }, e.theme.motion.touch)
+        shape(mut v, "fill", .Fill, .Fill, e.of(e.theme.colors.panel_fill), e.corners(r), r)
+        v.follow_last(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
     }
 }
 
@@ -364,11 +403,12 @@ pub fn bar_item<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, sym
     let e = around
     let side = e.theme.size.icon_button
     v.stack(key, ui.Box.fixed(side, side)) { mut v =>
-        let id = v.scope_id().child("action")
+        let id = v.scope_id().child("face").child("action")
         let down = e.pressing(mut v, id, false)
-        // Only the one under the finger darkens.
-        let inset: f32 = 5.0
+        // Only the one under the finger darkens. A small one has less room for the ground of that.
+        let inset: f32 = if side < 36.0 { 2.0 } else { 5.0 }
         let r = inside(e.theme.shape.control, inset - 2.0)
+        hover_plate(mut v, e, "over", e.hovered(mut v, id), inset, r)
         v.col("lit", ui.Box { h: .Fill, pad: ui.Insets.all(inset) }) { mut v =>
             v.decorative()
             shape(mut v, "fill", .Fill, .Fill, e.of(e.theme.colors.fill_pressed), e.corners(r), r)

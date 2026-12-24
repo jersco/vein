@@ -32,7 +32,7 @@ internal object Headless {
     /** An answer for the app that runs unseen. 0: not taken. 1: done with it. 2: it asked the phone for more. */
     fun wake(c: Context, id: Long, packet: ByteArray): Int = if (handle == 0L) 0 else wake(c, handle, id, packet)
     fun wake(c: Context, handle: Long, id: Long, packet: ByteArray): Int {
-        val asked = Host.event(handle, Woken, Later, id.toInt(), (id shr 32).toInt(), System.nanoTime(), false, packet)
+        val asked = Host.event(handle, Woken, Later, id.toInt(), (id shr 32).toInt(), System.nanoTime(), false, packet).toInt()
         Host.trap()?.let { Log.e("Blood", "Blood stopped: $it"); return 0 }
         if (asked and Snapshot != 0) Host.snapshot(handle)?.let { Saved.write(c, it) }
         return if (asked and 1 != 0) 2 else 1

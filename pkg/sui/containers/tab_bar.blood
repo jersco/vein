@@ -55,9 +55,11 @@ pub fn tab_view_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab
         let side = e.theme.size.tab_side
         let safe = e.look.safe
         v.col("tabs", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: std.num.max<f32>(side, safe.left), top: 0.0, right: std.num.max<f32>(side, safe.right), bottom: foot } }) { mut v =>
-            v.row("line", ui.Box { h: .Fixed(e.theme.size.tab_h), gap: e.theme.size.tab_gap, align: .Center }) { mut v =>
+            // In a wide window the bar is no longer than its names ask for, and stands with its buttons in the middle.
+            let most = if v.width() > SPREAD { tabs_width(mut v, e, tabs) } else { 0.0 }
+            v.row("line", ui.Box { h: .Fixed(e.theme.size.tab_h), gap: e.theme.size.tab_gap, align: .Center, justify: .Center }) { mut v =>
                 leading(mut v, e)
-                tab_bar(mut v, e, tabs, chosen) { i => send(i) }
+                tab_bar(mut v, e, tabs, chosen, most) { i => send(i) }
                 trailing(mut v, e)
             }
         }
@@ -75,7 +77,7 @@ fn tab_room(slot: f32, air: f32, count: f32, need: f32) -> TabRoom {
     let each = inner / count
     if need <= each {
         // In a wide window the bar is no longer than its names ask for.
-        let w = if slot > 480.0 { std.num.min<f32>(each, need + 16.0) } else { each }
+        let w = if slot > SPREAD { std.num.min<f32>(each, need + AIR) } else { each }
         return TabRoom { all: w * count + air * 2.0, rest: w, full: w, spread: true, named: true }
     }
     if count > 1.0 && need + (count - 1.0) * TAB_LEAST <= inner {
@@ -83,6 +85,27 @@ fn tab_room(slot: f32, air: f32, count: f32, need: f32) -> TabRoom {
     }
     TabRoom { all: slot, rest: each, full: each, spread: false, named: false }
 }
+/// Above this a bar need not fill its room: each of its places has `AIR` more than it needs.
+priv const SPREAD: f32 = 480.0
+priv const AIR: f32 = 16.0
+
+priv fn name_font(e: Env) -> ui.Font { e.type_at(e.theme.size.tab_text, ui.FACE_SEMIBOLD, .Left) }
+
+/// What the open one of `tabs` takes: its icon, the longest name and the space at its sides.
+priv fn tab_need<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab]) -> f32 {
+    let s = e.theme.size
+    let font = name_font(e)
+    let widest: f32 = 0.0
+    for t in tabs { widest = std.num.max<f32>(widest, name_after(mut v, e, t) + v.measure_text(t.words, font)) }
+    s.tab_pad * 2.0 + s.tab_icon + widest
+}
+
+/// How wide the bar of `tabs` is where it need not fill its room.
+priv fn tabs_width<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab]) -> f32 {
+    let count = std.num.max<f32>(tabs.len().to_f32(), 1.0)
+    count * (tab_need(mut v, e, tabs) + AIR) + e.theme.size.tab_air * 2.0
+}
+
 /// A place narrower than this is hard to hit, so the name goes instead.
 priv const TAB_LEAST: f32 = 40.0
 
@@ -96,18 +119,19 @@ fn tab_at(x: f32, room: TabRoom, lit: u64, count: u64) -> u64 {
     if count > 0 { count - 1 } else { 0 }
 }
 
+/// Farther than a finger goes.
+priv const ALL: f32 = 100000.0
+
 /// Only the painter runs while the bar moves: `draw` says where things go, and they follow live numbers.
-priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, send: |u64| -> Msg) {
+priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, most: f32, send: |u64| -> Msg) {
     let s = e.theme.size
     let c = e.theme.colors
     let m = e.theme.motion
     let (high, air) = (s.tab_h, s.tab_air)
-    let font = e.type_at(s.tab_text, ui.FACE_SEMIBOLD, .Left)
-    let widest: f32 = 0.0
-    for t in tabs { widest = std.num.max<f32>(widest, name_after(s, t) + v.measure_text(t.words, font)) }
-    let need = s.tab_pad * 2.0 + s.tab_icon + widest
+    let font = name_font(e)
+    let need = tab_need(mut v, e, tabs)
     let count = tabs.len()
-    v.col("slot", ui.Box { w: .Fill, h: .Fixed(high), align: .Center }) { mut v =>
+    v.col("slot", ui.Box { w: .Fill, h: .Fixed(high), max_w: most, align: .Center }) { mut v =>
         let room = tab_room(v.room(ui.Size { w: v.width() - s.tab_side * 2.0, h: high }).w, air, std.num.max<f32>(count.to_f32(), 1.0), need)
         let r = e.theme.shape.bar
         let under = e.theme.shadows.float
@@ -127,7 +151,15 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, send
                         v.slide_set(over, -1.0)
                         lit = if ev.kind is .End { now } else { chosen }
                         if lit != chosen { v.answer(send(lit)) }
-                    } else { v.slide_set(over, now.to_f32()); lit = now }
+                    } else {
+                        v.slide_set(over, now.to_f32())
+                        lit = now
+                        // Nothing more to say until the finger is over another tab.
+                        let left = ev.rect.x + now.to_f32() * room.rest
+                        let from = if now == 0 { left - ALL } else { left }
+                        let to = if now + 1 == count { left + ALL } else { left + room.full }
+                        v.quiet_within(ui.Rect { x: from, y: ev.y - ALL, w: to - from, h: ALL * 2.0 })
+                    }
                 }
                 let more = room.full - room.rest
                 let plate = v.live("plate", lit.to_f32(), m.slide)
@@ -142,6 +174,14 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, send
                 v.row("tabs", ui.Box { h: .Fill }) { mut v =>
                     for i in 0..count {
                         v.stack_ix(i, ui.Box { w: .Fixed(if i == lit { room.full } else { room.rest }), h: .Fill }) { mut v =>
+                            // Under the mouse it has the plate of a menu's line.
+                            let over = e.hovered(mut v, v.scope_id().child("action")) && i != lit
+                            let shown = v.live("over", if over { 1.0 } else { 0.0 }, m.touch)
+                            v.col("hover", ui.Box { h: .Fill }) { mut v =>
+                                v.decorative()
+                                shape(mut v, "fill", .Fill, .Fill, e.of(c.panel_fill), rest.corners, rest.radius)
+                                v.follow_last(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                            }
                             v.button_box("action", tabs[i].words, .Fill, .Fill, v.style(ui.Style { corners: rest.corners, radius: rest.radius, ..e.ringed(unseen()) }), send(i))
                             v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, tabs[i].badge)
                         }
@@ -166,8 +206,18 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, send
     }
 }
 
-/// Between the icon of a tab and its name: a badge on the icon's corner needs some of it.
-priv fn name_after(s: Sizes, tab: Tab) -> f32 { s.tab_label_gap + if tab.badge == "" { 0.0 } else { s.badge * 0.6 } }
+/// Between the icon of a tab and its name. The badge on the icon's corner stands above the name, and only one wider
+/// than a dot reaches over it.
+priv fn name_after<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab) -> f32 {
+    let s = e.theme.size
+    if tab.badge == "" { return s.tab_label_gap }
+    let font = e.type_at(e.pt(s.badge_text), ui.FACE_MEDIUM, .Center)
+    let side = e.pt(s.badge)
+    let wide = v.measure_text(tab.badge, font) + if side < 18.0 { 8.0 } else { 14.0 }
+    s.tab_label_gap + std.num.max<f32>(0.0, wide - side)
+}
+/// How far the badge stands above the box of its icon.
+priv const BADGE_UP: f32 = 7.0
 
 /// The filled one of `symbol`, for each platform it names. A set's own icon stays as it is.
 priv fn filled_symbol(symbol: str) -> str {
@@ -183,7 +233,7 @@ priv fn tab_face<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab, room: TabRoom, font
     let on = v.live("lit", if lit { 1.0 } else { 0.0 }, e.theme.motion.slide)
     let (quiet, ink) = (e.picked(c.tab_rest, e.color(.Secondary)), e.picked(c.tab_chosen, e.color(.Tint)))
     let words_w = v.measure_text(tab.words, font)
-    let after = name_after(s, tab)
+    let after = name_after(mut v, e, tab)
     let start = (room.full - s.tab_icon - after - words_w) * 0.5
     let alone = (room.rest - s.tab_icon) * 0.5
     let leaves = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0 }]
@@ -203,7 +253,7 @@ priv fn tab_face<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab, room: TabRoom, font
             v.follow_last(on, comes)
             if tab.badge != "" {
                 v.row("count", ui.Box { w: .Hug }) { mut v =>
-                    v.shift(box * 0.5 + 2.0, -5.0)
+                    v.shift(box * 0.5, 0.0 - BADGE_UP)
                     badge(mut v, e, "badge", tab.badge)
                 }
             }

@@ -108,7 +108,7 @@ pub enum Input {
         precise: bool = false
     }
     /// A trackpad scroll: precise, rubber-banded past the ends, springing back.
-    Pan { x: f32, y: f32, dy: f32 }
+    Pan { x: f32, y: f32, dx: f32, dy: f32 }
     Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} }
     /// Active IME preedit updated in the focused field; an empty `text` clears composition.
     Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 }
@@ -164,6 +164,8 @@ pub struct Scene<Msg> {
     staged: bool = false
     pending: ui.engine.FrameKind
     later: Vec<ui.engine.Later<Msg>>
+    /// The wall clock, and what waits for a moment of it.
+    wall: ui.engine.Wall<Msg> = ui.engine.Wall<Msg> {}
     priv cmd_buf: ui.Cmds<Msg>
     /// Calls to the platform that `on` asked for and the host has not made yet.
     native: Vec<ui.NativeCall> = []
@@ -351,43 +353,6 @@ pub fn Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64 { w.clock
 pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
     !(w.pending is ui.engine.FrameKind.Idle) || moving(w)
         || (!w.quit && w.eph.input_grip is .None && w.eph.drag is .None && w.input_pending_leave is .Some(_))
-}
-
-/// Earliest `due_ns` among queued `Cmds.after` timers, or `.None` when no timer is pending.
-@budget(max_heap_allocs: 0)
-pub fn Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
-    let n = w.later.len()
-    if n == 0u64 { return .None }
-    let best = w.later[0u64].due_ns
-    for i in 1u64..n {
-        let due = w.later[i].due_ns
-        if due < best { best = due }
-    }
-    .Some(best)
-}
-
-/// Whether the shell should keep its display link running: a frame is asked for, something
-/// shown in the last one is still moving, a canvas stroke drifts, or a `Cmds.after` is still to fire.
-@budget(max_heap_allocs: 0)
-pub fn Scene.wants_frame<Msg>(w: ui.Scene<Msg>) -> bool {
-    w.wants_frame_now() || w.later.len() > 0
-}
-
-/// Words for whoever is building the app, the first time a painter a theme or component asked for draws nothing.
-/// `None` after that, and while all of them draw.
-pub fn Scene.take_painter_note<Msg>(mut w: ui.Scene<Msg>) -> Option<str> {
-    if w.painter_note != 1u8 { return .None }
-    w.painter_note = 2u8
-    .Some("Parts have their ordinary look: nothing drew the painter they ask for. To draw them add to your `impl ui.App`: fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool, and answer true for the numbers you draw. `ui.run`, `run_app` and `step_with` do not call painters.")
-}
-
-/// Sends the note of `Scene.take_painter_note` to the developer. Hosts print an announcement of kind 2 and do not
-/// speak it.
-fn tell_painter_note<Msg>(mut w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } {
-    if w.take_painter_note() is .Some(words) {
-        let bytes = ui.engine.shell_bytes(words)
-        let _ = ui.WindowHost.a11y_announce(handle, bytes.view_of(), 2u64)
-    }
 }
 
 /// Asks for one more frame of what is on screen, without drawing it again.
@@ -688,6 +653,7 @@ fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
     w.slab.v.finish_build()
     w.slab.v.prune_simple_fields()
     w.slab.v.springs.commit(w.slab.v.now_ns)
+    w.layers_committed()
     let need = w.slab.v.decl.len()
     if need > w.slab.shown.ghost_cap { w.ensure_capacity(need) }
     ui.engine.ensure_sidecars(mut w.slab.v.decl, mut w.draft.decl, mut w.slab.shown, mut w.slab.prev, mut w.sidecars)
@@ -911,6 +877,7 @@ fn finish_refresh_live<Msg>(mut w: Scene<Msg>) {
     w.draft.finish_build()
     w.draft.prune_simple_fields()
     w.draft.springs.commit(w.draft.now_ns)
+    w.layers_committed()
     let need = w.draft.decl.len()
     if need > w.slab.shown.ghost_cap {
         ensure_membership_capacity(mut w.authority, mut w.members, w.slab.shown.ghost_cap, need)
@@ -973,6 +940,7 @@ fn step_begin<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S) -> 
         kind = kind.join(ui.engine.FrameKind.Rebuild { cause: hover_cause(w) })
         hover_only = false
     }
+    kind = w.tick_clocks(kind)
     w.slab.ran.clear()
     w.a11y.begin()
     let build = kind is ui.engine.FrameKind.Rebuild { cause: _ }
@@ -1131,7 +1099,7 @@ priv fn decl_style_sig(d: ui.engine.Decl) -> u64 {
     h = mix_decl(h, d.live_boxes.len() ^ (d.paints.len() << 32u64))
     h = mix_decl(h, d.paint_texts.len() ^ (d.shifts.len() << 32u64) ^ (d.zooms.len() << 48u64) ^ (d.turns.len() << 56u64))
     h = mix_decl(h, d.images.len() ^ (d.icons.len() << 32u64))
-    h = mix_decl(h, d.follows.len())
+    h = mix_decl(h, d.follows.len() ^ (d.inert.len() << 32u64))
     if d.style.len() != n || d.justify.len() != n || d.snap.len() != n || d.pad.len() != n
         || d.min_w.len() != n || d.max_w.len() != n || d.min_h.len() != n || d.max_h.len() != n {
         h = mix_decl(h, d.style.len() ^ (d.justify.len() << 32u64))
@@ -1227,6 +1195,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
     ctx: StepCtx,
     painter: |mut ui.canvas.Ctx, ui.Painted| -> bool,
 ) -> ui.engine.FrameKind needs { ui.engine.HostTextOps } {
+    w.pass_on()
     let kind = ctx.kind
     let hover_only = (ctx.flags & STEP_FLAG_HOVER_ONLY) != 0u8
     let did_fullscreen = (ctx.flags & STEP_FLAG_FULLSCREEN) != 0u8
@@ -1316,7 +1285,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             w.scroll_moved = false
             // Whatever moved on its own may have left the pointer, or come under it.
             let slid = (w.slab.v.springs.show() || live) && w.eph.pointer is .Hovers
-            let repick = (scrolled || slid) && w.eph.pointer_x >= 0.0 && w.eph.pointer_y >= 0.0
+            let repick = (scrolled || slid) && !w.eph.rolled && w.eph.pointer_x >= 0.0 && w.eph.pointer_y >= 0.0
             ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out)
             let picked_hover = w.routing.prepare_at(mut w.latch, w.members, w.slab.v.decl, w.slab.laid, w.slab.shown,
                 w.slab.out.hits, w.slab.v.fields, w.slab.v.field_stops, repick, w.eph.pointer_x, w.eph.pointer_y,
@@ -1404,7 +1373,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             let prev_stamp = w.latch.routes().stamp
             w.routing.publish(mut w.latch)
             w.refresh_input_focused_rect(w.latch.routes().stamp != prev_stamp && !w.staged)
-            if !fast_hover && !w.eph.hover.is_none() && w.latch.routes().stamp != prev_stamp && w.control(w.eph.hover) is .None {
+            if !fast_hover && !w.eph.rolled && !w.eph.hover.is_none() && w.latch.routes().stamp != prev_stamp && w.control(w.eph.hover) is .None {
                 if w.eph.hover_to(ui.Id.none()) {
                     let was_idle = w.pending is ui.engine.FrameKind.Idle
                     w.pending = w.pending.join(ui.engine.FrameKind.Paint)
@@ -1512,6 +1481,7 @@ fn run_effect<Msg>(mut w: ui.Scene<Msg>, move effect: ui.Effect<Msg>) {
             w.motion.animate(key, prop, from, to, w.now_ns, .Curve(token.enter))
             w.pending = w.pending.join(if prop is .Width | .Height { .Relayout } else { .Paint })
         }
+        ui.Effect.At { at, msg } => { w.wall.due.push(ui.engine.Due<Msg> { at, msg: move msg }) }
         ui.Effect.Quit => { w.quit = true }
         ui.Effect.Fullscreen => { w.fullscreen = !w.fullscreen }
         ui.Effect.Authority(change) => {
@@ -1535,6 +1505,7 @@ fn dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg> {
     let sink = move w.cmd_buf
     w.cmd_buf = ui.Cmds.new<Msg>()
     sink.serial = w.native_serial
+    sink.wall = w.wall.now
     sink
 }
 
@@ -1896,7 +1867,7 @@ priv fn clone_input(ev: ui.Input) -> ui.Input {
         ui.Input.Down { x, y } => ui.Input.Down { x, y }
         ui.Input.Up { x, y } => ui.Input.Up { x, y }
         ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise } => ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise }
-        ui.Input.Pan { x, y, dy } => ui.Input.Pan { x, y, dy }
+        ui.Input.Pan { x, y, dx, dy } => ui.Input.Pan { x, y, dx, dy }
         ui.Input.Key { key, mods } => ui.Input.Key { key, mods }
         ui.Input.Preedit { text, cursor_start, cursor_end } => ui.Input.Preedit { text: text.clone(), cursor_start, cursor_end }
         ui.Input.Commit { text, composed } => ui.Input.Commit { text: text.clone(), composed }
@@ -2228,6 +2199,9 @@ fn apply_input_plan<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, move plan: ui
                 ui.InputAction.Send { msg } => {
                     d.phase = .AfterDraw
                     .On { msg: move msg }
+                }
+                ui.InputAction.Leave { out, event } => {
+                    start_probe(mut d, mut w, out.bits, .NotifyOnly, make_focus_ev(move event, ui.Rect.zero(), ui.Mods {}, d.input_meta.time_ns))
                 }
                 ui.InputAction.UpSend { msg, released } => {
                     if released { d.flags = d.flags | DRV_RELEASED }
@@ -2715,10 +2689,10 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
             let p = apply_input_plan(mut d, mut w, move plan)
             return (move d, move p)
         }
-        ui.Input.Pan { x, y, dy } => {
+        ui.Input.Pan { x, y, dx, dy } => {
             if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
                 w.input_stashed = .Some(clone_input(ev))
-                let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx: 0.0, dy, precise: true }, x, y, rect, meta.mods, meta.time_ns))
+                let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise: true }, x, y, rect, meta.mods, meta.time_ns))
                 return (move d, move pr)
             }
             let plan = ui.input_begin(mut w, ev, serial)
@@ -3594,6 +3568,8 @@ enum InputAction<Msg> {
     Commit { pending: ui.engine.PendingField, had: bool }
     Drag { key: u64, event: ui.DragEvent, next: Option<ui.engine.DragGrip> = .None }
     Tick { now_ns: u64, rem: u64 }
+    /// The Dismiss button of the top layer was pressed: `View.present` hears it in a probe.
+    Leave { out: ui.Id, event: ui.InputKind }
 }
 
 @budget(max_heap_allocs: 0)
@@ -3695,36 +3671,6 @@ fn sat_add_u64(a: u64, b: u64) -> u64 {
     if b > std.u64.MAX - a { std.u64.MAX } else { a + b }
 }
 
-/// Anchors timers and active springs started while `w.now_ns == 0` onto the first monotonic host
-/// timestamp `now_ns` so they run their full duration instead of firing or snapping on tick 1.
-@budget(max_heap_allocs: 0)
-pub fn Scene.rebase_clock<Msg>(mut w: ui.Scene<Msg>, now_ns: u64) {
-    w.hover_only_paint = false
-    if w.now_ns != 0u64 || now_ns == 0u64 { return }
-    for item in mut w.later { item.due_ns = sat_add_u64(item.due_ns, now_ns) }
-    for it in mut w.motion.items {
-        if it.s.start_ns == 0u64 && it.s.end_ns > 0u64 && !it.pin.is_settled() {
-            it.s.start_ns = now_ns
-            it.s.end_ns = sat_add_u64(it.s.end_ns, now_ns)
-        }
-    }
-    w.slab.v.springs.rebase(now_ns)
-    w.draft.springs.rebase(now_ns)
-    for sc in mut w.eph.scroll {
-        if sc.y.start_ns == 0u64 && sc.y.end_ns > 0u64 {
-            sc.y.start_ns = now_ns
-            sc.y.end_ns = sat_add_u64(sc.y.end_ns, now_ns)
-        }
-    }
-    w.now_ns = now_ns
-    let was_paused = w.clock.is_paused()
-    w.clock.pause()
-    let _ = w.clock.advance(now_ns)
-    if !was_paused { w.clock.resume() }
-    if w.shown_ns == 0u64 { w.shown_ns = now_ns }
-    if w.staged && w.draft.now_ns == 0u64 { w.draft.now_ns = now_ns }
-}
-
 @budget(max_heap_allocs: 0)
 priv fn sync_hover_state(mut shown: ui.engine.Shown, mut out: ui.engine.Projected, paint: bool, hover: ui.Id) {
     let clear_hover: u8 = 255u8 ^ ui.engine.HOVER
@@ -3760,18 +3706,7 @@ fn on_wheel<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32, dx: f32) -> ui.engi
         }
         cursor = idx
     }
-    if moved { w.scroll_moved = true }
-    paint_if(moved)
-}
-
-@budget(max_heap_allocs: 0)
-fn on_pan<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32) -> ui.engine.FrameKind {
-    w.hover_only_paint = false
-    w.eph.pointer_x = x
-    w.eph.pointer_y = y
-    let .Some(s) = w.scroll_range(x, y) else { return .Idle }
-    let moved = w.eph.pan(ui.Id { bits: s.key }, s.along(0.0, dy), s.most, s.height, w.now_ns, w.motion.spring(.Scroll))
-    if moved { w.scroll_moved = true }
+    if moved { w.scroll_moved = true; w.eph.rolled = w.eph.pointer is .Hovers }
     paint_if(moved)
 }
 
@@ -3829,11 +3764,15 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
                 if take_pick_msg(mut w, up) is .Some(msg) {
                     return .Ready { need: .Idle, action: .UpSend { msg: move msg, released } }
                 }
+                let out = w.layer_way_out()
+                if !out.is_none() && up.target.owner.key == out.bits { return .Ready { need: paint_if(released), action: .Leave { out, event: .Up { button: .Left } } } }
             }
             let flushed = ui.engine.flush_deferred_selection(mut w)
             return .Ready { need: paint_if(released || flushed), action: .Done }
         }
-        ui.Input.Activate { id } => { w.a11y.acted = id
+        ui.Input.Activate { id } => {
+            if !id.is_none() && id == w.layer_way_out() { return .Ready { need: ui.engine.FrameKind.Idle, action: .Leave { out: id, event: .Activate } } }
+            w.a11y.acted = id
             let act: InputAction<Msg> = if w.control(id) is .Some(p) {
                 match take_pick_msg(mut w, p) {
                     .Some(msg) => .Send { msg: move msg }
@@ -3950,12 +3889,17 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             (need, .Done)
         }
         ui.Input.Wheel { x, y, dy, dx, .. } => (on_wheel(mut w, x, y, dy, dx), .Done)
-        ui.Input.Pan { x, y, dy } => (on_pan(mut w, x, y, dy), .Done)
+        ui.Input.Pan { x, y, dx, dy } => (on_pan(mut w, x, y, dx, dy), .Done)
         ui.Input.Key { key, mods } => {
             let reveal = w.eph.pointer_focus
             w.eph.pointer_focus = false
+            // Escape that nothing has bound, and Enter or Space on the Dismiss button, leave the top layer.
+            let out = w.layer_way_out()
+            let leaving = !out.is_none() && (key is ui.KeyIn.Escape || (w.eph.focus == out && (key is ui.KeyIn.Enter || key is ui.KeyIn.Space)))
             let (kn, act): (ui.engine.FrameKind, InputAction<Msg>) = if bound_key_slot(w, key, mods) is .Some((b, i)) {
                 (.Idle, .Send { msg: w.bindings[b].msgs[i.to_u64()].clone() })
+            } else if leaving {
+                (.Idle, .Leave { out, event: .Key { key, repeat: false } })
             } else {
                 own_key(mut w, key, mods)
             }
@@ -4004,6 +3948,9 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             } else { false }
             if any_due {
                 (ui.engine.FrameKind.Idle, .Tick { now_ns, rem: n })
+            } else if draw_due_ns(w) != 0 && draw_due_ns(w) <= now_ns {
+                // The time a draw asked to be made again: `View.draw_in`.
+                (ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Motion }, .Done)
             } else {
                 (input_tick_need(w), .Done)
             }

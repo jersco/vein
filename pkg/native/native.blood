@@ -170,6 +170,9 @@ pub fn flush<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|)
 @inline
 pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], heard: |mut A, mut Reply| -> Option<Msg>) {
     let r = Reply.read(id, bytes)
+    // The wake asked for with "@clock.wake". No module of an app can be named so. This event draws nothing, so a frame is asked for: it writes the words that
+    // are due, and asks for the next wake.
+    if r.module == "@clock" { w.woke(); w.repaint(); return }
     if r.module == "view" && r.event == "focus" { ui.drop_focus(mut w); return }
     if r.module == "view" { ui.native_said(mut w, mut app, id, copy(bytes, 0, bytes.len())); return }
     if heard(mut app, mut r) is .Some(msg) { ui.dispatch(mut w, mut app, msg) }
@@ -180,15 +183,23 @@ pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A,
 /// when there is any.
 @inline
 pub fn wake<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], heard: |mut A, mut Reply| -> Option<Msg>) -> bool {
-    let asked = false
     let r = Reply.read(id, bytes)
-    if heard(mut app, mut r) is .Some(msg) {
-        let c = ui.Cmds.new<Msg>()
-        c.serial = w.native_serial
-        ui.App.on(mut app, msg, mut c)
-        w.native_serial = c.serial
-        for x in c.calls { w.native.push(ui.NativeCall { id: x.id, name: x.name.clone(), args: x.args.clone() }); asked = true }
-    }
+    if r.module == "@clock" { return false }
+    if heard(mut app, mut r) is .Some(msg) { return native.asleep(mut w, mut app, msg) }
+    false
+}
+
+/// `update` for a message that came while nothing is drawn. True when it asked the phone for something.
+@inline
+pub fn asleep<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, msg: Msg) -> bool {
+    let c = ui.Cmds.new<Msg>()
+    c.serial = w.native_serial
+    c.wall = w.wall.now
+    ui.App.on(mut app, msg, mut c)
+    w.native_serial = c.serial
+    let asked = false
+    for x in c.calls { w.native.push(ui.NativeCall { id: x.id, name: x.name.clone(), args: x.args.clone() }); asked = true }
+    w.keep_moments(mut c)
     asked
 }
 

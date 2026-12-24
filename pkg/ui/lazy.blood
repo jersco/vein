@@ -265,7 +265,8 @@ namespace ui
 pub fn Scene.settle_lazy<Msg>(mut w: ui.Scene<Msg>) -> bool {
     let nudged = w.slab.v.lazies.nudges.len() > 0 && ui.engine.nudge(mut w)
     let revealed = w.slab.v.lazies.reveals.len() > 0 && ui.engine.reveal(mut w)
-    let looked = ui.engine.look(mut w) || nudged || revealed
+    let anchored = w.slab.v.springs.layers.entries.len() > 0 && ui.engine.look_anchors(mut w)
+    let looked = ui.engine.look(mut w) || nudged || revealed || anchored
     let rows = w.slab.v.lazies.items.len() > 0 && ui.engine.settle(mut w)
     let lists = w.slab.v.lazies.lists.len() > 0 && ui.engine.settle_lists(mut w)
     if !looked && !rows && !lists { return false }
@@ -291,6 +292,32 @@ pub fn View.anchored<Msg>(mut v: ui.View<Msg>, key: str, from: ui.Rect) -> ui.Re
     }
     v.lazies.anchors.push(ui.engine.Anchor { id, from, of: ui.Id.none(), now: from })
     from
+}
+
+/// Where the box `of` is in the window, or `guess` before it has been laid out: for what must stay inside the window.
+/// Ask in every draw while it matters, and call `unwhere` once it does not.
+pub fn View.where_is<Msg>(mut v: ui.View<Msg>, of: ui.Id, guess: ui.Rect) -> ui.Rect {
+    let id = of.child("ui.where")
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    for a in mut v.lazies.anchors { if a.id == id { return a.now } }
+    v.lazies.anchors.push(ui.engine.Anchor { id, from: guess, of, now: guess, sought: true })
+    guess
+}
+
+pub fn View.unwhere<Msg>(mut v: ui.View<Msg>, of: ui.Id) {
+    let id = of.child("ui.where")
+    v.lazies.anchors.retain { a => a.id != id }
+}
+
+/// How many boxes have been declared so far, for `has_since`.
+pub fn View.declared<Msg>(v: ui.View<Msg>) -> u64 { v.decl.len() }
+
+/// Whether `id` is one of the boxes declared since `mark`: whether what has the keyboard is in what was just drawn.
+pub fn View.has_since<Msg>(v: ui.View<Msg>, mark: u64, id: ui.Id) -> bool {
+    if id.is_none() { return false }
+    for i in mark..v.decl.len() { if v.decl.id[i] == id { return true } }
+    false
 }
 
 pub fn View.unanchor<Msg>(mut v: ui.View<Msg>, key: str) {
@@ -371,6 +398,7 @@ pub fn View.reveal<Msg>(mut v: ui.View<Msg>, turn: u64 = 0, align: ui.ScrollAlig
         if r.turn != turn { r.turn = turn; r.align = align; r.done = false }
         return
     }
+    v.springs.changed = true
     v.lazies.reveals.push(ui.engine.Reveal { id, align, turn })
 }
 

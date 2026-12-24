@@ -1,0 +1,72 @@
+/// `sui.row_button` and `sui.item_row`: what a finger and a screen reader can do with them.
+namespace testing.item_row_tests
+
+@derive(Eq, Show)
+pub enum Msg { Open(u64), Again(u64), Delete(u64), Trend, Info }
+
+pub struct App { system: sui.System, got: Vec<Msg> = [] }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.got.push(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "page", sui.Bar { title: "Rows" }, { _t => .Info }) { mut v =>
+        sui.section(mut v, e, "meals", "Meals", "") { mut v =>
+            sui.item_row(mut v, e, "meal", sui.Item {
+                lead: "12:30", title: "Porridge", picture: .Symbol("fork.knife")
+                detail: [.Mark("P", sui.same(0x3478f6u32), "14 g"), .Words("320 g")], value: "410", unit: "kcal"
+                button: .Some(sui.ItemButton { symbol: "plus", words: "Log again", msg: .Again(1) })
+                hint: "Opens the meal", tap: .Open(1)
+                actions: [sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(1) }]
+            })
+            let inside = e
+            sui.row_button(mut v, e, "trend", sui.RowButton {}, .Trend) { mut v =>
+                sui.span(mut v, inside, "name", "Weight", .Body, .Primary)
+                sui.spacer(mut v)
+                sui.span(mut v, inside, "value", "82 kg", .Body, .Secondary)
+                sui.icon_button(mut v, inside, "info", "About weight", "info.circle", .Info)
+            }
+        }
+    }
+}
+
+fn open(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    app
+}
+
+test "an item row shows its parts, and a tap on any of them opens it" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    // The row is one button that reads all its words, so a test finds it by a part of them.
+    assert p.sees(testing.button("12:30, Porridge, P 14 g, 320 g, 410 kcal"))
+    assert p.tap(mut app, testing.containing("Porridge"))
+    assert app.got.len() == 1 && app.got[0] == .Open(1)
+}
+
+test "its button and its swipe action send their own messages" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Log again")
+    assert app.got.len() == 1 && app.got[0] == .Again(1)
+    assert p.swipe_across(mut app, testing.containing("Porridge"), .Left)
+    assert app.got.len() == 2 && app.got[1] == .Delete(1)
+}
+
+test "a row button reads its own words, and a button in it stays one" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    let told = p.words()
+    assert told.contains("Weight, 82 kg")
+    assert told.contains("About weight")
+    assert told.contains("Delete")
+    assert p.tap(mut app, "About weight")
+    assert app.got.len() == 1 && app.got[0] == .Info
+    assert p.tap(mut app, "Weight, 82 kg")
+    assert app.got.len() == 2 && app.got[1] == .Trend
+}

@@ -8,8 +8,6 @@ pub struct Sample { pub t_ns: u64 = 0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
 /// The last places of one finger. 32 are 100 ms at 320 places a second.
 pub struct Trail { kept: [ui.touch.Sample; 32] = [ui.touch.Sample {}; 32], len: u64 = 0, next: u64 = 0 }
 
-/// The speed at release is read from this much of the way.
-priv const HORIZON: u64 = 100_000_000
 /// A finger that was still for this long has no speed any more.
 priv const RESTED: u64 = 40_000_000
 /// Places closer in time than this say too little about where it goes.
@@ -32,37 +30,33 @@ pub fn Trail.add(mut t: ui.touch.Trail, t_ns: u64, x: f32, y: f32) {
     if t.len < 32 { t.len += 1 }
 }
 
-priv fn rooted(work: f32) -> f32 {
-    let v = std.f32.sqrt(2.0 * std.f32.abs(work))
-    if work < 0.0 { 0.0 - v } else { v }
-}
-
-/// How fast the finger went when it came up at `at_ns`, in points a second: by the "impulse" method, which takes the
-/// finger to have pushed the page with each step it made. A finger that rested first gives 0.
+/// How fast the finger went when it came up at `at_ns`, in points a second, as `UIScrollView` reads it: mostly the
+/// step before the last two, then the one after it, and hardly the last, where a lifting finger slows or slips. A finger
+/// that rested first gives 0.
 pub fn Trail.speed(t: ui.touch.Trail, at_ns: u64) -> (f32, f32) {
-    if t.len < 2 || at_ns > t.back(0).t_ns + RESTED { return (0.0, 0.0) }
-    let newest = t.back(0).t_ns
-    // How far back the finger moved without resting.
-    let n: u64 = 1
-    while n < t.len {
-        let older = t.back(n)
-        if newest - older.t_ns > HORIZON || t.back(n - 1).t_ns - older.t_ns > RESTED { break }
-        n += 1
-    }
+    // Where it got to last: a system may go on saying the same place while the finger rests.
+    let last: u64 = 0
+    while last + 1 < t.len && t.back(last + 1).x == t.back(last).x && t.back(last + 1).y == t.back(last).y { last += 1 }
+    if t.len < last + 2 || at_ns > t.back(last).t_ns + RESTED { return (0.0, 0.0) }
     let across: f32 = 0.0
     let along: f32 = 0.0
-    let k = n - 1
-    while k > 0 {
-        let (a, b) = (t.back(k), t.back(k - 1))
+    let newer = last
+    let step: u64 = 0
+    for k in last + 1..t.len {
+        let (a, b) = (t.back(k), t.back(newer))
+        if t.back(k - 1).t_ns - a.t_ns > RESTED { break }
+        // Places closer in time than `CLOSE` count as one step: a system that says two almost at once, with all the way
+        // between them, would make a finger many times as fast as it was.
+        if b.t_ns - a.t_ns < CLOSE { continue }
+        let share: f32 = if step == 0 { 0.05 } else if step == 1 { 0.35 } else { 0.6 }
         let secs = (b.t_ns - a.t_ns).to_f32() / 1_000_000_000.0
-        let (vx, vy) = ((b.x - a.x) / secs, (b.y - a.y) / secs)
-        across += (vx - rooted(across)) * std.f32.abs(vx)
-        along += (vy - rooted(along)) * std.f32.abs(vy)
-        // The first step had no speed before it.
-        if k == n - 1 { across = across * 0.5; along = along * 0.5 }
-        k -= 1
+        across += share * (b.x - a.x) / secs
+        along += share * (b.y - a.y) / secs
+        newer = k
+        step += 1
+        if step == 3 { break }
     }
-    (rooted(across), rooted(along))
+    (across, along)
 }
 
 /// Where a dragged thing belongs in a frame shown at `shown_ns`: between the last places if the finger has said more

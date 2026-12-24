@@ -271,6 +271,7 @@ const Program &Renderer::use(const char *name) {
     glUseProgram(p.id);
     if (GLint u = p.of("view"); u >= 0) glUniform2f(u, width, height);
     if (GLint u = p.of("scale"); u >= 0) glUniform1f(u, scale);
+    if (GLint u = p.of("flip"); u >= 0) glUniform1f(u, flip);
     return p;
 }
 
@@ -314,11 +315,10 @@ void Renderer::take(uint32_t slot, GLuint external, const float matrix[16], int 
 
 void Renderer::present(const Frame &a) {
     if (!w || !h || programs.empty()) return;
-    if (scene.w != w || scene.h != h) {
+    if (scene.w && (scene.w != w || scene.h != h)) {
         for (Target *t : { &scene, &sharp, &soft0, &soft1, &light, &wide, &spare, &dotsTarget }) drop(*t);
         behind = false;
         if (answer) { glDeleteSync(answer); answer = nullptr; }
-        scene = target(w, h, GL_RGBA8);
     }
     const auto clipLimit = (uint32_t)a.clipCount;
     auto layered = [](uint32_t v) { return (v & 4 ? LAYER : 0) | (v >> 8 & 255); };
@@ -345,17 +345,18 @@ void Renderer::present(const Frame &a) {
     glyph.load(glyphData.data(), (uint32_t)glyphKeys.size(), [&](uint32_t i) { return glyphKeys[i]; });
     loadClips();
 
-    glBindFramebuffer(GL_FRAMEBUFFER, scene.frame);
+    // Only glass looks at what is drawn: without it a frame goes straight to the screen, with no texture and no copy.
+    findSpecial();
+    const bool direct = frosted.empty();
+    if (!direct && !scene.frame) scene = target(w, h, GL_RGBA8);
+    flip = direct ? (float)h : 0;
+    glBindFramebuffer(GL_FRAMEBUFFER, direct ? 0 : scene.frame);
     glViewport(0, 0, w, h);
     glDisable(GL_SCISSOR_TEST);
-    glClearColor(0, 0, 0, 0);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, clips);
+    glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, clips);
 
-    findSpecial();
     std::vector<uint32_t> bands;
     for (const Batch *b : { &quad, &triangle, &stroke, &image, &glyph }) for (auto &[k, r] : b->ranges) if (r.second) bands.push_back(k);
     std::sort(bands.begin(), bands.end());
@@ -369,18 +370,17 @@ void Renderer::present(const Frame &a) {
         if (under && hidesY <= 0) continue;
         if (auto g = frosted.find(k); g != frosted.end()) { auto fresh = looks.find(k); lay(g->second, fresh == looks.end() ? nullptr : &fresh->second); }
         // Glass looks 52 points around itself.
-        if (under) { glEnable(GL_SCISSOR_TEST); glScissor(0, 0, w, std::min((int)ceilf((hidesY + 60) * (float)h / height), h)); }
+        if (under) { const int rows = std::min((int)ceilf((hidesY + 60) * (float)h / height), h); glEnable(GL_SCISSOR_TEST); glScissor(0, direct ? h - rows : 0, w, rows); }
         band(k);
         if (under) glDisable(GL_SCISSOR_TEST);
     }
     glDisable(GL_BLEND);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, w, h);
-    use("show");
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, scene.texture);
-    glBindVertexArray(empty);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (!direct) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, w, h);
+        use("show");
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, scene.texture);
+        glBindVertexArray(empty); glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
     ask();
 }
 

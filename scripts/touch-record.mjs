@@ -56,10 +56,10 @@ const listen = () => {
         const inside = (r.instance ?? r).exports
         const exports = new Proxy({}, { get: (_, name) => name === 'blood_ios_event'
             ? (...a) => {
-                const reply = inside[name](...a) >>> 0
+                const answer = inside[name](...a), reply = Number(answer & 0xFFFFFFFFn)
                 window.reply = reply
                 if (window.recording) lines.push(`out ${a[1]} ${a[2] >>> 0} ${a[3]} ${a[4]} ${at(Number(a[5]) / 1e6)} ${reply}`)
-                return reply
+                return answer
             }
             : inside[name] })
         const instance = Object.create(r.instance ?? r, { exports: { value: exports } })

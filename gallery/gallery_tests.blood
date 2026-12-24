@@ -125,7 +125,7 @@ test "links push a screen, and Back pops it" {
 test "a disclosure group folds, and the date picker changes day and month" {
     let p = Phone.new()
     assert p.tap("Lists")
-    p.scroll(1074.0)
+    p.scroll(1126.0)
     assert p.sees("Diagnostics") && p.chosen("23") && p.tap("9") && p.app.date.day == 9 && p.chosen("9")
     assert p.tap("Next month") && p.sees("January 2027") && !p.chosen("9") && p.tap("Previous month") && p.chosen("9")
     assert p.tap("Advanced") && !p.sees("Diagnostics")
@@ -210,6 +210,14 @@ test "a finger sliding along the tab bar picks the tab under it" {
     let y = a.rect.y + 20.0
     p.touch(ui.engine.EV_DOWN, a.rect.x + 30.0, y)
     assert p.app.tab == 0 && !p.app.system.held.is_none()
+    // Along one tab there is nothing to tell, so `draw` does not run.
+    p.step_pan(ui.PAN_BEGIN, ((a.rect.x + 20.0).to_u32() << 14) | y.to_u32(), a.rect.x + 30.0, y)
+    p.step_pan(ui.PAN_MOVE, 0u32, a.rect.x + 31.0, y)
+    let before = p.w.work()
+    for i in 0..10 { p.step_pan(ui.PAN_MOVE, 0u32, a.rect.x + 30.0 + i.to_f32(), y) }
+    assert p.w.work().since(before).draws() == 0
+    p.step_pan(ui.PAN_CANCEL, 0u32, a.rect.x + 40.0, y)
+    p.touch(ui.engine.EV_DOWN, a.rect.x + 30.0, y)
     // The page changes when the finger lets go, not on the way.
     p.pan(a.rect.x + 30.0, y, b.rect.x - a.rect.x, 0.0, false, false)
     assert p.app.tab == 0 && p.app.system.held.is_none()
@@ -421,6 +429,10 @@ test "a finger slides over a menu, even the one that opened it by holding" {
     let .Some(d) = q.find("Delete") else { assert false; return }
     q.step_pan(ui.PAN_MOVE, 0u32, d.rect.x + 30.0, d.rect.y + 20.0)
     assert q.app.moves.mail.len() == 5
+    // Along one line there is nothing to tell, so `draw` does not run.
+    let before = q.w.work()
+    for i in 0..20 { q.step_pan(ui.PAN_MOVE, 0u32, d.rect.x + 30.0 + i.to_f32() * 3.0, d.rect.y + 20.0) }
+    assert q.w.work().since(before).draws() == 0
     q.step_pan(ui.PAN_END, 0u32, d.rect.x + 30.0, d.rect.y + 20.0)
     assert q.app.moves.mail.len() == 4 && q.app.moves.held is .None
 }
@@ -428,7 +440,7 @@ test "a finger slides over a menu, even the one that opened it by holding" {
 test "a swipe turns the month" {
     let p = Phone.new()
     assert p.tap("Lists")
-    p.scroll(1074.0)
+    p.scroll(1126.0)
     let .Some(s) = p.find("9") else { assert false; return }
     p.pan(300.0, s.rect.y + 20.0, -200.0, 0.0, false, true)
     assert p.sees("January 2027") && !p.sees("December 2026") && p.app.month == (sui.Month { year: 2027, month: 1u8 })
@@ -595,4 +607,18 @@ test "steps from Health are shown, today's and the week's" {
     p.says(mut app, health.Event.Today { kind: .Steps, value: 8000.0 })
     p.says(mut app, health.Event.Daily { kind: .Steps, days: [health.Value { at: 1797940000.0, value: 100.0 }, health.Value { at: 1798026400.0, value: 200.0 }, health.Value { at: 1798112800.0, value: 8000.0 }] })
     assert app.device.steps == "8000" && app.device.week.len() == 3u64 && app.device.week[2].value == 8000.0
+}
+
+test "the picture to look closer at, pinched" {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App {}
+    p.show(mut app)
+    assert p.tap(mut app, "Lists")
+    assert p.tap(mut app, "Pictures")
+    let before = p.rect("Hills to look into")
+    assert p.pinch(mut app, "Hills to look into", 2.0)
+    p.rest(mut app, 1.0)
+    // Its place keeps what is larger than it inside.
+    let after = p.rect("Hills to look into")
+    assert before.w > 300.0 && after.w == before.w
 }

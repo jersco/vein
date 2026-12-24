@@ -137,7 +137,7 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> wrapped;
     Atlas masks, colors; int most = 0; bool full = false;
     std::unordered_map<uint32_t, Target> pictures;
-    Target scene, sharp, soft0, soft1, light, wide, spare, dotsTarget; bool behind = false; int w = 0, h = 0;
+    Target scene, sharp, soft0, soft1, light, wide, spare, dotsTarget; bool behind = false; int w = 0, h = 0; float flip = 0;
     std::map<uint32_t, std::vector<Glass>> frosted; std::vector<uint32_t> holes;
     uint32_t hidesKey = 0; float hidesY = 0;
     struct Probe { uint32_t slot; float area; };

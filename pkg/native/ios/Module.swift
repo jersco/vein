@@ -173,12 +173,30 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
     /// What the app has not finished: what each one runs when it has.
     private var jobs: [Int: (Bool) -> Void] = [:]
     private var job = 0
+    /// The one wake the app asked for: a new one takes its place.
+    private var clock: DispatchWorkItem?
 
     private init() {
+        // A clock set by hand or a new time zone: what counts on screen is written again.
+        for name in [Notification.Name.NSSystemClockDidChange, UIApplication.significantTimeChangeNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in DispatchQueue.main.async { BloodNative.shared.woke() } }
+        }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             // After the view's own observer, which wakes it.
             DispatchQueue.main.async { BloodNative.shared.flush() }
         }
+    }
+
+    private func woke() {
+        if host != 0 { deliver(id: 0, module: "@clock", event: "woke") }
+    }
+
+    /// On the wall clock, which goes on while the phone sleeps.
+    private func remind(after seconds: Double) {
+        clock?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.woke() }
+        clock = item
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + seconds, execute: item)
     }
 
     func module(_ name: String) -> Module? {
@@ -244,6 +262,7 @@ private let coreModules: [String: Module.Type] = ["text": TextModule.self]
         guard host == self.host else { return }
         if name == "picture.load" { return Pictures.load(host: host, args: PacketReader(args)) }
         if name == "view.place" { return NativeViews.shared.place(PacketReader(args)) }
+        if name == "@clock.wake" { return remind(after: PacketReader(args).num()) }
         let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
         let call = Call(id: id, module: parts[0], args: args)
         if name == "native.done" { return finish(call.args.int(), call.args.flag()) }

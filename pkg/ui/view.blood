@@ -17,6 +17,8 @@ pub struct View<Msg> {
     priv simple_fields: ui.engine.SimpleFieldBook = ui.engine.SimpleFieldBook {}
     /// The numbers `View.spring` keeps moving. Only one of a scene's two views holds any.
     springs: ui.engine.SpringBook = ui.engine.SpringBook {}
+    /// What is being declared lies on a sheet, whose card floats this far above the screen's edge. Below 0, on none.
+    pub on_sheet: f32 = -1.0
     lazies: ui.engine.LazyBook = ui.engine.LazyBook {}
     /// The UIKit views this draw declared, and what one of them told the app.
     pub natives: Vec<ui.NativeAt> = []
@@ -103,10 +105,11 @@ priv fn require_lifo_end(got_group_node: u32, expected_innermost_node: u32) requ
 @budget(max_heap_allocs: 0)
 priv fn require_view_closed(unclosed_groups: u64, unclosed_memos: u64, unclosed_scopes: u64) requires unclosed_groups == 0 && unclosed_memos == 0 && unclosed_scopes == 0 { () }
 
-/// Checks that every opened `Group`, memo, and scope was closed before layout reads `v.decl`.
-@budget(max_heap_allocs: 0)
-pub fn View.finish_build<Msg>(v: ui.View<Msg>) {
+/// Checks that every opened `Group`, memo, and scope was closed before layout reads `v.decl`, and puts the layers
+/// (`View.present`) over what was declared. Without layers it allocates nothing.
+pub fn View.finish_build<Msg>(mut v: ui.View<Msg>) {
     require_view_closed(v.open.len(), v.memo.stack.len(), v.scopes.len())
+    ui.engine.compose_layers(mut v)
 }
 
 /// Opens a window of `vw` by `vh` with the default initial node capacity (64).
@@ -156,6 +159,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     }
     v.simple_fields.begin_frame()
     v.springs.begin()
+    v.on_sheet = -1.0
     v.natives.clear()
     v.native_request = .None
     v.pans.clear()
@@ -980,7 +984,7 @@ namespace ui.engine
 
 /// Zero-allocation placeholder `Decl` used while `View.scope` temporarily moves `v.decl` into
 /// a child writer; leaves `styles` and `palette.buckets` empty and must never be read.
-priv fn decl_empty() -> ui.engine.Decl {
+fn decl_empty() -> ui.engine.Decl {
     ui.engine.Decl {
         id: [], kind: [], w: [], h: [], gap: [], parent: [], end: [], style: []
         justify: [], min_w: [], max_w: [], min_h: [], max_h: [], snap: [], pad: []
@@ -1249,6 +1253,7 @@ pub fn View.scope<Msg, Child>(
     let saved_last_closed = v.last_closed
     let sf_snap = scope_sf_enter(mut v)
     let msg_base = v.msgs.len()
+    let layer_base = v.springs.layers.written.len()
     let child = scope_enter<Msg, Child>(mut v, key, start_open, had_reply)
     let restored = false
     let committed = false
@@ -1291,6 +1296,10 @@ pub fn View.scope<Msg, Child>(
             let base_u32 = msg_base.to_u32()
             if base_u32 != 0u32 {
                 shift_scope_msgs(mut v.decl, start_nodes, start_keys, base_u32)
+                for k in layer_base..v.springs.layers.written.len() {
+                    let at = v.springs.layers.written[k]
+                    shift_scope_msgs(mut v.springs.layers.entries[at].decl, 0u64, 0u64, base_u32)
+                }
             }
             v.msgs.reserve(msg_count)
         }
@@ -1558,6 +1567,8 @@ pub enum InputKind {
     Cancel
     /// Pointer left this node while not holding pointer capture, or after a captured release outside the node.
     Leave
+    /// A screen reader pressed this node: only `View.present` is sent it, for its Dismiss button.
+    Activate
     /// Wheel or trackpad scroll (`+dx` right, `+dy` down; `precise` is true for point-precise devices).
     Wheel { dx: f32, dy: f32, precise: bool }
     /// Key pressed while this node holds keyboard focus (`repeat` is true on OS auto-repeat).

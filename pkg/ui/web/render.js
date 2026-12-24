@@ -195,6 +195,7 @@ export class Renderer {
         gl.useProgram(p)
         if (at.view) gl.uniform2f(at.view, this.width, this.height)
         if (at.scale) gl.uniform1f(at.scale, this.scale)
+        if (at.flip) gl.uniform1f(at.flip, this.flip)
         return at
     }
 
@@ -203,11 +204,10 @@ export class Renderer {
         const gl = this.gl
         if (gl.isContextLost() || !this.width) return false
         const w = this.canvas.width, h = this.canvas.height
-        if (!this.targets || this.targets.scene.w !== w || this.targets.scene.h !== h) {
+        if (this.targets && (this.targets.scene.w !== w || this.targets.scene.h !== h)) {
             this.drop(this.targets)
             this.drop(this.behind)
-            this.behind = null
-            this.targets = { scene: this.target(w, h, 'scene') }
+            this.behind = this.targets = null
         }
         const bytes = new Uint8Array(memory), ints = new Uint32Array(memory), floats = new Float32Array(memory)
         Object.assign(this, { bytes, ints, floats })
@@ -239,7 +239,12 @@ export class Renderer {
         this.batches.glyph.load(new Uint8Array(this.glyphs.bytes), 0, this.glyphs.n, (i) => keys[i])
         this.loadClips()
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets.scene.frame)
+        // Only glass looks at what is drawn: without it a frame goes straight to the screen, with no texture and no copy.
+        this.findSpecial()
+        const direct = !this.frosted.size
+        if (!direct) this.targets ??= { scene: this.target(w, h, 'scene') }
+        this.flip = direct ? h : 0
+        gl.bindFramebuffer(gl.FRAMEBUFFER, direct ? null : this.targets.scene.frame)
         gl.viewport(0, 0, w, h)
         gl.disable(gl.SCISSOR_TEST)
         gl.clearColor(0, 0, 0, 0)
@@ -249,7 +254,6 @@ export class Renderer {
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.clips)
 
-        this.findSpecial()
         const bands = new Set()
         for (const b of Object.values(this.batches)) for (const k of b.ranges.keys()) bands.add(k)
         this.probes = []
@@ -262,18 +266,20 @@ export class Renderer {
             if (under && hides.y <= 0) continue
             const glass = this.frosted.get(k)
             if (glass?.length) this.lay(glass, looks.get(k))
-            if (under) { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, Math.min(Math.ceil((hides.y + 60) * h / this.height), h)) }
+            if (under) { const rows = Math.min(Math.ceil((hides.y + 60) * h / this.height), h); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, direct ? h - rows : 0, w, rows) }
             this.band(k)
             if (under) gl.disable(gl.SCISSOR_TEST)
         }
         gl.disable(gl.BLEND)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-        gl.viewport(0, 0, w, h)
-        this.use('show')
-        gl.activeTexture(gl.TEXTURE1)
-        gl.bindTexture(gl.TEXTURE_2D, this.targets.scene.texture)
-        gl.bindVertexArray(this.empty)
-        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        if (!direct) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+            gl.viewport(0, 0, w, h)
+            this.use('show')
+            gl.activeTexture(gl.TEXTURE1)
+            gl.bindTexture(gl.TEXTURE_2D, this.targets.scene.texture)
+            gl.bindVertexArray(this.empty)
+            gl.drawArrays(gl.TRIANGLES, 0, 3)
+        }
         this.ask()
         this.bytes = this.ints = this.floats = null
         return true

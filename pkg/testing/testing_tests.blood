@@ -2,7 +2,7 @@
 namespace testing.testing_tests
 
 pub enum Msg {
-    Tap, Twice, Delete(u64), Swiped(u64, sui.SwipeTap), Slide(f32), Load, Cancel, Heard(Reply), Later, Gone, Sheet, SheetTap(sui.SheetTap), Menu, Picked(Option<u64>), Notify, Locate, Escape, Open, Back, Text(str), None
+    Tap, Twice, Delete(u64), Swiped(u64), Slide(f32), Load, Cancel, Heard(Reply), Later, Gone, Sheet, SheetTap(sui.SheetTap), Menu, Picked(Option<u64>), Notify, Locate, Escape, Open, Back, Text(str), None
 }
 pub enum Reply { Body(i64, str), Failed(str), Allowed(bool), At(f64) }
 
@@ -47,7 +47,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tap => s.taps += 1
         .Twice => s.twice += 1
         .Delete(n) => s.items.retain { i => i != n }
-        .Swiped(n, _) => s.items.retain { i => i != n }
+        .Swiped(n) => s.items.retain { i => i != n }
         .Slide(x) => s.volume = x
         .Load => { s.loading = true; let _ = native.call(mut cmds, "http.send", native.Args.new().text("https://example.com/items")) }
         .Cancel => s.loading = false
@@ -99,7 +99,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
             }
             sui.section(mut v, e, "items", "Items", "") { mut v =>
                 for n in s.items {
-                    sui.swipe_row(mut v, e, "${n}", [], [sui.Swipe { words: "Delete", symbol: "trash", role: .Destructive }], { t => .Swiped(n, t) }) { mut v =>
+                    sui.swipe_row(mut v, e, "${n}", [sui.RowAction<Msg> { words: "Delete", symbol: "trash", role: .Destructive, msg: .Swiped(n) }]) { mut v =>
                         sui.labeled_content(mut v, e, "row", "Item ${n}", "")
                     }
                 }
@@ -110,7 +110,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
             }
             for i in 0..30u64 { sui.section(mut v, e, "more${i}", "", "") { mut v => sui.labeled_content(mut v, e, "row", "Line ${i}", "") } }
         }
-        sui.sheet(mut v, e, "sheet", s.sheet, sui.SheetBar { title: "New Task" }, { t => .SheetTap(t) }) { mut _v => () }
+        sui.sheet(mut v, e, "sheet", s.sheet, sui.SheetBar { title: "New Task", done: "Done" }, { t => .SheetTap(t) }) { mut _v => () }
         sui.menu(mut v, e, "menu", s.menu, [sui.Action { words: "Copy" }, sui.Action { words: "Share" }], .None, { i => .Picked(i) })
     }
 }
@@ -330,4 +330,18 @@ test "a walk finds the screens that taps lead to" {
     let w = testing.walk<App, Msg>("first", { system => App { system: system.clone() } }, 2)
     assert w.screens.len() >= 3 && w.screens[0] == ""
     assert w.screens.contains("Show sheet") && w.screens.contains("Open")
+}
+
+test "a timer far off asks the host for a wait and not for refreshes" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Toast") && p.settle(mut app) && app.toast
+    // What the host of a real phone is told: see `ui.ios.requests` and `ui.ios.wait_ms`.
+    assert (ui.ios.requests(p.w, p.kept.touch, false) & 1u32) == 0u32
+    let ms = ui.ios.wait_ms(p.w, p.w.now_ns)
+    assert ms > 1000u32 && ms < 3000u32
+    // Nearly due, the refreshes come back, so that it fires on time.
+    p.wait(mut app, ms.to_f32() / 1000.0)
+    assert app.toast && (ui.ios.requests(p.w, p.kept.touch, false) & 1u32) == 1u32
+    p.wait(mut app, 0.05)
+    assert !app.toast && ui.ios.wait_ms(p.w, p.w.now_ns) == 0u32
 }

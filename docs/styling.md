@@ -37,11 +37,15 @@ let theme = sui.Theme {}
 theme.colors.tint = sui.tone(0x0f766eu32, 0x5eead4u32)
 ```
 
-A `confirmation_dialog` adds a Cancel of its own when your answers have none. Give the word in your app's language
-(its first 32 bytes are kept):
+Components say a few words by themselves: the Cancel a `confirmation_dialog` adds when your answers have none, and
+what VoiceOver hears after a refresh or with a warning or error toast. Give them in your app's language (the first 32
+bytes of each are kept):
 
 ```blood
 theme.said.cancel = sui.word("Abbrechen")
+theme.said.refreshed = sui.word("Aktualisiert")
+theme.said.warning = sui.word("Warnung")
+theme.said.error = sui.word("Fehler")
 ```
 
 ### The font

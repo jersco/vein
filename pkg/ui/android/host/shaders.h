@@ -7,6 +7,7 @@ static const ShaderSource SHADERS[] = {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); })glsl",
@@ -14,6 +15,7 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 out vec4 ink; uniform sampler2D from; uniform vec2 size; uniform vec2 apart;
@@ -27,11 +29,12 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4(pt / max(view, vec2(1.0)) * 2.0 - 1.0, 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -49,11 +52,13 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 place() { return gl_FragCoord.xy / max(scale, 1e-4); }
+vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     if (c == vec4(0.0)) return 1.0;
@@ -70,7 +75,7 @@ float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     return sat(0.5 - d / (2.0 * aa));
 }
 
-float dither() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
 // Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
 
@@ -435,11 +440,12 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4(pt / max(view, vec2(1.0)) * 2.0 - 1.0, 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -470,11 +476,13 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 place() { return gl_FragCoord.xy / max(scale, 1e-4); }
+vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     if (c == vec4(0.0)) return 1.0;
@@ -491,7 +499,7 @@ float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     return sat(0.5 - d / (2.0 * aa));
 }
 
-float dither() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
 // Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
 
@@ -560,11 +568,12 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4(pt / max(view, vec2(1.0)) * 2.0 - 1.0, 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -602,11 +611,13 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 place() { return gl_FragCoord.xy / max(scale, 1e-4); }
+vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     if (c == vec4(0.0)) return 1.0;
@@ -623,7 +634,7 @@ float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     return sat(0.5 - d / (2.0 * aa));
 }
 
-float dither() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
 // Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
 
@@ -677,6 +688,7 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); })glsl",
@@ -684,6 +696,7 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 out vec4 ink; uniform sampler2D from; uniform vec4 area;
@@ -696,11 +709,12 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4(pt / max(view, vec2(1.0)) * 2.0 - 1.0, 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -728,11 +742,13 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 place() { return gl_FragCoord.xy / max(scale, 1e-4); }
+vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     if (c == vec4(0.0)) return 1.0;
@@ -749,7 +765,7 @@ float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     return sat(0.5 - d / (2.0 * aa));
 }
 
-float dither() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
 // Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
 
@@ -966,6 +982,7 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); })glsl",
@@ -973,6 +990,7 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 out vec4 ink; uniform sampler2D from;
@@ -983,6 +1001,7 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); })glsl",
@@ -990,6 +1009,7 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 out vec4 ink; uniform sampler2D from; uniform vec2 size; uniform vec2 apart;
@@ -1002,11 +1022,12 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4(pt / max(view, vec2(1.0)) * 2.0 - 1.0, 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -1051,11 +1072,13 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 place() { return gl_FragCoord.xy / max(scale, 1e-4); }
+vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     if (c == vec4(0.0)) return 1.0;
@@ -1072,7 +1095,7 @@ float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     return sat(0.5 - d / (2.0 * aa));
 }
 
-float dither() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
 // Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
 
@@ -1196,11 +1219,12 @@ void main() {
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
-void put(vec2 pt) { gl_Position = vec4(pt / max(view, vec2(1.0)) * 2.0 - 1.0, 0.0, 1.0); }
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, flip > 0.0 ? -1.0 : 1.0), 0.0, 1.0); }
 vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
@@ -1230,11 +1254,13 @@ R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels when drawing straight to it, 0 into a texture
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
-vec2 place() { return gl_FragCoord.xy / max(scale, 1e-4); }
+vec2 pixel() { return flip > 0.0 ? vec2(gl_FragCoord.x, flip - gl_FragCoord.y) : gl_FragCoord.xy; }
+vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     if (c == vec4(0.0)) return 1.0;
@@ -1251,7 +1277,7 @@ float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
     return sat(0.5 - d / (2.0 * aa));
 }
 
-float dither() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
 // Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
 

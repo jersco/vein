@@ -79,3 +79,31 @@ priv fn mark() -> u64 { 1 }           priv fn mark() -> u64 { 2 }
 ```
 
 Name private things for their file's subject: `toast_mark`, `row_mark`.
+
+## A copy of a generic message counts as borrowed
+
+A clone of a generic value read out of a slice or a struct, handed straight to the view, is still counted as borrowed
+from where it was read. A block called afterwards is then refused, with an error about something else.
+
+```blood
+priv fn first<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, msgs: [Msg]) { if msgs.len() > 0 { v.answer(msgs[0].clone()) } }
+
+@inline
+pub fn wrap<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let mine: Vec<Msg> = []
+    first(mut v, mine.view_of())
+    body(mut v)
+}
+```
+
+`[access] rejected cannot_mutate_immutable_borrow: cannot mutate read parameter v`, at `body(mut v)`, or
+`view_escapes: borrowed view`.
+
+Way round: take the copy out of a list of its own.
+
+```blood
+priv fn copied<Msg: std.Clone + std.Storable>(msg: Msg) -> Option<Msg> {
+    let one: Vec<Option<Msg>> = [.Some(msg.clone())]
+    std.mem.take(mut one[0])
+}
+```

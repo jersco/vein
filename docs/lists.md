@@ -37,7 +37,7 @@ The three closures:
 | `ListEvent` | When |
 |---|---|
 | `Delete { row, key }` | The delete button, or a long pull |
-| `Action { row, key, id }` | One of your buttons, by its `Swipe.id` |
+| `Action { row, key, id }` | One of your buttons, by the number in its `msg` |
 | `Move(m)` | A row was dropped somewhere else |
 | `Select { row, key }` | A tap in edit mode |
 | `Tap { row, key }` | A tap, with `tap: true` |
@@ -97,8 +97,8 @@ pub enum MailMsg { Mail(sui.ListEvent) }
 pub fn mail_list(mut v: ui.View<MailMsg>, e: sui.Env, subjects: [str]) {
     let spec = sui.ListSpec {
         count: subjects.len()
-        leading: [sui.Swipe { words: "Read", symbol: "envelope.open", color: .Some(e.theme.colors.tint), id: 1 }]
-        trailing: [sui.delete_action(), sui.Swipe { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)), id: 2, face: .Over, width: 80.0 }]
+        leading: [sui.RowAction { words: "Read", symbol: "envelope.open", color: .Some(e.theme.colors.tint), swipe: .Leading, msg: 1u64 }]
+        trailing: [sui.delete_action(), sui.RowAction { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)), face: .Over, width: 80.0, msg: 2u64 }]
         swipe: sui.SwipeSpec { give: 0.5, far: 0.6 }
     }
     sui.list(mut v, e, "mail", spec, { i => i }, { x => .Mail(x) }) { mut v, r =>
@@ -110,13 +110,82 @@ pub fn mail_list(mut v: ui.View<MailMsg>, e: sui.Env, subjects: [str]) {
 }
 ```
 
-The first button of a side is the one at the edge of the screen, and the one a long pull chooses. One row is open at a
+Each button is a `sui.RowAction`: its words, symbol, `role` and `color`, and `msg`, which in a list is the number
+reported as `.Action`. The first button of a side is the one at the edge of the screen, and the one a long pull chooses. One row is open at a
 time, and scrolling closes it. `face` is `.Icon`, `.Words`, `.Over` (icon above words), `.Beside`, or `.Own`: then the
 row closure draws the button, as part `.Action(side, place, shown)`, where `shown` goes from 0 to 1 as it comes out.
 
 `SwipeSpec` sets the width of a button (`slot`), whether a long pull chooses (`full`) and how far it has to go (`far`),
 how far a row has to be pulled to stay open (`open`), the resistance past the last button (`give`) and how much a flick
 counts (`fling`).
+
+## A row of its own
+
+`sui.swipe_row` gives the same buttons to any row, one in a `sui.section` for instance. There one list holds both sides,
+each action says which (`swipe: .Leading`, `.Trailing`, or `.Off` for one a screen reader has but no button shows), and
+`msg` is your own message.
+
+```blood
+pub enum NoteMsg { Pin(u64), Delete(u64) }
+
+pub fn note_row(mut v: ui.View<NoteMsg>, e: sui.Env, id: u64, words: str) {
+    let actions: Vec<sui.RowAction<NoteMsg>> = [
+        sui.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .Pin(id) }
+        sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }
+    ]
+    sui.swipe_row(mut v, e, "note.${id}", actions) { mut v =>
+        sui.row(mut v, e, "row") { mut v => sui.text(mut v, e, "words", words, .Body, .Primary) }
+    }
+}
+```
+
+## Rows that are one button
+
+`sui.item_row` is the row most lists are made of: a picture, a title with a line of detail under it, a value and a
+button, any of which can be left out. You give it what to show and the messages to send. `tap` is for the row, the
+button has its own `msg`, and `actions` are swiped to, or chosen with a screen reader, which hears the row as one
+button with those words. A test finds it by some of them: `testing.containing("Porridge")`.
+
+```blood
+pub enum Meal { Open(u64), Again(u64), Delete(u64), Undo, Kept }
+
+pub fn meal_row(mut v: ui.View<Meal>, e: sui.Env, id: u64, name: str, at: str) {
+    sui.item_row(mut v, e, "meal.${id}", sui.Item {
+        lead: at.clone(), title: name.clone(), picture: .Symbol("fork.knife")
+        detail: [.Mark("P", e.theme.colors.tint, "14 g"), .Words("320 g")], value: "410", unit: "kcal"
+        button: .Some(sui.ItemButton { symbol: "plus", words: "Log again", msg: .Again(id) })
+        hint: "Opens the meal", tap: .Open(id)
+        actions: [sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]
+    })
+}
+```
+
+`picture` is `.None`, `.Symbol(name)`, `.Image(source)`, `.Letters(words)`, or `.Own` with `sui.item_row_with`, whose
+block draws it. Give `said` when the row should be read in other words than the ones it shows.
+
+For content of your own, `sui.row_button` makes the whole row one button. It reads the words in it, unless you give it
+`said`, and a button inside it still works by itself.
+
+```blood
+pub fn weight_row(mut v: ui.View<Meal>, e: sui.Env, kilos: str) {
+    let inside = e
+    sui.row_button(mut v, e, "weight", sui.RowButton { hint: "Opens the trend" }, .Open(0)) { mut v =>
+        sui.span(mut v, inside, "name", "Weight", .Body, .Primary)
+        sui.spacer(mut v)
+        sui.span(mut v, inside, "value", kilos, .Body, .Secondary)
+    }
+}
+```
+
+A toast can undo what a row did. With an `action` it sends `closed` by itself after 8 seconds (`seconds` to choose),
+so there is nothing to time yourself. While a screen reader is on it stays, with a button that dismisses it, which only
+the screen reader reads.
+
+```blood
+pub fn meal_gone(mut v: ui.View<Meal>, e: sui.Env, gone: bool) {
+    sui.toast(mut v, e, "gone", gone, "Meal deleted", "trash", .Kept, .Some(sui.ToastSpec { action: .Some(sui.ToastAction { words: "Undo", msg: .Undo }) }))
+}
+```
 
 ## Reordering and edit mode
 
@@ -200,5 +269,4 @@ Rows offer their buttons as actions, and "Move up" and "Move down" when they can
 
 ## Other components
 
-`lazy_section` and `lazy_grid` are for long lists that are only looked at. `swipe_row` gives one row of a `section`
-swipe actions, and `reorder` lets a few rows change places.
+`lazy_section` and `lazy_grid` are for long lists that are only looked at. `reorder` lets a few rows change places.

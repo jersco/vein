@@ -376,6 +376,43 @@ VoiceOver and the arrow keys take up and down, as a slider's is.
 laid out once.
 `pkg/ui/gesture.blood` explains the rest, and `pkg/sui/swipe.blood` is built with it.
 
+Two fingers pinch and turn with `pan(.Pinch)`. `scale` is how many times as far apart they are as when it began, `turn`
+how many degrees clockwise they have turned, and `dx`, `dy` how far their middle went:
+
+```blood
+let size = v.slide("size", 1.0)
+let from = v.slide("from", 1.0)
+v.col("photo", ui.Box {}) { mut v =>
+    v.zoom(size.x)
+    if v.pan(.Pinch) is .Some(ev) {
+        let to = from.x * ev.scale
+        if ev.kind is .Start {
+            v.slide_set(from, size.x)
+        } else if ev.kind is .End | .Cancel {
+            v.slide_to(size, std.num.min<f32>(std.num.max<f32>(to, 1.0), 4.0), ui.motion.SETTLE)
+        } else {
+            v.slide_hold(size, to, 0.0)
+        }
+    }
+    body(mut v)
+}
+```
+
+It comes when a second finger does, unless the first already scrolls a list or drags a control. In a test,
+`p.pinch(mut app, "Photo", 2.0, 90.0)` does it, the last number being the degrees turned. On iPad, a Mac and the web,
+two fingers on a trackpad do it too, as does Ctrl and the wheel on the web. Where nothing can be pinched, the browser zooms its page as usual.
+
+A picture or anything else to look at closely needs none of that. `sui.zoomable` pinches about the fingers' middle,
+drags with a glide once it is zoomed in, zooms in and out again on a double tap, and springs back from too large or too
+small, without running `draw` while it moves. Not zoomed in, a finger on it scrolls the page. A control inside it is
+pressed by each tap of a double tap.
+
+```blood
+sui.zoomable(mut v, e, "plan", sui.Zoomable { h: 300.0, turns: true }) { mut v =>
+    sui.picture(mut v, e, "picture", "asset:plan.jpg", "The floor plan", v.width(), 300.0, sui.PictureSpec {})
+}
+```
+
 ### Without drawing the screen again
 
 `slide` and `spring` hand `draw` a number, so `draw` runs in every frame while it moves. To move, grow, fade or recolor
@@ -439,6 +476,39 @@ the clock: `v.since("wave")` is the seconds since a draw first asked for that na
 as long as you ask, so stop when it is over, and do not ask when `system.look.calm` says that someone wants less motion.
 Timers and the clock keep going when `vein dev` swaps your code in.
 
+## Clocks and time
+
+A countdown, a stopwatch and "3 min ago" are `sui.ticking`. The words change by themselves, without your app being
+asked to draw. They move only while they can be seen, and one timer serves every clock on the screen.
+
+```blood
+struct Rest { sent: f64, ends: f64, over: bool }
+enum Msg { Start, Over }
+
+fn draw(s: Rest, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.ticking(mut v, e, "left", .Down(s.ends), .LargeTitle, .Primary)    // 1:30, then 1:29, down to 0:00
+    sui.ticking(mut v, e, "sent", .Ago(s.sent), .Footnote, .Secondary)     // now, then 3 min ago
+    sui.button(mut v, e, "go", "Rest", sui.ButtonSpec {}, .Start)
+}
+
+fn on(mut s: Rest, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Start => { s.sent = cmds.now(); s.ends = cmds.now() + 90.0; s.over = false; cmds.at(s.ends, .Over) }
+        .Over => if cmds.now() >= s.ends { s.over = true }
+    }
+}
+```
+
+- A moment is a number of seconds since 1970. `cmds.now()` is the moment of the event you are handling.
+- Keep moments, not counts. A count that goes up each time a timer fires falls behind as soon as the app is in the
+  background; `cmds.now() - started` never does.
+- `cmds.at(moment, msg)` sends a message when the clock gets there, and at once on return if the app was away then.
+  `cmds.after(duration, msg)` is for short waits, such as holding back a search until the typing pauses.
+- The words keep room for the longest they are likely to be, so nothing beside them moves when 9:59 becomes 10:00.
+
+In a test the clock is the test phone's: `p.wait(mut app, 90.0)` is over at once, `p.away(mut app, 600.0)` is ten
+minutes in a pocket, and `p.set_time(mut app, t)` is the person changing the phone's time.
+
 ## Speed
 
 `vein measure gallery` lets a scripted finger use a Release build for about 50 seconds. On the iPhone 17 Pro **simulator**
@@ -470,5 +540,5 @@ counts missed refreshes. With `-BLOOD_TIMES 2` it names every frame over 4 ms.
 
 ## Not there yet
 
-- Pinch to zoom
+- Pinch by two fingers on a trackpad in an Android app, and turning with them on iPad or a Mac.
 - VoiceOver reaches swipe actions and moving rows in `list` and `swipe_row`, not in `reorder`.

@@ -15,7 +15,7 @@ enum { Mods = 14, KeyUp = 18 };
 enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, FeelsTick = 64, FeelsKnock = 128 };
 // An EV_PAN of Blood's gesture.blood, and its phases.
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
-enum { RawTouch = 264, Wheel = 265 };
+enum { Pinch = 263, RawTouch = 264, Wheel = 265, SecondFinger = 1 << 8 };
 enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8 };
 enum { Notched = 1, Phased = 2, Begins = 4, Ends = 8 };
 // `native.EV_WAKE`.
@@ -60,6 +60,7 @@ static const char *stopped(void) {
 // A press that waits until the touch turns out not to be a scroll.
 @property(nonatomic) BOOL held;
 @property(nonatomic, weak) UITouch *finger;
+@property(nonatomic, weak) UITouch *other; // a second one beside it
 @property(nonatomic) BOOL suspended, retry, inFlight;
 @property(nonatomic) CGSize size;
 // Its top is the keyboard's top. `covered` is how much of the bottom the keyboard hides in this frame, or 0 when that is
@@ -354,7 +355,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     uint64_t handle = s.handle ?: unseen;
     if (!handle || handle != host || s.inFlight || !NSThread.isMainThread) return 0;
     s.inFlight = YES;
-    uint32_t requests = code.event(handle, Woken, 0, (int32_t)id, (int32_t)(id >> 32), s ? [s seenAt] : (uint64_t)(CACurrentMediaTime() * 1e9), false, packet, size);
+    uint32_t requests = (uint32_t)code.event(handle, Woken, 0, (int32_t)id, (int32_t)(id >> 32), s ? [s seenAt] : (uint64_t)(CACurrentMediaTime() * 1e9), false, packet, size);
     s.inFlight = NO;
     if (requests & Snapshot) save(handle, s.snapshotURL ?: BloodStateURL());
     return requests & 1 ? 2 : 1;
@@ -367,12 +368,18 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 #include "BloodBench.inc"
 #endif
 
+#if TARGET_OS_MACCATALYST
+// The Mac says whether VoiceOver is on in AppKit's workspace, which a Catalyst app reaches by name.
+static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueForKey:@"sharedWorkspace"]; }
+#endif
+
 @implementation BloodSurface {
     uint8_t _told[GlassSlots]; // what Blood knows about the glass in each slot
     NSMutableDictionary<NSNumber *, NSNumber *> *_live; // the size of each moving picture, as Blood knows it
     NSMutableDictionary<NSNumber *, NSNumber *> *_grew; // and as it is now, where that differs
     uint32_t _fresh;           // a slot with a frame that is not on screen yet
     uint8_t _clock;            // whether the clock is on something light (1) or dark (2)
+    NSTimer *_due;             // wakes the screen's refreshes for the app's next timer
 }
 + (Class)layerClass { return CAMetalLayer.class; }
 - (BOOL)canBecomeFirstResponder { return YES; }
@@ -397,6 +404,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     if (!(self = [super initWithFrame:frame])) return nil;
     // While the phone turns the view changes size, and the last frame would be stretched to fit.
     self.contentMode = UIViewContentModeTopLeft;
+    self.multipleTouchEnabled = YES;
     // Only the system input session lives here. Blood paints the entire field.
     _input = [[UITextField alloc] initWithFrame:CGRectZero];
     _input.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -408,6 +416,8 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     [self registerForTraitChanges:@[UITraitUserInterfaceStyle.class, UITraitPreferredContentSizeCategory.class]
                        withAction:@selector(sendTraits)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sendTraits) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sendTraits) name:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sendTraits) name:UIAccessibilitySwitchControlStatusDidChangeNotification object:nil];
     [self addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
     // Trackpads scroll in small steps and mouse wheels in jumps. Neither is a touch.
     for (int wheel = 0; wheel < 2; wheel++) {
@@ -416,12 +426,16 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
         g.allowedTouchTypes = @[];
         [self addGestureRecognizer:g];
     }
+    UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadPinch:)];
+    pinch.allowedTouchTypes = @[];
+    [self addGestureRecognizer:pinch];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(edited:) name:UITextFieldTextDidChangeNotification object:_input];
     [nc addObserver:self selector:@selector(keyboardMoves:) name:UIKeyboardWillChangeFrameNotification object:nil];
     // Before `suspend:`, which stops events: keys that come up while another app is in front are never said.
     [nc addObserver:self selector:@selector(letKeysGo:) name:UIApplicationWillResignActiveNotification object:nil];
 #if TARGET_OS_MACCATALYST
+    [mac_workspace() addObserver:self forKeyPath:@"voiceOverEnabled" options:0 context:NULL];
     // A Mac window stays in view, and goes on moving, while another app is in front.
     [nc addObserver:self selector:@selector(suspend:) name:UISceneDidEnterBackgroundNotification object:nil];
     [nc addObserver:self selector:@selector(resume:) name:UISceneWillEnterForegroundNotification object:nil];
@@ -450,7 +464,17 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 // Keys come here while nothing else is typed in.
 - (void)listen { if (!_input.isFirstResponder) [self becomeFirstResponder]; }
 
+#if TARGET_OS_MACCATALYST
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self sendTraits]; });
+}
+#endif
+
 - (void)dealloc {
+#if TARGET_OS_MACCATALYST
+    [mac_workspace() removeObserver:self forKeyPath:@"voiceOverEnabled"];
+#endif
+    [_due invalidate];
     if (_handle) code.close(_handle);
     if (_renderer) ui_metal_destroy(_renderer);
 }
@@ -459,7 +483,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     (void)notification;
     // Takes the finger away and stops a page that is still gliding.
     [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
-    _finger = nil;
+    _finger = _other = nil;
     _suspended = YES;
     _link.paused = YES;
 }
@@ -502,7 +526,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     CGFloat scale = self.window.screen.scale;
     if (_suspended || !self.window || size.width < 1 || size.height < 1 || scale <= 0) return;
     if (_handle && _renderer && CGSizeEqualToSize(_size, size) && _scale == scale) return;
-    _finger = nil;
+    _finger = _other = nil;
     if (!_handle) {
         // Started in the background, the app is not drawn until someone looks at it.
         if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
@@ -597,7 +621,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     code = next;
     if (kept != 2) blood_native_start(_handle);
     [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
-    _finger = nil;
+    _finger = _other = nil;
     memset(_told, 0, sizeof _told);
     [self sendTraits];
     [self send:Resize mods:0 a:fixed(_size.width) b:fixed(_size.height) text:nil];
@@ -647,10 +671,13 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     [self tellFamilies];
 #if TARGET_OS_MACCATALYST
     uint32_t mouse = 16;
+    BOOL voiceOver = [[mac_workspace() valueForKey:@"voiceOverEnabled"] boolValue];
 #else
     uint32_t mouse = 0;
+    BOOL voiceOver = UIAccessibilityIsVoiceOverRunning();
 #endif
-    [self send:Traits mods:(uint32_t)dark | (uint32_t)keyboard << 1 | (uint32_t)UIAccessibilityIsReduceMotionEnabled() << 3 | mouse | more | left << 8 | right << 16
+    uint32_t reader = voiceOver || UIAccessibilityIsSwitchControlRunning() ? 32 : 0;
+    [self send:Traits mods:(uint32_t)dark | (uint32_t)keyboard << 1 | (uint32_t)UIAccessibilityIsReduceMotionEnabled() << 3 | mouse | reader | more | left << 8 | right << 16
              a:(int32_t)lrint(scale * 1000) b:(int32_t)(bottom << 16 | top) text:nil];
 }
 
@@ -668,6 +695,19 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     _stamp = MAX(_stamp, (uint64_t)(at * 1e9));
     return _stamp;
 }
+
+// While nothing moves, the app's next timer is waited for with a timer of our own, not with the screen's refreshes.
+// Suspended, it may pass: coming back draws, and what is due fires then.
+- (void)wakeAfter:(uint32_t)ms {
+    [_due invalidate];
+    _due = nil;
+    if (!ms || !_link.paused) return;
+    __weak BloodSurface *weak = self;
+    _due = [NSTimer timerWithTimeInterval:ms / 1000.0 repeats:NO block:^(NSTimer *timer) { [weak due]; }];
+    [NSRunLoop.mainRunLoop addTimer:_due forMode:NSRunLoopCommonModes];
+}
+
+- (void)due { if (!_suspended) _link.paused = NO; }
 
 - (void)tick:(CADisplayLink *)link {
     _shows = link.targetTimestamp;
@@ -730,8 +770,9 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     BENCH_BEGIN();
     _together = blood_native_shows();
     if (_together) [CATransaction begin];
-    uint32_t requests = code.event(handle, kind, mods, a, b, _own ?: [self seenAt],
-                                   UIAccessibilityIsReduceMotionEnabled(), text.bytes, text.length);
+    uint64_t answer = code.event(handle, kind, mods, a, b, _own ?: [self seenAt],
+                                 UIAccessibilityIsReduceMotionEnabled(), text.bytes, text.length);
+    uint32_t requests = (uint32_t)answer;
     if (_together) [CATransaction commit];
     waited = blood_waited_for_screen - waited;
     [self timed:CACurrentMediaTime() - began - waited waited:waited kind:kind];
@@ -746,6 +787,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     _asked = requests;
     _link.paused = !_retry && !(requests & WantsFrame) && !(_following > 0);
     if (_link.paused) _ticked = 0;
+    [self wakeAfter:(uint32_t)(answer >> 32)];
     if (requests & FeelsTick) {
         if (!_ticks) _ticks = [UISelectionFeedbackGenerator new];
         [_ticks selectionChanged];
@@ -847,71 +889,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     if (!NSEqualRanges(r, _fieldSelection)) [self send:Select mods:0 a:(int32_t)r.location b:(int32_t)NSMaxRange(r) text:nil];
 }
 
-// Where a finger or the pointer is and when, and no more: what that means is decided in Blood.
-- (void)touch:(uint32_t)phase at:(CGPoint)p time:(NSTimeInterval)time {
-    _own = (uint64_t)(time * 1e9);
-    [self send:RawTouch mods:phase | (_mouse ? MouseBit : 0) a:fixed(p.x) b:fixed(p.y) text:nil];
-    _own = 0;
-}
-- (void)scrolled:(uint32_t)flags at:(CGPoint)at by:(CGPoint)by {
-    uint32_t x = (uint32_t)MAX(0, MIN(at.x, 0x3FFF)), y = (uint32_t)MAX(0, MIN(at.y, 0x3FFF));
-    _own = (uint64_t)(CACurrentMediaTime() * 1e9);
-    [self send:Wheel mods:flags << 28 | x << 14 | y a:fixed(by.x) b:fixed(by.y) text:nil];
-    _own = 0;
-}
-- (void)hover:(UIHoverGestureRecognizer *)recognizer {
-    if (_finger) return;
-    _mouse = YES;
-    CGPoint p = [recognizer locationInView:self];
-    [self touch:HoverPhase at:recognizer.state == UIGestureRecognizerStateEnded ? CGPointMake(-1, -1) : p time:CACurrentMediaTime()];
-}
-// Two fingers on a trackpad, which say when they begin and end, and a mouse wheel, which steps.
-- (void)trackpad:(UIPanGestureRecognizer *)g {
-    if (_finger) return;
-    CGPoint by = [g translationInView:self];
-    [g setTranslation:CGPointZero inView:self];
-    uint32_t stage = g.state == UIGestureRecognizerStateBegan ? Begins : g.state == UIGestureRecognizerStateChanged ? 0 : Ends;
-    [self scrolled:Phased | stage at:[g locationInView:self] by:by];
-}
-- (void)wheel:(UIPanGestureRecognizer *)g {
-    if (_finger) return;
-    CGFloat by = [g translationInView:self].y;
-    [g setTranslation:CGPointZero inView:self];
-    if (by) [self scrolled:Notched at:[g locationInView:self] by:CGPointMake(0, by)];
-}
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    _finger = touches.anyObject;
-    _mouse = _finger.type == UITouchTypeIndirectPointer;
-#if TARGET_OS_MACCATALYST
-    _mouse = YES;
-#endif
-    [self touch:DownPhase at:[_finger locationInView:self] time:_finger.timestamp];
-}
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!_finger || ![touches containsObject:_finger]) return;
-    // Every place since the last one, each with its time. Nothing is drawn until the screen next refreshes: drawing
-    // here as well would use up the frames Metal has to give, and then wait for one.
-    for (UITouch *t in [event coalescedTouchesForTouch:_finger] ?: @[_finger])
-        [self touch:MovePhase at:[t locationInView:self] time:t.timestamp];
-    _touched = _finger.timestamp;
-}
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    if (!_finger || ![touches containsObject:_finger]) return;
-    CGPoint end = [_finger locationInView:self];
-    // A tap beside a native text view closes its keyboard, unless it is on something to press: a button keeps it.
-    BOOL beside = !_input.isFirstResponder && ![self pressableAt:end];
-    [self touch:UpPhase at:end time:_finger.timestamp];
-    _finger = nil;
-    if (beside && !(_asked & Moved)) [self.window endEditing:YES];
-}
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    if (!_finger || ![touches containsObject:_finger]) return;
-    [self touch:CancelPhase at:[_finger locationInView:self] time:_finger.timestamp];
-    _finger = nil;
-}
+#include "BloodFingers.inc"
 - (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {
     if (direction != UIAccessibilityScrollDirectionDown && direction != UIAccessibilityScrollDirectionUp) return NO;
     [self send:Move mods:0 a:fixed(_size.width / 2) b:fixed(_size.height / 2) text:nil];

@@ -2,6 +2,8 @@ package blood
 
 import android.app.Activity
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Handler
@@ -183,6 +185,13 @@ class Native internal constructor(internal val context: Context) {
     internal val pictures by lazy { Pictures(this) }
     internal var opened: String? = null
     private var closed = false
+    /** The one wake the app asked for: a new one takes its place. */
+    private val woke = Runnable { if (!closed) deliver(0, "@clock", "woke", null) {} }
+    /** A clock set by hand or a new time zone: what counts on screen is written again. */
+    private val clockSet = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { woke.run() } }
+    init {
+        context.applicationContext.registerReceiver(clockSet, IntentFilter(Intent.ACTION_TIME_CHANGED).apply { addAction(Intent.ACTION_TIMEZONE_CHANGED) })
+    }
 
     /** By name. `Made` is the list that `vein` writes of the app's plugins. */
     fun module(name: String): Module? {
@@ -215,6 +224,8 @@ class Native internal constructor(internal val context: Context) {
     }
     internal fun close() {
         closed = true
+        main.removeCallbacks(woke)
+        context.applicationContext.unregisterReceiver(clockSet)
         for (call in running.values.toList()) call.onStop?.invoke()
         running.clear()
         for (n in jobs.keys.toList()) finish(n, false)
@@ -222,7 +233,11 @@ class Native internal constructor(internal val context: Context) {
         workers.shutdown()
     }
     internal fun open(link: String) = deliver(0, "phone", "opened", null) { text(link) }
-    internal fun active(on: Boolean) { for (m in modules.values.toList()) m.active(on) }
+    internal fun active(on: Boolean) {
+        // The wake asked for counts only the time the phone was awake, so it is late by what it slept.
+        if (on) woke.run()
+        for (m in modules.values.toList()) m.active(on)
+    }
     internal fun intent(intent: Intent) { for (m in modules.values.toList()) m.intent(intent) }
 
     /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
@@ -230,6 +245,7 @@ class Native internal constructor(internal val context: Context) {
     private fun run(id: Long, name: String, args: ByteArray) {
         if (name == "picture.load") { if (screen != null) pictures.load(Reads(args)); return }
         if (name == "view.place") { if (screen != null) views.place(Reads(args)); return }
+        if (name == "@clock.wake") { main.removeCallbacks(woke); main.postDelayed(woke, (Reads(args).num() * 1000).toLong()); return }
         val call = Call(this, id, name.substringBefore('.'), name.substringAfter('.'), args)
         if (name == "native.stop") { running.remove(call.args.long())?.onStop?.invoke(); return }
         if (name == "native.done") { val job = call.args.int(); finish(job, call.args.flag()); return }

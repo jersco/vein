@@ -2,14 +2,22 @@
 /// of the finger themselves. Your app hears only what was decided.
 namespace sui
 
-/// One of the buttons behind a row. Without a `color` it is grey, or red when destructive.
-pub struct Swipe {
+/// Which side a swipe shows an action on. `.Off` is not behind the row at all: it is in the held menu and among a
+/// screen reader's actions.
+@derive(Copy, Eq)
+pub enum SwipeSide { Leading, Trailing, Off }
+
+/// One thing a row can do. The same list gives the buttons behind it and what a screen reader can do with it. Without a
+/// `color` its button is grey, or red when destructive.
+pub struct RowAction<Msg> {
     pub words: str
     pub symbol: str = ""
     pub role: Role = .Normal
     pub color: Option<Tone> = .None
-    /// What `sui.list` reports when it is chosen. `sui.DELETE` is reported as `.Delete`.
-    pub id: u64 = 0
+    pub swipe: SwipeSide = .Trailing
+    /// What choosing it sends. In a `sui.list`, whose actions are a `RowAction<u64>`, it is the number reported as
+    /// `.Action`; `sui.DELETE` is reported as `.Delete`.
+    pub msg: Msg
     pub face: Face = .Icon
     /// Points it takes, or 0 for the list's.
     pub width: f32 = 0.0
@@ -23,12 +31,12 @@ pub enum Face { Icon, Words, Over, Beside, Own }
 /// What `sui.delete_action` reports.
 pub const DELETE: u64 = 18446744073709551615u64
 
-/// The usual delete button.
-pub fn delete_action() -> Swipe { Swipe { words: "Delete", symbol: "trash", role: .Destructive, id: DELETE } }
+/// The usual delete button of a `sui.list`.
+pub fn delete_action() -> RowAction<u64> { RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: DELETE } }
 
-/// Which action was chosen, counted from the edge of the screen.
+/// Which button was chosen, counted from the edge of the screen.
 @derive(Copy, Eq)
-pub enum SwipeTap { Leading(u64), Trailing(u64) }
+priv enum SwipeTap { Leading(u64), Trailing(u64) }
 
 /// How a swipe feels.
 @derive(Copy)
@@ -61,63 +69,95 @@ priv struct Swiped {
 
 /// `swipeActions`: a row, drawn by `body`, with buttons behind it. Pull it aside to see them, or all the way to choose
 /// the outermost. Pulling another row or touching elsewhere closes it. `sui.list` has this and more for long lists.
+///
+/// ```blood
+/// sui.swipe_row(mut v, e, "note", [
+///     sui.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .Pin(id) },
+///     sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) },
+/// ]) { mut v => sui.row(mut v, e, "words") { mut v => sui.text(mut v, e, "w", "Milk", .Body, .Primary) } }
+/// ```
 @inline
-pub fn swipe_row<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, leading: [Swipe], trailing: [Swipe], send: |SwipeTap| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+pub fn swipe_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, actions: [RowAction<Msg>], body: |mut ui.View<Msg>| -> ()) {
+    let open = swipe_open(mut v, e, key, actions)
+    body(mut v)
+    swipe_close(mut v, move open)
+}
+
+/// The containers of a `swipe_row` that are still to be closed, and where the row is.
+priv struct SwipeOpen { outer: ui.Group, rows: ui.Group, room: ui.Size, x: f32 }
+
+/// Opens a `swipe_row` up to where the row's own content goes. It is opened and closed by hand, not with blocks, so
+/// that `row_button` can draw a row between the two: a block in a block in another part's block does not compile.
+priv fn swipe_open<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, actions: [RowAction<Msg>]) -> SwipeOpen {
     let (rows, lined) = row_place(v)
     let clip = v.style(ui.Style { clip_children: true, ..moving(rows) })
-    v.stack(key, ui.Box { style: clip }) { mut v =>
-        let room = v.room(ui.Size { w: v.width(), h: e.row_h() })
-        let spec = SwipeSpec {}
-        let s = swipe_pan(mut v, room.w, width_of(leading, spec), width_of(trailing, spec), spec, ui.motion.REFLOW)
-        let x = s.x
-        // What the app may hear: the button a long pull chose, the buttons in sight, or all of them for a screen reader.
-        let taps: Vec<SwipeTap> = []
-        if s.chosen is .Some(t) { taps.push(t) }
-        else if x > 0.0 { for i in 0..leading.len() { taps.push(.Leading(i)) } }
-        else if x < 0.0 { for i in 0..trailing.len() { taps.push(.Trailing(i)) } }
-        else {
-            for i in 0..leading.len() { taps.push(.Leading(i)) }
-            for i in 0..trailing.len() { taps.push(.Trailing(i)) }
-        }
-        let msgs: Vec<Option<Msg>> = [.Some(send(t)) for t in taps]
-        if s.chosen is .Some(_) { if pick(mut msgs, 0) is .Some(m) { v.answer(move m) } }
-        else if x != 0.0 {
-            let side: Vec<Swipe> = [copy_swipe(a) for a in if x > 0.0 { leading } else { trailing }]
-            for part in swipe_parts(mut v, side, x > 0.0, x, room.w, spec) {
-                if pick(mut msgs, part.i) is .Some(m) { swipe_button(mut v, e, side[part.i], part, x > 0.0, room, move m) }
-            }
-        } else {
-            for i in 0..leading.len() { if pick(mut msgs, i) is .Some(m) { spoken_action(mut v, i, leading[i].words, move m) } }
-            for i in 0..trailing.len() { if pick(mut msgs, leading.len() + i) is .Some(m) { spoken_action(mut v, 100 + i, trailing[i].words, move m) } }
-        }
-        let bg = v.style(ui.Style { bg: if x != 0.0 { .Some(e.of(e.theme.colors.card)) } else { .None }, pad: ui.Insets.zero() })
-        v.col(if lined { MORE } else { ROWS }, ui.Box { style: bg }) { mut v =>
-            v.shift(x, 0.0)
-            body(mut v)
-        }
-        if x != 0.0 {
-            // A tap on an open row only closes it.
-            let shut = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
-            v.col("shut", ui.Box { h: .Fixed(room.h), style: shut }) { mut v => v.shift(x, 0.0) }
-        }
+    let outer = v.open_stack(key, ui.Box { style: clip })
+    let room = v.room(ui.Size { w: v.width(), h: e.row_h() })
+    let x = swipe_behind(mut v, e, actions, room)
+    let bg = v.style(ui.Style { bg: if x != 0.0 { .Some(e.card(v)) } else { .None }, pad: ui.Insets.zero() })
+    let inner = v.open_col(if lined { MORE } else { ROWS }, ui.Box { style: bg })
+    v.shift(x, 0.0)
+    SwipeOpen { outer, rows: inner, room, x }
+}
+
+priv fn swipe_close<Msg>(mut v: ui.View<Msg>, move open: SwipeOpen) {
+    let SwipeOpen { outer, rows, room, x } = move open
+    v.end(move rows)
+    if x != 0.0 {
+        // A tap on an open row only closes it.
+        let shut = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.col("shut", ui.Box { h: .Fixed(room.h), style: shut }) { mut v => v.shift(x, 0.0) }
     }
+    v.end(move outer)
+}
+
+/// What is behind a `swipe_row`: follows the finger, draws the buttons in sight and says where the row is.
+priv fn swipe_behind<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [RowAction<Msg>], room: ui.Size) -> f32 {
+    let spec = SwipeSpec {}
+    let leading: Vec<RowAction<Msg>> = [copy_action(a) for a in actions if a.swipe == .Leading]
+    let trailing: Vec<RowAction<Msg>> = [copy_action(a) for a in actions if a.swipe == .Trailing]
+    // With no buttons the finger is left alone, for a pager or the way back.
+    let s = if leading.len() + trailing.len() == 0 { Swiped { x: 0.0, chosen: .None, stage: .None } }
+        else { swipe_pan(mut v, room.w, width_of(leading.view_of(), spec), width_of(trailing.view_of(), spec), spec, ui.motion.REFLOW) }
+    let x = s.x
+    if s.chosen is .Some(t) {
+        if copied(if t is .Leading(_) { leading[0].msg } else { trailing[0].msg }) is .Some(msg) { v.answer(move msg) }
+    } else if x != 0.0 {
+        let side: Vec<RowAction<Msg>> = [copy_action(a) for a in if x > 0.0 { leading.view_of() } else { trailing.view_of() }]
+        for part in swipe_parts(mut v, side.view_of(), x > 0.0, x, room.w, spec) {
+            if copied(side[part.i].msg) is .Some(msg) { swipe_button(mut v, e, side[part.i], part, x > 0.0, room, move msg) }
+        }
+    } else {
+        // All of them for a screen reader, while the row is shut.
+        for i in 0..actions.len() { if copied(actions[i].msg) is .Some(msg) { spoken_action(mut v, i, actions[i].words, 8.0, move msg) } }
+    }
+    x
 }
 
 /// Takes one of the messages made for a row. Each is made once and used once.
 priv fn pick<Msg: std.Storable>(mut msgs: Vec<Option<Msg>>, i: u64) -> Option<Msg> { std.mem.take(mut msgs[i]) }
 
-priv fn copy_swipe(s: Swipe) -> Swipe { Swipe { words: s.words.clone(), symbol: s.symbol.clone(), role: s.role, color: s.color, id: s.id, face: s.face, width: s.width } }
+/// A copy of `msg` to send. A clone of a generic message handed straight to the view counts as still borrowed from
+/// where it came from, which refuses whatever draws next. One taken out of a list does not.
+priv fn copied<Msg: std.Clone + std.Storable>(msg: Msg) -> Option<Msg> {
+    let one: Vec<Option<Msg>> = [.Some(msg.clone())]
+    std.mem.take(mut one[0])
+}
 
-/// A button for a screen reader, which activates it by name. It is one point of the row's corner, under its content:
-/// a box with no size at all would be left out of what the screen reader is told.
-priv fn spoken_action<Msg>(mut v: ui.View<Msg>, i: u64, words: str, move msg: Msg) {
+priv fn copy_action<Msg: std.Clone>(a: RowAction<Msg>) -> RowAction<Msg> { RowAction { words: a.words.clone(), symbol: a.symbol.clone(), role: a.role, color: a.color, swipe: a.swipe, msg: a.msg.clone(), face: a.face, width: a.width } }
+
+/// A button for a screen reader, which activates it by name. It is one point, `inset` in from the corner and under what
+/// is drawn after it. A row in a card gives some: on the card's border the card's clip would cut all of it away. A box
+/// with no size at all would be left out too.
+priv fn spoken_action<Msg>(mut v: ui.View<Msg>, i: u64, words: str, inset: f32, move msg: Msg) {
     v.col_ix(2000 + i, ui.Box { w: .Fixed(1.0), h: .Fixed(1.0) }) { mut v =>
+        v.shift(inset, inset)
         v.button_box("spoken", words, .Fixed(1.0), .Fixed(1.0), v.style(unseen()), move msg)
     }
 }
 
 /// How wide the buttons of one side are together.
-priv fn width_of(all: [Swipe], spec: SwipeSpec) -> f32 {
+priv fn width_of<A>(all: [RowAction<A>], spec: SwipeSpec) -> f32 {
     let w: f32 = 0.0
     for a in all { w += if a.width > 0.0 { a.width } else { spec.slot } }
     w
@@ -163,7 +203,7 @@ priv struct SwipePart { i: u64, left: f32, w: f32 }
 
 /// The buttons of one side in the room the row has left, `x` points from the left when `front` and from the right
 /// otherwise. The outermost comes last, and lies on top.
-priv fn swipe_parts<Msg>(mut v: ui.View<Msg>, all: [Swipe], front: bool, x: f32, wide: f32, spec: SwipeSpec) -> Vec<SwipePart> {
+priv fn swipe_parts<Msg, A>(mut v: ui.View<Msg>, all: [RowAction<A>], front: bool, x: f32, wide: f32, spec: SwipeSpec) -> Vec<SwipePart> {
     let seen = std.f32.abs(x)
     let want: Vec<f32> = [if a.width > 0.0 { a.width } else { spec.slot } for a in all]
     let total: f32 = 0.0
@@ -185,15 +225,15 @@ priv fn swipe_parts<Msg>(mut v: ui.View<Msg>, all: [Swipe], front: bool, x: f32,
     parts
 }
 
-priv fn swipe_tall(e: Env, s: Swipe, room: ui.Size) -> f32 { std.num.min<f32>(room.h - 10.0, e.pt(44.0 + (if s.face is .Over { 6.0 } else { 0.0 }))) }
+priv fn swipe_tall<A>(e: Env, s: RowAction<A>, room: ui.Size) -> f32 { std.num.min<f32>(room.h - 10.0, e.pt(44.0 + (if s.face is .Over { 6.0 } else { 0.0 }))) }
 
 priv fn swipe_box(part: SwipePart, room: ui.Size) -> ui.Box { ui.Box { h: .Fixed(room.h), justify: .Center, pad: ui.Insets { left: ui.nonneg_f32(part.left + 4.0), top: 0.0, right: 0.0, bottom: 0.0 } } }
 
 /// The button itself, filling the innermost open container.
-priv fn swipe_back<Msg>(mut v: ui.View<Msg>, e: Env, s: Swipe, part: SwipePart, room: ui.Size, move msg: Msg) {
+priv fn swipe_back<Msg, A>(mut v: ui.View<Msg>, e: Env, s: RowAction<A>, part: SwipePart, room: ui.Size, move msg: Msg) {
     let tall = swipe_tall(e, s, room)
     let own = s.face is .Own
-    let ink = if s.color is .Some(t) { e.of(t) } else if s.role is .Destructive { e.color(.Red) } else { e.color(.Tertiary) }
+    let ink = if s.color is .Some(t) { e.of(t) } else if s.role is .Destructive { e.fill_ink(.Red) } else { e.color(.Tertiary) }
     let back = if own { ui.Color.clear() } else { ink }
     let r = std.num.min<f32>(e.theme.shape.control, tall * 0.5)
     let st = v.style(ui.Style { font: silent(), bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(if own { back } else { ui.Color.over_srgb(ink, e.color(.Primary), 0.16) }), corners: e.corners(r), radius: r, opacity: swipe_shown(part), transition: .Snap, pad: ui.Insets.zero() })
@@ -208,7 +248,7 @@ priv fn swipe_face_box<Msg>(mut v: ui.View<Msg>, part: SwipePart, across: bool) 
 }
 
 /// The symbol and words on a button, as its face says.
-priv fn swipe_face<Msg>(mut v: ui.View<Msg>, e: Env, s: Swipe, part: SwipePart) {
+priv fn swipe_face<Msg, A>(mut v: ui.View<Msg>, e: Env, s: RowAction<A>, part: SwipePart) {
     if s.face is .Own { return }
     let across = s.face is .Beside
     let inside = swipe_face_box(mut v, part, across)
@@ -230,7 +270,7 @@ priv fn swipe_face<Msg>(mut v: ui.View<Msg>, e: Env, s: Swipe, part: SwipePart) 
     }
 }
 
-priv fn swipe_button<Msg>(mut v: ui.View<Msg>, e: Env, s: Swipe, part: SwipePart, front: bool, room: ui.Size, move msg: Msg) {
+priv fn swipe_button<Msg, A>(mut v: ui.View<Msg>, e: Env, s: RowAction<A>, part: SwipePart, front: bool, room: ui.Size, move msg: Msg) {
     v.col_ix(1000 + part.i + (if front { 100 } else { 0 }), swipe_box(part, room)) { mut v =>
         v.stack("slot", ui.Box { w: .Fixed(ui.nonneg_f32(part.w - 8.0)), h: .Fixed(swipe_tall(e, s, room)) }) { mut v =>
             swipe_back(mut v, e, s, part, room, move msg)
@@ -367,7 +407,7 @@ pub fn reorder<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, send: |u6
                 if moved is .Some(to) { if to != i { let msg = send(i, to); v.answer(move msg) } }
                 let up = from.x == i.to_f32()
                 let p = v.spring("lift", if up && hand.held { 1.0 } else { 0.0 }, e.theme.motion.slide)
-                let lifted = if up { v.style(ui.Style { overlay: true, bg: .Some(e.of(e.theme.colors.card)), corners: e.corners(12.0), radius: 12.0 * ui.clamp01(p), shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.11 * ui.clamp01(p), transition: .Snap, pad: ui.Insets.zero() }) } else { v.style(ui.Style { pad: ui.Insets.zero() }) }
+                let lifted = if up { v.style(ui.Style { overlay: true, bg: .Some(e.card(v)), corners: e.corners(12.0), radius: 12.0 * ui.clamp01(p), shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.11 * ui.clamp01(p), transition: .Snap, pad: ui.Insets.zero() }) } else { v.style(ui.Style { pad: ui.Insets.zero() }) }
                 v.col(if i == 0 { ROWS } else { MORE }, ui.Box { style: lifted }) { mut v =>
                     v.shift(0.0, x)
                     if up { v.zoom(1.0 + 0.035 * p) }
