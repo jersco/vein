@@ -34,6 +34,7 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
 - Draw sheets, alerts and menus last, in a full-screen `stack`. A menu opens over `s.system.pressed`,
   the control just tapped, so save that when you open it. `menu_beside` leaves the control in sight, for a `context_menu`.
+  `button_menu` grows from the button the way there is more room, as an iOS `Menu` does.
   `Action { divider: true, ... }` draws a line above a choice, and `header: "Exercises"` titles the part it starts.
 - A `SheetBar` can put a sheet aside with a symbol (`cancel_symbol: "chevron.down"`), and have a filled confirm
   (`prominent: true`) that is faint and dead until it can be used (`disabled: true`).
@@ -55,6 +56,11 @@ sui.headed_sheet(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", can
     { t => .Sheet(t) }, { mut v, move e, _k => sui.icon_button(mut v, e, "more", "More", "ellipsis", .More) },
     { mut v => sui.span(mut v, e, "clock", "12:04", .Title2, .Primary) }, { mut _v => () })
 ```
+- **Buttons of your own in a sheet's bar**: `sui.tooled_sheet` is a `headed_sheet` that also takes `tools`, drawn at
+  the far end before the confirm. `sui.bar_group(mut v, e, "tools", 2) { mut v, move e => ... }` gives two or more of
+  them one capsule of glass, each a `sui.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)`.
+- A field's `keyboard: .Decimal` (or `.Number`, `.Email`, `.Url`, `.Phone`) picks the keyboard on iPhone, Android
+  and in a phone's browser. It doesn't limit what can be typed: check the text yourself.
 - Your own function that takes a `body` closure needs `@inline` above it, or Blood will not compile the call.
 
 A closure that keeps what it is given says so: `sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(x) }`.
@@ -77,7 +83,7 @@ sui.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
 - **A bar of your own**: `sui.Bar { title: "Today", subtitle: "Friday" }`, and `sui.navigation_with` for views on the
   left and right.
 - **More from a control**: `sui.field` (a name apart from the hint, a keyboard, another height and size),
-  `sui.stepper_with` (steps of 5), `sui.sparkline_with` (curve, shade, fade, dot with a ring, a dashed goal line and its `goal_words`, a scale of your own), `sui.sparkline_at` (values placed by day) and `sui.series_chart`.
+  `sui.stepper_with` (steps of 5), `sui.sparkline_with` (curve, shade, fade, dot with a ring, a dashed goal line and its `goal_words`, `goal_clear` to put them where the line is not, a scale of your own), `sui.sparkline_at` (values placed by day), `sui.line_chart_at` (the same with a scale, dots and dates under it) and `sui.series_chart`.
 
 ## Themes
 
@@ -160,6 +166,7 @@ they cannot animate away.
 
 `sui.prompt` is an alert with a line to write in, such as a name for what is being kept:
 `sui.prompt(mut v, e, "name", s.naming, "Save as a meal", "", "Meal name", s.name, actions, { x => .Name(move x) }) { i => .Named(i) }`.
+`sui.prompt_field` takes `sui.FieldOptions` in place of the hint, for a line that asks for a number.
 
 A sheet with `kept: true` in its bar is left only by its buttons: a tap outside does nothing and a pull springs back, as
 with SwiftUI's `interactiveDismissDisabled`. For what would be lost, such as something not yet saved.

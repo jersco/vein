@@ -12,6 +12,8 @@ pub struct ChartSpec {
     pub loose: bool = false
     /// A dot on every value of a line.
     pub points: bool = false
+    /// The bottom and top of a line chart's scale, in place of the values' own.
+    pub range: Option<(f32, f32)> = .None
 }
 
 /// The lowest and highest line of a chart, on round numbers, and the step between lines.
@@ -62,12 +64,16 @@ priv fn eased<Msg>(mut v: ui.View<Msg>, e: Env, values: [f32], base: f32) -> Vec
 }
 
 /// The value under the finger, or `.None`.
-priv fn scrub<Msg>(mut v: ui.View<Msg>, count: u64, w: f32, bars: bool) -> Option<u64> {
+priv fn scrub<Msg>(mut v: ui.View<Msg>, count: u64, w: f32, bars: bool, places: [f32]) -> Option<u64> {
     let on = v.slide("on", -1.0)
     if v.pan(.Sideways) is .Some(ev) {
         if ev.kind is .End | .Cancel || count == 0 { v.slide_set(on, -1.0) } else {
             let part = ui.clamp01((ev.x - ev.rect.x) / std.num.max<f32>(w, 1.0))
-            let i = if bars { std.num.min<f32>(std.f32.floor(part * count.to_f32()), (count - 1).to_f32()) } else { std.f32.floor(part * (count - 1).to_f32() + 0.5) }
+            let i = if bars { std.num.min<f32>(std.f32.floor(part * count.to_f32()), (count - 1).to_f32()) } else if places.len() == 0 { std.f32.floor(part * (count - 1).to_f32() + 0.5) } else {
+                let near: u64 = 0
+                for k in 1..places.len() { if std.f32.abs(places[k] - part) < std.f32.abs(places[near] - part) { near = k } }
+                near.to_f32()
+            }
             if i != on.x { v.feel(.Tick) }
             v.slide_set(on, i)
         }
@@ -103,8 +109,8 @@ pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32]) -> Option<u64> {
 /// The frame of a chart: lines across with numbers on the right, `labels` spread below, and the value being read on top.
 /// `values` holds the lines one after the other, `count` values each, and `names` what they are called.
 @inline
-priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], names: [str], inks: [Ink], count: u64, labels: [str], spec: ChartSpec, bars: bool, body: |mut ui.canvas.Ctx, [f32], ui.Size, f32, f32, Option<f32>| -> ()) {
-    let (least, most, step) = scale_of(values, spec.loose && !bars)
+priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], names: [str], inks: [Ink], count: u64, labels: [str], spec: ChartSpec, bars: bool, places: [f32], below: [(f32, str)], body: |mut ui.canvas.Ctx, [f32], ui.Size, f32, f32, Option<f32>| -> ()) {
+    let (least, most, step) = if spec.range is .Some(r) && !bars { scale_of([r.0, r.1], true) } else { scale_of(values, spec.loose && !bars) }
     let (rows, _lined) = row_place(v)
     let side = if rows { e.theme.space.inset } else { 0.0 }
     let small = v.style(ui.Style { font: e.type_at(11.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Secondary)) })
@@ -117,9 +123,10 @@ priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f
         let read = v.slide("read", -1.0)
         let at: Option<u64> = if read.x >= 0.0 && read.x.to_u64() < count { .Some(read.x.to_u64()) } else { .None }
         let said = if at is .Some(i) { reading(values, names, count, labels, i) } else { words.clone() }
-        v.text_box("said", said, .Fill, .Fixed(16.0), head)
+        // With nothing to call it there is no line over it: one that came only under a finger would push the chart down.
+        if words != "" { v.text_box("said", said, .Fill, .Fixed(16.0), head) }
         v.stack("plot", ui.Box { h: .Fixed(spec.height) }) { mut v =>
-            let now = scrub(mut v, count, size.w, bars)
+            let now = scrub(mut v, count, size.w, bars, places)
             v.slide_set(read, if now is .Some(i) { i.to_f32() } else { -1.0 })
             let low = v.spring("low", least, e.theme.motion.reflow)
             let high = std.num.max<f32>(v.spring("high", most, e.theme.motion.reflow), low + (most - least) * 0.01)
@@ -145,7 +152,17 @@ priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f
                 k += 1
             }
         }
-        if labels.len() > 0 {
+        if below.len() > 0 {
+            let mid = v.style(ui.Style { font: e.type_at(11.0, ui.FACE_REGULAR, .Center), color: .Some(e.color(.Secondary)) })
+            v.stack("below", ui.Box { h: .Fixed(14.0) }) { mut v =>
+                for i in 0..below.len() {
+                    let x = below[i].0 * size.w
+                    // One near an edge is kept inside it.
+                    v.col_ix(i, ui.Box { w: .Fixed(60.0) }) { mut v => v.shift(std.num.min<f32>(std.num.max<f32>(x - 30.0, -12.0), size.w - 42.0), 0.0); v.text_box("t", below[i].1, .Fill, .Hug, mid) }
+                    v.decorative()
+                }
+            }
+        } else if labels.len() > 0 {
             // As many as fit, evenly.
             let every = std.num.max<u64>((labels.len().to_f32() * 38.0 / std.num.max<f32>(size.w, 1.0)).to_u64() + 1, 1)
             let slot = size.w / std.num.max<f32>(if bars { labels.len().to_f32() } else { (labels.len() - 1).to_f32() }, 1.0)
@@ -186,7 +203,20 @@ priv fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f
 /// A line through `values`, up to 250 of them. `labels` go below it, one for each value or none at all. `words` is
 /// the title, and is replaced by the value under a finger.
 pub fn line_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], labels: [str], spec: ChartSpec) {
-    lines(mut v, e, key, words, values, [""], [spec.ink], values.len(), labels, spec)
+    lines(mut v, e, key, words, values, [""], [spec.ink], values.len(), labels, [], [], spec)
+}
+
+/// `line_chart` where each value has its own place across the chart, such as the day it was measured: `at` rises from
+/// 0 to 1, one for each value. `labels` name the values for reading under a finger, and `below` is what is written
+/// under the chart, each at its place. With `words` empty there is no line over the chart, and no value is
+/// written under a finger.
+///
+/// ```blood
+/// sui.line_chart_at(mut v, e, "waist", "", [84.0, 83.2, 83.0], [0.0, 0.8, 1.0], ["Dec 1", "Dec 17", "Dec 21"],
+///     [(0.0, "Dec 1"), (0.5, "Dec 11")], sui.ChartSpec { points: true, range: .Some((80.0, 86.0)) })
+/// ```
+pub fn line_chart_at<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], at: [f32], labels: [str], below: [(f32, str)], spec: ChartSpec) {
+    lines(mut v, e, key, words, values, [""], [spec.ink], values.len(), labels, at, below, spec)
 }
 
 /// One line of a `series_chart`.
@@ -209,26 +239,26 @@ pub fn series_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, seri
         inks.push(series[k].ink)
         for i in 0..count { values.push(if i < series[k].values.len() { series[k].values[i] } else { 0.0 }) }
     }
-    lines(mut v, e, key, words, values, names, inks, count, labels, ChartSpec { area: spec.area && series.len() == 1, ..spec })
+    lines(mut v, e, key, words, values, names, inks, count, labels, [], [], ChartSpec { area: spec.area && series.len() == 1, ..spec })
 }
 
-priv fn lines<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], names: [str], inks: [Ink], count: u64, labels: [str], spec: ChartSpec) {
+priv fn lines<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], names: [str], inks: [Ink], count: u64, labels: [str], places: [f32], below: [(f32, str)], spec: ChartSpec) {
     let colors = [e.color(ink) for ink in inks]
     let back = e.of(e.theme.colors.card)
-    chart(mut v, e, key, words, values, names, inks, count, labels, spec, false) { mut g, shown, size, low, high, mark =>
+    chart(mut v, e, key, words, values, names, inks, count, labels, spec, false, places, below) { mut g, shown, size, low, high, mark =>
         let cross: Option<f32> = if mark is .Some(x) { .Some(x) } else { .None }
         for k in 0..colors.len() {
             let ink = colors[k]
             let part: Vec<f32> = [shown[k * count + i] for i in 0..count]
-            draw_line(mut g, part, size, low, high, ink, 2.5, spec.area)
+            draw_line(mut g, part, places, size, low, high, ink, 2.5, spec.area)
             // No more dots than a canvas has room for.
             if spec.points && count <= 60 {
-                for i in 0..count { g.circle(point_of(part, i, size, low, high), 3.5, ink) }
+                for i in 0..count { g.circle(point_of(part, places, i, size, low, high), 3.5, ink) }
             }
             if cross is .Some(x) && count > 0 {
                 // Between two values it runs along the line.
                 let i = std.num.min<u64>(ui.nonneg_f32(x).to_u64(), count - 1)
-                let (a, b) = (point_of(part, i, size, low, high), point_of(part, std.num.min<u64>(i + 1, count - 1), size, low, high))
+                let (a, b) = (point_of(part, places, i, size, low, high), point_of(part, places, std.num.min<u64>(i + 1, count - 1), size, low, high))
                 let t = ui.clamp01(x - i.to_f32())
                 let p = ui.canvas.Pt.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
                 if k == 0 { g.line(ui.canvas.Pt.new(p.x, 0.0), ui.canvas.Pt.new(p.x, size.h), ui.canvas.StrokeStyle { width: 1.0, ink: e.color(.Tertiary) }) }
@@ -250,23 +280,25 @@ priv fn reading(values: [f32], names: [str], count: u64, labels: [str], i: u64) 
     out
 }
 
-priv fn point_of(values: [f32], i: u64, size: ui.Size, low: f32, high: f32) -> ui.canvas.Pt {
+/// Evenly across, or at the value's own place where `places` has one.
+priv fn point_of(values: [f32], places: [f32], i: u64, size: ui.Size, low: f32, high: f32) -> ui.canvas.Pt {
     let n = std.num.max<u64>(values.len(), 2) - 1
-    ui.canvas.Pt.new(i.to_f32() / n.to_f32() * size.w, size.h - (values[i] - low) / (high - low) * size.h)
+    let across = if i < places.len() { places[i] } else { i.to_f32() / n.to_f32() }
+    ui.canvas.Pt.new(across * size.w, size.h - (values[i] - low) / (high - low) * size.h)
 }
 
-priv fn draw_line(mut g: ui.canvas.Ctx, values: [f32], size: ui.Size, low: f32, high: f32, ink: ui.Color, width: f32, area: bool) {
-    draw_line_at(mut g, ui.canvas.Pt.new(0.0, 0.0), values, size, low, high, ink, width, area)
+priv fn draw_line(mut g: ui.canvas.Ctx, values: [f32], places: [f32], size: ui.Size, low: f32, high: f32, ink: ui.Color, width: f32, area: bool) {
+    draw_line_at(mut g, ui.canvas.Pt.new(0.0, 0.0), values, places, size, low, high, ink, width, area)
 }
 
-priv fn draw_line_at(mut g: ui.canvas.Ctx, at: ui.canvas.Pt, values: [f32], size: ui.Size, low: f32, high: f32, ink: ui.Color, width: f32, area: bool) {
+priv fn draw_line_at(mut g: ui.canvas.Ctx, at: ui.canvas.Pt, values: [f32], places: [f32], size: ui.Size, low: f32, high: f32, ink: ui.Color, width: f32, area: bool) {
     let n = std.num.min<u64>(values.len(), 250)
     // Two triangles a piece, and no more than 128: a long line is shaded in fewer, wider pieces.
     let skip = n / 60 + 1
     let i: u64 = 0
     while area && i + 1 < n {
         let j = std.num.min<u64>(i + skip, n - 1)
-        let (a, b) = (moved(point_of(values, i, size, low, high), at), moved(point_of(values, j, size, low, high), at))
+        let (a, b) = (moved(point_of(values, places, i, size, low, high), at), moved(point_of(values, places, j, size, low, high), at))
         let (c, d) = (ui.canvas.Pt.new(a.x, at.y + size.h), ui.canvas.Pt.new(b.x, at.y + size.h))
         let ia = ink.with_alpha(0.28 * (1.0 - (a.y - at.y) / size.h) + 0.02)
         let ib = ink.with_alpha(0.28 * (1.0 - (b.y - at.y) / size.h) + 0.02)
@@ -275,7 +307,7 @@ priv fn draw_line_at(mut g: ui.canvas.Ctx, at: ui.canvas.Pt, values: [f32], size
         g.tri(b, d, c, ib, none, none, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
         i = j
     }
-    for k in 1..n { g.line(moved(point_of(values, k - 1, size, low, high), at), moved(point_of(values, k, size, low, high), at), ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }) }
+    for k in 1..n { g.line(moved(point_of(values, places, k - 1, size, low, high), at), moved(point_of(values, places, k, size, low, high), at), ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }) }
 }
 priv fn moved(p: ui.canvas.Pt, by: ui.canvas.Pt) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x + by.x, p.y + by.y) }
 
@@ -402,7 +434,7 @@ priv fn hermite(a: f32, b: f32, sa: f32, sb: f32, t: f32) -> f32 {
 /// A bar for each of `values`, up to 120.
 pub fn bar_chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, values: [f32], labels: [str], spec: ChartSpec) {
     let ink = e.color(spec.ink)
-    chart(mut v, e, key, words, values, [""], [spec.ink], values.len(), labels, spec, true) { mut g, shown, size, low, high, mark =>
+    chart(mut v, e, key, words, values, [""], [spec.ink], values.len(), labels, spec, true, [], []) { mut g, shown, size, low, high, mark =>
         let slot = size.w / std.num.max<f32>(values.len().to_f32(), 1.0)
         let zero = size.h + low / (high - low) * size.h
         for i in 0..std.num.min<u64>(values.len(), 120) {
@@ -433,6 +465,9 @@ pub struct Spark {
     pub goal: Option<f32> = .None
     /// Said over the dashed line's far end, such as "Goal".
     pub goal_words: str = ""
+    /// The words go where the line is farthest from the dashed one, at the start, middle or end: above it where
+    /// the line is under it there, below it where the line is over.
+    pub goal_clear: bool = false
     pub width: f32 = 1.5
     /// The bottom and top of the scale, in place of the values' own: for room about the line, or so that a few
     /// small steps don't read as cliffs.
@@ -450,6 +485,17 @@ pub struct Spark {
 pub fn sparkline_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], w: f32, h: f32, spec: Spark) {
     let none: Vec<f32> = []
     sparkline_at(mut v, e, key, values, none, w, h, spec)
+}
+
+/// Where the words of a goal line stand with `goal_clear`: at whichever of the end, the start and the middle the
+/// values are farthest from it, and whether that is under the line, as it is where they are over it.
+pub fn goal_place(values: [f32], goal: f32) -> (ui.TextAlign, bool) {
+    if values.len() == 0 { return (.Right, false) }
+    let side: ui.TextAlign = .Right
+    let there = values[values.len() - 1]
+    if std.f32.abs(values[0] - goal) > std.f32.abs(there - goal) { side = .Left; there = values[0] }
+    if std.f32.abs(values[values.len() / 2] - goal) > std.f32.abs(there - goal) { side = .Center; there = values[values.len() / 2] }
+    (side, there > goal)
 }
 
 /// `sparkline_with` where each value has its own place along the line, such as the day it was measured: `at` rises,
@@ -484,6 +530,7 @@ pub fn sparkline_at<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], a
     }
     let words = if spec.goal is .Some(_) { spec.goal_words.clone() } else { "" }
     let over = if spec.goal is .Some(goal) { edge + ui.nonneg_f32(h - edge * 2.0) * (1.0 - (goal - low) / (high - low)) } else { 0.0 }
+    let (side, under) = if spec.goal is .Some(goal) && spec.goal_clear { goal_place(values, goal) } else { (ui.TextAlign.Right, false) }
     v.stack(key, ui.Box.fixed(w, h)) { mut v =>
         v.canvas_static("line", ui.Size { w, h }) { mut g =>
             let size = ui.Size { w: ui.nonneg_f32(w - edge * 2.0), h: ui.nonneg_f32(h - edge * 2.0) }
@@ -532,8 +579,9 @@ pub fn sparkline_at<Msg>(mut v: ui.View<Msg>, e: Env, key: str, values: [f32], a
         }
         v.decorative()
         if words != "" {
-            let st = v.style(ui.Style { font: e.type_at(e.pt(11.0), ui.FACE_REGULAR, .Right), color: .Some(faint), pad: ui.Insets.zero() })
-            v.col("over", ui.Box { pad: ui.Insets { left: 0.0, top: std.num.max<f32>(over - e.pt(11.0) * 1.3 - 2.0, 0.0), right: edge, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { font: e.type_at(e.pt(11.0), ui.FACE_REGULAR, side), color: .Some(faint), pad: ui.Insets.zero() })
+            let top = if under { over + 3.0 } else { over - e.pt(11.0) * 1.3 - 2.0 }
+            v.col("over", ui.Box { pad: ui.Insets { left: edge, top: std.num.max<f32>(top, 0.0), right: edge, bottom: 0.0 } }) { mut v =>
                 v.text_box("words", words, .Fill, .Hug, st)
                 v.decorative()
             }

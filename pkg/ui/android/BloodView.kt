@@ -76,6 +76,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     /** The text field being typed in, and its text. 0 for none. */
     private var field = 0L
     private var fieldText: String? = null
+    /** Which keyboard it asks for, in the order of `ui.Keyboard`. */
+    private var fieldKeyboard = 0
     var selection: Pair<Int, Int>? = null
 
     private var handle = 0L
@@ -645,13 +647,22 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private var mirroring = false
     private val keyboard = activity.getSystemService(InputMethodManager::class.java)
 
+    private fun keys(kind: Int) = when (kind) {
+        1 -> InputType.TYPE_CLASS_NUMBER
+        2 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        3 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        4 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        5 -> InputType.TYPE_CLASS_PHONE
+        else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+    }
+
     /** Android's input session. Blood paints the entire field, this one is never seen. */
     private inner class Input : EditText(activity), TextWatcher {
         init {
             alpha = 0f
             background = null
             setPadding(0, 0, 0, 0)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+            inputType = keys(0)
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             isFocusable = false
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -679,6 +690,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             if (now == text) { start = input.selectionStart; end = input.selectionEnd } else { start = max(0, text.length - tail); end = start }
         }
         if (switched || now != text) { input.setText(text); if (!switched) keyboard.restartInput(input) }
+        // Raw: the ordinary way would also drop what doesn't fit the keyboard from Blood's text.
+        if (input.inputType != keys(fieldKeyboard)) { input.setRawInputType(keys(fieldKeyboard)); if (input.isFocused) keyboard.restartInput(input) }
         mirrored = field
         nodes.find { it.id == field }?.let { n -> input.x = n.x * scale; input.y = min(n.y, down - 24) * scale; input.hint = n.label }
         if (!input.isFocused) { input.isFocusable = true; input.isFocusableInTouchMode = true; input.requestFocus(); keyboard.restartInput(input) }
@@ -720,7 +733,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         }
         val count = nodes.capacity() / 64
         // The focused field comes last and alone, without a size.
-        if (count == 1) { val n = read(0); if (n.role == 8 && n.w == 0f && n.h == 0f) { field = n.id; fieldText = n.value; return } }
+        if (count == 1) { val n = read(0); if (n.role == 8 && n.w == 0f && n.h == 0f) { field = n.id; fieldText = n.value; fieldKeyboard = nodes.getShort(58).toInt(); return } }
         // Something that keeps moving, such as a spinner, sends the same list with every frame.
         nodes.rewind(); text.rewind()
         if (nodes == lastNodes && text == lastText) return

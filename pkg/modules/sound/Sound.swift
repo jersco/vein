@@ -36,11 +36,32 @@ final class SoundModule: Module, AVSpeechSynthesizerDelegate {
         on("say") { [unowned self] call in
             let speech = AVSpeechUtterance(string: call.args.text()), language = call.args.text()
             if !language.isEmpty { speech.voice = AVSpeechSynthesisVoice(language: language) }
-            try AVAudioSession.sharedInstance().setCategory(.playback, options: .duckOthers)
-            speaking[ObjectIdentifier(speech)] = call
-            call.onStop = { [unowned self] in voice.stopSpeaking(at: .immediate) }
-            voice.speak(speech)
+            try read(speech, call)
         }
+        on("speak") { [unowned self] call in
+            let speech = AVSpeechUtterance(string: call.args.text()), id = call.args.text(), language = call.args.text()
+            if !id.isEmpty {
+                guard let chosen = AVSpeechSynthesisVoice(identifier: id) else { throw Failure(.missing, "This phone has no such voice.") }
+                speech.voice = chosen
+            } else if !language.isEmpty { speech.voice = AVSpeechSynthesisVoice(language: language) }
+            // Apple's scale is not a multiple of the usual speed: above it a little goes a long way.
+            let pace = Float(call.args.num()), usual = AVSpeechUtteranceDefaultSpeechRate
+            speech.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, pace < 1 ? usual * pace : usual + (pace - 1) * 0.15))
+            speech.pitchMultiplier = max(0.5, min(2, Float(call.args.num())))
+            speech.volume = max(0, min(1, Float(call.args.num())))
+            try read(speech, call)
+        }
+        on("voices") { call in
+            let all = AVSpeechSynthesisVoice.speechVoices()
+            call.reply("voices") { $0.list(all) { $0.text($1.identifier); $0.text($1.name); $0.text($1.language) } }
+        }
+    }
+
+    private func read(_ speech: AVSpeechUtterance, _ call: Call) throws {
+        try AVAudioSession.sharedInstance().setCategory(.playback, options: .duckOthers)
+        speaking[ObjectIdentifier(speech)] = call
+        call.onStop = { [unowned self] in voice.stopSpeaking(at: .immediate) }
+        voice.speak(speech)
     }
 
     /// Reports ten times a second, until `now` is nil or the app stops the call.

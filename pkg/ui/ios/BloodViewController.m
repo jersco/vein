@@ -37,6 +37,8 @@ static const char *stopped(void) {
 // The focused Blood field after the last frame, and the field the input session mirrors.
 @property(nonatomic) uint64_t field, mirrored;
 @property(nonatomic) NSString *fieldText;
+// Which keyboard the focused field asks for, as ui.Keyboard counts them.
+@property(nonatomic) uint16_t fieldKeyboard;
 @property(nonatomic, copy) void (^trapped)(NSString *);
 @property(nonatomic) NSRange fieldSelection;
 @property(nonatomic) BOOL mirroring;
@@ -222,6 +224,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
     BOOL editor = count == 1 && nodes[0].role == UI_A11Y_ROLE_TEXT_FIELD && !nodes[0].w && !nodes[0].h;
     s.field = editor ? nodes[0].id : 0;
     s.fieldText = editor ? (span(p, n, nodes[0].value_at, nodes[0].value_len) ?: @"") : nil;
+    s.fieldKeyboard = editor ? nodes[0].reserved : 0;
     if (editor) return 1;
     NSArray *prevOrdered = s.accessibilityElements;
     BOOL layoutChanged = (prevOrdered == nil && count > 0) || (prevOrdered.count != count);
@@ -806,6 +809,17 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
                        (NSUInteger)[_input offsetFromPosition:r.start toPosition:r.end]);
 }
 
+- (void)keyboard {
+    static const UIKeyboardType kinds[] = { UIKeyboardTypeDefault, UIKeyboardTypeNumberPad, UIKeyboardTypeDecimalPad,
+        UIKeyboardTypeEmailAddress, UIKeyboardTypeURL, UIKeyboardTypePhonePad };
+    UIKeyboardType kind = _fieldKeyboard < 6 ? kinds[_fieldKeyboard] : UIKeyboardTypeDefault;
+    if (_input.keyboardType == kind) return;
+    _input.keyboardType = kind;
+    BOOL plain = kind == UIKeyboardTypeEmailAddress || kind == UIKeyboardTypeURL;
+    _input.autocapitalizationType = plain ? UITextAutocapitalizationTypeNone : UITextAutocapitalizationTypeSentences;
+    if (_input.isFirstResponder) [_input reloadInputViews];
+}
+
 // Blood's field is the truth, except for the selection right after UIKit made an edit.
 - (void)mirror:(BOOL)edited {
     if (!_fieldText) return;
@@ -817,6 +831,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
         NSUInteger tail = _input.text.length - NSMaxRange(at);
         if (![_input.text isEqualToString:_fieldText]) at = NSMakeRange(_fieldText.length > tail ? _fieldText.length - tail : 0, 0);
     }
+    [self keyboard];
     BOOL replaced = switched || ![_input.text isEqualToString:_fieldText];
     if (replaced) _input.text = _fieldText;
     _mirrored = _field;

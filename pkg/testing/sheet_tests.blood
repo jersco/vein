@@ -60,6 +60,38 @@ test "a menu's titled group is read and its choices are counted without the titl
     assert app.picked == .Some(1u64)
 }
 
+pub enum Low { Open, Chose(Option<u64>) }
+
+pub struct Lower { system: sui.System = sui.System {}, menu: Option<ui.Rect> = .None, high: f32 = 0.0 }
+
+impl ui.App<Low> for Lower {
+    fn draw(s: Self, mut v: ui.View<Low>) {
+        let e = s.system.env(sui.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            v.col("at", ui.Box { pad: ui.Insets { left: 16.0, top: s.high, right: 16.0, bottom: 0.0 } }) { mut v => sui.button(mut v, e, "open", "Options", sui.ButtonSpec {}, .Open) }
+            sui.button_menu(mut v, e, "menu", s.menu, [sui.Action { words: "Show" }, sui.Action { words: "Remove" }], { i => .Chose(i) })
+        }
+    }
+    fn on(mut s: Self, msg: Low, mut _cmds: ui.Cmds<Low>) {
+        match msg { .Open => s.menu = .Some(s.system.pressed), .Chose(_) => s.menu = .None }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Low>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a button's menu grows down from high on the screen and up from below its middle" {
+    for at in [120.0f32, 480.0f32] {
+        let p = testing.phone<Low>()
+        let app = Lower { system: p.system, high: at }
+        p.show(mut app)
+        // The page is out of reach while the menu is up.
+        let button = p.rect("Options")
+        assert p.tap(mut app, "Options")
+        p.wait(mut app, 1.0)
+        let above = p.rect("Remove").y < button.y
+        assert above == (at > 400.0)
+    }
+}
+
 pub enum Ask { Answer(u64) }
 
 pub struct Question { system: sui.System = sui.System {}, long: bool = false }
@@ -92,6 +124,38 @@ test "an alert's two buttons sit side by side with Cancel on the left, and are s
     assert q.wait_for(mut long, "Keep")
     let (above, below) = (q.rect("Discard workout"), q.rect("Keep"))
     assert below.y > above.y + above.h * 0.5
+}
+
+pub enum Tool { Tapped(u64), Closed(sui.SheetTap) }
+
+pub struct Summary { system: sui.System = sui.System {}, shared: u64 = 0, more: u64 = 0 }
+
+impl ui.App<Tool> for Summary {
+    fn draw(s: Self, mut v: ui.View<Tool>) {
+        let e = s.system.env(sui.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            let bar = sui.SheetBar { cancel: "Close", cancel_symbol: "xmark", done: "Done", detent: .Large, icons: true }
+            sui.tooled_sheet(mut v, e, "done", true, bar, { t => .Closed(t) }, { mut v, move e, _wide => sui.span(mut v, e, "title", "Summary", .Headline, .Primary) }, { mut v, move e =>
+                sui.bar_group(mut v, e, "tools", 2) { mut v, move e =>
+                    sui.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Tapped(0))
+                    sui.bar_item(mut v, e, "more", "More", "ellipsis", .Tapped(1))
+                }
+            }, { mut _v => () }, { mut _v => () })
+        }
+    }
+    fn on(mut s: Self, msg: Tool, mut _cmds: ui.Cmds<Tool>) { if msg is .Tapped(i) { if i == 0 { s.shared += 1 } else { s.more += 1 } } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Tool>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "buttons of your own share a capsule at the far end of a sheet's bar, before its confirm" {
+    let p = testing.phone<Tool>()
+    let app = Summary { system: p.system }
+    assert p.tap(mut app, "Share") && app.shared == 1
+    assert p.tap(mut app, "More") && app.more == 1
+    let (share, more, done) = (p.rect("Share"), p.rect("More"), p.rect("Done"))
+    assert p.equals(share.y, done.y, "one row")
+    assert p.equals(more.x - share.x - share.w, 11.0, "apart as the symbols of one capsule are")
+    assert more.x + more.w < done.x
 }
 
 pub enum Held { Sheet(sui.SheetTap), Agree }

@@ -22,9 +22,9 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `store` | In-app purchases and subscriptions |
 | `biometrics` | Face ID and Touch ID |
 | `people` | Contacts and calendar |
-| `sound` | Play, record, read aloud |
+| `sound` | Play, record, read aloud in a chosen voice, speed and pitch |
 | `speech` | Turns what someone says into words while they say it, with how loud it is |
-| `motion` | Tilt and steps |
+| `motion` | Tilt, the accelerometer, gyroscope, compass field, barometer and light sensor, steps |
 | `haptics`, `clipboard`, `share` | Taps you can feel, copy and paste, the share sheet |
 | `phone` | Model, battery, network, links that open the app, reviews. The time, its zone, and how people there write dates. Putting the keyboard away (`phone.hide_keyboard`): a tap on a button leaves it up. A finger dragged down into it (`phone.drag_hides_keyboard`) |
 
@@ -129,6 +129,53 @@ pub enum Msg { Report, Print, Export, Compose(compose.Event), Printing(printing.
 
 Android and browsers do not say what became of a message: `.Done(.Unknown)` is all you get. In a test, answer with
 `testing.composed(0)`, `testing.printed()` and `testing.made_pdf("tmp:receipt.pdf")`.
+
+## Sensors
+
+`motion.here` answers which sensors there are. `motion.sense` reads one so many times a second until `native.stop`. A
+simulator has none. An iPhone does not tell apps how bright it is, and Android keeps no history of steps.
+
+```blood
+pub enum Msg { Start, Level(bool), Motion(motion.Event) }
+pub struct App { has_level: bool = false, reading: u64 = 0, x: f64 = 0.0, y: f64 = 0.0 }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = motion.here(mut cmds) }
+        .Level(on) => if on { s.reading = motion.sense(mut cmds, .Accelerometer, 30.0) } else { native.stop(mut cmds, s.reading) }
+        .Motion(e) => match e {
+            .Here(h) => s.has_level = h.accelerometer
+            .Reading { x, y, .. } => { s.x = x; s.y = y }
+            _ => ()
+        }
+    }
+}
+```
+
+`Pressure` comes with the meters climbed since you began. `motion.steps_between` asks an iPhone for the steps of up to a
+week. In a test, `testing.motion_here()` and `testing.reading(0, 0.0, 0.0, -1.0)`.
+
+## Reading aloud
+
+`sound.say` reads a string in the usual voice. `sound.speak` takes a `sound.Voice`: say only what you want changed.
+`sound.voices` answers with the voices to choose from, each with an `id` to put in `Voice`. `Finished` comes when it has
+read to the end, and `native.stop` cuts it short.
+
+```blood
+pub enum Msg { Read, Choose, Sound(sound.Event) }
+pub struct App { voice: str = "", names: Vec<str> = [] }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Read => { let _ = sound.speak(mut cmds, "Turn left in 200 meters", sound.Voice { id: s.voice.clone(), language: "en-US", rate: 1.2 }) }
+        .Choose => { let _ = sound.voices(mut cmds) }
+        .Sound(e) => match e {
+            .Voices(all) => { s.names = [v.name.clone() for v in all]; if all.len() > 0 { s.voice = all[0].id.clone() } }
+            _ => ()
+        }
+    }
+}
+```
 
 ## Time and place
 

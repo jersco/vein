@@ -13,7 +13,9 @@ import java.util.Locale
 class SoundModule : Module() {
     private var voice: TextToSpeech? = null
     private var ready = false
-    private val speaking = LinkedHashMap<String, Triple<Call, String, String>>()
+    private val speaking = LinkedHashMap<String, Speech>()
+    private val waiting = ArrayList<Call>()
+    private class Speech(val call: Call, val words: String, val voice: String, val language: String, val rate: Float, val pitch: Float, val volume: Float)
 
     override fun setup() {
         on("play") { call ->
@@ -48,24 +50,60 @@ class SoundModule : Module() {
                 follow(call, { try { r.stop() } catch (_: RuntimeException) {}; r.release() }, { call.reply("recorded") { text(path) } }) { Triple((System.nanoTime() - began) / 1e9, 0.0, r.maxAmplitude / 32767.0) }
             } catch (e: Exception) { call.fail(e) }
         } }
-        on("say") { call ->
-            speaking["${call.id}"] = Triple(call, call.args.text(), call.args.text())
-            call.onStop = { voice?.stop(); done("${call.id}") }
-            if (voice == null) voice = TextToSpeech(activity) { status ->
-                if (status != TextToSpeech.SUCCESS) { voice = null; for ((c) in speaking.values.toList()) c.fail("unavailable", "This phone cannot speak."); speaking.clear(); return@TextToSpeech }
-                ready = true
-                voice?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String) {}
-                    override fun onDone(id: String) { native.later.post { done(id) } }
-                    @Deprecated("") override fun onError(id: String) = onDone(id)
-                    override fun onStop(id: String, interrupted: Boolean) = onDone(id)
-                })
-                for (id in speaking.keys.toList()) speak(id)
-            } else if (ready) speak("${call.id}")
+        on("say") { call -> read(Speech(call, call.args.text(), "", call.args.text(), 1f, 1f, 1f)) }
+        on("speak") { call ->
+            val a = call.args
+            read(Speech(call, a.text(), a.text(), a.text(), a.num().toFloat().coerceIn(0.1f, 4f), a.num().toFloat().coerceIn(0.5f, 2f), a.num().toFloat().coerceIn(0f, 1f)))
+        }
+        on("voices") { call -> if (ready) tell(call) else { waiting.add(call); start() } }
+    }
+
+    private fun read(speech: Speech) {
+        val id = "${speech.call.id}"
+        speaking[id] = speech
+        speech.call.onStop = { voice?.stop(); done(id) }
+        if (ready) speak(id) else start()
+    }
+    /** The engine takes a moment the first time: what waits for it is done when it answers. */
+    private fun start() {
+        if (voice != null) return
+        voice = TextToSpeech(activity) { status ->
+            if (status != TextToSpeech.SUCCESS) {
+                voice = null
+                for (s in speaking.values.toList()) s.call.fail("unavailable", "This phone cannot speak.")
+                for (c in waiting) c.fail("unavailable", "This phone cannot speak.")
+                speaking.clear(); waiting.clear()
+                return@TextToSpeech
+            }
+            ready = true
+            voice?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String) {}
+                override fun onDone(id: String) { native.later.post { done(id) } }
+                @Deprecated("") override fun onError(id: String) = onDone(id)
+                override fun onStop(id: String, interrupted: Boolean) = onDone(id)
+            })
+            for (id in speaking.keys.toList()) speak(id)
+            for (c in waiting) tell(c)
+            waiting.clear()
         }
     }
-    private fun speak(id: String) { val (_, words, language) = speaking[id] ?: return; voice?.language = if (language.isEmpty()) Locale.getDefault() else Locale.forLanguageTag(language); voice?.speak(words, TextToSpeech.QUEUE_ADD, Bundle(), id) }
-    private fun done(id: String) { val (call) = speaking.remove(id) ?: return; call.onStop = null; call.reply("finished") }
+    private fun tell(call: Call) {
+        val all = voice?.voices?.filter { !it.isNetworkConnectionRequired }?.sortedBy { it.name } ?: emptyList()
+        call.reply("voices") { list(all) { text(it.name); text(it.name); text(it.locale.toLanguageTag()) } }
+    }
+    private fun speak(id: String) {
+        val s = speaking[id] ?: return
+        val tts = voice ?: return
+        if (s.voice.isEmpty()) tts.language = if (s.language.isEmpty()) Locale.getDefault() else Locale.forLanguageTag(s.language)
+        else {
+            val chosen = tts.voices?.firstOrNull { it.name == s.voice }
+            if (chosen == null) { speaking.remove(id); s.call.onStop = null; s.call.fail("missing", "This phone has no such voice."); return }
+            tts.voice = chosen
+        }
+        tts.setSpeechRate(s.rate); tts.setPitch(s.pitch)
+        tts.speak(s.words, TextToSpeech.QUEUE_ADD, Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, s.volume) }, id)
+    }
+    private fun done(id: String) { val s = speaking.remove(id) ?: return; s.call.onStop = null; s.call.reply("finished") }
 
     /** Reports ten times a second, until `now` is null or the app stops the call. */
     private fun follow(call: Call, stop: () -> Unit, finished: () -> Unit, now: () -> Triple<Double, Double, Double>?) {

@@ -30,6 +30,37 @@ class MotionModule : Module() {
             val two = listen(down, every) { g -> if (newest == null) main.post(tell); newest = g.clone() }
             call.onStop = { one(); two(); main.removeCallbacks(tell) }
         }
+        on("here") { call ->
+            call.reply("here") {
+                for (type in listOf(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_PRESSURE, Sensor.TYPE_LIGHT, Sensor.TYPE_STEP_COUNTER)) flag(sensors.getDefaultSensor(type) != null)
+                flag(false)
+            }
+        }
+        on("sense") { call ->
+            val sensor = call.args.int(); val every = (1e6 / call.args.num().coerceIn(1.0, 100.0)).toInt()
+            val (type, none) = when (sensor) {
+                0 -> Sensor.TYPE_ACCELEROMETER to "This device has no accelerometer."
+                1 -> Sensor.TYPE_GYROSCOPE to "This device has no gyroscope."
+                2 -> Sensor.TYPE_MAGNETIC_FIELD to "This device has no magnetometer."
+                3 -> Sensor.TYPE_PRESSURE to "This device has no barometer."
+                else -> Sensor.TYPE_LIGHT to "This device cannot tell how bright it is."
+            }
+            val got = sensors.getDefaultSensor(type) ?: throw Failure("unavailable", none)
+            // As with tilt, only the newest reading counts, so a slow phone is not buried.
+            val main = Handler(Looper.getMainLooper()); var newest: FloatArray? = null; var first = -1f
+            val tell = Runnable {
+                val v = newest ?: return@Runnable; newest = null
+                when (sensor) {
+                    0 -> call.reply("reading") { int(sensor); for (i in 0..2) num(-v[i] / SensorManager.GRAVITY_EARTH.toDouble()) }
+                    1, 2 -> call.reply("reading") { int(sensor); for (i in 0..2) num(v[i].toDouble()) }
+                    3 -> { if (first < 0) first = v[0]; call.reply("pressure") { num(v[0].toDouble()); num((SensorManager.getAltitude(first, v[0])).toDouble()) } }
+                    else -> call.reply("light") { num(v[0].toDouble()) }
+                }
+            }
+            val stop = listen(got, every) { if (newest == null) main.post(tell); newest = it.clone() }
+            call.onStop = { stop(); main.removeCallbacks(tell) }
+        }
+        on("history") { throw Failure("unavailable", "Android keeps no history of steps for apps.") }
         on("steps") { call ->
             val counter = sensors.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) ?: throw Failure("unavailable", "This device does not count steps.")
             var stop: (() -> Unit)? = null; var open = true

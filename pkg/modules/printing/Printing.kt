@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.pdf.PdfDocument
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.print.PageRange
 import android.print.PrintAttributes
@@ -123,8 +125,9 @@ class PrintingModule : Module() {
             override fun onPageFinished(w: WebView, url: String) {
                 if (told) return
                 told = true
-                // Its pictures and letters are drawn a moment after it says it is done.
-                w.postDelayed({ ready(w) }, 120)
+                // Its pictures and letters are drawn a moment after it says it is done. A view that is not on screen
+                // keeps what is posted to it for when it is, so this waits elsewhere.
+                Handler(Looper.getMainLooper()).postDelayed({ ready(w) }, 120)
             }
         }
         view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)

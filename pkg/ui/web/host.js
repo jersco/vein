@@ -535,6 +535,9 @@ export class BloodView {
         if (text === null) return
         this.mirroring = true
         const switched = this.mirrored !== this.field
+        // Which keys a phone shows, in the order of `ui.Keyboard`.
+        const shows = ['text', 'numeric', 'decimal', 'email', 'url', 'tel'][this.fieldKeyboard] ?? 'text'
+        if (this.input.inputMode !== shows) { this.input.inputMode = shows; this.input.autocapitalize = shows === 'email' || shows === 'url' ? 'none' : 'sentences' }
         let [start, end] = this.selection ?? [text.length, text.length]
         if (edited && !switched) {
             const tail = input.value.length - input.selectionEnd
@@ -577,7 +580,7 @@ export class BloodView {
             return { id: view.getBigUint64(p, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57) }
         }
         // The focused field comes last and alone, without a size.
-        if (count === 1) { const n = read(0); if (n.role === 8 && !n.w && !n.h) { this.field = n.id; this.fieldText = n.value; return } }
+        if (count === 1) { const n = read(0); if (n.role === 8 && !n.w && !n.h) { this.field = n.id; this.fieldText = n.value; this.fieldKeyboard = view.getUint16(at + 58, true); return } }
         this.nodes = Array.from({ length: count }, (_, i) => read(i))
         clearTimeout(this.telling)
         this.telling = setTimeout(() => this.mirrorTree(), this.shown.size ? 80 : 0)
