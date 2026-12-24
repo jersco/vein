@@ -294,6 +294,16 @@ One head is open at a time. It sends the head to open, or `.None` for the one th
 their own, use `disclosure_group`.
 
 ```blood
+sui.unfold(mut v, e, "answers", s.replying) { mut v =>
+    sui.button(mut v, e, "yes", "Yes", sui.ButtonSpec {}, .Answer)
+}
+```
+
+`unfold` is the opening alone, under a head of your own: the answers under a message, the rest of a long text. It is as
+high as it is open, what follows moves with it, and nothing of it is there while it is shut. `disclosure_group`,
+`accordion` and `folding` are made of it.
+
+```blood
 sui.callout(mut v, e, "trial", "Your trial ends on Friday.", sui.CalloutSpec { kind: .Warning }) { mut v =>
     sui.button(mut v, e, "keep", "Keep it", sui.ButtonSpec { style: .Bordered, size: .Small }, .Keep)
 }
@@ -670,7 +680,7 @@ an open sheet or dialog nothing behind takes a drop. Before the drop only the ki
 
 `ui.Dropped` has `files`, `words` and `link`. Each file is a copy under `tmp:` with its own name last, ready for
 `files.read`; large ones are copied without holding up the screen, and the message comes when all of them are there.
-Folders are not taken. It works in browsers, on an iPhone, an iPad, a Mac and Android. On a phone there is mostly
+Folders are not taken. It works in browsers, on an iPhone, an iPad, a Mac and Android. A real drag is tried in Chromium (`scripts/web-drop.mjs`), not yet in Safari or Firefox, with a finger on an iPad, or in Android's split screen. On a phone there is mostly
 nothing to drag from (Android wants two apps side by side), so a press is the sure way there. In a test, `p.drop(mut app, "Choose files", ["photo.jpg"])` lets a file go on what has those words, and
 `p.hold_over` holds it there.
 
@@ -691,6 +701,50 @@ On a card or another tone than the screen's own, say which in `behind`, as for `
 The words stay plain text. `sui.mentioned(s.note, names)` says which of the names they name, as places in `names`: a
 name counts where the sign starts a word, so not in an email address, written as it is in the list, and the longer of two
 that fit.
+
+## Tiles, and anything full screen
+
+Two blocks that go together. `sui.state_tile` is a square that your closure draws, with what has become of its thing
+over it: a ring while it is `.Going`, a key to try again when it `.Failed`, and a cross when it can be removed.
+`sui.viewer` shows one of several things over the whole window: a swipe goes to the next, two fingers look closer, and a
+pull down leaves. Neither knows about pictures or uploading: your closures draw, and your app says how far each got.
+
+A strip of photos being sent is a row of tiles and a viewer after it:
+
+```blood
+pub struct Photo { pub path: str = "", pub state: sui.TileState = .Done }
+
+pub enum Strip { Tile(u64, sui.TileEvent), Look(Option<u64>) }
+
+pub fn strip(mut v: ui.View<Strip>, e: sui.Env, shots: Vec<Photo>, open: Option<u64>) {
+    sui.scroll_row(mut v, "tray", 92.0, 8.0) { mut v =>
+        for i in 0..shots.len() {
+            v.col_ix(i, ui.Box {}) { mut v =>
+                let what = sui.StateTile { words: "Photo ${i + 1}", state: shots[i].state, removable: true, from: "photo:${shots[i].path}" }
+                sui.state_tile(mut v, e, "tile", what, { x => .Tile(i, x) }) { mut v, side =>
+                    sui.picture(mut v, e, "p", shots[i].path.clone(), "", side, side, sui.PictureSpec {})
+                }
+            }
+        }
+    }
+    let shapes: Vec<ui.Size> = []
+    let paths: Vec<str> = []
+    let from: Vec<str> = []
+    for p in shots {
+        shapes.push(v.picture_shape(p.path) ?? ui.Size { w: 0.0, h: 0.0 })
+        paths.push(p.path.clone())
+        from.push("photo:${p.path}")
+    }
+    let what = sui.Viewer { open, count: shots.len(), from, shapes }
+    sui.viewer(mut v, e, "look", what, { at => .Look(at) }) { mut v, i, w, h => v.picture("p", ui.Size { w, h }, paths[i].clone(), .Contain) }
+}
+```
+
+A tile's `.Open` is where your app sets `open`. It opens out of the tile and goes back into it when `from` names the
+places: the tile marks itself with that name, and anything else can with `v.shared`. So draw the viewer after what it
+opens out of. `shapes` frames each in its own width and height, and one of 0 by 0, or none, is the whole window, for
+a chart or a page. `v.picture_shape(source)` is a loaded picture's size in pixels; only iOS says it so far, so give the
+shape yourself where you know it, and draw pictures with `.Contain`.
 
 ## A chat
 
@@ -713,6 +767,42 @@ pub fn chat_foot(mut v: ui.View<Talking>, e: sui.Env, draft: str, answering: boo
     sui.composer(mut v, e, "box", sui.Composer { words: draft.clone(), hint: "Reply", send: .Send, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
         sui.chip(mut v, inside, "about", "About Porridge", true, .Unmention)
     }
+}
+```
+
+## A box to write in
+
+`sui.entry_box` is the field of a `composer` with its places left to you, for a comment, a note or a search with keys of
+its own. `above` stands over the box, `before` and `after` at its two ends, and `middle`, when it draws something, takes
+the field's place: a recording, a sound's line, what a scanner reads. `middle` is told how wide it may be, and a place
+that draws nothing takes no room. `typed` gets the whole new text, `lines` says how tall the field grows, and `names` is
+whom "@" offers, as in a `mention_field`.
+
+`sui.hold_button` is the key to put at an end. A press sends `msg`; held, it sends `starts`, and on letting go `ends`. It
+is a button only when it has a `msg`, so give a key that records a press that starts and stops too. A `loud` one stands on
+the accent, and with `signs` its symbol changes in place. An `icon_button` is enough for a key that is only pressed.
+
+A place that holds boxes with boxes of their own, such as a row of two keys, draws them in a function of yours that the
+block calls: Blood takes no block within a block here.
+
+```blood
+pub enum Noting { Note(str), Keep, Listen, Done }
+
+pub fn note_box(mut v: ui.View<Noting>, e: sui.Env, words: str, listening: bool) {
+    let written = words.trim() != ""
+    sui.entry_box(mut v, e, "note", sui.EntryBox { words: words.clone(), hint: "Add a note" }, { move w => .Note(move w) },
+        { mut _v => },
+        { mut _v => },
+        { mut v, _wide => if listening { sui.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
+        { mut v => note_key(mut v, e, written, listening) })
+}
+
+priv fn note_key(mut v: ui.View<Noting>, e: sui.Env, written: bool, listening: bool) {
+    let words = if written { "Keep" } else if listening { "Done" } else { "Talk" }
+    let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
+    let press: Noting = if written { .Keep } else if listening { .Done } else { .Listen }
+    let starts: Option<Noting> = if written { .None } else { .Some(.Listen) }
+    sui.hold_button(mut v, e, "go", words, sign, .Some(move press), written || listening, starts, .Some(.Done), ["mic", "arrow.up", "checkmark"])
 }
 ```
 
@@ -1259,6 +1349,16 @@ for the same job: `zoom` scales, `feel` ticks or knocks, `pan(.Repeat)` reports 
 first appears, as a sheet with one thing to type does. `v.adjusts(less, more)` makes the button before it a value that
 VoiceOver and the arrow keys take up and down, as a slider's is.
 
+A screen reader has no swipe, drag or hold of its own to give you. `v.spoken_action` offers the same thing by name, with
+nothing drawn; declare it first in the stack it is about:
+
+```blood
+v.stack("photo", ui.Box {}) { mut v =>
+    v.spoken_action("Like", .Like)
+    if v.pan(.Hold) is .Some(ev) && ev.kind is .Start { v.answer(.Like) }
+}
+```
+
 `pkg/ui/gesture.blood` explains the rest, and `pkg/sui/swipe.blood` is built with it.
 
 Two fingers pinch and turn with `pan(.Pinch)`. `scale` is how many times as far apart they are as when it began, `turn`
@@ -1333,6 +1433,123 @@ v.col("panel", ui.Box {}) { mut v =>
 ```
 
 What `draw` says stays the target: a rest your app does not agree with is left again.
+
+## A track of your own, and things to carry
+
+`sui` has one slider, and it moves lists' rows and boards' cards itself. A track with two thumbs, or things you carry
+from one place to another, you write yourself, in about thirty lines from public parts. Both recipes work with a finger
+and a mouse, and both have a way without dragging. `pkg/testing/recipe_tests.blood` runs them.
+
+A range between two thumbs:
+
+```blood
+/// Two thumbs on one line, for a range from 0 to `most`.
+pub fn price_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, low: u64, high: u64, most: u64, send: |u64, u64| -> Msg) {
+    v.stack("range", ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
+        // How far a thumb can go: the room less its own width.
+        let span = std.num.max<f32>(v.room().w - 44.0, 1.0)
+        let at = span / most.to_f32()
+        // A finger or a mouse takes the nearer thumb. A page still scrolls up and down under it.
+        if v.pan(.Sideways) is .Some(ev) {
+            let n = (ui.clamp01((ev.x - ev.rect.x - 22.0) / span) * most.to_f32() + 0.5).to_u64()
+            v.answer(if n < low || (n <= high && n - low < high - n) { send(n, high) } else { send(low, n) })
+        }
+        v.col("line", ui.Box { w: .Fill, pad: ui.Insets.xy(22.0, 20.0) }) { mut v =>
+            sui.shape(mut v, "all", .Fill, .Fixed(4.0), e.color(.Tertiary), .Capsule, 2.0)
+        }
+        v.col("chosen", ui.Box {}) { mut v =>
+            v.shift(22.0 + low.to_f32() * at, 20.0)
+            sui.shape(mut v, "part", .Fixed((high - low).to_f32() * at), .Fixed(4.0), e.color(.Tint), .Capsule, 2.0)
+        }
+        // The arrow keys and a screen reader move a thumb by one, and no further than the other.
+        let same = send(low, high)
+        thumb(mut v, e, "Lowest", low, low.to_f32() * at, same.clone(), send(if low > 0 { low - 1 } else { 0 }, high), send(std.num.min<u64>(low + 1, high), high))
+        thumb(mut v, e, "Highest", high, high.to_f32() * at, same, send(low, if high > low { high - 1 } else { low }), send(low, std.num.min<u64>(high + 1, most)))
+    }
+}
+
+fn thumb<Msg>(mut v: ui.View<Msg>, e: sui.Env, words: str, value: u64, x: f32, move press: Msg, move less: Msg, move more: Msg) {
+    v.stack(words, ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+        v.shift(x, 0.0)
+        v.col("dot", ui.Box { pad: ui.Insets.all(10.0) }) { mut v => sui.shape(mut v, "in", .Fixed(24.0), .Fixed(24.0), e.color(.Primary), .Circle, 12.0) }
+        let bare = ui.Color.clear()
+        // Its words are for a screen reader: at size 0 they are not painted.
+        let unseen = ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(bare), hover_bg: .Some(bare), pressed_bg: .Some(bare), focus_ink: .Some(e.color(.Tint)), corners: .Circle }
+        v.button_box("hit", words, .Fill, .Fill, v.style(unseen), move press)
+        v.describe(0u8, "$value")
+        v.adjusts(move less, move more)
+    }
+}
+```
+
+`price_range(mut v, e, s.low, s.high, 100, { low, high => .Price(low, high) })` puts it on the page. `v.adjusts` is what
+lets the arrow keys and a screen reader move a thumb. For a track that stands up, pan with `.Vertical` and
+measure along `ev.y`; a finger on it then does not scroll the page.
+
+Things carried between boxes, with the box under the finger lit:
+
+```blood
+/// Things in boxes. Drag one into another box, or press it to send it to the next one.
+pub fn sorting<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, boxes: [str], things: [str], inside: Vec<u64>, over: Option<u64>, lit: |Option<u64>| -> Msg, moved: |u64, u64| -> Msg) {
+    v.col("boxes", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        let places: Vec<ui.Id> = [v.scope_id().child(boxes[b]) for b in 0..boxes.len()]
+        for b in 0..boxes.len() {
+            let ground = if over == .Some(b) { e.color(.Tint).with_alpha(0.25) } else { e.color(.Tertiary).with_alpha(0.12) }
+            let plate = v.style(ui.Style { bg: .Some(ground), radius: 12.0, corners: .Rounded })
+            v.wrap_row(boxes[b], ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.all(12.0), style: plate }) { mut v =>
+                sui.span(mut v, e, "title", boxes[b], .Headline, .Primary)
+                for n in 0..things.len() {
+                    if inside[n] != b { continue }
+                    v.stack(things[n], ui.Box { w: .Hug }) { mut v =>
+                        // The thing goes where the finger goes, over what is around it.
+                        let x = v.slide("x", 0.0)
+                        let y = v.slide("y", 0.0)
+                        v.shift(x.x, y.x)
+                        if v.pan(.Any) is .Some(ev) {
+                            let to: Option<u64> = .None
+                            for i in 0..places.len() { if v.where_is(places[i], ui.Rect.zero()).contains(ev.x, ev.y) { to = .Some(i) } }
+                            if ev.kind is .End | .Cancel {
+                                v.slide_to(x, 0.0, ui.motion.SETTLE)
+                                v.slide_to(y, 0.0, ui.motion.SETTLE)
+                                if ev.kind is .End && to is .Some(i) { v.answer(moved(n, i)) } else { v.answer(lit(.None)) }
+                            } else {
+                                v.slide_hold(x, ev.dx, ev.vx)
+                                v.slide_hold(y, ev.dy, ev.vy)
+                                v.answer(lit(to))
+                            }
+                        }
+                        // A screen reader is offered every other box by name.
+                        for i in 0..boxes.len() { if i != b { v.spoken_action("Move ${things[n]} to ${boxes[i]}", moved(n, i)) } }
+                        v.col("above", ui.Box { w: .Hug, style: v.style(ui.Style { overlay: x.x != 0.0 || y.x != 0.0 }) }) { mut v =>
+                            sui.chip(mut v, e, "chip", things[n], false, moved(n, (b + 1) % boxes.len()))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+The app keeps which box each thing is in, and which box is lit: `lit` sets that, and `moved` puts a thing in a box and
+puts the light out. A press on a thing sends it to the next box, which is the keyboard's way; a screen reader is offered
+every box by name. For rows that are reordered in one list, or cards in columns, use `sui.board` or a list instead.
+
+## Text that stops
+
+`sui.text` and `v.text_box` take `lines`, the most lines the words may take. Where there is more, the last line ends in
+"…" at a word; a word so long that this would leave half the line empty is cut inside. 0, the default, is as many as it
+needs. A screen reader still has all of it.
+
+```blood
+sui.text(mut v, e, "about", s.about.clone(), .Body, .Primary, if s.open { 0 } else { 3 })
+if v.cut_off("about") || s.open { sui.button(mut v, e, "more", if s.open { "Less" } else { "More" }, sui.ButtonSpec {}, .More) }
+```
+
+`v.cut_off(key)` says whether the text `key`, or a text in the box `key`, was cut. The screen is laid out first, so a new
+text answers in the draw after, which Vein runs by itself. Opened, nothing is cut, so ask your own state too. `lines`
+limits how high the text grows: a height you give it yourself is kept, and it shows what fits in that. A limited text
+changes without moving.
 
 ## Text that moves
 

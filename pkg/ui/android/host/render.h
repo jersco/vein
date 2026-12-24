@@ -106,6 +106,7 @@ private:
     void push(uint32_t key, float x, float y, float w, float h, const Placed &, uint32_t rgba, uint32_t look, uint32_t clip, uint32_t feather);
     bool clipOf(const uint8_t *, bool indexed, const Frame &, uint32_t &slot, float (&rect)[4]);
     std::vector<std::string> settle(uint32_t face, float size, std::string_view words, float room);
+    std::string more(uint32_t face, float size, std::string_view words, float room);
     uint32_t addClip(float x, float y, float w, float h, uint32_t like);
     const Placed *line(uint32_t face, float size, std::string_view, uint32_t rgb);
     const Placed *symbol(std::string_view, int weight, float size, int w, int h);

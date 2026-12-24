@@ -33,7 +33,7 @@ popover and the cover use; the menu still keeps its own. The others are *planned
 | Part | Its interface | What it hides |
 |---|---|---|
 | App loop | an event in; a frame and requests out | the order of settings, touch, answers, messages, drawing and saving. The hosts and the test phone both call it, so a test runs what ships |
-| Touch | raw touches in; press, scroll, drag, hold, fling and pinch out | the distance before a drag, the time of a hold, speed at release, momentum, stopping a moving list, a mouse against a finger, a press that waits while somebody types, when a second finger counts |
+| Touch | raw touches in; press, scroll, drag, hold, fling and pinch out | the distance before a drag, the time of a hold, speed at release, momentum, stopping a moving list, a mouse against a finger, a press that waits while somebody types or over a text field, when a second finger counts |
 | Overlay | open or not, where it hangs, how it may be dismissed | staying while it leaves, focus, blocking what is under it, screen readers. Sheet, alert, dialog and menu only draw |
 | Plugin | its calls and events, once, in Blood | how they are packed and carried. The typed Swift, Kotlin and JavaScript side is made from it, for our plugins and anybody's alike: [plugins.md](plugins.md) |
 | Host contract | event kinds, flags and roles, once in Blood | the same numbers in each host's language, which are made from it |
