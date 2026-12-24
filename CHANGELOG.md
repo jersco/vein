@@ -2,6 +2,35 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.2.3
+
+**Building blocks**
+
+- Text can stop after a number of lines, the last argument of `sui.text` and `v.text_box`: it ends in "…" at a word, and
+  `v.cut_off(key)` says whether to show "More".
+- `sui.state_tile` and `sui.viewer`: a tile for one thing with a state (ready, on its way, failed), and anything full screen,
+  with a pinch and a pull to leave.
+- `sui.entry_box` and `sui.hold_button`: the composer's box and its key, for a box of your own.
+- On Android 13 and later, Back closes an open "@" list before the keyboard, and the list follows its field when the screen
+  turns.
+- `sui.drop_area` lights up while something is held over it: before, it only did when something else drew the screen.
+  Dragging was tried with real files in Chromium.
+
+**The painter**
+
+- What Blood 0.0.22 fixed in its own `ui` is in ours, and `scripts/update-blood.sh ui VERSION` brings the next release's.
+
+**The tool**
+
+- `vein test --part 2/6` runs one share of the tests, for several machines at once. `--on web` plays only the tests that
+  start from the launched app, and no longer runs all others first.
+- `vein do` and `vein mcp` have the rest of a hand (`hold`, `swipe`, `drag`, `pinch`, `scroll`, `key`, `back`) and say what an
+  app did: `why`, `state` and `requests`, with passwords and tokens hidden inside the app. They work on Android too.
+- `vein mcp --install` shows what it changes in a file, and changes nothing else in it. `--dry-run` only shows it.
+- A control that is switched off is still what it is to a screen reader, and says that it is unavailable.
+- `vein measure APP android|web|phone|sim` says how long a cold start takes, step by step.
+- The first Android build is shorter: Blood and Kotlin compile at the same time.
+
 ## 0.2.2
 
 **To change**, only if you wrote a plugin before 0.2.0: calls are declared in the plugin's `enum Call`, and that is the one way

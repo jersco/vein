@@ -20,7 +20,7 @@ const HELP: str = """
       vein remove NAME       takes a module or a plugin out
       vein icons             lists the app's icons, and fetches icons from free sets
       vein serve             opens the finished web app
-      vein measure           times every frame while the app uses itself
+      vein measure           times the start, and every frame while the app uses itself
       vein xcode             opens the app in Xcode
       vein setup android     gets Google's tools for Android apps
       vein doctor            says what is missing on this computer
@@ -44,13 +44,15 @@ priv fn help_of(command: str) -> str {
             """,
         "mcp" => """
             vein mcp [--project FOLDER]
-            vein mcp --install [claude | cursor | codex]
+            vein mcp --install [claude | cursor | codex] [--dry-run]
 
             Offers the tools of `vein do` to an agent's client over the Model Context Protocol, on standard input and
             output. No port is opened. The app is the one `vein dev` runs. See: vein help do
 
               --project FOLDER   the app's folder, when the client starts servers somewhere else
-              --install          says how to set up a client, or writes the project's file for the one named
+              --install          says how to set up a client; for the one named it shows what changes in the
+                                 project's file, and writes it
+              --dry-run          with --install: show the change and write nothing
             """,
         "dev" => """
             vein dev [APP] [phone | sim | android | mac | web]
@@ -99,7 +101,8 @@ priv fn help_of(command: str) -> str {
               --report           write .vein/report/index.html, with the steps of failed tests as pictures
               --junit FILE       also write the results as JUnit XML, for CI
               --slow             also run the files that end in _slow_tests.blood
-              --on web           also tap and check in a real browser, for tests that say p.replayable()
+              --part 2/3         only the second of three equal parts, for several machines at once
+              --on web           plays the tests that say p.replayable() in a real browser
               --pictures         draw the screens the tests take with p.picture and compare them with the saved ones
               --update           with --pictures: save what the screens look like now
             """,
@@ -151,10 +154,13 @@ priv fn help_of(command: str) -> str {
             docs/plugins.md in vein's folder is the guide.
             """,
         "measure" => """
-            vein measure [APP] [phone | sim]
+            vein measure [APP] [phone | sim | android | web]
 
-            Builds the app for release and lets a scripted finger use it, while every frame is timed. The plan is the app's
-            measure.json, a list of [name, [step, ...]]. Steps under the name "" are not measured. The steps are
+            Says how long the app takes from a cold start to its first frame. On Android and the web that is all it does.
+
+            On an iPhone or a simulator it first builds the app for release and lets a scripted finger use it, while every
+            frame is timed. The plan is the app's measure.json, a list of [name, [step, ...]]. Steps under the name "" are
+            not measured. Without the file only the start is timed. The steps are
             "tap LABEL", "drag X Y DX DY MS" (lets go in motion), "pull LABEL DX DY MS" (stops first), "wait MS" and "open LINK",
             as if a link to the app had been tapped. "tell" lists what the next picture holds, and "leave N" draws without a part:
             4 soft shadows, 8 shapes, 16 words. Add them up; 64 draws hidden things too.
@@ -377,7 +383,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         "do" => return open_project()?.drive_do(args)?,
         "mcp" => mcp_command(args)?,
         "test" => {
-            let q = ask(args, ["--slow", "--pictures", "--update", "--report", "--watch"], ["-k", "--junit", "--on"])?
+            let q = ask(args, ["--slow", "--pictures", "--update", "--report", "--watch"], ["-k", "--junit", "--on", "--part"])?
             let p = open_project()?
             p.locked_or_stop()?
             let what = q.app()?
@@ -392,7 +398,8 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
                 if folders.len() == 0 { fail Stop { words: "There are no tests in $what." } }
             }
             if folders.len() == 0 { fail Stop { words: "There are no tests yet. Put some in app_tests.blood: vein help test" } }
-            let how = Wanted { only: q.value("-k"), slow: q.flag("--slow"), pictures: q.flag("--pictures") || q.flag("--update"), update: q.flag("--update"), report: q.flag("--report"), junit: q.value("--junit"), on: q.value("--on") }
+            let (part, parts) = part_from(if q.value("--part") == "" { "1/1" } else { q.value("--part") })?
+            let how = Wanted { only: q.value("-k"), slow: q.flag("--slow"), pictures: q.flag("--pictures") || q.flag("--update"), update: q.flag("--update"), report: q.flag("--report"), junit: q.value("--junit"), on: q.value("--on"), part, parts }
             if how.on != "" && how.on != "web" { fail Stop { words: "Tests play on the web for now: vein test --on web" } }
             // A test that names a call nobody has can pass for nothing: never answered, never counted.
             for a in p.apps {
@@ -481,10 +488,12 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "measure" => {
             let q = ask(args, [], ["--device", "--plan", "--json"])?
-            let place = q.one_of(["phone", "sim"])
+            let place = q.one_of(["phone", "sim", "android", "web"])
             let p = open_project()?
             let a = p.app(q.app()?)?
-            p.measure(a, device(place, q.value("--device"))?, q.value("--plan"), q.value("--json"))?
+            if place == "web" { p.start_web(a, q.value("--json"))? }
+            else if place == "android" { p.start_android(a, device(place, q.value("--device"))?, q.value("--json"))? }
+            else { p.measure(a, device(place, q.value("--device"))?, q.value("--plan"), q.value("--json"))? }
         },
         "xcode" => {
             let p = open_project()?

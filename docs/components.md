@@ -670,7 +670,7 @@ an open sheet or dialog nothing behind takes a drop. Before the drop only the ki
 
 `ui.Dropped` has `files`, `words` and `link`. Each file is a copy under `tmp:` with its own name last, ready for
 `files.read`; large ones are copied without holding up the screen, and the message comes when all of them are there.
-Folders are not taken. It works in browsers, on an iPhone, an iPad, a Mac and Android. On a phone there is mostly
+Folders are not taken. It works in browsers, on an iPhone, an iPad, a Mac and Android. A real drag is tried in Chromium (`scripts/web-drop.mjs`), not yet in Safari or Firefox, with a finger on an iPad, or in Android's split screen. On a phone there is mostly
 nothing to drag from (Android wants two apps side by side), so a press is the sure way there. In a test, `p.drop(mut app, "Choose files", ["photo.jpg"])` lets a file go on what has those words, and
 `p.hold_over` holds it there.
 
@@ -691,6 +691,50 @@ On a card or another tone than the screen's own, say which in `behind`, as for `
 The words stay plain text. `sui.mentioned(s.note, names)` says which of the names they name, as places in `names`: a
 name counts where the sign starts a word, so not in an email address, written as it is in the list, and the longer of two
 that fit.
+
+## Tiles, and anything full screen
+
+Two blocks that go together. `sui.state_tile` is a square that your closure draws, with what has become of its thing
+over it: a ring while it is `.Going`, a key to try again when it `.Failed`, and a cross when it can be removed.
+`sui.viewer` shows one of several things over the whole window: a swipe goes to the next, two fingers look closer, and a
+pull down leaves. Neither knows about pictures or uploading: your closures draw, and your app says how far each got.
+
+A strip of photos being sent is a row of tiles and a viewer after it:
+
+```blood
+pub struct Photo { pub path: str = "", pub state: sui.TileState = .Done }
+
+pub enum Strip { Tile(u64, sui.TileEvent), Look(Option<u64>) }
+
+pub fn strip(mut v: ui.View<Strip>, e: sui.Env, shots: Vec<Photo>, open: Option<u64>) {
+    sui.scroll_row(mut v, "tray", 92.0, 8.0) { mut v =>
+        for i in 0..shots.len() {
+            v.col_ix(i, ui.Box {}) { mut v =>
+                let what = sui.StateTile { words: "Photo ${i + 1}", state: shots[i].state, removable: true, from: "photo:${shots[i].path}" }
+                sui.state_tile(mut v, e, "tile", what, { x => .Tile(i, x) }) { mut v, side =>
+                    sui.picture(mut v, e, "p", shots[i].path.clone(), "", side, side, sui.PictureSpec {})
+                }
+            }
+        }
+    }
+    let shapes: Vec<ui.Size> = []
+    let paths: Vec<str> = []
+    let from: Vec<str> = []
+    for p in shots {
+        shapes.push(v.picture_shape(p.path) ?? ui.Size { w: 0.0, h: 0.0 })
+        paths.push(p.path.clone())
+        from.push("photo:${p.path}")
+    }
+    let what = sui.Viewer { open, count: shots.len(), from, shapes }
+    sui.viewer(mut v, e, "look", what, { at => .Look(at) }) { mut v, i, w, h => v.picture("p", ui.Size { w, h }, paths[i].clone(), .Contain) }
+}
+```
+
+A tile's `.Open` is where your app sets `open`. It opens out of the tile and goes back into it when `from` names the
+places: the tile marks itself with that name, and anything else can with `v.shared`. So draw the viewer after what it
+opens out of. `shapes` frames each in its own width and height, and one of 0 by 0, or none, is the whole window, for
+a chart or a page. `v.picture_shape(source)` is a loaded picture's size in pixels; only iOS says it so far, so give the
+shape yourself where you know it, and draw pictures with `.Contain`.
 
 ## A chat
 
@@ -713,6 +757,42 @@ pub fn chat_foot(mut v: ui.View<Talking>, e: sui.Env, draft: str, answering: boo
     sui.composer(mut v, e, "box", sui.Composer { words: draft.clone(), hint: "Reply", send: .Send, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
         sui.chip(mut v, inside, "about", "About Porridge", true, .Unmention)
     }
+}
+```
+
+## A box to write in
+
+`sui.entry_box` is the field of a `composer` with its places left to you, for a comment, a note or a search with keys of
+its own. `above` stands over the box, `before` and `after` at its two ends, and `middle`, when it draws something, takes
+the field's place: a recording, a sound's line, what a scanner reads. `middle` is told how wide it may be, and a place
+that draws nothing takes no room. `typed` gets the whole new text, `lines` says how tall the field grows, and `names` is
+whom "@" offers, as in a `mention_field`.
+
+`sui.hold_button` is the key to put at an end. A press sends `msg`; held, it sends `starts`, and on letting go `ends`. It
+is a button only when it has a `msg`, so give a key that records a press that starts and stops too. A `loud` one stands on
+the accent, and with `signs` its symbol changes in place. An `icon_button` is enough for a key that is only pressed.
+
+A place that holds boxes with boxes of their own, such as a row of two keys, draws them in a function of yours that the
+block calls: Blood takes no block within a block here.
+
+```blood
+pub enum Noting { Note(str), Keep, Listen, Done }
+
+pub fn note_box(mut v: ui.View<Noting>, e: sui.Env, words: str, listening: bool) {
+    let written = words.trim() != ""
+    sui.entry_box(mut v, e, "note", sui.EntryBox { words: words.clone(), hint: "Add a note" }, { move w => .Note(move w) },
+        { mut _v => },
+        { mut _v => },
+        { mut v, _wide => if listening { sui.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
+        { mut v => note_key(mut v, e, written, listening) })
+}
+
+priv fn note_key(mut v: ui.View<Noting>, e: sui.Env, written: bool, listening: bool) {
+    let words = if written { "Keep" } else if listening { "Done" } else { "Talk" }
+    let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
+    let press: Noting = if written { .Keep } else if listening { .Done } else { .Listen }
+    let starts: Option<Noting> = if written { .None } else { .Some(.Listen) }
+    sui.hold_button(mut v, e, "go", words, sign, .Some(move press), written || listening, starts, .Some(.Done), ["mic", "arrow.up", "checkmark"])
 }
 ```
 
@@ -1333,6 +1413,22 @@ v.col("panel", ui.Box {}) { mut v =>
 ```
 
 What `draw` says stays the target: a rest your app does not agree with is left again.
+
+## Text that stops
+
+`sui.text` and `v.text_box` take `lines`, the most lines the words may take. Where there is more, the last line ends in
+"…" at a word; a word so long that this would leave half the line empty is cut inside. 0, the default, is as many as it
+needs. A screen reader still has all of it.
+
+```blood
+sui.text(mut v, e, "about", s.about.clone(), .Body, .Primary, if s.open { 0 } else { 3 })
+if v.cut_off("about") || s.open { sui.button(mut v, e, "more", if s.open { "Less" } else { "More" }, sui.ButtonSpec {}, .More) }
+```
+
+`v.cut_off(key)` says whether the text `key`, or a text in the box `key`, was cut. The screen is laid out first, so a new
+text answers in the draw after, which Vein runs by itself. Opened, nothing is cut, so ask your own state too. `lines`
+limits how high the text grows: a height you give it yourself is kept, and it shows what fits in that. A limited text
+changes without moving.
 
 ## Text that moves
 

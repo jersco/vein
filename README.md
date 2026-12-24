@@ -68,7 +68,7 @@ Health or widgets, it says so, and `--register` lets Xcode register the app with
 | `pkg/app_loop/` | What one event does, from start to end: every host and the test phone run it |
 | `pkg/modules/`, `pkg/native/` | The device's features, and how Blood talks to it |
 | `pkg/widget/`, `pkg/testing/` | Widgets and Live Activities, and tests without a simulator |
-| `pkg/ui`, `pkg/abi` | Blood's `ui` and `abi` packages, v0.0.19 (MIT), changed. See the end of this page |
+| `pkg/ui`, `pkg/abi` | Blood's `ui` and `abi` packages (MIT), changed; `pkg/ui/BASE` names the release. See the end of this page |
 | `templates/` | What `vein new` starts from |
 | `gallery/` | Everything in use. Run it with `vein dev gallery`, and copy from it |
 

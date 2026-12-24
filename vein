@@ -27,11 +27,20 @@ tool=$VEIN_HOME/.toolchain/bin/vein
 
 checked() { echo "$1  $2" | { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; } >/dev/null; }
 
+# Downloads $1 to $3, whose checksum must be $2. With VEIN_DOWNLOADS, a folder, it keeps the file there for the next time;
+# one from there must have the same checksum.
+bring() {
+  kept=${VEIN_DOWNLOADS:+$VEIN_DOWNLOADS/${1##*/}}
+  if [ -n "$kept" ] && [ -f "$kept" ] && checked "$2" "$kept" 2>/dev/null; then cp "$kept" "$3"; return; fi
+  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$3" "$1"
+  checked "$2" "$3"
+  [ -z "$kept" ] || { mkdir -p "$VEIN_DOWNLOADS" && cp "$3" "$kept"; } 2>/dev/null || true
+}
+
 if [ ! -x "$blood/blood" ]; then
   echo "Downloading the Blood $version compiler (about 120 MB)..." >&2
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$tmp/blood.tgz" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz"
-  checked "$sha" "$tmp/blood.tgz"
+  bring "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz" "$sha" "$tmp/blood.tgz"
   mkdir -p "$tmp/blood" "$VEIN_HOME/.toolchain"
   tar xzf "$tmp/blood.tgz" -C "$tmp/blood"
   # Another vein may have been faster.
@@ -47,8 +56,7 @@ get_zig() {
   command -v xz >/dev/null || { echo "vein needs xz to unpack a download: sudo apt install xz-utils, or as your Linux has it." >&2; exit 1; }
   echo "Downloading a linker (Zig $zigversion, about 55 MB)..." >&2
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$tmp/zig.tar.xz" "https://ziglang.org/download/$zigversion/zig-$zig-$zigversion.tar.xz"
-  checked "$zigsha" "$tmp/zig.tar.xz"
+  bring "https://ziglang.org/download/$zigversion/zig-$zig-$zigversion.tar.xz" "$zigsha" "$tmp/zig.tar.xz"
   tar xJf "$tmp/zig.tar.xz" -C "$tmp"
   [ -x "$zigat/zig" ] || mv "$tmp/zig-$zig-$zigversion" "$zigat"
   rm -rf "$tmp"; trap - EXIT

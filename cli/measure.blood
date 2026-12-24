@@ -65,8 +65,10 @@ fn whole(d: Data, key: str) -> u64 { number_at(d, key).to_u64() }
 /// `plan` is a file, or "" for the app's own measure.json. `into` also gets the numbers, as JSON.
 pub fn Project.measure(p: Project, a: App, d: Device, plan: str, into: str) needs { Mac } fails { Stop } {
     let file = if plan == "" { p.path(a.path("measure.json")) } else { plan.clone() }
-    if !exists(file) { fail Stop { words: "${a.title()} has no measure.json, the plan of what the finger does. See: vein help measure" } }
-    let steps = parse(read_text(file)?, file)?.json()
+    if !exists(file) && plan != "" { fail Stop { words: "There is no $plan." } }
+    // Without a plan only the start is timed.
+    let planned = exists(file)
+    let steps = if planned { parse(read_text(file)?, file)?.json() } else { "[]" }
     p.generate()?
     say("Building ${a.title()} for ${d.name}, optimized...")
     let settings = p.destination(a, d, false)?
@@ -81,7 +83,12 @@ pub fn Project.measure(p: Project, a: App, d: Device, plan: str, into: str) need
     for x in args { open.push(x.clone()) }
     if d.kind == .Phone { let _ = or_stop(run(["xcrun", "devicectl", "device", "install", "app", "--device", d.id.clone(), app]))? }
     else { d.boot(); let _ = or_stop(run(["xcrun", "simctl", "install", d.id.clone(), app]))? }
-    say("The app now uses itself. Leave ${d.name} alone until it is done, about a minute.")
+    say("The app now opens and uses itself. Leave ${d.name} alone until it is done, about a minute.")
+    // First with nothing to do: each launch is a cold start.
+    let again = open.clone()
+    again[again.len() - 1] = base64(std.bytes.of_str("[[\"\",[\"wait 100\"]]]"))
+    p.start_apple(d, again, into)?
+    if !planned { say("${a.title()} has no measure.json, so only the start was timed. See: vein help measure"); return }
     let parts: Vec<Data> = []
     let told = false
     let tries: u64 = 0

@@ -9,6 +9,7 @@ pub enum CatalogMsg {
     Combo(sui.ComboTap), Toasts(sui.ToastTap), Remove, Page(u64), Path(sui.CrumbTap)
     SaveMenu(sui.SplitButtonTap), Divide(sui.PaneTap), Shelve(sui.PaneTap), Files(sui.TreeEdit)
     Starts(sui.TimeTap), Weeks(sui.RangeTap), Code(str), Slide(u64), Plan(sui.BoardTap), Ink(sui.ColorTap), Drop(sui.DropTap), Mention(str)
+    Tiled(u64, sui.TileEvent), Look(Option<u64>), Note(str), NoteKept, NoteCleared, Listen(bool)
 }
 
 pub struct Catalog {
@@ -48,6 +49,13 @@ pub struct Catalog {
     /// What the drop area was last given.
     pub dropped: str = ""
     pub mention: str = ""
+    /// The pictures on the tile stage, the one that shows full screen, and whether the failed one goes up again.
+    pub pictures: Vec<u64> = [0, 1, 2]
+    pub looking: Option<u64> = .None
+    pub note: str = ""
+    pub kept: str = ""
+    pub listening: bool = false
+    pub retried: bool = false
     pub slide: u64 = 0
     pub columns: Vec<sui.BoardColumn> = first_board()
     pub plan: sui.Board = sui.Board {}
@@ -56,7 +64,7 @@ pub struct Catalog {
 priv const FAMILIES: [(str, str); 6] = [("Cards", "square.grid.2x2"), ("Folding", "list.bullet"), ("Messages", "info.circle"), ("Facts", "doc.text"), ("Choosing", "magnifyingglass"), ("Places", "chevron.right")]
 
 /// Every part: its name, its family, and other words it is found by.
-priv const PARTS: [(str, u64, str); 24] = [
+priv const PARTS: [(str, u64, str); 26] = [
     ("Card", 0, "panel ground box head foot actions link"), ("Stat tile", 0, "number metric kpi change trend grid tiles dashboard")
     ("Accordion", 1, "fold disclosure expand collapse faq"), ("Disclosure group", 1, "fold expand collapse advanced")
     ("Callout", 2, "banner alert inline warning error note notice"), ("Empty state", 2, "content unavailable nothing blank no results")
@@ -69,6 +77,8 @@ priv const PARTS: [(str, u64, str); 24] = [
     ("Time field", 4, "time picker clock hour minute wheel"), ("Date range", 4, "calendar days span from to last week month period")
     ("Code field", 4, "one time code otp verification digits sms"), ("Color picker", 4, "colour hue saturation hex opacity swatch"), ("Carousel", 5, "pager slides swipe dots gallery peek")
     ("Board", 5, "kanban columns cards drag move planner"), ("Drop area", 4, "files upload attach drag and drop picker"), ("Mention field", 4, "at sign names people tag autocomplete suggest")
+    ("Tile and viewer", 3, "attachments photos pictures thumbnails upload progress retry lightbox full screen zoom")
+    ("Writing box", 4, "composer input bar message comment note reply chat field keys hold to talk")
 ]
 
 pub fn Catalog.on(mut s: Catalog, m: CatalogMsg, pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
@@ -84,7 +94,7 @@ pub fn Catalog.on(mut s: Catalog, m: CatalogMsg, pressed: ui.Rect, mut cmds: ui.
         .Open(i) => s.open = i
         .Fold(on) => s.fold = on
         .Dismiss(i) => s.gone |= 1u64 << i
-        .Restore => s.gone = 0
+        .Restore => { s.gone = 0; s.pictures = [0, 1, 2]; s.retried = false }
         .Combo(t) => s.combo.follow(t)
         .Toasts(t) => if s.toasts.follow(t) is .Some(n) { s.last = "Put back note $n" }
         .Remove => { s.removed += 1; s.last = ""; s.toasts.add(sui.Notice { words: "Note ${s.removed} deleted", symbol: "trash", undo: .Some(s.removed) }) }
@@ -100,6 +110,16 @@ pub fn Catalog.on(mut s: Catalog, m: CatalogMsg, pressed: ui.Rect, mut cmds: ui.
         .Ink(t) => s.ink.follow(t)
         .Drop(t) => s.dropped = if t is .Got(d) { std.text.join(d.files, ", ") } else { "An app asks files.pick here." }
         .Mention(x) => s.mention = x.clone()
+        .Tiled(n, x) => match x {
+            .Open => for i in 0..s.pictures.len() { if s.pictures[i] == n { s.looking = .Some(i) } }
+            .Remove => s.pictures.retain { p => p != n }
+            .Retry => s.retried = true
+        }
+        .Look(at) => s.looking = at
+        .Note(x) => s.note = x.clone()
+        .NoteKept => { s.kept = s.note.trim(); s.note = "" }
+        .NoteCleared => s.note = ""
+        .Listen(on) => s.listening = on
         .Slide(i) => s.slide = i
         .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { s.last = "Opened card $id" }
     }
@@ -175,6 +195,8 @@ priv fn about(name: str) -> (str, str) {
         "Date range" => ("A first day and a last one, or a ready-made run.", "sui.date_range(mut v, e, \"weeks\", s.weeks, { t => .Weeks(t) }, sui.RangeSpec { spans: true })")
         "Color picker" => ("Any color: shades, hue, opacity, its code and ready-made ones.", "sui.color_panel(mut v, e, \"ink\", s.ink, { move t => .Ink(t) }, sui.ColorSpec { opacity: true })")
         "Drop area" => ("Where files are let go, or chosen with a press.", "sui.drop_area(mut v, e, \"photos\", { move t => .Photos(t) }, sui.DropSpec { kinds: [\"public.image\"] })")
+        "Tile and viewer" => ("A tile for one thing with a state, and anything full screen with a pinch and a pull to leave.", "sui.state_tile(mut v, e, \"photo\", sui.StateTile { words: \"Photo\", state: s.state, removable: true }, { x => .Tile(x) }) { mut v, side => picture(side) }")
+        "Writing box" => ("A box to write in with places above and at both ends, and keys that can be held.", "sui.entry_box(mut v, e, \"note\", sui.EntryBox { words: s.note }, { move w => .Note(move w) }, above, before, middle, after)")
         "Mention field" => ("Type @ and a few letters to name someone, in words that stay plain.", "sui.mention_field(mut v, e, \"note\", sui.MentionField { words: s.note.clone(), names }, { move w => .Note(move w) })")
         "Code field" => ("The code from a message, filled at once.", "sui.code_field(mut v, e, \"code\", s.code, { move x => .Code(x) })")
         "Carousel" => ("Pages that slide and settle, the next one peeking in.", "sui.pager(mut v, e, \"tips\", 4, s.page, sui.Pages { peek: 24.0 }, { i => .Page(i) }) { mut v, i => ... }")

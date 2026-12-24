@@ -194,6 +194,8 @@ class Native internal constructor(internal val context: Context) {
     internal val pictures by lazy { Pictures(this) }
     internal var opened: String? = null
     private var closed = false
+    /** Takes `vein do`'s answers, which only the app of a `vein dev` build gives: see `Dev`. */
+    internal var drive: ((Long, String, ByteArray) -> Unit)? = null
     /** The one wake the app asked for: a new one takes its place. */
     private val woke = Runnable { if (!closed) deliver(0, "@clock", "woke", null) {} }
     /** A clock set by hand or a new time zone: what counts on screen is written again. */
@@ -252,6 +254,7 @@ class Native internal constructor(internal val context: Context) {
     /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
     internal fun asked(id: Long, name: String, args: ByteArray) { main.post { if (!closed) run(id, name, args) } }
     private fun run(id: Long, name: String, args: ByteArray) {
+        if (name.startsWith("@drive")) { drive?.invoke(id, name, args); return }
         if (name == "picture.load") { if (screen != null) pictures.load(Reads(args)); return }
         if (name == "view.place") { if (screen != null) views.place(Reads(args)); return }
         if (name == "@clock.wake") { main.removeCallbacks(woke); main.postDelayed(woke, (Reads(args).num() * 1000).toLong()); return }

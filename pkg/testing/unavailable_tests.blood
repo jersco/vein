@@ -1,0 +1,91 @@
+/// A control that takes no press now is still what it was to a screen reader, to `vein do` and to a test: a button, a
+/// switch or a field, said to be unavailable.
+namespace testing.unavailable_tests
+
+enum Msg { Tap, Flip(bool), Pick(u64), Count(i64), Slide(f32), Text(str) }
+
+struct App { system: sui.System = sui.System {}, presses: u64 = 0, menu: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        let off = e.disabled(true)
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            sui.navigation(mut v, e, "home", sui.Bar { title: "Off", large: false }, { _ => .Tap }) { mut v =>
+                sui.section(mut v, e, "one", "One", "") { mut v =>
+                    sui.button(mut v, e, "send", "Send", sui.ButtonSpec { disabled: true }, .Tap)
+                    sui.button(mut v, e, "bold", "Bold", sui.ButtonSpec { disabled: true, style: .Prominent }, .Tap)
+                    sui.toggle(mut v, off, "wifi", "Wi-Fi", true) { on => .Flip(on) }
+                    sui.navigation_link(mut v, off, "more", "More", "", "", .Tap)
+                    sui.chip(mut v, off, "chip", "Vegan", true, .Tap)
+                    sui.stepper(mut v, e, "cups", "Cups", 0, 0, 9) { n => .Count(n) }
+                }
+                sui.section(mut v, e, "two", "Two", "") { mut v =>
+                    sui.picker_segmented(mut v, off, "size", ["Small", "Large"], 1) { i => .Pick(i) }
+                    sui.choices(mut v, e, "milk", sui.Choices { options: [sui.Choice { title: "Oat", disabled: true }], picked: [0] }) { i => .Pick(i) }
+                    sui.slider(mut v, off, "volume", "Volume", 0.5, sui.Range {}) { x => .Slide(x) }
+                    sui.text_field(mut v, off, "name", "Name", "Ada") { move x => .Text(move x) }
+                }
+            }
+            let from: Option<ui.Rect> = if s.menu { .Some(ui.Rect.new(16.0, 100.0, 44.0, 44.0)) } else { .None }
+            sui.menu(mut v, e, "menu", from, [sui.Action { words: "Paste", disabled: true }], .None, { _ => .Tap })
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.presses += 1 }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+priv fn says(mut p: testing.Phone<Msg>, words: str, role: ui.engine.Role) -> bool {
+    let found = p.find(testing.words(words))
+    p.check(found is .Some(f) && f.role == role && f.disabled, "${words} should be an unavailable ${drive.kind_word(role)}")
+}
+
+test "a disabled button, row, chip and stepper stay buttons" {
+    let (p, _app) = start()
+    assert says(mut p, "Send", .Button)
+    assert says(mut p, "Bold", .Button)
+    assert says(mut p, "More", .Button)
+    assert says(mut p, "Vegan", .Button)
+    assert p.chosen("Vegan")
+    assert says(mut p, "Decrement Cups", .Button)
+}
+
+test "a disabled switch, radio button and field keep their kind and what they hold" {
+    let (p, _app) = start()
+    assert says(mut p, "Wi-Fi", .Switch)
+    assert says(mut p, "Oat", .Radio)
+    assert p.chosen("Oat")
+    assert says(mut p, "Name", .TextField)
+    assert p.value("Name") == "Ada"
+}
+
+test "a disabled segment and slider stay buttons, chosen and set as they were" {
+    let (p, _app) = start()
+    assert says(mut p, "Large", .Button)
+    assert p.chosen("Large")
+    assert !p.chosen("Small")
+    assert says(mut p, "Volume", .Button)
+    assert p.value("Volume") == "50%"
+}
+
+test "a tap on any of them sends nothing" {
+    let (p, app) = start()
+    for words in ["Send", "Bold", "Wi-Fi", "More", "Vegan", "Large", "Oat", "Volume", "Decrement Cups"] {
+        let _ = p.tap(mut app, words)
+    }
+    assert app.presses == 0
+}
+
+test "a disabled menu item stays a button" {
+    let (p, app) = start()
+    app.menu = true
+    p.show(mut app)
+    assert says(mut p, "Paste", .Button)
+}
