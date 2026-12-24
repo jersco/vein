@@ -2,6 +2,19 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.2.3
+
+**Building blocks**
+
+- Text can stop after a number of lines: `sui.text(…, lines: 3)` and `v.text_box(…, 3)` end in "…" at a word, and
+  `v.cut_off(key)` says whether to show "More".
+
+**The tool**
+
+- `vein test --part 2/6` runs one share of the tests, for several machines at once. `--on web` plays only the tests that
+  start from the launched app, and no longer runs all others first.
+- The first Android build is shorter: Blood and Kotlin compile at the same time.
+
 ## 0.2.2
 
 **To change**, only if you wrote a plugin before 0.2.0: calls are declared in the plugin's `enum Call`, and that is the one way

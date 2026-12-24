@@ -32,24 +32,54 @@ pub fn part_from(words: str) -> (u64, u64) fails { Stop } {
     fail Stop { words: "--part takes which part of how many, such as --part 2/3" }
 }
 
-/// One of `parts` parts of some files, each with how many tests it has: about as many tests in each part, every file in
-/// exactly one, and the same on every machine.
-pub fn part_of(files: Vec<(str, u64)>, part: u64, parts: u64) -> Vec<str> {
+/// A file of tests, the package it is in, and how many it has.
+pub struct TestFile { folder: str, file: str, tests: u64 }
+
+/// Puts things of these weights in `piles` piles of about the same weight. Says for each which pile it is in, from 0.
+fn spread(weights: Vec<u64>, piles: u64) -> Vec<u64> {
     let full: Vec<u64> = []
-    for _i in 0..parts { full.push(0u64) }
-    let taken: Vec<bool> = files.map { _f => false }
-    let mine: Vec<str> = []
-    for _i in 0..files.len() {
-        // The biggest that is left goes to the emptiest part.
+    for _i in 0..piles { full.push(0u64) }
+    // The heaviest that is left goes on the lightest pile.
+    let out: Vec<u64> = weights.map { _w => piles }
+    for _i in 0..weights.len() {
         let next: Option<u64> = .None
-        for k in 0..files.len() { if !taken[k] && (next is .None || files[k].1 > files[next ?? 0u64].1) { next = .Some(k) } }
+        for k in 0..weights.len() { if out[k] == piles && (next is .None || weights[k] > weights[next ?? 0u64]) { next = .Some(k) } }
         let k = next ?? break
         let to = 0u64
-        for n in 1..parts { if full[n] < full[to] { to = n } }
-        taken[k] = true
-        full[to] += files[k].1
-        if to + 1u64 == part { mine.push(files[k].0.clone()) }
+        for n in 1..piles { if full[n] < full[to] { to = n } }
+        out[k] = to
+        full[to] += weights[k]
     }
+    out
+}
+
+/// One of `parts` parts of a run: every file in exactly one, and the same on every machine. Each machine that has a file
+/// of a package compiles that package, so a package stays whole unless it alone has more than a part should.
+pub fn part_of(files: Vec<TestFile>, part: u64, parts: u64) -> Vec<str> {
+    let total = 0u64
+    let folders: Vec<str> = []
+    for f in files { total += f.tests; if !has(folders, f.folder) { folders.push(f.folder.clone()) } }
+    let fair = std.num.max<u64>(total / parts, 1)
+    let pieces: Vec<Vec<str>> = []
+    let weights: Vec<u64> = []
+    for folder in folders {
+        let own = files.filter { f => f.folder == folder }
+        let tests = 0u64
+        for f in own { tests += f.tests }
+        let cuts = std.num.min<u64>(std.num.max<u64>((tests + fair / 2u64) / fair, 1), parts)
+        let cut = spread(own.map { f => f.tests }, cuts)
+        for n in 0..cuts {
+            let piece: Vec<str> = []
+            // To compile a small package takes as long as a few tests.
+            let weight = 8u64
+            for i in 0..own.len() { if cut[i] == n { piece.push(own[i].file.clone()); weight += own[i].tests } }
+            pieces.push(piece)
+            weights.push(weight)
+        }
+    }
+    let mine: Vec<str> = []
+    let piles = spread(weights, parts)
+    for i in 0..pieces.len() { if piles[i] + 1u64 == part { for f in pieces[i] { mine.push(f.clone()) } } }
     mine
 }
 
@@ -219,11 +249,11 @@ fn Project.say_suite(p: Project, s: Suite, how: Wanted) needs { Mac } {
 pub fn Project.test(p: Project, folders: Vec<str>, how: Wanted) -> bool needs { Mac } fails { Stop } {
     let fine = true
     let suites: Vec<Suite> = []
-    let all: Vec<(str, u64)> = []
+    let all: Vec<TestFile> = []
     for f in folders {
         let files = p.wanted_files(f, how)?
         if files.len() == 0 && how.on == "" { say(yellow("No tests in ${if f == "" { "the app's folder" } else { f }}.")) }
-        for x in files { all.push((x.clone(), read_text(p.path(x))?.split("\ntest \"").len())) }
+        for x in files { all.push(TestFile { folder: f.clone(), file: x.clone(), tests: read_text(p.path(x))?.split("\ntest \"").len() - 1u64 }) }
     }
     let mine = part_of(all, how.part, how.parts)
     if how.on != "" && all.len() == 0 { say(dim("Nothing to play on the web. A test that starts from the launched app says: p.replayable()")) }
