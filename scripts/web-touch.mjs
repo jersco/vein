@@ -1,5 +1,6 @@
 // Drags a page with a finger in a browser, as the fast tests cannot: they do not run the browser's own part of Vein.
-//   node scripts/web-touch.mjs build/web/gallery
+//   node scripts/web-touch.mjs build/web/gallery [6]
+// A number makes the computer that many times slower: a flick must go on there too.
 // The page must follow the finger, go on by itself in even steps when it lets go, and come to rest.
 import http from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
@@ -37,6 +38,7 @@ await page.addInitScript(() => {
         WebAssembly[name] = async (...a) => listen(await real.apply(WebAssembly, a))
     }
 })
+const slower = Number(process.argv[3] ?? 1)
 const Scroll = 6
 const scrolls = () => page.evaluate((k) => window.told.filter((e) => e.kind === k), Scroll)
 await page.goto(`http://localhost:${server.address().port}/`)
@@ -44,13 +46,20 @@ await page.waitForFunction(() => window.told.length > 0, null, { timeout: 60000 
 await page.waitForTimeout(1500)
 
 const finger = await context.newCDPSession(page)
-const touch = (type, y) => finger.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: 200, y }] })
+// The finger has times of its own, 10 ms from one place to the next, however long the computer takes to pass it on.
+let time = 0
+const touch = (type, y) => finger.send('Input.dispatchTouchEvent', { type, timestamp: time += 0.01, touchPoints: type === 'touchEnd' ? [] : [{ x: 200, y }] })
+if (slower > 1) await finger.send('Emulation.setCPUThrottlingRate', { rate: slower })
+// When the finger lets go is written down in the page: asking for it here would let the finger rest first.
+await page.evaluate(() => addEventListener('pointerup', () => { window.letGo = window.told.length }, { capture: true, once: true }))
+time = Date.now() / 1000
 await touch('touchStart', 700)
 for (let y = 690; y >= 600; y -= 6) { await touch('touchMove', y); await page.waitForTimeout(10) }
-const dragged = (await scrolls()).length
 await touch('touchEnd')
-await page.waitForTimeout(400)
-const flung = (await scrolls()).slice(dragged)
+await page.waitForTimeout(400 * slower)
+const [dragged, flung] = await page.evaluate((k) => [
+    window.told.slice(0, window.letGo).filter((e) => e.kind === k).length,
+    window.told.slice(window.letGo).filter((e) => e.kind === k)], Scroll)
 await page.waitForTimeout(4000)
 const rest = (await scrolls()).length
 await page.waitForTimeout(500)
@@ -64,7 +73,7 @@ const uneven = Math.max(0, ...steps.map((d) => Math.abs(d / one - Math.max(1, Ma
 const checks = [
     [`the page loads without an error${broken.length ? ': ' + broken[0] : ''}`, broken.length === 0],
     [`it follows the finger (${dragged} steps)`, dragged >= 3],
-    [`it goes on when the finger lets go (${flung.length} steps in 0.4 s)`, flung.length >= 5],
+    [`it goes on when the finger lets go (${flung.length} steps in ${(0.4 * slower).toFixed(1)} s)`, flung.length >= 5],
     [`every step is as long as the others (off by ${uneven.toFixed(2)} ms at most)`, one > 0 && uneven < 1.5],
     ['it comes to rest', still === rest],
 ]

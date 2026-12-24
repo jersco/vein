@@ -1,0 +1,21 @@
+# Words
+
+One word for one thing, in code, docs and reviews.
+
+| Word | What it is |
+|---|---|
+| **App** | What someone writes: its data, `draw`, and `on` for each message |
+| **Host** | The native part that opens the screen on one platform: iPhone and Mac, Android, web. It passes on what happened and shows frames. It decides nothing |
+| **Raw touch** | A finger or mouse going down, moving, going up or being taken away, with its place and its own time. All a host says about it |
+| **Touch** | The part that turns raw touches into a press, a scroll, a drag, a hold or a fling. There is one, for every host and for the test phone |
+| **App loop** | What one event does, from start to end: settings, touch, answers, messages, `draw`, frame, requests to the host. There is one, for every host and for the test phone |
+| **Test phone** | A host without a screen, that a test drives |
+| **Engine** | `pkg/ui`: layout, text, input, springs, painting, screen readers |
+| **Move** | Something the engine carries to its place by itself, without `draw`: a spring, a slide, a turn |
+| **Behavior** | What a component does, without how it looks |
+| **Overlay** | What lies over the page for a while: sheet, alert, dialog, menu. One behavior for all: opening, leaving, where it hangs, how it is dismissed, focus |
+| **Token** | A color, size, corner, font or spring with a name. The look is all of them together |
+| **Component** | A behavior and tokens put together: what an app uses |
+| **Feature** | One thing of the device, such as the camera or Health: its declaration, its Blood side, one adapter for each platform and one for tests, in one folder of `pkg/modules` |
+| **Declaration** | A feature's calls, what goes in, what comes back, and its permissions, written once. All its adapters are checked against it |
+| **Host contract** | The numbers a host and Blood share: kinds of events, flags, roles. Written once in Blood, made for the hosts |

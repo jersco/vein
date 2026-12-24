@@ -464,7 +464,8 @@ export class BloodView {
     }
     ended(e) {
         if (!this.finger || e.pointerId !== this.finger.pointerId) return
-        this.moving = false
+        // A move that no frame has taken yet still counts for the speed: with slow frames it is the newest there is.
+        if (this.moving) this.follow()
         const still = e.timeStamp - this.moved, end = this.place(e)
         clearTimeout(this.resting)
         if (this.pans) { this.pan(PanEnd, end); this.pans = false; this.finger = null; this.previous = end; this.leave(); return }

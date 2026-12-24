@@ -12,7 +12,7 @@ Each layer knows only the ones above it in this list.
 |---|---|---|---|
 | Engine | `pkg/ui` | layout, text, input, springs, painting, screen readers | know a component, or a color of ours |
 | Hosts | `pkg/ui/ios`, `mac`, `web`, `android` | open the screen, pass on touches and keys, show frames | decide how something looks or behaves |
-| Behavior | `pkg/sui/behavior` (*planned*) | what a sheet, a menu, a slider or a list **does**: states, keys, drags, what a screen reader is told | draw, or name a color, a size or a font |
+| Behavior | `pkg/sui/behavior` (*planned*) | what an overlay, a slider or a list **does**: states, keys, drags, what a screen reader is told | draw, or name a color, a size or a font |
 | Tokens | `pkg/sui/tokens` (*planned*; today `theme.blood`, `themes.blood`) | colors, type, corners, spacing, shadows, springs. One look, as data | hold a function that draws |
 | Components | `pkg/sui/{controls,containers,overlays,shell,charts}` (*planned*; today flat) | behavior and tokens put together: what an app uses | keep hidden state machines of their own |
 | Device | `pkg/modules` | camera, health, push, files … each with one small Blood API | draw |
@@ -20,6 +20,23 @@ Each layer knows only the ones above it in this list.
 
 Someone who wants another design writes their own components on the behavior layer. They get the hard part, such as drags,
 keyboard, focus and VoiceOver, without undoing our look.
+
+The words are in [GLOSSARY.md](../GLOSSARY.md).
+
+## One of each
+
+Where the same knowledge was written several times, it goes into one part with a small interface. *Planned*, in this order:
+
+| Part | Its interface | What it hides |
+|---|---|---|
+| App loop | an event in; a frame and requests out | the order of settings, touch, answers, messages, drawing and saving. The hosts and the test phone both call it, so a test runs what ships |
+| Touch | raw touches in; press, scroll, drag, hold and fling out | the distance before a drag, the time of a hold, speed at release, momentum, stopping a moving list |
+| Overlay | open or not, where it hangs, how it may be dismissed | staying while it leaves, focus, blocking what is under it, screen readers. Sheet, alert, dialog and menu only draw |
+| Feature declaration | calls, answers and permissions, once | how they are packed. The Swift, Kotlin, web and test adapters are checked against it |
+| Host contract | event kinds, flags and roles, once in Blood | the same numbers in each host's language, which are made from it |
+
+Two things vary at each of these seams today: a real host and the test phone, or several overlays. Without a second one there is
+no seam.
 
 ## Rules
 
@@ -36,7 +53,7 @@ keyboard, focus and VoiceOver, without undoing our look.
 6. **Slow work never sits on the drawing thread**, and a newer request replaces an older one (search, pictures).
 7. **One look, as data.** A component reads tokens and never writes a color, a font size or a corner itself. An app changes the
    look by changing tokens.
-8. **Files stay under 800 lines** without tests, folders are named after what they can do, and a component has its tests beside it.
+8. **Files stay under 800 lines** without tests, folders are named after what they can do, and a part has its tests beside it, not in the test phone's package or the Gallery.
 9. **Smoothness is tested.** Each component has a scripted scene that is filmed at 120 frames a second. The check fails on a
    jump, a jitter, a late start or a `draw` that ran without need.
 

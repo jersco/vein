@@ -1,5 +1,7 @@
 # Vein
 
+[![check](https://github.com/jersco/vein/actions/workflows/check.yml/badge.svg)](https://github.com/jersco/vein/actions/workflows/check.yml)
+
 A framework for apps written in [Blood](https://blood-lang.org): screens, gestures, widgets, the phone's own features
 and one tool to make, run, test and build them. No Swift, no JavaScript, no other UI library. One app runs on iPhone and
 iPad (iOS 17 or later), on Android 10 or later, as a Mac app, and in the browser, from where Windows and Linux can install it.
@@ -10,7 +12,7 @@ sudo ln -sf "$PWD/vein" /usr/local/bin/vein   # once, in this folder
 vein new ~/Code/notes        # a new app in a folder of its own
 cd ~/Code/notes
 vein dev                     # runs it, and changes it as you save
-vein add camera              # one of 23 modules for what the device can do
+vein add camera              # one of 35 modules for what the device can do
 vein test                    # uses it the way a person does
 vein build                   # the Mac app and the web app to give to people
 ```
@@ -25,10 +27,12 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | [Styling and animation](docs/styling.md) | Restyle anything, draw parts your own way, hook into the animations |
 | [Lists](docs/lists.md) | Swipe actions, reordering, sections, 100,000 rows, your own animations |
 | [Fonts and icons](docs/fonts-and-icons.md) | System and own fonts, SF Symbols, Material Symbols and free sets |
-| [Using the phone](docs/device.md) | Health, camera, maps, purchases and 19 more modules, and how to write one |
+| [Using the phone](docs/device.md) | Health, camera, maps, purchases and 31 more modules, and how to write one |
 | [Widgets and Live Activities](docs/widgets.md) | |
 | [iPhone, Android, Mac, Windows, Linux and the web](docs/platforms.md) | Building for each, and what works where |
+| [How Vein is built](docs/architecture.md) and [its words](GLOSSARY.md) | The parts, what each may know about, and the rules |
 | [Next to Flutter and Expo](docs/compared.md) | What is better, what is missing |
+| [Package by package of Expo](docs/native-features.md) | Each one, what to use in Vein, and on which platforms |
 
 ![Gallery](docs/gallery.png)
 
@@ -106,6 +110,8 @@ you have several signing teams, set `BLOOD_TEAM`.
 
 In this folder every command works on `gallery` and the templates: `vein dev gallery`, `vein test`, `vein check`.
 `vein test` also runs the framework's own tests and the tool's.
+[CONTRIBUTING.md](CONTRIBUTING.md) says what a change needs, and GitHub checks each one on Linux, in a browser, for Android,
+iPhone and Mac.
 
 ## Changes to Blood's `ui` package
 
