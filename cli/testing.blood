@@ -57,6 +57,21 @@ pub fn plain_name(name: str) -> str {
 
 fn seconds(ms: u64) -> str { if ms < 1000u64 { "$ms ms" } else { "${ms / 1000u64}.${ms % 1000u64 / 100u64} s" } }
 
+/// The test files of a package, relative to its folder. A package may keep a part's tests beside the part, in a folder of
+/// its own, so those count too, as long as that folder is not a package itself. An app's folder is not searched: it
+/// holds what builds leave behind.
+fn Project.test_files(p: Project, folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let deep = p.packs.any({ k => k.folder == folder }) && !p.apps.any({ a => a.folder == folder })
+    let all: Vec<str> = if deep { walk(p.path(folder)) } else { list(p.path(folder)).map({ f => f.name.clone() }) }
+    for x in all {
+        if !x.ends_with("_tests.blood") { continue }
+        let own = !p.packs.any({ k => k.folder != folder && k.folder.starts_with("$folder/") && join(folder, x).starts_with("${k.folder}/") })
+        if own { found.push(x.clone()) }
+    }
+    found
+}
+
 /// Runs one package's tests. `.None` when `-k` matches none of them.
 fn Project.run_suite(p: Project, folder: str, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
     // By file: a standalone app's folder has the framework in it, with tests of its own.
@@ -64,7 +79,7 @@ fn Project.run_suite(p: Project, folder: str, how: Wanted) -> Option<(Suite, str
     let root = if folder == "cli" { p.path(folder) } else { p.root.clone() }
     let files: Vec<str> = []
     // `_slow_tests.blood` is for what takes long or fails on a busy computer.
-    for x in list(p.path(folder)) { if x.name.ends_with("_tests.blood") && (how.slow || !x.name.ends_with("_slow_tests.blood")) { files.push(join(if folder == "cli" { "" } else { folder }, x.name)) } }
+    for x in p.test_files(folder) { if how.slow || !x.ends_with("_slow_tests.blood") { files.push(join(if folder == "cli" { "" } else { folder }, x)) } }
     if files.len() == 0 { say(yellow("No tests in ${if folder == "" { "the app's folder" } else { folder }}.")); return .None }
     let suite = Suite { name: if folder == "" { name_of(p.root) } else { folder.clone() }, folder: folder.clone() }
     let began = std.sys.Clock.now()

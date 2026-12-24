@@ -109,10 +109,10 @@ struct Asked {
     reply: Option<u64> = .None
 }
 
-fn Phone.take_calls<Msg>(mut p: Phone<Msg>) {
-    p.w.pictures.calls.clear()
-    if p.w.native.is_empty() { return }
-    for c in p.w.native {
+fn Phone.take_calls<Msg>(mut p: Phone<Msg>, move calls: Vec<ui.NativeCall>) {
+    for c in calls {
+        // Pictures and native views are drawn by a real phone only.
+        if c.name == "picture.load" || c.name == "view.place" { continue }
         if c.name == "native.stop" {
             let r = native.Args.new().data(c.args).packed()
             let stopped = std.bytes.load_u64_le(r, 8)
@@ -122,7 +122,6 @@ fn Phone.take_calls<Msg>(mut p: Phone<Msg>) {
         p.calls.push(testing.Asked { id: c.id, name: c.name.clone(), args: c.args.clone() })
         p.plan(p.calls.len() - 1)
     }
-    p.w.native.clear()
 }
 
 priv fn holds(bytes: Vec<u8>, part: str) -> bool {
@@ -169,7 +168,7 @@ fn Phone.next_answer<Msg>(p: Phone<Msg>) -> Option<u64> {
     best
 }
 
-fn Phone.answer_due<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A) {
+fn Phone.answer_due<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
     let i: u64 = 0
     while i < p.calls.len() {
         if p.calls[i].due is .Some(t) && t <= p.w.now_ns && p.calls[i].reply is .Some(k) {
@@ -181,20 +180,23 @@ fn Phone.answer_due<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: 
     }
 }
 
-priv fn Phone.deliver<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, id: u64, module: str, event: str, error: Option<native.Error>, body: Vec<u8>) {
+priv fn Phone.deliver<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, id: u64, module: str, event: str, error: Option<native.Error>, body: Vec<u8>) {
     let head = native.Args.new().text(module).text(event).flag(error is .None)
     if error is .Some(e) { head = head.text(e.code).text(e.words) }
     let bytes = head.packed()
     for b in body { bytes.push(b) }
-    if ui.App.reply(app, id, bytes) is .Some(msg) {
-        ui.dispatch(mut p.w, mut app, msg)
-        p.draw(mut app)
-    } else { p.note("the app made no message of the answer to ${module}. It needs `fn reply` in `impl ui.App`: let r = native.Reply.read(id, bytes); s.heard(mut r)") }
+    // `a` and `b` of the event are the low and high half of the call's id.
+    let _ = p.happen(mut app, p.event(native.EV_NATIVE, 0u32, half(id), half(id >> 32u64)), bytes.view_of())
+}
+
+/// One of the phone's own views says something to the app.
+fn Phone.view_said<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: u64, event: str, move body: native.Args) {
+    p.deliver(mut app, view, "view", event, .None, body.packed())
 }
 
 /// The phone says something by itself: the app opens (`testing.answer("phone", "started", native.Args.new())`), comes
 /// back ("active"), or a link opens it ("opened", with the link as text).
-pub fn Phone.says<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, what: Answer) {
+pub fn Phone.says<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, what: Answer) {
     if !p.shown { p.show(mut app) }
     p.deliver(mut app, 0, what.module, what.event, what.error, what.body)
     p.show(mut app)
@@ -202,7 +204,7 @@ pub fn Phone.says<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A,
 
 /// Answers the newest call `name` now, for an answer at a moment of the test's choosing. False when the app has not
 /// made that call.
-pub fn Phone.answer<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, name: str, move answer: Answer) -> bool {
+pub fn Phone.answer<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, name: str, move answer: Answer) -> bool {
     if !p.shown { p.show(mut app) }
     let k = p.calls.len()
     while k > 0 {

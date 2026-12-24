@@ -1,0 +1,55 @@
+namespace sui.containers.keys_tests
+
+fn event(kind: u32, mods: u32, a: i32) -> ui.engine.HostEvent { ui.engine.HostEvent { kind, mods, a, b: 0, t_ns: 0u64 } }
+fn pressed(mods: u32, ch: i32) -> ui.engine.HostEvent { event(ui.engine.EV_KEY, mods, ch) }
+
+test "shortcuts are written as a Mac writes them" {
+    assert sui.chord_words("cmd+shift+k") == "⇧⌘K"
+    assert sui.chord_words("opt") == "⌥"
+    assert sui.chord_words("ctrl+alt+enter") == "⌃⌥↩"
+    assert sui.chord_words("f5") == "F5"
+    assert sui.chord("cmd+f").key.is_some()
+}
+
+test "a key is held until the system says it came up" {
+    let k = sui.Keys {}
+    assert k.step(pressed(1u32, 107))
+    assert k.holds("cmd+k") && !k.holds("cmd+j") && !k.releases
+    assert k.step(event(ui.engine.EV_KEY_UP, 1u32, 107))
+    assert !k.holds("cmd+k") && k.holds("cmd") && k.releases
+    assert k.step(event(ui.engine.EV_MODS, 0u32, 0))
+    assert !k.holds("cmd")
+}
+
+test "a Mac keeps a letter's release to itself while command is down" {
+    let k = sui.Keys {}
+    let _ = k.step(pressed(1u32, 107))
+    let _ = k.step(event(ui.engine.EV_MODS, 0u32, 0))
+    assert k.key.is_none()
+}
+
+test "losing the window lets every key go" {
+    let k = sui.Keys {}
+    let _ = k.step(pressed(1u32, 107))
+    assert k.step(event(ui.engine.EV_BLUR, 0u32, 0))
+    assert !k.holds("cmd") && k.key.is_none()
+    assert !k.step(event(ui.engine.EV_BLUR, 0u32, 0))
+}
+
+test "the caps of a shortcut go down one by one, the last with the whole of it" {
+    let k = sui.Keys {}
+    let _ = k.step(event(ui.engine.EV_MODS, 1u32, 0))
+    let down = sui.hint_down("cmd+k", k, 0.0)
+    assert down.len() == 2 && down[0] && !down[1]
+    let _ = k.step(pressed(1u32, 107))
+    down = sui.hint_down("cmd+k", k, 5.0)
+    assert down[0] && down[1]
+}
+
+test "where no release is said a press is over in a moment" {
+    let k = sui.Keys {}
+    let _ = k.step(pressed(1u32, 107))
+    assert sui.hint_down("cmd+k", k, 0.05)[1]
+    let later = sui.hint_down("cmd+k", k, 0.2)
+    assert !later[0] && !later[1]
+}

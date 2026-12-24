@@ -12,6 +12,7 @@ Each layer knows only the ones above it in this list.
 |---|---|---|---|
 | Engine | `pkg/ui` | layout, text, input, springs, painting, screen readers | know a component, or a color of ours |
 | Hosts | `pkg/ui/ios`, `mac`, `web`, `android` | open the screen, pass on touches and keys, show frames | decide how something looks or behaves |
+| App loop | `pkg/app_loop` | what one event does, from start to end | know which host, or which app, it runs for |
 | Behavior | `pkg/sui/behavior` (*planned*) | what an overlay, a slider or a list **does**: states, keys, drags, what a screen reader is told | draw, or name a color, a size or a font |
 | Tokens | `pkg/sui/tokens`; `theme.blood` puts them together | colors, type, corners, spacing, shadows, springs. One look, as data | hold a function that draws |
 | Components | `pkg/sui/{controls,containers,overlays,shell,charts}` (*planned*; today flat) | behavior and tokens put together: what an app uses | keep hidden state machines of their own |
@@ -25,7 +26,8 @@ The words are in [GLOSSARY.md](../GLOSSARY.md).
 
 ## One of each
 
-Where the same knowledge was written several times, it goes into one part with a small interface. *Planned*, in this order:
+Where the same knowledge was written several times, it goes into one part with a small interface. The app loop is there; the
+others are *planned*, in this order:
 
 | Part | Its interface | What it hides |
 |---|---|---|

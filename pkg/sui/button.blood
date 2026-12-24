@@ -25,8 +25,8 @@ pub struct ButtonSpec {
     pub fill: bool = false
 }
 
-/// In a section a plain button is the whole row, as in SwiftUI.
-pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: ButtonSpec, move msg: Msg) {
+/// In a section a plain button is the whole row, as in SwiftUI. `symbol` is an SF Symbol before the words.
+pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: ButtonSpec, move msg: Msg, symbol: str = "") {
     let e = around.tuned(.Button)
     let ink: Ink = if spec.role is .Destructive { .Red } else { .Tint }
     let spec = ButtonSpec { disabled: spec.disabled || e.off, ..spec }
@@ -34,14 +34,15 @@ pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
     if rows && spec.style is .Plain {
         let off = spec.disabled || e.busy
         tap_cell(mut v, e, key, words, 0.0, if off { .Disabled } else { .Button }, move msg) { mut v =>
+            if symbol != "" { v.system_symbol("symbol", symbol, e.pt(24.0), e.pt(e.theme.text.body), ui.FACE_REGULAR, .Color { color: e.color(if off { .Tertiary } else { ink }) }); v.decorative() }
             span(mut v, e, "label", words, .Body, if off { .Tertiary } else { ink })
             if e.busy { spacer(mut v); spinner(mut v, "wait", e.color(.Secondary), e.theme.size.activity) }
         }
         return
     }
     if rows {
-        cell(mut v, e, key, 0.0, 15.0) { mut v => pill(mut v, e, "button", words, spec, ink, msg.clone()) }
-    } else { pill(mut v, e, key, words, spec, ink, move msg) }
+        cell(mut v, e, key, 0.0, 15.0) { mut v => pill(mut v, e, "button", words, symbol, spec, ink, msg.clone()) }
+    } else { pill(mut v, e, key, words, symbol, spec, ink, move msg) }
 }
 
 /// A row that does something, with a word about it on the right.
@@ -56,7 +57,7 @@ pub fn button_row<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, v
     }
 }
 
-priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: ButtonSpec, ink: Ink, move msg: Msg) {
+priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, spec: ButtonSpec, ink: Ink, move msg: Msg) {
     let s = around.theme.size
     let (tall, pad_side, size): (f32, f32, f32) = match spec.size {
         .Small => (s.button_small, s.button_small_pad, s.button_small_text)
@@ -87,7 +88,9 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
     let painter = match spec.style { .Own(n) => n, _ => e.theme.parts.button }
     // In some looks a finger can touch more of it than shows.
     let reach = e.reach(h)
-    let layered = painter != 0u32 || reach > h
+    // With a symbol the two are drawn over the button, which says the words and shows none.
+    let marked = symbol != ""
+    let layered = painter != 0u32 || reach > h || marked
     let id = if layered { v.scope_id().child(key).child("face") } else { v.scope_id().child(key) }
     let pushed: f32 = 0.0
     let st = if glass {
@@ -117,7 +120,10 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
     let give = if plain || off { 0.0 } else if glass { if spec.fill { 0.0 } else { 0.0 - swollen * 2.0 / h } } else { e.theme.state.press_shrink * e.touch(mut v, id, false) }
     let styled = e.ringed(st)
     let told = e.told(painter, .Button, styled, Doing { press: pushed, hovered, index: style_index(spec.style) })
-    let w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
+    let mark = e.pt(size)
+    let beside = e.theme.size.button_symbol_gap
+    // The symbol's box, the gap and the words, between the button's sides.
+    let w: ui.Sizing = if spec.fill { .Fill } else if marked { .Fixed(side * 2.0 + mark * 1.25 + beside + v.measure_text(words, base.font)) } else { .Hug }
     if !layered {
         let look = v.style(styled)
         if e.busy {
@@ -159,7 +165,7 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
         } else if painter != 0u32 { backing(mut v, styled, told) }
         let plate = if painter != 0u32 || tall { bare(styled) } else { styled }
         let words_only = if tall { ui.Style { pad: centered(side, reach, e.pt(size) * e.theme.text.scale), ..plate } } else { plate }
-        let front = v.style(if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
+        let front = v.style(if marked { ui.Style { font: silent(), ..words_only } } else if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
         if e.busy {
             let _ = move msg
             v.text_box("face", words, w, .Fixed(reach), front)
@@ -170,6 +176,15 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: 
             v.text_box("face", words, w, .Fixed(reach), front)
             v.describe(ui.DISABLED, "")
         } else { v.button_box("face", words, w, .Fixed(reach), front, move msg) }
+        if marked && !e.busy {
+            let ink = styled.color ?? e.color(.Primary)
+            let faded = v.style(ui.Style { opacity: styled.opacity, transition: .Snap, pad: ui.Insets.zero() })
+            v.row("marked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: beside, style: faded }) { mut v =>
+                v.decorative()
+                v.system_symbol("symbol", symbol, mark * 1.25, mark, ui.FACE_MEDIUM, .Color { color: ink })
+                v.text("words", words, v.style(ui.Style { font: base.font, color: .Some(ink), pad: ui.Insets.zero() }))
+            }
+        }
         v.zoom(1.0 - give)
     }
 }

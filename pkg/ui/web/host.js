@@ -4,12 +4,16 @@ import { Renderer } from './render.js'
 import { Native } from './native.js'
 
 const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh does
-const Tick = 1, Resize = 2, Move = 3, Down = 4, Up = 5, Scroll = 6, Key = 7, Blur = 12, Preedit = 15, Commit = 16, Action = 17
+const Tick = 1, Resize = 2, Move = 3, Down = 4, Up = 5, Scroll = 6, Key = 7, Blur = 12, Mods = 14, Preedit = 15, Commit = 16, Action = 17, KeyUp = 18
 const Select = 256, Traits = 257, Answer = 258, Picture = 259, Pan = 260, GlassSeen = 261, Family = 262
 const PanBegin = 0, PanMove = 1, PanEnd = 2, PanCancel = 3, PanHold = 4
 const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 8, PastEnd = 16, Panning = 32, FeelsTick = 64, FeelsKnock = 128
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D }
 const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog' }
+const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
+const codeOf = (e) => keys[e.key] ?? (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0)
+// `HostEvent.mods`: command, shift, option and, on Apple's keyboards, control.
+const held = (e) => ((apple ? e.metaKey : e.ctrlKey) ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (apple && e.ctrlKey ? 8 : 0)
 const fixed = (x) => Math.round(x * 16)
 const apple = /Mac|iPhone|iPad/.test(navigator.platform)
 const element = (kind, css, parent) => { const e = document.createElement(kind); e.style.cssText = css; parent?.append(e); return e }
@@ -171,6 +175,9 @@ export class BloodView {
         on(this.box, 'wheel', (e) => this.wheel(e), { passive: false })
         on(touch, 'keydown', (e) => this.key(e))
         on(input, 'keydown', (e) => this.key(e))
+        on(window, 'keyup', (e) => this.released(e))
+        // Another window has the keyboard now, and will hear the keys come up instead.
+        on(window, 'blur', () => { this.send(Mods, 0, 0, 0); this.send(KeyUp, 0, 0, 0) })
         on(input, 'input', (e) => this.edited(e.isComposing))
         on(input, 'compositionend', () => this.edited(false))
         on(input, 'blur', () => this.left())
@@ -542,15 +549,23 @@ export class BloodView {
 
     key(e) {
         if (e.isComposing || e.keyCode === 229) return
+        if (modifiers.includes(e.key)) { if (!e.repeat) this.send(Mods, held(e), 0, 0); return }
         const typing = e.target === this.input, command = apple ? e.metaKey : e.ctrlKey
-        let code = keys[e.key] ?? (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0)
+        let code = codeOf(e)
         // While typing, letters, arrows and the browser's own shortcuts belong to the text. So do those of the browser anywhere.
         if (typing && ![9, 13, 27, 0xF72C, 0xF72D].includes(code) && !(code < 127 && e.key.length === 1 && command && !'acvxzy'.includes(e.key.toLowerCase()))) return
         if (!code || code > 0xFFFF || e.altKey && e.key.length === 1) return
         if (command && 'rtwnlq0123456789+-=pfgj'.includes(e.key.toLowerCase())) return
-        const mods = (command ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (apple && e.ctrlKey ? 8 : 0) | (e.repeat ? 16 : 0)
+        const mods = held(e) | (e.repeat ? 16 : 0)
         if (!command) e.preventDefault()
         this.send(Key, mods, code, 0)
+    }
+
+    /** A key or a modifier came up: what shows the keys held lets it go. */
+    released(e) {
+        if (e.isComposing || e.keyCode === 229) return
+        if (modifiers.includes(e.key)) this.send(Mods, held(e), 0, 0)
+        else if (codeOf(e)) this.send(KeyUp, held(e), codeOf(e), 0)
     }
     /** Blood's field is the truth, except for the selection right after the browser made an edit. */
     type(edited) {

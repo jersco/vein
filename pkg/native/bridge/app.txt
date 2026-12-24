@@ -1,4 +1,5 @@
-/// Written by vein: the C functions through which a phone, a Mac or a browser runs APP.
+/// Written by vein: the C functions through which a phone, a Mac or a browser runs APP, and what only APP has.
+/// What an event does is in `app_loop`, which the test phone runs too.
 namespace APP.bridge
 
 @export("blood_ios_open")
@@ -10,38 +11,47 @@ pub fn blood_ios_close(handle: u64) { ui.ios.close<APP.App, APP.Msg>(handle) }
 @export("blood_ios_adopt")
 pub fn blood_ios_adopt(handle: u64) -> u32 { ui.ios.adopt<APP.App, APP.Msg>(handle) }
 
+/// `now` and `zone` are read where the event comes in, as only there may the phone be asked.
+pub struct Wiring { pub now: f64, pub zone: f64 }
+
+impl app_loop.Wiring<APP.App, APP.Msg> for APP.bridge.Wiring {
+    fn clock(mut s: APP.bridge.Wiring, mut it: APP.App) {
+        it.system.now = s.now
+        it.system.zone = s.zone
+    }
+    fn follow(mut _s: APP.bridge.Wiring, mut it: APP.App, mut w: ui.Scene<APP.Msg>, ev: ui.engine.HostEvent) -> ui.tokens.Theme {
+        it.system.follow(mut w, ev)
+        it.system.look.theme()
+    }
+    fn heard(mut _s: APP.bridge.Wiring, mut it: APP.App, mut r: native.Reply, _bytes: [u8]) -> Option<APP.Msg> { HEARD }
+    fn dirty(mut _s: APP.bridge.Wiring, mut it: APP.App) -> bool {
+        DIRTY
+        dirty
+    }
+}
+
 @export("blood_ios_event")
 pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduce: bool, text: [u8]) -> u32 {
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns }
+    // Settings > Accessibility > Motion > Reduce Motion
+    let motion: ui.MotionPref = if reduce { .Reduced } else { .Full }
+    let now: f64 = 0.0
+    let zone: f64 = 0.0
+    provide { native.Phone } {
+        now = native.Phone.now()
+        zone = native.Phone.zone()
+    }
     ui.ios.with<APP.App, APP.Msg, u32>(handle, 0u32) { mut it, mut surface =>
-        provide { native.Phone } {
-            it.system.now = native.Phone.now()
-            it.system.zone = native.Phone.zone()
+        let wiring = APP.bridge.Wiring { now, zone }
+        let asked = 0u32
+        provide { ui.WindowHost, native.Phone } {
+            asked = app_loop.event(mut it, mut surface.window, mut surface.shell, mut surface.kept, ev, text, motion, mut wiring,
+                { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, handle) },
+                { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, handle) },
+                { => native.Phone.over() },
+                { id, name, args => native.Phone.call(handle, id, name, args) })
         }
-        if kind == native.EV_WAKE {
-            // Something came while the app is not on screen: nothing is drawn. 1: it asked the phone for more.
-            let asked = false
-            provide { native.Phone } { asked = native.wake(mut surface.window, mut it, native.id_of(a, b), text, handle) { mut it, mut r => HEARD } }
-            DIRTY
-            (if asked { 1u32 } else { 0u32 }) | (if dirty { 4u32 } else { 0u32 })
-        } else {
-            // Settings > Accessibility > Motion > Reduce Motion
-            surface.window.prefer(if reduce { .Reduced } else { .Full })
-            it.system.follow(mut surface.window, ev)
-            surface.shell.core.theme = it.system.look.theme()
-            surface.window.waits = ui.ios.later(ev, native.EV_NATIVE)
-            if kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT {
-                ui.ios.type_text(mut surface.window, mut it, std.text.from_utf8_slice(text) ?? "")
-            } else if kind == native.EV_NATIVE {
-                native.deliver(mut surface.window, mut it, native.id_of(a, b), text) { mut it, mut r => HEARD }
-            } else {
-                ui.ios.route(mut surface.window, mut it, ev)
-            }
-            provide { ui.WindowHost } { surface.frame(it, handle) }
-            provide { native.Phone } { native.flush(mut surface.window, handle) }
-            DIRTY
-            surface.requests(surface.editor_bytes(), dirty)
-        }
+        asked
     }
 }
 

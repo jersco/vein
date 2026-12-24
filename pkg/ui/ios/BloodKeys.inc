@@ -1,0 +1,68 @@
+// A hardware keyboard: keys and modifiers going down and coming up. Part of BloodViewController.m, inside its surface.
+
+// Another app is in front, and will hear the keys come up instead.
+- (void)letKeysGo:(NSNotification *)notification {
+    (void)notification;
+    [self send:Mods mods:0 a:0 b:0 text:nil];
+    [self send:KeyUp mods:0 a:0 b:0 text:nil];
+}
+
+static uint32_t modsOf(UIKeyModifierFlags held) {
+    return (held & UIKeyModifierCommand ? UI_MOD_CMD : 0) | (held & UIKeyModifierShift ? UI_MOD_SHIFT : 0) |
+           (held & UIKeyModifierAlternate ? UI_MOD_OPT : 0) | (held & UIKeyModifierControl ? UI_MOD_CTRL : 0);
+}
+// The modifier a key is, so that it can be said to be held, or no longer held, on its own.
+static uint32_t modOf(UIKey *key) {
+    switch (key.keyCode) {
+        case UIKeyboardHIDUsageKeyboardLeftGUI: case UIKeyboardHIDUsageKeyboardRightGUI: return UI_MOD_CMD;
+        case UIKeyboardHIDUsageKeyboardLeftShift: case UIKeyboardHIDUsageKeyboardRightShift: return UI_MOD_SHIFT;
+        case UIKeyboardHIDUsageKeyboardLeftAlt: case UIKeyboardHIDUsageKeyboardRightAlt: return UI_MOD_OPT;
+        case UIKeyboardHIDUsageKeyboardLeftControl: case UIKeyboardHIDUsageKeyboardRightControl: return UI_MOD_CTRL;
+        default: return 0;
+    }
+}
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    UIKey *key = presses.anyObject.key;
+    int code = key ? [self code:key] : 0;
+    if (key && modOf(key)) [self send:Mods mods:modsOf(key.modifierFlags) | modOf(key) a:0 b:0 text:nil];
+    if (code) [self send:Key mods:modsOf(key.modifierFlags) a:code b:0 text:nil];
+    else [super pressesBegan:presses withEvent:event];
+}
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self released:presses];
+    [super pressesEnded:presses withEvent:event];
+}
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self released:presses];
+    [super pressesCancelled:presses withEvent:event];
+}
+- (void)released:(NSSet<UIPress *> *)presses {
+    for (UIPress *press in presses) {
+        UIKey *key = press.key;
+        if (!key) continue;
+        if (modOf(key)) [self send:Mods mods:modsOf(key.modifierFlags) & ~modOf(key) a:0 b:0 text:nil];
+        else if ([self code:key]) [self send:KeyUp mods:modsOf(key.modifierFlags) a:[self code:key] b:0 text:nil];
+    }
+}
+// While typing, the arrows and letters belong to the text.
+- (int)code:(UIKey *)key {
+    BOOL typing = _input.isFirstResponder;
+    switch (key.keyCode) {
+        case UIKeyboardHIDUsageKeyboardEscape: return UI_KEY_ESCAPE;
+        case UIKeyboardHIDUsageKeyboardTab: return UI_KEY_TAB;
+        case UIKeyboardHIDUsageKeyboardReturnOrEnter: return UI_KEY_ENTER;
+        case UIKeyboardHIDUsageKeyboardUpArrow: return typing ? 0 : UI_KEY_UP;
+        case UIKeyboardHIDUsageKeyboardDownArrow: return typing ? 0 : UI_KEY_DOWN;
+        case UIKeyboardHIDUsageKeyboardLeftArrow: return typing ? 0 : UI_KEY_LEFT;
+        case UIKeyboardHIDUsageKeyboardRightArrow: return typing ? 0 : UI_KEY_RIGHT;
+        case UIKeyboardHIDUsageKeyboardHome: return typing ? 0 : UI_KEY_HOME;
+        case UIKeyboardHIDUsageKeyboardEnd: return typing ? 0 : UI_KEY_END;
+        case UIKeyboardHIDUsageKeyboardPageUp: return UI_KEY_PAGE_UP;
+        case UIKeyboardHIDUsageKeyboardPageDown: return UI_KEY_PAGE_DOWN;
+        default: break;
+    }
+    // Shortcuts of the app's own, such as Cmd-N. The menus take theirs first.
+    NSString *c = key.charactersIgnoringModifiers.lowercaseString;
+    BOOL shortcut = key.modifierFlags & (UIKeyModifierCommand | UIKeyModifierControl);
+    return c.length == 1 && [c characterAtIndex:0] < 0x7F && (shortcut || !typing) ? [c characterAtIndex:0] : 0;
+}

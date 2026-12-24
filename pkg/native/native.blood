@@ -112,19 +112,20 @@ pub const EV_WAKE: u32 = 270u32
 /// is done by itself when it returns.
 pub fn done<Msg>(mut c: ui.Cmds<Msg>, job: u64, ok: bool = true) { let _ = c.native("native.done", Args.new().int(job.to_i64()).flag(ok).packed()) }
 
-/// Makes the calls `on` asked for. The bridge does this after each frame.
-pub fn flush<Msg>(mut w: ui.Scene<Msg>, host: u64) needs { Phone } {
-    for p in w.pictures.calls { Phone.call(host, 0, "picture.load", Args.new().int(p.slot.to_i64()).text(p.source).num(p.w.to_f64()).num(p.h.to_f64()).packed()) }
+/// Hands `call` the pictures to load, where the native views are and the calls `on` asked for. The app loop does this
+/// after each frame. `over` says what the host can put on top of Blood's drawing: see `Phone.over`.
+pub fn flush<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|) {
+    for p in w.pictures.calls { call(0, "picture.load", Args.new().int(p.slot.to_i64()).text(p.source).num(p.w.to_f64()).num(p.h.to_f64()).packed()) }
     w.pictures.calls.clear()
     let all = w.native_places()
-    if all.len() > 0 { let over = Phone.over(); w.settle_natives(all, over > 0u32, over == 2u32) }
+    if all.len() > 0 { let can = over(); w.settle_natives(all, can > 0u32, can == 2u32) }
     let views = places(w, all)
     if views != w.native_told {
-        Phone.call(host, 0, "view.place", views)
+        call(0, "view.place", views)
         w.native_told = move views
     }
     if w.native.is_empty() { return }
-    for c in w.native { Phone.call(host, c.id, c.name, c.args) }
+    for c in w.native { call(c.id, c.name, c.args) }
     w.native.clear()
 }
 
@@ -138,20 +139,18 @@ pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A,
 }
 
 /// The same as `deliver` for an app that may not be on screen: it draws nothing, so what `update` starts with `cmds.after`
-/// does not run. True when it asked the phone for something.
+/// does not run. What `update` asks the phone for joins the calls still waiting in `w.native`, and the answer is true
+/// when there is any.
 @inline
-pub fn wake<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], host: u64, heard: |mut A, mut Reply| -> Option<Msg>) -> bool needs { Phone } {
+pub fn wake<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], heard: |mut A, mut Reply| -> Option<Msg>) -> bool {
     let asked = false
-    // What the last frame asked for and the host has not taken yet.
-    for c in w.native { Phone.call(host, c.id, c.name, c.args) }
-    w.native.clear()
     let r = Reply.read(id, bytes)
     if heard(mut app, mut r) is .Some(msg) {
         let c = ui.Cmds.new<Msg>()
         c.serial = w.native_serial
         ui.App.on(mut app, msg, mut c)
         w.native_serial = c.serial
-        for x in c.calls { Phone.call(host, x.id, x.name, x.args); asked = true }
+        for x in c.calls { w.native.push(ui.NativeCall { id: x.id, name: x.name.clone(), args: x.args.clone() }); asked = true }
     }
     asked
 }

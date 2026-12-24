@@ -24,7 +24,11 @@ test "a task can be added and checked off" {
 ```
 
 The phone is 402 by 874 points. `testing.phone_of(375, 667)` makes another, `p.dark()`, `p.text_size(1.35)`, `p.less_motion()` and
-`p.turn(mut app)` change it.
+`p.turn(mut app)` change it. `p.keyboard(mut app, true)` brings up the keyboard: the page ends at its top, and the field
+being typed in scrolls above it, as on a phone.
+
+The test phone runs the same app loop as a real phone (`pkg/app_loop`), so what happens between a tap and the frame is what
+ships. Only the window, the measuring of text and the phone's own functions are the test's.
 
 `fn system_event` in `impl ui.App` lets the test phone tell your app what a real one does, and `fn reply` brings it
 faked answers: `let r = native.Reply.read(id, bytes); s.heard(mut r)`. The templates

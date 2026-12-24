@@ -8,6 +8,8 @@
 
 // HostEvent on the wire: points in sixteenths, time in monotonic ns.
 enum { Tick = 1, Resize, Move, Down, Up, Scroll, Key };
+// `ui.engine.EV_MODS` and `EV_KEY_UP`: the modifiers held changed, and a key came up.
+enum { Mods = 14, KeyUp = 18 };
 enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 8, PastEnd = 16, Panning = 32, FeelsTick = 64, FeelsKnock = 128 };
 // An EV_PAN of Blood's gesture.blood, and its phases.
 enum { Pan = 260, PanBegin = 0, PanMove, PanEnd, PanCancel, PanHold };
@@ -423,6 +425,8 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(edited:) name:UITextFieldTextDidChangeNotification object:_input];
     [nc addObserver:self selector:@selector(keyboardMoves:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    // Before `suspend:`, which stops events: keys that come up while another app is in front are never said.
+    [nc addObserver:self selector:@selector(letKeysGo:) name:UIApplicationWillResignActiveNotification object:nil];
 #if TARGET_OS_MACCATALYST
     // A Mac window stays in view, and goes on moving, while another app is in front.
     [nc addObserver:self selector:@selector(suspend:) name:UISceneDidEnterBackgroundNotification object:nil];
@@ -1085,37 +1089,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     if (!field.markedTextRange) [self send:Key mods:0 a:UI_KEY_ENTER b:0 text:nil];
     return NO;
 }
-- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
-    UIKey *key = presses.anyObject.key;
-    int code = key ? [self code:key] : 0;
-    UIKeyModifierFlags held = key.modifierFlags;
-    if (code) {
-        [self send:Key mods:(held & UIKeyModifierCommand ? UI_MOD_CMD : 0) | (held & UIKeyModifierShift ? UI_MOD_SHIFT : 0) |
-             (held & UIKeyModifierAlternate ? UI_MOD_OPT : 0) | (held & UIKeyModifierControl ? UI_MOD_CTRL : 0) a:code b:0 text:nil];
-    } else [super pressesBegan:presses withEvent:event];
-}
-// While typing, the arrows and letters belong to the text.
-- (int)code:(UIKey *)key {
-    BOOL typing = _input.isFirstResponder;
-    switch (key.keyCode) {
-        case UIKeyboardHIDUsageKeyboardEscape: return UI_KEY_ESCAPE;
-        case UIKeyboardHIDUsageKeyboardTab: return UI_KEY_TAB;
-        case UIKeyboardHIDUsageKeyboardReturnOrEnter: return UI_KEY_ENTER;
-        case UIKeyboardHIDUsageKeyboardUpArrow: return typing ? 0 : UI_KEY_UP;
-        case UIKeyboardHIDUsageKeyboardDownArrow: return typing ? 0 : UI_KEY_DOWN;
-        case UIKeyboardHIDUsageKeyboardLeftArrow: return typing ? 0 : UI_KEY_LEFT;
-        case UIKeyboardHIDUsageKeyboardRightArrow: return typing ? 0 : UI_KEY_RIGHT;
-        case UIKeyboardHIDUsageKeyboardHome: return typing ? 0 : UI_KEY_HOME;
-        case UIKeyboardHIDUsageKeyboardEnd: return typing ? 0 : UI_KEY_END;
-        case UIKeyboardHIDUsageKeyboardPageUp: return UI_KEY_PAGE_UP;
-        case UIKeyboardHIDUsageKeyboardPageDown: return UI_KEY_PAGE_DOWN;
-        default: break;
-    }
-    // Shortcuts of the app's own, such as Cmd-N. The menus take theirs first.
-    NSString *c = key.charactersIgnoringModifiers.lowercaseString;
-    BOOL shortcut = key.modifierFlags & (UIKeyModifierCommand | UIKeyModifierControl);
-    return c.length == 1 && [c characterAtIndex:0] < 0x7F && (shortcut || !typing) ? [c characterAtIndex:0] : 0;
-}
+#include "BloodKeys.inc"
 @end
 
 @implementation BloodViewController {

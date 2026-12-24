@@ -1,0 +1,157 @@
+/// The parts an app of its own asks of a component: a symbol on a button, a button in a search field, a bar with a
+/// button at its start, a chip heard as more than it shows, a toast of two lines, and the chosen tab's plate. And the
+/// lines that have to be seen.
+namespace gallery.parts_tests
+
+priv enum Msg { Tapped, Scan, Words(str), Me, Pick(u64), Done }
+
+priv struct App {
+    system: sui.System = sui.System {}
+    /// 0 buttons and chips, 1 a search field, 2 a bar, 3 a toast, 4 a tab bar.
+    page: u64 = 0
+    words: str = ""
+    scans: u64 = 0
+    tapped: u64 = 0
+    tabs: u64 = 3
+}
+
+priv const REFUSAL: str = "The server refused this: the plan is full. Remove a week from it, and try again."
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        match s.page {
+            0u64 => sui.form(mut v, e, "buttons") { mut v =>
+                sui.button(mut v, e, "bare", "Bare", sui.ButtonSpec { style: .Bordered }, .Tapped)
+                sui.button(mut v, e, "small", "Small", sui.ButtonSpec { style: .Bordered, size: .Small }, .Tapped, "plus")
+                sui.button(mut v, e, "regular", "Regular", sui.ButtonSpec { style: .Prominent }, .Tapped, "plus")
+                sui.button(mut v, e, "large", "Large", sui.ButtonSpec { style: .Bordered, size: .Large }, .Tapped, "plus")
+                sui.button(mut v, e, "plain", "In a row", sui.ButtonSpec {}, .Tapped, "plus")
+                sui.chip(mut v, e, "open", "Open", true, .Tapped, "Open tasks, 3")
+            }
+            1u64 => sui.form(mut v, e, "search") { mut v =>
+                sui.search_field(mut v, e, "foods", "Search foods", s.words, { move x => .Words(move x) }, .Some(sui.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Scan }))
+            }
+            2u64 => sui.navigation_with(mut v, e, "bar", sui.Bar { title: "Wednesday the twenty third of December" }, { _t => .Done },
+                { mut v, move e => sui.icon_button(mut v, e, "me", "Profile", "person", .Me) },
+                { mut v, move e => sui.icon_button(mut v, e, "add", "Add", "plus", .Me); sui.icon_button(mut v, e, "more", "More", "ellipsis", .Me) }) { mut v =>
+                for i in 0..30u64 { sui.row(mut v, e, "row${i}") { mut v => sui.span(mut v, e, "words", "Row ${i}", .Body, .Primary) } }
+            }
+            3u64 => v.stack("page", ui.Box { h: .Fill }) { mut v =>
+                sui.toast(mut v, e, "toast", true, REFUSAL, "xmark.circle.fill", .Done)
+            }
+            _ => if s.tabs == 3 {
+                sui.tab_view(mut v, e, "tabs", [sui.Tab { words: "Home", symbol: "house" }, sui.Tab { words: "Food", symbol: "cart" }, sui.Tab { words: "Plan", symbol: "calendar" }], 0, { i => .Pick(i) }) { mut v => sui.span(mut v, e, "page", "A page", .Body, .Primary) }
+            } else {
+                sui.tab_view(mut v, e, "tabs", [sui.Tab { words: "Home", symbol: "house" }, sui.Tab { words: "Food", symbol: "cart" }, sui.Tab { words: "Train", symbol: "figure.run" }, sui.Tab { words: "Plan", symbol: "calendar" }, sui.Tab { words: "More", symbol: "ellipsis" }], 0, { i => .Pick(i) }) { mut v => sui.span(mut v, e, "page", "A page", .Body, .Primary) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tapped => s.tapped += 1
+            .Scan => s.scans += 1
+            .Words(w) => s.words = w.clone()
+            _ => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn shown(page: u64, tabs: u64 = 3) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, page, tabs }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    (move p, move app)
+}
+
+test "a button takes a symbol before its words, in every size" {
+    let (p, app) = shown(0)
+    for name in ["Small", "Regular", "Large"] { assert p.tap(mut app, name) }
+    assert p.tap(mut app, "In a row") && app.tapped == 4
+    // The same words are wider with a symbol beside them: "Bare" is as short a word as any.
+    assert p.rect("Regular").h == 44.0 || p.rect("Regular").h == 40.0
+    assert p.check(p.rect("Small").w > p.rect("Bare").w, "${p.rect("Small").w} against ${p.rect("Bare").w}")
+}
+
+test "a chip is heard as more than it shows, and can still be tapped" {
+    let (p, app) = shown(0)
+    assert p.tap(mut app, "Open tasks, 3") && app.tapped == 1
+}
+
+test "a search field has a button of your own at its end, beside the one that clears it" {
+    let (p, app) = shown(1)
+    assert p.tap(mut app, "Scan a barcode") && app.scans == 1
+    assert p.tap(mut app, "Search foods")
+    p.write(mut app, "egg")
+    p.wait(mut app, 1.0)
+    let (clear, scan) = (p.rect("Clear text"), p.rect("Scan a barcode"))
+    assert p.check(clear.x + clear.w <= scan.x + 0.5, "clear at ${clear.x}, scan at ${scan.x}")
+    assert p.tap(mut app, "Scan a barcode") && app.scans == 2 && app.words == "egg"
+}
+
+test "a bar's small title has the room between the buttons at both ends" {
+    let (p, app) = shown(2)
+    p.swipe(mut app, "Row 6", .Up)
+    p.wait(mut app, 2.0)
+    let (me, add) = (p.rect("Profile"), p.rect("Add"))
+    let title: Option<ui.Rect> = .None
+    for f in p.find_all("Wednesday the twenty third of December") { if f.rect.y < me.y + me.h { title = .Some(f.rect) } }
+    let at = title ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert p.check(at.h < 24.0, "one line, not ${at.h} high")
+    assert p.check(at.x >= me.x + me.w - 0.5 && at.x + at.w <= add.x + 0.5, "title from ${at.x} to ${at.x + at.w}, between ${me.x + me.w} and ${add.x}")
+}
+
+test "a toast takes the lines its words need" {
+    let (p, app) = shown(3)
+    let one = sui.Theme {}.size.toast_h
+    let at = p.rect(REFUSAL)
+    assert p.check(at.h > 30.0 && at.w < 402.0 - 24.0, "${at.w} by ${at.h} in a toast ${one} high")
+}
+
+test "the chosen tab's plate has the same air above, below and at the screen's side" {
+    for tabs in [3u64, 5u64] {
+        let (p, app) = shown(4, tabs)
+        let s = sui.Theme {}.size
+        let top = 874.0 - 34.0 - s.tab_h
+        let d = p.w.slab.v.decl
+        let plate: Option<ui.Rect> = .None
+        for i in 0..std.num.min<u64>(d.len(), p.w.slab.shown.presented.len()) {
+            let r = p.w.slab.shown.presented[i]
+            let slot = d.style[i].to_u64()
+            if slot >= d.styles.len() { continue }
+            let seen = d.styles[slot].bg is .Some(c) && c.a > 0.0
+            if !seen { continue }
+            if r.y >= top && r.y < top + s.tab_h && r.h > 30.0 && r.w < 120.0 { plate = .Some(r) }
+        }
+        let at = plate ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        assert p.check(std.f32.abs(at.y - top - s.tab_air) < 0.5 && std.f32.abs(top + s.tab_h - at.y - at.h - s.tab_air) < 0.5, "from ${at.y} to ${at.y + at.h} in a bar from ${top}")
+        assert p.check(at.x >= s.tab_air - 0.5 && at.w <= s.tab_plate + 0.5, "at ${at.x}, ${at.w} wide")
+    }
+}
+
+/// An off switch is told from the page by its edge, which has to stand 3 to 1 against what is behind it.
+test "a switch that is off has an edge that can be seen" {
+    let c = sui.Theme {}.colors
+    let edge = c.switch_edge ?? c.switch_off
+    for ground in [c.background, c.card] {
+        let light = testing.contrast(ui.Color.from_rgb(edge.light, 1.0), ui.Color.from_rgb(ground.light, 1.0))
+        let dark = testing.contrast(ui.Color.from_rgb(edge.dark, 1.0), ui.Color.from_rgb(ground.dark, 1.0))
+        assert testing.phone<Msg>().check(light >= 3.0 && dark >= 3.0, "${light} in light, ${dark} in dark")
+    }
+}
+
+/// Letters on a fill, such as an avatar's, are white or black, whichever reads: 4.5 to 1 on every color of the palette.
+test "letters can be read on every fill, light and dark" {
+    let system = sui.System {}
+    let e = system.env(sui.Theme {})
+    let c = sui.Theme {}.colors
+    for t in [c.tint, c.fills.red, c.fills.orange, c.fills.yellow, c.fills.green, c.fills.blue, c.fills.purple] {
+        for rgb in [t.light, t.dark] {
+            let fill = ui.Color.from_rgb(rgb, 1.0)
+            let got = testing.contrast(e.on_fill(fill), fill)
+            assert testing.phone<Msg>().check(got >= 4.5, "${got} on ${rgb}")
+        }
+    }
+}

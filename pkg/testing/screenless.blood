@@ -1,0 +1,62 @@
+/// What makes the test phone a host: the app loop (`app_loop`) runs every event of a test as it does on a real phone,
+/// with a window and a phone of its own in place of the real ones.
+namespace testing
+
+/// What `vein` writes for each app, for an app in a test: it hears events in `system_event` and answers in `reply`.
+struct InTest<A, Msg> {
+    /// The phone's own copy of the settings, which a test hands to the app it makes.
+    system: sui.System
+    /// The module whose answer the app made nothing of, "" for none.
+    unheard: str = ""
+}
+
+impl<A: ui.App<Msg>, Msg> app_loop.Wiring<A, Msg> for testing.InTest<A, Msg> {
+    fn follow(mut s: testing.InTest<A, Msg>, mut app: A, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> ui.tokens.Theme {
+        s.system.follow(mut w, ev)
+        ui.App.system_event(mut app, mut w, ev)
+        s.system.look.theme()
+    }
+    fn heard(mut s: testing.InTest<A, Msg>, mut app: A, mut r: native.Reply, bytes: [u8]) -> Option<Msg> {
+        let msg = ui.App.reply(app, r.id, bytes)
+        if msg is .None { s.unheard = r.module.clone() }
+        msg
+    }
+}
+
+/// How much the phone lets things move.
+fn Phone.motion<Msg>(p: Phone<Msg>) -> ui.MotionPref { if p.calm { .Reduced } else if p.lively { .Full } else { .Instant } }
+
+/// One thing happens to the phone, and everything a real one does about it is done. Gives back what is asked of the host,
+/// as `ui.ios.requests` says it. In place of the window and the phone, text is measured by `Letters`, nothing is put on
+/// a screen, and the app's calls are written down.
+fn Phone.happen<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, ev: ui.engine.HostEvent, text: [u8]) -> u32 {
+    let wiring = testing.InTest<A, Msg> { system: p.system }
+    let over = p.over
+    let motion = p.motion()
+    let calls: Vec<ui.NativeCall> = []
+    let asked = app_loop.event(mut app, mut p.w, mut p.sh, mut p.kept, ev, text, motion, mut wiring,
+        { mut w, app, mut shell => w.step(app, mut shell, testing.Letters {}) },
+        { mut _w, mut _shell, mut _kept => () },
+        { => over },
+        { id, name, args => calls.push(written(id, name, args)) })
+    p.system = wiring.system
+    if wiring.unheard != "" { p.note("the app made no message of the answer to ${wiring.unheard}. It needs `fn reply` in `impl ui.App`: let r = native.Reply.read(id, bytes); s.heard(mut r)") }
+    p.take_calls(move calls)
+    asked
+}
+
+/// Draws one frame after a change no event told of, such as a test changing the app.
+fn Phone.draw<A: ui.App<Msg>, Msg: std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    let over = p.over
+    let calls: Vec<ui.NativeCall> = []
+    app_loop.draw(mut app, mut p.w, mut p.sh, mut p.kept,
+        { mut w, app, mut shell => w.step(app, mut shell, testing.Letters {}) }, { mut _w, mut _shell, mut _kept => () })
+    app_loop.ask(mut p.w, { => over }) { id, name, args => calls.push(written(id, name, args)) }
+    p.take_calls(move calls)
+}
+
+priv fn written(id: u64, name: str, args: [u8]) -> ui.NativeCall {
+    let kept: Vec<u8> = []
+    for x in args { kept.push(x) }
+    ui.NativeCall { id, name: name.clone(), args: move kept }
+}

@@ -1,0 +1,155 @@
+/// A button that copies, whose picture turns into a check mark and back.
+namespace sui
+
+/// Which copy button was pressed last. Keep one in your app, `copied: sui.Copied = sui.Copied {}`, call `mark` when
+/// you put something on the clipboard, and give each button `at` of its own key.
+pub struct Copied {
+    pub key: str = ""
+    pub times: u64 = 0
+}
+
+pub fn Copied.mark(mut c: Copied, key: str) {
+    c.key = key.clone()
+    c.times += 1
+}
+
+pub fn Copied.at(c: Copied, key: str) -> u64 { if c.key == key { c.times } else { 0 } }
+
+/// What a copy button shows.
+@derive(Copy, Eq)
+pub enum CopyPhase {
+    Idle
+    /// The check mark, for the copy of this number.
+    Copied(u64)
+}
+
+@derive(Copy)
+pub enum CopyEvent {
+    /// The app copied: its count of copies for this button, 0 for none yet.
+    Copied(u64)
+    /// This many seconds have gone by since the last copy.
+    Elapsed(f32)
+}
+
+/// How long the check mark stays.
+pub const COPY_SHOWN: f32 = 2.0
+
+pub fn copy_step(phase: CopyPhase, event: CopyEvent) -> CopyPhase {
+    match event {
+        .Copied(n) => if n == 0 { .Idle } else { .Copied(n) }
+        .Elapsed(t) => if t > COPY_SHOWN { .Idle } else { phase }
+    }
+}
+
+/// Two pages, or a check mark for two seconds after `copied` changes. It only sends `msg`: the app copies, with the
+/// `clipboard` module.
+///
+/// ```blood
+/// sui.copy_button(mut v, e, "command", "Copy the command", s.copied.at("command"), .Copy("command"))
+/// ```
+pub fn copy_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, copied: u64, move msg: Msg) {
+    let e = around.tuned(.IconButton)
+    let size = e.pt(e.theme.size.button_small)
+    v.stack(key, ui.Box.fixed(e.reach(size), e.reach(size))) { mut v =>
+        let done = copy_shown(mut v, copied)
+        let id = v.scope_id().child("go")
+        wash(mut v, e, id, size, 0.6)
+        let st = v.style(e.ringed(e.flat_button(ui.Color.clear(), e.theme.shape.inner)))
+        if e.is_disabled() {
+            let _ = move msg
+            v.text_box("go", words, .Fill, .Fill, st)
+            v.describe(ui.DISABLED, "")
+        } else {
+            v.button_box("go", words, .Fill, .Fill, st, move msg)
+            v.describe(0u8, if done { "Copied" } else { "" })
+        }
+        let turn = v.spring("turn", if done { 1.0 } else { 0.0 }, e.theme.motion.mark)
+        let base = e.pt(e.theme.text.body)
+        let dim = e.faint()
+        copy_picture(mut v, e, "pages", "doc.on.doc", 1.0 - turn, base, e.color(.Secondary).with_alpha(e.color(.Secondary).a * dim))
+        copy_picture(mut v, e, "check", "checkmark", turn, base, e.color(.Green))
+    }
+}
+
+/// A bordered button with words, such as "Copy the prompt", which say "Copied" after a check mark for two seconds after
+/// `copied` changes. It is as wide as the longer of the two, so nothing beside it moves.
+pub fn copy_words_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, copied: u64, move msg: Msg) {
+    let e = around.tuned(.Button)
+    let s = e.theme.size
+    let h = e.tall(s.button)
+    let font = e.control_font(e.pt(s.button_text), e.theme.text.control_weight)
+    let mark = e.pt(e.theme.text.body * 1.23)
+    let w = std.num.max<f32>(v.measure_text(words, font), v.measure_text("Copied", font) + mark + 4.0) + s.button_pad * 2.0
+    let reach = e.reach(h)
+    v.stack(key, ui.Box.fixed(w, reach)) { mut v =>
+        let done = copy_shown(mut v, copied)
+        let id = v.scope_id().child("go")
+        let held = e.touch(mut v, id, false)
+        let over = e.hovered(mut v, id)
+        let c = e.theme.colors
+        let fill = ui.Color.over_srgb(e.of(c.fill), ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken * ui.clamp01(held))
+        let bg = e.under_mouse(fill, over)
+        let under = e.theme.shadows.button
+        let look = ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, transition: .Snap, pad: ui.Insets.zero() }
+        // What shows is in the middle of what a finger can press.
+        let face = v.style(e.outlined(look, e.theme.shape.control))
+        v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            v.decorative()
+            v.rect("face", ui.Box { h: .Fixed(h), style: face })
+        }
+        let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, border_w: 0.0, pad: ui.Insets.zero() }))
+        if e.is_disabled() {
+            let _ = move msg
+            v.text_box("go", words, .Fill, .Fill, st)
+            v.describe(ui.DISABLED, "")
+        } else {
+            v.button_box("go", words, .Fill, .Fill, st, move msg)
+            v.describe(0u8, if done { "Copied" } else { "" })
+        }
+        let turn = ui.clamp01(v.spring("turn", if done { 1.0 } else { 0.0 }, e.theme.motion.mark))
+        let ink = e.picked(c.on_fill, e.color(.Primary)).with_alpha(e.faint())
+        let text = v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() })
+        // One line of words gives way to the other from below.
+        let away = v.style(ui.Style { opacity: ui.clamp01(1.0 - turn * 2.0), transition: .Snap, pad: ui.Insets.zero() })
+        v.row("words", ui.Box { h: .Fill, align: .Center, justify: .Center, style: away }) { mut v =>
+            v.decorative()
+            v.shift(0.0, -6.0 * turn)
+            v.text_box("label", words, .Hug, .Hug, text)
+        }
+        if turn > 0.01 {
+            let here = v.style(ui.Style { opacity: ui.clamp01(turn * 2.0 - 1.0), transition: .Snap, pad: ui.Insets.zero() })
+            v.row("done", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0, style: here }) { mut v =>
+                v.decorative()
+                v.shift(0.0, 6.0 * (1.0 - turn))
+                v.system_symbol("check", "checkmark", mark, e.pt(e.theme.text.body), ui.FACE_REGULAR, .Color { color: e.color(.Green) })
+                v.text_box("label", "Copied", .Hug, .Hug, text)
+            }
+        }
+    }
+}
+
+/// Whether the check mark shows, in the container that is open. The phase is kept as two numbers there: whether it
+/// shows, and for which copy.
+priv fn copy_shown<Msg>(mut v: ui.View<Msg>, copied: u64) -> bool {
+    let seen = v.slide("seen", copied.to_f32())
+    let going = v.slide("going", 0.0)
+    let phase: CopyPhase = if going.x > 0.5 { .Copied(seen.x.to_u64()) } else { .Idle }
+    if seen.x != copied.to_f32() { phase = copy_step(phase, .Copied(copied)) }
+    // Each copy has a clock of its own, so a press while it shows starts its two seconds again.
+    phase = copy_step(phase, .Elapsed(clock(mut v, "for.$copied", phase != CopyPhase.Idle)))
+    let done = phase != CopyPhase.Idle
+    v.slide_set(seen, copied.to_f32())
+    v.slide_set(going, if done { 1.0 } else { 0.0 })
+    done
+}
+
+/// One of the two pictures, smaller and fainter the less of it there is.
+priv fn copy_picture<Msg>(mut v: ui.View<Msg>, e: Env, key: str, symbol: str, how: f32, pt: f32, color: ui.Color) {
+    let p = ui.clamp01(how)
+    v.row(key, ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        if !(p > 0.01) { return }
+        v.zoom(0.4 + 0.6 * std.num.max<f32>(how, 0.0))
+        v.system_symbol("icon", symbol, pt * 1.23, pt * 1.08, ui.FACE_REGULAR, .Color { color: color.with_alpha(color.a * p) })
+    }
+}

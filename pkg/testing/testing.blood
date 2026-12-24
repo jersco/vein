@@ -20,8 +20,10 @@ pub struct Phone<Msg> {
     pub system: sui.System
     /// Which of several phones this is, such as "small, large text". Empty for a test with one.
     pub name: str = ""
+    /// What a window keeps between frames, the same as on a real host.
     w: ui.Scene<Msg>
     sh: ui.Window
+    kept: ui.ios.Kept = ui.ios.Kept {}
     wide: i32
     high: i32
     /// The safe area: the status bar and the home indicator, in points.
@@ -46,6 +48,8 @@ pub struct Phone<Msg> {
     steps: Vec<testing.Step> = []
     /// Whether what is done is written down for a real target.
     real: bool = false
+    /// What the phone can put on top of Blood's drawing, as `native.Phone.over` says it.
+    over: u32 = 1
     /// What the accessibility check asks: the smallest target and the faintest text.
     smallest: f32 = 44.0
     faintest: f32 = 3.0
@@ -86,70 +90,65 @@ fn Phone.settings<Msg>(mut p: Phone<Msg>) {
 
 fn Phone.traits<Msg>(p: Phone<Msg>) -> ui.engine.HostEvent {
     let mods = (if p.night { 1u32 } else { 0u32 }) | (if p.keys_up { 2u32 } else { 0u32 }) | (if p.calm { 8u32 } else { 0u32 }) | (if p.pointer { 16u32 } else { 0u32 })
-    p.event(ui.ios.EV_TRAITS, mods, p.letters, ((p.bottom << 16) | p.top).to_i32())
+    // The keyboard covers the home indicator.
+    let bottom = if p.keys_up { 0u32 } else { p.bottom }
+    p.event(ui.ios.EV_TRAITS, mods, p.letters, ((bottom << 16) | p.top).to_i32())
 }
 
 fn Phone.event<Msg>(p: Phone<Msg>, kind: u32, mods: u32, a: i32, b: i32) -> ui.engine.HostEvent { ui.engine.HostEvent { kind, mods, a, b, t_ns: p.w.now_ns } }
 
-/// An event as the app gets it on a phone, without drawing.
-fn Phone.hear<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, ev: ui.engine.HostEvent) {
-    p.system.follow(mut p.w, ev)
-    ui.App.system_event(mut app, mut p.w, ev)
-    ui.ios.route(mut p.w, mut app, ev)
-}
-
-/// Draws one frame, and the rows that only show when the first pass is done.
-fn Phone.draw<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A) {
-    let _ = p.w.step(app, mut p.sh, testing.Letters {})
-    for _ in 0..3 { if p.w.settle_lazy() { let _ = p.w.step(app, mut p.sh, testing.Letters {}) } }
-    p.take_calls()
-}
-
-fn Phone.send<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, kind: u32, mods: u32, a: i32, b: i32) {
+fn Phone.send<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, kind: u32, mods: u32, a: i32, b: i32) {
     if !p.shown { p.show(mut app) }
-    p.hear(mut app, p.event(kind, mods, a, b))
+    let _ = p.happen(mut app, p.event(kind, mods, a, b), [])
     p.show(mut app)
 }
 
 /// Draws what there is to draw. Every action does this by itself; call it after changing the app in a test.
-pub fn Phone.show<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A) {
+pub fn Phone.show<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
     p.shown = true
     if p.untold {
         p.untold = false
-        p.hear(mut app, p.traits())
+        let _ = p.happen(mut app, p.traits(), [])
     }
     p.w.invalidate()
     p.draw(mut app)
     // With animations on, time only passes when the test says so.
     if !p.lively {
-        for _ in 0..4 {
-            p.tick(mut app, 8_000_000)
-            p.draw(mut app)
-        }
+        for _ in 0..4 { p.tick(mut app, 8_000_000) }
         p.answer_due(mut app)
     }
 }
 
 /// The clock moves and the app hears of it, as from the screen's refresh.
-fn Phone.tick<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, ns: u64) {
-    let ev = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: p.wide * 16, b: p.high * 16, t_ns: p.w.now_ns + ns }
-    p.hear(mut app, ev)
+fn Phone.tick<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, ns: u64) {
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: p.wide * 16, b: p.down() * 16, t_ns: p.w.now_ns + ns }
+    let _ = p.happen(mut app, ev, [])
 }
 
 /// Turns the phone on its side, or back.
-pub fn Phone.turn<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A) {
+pub fn Phone.turn<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
     let (wide, high) = (p.high, p.wide)
     p.wide = wide
     p.high = high
     p.top = if wide > high { 0 } else { 62 }
     p.bottom = if wide > high { 0 } else { 34 }
     p.settings()
-    p.send(mut app, ui.engine.EV_RESIZE, 0u32, wide * 16, high * 16)
+    p.send(mut app, ui.engine.EV_RESIZE, 0u32, wide * 16, p.down() * 16)
 }
 
-/// The on-screen keyboard comes up or goes away.
-pub fn Phone.keyboard<A: ui.App<Msg>, Msg: std.Clone>(mut p: Phone<Msg>, mut app: A, up: bool) {
+/// The on-screen keyboard comes up or goes away. The page ends at its top, as on a phone.
+pub fn Phone.keyboard<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, up: bool) {
+    if !p.shown { p.show(mut app) }
+    if p.keys_up == up { return }
     p.keys_up = up
-    p.untold = true
-    p.show(mut app)
+    // The settings, marked as not to be drawn yet, and then the new size: as a phone tells it.
+    let traits = p.traits()
+    let _ = p.happen(mut app, ui.engine.HostEvent { mods: traits.mods | 4u32, ..traits }, [])
+    p.send(mut app, ui.engine.EV_RESIZE, 0u32, p.wide * 16, p.down() * 16)
+}
+
+/// How high the page is: what the keyboard does not cover. An iPhone's keyboard is 336 points high, and 209 on its side.
+fn Phone.down<Msg>(p: Phone<Msg>) -> i32 {
+    if !p.keys_up { return p.high }
+    p.high - std.num.min<i32>(if p.wide > p.high { 209 } else { 336 }, p.high / 2)
 }

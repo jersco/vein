@@ -5,7 +5,7 @@ library. To see them, run the Gallery.
 
 | For | `sui` |
 |---|---|
-| Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` (a title that shrinks, pull to refresh), `navigation_link`, `tab_view` |
+| Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` (a title that shrinks, pull to refresh), `navigation_link`, `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
 | Groups | `section`, `form`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
 | Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
 | Buttons | `button`, `button_row`, `icon_button`, `chip` |
@@ -67,6 +67,93 @@ sui.headed_sheet(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", can
 - Your own function that takes a `body` closure needs `@inline` above it, or Blood will not compile the call.
 
 A closure that keeps what it is given says so: `sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(x) }`.
+
+## Settings windows
+
+A window with a sidebar of places, a panel for the page, and cards of settings, as a Mac app has. The Gallery's
+**Settings window** is one made of these.
+
+| For | `sui` |
+|---|---|
+| The window | `sidebar_view`, `Sidebar` |
+| Settings | `setting`, `setting_link`, `setting_block`, `value_button`, `section_heading`, `heading`, `folding` |
+| Finding one | `find_field`, `Find`, `found` |
+| Keys | `key_hint`, `keycap`, `chord_words` |
+| Small things | `copy_button`, `copy_words_button`, `tooltip` |
+
+### A sidebar
+
+Keep where it stands in your app, `side: sui.Sidebar = sui.Sidebar {}`, and in `on` pass what it sends to it:
+`.Side(t) => s.side.follow(t)`.
+
+```blood
+let places = [sui.SidebarItem { words: "General", symbol: "gearshape", keys: "cmd+1" }, sui.SidebarItem { words: "Output", symbol: "textformat", keys: "cmd+2" }]
+sui.sidebar_view(mut v, e, "side", places, s.side, sui.SidebarSpec { footer: true }, { t => .Side(t) }) { mut v, move part =>
+    match part {
+        .Top => sui.find_field(mut v, e, "find", "Search settings", s.find.words, s.asked) { move x => .Find(x) }
+        .Foot => sui.text(mut v, e, "version", "Version 1.0", .Caption, .Secondary)
+        .Page(0) => general(mut v, e, s)
+        .Page(_) => sui.text(mut v, e, "none", "Nothing here yet", .Body, .Secondary)
+        _ => {}
+    }
+}
+```
+
+- The body is asked for each part by name: `.Top` and `.Foot` of the sidebar, `.Bar` and `.Actions` of the page's
+  header (after the title and at its end), and `.Page(i)`.
+- A click or an item's `keys` chooses a place, and the gray ground glides to it. cmd+B closes and opens the sidebar.
+  Drag its edge to make it wider, or far past `min` to close it.
+- A window narrower than `narrow` has the sidebar as a drawer, pulled from the left edge by a finger and thrown back.
+- On a Mac with a hidden title bar it leaves room for the window's three buttons. `buttons: .Some(size)` sets the room
+  yourself.
+
+### Rows of settings
+
+Rows go in a `section`, which is their card. `setting` takes any control at its end, `setting_link` is a row that is
+pressed as a whole, and `value_button` is a value with an arrow for a menu. `setting_block` is a row you fill yourself.
+
+```blood
+fn general(mut v: ui.View<Msg>, e: sui.Env, s: App) {
+    sui.section(mut v, e, "keys", "", "") { mut v =>
+        sui.setting(mut v, e, "shortcut", "Dictation shortcut", sui.SettingSpec { symbol: "keyboard" }) { mut v => sui.key_hint(mut v, e, "caps", "opt") }
+        sui.setting(mut v, e, "sound", "Sound", sui.SettingSpec { symbol: "speaker.wave.2", caption: "A click when it starts" }) { mut v =>
+            sui.toggle(mut v, e, "on", "Sound", s.sound, { on => .Sound(on) }, true)
+        }
+        sui.setting_link(mut v, e, "model", "Speech model", sui.SettingSpec { symbol: "waveform" }, "Small", false, .Model)
+    }
+    sui.section_heading(mut v, e, "agent", "Control with an agent") { mut v => sui.button(mut v, e, "install", "Install", .Bordered, .Install) }
+    sui.folding(mut v, e, "more", "More", s.more, .More) { mut v =>
+        sui.section(mut v, e, "rows", "", "") { mut v =>
+            sui.setting(mut v, e, "latest", "Summarize my last meeting", sui.SettingSpec { command: "quill meetings show latest" }) { mut v =>
+                sui.tooltip(mut v, e, "tip", "Copy for your agent", sui.TipSpec { side: .Before }) { mut v =>
+                    sui.copy_button(mut v, e, "copy", "Copy the command", s.copied.at("latest"), .Copy)
+                }
+            }
+        }
+    }
+}
+```
+
+`caption` is a gray line under the title, and `command` one in the code's font. `folding` is a heading that opens and
+closes what is under it, and what follows moves along.
+
+### Finding a setting
+
+Keep a `find: sui.Find` in your app. While `find.words` is not empty, show the rows whose words match
+(`sui.found(title, words)`). Choosing one calls `find.jump(key)`, and the row that has
+`flash: s.find.flash(key)` in its `SettingSpec` is shaded for a moment. `asked` goes up each time you want the field to
+take the keyboard; cmd+K does that by itself.
+
+### Keys, copying and tooltips
+
+- `key_hint(mut v, e, "caps", "cmd+k")` draws one keycap for each key, and each goes down while you hold its key.
+  `s.system.follow` keeps the keys held, so there is nothing to wire up. `chord_words("cmd+k")` is "⌘K" for your own
+  words. Android has no key releases yet: a cap goes down for a moment and comes back.
+- `copy_button` shows a check mark for two seconds, and `copy_words_button` the word "Copied". Neither copies by itself:
+  in `on`, copy with the [clipboard](device.md) and `s.copied.mark(key)` on a `copied: sui.Copied`.
+- A `tooltip` comes when the mouse rests on its control, at once if another was just up, and goes when it is pressed. A
+  finger that holds the control shows it too. It does not come with keyboard focus, and it is drawn where its control is:
+  give it the `side` that has room in a card or list that clips.
 
 ## Pieces of your own
 

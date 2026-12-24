@@ -515,7 +515,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Vein's look, the values in `pkg/sui/tokens/`, takes its palette and measures from Hex, Anomaly's dictation app
 (<https://github.com/anomalyco/hex>), and the dot field of its progress bar (`dot_field` in `pkg/sui/controls.blood`)
-follows Hex's Dot Scope. Hex's name, logo and icons are not used.
+follows Hex's Dot Scope. The settings window (`sidebar_view` in `pkg/sui/shell`, the rows, headings and keycaps in
+`pkg/sui/containers`) takes its measures and the shape of its keycaps from Hex's. Hex's name, logo and icons are not
+used.
 
 ```
 MIT License

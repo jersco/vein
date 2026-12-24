@@ -1,0 +1,120 @@
+/// A few words by a control the mouse rests on, with its keys. A finger held on the control shows them too.
+namespace sui
+
+/// Where a tooltip stands.
+@derive(Copy, Eq)
+pub enum TipPhase {
+    Hidden
+    /// The mouse is over it, and has not rested long enough.
+    Waiting
+    Shown
+    /// The control was pressed: it says nothing more until the mouse has left.
+    Dismissed
+}
+
+@derive(Copy)
+pub enum TipEvent {
+    /// The mouse is over the control. `warm` is just after another tooltip was up.
+    Over { warm: bool }
+    Out
+    /// The mouse has rested for this many seconds.
+    Waited(f32)
+    Pressed
+}
+
+/// How long the mouse rests before the first one comes.
+pub const TIP_DELAY: f32 = 0.6
+/// For this long after one has gone, the next comes at once.
+pub const TIP_WARM: f32 = 0.3
+
+pub fn tip_step(phase: TipPhase, event: TipEvent) -> TipPhase {
+    match event {
+        .Out => .Hidden
+        .Pressed => .Dismissed
+        .Over { warm } => if phase == TipPhase.Hidden || phase == TipPhase.Waiting { if warm { .Shown } else { .Waiting } } else { phase }
+        .Waited(t) => if phase == TipPhase.Waiting && t >= TIP_DELAY { .Shown } else { phase }
+    }
+}
+
+/// Which side of its control a tooltip comes on. It is drawn where the control is, so a card or a list that clips what
+/// is in it clips the tooltip as well: give it the side that has room.
+@derive(Copy, Eq)
+pub enum TipSide { Below, Above, Before }
+
+pub struct TipSpec {
+    /// Keys shown after the words, such as "cmd+b".
+    pub keys: str = ""
+    pub side: TipSide = .Below
+    /// Under or over it, which of their sides line up: -1 the left, 0 the middles, 1 the right. A tooltip by an edge of
+    /// the window takes that edge's.
+    pub lean: f32 = 0.0
+}
+
+/// `body` draws the control, and `words` come by it. It takes no room of its own.
+///
+/// ```blood
+/// sui.tooltip(mut v, e, "tip", "Show the sidebar", sui.TipSpec { keys: "cmd+b" }) { mut v =>
+///     sui.icon_button(mut v, e, "side", "Show the sidebar", "sidebar.left", .Side)
+/// }
+/// ```
+@inline
+pub fn tooltip<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, spec: TipSpec, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        body(mut v)
+        tip_bubble(mut v, e, words, spec)
+    }
+}
+
+/// Milliseconds that start over before an `f32` stops counting them one by one.
+priv const TIP_WRAP: u64 = 16_000_000
+
+priv fn tip_bubble<Msg>(mut v: ui.View<Msg>, e: Env, words: str, spec: TipSpec) {
+    let id = v.scope_id()
+    let now = ((v.now_ns / 1_000_000u64) % TIP_WRAP).to_f32()
+    // When the last tooltip of any control was up: they share it.
+    let i = v.springs.slide(ui.Id.none().child("sui.tooltip"), -1.0e9)
+    let warm = v.springs.slides[i].read(v.now_ns)
+    let kept = v.slide("tip.phase", 0.0)
+    let since = v.slide("tip.since", now)
+    let was: TipPhase = if kept.x > 2.5 { .Dismissed } else if kept.x > 1.5 { .Shown } else if kept.x > 0.5 { .Waiting } else { .Hidden }
+    let phase = was
+    let held = v.pan(.Hold) is .Some(ev) && !(ev.kind is .End | .Cancel)
+    if held { phase = .Shown }
+    else if !v.hover_within(id) || e.is_disabled() { phase = tip_step(phase, .Out) }
+    else if !e.held.is_none() { phase = tip_step(phase, .Pressed) }
+    else {
+        phase = tip_step(phase, .Over { warm: now - warm.x < TIP_WARM * 1000.0 })
+        // Numbers are written when they change and never every frame, so that what rests draws nothing.
+        if was == TipPhase.Hidden { v.slide_set(since, now) } else { phase = tip_step(phase, .Waited((now - since.x) / 1000.0)) }
+    }
+    if phase == TipPhase.Waiting { v.keep_drawing() }
+    if was == TipPhase.Shown && phase != TipPhase.Shown { v.slide_set(warm, now) }
+    v.slide_set(kept, match phase { .Hidden => 0.0, .Waiting => 1.0, .Shown => 2.0, .Dismissed => 3.0 })
+    let a = ui.clamp01(v.spring("tip.there", if phase == TipPhase.Shown { 1.0 } else { 0.0 }, e.theme.motion.point))
+    if !(a > 0.01) { return }
+    let around = v.room(ui.Size { w: 32.0, h: 32.0 })
+    let t = e.theme.text
+    let font = e.type_at(e.pt(t.caption2), ui.FACE_MEDIUM, .Left)
+    let keys = if spec.keys == "" { "" } else { chord_words(spec.keys) }
+    let side: f32 = 6.0
+    let gap: f32 = 8.0
+    let wide = v.measure_text(words, font) + side * 2.0 + (if keys == "" { 0.0 } else { v.measure_text(keys, font) + gap })
+    let high = e.pt(t.caption2 * 2.0)
+    let along = (around.w - wide) * 0.5 * (1.0 + spec.lean)
+    let (x, y): (f32, f32) = match spec.side {
+        .Below => (along, around.h + 4.0)
+        .Above => (along, 0.0 - high - 4.0)
+        .Before => (0.0 - wide - 4.0, (around.h - high) * 0.5)
+    }
+    let (ground, ink) = e.prominent()
+    // Out of the flow: a box of no size, with the bubble over what comes after it.
+    v.col("tip", ui.Box.fixed(0.0, 0.0)) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(ground), corners: e.corners(e.theme.shape.inner), radius: e.theme.shape.inner, opacity: a, transition: .Snap, pad: ui.Insets.xy(side, 0.0) })
+        v.row("bubble", ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, gap, style: st }) { mut v =>
+            v.shift(x, y)
+            v.zoom(0.96 + 0.04 * a)
+            v.text_box("words", words, .Hug, .Hug, v.style(ui.Style { overlay: true, font, color: .Some(ink), pad: ui.Insets.zero() }))
+            if keys != "" { v.text_box("keys", keys, .Hug, .Hug, v.style(ui.Style { overlay: true, font, color: .Some(ink.with_alpha(0.6)), pad: ui.Insets.zero() })) }
+        }
+    }
+}

@@ -43,6 +43,10 @@ priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: 
             let c = e.theme.colors
             let own = e.theme.parts.toggle_track
             let off = e.outlined(ui.Style { bg: .Some(e.of(c.switch_off)), pad: ui.Insets.zero() }, r)
+            if c.switch_edge is .Some(tone) {
+                let ink = e.of(tone)
+                off = ui.Style { border_w: e.theme.shape.line, border: .Some(ink.with_alpha(ink.a * (1.0 - ui.clamp01(at.x)))), ..off }
+            }
             let look = if own != 0u32 { ui.Style { bg: .Some(mix(e.of(c.switch_off), e.of(c.switch_on ?? c.tint), ui.clamp01(at.x))), ..off } } else { off }
             let mine = own != 0u32 && own < OVER
             let track = v.style(if mine { look } else { off })
@@ -508,7 +512,7 @@ priv fn one_line<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, nam
         let (width, ring): (f32, ui.Color) = if at { (2.0, e.of(focus ?? ring_of(e.theme.colors))) } else if hair is .Some(tone) { (1.0, e.of(tone)) } else { (edge, line) }
         let base = ui.Style {
             font, color, caret_ink, bg: .Some(e.of(e.theme.colors.field)), radius: r, corners: e.corners(r), border_w: width
-            border: .Some(ring), pad: centered(10.0, tall, text_h)
+            border: .Some(ring), pad: centered(e.theme.size.field_pad, tall, text_h)
         }
         let painter = e.theme.parts.field
         let look = ui.Style { opacity: e.faint(), ..base }
@@ -605,12 +609,13 @@ priv fn typed<Msg>(mut v: ui.View<Msg>, e: Env, key: str, kind: str, hint: str, 
     let (rows, lined) = row_place(v)
     let a = native.Args.new().text(value).text(hint).num((e.pt(e.theme.text.body) * e.theme.text.scale).to_f64())
     a = e.pack(e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint), c.card)
-    a = a.num(if rows { e.theme.space.inset.to_f64() } else { 12.0 }).flag(flag).flag(false).flag(false)
+    let side = if rows { e.theme.space.inset } else { e.theme.size.field_pad }
+    a = a.num(side.to_f64()).flag(flag).flag(false).flag(false)
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>
         if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.inset }) }
         if e.is_disabled() {
-            let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tertiary)), pad: ui.Insets.xy(if rows { e.theme.space.inset } else { 12.0 }, 10.0), opacity: e.theme.state.disabled })
+            let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tertiary)), pad: ui.Insets.xy(side, 10.0), opacity: e.theme.state.disabled })
             v.text_box("field", if value.len() == 0 { hint } else if kind == "text.secure" { "••••••" } else { value }, .Fill, .Fixed(h), st)
             v.describe(ui.DISABLED, "")
             return
@@ -619,32 +624,54 @@ priv fn typed<Msg>(mut v: ui.View<Msg>, e: Env, key: str, kind: str, hint: str, 
     }
 }
 
-/// SwiftUI's `.searchable` field: a capsule with a magnifying glass and a clear button.
-pub fn search_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg) {
+/// A button at the end of a `search_field`, such as one that scans a barcode. `words` is what VoiceOver says.
+pub struct FieldButton<Msg> { pub symbol: str, pub words: str, pub msg: Msg }
+
+/// SwiftUI's `.searchable` field: a box with a magnifying glass, a clear button, and a button of your own at its `end`:
+///
+/// ```blood
+/// sui.search_field(mut v, e, "search", "Foods", s.search, { move x => .Search(move x) }, .Some(sui.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Scan }))
+/// ```
+pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg, end: Option<FieldButton<Msg>> = .None) {
     let e = around.tuned(.Search)
     let h = e.pt(e.theme.size.search_h)
     let base = e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.field)), pad: ui.Insets.zero() }, e.theme.shape.control)
     let painter = e.theme.parts.field
+    // The symbol starts where a field's words do, and the words after it.
+    let (side, glass) = (e.theme.size.field_pad, e.pt(18.0))
+    // What one of the buttons at the end takes.
+    let slot = std.num.max<f32>(e.theme.size.touch, e.theme.size.icon_button)
+    let held: f32 = if end is .Some(_) { slot } else { 0.0 }
     let back = v.style(ui.Style { opacity: e.faint(), ..base })
     v.stack(key, ui.Box { h: .Fixed(h), style: back }) { mut v =>
         v.painted(e.told(painter, .Field, base, Doing {}))
         let ink: Ink = if value.len() == 0 { .Secondary } else { .Primary }
-        let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: e.pt(26.0) + 16.0, right: 8.0, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
+        let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: side + glass + 6.0, right: 8.0, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
         // The field stops short of the clear button, so that VoiceOver can find both.
-        v.row("type", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: if value.len() > 0 { 44.0 } else { 0.0 }, bottom: 0.0 } }) { mut v =>
+        v.row("type", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: held + (if value.len() > 0 { slot } else { 0.0 }), bottom: 0.0 } }) { mut v =>
             if e.is_disabled() { resting(mut v, "field", hint, value, h, st) }
             else { v.field("field", hint, value, ui.FieldSpec { h: .Fixed(h), style: st }) { move x => send(move x) } }
         }
-        v.row("glass", ui.Box { w: .Fixed(e.pt(26.0) + 16.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
+        v.row("glass", ui.Box { w: .Fixed(side + glass), h: .Fill, align: .Center, justify: .End }) { mut v =>
             v.decorative()
-            v.system_symbol("icon", "magnifyingglass", e.pt(26.0), e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+            v.system_symbol("icon", "magnifyingglass", glass, e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
         }
         v.row("end", ui.Box { h: .Fill, justify: .End }) { mut v =>
-            v.stack("clear", ui.Box { w: .Fixed(44.0), h: .Fill }) { mut v =>
+            v.stack("clear", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
                 v.keeps_focus()
                 if value.len() > 0 && !e.is_disabled() { v.button_box("action", "Clear text", .Fill, .Fill, v.style(unseen()), send("")) }
                 v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     pop_symbol(mut v, e, "icon", value.len() > 0 && !e.is_disabled(), "xmark.circle.fill", e.pt(24.0), e.pt(17.0), ui.FACE_REGULAR, e.color(.Secondary))
+                }
+            }
+            if end is .Some(b) {
+                v.stack("own", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
+                    v.keeps_focus()
+                    if !e.is_disabled() { v.button_box("action", b.words, .Fill, .Fill, v.style(unseen()), b.msg.clone()) }
+                    v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.system_symbol("icon", b.symbol, e.pt(24.0), e.pt(18.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+                    }
                 }
             }
         }
@@ -656,7 +683,7 @@ pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
     let e = around.tuned(.Progress)
     let row = e
     cell(mut v, row, key, 0.0, 15.0) { mut v =>
-        v.col("stack", ui.Box { gap: 5.0 }) { mut v =>
+        v.col("stack", ui.Box { gap: e.theme.space.label_gap }) { mut v =>
             if words != "" { span(mut v, e, "label", words, .Body, .Primary) }
             let at = v.spring("at", ui.clamp01(value), e.theme.motion.reflow)
             let s = e.theme.size

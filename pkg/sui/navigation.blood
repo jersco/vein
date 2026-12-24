@@ -104,20 +104,6 @@ pub fn navigation_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar
             }
         }
         v.stack("bar", ui.Box { h: .Fixed(top + bar_h), pad: ui.Insets { left: 16.0 + e.look.safe.left, top, right: 16.0 + e.look.safe.right, bottom: 0.0 } }) { mut v =>
-            if small > 0.01 {
-                let st = v.style(ui.Style { opacity: ui.clamp01(small), transition: .Snap, font: e.heading_at(e.theme.text.headline, e.theme.text.bar_title, .Center), color: .Some(on.color(.Primary)) })
-                // Under a small title the subtitle stays in the bar.
-                let under = !bar.large && bar.subtitle != ""
-                // At the start of the bar, after the back button.
-                let after: f32 = if bar.back { e.theme.size.icon_button + 8.0 } else { 0.0 }
-                v.col("middle", ui.Box { h: .Fixed(44.0), align: .Start, justify: .Center, pad: ui.Insets { left: after, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    v.text("title", bar.title, st)
-                    if under {
-                        let st = v.style(ui.Style { font: e.type_at(e.theme.text.caption, ui.FACE_REGULAR, .Center), color: .Some(on.color(.Secondary)) })
-                        v.text("subtitle", bar.subtitle, st)
-                    }
-                }
-            }
             let away = std.f32.abs(off)
             let still = v.style(ui.Style { opacity: ui.clamp01(1.1 - 1.6 * away), transition: .Snap, pad: ui.Insets.zero() })
             v.row("buttons", ui.Box { h: .Fixed(44.0), align: .Center, gap: 8.0, style: still }) { mut v =>
@@ -129,7 +115,21 @@ pub fn navigation_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar
                     if tap is .Back {
                         if bar.back { icon_button(mut v, on, "back", "Back", "chevron.backward", move msg) }
                         leading(mut v, move on)
-                        spacer(mut v)
+                        // The title has what the buttons at both ends leave. It moves with the page, not with them.
+                        v.col("middle", ui.Box { w: .Fill, h: .Fixed(44.0), justify: .Center }) { mut v =>
+                            if small > 0.01 {
+                                if away > 0.0 { v.shift(w * (if off < 0.0 { off * BEHIND } else { off }), 0.0) }
+                                let st = v.style(ui.Style { opacity: ui.clamp01(small), transition: .Snap, font: e.heading_at(e.theme.text.headline, e.theme.text.bar_title, .Left), color: .Some(on.color(.Primary)) })
+                                // One line high, so that a long title is cut and not broken in two.
+                                let line = e.theme.text.scale * 1.3
+                                v.text_box("title", bar.title, .Fill, .Fixed(e.pt(e.theme.text.headline) * line), st)
+                                // Under a small title the subtitle stays in the bar.
+                                if !bar.large && bar.subtitle != "" {
+                                    let st = v.style(ui.Style { opacity: ui.clamp01(small), transition: .Snap, font: e.type_at(e.theme.text.caption, ui.FACE_REGULAR, .Left), color: .Some(on.color(.Secondary)) })
+                                    v.text_box("subtitle", bar.subtitle, .Fill, .Fixed(e.pt(e.theme.text.caption) * line), st)
+                                }
+                            }
+                        }
                         continue
                     }
                     if bar.action != "" { icon_button(mut v, on, "action", bar.action_words, bar.action, move msg) }
@@ -286,9 +286,10 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, around: Env, tabs: [Tab], chosen: u64,
     let count = std.num.max<f32>(tabs.len().to_f32(), 1.0)
     let w: f32 = if edge { v.width() / count } else { std.num.min<f32>((v.width() - 57.8) / count, around.theme.size.tab_w) }
     let under_home = if edge { around.look.safe.bottom } else { 0.0 }
-    // On the edge the plate under the chosen tab stands off its neighbours, no wider than a floating tab.
-    let (side, grow): (f32, f32) = if edge { (0.0, (std.num.min<f32>(w - 12.0, around.theme.size.tab_w) - w) * 0.5) } else { (8.4, 4.0) }
-    let inset: f32 = 4.4
+    // On the edge the plate under the chosen tab stands off the bar and its neighbours by the same air.
+    let air = around.theme.size.tab_air
+    let (side, grow): (f32, f32) = if edge { (0.0, (std.num.min<f32>(w - air * 2.0, around.theme.size.tab_plate) - w) * 0.5) } else { (8.4, 4.0) }
+    let inset: f32 = if edge { air } else { 4.4 }
     let across = if edge { v.width() } else { w * tabs.len().to_f32() + 16.8 }
     let high = around.theme.size.tab_h + under_home
     let inner_h = around.theme.size.tab_h - inset * 2.0
@@ -313,7 +314,7 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, around: Env, tabs: [Tab], chosen: u64,
     v.stack("bar", ui.Box { w: .Fixed(across), h: .Fixed(high), pad: ui.Insets { left: side, top: inset, right: side, bottom: inset + under_home }, style: bar }) { mut v =>
         v.painted(e.told(painter, .TabBar, base, Doing { lift: ui.clamp01(rise) }))
         if flat && painter == 0u32 {
-            let line = v.style(ui.Style { bg: .Some(e.of(c.line)), pad: ui.Insets.zero() })
+            let line = v.style(ui.Style { bg: .Some(e.of(c.outline)), pad: ui.Insets.zero() })
             v.col("top", ui.Box { h: .Fill }) { mut v =>
                 v.shift(0.0, 0.0 - inset)
                 v.rect("line", ui.Box { h: .Fixed(e.theme.shape.line), style: line })
@@ -385,10 +386,11 @@ priv fn filled_symbol(symbol: str) -> str {
 priv fn tab_face<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab, ink: ui.Color, lit: bool, said: ui.Color) {
     let s = e.theme.size
     v.decorative()
-    v.row("top", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: if tab.quiet { 8.6 } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v => v.system_symbol("icon", if lit && e.theme.shape.tab_fill { filled_symbol(tab.symbol) } else { tab.symbol }, s.tab_icon + 14.0, s.tab_icon, ui.FACE_MEDIUM, .Color { color: ink }) }
-    if tab.quiet { return }
     let words = v.style(ui.Style { font: e.control_font(s.tab_text, if lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(said) })
-    v.col("name", ui.Box { pad: ui.Insets { left: 0.0, top: s.tab_icon + 10.6, right: 0.0, bottom: 0.0 } }) { mut v => v.text_box("label", tab.words, .Fill, .Fixed(13.0), words) }
+    v.col("face", ui.Box { h: .Fill, justify: .Center, gap: s.tab_label_gap }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(s.tab_icon), align: .Center, justify: .Center }) { mut v => v.system_symbol("icon", if lit && e.theme.shape.tab_fill { filled_symbol(tab.symbol) } else { tab.symbol }, s.tab_icon + 14.0, s.tab_icon, ui.FACE_MEDIUM, .Color { color: ink }) }
+        if !tab.quiet { v.text_box("label", tab.words, .Fill, .Fixed(13.0), words) }
+    }
 }
 
 /// The screens pushed on a `navigation_stack`, newest last. `T` is whatever tells your screens apart. A popped one

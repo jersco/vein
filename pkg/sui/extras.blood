@@ -12,8 +12,13 @@ pub fn toast<Msg>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, words:
 
 /// The toast itself, across the screen.
 priv fn snackbar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, at: ui.Slide, words: str, symbol: str, move closed: Msg) {
-    let tall = e.pt(e.theme.size.toast_h)
     let c = e.theme.colors
+    let font = e.font(.Subheadline)
+    // As high as its words need: the sides of the screen, its own padding and its symbol are not theirs.
+    let room = v.width() - 24.0 - e.look.safe.left - e.look.safe.right - 32.0 - (if symbol == "" { 0.0 } else { e.pt(20.0) + 12.0 })
+    let lines = std.f32.ceil(v.measure_text(words, font) / std.num.max<f32>(room, 1.0))
+    let line = e.pt(e.theme.text.subheadline) * e.theme.text.scale * 1.3
+    let tall = e.pt(e.theme.size.toast_h) + line * std.num.max<f32>(std.num.min<f32>(lines, 3.0) - 1.0, 0.0)
     let under = e.look.safe.bottom + 12.0
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 12.0 + e.look.safe.left, top: 0.0, right: 12.0 + e.look.safe.right, bottom: under }, style: layer }) { mut v =>
@@ -41,14 +46,15 @@ priv fn snackbar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, at: ui.
             v.row("panel", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
                 v.painted(e.told(painter, .Toast, base, Doing { on: ui.clamp01(at.x) }))
                 if symbol != "" { v.system_symbol("icon", symbol, e.pt(20.0), e.pt(18.0), ui.FACE_REGULAR, .Color { color: e.picked(c.toast_mark, ink) }); v.decorative() }
-                v.text("words", words, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(ink), pad: ui.Insets.zero() }))
+                v.text_box("words", words, .Fill, .Hug, v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() }))
             }
         }
     }
 }
 
-/// Any content in a panel `w` by `h` next to `from`, usually the `System.pressed` you saved. `.None` hides it.
-/// A tap outside sends `closed`.
+/// Any content in a panel `w` wide next to `from`, usually the `System.pressed` you saved. `.None` hides it.
+/// An `h` of 0 is as high as what is in it, below `from` or above it, wherever there is more room. A tap outside
+/// sends `closed`.
 @inline
 pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, w: f32, h: f32, move closed: Msg, body: |mut ui.View<Msg>| -> ()) {
     let e = around.tuned(.Popover)
@@ -56,17 +62,24 @@ pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from:
     let open = from is .Some(_)
     let p = presence(mut v, key, open, e.theme.motion.point)
     if !open && !(p > 0.01) { let _ = move closed; return }
-    let (left, top, tail) = pointing(e, near, w, h, ui.Size { w: v.width(), h: v.height() }, true)
+    let screen = ui.Size { w: v.width(), h: v.height() }
+    // A height that is not known yet cannot say whether the panel fits, so it takes the side with more room.
+    let fit = h == 0.0
+    let under = !fit || screen.h - e.look.safe.bottom - near.y - near.h >= near.y - e.look.safe.top
+    let (left, top, tail) = pointing(e, near, w, h, screen, under)
+    // Above, a panel of unknown height hangs from its bottom edge, which is where `top` then is.
+    let hung = fit && !under
+    let place = if hung { ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: screen.h - top } } } else { ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } } }
     let layer = layer_style(mut v, open, ui.Color.clear())
     v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
-        if open { dim(mut v, ui.Color.clear(), top - 4.0, move closed) } else { let _ = move closed }
-        v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if open { dim(mut v, ui.Color.clear(), if hung { e.look.safe.top + 44.0 } else { top - 4.0 }, move closed) } else { let _ = move closed }
+        v.col("place", place) { mut v =>
             let st = panel_style(mut v, e, ui.Insets.zero(), p * 1.4, tail)
-            v.stack("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+            v.stack("panel", ui.Box { w: .Fixed(w), h: if fit { .Hug } else { .Fixed(h) }, style: st }) { mut v =>
                 v.describe_dialog()
                 painted_panel(mut v, e, p * 1.4)
-                grow_from_tail(mut v, p, tail, h)
-                v.col("inside", ui.Box { h: .Fill, pad: ui.Insets.all(e.theme.space.inset) }) { mut v => body(mut v) }
+                grow_from_tail(mut v, p, tail, if fit { w } else { h })
+                v.col("inside", ui.Box { h: if fit { .Hug } else { .Fill }, pad: ui.Insets.all(e.theme.space.inset) }) { mut v => body(mut v) }
                 if !open { v.col("shut", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }) }) { mut _v => } }
             }
         }
@@ -85,14 +98,16 @@ pub fn context_menu<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, 
 }
 
 /// A small capsule to choose or filter by. Put several in a `scroll_row`.
-pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg) {
+pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg, said: str = "") {
     let e = around.tuned(.Chip)
     let s = e.theme.size
     let h = e.pt(s.chip_h)
     let lit = ui.clamp01(v.spring("${key}.on", if on { 1.0 } else { 0.0 }, e.theme.motion.settle))
     let off = e.is_disabled()
     let painter = e.theme.parts.chip
-    let id = if painter == 0u32 { v.scope_id().child(key) } else { v.scope_id().child(key).child("face") }
+    // Heard as more than it shows: the button says that and draws nothing, and the words lie over it.
+    let apart = said != "" && said != words
+    let id = if painter == 0u32 && !apart { v.scope_id().child(key) } else { v.scope_id().child(key).child("face") }
     let p = if off { 0.0 } else { e.touch(mut v, id, false) }
     let hovered = e.hovered(mut v, id)
     let c = e.theme.colors
@@ -113,7 +128,8 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
     let traits = if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
     let reach = e.reach(h)
     let tall = reach > h
-    let layered = painter != 0u32 || tall
+    let layered = painter != 0u32 || tall || apart
+    let w: ui.Sizing = if apart { .Fixed(s.chip_pad * 2.0 + v.measure_text(words, base.font)) } else { .Hug }
     if !layered {
         let st = v.style(look)
         if off {
@@ -128,7 +144,7 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
         return
     }
     let told = e.told(painter, .Chip, base, Doing { on: lit, press: p, hovered })
-    v.stack(key, ui.Box { w: .Hug, h: .Fixed(reach) }) { mut v =>
+    v.stack(key, ui.Box { w, h: .Fixed(reach) }) { mut v =>
         if tall {
             v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
                 v.stack("cut", ui.Box { h: .Fixed(h) }) { mut v =>
@@ -141,14 +157,24 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
             }
         } else if painter != 0u32 { backing(mut v, look, told) }
         let plate = if painter != 0u32 || tall { bare(look) } else { look }
-        let front = v.style(if tall { ui.Style { pad: centered(s.chip_pad, reach, size * e.theme.text.scale), ..plate } } else { plate })
+        let fitted = if tall { ui.Style { pad: centered(s.chip_pad, reach, size * e.theme.text.scale), ..plate } } else { plate }
+        let front = v.style(if apart { ui.Style { font: silent(), ..fitted } } else { fitted })
+        let named: str = if apart { said.clone() } else { words.clone() }
+        let wide: ui.Sizing = if apart { .Fill } else { .Hug }
         if off {
             let _ = move msg
-            v.text_box("face", words, .Hug, .Fixed(reach), front)
+            v.text_box("face", named, wide, .Fixed(reach), front)
             v.describe(ui.DISABLED, "")
         } else {
-            v.button_box("face", words, .Hug, .Fixed(reach), front, move msg)
+            v.button_box("face", named, wide, .Fixed(reach), front, move msg)
             v.describe(traits, "")
+        }
+        if apart {
+            let shown = v.style(ui.Style { font: base.font, color: .Some(ink), opacity: e.faint(), pad: ui.Insets.zero() })
+            v.row("shown", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.text("words", words, shown)
+            }
         }
         v.zoom(shrink)
     }

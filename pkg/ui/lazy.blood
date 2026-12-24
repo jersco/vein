@@ -20,6 +20,9 @@ struct Room { id: ui.Id, size: ui.Size, draw: u64 }
 /// Whether a scroll view is past `y`, for `View.scrolled`.
 struct Passed { id: ui.Id, y: f32, past: bool, draw: u64, follow: bool = false, at: f32 = 0.0 }
 
+/// Where a container is in its scroll view, for `View.top_in_scroll`.
+struct Spot { id: ui.Id, scroll: ui.Id, y: f32, draw: u64 }
+
 /// A control something opened from, for `View.anchored`: its place then, which control that was (none when no control
 /// was there), and its place now.
 struct Anchor { id: ui.Id, from: ui.Rect, of: ui.Id, now: ui.Rect, sought: bool = false }
@@ -36,6 +39,7 @@ pub struct LazyBook {
     passed: Vec<ui.engine.Passed> = []
     nudges: Vec<ui.engine.Nudge> = []
     reveals: Vec<ui.engine.Reveal> = []
+    spots: Vec<ui.engine.Spot> = []
     anchors: Vec<ui.engine.Anchor> = []
     lists: Vec<ui.engine.ListState> = []
     /// What lists still have to tell the app, and the one a draw is telling it now.
@@ -66,6 +70,13 @@ fn look<Msg>(mut w: ui.Scene<Msg>) -> bool {
         }
         let past = offset > w.slab.v.lazies.passed[k].y
         if past != w.slab.v.lazies.passed[k].past { w.slab.v.lazies.passed[k].past = past; again = true }
+    }
+    for k in 0..w.slab.v.lazies.spots.len() {
+        let spot = w.slab.v.lazies.spots[k]
+        let .Some(node) = w.slab.v.decl.find(spot.id) else { continue }
+        let .Some(scroll) = w.slab.v.decl.find(spot.scroll) else { continue }
+        let y = w.slab.laid.target[node.to_u64()].y - w.slab.laid.target[scroll.to_u64()].y - w.eph.scroll_of(spot.scroll)
+        if std.f32.abs(y - spot.y) > 0.5 { w.slab.v.lazies.spots[k].y = y; again = true }
     }
     for k in 0..w.slab.v.lazies.anchors.len() {
         if !w.slab.v.lazies.anchors[k].sought {
@@ -387,6 +398,25 @@ pub fn View.autoscroll<Msg>(mut v: ui.View<Msg>, speed: f32) -> f32 {
         if !known { v.lazies.nudges.push(ui.engine.Nudge { id, at: now }) }
     }
     offset_of(mut v, id)
+}
+
+/// How many points under the top of its scroll view the open container begins, below 0 when it has been scrolled past,
+/// or `guess` before its first layout and outside a scroll view. With `autoscroll` this brings something into view.
+/// `draw` runs again in every frame it moves, so ask only while you need it.
+pub fn View.top_in_scroll<Msg>(mut v: ui.View<Msg>, guess: f32) -> f32 {
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let k = v.open.len()
+    while k > 0 && !(v.decl.kind[v.open[k - 1].to_u64()] is ui.engine.Kind.Scroll) { k -= 1 }
+    if k == 0 { return guess }
+    let scroll = v.decl.id[v.open[k - 1].to_u64()]
+    let id = v.scope_id()
+    v.lazies.draw += 1
+    let draw = v.lazies.draw
+    for p in mut v.lazies.spots { if p.id == id { p.draw = draw; return p.y } }
+    if v.lazies.spots.len() >= 16 { v.lazies.spots.retain { p => p.draw + 1024 > draw } }
+    v.lazies.spots.push(ui.engine.Spot { id, scroll, y: guess, draw })
+    guess
 }
 
 /// `count` rows inside a `scroll`, of which only those near the screen are declared. `guess` is about how high a row

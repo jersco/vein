@@ -9,6 +9,7 @@ pub enum Msg {
     Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, GlassOn(bool), Blur(f32), Bend(f32), Clear(f32), Adapts(bool), Edges(u64), Split
     Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg)
     ShowSizes, ShowMenu, ShowPopover, ClosePopover, PickMenu(Option<u64>), Confirm, PickConfirm(Option<u64>)
+    ShowSettings, Settings(SettingsMsg)
 }
 
 pub struct App {
@@ -45,6 +46,9 @@ pub struct App {
     popover: Option<ui.Rect> = .None
     confirm: Option<ui.Rect> = .None
     last: str = "Nothing yet"
+    /// The settings window covers the tabs while it is shown.
+    windowed: bool = false
+    settings: Settings = Settings {}
 }
 
 /// What the Style tab changes. The theme itself is made in `draw`, so an edit to this file shows at once.
@@ -168,7 +172,7 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: sui.Env) {
 
 priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
     sui.navigation(mut v, e, "lists", sui.Bar { title: "Lists" }, { _t => .None }) { mut v =>
-        sui.search_field(mut v, e, "search", "Search fruit", s.search) { move x => .Search(move x) }
+        sui.search_field(mut v, e, "search", "Search fruit", s.search, { move x => .Search(move x) }, .Some(sui.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Search("Mango") }))
         if s.search.len() > 0 {
             let found = [f.clone() for f in FRUIT if matches(f, s.search)]
             sui.section(mut v, e, "found", "", "") { mut v =>
@@ -208,6 +212,7 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         }
         sui.section(mut v, e, "looks", "", "") { mut v =>
             sui.navigation_link(mut v, e, "type", "Fonts and icons", "textformat", "", .Open("Fonts and icons"))
+            sui.navigation_link(mut v, e, "window", "Settings window", "gear", "", .ShowSettings)
         }
     }
 }
@@ -262,7 +267,7 @@ priv fn App.styles(s: App, mut v: ui.View<Msg>, e: sui.Env) {
                 }
                 sui.glass(mut v, e, "clear", ui.Box { w: .Fixed(250.0), h: .Fixed(74.0) }, .Clear, e.theme.shape.card) { mut _v, move _e => }
                 v.row("buttons", ui.Box { gap: 12.0, justify: .Center, align: .Center }) { mut v =>
-                    sui.button(mut v, e, "glass", "Glass", sui.ButtonSpec { style: .Glass, size: .Large }, .Tapped)
+                    sui.button(mut v, e, "glass", "Floating", sui.ButtonSpec { style: .Glass, size: .Large }, .Tapped)
                     sui.button(mut v, e, "strong", "Prominent", sui.ButtonSpec { style: .GlassProminent, size: .Large }, .Tapped)
                 }
             }
@@ -299,6 +304,7 @@ impl ui.App<Msg> for App {
 }
 
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    if s.windowed { s.settings_window(mut v); return }
     let e = s.system.env(s.style.theme())
     let tabs = [
         sui.Tab { words: "Controls", symbol: "slider.horizontal.3" }, sui.Tab { words: "Lists", symbol: "list.bullet" }
@@ -330,7 +336,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
         sui.alert(mut v, e, "alert", s.alert, "Delete task?", "This can’t be undone.", alert_actions()) { i => .AlertTap(i) }
         sui.confirmation_dialog(mut v, e, "confirm", s.confirm, "Discard changes?", confirm_actions()) { i => .PickConfirm(i) }
         sui.menu(mut v, e, "menu", s.menu, menu_actions(), .None) { i => .PickMenu(i) }
-        sui.popover(mut v, e, "popover", s.popover, 260.0, 132.0, .ClosePopover) { mut v =>
+        sui.popover(mut v, e, "popover", s.popover, 260.0, 0.0, .ClosePopover) { mut v =>
             sui.text(mut v, e, "title", "Volume", .Headline, .Primary)
             sui.slider(mut v, e, "volume", "Volume", s.volume, sui.Range {}) { x => .Volume(x) }
             sui.text(mut v, e, "about", "Any content fits in here.", .Footnote, .Secondary)
@@ -356,6 +362,11 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Back => s.path.pop()
         .Move(m) => s.moves.on(m, s.system.pressed, mut cmds)
         .Tapped => s.taps += 1
+        .ShowSettings => s.windowed = true
+        .Settings(m) => {
+            if m is .Close { s.windowed = false }
+            s.settings.on(m, s.system.pressed, mut cmds)
+        }
         .Wifi(on) => s.wifi = on
         .Bluetooth(on) => s.bluetooth = on
         .Volume(x) => s.volume = x
