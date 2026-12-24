@@ -6619,10 +6619,11 @@ pub fn Table.changed<R: sui.TableRows>(mut t: Table, spec: TableSpec, data: R)
 
 ### sui.text
 
-Words in one of the theme's styles.
+Words in one of the theme's styles. With `lines`, no more than that many: the last ends in "…" where there is
+more. `v.cut_off(key)` then says whether there is.
 
 ```blood
-pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink)
+pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink, lines: u64 = 0)
 ```
 
 ### sui.span

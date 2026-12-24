@@ -522,6 +522,19 @@ std::vector<std::string> Renderer::settle(uint32_t face, float size, std::string
     return all;
 }
 
+/// `words`, of which more follows, cut to `room` with an ellipsis, at a word; inside one where a word would leave
+/// under half the line.
+std::string Renderer::more(uint32_t face, float size, std::string_view words, float room) {
+    std::string shown(words);
+    auto trim = [&] { while (!shown.empty() && shown.back() == ' ') shown.pop_back(); };
+    for (trim(); letters.width(face, size, shown + "\xE2\x80\xA6") > room; trim()) {
+        const size_t gap = shown.rfind(' ');
+        if (gap == std::string::npos || gap == 0 || letters.width(face, size, std::string_view(shown).substr(0, gap)) < room * 0.5f) return letters.cut(face, size, shown, room);
+        shown.resize(gap);
+    }
+    return shown + "\xE2\x80\xA6";
+}
+
 void Renderer::run(const uint8_t *p, const Frame &a) {
     const float size = at<uint16_t>(p, 40) / 16.f, x = f32(p, 0), y = f32(p, 4), rw0 = f32(p, 8), rh0 = f32(p, 12);
     // The face, and above it the letter spacing that came with the length.
@@ -536,8 +549,8 @@ void Renderer::run(const uint8_t *p, const Frame &a) {
     const float sx = sane(f32(p, 48)), sy = sane(f32(p, 52)), l = sane(f32(p, 56)), zoom = l > 2 ? l - 2 : 1, loose = zoom != 1 ? 0 : std::clamp(l, 0.f, 1.f), flat = l < 0 ? std::min(-l, 1.f) : 1;
     // A soft edge, and how lines are set: the room between them and whether a last word stays alone.
     const uint32_t fade = at<uint16_t>(p, 60), set = at<uint16_t>(p, 62);
-    const bool settled = set >> 15;
-    const float leading = (set & 0x7FFF) / 64.f;
+    const bool settled = set >> 15, limited = set & 0x4000;
+    const float leading = (set & 0x3FFF) / 64.f;
     const float left = x * zoom + sx, top = y * zoom + sy;
     // Text that scrolls sideways in its own box.
     const bool slides = sx < 0 && has && r[2] > 0 && r[3] > 0 && r[0] >= x - 0.5f && zoom == 1 && r[0] + r[2] <= x + rw0 + 0.5f;
@@ -595,19 +608,22 @@ void Renderer::run(const uint8_t *p, const Frame &a) {
         auto i = wrapped.find(name);
         if (i == wrapped.end()) { if (wrapped.size() > 1000) wrapped.clear(); i = wrapped.emplace(std::move(name), settled ? settle(face, size, words, rw0) : letters.wrap(face, size, words, rw0)).first; }
         const float tall = (up + down + lead) * size;
-        int n = 0;
-        for (const auto &whole : i->second) {
-            std::string_view shown = whole;
+        int fits = 0;
+        while (fits < (int)i->second.size() && (fits + 1) * tall + fits * leading <= rh0 + tall * 0.5f) fits++;
+        std::string shorter;
+        for (int n = 0; n < fits; n++) {
+            std::string_view shown = i->second[n];
             while (!shown.empty() && shown.back() == ' ') shown.remove_suffix(1);
-            if (!shown.empty() && (n + 1) * tall + n * leading <= rh0 + tall * 0.5f) { const float tw = letters.width(face, size, shown); lay(shown, placed(tw), y + n * (tall + leading) + up * size, tw); }
-            n++;
+            if (limited && n == fits - 1 && fits < (int)i->second.size()) { shorter = more(face, size, shown, rw0); shown = shorter; }
+            if (!shown.empty()) { const float tw = letters.width(face, size, shown); lay(shown, placed(tw), y + n * (tall + leading) + up * size, tw); }
         }
         return;
     }
     std::string shorter;
     std::string_view shown = words;
     float tw = letters.width(face, size, words);
-    if (!slides && tw > rw0 + 1 && rw0 > 20) { shorter = letters.cut(face, size, words, rw0); shown = shorter; tw = letters.width(face, size, shown); }
+    const size_t end = limited ? words.find('\n') : std::string_view::npos;
+    if (!slides && (end != std::string_view::npos || (tw > rw0 + 1 && rw0 > 20))) { shorter = limited ? more(face, size, words.substr(0, end), rw0) : letters.cut(face, size, words, rw0); shown = shorter; tw = letters.width(face, size, shown); }
     float gx = placed(tw);
     if (align == 1 && tw < rw0 && trim && shorter.empty() && len <= 16) {
         const auto [begins, ends] = letters.ink(face, size, words);

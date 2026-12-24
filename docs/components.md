@@ -1334,6 +1334,22 @@ v.col("panel", ui.Box {}) { mut v =>
 
 What `draw` says stays the target: a rest your app does not agree with is left again.
 
+## Text that stops
+
+`sui.text` and `v.text_box` take `lines`, the most lines the words may take. Where there is more, the last line ends in
+"…" at a word; a word so long that this would leave half the line empty is cut inside. 0, the default, is as many as it
+needs. A screen reader still has all of it.
+
+```blood
+sui.text(mut v, e, "about", s.about.clone(), .Body, .Primary, if s.open { 0 } else { 3 })
+if v.cut_off("about") || s.open { sui.button(mut v, e, "more", if s.open { "Less" } else { "More" }, sui.ButtonSpec {}, .More) }
+```
+
+`v.cut_off(key)` says whether the text `key`, or a text in the box `key`, was cut. The screen is laid out first, so a new
+text answers in the draw after, which Vein runs by itself. Opened, nothing is cut, so ask your own state too. `lines`
+limits how high the text grows: a height you give it yourself is kept, and it shows what fits in that. A limited text
+changes without moving.
+
 ## Text that moves
 
 Components move their own numbers and words when they change. The digits that changed in a `labeled_content` value, a
