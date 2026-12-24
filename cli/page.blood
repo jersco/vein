@@ -32,6 +32,8 @@ struct Page {
     saved: Option<(str, u64, u64)> = .None
     /// What `vein do` must know to be heard, "" when it is not: with `--lan`, and `vein serve`.
     token: str = ""
+    /// Whether lines have to say that they are about the browser.
+    several: bool = false
     /// The number of the last request of `vein do`, and the page it goes to: the one opened last.
     asked: u64 = 0
     newest: i32 = -1
@@ -159,7 +161,8 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
         // What a page says is printed, so nothing in it may steer the terminal.
         let words = ""
         for c in std.text.from_utf8_lossy(body).chars() { if c == 10 || c >= 32 && c != 127 && !(c >= 128 && c < 160) { words.push_scalar(c) } }
-        if s.saved is .Some(x) { say("${green(x.0)}  on screen in ${ms_since(x.1)} ms (${x.2} to build): $words") } else { say(words) }
+        let here = if s.several { ", the browser" } else { "" }
+        if s.saved is .Some(x) { say("${green(x.0)}  on screen in ${ms_since(x.1)} ms (${x.2} to build)$here: $words") } else { say(words) }
         s.saved = .None
         return
     }
@@ -314,45 +317,69 @@ fn Page.hear(mut s: Page, mut w: Watch, listener: i32) needs { Mac, Wires } {
     }
 }
 
-/// `vein dev web`. With `lan`, phones on the network can open the app too.
-pub fn Project.dev_web(p: Project, a: App, lan: bool, quiet: bool) needs { Mac, Wires } fails { Stop } {
+/// The server of `vein dev web` as a place of a session.
+pub struct Web {
+    page: Page
+    listener: i32
+    address: str
+    /// When the open pages were last told that the server is still here.
+    beat: u64
+}
+
+/// `vein dev web`: builds the app for the web, starts the server and opens a browser. With `lan`, phones on the network
+/// can open the app too.
+fn Project.web_place(p: Project, a: App, lan: bool, quiet: bool, mut w: Watch) -> Web needs { Mac, Wires } fails { Stop } {
     web_linker(p.home)?
     let home = p.work("dev/web-${a.name}")
     make_dir(home)?
-    let w = p.watch(page_kinds())?
     let s = Page { p: p.clone(), a: a.clone(), home, done: false, run: secret(4)?, visits: Map.new() }
     say("Building ${a.title()} for the web...")
     s.make()?
     if s.compile()? is .Some(words) { fail Stop { words } }
     let d = door(lan)?
     w.add(d.0, DOOR)
-    if std.sys.Stdio.is_tty(0) { w.add(0, KEYS) }
     let address = s.greet(d.1, lan)?
     // `vein do` reaches the page through this server, from this computer only.
     if !lan { s.token = secret(16)?; p.drive_open(a, "web", d.1, s.token)? } else { p.drive_close(a, "web") }
     if !quiet { let _ = run(["open", address.clone()]) }
-    let beat = std.sys.Clock.now()
-    loop {
-        let files = w.wait(1000)
-        let key = w.key()
-        if key == 'q' || key == 3 || key == 4 { p.drive_close(a, "web"); return }
-        if key == 'o' { let _ = run(["open", address.clone()]) }
-        if key == 'r' { s.make()?; s.tell(mut w, "page", .Null) }
-        s.hear(mut w, d.0)
-        if ms_since(beat) > 15_000 {
-            // Connections that nobody uses get closed on the way.
-            beat = std.sys.Clock.now()
-            for fd in s.visits.keys() { if s.visits.remove(fd) is .Some(v) { if v.stream { v.answer.push_str(": still here\n\n") }; s.visits.insert(fd, v); s.push(mut w, fd) } }
-        }
-        if files.len() == 0 { continue }
-        try { s.changed(mut w, files, address)? } catch { Stop { words } => say(red(words)) }
+    Web { page: s, listener: d.0, address, beat: std.sys.Clock.now() }
+}
+
+/// Hears what the browsers ask, and keeps their connections alive.
+fn Web.turn(mut b: Web, mut w: Watch) needs { Mac, Wires } {
+    b.page.hear(mut w, b.listener)
+    if ms_since(b.beat) > 15_000 {
+        // Connections that nobody uses get closed on the way.
+        b.beat = std.sys.Clock.now()
+        for fd in b.page.visits.keys() { if b.page.visits.remove(fd) is .Some(v) { if v.stream { v.answer.push_str(": still here\n\n") }; b.page.visits.insert(fd, v); b.page.push(mut w, fd) } }
     }
 }
+
+/// Files were saved.
+fn Web.saved(mut b: Web, mut w: Watch, all: Vec<str>) needs { Mac, Wires } {
+    let files = all.filter { f => has(page_kinds(), kind_of(f)) }
+    if files.len() == 0 { return }
+    let address = b.address.clone()
+    try { b.page.changed(mut w, files, address)? } catch { Stop { words } => say(red(words)) }
+}
+
+/// `R`: open browsers load the page again, and the app starts new.
+fn Web.reload(mut b: Web, mut w: Watch) needs { Mac, Wires } { b.page.tell(mut w, "page", .Null) }
+
+/// `r`: writes the page again and has open browsers load it.
+fn Web.again(mut b: Web, mut w: Watch) needs { Mac, Wires } fails { Stop } {
+    b.page.make()?
+    b.page.tell(mut w, "page", .Null)
+}
+
+fn Web.open(b: Web) needs { Mac } { let _ = run(["open", b.address.clone()]) }
+
+fn Web.close(b: Web) needs { Mac } { b.page.p.drive_close(b.page.a, "web") }
 
 fn Page.greet(mut s: Page, port: u16, lan: bool) -> str needs { Mac, Wires } fails { Stop } {
     let address = "http://localhost:$port/"
     s.names = ["localhost:$port", "127.0.0.1:$port"]
-    say("${green("Running at $address")}${if s.done { "" } else { "  Save a file to see it change." }}${if std.sys.Stdio.is_tty(0) { dim(if s.done { "  q quits." } else { "  o opens it, r opens the page again, q quits." }) } else { "" }}")
+    say("${green("Running at $address")}${if s.done { "" } else { "  Save a file to see it change." }}${if std.sys.Stdio.is_tty(0) { dim(if s.done { "  q quits." } else { "  ? lists the keys, q quits." }) } else { "" }}")
     if lan {
         let at = own_address()
         if at == "" { fail Stop { words: "This Mac is not on a network." } }

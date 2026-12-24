@@ -27,11 +27,20 @@ tool=$VEIN_HOME/.toolchain/bin/vein
 
 checked() { echo "$1  $2" | { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; } >/dev/null; }
 
+# Downloads $1 to $3, whose checksum must be $2. With VEIN_DOWNLOADS, a folder, it keeps the file there for the next time;
+# one from there must have the same checksum.
+bring() {
+  kept=${VEIN_DOWNLOADS:+$VEIN_DOWNLOADS/${1##*/}}
+  if [ -n "$kept" ] && [ -f "$kept" ] && checked "$2" "$kept" 2>/dev/null; then cp "$kept" "$3"; return; fi
+  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$3" "$1"
+  checked "$2" "$3"
+  [ -z "$kept" ] || { mkdir -p "$VEIN_DOWNLOADS" && cp "$3" "$kept"; } 2>/dev/null || true
+}
+
 if [ ! -x "$blood/blood" ]; then
   echo "Downloading the Blood $version compiler (about 120 MB)..." >&2
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$tmp/blood.tgz" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz"
-  checked "$sha" "$tmp/blood.tgz"
+  bring "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz" "$sha" "$tmp/blood.tgz"
   mkdir -p "$tmp/blood" "$VEIN_HOME/.toolchain"
   tar xzf "$tmp/blood.tgz" -C "$tmp/blood"
   # Another vein may have been faster.
@@ -47,8 +56,7 @@ get_zig() {
   command -v xz >/dev/null || { echo "vein needs xz to unpack a download: sudo apt install xz-utils, or as your Linux has it." >&2; exit 1; }
   echo "Downloading a linker (Zig $zigversion, about 55 MB)..." >&2
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$tmp/zig.tar.xz" "https://ziglang.org/download/$zigversion/zig-$zig-$zigversion.tar.xz"
-  checked "$zigsha" "$tmp/zig.tar.xz"
+  bring "https://ziglang.org/download/$zigversion/zig-$zig-$zigversion.tar.xz" "$zigsha" "$tmp/zig.tar.xz"
   tar xJf "$tmp/zig.tar.xz" -C "$tmp"
   [ -x "$zigat/zig" ] || mv "$tmp/zig-$zig-$zigversion" "$zigat"
   rm -rf "$tmp"; trap - EXIT
@@ -92,7 +100,15 @@ CC
   fi ;;
 esac
 
-stale() { [ -d "$VEIN_HOME/cli" ] || return 1; [ ! -x "$tool" ] || [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/pkg/drive/wire" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ]; }
+# What the tool is made of, as one number: git gives a file a new time when it brings back the same one.
+source_sum() { (cd "$VEIN_HOME" && cat vein $(ls cli/*.blood pkg/drive/wire/*.blood | grep -v '_tests\.blood$')) | { if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi; } | cut -c1-64; }
+stale() {
+  [ -d "$VEIN_HOME/cli" ] || return 1
+  [ -x "$tool" ] || return 0
+  [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/pkg/drive/wire" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ] || return 1
+  [ "$(cat "$tool.of" 2>/dev/null || true)" = "$(source_sum)" ] || return 0
+  touch "$tool"; return 1
+}
 if stale; then
   mkdir -p "$VEIN_HOME/.toolchain/bin"
   # Several commands can start at once. One compiles and the others wait for it.
@@ -113,13 +129,14 @@ if stale; then
   # lists packages that the tool itself writes.
   from=$VEIN_HOME/.toolchain/tool-src
   rm -rf "$from"; mkdir -p "$from/cli" "$from/wire"
+  sum=$(source_sum)
   cp "$VEIN_HOME"/cli/*.blood "$from/cli/"
   cp "$VEIN_HOME"/pkg/drive/wire/*.blood "$from/wire/"
   printf 'Workspace { members: ["cli", "wire"] }\n' >"$from/workspace.blood"
   # Xcode's settings, when it runs this, would confuse Blood's compiler.
   (cd "$from" && env -u SDKROOT -u LIBRARY_PATH -u CPATH BLOOD_CACHE_DIR="$VEIN_HOME/.toolchain/cache" \
     "$blood/blood" build vein.main -o "$tool.new" >"$tool.log" 2>&1) || { cat "$tool.log" >&2; exit 1; }
-  mv "$tool.new" "$tool"
+  mv "$tool.new" "$tool"; echo "$sum" >"$tool.of"
 fi
 # `exec` below would skip the trap.
 [ -z "${lock:-}" ] || { rm -rf "$lock"; trap - EXIT INT TERM HUP; }

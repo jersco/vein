@@ -44,6 +44,22 @@ fn KeptSlide.read(s: ui.engine.KeptSlide, now_ns: u64) -> ui.Slide {
 /// Numbers a drawing keeps for itself: see `View.keep`.
 struct KeptNumbers { id: ui.Id, numbers: Vec<f32>, seen: u64 = 0 }
 
+/// Saved `SpringBook` watermark taken when entering `View.scope`, so a caught unwind
+/// rolls back only that scope's spring additions and retargets.
+@derive(Copy)
+pub struct SpringScope {
+    len: u64
+    next: u64
+    rb_len: u64
+}
+
+struct SpringRollback {
+    idx: u64
+    track: ui.motion.Track
+    before: Option<ui.motion.Track>
+    seen: u64
+}
+
 pub struct SpringBook {
     numbers: Vec<ui.engine.KeptNumbers> = []
     /// Texts that move when they change: see `View.transition`.
@@ -91,6 +107,8 @@ pub struct SpringBook {
     period_ns: u64 = 8_333_333
     /// What comes over the screen: see `View.present`.
     layers: ui.engine.LayerBook = ui.engine.LayerBook {}
+    scope_depth: u64 = 0u64
+    rollback: Vec<ui.engine.SpringRollback> = []
 }
 
 @budget(max_heap_allocs: 0)
@@ -101,6 +119,8 @@ fn SpringBook.begin(mut b: ui.engine.SpringBook) {
     b.layers.written.clear()
     b.handed.clear()
     b.near = 0
+    b.rollback.clear()
+    b.scope_depth = 0u64
 }
 
 @budget(max_heap_allocs: 0)
@@ -122,6 +142,14 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
     }
     b.next = i + 1
     if !b.probing && b.items[i].seen != b.draw {
+        if b.scope_depth > 0u64 {
+            b.rollback.push(ui.engine.SpringRollback {
+                idx: i
+                track: b.items[i].track
+                before: b.items[i].before
+                seen: b.items[i].seen
+            })
+        }
         b.items[i].seen = b.draw
         b.items[i].before = .Some(b.items[i].track)
         b.items[i].track.aim(target, token, b.pref, now_ns)
@@ -191,9 +219,12 @@ fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
         if s.types != ui.Id.none() { b.types = s.types; s.types = ui.Id.none() }
     }
     for s in b.items {
-        if s.track.is_active(now_ns) { b.moving = true }
-        // One that went straight there was never moving.
-        if s.before is .Some(track) && track.sample(now_ns).x != s.track.sample(now_ns).x { b.moved = true }
+        if s.track.is_active(now_ns) {
+            b.moving = true
+        } else if !b.moved && s.before is .Some(track) && track.sample(now_ns).x != s.track.sample(now_ns).x {
+            // One that snapped straight there was never moving; active tracks stay continuous at `now_ns`.
+            b.moved = true
+        }
     }
     // Past undoing.
     b.begin()
@@ -278,6 +309,8 @@ fn SpringBook.slides(b: ui.engine.SpringBook) -> bool { b.moved || b.slid }
 @budget(max_heap_allocs: 0)
 fn SpringBook.undo(mut b: ui.engine.SpringBook) {
     b.asking_ns = 0
+    b.rollback.clear()
+    b.scope_depth = 0u64
     // Not the book in use, and counting a draw would make it look like it.
     if b.draw == 0 { return }
     let draw = b.draw
@@ -293,4 +326,43 @@ fn SpringBook.rebase(mut b: ui.engine.SpringBook, now_ns: u64) {
     if b.due_ns != 0 { b.due_ns += now_ns }
     for s in mut b.items { s.track.rebase(now_ns) }
     for s in mut b.slides { s.track.rebase(now_ns); if s.born != 0 { s.born = now_ns } }
+}
+
+/// Internal to `pkg/ui`: captures a rollback watermark before entering a `View.scope`.
+@budget(max_heap_allocs: 0)
+fn SpringBook.enter_scope(mut b: ui.engine.SpringBook) -> ui.engine.SpringScope {
+    b.scope_depth += 1u64
+    ui.engine.SpringScope {
+        len: b.items.len()
+        next: b.next
+        rb_len: b.rollback.len()
+    }
+}
+
+/// Internal to `pkg/ui`: commits a `View.scope` watermark, retaining rollback entries while an outer scope remains open.
+@budget(max_heap_allocs: 0)
+fn SpringBook.leave_scope(mut b: ui.engine.SpringBook) {
+    if b.scope_depth > 0u64 { b.scope_depth -= 1u64 }
+    if b.scope_depth == 0u64 { b.rollback.clear() }
+}
+
+/// Internal to `pkg/ui`: restores springs added or retargeted since `snap` when a `View.scope` unwinds.
+@budget(max_heap_allocs: 0)
+fn SpringBook.rollback_scope(mut b: ui.engine.SpringBook, snap: ui.engine.SpringScope) {
+    if b.scope_depth > 0u64 { b.scope_depth -= 1u64 }
+    let floor = snap.rb_len
+    let k = b.rollback.len()
+    while k > floor {
+        k -= 1u64
+        let idx = b.rollback[k].idx
+        if idx < b.items.len() {
+            b.items[idx].track = b.rollback[k].track
+            b.items[idx].before = b.rollback[k].before
+            b.items[idx].seen = b.rollback[k].seen
+        }
+    }
+    if b.rollback.len() > floor { b.rollback.truncate(floor) }
+    if b.items.len() > snap.len { b.items.truncate(snap.len) }
+    b.next = snap.next
+    if b.scope_depth == 0u64 { b.rollback.clear() }
 }
