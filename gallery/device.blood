@@ -3,7 +3,7 @@ namespace gallery
 
 pub enum Act {
     AskHealth, AddSteps, Locate, Follow(bool), Notify, Protect, Keep, Fetch, Socket, Query, WriteFile, PickPhoto, Share, Copy, Paste
-    Speak, Listen, Browse, PickContact, AddEvent, Products, Tilt, Feel, Review, Workout, EndWorkout, Push, Later
+    Speak, Listen, Browse, PickContact, AddEvent, Products, Tilt, Feel, Review, Workout, EndWorkout, Push, Later, Fence
     Media(MediaAct)
 }
 
@@ -12,7 +12,7 @@ pub enum Heard {
     Phone(phone.Event), Health(health.Event), Location(location.Event), Notify(notify.Event), Biometrics(biometrics.Event), Secure(secure.Event)
     Http(http.Event), Sqlite(sqlite.Event), Files(files.Event), Photos(photos.Event), Share(share.Event), Clipboard(clipboard.Event)
     Sound(sound.Event), Speech(speech.Event), Web(web.Event), People(people.Event), Store(store.Event), Home(home.Event), Motion(motion.Event)
-    Push(push.Event), Background(background.Event)
+    Push(push.Event), Background(background.Event), Geofence(geofence.Event)
     Media(MediaHeard)
 }
 
@@ -21,7 +21,7 @@ pub struct Device {
     steps: str = "", week: Vec<health.Value> = [], health: str = ""
     place: str = "", following: Option<u64> = .None
     note: str = "", face: str = "", secret: str = "", fetched: str = "", socket: str = "", rows: str = "", file: str = "", photo: str = "", shared: str = "", pasted: str = ""
-    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", person: str = "", event: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = ""
+    spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", person: str = "", event: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = "", fence: str = ""
     more: MediaRows = MediaRows {}
 }
 
@@ -33,6 +33,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if notify.heard(mut r) is .Some(e) { return .Some(.Heard(.Notify(e))) }
     if push.heard(mut r) is .Some(e) { return .Some(.Heard(.Push(e))) }
     if background.heard(mut r) is .Some(e) { return .Some(.Heard(.Background(e))) }
+    if geofence.heard(mut r) is .Some(e) { return .Some(.Heard(.Geofence(e))) }
     if biometrics.heard(mut r) is .Some(e) { return .Some(.Heard(.Biometrics(e))) }
     if secure.heard(mut r) is .Some(e) { return .Some(.Heard(.Secure(e))) }
     if http.heard(mut r) is .Some(e) { return .Some(.Heard(.Http(e))) }
@@ -65,6 +66,7 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         }
         .Notify => { let _ = notify.ask(mut c) }
         .Push => { let _ = push.register(mut c) }
+        .Fence => { let _ = geofence.ask(mut c) }
         .Later => {
             let _ = background.schedule(mut c, background.Schedule {})
             d.later = "Asked for, about hourly"
@@ -172,6 +174,19 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Failed(e) => d.later = sorry(e)
             _ => ()
         }
+        .Geofence(e) => match e {
+            .Allowed { always, .. } => if always {
+                let _ = geofence.add(mut c, geofence.Fence { id: "apple-park", latitude: 37.3349, longitude: -122.009 })
+                d.fence = "Watching Apple Park"
+            } else { d.fence = "Needs location at all times" }
+            .Crossed { id, inside, job } => {
+                d.fence = "${if inside { "Arrived at" } else { "Left" }} ${id}"
+                native.done(mut c, job)
+            }
+            .Moved { job, .. } => native.done(mut c, job)
+            .Failed(e) => d.fence = sorry(e)
+            _ => ()
+        }
         .Biometrics(e) => d.face = match e { .Passed => "It is you", .Kind(k) => k.clone(), .Failed(e) => sorry(e) }
         .Secure(e) => match e {
             .Kept(key) => { let _ = secure.get(mut c, key) }
@@ -276,6 +291,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         }
         sui.section(mut v, e, "place", "Location", "") { mut v =>
             ask(mut v, e, "Where am I?", d.place, .Locate)
+            ask(mut v, e, "Tell me at a place", d.fence, .Fence)
             sui.toggle(mut v, e, "follow", "Follow me", d.following is .Some(_)) { on => .Act(.Follow(on)) }
         }
         sui.section(mut v, e, "reach", "Notifications and sharing", "") { mut v =>

@@ -13,9 +13,34 @@ pub struct Libs {
     packages: Vec<str> = []
     /// What shrinking has to keep.
     rules: Vec<str> = []
+    /// What their licences ask an app to carry, for licenses.txt.
+    notice: str = ""
 }
 
 struct Lib { group: str, name: str, version: str, kind: str, sha: str }
+
+/// A licence's words, and everything that is under them: most are the same ones.
+struct Licence { text: str, names: Vec<str> }
+
+/// Google's own libraries are not open source: its SDK licence covers them. The others here are Apache 2.0.
+fn googles(l: Lib) -> bool { l.group == "com.google.android.gms" || l.name == "firebase-iid-interop" || l.name == "firebase-measurement-connector" }
+
+fn under(mut licences: Vec<Licence>, name: str, words: str) {
+    for x in licences { if has(x.names, name) { return } }
+    for x in mut licences { if x.text == words { x.names.push(name.clone()); return } }
+    licences.push(Licence { text: words.clone(), names: [name.clone()] })
+}
+
+/// What a library says it has inside it from others: names, and where each one's words are in a second file.
+fn carried(mut licences: Vec<Licence>, folder: str) needs { std.sys.Fs } fails { Stop } {
+    if !exists("$folder/third_party_licenses.json") || !exists("$folder/third_party_licenses.txt") { return }
+    let words = read_text("$folder/third_party_licenses.txt")?
+    for f in parse(read_text("$folder/third_party_licenses.json")?, "$folder/third_party_licenses.json")?.fields() {
+        let from = std.num.parse_u64(f.value.at("start").str_or("0")) ?? 0u64
+        let to = from + (std.num.parse_u64(f.value.at("length").str_or("0")) ?? 0u64)
+        if to > from && to <= words.len() { under(mut licences, f.key, words[from..to].trim()) }
+    }
+}
 
 /// Whether version `a` comes after `b`.
 pub fn newer(a: str, b: str) -> bool {
@@ -78,8 +103,16 @@ pub fn Project.libraries(p: Project, k: Kit, mods: Vec<Module>) -> Libs needs { 
     let lines: Vec<str> = []
     for m in mods { for line in m.info.at("android").words("libraries") { lines.push(line.clone()) } }
     let out = Libs {}
-    for l in wanted(lines)? {
+    let google: Vec<str> = []
+    let open: Vec<str> = []
+    let libs = wanted(lines)?
+    let apache = if libs.len() > 0 { read_text(p.path("${p.pkg}/native/android/APACHE-2.0.txt"))?.trim() } else { "" }
+    let licences: Vec<Licence> = [Licence { text: apache, names: [] }]
+    for l in libs {
         let folder = p.library(k, l)?
+        let said = "${l.group}:${l.name} ${l.version}"
+        if googles(l) { google.push(said) } else { open.push(said) }
+        carried(mut licences, folder)?
         if exists("$folder/classes.jar") { out.jars.push("$folder/classes.jar") }
         for f in list("$folder/libs") { if kind_of(f.name) == ".jar" { out.jars.push("$folder/libs/${f.name}") } }
         if exists("$folder/proguard.txt") { out.rules.push("$folder/proguard.txt") }
@@ -89,6 +122,12 @@ pub fn Project.libraries(p: Project, k: Kit, mods: Vec<Module>) -> Libs needs { 
             let package = manifest.split("package=\"")
             if package.len() > 1 { out.packages.push(package[1].split("\"")[0].clone()) }
         }
+    }
+    if google.len() > 0 { out.notice.push("\n\nFrom Google, under the Android Software Development Kit License, https://developer.android.com/studio/terms\n${std.text.join(google, "\n")}") }
+    for i in 0..licences.len() {
+        let names = if i == 0 { open.clone() } else { [] }
+        for n in licences[i].names { names.push(n.clone()) }
+        if names.len() > 0 { out.notice.push("\n\n${std.text.join(names, "\n")}\n\n${licences[i].text}") }
     }
     out
 }

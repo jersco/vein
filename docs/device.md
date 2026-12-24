@@ -11,6 +11,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `push` | Messages from your server, through Apple, Google and the browser |
 | `background` | A run now and then, time to finish something, and downloads and uploads that go on without the app |
 | `location` | Where the phone is, once or as it moves. Compass |
+| `geofence` | Says when the phone enters or leaves a place, and where it goes while the app is away |
 | `photos`, `camera` | Pick or take pictures and videos, crop, turn and resize them, take a still from a video. A live camera you can animate and put under glass, with QR and barcodes |
 | `library` | Saves pictures and videos to the phone's photo library and albums |
 | `screen` | How bright it is, which way it turns, keeping it out of screenshots, the system's bars |
@@ -280,7 +281,8 @@ with every value a string:
 ```
 
 With `title` or `body` the app shows the notification itself, in front too. With `data` the app hears `Message`. Google
-drops everything to an app the person force-stopped. `here` is false on a phone without Google Play services.
+drops everything to an app the person force-stopped. `here` is false on a phone without Google Play services. The
+notices for Google's libraries are put in the app's `licenses.txt` for you.
 
 **The web.** A VAPID key pair, the public half in `app.json` as `"push": { "web_key": "…" }`. Your server sends Web Push to
 the subscription (the token, as JSON) with `{ "title": …, "body": …, "data": …, "id": … }`. A browser wants the person to
@@ -336,6 +338,46 @@ runs nothing for a closed page: `schedule` fails there, `hold` has nothing to do
 
 A test says `p.says(mut app, testing.due())`, `testing.transferred("map")` or `testing.transfer_failed("map")`.
 Nothing has to be set up in an Apple or Google account.
+
+## Places, while the app is away
+
+`vein add geofence`. A fence is a circle on the ground: the app hears when the phone goes into it or out of it, also when
+it is closed. `follow` gives the path as the phone moves. Both want "Always" for the location, which people give less
+readily than "While using": say why on a screen of your own first. Stores ask why too, so add this only when you need it.
+`location` alone asks for neither.
+
+```blood
+pub enum Msg { Start, Place(geofence.Event) }
+
+// in `update`
+.Start => { let _ = geofence.ask(mut cmds) }
+.Place(e) => match e {
+    .Allowed { always, .. } => if always {
+        let _ = geofence.add(mut cmds, geofence.Fence { id: "home", latitude: 37.3349, longitude: -122.009, radius: 200.0 })
+    }
+    .Crossed { id, inside, job } => { s.home = inside && id == "home"; native.done(mut cmds, job) }
+    .Moved { place, job } => { s.path.push(place); native.done(mut cmds, job) }
+    _ => ()
+}
+```
+
+`Crossed` tells of crossing. Whether you hear anything about a fence you are already inside differs between phones. Phones
+judge from cell towers and Wi-Fi: count on about 100 meters and a few minutes, not less. An iPhone watches 20 fences at
+most, an Android phone 100. After a restart of the phone the fences are still there.
+
+On Android the fences are Google's, from its `play-services-location` library. It adds about 0.45 MB to an app, or 0.1 MB
+to one that already has `push`, and its licence notices are put in the app's `licenses.txt` for you. `add` fails with
+`unavailable` when location, or Google's location accuracy, is switched off on the phone. A phone without Google Play
+services gets Android's own fences instead: Android looks at those only every half hour, so a crossing can be reported
+that much later.
+
+`geofence.follow(cmds, geofence.Follow { meters: 50.0, title: "Recording your walk" })` sends `Moved` until `unfollow`.
+Android shows a notification with those words for as long as it follows, and starts it only while the app is on screen.
+An iPhone shows its location mark. It takes a lot of battery: stop when you have what you came for.
+
+`app.json` can say why in your words: `"plist": { "NSLocationAlwaysAndWhenInUseUsageDescription": "…" }`. `here` is
+false in a browser: `add` fails there, and `follow` lasts as long as the page. A test says
+`p.says(mut app, testing.crossed("home"))` or `testing.moved(37.33, -122.0)`.
 
 ## Writing your own
 
