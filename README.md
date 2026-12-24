@@ -7,8 +7,7 @@ and one tool to make, run, test and build them. No Swift, no JavaScript, no othe
 iPad (iOS 17 or later), on Android 10 or later, as a Mac app, and in the browser, from where Windows and Linux can install it.
 
 ```sh
-git clone https://github.com/jersco/vein && cd vein
-sudo ln -sf "$PWD/vein" /usr/local/bin/vein   # once, in this folder
+curl -fsSL https://github.com/jersco/vein/releases/latest/download/install.sh | sh
 vein new ~/Code/notes        # a new app in a folder of its own
 cd ~/Code/notes
 vein dev                     # runs it, and changes it as you save

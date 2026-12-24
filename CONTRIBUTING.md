@@ -22,3 +22,16 @@ Before you send a change:
 
 GitHub runs all of this for every pull request: the tests on Linux, the Gallery in a browser, and builds for Android,
 iPhone and Mac. The web and Android builds can be downloaded from the run.
+
+## Releasing
+
+1. Change `VERSION` in `cli/project.blood`, and let that commit become `main`.
+2. `git tag v0.2.0 && git push origin v0.2.0`
+
+`.github/workflows/release.yml` packs the tool on a Mac and on both kinds of Linux, installs each and makes an app with it,
+and only then makes the release that `install.sh` reads. After that it installs it once more from the web. To try all of it
+on your own computer: `sh scripts/package.sh out && sh scripts/install-test.sh out`.
+
+The npm packages hold the same files. The workflow sends them once the repository's variable `NPM` is `true` and npm trusts
+`release.yml` for each of the four packages. The first time, somebody signed in to npm runs `sh scripts/publish-npm.sh` with
+the folder of a release's files.

@@ -1,17 +1,22 @@
 # Your first app
 
-You need a Mac with an Apple chip and Xcode 26 or later. `vein doctor` says what is missing and how to get it.
+For iPhone and Mac apps you need a Mac with an Apple chip and Xcode 26 or later. Android and web apps can also be made on
+Linux (on one with an ARM chip only web apps). `vein doctor` says what is missing and how to get it.
 
 ```sh
-sudo ln -sf "$PWD/vein" /usr/local/bin/vein   # once, in the framework's folder: `vein` works everywhere
+curl -fsSL https://github.com/jersco/vein/releases/latest/download/install.sh | sh
 cd ~/Code
 vein new notes "My Notes"
 cd notes
 vein dev
 ```
 
-The first time, `vein` downloads the Blood compiler (about 120 MB), checks it, and compiles itself. After that a new app
-takes a tenth of a second. `vein dev` opens it on your iPhone if one is connected, and else in a simulator.
+This puts `vein` into `~/.vein` and that on your `PATH`, so open a new terminal once. It needs no password. `vein upgrade`
+gets the newest version, and `vein upgrade 0.1.0` a certain one. To remove it, delete `~/.vein` and the line that ends in
+`# vein` from your shell's settings.
+
+The first time, `vein` downloads the Blood compiler (about 120 MB) and checks it. After that a new app takes a tenth of a
+second. `vein dev` opens it on your iPhone if one is connected, and else in a simulator.
 
 Open `app.blood`, change a text and save. The running app changes in well under a second and keeps its state.
 

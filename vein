@@ -1,19 +1,26 @@
 #!/bin/sh
 # Starts `vein`, the tool in cli/. The first time, this downloads the Blood compiler, checks it, and compiles the tool.
+# An installed vein (install.sh) has the tool compiled in bin/, and no cli/.
 set -eu
 here=$0
 while [ -L "$here" ]; do to=$(readlink "$here"); case $to in /*) here=$to ;; *) here=$(dirname "$here")/$to ;; esac; done
 VEIN_HOME=$(cd "$(dirname "$here")" && pwd -P)
 export VEIN_HOME
 version=0.0.19
-case $(uname -sm) in
+machine=$(uname -sm)
+# A terminal that runs for Intel on an Apple chip.
+if [ "$machine" = "Darwin x86_64" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then machine="Darwin arm64"; fi
+case $machine in
   "Darwin arm64") system=macos-arm64 sha=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 ;;
   # For Android and web apps. Apple's need a Mac.
   "Linux x86_64") system=linux-x86_64 sha=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 ;;
-  *) echo "vein runs on a Mac with an Apple chip, and on Linux with an x86_64 one for Android and web apps." >&2; exit 1 ;;
+  # Google has no Android tools for this one.
+  "Linux aarch64" | "Linux arm64") system=linux-arm64 sha=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90 ;;
+  *) echo "vein runs on a Mac with an Apple chip, and on Linux." >&2; exit 1 ;;
 esac
 blood=$VEIN_HOME/.toolchain/blood-$version
 tool=$VEIN_HOME/.toolchain/bin/vein
+[ ! -x "$VEIN_HOME/bin/vein" ] || tool=$VEIN_HOME/bin/vein
 
 if [ ! -x "$blood/blood" ]; then
   echo "Downloading the Blood $version compiler (about 120 MB)..." >&2
@@ -22,10 +29,12 @@ if [ ! -x "$blood/blood" ]; then
   echo "$sha  $tmp/blood.tgz" | { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; } >/dev/null
   mkdir -p "$tmp/blood" "$VEIN_HOME/.toolchain"
   tar xzf "$tmp/blood.tgz" -C "$tmp/blood"
-  mv "$tmp/blood" "$blood"
+  # Another vein may have been faster.
+  [ -x "$blood/blood" ] || mv "$tmp/blood" "$blood"
+  rm -rf "$tmp"; trap - EXIT
 fi
 
-stale() { [ ! -x "$tool" ] || [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ]; }
+stale() { [ -d "$VEIN_HOME/cli" ] || return 1; [ ! -x "$tool" ] || [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ]; }
 if stale; then
   mkdir -p "$VEIN_HOME/.toolchain/bin"
   # Several commands can start at once. One compiles and the others wait for it.
