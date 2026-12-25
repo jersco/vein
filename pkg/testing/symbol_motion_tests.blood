@@ -1,0 +1,81 @@
+/// Icons that move: a changed one cross-fades, and `View.symbol`.
+namespace testing.symbol_motion_tests
+
+pub enum Msg { Step }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    likes: u64 = 0
+    listening: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Step => s.likes += 1 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { h: .Fill, align: .Start }) { mut v =>
+        vein.button(mut v, e, "step", "Step", vein.ButtonSpec {}, .Step)
+        v.system_symbol("heart", if s.likes % 2 == 0 { "heart" } else { "heart.fill" }, 30.0, 24.0, ui.FACE_REGULAR, .StyleInk)
+        v.system_symbol("bag", "bag", 30.0, 24.0, ui.FACE_REGULAR, .StyleInk)
+        v.symbol(.Bounce(s.likes))
+        if s.listening {
+            v.system_symbol("mic", "mic", 30.0, 24.0, ui.FACE_REGULAR, .StyleInk)
+            v.symbol(.Pulse)
+        }
+    }
+}
+
+/// The icons of the frame on the screen.
+priv fn icons(p: testing.Phone<Msg>) -> u64 {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(p.w.slab.v.decl, p.w.slab.shown)
+    ui.engine.encode_gpu(p.w.slab.v.decl, p.w.slab.shown, ui.tokens.Theme.Light, mut fb)
+    fb.icons.len()
+}
+
+priv fn swells(p: testing.Phone<Msg>) -> bool { for o in p.w.slab.v.decl.icon_poses { if o.s > 1.02 { break true } } else { false } }
+
+test "an icon that becomes another cross-fades, a bounce swells and settles, without drawing again" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    assert p.w.slab.v.decl.icon_poses.len() == 0 && icons(p) == 2
+    assert p.tap(mut app, "Step")
+    p.wait(mut app, 0.1)
+    // The old heart and the new one, and the bag above its size.
+    assert icons(p) == 3 && swells(p)
+    let then = p.work()
+    p.wait(mut app, 0.05)
+    assert p.work().since(then).draws() == 0
+    assert p.settle(mut app)
+    assert p.w.slab.v.decl.icon_poses.len() == 0 && icons(p) == 2 && !p.w.wants_frame_now()
+}
+
+test "a pulsing icon keeps the screen painting, and nothing bounces or pulses with Reduce Motion" {
+    for calm in [false, true] {
+        let p = testing.phone<Msg>()
+        p.animations()
+        if calm { p.less_motion() }
+        let app = App { system: p.system, listening: true }
+        p.show(mut app)
+        p.wait(mut app, 0.6)
+        assert p.w.wants_frame_now() != calm
+        assert p.tap(mut app, "Step")
+        p.wait(mut app, 0.1)
+        assert swells(p) != calm
+    }
+}
+
+test "without animations icons only change" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Step")
+    p.frame(mut app)
+    assert p.w.slab.v.decl.icon_poses.len() == 0 && icons(p) == 2
+}

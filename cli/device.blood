@@ -1,0 +1,237 @@
+/// Where an app can run while you work on it: an iPhone, a simulator, this Mac, or an Android phone or emulator.
+namespace tool
+
+@derive(Copy, Eq)
+pub enum Kind { Phone, Simulator, Mac, Android }
+
+/// `id` is what Xcode or adb calls it. `signer` is the certificate its apps are signed with, for an iPhone, and where adb is, for Android.
+pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false }
+
+/// As Xcode names its folders of built apps.
+pub fn Device.platform(d: Device) -> str { match d.kind { .Phone => "iphoneos", .Simulator => "iphonesimulator", .Mac => "maccatalyst", .Android => "android" } }
+pub fn Device.sdk(d: Device) -> str { match d.kind { .Phone => "iphoneos", .Simulator => "iphonesimulator", .Mac => "macosx", .Android => "" } }
+pub fn Device.target(d: Device) -> str { match d.kind { .Phone => "ios-arm64", .Simulator => "ios-sim-arm64", .Mac => "maccatalyst-arm64", .Android => "android-arm64" } }
+pub fn Device.triple(d: Device) -> str { match d.kind { .Phone => "arm64-apple-ios17.0", .Simulator => "arm64-apple-ios17.0-simulator", .Mac => "arm64-apple-ios17.0-macabi", .Android => "" } }
+
+pub fn this_mac() -> Device { Device { kind: .Mac, id: "", name: "this Mac" } }
+
+/// Whether a simulator is an iPhone: somebody may have named theirs anything.
+pub fn is_iphone(name: str, kind: str) -> bool { name.contains("iPhone") || kind.contains(".iPhone-") }
+
+/// Every iPhone simulator, the ones that are on first.
+pub fn simulators() -> Vec<Device> needs { Mac } {
+    let on: Vec<Device> = []
+    let off: Vec<Device> = []
+    let all = parse(run(["xcrun", "simctl", "list", "devices", "available", "-j"]).out, "simctl") ?? .Null
+    for runtime in all.at("devices").fields() {
+        for d in runtime.value.items() {
+            let name = d.word("name", "")
+            if !is_iphone(name, d.word("deviceTypeIdentifier", "")) { continue }
+            let one = Device { kind: .Simulator, id: d.word("udid", ""), name }
+            if d.word("state", "") == "Booted" { let booted = one; booted.on = true; on.push(booted) } else { off.push(one) }
+        }
+    }
+    for d in off { on.push(d.clone()) }
+    on
+}
+
+/// The iPhones this Mac can reach, over the cable or Wi-Fi.
+pub fn phones() -> Vec<Device> needs { Mac } {
+    let found: Vec<Device> = []
+    for d in told(["xcrun", "devicectl", "list", "devices"]).at("result").at("devices").items() {
+        let hw = d.at("hardwareProperties")
+        if hw.word("platform", "") != "iOS" || hw.word("reality", "") != "physical" || d.at("connectionProperties").word("tunnelState", "") == "unavailable" { continue }
+        found.push(Device { kind: .Phone, id: hw.word("udid", ""), name: d.at("deviceProperties").word("name", "iPhone") })
+    }
+    found
+}
+
+/// Xcode's `devicectl` gives its answers in a file.
+fn told(move args: Vec<str>) -> Data needs { Mac } {
+    let file = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}vein-${std.sys.Process.pid()}.json"
+    args.push("--json-output")
+    args.push(file.clone())
+    let r = run(args)
+    let words = read_text(file) ?? ""
+    remove(file)
+    if r.ok { parse(words, "devicectl") ?? .Null } else { .Null }
+}
+
+/// The one with this name or identifier, or the first.
+pub fn pick(all: Vec<Device>, name: str) -> Option<Device> {
+    for d in all { if name == "" || d.name == name || d.id == name { return .Some(d.clone()) } }
+    .None
+}
+
+/// The team that the development certificate on this Mac belongs to.
+pub fn team() -> Option<str> needs { Mac } {
+    if std.sys.Env.var("BLOOD_TEAM") is .Some(t) { return .Some(t.clone()) }
+    let who = run(["sh", "-c", "security find-certificate -c 'Apple Development' -p | openssl x509 -noout -subject"]).out
+    // The name is followed by "OU=" or "OU = ", by version.
+    let at = who.find("OU") ?? return .None
+    let word = who[at + 2..].trim_start().clone()
+    if !word.starts_with("=") { return .None }
+    let id = word[1..].trim_start().clone()
+    if id.len() < 10 { .None } else { .Some(id[0..10].clone()) }
+}
+
+/// What Xcode is told about where to build for, and how to sign.
+pub fn Project.destination(p: Project, a: App, d: Device, register: bool) -> Vec<str> needs { Mac } fails { Stop } {
+    match d.kind {
+        .Android => [],
+        .Simulator => ["-destination", "id=${d.id}"],
+        // Signed for this Mac only. Sharing data with widgets would need a profile from Apple.
+        .Mac => ["-destination", "platform=macOS,variant=Mac Catalyst", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "CODE_SIGN_ENTITLEMENTS=${p.no_entitlements()?}"],
+        .Phone => {
+            // Signs with a certificate and profile you already have. Nothing is registered with Apple.
+            let .Some(team) = team() else { fail Stop { words: "No Apple Development certificate found. Add your account in Xcode > Settings > Accounts." } }
+            let all: Vec<str> = ["-destination", "id=${d.id}", "DEVELOPMENT_TEAM=$team"]
+            for x in p.permits(a, register)? { all.push(x.clone()) }
+            all
+        },
+    }
+}
+
+/// Xcode takes an empty setting for no setting at all, so it gets an empty file.
+fn Project.no_entitlements(p: Project) -> str needs { Mac } fails { Stop } {
+    let file = p.path("$MADE/none.entitlements")
+    write(file, dict().plist())?
+    file
+}
+
+/// Health, widgets that share data and the like need a profile made for this app. Without one the app runs without them.
+fn Project.permits(p: Project, a: App, register: bool) -> Vec<str> needs { Mac } fails { Stop } {
+    let wants: Set<str> = Set.new()
+    for kind in ["App", "Widgets"] {
+        let file = p.path("$MADE/${a.name}/$kind.entitlements")
+        if exists(file) { for f in (parse(run(["plutil", "-convert", "json", "-o", "-", file.clone()]).out, file) ?? .Null).fields() { let _ = wants.insert(f.key.clone()) } }
+    }
+    if wants.len() == 0 { return [] }
+    if register { return ["-allowProvisioningUpdates"] }
+    let folder = "${std.sys.Env.var("HOME") ?? ""}/Library/Developer/Xcode/UserData/Provisioning Profiles"
+    for f in list(folder) {
+        if kind_of(f.name) != ".mobileprovision" { continue }
+        let has = parse(run(["sh", "-c", "security cms -D -i \"$$1\" | plutil -extract Entitlements json -o - -", "sh", "$folder/${f.name}"]).out, f.name) ?? .Null
+        let id = has.word("application-identifier", "")
+        let bundle = try { id.split_once(".")?.after } catch { NotFound {} => "" }
+        let all = true
+        for w in wants.items() { if !has.has(w) { all = false } }
+        if bundle == a.bundle() && all { return [] }
+    }
+    let names = wants.items().map { w => try { w.rsplit_once(".")?.after } catch { NotFound {} => w.clone() } }
+    names.sort()
+    say(yellow("Building without ${std.text.join(names, ", ")}: no profile on this Mac allows it for ${a.bundle()}.\nTo register the app with your Apple team, run this again with --register."))
+    ["CODE_SIGN_ENTITLEMENTS=${p.no_entitlements()?}"]
+}
+
+/// The lines of a failed build that say what is wrong: file, line and words. The end of it all if no line says so.
+pub fn what_went_wrong(r: Ran) -> str {
+    let said: Vec<str> = []
+    // Xcode says what is wrong on its output, Kotlin's and C's compilers beside it.
+    for text in [r.out.clone(), r.err.clone()] {
+        // Of names no code has, the linker's own error only says that there are some: the names stand above it, quoted.
+        let unknown = false
+        for l in text.lines() {
+            if l.contains("Undefined symbols") { unknown = true } else if !l.starts_with(" ") { unknown = false }
+            let names = unknown && (!l.starts_with(" ") || l.trim().starts_with("\""))
+            if (names || l.contains("error:") || l.contains("rejected") || l.contains("refused")) && !has(said, l) { said.push(l.clone()) }
+        }
+    }
+    if said.len() > 0 { return std.text.join(said, "\n") }
+    let end = r.words()
+    let from = if end.len() > 3000 { end.floor_char_boundary(end.len() - 3000) } else { 0 }
+    end[from..].clone()
+}
+
+/// Fails with what a build found wrong, out of all it says.
+pub fn Project.said(p: Project, r: Ran) fails { Stop } {
+    if !r.ok { fail Stop { words: p.short(what_went_wrong(r)) } }
+}
+
+/// Runs Xcode's build and keeps only what went wrong. Returns the app.
+pub fn Project.xcode(p: Project, a: App, d: Device, release: bool, out: str, more: Vec<str>) -> str needs { Mac } fails { Stop } {
+    let kind = if release { "Release" } else { "Debug" }
+    let args: Vec<str> = ["xcodebuild", "-project", p.path(p.xcodeproj()), "-scheme", a.target(), "-configuration", kind.clone(), "-derivedDataPath", out.clone()]
+    for x in more { args.push(x.clone()) }
+    for x in p.package_args()? { args.push(x.clone()) }
+    args.push("build")
+    p.said(run(args))?
+    p.keep_resolved()?
+    "$out/Build/Products/$kind-${d.platform()}/${a.target()}.app"
+}
+
+/// Starts a simulator and shows it.
+fn Device.boot(d: Device) needs { Mac } {
+    let _ = run(["xcrun", "simctl", "boot", d.id.clone()])
+    // Shown without taking the keyboard from whoever is at the Mac. Xcode 27 renamed the app.
+    if !run(["open", "-g", "-a", "Simulator"]).ok { let _ = run(["open", "-g", "-a", "DeviceHub"]) }
+    let _ = run(["xcrun", "simctl", "bootstatus", d.id.clone()])
+}
+
+/// Puts the app on the device and opens it.
+pub fn Device.start(mut d: Device, app: str, bundle: str, args: Vec<str>) needs { Mac } fails { Stop } {
+    match d.kind {
+        .Android => d.start_android(app, bundle, args)?,
+        .Simulator => {
+            d.boot()
+            let _ = or_stop(run(["xcrun", "simctl", "install", d.id.clone(), app.clone()]))?
+            let open: Vec<str> = ["xcrun", "simctl", "launch", "--terminate-running-process", d.id.clone(), bundle.clone()]
+            for x in args { open.push(x.clone()) }
+            let _ = or_stop(run(open))?
+        },
+        .Mac => {
+            let _ = run(["pkill", "-f", "$app/Contents/MacOS/"])
+            for _i in 0..100 { if run(["pgrep", "-f", "$app/Contents/MacOS/"]).ok { std.sys.Clock.sleep(std.time.millis(20)) } else { break } }
+            let open: Vec<str> = ["open", app.clone(), "--args"]
+            for x in args { open.push(x.clone()) }
+            let _ = or_stop(run(open))?
+        },
+        .Phone => {
+            for l in run(["codesign", "-dvv", app.clone()]).err.lines() { if d.signer == "" && l.starts_with("Authority=") { d.signer = l[10..].clone() } }
+            let _ = or_stop(run(["xcrun", "devicectl", "device", "install", "app", "--device", d.id.clone(), app.clone()]))?
+            let told = false
+            loop {
+                let open: Vec<str> = ["xcrun", "devicectl", "device", "process", "launch", "--terminate-existing", "--device", d.id.clone(), bundle.clone()]
+                for x in args { open.push(x.clone()) }
+                let r = run(open)
+                if r.ok { break }
+                if !r.err.contains("Locked") { fail Stop { words: r.err.clone() } }
+                if !told { say("Unlock your iPhone to open the app..."); told = true }
+                std.sys.Clock.sleep(std.time.seconds(2))
+            }
+        },
+    }
+}
+
+/// Signs code that goes into a running app. Elsewhere than on a phone the linker's own signature is enough.
+pub fn Device.sign(d: Device, file: str) -> Ran needs { Mac } {
+    if d.kind == .Phone { run(["codesign", "-f", "-s", d.signer.clone(), "--timestamp=none", file.clone()]) } else { Ran { ok: true, out: "", err: "" } }
+}
+
+/// Where the app listens. Xcode keeps a private network between the Mac and a phone, over the cable or Wi-Fi. Asking also wakes it.
+pub fn Device.address(d: Device) -> Option<std.sys.IpAddr> needs { Mac } {
+    if d.kind != .Phone { return .Some(.V4(std.sys.Ipv4Addr.LOCALHOST)) }
+    let at = told(["xcrun", "devicectl", "device", "info", "details", "--device", d.id.clone()]).at("result").at("connectionProperties").word("tunnelIPAddress", "")
+    try { .Some(std.sys.IpAddr.parse(at)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// When that network cannot be used, files go through Xcode's own tool, at about a second each. Returns what the app says.
+pub fn Device.send_file(d: Device, file: str, number: u64, kind: str, bundle: str) -> str needs { Mac } {
+    let size = try { std.sys.Fs.stat(file)?.len } catch { std.sys.IoError { .. } => 0 }
+    // The app waits until a file is as long as its name says.
+    let r = run(["xcrun", "devicectl", "device", "copy", "to", "--device", d.id.clone(), "--domain-type", "appDataContainer",
+        "--domain-identifier", bundle.clone(), "--source", file.clone(), "--destination", "tmp/hot/$number-$size.$kind"])
+    if !r.ok { return "${red("Could not reach the phone:")} ${before(r.err.trim(), "\n")}" }
+    if kind == "txt" { return "" }
+    let got = "$file.status"
+    defer remove(got)
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 5_000_000_000 {
+        remove(got)
+        let _ = run(["xcrun", "devicectl", "device", "copy", "from", "--device", d.id.clone(), "--domain-type", "appDataContainer",
+            "--domain-identifier", bundle.clone(), "--source", "tmp/hot/status", "--destination", got.clone()])
+        let words = (read_text(got) ?? "").splitn(" ", 3)
+        if words.len() == 3 && words[0] == "$number" { return words[2].clone() }
+    }
+    ""
+}

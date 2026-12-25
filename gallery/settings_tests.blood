@@ -1,0 +1,262 @@
+/// The settings window, used as a person uses it, and drawn as a Mac draws it.
+namespace gallery.settings_tests
+
+/// The size of the window the screen was modelled on, with the seven points of it that lie past the left edge there.
+priv fn window() -> testing.Phone<gallery.Msg> {
+    let p = testing.phone_of<gallery.Msg>(1577, 1104)
+    p.mouse()
+    // The window's three buttons, over an app whose title bar is hidden.
+    p.safe_area(30u32, 0u32)
+    p
+}
+
+test "the General page, as a Mac draws it" {
+    let p = window()
+    let app = gallery.App { windowed: true }
+    p.picture(mut app, "settings general")
+}
+
+test "the General page in the dark" {
+    let p = window()
+    p.dark()
+    let app = gallery.App { windowed: true }
+    p.picture(mut app, "settings general dark")
+}
+
+fn on_page(mut p: testing.Phone<gallery.Msg>, mut app: gallery.App, page: u64) {
+    p.settle(mut app)
+    p.key(mut app, "cmd+${page + 1}")
+    p.settle(mut app)
+    p.wait(mut app, 1.0)
+}
+
+test "the Output page, as a Mac draws it" {
+    let p = window()
+    let app = gallery.App { windowed: true }
+    on_page(mut p, mut app, 1)
+    p.wait(mut app, 3.0)
+    p.picture(mut app, "settings output")
+}
+
+test "the Labs page, as a Mac draws it" {
+    let p = window()
+    let app = gallery.App { windowed: true }
+    on_page(mut p, mut app, 5)
+    p.picture(mut app, "settings labs")
+}
+
+test "the keys held are kept for the keycaps" {
+    let p = desk()
+    let app = opened(mut p)
+    let _ = p.key(mut app, "opt+x")
+    assert app.system.keys.holds("opt")
+}
+
+/// A window with a mouse, small enough to read in a failure.
+priv fn desk() -> testing.Phone<gallery.Msg> {
+    let p = testing.phone_of<gallery.Msg>(1000, 700)
+    p.mouse()
+    p
+}
+
+priv fn opened(mut p: testing.Phone<gallery.Msg>) -> gallery.App {
+    let app = gallery.App { windowed: true }
+    p.animations()
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    app
+}
+
+test "cmd+B closes the sidebar, and pressed again midway it goes back from where it is" {
+    let p = desk()
+    let app = opened(mut p)
+    let shown = p.rect("Dictation shortcut").x
+    let _ = p.key(mut app, "cmd+b")
+    p.wait(mut app, 0.08)
+    let midway = p.rect("Dictation shortcut").x
+    assert midway < shown - 20.0 && midway > shown - 180.0
+    let _ = p.key(mut app, "cmd+b")
+    p.frame(mut app)
+    // No jump: the next frame is beside the last one.
+    assert std.f32.abs(p.rect("Dictation shortcut").x - midway) < 40.0
+    assert p.settle(mut app)
+    assert std.f32.abs(p.rect("Dictation shortcut").x - shown) < 1.0
+    assert !p.moving()
+}
+
+test "with Reduce Motion on the sidebar is simply away" {
+    let p = desk()
+    p.less_motion()
+    let app = opened(mut p)
+    let shown = p.rect("Dictation shortcut").x
+    let _ = p.key(mut app, "cmd+b")
+    p.frame(mut app)
+    p.frame(mut app)
+    assert p.rect("Dictation shortcut").x < shown - 150.0
+    assert !p.moving()
+}
+
+test "its edge follows the finger, and dragged far past the narrowest closes it" {
+    let p = desk()
+    let app = opened(mut p)
+    let shown = p.rect("Dictation shortcut").x
+    p.finger_down(mut app, 200.0, 400.0)
+    p.move_to(mut app, 280.0, 400.0)
+    assert std.f32.abs(p.rect("Dictation shortcut").x - shown - 80.0) < 12.0
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert std.f32.abs(p.rect("Dictation shortcut").x - shown - 80.0) < 12.0
+    // The edge is where the drag left it, less what a finger moves before it counts as one.
+    let edge = p.rect("What's new").right() + 8.0
+    p.finger_down(mut app, edge, 400.0)
+    p.move_to(mut app, 50.0, 400.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.gone("What's new") || p.rect("What's new").right() <= 1.0
+}
+
+test "in a narrow window the sidebar is a drawer that follows the finger and goes where it was thrown" {
+    let p = testing.phone<gallery.Msg>()
+    let app = opened(mut p)
+    assert p.gone("What's new")
+    assert p.tap(mut app, "Show or hide the sidebar")
+    let _ = p.settle(mut app)
+    let out = p.rect("History")
+    p.finger_down(mut app, out.x + 100.0, out.y + 10.0)
+    p.move_by(mut app, -90.0, 0.0)
+    assert std.f32.abs(p.rect("History").x - (out.x - 90.0)) < 14.0
+    p.move_by(mut app, -90.0, 0.0, 0.1)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.gone("What's new")
+    // Pressing beside it puts it away as well.
+    assert p.tap(mut app, "Show or hide the sidebar")
+    let _ = p.settle(mut app)
+    p.tap_at(mut app, 380.0, 400.0)
+    let _ = p.settle(mut app)
+    assert p.gone("What's new") && !p.moving()
+}
+
+test "a search lists what it finds and goes to the row" {
+    let p = desk()
+    let app = opened(mut p)
+    let _ = p.key(mut app, "cmd+6")
+    let _ = p.settle(mut app)
+    let _ = p.key(mut app, "cmd+k")
+    p.frame(mut app)
+    p.write(mut app, "recording ind")
+    assert p.settle(mut app)
+    assert p.sees("No settings found")
+    let _ = p.key(mut app, "escape")
+    let _ = p.settle(mut app)
+    let _ = p.key(mut app, "cmd+k")
+    p.frame(mut app)
+    p.write(mut app, "vocab")
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Vocabulary")
+    p.wait(mut app, 2.5)
+    assert p.sees("Dictation shortcut")
+    assert !p.moving()
+}
+
+test "a copy button says Copied for two seconds" {
+    let p = desk()
+    let app = opened(mut p)
+    let copy = "Copy: Summarize my last meeting"
+    assert p.tap(mut app, copy)
+    p.wait(mut app, 0.5)
+    assert p.value(copy) == "Copied"
+    p.wait(mut app, 2.0)
+    assert p.value(copy) == ""
+    let _ = p.settle(mut app)
+    assert !p.moving()
+}
+
+test "a group of the Labs opens under its heading, and can be closed again on the way" {
+    let p = desk()
+    let app = opened(mut p)
+    let _ = p.key(mut app, "cmd+6")
+    let _ = p.settle(mut app)
+    let under = p.rect("Screenshots").y
+    assert p.gone("Speak punctuation")
+    assert p.tap(mut app, "Dictation")
+    p.wait(mut app, 0.1)
+    let midway = p.rect("Screenshots").y
+    assert midway > under + 4.0
+    assert p.tap(mut app, "Dictation")
+    p.frame(mut app)
+    assert std.f32.abs(p.rect("Screenshots").y - midway) < 40.0
+    let _ = p.settle(mut app)
+    assert std.f32.abs(p.rect("Screenshots").y - under) < 1.0 && p.gone("Speak punctuation")
+}
+
+test "the pages rest, and can be used without seeing" {
+    let p = desk()
+    // Sizes for a mouse.
+    p.smallest_target(24.0)
+    let app = opened(mut p)
+    // The window's own, set on `theme.mouse`.
+    assert p.rect("Output").h == 32.0
+    for page in 1..7u32 {
+        assert p.accessible(mut app)
+        let _ = p.key(mut app, "cmd+${page}")
+        p.wait(mut app, 3.0)
+        assert !p.moving()
+    }
+}
+
+/// What is wrong on the screen but for the size of the switch, which is `vein.toggle`'s.
+priv fn wrong(mut p: testing.Phone<gallery.Msg>, mut app: gallery.App) -> str {
+    std.text.join([ "${x.kind}: ${x.words}, ${x.why}" for x in p.problems(mut app) if x.words != "Clean up what I say" ], "\n")
+}
+
+test "on a phone every page can be used by a finger and without seeing" {
+    let p = testing.phone<gallery.Msg>()
+    let app = opened(mut p)
+    for page in 1..7u32 {
+        let bad = wrong(mut p, mut app)
+        assert p.check(bad == "", bad)
+        let _ = p.key(mut app, "cmd+${page}")
+        p.wait(mut app, 3.0)
+        assert !p.moving()
+    }
+}
+
+test "on a phone the drawer and a search can be used by a finger" {
+    let p = testing.phone<gallery.Msg>()
+    let app = opened(mut p)
+    assert p.tap(mut app, "Show or hide the sidebar")
+    let _ = p.settle(mut app)
+    let bad = wrong(mut p, mut app)
+    assert p.check(bad == "", bad)
+    assert p.tap(mut app, "Search settings")
+    p.write(mut app, "vocab")
+    let _ = p.settle(mut app)
+    let bad = wrong(mut p, mut app)
+    assert p.check(bad == "", bad)
+}
+
+test "a tooltip comes after the mouse has rested on a button, and goes with it" {
+    let p = desk()
+    let app = opened(mut p)
+    let at = p.rect("Copy: Summarize my last meeting")
+    p.hover(mut app, at.x + at.w * 0.5, at.y + at.h * 0.5)
+    p.wait(mut app, 0.3)
+    assert !p.sees("Copy for your agent")
+    p.wait(mut app, 0.6)
+    let _ = p.settle(mut app)
+    assert p.sees("Copy for your agent")
+    p.hover(mut app, 500.0, 60.0)
+    let _ = p.settle(mut app)
+    assert p.gone("Copy for your agent") && !p.moving()
+}
+
+test "under a finger every control of the settings window can be hit" {
+    // An iPad, where the same window is used by touch.
+    let p = testing.phone_of<gallery.Msg>(1180, 820)
+    let app = gallery.App { windowed: true }
+    let _ = p.settle(mut app)
+    let small = ""
+    for x in p.problems(mut app) { if x.kind == "too small" { small = "$small ${x.words} (${x.why});" } }
+    assert p.check(small == "", small)
+}

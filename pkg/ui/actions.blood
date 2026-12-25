@@ -1,0 +1,244 @@
+// "The actions of what has the keyboard": Shift+F10, the Menu key (hosts send it as that) or Control-Return, and Return
+// on a row that has nothing else to press. A box that has actions listens with `View.actions_asked`, and the innermost
+// one around the focus is asked: a context menu, a held button, a swipe row or a list's row. `View.spoken_action`'s
+// buttons are no Tab stops; this is the keyboard's way to what they do.
+
+namespace ui.engine
+
+/// Said of a button by a mark: how the Tab key takes it. `UNTABBED` never, and `ROW_STOP` only while its box holds
+/// nothing else to stand on. No finger or mouse presses either: a button one point large would take the presses around
+/// it, and a row's stop lies under the whole row.
+pub const UNTABBED: u8 = 1u8
+pub const ROW_STOP: u8 = 2u8
+
+/// One action of a row around what is being drawn, for a menu inside the row to take in. `msg` is its place in the
+/// view's messages.
+pub struct Offered { words: str, symbol: str, destructive: bool, msg: u32 }
+
+fn tab_mark(d: Decl, node: u64) -> u8 {
+    for m in d.marks {
+        let at = m.node.to_u64()
+        if at > node { break }
+        if at == node && m.stop != 0u8 { return m.stop }
+    }
+    0u8
+}
+
+/// Whether the button at `node` is one the Tab key goes to by itself: not one only said, nor one that is decoration.
+priv fn plain_stop(d: Decl, node: u64) -> bool {
+    if !(d.kind[node] is .Button) || tab_mark(d, node) != 0u8 { return false }
+    for m in d.marks {
+        let at = m.node.to_u64()
+        if at > node { break }
+        if m.decorative && node < d.end[at].to_u64() { return false }
+    }
+    true
+}
+
+/// Whether the Tab key stops at the button `node`. `said` is what it would be without the marks of this file.
+fn tabbed(d: Decl, node: u64, said: bool) -> bool {
+    let how = tab_mark(d, node)
+    if how == 0u8 { return said }
+    if how == UNTABBED { return false }
+    // A stop of a box inside stands for this one too: a menu in a swipe row takes the row's actions.
+    if d.parent[node] == ui.NO_NODE { return true }
+    let box = d.parent[node].to_u64()
+    for i in box..d.end[box].to_u64() {
+        if plain_stop(d, i) || (tab_mark(d, i) == ROW_STOP && d.parent[i].to_u64() != box) { return false }
+    }
+    true
+}
+
+/// Where a finger or a mouse finds the button `node`, whose box is `area`. One of the two kinds above is put where no
+/// pointer can be: a screen reader still presses it, by its name, so it keeps its place in the table.
+fn by_hand(d: Decl, node: u64, area: ui.authority.Region) -> ui.authority.Region {
+    if d.marks.len() == 0 || tab_mark(d, node) == 0u8 { return area }
+    ui.authority.Region { x: -100000.0, y: -100000.0, w: 1.0, h: 1.0, ..area }
+}
+
+namespace ui
+
+/// Whether the keyboard has just asked for what can be done with this box: Shift+F10, the Menu key or Control-Return on
+/// something in it. True in one draw: open a menu then.
+fn View.actions_asked<Msg>(mut v: ui.View<Msg>) -> bool {
+    if v.open.len() == 0 { return false }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    let id = v.decl.id[node.to_u64()]
+    v.pans.push(ui.PanAt { id, node, how: .Hold, asks: true })
+    if v.springs.asked != id { return false }
+    v.springs.asked = ui.Id.none()
+    true
+}
+
+/// Makes this box a stop of the keyboard, with a ring around it, while it holds nothing else to stand on: Return there
+/// asks for its actions. Declare it first, in a stack. Nothing sends `unsent`: a button must have a message.
+fn View.actions_stop<Msg>(mut v: ui.View<Msg>, move unsent: Msg, ring: ui.Color, radius: f32) {
+    mark_tab(mut v, ui.engine.ROW_STOP)
+    v.decl.marks.push(ui.engine.Mark { node: v.decl.len().to_u32(), decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    let clear = ui.Color.clear()
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), focus_ink: .Some(ring), radius, corners: .Rounded })
+    v.button_box("actions", "", .Fill, .Fill, st, move unsent)
+}
+
+/// Whether Return or Space pressed something since this was last asked: what a menu that holds the keyboard closes on.
+fn View.chose_by_key<Msg>(mut v: ui.View<Msg>) -> bool {
+    let chose = v.springs.chose
+    v.springs.chose = false
+    chose
+}
+
+/// The button declared next, or all in the box declared next, does what cannot be taken back: focus that the engine
+/// places by itself never lands on it, so that no Return presses it unasked.
+fn View.destroys<Msg>(mut v: ui.View<Msg>) {
+    v.decl.marks.push(ui.engine.Mark { node: v.decl.len().to_u32(), grave: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Says how the Tab key takes the button declared next.
+fn mark_tab<Msg>(mut v: ui.View<Msg>, how: u8) {
+    v.decl.marks.push(ui.engine.Mark { node: v.decl.len().to_u32(), stop: how, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Says one action of the row that is being drawn, for a menu inside it. Take them back with `offered_drop` after it.
+fn View.offer<Msg>(mut v: ui.View<Msg>, words: str, symbol: str, destructive: bool, move msg: Msg) {
+    v.springs.offered.push(ui.engine.Offered { words: words.clone(), symbol: symbol.clone(), destructive, msg: v.msgs.len().to_u32() })
+    v.msgs.push(move msg)
+}
+
+fn View.offered_count<Msg>(v: ui.View<Msg>) -> u64 { v.springs.offered.len() }
+
+fn View.offered_drop<Msg>(mut v: ui.View<Msg>, to: u64) { v.springs.offered.truncate(to) }
+
+/// Asks for the actions of what has the focus, if `key` does that and a box around it listens.
+fn asks_actions<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let asking = (key is .F { n: 10u8 } && mods == (ui.Mods { shift: true }))
+        || (key is .Enter && (mods == (ui.Mods { ctrl: true }) || mods == (ui.Mods { cmd: true })))
+    let plain = (key is .Enter || key is .Space) && mods == (ui.Mods {})
+    if !asking && !plain { return false }
+    let focus = w.eph.focus
+    let .Some(found) = w.slab.v.decl.find(focus) else { return false }
+    let node = found.to_u64()
+    // A field keeps its Return.
+    if ui.engine.field_flags(w.slab.v.decl, node).1 { return false }
+    // A press of a line closes the menu it is in.
+    if plain && ui.engine.tab_mark(w.slab.v.decl, node) != ui.engine.ROW_STOP {
+        w.slab.v.springs.chose = true
+        return false
+    }
+    let i = node
+    loop {
+        for k in 0..w.slab.v.pans.len() {
+            let p = w.slab.v.pans[w.slab.v.pans.len() - 1 - k]
+            if !p.asks || p.node.to_u64() != i { continue }
+            let after = stop_outside(w, focus, i)
+            w.slab.v.springs.asked = p.id
+            w.slab.v.springs.was = focus
+            w.slab.v.springs.then = after
+            w.slab.v.springs.into = true
+            w.slab.v.springs.over = open_layers(w)
+            w.slab.v.springs.chose = false
+            w.invalidate()
+            return true
+        }
+        // The root of a layer has no box around it.
+        if w.slab.v.decl.parent[i] == ui.NO_NODE { return false }
+        i = w.slab.v.decl.parent[i].to_u64()
+    }
+}
+
+/// Where the keyboard goes should the box at `node` go away: the next stop after it, else the one before.
+priv fn stop_outside<Msg>(w: ui.Scene<Msg>, from: ui.Id, node: u64) -> ui.Id {
+    let end = w.slab.v.decl.end[node].to_u64()
+    for reverse in [false, true] {
+        let at = from
+        for _ in 0..w.routing.displayed.tabs.len() {
+            let next = tab_focus_from(w, at, reverse)
+            if next.is_none() || next == at { break }
+            let .Some(n) = w.slab.v.decl.find(next) else { break }
+            let j = n.to_u64()
+            if j < node || j >= end {
+                // Round the end of the page is no neighbour.
+                if (j >= end) != reverse { if grave(w, j) { at = next; continue }; return next }
+                break
+            }
+            at = next
+        }
+    }
+    ui.Id.none()
+}
+
+/// Whether `id` is a button no finger and no mouse finds: see `by_hand`.
+fn Scene.said_only<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(node) = w.slab.v.decl.find(id) else { return false }
+    ui.engine.tab_mark(w.slab.v.decl, node.to_u64()) != 0u8
+}
+
+priv fn open_layers<Msg>(w: ui.Scene<Msg>) -> u64 {
+    let n: u64 = 0
+    for k in 0..w.slab.v.springs.layers.entries.len() { if w.slab.v.springs.layers.entries[k].open { n += 1 } }
+    n
+}
+
+/// Whether what is at `node` cannot be taken back.
+priv fn grave<Msg>(w: ui.Scene<Msg>, node: u64) -> bool {
+    for m in w.slab.v.decl.marks {
+        let at = m.node.to_u64()
+        if at > node { break }
+        if m.grave && node < w.slab.v.decl.end[at].to_u64() { return true }
+    }
+    false
+}
+
+/// Whether the Tab key could be on `id` now.
+priv fn stands<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let table = w.latch.routes()
+    for t in w.routing.displayed.tabs {
+        if t.owner.key == id.bits { return ui.authority.admit(w.authority, ui.authority.Pick { stamp: table.stamp, target: t }) is .Some(_) }
+    }
+    false
+}
+
+/// After a draw: when what was asked about is gone, as after Delete, the keyboard goes to its neighbour and not nowhere.
+fn Scene.keep_a_place<Msg>(mut w: ui.Scene<Msg>) {
+    // A menu opened by key that holds the keyboard gets it, on its first line that takes nothing away. This is for the
+    // frame that asked: with no menu come up in it, nothing opened later gets the keyboard from this.
+    if w.slab.v.springs.into && open_layers(w) <= w.slab.v.springs.over { w.slab.v.springs.into = false }
+    if w.slab.v.springs.into && !stands(w, w.eph.focus) {
+        let out = w.layer_way_out()
+        let at = out
+        for _ in 0..w.routing.displayed.tabs.len() {
+            let next = tab_focus_from(w, at, false)
+            if next.is_none() || next == at || next == out { break }
+            let .Some(n) = w.slab.v.decl.find(next) else { break }
+            // A menu that has a line is done with, whether or not the line may take the keyboard.
+            w.slab.v.springs.into = false
+            if !grave(w, n.to_u64()) { if ui.focus_button(mut w.eph, next) { w.invalidate() }; break }
+            at = next
+        }
+    }
+    let was = w.slab.v.springs.was
+    if was.is_none() { return }
+    if w.slab.v.decl.find(was) is .Some(_) {
+        // Still there, and no menu is up that could be deleting it.
+        if w.eph.focus != was && w.slab.v.springs.layers.entries.len() == 0 { w.slab.v.springs.was = ui.Id.none() }
+        return
+    }
+    let then = w.slab.v.springs.then
+    if w.eph.focus == was || w.slab.v.decl.find(w.eph.focus) is .None {
+        if w.slab.v.decl.find(then) is .Some(_) { let _ = ui.focus_button(mut w.eph, then) }
+    }
+    w.slab.v.springs.was = ui.Id.none()
+    w.invalidate()
+}
+
+/// The actions said by the rows around what is being drawn, each with its message.
+fn View.offered_now<Msg: std.Clone>(v: ui.View<Msg>) -> Vec<(str, str, bool, Msg)> {
+    let out: Vec<(str, str, bool, Msg)> = []
+    for k in 0..v.springs.offered.len() {
+        let o = v.springs.offered[k].msg.to_u64()
+        if o < v.msgs.len() { out.push((v.springs.offered[k].words.clone(), v.springs.offered[k].symbol.clone(), v.springs.offered[k].destructive, v.msgs[o].clone())) }
+    }
+    out
+}

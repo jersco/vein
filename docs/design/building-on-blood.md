@@ -1,0 +1,101 @@
+# Building on Blood's packages
+
+`pkg/ui` began as Blood's `ui`. The aim is to depend on theirs, not to keep a copy. This page says what stands in the
+way. Measured against Blood v0.0.22.
+
+## Where our copy differs
+
+In the files that still follow theirs (the ones [`pkg/ui/BASE`](../../pkg/ui/BASE) does not mark as ours), by lines of
+`diff`, both sides counted: about 4,700 are code we took out, 1,400 are code we added and 1,700 are code we changed. What
+we took out conflicts with nothing that needs a person, but no dependency can leave it out.
+
+### One rule we keep different, on purpose
+
+`on_click`, `describe` and their like, called after a box's block, act in theirs on the box. In ours they act on the
+node declared last, which is the last thing inside it. Right after a `rect`, `text` or `icon` both act on that node,
+and before a box's first child both act on the box. The rule is one function, `last_scoped_node` in `view.blood`.
+
+We do not switch now. A probe in the engine ran over the Gallery, a large app, the templates and the packages' tests, and
+at 68 call sites the two rules chose different nodes. 49 are in `vein`, 17 in the app, 2 in tests, none in the Gallery's own
+code, and none is an `on_click`. Calls that no test runs are not counted.
+
+| Call | Sites | With their rule |
+| --- | --- | --- |
+| `decorative` | 44 | Hides the whole box, not only the last thing in it |
+| `describe`, `describe_heading`, `announce` | 18 | The words move to another node |
+| `name_field` | 4 | **The name is dropped, and nothing says so**: it writes only on a field's own node |
+| `zoom_last` | 1 | Zooms something else |
+| `on_key` | 1 | The key has another scope |
+
+A switch needs a check first, in two steps, because a call that says nothing about the rule must never change meaning:
+
+1. `vein check` refuses one of these calls unless it directly follows a `rect`, `text`, `icon` or `field`, or stands
+   first in a box's block. This reads the code, so it names every place, also those that no test runs. Each is
+   rewritten.
+2. Later, a call after a block is allowed again, with their meaning.
+
+Code that passed the first step does not change meaning at the second. The check is not built.
+
+Text is broken into lines by their code (`HostText.wrap` in `host/text.blood`). Ours adds three things to it: letter
+spacing, points between lines, and the rule that no short word stands alone on a second line. The file follows theirs
+again. Their code that splits wrapped runs for a painter came with it and is not used: our hosts break what they draw.
+
+## Hooks that would let us use `ui` as it is
+
+Their packages keep fields private, so each of these needs a public way in. None is tried yet.
+
+1. **Ask `draw` a question.** A public probe: name a node, set a request, run `draw`, read the reply. Pans, native views,
+   list news and Dismiss all need it.
+2. **Our data on a node.** A table a package owns, carried through memo, probes, retained frames and exits, as their own
+   columns are. Clocks, numbers to follow, zooms, turns and what a painter drew.
+3. **A transform and an opacity per node** that paint, clips, hit tests and screen reader boxes all use. Turn and zoom.
+4. **Paint from outside.** A step before and after a node's own shapes: painters, letters that arrive one by one.
+5. **Events they do not know.** What a host sends and `ui` does not handle goes to the package, with `Cmds` it can add to.
+6. **Springs a package owns** in the spring book: aim, hold, let go.
+7. **Room in a text run** for a fade, line count and letter spacing, and a font face wider than 8 bits for the weight.
+8. **A screen reader's extras:** reading order, headings, a value that can be adjusted, announcements.
+
+With 1 to 4, most of what we added could sit in a package of ours. Glass, frost, field layout and handoff, which we took
+out, would come back as weight in every build unless they can be left out.
+
+## What we have that they might want
+
+Nothing has been sent. From our history, and missing from v0.0.22 by reading:
+
+- Text that only moved is not set again on the Mac (`mac/glyph_memo.inc`). Setting text in a scrolling screen of 1,570
+  glyphs went from 102 to 25 µs a frame on an M-series Mac, measured on our copy before this merge.
+- A `Fill` child is not squeezed below its widest word when its row has room to give (`slab/layout.blood`). Theirs keeps
+  the even split only when the `Fill` children are equally wide.
+
+## Their other packages beside ours
+
+A finding only. Nothing of theirs was built or run for this: conformance and speed are unmeasured.
+
+| | theirs, without tests | ours | what depending on theirs would change |
+|---|---|---|---|
+| `md` / `markdown` | 12,200 lines, of which 4,500 entity table and 1,100 terminal output | 3,200 lines, 652/652 CommonMark, streaming with repair | Its events carry source ranges, which an editor needs. It has no footnotes or alerts, and no repair of half-written text. We would keep `doc.blood` and feed it from their events. |
+| `syntax` / `markdown/highlight` | 6,700 lines, 11 languages | 200 lines, 17 names for languages | Better colouring, more to download on the web. It lacks Go, Kotlin, Java, YAML, markup and styles. |
+| `diff` | 7,400 lines | none | Nothing to replace. Use it the day a component shows a diff. |
+
+`md` is the one worth a measured trial: run both on the CommonMark examples and on a long streamed answer, then decide.
+Today it would trade working features for someone else's upkeep.
+
+## What makes a save slow, in their compiler
+
+Measured with 0.0.22 on the Gallery, `--dev` for the simulator with the compiler kept in memory, on a busy Mac (load 10-20),
+so these say which is large, not how long exactly:
+
+| One change | Compile | Where it goes |
+| --- | --- | --- |
+| a comment | 0.5 s | nothing to check; writing out, closing the store and naming symbols take the same for every build |
+| a word in a view of the app, 45 lines | 1.1 s | 0.8 s of checking, half of it who owns what (`access`, 48 passes) |
+| a number in a component of ours: `button`, `section`, `content_unavailable_with` | 3.5-5 s | 3-3.8 s of checking: `access` runs 490-640 passes for one changed function |
+
+The third is the same for a component with and without a body, so it is not how ours are written. Every new Blood is
+measured again.
+
+## Where a browser stopped
+
+On a phone Blood says the file and line of a stop (`trap: bounds_check in app:app.update at app.blood:42`). In a browser it
+says the kind alone, as a number: the wasm build records no text for a stop, so `report` has no `file` and no `line`
+there.

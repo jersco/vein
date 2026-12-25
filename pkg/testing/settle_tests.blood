@@ -1,0 +1,63 @@
+/// A list's rows are first placed by a guessed height. When they turn out to have another, the rows after them are
+/// there at once: they do not slide from the guessed place, over one another.
+namespace testing.settle_tests
+
+pub enum Msg { Open, Sheet(vein.SheetTap), List(vein.ListEvent) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    open: bool = false
+    /// How often the list said its end was far off.
+    far: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Open => s.open = true, .List(x) => if x is .Away(far) && far { s.far += 1 }, .Sheet(_) => {} } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        vein.button(mut v, e, "open", "Open", vein.ButtonSpec {}, .Open)
+        let bar = vein.SheetBar { detent: .Large }
+        vein.sheet(mut v, e, "sheet", s.open, bar, { t => .Sheet(t) }) { mut v =>
+            let spec = vein.ListSpec { count: 9, plain: true, stays_at_end: true, away: 200.0, look: .Some(vein.RowLook { line: false }) }
+            vein.list(mut v, e, "rows", spec, { i => i }, { x => .List(x) }) { mut v, r =>
+                if r.part is .Row { v.button_box("go", "row ${r.row}", .Fill, .Fixed(if r.row == 3 { 1500.0 } else { 90.0 }), v.style(ui.Style {}), .Open) }
+            }
+        }
+    }
+}
+
+test "rows that came in with a sheet never lie on each other" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.animations()
+    assert p.tap(mut app, "Open")
+    // The most one row reaches into the next, over the frames the sheet takes to come in and rest.
+    let worst = 0.0f32
+    for _ in 0..180 {
+        p.frame(mut app)
+        for i in 0..8u64 {
+            // Where they are drawn: VoiceOver hears of places once they are still.
+            let none = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            let above = if p.find("row $i") is .Some(f) { p.live(f.id) ?? none } else { none }
+            let next = i + 1
+            let below = if p.find("row $next") is .Some(f) { p.live(f.id) ?? none } else { none }
+            let into = above.y + above.h - below.y
+            if above.h > 0.0 && below.h > 0.0 && into > worst { worst = into }
+        }
+    }
+    assert p.equals(if worst < 0.5 { 0.0f32 } else { worst }, 0.0f32, "no row reaches into the next")
+}
+
+test "a list that stays at its end does not call the end far while its rows are still being measured" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.animations()
+    assert p.tap(mut app, "Open")
+    assert p.settle(mut app)
+    assert p.equals(app.far, 0u64, "never said")
+}

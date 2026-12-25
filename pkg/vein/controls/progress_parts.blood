@@ -1,0 +1,48 @@
+/// Strokes that count steps.
+namespace vein
+
+/// How thick a counted step's stroke is.
+fn Env.stroke_h(e: Env) -> f32 { e.theme.size.progress_h * 0.3 }
+
+/// Progress in steps that can be counted: `value` from 0 to 1 across `parts` strokes, a part of one filled in part.
+/// Leave `words` empty for the strokes alone. With `next` the step to do now stands out.
+///
+/// ```blood
+/// vein.progress_parts(mut v, e, "steps", "Setting up", 4.0 / 9.0, 9)
+/// ```
+pub fn progress_parts<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, parts: u64, next: bool = false) {
+    let e = around.tuned(.Progress)
+    cell(mut v, e, key, 0.0, 15.0) { mut v =>
+        v.col("stack", ui.Box { gap: e.space(.Near) }) { mut v =>
+            if words != "" { span(mut v, e, "label", words, .Body, .Primary) }
+            let wide = v.room(ui.Size { w: v.width() - 64.0, h: e.stroke_h() }).w
+            let at = v.spring("at", ui.clamp01(value), e.theme.motion.reflow)
+            v.stack("parts", ui.Box { h: .Fixed(e.stroke_h()) }) { mut v =>
+                // How far, in words only a screen reader has.
+                v.text_box("said", e.percent(ui.clamp01(value).to_f64()), .Fill, .Fill, v.style(ui.Style { font: silent() }))
+                if parts > 0 { strokes(mut v, e, "strokes", wide, at * parts.to_f32(), parts, next) }
+            }
+        }
+    }
+}
+
+/// `of` strokes across `wide` points, `done` of them inked; a part of one fills in part. With `marks` the one to do
+/// next stands out. More strokes than have room to be told apart are one.
+priv fn strokes<Msg>(mut v: ui.View<Msg>, e: Env, key: str, wide: f32, done: f32, of: u64, marks: bool) {
+    let high = e.stroke_h()
+    let gap = if of > 24 { high * 0.6 } else { high }
+    let count = if (wide - gap * (of - 1).to_f32()) / of.to_f32() < high * 2.0 { 1u64 } else { of }
+    let each = (wide - gap * (count - 1).to_f32()) / count.to_f32()
+    let filled = if count == 1 { std.num.min<f32>(done / of.to_f32(), 1.0) } else { std.num.min<f32>(done, of.to_f32()) }
+    let (ink, off, next) = (e.accent(), e.of(e.theme.colors.tick), e.color(.Primary))
+    v.canvas(key, ui.Size { w: wide, h: high }) { mut g, _t =>
+        let end = high * 0.5
+        for i in 0..count {
+            let x = i.to_f32() * (each + gap)
+            let share = ui.clamp01(filled - i.to_f32())
+            let rest = if marks && count > 1 && share == 0.0 && filled == i.to_f32() { next } else { off }
+            g.capsule(ui.canvas.Pt.new(x + end, end), ui.canvas.Pt.new(x + each - end, end), high, rest)
+            if share > 0.0 { g.capsule(ui.canvas.Pt.new(x + end, end), ui.canvas.Pt.new(x + std.num.max<f32>(each * share - end, end), end), high, ink) }
+        }
+    }
+}

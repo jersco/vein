@@ -1,0 +1,170 @@
+/// Where words become an `Action`: a request of a tool, by the table, and a line of a recorded test. Nothing past here
+/// knows an action by a name.
+namespace drive.wire
+
+/// What a tool was given, in the order of its table.
+struct Given { tool: Tool, values: Vec<str> }
+
+fn Given.text(g: Given, name: str) -> str {
+    for i in 0..g.tool.args.len() { if g.tool.args[i].name == name && i < g.values.len() { return g.values[i].clone() } }
+    ""
+}
+
+fn Given.flag(g: Given, name: str) -> bool { g.text(name) == "1" }
+
+/// A number as it was written, if it is one.
+fn read_number(said: str) -> Option<f64> { (try std.num.parse_f64(said.trim())).ok() }
+
+/// A number it was given, or `or`. `wrong_number` has refused what is none.
+fn Given.number(g: Given, name: str, or: f64) -> f64 { read_number(g.text(name)) ?? or }
+
+/// The least and the most a number of a tool may be, whether it counts something, and how to say all that.
+fn limits(tool: str, name: str) -> (f64, f64, bool, str) {
+    match name {
+        "nth" => (0.0, 1_000_000.0, true, "a whole number, 0 for the top one"),
+        "n" => if tool == "logs" { (1.0, 500.0, true, "a whole number from 1 to 500") } else { (0.0, 1_000_000.0, true, "a request's number") },
+        "seconds" => if tool == "hold" { (0.1, 10.0, false, "seconds from 0.1 to 10, such as 2") } else { (0.0, 60.0, false, "seconds from 0 to 60, such as 30") },
+        "far" => (8.0, 2000.0, false, "points from 8 to 2000"),
+        "scale" => (0.1, 10.0, false, "a number from 0.1 to 10, 2 to spread apart"),
+        "degrees" => (-720.0, 720.0, false, "degrees from -720 to 720"),
+        _ => (-1_000_000.0, 1_000_000.0, false, "a number"),
+    }
+}
+
+/// What is wrong with a number that was given. Nothing runs as if it had not been said, or had said something else.
+fn wrong_number(t: Tool, values: Vec<str>) -> Option<str> {
+    for i in 0..t.args.len() {
+        if i >= values.len() || values[i] == "" || !(t.args[i].takes is .Number) { continue }
+        let name = t.args[i].name.clone()
+        let (least, most, whole, takes) = limits(t.name, name)
+        if read_number(values[i]) is .Some(x) && x >= least && x <= most && (!whole || x == x.to_u64().to_f64()) { continue }
+        return .Some("--$name takes $takes, not \"${values[i]}\".")
+    }
+    .None
+}
+
+/// The thing meant, when any was.
+fn Given.aim(g: Given) -> Option<Aim> {
+    let words = g.text("target")
+    let role = g.text("role")
+    if words == "" && role == "" { return .None }
+    let nth: Nth = .Front
+    if g.text("nth") != "" { nth = .Top { n: g.number("nth", 0.0).to_u64() } }
+    .Some(Aim { words, role, near: g.text("near"), inside: g.text("inside"), nth })
+}
+
+fn way_named(word: str) -> Option<Way> {
+    match word { "left" => .Some(.Left), "right" => .Some(.Right), "up" => .Some(.Up), "down" => .Some(.Down), _ => .None }
+}
+
+/// The action a tool's request means: `values` in the order of the table.
+pub fn action_of(t: Tool, values: Vec<str>) -> Result<Action, str> {
+    let g = Given { tool: t.clone(), values: values.clone() }
+    let needs = "`${t.name}` needs a target."
+    if wrong_number(t.clone(), values) is .Some(why) { return .Err(why.clone()) }
+    match t.name {
+        "see" => .Ok(.See { all: g.flag("all") }),
+        "find" => { let .Some(at) = g.aim() else { return .Err(needs) }; .Ok(.Find { at }) },
+        "tap" => { let .Some(at) = g.aim() else { return .Err(needs) }; .Ok(.Tap { at, times: 1u64 }) },
+        "type" => {
+            let .Some(at) = g.aim() else { return .Err(needs) }
+            // The words over a field can be a heading too: the field is meant.
+            if at.role == "" && !at.words.starts_with("@") { at.role = "text field" }
+            .Ok(.Type { at, text: g.text("text"), enter: g.flag("enter") })
+        },
+        "hold" => { let .Some(at) = g.aim() else { return .Err(needs) }; .Ok(.Hold { at, seconds: g.number("seconds", 0.6) }) },
+        "swipe" => {
+            let .Some(way) = way_named(g.text("way")) else { return .Err("swipe goes left, right, up or down, not \"${g.text("way")}\".") }
+            .Ok(.Swipe { at: g.aim(), way, far: g.number("far", 120.0) })
+        },
+        "drag" => {
+            let .Some(from) = g.aim() else { return .Err(needs) }
+            let by = g.text("by")
+            let to: Spot = .By { x: 0.0, y: 0.0 }
+            if by != "" {
+                let parts = by.split(",")
+                let wrong = "--by takes x,y in points, such as 0,120, not \"$by\"."
+                if parts.len() != 2 { return .Err(wrong.clone()) }
+                let .Some(x) = read_number(parts[0]) else { return .Err(wrong.clone()) }
+                let .Some(y) = read_number(parts[1]) else { return .Err(wrong.clone()) }
+                to = .By { x, y }
+            } else {
+                if g.text("to") == "" { return .Err("Say where to drag it: words or a handle, or --by x,y.") }
+                to = .Thing { at: Aim { words: g.text("to") } }
+            }
+            .Ok(.Drag { from, to, hold: g.flag("hold") })
+        },
+        "pinch" => .Ok(.Pinch { at: g.aim(), scale: g.number("scale", 1.0) }),
+        "turn" => .Ok(.Turn { at: g.aim(), degrees: g.number("degrees", 0.0) }),
+        "scroll" => {
+            let at = g.aim()
+            let way = way_named(g.text("way"))
+            if g.text("way") != "" && way is .None { return .Err("--way takes up, down, left or right, not \"${g.text("way")}\".") }
+            if at is .None && way is .None { return .Err("Say what to scroll to, or --way up, down, left or right.") }
+            .Ok(.Scroll { at, way })
+        },
+        "back" => .Ok(.Back),
+        "key" => .Ok(.Key { keys: g.text("keys") }),
+        "open" => .Ok(.Open { url: g.text("url") }),
+        "wait" => {
+            let until: Until = .Still
+            if g.text("request") != "" { until = .Answered { part: g.text("request") } }
+            else if g.aim() is .Some(at) { until = if g.flag("gone") { .Gone { at, part: false } } else { .There { at, part: false } } }
+            .Ok(.Wait { until, seconds: g.number("seconds", 5.0) })
+        },
+        "picture" => .Ok(.Picture { at: g.aim(), out: g.text("out") }),
+        "why" => .Ok(.Why),
+        "timings" => .Ok(.Timings),
+        "logs" => .Ok(.Logs { n: g.number("n", 50.0).to_u64() }),
+        "record" => match g.text("way") {
+            "start" => .Ok(.Record { way: .Start }),
+            "check" => .Ok(.Record { way: .Check { words: g.text("words") } }),
+            "stop" => .Ok(.Record { way: .Stop { name: g.text("words") } }),
+            _ => .Err("record takes start, check or stop, not \"${g.text("way")}\"."),
+        },
+        "state" => .Ok(.State { path: g.text("path") }),
+        "requests" => {
+            let n: Option<u64> = .None
+            if g.text("n") != "" { n = .Some(g.number("n", 0.0).to_u64()) }
+            .Ok(.Requests { n, matching: g.text("match"), failed: g.flag("failed") })
+        },
+        "run" => .Err("`run` is for `vein do`, which asks for its steps one by one."),
+        _ => .Err("There is no tool \"${t.name}\"."),
+    }
+}
+
+fn part(f: Vec<str>, i: u64) -> str { if i < f.len() { f[i].clone() } else { "" } }
+fn number(f: Vec<str>, i: u64) -> f64 { (try std.num.parse_f64(part(f, i))).ok() ?? 0.0 }
+/// The words at `i`, and at `after` how many with the same words come after the one meant.
+fn counted_aim(f: Vec<str>, i: u64, after: u64) -> Aim { Aim { words: part(f, i), nth: .After { n: std.num.parse_u64(part(f, after)) ?? 0u64 }, strict: true } }
+fn seen_aim(f: Vec<str>) -> Aim { Aim { words: part(f, 2), strict: true } }
+fn way_at(f: Vec<str>, i: u64) -> Way { way_named(std.text.ascii_lower_str(part(f, i))) ?? .Down }
+
+/// The action of one line that a test which says `replayable()` wrote down, from its parts (`pkg/testing/replay.blood`):
+/// a verb, then what it was done with. The screen's size, addresses and a browser's own Back are for whoever plays it.
+pub fn replayed(f: Vec<str>) -> Result<Action, str> {
+    .Ok(match part(f, 0) {
+        "sees" => .Wait { until: .There { at: seen_aim(f), part: part(f, 1) == "part" }, seconds: 5.0 },
+        "gone" => .Wait { until: .Gone { at: seen_aim(f), part: part(f, 1) == "part" }, seconds: 5.0 },
+        "tap" => .Tap { at: counted_aim(f, 1, 2), times: 1u64 },
+        "tap2" => .Tap { at: counted_aim(f, 1, 2), times: 2u64 },
+        "at" => .TapAt { x: number(f, 1), y: number(f, 2) },
+        "activate" => .Press { at: counted_aim(f, 1, 2) },
+        "more" => .Adjust { at: counted_aim(f, 1, 2), up: true },
+        "less" => .Adjust { at: counted_aim(f, 1, 2), up: false },
+        "hold" => .Hold { at: counted_aim(f, 1, 2), seconds: std.num.min<f64>(number(f, 3), 10.0) },
+        "swipe" => .Swipe { at: .Some(counted_aim(f, 1, 2)), way: way_at(f, 3), far: number(f, 4) },
+        "across" => .Across { at: counted_aim(f, 1, 2), way: way_at(f, 3) },
+        "fling" => .Fling { way: way_at(f, 1), far: number(f, 2) },
+        "drag" => .Drag { from: counted_aim(f, 1, 2), to: .Thing { at: counted_aim(f, 3, 4) }, hold: part(f, 5) == "1" },
+        "dragby" => .Drag { from: counted_aim(f, 1, 2), to: .By { x: number(f, 3), y: number(f, 4) }, hold: false },
+        "write" => .Write { text: part(f, 1) },
+        "key" => .Key { keys: part(f, 1) },
+        "back" => .Back,
+        "open" => .Open { url: part(f, 1) },
+        "scroll" => .Wheel { by: number(f, 1) },
+        "reach" => .Scroll { at: .Some(Aim { words: part(f, 1), strict: true }), way: .None },
+        "wait" => .Wait { until: .Later, seconds: std.num.min<f64>(number(f, 1), 10.0) },
+        verb => return .Err("A running app cannot be made to do \"$verb\"."),
+    })
+}

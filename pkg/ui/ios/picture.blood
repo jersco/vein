@@ -1,0 +1,60 @@
+/// A frame as bytes, for a test that draws its screen: the same instances the hosts hand to the GPU, in the layouts of
+/// pkg/ui/mac/ui_types.h, so the web renderer can draw them. `testing.Phone.picture` sends it to `vein test`.
+namespace ui.ios
+
+fn put2(mut b: std.bytes.Bytes, v: simd<f32, 2>) { let a = v.to_array(); for i in 0..2u64 { b.push_u32_le(a[i].to_bits()) } }
+fn put4(mut b: std.bytes.Bytes, v: simd<f32, 4>) { let a = v.to_array(); for i in 0..4u64 { b.push_u32_le(a[i].to_bits()) } }
+fn put_half(mut b: std.bytes.Bytes, v: simd<f16, 4>) { let a = v.to_array(); for i in 0..4u64 { b.push_u16_le(a[i].to_bits()) } }
+fn put_words(mut b: std.bytes.Bytes, v: simd<u32, 4>) { let a = v.to_array(); for i in 0..4u64 { b.push_u32_le(a[i]) } }
+
+/// Eight counts, then quads, triangles, icons, runs, strokes, images, clips and the text.
+pub fn frame_bytes<Msg>(w: ui.Scene<Msg>, dark: bool) -> Vec<u8> { packed_up(w, encoded(w, dark)) }
+
+/// `frame_bytes` with the pictures named by their slots, as `present` names them. What has to be loaded for them is
+/// added to `w.pictures.calls`.
+pub fn frame_with_pictures<Msg>(mut w: ui.Scene<Msg>, dark: bool) -> Vec<u8> {
+    let fb = encoded(w, dark)
+    let _ = w.pictures.show(w.slab.v.decl, mut fb.images, w.now_ns)
+    packed_up(w, fb)
+}
+
+priv fn encoded<Msg>(w: ui.Scene<Msg>, dark: bool) -> ui.engine.FrameBuffers {
+    let theme: ui.tokens.Theme = if dark { .Dark } else { .Light }
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, theme, mut fb)
+    fb
+}
+
+priv fn packed_up<Msg>(w: ui.Scene<Msg>, fb: ui.engine.FrameBuffers) -> Vec<u8> {
+    let spliced = fb.text.len() > 0u64
+    let letters = if spliced { fb.text.len() } else { w.slab.v.decl.bytes.len() }
+    let b = std.bytes.Bytes.new()
+    for n in [fb.quads.len(), fb.tris.len(), fb.icons.len(), fb.runs.len(), fb.strokes.len(), fb.images.len(), fb.clips.len(), letters] { b.push_u32_le(n.to_u32()) }
+    for q in fb.quads {
+        put4(mut b, q.rect); put4(mut b, q.clip); b.push_u32_le(q.kind); b.push_u32_le(q.flags)
+        put_half(mut b, q.radii); put_half(mut b, q.border); put_half(mut b, q.fill); put_half(mut b, q.second_ink); put_half(mut b, q.shadow)
+    }
+    for t in fb.tris {
+        put2(mut b, t.a); put2(mut b, t.b); put2(mut b, t.c)
+        put_half(mut b, t.ink_a); put_half(mut b, t.ink_b); put_half(mut b, t.ink_c); put_words(mut b, t.meta)
+    }
+    for i in fb.icons {
+        put4(mut b, i.rect); put4(mut b, i.clip); b.push_u32_le(i.byte_off); b.push_u32_le(i.byte_len); b.push_u16_le(i.size_milli)
+        b.push_byte(i.kind); b.push_byte(i.weight)
+        for k in 0..4u64 { b.push_byte(i.rgba[k]) }
+    }
+    for r in fb.runs {
+        put4(mut b, r.rect); put4(mut b, r.clip); b.push_u32_le(r.byte_off); b.push_u32_le(r.byte_len); b.push_u16_le(r.size_milli)
+        b.push_byte(r.face); b.push_byte(r.align)
+        for k in 0..4u64 { b.push_byte(r.rgba[k]) }
+        put2(mut b, r.shift); b.push_u32_le(r.loose.to_bits()); b.push_u16_le(r.fade); b.push_u16_le(r.lines)
+    }
+    for s in fb.strokes { put4(mut b, s.ctrl); put4(mut b, s.end_w); put_half(mut b, s.arc); put_half(mut b, s.ink); put_words(mut b, s.meta) }
+    for m in fb.images {
+        put4(mut b, m.rect); put4(mut b, m.clip); put4(mut b, m.uv); put_half(mut b, m.tint); b.push_u32_le(m.image); b.push_u32_le(m.flags)
+    }
+    for c in fb.clips { put4(mut b, c.rect); put4(mut b, c.radii) }
+    if spliced { b.push_bytes(fb.text.view_of()) } else { b.push_bytes(w.slab.v.decl.bytes.view_of()) }
+    b.into_vec()
+}

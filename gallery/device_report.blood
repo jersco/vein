@@ -1,0 +1,48 @@
+/// The Device tab's rows for `report`: note an event and an error, see the batch that comes back, and the switch for a
+/// person who says no. `device.blood` calls them.
+namespace gallery
+
+pub enum ReportAct { Note, Fail, Keep(bool) }
+
+pub struct ReportRows { keep: bool = true, noted: str = "", back: str = "" }
+
+pub fn ReportRows.act(mut m: ReportRows, a: ReportAct, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Note => {
+            let _ = report.event(mut c, "gallery_tap", [report.field("page", "device")])
+            m.noted = "Noted"
+        }
+        .Fail => {
+            let _ = report.error(mut c, "gallery_error", native.Error { code: "offline", words: "No network" })
+            m.noted = "Noted"
+        }
+        .Keep(on) => {
+            m.keep = on
+            m.noted = ""
+            let _ = report.allow(mut c, on)
+        }
+    }
+}
+
+pub fn ReportRows.hear(mut m: ReportRows, h: report.Event, mut c: ui.Cmds<Msg>) {
+    match h {
+        .Batch(batch) => {
+            let names: Vec<str> = []
+            for i in 0u64..batch.len() { names.push("${batch[i].name} × ${batch[i].count}") }
+            m.back = std.text.join(names, ", ")
+            // A real app sends the batch to its server first, and says this when the server has it.
+            let _ = report.sent(mut c, batch)
+        }
+        .Failed(e) => m.back = e.words.clone()
+    }
+}
+
+pub fn App.report_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let m = s.device.records
+    vein.section(mut v, e, "report", "Reports", "Entries come back after 10 seconds, at 20, or when the app goes away.") { mut v =>
+        vein.toggle(mut v, e, "keep", "Keep reports", m.keep) { on => .Act(.Report(.Keep(on))) }
+        ask(mut v, e, "Note an event", m.noted, .Report(.Note))
+        ask(mut v, e, "Note an error", "", .Report(.Fail))
+        vein.labeled_content(mut v, e, "back", "Came back", if m.back == "" { "–" } else { m.back })
+    }
+}

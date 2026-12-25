@@ -1,0 +1,302 @@
+/// The web build: a folder of plain files for any host.
+namespace tool
+
+const EXPORTS: [str; 9] = ["blood_alloc", "blood_free", "blood_ios_open", "blood_ios_close", "blood_ios_adopt", "blood_ios_event", "blood_ios_snapshot", "blood_ios_address", "__blood_last_trap_ptr"]
+
+/// Where the page's own code is in the project.
+pub fn Project.web(p: Project, file: str) -> str { p.path("${p.pkg}/ui/web/$file") }
+
+// The page
+
+/// Where a plugin's file is served, under the folder of the code.
+fn served(m: Plugin, f: str) -> str { "plugins/${m.name}/$f" }
+
+/// What the service worker fetches as it is installed, of the files of a build: not those kept for when they are asked for.
+pub fn precached(files: Vec<str>, later: Vec<str>) -> Vec<str> {
+    let names: Vec<str> = ["./"]
+    for f in files { if f != "index.html" && !has(later, f) { names.push(f.clone()) } }
+    names
+}
+
+/// The page's own code: where each file is served, and where it is.
+pub fn Project.scripts(p: Project, a: App) -> Vec<(str, str)> needs { Mac } fails { Stop } {
+    let files: Vec<(str, str)> = []
+    for f in list(p.web("")) { if kind_of(f.name) == ".js" && f.name != "sw.js" { files.push(("ui/${f.name}", p.web(f.name))) } }
+    for m in p.plugins(a.name)? {
+        let js = m.info.word("js", "")
+        if js == "" { continue }
+        files.push((served(m, js), p.path(join(m.folder, js))))
+        for f in web_files(m.info) { files.push((served(m, f), p.path(join(m.folder, f)))) }
+    }
+    let t = p.declared(a)?
+    p.all_answered(a, t, "js")?
+    p.write_typed(a, t)?
+    files.push(("declared.js", p.path("$MADE/${a.name}/declared.js")))
+    files
+}
+
+/// The list of plugins, as a script.
+pub fn Project.plugin_list(p: Project, a: App) -> str needs { Mac } fails { Stop } {
+    plugin_script(p.plugins(a.name)?.filter { m => m.info.has("js") })
+}
+
+pub fn plugin_script(used: Vec<Plugin>) -> str {
+    let out = "import { bound } from './ui/native.js'\nimport { declared } from './declared.js'\n"
+    for i in 0..used.len() { out.push("import { default as m$i } from './plugins/${used[i].name}/${used[i].info.word("js", "")}'\n") }
+    let names: Vec<str> = []
+    for i in 0..used.len() {
+        let made = "bound(m$i, declared[${quoted(used[i].name)}])"
+        // One with "early" is made when the app starts, not at its first call.
+        names.push("${quoted(used[i].name)}: ${if used[i].info.flag("early") { "Object.assign($made, { early: true })" } else { made }}")
+    }
+    out.push("export const plugins = { ${std.text.join(names, ", ")} }\n")
+    out
+}
+
+fn html(s: str) -> str { escaped(s).replace("\"", "&quot;").replace("'", "&#x27;") }
+
+/// Puts words in the places a file marks with {name}. Other braces stay as they are.
+fn fill(file: str, words: Vec<(str, str)>) -> str {
+    let out = ""
+    let i = 0
+    let from = 0
+    while i < file.len() {
+        if file.byte(i) == '{' {
+            let j = i + 1
+            while j < file.len() && std.text.is_ascii_lower(file.byte(j)) { j += 1 }
+            if j < file.len() && file.byte(j) == '}' {
+                for w in words { if w.0 == file[i + 1..j] { out.push(file[from..i]); out.push(w.1); from = j + 1 } }
+                i = j
+            }
+        }
+        i += 1
+    }
+    out.push(file[from..])
+    out
+}
+
+/// The app's icon in the sizes browsers want, or a plain one with its first letter. Returns the manifest's list and the page's tags.
+fn Project.picture(p: Project, a: App, out: str) -> (Data, str) needs { Mac } fails { Stop } {
+    let icon = p.path(a.path("icon.png"))
+    let icons: Vec<Data> = []
+    if !exists(icon) {
+        let first = ""
+        for c in a.title().chars() { first.push_scalar(c); break }
+        write("$out/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"><rect width=\"512\" height=\"512\" fill=\"#0a84ff\"/><text x=\"256\" y=\"350\" text-anchor=\"middle\" font-family=\"system-ui,sans-serif\" font-weight=\"700\" font-size=\"280\" fill=\"#fff\">${html(std.text.upper(first))}</text></svg>\n")?
+        for purpose in ["any", "maskable"] { icons.push(make([("src", text("icon.svg")), ("sizes", text("any")), ("type", text("image/svg+xml")), ("purpose", text(purpose))])) }
+        return (.List(icons), "<link rel=\"icon\" href=\"icon.svg\">")
+    }
+    for size in ["512", "192", "180"] { or_stop(run(["sips", "-z", size.clone(), size.clone(), icon.clone(), "--out", "$out/icon-$size.png"]))? }
+    for size in ["512", "192"] { for purpose in ["any", "maskable"] { icons.push(make([("src", text("icon-$size.png")), ("sizes", text("${size}x$size")), ("type", text("image/png")), ("purpose", text(purpose))])) } }
+    (.List(icons), "<link rel=\"icon\" href=\"icon-192.png\"><link rel=\"apple-touch-icon\" href=\"icon-180.png\">")
+}
+
+/// Whether the app gives its pages addresses (`vein.addresses`): whoever serves it then has to answer every path with
+/// the page.
+pub fn Project.addressed(p: Project, a: App) -> bool needs { Mac } fails { Stop } { p.written(a, "vein.addresses(")? }
+
+/// Whether the app's own Blood code, not the framework's and not its tests, has a line with these words, however they are
+/// spaced.
+pub fn Project.written(p: Project, a: App, words: str) -> bool needs { Mac } fails { Stop } {
+    let sought = std.text.join(words.split(" "), "")
+    let folders: Vec<str> = [a.folder.clone()]
+    for k in p.used(a.name) { folders.push(k.folder.clone()) }
+    for folder in folders {
+        for f in walk(p.path(folder)) {
+            let file = join(folder, f)
+            if !f.ends_with(".blood") || f.ends_with("_tests.blood") || f.starts_with("build/") || file.starts_with("${p.pkg}/") { continue }
+            let text = read_text(p.path(file))?
+            for l in text.lines_views() {
+                // Only what stands before a comment, without its spaces.
+                if l.trim().starts_with("//") { continue }
+                let line = "$l"
+                if line.replace(" ", "").contains(sought) { return true }
+            }
+        }
+    }
+    false
+}
+
+/// The folder of the site the app is served from, "web_base" of app.json: it begins and ends with "/".
+pub fn App.web_base(a: App) -> str {
+    let base = a.config.word("web_base", "/")
+    if !base.starts_with("/") { base = "/$base" }
+    if !base.ends_with("/") { base = "$base/" }
+    base
+}
+
+/// Writes everything but the code: index.html, the manifest, icons and assets.
+pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { Mac } fails { Stop } {
+    p.check_settings(a)?
+    make_dir(out)?
+    let assets = p.path(a.path("assets"))
+    if is_dir(assets) && !dev {
+        // Icons are in symbols.json already, so their files are not sent along.
+        for f in walk(assets) { if !f.starts_with("symbols/") && !f.starts_with("icons/") { write("$out/assets/$f", read("$assets/$f")?)? } }
+    }
+    let fonts = p.web_fonts(a)?
+    let picture = p.picture(a, out)?
+    let config = make([("name", text(a.title())), ("bundle", text(a.bundle())), ("version", text(a.config.word("version", "1.0"))), ("build", .Number(a.config.word("build", "1"))), ("icon", text(picture.0.items()[0].word("src", "")))])
+    config.set("stopped", text(STOPPED))
+    config.set("startAgain", text(START_AGAIN))
+    let used = p.plugins(a.name)?
+    let shown = keys_in(used, "config")
+    for k in ["font", "launch_hold"] { shown.push(k.clone()) }
+    for key in shown { if a.config.has(key) { config.set(key, a.config.at(key)) } }
+    if fonts.families.len() > 0 { config.set("families", texts(fonts.families.clone())) }
+    let spoken = p.languages(a)
+    if spoken.len() > 0 { config.set("languages", texts(spoken)) }
+    let head = "${picture.1}${fonts.preload}${p.web_launch(a, out)?}"
+    if dev {
+        config.set("dev", .Flag(true))
+        for key in keys_in(used, "practice") { if a.config.has(key) { config.set(key, a.config.at(key)) } }
+    } else {
+        for f in list("$out/$code/ui") { if kind_of(f.name) == ".js" && f.name != "dev.js" { head.push("\n<link rel=\"modulepreload\" href=\"$code/ui/${f.name}\">") } }
+        head.push("\n<link rel=\"preload\" href=\"$code/app.wasm\" as=\"fetch\" crossorigin>")
+    }
+    // A page at "/recipes/5" still finds what stands beside index.html.
+    let base = if dev { "<base href=\"/\">" } else if p.addressed(a)? { "<base href=\"${html(a.web_base())}\">" } else { "" }
+    let words = [("name", html(a.title())), ("base", base.clone()), ("head", head.clone()), ("fonts", fonts.rules.clone()), ("code", code.clone()), ("config", config.json().replace("<", "\\u003c")), ("bundle", a.bundle())]
+    let given: Vec<(str, str)> = []
+    for w in words { given.push((w.0.clone(), w.1.clone())) }
+    // What goes along with this app: Blood, and the licences of the icons and fonts it brought.
+    write("$out/licenses.txt", "Blood, https://blood-lang.org\n\n${read_text(p.path("${p.pkg}/BLOOD-LICENSE"))?}${p.asset_licences(a, false)?}")?
+    for name in ["index.html", "back.html"] { write("$out/$name", fill(read_text(p.web(name))?, given))? }
+    let manifest = make([("id", text(a.bundle())), ("name", text(a.title())), ("short_name", text(a.title())), ("start_url", text("./")), ("scope", text("./")), ("display", text("standalone")), ("background_color", text("#ffffff")), ("icons", picture.0.clone())])
+    // Puts an installed app in the share sheet, where the browser has such a thing. The service worker takes what comes.
+    let kinds = receives(a.config)?
+    if kinds.len() > 0 && !dev { manifest.set("share_target", share_target(kinds)) }
+    manifest.merge(a.config.at("manifest"))
+    write("$out/app.webmanifest", manifest.pretty())?
+}
+
+/// `vein build web`
+pub fn Project.build_web(p: Project, a: App, into: str = "") needs { Mac } fails { Stop } {
+    web_linker(p.home)?
+    say("Building ${a.title()} for the web...")
+    let out = if into == "" { p.build("web/${a.name}") } else { into.clone() }
+    let wasm = p.path(".vein/${a.name}.wasm")
+    let r = p.compile([a.entry(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", wasm.clone()], p.web_env(false, "bin"), true)?
+    if !r.ok { fail Stop { words: p.short(r.words()) } }
+    let parts: Vec<(str, Vec<u8>)> = []
+    for f in p.scripts(a)? { if f.0 != "ui/dev.js" { parts.push((f.0.clone(), read(f.1)?)) } }
+    parts.push(("app.wasm", read(wasm)?))
+    parts.push(("plugins.js", std.bytes.of_str(p.plugin_list(a)?)))
+    parts.push(("symbols.json", std.bytes.of_str(p.symbols(a, "web")?)))
+    parts.sort_by { x, y => x.0.cmp(y.0) }
+    // The name of the folder changes with what is in it, so servers and browsers may keep these files for good.
+    let all = std.bytes.Bytes.new()
+    for x in parts { all.push_str(x.0); all.push_byte(0); all.push_bytes(std.crypto.sha256(x.1)) }
+    let code = "code-${sha256(all)[0..12]}"
+    remove(out)
+    for x in parts { write("$out/$code/${x.0}", x.1)? }
+    p.page(a, out, code, false)?
+    let files = walk(out)
+    let whole = std.bytes.Bytes.new()
+    for f in files { whole.push_bytes(read("$out/$f")?) }
+    // What a plugin needs only sometimes is kept when it is first asked for, not fetched by everyone beforehand.
+    let later: Vec<str> = []
+    for m in p.plugins(a.name)? { for f in m.info.words("web_later") { later.push("$code/${served(m, f)}") } }
+    let worker = fill(read_text(p.web("sw.js"))?, [("hash", sha256(whole)[0..12].clone()), ("files", texts(precached(files, later)).json()), ("later", texts(later).json())])
+    // What a plugin does while no page is open, each in a block of its own.
+    for m in p.plugins(a.name)? {
+        let more = m.info.word("web_worker", "")
+        if more != "" { worker.push("// ${m.name}\n{\n${read_text(p.path(join(m.folder, more)))?}}\n") }
+    }
+    write("$out/sw.js", worker)?
+    // Every path is the app's. Netlify reads _redirects. Cloudflare Pages answers any path with index.html by itself, as
+    // long as there is no 404.html, which only GitHub Pages wants (it then answers with that status).
+    if p.addressed(a)? {
+        write("$out/_redirects", "/*  ${a.web_base()}index.html  200\n")?
+        if a.config.at("github_pages") is .Flag(true) { write("$out/404.html", read("$out/index.html")?)? }
+    }
+    // For Netlify and Cloudflare Pages. Other hosts work without it.
+    let headers = "/$code/*\n  Cache-Control: public, max-age=31536000, immutable\n"
+    let agreed = site_files(a.config, a.web_base(), p.plugins(a.name)?.any({ m => m.info.flag("web_credentials") }))?
+    for f in agreed { write("$out/.well-known/${f.0}", f.1.clone())? }
+    if agreed.len() > 0 {
+        // Apple's has no extension, and is read as JSON only when the server says it is.
+        headers.push("/.well-known/apple-app-site-association\n  Content-Type: application/json\n")
+        if a.web_base() != "/" { say(yellow("Serve ${p.short(out)}/.well-known from the root of your site: phones look for it there, not under ${a.web_base()}.")) }
+        // GitHub Pages leaves out folders that begin with a dot without this.
+        if a.config.at("github_pages") is .Flag(true) { write("$out/.nojekyll", "")? }
+    }
+    write("$out/_headers", headers)?
+    // What a first visit loads: not the extra pages some plugins bring.
+    let size: u64 = 0
+    for f in files { if f == "index.html" || (f.starts_with("$code/") && !f.contains("/web/")) { size += std.compress.gzip.compress(read("$out/$f")?).len() } }
+    say("${green(p.short(out))}  ${size / 1000} KB to load the first time, compressed. Try it: vein serve ${a.name}")
+}
+
+// For `vein dev`, which swaps code into an open page
+
+/// What Blood compiled, linked: where the runtime keeps its state (its two pieces of memory, its root, and the place
+/// whose address names the thread), and how long a function table the code asks for.
+pub struct Linked { wasm: Vec<u8>, state: Vec<(u64, u64)>, table: u64 }
+
+pub fn Project.link(p: Project, objects: Vec<str>, out: str, more: Vec<str>) -> Linked needs { Mac } fails { Stop } {
+    let args: Vec<str> = ["${p.home}/.toolchain/web/link", "--allow-undefined"]
+    for o in objects { args.push(o.clone()) }
+    for x in ["--gc-sections", "-z", "stack-size=1048576", "--no-entry", "--export-if-defined=__wasm_call_ctors", "-Map=$out.map"] { args.push(x.clone()) }
+    for i in 0..EXPORTS.len() { args.push("--export-if-defined=${EXPORTS[i]}") }
+    for x in more { args.push(x.clone()) }
+    args.push("-o")
+    args.push(out.clone())
+    or_stop(run(args))?
+    let listing = read_text("$out.map")?
+    let state: Vec<(u64, u64)> = []
+    for name in [".data", ".bss", "__blood_rt_root", "__blood_tls_tid"] {
+        let found: (u64, u64) = (0, 0)
+        for l in listing.lines_views() {
+            if !l.ends_with(name) { continue }
+            let w = l.split_whitespace()
+            if w.len() == 4 && w[3] == name { let at = hex(w[0]); found = (at, at + hex(w[2])) }
+        }
+        state.push(found)
+    }
+    let wasm = read(out)?
+    let table = functions(wasm)
+    Linked { wasm, state, table }
+}
+
+fn hex(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { let c = s.byte(i); n = n * 16 + (if c >= 'a' { c - 'a' + 10 } else { c - '0' }).to_u64() }
+    n
+}
+
+/// A number the way WebAssembly writes it. Moves `at` past it.
+fn number(b: [u8], mut at: u64) -> u64 {
+    let x: u64 = 0
+    let shift: u64 = 0
+    while at < b.len() {
+        let c = b[at].to_u64()
+        at += 1
+        x |= (c & 127) << shift
+        shift += 7
+        if c < 128 { break }
+    }
+    x
+}
+
+/// How long the function table is that linked code asks for.
+fn functions(b: [u8]) -> u64 {
+    let at: u64 = 8
+    while at < b.len() {
+        let kind = b[at]
+        at += 1
+        let size = number(b, mut at)
+        if kind != 2 { at += size; continue }
+        for _i in 0..number(b, mut at) {
+            for _k in 0..2 { let n = number(b, mut at); at += n }
+            let what = b[at]
+            at += 1
+            if what == 0 { let _ = number(b, mut at) }
+            else if what == 1 { at += 1; let _ = number(b, mut at); return number(b, mut at) }
+            else if what == 2 { let flags = number(b, mut at); let _ = number(b, mut at); if flags % 2 == 1 { let _ = number(b, mut at) } }
+            else if what == 3 { at += 2 }
+        }
+        return 0
+    }
+    0
+}

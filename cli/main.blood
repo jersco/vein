@@ -1,0 +1,615 @@
+/// The commands. Each one's work is in a file of its own.
+namespace tool
+
+const HELP: str = """
+    Makes apps in Blood for iPhone, iPad, Android, Mac and the web.
+
+      vein new NAME          makes an app in a new folder (new plugin NAME: your own Swift, Kotlin, JavaScript)
+      vein dev [WHERE...]    runs it, and changes it as you save: phone, sim, android, mac, web
+      vein run WHERE         runs the finished app there
+      vein build [WHAT]      makes the app to give to people: mac, web, ios, sim or android
+      vein test              runs the app's tests
+      vein check             finds mistakes without running anything
+      vein open FILE|LINK    hands an .apk, an .app or an address to a place
+      vein devices           what can run an app on this computer
+      vein do TOOL           sees and uses the app `vein dev` runs (vein mcp: the same for agents)
+
+      vein add PLUGIN        camera, maps, purchases... or anybody's (vein plugins lists ours; update, remove)
+      vein config            what vein reads of the project
+      vein icons, words      the app's icons; what is left to translate
+      vein serve, measure    opens the finished web app; times the start and every frame
+      vein xcode, setup      the app in Xcode; Google's tools for Android
+      vein doctor            says what is missing on this computer
+      vein upgrade           gets the newest vein
+
+    `vein help COMMAND` tells more.
+    """
+
+/// The commands, to find the one somebody meant.
+const COMMANDS: [str; 24] = ["new", "dev", "run", "build", "test", "check", "open", "devices", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "xcode", "setup", "doctor", "upgrade", "help"]
+
+/// Under a compiler's "there is no such name": where a call of ours that was moved is now.
+fn say_moved(words: str) needs { std.sys.Stdio } {
+    if words.contains("ask_review") { say(yellow("`phone.ask_review` is now `review.ask`, in the plugin `review`: add it to package.blood.")) }
+    if words.contains("sui.") || words.contains("\"sui\"") { say(yellow("`sui` is now `vein`, in package.blood and in code. CHANGELOG.md has a line that renames it everywhere, under 0.2.5.")) }
+}
+
+fn commands() -> Vec<str> { [COMMANDS[i].clone() for i in 0..COMMANDS.len()] }
+
+priv fn help_of(command: str) -> str {
+    match command {
+        "new" => """
+            vein new NAME ["Title"]
+            vein new plugin NAME      a plugin: vein help plugin
+
+            Makes an app in a new folder. NAME is the folder and the Blood package: small letters, digits and _.
+            The title is what people see under the icon.
+
+              --template NAME    what to start from: TEMPLATES
+            --bundle ID        the bundle identifier, such as com.you.notes
+              --widget           with a home screen widget
+            """,
+        "mcp" => """
+            vein mcp [--project FOLDER]
+            vein mcp --install [claude | cursor | codex] [--dry-run]
+
+            Offers the tools of `vein do` to an agent's client over the Model Context Protocol, on standard input and
+            output. No port is opened. The app is the one `vein dev` runs. See: vein help do
+
+              --project FOLDER   the app's folder, when the client starts servers somewhere else
+              --install          says how to set up a client; for the one named it shows what changes in the
+                                 project's file, and writes it
+              --dry-run          with --install: show the change and write nothing
+            """,
+        "dev" => """
+            vein dev [APP] [phone | sim | android | mac | web ...]
+
+            Builds the app, opens it and waits. When you save a file, the running app gets the new code and keeps its
+            state. A mistake shows in the terminal and in the app, which goes on with the code it had. Name several places
+            to have them all follow each save. Without a place it takes your iPhone if one is connected, and else a
+            simulator.
+
+              android            a phone with USB debugging on, or an emulator, which is started when it is off
+
+              --device NAME      one phone or simulator, by its name or identifier
+              --register         lets Xcode register the app with your Apple team, which Health and widgets need on a phone
+              --lan              with web: other devices on your network can open it too
+
+            Keys: i a w m p open the simulator, Android, the web, the Mac and the phone, or start the app again where it
+            is open; I A P let you choose which one. r builds again, R starts the app afresh, o opens the browser,
+            ? lists them, q quits.
+            """,
+        "build" => """
+            vein build [APP] [mac | web | ios | sim | android]
+
+            Makes the app to give to people, in build/. Without a kind it makes the Mac app and the web app.
+
+              mac    an app and a zip of it, signed with your Developer ID if you have one
+              web    a folder of files for any host with https. Windows, Linux and Android install it from the browser
+              ios    an archive, opened in Xcode, where you send it to TestFlight or the App Store
+              sim    the app for a simulator, without opening one and with no Apple team: does the Swift compile?
+              android  an .apk for phones with Android 10 or later
+                       With --bundle, the .aab that Google Play takes. It needs a key of your own
+
+            Android wants every app signed. Make a key once, keep it safe, and name it in app.json:
+              keytool -genkeypair -keystore my.keystore -alias app -keyalg RSA -validity 10000
+              "android": { "keystore": "my.keystore" }
+            Its password goes in the environment, as VEIN_KEYSTORE_PASSWORD.
+
+              --notarize PROFILE   with mac: has Apple check it, so that other Macs open it without a warning.
+                                   Make the profile once with: xcrun notarytool store-credentials PROFILE
+              --register           with ios: lets Xcode register the app with your Apple team
+            """,
+        "test" => """
+            vein test [APP, PACKAGE or FOLDER]
+
+            Runs the tests in files that end in _tests.blood. The `testing` package has a phone without a screen for them:
+            tests tap, type and read what is there, in milliseconds.
+
+              -k WORDS           only the tests with these words in their name
+              --watch            run again after every change: only what the change can affect
+              --report           write .vein/report/index.html, with the steps of failed tests as pictures
+              --junit FILE       also write the results as JUnit XML, for CI
+              --slow             also run the files that end in _slow_tests.blood
+              --part 2/3         only the second of three equal parts, for several machines at once
+              --on web           plays the tests that say p.replayable() in a real browser
+              --pictures         draw the screens the tests take with p.picture and compare them with the saved ones
+              --update           with --pictures: save what the screens look like now
+            """,
+        "add" => """
+            vein add PLUGIN...
+            vein add github.com/you/vein-torch
+            vein add ../torch
+
+            Puts a plugin in the app's package.blood and brings its native code along. It then says what
+            a plugin of somebody else's brings: permissions, native files, libraries, and where it does not work.
+            Vein runs no script that a plugin brings. Its Swift, Kotlin and JavaScript do run as part of your app.
+
+              a plugin's name    one of vein's own: vein plugins lists them
+              a git address      the newest version tag, or else the main branch. Choose one with @v1.2.0, @a_branch
+                                 or @a_commit. The exact commit is kept in package.lock: commit that file
+              a folder           a plugin of your own. Inside your project it is used where it is; outside it is
+                                 copied into .vein each time, so that a save there is seen here
+              widget             a home screen widget for the app
+
+              --app NAME         which app, when there are several
+            """,
+        "update" => """
+            vein update [NAME...]
+
+            Gets the newer versions of plugins that come from git, all of them without a name, and says what changed.
+            A plugin added at a version stays within its first number: 1.2.0 goes to 1.9.0, not to 2.0.0.
+            Until you run this, every build takes the commit that package.lock names.
+
+              --app NAME         which app, when there are several
+            """,
+        "remove" => """
+            vein remove NAME...
+
+            Takes a plugin out of the app.
+
+              --app NAME         which app, when there are several
+            """,
+        "plugin" => """
+            vein new plugin NAME [--platforms ios,android,web] [--only-blood]
+
+            Makes a plugin that works at once: the Blood that apps call, the Swift, Kotlin and JavaScript behind it,
+            a test with a fake, and an example app. NAME has small letters, digits and _. A folder called vein-torch
+            holds the plugin torch. Inside an app it becomes a folder of the app; elsewhere a folder of its own,
+            ready for GitHub, where `vein dev`, `vein test` and `vein check` work on its example app.
+
+              --platforms LIST   only these of ios, android and web. ios is iPhone, iPad and Mac
+              --only-blood       a component without native code, which works everywhere
+
+            docs/plugins.md in vein's folder is the guide.
+            """,
+        "measure" => """
+            vein measure [APP] [phone | sim | android | web]
+
+            Says how long the app takes from a cold start to its first frame. On Android and the web that is all it does.
+
+            On an iPhone or a simulator it first builds the app for release and lets a scripted finger use it, while every
+            frame is timed. The plan is the app's measure.json, a list of [name, [step, ...]]. Steps under the name "" are
+            not measured. Without the file only the start is timed. The steps are
+            "tap LABEL", "drag X Y DX DY MS" (lets go in motion), "pull LABEL DX DY MS" (stops first), "wait MS" and "open LINK",
+            as if a link to the app had been tapped. "tell" lists what the next picture holds, and "leave N" draws without a part:
+            4 soft shadows, 8 shapes, 16 words. Add them up; 64 draws hidden things too.
+
+            It runs as a second app beside yours, so nothing in yours is touched. Delete it when you are done.
+
+              --device NAME      one phone or simulator
+              --plan FILE        another plan
+              --json FILE        also writes the numbers there
+
+              app     the main thread's work for a frame: your draw, layout and the drawing commands
+              gpu     what the graphics chip took for it. It slows itself down when it has little to do
+              held    how long a picture stayed on the screen: 8.3 ms at 120 Hz. Only a real phone tells
+              late    refreshes without a new picture while something moved
+              draw ran  in how many pictures your draw ran, and why: the app changed, something moved, or a finger. Only
+                      the first should: a movement that runs `draw` lays the whole screen out again for every picture
+            """,
+        "serve" => """
+            vein serve [APP]
+
+            Serves build/web as a host would, to try the finished web app.
+
+              --lan              other devices on your network can open it too
+            """,
+        "icons" => """
+            vein icons [--app NAME]
+            vein icons add SET NAME...
+
+            Without words, lists every icon the app names and where each platform's drawing comes from.
+
+            `add` gets single icons from a free set, with its licence, into the app's folder:
+
+              lucide       https://lucide.dev               vein icons add lucide heart bell        "lucide:heart"
+              phosphor     https://phosphoricons.com        vein icons add phosphor gear.fill       "phosphor:gear.fill"
+              material     https://fonts.google.com/icons   vein icons add material favorite        "material:favorite"
+
+              --as NAME    save it as your drawing for an SF Symbol's name, for Android and the web
+              --for-web    with phosphor or material: draw, for the web, the SF names the app uses
+            """,
+        "plugins" => "vein plugins\n\nLists the plugins, and marks those the app uses.\n",
+        "devices" => """
+            vein devices [--json]
+
+            Lists everything that can run an app here: the browser, this Mac, iPhones, simulators, Android phones and
+            emulators, and whether each is on. Give a name or identifier to `--device` of dev, run and open.
+            """,
+        "open" => """
+            vein open FILE|ADDRESS [--on PLACE] [--device NAME]
+
+            Hands something to a place: an address, such as https://example.com or myapp://page, to sim, android, mac,
+            phone or web (without --on: web); an .app to sim, mac or phone; an .ipa to phone; an .apk to android. An app
+            is installed and opened. Nothing is run through a shell.
+            """,
+        "run" => """
+            vein run [APP] WHERE [--device NAME] [--register]
+
+            Builds the app as people get it and opens it: phone, sim, android, mac or web. It does not change as you save;
+            for that there is `vein dev`.
+            """,
+        "config" => """
+            vein config [APP] [--json]
+
+            What vein reads of the project: the app.json of each app, with what vein takes where it says nothing, and the
+            plugins the app uses.
+            """,
+        "words" => """
+            vein words [APP] [--fill]
+
+            What each words/<lang>.json lacks and what in it no code asks for, for your app and for your packages that
+            have words. The sentences are those given to e.say, e.fill and e.count.
+
+              --fill    writes the missing ones into the files, empty, ready to translate
+            """,
+        "check" => "vein check [APP]\n\nFinds mistakes in the app's code without running it, and calls a plugin declares that its Swift, Kotlin or\nJavaScript has no function for.\n",
+        "xcode" => "vein xcode\n\nOpens the project in Xcode. vein writes it from app.json and package.blood, so change those and not the project.\n",
+        "setup" => """
+            vein setup android
+
+            Gets what Android apps are made with: Java, Kotlin and Google's Android SDK. What is on this computer already
+            is used. It all goes into vein's own folder and changes nothing else.
+
+              --emulator                      also a phone in a window, for `vein dev android`
+              --agree-to-google-sdk-licence   you have read https://developer.android.com/studio/terms and agree
+            """,
+        "upgrade" => """
+            vein upgrade [VERSION]
+
+            Installs the newest vein, or the version you name, beside the one you have, and uses it from then on.
+            Your apps take the new framework with the next command in their folder. To go back, name the version before.
+            A vein that you cloned with git is brought up to date with git pull.
+            """,
+        "doctor" => "vein doctor\n\nLooks at Xcode, simulators, phones, signing and the compiler, and says how to fix what is missing.\n",
+        _ => "",
+    }
+}
+
+/// What someone typed after the command.
+pub struct Asked { words: Vec<str>, flags: Vec<str>, values: Vec<(str, str)> }
+
+pub fn Asked.value(q: Asked, name: str) -> str { for v in q.values { if v.0 == name { return v.1.clone() } }; "" }
+pub fn Asked.flag(q: Asked, name: str) -> bool { has(q.flags, name) }
+
+/// Takes the first of `choices` out of the words. "" when there is none.
+fn Asked.one_of(mut q: Asked, choices: Vec<str>) -> str {
+    for i in 0..q.words.len() { if has(choices, q.words[i]) { return q.words.remove(i) ?? "" } }
+    ""
+}
+/// The word that is left: an app's name.
+fn Asked.app(q: Asked) -> str fails { Stop } {
+    if q.words.len() > 1 { fail Stop { words: "What is \"${q.words[1]}\"?", code: 2 } }
+    if q.words.len() == 1 { q.words[0].clone() } else { "" }
+}
+
+pub fn ask(args: Vec<str>, flags: Vec<str>, values: Vec<str>) -> Asked fails { Stop } {
+    let q = Asked { words: [], flags: [], values: [] }
+    let i = 0
+    while i < args.len() {
+        let x = args[i].clone()
+        i += 1
+        if !x.starts_with("-") { q.words.push(x); continue }
+        let name = before(x, "=")
+        if has(flags, x) { q.flags.push(x) }
+        else if has(values, name) {
+            if x.contains("=") { q.values.push((name.clone(), x[name.len() + 1..].clone())); continue }
+            if i == args.len() { fail Stop { words: "What should $x be?", code: 2 } }
+            q.values.push((x, args[i].clone()))
+            i += 1
+        }
+        else {
+            let known: Vec<str> = []
+            for f in flags { known.push(f.clone()) }
+            for v in values { known.push(v.clone()) }
+            fail Stop { words: "There is no $name here.${meant(name, known)}", code: 2 }
+        }
+    }
+    q
+}
+
+/// The device someone means. `kind` is "phone", "sim", "mac" or "" for the best there is.
+fn device(kind: str, name: str) -> Device needs { Mac } fails { Stop } {
+    if kind == "mac" { return this_mac() }
+    if kind == "android" { return android(home()?, name)? }
+    if kind != "sim" { if pick(phones(), name) is .Some(d) { return d.clone() } }
+    if kind == "phone" { fail Stop { words: if name == "" { "No iPhone can be reached. Connect it with a cable and unlock it." } else { "There is no phone \"$name\". See: vein devices" }, code: 3 } }
+    pick(simulators(), name) ?? fail Stop { words: if name == "" { "There is no iPhone and no simulator. Get iOS in Xcode > Settings > Components, or try: vein dev mac" } else { "There is no phone or simulator \"$name\". See: vein devices" }, code: 3 }
+}
+
+/// Takes every word that says where to run, each once.
+fn Asked.places(mut q: Asked) -> Vec<str> {
+    let out: Vec<str> = []
+    loop {
+        let x = q.one_of(place_words())
+        if x == "" { return out }
+        if !has(out, x) { out.push(x) }
+    }
+    out
+}
+
+/// The app of that name. A word that is nearly a place is most likely meant as one.
+fn Project.app_or_place(p: Project, name: str) -> App needs { Mac } fails { Stop } {
+    if name != "" && !p.apps.any({ a => a.name == name }) {
+        if nearest(name, place_words()) is .Some(place) { fail Stop { words: "There is no \"$name\". Did you mean $place?", code: 2 } }
+    }
+    p.app(name)?
+}
+
+/// The folders with tests in them.
+fn Project.tested(p: Project) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = if p.own() { ["cli"] } else { [] }
+    for k in p.packs {
+        if !p.own() && k.folder.starts_with(p.pkg) { continue }
+        // Somebody else's plugin, or the copy of one: its tests are run in its own folder.
+        if k.url != "" || k.source != "" { continue }
+        if p.test_files(k.folder).len() > 0 { found.push(k.folder.clone()) }
+    }
+    found
+}
+
+/// Runs `vein dev` as a program of its own and cleans up after it, however it ends: the terminal reads whole lines again,
+/// and the compiler leaves the memory.
+fn Project.watched(p: Project, args: Vec<str>) -> u8 needs { Mac, std.sys.Signals } fails { Stop } {
+    let tty = std.sys.Stdio.is_tty(0)
+    let before = if tty { run(["sh", "-c", "stty -g </dev/tty"]).out.trim() } else { "" }
+    if tty { let _ = run(["sh", "-c", "stty -icanon -echo </dev/tty"]) }
+    let code = try {
+        let ends = std.sys.Signals.open([.Int, .Term, .Hup])?
+        let all: Vec<str> = [std.sys.Process.self_path() ?? "vein", "dev-work"]
+        for a in args { all.push(a.clone()) }
+        let how = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+        let code = try {
+            let job = std.sys.spawn_io(command(all, "", []), how)?
+            let exit: Option<std.sys.Exit> = .None
+            while exit is .None {
+                // Ctrl-C reaches the other program by itself.
+                if (std.sys.Signals.wait(ends, .Some(100_000_000)) ?? .None) is .Some(s) { if !(s is .Int) { std.sys.Process.kill(job.pid().to_u64(), 15) ?? () } }
+                exit = job.try_wait() ?? .Some(.Unknown)
+            }
+            let _ = std.sys.IoChild.close(move job)?
+            if exit is .Some(.Code(n)) { n } else { 0u8 }
+        } catch { std.sys.IoError { .. } => 1u8 }
+        std.sys.Signals.close(move ends) ?? ()
+        code
+    } catch { std.sys.IoError { .. } => 1u8 }
+    if before != "" { let _ = run(["sh", "-c", "stty \"$$1\" </dev/tty", "sh", before]) }
+    let _ = run_command(command([p.blood(), "daemon", "stop"], p.root, p.env(true)))
+    code
+}
+
+fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signals } fails { Stop } {
+    match name {
+        "" | "help" | "--help" | "-h" => {
+            let words = if args.len() > 0 && args[0] == "do" { drive_help() } else if args.len() > 0 { help_of(args[0]) } else { HELP.clone() }
+            if words == "" { fail Stop { words: "There is no command \"${args[0]}\".${meant(args[0], commands())} See: vein help", code: 2 } }
+            if words.contains("TEMPLATES") { words = words.replace("TEMPLATES", std.text.join(templates(home()?).map { t => "\n                           ${padded(t.name, 8)}${t.about}" }, "")) }
+            say(words.trim_end())
+        },
+        "version" | "--version" | "-v" => say("vein $VERSION, with Blood $BLOOD"),
+        "new" if args.len() > 0 && args[0] == "plugin" => {
+            let q = ask(args, ["--only-blood"], ["--platforms"])?
+            if q.words.len() != 2 { fail Stop { words: "What is the plugin called? For example: vein new plugin torch" } }
+            new_plugin(q.words[1], q.value("--platforms"), q.flag("--only-blood"))?
+        },
+        "new" => {
+            let q = ask(args, ["--widget"], ["--template", "--bundle"])?
+            if q.words.len() == 0 { fail Stop { words: "What is the app called? For example: vein new notes" } }
+            if q.words.len() > 2 { fail Stop { words: "Put quotes around a title with spaces: vein new ${q.words[0]} \"${std.text.join(q.words.slice(1, q.words.len()), " ")}\"" } }
+            let template = q.value("--template")
+            let p = make_app(q.words[0], if q.words.len() > 1 { q.words[1].clone() } else { "" }, if template == "" { "tasks" } else { template }, q.value("--bundle"), q.flag("--widget"))?
+            say("${green("Made ${p.apps[0].title()}")} in ${p.root}\n\n  cd ${q.words[0]}\n  vein dev\n\nIts code is in app.blood.")
+        },
+        "dev" => {
+            // Mistakes in the words are better told before anything starts.
+            let _ = ask(args, ["--register", "--lan", "--quiet"], ["--device"])?
+            return open_project()?.watched(args)?
+        },
+        "dev-work" => {
+            let q = ask(args, ["--register", "--lan", "--quiet"], ["--device"])?
+            let places = q.places()
+            let p = open_project()?
+            p.locked_or_stop()?
+            p.drive = true
+            let a = p.app_or_place(q.app()?)?
+            if q.flag("--lan") && !has(places, "web") { fail Stop { words: "--lan goes with web: vein dev web --lan", code: 2 } }
+            if q.value("--device") != "" && places.filter({ x => x != "web" }).len() > 1 { fail Stop { words: "--device goes with one place. Add the others with their keys, or run `vein dev` for them again.", code: 2 } }
+            p.dev(a, places, q.value("--device"), q.flag("--register"), q.flag("--lan"), q.flag("--quiet"))?
+        },
+        "build" => {
+            let q = ask(args, ["--register", "--bundle"], ["--notarize"])?
+            let kind = q.one_of(["mac", "web", "ios", "sim", "android"])
+            let p = open_project()?
+            p.locked_or_stop()?
+            let a = p.app(q.app()?)?
+            if q.value("--notarize") != "" && kind == "" { kind = "mac" }
+            if q.flag("--bundle") && kind != "android" { fail Stop { words: "--bundle goes with android: vein build APP android --bundle" } }
+            if kind == "android" { p.build_android(a, q.flag("--bundle"))?; return 0 }
+            // The web build needs no Xcode project, and none of its checks.
+            if kind != "web" { p.generate()? }
+            if kind == "ios" { p.archive(a, q.flag("--register"))? }
+            if kind == "sim" { p.build_sim(a)? }
+            if kind == "mac" || kind == "" { p.build_mac(a, q.value("--notarize"))? }
+            if kind == "web" || kind == "" { p.build_web(a)? }
+        },
+        "serve" => {
+            let q = ask(args, ["--lan", "--quiet"], [])?
+            let p = open_project()?
+            p.serve(p.app(q.app()?)?, q.flag("--lan"), q.flag("--quiet"))?
+        },
+        "do" => return open_project()?.drive_do(args)?,
+        "mcp" => mcp_command(args)?,
+        "test" => {
+            let q = ask(args, ["--slow", "--pictures", "--update", "--report", "--watch"], ["-k", "--junit", "--on", "--part"])?
+            let p = open_project()?
+            p.locked_or_stop()?
+            let what = q.app()?
+            let folders = p.tested()
+            if what != "" {
+                // An app or package by its name, or a folder.
+                let folder = if p.pack(what) is .Some(k) { k.folder.clone() } else { what.clone() }
+                // `pkg` holds packages: all of theirs. A name with nothing to run must not look like tests that passed.
+                folders = if folder == "cli" || p.test_files(folder).len() > 0 { [folder.clone()] } else { folders.filter({ f => f.starts_with("$folder/") }) }
+                // What vein asks of an app's controls is a test too, written beside the widgets' bridge.
+                for a in p.apps { let check = "$BRIDGES/${a.name}.widget"; if a.folder == folder && p.test_files(check).len() > 0 { folders.push(check) } }
+                if folders.len() == 0 { fail Stop { words: "There are no tests in $what." } }
+            }
+            if folders.len() == 0 { fail Stop { words: "There are no tests yet. Put some in app_tests.blood: vein help test" } }
+            let (part, parts) = part_from(if q.value("--part") == "" { "1/1" } else { q.value("--part") })?
+            let how = Wanted { only: q.value("-k"), slow: q.flag("--slow"), pictures: q.flag("--pictures") || q.flag("--update"), update: q.flag("--update"), report: q.flag("--report"), junit: q.value("--junit"), on: q.value("--on"), part, parts }
+            if how.on != "" && how.on != "web" { fail Stop { words: "Tests play on the web for now: vein test --on web" } }
+            // A test that names a call nobody has can pass for nothing: never answered, never counted.
+            for a in p.apps {
+                if !has(folders, a.folder) { continue }
+                let wrong = p.wrong_fakes(a, p.declared(a)?, [a.folder.clone()])?
+                if wrong.len() > 0 { fail Stop { words: std.text.join(wrong, "\n") } }
+            }
+            if q.flag("--watch") { p.watch_tests(folders, how)? }
+            if !p.test(folders, how)? { return 1 }
+        },
+        "words" => {
+            let q = ask(args, ["--fill"], [])?
+            let p = open_project()?
+            let only = if q.words.len() > 0 { q.words[0].clone() } else { "" }
+            p.words(only, q.flag("--fill"))?
+        },
+        "check" => {
+            let p = open_project()?
+            p.locked_or_stop()?
+            let name = ask(args, [], [])?.app()?
+            let fine = true
+            // Checking an app passes over what it does not call. This does not.
+            if name == "" {
+                let r = run_command(command([p.blood(), "check"], p.root, p.env(false)))
+                if !r.ok { fine = false; say("${red("✗")} Everything, called or not\n${p.short(r.words())}"); say_moved(r.words()) }
+            }
+            for a in p.apps {
+                if name != "" && a.name != name { continue }
+                for what in [a.entry(), "${a.name}.widget.bridge"] {
+                    if what != a.entry() && p.pack("${a.name}.widget") is .None { continue }
+                    let r = run_command(command([p.blood(), "check", what.clone()], p.root, p.env(false)))
+                    if !r.ok { fine = false; say("${red("✗")} ${a.title()}\n${p.short(r.words())}"); say_moved(r.words()) } else if what == a.entry() { say("${green("✓")} ${a.title()}") }
+                }
+            }
+            if name != "" { let _ = p.app(name)? }
+            if !p.check_words(name)? { fine = false }
+            // What the plugins declare against their Swift, Kotlin and JavaScript, and against what tests name.
+            let wrong: Vec<str> = []
+            for a in p.apps {
+                if !fine || name != "" && a.name != name { continue }
+                p.check_settings(a)?
+                let t = p.declared(a)?
+                p.write_typed(a, t)?
+                for w in p.unanswered(a, t, ["swift", "kotlin", "js"])? { if !has(wrong, w) { wrong.push(w.clone()) } }
+                let folders: Vec<str> = [a.folder.clone()]
+                for d in t.plugins { folders.push(d.folder.clone()) }
+                for w in p.wrong_fakes(a, t, folders)? { if !has(wrong, w) { wrong.push(w.clone()) } }
+            }
+            for w in wrong { say("${red("✗")} $w") }
+            // Shortcuts that cannot work. The app runs all the same, so this does not fail the check.
+            let keys: Vec<str> = []
+            for a in p.apps {
+                if name != "" && a.name != name { continue }
+                for w in p.key_warnings(a)? { if !has(keys, w) { keys.push(w.clone()) } }
+            }
+            for w in keys { say(yellow(w)) }
+            if !fine || wrong.len() > 0 { return 1 }
+        },
+        "add" | "remove" | "update" => {
+            let q = ask(args, [], ["--app"])?
+            let p = open_project()?
+            let a = p.app(q.value("--app"))?
+            if name == "add" { p.add(a, q.words)? } else if name == "update" { p.update(a, q.words)? } else { p.drop(a, q.words)? }
+        },
+        "icons" => {
+            let q = ask(args, ["--for-web"], ["--as", "--app"])?
+            let p = open_project()?
+            let a = p.app(q.value("--app"))?
+            if q.words.len() == 0 { p.list_icons(a)? }
+            else {
+                if q.words[0] != "add" || q.words.len() < 2 { fail Stop { words: "For example: vein icons add lucide heart bell" } }
+                let names: Vec<str> = []
+                for i in 2..q.words.len() { names.push(q.words[i].clone()) }
+                p.add_icons(a, q.words[1], names, q.value("--as"), q.flag("--for-web"))?
+            }
+        },
+        "plugins" => {
+            let mine: Vec<str> = []
+            let pkg = "${home()?}/pkg"
+            // Works outside a project too, to see what there is.
+            try {
+                let p = open_project()?
+                let a = p.app("")?
+                mine = p.used(a.name).map { k => k.name.clone() }
+            } catch { Stop { .. } => () }
+            list_plugins(pkg, mine)?
+        },
+        "measure" => {
+            let q = ask(args, [], ["--device", "--plan", "--json"])?
+            let place = q.one_of(["phone", "sim", "android", "web"])
+            let p = open_project()?
+            let a = p.app(q.app()?)?
+            if place == "web" { p.start_web(a, q.value("--json"))? }
+            else if place == "android" { p.start_android(a, device(place, q.value("--device"))?, q.value("--json"))? }
+            else { p.measure(a, device(place, q.value("--device"))?, q.value("--plan"), q.value("--json"))? }
+        },
+        "xcode" => {
+            let p = open_project()?
+            p.locked_or_stop()?
+            p.generate()?
+            let _ = or_stop(run(["open", p.path(p.xcodeproj())]))?
+        },
+        "setup" => {
+            let q = ask(args, ["--emulator", "--agree-to-google-sdk-licence"], [])?
+            if q.words.len() != 1 || q.words[0] != "android" { fail Stop { words: "Set up what? For now there is: vein setup android", code: 2 } }
+            setup_android(q.flag("--emulator"), q.flag("--agree-to-google-sdk-licence"))?
+        },
+        "doctor" => if !doctor()? { return 1 },
+        "upgrade" => {
+            let q = ask(args, [], [])?
+            if q.words.len() > 1 { fail Stop { words: "One version, such as: vein upgrade 0.2.0" } }
+            if !upgrade(home()?, if q.words.len() > 0 { q.words[0].clone() } else { "" })? { return 1 }
+        },
+        "for-xcode" => for_xcode()?,
+        "devices" => {
+            let q = ask(args, ["--json"], [])?
+            if q.words.len() > 0 { fail Stop { words: "vein devices takes no \"${q.words[0]}\".", code: 2 } }
+            let all = devices(home()?)
+            say(if q.flag("--json") { devices_data(all).json() } else { device_lines(all) })
+        },
+        "config" => {
+            let q = ask(args, ["--json"], [])?
+            let only = q.app()?
+            let p = open_project()?
+            let apps: Vec<App> = if only == "" { p.apps.clone() } else { [p.app(only)?] }
+            let data = p.config_data(apps)?
+            say(if q.flag("--json") { data.json() } else { config_words(data) })
+        },
+        "open" => {
+            let q = ask(args, [], ["--on", "--device"])?
+            if q.words.len() != 1 { fail Stop { words: "Open what? For example: vein open https://example.com --on sim", code: 2 } }
+            open_thing(home()?, q.words[0], q.value("--on"), q.value("--device"))?
+        },
+        "run" => {
+            let q = ask(args, ["--register"], ["--device"])?
+            let place = q.one_of(place_words())
+            if place == "" { fail Stop { words: "Run it where? For example: vein run sim. It takes phone, sim, android, mac or web.${if q.words.len() == 1 { meant(q.words[0], place_words()) } else { "" }}", code: 2 } }
+            let p = open_project()?
+            p.locked_or_stop()?
+            p.run_app(p.app(q.app()?)?, place, q.value("--device"), q.flag("--register"))?
+        },
+        _ => fail Stop { words: "There is no command \"$name\".${meant(name, commands())} See: vein help", code: 2 },
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.os.KqueueSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals } {
+    let args = std.os.args()
+    let name = if args.len() > 0 { args[0].clone() } else { "" }
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    // `vein dev --help` is `vein help dev`.
+    if has(rest, "--help") || has(rest, "-h") { rest = [name]; name = "help" }
+    try { command_of(name, rest)? } catch { Stop { words, code } => { if words != "" { say(red(words)) }; code } }
+}

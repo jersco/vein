@@ -1,0 +1,71 @@
+/// A list goes all the way to a row on a page that is still growing, and says when its end is far below.
+namespace testing.jump_tests
+
+pub enum Msg { Sheet(vein.SheetTap), List(vein.ListEvent) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    lines: u64 = 40
+    /// How high the room after the last line is, which arrives a moment after the jump is asked.
+    room: f32 = 0.0
+    turn: u64 = 0
+    row: u64 = 0
+    far: bool = false
+    /// The button goes to the end rather than to the last line.
+    ends: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Sheet(t) => {
+                // To the last line, and only then is there a page long enough to have it at the top.
+                if t == .Done { s.row = if s.ends { vein.END } else { s.lines - 1 }; s.turn += 1; if !s.ends { cmds.after(std.time.millis(600), .Sheet(.Dismiss)) } }
+                if t == .Dismiss { s.room = 700.0 }
+            }
+            .List(e) => if e is .Away(far) { s.far = far }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        let bar = vein.SheetBar { done: "Jump", detent: .Large }
+        vein.layered_sheet(mut v, e, "page", true, bar, { t => .Sheet(t) }, { mut _v, move _e => () }, { mut _v, move _e => () }, { mut _v => () }, { mut v =>
+            let spec = vein.ListSpec { count: s.lines + 1, away: 240.0, scroll_to: if s.turn > 0 { .Some(vein.ScrollTo { row: s.row, turn: s.turn }) } else { .None } }
+            vein.list(mut v, e, "lines", spec, { i => i }, { x => .List(x) }) { mut v, r =>
+                if r.part is .Row && r.row < s.lines { vein.row(mut v, e, "row") { mut v => vein.span(mut v, e, "words", "Line ${r.row + 1}", .Body, .Primary) } }
+                else if r.part is .Row { v.spacer("room", .Fill, .Fixed(s.room)) }
+            }
+        }, { mut _v => () }, { mut _v => () })
+    }
+}
+
+test "a jump goes on as the page grows to take it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let top = p.rect("Line 1").y
+    assert p.tap(mut app, "Jump")
+    p.wait(mut app, 2.5)
+    let last = p.rect("Line 40").y
+    assert p.check(std.f32.abs(last - top) < 20.0, "the last line stands at ${last}, the first stood at ${top}")
+}
+
+test "a list says when its end is far below, and goes there" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, ends: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(app.far, "forty lines reach far below the screen")
+    assert p.tap(mut app, "Jump")
+    p.wait(mut app, 2.5)
+    assert p.check(!app.far, "at the end it is not far") && p.sees("Line 40")
+    p.scroll(mut app, -400.0)
+    p.wait(mut app, 1.0)
+    assert p.check(app.far, "scrolled up it is far again")
+}

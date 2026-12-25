@@ -1,0 +1,68 @@
+namespace app.app_tests
+
+/// New York: summer time ended on Nov 1, 2026 at 06:00 UTC and starts on Mar 14, 2027 at 07:00 UTC.
+priv fn new_york() -> application.Clock {
+    application.Clock { now: 1798000000, zone: [application.Shift { from: 1772953200, ahead: -14400 }, application.Shift { from: 1793512800, ahead: -18000 }, application.Shift { from: 1805007600, ahead: -14400 }] }
+}
+
+test "a moment has the local day and time of its season" {
+    let c = new_york()
+    // Dec 23, 2026, 04:26:40 UTC is the evening of the 22nd.
+    assert c.day(1798000000) == 20809 && c.minute(1798000000) == 23 * 60 + 26
+    // Jul 4, 2026, 16:00 UTC is noon in summer.
+    assert c.minute(1783180800) == 12 * 60
+}
+test "a local time goes to its moment and back, on the days the clocks change too" {
+    let c = new_york()
+    for day in 20750..20770i64 { for hour in 3..24i64 { assert c.day(c.at(day, hour * 60)) == day && c.minute(c.at(day, hour * 60)) == hour * 60 } }
+    for day in 20884..20900i64 { for hour in 3..24i64 { assert c.day(c.at(day, hour * 60)) == day && c.minute(c.at(day, hour * 60)) == hour * 60 } }
+}
+test "a place west of Greenwich before 1970, and no zone at all" {
+    let c = new_york()
+    assert c.day(-1) == -1
+    assert (application.Clock {}).day(86399) == 0
+}
+
+test "putting the keyboard away asks the host to" {
+    let c = ui.Cmds<bool>.new()
+    application.hide_keyboard(mut c)
+    assert c.calls.len() == 1 && c.calls[0].name == "application.hide_keyboard"
+}
+
+test "asking for the keyboard to go when it is dragged tells the host, on and off" {
+    let c = ui.Cmds<bool>.new()
+    application.drag_hides_keyboard(mut c, true)
+    application.drag_hides_keyboard(mut c, false)
+    assert c.calls.len() == 2
+    assert c.calls[0].name == "application.drag_hides_keyboard"
+    assert c.calls[1].name == "application.drag_hides_keyboard"
+}
+
+priv fn heard(event: str, move body: native.Args) -> Option<application.Event> {
+    let head = native.Args.new().text("application").text(event).flag(true).packed()
+    for b in body.packed() { head.push(b) }
+    let r = native.Reply.read(1u64, head)
+    application.heard(mut r)
+}
+
+test "the app, and how its person is set up, are read in order" {
+    let place = native.Args.new().int(2).text("fr-CA").text("en-US").text("CA").text("CAD").text(",").text(" ").flag(true).flag(false).text("gregory")
+    let .Some(.Locale(l)) = heard("locale", place) else { assert false; return }
+    assert l.languages.len() == 2 && l.languages[1] == "en-US" && l.currency == "CAD" && l.decimal == "," && l.hours24 && !l.right_to_left && l.calendar == "gregory"
+    let held = native.Args.new().text("Notes").text("com.example.notes").text("1.2").text("7").int(1_798_800_000).text("store")
+    let .Some(.About(a)) = heard("about", held) else { assert false; return }
+    assert a.name == "Notes" && a.id == "com.example.notes" && a.version == "1.2" && a.build == "7" && a.installed == 1_798_800_000 && a.source == "store"
+}
+
+test "asking what would open a link sends the link, and the answer says whether" {
+    let c = ui.Cmds<bool>.new()
+    let _ = application.can_open(mut c, "tel:+15550100")
+    assert c.calls[0].name == "application.can_open"
+    let .Some(.CanOpen { link, can }) = heard("can_open", native.Args.new().text("tel:+15550100").flag(true)) else { assert false; return }
+    assert link == "tel:+15550100" && can
+}
+
+test "the start and the links are not this package's: every app hears them without it" {
+    assert application.heard(mut native.reply(native.Life.Started)) is .None
+    assert application.heard(mut native.reply(native.Life.Opened("notes://new"))) is .None
+}

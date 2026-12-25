@@ -1,0 +1,259 @@
+/// A session of `vein dev`: the one loop. It watches the files and the keys, and every save goes to every place the app
+/// runs in: the apps on devices and on this Mac (`dev.blood`), and the web server (`page.blood`).
+///
+/// A save is compiled once for each target, the one that was quickest last time first, and sent on as soon as it is
+/// built: two simulators share one build. What needs a whole build comes after.
+namespace tool
+
+/// The watch's token for an app's connection is APPS plus its number. The web server's visitors start at 100.
+pub const APPS: u64 = 10
+
+pub struct Session {
+    p: Project
+    a: App
+    watch: Watch
+    natives: Vec<Dev> = []
+    /// At most one: a server has every browser.
+    web: Vec<Web> = []
+    /// Files saved that no place has been given yet.
+    pending: Vec<str> = []
+    /// The number of the code made last, the same for every app.
+    number: u64 = 0
+    /// How long the last build for a target took.
+    cost: Map<str, u64>
+    /// How many places there have been, for their numbers.
+    slots: u64 = 0
+    /// What `vein dev` was told: `--register`, `--lan`, `--quiet`.
+    register: bool = false
+    lan: bool = false
+    quiet: bool = false
+    /// Which of these the next digit means, after Shift and a key.
+    asking: Vec<Spot> = []
+}
+
+/// The key each place is opened with.
+pub fn place_keys() -> Vec<(str, u8)> { [("phone", 'p'), ("sim", 'i'), ("android", 'a'), ("mac", 'm'), ("web", 'w')] }
+
+/// The key a place is opened with, for the person with the other keys in mind.
+fn keys_help() -> str {
+    """
+      i a w m p   open the simulator, Android, the web, the Mac, the phone; open again: start its app
+      I A P       the same, choosing which one
+      r           build again          R   start the app afresh
+      ?           this list            q   quit
+    """
+}
+
+/// Watches the project for files with these endings, and the keys where there is a person to press them.
+pub fn Project.session(p: Project, a: App, kinds: Vec<str>) -> Session needs { Mac, Wires } fails { Stop } {
+    let watch = p.watch(kinds)?
+    if std.sys.Stdio.is_tty(0) { watch.add(0, KEYS) }
+    Session { p: p.clone(), a: a.clone(), watch, cost: Map.new() }
+}
+
+/// `vein dev`: opens each of `places` and keeps them up to date until `q`. `name` is `--device`'s.
+pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bool, lan: bool, quiet: bool) needs { Mac, Wires } fails { Stop } {
+    let wanted: Vec<str> = if places.len() == 0 { [""] } else { places.clone() }
+    let kinds: Vec<str> = []
+    for w in wanted { for k in if w == "web" { page_kinds() } else { native_kinds() } { if !has(kinds, k) { kinds.push(k.clone()) } } }
+    let s = p.session(a, kinds)?
+    s.register = register
+    s.lan = lan
+    s.quiet = quiet
+    for w in wanted { s.open(w, if w == "web" { "" } else { name })? }
+    s.run()?
+}
+
+/// Builds for a place and opens the app there. `place` "" is the phone if one can be reached, else a simulator.
+fn Session.open(mut s: Session, place: str, name: str) needs { Mac, Wires } fails { Stop } {
+    if place == "web" {
+        if s.web.len() > 0 { s.web[0].open(); return }
+        s.watch.also(page_kinds())
+        let w = s.p.web_place(s.a, s.lan, s.quiet, mut s.watch)?
+        s.web.push(w)
+    } else {
+        let d = device(place, name)?
+        for i in 0..s.natives.len() {
+            if s.natives[i].d.kind == d.kind && s.natives[i].d.id == d.id { s.natives[i].afresh(mut s.watch)?; return }
+        }
+        s.watch.also(native_kinds())
+        let first = !s.natives.any({ x => x.d.platform() == d.platform() })
+        let dev = s.p.native(s.a, d, s.register, first, s.slots, mut s.watch)?
+        s.slots += 1
+        s.natives.push(dev)
+    }
+    s.several()
+}
+
+/// Each line says which place it is about when there is more than one.
+fn Session.several(mut s: Session) {
+    let several = s.natives.len() + s.web.len() > 1
+    for i in 0..s.natives.len() { s.natives[i].several = several }
+    for i in 0..s.web.len() { s.web[i].page.several = several }
+}
+
+/// Waits and takes turns until someone says q.
+pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
+    loop {
+        if s.pending.len() == 0 { let ms = s.patience(); s.pending = s.watch.wait(ms) }
+        let key = s.watch.key()
+        if (key == 'q' && s.asking.len() == 0) || key == 3 || key == 4 { s.close(); return }
+        for i in 0..s.natives.len() { s.natives[i].lost(mut s.watch) }
+        for i in 0..s.web.len() { s.web[i].turn(mut s.watch) }
+        s.watch.ready = []
+        if key != 0 { if s.pressed(key)? { continue } }
+        if s.pending.len() == 0 {
+            for i in 0..s.natives.len() { s.natives[i].idle(mut s.watch)? }
+            s.optimize()?
+            continue
+        }
+        let files = s.pending.clone()
+        s.pending = []
+        s.saved(files)?
+    }
+}
+
+/// How long to wait for something to happen: until an app's code is due to be optimized, and a second at most.
+fn Session.patience(s: Session) -> u64 needs { std.sys.Clock } {
+    let ms: u64 = 1000
+    for d in s.natives { ms = std.num.min(ms, d.patience()) }
+    ms
+}
+
+/// The kinds of the apps that are open: what matters to them interrupts a build.
+fn Session.kinds(s: Session) -> Vec<Kind> { s.natives.map { d => d.d.kind } }
+
+/// Files were saved: each place gets the new code, or a new app.
+fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { Stop } {
+    let start = std.sys.Clock.now()
+    let plans: Vec<Option<Plan>> = []
+    for i in 0..s.natives.len() { plans.push(s.natives[i].plan(files)?) }
+    let page = s.web.len() > 0 && files.any({ f => has(page_kinds(), kind_of(f)) })
+    let targets: Vec<str> = []
+    if page { targets.push("web") }
+    for i in 0..s.natives.len() {
+        if plans[i] is .Some(plan) { if !plan.build && !has(targets, s.natives[i].d.platform()) { targets.push(s.natives[i].d.platform()) } }
+    }
+    let costs: Vec<(u64, str)> = targets.map { t => (s.cost.lookup(t) ?? 0, t.clone()) }
+    costs.sort_by { a, b => a.0.cmp(b.0) }
+    if plans.any({ p => p is .Some(_) }) || page { s.number += 1 }
+    let number = s.number
+    // The same mistake is in every target; it is said once.
+    let wrong = ""
+    for t in costs {
+        let target = t.1.clone()
+        let began = std.sys.Clock.now()
+        if target == "web" {
+            s.web[0].saved(mut s.watch, files)
+            s.cost.insert(target, ms_since(began))
+            continue
+        }
+        let those: Vec<u64> = []
+        for i in 0..s.natives.len() { if s.natives[i].d.platform() == target { if plans[i] is .Some(plan) { if !plan.build { those.push(i) } } } }
+        if those.len() == 0 { continue }
+        let names = if plans[those[0]] is .Some(plan) { plan.names.clone() } else { "" }
+        let kinds = s.kinds()
+        let first = those[0]
+        let made = s.natives[first].link(number, true, kinds, s.web.len() > 0, mut s.watch, mut s.pending, mut s.web)?
+        s.cost.insert(target, ms_since(began))
+        let built = ms_since(start)
+        match made {
+            // Another save came: it has this one's changes too.
+            .Stopped => (),
+            .Wrong(words) => {
+                if words != wrong { say("${red(names)}\n$words"); wrong = words.clone() }
+                for i in those { s.natives[i].wrong(words, number, mut s.watch)? }
+            },
+            .Code(file) => {
+                for i in those { s.natives[i].show(file, number, names, built, start, mut s.watch)? }
+                s.natives[first].tidy(file)
+            },
+        }
+    }
+    for i in 0..s.natives.len() {
+        if plans[i] is .Some(plan) { if plan.build { s.natives[i].again(plan.names, start, mut s.watch)? } }
+    }
+}
+
+/// When a pause is long enough, the newest code is built again, optimized, once for each target.
+fn Session.optimize(mut s: Session) needs { Mac, Wires } fails { Stop } {
+    let now = std.sys.Clock.now()
+    let done: Vec<str> = []
+    for i in 0..s.natives.len() {
+        let due = s.natives[i].rough != 0 && now >= s.natives[i].rough
+        let target = s.natives[i].d.platform()
+        if !due || has(done, target) { continue }
+        done.push(target.clone())
+        let number = s.number + 1
+        let kinds = s.kinds()
+        let made = s.natives[i].link(number, false, kinds, s.web.len() > 0, mut s.watch, mut s.pending, mut s.web)?
+        let taken = false
+        for k in 0..s.natives.len() {
+            if s.natives[k].d.platform() != target { continue }
+            s.natives[k].rough = 0
+            if made is .Code(file) {
+                if !s.pending.any({ f => matters(f, kinds, s.web.len() > 0) }) { s.natives[k].optimized(file, number, mut s.watch); taken = true }
+            }
+        }
+        if taken { s.number = number }
+    }
+}
+
+/// What a key does. True when the turn is over.
+fn Session.pressed(mut s: Session, key: u8) -> bool needs { Mac, Wires } fails { Stop } {
+    if s.asking.len() > 0 { s.answered(key)?; return true }
+    for k in place_keys() {
+        if key == k.1 { s.try_open(k.0, ""); return true }
+        if key == k.1 - 32 && k.0 != "web" && k.0 != "mac" { s.ask_which(k.0); return true }
+    }
+    if key == '?' { say(keys_help()); return true }
+    if key == 'o' { for w in s.web { w.open() } }
+    if key == 'R' {
+        for i in 0..s.natives.len() { s.natives[i].afresh(mut s.watch)? }
+        for i in 0..s.web.len() { s.web[i].reload(mut s.watch) }
+        return true
+    }
+    if key == 'r' {
+        for i in 0..s.web.len() { s.web[i].again(mut s.watch)? }
+        for i in 0..s.natives.len() { s.natives[i].rebuild(mut s.watch)? }
+        // The builds just made have what was saved.
+        if s.natives.len() > 0 { s.pending = []; return true }
+    }
+    false
+}
+
+/// Opens a place while running: what goes wrong is said, and the rest goes on.
+fn Session.try_open(mut s: Session, place: str, name: str) needs { Mac, Wires } {
+    try { s.open(place, name)? } catch { Stop { words } => { if words != "" { say(red(words)) } } }
+}
+
+/// Lists what there is of a kind, to be chosen by its number.
+fn Session.ask_which(mut s: Session, place: str) needs { Mac } {
+    let all: Vec<Spot> = []
+    try { all = devices(home()?).filter { d => d.place == place } } catch { Stop { words } => { say(red(words)); return } }
+    if all.len() == 0 { say("There is no $place here. See: vein devices"); return }
+    if all.len() > 9 { say(dim("The first nine of ${all.len()}. Others: vein dev $place --device NAME")) }
+    let shown: Vec<Spot> = []
+    for i in 0..std.num.min<u64>(all.len(), 9) { shown.push(all[i].clone()); say("  ${i + 1}  ${all[i].name}${if all[i].state == "off" { dim("  off") } else { "" }}") }
+    say("Which? Press its number, or another key to leave it.")
+    s.asking = shown
+}
+
+fn Session.answered(mut s: Session, key: u8) needs { Mac, Wires } fails { Stop } {
+    let all = s.asking.clone()
+    s.asking = []
+    if key < '1' || key > '9' { return }
+    let n = (key - '1').to_u64()
+    if n < all.len() { s.try_open(all[n].place, all[n].name) }
+}
+
+/// Ends what `vein do` is told about the places.
+fn Session.close(s: Session) needs { Mac } {
+    for d in s.natives { d.close() }
+    for w in s.web { w.close() }
+}
+
+/// Whether a saved file is part of what runs somewhere: it stops a build that is under way.
+pub fn matters(file: str, kinds: Vec<Kind>, page: bool) -> bool {
+    page && has(page_kinds(), kind_of(file)) || has(native_kinds(), kind_of(file)) && kinds.any({ k => built_for(k, file) })
+}

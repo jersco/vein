@@ -1,0 +1,94 @@
+/// Buttons side by side, which stand one over the other when their words do not fit like that.
+namespace gallery.buttons_tests
+
+enum Msg { None, Later, Go }
+
+const LONG_GO: str = "Allow notifications for all plants"
+
+struct App {
+    system: vein.System
+    go: str = "Allow"
+    ask: bool = false
+    three: bool = false
+    went: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("root", ui.Box.fill()) { mut v =>
+            vein.screen(mut v, e, "page", vein.Bar { title: "Buttons" }) { mut v =>
+                vein.buttons(mut v, e, "ask") { mut v =>
+                    vein.button(mut v, e, "later", "Not now", vein.ButtonSpec { style: .Bordered, fill: true }, .Later)
+                    vein.button(mut v, e, "go", s.go.clone(), vein.ButtonSpec { style: .Prominent, fill: true }, .Go)
+                }
+                v.text("under", "Under them", v.style(ui.Style { font: e.font(.Footnote) }))
+            }
+            vein.alert(mut v, e, "three", s.three, "Keep it?", "", [vein.Action { words: "Cancel", role: .Cancel }, vein.Action { words: "Discard", role: .Destructive }, vein.Action { words: "Save" }]) { _i => .None }
+            vein.alert(mut v, e, "sure", s.ask, "Sure?", "", [vein.Action { words: "Cancel", role: .Cancel }, vein.Action { words: s.go.clone() }]) { _i => .None }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        if msg is .Go { s.went += 1 }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn open(go: str, ask: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, go: go.clone(), ask }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    (move p, move app)
+}
+
+test "buttons whose words fit sit side by side, the one that goes ahead on the right" {
+    let (p, app) = open("Allow", false)
+    let (no, yes) = (p.rect("Not now"), p.rect("Allow"))
+    assert no.y == yes.y && no.x < yes.x && no.w == yes.w
+    assert p.accessible(mut app)
+}
+
+test "buttons whose words do not fit stand one over the other, as wide as the row" {
+    let (p, app) = open(LONG_GO, false)
+    let (no, yes) = (p.rect("Not now"), p.rect(LONG_GO))
+    assert yes.y + yes.h <= no.y && yes.x == no.x && yes.w == no.w && no.w > 300.0
+    // What follows them starts under both.
+    assert p.rect("Under them").y >= no.y + no.h
+    assert p.accessible(mut app)
+    p.tap(mut app, LONG_GO)
+    assert app.went == 1
+}
+
+test "stacked buttons are read, and reached by the Tab key, from the top" {
+    for (go, top, under) in [("Allow", "Not now", "Allow"), (LONG_GO, LONG_GO, "Not now")] {
+        let (p, app) = open(go, false)
+        let said = p.words()
+        let (first, then) = (said.find(top) ?? 0, said.find(under) ?? 0)
+        assert first < then
+        p.key(mut app, "tab")
+        p.key(mut app, "enter")
+        // The first Tab goes to the one on top, or on the left.
+        let gone: u64 = if top == "Not now" { 0 } else { 1 }
+        assert app.went == gone
+    }
+}
+
+test "an alert stands its answers over one another the same way" {
+    let (p, app) = open("Allow", true)
+    assert p.rect("Cancel").y == p.rect("Allow").y && p.rect("Cancel").x < p.rect("Allow").x
+    let (p, app) = open(LONG_GO, true)
+    let (no, yes) = (p.rect("Cancel"), p.find_all(LONG_GO))
+    let answer = yes[yes.len() - 1].rect
+    assert answer.y + answer.h <= no.y && answer.w == no.w && answer.x == no.x
+}
+
+test "more than two answers stand, each as wide as the panel, with Cancel last" {
+    let (p, app) = open("Allow", false)
+    app.three = true
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let (no, drop, keep) = (p.rect("Cancel"), p.rect("Discard"), p.rect("Save"))
+    assert drop.y < keep.y && keep.y < no.y && drop.w == no.w && keep.w == no.w && no.w > 200.0
+    assert p.accessible(mut app)
+}

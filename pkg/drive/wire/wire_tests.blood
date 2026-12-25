@@ -1,0 +1,75 @@
+/// The line protocol, the typed values on it and the table of tools.
+namespace drive.wire
+
+test "a line carries any text" {
+    let odd = "a|b\\c\nd\re\\p"
+    let line = pack(["tap", odd.clone(), "", "ü 😀"])
+    assert !line.contains("\n")
+    let back = unpack(line)
+    assert back.len() == 4
+    assert back[0] == "tap" && back[1] == odd && back[2] == "" && back[3] == "ü 😀"
+}
+
+test "a request and an answer come out as they went in" {
+    let tap = Action.Tap { at: Aim { words: "Save | now\n", nth: .Top { n: 2u64 } }, times: 2u64 }
+    let line = request(tap)
+    assert !line.contains("\n") && line.starts_with("vein-drive/2|")
+    let .Ok(back) = read_request(line) else { assert false; return }
+    assert back is .Tap { at, times, .. } && at.words == "Save | now\n" && at.nth == .Top { n: 2u64 } && times == 2u64
+    assert read_request("vein-drive/1|tap") is .Err(why) && why.contains("do not speak the same")
+    assert read_request("${VERSION}|not packed") is .Err(_)
+    let said = Answer.Seen { screen: Screen { wide: 402, high: 874 }, all: [Element { handle: "@k3f", role: "button", words: "Save", disabled: true, x: -4 }] }
+    let .Some(.Seen { screen, all }) = Answer.read(said.line()) else { assert false; return }
+    assert screen.wide == 402 && !screen.dark && all.len() == 1 && all[0].disabled && !all[0].chosen && all[0].x == -4
+    // What answers for an app without its code says it in words.
+    assert Answer.read("png|abc") is .Some(.Png { .. }) && Answer.read(no("no page")) is .Some(.No { .. })
+}
+
+test "each tool's request reads as one action, and a recorded line too" {
+    let .Some(swipe) = tool("swipe") else { assert false; return }
+    assert action_of(swipe, ["sideways", "", "", "", "", "", ""]) is .Err(why) && why.contains("left, right, up or down")
+    let .Ok(left) = action_of(swipe, ["left", "Item 2", "", "", "", "", ""]) else { assert false; return }
+    assert left is .Swipe { way, far, .. } && way == .Left && far == 120.0
+    let .Ok(recorded) = replayed(["tap", "Save", "1", ""]) else { assert false; return }
+    assert recorded is .Tap { at, .. } && at.strict && at.nth == .After { n: 1u64 }
+    assert replayed(["right_click", "Save", "0"]) is .Err(_)
+}
+
+test "each tool has its own name, and at most one bare argument needs no name" {
+    let all = tools()
+    for i in 0..all.len() {
+        for j in i + 1..all.len() { assert all[i].name != all[j].name }
+        for a in all[i].args { assert a.about != "" }
+    }
+    assert tool("tap") is .Some(_)
+}
+
+/// A tool with `value` for the option `name`, and whatever else it cannot do without.
+priv fn given(tool_name: str, name: str, value: str) -> Result<Action, str> {
+    let .Some(t) = tool(tool_name) else { return .Err("no such tool") }
+    let values: Vec<str> = []
+    for a in t.args { values.push(if a.name == name { value.clone() } else if a.name == "target" { "Delete" } else if a.name == "way" && a.needed { "left" } else { "" }) }
+    action_of(t, values)
+}
+
+test "a value that cannot be read stops the step, and is named" {
+    for row in [
+        ["tap", "nth", "last"], ["tap", "nth", "1.5"], ["tap", "nth", "-1"], ["hold", "seconds", "3s"], ["hold", "seconds", "30"], ["wait", "seconds", "30s"],
+        ["drag", "by", "0,12o"], ["pinch", "scale", "twice"], ["turn", "degrees", "ninety"], ["swipe", "far", "a lot"], ["logs", "n", "all"], ["requests", "n", "x"], ["scroll", "way", "sideways"],
+    ] {
+        let why = match given(row[0].clone(), row[1].clone(), row[2].clone()) { .Err(w) => w.clone(), .Ok(_) => "it ran" }
+        std.test.assert_msg(why.contains("--${row[1]} takes") && why.contains(row[2].clone()), "${row[0]} --${row[1]} ${row[2]}: $why")
+    }
+    assert given("hold", "seconds", "3") is .Ok(.Hold { seconds, .. }) && seconds == 3.0
+    assert given("tap", "nth", "2") is .Ok(.Tap { at, .. }) && at.nth == .Top { n: 2u64 }
+}
+
+priv fn told(f: Vec<str>) -> str { match drive.wire.replayed(f) { .Ok(a) => a.told(), .Err(why) => why.clone() } }
+
+test "a recorded line is called by what it does" {
+    assert told(["tap", "Save", "0"]) == "tap \"Save\""
+    assert told(["sees", "exact", "Saved"]) == "sees \"Saved\""
+    assert told(["swipe", "Milk", "0", "left", "120"]) == "swipe \"Milk\" left"
+    assert told(["drag", "Milk", "0", "Eggs", "0", "0"]) == "drag \"Milk\" onto \"Eggs\""
+    assert told(["back"]) == "back"
+}

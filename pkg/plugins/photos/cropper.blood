@@ -1,0 +1,142 @@
+/// The crop screen, drawn in Blood: the same on every platform. The cutting itself is `photos.edit`.
+namespace photos
+
+/// Room around the kept part, so that its corners can be taken hold of.
+priv const MARGIN: f32 = 24.0
+/// What stands under the picture: the shapes and the turn button.
+priv const FOOT: f32 = 120.0
+
+/// Where the picture's pixels are on the stage: `k` points a pixel, with the pixel `cx`, `cy` in its middle.
+@derive(Copy)
+struct Seen { k: f64, cx: f64, cy: f64 }
+
+priv fn seen(c: Cropper, w: f32, h: f32) -> Seen {
+    // While a corner is held the picture stays where it was, and the frame moves over it.
+    let a = if c.corner { c.held ?? c.kept } else { c.kept }
+    let k = std.num.min<f64>((w - MARGIN * 2.0).to_f64() / a.w, (h - MARGIN * 2.0).to_f64() / a.h)
+    Seen { k: std.num.max<f64>(k, 0.0001), cx: a.x + a.w / 2.0, cy: a.y + a.h / 2.0 }
+}
+
+/// The crop screen over the whole window, while `c.open`. `send` wraps what it says in a message of yours, and
+/// `c.follow` takes it in `update`.
+pub fn cropper<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: vein.Env, c: Cropper, send: |move CropTap| -> Msg) {
+    let back = send(CropTap.Cancel)
+    let done = send(CropTap.Done)
+    let bar = vein.SheetBar { title: around.say("Crop"), cancel: around.say("Cancel"), done: around.say("Done") }
+    vein.cover(mut v, around, "photos.crop", c.open, bar, { t => if t is .Done { done.clone() } else { back.clone() } }) { mut v, move clear =>
+        let w = v.width() - clear.left - clear.right
+        let h = std.num.max<f32>(v.height() - clear.top - clear.bottom - FOOT, MARGIN * 4.0)
+        v.col("cropping", ui.Box { h: .Fill, pad: clear }) { mut v =>
+            stage(mut v, around, c, w, h, send)
+            foot(mut v, around, c, send)
+        }
+    }
+}
+
+/// The middle of the stage, which everything on it is placed from. A stack puts its children at its top left.
+@derive(Copy)
+struct Middle { x: f32, y: f32 }
+
+/// A box `w` by `h` points whose middle is `x`, `y` from the middle of the stage.
+priv fn part<Msg>(mut v: ui.View<Msg>, at: Middle, key: str, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId) {
+    let (w, h) = (std.num.max<f32>(w, 0.0), std.num.max<f32>(h, 0.0))
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v => v.shift(at.x + x - w / 2.0, at.y + y - h / 2.0) }
+}
+
+priv fn paint<Msg>(mut v: ui.View<Msg>, rgb: u32, alpha: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, alpha)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+}
+
+priv fn stage<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, c: Cropper, w: f32, h: f32, send: |move CropTap| -> Msg) {
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000u32, 1.0)), corners: .Sharp, clip_children: true, pad: ui.Insets.zero() })
+    let view = seen(c, w, h)
+    let k = view.k
+    let at = Middle { x: w / 2.0, y: h / 2.0 }
+    v.stack("stage", ui.Box { w: .Fixed(w), h: .Fixed(h), style: ground }) { mut v =>
+        // One message a draw: a later one would take the place of the one before.
+        if v.pan(.Any) is .Some(ev) {
+            if ev.kind is .Cancel { v.answer(send(CropTap.Let)) }
+            else { v.answer(send(CropTap.Moved(ev.dx.to_f64() / k, ev.dy.to_f64() / k, ev.kind is .End))) }
+        }
+        if v.pan(.Pinch) is .Some(ev) {
+            if ev.kind is .Cancel { v.answer(send(CropTap.Let)) }
+            else {
+                // Where between the edges of the kept part the fingers came down.
+                let a = c.held ?? c.kept
+                let at = seen(c, w, h)
+                let from_x = (ev.x - ev.dx - ev.rect.x - ev.rect.w / 2.0).to_f64()
+                let from_y = (ev.y - ev.dy - ev.rect.y - ev.rect.h / 2.0).to_f64()
+                let held_k = at.k * c.kept.w / a.w
+                let fx = 0.5 + from_x / (held_k * a.w)
+                let fy = 0.5 + from_y / (held_k * a.h)
+                v.answer(send(CropTap.Pinched(ev.scale.to_f64(), fx, fy, ev.dx.to_f64() / held_k, ev.dy.to_f64() / held_k, ev.kind is .End)))
+            }
+        }
+
+        // The picture, turned about its own middle, which is where the turned one's is.
+        let across = c.turns % 2 == 1
+        let (pw, ph) = ((c.wide * k).to_f32(), (c.high * k).to_f32())
+        let (dx, dy) = (((c.wide / 2.0 - view.cx) * k).to_f32(), ((c.high / 2.0 - view.cy) * k).to_f32())
+        let (uw, uh) = if across { (ph, pw) } else { (pw, ph) }
+        v.col("picture", ui.Box { w: .Fixed(uw), h: .Fixed(uh) }) { mut v =>
+            v.shift(at.x + dx - uw / 2.0, at.y + dy - uh / 2.0)
+            v.turn((c.turns * 90).to_f32())
+            v.picture("source", ui.Size { w: uw, h: uh }, c.path, .Fill)
+        }
+
+        // The kept part's frame, and the shade around it.
+        let a = c.kept
+        let (fw, fh) = ((a.w * k).to_f32(), (a.h * k).to_f32())
+        let (fx, fy) = (((a.x + a.w / 2.0 - view.cx) * k).to_f32(), ((a.y + a.h / 2.0 - view.cy) * k).to_f32())
+        let shade = paint(mut v, 0x000000u32, 0.55)
+        let (top, foot_at, left, right) = (fy - fh / 2.0, fy + fh / 2.0, fx - fw / 2.0, fx + fw / 2.0)
+        part(mut v, at, "above", 0.0, (top - h / 2.0) / 2.0, w, top + h / 2.0, shade)
+        part(mut v, at, "below", 0.0, (foot_at + h / 2.0) / 2.0, w, h / 2.0 - foot_at, shade)
+        part(mut v, at, "left", (left - w / 2.0) / 2.0, fy, left + w / 2.0, fh, shade)
+        part(mut v, at, "right", (right + w / 2.0) / 2.0, fy, w / 2.0 - right, fh, shade)
+        let line = paint(mut v, 0xffffffu32, 0.45)
+        for i in 1..=2u64 {
+            let third = i.to_f32() / 3.0 - 0.5
+            part(mut v, at, "down ${i}", fx + fw * third, fy, 1.0, fh, line)
+            part(mut v, at, "over ${i}", fx, fy + fh * third, fw, 1.0, line)
+        }
+        let edge = v.style(ui.Style { border_w: 1.5, border: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+        part(mut v, at, "frame", fx, fy, fw, fh, edge)
+        v.text_box("words", e.say("Picture"), .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0u8) }))
+
+        let names = [e.say("Top left corner"), e.say("Top right corner"), e.say("Bottom right corner"), e.say("Bottom left corner")]
+        for i in 0..4u64 {
+            let (sx, sy): (f32, f32) = (if i == 0u64 || i == 3u64 { -1.0 } else { 1.0 }, if i < 2u64 { -1.0 } else { 1.0 })
+            corner(mut v, i, names[i], at.x + fx + sx * fw / 2.0 - 22.0, at.y + fy + sy * fh / 2.0 - 22.0, k, send)
+        }
+    }
+}
+
+/// A square to take a corner by, its own top left at `x`, `y` on the stage.
+priv fn corner<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, i: u64, words: str, x: f32, y: f32, k: f64, send: |move CropTap| -> Msg) {
+    v.stack("corner ${i}", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+        v.shift(x, y)
+        if v.pan(.Any) is .Some(ev) {
+            if ev.kind is .Cancel { v.answer(send(CropTap.Let)) }
+            else { v.answer(send(CropTap.Cornered(i.to_i64(), ev.dx.to_f64() / k, ev.dy.to_f64() / k, ev.kind is .End))) }
+        }
+        let white = paint(mut v, 0xffffffu32, 1.0)
+        v.col("dot", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: white }) { mut v => v.shift(15.0, 15.0) }
+        v.text_box("words", words, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0u8) }))
+    }
+}
+
+priv fn foot<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, c: Cropper, send: |move CropTap| -> Msg) {
+    let turn = send(CropTap.Turn)
+    v.col("foot", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        if c.only is .None {
+            let chosen = if c.shape is .Square { 1u64 } else if c.shape is .Wide { 2u64 } else if c.shape is .Wider { 3u64 } else { 0u64 }
+            let flip = c.wide < c.high
+            let names = [e.say("Free"), e.say("Square"), if flip { "3:4" } else { "4:3" }, if flip { "9:16" } else { "16:9" }]
+            vein.picker_segmented(mut v, e, "shapes", names, chosen) { i =>
+                send(CropTap.Shaped(if i == 1u64 { .Square } else if i == 2u64 { .Wide } else if i == 3u64 { .Wider } else { .Free }))
+            }
+        }
+        vein.button(mut v, e, "turn", e.say("Turn"), vein.ButtonSpec {}, turn, "arrow.clockwise")
+    }
+}

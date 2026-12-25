@@ -1,0 +1,523 @@
+/// The `vein` components on three tabs, the phone's own features on a fourth (`device.blood`), and a fifth that restyles everything. Copy from here.
+namespace gallery
+
+pub enum Msg {
+    Tab(u64), Open(str), Back, None, Go(Page)
+    Wifi(bool), Bluetooth(bool), Volume(f32), Guests(i64), Span(u64), Size(u64), Plan(u64), Name(str), Search(str)
+    Advanced, Date(vein.DateTap), Tapped
+    Sheet, SheetTap(vein.SheetTap), Tip(bool), Alert, AlertTap(u64)
+    Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64), Wall(u64)
+    Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap), Words(WordsTap), Fit(FitTap), Tint(bool)
+    ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), ShowCommands, PickCommand(vein.Picked<Msg>), Confirm, PickConfirm(Option<u64>)
+    ShowSettings, Settings(SettingsMsg)
+    ShowComponents, Components(CatalogMsg)
+    Under(bool), OpenUnder
+    Clock(ClockTap), Chat(ChatTap), Read(ReadTap), Language(str), Cards(CardsMsg), Questions(QuestionsMsg)
+    Tables(TablesTap)
+    Palette(vein.PaletteTap<Msg>), Browser(webview.BrowserTap), Visit(str, webview.Shown), EditAddress(bool), PickProject, MovedTo(str)
+}
+
+pub struct App {
+    system: vein.System = vein.System {}
+    style: Style = Style {}
+    tab: u64 = 0
+    device: Device = Device {}
+    screens: Screens = Screens {}
+    moves: Moves = Moves {}
+    turning: Turning = Turning {}
+    words: Words = Words {}
+    fit: Fitting = Fitting {}
+    /// Whether the Layout page shades the spaces.
+    tint: bool = false
+    lens: Lens = Lens {}
+    clocks: Clocks = Clocks {}
+    reading: Reading = Reading {}
+    chat: Chat = Chat {}
+    lists: Lists = Lists {}
+    cards: Cards = Cards {}
+    questions: Questions = Questions {}
+    tables: Tables = Tables {}
+    /// What the globe on the first page chose, or "" for the phone's own language.
+    language: str = ""
+    /// The screens pushed on the Lists tab, newest last.
+    path: vein.Path<str> = vein.Path<str> {}
+    /// Something is under way, and its bar stands over the tabs.
+    under: bool = false
+    wifi: bool = true
+    bluetooth: bool = false
+    volume: f32 = 0.4
+    guests: i64 = 2
+    span: u64 = 1
+    size: u64 = 1
+    plan: u64 = 0
+    name: str = ""
+    search: str = ""
+    taps: u64 = 0
+    /// Which wall the page "A wall" shows.
+    wall: u64 = 0
+    advanced: bool = true
+    date: std.time.Date = std.time.civil_from_days(20_810)
+    month: vein.Month = vein.Month { year: 2026, month: 12u8 }
+    sheet: bool = false
+    tip: bool = false
+    alert: bool = false
+    sizes: Option<ui.Rect> = .None
+    fonts: Option<ui.Rect> = .None
+    menu: Option<ui.Rect> = .None
+    /// Where the menu of the app's commands opens.
+    command_menu: Option<ui.Rect> = .None
+    popover: Option<ui.Rect> = .None
+    cover: bool = false
+    confirm: Option<ui.Rect> = .None
+    last: str = "Nothing yet"
+    /// The settings window covers the tabs while it is shown.
+    windowed: bool = false
+    settings: Settings = Settings {}
+    components: bool = false
+    catalog: Catalog = Catalog {}
+    palette: vein.Palette<Msg> = vein.Palette<Msg> {}
+    browser: webview.Browser = webview.Browser {}
+}
+
+/// What the Style tab changes. The theme itself is made in `draw`, so an edit to this file shows at once.
+@derive(Copy)
+pub struct Style { accent: u64 = 0, corners: f32 = 12.0, density: f32 = 1.0, font: u64 = 0, lines: u64 = 1, pace: u64 = 1 }
+
+priv const LINES: [str; 3] = ["No outlines", "Thin", "Thick"]
+priv const PACES: [str; 3] = ["Slow", "Usual", "Quick"]
+priv const FONTS: [str; 5] = ["Inter", "System", "Rounded", "Serif", "Mono"]
+priv fn font_at(i: u64) -> vein.Design { match i { 1 => .System, 2 => .Rounded, 3 => .Serif, 4 => .Mono, _ => vein.family("Inter") } }
+
+/// The tint swatch `i` stands for, with the colors that stay readable beside it: words and rings on the page, and the
+/// words on a filled button.
+priv fn tinted(i: u64) -> vein.Tinted {
+    let fills = vein.Theme {}.colors.fills
+    let white = vein.same(0xffffffu32)
+    let black = vein.same(0x161616u32)
+    let (fill, words, on_fill) = match i {
+        1 => (fills.red, vein.Tone { light: 0xb82d35u32, dark: 0xf17471u32 }, white)
+        2 => (fills.orange, vein.Tone { light: 0xa84b10u32, dark: 0xf0a066u32 }, black)
+        3 => (fills.yellow, vein.Tone { light: 0x8a5f10u32, dark: 0xf2cf76u32 }, black)
+        4 => (fills.green, vein.Tone { light: 0x0b7566u32, dark: 0x5fd3bfu32 }, black)
+        _ => (fills.purple, vein.Tone { light: 0x6a3cc4u32, dark: 0xb89cf5u32 }, vein.Tone { light: 0xffffffu32, dark: 0x161616u32 })
+    }
+    vein.Tinted { tint: fill, words, ring: words, fill, on_fill }
+}
+
+/// The theme every component gets.
+pub fn Style.theme(s: Style) -> vein.Theme {
+    let t = vein.Theme {}
+    if s.accent > 0 {
+        let k = tinted(s.accent)
+        t.colors.tint = k.tint
+        t.colors.tinted = .Some(k)
+    }
+    // Every corner keeps its share of the card's.
+    let k = s.corners / t.shape.card
+    t.shape.card = s.corners
+    t.shape.inner *= k
+    t.shape.control *= k
+    t.shape.bar *= k
+    t.shape.panel *= k
+    t.shape.sheet *= k
+    t.shape.menu *= k
+    t.shape.toast *= k
+    t.shape.fab *= k
+    t.shape.chip *= k
+    t.shape.check *= k
+    t.shape.switch_track *= k
+    t.shape.switch_knob *= k
+    t.shape.badge *= k
+    t.shape.outline = match s.lines { 0 => 0.0, 2 => 2.0, _ => t.shape.outline }
+    t.space.density = s.density
+    t.text.design = font_at(s.font)
+    t.text.headings = font_at(s.font)
+    t.motion = vein.Motion {}.paced(match s.pace { 0 => 2.0, 2 => 0.6, _ => 1.0 })
+    t
+}
+
+/// The colors to pick from. The first is the theme's own.
+priv fn Style.tints(s: Style, e: vein.Env) -> [u32; 6] {
+    let own = vein.Theme {}.colors
+    let tones = [own.tint, own.fills.red, own.fills.orange, own.fills.yellow, own.fills.green, own.fills.purple]
+    let all: [u32; 6] = [0u32; 6]
+    for i in 0..6 { all[i] = if e.look.dark { tones[i].dark } else { tones[i].light } }
+    all
+}
+
+priv const SPANS: [str; 3] = ["Day", "Week", "Month"]
+priv const SIZES: [str; 3] = ["Small", "Medium", "Large"]
+priv const PLANS: [str; 2] = ["Free", "Pro"]
+priv const TINT_NAMES: [str; 6] = ["Automatic", "Red", "Orange", "Yellow", "Green", "Purple"]
+priv const FRUIT: [str; 6] = ["Apple", "Banana", "Cherry", "Grape", "Lemon", "Mango"]
+
+/// Whether `name` starts with `typed`, ignoring case.
+priv fn matches(name: str, typed: str) -> bool {
+    if typed.len() > name.len() { return false }
+    for i in 0..typed.len() { if std.text.ascii_lower(name.byte(i)) != std.text.ascii_lower(typed.byte(i)) { return false } }
+    true
+}
+
+priv fn menu_actions() -> Vec<vein.Action> {
+    [
+        vein.Action { words: "Copy", symbol: "doc.on.doc", keys: "cmd+shift+c" }, vein.Action { words: "Share", symbol: "square.and.arrow.up" }
+        vein.Action { words: "Delete", symbol: "trash", role: .Destructive, divider: true, keys: "cmd+backspace" }
+    ]
+}
+priv fn confirm_actions() -> Vec<vein.Action> { [vein.Action { words: "Discard", role: .Destructive }, vein.Action { words: "Save Draft" }] }
+priv fn alert_actions() -> Vec<vein.Action> { [vein.Action { words: "Cancel", role: .Cancel }, vein.Action { words: "Delete", role: .Destructive }] }
+
+/// The words on this page go through `e.say`, and `words/de.json` has them in German.
+priv fn App.controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let other: str = if e.say("Controls") == "Controls" { "de" } else { "en" }
+    let bar = vein.Bar { title: e.say("Controls"), action: "globe", action_words: if other == "de" { "Deutsch" } else { "English" } }
+    vein.navigation(mut v, e, "controls", bar, { t => if t is .Action { .Language(other.clone()) } else { .None } }) { mut v =>
+        vein.section(mut v, e, "buttons", e.say("Buttons"), "") { mut v =>
+            vein.row(mut v, e, "styles") { mut v =>
+                vein.beside(mut v, e, "three", .Item) { mut v =>
+                    vein.button(mut v, e, "prominent", e.say("Prominent"), vein.ButtonSpec { style: .Prominent }, .Tapped)
+                    vein.button(mut v, e, "bordered", e.say("Bordered"), vein.ButtonSpec { style: .Bordered }, .Tapped)
+                    vein.button(mut v, e, "plain", e.say("Plain"), vein.ButtonSpec {}, .Tapped)
+                }
+            }
+            vein.button(mut v, e, "delete", e.say("Delete"), vein.ButtonSpec { role: .Destructive }, .Tapped)
+            vein.button(mut v, e, "off", e.say("Disabled"), vein.ButtonSpec { disabled: true }, .Tapped)
+            vein.button(mut v, e, "large", e.say("Large"), vein.ButtonSpec { style: .Prominent, size: .Large }, .Tapped)
+            vein.labeled_content(mut v, e, "taps", e.say("Taps"), e.whole(s.taps.to_f64()))
+        }
+        vein.section(mut v, e, "values", e.say("Values"), "") { mut v =>
+            vein.toggle(mut v, e, "wifi", e.say("Wi-Fi"), s.wifi) { on => .Wifi(on) }
+            vein.toggle(mut v, e, "bluetooth", e.say("Bluetooth"), s.bluetooth) { on => .Bluetooth(on) }
+            vein.slider(mut v, e, "volume", e.say("Volume"), s.volume, vein.Range {}) { x => .Volume(x) }
+            vein.stepper(mut v, e, "guests", e.fill("Guests: {count}", [("count", "${s.guests}")]), s.guests, 0, 5) { n => .Guests(n) }
+            vein.picker_segmented(mut v, e, "span", [e.say("Day"), e.say("Week"), e.say("Month")], s.span) { i => .Span(i) }
+            vein.picker_menu(mut v, e, "size", e.say("Size"), size_words(e, s.size), .ShowSizes)
+            let tints = [e.say("Automatic"), e.say("Red"), e.say("Orange"), e.say("Yellow"), e.say("Green"), e.say("Purple")]
+            vein.color_picker(mut v, e, "tint", e.say("Tint"), s.style.tints(e), tints, s.style.accent) { i => .Accent(i) }
+        }
+        vein.section(mut v, e, "plan", e.say("Inline picker"), "") { mut v => vein.picker_inline(mut v, e, "plans", [e.say("Free"), e.say("Pro")], s.plan) { i => .Plan(i) } }
+        vein.section(mut v, e, "text", e.say("Text"), e.say("Shown on your profile.")) { mut v =>
+            vein.text_field(mut v, e, "name", e.say("Name"), s.name) { move x => .Name(move x) }
+            vein.labeled_content(mut v, e, "hello", e.say("Hello"), s.name)
+        }
+        vein.section(mut v, e, "progress", e.say("Progress"), "") { mut v =>
+            vein.progress_view(mut v, e, "bar", "", s.volume)
+            vein.progress_view(mut v, e, "loading", e.say("Loading"), 0.3)
+            vein.progress_parts(mut v, e, "steps", e.say("In steps"), s.volume, 9)
+            vein.toggle(mut v, e, "under", e.say("Something under way"), s.under) { on => .Under(on) }
+            vein.row(mut v, e, "round") { mut v =>
+                vein.activity(mut v, e, "wait")
+                chart.gauge(mut v, e, "cpu", chart.Gauge { words: e.say("CPU"), shown: "${(s.volume * 100.0 + 0.5).to_u64()}", value: s.volume })
+            }
+        }
+    }
+}
+
+priv fn size_words(e: vein.Env, i: u64) -> str { match i { 0 => e.say("Small"), 1 => e.say("Medium"), _ => e.say("Large") } }
+
+priv fn App.lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v => s.lists_root(mut v, e) }) { mut v, level =>
+        let .Some(title) = s.path.at(level) else { return }
+        if s.move_screen(mut v, e, title) { return }
+        if s.list_screen(mut v, e, title) { return }
+        if s.clock_screen(mut v, e, title) { return }
+        if s.markdown_screen(mut v, e, title) { return }
+        if title == "Chat" { s.chat_page(mut v, e); return }
+        if s.turning_screen(mut v, e, title) { return }
+        if s.words_screen(mut v, e, title) { return }
+        if s.fit_screen(mut v, e, title) { return }
+        if s.layout_screen(mut v, e, title) { return }
+        if title == "Cards" { s.card_screen(mut v, e); return }
+        if title == "Questions" { s.questions_screen(mut v, e); return }
+        if title == "Table" { s.table_page(mut v, e); return }
+        vein.navigation(mut v, e, "detail", vein.Bar { title: title.clone(), large: false, back: true, action: "plus", action_words: "Add" }, { t => if t is .Back { .Back } else { .Tapped } }) { mut v =>
+            if title == "Fonts and icons" { s.type_screen(mut v, e); return }
+            if title == "Pictures" { s.pictures(mut v, e); return }
+            if title == "Live camera" { s.lens_screen(mut v, e); return }
+            if s.native_screen(mut v, e, title) { return }
+            if title == "100,000 rows" { s.long_list(mut v, e); return }
+            if title == "A wall" { s.wall_page(mut v, e); return }
+            vein.section(mut v, e, "body", "", "") { mut v =>
+                vein.text(mut v, e, "words", "This is the ${title} screen.", .Body, .Primary)
+                vein.navigation_link(mut v, e, "deeper", "Go deeper", "", "", .Open("Deeper"))
+                vein.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
+            }
+        }
+    }
+}
+
+priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.navigation(mut v, e, "lists", vein.Bar { title: "Lists" }, { _t => .None }) { mut v =>
+        vein.search_field(mut v, e, "search", "Search fruit", s.search, { move x => .Search(move x) }, .Some(vein.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Search("Mango") }))
+        if s.search.len() > 0 {
+            let found = [f.clone() for f in FRUIT if matches(f, s.search)]
+            vein.section(mut v, e, "found", "", "") { mut v =>
+                if found.len() == 0 { vein.content_unavailable(mut v, e, "none", "No Results", "magnifyingglass", "Check the spelling or try a new search.") }
+                for f in found { vein.text(mut v, e, f, f, .Body, .Primary) }
+            }
+        }
+        vein.section(mut v, e, "nav", "Navigation", "") { mut v =>
+            vein.navigation_link(mut v, e, "pictures", "Pictures", "photo", "", .Open("Pictures"))
+            vein.navigation_link(mut v, e, "long", "100,000 rows", "list.number", "", .Open("100,000 rows"))
+            vein.navigation_link(mut v, e, "wall", "A wall", "rectangle.grid.2x2", "", .Open("A wall"))
+            vein.navigation_link(mut v, e, "general", "General", "gear", "", .Open("General"))
+            vein.navigation_link(mut v, e, "privacy", "Privacy", "hand.raised", "3", .Open("Privacy"))
+            vein.row(mut v, e, "inbox") { mut v =>
+                vein.image(mut v, e, "icon", "tray", 20.0, .Tint)
+                vein.span(mut v, e, "label", "Inbox", .Body, .Primary)
+                vein.badge(mut v, e, "count", "12")
+            }
+            vein.labeled_content(mut v, e, "version", "Version", "1.0")
+        }
+        vein.section(mut v, e, "moves", "Under your finger", "Hold a row for its menu. Swipe from the left edge to go back.") { mut v =>
+            for (name, symbol) in MOVES { vein.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
+            vein.navigation_link(mut v, e, "turning", "Turning", "arrow.triangle.2.circlepath", "", .Open("Turning"))
+            vein.navigation_link(mut v, e, "words", "Text", "square.and.pencil", "", .Open("Text"))
+            vein.navigation_link(mut v, e, "fit", "What fits", "rectangle.grid.2x2", "", .Open("What fits"))
+            vein.navigation_link(mut v, e, "cards", "Cards", "rectangle.grid.2x2", "", .Open("Cards"))
+            vein.navigation_link(mut v, e, "questions", "Questions", "checkmark.circle", "", .Open("Questions"))
+        }
+        vein.section(mut v, e, "native", "Native views", "") { mut v =>
+            for (name, symbol) in [("Map", "map"), ("Web page", "globe"), ("Browser", "globe"), ("Video", "play.rectangle"), ("Live camera", "camera.viewfinder"), ("Camera", "camera"), ("Photo library", "photo"), ("Bluetooth", "dot.radiowaves.left.and.right"), ("NFC tags", "tag"), ("Writing", "square.and.pencil")] {
+                vein.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone()))
+            }
+        }
+        vein.section(mut v, e, "more", "", "Changes apply right away.") { mut v =>
+            vein.disclosure_group(mut v, e, "advanced", "Advanced", s.advanced, .Advanced) { mut v =>
+                vein.text(mut v, e, "dev", "Developer mode", .Body, .Primary)
+                vein.text(mut v, e, "diag", "Diagnostics", .Body, .Primary)
+            }
+        }
+        vein.section(mut v, e, "date", "Date", "") { mut v =>
+            vein.week_strip(mut v, e, "week", s.date, { d => .Date(.Pick(d)) }, vein.WeekSpec { head: false })
+            vein.date_picker(mut v, e, "due", s.date, s.month) { d => .Date(d) }
+        }
+        vein.section(mut v, e, "lists_that_move", "Lists that move", "Swipe, hold to reorder, choose several.") { mut v =>
+            for (name, symbol) in LISTS { vein.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
+        }
+        vein.section(mut v, e, "looks", "", "") { mut v =>
+            vein.navigation_link(mut v, e, "components", "Components", "rectangle.grid.2x2", "", .ShowComponents)
+            vein.navigation_link(mut v, e, "layout", "Layout", "rectangle.grid.2x2", "", .Open("Layout"))
+            vein.navigation_link(mut v, e, "type", "Fonts and icons", "textformat", "", .Open("Fonts and icons"))
+            vein.navigation_link(mut v, e, "window", "Settings window", "gear", "", .ShowSettings)
+            vein.navigation_link(mut v, e, "clocks", "Clocks", "clock", "", .Open("Clocks"))
+            vein.navigation_link(mut v, e, "markdown", "Markdown", "list.bullet.rectangle", "", .Open("Markdown"))
+            vein.navigation_link(mut v, e, "chat", "Chat", "bubble.left", "", .Open("Chat"))
+            vein.navigation_link(mut v, e, "table", "Table", "list.bullet.rectangle", "", .Open("Table"))
+        }
+    }
+}
+
+priv fn App.overlays(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let bar = vein.Bar { title: "Overlays", action: "magnifyingglass", action_words: "Commands" }
+    vein.navigation(mut v, e, "overlays", bar, { t => if t is .Action { .Palette(.Open) } else { .None } }) { mut v =>
+        vein.section(mut v, e, "show", "", "") { mut v =>
+            vein.button(mut v, e, "sheet", "Show sheet", vein.ButtonSpec {}, .Sheet)
+            vein.button(mut v, e, "tip", "Show small sheet", vein.ButtonSpec {}, .Tip(true))
+            vein.button(mut v, e, "alert", "Show alert", vein.ButtonSpec {}, .Alert)
+            vein.button(mut v, e, "confirm", "Show confirmation", vein.ButtonSpec {}, .Confirm)
+            vein.button(mut v, e, "menu", "Show menu", vein.ButtonSpec {}, .ShowMenu)
+            vein.button(mut v, e, "commands", "Show commands", vein.ButtonSpec {}, .ShowCommands)
+            vein.button(mut v, e, "popover", "Show popover", vein.ButtonSpec {}, .ShowPopover)
+            vein.button(mut v, e, "cover", "Show cover", vein.ButtonSpec {}, .Cover(true))
+            vein.labeled_content(mut v, e, "last", "Last choice", s.last)
+            vein.group_box(mut v, e, "storage", "Storage") { mut v => vein.span(mut v, e, "used", "12 GB of 64 GB used", .Body, .Primary) }
+            vein.content_unavailable(mut v, e, "empty", "No Mail", "tray", "New messages will appear here.")
+        }
+        vein.section(mut v, e, "type", "Text styles", "") { mut v =>
+            vein.text(mut v, e, "t1", "Large Title", .LargeTitle, .Primary)
+            vein.text(mut v, e, "t2", "Title", .Title, .Primary)
+            vein.text(mut v, e, "t3", "Headline", .Headline, .Primary)
+            vein.text(mut v, e, "t4", "Body text that is long enough to need a second line on a phone.", .Body, .Primary)
+            vein.text(mut v, e, "t5", "Footnote", .Footnote, .Secondary)
+        }
+    }
+}
+
+/// One theme value, changed: every component on every tab follows.
+priv fn App.styles(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let k = s.style
+    vein.navigation(mut v, e, "style", vein.Bar { title: "Style" }, { _t => .None }) { mut v =>
+        vein.section(mut v, e, "preview", "Preview", "") { mut v =>
+            vein.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+            vein.slider(mut v, e, "volume", "Volume", s.volume, vein.Range {}) { x => .Volume(x) }
+            vein.picker_segmented(mut v, e, "span", SPANS, s.span) { i => .Span(i) }
+            vein.row(mut v, e, "buttons") { mut v =>
+                vein.beside(mut v, e, "three", .Item) { mut v =>
+                    vein.button(mut v, e, "prominent", "Prominent", vein.ButtonSpec { style: .Prominent }, .Tapped)
+                    vein.button(mut v, e, "bordered", "Bordered", vein.ButtonSpec { style: .Bordered }, .Tapped)
+                    vein.button(mut v, e, "plain", "Plain", vein.ButtonSpec {}, .Tapped)
+                }
+            }
+        }
+        vein.section(mut v, e, "look", "Look", "") { mut v =>
+            vein.color_picker(mut v, e, "tint", "Tint", k.tints(e), TINT_NAMES, k.accent) { i => .Accent(i) }
+            vein.picker_menu(mut v, e, "font", "Font", FONTS[k.font], .ShowFonts)
+            vein.picker_segmented(mut v, e, "lines", LINES, k.lines) { i => .Lines(i) }
+        }
+        vein.section(mut v, e, "shape", "Shape", "") { mut v =>
+            vein.labeled_content(mut v, e, "corners_is", "Corners", "${k.corners.to_u64()} pt")
+            vein.slider(mut v, e, "corners", "Corners", k.corners, vein.Range { min: 0.0, max: 20.0, step: 1.0 }) { x => .Corners(x) }
+            vein.labeled_content(mut v, e, "density_is", "Row height", "${(k.density * 100.0 + 0.5).to_u64()}%")
+            // Below 0.85 a row is lower than a finger needs.
+            vein.slider(mut v, e, "density", "Row height", k.density, vein.Range { min: 0.85, max: 1.4 }) { x => .Density(x) }
+        }
+        vein.section(mut v, e, "motion", "Motion", "Every spring, paced together. Try the switch above.") { mut v =>
+            vein.picker_segmented(mut v, e, "pace", PACES, k.pace) { i => .Pace(i) }
+        }
+    }
+}
+
+/// What Blood calls. The code is in `screen` and `update`, because the compiler rebuilds a changed function of its own
+/// faster than one in an `impl`: a save shows up about twice as soon.
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    if s.windowed { s.settings_window(mut v); return }
+    if s.components { s.catalog_window(mut v); return }
+    let here = s.system.env(s.style.theme())
+    let e = if s.language == "" { here } else { here.in_language(s.language) }
+    vein.addresses(mut v, s.here()) { a => .Go(gallery.Page.place(a)) }
+    let tabs = [
+        vein.Tab { words: e.say("Controls"), symbol: "slider.horizontal.3" }, vein.Tab { words: e.say("Lists"), symbol: "list.bullet" }
+        vein.Tab { words: e.say("Overlays"), symbol: "square.stack.fill" }
+        vein.Tab { words: e.say("Device"), symbol: "iphone" }, vein.Tab { words: e.say("Style"), symbol: "paintbrush.fill" }
+    ]
+    v.stack("root", ui.Box.fill()) { mut v =>
+        vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+            let over = e
+            vein.bottom_accessory(mut v, e.above_tabs(), "under", s.under, { mut v => s.under_way(mut v, over) }) { mut v, move inner =>
+                match s.tab {
+                    0 => s.controls(mut v, inner)
+                    1 => s.lists(mut v, inner)
+                    2 => s.overlays(mut v, inner)
+                    3 => s.phone_page(mut v, inner)
+                    _ => s.styles(mut v, inner)
+                }
+            }
+        }
+        s.questions_flow(mut v, e)
+        vein.sheet(mut v, e, "sheet", s.sheet, vein.SheetBar { title: "New Task", cancel: "Cancel", done: "Done", detent: .Both }, { t => .SheetTap(t) }) { mut v =>
+            vein.section(mut v, e, "fields", "", "") { mut v =>
+                vein.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(move x) }
+                vein.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+            }
+        }
+        vein.sheet(mut v, e, "tip", s.tip, vein.SheetBar { detent: .Fit }, { _t => .Tip(false) }) { mut v =>
+            vein.text(mut v, e, "title", "As high as its words", .Title2, .Primary)
+            vein.text(mut v, e, "about", "A sheet with the detent Fit measures what is in it.", .Body, .Secondary)
+            vein.button(mut v, e, "ok", "Got it", vein.ButtonSpec { style: .Prominent }, .Tip(false))
+        }
+        vein.alert(mut v, e, "alert", s.alert, "Delete task?", "This can’t be undone.", alert_actions()) { i => .AlertTap(i) }
+        vein.confirmation_dialog(mut v, e, "confirm", s.confirm, "Discard changes?", confirm_actions()) { i => .PickConfirm(i) }
+        vein.menu(mut v, e, "menu", s.menu, menu_actions(), .None) { i => .PickMenu(i) }
+        if s.command_menu is .Some(_) || s.tab == 2 {
+            let commands = s.commands()
+            vein.command_menu(mut v, e, "command-menu", s.command_menu, commands.view_of()) { move picked => .PickCommand(move picked) }
+        }
+        vein.popover(mut v, e, "popover", s.popover, 260.0, 0.0, .ClosePopover) { mut v =>
+            vein.text(mut v, e, "title", "Volume", .Headline, .Primary)
+            vein.slider(mut v, e, "volume", "Volume", s.volume, vein.Range {}) { x => .Volume(x) }
+            vein.text(mut v, e, "about", "Any content fits in here.", .Footnote, .Secondary)
+        }
+        vein.cover(mut v, e, "cover", s.cover, vein.SheetBar { title: "Cover", cancel: "Close" }, { _t => .Cover(false) }) { mut v, move clear =>
+            v.col("body", ui.Box { h: .Fill, pad: clear }) { mut v =>
+                v.col("words", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    vein.text(mut v, e, "title", "The whole window", .Title, .Primary)
+                    vein.text(mut v, e, "about", "A cover comes up over everything and stands until it is left.", .Body, .Secondary)
+                }
+            }
+        }
+        s.moves.over(mut v, e)
+        vein.palette(mut v, e, "palette", s.palette, s.commands(), { move t => .Palette(t) })
+        webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
+        photos.cropper(mut v, e, s.device.more.crop) { move t => .Act(.Media(.Cut(t))) }
+        let fonts = [vein.Action { words: x.clone() } for x in FONTS]
+        vein.menu(mut v, e, "fonts", s.fonts, fonts, .Some(s.style.font)) { i => .Font(i ?? s.style.font) }
+        let sizes = [vein.Action { words: size_words(e, i) } for i in 0u64..3u64]
+        vein.menu(mut v, e, "sizes", s.sizes, sizes, .Some(s.size)) { i => .Size(i ?? s.size) }
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .None => ()
+        .Go(page) => s.go(page.clone())
+        .Palette(t) => s.palette.follow(t, mut cmds)
+        .Browser(t) => s.browser.follow(t, mut cmds)
+        .Visit(url, shown) => { s.browser.shown = shown; s.browser.open(url) }
+        .EditAddress(on) => s.browser.edit_address = on
+        .PickProject => s.pick_project()
+        .MovedTo(x) => s.last = "Moved to $x"
+        .Act(a) => s.device.act(a, s.system.now, mut cmds)
+        .Heard(h) => s.device.hear(h, mut cmds)
+        .Media(m) => s.screens.on(m)
+        .Lens(x) => if !s.device.from_camera(x) { s.lens.on(x, mut cmds) }
+        .Clock(x) => s.clocks.on(x, mut cmds)
+        .Chat(x) => s.chat.on(x, mut cmds)
+        .Read(x) => s.reading.on(x, mut cmds)
+        .Lists(x) => s.lists.on(x, mut cmds)
+        .Cards(x) => s.cards.on(x)
+        .Questions(x) => s.questions.on(x)
+        .Tables(x) => s.tables.on(x)
+        .Language(tag) => s.language = tag.clone()
+        .Tab(i) => { if s.tab == i { s.path.clear() }; s.tab = i }
+        .Open(x) => { s.lists.open(x); s.tables.open(x); s.path.push(x.clone()) }
+        .Back => s.path.pop()
+        .Move(m) => s.moves.on(m, s.system.pressed, mut cmds)
+        .Turning(t) => s.turning.on(t)
+        .Words(t) => s.words.on(t, mut cmds)
+        .Fit(t) => s.fit.on(t)
+        .Tint(on) => s.tint = on
+        .Tapped => s.taps += 1
+        .ShowSettings => s.windowed = true
+        .ShowComponents => s.components = true
+        .Components(m) => { if m is .Close { s.components = false }; let pressed = s.system.pressed; s.catalog.on(m, pressed, mut cmds) }
+        .Settings(m) => {
+            if m is .Close { s.windowed = false }
+            s.settings.on(m, s.system.pressed, mut cmds)
+        }
+        .Wifi(on) => s.wifi = on
+        .Bluetooth(on) => s.bluetooth = on
+        .Volume(x) => s.volume = x
+        .Guests(n) => s.guests = n
+        .Span(i) => s.span = i
+        .Wall(i) => s.wall = i
+        .Size(i) => { s.size = i; s.sizes = .None }
+        .Accent(i) => s.style.accent = i
+        .Corners(x) => s.style.corners = x
+        .Density(x) => s.style.density = x
+        .Font(i) => { s.style.font = i; s.fonts = .None }
+        .ShowFonts => s.fonts = .Some(s.system.pressed)
+        .Lines(i) => s.style.lines = i
+        .Pace(i) => s.style.pace = i
+        .Plan(i) => s.plan = i
+        .Name(x) => s.name = x.clone()
+        .Search(x) => s.search = x.clone()
+        .Advanced => s.advanced = !s.advanced
+        .Date(d) => match d { .Pick(x) => s.date = x, .Show(m) => s.month = m }
+        .Sheet => s.sheet = true
+        .Tip(on) => s.tip = on
+        .SheetTap(t) => { s.sheet = false; s.last = if t is .Done { "Done" } else { "Cancelled sheet" } }
+        .Alert => s.alert = true
+        .AlertTap(i) => { s.alert = false; s.last = alert_actions()[i].words.clone() }
+        .ShowSizes => s.sizes = .Some(s.system.pressed)
+        .ShowMenu => s.menu = .Some(s.system.pressed)
+        .ShowCommands => s.command_menu = .Some(s.system.pressed)
+        .PickCommand(picked) => { s.command_menu = .None; picked.run(mut cmds) }
+        .ShowPopover => s.popover = .Some(s.system.pressed)
+        .ClosePopover => s.popover = .None
+        .Cover(x) => s.cover = x
+        .Under(x) => s.under = x
+        .OpenUnder => { s.tab = 0; s.last = "Opened what is under way" }
+        .PickMenu(i) => { s.menu = .None; if i is .Some(k) { s.last = menu_actions()[k].words.clone() } }
+        .Confirm => s.confirm = .Some(s.system.pressed)
+        .PickConfirm(i) => { s.confirm = .None; if i is .Some(k) { s.last = confirm_actions()[k].words.clone() } }
+    }
+}
+

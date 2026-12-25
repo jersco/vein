@@ -1,0 +1,60 @@
+/// `vein add`, `vein remove` and `vein plugins`: what an app can use besides the components.
+namespace tool
+
+/// Reads as the code does: `vein add health camera`. A word can also be a git address or a folder.
+pub fn Project.add(mut p: Project, a: App, words: Vec<str>) needs { Mac } fails { Stop } {
+    p.adding = true
+    if words.len() == 0 { fail Stop { words: "Add what? A plugin (see: vein plugins), a git address such as github.com/you/vein-torch, or a folder." } }
+    let name = a.name.clone()
+    for word in words {
+        if word == "widget" { p.add_widget(p.app(name)?)?; continue }
+        match spec(word, is_dir(word)) {
+            .Git { url, pin } => p.add_git(p.app(name)?, url, pin)?,
+            .Folder(path) => p.add_folder(p.app(name)?, path)?,
+            .Name(plugin) => p.add_named(p.app(name)?, plugin)?,
+        }
+    }
+    p.generate()?
+}
+
+/// A plugin of vein's, or a package in this project.
+fn Project.add_named(mut p: Project, a: App, name: str) needs { Mac } fails { Stop } {
+    let .Some(_) = p.pack(name) else { fail Stop { words: "There is no plugin \"$name\". See: vein plugins\nSomebody's plugin is added by its address: vein add github.com/you/vein-$name\nOne in a folder by the folder: vein add ../$name" } }
+    if name == a.name || wishes(read_text(p.path(a.path("package.blood")))?).any({ w => w.name == name }) { say("${a.title()} already uses $name."); return }
+    let file = p.path(a.path("package.blood"))
+    let back = p.snapshot(a)?
+    write(file, with_dep(read_text(file)?, name) ?? fail Stop { words: "There is no list of deps in ${p.short(file)}." })?
+    let asked: Vec<str> = []
+    try {
+        p.look()?
+        asked = p.take(p.app(a.name)?)?
+        p.say_added(a, [name.clone()], asked)?
+        p.generate()?
+        p.resolve_swift(a)?
+    } catch { Stop { words } => { p.restore(back)?; fail Stop { words } } }
+    say(green("Added $name."))
+}
+
+pub fn Project.drop(mut p: Project, a: App, names: Vec<str>) needs { Mac } fails { Stop } {
+    p.adding = true
+    let app = a.name.clone()
+    for name in names { p.drop_plugin(p.app(app)?, name)?; p.look()? }
+    // Libraries that only those asked for leave the lock too.
+    let _ = p.take(p.app(app)?)?
+    p.generate()?
+    p.resolve_swift(p.app(app)?)?
+}
+
+/// Lists the plugins, and which of them `mine` uses.
+pub fn list_plugins(pkg: str, mine: Vec<str>) needs { Mac } fails { Stop } {
+    for f in list("$pkg/plugins") {
+        let file = "$pkg/plugins/${f.name}/package.blood"
+        if !exists(file) { continue }
+        let space = "            "
+        let used = has(mine, f.name)
+        say("${if used { green("✓") } else { " " }} ${bold(f.name)}${space[std.num.min(f.name.len(), 11)..]}${about(read_text(file)?)}")
+    }
+    say("\n  ${bold("widget")}      A widget for the home screen, to start from.")
+    say(dim("\nvein add NAME adds one. Each has its functions and an example in $pkg/plugins/NAME/NAME.blood."))
+    say(dim("Other people's: vein add github.com/you/vein-torch. Your own: vein new plugin torch."))
+}

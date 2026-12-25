@@ -1,0 +1,162 @@
+/// Files, words and links dragged in from outside, let go on the parts of a screen that take them.
+namespace testing.drop_tests
+
+priv enum Msg { Any(ui.Dropped), Picture(ui.Dropped), Link(ui.Dropped), Words(ui.Dropped), Open(bool) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    got: str = ""
+    open: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            let outer = v.open_col("outer", ui.Box { w: .Fill, h: .Fixed(220.0), gap: 8.0, pad: ui.Insets.all(12.0) })
+            let lit = v.on_drop(["public.item"], { move d => .Any(move d) })
+            vein.text(mut v, e, "files", "Any file, lit ${lit.to.to_i32()}", .Body, .Primary)
+            let inner = v.open_col("inner", ui.Box { w: .Fill, h: .Fixed(100.0) })
+            let near = v.on_drop(["public.image"], { move d => .Picture(move d) })
+            vein.text(mut v, e, "pictures", "Pictures, lit ${near.to.to_i32()}", .Body, .Primary)
+            v.end(inner)
+            v.end(outer)
+            let links = v.open_col("links", ui.Box { w: .Fill, h: .Fixed(60.0) })
+            let _ = v.on_drop(["public.url"], { move d => .Link(move d) })
+            vein.text(mut v, e, "link", "Links", .Body, .Primary)
+            v.end(links)
+            let words = v.open_col("words", ui.Box { w: .Fill, h: .Fixed(60.0) })
+            let _ = v.on_drop(["public.plain-text"], { move d => .Words(move d) })
+            vein.text(mut v, e, "word", "Words", .Body, .Primary)
+            v.end(words)
+            vein.text(mut v, e, "got", s.got, .Body, .Primary)
+            vein.button(mut v, e, "open", "Open", vein.ButtonSpec {}, .Open(true))
+        }
+        vein.sheet(mut v, e, "sheet", s.open, vein.SheetBar { title: "Over", cancel: "Close", detent: .Large }, { _t => .Open(false) }) { mut v =>
+            vein.text(mut v, e, "over", "On top", .Body, .Primary)
+        }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Any(d) => s.got = said("any", d)
+            .Picture(d) => s.got = said("picture", d)
+            .Link(d) => s.got = said("link", d)
+            .Words(d) => s.got = said("words", d)
+            .Open(on) => s.open = on
+        }
+    }
+}
+
+priv fn said(who: str, d: ui.Dropped) -> str { "$who: ${std.text.join(d.files, ",")} [${d.words}] <${d.link}>" }
+
+test "drop: it goes to the innermost target that takes it" {
+    let app = App {}
+    let p = testing.phone()
+    assert p.drop(mut app, "Pictures, lit 0", ["a.png"])
+    assert p.check(p.sees("picture: tmp:dropped/0/a.png [] <>"), "the inner one takes a picture")
+    assert p.drop(mut app, "Pictures, lit 0", ["a.pdf"])
+    assert p.check(p.sees("any: tmp:dropped/0/a.pdf [] <>"), "what the inner one does not take falls to the outer one")
+    assert p.drop(mut app, "Pictures, lit 0", ["a.pdf", "b.jpg", "b.jpg"])
+    assert p.check(p.sees("picture: tmp:dropped/1/b.jpg,tmp:dropped/2/b.jpg [] <>"), "only what it takes, and two of one name apart")
+}
+
+test "drop: files, words and links are told apart" {
+    let app = App {}
+    let p = testing.phone()
+    assert p.drop(mut app, "Links", [], "", "https://example.com")
+    assert p.check(p.sees("link:  [] <https://example.com>"), "a link is a link")
+    assert p.drop(mut app, "Words", [], "Hello there")
+    assert p.check(p.sees("words:  [Hello there] <>"), "words are words")
+    assert !p.drop(mut app, "Any file, lit 0", [], "Hello")
+    assert !p.drop(mut app, "Links", ["a.png"])
+    assert !p.drop(mut app, "Words", [], "", "https://example.com")
+    assert p.check(p.sees("words:  [Hello there] <>"), "what nothing takes changes nothing")
+    assert !p.drop(mut app, "Open", ["a.png"])
+}
+
+test "drop: a target says what it will take while it is held over it" {
+    let app = App {}
+    let p = testing.phone()
+    assert p.hold_over(mut app, "Pictures, lit 0", ["a.png"])
+    p.show(mut app)
+    assert p.check(p.sees("Pictures, lit 1") && p.sees("Any file, lit 0"), "only the one that would take it")
+    assert p.hold_over(mut app, "Pictures, lit 1", ["a.pdf"])
+    p.show(mut app)
+    assert p.check(p.sees("Pictures, lit 0") && p.sees("Any file, lit 1"), "the light moves with what takes it")
+    p.carry_away(mut app)
+    p.show(mut app)
+    assert p.check(p.sees("Any file, lit 0"), "it goes out when what was held leaves")
+    assert !p.hold_over(mut app, "Any file, lit 0", [], "Hello")
+    p.show(mut app)
+    assert p.check(p.sees("Any file, lit -1"), "a target says that it will not take it")
+}
+
+test "drop: the light asks for its frames by itself, with nothing drawn again" {
+    let app = App {}
+    let p = testing.phone()
+    p.animations()
+    p.show(mut app)
+    assert p.settle(mut app)
+    // As a host does it: the event, and then only the refreshes that are asked for.
+    p.exact = true
+    assert p.hold_over(mut app, "Pictures, lit 0", ["a.png"])
+    assert p.check(p.moving(), "it fades in")
+    assert p.settle(mut app)
+    p.carry_away(mut app)
+    assert p.check(p.moving(), "and out")
+}
+
+test "drop: nothing under a sheet takes one" {
+    let app = App {}
+    let p = testing.phone()
+    assert p.drop(mut app, "Pictures, lit 0", ["a.png"])
+    let under = p.rect("Pictures, lit 0")
+    assert p.tap(mut app, "Open")
+    p.settle(mut app)
+    assert p.check(p.sees("On top"), "the sheet is up")
+    assert p.check(!p.drop_at(mut app, under.x + 4.0, under.y + 4.0, ["a.pdf"]), "nothing behind a sheet takes a drop")
+}
+
+priv enum Tap { Area(vein.DropTap) }
+
+priv struct Holder { system: vein.System = vein.System {}, got: str = "" }
+
+impl ui.App<Tap> for Holder {
+    fn draw(s: Self, mut v: ui.View<Tap>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.drop_area(mut v, e, "photos", { move t => .Area(t) }, vein.DropSpec { kinds: ["public.image"], hint: "PNG or JPEG" })
+            vein.text(mut v, e, "got", s.got, .Body, .Primary)
+        }
+    }
+    fn on(mut s: Self, msg: Tap, mut _cmds: ui.Cmds<Tap>) {
+        match msg { .Area(t) => s.got = area_said(t) }
+    }
+}
+
+priv fn area_said(t: vein.DropTap) -> str { if t is .Got(d) { "got ${std.text.join(d.files, ",")}" } else { "pick" } }
+
+test "drop: a drop area asks for the picker on a press and takes what it can" {
+    let app = Holder {}
+    let p = testing.phone_of(320, 568)
+    p.text_size(1.35)
+    assert p.tap(mut app, "Choose files, PNG or JPEG")
+    assert p.check(p.sees("pick"), "a press asks for the picker")
+    assert p.check(p.hold_over(mut app, "Choose files, PNG or JPEG", ["a.png"]), "it takes this")
+    assert p.check(!p.hold_over(mut app, "Choose files, PNG or JPEG", ["a.pdf"]), "and not this")
+    p.carry_away(mut app)
+    assert p.drop(mut app, "Choose files, PNG or JPEG", ["a.png", "b.pdf"])
+    assert p.check(p.sees("got tmp:dropped/0/a.png"), "only the picture reaches the app")
+    let r = p.rect("Choose files, PNG or JPEG")
+    assert p.check(r.x >= 0.0 && r.x + r.w <= 320.0 && r.h >= 44.0, "it fits a narrow phone with large text")
+}
+
+test "drop: a drop area offers to drag where there is a mouse" {
+    let p = testing.phone_of<Tap>(1440, 900)
+    p.mouse()
+    let app = Holder { system: p.system }
+    assert p.tap(mut app, "Drop files here, PNG or JPEG")
+    assert p.check(p.sees("pick"), "a click asks for the picker too")
+}

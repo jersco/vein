@@ -1,0 +1,112 @@
+/// The live camera as something Blood draws: thrown around, squeezed into a circle, zoomed, with buttons over it.
+namespace gallery
+
+@derive(Copy, Eq)
+pub enum Shape { Card, Bubble, Full }
+
+pub enum LensTap { Shape(Shape), Dropped(u64), Turn, Shoot, Record, Zoom(f32), Heard(camera.Event) }
+
+pub struct Lens {
+    shape: Shape = .Card
+    /// Where the bubble rests: 0 to 3, left to right, then down.
+    corner: u64 = 1
+    front: bool = false
+    zoom: f32 = 1.0
+    photo: str = ""
+    note: str = ""
+    shots: u64 = 0
+    recording: bool = false
+}
+
+fn Lens.on(mut l: Lens, x: LensTap, mut cmds: ui.Cmds<Msg>) {
+    match x {
+        .Shape(s) => l.shape = s
+        .Dropped(i) => l.corner = i
+        .Turn => l.front = !l.front
+        .Shoot => { l.shots += 1; camera.shoot(mut cmds) }
+        .Record => if l.recording { camera.finish(mut cmds) } else { camera.record(mut cmds) }
+        .Zoom(z) => l.zoom = z
+        .Heard(e) => match e {
+            .Photo { path, .. } => { l.photo = path.clone(); l.note = "" }
+            .Recording => { l.recording = true; l.note = "Recording" }
+            .Video(_) => { l.recording = false; l.note = "The video is made" }
+            .Failed(why) => { l.recording = false; l.note = why.words.clone() }
+            .Code(c) => l.note = c.clone()
+            .Here(_) => ()
+            .Access(_) => ()
+        }
+    }
+}
+
+priv const STAGE: f32 = 520.0
+priv const MORPH: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.5, bounce: 0.2 }, exit: ui.motion.Spring { duration: 0.5, bounce: 0.2 } }
+
+/// The corner of the stage nearest to `x`, `y`, both 0 to 1.
+priv fn corner_at(x: f32, y: f32) -> u64 { (if x > 0.5 { 1 } else { 0 }) + (if y > 0.5 { 2 } else { 0 }) }
+
+fn App.lens_screen(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let l = s.lens
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x11131au32, 1.0)), corners: .Squircle, radius: e.theme.shape.card, clip_children: true, pad: ui.Insets.zero() })
+    v.stack("stage", ui.Box { h: .Fixed(STAGE), style: ground }) { mut v =>
+        let room = v.room(ui.Size { w: v.width(), h: STAGE }).w
+        let (tw, th, tr): (f32, f32, f32) = match l.shape { .Card => (room * 0.66, room * 0.88, 34.0), .Bubble => (132.0, 132.0, 66.0), .Full => (room, STAGE, e.theme.shape.card) }
+        let (tx, ty): (f32, f32) = match l.shape {
+            .Card => ((room - tw) * 0.5, 36.0)
+            .Bubble => (if l.corner % 2 == 1 { room - tw - 16.0 } else { 16.0 }, if l.corner > 1 { STAGE - th - 92.0 } else { 16.0 })
+            .Full => (0.0, 0.0)
+        }
+        // One spring takes the size and the corners, two slides the place, so it can be thrown while it still changes shape.
+        let w = v.spring("w", tw, MORPH)
+        let h = v.spring("h", th, MORPH)
+        let r = v.spring("r", tr, MORPH)
+        let x = v.slide("x", tx)
+        let y = v.slide("y", ty)
+        if !x.held { v.slide_to(x, tx, MORPH) }
+        if !y.held { v.slide_to(y, ty, MORPH) }
+        let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2a2d38u32, 1.0)), corners: if l.shape is .Bubble { .Circle } else { .Squircle }, radius: r, clip_children: true, transition: .Snap, pad: ui.Insets.zero() })
+        v.stack("camera", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+            if !(l.shape is .Full) && v.pan(.Any) is .Some(ev) {
+                v.slide_hold(x, v.slide_now(x).x + ev.mx, ev.vx)
+                v.slide_hold(y, v.slide_now(y).x + ev.my, ev.vy)
+                if ev.kind is .End | .Cancel {
+                    // Where it would end up if it slid on.
+                    let to = corner_at((v.slide_now(x).x + tw * 0.5 + ev.vx * 0.15) / room, (v.slide_now(y).x + th * 0.5 + ev.vy * 0.15) / STAGE)
+                    v.slide_to(x, tx, MORPH)
+                    v.slide_to(y, ty, MORPH)
+                    v.answer(.Lens(.Dropped(to)))
+                }
+            }
+            v.shift(v.slide_now(x).x, v.slide_now(y).x)
+            v.stack("zoom", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+                v.zoom(v.spring("zoom", l.zoom, MORPH))
+                camera.live(mut v, "live", ui.Size { w, h }, camera.Live { front: l.front })
+            }
+            v.text_box("words", if l.front { "Front camera, live" } else { "Back camera, live" }, .Fill, .Fill, v.style(ui.Style { font: e.type_at(1.0, ui.FACE_REGULAR, .Left), color: .Some(ui.Color.clear()) }))
+        }
+        // The same picture once more, small. It costs nothing extra.
+        if l.shape is .Full {
+            let small = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2a2d38u32, 1.0)), corners: .Squircle, radius: 18.0, clip_children: true, pad: ui.Insets.zero() })
+            v.stack("again", ui.Box { w: .Fixed(72.0), h: .Fixed(96.0), style: small }) { mut v =>
+                v.shift(16.0, 16.0)
+                camera.live(mut v, "live", ui.Size { w: 72.0, h: 96.0 }, camera.Live { front: l.front })
+                v.decorative()
+            }
+        }
+        v.col("tools", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.stack("shutter", ui.Box { h: .Fixed(44.0), justify: .Center }) { mut v =>
+                v.row("row", ui.Box { h: .Fixed(44.0), gap: 14.0, justify: .Center }) { mut v =>
+                    vein.icon_button(mut v, e, "turn", "Turn camera", "arrow.triangle.2.circlepath", .Lens(.Turn))
+                    vein.icon_button(mut v, e, "shoot", "Take photo", "camera", .Lens(.Shoot))
+                    vein.icon_button(mut v, e, "record", if l.recording { "Stop recording" } else { "Record a video" }, if l.recording { "stop.fill" } else { "video" }, .Lens(.Record))
+                    vein.icon_button(mut v, e, "bubble", "Bubble", "circle.dashed", .Lens(.Shape(.Bubble)))
+                    vein.icon_button(mut v, e, "card", "Card", "rectangle", .Lens(.Shape(.Card)))
+                    vein.icon_button(mut v, e, "full", "Full", "arrow.up.left.and.arrow.down.right", .Lens(.Shape(.Full)))
+                }
+            }
+        }
+    }
+    vein.section(mut v, e, "about", "", if l.note != "" { l.note } else { "Drag it, throw it, change its shape. Blood draws every frame of the camera itself." }) { mut v =>
+        vein.slider(mut v, e, "zoom", "Zoom", l.zoom, vein.Range { min: 1.0, max: 4.0 }) { z => .Lens(.Zoom(z)) }
+        if l.photo != "" { vein.row(mut v, e, "photo") { mut v => vein.picture(mut v, e, "picture", l.photo, "The photo", 120.0, 160.0, vein.PictureSpec {}) } }
+    }
+}

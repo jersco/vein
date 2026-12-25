@@ -1,0 +1,369 @@
+/// Rows of a settings page: an icon, a name, a quieter line under it and a control at the end, with lines from edge to
+/// edge inside a `section`; headings that carry buttons or open and close; and finding a row from a search.
+namespace vein
+
+/// What a setting row has besides its name.
+pub struct SettingSpec {
+    pub symbol: str = ""
+    /// A quieter line under the name.
+    pub caption: str = ""
+    /// A command under the name, in the monospaced face.
+    pub command: str = ""
+    /// The icon sits in the middle of the row rather than beside the name.
+    pub icon_middle: bool = false
+    /// Change it to shade the row for a moment and scroll it into view, as after a search. 0 does nothing.
+    pub flash: u64 = 0
+}
+
+/// The line between two rows of a card, from one edge of it to the other.
+priv fn edge_line<Msg>(mut v: ui.View<Msg>, e: Env) {
+    v.row("line", ui.Box { h: .Fixed(e.theme.shape.line) }) { mut v => shape(mut v, "ink", .Fill, .Fill, e.picked(e.theme.colors.gap, e.of(e.theme.colors.line)), .Sharp, 0.0) }
+}
+
+/// A row for one setting, with `control` at its end.
+///
+/// ```blood
+/// vein.setting(mut v, e, "sound", "Sound effects", vein.SettingSpec { symbol: "speaker.wave.2" }) { mut v =>
+///     vein.toggle(mut v, e, "on", "Sound effects", s.sound, { on => .Sound(on) }, true)
+/// }
+/// ```
+@inline
+pub fn setting<Msg>(mut v: ui.View<Msg>, around: Env, key: str, title: str, spec: SettingSpec, control: |mut ui.View<Msg>| -> ()) {
+    let e = around.tuned(.Link)
+    let (rows, lined) = row_place(v)
+    let place = v.style(moving(rows))
+    v.col(key, ui.Box { style: place }) { mut v =>
+        if lined { edge_line(mut v, e) }
+        v.stack("row", ui.Box {}) { mut v =>
+            shaded(mut v, e, spec.flash)
+            setting_face(mut v, e, title, spec, rows) { mut v => control(mut v) }
+        }
+    }
+}
+
+/// A row of your own in a card of settings, with what `body` draws one under the other, divided from the rows around it
+/// like theirs.
+@inline
+pub fn setting_block<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let (rows, lined) = row_place(v)
+    let place = v.style(moving(rows))
+    v.col(key, ui.Box { style: place }) { mut v =>
+        if lined { edge_line(mut v, e) }
+        let inset = e.theme.space.group
+        let st = v.style(ui.Style { pad: ui.Insets { left: inset, top: inset * 0.875, right: ui.nonneg_f32(inset - e.theme.shape.line), bottom: inset * 0.875 } })
+        v.col("row", ui.Box { h: .Hug, gap: inset * 0.5, style: st }) { mut v => body(mut v) }
+    }
+}
+
+/// A row that is one button, showing `value` with an arrow: into another screen, or, with `choose`, to a menu.
+pub fn setting_link<Msg>(mut v: ui.View<Msg>, around: Env, key: str, title: str, spec: SettingSpec, value: str, choose: bool, move msg: Msg) {
+    let e = around.tuned(.Link)
+    let (rows, lined) = row_place(v)
+    let place = v.style(moving(rows))
+    v.col(key, ui.Box { style: place }) { mut v =>
+        if lined { edge_line(mut v, e) }
+        v.stack("row", ui.Box {}) { mut v =>
+            shaded(mut v, e, spec.flash)
+            let id = v.scope_id().child("action")
+            let held = e.pressing(mut v, id, false)
+            let full = e.of(e.theme.colors.pressed)
+            let bg = full.with_alpha(0.0)
+            let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() }))
+            let label = if value == "" { title.clone() } else { "$title, $value" }
+            if e.is_disabled() {
+                let _ = move msg
+                v.text_box("action", label, .Fill, .Fill, st)
+                v.describe_disabled()
+            } else { v.button_box("action", label, .Fill, .Fill, st, move msg) }
+            v.follow_last(held, [ui.Stop { at: 0.0, fill: .Some(bg) }, ui.Stop { at: 1.0, fill: .Some(full) }])
+            setting_face(mut v, e, title, spec, rows) { mut v =>
+                v.row("value", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: e.space(.Lines) }) { mut v =>
+                    v.decorative()
+                    value_face(mut v, e, value, choose)
+                }
+            }
+        }
+    }
+}
+
+/// A value with its arrow, as a control of its own for the end of a `setting`: `choose` points it down, for a menu.
+pub fn value_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: str, choose: bool, move msg: Msg) {
+    let e = around.tuned(.Picker)
+    // As high as a finger needs; what shows has no face to grow.
+    let h = e.reach(e.pt(e.theme.size.button_small))
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("go")
+        let held = e.pressing(mut v, id, false)
+        let st = v.style(e.ringed(e.flat_button(ui.Color.clear(), e.theme.shape.inner)))
+        if e.is_disabled() {
+            let _ = move msg
+            v.text_box("go", "$words, $value", .Fill, .Fill, st)
+            v.describe_disabled()
+        } else { v.button_box("go", "$words, $value", .Fill, .Fill, st, move msg) }
+        let st = v.style(ui.Style { opacity: e.faint(), transition: .Snap, pad: ui.Insets.zero() })
+        v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: e.space(.Lines), style: st }) { mut v =>
+            v.follow(held, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.55 }])
+            v.decorative()
+            value_face(mut v, e, value, choose)
+        }
+    }
+}
+
+priv fn value_face<Msg>(mut v: ui.View<Msg>, e: Env, value: str, choose: bool) {
+    let words = v.style(ui.Style { font: e.setting_font(), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+    v.text_box("words", value, .Hug, .Hug, words)
+    // Its box reaches a little into the row's margin, as the glyph is narrower than the box.
+    let w = e.pt(14.0)
+    v.row("arrow", ui.Box { w: .Fixed(w), h: .Fixed(w), align: .Center, justify: .Center }) { mut v =>
+        v.shift(e.theme.space.group * 0.25, 0.0)
+        chevron(mut v, "chevron", w * 0.72, if choose { 1.0 } else { 0.0 }, e.color(.Tertiary))
+    }
+}
+
+priv fn Env.setting_font(e: Env) -> ui.Font { e.type_at(e.pt(e.theme.text.body), e.theme.text.control_weight, .Left) }
+
+/// Icon, name and what is under it, then the control.
+@inline
+priv fn setting_face<Msg>(mut v: ui.View<Msg>, e: Env, title: str, spec: SettingSpec, rows: bool, control: |mut ui.View<Msg>| -> ()) {
+    let side = if rows { e.theme.space.group } else { 0.0 }
+    let two = spec.caption != "" || spec.command != ""
+    let air = if two { e.theme.space.group * 0.8 } else { 0.0 }
+    // The card's line at the end is part of the room there.
+    let st = v.style(ui.Style { opacity: if e.off { e.theme.state.disabled } else { 1.0 }, pad: ui.Insets { left: side, top: 0.0, right: ui.nonneg_f32(side - e.theme.shape.line), bottom: 0.0 } })
+    v.row("content", ui.Box { h: .Hug, min_h: if rows { e.row_h() - e.theme.shape.line } else { 0.0 }, align: .Center, gap: e.theme.space.group * 0.75, style: st }) { mut v =>
+        let icon = e.pt(e.theme.text.body * 1.23)
+        if spec.symbol != "" {
+            let tall = e.pt(e.theme.text.body * 1.23)
+            let at_top = two && !spec.icon_middle
+            v.col("lead", ui.Box { w: .Fixed(icon), h: if at_top { .Fill } else { .Hug }, pad: ui.Insets { left: 0.0, top: if at_top { air } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.row("icon", ui.Box { w: .Fixed(icon), h: .Fixed(tall), align: .Center, justify: .Center }) { mut v =>
+                    v.system_symbol("icon", spec.symbol, icon, e.pt(e.theme.text.body * 1.08), ui.FACE_REGULAR, .Color { color: e.color(.Secondary) })
+                }
+                v.decorative()
+            }
+        }
+        // The air above and below is the words' own, so that a control beside them has the whole height of the row.
+        v.col("words", ui.Box { gap: e.theme.space.group * 0.3, pad: ui.Insets { left: 0.0, top: air, right: 0.0, bottom: air } }) { mut v =>
+            let name = v.style(ui.Style { font: e.setting_font(), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+            v.text_box("title", title, .Fill, .Hug, name)
+            if spec.caption != "" {
+                let st = v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.text_box("caption", spec.caption, .Fill, .Hug, st)
+            }
+            if spec.command != "" {
+                let st = v.style(ui.Style { font: e.type_of(.Mono, e.pt(e.theme.text.footnote), ui.FACE_REGULAR, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.text_box("command", spec.command, .Fill, .Hug, st)
+            }
+        }
+        control(mut v)
+    }
+}
+
+/// Where the shade of a found row stands.
+@derive(Copy, Eq)
+pub enum Flash {
+    Dark
+    /// Shaded for the jump of this number.
+    Lit(u64)
+    /// That jump has been shown: it is not shaded again.
+    Done(u64)
+}
+
+/// `jump` is the row's `SettingSpec.flash`, and `since` the seconds gone by since it last changed.
+pub fn flash_step(phase: Flash, jump: u64, since: f32) -> Flash {
+    if jump == 0 { return .Dark }
+    match phase {
+        .Lit(n) => if n != jump { .Lit(jump) } else if since > 1.4 { .Done(jump) } else { phase }
+        .Done(n) => if n != jump { .Lit(jump) } else { phase }
+        .Dark => .Lit(jump)
+    }
+}
+
+/// The shade a found row wears for a moment, and the scroll that brings it into view. It takes no room.
+priv fn shaded<Msg>(mut v: ui.View<Msg>, e: Env, flash: u64) {
+    let seen = v.slide("flash.seen", 0.0)
+    let going = v.slide("flash.going", 0.0)
+    // The phase is kept as two numbers: whether it is shaded, and for which jump.
+    let n = seen.x.to_u64()
+    let was: Flash = if n == 0 { .Dark } else if going.x > 0.5 { .Lit(n) } else { .Done(n) }
+    // A new jump starts its own clock at once.
+    let lit = flash_step(was, flash, 0.0)
+    let long = waited(mut v, "flash.t.$flash", lit == Flash.Lit(flash), 1.4)
+    let phase = flash_step(lit, flash, if long { 2.0 } else { 0.0 })
+    let on = phase == Flash.Lit(flash)
+    v.slide_set(seen, flash.to_f32())
+    v.slide_set(going, if on { 1.0 } else { 0.0 })
+    let shade = glide(mut v, "flash.shade", 0.0, if on { 1.0 } else { 0.0 }, e.theme.motion.settle)
+    if !(shade > 0.005) && !on { return }
+    let tint = e.color(.Tint)
+    let st = v.style(ui.Style { bg: .Some(tint.with_alpha(0.13 * ui.clamp01(shade))), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+    v.rect("shade", ui.Box { h: .Fill, style: st })
+    v.decorative()
+    // A finger on the page is in charge of it.
+    // The first moment of it brings the row into view, which is drawn in every frame.
+    if on && !waited(mut v, "flash.going.$flash", on, 0.6) && e.held.is_none() {
+        v.keep_drawing()
+        let margin = e.theme.space.group * 3.0
+        let off = v.top_in_scroll(margin) - margin
+        if std.f32.abs(off) > 1.0 {
+            // With Reduce Motion on there is no way there, only being there.
+            let rate = if v.springs.pref is .Full { 12.0 } else { 30.0 }
+            let _ = v.autoscroll(off * rate)
+        }
+    }
+}
+
+/// A heading over a card, with what `actions` draws at its end.
+///
+/// ```blood
+/// vein.section_heading(mut v, e, "agent", "Control with an agent") { mut v =>
+///     vein.button(mut v, e, "install", "Install skill", vein.ButtonSpec { style: .Bordered, size: .Small }, .Install)
+/// }
+/// vein.section(mut v, e, "rows", "", "") { mut v => agent_rows(mut v, e) }
+/// ```
+@inline
+pub fn section_heading<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, actions: |mut ui.View<Msg>| -> ()) {
+    let button = e.pt(e.theme.size.button_small)
+    let tall = e.reach(button)
+    let pad = heading_room(v, e, std.num.max<f32>(tall - wrap_line_height(e.section_font().size_pt), 0.0), tall - button)
+    v.row(key, ui.Box { h: .Hug, min_h: tall + pad.top + pad.bottom, align: .Center, gap: e.space(.Near), style: v.style(ui.Style { pad }) }) { mut v =>
+        // The words take what the buttons leave, and wrap there.
+        v.col(HEADING, ui.Box { h: .Hug }) { mut v => heading_words(mut v, e, "words", words) }
+        actions(mut v)
+    }
+}
+
+/// A heading over a card with nothing at its end.
+pub fn heading<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str) {
+    let pad = heading_room(v, e, 0.0, 0.0)
+    v.row(key, ui.Box { h: .Hug, style: v.style(ui.Style { pad }) }) { mut v => heading_words(mut v, e, HEADING, words) }
+}
+
+/// The room around a heading: a section's over it, and under it what a section leaves under its own header, of which
+/// the column's gap is part. `tall` is how much higher a line with a button is than its words, and `air` how much of
+/// that is a finger's room around the button: the words keep a heading's place, and the button stays off the card.
+priv fn heading_room<Msg>(v: ui.View<Msg>, e: Env, tall: f32, air: f32) -> ui.Insets {
+    let side = e.space(.Group)
+    ui.Insets { left: side, top: std.num.max<f32>(apart(v, e) - tall * 0.5, 0.0), right: side, bottom: std.num.max<f32>(e.space(.Near) - above_here(v).1 - air * 0.5, 0.0) }
+}
+
+priv fn heading_words<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str) {
+    let st = v.style(ui.Style { font: e.section_font(), color: .Some(e.picked(e.theme.colors.header, e.color(.Secondary))), pad: ui.Insets.zero() })
+    v.text_box(key, words, .Hug, .Hug, st)
+    v.describe_heading()
+}
+
+/// A heading that opens and closes what is under it: an arrow beside the words turns, and what follows moves with it.
+/// Made of a button and `unfold`.
+///
+/// ```blood
+/// vein.folding(mut v, e, "dictation", "Dictation", s.dictation, .OpenDictation) { mut v =>
+///     vein.section(mut v, e, "rows", "", "") { mut v => dictation_rows(mut v, e) }
+/// }
+/// ```
+@inline
+pub fn folding<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, open: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let e = around.tuned(.Disclosure)
+    let inset = e.theme.space.group
+    v.col(key, ui.Box {}) { mut v =>
+        // More room above the words than under: they head what follows.
+        v.stack("head", ui.Box { h: .Fixed(e.pt(e.theme.size.button_small) + inset * 1.125) }) { mut v =>
+            let id = v.scope_id().child("action")
+            let held = e.pressing(mut v, id, false)
+            let st = v.style(e.ringed(e.flat_button(ui.Color.clear(), e.theme.shape.inner)))
+            v.button_box("action", words, .Fill, .Fill, st, move msg)
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+            let pad = v.style(ui.Style { pad: ui.Insets { left: inset, top: inset * 0.5, right: inset, bottom: 0.0 } })
+            v.row("face", ui.Box { h: .Fill, align: .Center, gap: inset * 0.375, style: pad }) { mut v =>
+                v.follow(held, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.6 }])
+                v.decorative()
+                let st = v.style(ui.Style { font: e.section_font(), color: .Some(e.picked(e.theme.colors.header, e.color(.Secondary))), pad: ui.Insets.zero() })
+                v.text_box("words", words, .Hug, .Hug, st)
+                turning_chevron(mut v, e, "arrow", e.pt(e.theme.text.body), open, e.color(.Tertiary))
+            }
+        }
+        unfold(mut v, e, "inside", open) { mut v => body(mut v) }
+    }
+}
+
+/// The search field of a sidebar: compact, with the signs of `shortcut` at its end where there is a mouse, until
+/// something is typed, and a button that clears it after. `asked` goes up each time the app's shortcut wants it to take the keyboard. Escape
+/// clears it.
+pub fn find_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, asked: u64, send: |move str| -> Msg, shortcut: str = "cmd+k") {
+    let e = around.tuned(.Search)
+    let h = e.pt(e.theme.size.search_h)
+    let c = e.theme.colors
+    let base = e.outlined(ui.Style { bg: .Some(e.of(c.field)), pad: ui.Insets.zero() }, e.theme.shape.control)
+    let st = v.style(if c.field_edge is .Some(edge) { ui.Style { border_w: e.theme.shape.line, border: .Some(e.of(edge)), ..base } } else { base })
+    v.stack(key, ui.Box { h: .Fixed(h), style: st }) { mut v =>
+        let body = e.pt(e.theme.text.body)
+        let lead = e.theme.space.group + e.pt(e.theme.text.body * 1.23)
+        // A finger cannot press the shortcut, so its signs would only take room from the words.
+        let signs = value == "" && e.look.mouse
+        let trail = e.theme.space.group * (if signs || value != "" { 2.0 } else { 0.5 })
+        let words = v.style(ui.Style { font: e.type_at(body, ui.FACE_REGULAR, .Left), color: .Some(e.color(if value == "" { .Tertiary } else { .Primary })), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: lead, right: trail, ..centered(0.0, h, body * e.theme.text.scale) } })
+        // A new field takes the keyboard, so a new key is how it is asked to.
+        v.row_ix(asked, ui.Box { h: .Fill }) { mut v =>
+            v.field("field", hint, value, ui.FieldSpec { h: .Fixed(h), style: words }) { move x => send(move x) }
+            if asked > 0 { v.takes_focus() }
+            if value != "" { v.on_key(.Escape, ui.Mods {}, send("")) }
+        }
+        v.row("glass", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(e.theme.space.group * 0.5, 0.0) }) }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", "magnifyingglass", e.pt(e.theme.text.body * 1.23), e.pt(e.theme.text.body), ui.FACE_REGULAR, .Color { color: e.color(.Secondary) })
+        }
+        let end = v.style(ui.Style { pad: ui.Insets.xy(e.theme.space.group * 0.5, 0.0) })
+        v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, style: end }) { mut v =>
+            if signs {
+                v.decorative()
+                let st = v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.caption2), ui.FACE_REGULAR, .Right), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.text_box("keys", chord_words(shortcut), .Hug, .Hug, st)
+            } else if value != "" {
+                v.stack("clear", ui.Box.fixed(std.num.max<f32>(h - 8.0, e.theme.size.touch), h)) { mut v =>
+                    v.keeps_focus()
+                    v.button_box("action", e.say("Clear text"), .Fill, .Fill, v.style(unseen()), send(""))
+                    v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.system_symbol("icon", "xmark.circle.fill", e.pt(16.0), e.pt(14.0), ui.FACE_REGULAR, .Color { color: e.color(.Secondary) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where a search of the settings stands. Keep one in your app, `find: vein.Find = vein.Find {}`.
+pub struct Find {
+    /// What is typed.
+    pub words: str = ""
+    /// The key of the row that was jumped to.
+    pub row: str = ""
+    /// Goes up with each jump, so that the row is shaded again.
+    pub jumps: u64 = 0
+}
+
+/// Goes to the row `key`, which `spec_flash` then shades.
+pub fn Find.jump(mut f: Find, key: str) {
+    f.row = key.clone()
+    f.words = ""
+    f.jumps += 1
+}
+
+/// What to put in `SettingSpec.flash` for the row `key`.
+pub fn Find.flash(f: Find, key: str) -> u64 { if f.row == key { f.jumps } else { 0 } }
+
+/// Whether `words` are all in `text`, ignoring case.
+pub fn found(text: str, words: str) -> bool {
+    if words == "" { return false }
+    let low = lowered_words(text)
+    for word in std.text.split(lowered_words(words), " ") {
+        if word != "" && !low.contains(word) { return false }
+    }
+    true
+}
+
+priv fn lowered_words(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_char(std.text.lower_char(c)) }
+    out
+}
