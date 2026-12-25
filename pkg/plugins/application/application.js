@@ -12,7 +12,7 @@ export default {
     },
 
     about() {
-        return { about: { name: document.title, id: location.hostname, version: this.config.version, build: String(this.config.build), installed: 0, source: '' } }
+        return { about: { name: document.title, id: location.hostname, version: this.config.version, build: String(this.config.build), installed: 0, source: '', dev: !!this.config.dev } }
     },
 
     locale() {

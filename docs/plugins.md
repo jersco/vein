@@ -95,9 +95,16 @@ An app asks with `native.send(mut cmds, confetti.Call.Burst { pieces: 60 })`. If
 `confetti.burst(mut cmds)`, write that function, and put any default in it and not in the enum: then a forgotten field
 does not compile.
 
+A call that cannot be meant is better refused in Blood than on three phones:
+`if pieces < 0 { return native.refuse(mut cmds, "confetti", "Throw zero pieces or more.") }`. No phone is asked, and the
+app is told `Failed` with those words, in a test too. `native.refuse_far` does that for a time given in milliseconds:
+times in Vein are seconds.
+
 `plugin.json` is only for what the files cannot say: libraries and permissions. `vein` takes `Confetti.swift`,
 `Confetti.kt` and `confetti.js` by their names. A library is a name and a version: `vein` works out what it needs itself
-and writes it all, with checksums, into `vein.lock`. A Swift package's `products` are the names in its `Package.swift`.
+and writes it all, with checksums, into `vein.lock`. It reads a library's description as Gradle does: where one takes
+its versions from a list (a Maven BOM), what is needed is at least that new. A Swift package's `products` are the names
+in its `Package.swift`.
 
 <!-- file: plugin.json -->
 ```json
@@ -336,7 +343,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Heard(.Burst(pieces)) => s.said = "$pieces pieces"
         .Heard(.Settled) => s.said = "All fallen"
         .Heard(.Tapped) => s.said = "Tapped"
-        .Heard(.Failed(e)) => s.said = e.words.clone()
+        .Heard(.Failed(e)) => if !e.cancelled() { s.said = e.words.clone() }
     }
 }
 ```
@@ -764,7 +771,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Heard(.Tick(ticks)) => s.ticks = ticks
         .Heard(.Access(may)) => s.camera = if may == .Allowed { "Allowed" } else if may == .SettingsOnly { "Refused: see Settings" } else { "Not allowed" }
         .Heard(.Left(job)) => native.done(mut cmds, job.to_u64())
-        .Heard(.Failed(error)) => s.camera = error.words.clone()
+        .Heard(.Failed(error)) => if !error.cancelled() { s.camera = error.words.clone() }
     }
 }
 ```
@@ -881,6 +888,11 @@ device is still getting it).
 `.Partly` (only some photos, only while the app is open), `.SettingsOnly` (the person said no, and only the settings
 can change it) or `.Forbidden` (by whoever manages the device, such as a parent).
 
+Where a company's kit or a server said no and named its reason, `their_code` of the `native.Error` is that name as they
+write it, such as "card_declined", and "" everywhere else. Swift says `Failure(.failed, words, theirCode: "…")`, Kotlin
+`Failure("failed", words, "…")` and JavaScript `new Failure('failed', words, '…')`. `Failed` is always
+`Failed(native.Error)`: the build refuses another shape of it, which what a phone throws could not become.
+
 They travel like any other value: Swift says `.access(.partly)`, Kotlin `Access(NativeAccess.Partly)` and JavaScript
 `{ access: 'partly' }`. A plugin with several things to answer for carries a struct with a field for each, all of
 the same type, as `compose.Here { mail: native.Here, message: native.Here }` does. A plugin with no file for a platform
@@ -936,6 +948,9 @@ asks can have the build warn when the app's code uses it and nothing provides it
 ```
 
 `when` is looked for in the app's own Blood code, however it is spaced.
+
+Two that must not be in one app say so in one of them, with why: `"not_with": { "store": "both would finish the same
+purchase" }`. `vein add` then refuses the second, and a build of an app that has both stops and names the two.
 
 ## Parts an app asks for
 

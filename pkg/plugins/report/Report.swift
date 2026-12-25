@@ -8,6 +8,10 @@ import UIKit
 /// One batch is out at a time. It stays in the file until the app says it was sent; unanswered, it goes out again after
 /// a pause that doubles, from half a minute to an hour.
 ///
+/// The file is a log, one record a line: an entry is written after the ones before it, and so is the news that some are
+/// gone. It is written anew only once more than half of it is out of date, so a full queue costs no more per entry than
+/// an empty one.
+///
 /// The person's no is a file of its own, so that a queue that is broken or cannot be read never loses it.
 final class ReportPlugin: Plugin, ReportCalls {
     private struct Entry: Codable {
@@ -23,6 +27,9 @@ final class ReportPlugin: Plugin, ReportCalls {
         }
     }
 
+    /// One line of the log: an entry as it is now, or the numbers that are gone.
+    private struct Record: Codable { var put: Entry?, drop: [Int]? }
+
     /// On a Mac every app shares the folder, hence the app's name in the files'.
     private func file(_ kind: String) -> URL {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -37,6 +44,16 @@ final class ReportPlugin: Plugin, ReportCalls {
     private var pause = 30.0
     private var timer: DispatchWorkItem?
     private var writing: DispatchWorkItem?
+    /// The log's records that are still to be written.
+    private var pending = Data()
+    private var appending = false
+    /// The entries whose count went up and is still to be written.
+    private var counted: Set<Int> = []
+    /// The log's length, the bytes of it that still count and which those are, and the characters the entries take.
+    private var long = 0, live = 0, total = 0
+    private var stored: [Int: Int] = [:]
+    /// The file has to be written anew: it is in the old form, or ends in half a record.
+    private var stale = false
     /// When each entry last happened, for counting a flood up in place, on a clock that nobody sets.
     private var seen: [Int: TimeInterval] = [:]
     private var front = false
@@ -49,15 +66,41 @@ final class ReportPlugin: Plugin, ReportCalls {
     /// is kept and nothing written. A file that is read and makes no sense is empty.
     private func load() -> Bool {
         if loaded { return true }
+        // Each read on its own line: a `try?` around the decoding would take a file that cannot be read for an empty one.
         do {
-            // Read on its own line: a `try?` around the decoding would take a file that cannot be read for an empty one.
-            let data = try Data(contentsOf: file("json"))
-            entries = (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
+            do { read(try Data(contentsOf: file("log"))) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                // How the queue was kept before it was a log.
+                let old = try Data(contentsOf: file("json"))
+                entries = (try? JSONDecoder().decode([Entry].self, from: old)) ?? []
+                stale = true
+            }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             entries = []
         } catch { return false }
+        total = entries.reduce(0) { $0 + $1.size }
         loaded = true
         return true
+    }
+
+    /// What the log says waits. What makes no sense ends it: a process that died while writing left half a record.
+    private func read(_ data: Data) {
+        var kept: [Int: Entry] = [:], order: [Int] = [], at = data.startIndex
+        let decoder = JSONDecoder()
+        while let end = data[at...].firstIndex(of: 10), let record = try? decoder.decode(Record.self, from: data[at..<end]) {
+            if let e = record.put {
+                if kept.updateValue(e, forKey: e.number) == nil { order.append(e.number) }
+                live += end + 1 - at - (stored.updateValue(end + 1 - at, forKey: e.number) ?? 0)
+            }
+            for n in record.drop ?? [] {
+                kept[n] = nil
+                live -= stored.removeValue(forKey: n) ?? 0
+            }
+            at = end + 1
+        }
+        entries = order.compactMap { kept.removeValue(forKey: $0) }
+        long = data.count
+        stale = at < data.endIndex
     }
 
     /// The app's own, or in Vein Go the project's, so that no project is handed another's reports. Set once, as the plugin
@@ -66,7 +109,7 @@ final class ReportPlugin: Plugin, ReportCalls {
 
     override func end() {
         NotificationCenter.default.removeObserver(self)
-        if writing != nil { write() }
+        write()
         stopTimer()
     }
 
@@ -92,8 +135,11 @@ final class ReportPlugin: Plugin, ReportCalls {
     func sent(numbers: [Int]) async throws {
         guard load() else { return }
         let numbers = Set(numbers)
+        let gone = entries.filter { numbers.contains($0.number) }
         entries.removeAll { numbers.contains($0.number) }
+        total -= gone.reduce(0) { $0 + $1.size }
         out.subtract(numbers)
+        drop(gone.map(\.number))
         write()
         guard out.isEmpty else { return }
         pause = 30
@@ -103,10 +149,19 @@ final class ReportPlugin: Plugin, ReportCalls {
 
     func allowed() async throws -> ReportEvent { .allowed(keeps) }
 
+    /// Hands over now what waits, also a batch that was handed over and not said to be sent.
+    func flush() async throws {
+        out = []
+        pause = 30
+        give()
+    }
+
     func allow(yes: Bool) async throws {
         if yes == keeps { return }
         // Forgotten either way, so that nothing from the time of a no is ever handed over.
         stopWriting()
+        (pending, counted, stored, long, live, total, stale) = (Data(), [], [:], 0, 0, 0, false)
+        try? FileManager.default.removeItem(at: file("log"))
         try? FileManager.default.removeItem(at: file("json"))
         // What a process that died while writing left beside it.
         try? FileManager.default.removeItem(at: file("new"))
@@ -137,6 +192,7 @@ final class ReportPlugin: Plugin, ReportCalls {
            let last = seen[entries[i].number], steady - last < 1 {
             entries[i].count += 1
             seen[entries[i].number] = steady
+            counted.insert(entries[i].number)
             return writeSoon()
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -148,22 +204,26 @@ final class ReportPlugin: Plugin, ReportCalls {
         let system = "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
         #endif
         let number = Int.random(in: 1..<(1 << 52))
-        entries.append(Entry(number: number, kind: kind, name: name, fields: fields, at: Int(Date().timeIntervalSince1970 * 1000), count: 1, version: version, system: system))
+        let entry = Entry(number: number, kind: kind, name: name, fields: fields, at: Int(Date().timeIntervalSince1970 * 1000), count: 1, version: version, system: system)
+        entries.append(entry)
         seen[number] = steady
+        total += entry.size
+        put(entry)
         trim()
     }
 
-    /// At most 500 entries and 256,000 characters: the oldest events go first, then errors, crashes last.
+    /// At most 1,000 entries and 1,000,000 characters: the oldest events go first, then errors, crashes last.
     private func trim() {
-        var size = entries.reduce(0) { $0 + $1.size }
-        while entries.count > 500 || size > 256_000 {
+        var gone: [Int] = []
+        while entries.count > 1000 || total > 1_000_000 {
             let i = entries.firstIndex { $0.kind == "event" } ?? entries.firstIndex { $0.kind == "error" } ?? 0
-            let gone = entries.remove(at: i)
-            size -= gone.size
-            out.remove(gone.number)
-            seen[gone.number] = nil
+            let old = entries.remove(at: i)
+            total -= old.size
+            out.remove(old.number)
+            seen[old.number] = nil
+            gone.append(old.number)
         }
-        writeSoon()
+        drop(gone)
         if !out.isEmpty { return }
         if entries.count >= 20 { give() } else if timer == nil { ring(after: 10) }
     }
@@ -211,7 +271,7 @@ final class ReportPlugin: Plugin, ReportCalls {
     }
     @objc private func leaving() {
         front = false
-        if writing != nil { write() }
+        write()
         if out.isEmpty { give() }
     }
     @objc private func unlocked() {
@@ -235,16 +295,79 @@ final class ReportPlugin: Plugin, ReportCalls {
         if out.isEmpty { give() }
     }
 
+    /// A line of the log, which goes to the file once what is running now is done, so that many at once are one write.
+    /// Returns its bytes.
+    @discardableResult private func line(_ record: Record) -> Int {
+        guard var line = try? JSONEncoder().encode(record) else { return 0 }
+        line.append(10)
+        pending.append(line)
+        if !appending {
+            appending = true
+            DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.append() } }
+        }
+        return line.count
+    }
+    private func put(_ e: Entry) {
+        let bytes = line(Record(put: e))
+        live += bytes - (stored.updateValue(bytes, forKey: e.number) ?? 0)
+    }
+    private func drop(_ numbers: [Int]) {
+        if numbers.isEmpty { return }
+        counted.subtract(numbers)
+        for n in numbers { live -= stored.removeValue(forKey: n) ?? 0 }
+        line(Record(drop: numbers))
+    }
+
+    /// Writes the lines that wait at the end of the log, or the whole log anew when most of it is out of date.
+    private func append() {
+        appending = false
+        guard loaded, keeps else { return }
+        if stale || long + pending.count > 2 * live + 65_536 || long == 0 && !pending.isEmpty { return rewrite() }
+        if pending.isEmpty { return }
+        do {
+            let handle = try FileHandle(forWritingTo: file("log"))
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: pending)
+            long += pending.count
+            pending = Data()
+        } catch {
+            NSLog("Blood: the reports could not be written: %@", "\(error)")
+            stale = true
+        }
+    }
+
+    private func rewrite() {
+        do {
+            var all = Data()
+            let encoder = JSONEncoder()
+            stored = [:]
+            for e in entries {
+                var line = try encoder.encode(Record(put: e))
+                line.append(10)
+                stored[e.number] = line.count
+                all.append(line)
+            }
+            // In one step, so a crash leaves the old one. The file on the way has a name of ours, for a no to delete.
+            try all.write(to: file("new"))
+            guard rename(file("new").path, file("log").path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            try? FileManager.default.removeItem(at: file("json"))
+            (long, live, stale, pending, counted) = (all.count, all.count, false, Data(), [])
+        } catch {
+            NSLog("Blood: the reports could not be written: %@", "\(error)")
+            stale = true
+        }
+    }
+
+    /// Everything that waits to be written, counts too, at once.
     private func write() {
         stopWriting()
         guard loaded, keeps else { return }
-        do {
-            // In one step, so a crash leaves the old one. The file on the way has a name of ours, for a no to delete.
-            try JSONEncoder().encode(entries).write(to: file("new"))
-            guard rename(file("new").path, file("json").path) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        } catch { NSLog("Blood: the reports could not be written: %@", "\(error)") }
+        for e in entries where counted.contains(e.number) { put(e) }
+        counted = []
+        append()
     }
-    /// A flood of entries costs one write a second.
+    /// A flood of the same entry costs one write a second.
     private func writeSoon() {
         if writing != nil { return }
         let item = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.write() } }

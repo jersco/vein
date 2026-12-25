@@ -1,0 +1,53 @@
+/// A drag on an editor for many lines. While something covers it, such as the tab bar over its last lines, its view is
+/// behind and Blood draws its words: they have to go where the view has scrolled, or the drag seems to do nothing.
+namespace testing
+
+struct Noted { system: vein.System = vein.System {} }
+
+enum NotedSaid { Note(vein.EditorSaid), Pressed }
+
+priv const WORDS: str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten"
+
+impl ui.App<NotedSaid> for Noted {
+    fn draw(s: Self, mut v: ui.View<NotedSaid>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("body", ui.Box { h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+                // In a section, where an editor's view lies on top of Blood's drawing.
+                vein.section(mut v, e, "writing", "Note", "") { mut v =>
+                    vein.styled_editor(mut v, e, "note", "Write here", WORDS, { _, _, _ => [] }, { move said => .Note(move said) }, vein.EditorSpec { lines: 4 })
+                }
+            }
+            // Something to press over its last lines, as a tab bar is.
+            v.col("over", ui.Box { pad: ui.Insets { left: 16.0, top: 110.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+                v.button("bar", "Bar", .Pressed)
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: NotedSaid, mut _cmds: ui.Cmds<NotedSaid>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<NotedSaid>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn top_of<Msg>(p: Phone<Msg>, words: str) -> f32 {
+    for l in ui.ios.letterings(p.w) { if l.words == words { return l.rect.y } }
+    -10000.0
+}
+
+test "the words drawn for a covered editor are from where its view is scrolled to" {
+    let p = testing.phone<NotedSaid>()
+    let app = Noted { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let before = top_of(p, WORDS)
+    assert before > 0.0
+    // Its view scrolls behind, out of sight, and says how far.
+    let view = p.editors[0].id
+    p.view_said(mut app, view, "@scrolled", native.Args.new().num(60.0))
+    let _ = p.settle(mut app)
+    let after = top_of(p, WORDS)
+    assert before - after > 59.0 && before - after < 61.0
+    // Back at the start, the words are back.
+    p.view_said(mut app, view, "@scrolled", native.Args.new().num(0.0))
+    let _ = p.settle(mut app)
+    assert top_of(p, WORDS) == before
+}

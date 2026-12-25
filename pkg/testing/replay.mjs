@@ -25,7 +25,7 @@ async function open(wide, high, dark) {
     failed = []
     context = await chromium.newContext({ viewport: { width: wide, height: high }, hasTouch: true, serviceWorkers: 'block', colorScheme: dark ? 'dark' : 'light' })
     page = await context.newPage()
-    const kinds = { js: 'text/javascript', json: 'application/json', wasm: 'application/wasm', html: 'text/html', css: 'text/css', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' }
+    const kinds = { js: 'text/javascript', mjs: 'text/javascript', json: 'application/json', wasm: 'application/wasm', html: 'text/html', css: 'text/css', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' }
     // The app as built, and nothing from the network: a test must not reach a real server.
     await context.route('**/*', (route) => {
         const url = new URL(route.request().url())

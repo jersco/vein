@@ -51,3 +51,14 @@ struct PacketWriter {
         for item in items { write(&self, item) }
     }
 }
+
+/// Why something could not be done. The codes are the ones `native.Error` promises.
+struct Failure: Error {
+    enum Code: String { case denied, missing, cancelled, unavailable, failed }
+    let code: Code, words: String
+    /// What a company's kit or a server called it, as that one writes it, and "" where nothing did.
+    let theirCode: String
+    init(_ code: Code, _ words: String, theirCode: String = "") { self.code = code; self.words = words; self.theirCode = theirCode }
+    init(_ r: PacketReader) { code = Code(rawValue: r.text()) ?? .failed; words = r.text(); theirCode = r.text() }
+    func write(into w: inout PacketWriter) { w.text(code.rawValue); w.text(words); w.text(theirCode) }
+}

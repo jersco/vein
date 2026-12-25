@@ -81,5 +81,15 @@ quietly "$vein" add ../torch
 quietly "$vein" build web
 quietly "$vein" remove torch
 
+# What a phone throws becomes `Failed(native.Error)`. Of another shape it would be dropped without a word, so the build
+# says no, and names it.
+cp -R ../torch ../shaped
+sed 's/Failed(native\.Error)/Failed(str)/' ../torch/torch.blood >../shaped/torch.blood
+grep -q 'Failed(str)' ../shaped/torch.blood || { echo "FAILED: the template has no Failed to change"; exit 1; }
+quietly "$vein" add ../shaped
+if "$vein" build web >../shaped.txt 2>&1; then echo "FAILED: a Failed that is not a native.Error was built"; exit 1; fi
+grep -q 'write it so' ../shaped.txt || { echo "FAILED: the build does not say why:"; cat ../shaped.txt; exit 1; }
+quietly "$vein" remove torch
+
 [ ! -e "$ran" ] || { echo "FAILED: something of the plugin's was run:"; cat "$ran"; exit 1; }
 echo "Nothing of the plugin's was run, and a refused update changed nothing."

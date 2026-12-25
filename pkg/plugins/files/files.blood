@@ -6,37 +6,83 @@ namespace files
 
 @derive(native.Data)
 pub struct Entry { pub name: str, pub size: i64, pub folder: bool }
+
+/// One file or folder, as `info` tells it. `mime` goes by the name's ending and is "" for one nobody knows, `modified`
+/// is in seconds since 1970 and 0 where it is not told. A folder's `size` is 0.
+@derive(native.Data)
+pub struct Info { pub path: str, pub exists: bool, pub folder: bool = false, pub size: i64 = 0, pub mime: str = "", pub modified: f64 = 0.0 }
+
+/// A copy of a file the person picked, under `tmp:`: `path` ends in its `name`.
+@derive(native.Data)
+pub struct Picked { pub path: str, pub name: str, pub size: i64 = 0, pub mime: str = "" }
+
 @derive(native.Events)
 pub enum Event {
     Data { path: str, bytes: Vec<u8> }
+    /// What `read_text` asked for.
+    Text { path: str, text: str }
     Names { path: str, entries: Vec<Entry> }
-    /// Written, or removed.
+    Info(Info)
+    /// Written, removed, copied or moved.
     Done(str)
-    /// Copies of what the person picked, as paths to `read`.
-    Picked(Vec<str>)
+    /// Copies of what the person picked.
+    Picked(Vec<Picked>)
     Failed(native.Error)
 }
 
 @derive(native.Calls)
 pub enum Call {
     Read { path: str }
+    ReadText { path: str }
     /// Replaces the file in one step, and makes the folders it needs.
     Write { path: str, bytes: [u8] }
     Remove { path: str }
     List { folder: str }
+    Info { path: str }
+    Copy { from: str, to: str }
+    Rename { from: str, to: str }
     /// Lets the person pick files.
     Pick { kinds: [str], many: bool }
 }
 
 /// Reads a whole file, and answers `Data` with its bytes.
 pub fn read<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64 { native.send(mut c, Call.Read { path: path.clone() }) }
+/// Reads a whole file of UTF-8, and answers `Text`. Other bytes answer `Failed`.
+pub fn read_text<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64 { native.send(mut c, Call.ReadText { path: path.clone() }) }
+/// `write` for text.
+pub fn write_text<Msg>(mut c: ui.Cmds<Msg>, path: str, text: str) -> u64 { write(mut c, path, std.bytes.of_str(text)) }
 /// Replaces the file in one step, and makes the folders it needs.
 pub fn write<Msg>(mut c: ui.Cmds<Msg>, path: str, bytes: [u8]) -> u64 { native.send(mut c, Call.Write { path: path.clone(), bytes }) }
 /// Deletes a file or a folder with what is in it, and answers `Done`.
 pub fn remove<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64 { native.send(mut c, Call.Remove { path: path.clone() }) }
 /// What is in a folder, "" for the app's Documents, and answers `Names`.
 pub fn list<Msg>(mut c: ui.Cmds<Msg>, folder: str) -> u64 { native.send(mut c, Call.List { folder: folder.clone() }) }
-/// Lets the person pick files. `kinds` are type names such as "public.image", "com.adobe.pdf" or "public.item".
-pub fn pick<Msg>(mut c: ui.Cmds<Msg>, kinds: [str], many: bool) -> u64 { native.send(mut c, Call.Pick { kinds, many }) }
+/// Whether there is a file or a folder, and how large, of what kind and how old: answers `Info`. A path that is not
+/// there is `exists: false`, not `Failed`.
+pub fn info<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64 { native.send(mut c, Call.Info { path: path.clone() }) }
+/// Copies a file, or a folder with what is in it, and answers `Done(to)`. It makes the folders it needs, and answers
+/// `Failed` when something is at `to` already: `remove` it first.
+pub fn copy<Msg>(mut c: ui.Cmds<Msg>, from: str, to: str) -> u64 {
+    if to.starts_with("$from/") { return inside(mut c) }
+    native.send(mut c, Call.Copy { from: from.clone(), to: to.clone() })
+}
+/// `copy`, and `from` is gone after it: a new name, or another folder.
+pub fn rename<Msg>(mut c: ui.Cmds<Msg>, from: str, to: str) -> u64 {
+    if to.starts_with("$from/") { return inside(mut c) }
+    native.send(mut c, Call.Rename { from: from.clone(), to: to.clone() })
+}
+priv fn inside<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.refuse(mut c, "files", "A folder cannot go into itself.") }
+/// Lets the person pick files, and answers `Picked`. `kinds` are MIME types such as "application/pdf" or "image/*", or Apple's names for the
+/// common ones such as "public.image" and "com.adobe.pdf" (`ui.mime_of_kind`). None is any file. A kind nobody knows
+/// answers `Failed`.
+pub fn pick<Msg>(mut c: ui.Cmds<Msg>, kinds: [str], many: bool) -> u64 {
+    let types: Vec<str> = []
+    for kind in kinds {
+        let mime = ui.mime_of_kind(kind)
+        if mime == "" { return native.refuse(mut c, "files", "files.pick does not know the kind \"$kind\": give a MIME type, such as \"application/pdf\" or \"image/*\".") }
+        types.push(mime)
+    }
+    native.send(mut c, Call.Pick { kinds: types, many })
+}
 
 pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

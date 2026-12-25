@@ -40,10 +40,26 @@ const later = () => new Promise((again) => { const go = () => { clearTimeout(tim
 /** The camera itself, for the view and for the picture that Blood draws. */
 const lens = (m, say) => {
     const video = Object.assign(document.createElement('video'), { autoplay: true, muted: true, playsInline: true })
-    let stream = null, front, last = '', torch = false, codes = false, scan = 0, open = true, recorder = null
+    let stream = null, front, last = '', torch = false, codes = false, scan = 0, open = true, recorder = null, zoom = 1, changing = false, again = false
     const problem = (code, words) => say({ failed: new Failure(code, words) })
     const stop = () => stream?.getTracks().forEach((t) => t.stop())
-    const light = () => { const t = stream?.getVideoTracks()[0]; if (t?.getCapabilities?.().torch) t.applyConstraints({ advanced: [{ torch }] }).catch(() => {}) }
+    const can = () => stream?.getVideoTracks()[0].getCapabilities?.() ?? {}
+    // Some cameras count their zoom from 100 and not from 1, and some go below the 1 that is all of the lens.
+    const widest = (range) => Math.max(1, range.min)
+    // The light and the zoom, as far as this camera has them. One change at a time: a pinch asks faster than it follows.
+    const adjust = async () => {
+        again = true
+        if (changing) return
+        changing = true
+        while (again) {
+            again = false
+            const has = can(), set = {}
+            if (has.torch) set.torch = torch
+            if (has.zoom) set.zoom = Math.min(has.zoom.max, widest(has.zoom) * Math.max(1, zoom))
+            if (Object.keys(set).length) await stream.getVideoTracks()[0].applyConstraints({ advanced: [set] }).catch(() => {})
+        }
+        changing = false
+    }
     const start = async () => {
         stop()
         if (!navigator.mediaDevices) return problem('unavailable', 'This browser has no camera.')
@@ -54,8 +70,11 @@ const lens = (m, say) => {
             video.style.transform = it.mirrored ? 'scaleX(-1)' : ''
             video.srcObject = stream = got
             video.play().catch(() => {})
-            light()
-        } catch (e) { if (e.name === 'NotAllowedError') problem('denied', 'Camera access is off. You can turn it on beside the address.'); else problem('unavailable', 'This device has no camera.') }
+        } catch (e) { return e.name === 'NotAllowedError' ? problem('denied', 'Camera access is off. You can turn it on beside the address.') : problem('unavailable', 'This device has no camera.') }
+        adjust()
+        // A browser has no flash for a photo.
+        const { zoom: range, torch: light } = can()
+        say({ opened: { mostZoom: range ? range.max / widest(range) : 1, flash: false, torch: !!light } })
     }
     // A look begins when the last one has ended, so each is at the newest picture.
     const look = async () => {
@@ -81,9 +100,10 @@ const lens = (m, say) => {
     }
     const it = {
         video, mirrored: false,
-        set(f, t, c) {
+        set(f, t, c, z) {
             torch = t
-            if (f !== front) { front = f; start() } else light()
+            zoom = z
+            if (f !== front) { front = f; start() } else adjust()
             if (c !== codes) { codes = c; look() }
         },
         shoot() {
@@ -234,7 +254,7 @@ export default {
             return {
                 element: l.video,
                 update(a) {
-                    l.set(a.front, a.torch, a.codes)
+                    l.set(a.front, a.torch, a.codes, a.zoom)
                     if (shots !== null && a.shots > shots) l.shoot()
                     shots = a.shots
                 },
@@ -262,7 +282,10 @@ export default {
         }
         next(frame)
         return {
-            update(options) { l.set(options.includes('front'), options.includes('torch'), options.includes('codes')) },
+            update(options) {
+                const zoom = options.find((o) => o.startsWith('zoom='))?.slice(5)
+                l.set(options.includes('front'), options.includes('torch'), options.includes('codes'), zoom ? zoom / 100 : 1)
+            },
             stop() { open = false; if (now === l) now = null; l.stop() },
         }
     },

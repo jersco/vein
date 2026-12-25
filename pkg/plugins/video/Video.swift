@@ -1,8 +1,14 @@
 import AVKit
 
-final class VideoPlugin: Plugin, VideoViews {
-    func player() -> any VideoPlayerView { VideoView() }
+final class VideoPlugin: Plugin, VideoCalls, VideoViews {
+    /// The videos on screen, by the key the app seeks them by.
+    fileprivate var shown: [String: Held] = [:]
+
+    func player() -> any VideoPlayerView { VideoView(of: self) }
+    func seek(name: String, seconds: Double) async throws { shown[name]?.view?.jump(to: seconds) }
 }
+
+private struct Held { weak var view: VideoView? }
 
 private final class VideoView: NativeView, VideoPlayerView {
     private let player = AVPlayer(), screen = AVPlayerViewController()
@@ -12,14 +18,18 @@ private final class VideoView: NativeView, VideoPlayerView {
     /// Paused by what the phone or the app's own microphone did, to go on when that is over.
     private var waiting = false, away = false
     private var hearing: [NSKeyValueObservation] = []
+    private weak var owner: VideoPlugin?
+    private var name = "", volume: Float = 1, quieter = false, speed: Float = 0
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(of owner: VideoPlugin) {
+        self.owner = owner
+        super.init(frame: .zero)
         screen.player = player
         screen.view.backgroundColor = .black
         addSubview(screen.view)
         clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] t in
-            MainActor.assumeIsolated { if let self, self.player.rate != 0 { self.self.say(VideoEvent.time(t.seconds)) } }
+            // Also when it stops, goes on or jumps, which is how the app hears where a paused one is.
+            MainActor.assumeIsolated { if let self, self.player.currentItem?.status == .readyToPlay { self.say(VideoEvent.time(t.seconds)) } }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(ended), name: AVPlayerItem.didPlayToEndTimeNotification, object: nil)
         // The person's own buttons start and unmute it too.
@@ -55,6 +65,11 @@ private final class VideoView: NativeView, VideoPlayerView {
             player.pause()
         }
     }
+    func jump(to seconds: Double) {
+        player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    /// A spoken notification makes it quieter for as long as it lasts.
+    private func loudness() { player.volume = quieter ? volume / 4 : volume }
     private func quiet() {
         sound?.release()
         sound = nil
@@ -71,13 +86,27 @@ private final class VideoView: NativeView, VideoPlayerView {
         case .goOn:
             if waiting { player.play() }
             waiting = false
-        case .quieter: player.volume = 0.25
-        case .louder: player.volume = 1
+        case .quieter: quieter = true; loudness()
+        case .louder: quieter = false; loudness()
         case .end: break
         }
     }
 
-    func update(source next: String, playing play: Bool, controls: Bool, loops again: Bool, muted: Bool, fill: Bool, background on: Bool) {
+    func update(name called: String, source next: String, playing play: Bool, controls: Bool, loops again: Bool, muted: Bool, volume loud: Double, speed fast: Double, from: Double, fill: Bool, background on: Bool) {
+        if called != name {
+            name = called
+            owner?.shown = (owner?.shown ?? [:]).filter { $0.value.view != nil }
+            owner?.shown[name] = Held(view: self)
+        }
+        volume = Float(max(0, min(1, loud)))
+        loudness()
+        // Only a change of the app's mind: the system's buttons have a speed of their own.
+        let pace = Float(max(0.5, min(2, fast)))
+        if pace != speed {
+            speed = pace
+            player.defaultRate = pace
+            if player.rate != 0 { player.rate = pace }
+        }
         screen.showsPlaybackControls = controls
         loops = again
         player.isMuted = muted
@@ -94,14 +123,16 @@ private final class VideoView: NativeView, VideoPlayerView {
             let url = next.hasPrefix("http") ? URL(string: next) : BloodFiles.url(next)
             guard let url else { return say(VideoEvent.failed(Failure(.failed, "\"\(next)\" is not an address."))) }
             let item = AVPlayerItem(url: url)
+            item.audioTimePitchAlgorithm = .timeDomain
             watch = item.observe(\.status) { [weak self] item, _ in
                 DispatchQueue.main.async {
                     if item.status == .readyToPlay { self?.say(VideoEvent.ready(item.duration.seconds.isFinite ? item.duration.seconds : 0)) }
-                    if item.status == .failed { self?.say(VideoEvent.failed(Failure(.failed, item.error?.localizedDescription ?? "The video did not open."))) }
+                    if item.status == .failed { self?.say(VideoEvent.failed(Failure(.failed, next.hasPrefix("http") ? "The video did not open. Check the connection and try again." : item.error?.localizedDescription ?? "The video did not open."))) }
                 }
             }
             quiet()
             player.replaceCurrentItem(with: item)
+            if from > 0 { jump(to: from) }
             playing = false
         }
         // Only a change of the app's mind: the person may have used the buttons since.

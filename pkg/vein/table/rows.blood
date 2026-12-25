@@ -78,21 +78,24 @@ priv struct LineFit {
     two: bool = false
     /// The width the number is held to and set smaller in, or 0 where it has all it needs.
     held: f32 = 0.0
+    /// The width of what stands before it.
+    left: f32 = 0.0
 }
 
-/// A number is never cut. Beside words that keep their room it is set smaller, and where that is not enough it goes
-/// under them. Words take two lines before they are cut.
+/// A number is never cut. Beside words that keep their room it is set smaller, and where that is not enough, or two
+/// lines beside it would not hold the words, it goes under them. Words take two lines before they are cut.
 priv fn line_fit<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, data: R, first: Option<u64>, second: Option<u64>, font: ui.Font, wide: f32) -> LineFit {
     let before = widest_words(mut v, e, spec, data, first, font)
     let after = widest_words(mut v, e, spec, data, second, font)
     let gap = e.space(.Near)
     let room = wide - gap - e.pt(NAME_LEAST)
     let number = second is .Some(c) && spec.columns[c].number
-    let under = number && after * e.theme.text.figure_least > room
+    let long = before > 2.0 * (wide - gap - std.num.min<f32>(after, room))
+    let under = number && (after * e.theme.text.figure_least > room || long)
     let held = if number && !under && after > room { room } else { 0.0 }
     let left = if under { wide } else { wide - gap - (if held > 0.0 { held } else { after }) }
     let two = first is .Some(c) && !spec.columns[c].number && before > left
-    LineFit { under, two, held }
+    LineFit { under, two, held, left }
 }
 
 /// One cell of a line of a list's row, `side` 0 at its start and 1 at its end. A number has `side` 0 where it stands
@@ -104,7 +107,9 @@ priv fn list_cell<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, col: Colu
     // A date or another figure held to one line is set smaller like a number, and cut only after that.
     let shown = if col.number || (!(side == 0 && fit.two) && has_digits(words)) { font.shrinks(e.theme.text.figure_least) } else { font }
     let end = side == 1 && fit.held > 0.0
-    let st = v.style(ui.Style { font: ui.Font { align: if end { .Right } else { .Left }, ..shown }, color: .Some(e.color(ink)), pad: ui.Insets.zero() })
+    // A word of a long name may be wider than the line: it cannot be broken, so it is set smaller.
+    let whole = if side == 0 && fit.two { unbroken(mut v, e, words, shown, fit.left) } else { shown }
+    let st = v.style(ui.Style { font: ui.Font { align: if end { .Right } else { .Left }, ..whole }, color: .Some(e.color(ink)), pad: ui.Insets.zero() })
     let high = line_room(font)
     if side == 0 {
         v.text_box("first", words, .Fill, if fit.two { .Hug } else { .Fixed(high) }, st, if fit.two { 2 } else { 0 })
@@ -115,7 +120,7 @@ priv fn list_cell<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, col: Colu
 
 priv fn table_rows<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, f: TableFit, data: R, send: |move TableTap| -> Msg from {}, cell: |mut ui.View<Msg>, CellAt| -> ()) {
     let rows = data.row_count()
-    let pad = e.pt(e.theme.size.table_pad)
+    let pad = e.letters_to(GROWN_MOST).pt(e.theme.size.table_pad)
     // A box before the words gives them their room on the left.
     let left = if spec.select == .Many { 0.0 } else { pad }
     let shown = f.cols.view_of()

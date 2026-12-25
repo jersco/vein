@@ -41,15 +41,27 @@ final class ContactsPlugin: Plugin, ContactsCalls, CNContactPickerDelegate {
         picking = nil
     }
     private nonisolated static func person(_ c: CNContact) -> ContactsContact {
-        ContactsContact(name: CNContactFormatter.string(from: c, style: .fullName) ?? "",
-                        phones: c.phoneNumbers.map { $0.value.stringValue }, emails: c.emailAddresses.map { $0.value as String })
+        ContactsContact(name: CNContactFormatter.string(from: c, style: .fullName) ?? "", given: c.givenName, family: c.familyName,
+                        phones: c.phoneNumbers.map { ContactsPhone(number: $0.value.stringValue, label: label($0.label)) },
+                        emails: c.emailAddresses.map { ContactsEmail(address: $0.value as String, label: label($0.label)) })
+    }
+    /// Apple's own labels are told in our words. One a person wrote is left as they wrote it.
+    private nonisolated static func label(_ said: String?) -> String {
+        guard let said else { return "" }
+        switch said {
+        case CNLabelPhoneNumberMobile, CNLabelPhoneNumberiPhone: return "mobile"
+        case CNLabelHome: return "home"
+        case CNLabelWork: return "work"
+        case CNLabelEmailiCloud, CNLabelPhoneNumberAppleWatch: return "other"
+        default: return said.hasPrefix("_$!<") ? "other" : said
+        }
     }
 
     func all() async throws -> ContactsEvent {
         guard (try? await contacts.requestAccess(for: .contacts)) == true else { throw Failure(.denied, "The app may not see your contacts.") }
         // Reading thousands of people would hold the screen still.
         return .all(try await Task.detached { [contacts] in
-            let wanted = [CNContactFormatter.descriptorForRequiredKeys(for: .fullName), CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
+            let wanted = [CNContactFormatter.descriptorForRequiredKeys(for: .fullName), CNContactGivenNameKey as CNKeyDescriptor, CNContactFamilyNameKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
             let request = CNContactFetchRequest(keysToFetch: wanted)
             request.sortOrder = .userDefault
             var found: [ContactsContact] = []

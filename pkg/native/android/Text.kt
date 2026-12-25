@@ -9,6 +9,7 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -186,6 +187,16 @@ class TextInput(plugin: Plugin) : NativeView(plugin), TextWatcher {
             val from = minOf(selectionStart, selectionEnd); val to = maxOf(selectionStart, selectionEnd)
             if (commanded != null && from >= 0 && (breaks || to > from)) entering = Entering(from, length(), text.substring(from, to))
             return type().also { entering = null }
+        }
+        private var began = 0
+        /** A finger that scrolled the words takes no focus as it lifts: focus brings the caret back into view, and the
+         *  words would jump to where they were. */
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) began = scrollY
+            if (event.actionMasked != MotionEvent.ACTION_UP || isFocused || scrollY == began) return super.onTouchEvent(event)
+            val lifted = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+            return super.onTouchEvent(lifted).also { lifted.recycle() }
         }
         override fun onFocusChanged(on: Boolean, direction: Int, from: Rect?) { super.onFocusChanged(on, direction, from); tellCaret() }
         override fun onScrollChanged(x: Int, y: Int, oldX: Int, oldY: Int) { super.onScrollChanged(x, y, oldX, oldY); tellCaret() }

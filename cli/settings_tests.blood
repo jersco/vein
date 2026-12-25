@@ -51,6 +51,27 @@ test "a key of app.json that nothing reads stops the build, with the one meant o
     }
 }
 
+test "two plugins of which one says they cannot be in one app are refused at add and at build" {
+    provide { std.sys.Host } {
+        let apart = "{\"not_with\": {\"lamp\": \"both would light the same bulb\"}}"
+        let p = project("apart", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", TORCH, apart)?
+        tool.write("${p.root}/lamp/package.blood", std.bytes.of_str("Package { name: \"lamp\" }\n").view_of())?
+        tool.write("${p.root}/lamp/plugin.json", std.bytes.of_str("{}").view_of())?
+        p.look()?
+        assert refused(p) == ""
+        let before = tool.read_text(p.path("toy/package.blood"))?
+        let said = try { p.add(p.app("toy")?, ["lamp"])?; "" } catch { tool.Stop { words, .. } => words.clone() }
+        assert said == "torch and lamp cannot both be in one app: both would light the same bulb. Remove one: vein remove torch, or vein remove lamp."
+        assert tool.read_text(p.path("toy/package.blood"))? == before
+        // Put there by hand, it stops the build.
+        tool.write("${p.root}/toy/package.blood", std.bytes.of_str(before.replace(TORCH, "$TORCH, Dep { name: \"lamp\" }")).view_of())?
+        p.adding = false
+        p.look()?
+        assert refused(p).contains("cannot both be in one app")
+        tool.remove(p.root)
+    }
+}
+
 test "a word app.json says for a plugin brings what the plugin keeps for it, and a word it has nothing for stops the build" {
     provide { std.sys.Host } {
         let asks = "{\"config\": [\"beam\"], \"android\": {\"brought_by\": {\"beam\": {\"wide\": {\"libraries\": [\"org.example:wide:1\"]}}}}}"
@@ -160,5 +181,20 @@ test "a made-up plugin's entitlement and manifest take what app.json says" {
             assert manifest.contains("\"lit\"") == said && manifest.contains("shop.example") == said
             tool.remove(p.root)
         }
+    }
+}
+
+test "an app's vein.lock keeps its versions while the plugins name the same libraries" {
+    provide { std.sys.Host } {
+        let p = project("locked", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", TORCH, "{\"android\": {\"libraries\": [\"g:lib:1.0\"]}}")?
+        // Older than what a list of versions would give now, and no server is asked about them.
+        let kept: Vec<str> = ["g:lib:1.0:aar:${"a".repeat(64)}", "g:old:0.1:jar:${"b".repeat(64)}"]
+        tool.write("${p.root}/vein.lock", std.bytes.of_str("{\"android\": {\"toy\": {\"wanted\": [\"g:lib:1.0\"], \"libraries\": [\"${kept[0]}\", \"${kept[1]}\"]}}}").view_of())?
+        let app = p.app("toy")?
+        for anew in [false, true] {
+            let (lines, _) = p.android_lines(app, p.plugins("toy")?, anew)?
+            assert std.text.join(lines, " ") == std.text.join(kept, " ")
+        }
+        tool.remove(p.root)
     }
 }

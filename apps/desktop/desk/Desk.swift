@@ -2,11 +2,24 @@ import Darwin
 import UIKit
 import UniformTypeIdentifiers
 
-/// Vein Desktop's own plugin: it runs `vein`, and nothing else, and takes what is dropped on the window.
+/// Vein Desktop's own plugin: it runs `vein`, and nothing else, takes what is dropped on the window and keeps the item
+/// in the menu bar.
 final class DeskPlugin: Plugin, DeskCalls {
     private var vein = ""
     private var dropper: Dropper?
     private var watching: [NSObjectProtocol] = []
+    private var item: MenuBarItem?
+    private var held: Int?
+
+    /// The pictures of running apps that `vein do picture` wrote: the key is which taking it was, then the file. Nothing
+    /// else is read.
+    override func picture(_ key: String, covering size: CGSize) async -> Data? {
+        guard let mark = key.firstIndex(of: ":") else { return nil }
+        let file = URL(fileURLWithPath: String(key[key.index(after: mark)...])).standardizedFileURL
+        guard file.lastPathComponent.hasPrefix("desktop-"), file.pathExtension == "png",
+              file.deletingLastPathComponent().path.hasSuffix("/.vein/drive") else { return nil }
+        return try? Data(contentsOf: file)
+    }
 
     func find() async throws -> DeskEvent {
         let home = NSHomeDirectory()
@@ -76,6 +89,29 @@ final class DeskPlugin: Plugin, DeskCalls {
         // Opened behind another app it hears neither. AppKit knows: to UIKit a Mac app is active all the same.
         let app = (NSClassFromString("NSApplication") as AnyObject?)?.value(forKey: "sharedApplication") as? NSObject
         answers.send(.front(app?.value(forKey: "isActive") as? Bool ?? true))
+    }
+
+    func bar(answers: Answers<DeskEvent>) async throws {
+        let item = try self.item ?? MenuBarItem()
+        self.item = item
+        item.opened = { [weak self] in
+            // The window may be closed or put away: what the app is told and answers must reach it all the same.
+            guard let self else { return }
+            if let old = held { finish(old) }
+            held = hold()
+            answers.send(.menuOpened)
+        }
+        item.chose = { answers.send(.chose($0)) }
+    }
+
+    func menu(rows: [String]) async throws -> DeskEvent {
+        item?.list(rows)
+        return .done
+    }
+
+    func show() async throws -> DeskEvent {
+        MenuBarItem.show()
+        return .done
     }
 
     /// A file of this user's alone for what a program prints.
@@ -148,6 +184,119 @@ private final class Dropper: NSObject, UIDropInteractionDelegate {
                 let path = url.path
                 Task { @MainActor in dropped(path) }
             }
+        }
+    }
+}
+
+/// The item in the Mac's menu bar. UIKit has no word for it, so AppKit is asked by name.
+@MainActor
+private final class MenuBarItem: NSObject {
+    var opened: () -> Void = {}
+    var chose: (String) -> Void = { _ in }
+    /// Kept: an item nothing holds leaves the bar.
+    private let status: NSObject
+    private let list: NSObject
+    private var rows: [String] = []
+    private var keyed: NSObjectProtocol?
+
+    override init() {
+        let bar = (NSClassFromString("NSStatusBar") as AnyObject?)?.value(forKey: "systemStatusBar") as! NSObject
+        // As wide as what it shows.
+        let make = Selector(("statusItemWithLength:"))
+        typealias Make = @convention(c) (NSObject, Selector, CGFloat) -> Unmanaged<NSObject>
+        status = unsafeBitCast(bar.method(for: make), to: Make.self)(bar, make, -1).takeUnretainedValue()
+        list = (NSClassFromString("NSMenu") as! NSObject.Type).init()
+        super.init()
+        let button = status.value(forKey: "button") as? NSObject
+        let drawn = (NSClassFromString("NSImage") as AnyObject?)?
+            .perform(Selector(("imageWithSystemSymbolName:accessibilityDescription:")), with: "waveform.path.ecg", with: "Vein Desktop")?
+            .takeUnretainedValue() as? NSObject
+        if let drawn { button?.setValue(drawn, forKey: "image") } else { button?.setValue("Vein", forKey: "title") }
+        list.setValue(false, forKey: "autoenablesItems")
+        list.setValue(self, forKey: "delegate")
+        status.setValue(list, forKey: "menu")
+        fill()
+        keep()
+        // A window made or brought back later is given the same.
+        keyed = NotificationCenter.default.addObserver(forName: Notification.Name("NSWindowDidBecomeKeyNotification"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keep() }
+        }
+    }
+
+    /// The window's close button puts the app away instead. Closing the one window of an app like this ends it, and the
+    /// item in the menu bar with it.
+    private func keep() {
+        let get = Selector(("standardWindowButton:"))
+        typealias Get = @convention(c) (NSObject, Selector, Int) -> Unmanaged<NSObject>?
+        typealias Act = @convention(c) (NSObject, Selector, Selector) -> Void
+        let act = Selector(("setAction:"))
+        for window in Self.app?.value(forKey: "windows") as? [NSObject] ?? [] where window.responds(to: get) {
+            // 0 is the close button. The bar's own windows have none.
+            guard let button = unsafeBitCast(window.method(for: get), to: Get.self)(window, get, 0)?.takeUnretainedValue() else { continue }
+            button.setValue(self, forKey: "target")
+            unsafeBitCast(button.method(for: act), to: Act.self)(button, act, #selector(putAway(_:)))
+        }
+    }
+
+    @objc private func putAway(_ button: NSObject) { Self.app?.perform(Selector(("hide:")), with: nil) }
+
+    func list(_ rows: [String]) {
+        self.rows = rows
+        fill()
+    }
+
+    @objc(menuWillOpen:) private func willOpen(_ menu: NSObject) { opened() }
+
+    private func fill() {
+        list.perform(Selector(("removeAllItems")))
+        for row in rows {
+            let parts = row.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 3 else { continue }
+            let line = add(parts[0], #selector(picked(_:)))
+            if !parts[1].isEmpty && line.responds(to: Selector(("setSubtitle:"))) { line.setValue(parts[1], forKey: "subtitle") }
+            if parts[2].isEmpty {
+                line.setValue(false, forKey: "enabled")
+            } else {
+                line.setValue(parts[2], forKey: "representedObject")
+                line.setValue(1, forKey: "indentationLevel")
+            }
+        }
+        if let line = (NSClassFromString("NSMenuItem") as AnyObject?)?.value(forKey: "separatorItem") {
+            list.perform(Selector(("addItem:")), with: line)
+        }
+        _ = add("Open Vein Desktop", #selector(open(_:)))
+        _ = add("Quit Vein Desktop", #selector(quit(_:)))
+    }
+
+    private func add(_ title: String, _ action: Selector) -> NSObject {
+        let selector = Selector(("addItemWithTitle:action:keyEquivalent:"))
+        typealias Add = @convention(c) (NSObject, Selector, NSString, Selector, NSString) -> Unmanaged<NSObject>
+        let line = unsafeBitCast(list.method(for: selector), to: Add.self)(list, selector, title as NSString, action, "").takeUnretainedValue()
+        line.setValue(self, forKey: "target")
+        return line
+    }
+
+    @objc private func picked(_ line: NSObject) {
+        if let tag = line.value(forKey: "representedObject") as? String { chose(tag) }
+    }
+
+    @objc private func open(_ line: NSObject) { Self.show() }
+
+    /// `vein dev` is in a group of its own and goes on.
+    @objc private func quit(_ line: NSObject) { Self.app?.perform(Selector(("terminate:")), with: nil) }
+
+    private static var app: NSObject? {
+        (NSClassFromString("NSApplication") as AnyObject?)?.value(forKey: "sharedApplication") as? NSObject
+    }
+
+    static func show() {
+        guard let app else { return }
+        app.perform(Selector(("unhide:")), with: nil)
+        let activate = Selector(("activateIgnoringOtherApps:"))
+        typealias Activate = @convention(c) (NSObject, Selector, Bool) -> Void
+        unsafeBitCast(app.method(for: activate), to: Activate.self)(app, activate, true)
+        for window in app.value(forKey: "windows") as? [NSObject] ?? [] where window.value(forKey: "isMiniaturized") as? Bool == true {
+            window.perform(Selector(("deminiaturize:")), with: nil)
         }
     }
 }

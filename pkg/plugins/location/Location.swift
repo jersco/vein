@@ -3,8 +3,8 @@ import UIKit
 
 final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
-    private var waiting: [CheckedContinuation<LocationEvent, Error>] = []
-    private var watching: [UUID: Answers<LocationEvent>] = [:], compasses: [UUID: Answers<LocationEvent>] = [:]
+    private var waiting: [(CheckedContinuation<LocationEvent, Error>, CLLocationAccuracy)] = []
+    private var watching: [UUID: (Answers<LocationEvent>, CLLocationAccuracy)] = [:], compasses: [UUID: Answers<LocationEvent>] = [:]
 
     /** Watches the screen being turned, while there is a compass. */
     private var turning: NSKeyValueObservation?
@@ -33,26 +33,48 @@ final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
         return try await access()
     }
 
-    func once() async throws -> LocationEvent {
+    func once(accuracy: LocationAccuracy) async throws -> LocationEvent {
         try await allow()
         return try await withCheckedThrowingContinuation {
-            waiting.append($0)
+            waiting.append(($0, Self.meters(accuracy)))
+            aim()
             manager.requestLocation()
         }
     }
-    func watch(meters: Double, answers: Answers<LocationEvent>) async throws {
+    func last() async throws -> LocationEvent {
+        try await allow()
+        guard let p = manager.location else { throw Failure(.missing, "This phone remembers no place yet.") }
+        return Self.at(p)
+    }
+    // One manager serves every call, so it is set to the most exact that any of them asks for: the smallest number.
+    private func aim() {
+        if let most = (waiting.map(\.1) + watching.values.map(\.1)).min() { manager.desiredAccuracy = most }
+    }
+    private static func meters(_ accuracy: LocationAccuracy) -> CLLocationAccuracy {
+        switch accuracy {
+        case .lowest: kCLLocationAccuracyThreeKilometers
+        case .low: kCLLocationAccuracyKilometer
+        case .balanced: kCLLocationAccuracyHundredMeters
+        case .high: kCLLocationAccuracyNearestTenMeters
+        case .highest: kCLLocationAccuracyBest
+        case .bestForNavigation: kCLLocationAccuracyBestForNavigation
+        }
+    }
+    func watch(meters: Double, accuracy: LocationAccuracy, answers: Answers<LocationEvent>) async throws {
         let id = UUID()
         var open = true
         answers.onStop { [unowned self] in
             open = false
             watching[id] = nil
             if watching.isEmpty { manager.stopUpdatingLocation() }
+            aim()
         }
         try await allow()
         // A stop during the permission question counts.
         guard open else { return }
         manager.distanceFilter = meters > 0 ? meters : kCLDistanceFilterNone
-        watching[id] = answers
+        watching[id] = (answers, Self.meters(accuracy))
+        aim()
         manager.startUpdatingLocation()
     }
     func compass(answers: Answers<LocationEvent>) throws {
@@ -120,13 +142,17 @@ final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
         guard [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus) else { throw Failure(.denied, "The app may not use your location.") }
     }
 
+    private static func at(_ p: CLLocation) -> LocationEvent {
+        .at(LocationPlace(lat: p.coordinate.latitude, lon: p.coordinate.longitude, accuracy: p.horizontalAccuracy, altitude: p.altitude, speed: p.speed, course: p.course, time: p.timestamp.timeIntervalSince1970))
+    }
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations places: [CLLocation]) {
         MainActor.assumeIsolated {
             guard let p = places.last else { return }
-            let here = LocationEvent.at(LocationPlace(lat: p.coordinate.latitude, lon: p.coordinate.longitude, accuracy: p.horizontalAccuracy, altitude: p.altitude, speed: p.speed, course: p.course, time: p.timestamp.timeIntervalSince1970))
-            for one in waiting { one.resume(returning: here) }
-            for answers in watching.values { answers.send(here) }
+            let here = Self.at(p)
+            for (one, _) in waiting { one.resume(returning: here) }
+            for (answers, _) in watching.values { answers.send(here) }
             waiting = []
+            aim()
         }
     }
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading heading: CLHeading) {
@@ -136,9 +162,10 @@ final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
         MainActor.assumeIsolated {
             // "Unknown for now": it keeps trying.
             if (error as? CLError)?.code == .locationUnknown, waiting.isEmpty { return }
-            for one in waiting { one.resume(throwing: error) }
-            for answers in watching.values { answers.fail(error) }
+            for (one, _) in waiting { one.resume(throwing: error) }
+            for (answers, _) in watching.values { answers.fail(error) }
             waiting = []
+            aim()
         }
     }
 }

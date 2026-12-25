@@ -1,5 +1,6 @@
 import Security
 import Foundation
+import LocalAuthentication
 
 final class SecurePlugin: Plugin, SecureCalls {
     func put(key: String, value text: String) async throws -> SecureEvent {
@@ -21,6 +22,7 @@ final class SecurePlugin: Plugin, SecureCalls {
             status = SecItemAdd(new, nil)
         }
         try check(status)
+        SecItemDelete(locked(key))
         return .kept(key)
     }
     func get(key: String) async throws -> SecureEvent {
@@ -33,7 +35,78 @@ final class SecurePlugin: Plugin, SecureCalls {
         var found: CFTypeRef?
         let status = SecItemCopyMatching(query, &found)
         if status != errSecItemNotFound { try check(status) }
+        else if isLocked(key) { throw Failure(.failed, "\"\(key)\" is locked: read it with secure.get_locked.") }
         return .value(key: key, value: text(found as? Data))
+    }
+
+    // MARK: Behind a face or a finger
+
+    func putLocked(key: String, value: String) async throws -> SecureEvent {
+        try canLock()
+        // These faces and fingers, and no passcode: the system drops the item with the passcode.
+        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet, nil) else { throw Failure(.failed, "The phone could not lock it.") }
+        let new = locked(key)
+        new[kSecValueData] = Data(value.utf8)
+        new[kSecAttrAccessControl] = access
+        SecItemDelete(locked(key))
+        try check(SecItemAdd(new, nil))
+        SecItemDelete(item(key))
+        return .kept(key)
+    }
+    func getLocked(key: String, reason: String) async throws -> SecureEvent {
+        guard isLocked(key) else {
+            if SecItemCopyMatching(item(key), nil) == errSecSuccess { throw Failure(.failed, "\"\(key)\" is not locked: read it with secure.get.") }
+            return .value(key: key, value: nil)
+        }
+        // A face or a finger was added or removed since: what was locked to them is gone for good.
+        let gone = { () -> SecureEvent in
+            SecItemDelete(self.locked(key))
+            return .value(key: key, value: nil)
+        }
+        let context = LAContext()
+        context.localizedFallbackTitle = ""
+        do {
+            _ = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+        } catch let error as LAError {
+            switch error.code {
+            case .userCancel, .appCancel, .systemCancel: throw Failure(.cancelled, "Cancelled.")
+            case .biometryNotEnrolled: return gone()
+            case .passcodeNotSet, .biometryNotAvailable: throw Failure(.unavailable, error.localizedDescription)
+            case .biometryLockout: throw Failure(.denied, "Too many tries. Lock the phone, unlock it with its passcode, and try again.")
+            default: throw Failure(.denied, error.localizedDescription)
+            }
+        }
+        let query = locked(key)
+        query[kSecReturnData] = true
+        query[kSecUseAuthenticationContext] = context
+        var found: CFTypeRef?
+        let status = SecItemCopyMatching(query, &found)
+        if status == errSecItemNotFound || status == errSecAuthFailed { return gone() }
+        try check(status)
+        return .value(key: key, value: (found as? Data).map { String(decoding: $0, as: UTF8.self) })
+    }
+    private func canLock() throws {
+        #if targetEnvironment(macCatalyst)
+        if older { throw Failure(.unavailable, "This Mac app cannot lock a secret: it needs Apple's signature for that.") }
+        #endif
+        // Without these words iOS closes the app at Face ID.
+        if Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription") == nil { throw Failure(.unavailable, "A locked secret needs `biometrics` in package.blood.") }
+        var why: NSError?
+        if !LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &why) { throw Failure(.unavailable, why?.localizedDescription ?? "There is no Face ID or Touch ID here.") }
+    }
+    private func locked(_ key: String) -> NSMutableDictionary {
+        let found = NSMutableDictionary(dictionary: item(key))
+        found[kSecAttrService] = (Bundle.main.bundleIdentifier ?? "blood") + ".locked"
+        return found
+    }
+    /// Whether a locked value is under `key`, found without asking anybody.
+    private func isLocked(_ key: String) -> Bool {
+        let quiet = LAContext()
+        quiet.interactionNotAllowed = true
+        let query = locked(key)
+        query[kSecUseAuthenticationContext] = quiet
+        let status = SecItemCopyMatching(query, nil)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
     func seed() async throws -> SecureEvent {
         var bytes = Data(count: 32)
@@ -46,6 +119,7 @@ final class SecurePlugin: Plugin, SecureCalls {
         if older { try OlderKeychain.remove(key); return }
         #endif
         SecItemDelete(item(key))
+        SecItemDelete(locked(key))
     }
     #if targetEnvironment(macCatalyst)
     /// The keychain iPhone apps use opens only to a Mac app that Apple made a profile for: one from the App Store.

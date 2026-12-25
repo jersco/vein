@@ -10,6 +10,12 @@ final class SqlitePlugin: Plugin, SqliteCalls {
             queue.async { done.resume(with: Result { .rows(try database.run(sql, values)) }) }
         }
     }
+
+    func batch(statements: [SqliteStatement]) async throws -> SqliteEvent {
+        try await withCheckedThrowingContinuation { [queue, database] done in
+            queue.async { done.resume(with: Result { .rows(try database.batch(statements)) }) }
+        }
+    }
 }
 
 /// Used on the plugin's queue only.
@@ -38,6 +44,21 @@ private final class Database: @unchecked Sendable {
         return made
     }
 
+    func batch(_ statements: [SqliteStatement]) throws -> SqliteRows {
+        try open()
+        try check(sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil))
+        // Some errors end the transaction themselves, and there is nothing left to take back.
+        defer { if sqlite3_get_autocommit(db) == 0 { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) } }
+        var last = SqliteRows(columns: [], rows: [], changed: 0, lastId: 0)
+        for (at, statement) in statements.enumerated() {
+            do { last = try run(statement.sql, statement.values) } catch let error as Failure {
+                throw Failure(.failed, "Statement \(at + 1): \(error.words)")
+            }
+        }
+        try check(sqlite3_exec(db, "COMMIT", nil, nil, nil))
+        return last
+    }
+
     func run(_ sql: String, _ values: [SqliteValue]) throws -> SqliteRows {
         try open()
         let s = try prepare(sql)
@@ -53,7 +74,7 @@ private final class Database: @unchecked Sendable {
             case .null: try check(sqlite3_bind_null(s, i))
             }
         }
-        let columns = sqlite3_column_count(s)
+        let columns = sqlite3_column_count(s), before = sqlite3_total_changes(db)
         var rows: [[SqliteValue]] = []
         while true {
             let step = sqlite3_step(s)
@@ -69,6 +90,8 @@ private final class Database: @unchecked Sendable {
                 }
             })
         }
-        return SqliteRows(columns: (0..<columns).map { String(cString: sqlite3_column_name(s, $0)) }, rows: rows, changed: Int(sqlite3_changes(db)), lastId: Int(sqlite3_last_insert_rowid(db)))
+        return SqliteRows(columns: (0..<columns).map { String(cString: sqlite3_column_name(s, $0)) }, rows: rows,
+                          // `sqlite3_changes` keeps the last writing statement's count, after a `CREATE` too.
+                          changed: sqlite3_total_changes(db) == before ? 0 : Int(sqlite3_changes(db)), lastId: Int(sqlite3_last_insert_rowid(db)))
     }
 }

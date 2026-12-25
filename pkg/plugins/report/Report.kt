@@ -56,6 +56,7 @@ class ReportPlugin : Plugin(), ReportCalls {
     override suspend fun add(kind: ReportKind, name: String, fields: List<ReportField>) =
         Reports.queue.note(when (kind) { ReportKind.Event -> ReportQueue.EVENT; ReportKind.Error -> ReportQueue.ERROR; ReportKind.Crash -> ReportQueue.CRASH }, name, fields.map { it.name to it.value })
     override suspend fun sent(numbers: List<Long>) = Reports.queue.sent(numbers.toSet())
+    override suspend fun flush() = Reports.queue.flush()
     override suspend fun allow(yes: Boolean) = Reports.queue.allow(yes)
     override suspend fun allowed() = ReportEvent.Allowed(Reports.queue.allowed)
 }

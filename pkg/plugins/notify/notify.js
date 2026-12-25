@@ -1,10 +1,10 @@
 // A page has no scheduler of its own: a note arrives while the app is open in a tab or window, also in the background.
 // What was planned is kept, and what came due while the app was closed is shown when it opens. A push server could do better.
 import { Failure } from 'blood'
+import { nextNote, nextStep } from './times.js'
 const timers = new Map()
 let notes = {}, kept
 const keep = () => localStorage.setItem(kept, JSON.stringify(notes))
-const next = (n) => { const d = new Date(); d.setHours(n.hour, n.minute, 0, 0); if (d <= Date.now()) d.setDate(d.getDate() + 1); return d.getTime() }
 const tapped = (plugin, id, button, data) => { focus(); plugin.emit({ tapped: { id, button, data } }) }
 async function show(plugin, n) {
     const { id, title, body, data, sound, badge, buttons } = n, options = { body, tag: id, silent: !sound, icon: plugin.config.icon, data: { id, data } }
@@ -13,11 +13,12 @@ async function show(plugin, n) {
     const worker = await navigator.serviceWorker?.getRegistration()
     if (worker?.active) await worker.showNotification(title, { ...options, actions: buttons.map((b) => ({ action: b.id, title: b.words })) })
     else new Notification(title, options).onclick = () => tapped(plugin, id, '', data)
-    plugin.emit({ arrived: id })
+    plugin.emit({ arrived: { id, title, body, data } })
 }
 function due(plugin, n) {
     delete notes[n.id]
-    if (n.daily) plan(plugin, { ...n, time: next(n) })
+    if (n.every) plan(plugin, { ...n, time: nextStep(Date.now(), n.time, n.every) })
+    else if (n.hour !== undefined) plan(plugin, { ...n, time: nextNote(Date.now(), n) })
     keep()
     if (globalThis.Notification?.permission === 'granted') show(plugin, n).catch(console.warn)
 }
@@ -57,7 +58,10 @@ export default {
     async ask() { await globalThis.Notification?.requestPermission(); return access() },
     after({ note, seconds }) { return add(this, { ...note, time: Date.now() + seconds * 1000 }) },
     at({ note, time }) { return add(this, { ...note, time: time * 1000 }) },
-    daily({ note, hour, minute }) { const n = { ...note, daily: true, hour, minute }; return add(this, { ...n, time: next(n) }) },
+    daily(n) { return this.weekly(n) },
+    every({ note, seconds }) { return add(this, { ...note, every: seconds * 1000, time: Date.now() + seconds * 1000 }) },
+    weekly({ note, weekday, hour, minute, day }) { const n = { ...note, weekday, day, hour, minute }; return add(this, { ...n, time: nextNote(Date.now(), n) }) },
+    monthly(n) { return this.weekly(n) },
     cancel({ id }) { cancel(id); keep(); return clear(id) },
     cancelAll() { Object.keys(notes).forEach(cancel); keep(); return clear() },
     waiting: () => ({ waiting: Object.keys(notes) }),

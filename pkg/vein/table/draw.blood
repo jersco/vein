@@ -85,7 +85,8 @@ priv fn table_fit<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: Tab
     let head = table_head_font(e)
     let w: Vec<f32> = []
     // A finger's box is no smaller to hit than anything else.
-    let check = if spec.select == .Many { std.num.max<f32>(ticked_side(e.tuned(.Check)) + 2.0 * pad, if e.look.mouse { 0.0 } else { 44.0 }) } else { 0.0 }
+    // The air around the box stops growing with the text, which needs the room.
+    let check = if spec.select == .Many { std.num.max<f32>(ticked_side(e.tuned(.Check)) + 2.0 * e.letters_to(GROWN_MOST).pt(e.theme.size.table_pad), if e.look.mouse { 0.0 } else { 44.0 }) } else { 0.0 }
     let sums: Vec<str> = []
     // Added up here only for a table that was never told of its rows, or whose choice was changed by hand.
     let summed = spec.columns.any({ c => c.sum })
@@ -161,24 +162,29 @@ priv fn open_strip<Msg>(mut v: ui.View<Msg>, f: TableFit, at: ui.Slide) -> ui.Gr
 /// How high one line of a cell's words is.
 priv fn line_room(font: ui.Font) -> f32 { std.f32.ceil(font.size_pt * 1.3) }
 
-/// One line of words in a cell `w` by `h` points, cut short with "…" where they do not fit. Not in a box of its own:
-/// words handed to a block that is handed to the view count as borrowed by it.
-priv fn cell_text<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, words: str, w: f32, h: f32, foot: bool, ink: Ink, right: bool, around: Option<ui.Style> = .None) {
+/// One line of words in a cell `w` by `h` points, cut short with "…" where they do not fit. The words that name their
+/// row (`names`) take two lines before that, where the row is high enough. Not in a box of its own: words handed to a
+/// block that is handed to the view count as borrowed by it.
+priv fn cell_text<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, words: str, w: f32, h: f32, foot: bool, ink: Ink, right: bool, around: Option<ui.Style> = .None, names: bool = false) {
     let pad = e.pt(e.theme.size.table_pad)
     // At the foot only a sum has figures that stand under others: in "1 selected" a figure as wide as the rest would
     // start the line to the right of the words over it.
     let font = if foot && !right { e.type_at(e.pt(e.theme.text.footnote), ui.FACE_SEMIBOLD, .Left) } else if foot { table_head_font(e) } else { e.font(.Body).tabular() }
     // Room for one line and no more, so that long words are cut and the line stands in the middle.
-    let line = line_room(font)
+    let single = line_room(font)
+    let twice = std.f32.ceil(2.0 * wrap_line_height(font.size_pt))
+    // One long word is no name of two lines: broken, a number would read as two.
+    let two = names && !right && words.contains(" ") && twice <= h && v.measure_text(words, font) > w - 2.0 * pad
+    let line = if two { twice } else { single }
     let top = std.f32.floor((h - line) * 0.5)
     // A number is never broken in two: it is set smaller, and cut only after that.
-    let number = has_digits(words)
-    let fitted = if number { font.shrinks(e.theme.text.figure_least) } else { font }
+    let number = !two && has_digits(words)
+    let fitted = if two { unbroken(mut v, e, words, font, w - 2.0 * pad) } else if number { font.shrinks(e.theme.text.figure_least) } else if names { font.shrinks(e.theme.text.label_least) } else { font }
     let words_style = ui.Style { font: ui.Font { align: if right { .Right } else { .Left }, ..fitted }, color: .Some(e.color(ink)), pad: ui.Insets { left: pad, top, right: pad, bottom: h - line - top } }
     if around is .Some(mark) {
         // A fill behind words alone is not painted: it is a box around them.
         let room: ui.Group = v.open_row("k$c", ui.Box { style: v.style(mark), w: .Fixed(w), h: .Fixed(h), align: .Center })
-        cell_text(mut v, e, c, words, w, h, foot, ink, right)
+        cell_text(mut v, e, c, words, w, h, foot, ink, right, .None, names)
         v.decorative()
         v.end(move room)
         return
@@ -361,7 +367,7 @@ priv fn table_none<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, s
 }
 
 /// A cell that can be typed in: its words, which a finger taps and a mouse clicks again, or the field it has become.
-priv fn edit_cell<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, at: u64, row: u64, c: u64, w: f32, h: f32, send: |move TableTap| -> Msg from {}, data: R, picked: ui.Style) {
+priv fn edit_cell<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, at: u64, row: u64, c: u64, w: f32, h: f32, send: |move TableTap| -> Msg from {}, data: R, picked: ui.Style, names: bool) {
     let col = spec.columns[c]
     if state.editing == .Some((at, c)) && state.edit_key == data.row_key(row) {
         let high = e.theme.size.table_row - 4.0
@@ -386,7 +392,7 @@ priv fn edit_cell<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.Vi
         if at == state.cursor { table_keys(mut v, { move t => send(move t) }) }
         v.col("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.decorative()
-            cell_text(mut v, e, c, words, w, h, false, .Primary, col.number, if at_cell(state, at, c) { .Some(picked) } else { .None })
+            cell_text(mut v, e, c, words, w, h, false, .Primary, col.number, if at_cell(state, at, c) { .Some(picked) } else { .None }, names)
         }
     }
 }
@@ -414,9 +420,9 @@ priv fn table_cells<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.
             v.decorative()
             cell(mut v, CellAt { row, col: c })
             v.end(move room)
-        } else if spec.columns[c].edits { edit_cell(mut v, e, spec, state, p, row, c, f.w[i], row_h, { move t => send(move t) }, data, picked) }
+        } else if spec.columns[c].edits { edit_cell(mut v, e, spec, state, p, row, c, f.w[i], row_h, { move t => send(move t) }, data, picked, i == 0) }
         else {
-            cell_text(mut v, e, c, table_words(e, spec.columns[c], data.row_cell(row, c)), f.w[i], row_h, false, .Primary, spec.columns[c].number, if at_cell(state, p, c) { .Some(picked) } else { .None })
+            cell_text(mut v, e, c, table_words(e, spec.columns[c], data.row_cell(row, c)), f.w[i], row_h, false, .Primary, spec.columns[c].number, if at_cell(state, p, c) { .Some(picked) } else { .None }, i == 0)
             v.decorative()
         }
     }

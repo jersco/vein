@@ -3,7 +3,8 @@
 /// have asks the host to load it, and the picture appears in the frame after it arrives. One still loading that has
 /// been off the screen for a moment is given up and asked for again if it is back, and those that only fly past are
 /// not asked for, so that after a fling past hundreds only those on screen are waited for. What has come is kept
-/// while there is room.
+/// while there is room. One that failed for want of a connection is asked for again while it is on screen, three times
+/// over 40 seconds, and each time the app comes back to the front.
 namespace ui
 
 /// How a picture meets a box of another shape.
@@ -21,7 +22,8 @@ pub enum Fit {
 const PICTURE: u32 = 1073741824u32
 
 /// The picture `source` in a box `size` points large: a web address, or a path as in the `files` plugin.
-/// The box is empty until the picture is there, so give it a background or draw something under it.
+/// The box is empty until the picture is there, so give it a background or draw something under it. One whose server
+/// was not reached is tried again while it is on screen, and when the app comes back to the front.
 /// `live:plugin` is a picture that moves, such as the camera. The same one can be shown in many places at once.
 pub fn View.picture<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, source: str, fit: ui.Fit) {
     v.picture_styled(key, size, source, fit, ui.StyleId.none())
@@ -100,6 +102,12 @@ struct Picture {
     since: u64 = 0
     /// When the screen was first without it while it was still loading.
     left: Option<u64> = .None
+    /// The server was not reached, so another try may end otherwise.
+    unreached: bool = false
+    /// The tries made by the clock since it was last asked for afresh.
+    tries: u32 = 0
+    /// When the next of them is due, or 0.
+    again_at: u64 = 0
 }
 
 /// The host loads `source` large enough to cover `w` by `h` points into `slot`, or frees `slot` when `source` is empty.
@@ -120,6 +128,8 @@ pub struct PictureBook {
     /// The last frame's time in which one left the screen unloaded, and the last at which that was so twice in a moment.
     lost: Option<u64> = .None
     flew: Option<u64> = .None
+    /// The earliest try that a picture on screen waits for, or 0.
+    pub due_ns: u64 = 0
     /// A test's: it has no size of a file, so a loaded picture keeps the whole of its box, with how it is to fit
     /// beside the slot, and does not fade in. The runner that draws the test's pictures fits it.
     pub unfitted: bool = false
@@ -132,6 +142,9 @@ priv const FADE_NS: u64 = 180_000_000
 /// that a picture hidden for a moment is not fetched twice. Two that leave unloaded within it mean that the page
 /// flies: a new one is then asked for only once it has stayed this long.
 priv const MOMENT_NS: u64 = 100_000_000
+
+/// The waits before each try at a picture whose server was not reached. After the last it rests.
+priv const AGAIN_NS: [u64; 3] = [2_000_000_000, 8_000_000_000, 30_000_000_000]
 
 /// Makes room for one more picture and returns its slot, or 0 when every slot is on screen.
 priv fn PictureBook.room(mut b: ui.engine.PictureBook) -> u32 {
@@ -162,6 +175,7 @@ priv fn PictureBook.room(mut b: ui.engine.PictureBook) -> u32 {
 /// asked for or given up.
 pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut images: Vec<ui.engine.ImageInst>, now_ns: u64) -> bool {
     b.frame += 1
+    b.due_ns = 0
     let again = false
     // Pictures on screen that found every slot taken.
     let short = false
@@ -217,13 +231,18 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
             b.calls.push(ui.engine.PictureCall { slot, source: b.items[i].source.clone(), w: r[2], h: r[3] })
             continue
         }
-        // One that failed gets another try each time it comes back on screen.
+        // One that failed gets another try each time it comes back on screen, and by the clock if it was not reached.
         let sharper = !b.items[i].source.starts_with("live:")
-        if !(state is .Asked) && ((sharper && size > b.items[i].want * 1.25) || (state is .Failed && back)) {
+        if state is .Failed && back { b.items[i].tries = 0 }
+        let now_due = state is .Failed && b.items[i].again_at != 0 && now_ns >= b.items[i].again_at
+        if !(state is .Asked) && ((sharper && size > b.items[i].want * 1.25) || (state is .Failed && back) || now_due) {
             b.items[i].want = size
+            b.items[i].again_at = 0
             if state is .Failed { b.items[i].state = .Asked }
             b.calls.push(ui.engine.PictureCall { slot, source: b.items[i].source.clone(), w: r[2], h: r[3] })
         }
+        let at_ns = b.items[i].again_at
+        if at_ns != 0 && (b.due_ns == 0 || at_ns < b.due_ns) { b.due_ns = at_ns }
         if !(pw > 0.0 && ph > 0.0 && r[2] > 0.0 && r[3] > 0.0) { continue }
         im.image = slot
         let wide = pw / ph
@@ -286,16 +305,37 @@ priv fn source_of(decl: ui.engine.Decl, image: u32) -> Option<str> {
     .None
 }
 
-/// The host loaded slot `slot`, `w` by `h` pixels, or could not when both are 0.
+/// The host loaded slot `slot`, `w` by `h` pixels, or could not: 0 by 0 when there is nothing to show, such as a file
+/// that is missing or broken, and 0 by 1 when the server was not reached.
 pub fn PictureBook.arrived(mut b: ui.engine.PictureBook, slot: u32, w: u32, h: u32, now_ns: u64) {
     for p in mut b.items {
         if p.slot != slot { continue }
-        if w == 0u32 || h == 0u32 { if p.w == 0.0 { p.state = .Failed } else { p.state = .Ready }; continue }
+        p.again_at = 0
+        p.unreached = w == 0u32 && h == 1u32
+        if w == 0u32 || h == 0u32 {
+            if p.w > 0.0 { p.state = .Ready; continue }
+            p.state = .Failed
+            if p.unreached && p.tries.to_u64() < AGAIN_NS.len() {
+                p.again_at = now_ns + AGAIN_NS[p.tries.to_u64()]
+                p.tries += 1u32
+            }
+            continue
+        }
+        p.tries = 0
         // A sharper copy takes over without a fade.
         if p.w == 0.0 { p.since = now_ns }
         b.held += w.to_f32() * h.to_f32() - p.w * p.h
         p.w = w.to_f32()
         p.h = h.to_f32()
         p.state = .Ready
+    }
+}
+
+/// The app is back in front: whatever was not reached is asked for again at the next frame.
+pub fn PictureBook.came_back(mut b: ui.engine.PictureBook) {
+    for p in mut b.items {
+        if !(p.state is .Failed && p.unreached) { continue }
+        p.tries = 0
+        p.again_at = 1
     }
 }

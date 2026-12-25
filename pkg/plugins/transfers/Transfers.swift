@@ -92,6 +92,8 @@ final class TransfersPlugin: Plugin, TransfersCalls {
         if let error = error as? URLError, error.code == .cancelled {
             // The app's own cancel says nothing. One the system made does.
             if error.userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] != nil { failed(note.name, .cancelled, "The app was closed.") }
+        } else if let error, bloodFull(error) {
+            failed(note.name, .failed, bloodNoRoom)
         } else if let error {
             failed(note.name, .unavailable, error.localizedDescription)
         } else if !note.up && status >= 400 {

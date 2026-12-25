@@ -2,10 +2,13 @@ package blood
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Application
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.ImageFormat
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
@@ -14,6 +17,8 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.content.ClipData
@@ -39,6 +44,27 @@ import kotlin.math.min
 
 class CameraPlugin : Plugin(), CameraCalls, CameraViews {
     internal var picture: LiveCamera? = null
+    /** The cameras there are, on screen or behind it. */
+    internal val lenses = HashSet<Lens>()
+    internal var front = false
+    override fun active(on: Boolean) {
+        front = on
+        // Android takes the camera from an app that is left, some time later. What was taken opens again with the app.
+        if (on) for (lens in lenses.toList()) lens.again()
+    }
+    /** A video ends as soon as the app is no longer shown, as on an iPhone. A pause is not that: a link brings one. */
+    private val hidden = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityStopped(a: Activity) { if (a === native.screen?.activity) for (lens in lenses.toList()) lens.leave() }
+        override fun onActivityCreated(a: Activity, state: android.os.Bundle?) {}
+        override fun onActivityStarted(a: Activity) {}
+        override fun onActivityResumed(a: Activity) {}
+        override fun onActivityPaused(a: Activity) {}
+        override fun onActivitySaveInstanceState(a: Activity, state: android.os.Bundle) {}
+        override fun onActivityDestroyed(a: Activity) {}
+    }
+    private val app get() = context.applicationContext as Application
+    override fun setup() = app.registerActivityLifecycleCallbacks(hidden)
+    override fun end() = app.unregisterActivityLifecycleCallbacks(hidden)
     private fun shown() = picture ?: throw Failure("unavailable", "No live camera is on screen.")
     override suspend fun shoot() { shown().shoot() }
     override suspend fun record() {
@@ -95,7 +121,13 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
     private val thread = HandlerThread("camera").apply { start() }
     private val aside = Handler(thread.looper)
     private val main = plugin.native.view.later
+    init { (plugin as CameraPlugin).lenses.add(this) }
     private var front: Boolean? = null; private var torch = false; private var open = true; private var turn = 0
+    private var flash = CameraFlash.Off; private var zoom = 1.0
+    /** What the camera in use can do. */
+    private var about: CameraCharacteristics? = null
+    private val lamp get() = about?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+    private val most get() = about?.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)?.toDouble() ?: 1.0
     // Codes are read on a thread of their own, from grey frames the camera sends beside the live picture.
     private val scanning = HandlerThread("codes").apply { start() }
     private val looking = Handler(scanning.looper)
@@ -114,8 +146,10 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
     var changed: () -> Unit = {}
 
     private fun problem(code: String, words: String) = main.post { tell(CameraEvent.Failed(Failure(code, words))) }
-    fun set(to: SurfaceTexture?, front: Boolean, torch: Boolean, codes: Boolean) {
+    fun set(to: SurfaceTexture?, front: Boolean, torch: Boolean, codes: Boolean, flash: CameraFlash, zoom: Double) {
         val other = this.codes != codes
+        this.flash = flash
+        this.zoom = zoom
         this.torch = torch
         this.codes = codes
         if (codes && reader == null && !warned) { warned = true; problem("unavailable", unread) }
@@ -140,6 +174,7 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
     private val reader by provider
     private fun start() {
         close()
+        lost = false
         val to = target ?: return; val mine = ++turn
         plugin.ask(Manifest.permission.CAMERA) { yes ->
             if (!open || mine != turn) return@ask
@@ -151,7 +186,7 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
     private fun begin(to: SurfaceTexture, mine: Int) {
         val wants = if (front == true) CameraMetadata.LENS_FACING_FRONT else CameraMetadata.LENS_FACING_BACK; val all = manager.cameraIdList
         val id = all.find { manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == wants } ?: all.firstOrNull() ?: throw Failure("unavailable", "This device has no camera.")
-        val about = manager.getCameraCharacteristics(id); val sizes = about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
+        val about = manager.getCameraCharacteristics(id).also { this.about = it }; val sizes = about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
         // The camera's own shape, large enough for a screen and no larger. A photo has all it can give.
         size = sizes.getOutputSizes(SurfaceTexture::class.java).filter { max(it.width, it.height) <= 1920 }.minByOrNull { abs(it.width * 3 - it.height * 4) * 4 + abs(it.width - 1440) } ?: size
         val still = sizes.getOutputSizes(ImageFormat.JPEG).maxByOrNull { it.width.toLong() * it.height }!!
@@ -172,11 +207,22 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
                 if (mine != turn || !open) { d.close(); return }
                 device = d
                 join(listOf(out, reader.surface), mine) {}
+                tell(CameraEvent.Opened(most, lamp, lamp))
             }
-            override fun onDisconnected(d: CameraDevice) { d.close(); if (device === d) { device = null; session = null } }
-            override fun onError(d: CameraDevice, code: Int) { d.close(); if (device === d) { device = null; session = null }; problem("unavailable", "The camera stopped.") }
+            override fun onDisconnected(d: CameraDevice) { d.close(); taken(d) }
+            // Leaving the app is no fault to tell of.
+            override fun onError(d: CameraDevice, code: Int) { d.close(); taken(d); if ((plugin as CameraPlugin).front) problem("unavailable", "The camera stopped.") }
         })
     }
+    /** Android took the camera. A video under way ends here, with what there is. */
+    private var lost = false
+    private fun taken(d: CameraDevice) {
+        if (device !== d) return
+        device = null; session = null; lost = true
+        if (recorder != null) finish()
+    }
+    fun again() { if (open && lost) start() }
+    fun leave() { if (recorder != null) finish() }
     /** Sends the camera to `outputs`. A new set takes the place of the old one. */
     private fun join(outputs: List<Surface>, mine: Int, then: () -> Unit) {
         val d = device ?: return
@@ -246,17 +292,22 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         val sizes = manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!.getOutputSizes(MediaRecorder::class.java)
         // The shape of the live picture where the recorder can make it.
         val fit = sizes.filter { max(it.width, it.height) <= 1920 }.minByOrNull { abs(it.width * size.height - it.height * size.width) * 4 + abs(it.width - size.width) } ?: size
-        @Suppress("DEPRECATION") val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(plugin.context) else MediaRecorder()
         val path = "tmp:camera-${UUID.randomUUID()}.mp4"
+        val room = plugin.files.at(path).apply { parentFile?.mkdirs() }.parentFile!!.usableSpace
+        if (room < 20L shl 20) throw Failure("failed", NO_ROOM)
+        @Suppress("DEPRECATION") val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(plugin.context) else MediaRecorder()
         // A call or an alarm ends the video, with what there is.
         if (sound) try { listening = BloodAudio.hold(plugin.context, AudioNeed.microphone) { if (it == AudioWord.end && recorder != null) finish() } }
         catch (e: Failure) { r.release(); throw e }
         try {
-            val file = plugin.files.at(path).apply { parentFile?.mkdirs() }
+            val file = plugin.files.at(path)
             if (sound) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setOutputFile(file.path)
+            // It ends while there is still room to finish the file.
+            r.setMaxFileSize(room - (10L shl 20))
+            r.setOnInfoListener { _, what, _ -> if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED && recorder === r) { finish(); problem("failed", "The phone has no room left, so the video ended.") } }
             r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
             r.setVideoSize(fit.width, fit.height)
             r.setVideoFrameRate(30)
@@ -289,12 +340,28 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
     private fun CaptureRequest.Builder.look() {
         set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-        set(CaptureRequest.FLASH_MODE, if (torch) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
+        // A flash is asked of the part that measures the light, which fires it for a photo and not for the live picture.
+        set(CaptureRequest.CONTROL_AE_MODE, when {
+            !bursts -> CameraMetadata.CONTROL_AE_MODE_ON
+            flash == CameraFlash.On -> CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+            else -> CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH
+        })
+        set(CaptureRequest.FLASH_MODE, if (torch && lamp) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
+        // The middle of what the sensor sees, as far in as `zoom` says.
+        about?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.let { whole ->
+            val z = zoom.coerceIn(1.0, most)
+            val w = (whole.width() / z).toInt(); val h = (whole.height() / z).toInt()
+            set(CaptureRequest.SCALER_CROP_REGION, Rect((whole.width() - w) / 2, (whole.height() - h) / 2, (whole.width() + w) / 2, (whole.height() + h) / 2))
+        }
+    }
+    private val bursts get() = lamp && !torch && flash != CameraFlash.Off
+    private fun showing(d: CameraDevice): CaptureRequest.Builder {
+        val to = recorder?.surface
+        return d.createCaptureRequest(if (to == null) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface!!); to?.let(::addTarget); if (codes) greyed?.let(::addTarget); look() }
     }
     private fun preview() {
         val s = session ?: return; val d = device ?: return
-        val to = recorder?.surface
-        try { s.setRepeatingRequest(d.createCaptureRequest(if (to == null) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface!!); to?.let(::addTarget); if (codes) greyed?.let(::addTarget); look() }.build(), null, aside) } catch (_: Exception) {}
+        try { s.setRepeatingRequest(showing(d).build(), null, aside) } catch (_: Exception) {}
     }
     /** How far to turn a frame so it is upright on the screen as the phone is held now. */
     fun upright(): Int {
@@ -303,11 +370,32 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
     }
     fun shoot() {
         val s = session ?: return; val d = device ?: return
+        if (!bursts) return still()
+        // The camera measures with a flash of its own first, or the picture comes out too bright or too dark.
+        var measuring = false; var frames = 0; var taken = false
+        val watch = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                val measures = result.get(CaptureResult.CONTROL_AE_STATE) == CaptureResult.CONTROL_AE_STATE_PRECAPTURE
+                if (measures) measuring = true
+                // Not every camera says that it measured: after a second or so the picture is taken all the same.
+                if (taken || !((measuring && !measures) || ++frames > 40)) return
+                taken = true
+                still()
+                preview()
+            }
+        }
+        try {
+            s.setRepeatingRequest(showing(d).build(), watch, main)
+            s.capture(showing(d).apply { set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START) }.build(), watch, main)
+        } catch (_: Exception) { still() }
+    }
+    private fun still() {
+        val s = session ?: return; val d = device ?: return
         s.capture(d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply { addTarget(photo!!.surface); look(); set(CaptureRequest.JPEG_ORIENTATION, upright()); set(CaptureRequest.JPEG_QUALITY, 92) }.build(), null, aside)
     }
     private fun took(bytes: ByteArray) {
         val path = "tmp:camera-${UUID.randomUUID()}.jpg"
-        try { plugin.files.write(path, bytes); val photo = (plugin as CameraPlugin).photo(path); main.post { tell(photo) } } catch (e: Exception) { problem("failed", e.message ?: "The photo was not saved.") }
+        try { plugin.files.write(path, bytes); val photo = (plugin as CameraPlugin).photo(path); main.post { tell(photo) } } catch (e: Exception) { problem("failed", if (full(e)) NO_ROOM else e.message ?: "The photo was not saved.") }
     }
     private fun close() {
         turn++; session = null
@@ -318,6 +406,7 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         grey = null
     }
     fun stop() {
+        (plugin as CameraPlugin).lenses.remove(this)
         open = false; close(); thread.quitSafely(); scanning.quitSafely()
         if (provider.isInitialized()) (reader as? java.io.Closeable)?.close()
     }
@@ -335,7 +424,9 @@ internal class LiveCamera(private val plugin: CameraPlugin) : LivePicture() {
             if (texture == 0) return
             frames = SurfaceTexture(texture).apply { setOnFrameAvailableListener({ came() }, plugin.native.view.later) }
         }
-        lens.set(frames, "front" in options, "torch" in options, "codes" in options)
+        val flash = if ("flash" in options) CameraFlash.On else if ("auto" in options) CameraFlash.Auto else CameraFlash.Off
+        val zoom = options.firstNotNullOfOrNull { if (it.startsWith("zoom=")) it.substring(5).toDoubleOrNull() else null }?.div(100) ?: 1.0
+        lens.set(frames, "front" in options, "torch" in options, "codes" in options, flash, zoom)
     }
     private fun came() {
         val f = frames ?: return
@@ -375,21 +466,22 @@ internal class LiveCamera(private val plugin: CameraPlugin) : LivePicture() {
 internal class CameraView(private val owner: Plugin) : CameraPreviewView(owner), TextureView.SurfaceTextureListener {
     private val lens = Lens(owner) { say(it) }
     private val screen = TextureView(context)
-    private var shots: Long? = null; private var now = Triple(false, false, false)
+    private var shots: Long? = null
+    /** What the app says now, for a surface that comes later. */
+    private var aim: (SurfaceTexture) -> Unit = {}
     init {
         setBackgroundColor(Color.BLACK)
         lens.changed = ::fit
         screen.surfaceTextureListener = this
         addView(screen, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
-    override fun update(front: Boolean, torch: Boolean, codes: Boolean, shots: Long) {
-        now = Triple(front, torch, codes)
-        screen.surfaceTexture?.let { set(it) }
+    override fun update(front: Boolean, torch: Boolean, codes: Boolean, shots: Long, flash: CameraFlash, zoom: Double) {
+        aim = { lens.set(it, front, torch, codes, flash, zoom) }
+        screen.surfaceTexture?.let(aim)
         val n = shots; val before = this.shots
         if (before != null && n > before) lens.shoot()
         this.shots = n
     }
-    private fun set(t: SurfaceTexture) = lens.set(t, now.first, now.second, now.third)
     /** The `Display.rotation` the picture was last fitted to. */
     private var fitted = 0
     @Suppress("DEPRECATION") private fun turned() = owner.activity.windowManager.defaultDisplay.rotation
@@ -405,7 +497,7 @@ internal class CameraView(private val owner: Plugin) : CameraPreviewView(owner),
         screen.setTransform(Matrix().apply { setScale(pw * s / w, ph * s / h, w / 2, h / 2); postRotate(fitted * -90f, w / 2, h / 2) })
     }
     override fun gone() = lens.stop()
-    override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { set(t); fit() }
+    override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { aim(t); fit() }
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = fit()
     override fun onSurfaceTextureDestroyed(t: SurfaceTexture) = true
     // From one landscape to the other no size changes, so each picture looks.

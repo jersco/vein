@@ -107,6 +107,53 @@ without (Linux, five saves, three times), for 1.1 GB or more. It made no differe
 `blood daemon stop` finds a daemon only with the very settings of its build (`HOME`, `PATH`, the Android variables, the
 cache and the C compiler), so `vein` looks in `ps` for the one that was given this project's linker, and ends that.
 
+### One store for each target
+
+Blood keeps what it has checked in the store (`.blood`), and a build for another target than the last one there does
+not use it: the check starts over, even with no line changed. `--store-branch` does not keep them apart, `--db` does, so
+every `vein` build with a `--target` has a folder of its own there (`own_store`, `cli/stores.blood`). One changed line,
+the two targets built in turn (a GitHub machine, EPYC 9V45, Blood 0.0.22):
+
+| | one store | a store each |
+| --- | --- | --- |
+| new app with 1000 rows | 7.0-7.4 s | 1.4-1.7 s |
+| the Gallery | 22.5-23 s | 2.5 s |
+
+Fast, `--opt 2`, release builds and `blood check` in between cost nothing, so the target alone names the folder.
+
+The old shared store is now read only by `blood check` and `blood test`. `blood cache prune` cannot free it: it goes by
+age and size, and takes from the cache all projects share too. So `vein doctor --fix` removes it, and `vein dev` no
+longer copies it into its copy of the project.
+
+### One changed line of an app, taken apart
+
+25 December 2026, `vein dev web`'s build, each time with a text the compiler had not seen (it keeps results by content,
+so switching a line back and forth measures less than editing). GitHub, EPYC 9V45, ms; through `vein` it is about
+0.25 s more.
+
+| | new app, 1000 rows | the Gallery |
+| --- | --- | --- |
+| Blood, in all | 1550 | 2570 |
+| checking (of which `access`, who owns what) | 510 (270) | 750 (160) |
+| the C compiler on the one unit that changed | 405 | 350 |
+| writing that unit's code, and what is made of the whole program around it | 280 | 740 |
+| writing out the store | 110 | 240 |
+| the same build with only a comment changed | 125 | 205 |
+
+On an Apple-silicon Mac that was very busy: 1.1-1.3 s for the new app and 1.5-1.6 s for the Gallery, for the web, the
+simulator and the Mac alike. Apple targets give static libraries only, so their arm64 development backend is not used.
+
+The unit that one changed line rebuilds holds about 100 functions, `vein`'s and `ui`'s for the app's own types among
+them; the changed one is a quarter of its bytes. So there is nothing to gain by compiling the framework ahead: only that
+unit is compiled as it is. Tried, and not worth building:
+
+| | |
+| --- | --- |
+| compiler kept in memory | nothing on the web; Android's library build 3.2 s for 3.8 (busy Linux), 660 MB |
+| `--opt 0` on the web, or `-O0` for the C compiler alone | 0.1-0.2 s of 1.5-2.5, and the browser gets code twice the size or more. Not tried in a browser |
+| Zig's clang against another | 1.2 s and 1.0 s on the same unit (busy Linux) |
+| a faster linker, or linking only what changed | linking is 0.01-0.2 s |
+
 ## Where their compiler stops a closure
 
 One function may expand at most 256 calls that take a block. The message speaks of recursion, though there is none. In

@@ -34,10 +34,10 @@ const read = (answers, speech) => {
 }
 
 export default {
-    async play({ path, volume, repeats }, answers) {
+    async play({ path, volume, loops }, answers) {
         const url = await this.files.url(path), player = new Audio()
         player.volume = Math.max(0, Math.min(1, volume))
-        player.loop = repeats
+        player.loop = loops
         player.crossOrigin = 'anonymous'
         player.src = url
         const c = await audio(), source = c.createMediaElementSource(player), level = meter(source), over = () => { URL.revokeObjectURL(url); source.disconnect(); answers.send('finished') }

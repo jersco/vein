@@ -6,19 +6,31 @@
 /// `preview` is Apple's own view behind the page. `take` and `take_video` open the phone's camera app instead.
 namespace camera
 
+/// The flash for a photo of the live camera: a burst as it is taken. `.Auto` leaves it to the camera, by the light there is.
+@derive(Copy, Eq, native.Data)
+pub enum Flash { Off, On, Auto }
+
 @derive(Copy, Eq)
 pub struct Spec {
     pub front: bool = false
+    /// The light that stays on, to film or to read codes in the dark. A camera without one stays dark.
     pub torch: bool = false
     /// Looks for QR and bar codes: QR, EAN-8 and EAN-13 (a UPC-A is read as the EAN-13 with a 0 in front), UPC-E,
     /// Code 39, Code 128, PDF417, Aztec and Data Matrix. Android needs the `barcodes` package beside `camera`.
     pub codes: bool = false
     /// Add 1 to take a photo.
     pub shots: i64 = 0
+    /// What `shoot` and `shots` take with it. A camera without a flash takes the photo without one.
+    pub flash: Flash = .Off
+    /// How many times as large as the lens sees: 1 is all of it. Held to what the camera can do, as `Opened` says.
+    pub zoom: f64 = 1.0
 }
 
 @derive(native.Events)
 pub enum Event {
+    /// The camera on screen opened, or turned to its other side: `zoom` goes up to `most_zoom` times, and it has a
+    /// `flash` for photos and a light for `torch`, or does not.
+    Opened { most_zoom: f64, flash: bool, torch: bool }
     /// What a code says. The same code is told once until another is seen.
     Code(str)
     /// A photo, from `shoot` or `take`: a path for `files`, `vein.picture` and `photos`, and its size in pixels, the way
@@ -54,15 +66,20 @@ pub enum Call {
 @derive(native.Views)
 pub enum View {
     /// Apple's own view of the camera, behind the page.
-    Preview { front: bool, torch: bool, codes: bool, shots: i64 }
+    Preview { front: bool, torch: bool, codes: bool, shots: i64, flash: Flash, zoom: f64 }
 }
 
 @derive(Copy)
 pub struct Live {
     pub front: bool = false
+    /// The light that stays on, as `Spec.torch` says.
     pub torch: bool = false
     /// Looks for QR and bar codes, as `Spec.codes` says.
     pub codes: bool = false
+    /// What `shoot` takes with it, as `Spec.flash` says.
+    pub flash: Flash = .Off
+    /// As `Spec.zoom` says. Change it with every frame of a pinch: it goes to the camera with the frame.
+    pub zoom: f64 = 1.0
     pub fit: ui.Fit = .Fill
 }
 
@@ -76,7 +93,15 @@ pub struct Live {
 /// }
 /// ```
 pub fn live<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, spec: Live) {
-    let source = "live:camera?${if spec.front { "front," } else { "" }}${if spec.torch { "torch," } else { "" }}${if spec.codes { "codes" } else { "" }}"
+    // The words are how the host hears of a change, in the frame that makes it. Zoom travels in hundredths.
+    let words: Vec<str> = []
+    if spec.front { words.push("front") }
+    if spec.torch { words.push("torch") }
+    if spec.codes { words.push("codes") }
+    if spec.flash == .On { words.push("flash") }
+    if spec.flash == .Auto { words.push("auto") }
+    if spec.zoom > 1.0 { words.push("zoom=${(spec.zoom * 100.0 + 0.5).to_i64()}") }
+    let source = "live:camera?${std.text.join(words, ",")}"
     v.picture(key, size, source, spec.fit)
 }
 
@@ -87,7 +112,9 @@ pub fn shoot<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Shoot) 
 /// browser ask for the microphone when recording starts, and record without sound when the person says no. On Android
 /// it has sound only in an app that declares the microphone itself, so that one which only takes photos does not: in
 /// app.json, `"android": { "permissions": ["RECORD_AUDIO"] }`. An app with the `recorder` plugin has that.
-/// While it records with sound, what plays in the app pauses, and a phone call ends the video.
+/// While it records with sound, what plays in the app pauses, and a phone call ends the video. So does leaving the app:
+/// `Video` follows with what there is. On Android a phone with little room left answers `Failed`, and one that fills
+/// ends the video with what there is and says so.
 pub fn record<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Record) }
 /// Ends the video. It arrives in `heard` as `Video`.
 pub fn finish<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Finish) }
@@ -115,7 +142,7 @@ pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
 /// The live camera as a view, which tells `send` about each photo and code. See `camera.live` for one that moves and takes glass.
 @inline
 pub fn preview<Msg>(mut v: ui.View<Msg>, key: str, spec: Spec, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |Event| -> Option<Msg>) {
-    let what: View = .Preview { front: spec.front, torch: spec.torch, codes: spec.codes, shots: spec.shots }
+    let what: View = .Preview { front: spec.front, torch: spec.torch, codes: spec.codes, shots: spec.shots, flash: spec.flash, zoom: spec.zoom }
     native.show(mut v, key, what, w, h, radius) { e => send(e) }
 }
 

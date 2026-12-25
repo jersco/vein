@@ -276,6 +276,12 @@ pub fn derive_views(s: std.meta.Schema) -> std.meta.DerivePlan {
 
 priv fn telling(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let variants = variants_of(s, "events")?
+    // What a phone throws becomes `Failed(native.Error)`. Of any other shape it would be lost without a word.
+    for v in variants {
+        if v.name == "Failed" && !(v.positional && v.fields.len() == 1 && shape_is_error(s, v.fields[0].ty)) {
+            fail refused(v.name, "`Failed` of a plugin's events is `Failed(native.Error)`, which is what a thrown failure becomes: write it so, or give this one another name")
+        }
+    }
     let declaration = declaration_of(s, "events")?
     let plugin = plugin_of(std.meta.def_info(s, s.target).path)
     let b = std.meta.builder(s)
@@ -289,7 +295,7 @@ priv fn telling(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refu
     let get_arms: Vec<std.meta.MatchArm> = []
     let reply = std.meta.param(mut b, 1u32)
     for v in variants {
-        if v.name == "Failed" && v.positional && v.fields.len() == 1 && shape_is_error(s, v.fields[0].ty) { continue }
+        if v.name == "Failed" { continue }
         let one = made(mut b, s, v, reply)
         let pat = std.meta.push_pat(mut b, std.meta.PatNode.Str { value: wire_name(v.name) })
         get_arms.push(std.meta.arm(mut b, pat, quote { std.Option.Some { value: $one } }))
@@ -303,7 +309,7 @@ priv fn telling(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refu
     let failed: std.meta.Expr = quote { std.Option.None }
     let error: std.meta.Expr = quote { std.Option.None }
     for v in variants {
-        if !(v.name == "Failed" && v.positional && v.fields.len() == 1 && shape_is_error(s, v.fields[0].ty)) { continue }
+        if v.name != "Failed" { continue }
         let given = std.meta.param(mut b, 0u32)
         let copy: std.meta.Expr = quote { $given.clone() }
         let whole = variant_of(mut b, s, v, [copy])

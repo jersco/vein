@@ -30,7 +30,21 @@ final class NotifyPlugin: Plugin, NotifyCalls, UNUserNotificationCenterDelegate 
         return try await add(note, UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
     }
     func daily(note: NotifyNote, hour: Int, minute: Int) async throws -> NotifyEvent {
-        try await add(note, UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: hour, minute: minute), repeats: true))
+        try await add(note, repeating(hour: hour, minute: minute))
+    }
+    func every(note: NotifyNote, seconds: Double) async throws -> NotifyEvent {
+        // iOS ends an app that asks it to repeat faster.
+        try await add(note, UNTimeIntervalNotificationTrigger(timeInterval: max(60, seconds), repeats: true))
+    }
+    func weekly(note: NotifyNote, weekday: Int, hour: Int, minute: Int) async throws -> NotifyEvent {
+        try await add(note, repeating(hour: hour, minute: minute, weekday: weekday))
+    }
+    func monthly(note: NotifyNote, day: Int, hour: Int, minute: Int) async throws -> NotifyEvent {
+        try await add(note, repeating(hour: hour, minute: minute, day: day))
+    }
+    // Waiting requests are kept through a restart of the phone and an update of the app.
+    private func repeating(hour: Int, minute: Int, weekday: Int? = nil, day: Int? = nil) -> UNCalendarNotificationTrigger {
+        UNCalendarNotificationTrigger(dateMatching: NoteTimes.matching(hour: hour, minute: minute, weekday: weekday, day: day), repeats: true)
     }
     func cancel(id: String) async throws {
         center.removePendingNotificationRequests(withIdentifiers: [id])
@@ -75,9 +89,10 @@ final class NotifyPlugin: Plugin, NotifyCalls, UNUserNotificationCenterDelegate 
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent note: UNNotification) async -> UNNotificationPresentationOptions {
-        let id = note.request.identifier
+        let id = note.request.identifier, shown = note.request.content
+        let title = shown.title, body = shown.body, data = Self.data(shown.userInfo)
         await MainActor.run {
-            emit(NotifyEvent.arrived(id))
+            emit(NotifyEvent.arrived(id: id, title: title, body: body, data: data))
             // A message from a server may carry something for the app. The `push` plugin passes it on.
             if note.request.trigger is UNPushNotificationTrigger { NotificationCenter.default.post(name: Notification.Name("BloodRemoteShown"), object: note.request.content.userInfo) }
         }

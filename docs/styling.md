@@ -26,7 +26,8 @@ pointer is a mouse, on a Mac or in a desktop browser, it is Rune's own: controls
 `theme.forms.density = .Touch` or `.Mouse` holds it to one of them.
 
 A mouse's row is 44 points high with one line of words or with two, so a section of both stays even. A finger's rows
-keep more room over and under, and one of two lines is higher than one of one.
+keep more room over and under, and one of two lines is higher than one of one. Words that go on for longer, `vein.text`
+that wraps or a row of more than two lines, keep a finger's room under a mouse too.
 
 What you set counts everywhere, and `theme.mouse` is only for a mouse: `theme.size.button = 36.0` is every button's
 height on both, and `theme.mouse.size.button = 30.0` changes it where there is a mouse. The same holds for the text

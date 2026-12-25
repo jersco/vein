@@ -267,7 +267,8 @@ The drawing is done by the web build's renderer in a browser without a window, s
 (`npm i -g playwright && npx playwright install chromium`) and says so when they are missing. No simulator is started.
 The same computer draws the same pixels each time. Another system has other fonts, so compare on one kind of machine:
 the one your CI uses. Icons are the web's drawings, not Apple's. A picture from the app's own `assets` folder is in the
-picture, fitted as on a phone; one that the app downloads shows its placeholder.
+picture, fitted as on a phone; one that the app downloads shows its placeholder. A view of the phone's own is not in
+the picture: a map or a camera is an empty box. An editor in a card or a section shows its words.
 
 `p.autofill(mut app, "Email", "a@b.se")` fills a field as the phone does from what it keeps for a person, whether or not
 the field has the keyboard.

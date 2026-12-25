@@ -7,7 +7,7 @@ final class PlayerPlugin: Plugin, PlayerCalls {
     private var player: AVPlayer?
     private var answers: Answers<PlayerEvent>?
     private var job = 0
-    private var speed = 1.0
+    private var speed = 1.0, volume: Float = 1, loops = false, quiet = false
     /// What the person wants, which the player may be a moment behind.
     private var playing = false
     private var sound: AudioHold?
@@ -21,11 +21,15 @@ final class PlayerPlugin: Plugin, PlayerCalls {
 
     func play(track: PlayerTrack, answers: Answers<PlayerEvent>) async throws { try start(track, answers) }
     func pause(id: Int) async throws { if mine(id) { set(playing: false) } }
-    func goOn(id: Int) async throws { if mine(id) { sound?.again(); set(playing: true) } }
+    func resume(id: Int) async throws { if mine(id) { sound?.again(); set(playing: true) } }
     func seek(id: Int, seconds: Double) async throws { if mine(id) { jump(to: seconds) } }
     func setSpeed(id: Int, speed: Double) async throws {
         if mine(id) { self.speed = max(0.5, min(2, speed)); set(playing: playing || stopped) }
     }
+    func setVolume(id: Int, volume: Double) async throws { if mine(id) { self.volume = Float(max(0, min(1, volume))); loudness() } }
+    func setLoops(id: Int, loops: Bool) async throws { if mine(id) { self.loops = loops } }
+    /// A spoken notification makes it quieter for as long as it lasts.
+    private func loudness() { player?.volume = quiet ? volume / 4 : volume }
 
     private func mine(_ id: Int) -> Bool { id == answers?.id }
 
@@ -50,6 +54,10 @@ final class PlayerPlugin: Plugin, PlayerCalls {
         self.player = player
         self.answers = answers
         speed = max(0.5, min(2, track.speed))
+        volume = Float(max(0, min(1, track.volume)))
+        loops = track.loops
+        quiet = false
+        loudness()
         about = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist, MPMediaItemPropertyAlbumTitle: track.album]
         if !track.artwork.isEmpty, let picture = UIImage(contentsOfFile: BloodFiles.url(track.artwork).path) { about[MPMediaItemPropertyArtwork] = Self.cover(picture) }
         wire()
@@ -80,8 +88,8 @@ final class PlayerPlugin: Plugin, PlayerCalls {
         case .pause: if playing { set(playing: false); stopped = true }
         case .stop: set(playing: false)
         case .goOn: if stopped { set(playing: true) }
-        case .quieter: player?.volume = 0.25
-        case .louder: player?.volume = 1
+        case .quieter: quiet = true; loudness()
+        case .louder: quiet = false; loudness()
         case .end: break
         }
     }
@@ -122,6 +130,10 @@ final class PlayerPlugin: Plugin, PlayerCalls {
 
     private func finished() {
         guard let answers else { return }
+        if loops {
+            player?.seek(to: .zero)
+            return set(playing: true)
+        }
         // The app may `play` the next one as it hears this, so this one is put away first.
         let held = job
         job = 0

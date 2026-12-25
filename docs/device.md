@@ -7,7 +7,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 |---|---|
 | `health` | Reads and saves 52 kinds of data, such as steps, heart rate, weight and what food holds. Sleep, workouts, daily totals, live updates |
 | `widgets` | Widgets and Live Activities, see [widgets.md](widgets.md) |
-| `notify` | Notifications after a time, at a time or daily, with buttons. Badges |
+| `notify` | [Notifications](#notifications) after a time, at a time, or again and again, with buttons. Badges |
 | `push` | Messages from your server, through Apple, Google and the browser |
 | `background` | A run now and then, and [time to finish something](#work-in-the-background) |
 | `transfers` | [Downloads and uploads](#downloads-and-uploads-while-the-app-is-away) that go on without the app |
@@ -25,6 +25,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `webview` | [Web pages inside the app](#a-browser-and-pages-in-a-screen): in a screen, or a browser of the app's own |
 | `http` | Requests and web sockets |
 | `report` | [Events, errors and crashes](#events-errors-and-crashes), kept until your app has sent them |
+| `posthog` | [PostHog](posthog.md): events, people, feature flags, errors and crashes |
 | `sqlite`, `files`, `secure` | A database, files, the Keychain |
 | `store` | In-app purchases and subscriptions |
 | `biometrics` | Face ID and Touch ID |
@@ -63,7 +64,7 @@ pub enum Msg { Refresh, Health(health.Event) }
 
 // in `update`
 .Refresh => { let _ = health.today(mut cmds, .Steps) }
-.Health(e) => match e { .Today { value, .. } => s.steps = value, .Failed(why) => s.note = why.words.clone(), _ => {} }
+.Health(e) => match e { .Today { value, .. } => s.steps = value, .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }, _ => {} }
 
 // once, at the end of app.blood
 pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
@@ -76,7 +77,8 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 - `call` returns an id, which ends a running call: `unwatch` for what listens (`location.unwatch(mut cmds, id)`), `cancel`
   for what is at work, `finish` for what you opened, such as a socket. `native.stop` does the same for any call.
 - Every failure is a `native.Error` with a fixed `code` (`denied`, `missing`, `cancelled`, `unavailable`, `failed`)
-  and `words` you can show.
+  and `words` you can show. `their_code` is what a company's kit or a server called it, or "". `cancelled` is the person
+  closing a sheet or saying no to what it offered: `why.cancelled()` says so, and an app shows nothing for it.
 - `gallery/device.blood` uses nearly all of them.
 
 ## Can this device, and may the app
@@ -119,7 +121,7 @@ answers `.Asked`, and you read what you can.
 .Load => { let _ = http.send(mut cmds, http.Request { url: "https://example.com/items", headers: [http.Header { name: "Authorization", value: "Bearer ${s.token}" }] }) }
 .Http(e) => match e {
     .Got(res) => if res.ok() { s.items = try { std.json.decode<Vec<Item>>(res.text())? } catch { _ => [] } } else { s.note = "The server said ${res.status}." }
-    .Failed(why) => s.note = why.words.clone()
+    .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }
     _ => {}
 }
 ```
@@ -127,6 +129,9 @@ answers `.Asked`, and you read what you can.
 - For something large, name a file in `save_to`: it is written there, and `.Progress` says how far it is.
 - Each call returns an id, and `http.cancel(mut cmds, id)` gives up on it.
 - A phone keeps no cookies between requests; a browser handles its own, and asks only servers that allow your page.
+  With `cookies: true` a web app also sends and keeps cookies for a server on another address, which must then name your
+  page's address in `Access-Control-Allow-Origin` (not `*`) and answer `Access-Control-Allow-Credentials: true`.
+- A redirect to another server, port or scheme never takes `Authorization` or `Cookie` along.
 - To go on after the app is closed, use [`transfers`](#downloads-and-uploads-while-the-app-is-away).
 
 **A web socket** stays open and sends as things happen:
@@ -141,10 +146,21 @@ answers `.Asked`, and you read what you can.
 `http.socket_with` sends headers along, for a server that wants a token; browsers do not allow that.
 `http.finish(mut cmds, s.line)` closes it.
 
+A line can die without a word, as when the server loses its power. A phone pings it every 25 seconds while the app is in
+front, and one that has not answered 20 seconds later is `.Failed` as a dropped connection is. A browser gives a page no
+way to ping: there, have the app write a small message of its own now and then, such as from `cmds.after`, have the server
+answer it, and `finish` and open the line again when nothing has come for a while.
+
+A phone closes an app's connections soon after the app is left, so a line is often `.Failed` by the time the person is
+back. Open it again then.
+
 ## Sending a picture
 
 Two packages hand you a picture. `photos.pick` lets the person choose from what they have, and asks for no permission:
-it answers `Picked`. On Android that is the system's photo picker from Android 13, and on 11 and 12 where an update
+it answers `Picked`. `photos.pick(mut cmds)` is one picture, `photos.pick(mut cmds, 5)` up to five and
+`photos.pick(mut cmds, 0)` as many as the system lets them; a third word, `.Videos` or `.Both`, lets them choose videos
+instead or as well. Each one comes with its `path`, `width` and `height`, its file's `size` in bytes, its `mime` type and,
+for a video, its `length` in seconds. On Android that is the system's photo picker from Android 13, and on 11 and 12 where an update
 brought it; older phones show their file browser. `camera.take` opens the phone's own camera app, and answers `camera.Event.Photo` with the
 picture's `path`, `width` and `height`. Either way the picture is as it is, which can be large and, from an iPhone,
 HEIC. `photos.jpeg` makes an upright JPEG copy no longer than you say on its longer side, and answers `Picked` with it.
@@ -155,7 +171,7 @@ In a test, `p.fake("photos.jpeg", photos.fake.picked(["tmp:photos/small.jpg"]))`
 pub enum Msg { Add, Photos(photos.Event) }
 
 // in `update`
-.Add => { let _ = photos.pick(mut cmds, 1) }
+.Add => { let _ = photos.pick(mut cmds) }
 .Photos(e) => if e is .Picked(all) && all.len() > 0 { if s.copying { s.picture = all[0].path.clone(); s.copying = false } else { let _ = photos.jpeg(mut cmds, all[0].path.clone(), 1600); s.copying = true } }
 ```
 
@@ -164,12 +180,14 @@ To record with the live camera inside your own screen, call `camera.record` and 
 says `Recording` and then `Video(path)`. An iPhone and a browser ask for the microphone when that starts. On Android it
 has sound only in an app that may use the microphone: one with `recorder`, or with
 `"android": { "permissions": ["RECORD_AUDIO"] }` in `app.json`. An iPhone's simulator has no camera to record with.
+A video arrives in `tmp:`, which a phone short of room empties: keep it at once, with `photos.save` or in a file of
+your own.
 
 A photo from the live camera on an iPhone is HEIC where the phone makes that and JPEG where it does not, and its name
 ends `.heic` or `.jpg` to match. It and a video are level as the phone is held, also in an app that does not turn.
 
 `photos.edit` does more than shrink: it mirrors, turns, crops and resizes, in that order, and writes a new copy.
-`photos.pick_videos` picks videos, and `photos.frame` takes a still from one, for a thumbnail, say. They all answer
+`photos.frame` takes a still from a video, for a thumbnail, say. They all answer
 `Picked`. `photos.save` adds the result to the person's photos: the person is asked to let the app add, never to look.
 To put it in an album of your own, use [`library.save`](#the-photo-library), which has to see the library.
 
@@ -180,7 +198,7 @@ pub enum Msg { Turn(str), Still(str), Keep(str), Photos(photos.Event) }
 .Turn(path) => { let _ = photos.edit(mut cmds, path, photos.Edit { turn: 90.0, longest: 1600 }) }
 .Still(video) => { let _ = photos.frame(mut cmds, video, 1.0, 600) }
 .Keep(path) => { let _ = photos.save(mut cmds, path) }
-.Photos(e) => match e { .Picked(all) => if all.len() > 0 { s.picture = all[0].path.clone() }, .Saved(_) => s.note = "Saved", .Failed(why) => s.note = why.words.clone() }
+.Photos(e) => match e { .Picked(all) => if all.len() > 0 { s.picture = all[0].path.clone() }, .Saved(_) => s.note = "Saved", .Failed(why) => if !why.cancelled() { s.note = why.words.clone() } }
 ```
 
 In a test, `p.fake("photos.edit", photos.fake.picked(["tmp:photos/turned.jpg"]))` and
@@ -202,7 +220,7 @@ pub enum Msg { Add, Photos(photos.Event), Crop(photos.CropTap) }
 photos.cropper(mut v, e, s.crop) { move t => .Crop(t) }
 
 // in `update`
-.Add => { let _ = photos.pick(mut cmds, 1) }
+.Add => { let _ = photos.pick(mut cmds) }
 .Photos(e) => {
     if e is .Failed(_) { s.crop.failed() }
     if e is .Picked(all) && all.len() > 0 { if s.crop.cut(all) is .Some(photo) { s.face = photo.path.clone() } else { s.crop.open(all[0]) } }
@@ -231,7 +249,7 @@ pub enum Msg { Open, Older, Send(str), Library(library.Event) }
 .Library(e) => match e {
     .Page { items, more, .. } => { for x in items { s.items.push(x.clone()) }; s.more = more }
     .Copied { path, .. } => s.file = path.clone()
-    .Failed(why) => s.note = why.words.clone()
+    .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }
     _ => ()
 }
 
@@ -301,6 +319,10 @@ app cannot send one by itself. Ask `compose.here` first, and leave the button ou
 `printing.pdf_of_pictures` make a PDF file without asking anything, to share or to keep. A browser cannot make a PDF of
 a page of HTML, only of pictures.
 
+A PDF that they make is on A4 paper, wherever the device is. For North America's say so:
+`printing.pdf(mut cmds, html, "tmp:receipt.pdf", printing.Paper.letter())`, and the same for `pdf_of_pictures`. In a
+print dialog the paper is the printer's and the person's.
+
 ```blood
 pub enum Msg { Report, Print, Export, Compose(compose.Event), Printing(printing.Event) }
 
@@ -309,7 +331,7 @@ pub enum Msg { Report, Print, Export, Compose(compose.Event), Printing(printing.
 .Print => { let _ = printing.page(mut cmds, "<h1>Receipt</h1><p>${s.total}</p>") }
 .Export => { let _ = printing.pdf(mut cmds, "<h1>Receipt</h1>", "tmp:receipt.pdf") }
 .Compose(e) => match e { .Done(.Sent) => s.note = "Thank you", _ => {} }
-.Printing(e) => match e { .Made { path, .. } => { let _ = share.file(mut cmds, path) }, .Failed(why) => s.note = why.words.clone(), _ => {} }
+.Printing(e) => match e { .Made { path, .. } => { let _ = share.file(mut cmds, path) }, .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }, _ => {} }
 ```
 
 Android and browsers do not say what became of a message: `.Done(.Unknown)` is all you get. In a test, answer with the
@@ -327,6 +349,23 @@ iPhone, Mac and Android ask Apple's or Google's maps, so it needs a connection a
 that asks again and again. A browser has nothing to ask and fails with `unavailable`. In a test:
 `p.fake("location.find", location.Event.Found([location.Spot { lat: 51.5, lon: -0.1, address: location.Address { city: "London" } }]))`.
 
+## Where the phone is
+
+```blood
+let _ = location.last(mut c)                    // .At(place) the phone already knows, at once
+let _ = location.once(mut c)                    // .At(place), about a hundred meters
+let id = location.watch(mut c, 5.0, .High)      // .At(place) each time it moved about 5 meters
+```
+
+Both `once` and `watch` take how exact to be, under Expo's names: `.Lowest` (3 km), `.Low` (1 km), `.Balanced` (100 m,
+what you get if you say nothing), `.High` (10 m), `.Highest` and `.BestForNavigation`. The more exact, the more
+battery: up to `.Balanced` a phone works from Wi-Fi and cell towers and is quick to answer; from `.High` it turns the
+satellite receiver on, which is the costly part of a watch. A browser only knows two grades, and takes `.High` and above
+for the exact one. The person may let an app know only a rough place, whatever it asks: `.Partly` in `Access`.
+
+`last` is for a first screen: it turns nothing on, and the `time` and `accuracy` of the place say how much to trust it.
+It fails with `missing` where the phone remembers none, which a browser often does; then ask with `once`.
+
 ## Which way it points
 
 ```blood
@@ -340,8 +379,10 @@ it follows the app as it turns.
 
 ## Sensors
 
-`motion.here` answers which sensors there are. `motion.sense` reads one so many times a second until `motion.unwatch`. A
-simulator has none. An iPhone does not tell apps how bright it is, and Android keeps no history of steps.
+`motion.here` answers which sensors there are. `motion.sense` reads one so many times a second until `motion.unwatch`:
+the number is how often, not the milliseconds in between. A push is in g, where 1.0 is as strong as gravity, not in
+meters a second each second. A simulator has none. An iPhone does not tell apps how bright it is, and Android keeps no
+history of steps.
 
 An app that counts steps with `motion.watch_steps` names the permission in app.json for Android, since Google Play asks
 why: `"android": { "permissions": ["ACTIVITY_RECOGNITION"] }`. Without it `here` answers `.NotSetUp` for steps and
@@ -391,7 +432,7 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Found(device) => s.found.push(device.clone())
             .Connected { id, .. } => { let _ = ble.watch(mut cmds, id, "180d", "2a37") }
             .Value { bytes, .. } => if bytes.len() > 1u64 { s.beats = bytes[1].to_i64() }
-            .Failed(why) => s.note = why.words.clone()
+            .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }
             _ => ()
         }
     }
@@ -433,7 +474,7 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Nfc(e) => match e {
             .Read(tag) => for r in tag.records { if r.kind is .Text { s.words = r.text.clone() } }
             .Written => s.note = "Written"
-            .Failed(why) => s.note = why.words.clone()
+            .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }
             .Here(_) => ()
         }
     }
@@ -481,7 +522,8 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 ## Recording
 
 `recorder.start` records the microphone into an .m4a file, asking for it the first time. `At` then says how far it is
-and how loud, ten times a second. `recorder.finish` keeps the file and `Recorded` brings its path; `recorder.cancel`
+and how loud, ten times a second. `recorder.pause` stops hearing for a while and `recorder.resume` goes on in the same
+file; no `At` comes meanwhile. `recorder.finish` keeps the file and `Recorded` brings its path; `recorder.cancel`
 throws it away. `recorder.here`, `access` and `ask` answer as [everywhere](#can-this-device-and-may-the-app). Play what
 was recorded with `sound.play`.
 
@@ -521,7 +563,9 @@ while `dictation` listens fails, and so does `dictation.listen` while a recordin
 
 Swiping the app out of the recent apps ends it, and the file is whole. `Recorded` may then never arrive, so do not keep
 the only note of a recording in memory: the path is the one you gave, and at the next start `files.list(mut cmds, "")`
-says whether it is there.
+says whether it is there. A recording that the app dies in the middle of, by a crash or for lack of memory, is there
+too, all but its last second or two. (While it records, an iPhone keeps the sound beside your path, as
+`….recording.aac`, and makes the `.m4a` of it when the recording ends or at the next start.)
 
 The stores look at apps that do this, so ask for it only where people mean to keep recording:
 
@@ -539,8 +583,12 @@ The plugin is `application` and not `app` because a test's `let app = App {}` wo
 
 `application.locale` answers with the languages the person asked for, their country and currency, how they write numbers and
 whether they read right to left. `application.about` says what the app is: its name, identifier and version, and in `source`
-where this copy came from: `"store"`, `"testflight"`, `"web"`, another store's identifier or `""`. `device.about` says
-what it runs on: maker, model, system, whether it is a tablet, its memory and cores. `cellular.about` says whether the
+where this copy came from: `"store"`, `"testflight"`, `"web"`, another store's identifier or `""`. Its `dev` is `true`
+in a build made for development, which is `vein dev`, on an iPhone also `vein build sim` and a Debug run from Xcode, and a
+project in Vein Go. It is `false` in what you give people, and in `vein test` whatever the test says
+(`application.fake.about("store", true)`). `device.about` says
+what it runs on: maker, `model_id` (the maker's short name, such as "iPhone18,2", not the one on the box), system,
+whether it is a tablet, its memory and cores. `cellular.about` says whether the
 mobile network is 4G or 5G: an iPhone gives no carrier name, and Android tells the kind of network from version 13.
 `device.network_address` is the address on the local network. Each answers once.
 `device.watch_battery` and `device.watch_network` go on sending what changes, until `device.unwatch` with the number
@@ -548,9 +596,10 @@ they returned.
 
 That the app started, and the links that open it, every app hears without any package, with `native.life`.
 
-To be felt, `haptics.tap` is one tap, for something that snaps into place, `haptics.tick` the small one of a value
-passing by, and `haptics.outcome` says how something ended: `.Success`, `.Warning` or `.Error`. A person who has turned touch
-feedback off in the phone's settings feels none of them.
+To be felt, `haptics.tap(mut cmds)` is one tap, for something that snaps into place (`haptics.tap(mut cmds, .Heavy)` for
+a harder one), `haptics.tick` the small one of a value passing by, and `haptics.outcome` says how something ended:
+`.Success`, `.Warning` or `.Error`. A person who has turned touch feedback off in the phone's settings feels none of
+them.
 
 ```blood
 pub enum Msg { Start, App(application.Event), Device(device.Event) }
@@ -563,6 +612,75 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Device(e) => if e is .About(d) { s.tablet = d.tablet }
     }
 }
+```
+
+## Files and the database
+
+`vein add files` and `vein add sqlite`. A path is relative to the app's own documents; `tmp:` paths may be cleared by
+the system, and `asset:` paths read what is in the app's `assets` folder.
+
+```blood
+let _ = files.write_text(mut c, "notes/today.md", s.draft)   // .Done(path); makes the folders it needs
+let _ = files.read_text(mut c, "notes/today.md")             // .Text { path, text }
+let _ = files.info(mut c, "notes/today.md")                  // .Info: exists, size, mime, modified
+let _ = files.copy(mut c, "asset:start.md", "notes/start.md")
+let _ = files.rename(mut c, "notes/today.md", "notes/done.md")
+let _ = files.pick(mut c, ["application/pdf", "image/*"], true) // .Picked: path, name, size, mime
+```
+
+`write` and `read` are the same for bytes, `list` names what is in a folder and `remove` deletes. `copy` and `rename`
+do not overwrite: `remove` what is there first, and wait for its `.Done`.
+
+`sqlite.run` runs one statement, in the order you ask. `sqlite.batch` runs a list of them, all or nothing: use it for a
+new version of your tables, with the version written in the same batch.
+
+```blood
+s.asked = sqlite.run(mut c, "PRAGMA user_version", [])
+// When the answer's first value is 0:
+let _ = sqlite.batch(mut c, [
+    sqlite.Statement { sql: "CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT)" },
+    sqlite.Statement { sql: "PRAGMA user_version = 1" },
+])
+```
+
+A row is read by the position of a value or by its column's name:
+
+```blood
+let words = got.column("words")
+for i in 0..got.rows.len() { s.notes.push(got.get(i, words).text()) }
+```
+
+### Secrets
+
+`vein add secure`. A token or a password goes in the Keychain (Android: a file locked with a key in the phone's safe
+hardware), not in a file.
+
+```blood
+let _ = secure.put(mut c, "token", token)                    // .Kept(key)
+let _ = secure.get(mut c, "token")                           // .Value { key, value }, `.None` when there is nothing
+secure.remove(mut c, "token")
+```
+
+An app can read them while the phone is locked, once it has been unlocked after starting. They stay on an iPhone when the
+app is deleted, and go with it on Android.
+
+For a value that only the owner may see, add `biometrics` too and keep it behind their face or finger:
+
+```blood
+let _ = secure.put_locked(mut c, "vault", key)               // asks nothing
+let _ = secure.get_locked(mut c, "vault", "open your vault") // asks, then .Value
+```
+
+It is gone for good when the passcode or screen lock is removed or a face or finger is added, on both; when one is
+removed, on an iPhone at once and on Android with the last. `secure.put_locked` says the rest. Keep there only what you
+can get again, such as by signing in.
+
+To lock a screen rather than a value, `biometrics.confirm` asks for the person's face, finger or code and answers
+`.Passed`. `confirm_with` can leave the code out:
+
+```blood
+let _ = biometrics.confirm(mut c, "see your codes")
+let _ = biometrics.confirm_with(mut c, biometrics.Prompt { reason: "see your codes", passcode: false, cancel: "Not now" })
 ```
 
 ## Hashes, random ids and encryption
@@ -648,7 +766,7 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Ocr(e) => match e {
             .Here(here) => s.reads = here == .Yes
             .Read(page) => s.text = std.text.join(page.lines.map { l => l.text.clone() }, "\n")
-            .Failed(e) => s.text = e.words.clone()
+            .Failed(e) => if !e.cancelled() { s.text = e.words.clone() }
         }
     }
 }
@@ -716,6 +834,28 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 // livephoto.photo(mut v, "moment", s.still, s.video, .Fill, .Fixed(240.0), 12.0)
 ```
 
+## Video
+
+`video.view(mut v, "film", "asset:intro.mp4", video.Spec { playing: s.playing }, .Fill, .Fixed(220.0), 12.0) { e => ... }`
+shows one. Its `Spec` says whether it plays, `loops` or is `muted`, how loud (`volume`, 0 to 1) and how fast (`speed`,
+0.5 to 2). It tells its length with `Ready`, where it is with `Time`, twice a second while it plays and once when it is
+paused or moved, and `Ended`.
+
+To go on where the person stopped, keep what `Time` says and hand it back as `from`, which is read once, as the video is
+loaded. To move one that is on screen, `video.seek(mut cmds, "film", 30.0)`, by the key of its `view`:
+
+```blood
+pub enum Msg { Back, Film(video.Event) }
+pub struct App { place: f64 = 0.0 }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Back => video.seek(mut cmds, "film", s.place - 10.0)
+        .Film(e) => if e is .Time(at) { s.place = at }
+    }
+}
+```
+
 ## Video that goes on
 
 While a video plays the screen stays on. `video.view` stops when the app is left. With `background: true` in its
@@ -729,12 +869,20 @@ pauses the video. While it is small the app draws nothing, and hears no `Time`.
 A video that does not play says `.Failed(error)`: `error.code` is `missing` for a file that is not there, `denied` when a
 browser starts no sound before a tap, and `failed` otherwise. `error.words` is for people.
 
+On Android's emulator a stream from the web can show only its top-left corner, blown up: its decoder misses a change of
+size, under a bare `MediaPlayer` too. No real phone has been tried.
+
 ## Long listening
 
-`sound.play` is for sounds that belong to a screen. For music, a podcast or a talk, use `player`: it plays on when the
-person leaves the app or locks the phone, shows the title and picture there, and answers to the lock screen's buttons
-and to headphones. It takes a file or an "https://" address. One track plays at a time.
-`player.seek` jumps to a second of it, and `player.set_speed` plays it faster or slower, 1.0 being as it was recorded.
+`sound.play(mut cmds, "asset:ding.mp3")` plays a sound that belongs to a screen, once and at the device's volume. A
+quieter one says so, and `true` after that makes it go round until `cancel`: `sound.play(mut cmds, "asset:rain.mp3", 0.4,
+true)`. For music, a podcast or a talk, use `player`: it plays on when the person leaves the app or locks the phone,
+shows the title and picture there, and answers to the lock screen's buttons and to headphones. It takes a file or an
+"https://" address. One track plays at a time.
+`player.pause` stops it where it is and `player.resume` goes on. `player.seek` jumps to a second of it,
+`player.set_speed` plays it faster or slower, 1.0 being as it was recorded, `player.set_volume` louder or quieter, from
+0 to 1, and `player.set_loops` makes it start over at its end, where no `Ended` comes. A `Track` can say `speed`,
+`volume`, `loops` and where to begin (`from`) as it starts. A browser on an iPhone keeps to the device's volume.
 
 `At` says where it is and whether it is playing, however that changed. With `skips`, `Next` and `Previous` arrive while
 the app is away too: `play` the next track when you hear one, or `Ended`. `player.cancel` ends it. In a test,
@@ -750,7 +898,7 @@ pub struct App { track: u64 = 0, playing: bool = false, episode: u64 = 0, episod
 pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
     match m {
         .Listen => s.begin(mut cmds)
-        .Toggle => if s.playing { player.pause(mut cmds, s.track) } else { player.go_on(mut cmds, s.track) }
+        .Toggle => if s.playing { player.pause(mut cmds, s.track) } else { player.resume(mut cmds, s.track) }
         .Player(e) => match e {
             .At { playing, .. } => s.playing = playing
             .Ended => { s.episode += 1; s.begin(mut cmds) }
@@ -808,6 +956,11 @@ ids. Neither answers while you develop, so list practice products in `app.json` 
 cancel, and no money moves. Products with these ids come from the list and not from the App Store, in builds made for development
 only: a release build does not carry the list. Delete the app to own nothing again. In a test, answer `store.products`
 with `p.fake`.
+
+Things that are used outside the app are paid for with a card, through [Stripe](stripe.md).
+
+When a server, a web shop or several platforms must agree on who has what, and you use RevenueCat for that, take
+[`revenuecat`](revenuecat.md) in place of `store`: an app takes one of the two, never both.
 
 ### What is used up and bought again
 
@@ -937,7 +1090,7 @@ pub enum Msg { Saved(u64), Deleted(u64), SignedOut, Search(search.Event) }
 .Saved(n) => { let _ = search.add(mut cmds, [search.item(Place.Recipe(n), "Pancakes", "Breakfast")]) }
 .Deleted(n) => { let _ = search.remove(mut cmds, Place.Recipe(n)) }
 .SignedOut => { let _ = search.clear(mut cmds) }
-.Search(e) => if e is .Failed(x) { s.note = x.words.clone() }
+.Search(e) => if e is .Failed(x) { if !x.cancelled() { s.note = x.words.clone() } }
 
 // once, at the end of app.blood
 pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
@@ -1021,7 +1174,7 @@ pub enum Msg { Start, Ask(str), Cook(str), Stop, Ai(ai.Event) }
     .Refused(why) => s.said = why.clone()
     .TooLong => s.said = "Ask with less."
     .RateLimited => s.said = "Try again in a moment."
-    .Failed(x) => s.said = x.words.clone()
+    .Failed(x) => if !x.cancelled() { s.said = x.words.clone() }
 }
 
 // once, at the end of app.blood
@@ -1063,7 +1216,7 @@ pub enum Msg { Shared(receive.Event) }
         s.note = if x.link != "" { x.link.clone() } else { x.text.clone() }
         s.files = x.files.clone()
     }
-    .Failed(e) => s.note = e.words.clone()
+    .Failed(e) => if !e.cancelled() { s.note = e.words.clone() }
 }
 
 // once, at the end of app.blood
@@ -1155,7 +1308,8 @@ an app that wants Android's advertising id adds it in a plugin of its own, with 
 ## Is there an app for this link?
 
 `application.can_open(mut cmds, "tel:+15550100")` sends `application.Event.CanOpen { link, can }`, so that a button for calling,
-writing or opening another app is shown only where it will work. `application.open` opens the link.
+writing or opening another app is shown only where it will work. `application.open` opens the link. The other way round, a link that opens your app, is not a call of `application`: the
+app hears it as `native.Life.Opened` (below).
 
 An iPhone and Android 11 or later answer only for the kinds of link an app names beforehand. The `application` package names
 tel, sms, mailto and, for maps, `maps` and `geo`. For another app's scheme, add it in `app.json`: on an iPhone as
@@ -1179,7 +1333,7 @@ like. Vein sends nothing by itself and adds no id of a person or a device.
 
 ```blood
 .CheckOut => { let _ = report.event(mut cmds, "checkout", [report.field("items", "3")]) }
-.Http(.Failed(why)) => { let _ = report.error(mut cmds, "load", why) }
+.Http(.Failed(why)) => if !why.cancelled() { let _ = report.error(mut cmds, "load", why) }
 ```
 
 They come back to the app in batches, and the app sends them. Keep the batch and the request's id in the app
@@ -1213,8 +1367,12 @@ Your server gets a list such as this:
 - One batch is out at a time: say `report.sent` when your server has it, and the next one comes. Unsaid, it comes again
   after half a minute, then after one, two, four, up to an hour, and after every restart. So a server can get an entry
   twice: drop it by its `number`, which is random and its own.
-- At most 500 entries and 256,000 characters wait. When there is more, the oldest events go first, then errors, crashes
-  last. A name is cut to 100 characters, a value to 500, and an entry keeps 32 fields.
+- At most 1,000 entries and 1,000,000 characters wait. When there is more, the oldest events go first, then errors,
+  crashes last. A name is cut to 100 characters, a value to 500, and an entry keeps 32 fields.
+- `report.flush(mut cmds)` hands over at once what waits, also a batch you were handed and did not call sent: for when
+  your app knows the network is back. Do not call it while your request for the last batch is still on the way.
+- An entry is added to what is kept, which is not written again for each one: a thousand at once are a few writes, and
+  a full queue costs no more per entry than an empty one.
 - The same name and fields again within a second count up `count` and add nothing, so an error in every frame is one
   entry.
 - For a person who said no: `report.allow(mut cmds, false)` forgets what waits and keeps nothing more, crashes neither.
@@ -1233,6 +1391,8 @@ Blood puts no lines into a web build. It is handed to your app once it has start
 runs. A build made for development keeps no crash, and says on screen where it stopped: `vein dev`, `vein build sim` and
 a Debug run from Xcode, in a browser by its kind alone. Nor does `vein test` keep one.
 
+[`posthog`](posthog.md) sends what is queued to PostHog, and reads the batches in your place.
+
 **What leaves the phone.** Everything in an entry goes wherever your app sends it, so put nothing in a field that a
 person typed, and no name, address or password. An error's words may hold a server's answer, and the words of a crash at
 an index hold that index, which may be a number a person typed. What you send also goes into your answers to Apple's
@@ -1245,10 +1405,45 @@ counts the calls.
 It was run on Android 14 and 15 emulators, in headless Chrome, in an iPhone simulator and as a Mac app, never on a real
 phone.
 
+## Notifications
+
+`vein add notify`. Ask with `notify.ask` once, then plan them. A `Note` with the same `id` takes the old one's place.
+
+```blood
+// in `update`
+.Allow => { let _ = notify.ask(mut cmds) }
+.Plan => {
+    let note = notify.Note { id: "bins", title: "Bins", body: "Put them out tonight.", data: "bins" }
+    let _ = notify.after(mut cmds, note, 600.0)
+    // Or: `notify.at(mut cmds, note, 1798830000.0)`, `notify.daily(mut cmds, note, 19, 0)`
+    let _ = notify.every(mut cmds, notify.Note { id: "rent", title: "Rent" }, .Month { day: 1, hour: 9, minute: 0 })
+}
+.Notify(e) => match e {
+    .Tapped { data, .. } => s.open = data.clone()
+    .Arrived { title, .. } => s.latest = title.clone()
+    .Failed(e) => s.problem = e.words.clone()
+    _ => ()
+}
+```
+
+Times are in seconds, moments in seconds since 1970. A moment thousands of years off is refused: it is milliseconds.
+
+`every` takes `.Seconds(n)` (60 at least), `.Week { day, hour, minute }` with `day` such as `.Mon`, or
+`.Month { day, hour, minute }`. They go on until `notify.cancel`, also after the phone restarts and the app is updated,
+and at the same time of day when the clocks change. A time that summer time skips comes an hour later that once.
+**A month without that day brings the note on the 1st of the next**, so one for the 31st comes on 1 March for February:
+keep to days 1 to 28 to have it every month on its day. An iPhone holds 64 notes to come, the soonest first. Android may
+bring one some minutes late where the person has not allowed exact times, and more than that while the phone sleeps.
+A browser brings them only while the app is open in a tab, and shows what came due when it opens next.
+
+`Tapped` says which note and which button (`""` for the note itself), and its `data`. `Arrived` says that one came while
+the app was open, with its title, words and `data`; it is shown anyway.
+
 ## Messages from a server
 
-`vein add push`. `push.register` answers with the address your server sends to. How a message looks, and what a tap on
-it does, is `notify`; `push` hears what it carries for the app.
+**There is no relay service: your server sends to Apple and Google itself**, with the address `push` gives it (an APNs
+token, an FCM token or a Web Push subscription). `vein add push`. `push.register` answers with that address. How a
+message looks, and what a tap on it does, is `notify`; `push` hears what it carries for the app.
 
 ```blood
 pub enum Msg { Register, Push(push.Event), Notify(notify.Event) }
@@ -1367,16 +1562,18 @@ pub enum Msg { Get, Back(transfers.Event) }
 .Get => { let _ = transfers.download(mut cmds, transfers.Transfer { name: "map", url: "https://example.com/map.zip", file: "maps/city.zip" }) }
 .Back(e) => match e {
     .Transferred { name, job, .. } => { s.done.push(name.clone()); native.done(mut cmds, job) }
-    .TransferFailed { error, job, .. } => { s.problem = error.words.clone(); native.done(mut cmds, job) }
+    .TransferFailed { error, job, .. } => { if !error.cancelled() { s.problem = error.words.clone() }; native.done(mut cmds, job) }
     _ => ()
 }
 ```
 
 `.Progress` comes while the app is on screen. `.Transferred` has the server's status; for a download the file is there.
-An upload sends the file as it is, as the body: your server reads it so. `cancel` stops one, and `list` answers with the
-names still under way. An iPhone drops the transfers of an app the person swipes away, and says "cancelled" when it is
-opened again. Android does that to an upload the person stops among the running apps, or with the app by force, and says
-so at the next `list`. In a browser a transfer lasts as long as the page is open.
+An upload sends the file as it is, as the body: your server reads it so. A server may get an upload twice, when the
+answer was lost on its way: put an id of your own in the transfer's `headers`, such as `Idempotency-Key`, the same on
+every try. `cancel` stops one, and `list` answers with the names still under way. An iPhone drops the transfers of an
+app the person swipes away, and says "cancelled" when it is opened again. Android does that to an upload the person
+stops among the running apps, or with the app by force, and says so at the next `list`. In a browser a transfer lasts as
+long as the page is open.
 
 Android shows a download in its notifications. An upload there is a job, which the system stops after about ten
 minutes: it is tried five times, from the first byte each time, and then it is `.TransferFailed`. **On Android 14 and
@@ -1393,7 +1590,8 @@ A test says `p.says(mut app, transfers.fake.transferred("map"))` or `transfers.f
 
 `vein add geofence`. A fence is a circle on the ground: the app hears when the phone goes into it or out of it, also when
 it is closed. It wants "Always" for the location, which people give less readily than "While using": say why on a screen
-of your own first. Stores ask why too, so add this only when you need it. `location` alone asks for neither.
+of your own first. Stores ask why too, so add this only when you need it. `location` alone asks for neither. How exact a
+fence is, is the system's to say: `location`'s accuracy has nothing to do with it.
 
 ```blood
 pub enum Msg { Start, Place(geofence.Event) }
@@ -1447,7 +1645,8 @@ pub enum Msg { Start, Stop, Trip(trip.Event) }
 ```
 
 Android shows a notification with those words for as long as it watches, and starts it only while the app is on screen.
-An iPhone shows its location mark. It takes a lot of battery: stop when you have what you came for.
+An iPhone shows its location mark. It takes a lot of battery: stop when you have what you came for. A trip is always as
+exact as the phone can be, whatever `location.watch` is asked for.
 
 A restart of the phone ends a trip, and on Android an update of the app does too, unless the app also has the location at
 all times, which comes with `geofence` and its `ask`:
@@ -1541,7 +1740,15 @@ loaded, and `webview.Event.Broke(webview.Trouble { cause: .Offline })` that it f
 ## A page in the system's browser
 
 `vein add web`. `web.open(cmds, url)` is the system's own browser over the app (Safari's sheet, a Custom Tab). Use it to
-send the person to pay or to manage an account: it has their sign-ins. It tells `.Closed` when they close it.
+send the person to pay or to manage an account: it has their sign-ins. It tells `.Closed` when they close it, or
+when the app does with `web.finish(cmds)`: a payment your server has heard of, say. A Mac is the exception, where the page
+is Safari's own and stays. While the page is up the app goes on hearing answers, such as your server's. On Android it is
+not on screen then, so what waits on `cmds.after` comes only once the page is gone.
+
+`web.sign_in(cmds, url, "myapp")` opens the sign-in page of a server and tells `.Back(url)` when the page sends the
+browser on to `myapp://…`. `web.finish` ends one that is under way; it fails with "cancelled". A third word, `true`,
+keeps it apart from the browser's cookies, so the person types their password even if they are signed in there. Ours
+returns to a scheme of your app's only, not to an `https` address.
 `application.open(cmds, url)` hands a link to the browser itself, or to the app it belongs to. **To sign in use
 `web.sign_in`**, not a page of your own: Google and others refuse to sign people in inside an app's page, and the app
 could read what is typed there. An app that only does these carries nothing of `webview`'s: no page view, no browser, no
@@ -1562,12 +1769,12 @@ pub enum Msg { Start, Keys(passkeys.Event), Apple(appleid.Event), Options(str), 
     // Send these to your server as they are. It answers with a session for this person.
     .Made(json) => s.send = json.clone()
     .SignedIn(json) => s.send = json.clone()
-    .Failed(e) => if e.code != "cancelled" { s.problem = e.words.clone() }
+    .Failed(e) => if !e.cancelled() { s.problem = e.words.clone() }
 }
 .Apple(e) => match e {
     .Here(here) => s.apple = here == .Yes
     .SignedIn(person) => s.send = person.token.clone()
-    .Failed(e) => if e.code != "cancelled" { s.problem = e.words.clone() }
+    .Failed(e) => if !e.cancelled() { s.problem = e.words.clone() }
     _ => ()
 }
 // Your server's answer to "sign me in": `PublicKeyCredentialRequestOptionsJSON`.
@@ -1591,14 +1798,123 @@ say that your app is its own. `vein build web` writes [both files](links.md#3-pu
 **Sign in with Apple** is on iPhone, iPad and Mac. It needs the paid Apple Developer Program; to sign an app that has the
 plugin on a free team, put `"entitlements": { "com.apple.developer.applesignin": false }` in `app.json`. `token` is a
 JSON Web Token that your server checks against Apple's keys. Apple gives the name and the email only the first time, so
-keep them then. `appleid.check(cmds, user)` says whether someone still lets you.
+keep them then. `appleid.check(cmds, user)` says whether someone still lets you. `appleid.Wanted {}` asks for the name
+and the email; say `name: false, email: false` if you do not need them. There is no ready-made button of Apple's: draw
+your own, after [Apple's rules for it](https://developer.apple.com/design/human-interface-guidelines/sign-in-with-apple).
 
 **Google**, and Apple on Android and the web, sign in on their own web pages: `web.sign_in` (`vein add web`) opens the
-page, and your server receives the answer. For Google's sheet inside an Android app instead, write a plugin (below) that lists Google's
+page, and your server receives the answer. `web.return_address(cmds, "myapp")` answers `.ReturnAddress`, the address to
+give that server to send the person back to: `myapp://sign-in` in an app, and on the web the `back.html` of your build.
+A browser opens a window only right after a tap. Where the page's address has to be fetched first, call
+`web.prepare(cmds)` in the tap: the window opens at once and `web.sign_in` sends it to the page. `native.stop` what
+`prepare` gave back if no page is to come. In an app it does nothing. `betterauth` does all this itself. For
+Google's sheet inside an Android app instead, write a plugin (below) that lists Google's
 `androidx.credentials` and `googleid` libraries under `android.libraries` in its `plugin.json`, each as
 `group:name:version:aar:sha256` with all that they depend on.
 
+Accounts on a Better Auth server, with all of this behind one client, are [`betterauth`](betterauth.md).
+
 In a test, answer with `passkeys.fake.made()`, `passkeys.fake.signed_in()` and `appleid.fake.signed_in()`.
+
+### Your own sign-in server
+
+An OpenID Connect server (your own, or one you rent) is three calls: `web.sign_in` for its page, `http.send` for the
+token and `secure.put` to keep it, with `vein add web`, `http` and `secure`. An app is a public client, with no secret of
+its own: PKCE stands in for one, and `secure` has its two halves, `Dice.secret` and `secure.challenge`. On the server,
+register the client as public, with `myapp://sign-in` as its redirect address, and the `back.html` of your web build if
+there is one.
+
+<!-- in: gallery/recipe_sign_in.blood -->
+```blood
+const ISSUER: str = "http://127.0.0.1:5556/dex"
+const CLIENT: str = "my-app"
+
+pub enum Msg { Start, SignIn, Secure(secure.Event), Web(web.Event), Http(http.Event) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    dice: secure.Dice = secure.Dice.unset()
+    /// Where the server sends the person back: `myapp://sign-in`, or on the web the `back.html` of the build.
+    back: str = ""
+    /// Made anew for each sign-in: the answer must carry `state`, and the code is no use without `secret`.
+    secret: str = ""
+    state: str = ""
+    token: str = ""
+    problem: str = ""
+}
+
+@derive(std.Json)
+struct Tokens { id_token: str }
+
+fn escaped(x: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, x, .Component)
+    out
+}
+
+/// What `name` is in the link the server sent the person back to, or "".
+fn given(link: str, name: str) -> str {
+    let parts = std.text.split(link, "?")
+    if parts.len() < 2 { return "" }
+    for pair in std.text.split(parts[1], "&") {
+        if !pair.starts_with("$name=") { continue }
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut value, pair[name.len() + 1..])
+        return value
+    }
+    ""
+}
+
+pub fn App.on_msg(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => {
+            let _ = secure.seed(mut cmds)
+            let _ = web.return_address(mut cmds, "myapp")
+        }
+        .Web(.ReturnAddress(address)) => s.back = address.clone()
+        .Secure(.Seed(dice)) => s.dice = dice.clone()
+        .SignIn => if s.dice.ready() && s.back != "" {
+            s.secret = s.dice.secret()
+            s.state = s.dice.secret()
+            let url = "$ISSUER/auth?response_type=code&client_id=$CLIENT&redirect_uri=${escaped(s.back)}&scope=openid%20email&state=${s.state}&code_challenge=${secure.challenge(s.secret)}&code_challenge_method=S256"
+            let _ = web.sign_in(mut cmds, url, "myapp")
+        }
+        // An answer to a sign-in that was not begun here is not taken.
+        .Web(.Back(link)) => if s.state != "" && given(link, "state") == s.state {
+            let code = given(link, "code")
+            if code == "" { s.problem = given(link, "error") } else {
+                let form = "grant_type=authorization_code&client_id=$CLIENT&redirect_uri=${escaped(s.back)}&code=${escaped(code)}&code_verifier=${s.secret}"
+                let _ = http.send(mut cmds, http.Request { url: "$ISSUER/token", method: "POST",
+                    headers: [http.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }], body: std.bytes.of_str(form) })
+            }
+        }
+        .Web(.Failed(e)) => if !e.cancelled() { s.problem = e.words.clone() }
+        .Http(.Got(res)) => {
+            if !res.ok() { s.problem = "The server said no (${res.status})." ; return }
+            // Send this to your own server, which checks it, before you believe what it says.
+            s.token = try { std.json.decode<Tokens>(res.text())?.id_token } catch { _ => "" }
+            s.state = ""
+            let _ = secure.put(mut cmds, "id_token", s.token)
+        }
+        .Http(.Failed(e)) => s.problem = e.words.clone()
+        _ => ()
+    }
+}
+
+/// What the phone says, as messages.
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if native.life(mut r) is .Some(.Started) { return .Some(.Start) }
+    if secure.heard(mut r) is .Some(e) { return .Some(.Secure(e.clone())) }
+    if web.heard(mut r) is .Some(e) { return .Some(.Web(e.clone())) }
+    if http.heard(mut r) is .Some(e) { return .Some(.Http(e.clone())) }
+    .None
+}
+```
+
+The two addresses after `$ISSUER` are what Dex calls them: your server lists its own at
+`$ISSUER/.well-known/openid-configuration`. In a browser the address `return_address` gives is `back.html` beside your web
+build, such as `https://example.com/back.html`, and the server has to allow your site to ask for the token. The recipe was tried
+in a browser against [Dex](https://dexidp.io) on the same computer.
 
 ## People, dates and things to do
 
@@ -1609,6 +1925,8 @@ let _ = contacts.pick(mut c)        // one contact, chosen by the person
 let _ = contacts.all(mut c)         // every contact: .All(Vec<contacts.Contact>)
 let _ = calendar.add(mut c, calendar.Appointment { title: "Dentist", from: at, to: at + 3600.0 })
 let _ = calendar.agenda(mut c, at, at + 86400.0)
+let _ = calendar.add(mut c, calendar.Appointment { title: "Holiday", from: at, to: at, all_day: true, alarms: [540] })
+let _ = calendar.remove(mut c, id)  // an id from .Added or from an appointment of .Agenda
 let _ = calendar.remind(mut c, calendar.Reminder { title: "Water the basil", due: at })   // .Added(id)
 let _ = calendar.reminders(mut c)   // those not done
 let _ = calendar.complete(mut c, id)
@@ -1616,6 +1934,23 @@ let _ = calendar.complete(mut c, id)
 
 Times are seconds since 1970. Both have `access` and `ask`. The calendar's two are about appointments: reminders ask
 for themselves when first read or written.
+
+`calendar.change` replaces every field, so start from the appointment `agenda` gave:
+
+```blood
+.Agenda(found) => for a in found {
+    if a.title == "Dentist" {
+        let _ = calendar.change(mut c, calendar.Appointment { from: a.from + 3600.0, to: a.to + 3600.0, ..a.clone() })
+    }
+}
+```
+
+A repeating appointment can be read but not changed or removed. `all_day` is about days, not moments: the appointment
+covers the days that `from` to `to` touch where the person is. `alarms` are minutes before `from`, and for a whole day
+that is before the midnight it starts, so `[540]` rings at 15:00 the day before.
+
+A contact has `given` and `family`, and each number and address says what it is for in `label`: "mobile", "home",
+"work", "other" or the person's own word, and "" where the phone does not say.
 
 `contacts.pick` asks for no permission. Below Android 17 it gives the name and the one number tapped, without
 addresses; `contacts.pick` says the rest. An app that never calls `all` or `ask` can leave the permission out of its
@@ -1627,7 +1962,8 @@ Android build, which Google Play asks of an app that does not need everyone:
 
 Android keeps no list of reminders an app can reach, and a browser can only pick contacts (Chrome on Android) and hand
 out a calendar file. Ask `here` once, and leave out the button for what answers `.NoneHere`: `contacts.here` says whether
-all contacts can be read, and `calendar.here` answers for `agenda` and for `reminders`. In a test, say what the device
+all contacts can be read, and `calendar.here` answers for `agenda`, so for `change` and `remove` too, and for
+`reminders`. In a test, say what the device
 answers: `p.fake("contacts.all", contacts.Event.All([contacts.Contact { name: "Ada" }]))`.
 
 A pasted picture is a copy in a temporary file, so `files` and `photos` work on it:
@@ -1698,6 +2034,29 @@ Your own plugin can make such a picture, from a video decoder or a filter, say:
 
 `camera.preview` is Apple's own view behind the page. It cannot fade.
 
+### The flash, the light and zoom
+
+`camera.Live` and `camera.Spec` say all three, and a change shows with the next frame:
+
+```blood
+camera.live(mut v, "camera", ui.Size { w: 300.0, h: 400.0 }, camera.Live { torch: s.lamp, flash: .Auto, zoom: s.zoom })
+```
+
+- `flash` is a burst as `shoot` takes a photo: `.Off`, `.On`, or `.Auto`, where the camera decides by the light. A
+  camera without a flash takes the photo without one, and no browser has one.
+- `torch` is the light that stays on, to film or to read codes in the dark. A camera without one stays dark: most front
+  cameras, computers, and a browser that cannot switch it.
+- `zoom` is how many times as large the picture is: 1 is all the lens sees, 2 half as much across. Less than 1, or more
+  than the camera can do, is held to what it can. Change it with every frame of a pinch (`v.pan(.Pinch)`): it goes
+  straight to the camera. A browser whose camera has no zoom stays at 1.
+
+As the camera opens, and as it turns to its other side, it says what it can do, as `.Opened { most_zoom, flash, torch }`:
+show a switch or a slider only for what is there. In a test, `p.says(mut app, camera.fake.opened())`. A phone's main lens
+can say a `most_zoom` of a hundred and more, which is far past a good picture, so give a slider an end of your own. On
+Android the zoom is a cut from the middle of the sensor.
+
+The flash, the light and zoom were not tried on an iPhone: its simulator has no camera, so its test picture only zooms.
+
 ## UIKit views inside a screen
 
 A plugin can also give you a view, as `maps` does. It scrolls with the page, and bars and sheets cover it.
@@ -1705,5 +2064,8 @@ A plugin can also give you a view, as `maps` does. It scrolls with the page, and
 - In Swift, subclass `NativeView`, read its settings in `update`, tell the app things with `say`, and return it from
   your plugin's `view(_:)`.
 - In Blood, call `native.view(mut v, key, "maps.map", args, width, height, radius) { mut r => ... }`.
+- While a bar, a sheet or a menu lies over part of it, an iPhone and a browser do not show the view: draw what stands in
+  for it when `v.native_covered(key)`. One that scrolls says so with `say("@scrolled") { $0.num(points) }`, and
+  `v.native_offset(key)` is where to draw from.
 
 `pkg/plugins/video` is a short one to copy.

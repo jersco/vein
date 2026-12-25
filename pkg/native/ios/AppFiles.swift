@@ -1,5 +1,33 @@
 import Foundation
 
+/// What a person is told when something could not be written for lack of room.
+let bloodNoRoom = "The phone has no room left. Free some space and try again."
+
+/// Whether a write failed for lack of room, which the system says in several ways, sometimes inside another error.
+func bloodFull(_ error: Error) -> Bool {
+    var next: NSError? = error as NSError
+    for _ in 0..<8 {
+        guard let e = next else { break }
+        if e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError { return true }
+        if e.domain == NSPOSIXErrorDomain && (e.code == Int(ENOSPC) || e.code == Int(EDQUOT)) { return true }
+        next = e.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return false
+}
+
+/// What a person is told when something did not get through, or nil when the connection is not to blame.
+func bloodLost(_ error: Error) -> String? {
+    let e = error as NSError
+    // A socket that breaks under an app says so in the system's own numbers: "Socket is not connected". A full phone
+    // does too, and is not the connection's fault.
+    if e.domain == NSPOSIXErrorDomain { return bloodFull(error) ? nil : "The connection was lost. Try again." }
+    switch (error as? URLError)?.code {
+    case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .timedOut, .dnsLookupFailed, .dataNotAllowed,
+         .internationalRoamingOff, .callIsActive: return error.localizedDescription
+    default: return nil
+    }
+}
+
 /// How plugins name files. A path is relative to the app's Documents, `tmp:` paths are temporary, and
 /// `asset:` paths are files in the app's `assets` folder.
 enum BloodFiles {

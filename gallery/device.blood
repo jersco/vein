@@ -2,7 +2,7 @@
 namespace gallery
 
 pub enum Act {
-    AskHealth, AddSteps, Locate, FindPlace, Follow(bool), Walk(bool), Notify, Protect, Keep, Fetch, Socket, Query, WriteFile, PickPhoto, Share, Copy, Paste
+    AskHealth, AddSteps, Locate, LastPlace, FindPlace, Follow(bool), Walk(bool), Notify, Weekly, Protect, FaceOnly, Keep, Vault, Fetch, Socket, Query, WriteFile, PickFile, PickPhoto, Share, Copy, Paste
     Speak, Listen, Browse, Products, Tilt, Feel, Review, AskMail, Workout, EndWorkout, Push, Later, Download, Fence, Icon, Index, Think
     Media(MediaAct), Account(AccountAct), Trust(TrustAct), People(PeopleAct), Shelf(ShelfAct), Radio(RadioAct), Tags(TagAct), Report(ReportAct)
 }
@@ -20,7 +20,7 @@ pub struct Device {
     model: str = "", power: str = "", network: str = ""
     steps: str = "", week: Vec<health.Value> = [], health: str = ""
     place: str = "", following: Option<u64> = .None, walking: bool = false, walked: str = ""
-    note: str = "", face: str = "", secret: str = "", fetched: str = "", socket: str = "", rows: str = "", file: str = "", photo: str = "", shared: str = "", pasted: str = ""
+    note: str = "", weekly: str = "", face: str = "", secret: str = "", vault: str = "", fetched: str = "", socket: str = "", rows: str = "", added: str = "", file: str = "", picked: str = "", photo: str = "", shared: str = "", pasted: str = ""
     spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = "", fence: str = "", icon: str = "", indexed: str = "", thought: str = "", got: str = "", found: str = "", mail: str = "", downloaded: str = ""
     more: MediaRows = MediaRows {}
     shelf: Shelf = Shelf {}
@@ -82,6 +82,7 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .AskHealth => { let _ = health.ask(mut c, [.Steps, .HeartRate], [.Steps], false) }
         .AddSteps => { let _ = health.save(mut c, .Steps, 500.0) }
         .Locate => { let _ = location.once(mut c) }
+        .LastPlace => { let _ = location.last(mut c) }
         .FindPlace => { let _ = location.find(mut c, "Tower of London") }
         .Follow(on) => {
             if d.following is .Some(id) { location.unwatch(mut c, id) }
@@ -92,6 +93,7 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
             if on { let _ = trip.ask(mut c) } else { trip.unwatch(mut c) }
         }
         .Notify => { let _ = notify.ask(mut c) }
+        .Weekly => { let _ = notify.every(mut c, notify.Note { id: "monday", title: "A new week" }, .Week { day: .Mon, hour: 9, minute: 0 }) }
         .Push => { let _ = push.register(mut c) }
         .Fence => { let _ = geofence.ask(mut c) }
         .Icon => {
@@ -113,15 +115,20 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
             d.downloaded = "Asked for"
         }
         .Protect => { let _ = biometrics.confirm(mut c, "unlock the Gallery") }
+        .FaceOnly => { let _ = biometrics.confirm_with(mut c, biometrics.Prompt { reason: "unlock the Gallery", passcode: false, cancel: "Not now" }) }
         .Keep => { let _ = secure.put(mut c, "token", "s3cret") }
+        .Vault => { let _ = secure.put_locked(mut c, "vault", "kept behind your face") }
         .Fetch => { let _ = http.get(mut c, "https://example.com") }
         .Socket => { let _ = http.socket(mut c, "wss://echo.websocket.org") }
         .Query => {
-            let _ = sqlite.run(mut c, "CREATE TABLE IF NOT EXISTS taps (id INTEGER PRIMARY KEY, words TEXT, at REAL)", [])
+            let _ = sqlite.batch(mut c, [
+                sqlite.Statement { sql: "CREATE TABLE IF NOT EXISTS taps (id INTEGER PRIMARY KEY, words TEXT, at REAL)" },
+            ])
             let _ = sqlite.run(mut c, "INSERT INTO taps (words, at) VALUES (?, julianday())", [.Text("Zoë’s tap")])
-            let _ = sqlite.run(mut c, "SELECT count(*), max(words) FROM taps", [])
+            let _ = sqlite.run(mut c, "SELECT count(*) AS taps, max(words) AS last FROM taps", [])
         }
-        .WriteFile => { let _ = files.write(mut c, "notes/hello.txt", std.bytes.of_str("Hello from Blood")) }
+        .WriteFile => { let _ = files.write_text(mut c, "notes/hello.txt", "Hello from Blood") }
+        .PickFile => { let _ = files.pick(mut c, ["text/*", "image/*", "application/pdf"], false) }
         .PickPhoto => { let _ = photos.pick(mut c, 1) }
         .Share => { let _ = share.link(mut c, "https://blood-lang.org") }
         .Copy => clipboard.copy(mut c, "Copied from Blood")
@@ -159,7 +166,8 @@ pub fn access_words(a: native.Access) -> str {
     match a { .CanAsk => "Not allowed yet", .Allowed => "Allowed", .Partly => "Allowed in part", .SettingsOnly => "Refused: see Settings", .Forbidden => "Forbidden" }
 }
 
-priv fn sorry(e: native.Error) -> str { "${e.words}" }
+/// Shows why something did not happen. A cancel is the person's own doing, so the words that were there stay.
+pub fn sorry(mut into: str, e: native.Error) { if !e.cancelled() { into = e.words.clone() } }
 priv fn whole(x: f64) -> str { "${(x + 0.5).to_i64()}" }
 /// "1 row", "2 rows": a count and its word, for the words that take an "s".
 pub fn counted(n: u64, word: str) -> str { "$n $word${if n == 1 { "" } else { "s" }}" }
@@ -177,7 +185,7 @@ pub fn Device.from_camera(mut d: Device, x: LensTap) -> bool {
     match e {
         .Photo { path, width, height } => { d.photo = path.clone(); d.more.across = width; d.more.down = height }
         .Video(_) => d.more.film = "Made"
-        .Failed(why) => if d.more.filming { d.more.film = why.words.clone() } else { d.photo = sorry(why) }
+        .Failed(why) => if d.more.filming { sorry(mut d.more.film, why) } else { sorry(mut d.photo, why) }
         _ => return false
     }
     d.more.filming = false
@@ -205,18 +213,18 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
         }
         .App(e) => match e {
             .CanOpen { can, .. } => d.mail = if can { "Yes" } else { "No" }
-            .Failed(e) => d.web = sorry(e)
+            .Failed(e) => sorry(mut d.web, e)
             _ => d.more.told(e)
         }
         .Device(e) => match e {
             .About(i) => {
-                d.model = "${i.model}, ${i.system}"
+                d.model = "${i.model_id}, ${i.system}"
                 d.more.handled(i)
             }
             .Battery { level, charging, .. } => d.power = if level < 0.0 { "Unknown" } else { "${whole(level * 100.0)}%${if charging { ", charging" } else { "" }}" }
             .Network { kind, .. } => d.network = kind.clone()
             .NetworkAddress(at) => d.more.addressed(at)
-            .Failed(e) => d.web = sorry(e)
+            .Failed(e) => sorry(mut d.web, e)
         }
         .Cellular(e) => d.more.celled(e)
         .Health(e) => match e {
@@ -229,13 +237,13 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             }
             .Changed(_) => { let _ = health.today(mut c, .Steps); let _ = health.daily(mut c, .Steps, 7) }
             .Saved(_) => d.health = "Saved to Health"
-            .Failed(e) => d.health = sorry(e)
+            .Failed(e) => sorry(mut d.health, e)
             _ => ()
         }
         .Location(e) => match e {
             .At(p) => d.place = "${degrees(p.lat)}, ${degrees(p.lon)}"
             .Found(spots) => d.found = if spots.len() == 0 { "Not found" } else { "${degrees(spots[0].lat)}, ${degrees(spots[0].lon)}" }
-            .Failed(e) => { d.place = sorry(e); d.following = .None }
+            .Failed(e) => { sorry(mut d.place, e); d.following = .None }
             _ => ()
         }
         .Notify(e) => match e {
@@ -243,10 +251,10 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
                 let note = notify.Note { id: "hello", title: "Hello from Blood", body: "Tap to come back.", data: "from-note", buttons: [notify.Button { id: "later", words: "Later" }] }
                 let _ = notify.after(mut c, note, 3.0)
             } else { d.note = gallery.access_words(may) }
-            .Scheduled(_) => d.note = "Coming in 3 seconds"
-            .Arrived(id) => d.note = "\"${id}\" arrived"
+            .Scheduled(id) => if id == "monday" { d.weekly = "Set" } else { d.note = "Coming in 3 seconds" }
+            .Arrived { title, .. } => d.note = "\"${title}\" arrived"
             .Tapped { data, .. } => d.note = "Tapped: ${data}"
-            .Failed(e) => d.note = sorry(e)
+            .Failed(e) => sorry(mut d.note, e)
             _ => ()
         }
         .Push(e) => match e {
@@ -256,14 +264,14 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
                 d.push = "Got ${data}"
                 if job > 0 { native.done(mut c, job) }
             }
-            .Failed(e) => d.push = sorry(e)
+            .Failed(e) => sorry(mut d.push, e)
         }
         .Background(e) => match e {
             .Due { job } => {
                 d.later = "The phone ran the app"
                 native.done(mut c, job)
             }
-            .Failed(e) => d.later = sorry(e)
+            .Failed(e) => sorry(mut d.later, e)
             _ => ()
         }
         .Transfers(e) => match e {
@@ -272,10 +280,10 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
                 if job > 0 { native.done(mut c, job) }
             }
             .TransferFailed { error, job, .. } => {
-                d.downloaded = sorry(error)
+                sorry(mut d.downloaded, error)
                 if job > 0 { native.done(mut c, job) }
             }
-            .Failed(e) => d.downloaded = sorry(e)
+            .Failed(e) => sorry(mut d.downloaded, e)
             _ => ()
         }
         .Geofence(e) => match e {
@@ -287,7 +295,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
                 d.fence = "${if inside { "Arrived at" } else { "Left" }} ${id}"
                 native.done(mut c, job)
             }
-            .Failed(e) => d.fence = sorry(e)
+            .Failed(e) => sorry(mut d.fence, e)
             _ => ()
         }
         .Trip(e) => match e {
@@ -297,73 +305,76 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
                 else { d.walking = false; d.walked = "Needs your location" }
             }
             .Moved { place, job } => { d.walked = "${place.lat}, ${place.lon}"; native.done(mut c, job) }
-            .Failed(e) => { d.walked = sorry(e); d.walking = false }
+            .Failed(e) => { sorry(mut d.walked, e); d.walking = false }
             _ => ()
         }
-        .Biometrics(e) => d.face = match e { .Passed => "It is you", .Kind(k) => k.clone(), .Here(_) => d.face.clone(), .Failed(e) => sorry(e) }
+        .Biometrics(e) => match e { .Passed => d.face = "It is you", .Kind(k) => d.face = k.clone(), .Here(_) => (), .Failed(e) => sorry(mut d.face, e) }
         .Secure(e) => match e {
-            .Kept(key) => { let _ = secure.get(mut c, key) }
-            .Value { value, .. } => d.secret = value.clone() ?? "Nothing kept"
+            .Kept(key) => { let _ = if key == "vault" { secure.get_locked(mut c, key, "show what you locked") } else { secure.get(mut c, key) } }
+            .Value { key, value } => { let words = value.clone() ?? "Nothing kept"; if key == "vault" { d.vault = words } else { d.secret = words } }
             .Seed(_) => {}
-            .Failed(e) => d.secret = sorry(e)
+            .Failed(e) => sorry(mut d.secret, e)
         }
         .Http(e) => match e {
             .Got(r) => d.fetched = "${r.status}, ${gallery.counted(r.body.len(), "byte")}"
             .Message(m) => { d.socket = m.clone() }
             .Opened => d.socket = "Open"
             .Closed => d.socket = "Closed"
-            .Failed(e) => d.fetched = sorry(e)
+            .Failed(e) => sorry(mut d.fetched, e)
             _ => ()
         }
         .Sqlite(e) => match e {
-            .Rows(r) => if r.rows.len() > 0 { d.rows = "${gallery.counted(r.rows[0][0].int().to_u64(), "row")}, ${r.rows[0][1].text()}" }
-            .Failed(e) => d.rows = sorry(e)
+            .Rows(r) => if r.changed > 0 { d.added = "number ${r.last_id} added" }
+            else if r.rows.len() > 0 { d.rows = "${gallery.counted(r.get(0u64, r.column("taps")).int().to_u64(), "row")}, ${r.get(0u64, r.column("last")).text()}, ${d.added}" }
+            .Failed(e) => sorry(mut d.rows, e)
         }
         .Files(e) => match e {
-            .Done(path) => { let _ = files.read(mut c, path) }
-            .Data { bytes, .. } => d.file = std.text.from_utf8_slice(bytes) ?? ""
-            .Failed(e) => d.file = sorry(e)
+            .Done(path) => { let _ = files.info(mut c, path) }
+            .Info(i) => { d.file = gallery.counted(i.size.to_u64(), "byte"); let _ = files.read_text(mut c, i.path) }
+            .Text { text, .. } => d.file = "$text, ${d.file}"
+            .Picked(all) => for f in all { d.picked = "${f.name}, ${gallery.counted(f.size.to_u64(), "byte")}, ${f.mime}" }
+            .Failed(e) => sorry(mut d.file, e)
             _ => ()
         }
-        .Photos(e) => if !d.more.pictured(e) { match e { .Picked(all) => if all.len() > 0 { d.photo = all[0].path.clone() }, .Failed(e) => d.photo = sorry(e), .Saved(_) => () } }
-        .Share(e) => match e { .Done { sent, .. } => d.shared = if sent { "Shared" } else { "Not shared" }, .Failed(e) => d.shared = sorry(e) }
-        .Clipboard(e) => match e { .Text(x) => d.pasted = x.clone(), .Picture(path) => d.people.picture = path.clone(), .Failed(e) => d.pasted = sorry(e) }
-        .Sound(e) => match e { .Finished => d.spoken = "Done", .Voices(all) => d.more.listed(all), .Failed(e) => d.spoken = sorry(e), _ => () }
-        .Web(e) => match e { .Closed => d.web = "Closed", .Back(x) => d.web = x.clone(), .Failed(e) => d.web = sorry(e) }
+        .Photos(e) => if !d.more.pictured(e) { match e { .Picked(all) => if all.len() > 0 { d.photo = all[0].path.clone() }, .Failed(e) => sorry(mut d.photo, e), .Saved(_) => () } }
+        .Share(e) => match e { .Done { sent, .. } => d.shared = if sent { "Shared" } else { "Not shared" }, .Failed(e) => sorry(mut d.shared, e) }
+        .Clipboard(e) => match e { .Text(x) => d.pasted = x.clone(), .Picture(path) => d.people.picture = path.clone(), .Failed(e) => sorry(mut d.pasted, e) }
+        .Sound(e) => match e { .Finished => d.spoken = "Done", .Voices(all) => d.more.listed(all), .Failed(e) => sorry(mut d.spoken, e), _ => () }
+        .Web(e) => match e { .Closed => d.web = "Closed", .Back(x) => d.web = x.clone(), .ReturnAddress(x) => d.web = x.clone(), .Failed(e) => sorry(mut d.web, e) }
         .Contacts(e) => d.people.contact(e)
         .Calendar(e) => d.people.date(e)
-        .Store(e) => match e { .Products(all) => d.store = gallery.counted(all.len(), "product"), .Failed(e) => d.store = sorry(e), _ => () }
+        .Store(e) => match e { .Products(all) => d.store = gallery.counted(all.len(), "product"), .Failed(e) => sorry(mut d.store, e), _ => () }
         .Widgets(e) => match e {
             .Data { data, .. } => d.water = if data == "" { "0" } else { data.clone() }
             .Started(_) => d.workout = "On your Lock Screen"
             .ActivityToken { .. } => ()
-            .Failed(e) => d.workout = sorry(e)
+            .Failed(e) => sorry(mut d.workout, e)
         }
         .Dictation(e) => match e {
             .Level(_) => ()
             .Words { settled, unsure, .. } => d.said = "$settled $unsure".trim()
             .Ended => { d.ears = .None; if d.said == "Listening…" { d.said = "Nothing heard" } }
             .Access(_) | .Here(_) => ()
-            .Failed(e) => { d.ears = .None; d.said = sorry(e) }
+            .Failed(e) => { d.ears = .None; sorry(mut d.said, e) }
         }
-        .Motion(e) => match e { .Tilt { x, y, .. } => d.tilt = "${degrees(x)}, ${degrees(y)}", .Failed(e) => d.tilt = sorry(e), _ => d.more.felt(e) }
+        .Motion(e) => match e { .Tilt { x, y, .. } => d.tilt = "${degrees(x)}, ${degrees(y)}", .Failed(e) => sorry(mut d.tilt, e), _ => d.more.felt(e) }
         .Media(e) => {
             if e is .Library(x) { d.shelf.hear(x, mut c) }
             d.more.hear(e)
         }
-        .Shortcuts(e) => match e { .Chosen(id) => d.icon = "Picked ${id}", .Failed(e) => d.icon = sorry(e), .Here(_) => () }
-        .Search(e) => match e { .Failed(x) => d.indexed = sorry(x), .Here(_) => () }
+        .Shortcuts(e) => match e { .Chosen(id) => d.icon = "Picked ${id}", .Failed(e) => sorry(mut d.icon, e), .Here(_) => () }
+        .Search(e) => match e { .Failed(x) => sorry(mut d.indexed, x), .Here(_) => () }
         .Ai(e) => match e {
             .Writing(words) => d.thought = words.clone()
             .Done(words) => d.thought = words.clone()
             .Refused(words) => d.thought = words.clone()
             .TooLong => d.thought = "Too long"
             .RateLimited => d.thought = "Asked too often"
-            .Failed(x) => d.thought = sorry(x)
+            .Failed(x) => sorry(mut d.thought, x)
             .Here(_) => ()
             .Filled(_) => ()
         }
-        .Receive(e) => match e { .Got(x) => d.got = if x.link != "" { x.link.clone() } else if x.text != "" { x.text.clone() } else { gallery.counted(x.files.len(), "file") }, .Failed(e) => d.got = sorry(e) }
+        .Receive(e) => match e { .Got(x) => d.got = if x.link != "" { x.link.clone() } else if x.text != "" { x.text.clone() } else { gallery.counted(x.files.len(), "file") }, .Failed(e) => sorry(mut d.got, e) }
         .Account(e) => d.account.hear(e)
         .Trust(e) => d.trust.hear(e)
         .Report(e) => d.records.hear(e, mut c)
@@ -422,6 +433,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         }
         vein.section(mut v, e, "place", "Location", "") { mut v =>
             ask(mut v, e, "Where am I?", d.place, .Locate)
+            ask(mut v, e, "Where was I last?", d.place, .LastPlace)
             ask(mut v, e, "Find the Tower of London", d.found, .FindPlace)
             ask(mut v, e, "Tell me at a place", d.fence, .Fence)
             vein.toggle(mut v, e, "follow", "Follow me", d.following is .Some(_)) { on => .Act(.Follow(on)) }
@@ -430,6 +442,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         }
         vein.section(mut v, e, "reach", "Notifications and sharing", "To share into the Gallery, give gallery/app.json \"receives\": [\"text\", \"link\", \"image\"].") { mut v =>
             ask(mut v, e, "Notify me", d.note, .Notify)
+            ask(mut v, e, "Every Monday at 9", d.weekly, .Weekly)
             ask(mut v, e, "Register for push", d.push, .Push)
             ask(mut v, e, "Run now and then", d.later, .Later)
             ask(mut v, e, "Quick actions", d.icon, .Icon)
@@ -442,7 +455,9 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         }
         vein.section(mut v, e, "safe", "Private", "") { mut v =>
             ask(mut v, e, "Unlock", d.face, .Protect)
+            ask(mut v, e, "Unlock without the code", "", .FaceOnly)
             ask(mut v, e, "Keep a secret", d.secret, .Keep)
+            ask(mut v, e, "Lock one behind your face", d.vault, .Vault)
         }
         vein.section(mut v, e, "data", "Data", "") { mut v =>
             ask(mut v, e, "Fetch a page", d.fetched, .Fetch)
@@ -450,6 +465,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             ask(mut v, e, "Open a socket", d.socket, .Socket)
             ask(mut v, e, "Query the database", d.rows, .Query)
             ask(mut v, e, "Write a file", d.file, .WriteFile)
+            ask(mut v, e, "Pick a file", d.picked, .PickFile)
             ask(mut v, e, "Pick a photo", d.photo, .PickPhoto)
             if d.photo.starts_with("tmp:") { vein.cell(mut v, e, "photo", vein.Cell {}) { mut v => vein.picture(mut v, e, "photo", d.photo, "The picked photo", 200.0, 200.0, vein.PictureSpec {}) } }
         }

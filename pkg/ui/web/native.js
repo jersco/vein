@@ -49,7 +49,10 @@ export class Writer {
 }
 
 /** Why something could not be done. The codes are the ones `native.Error` promises: denied, missing, cancelled, unavailable, failed. */
-export class Failure extends Error { constructor(code, words) { super(words); this.code = code } }
+export class Failure extends Error {
+    /** `theirCode` is what a company's library or a server called it, as that one writes it. */
+    constructor(code, words, theirCode = '') { super(words); this.code = code; this.theirCode = theirCode }
+}
 const failure = (e) => e instanceof Failure ? e : new Failure({ NotAllowedError: 'denied', SecurityError: 'denied', NotFoundError: 'missing', AbortError: 'cancelled', NotSupportedError: 'unavailable', QuotaExceededError: 'failed' }[e?.name] ?? 'failed', e?.message || String(e))
 
 /** One call from Blood. */
@@ -74,8 +77,7 @@ export const bound = (plugin, declared) => (m) => {
     // What goes to the app: its name, what writes it, and why it failed. An event is `'held'` or `{ changed: { on } }`.
     const told = (event) => {
         const name = typeof event === 'string' ? event : Object.keys(event ?? {})[0]
-        // `failed` is an error, unless the plugin's own event of that name carries something else.
-        if (name === 'failed' && !declared?.events.failed) return ['failed', null, failure(event.failed)]
+        if (name === 'failed') return ['failed', null, failure(event.failed)]
         const known = declared?.events[name]
         if (!known) throw new Failure('failed', `${m.name}.${name} is not an event of this plugin`)
         return [known.name, (w) => known.write(w, event[name]), undefined, known.newest]
@@ -231,6 +233,7 @@ export class Native {
         // `vein do`'s answers, and the pictures it asks for: only a `vein dev` page has them.
         if (name === '@drive' || name === '@drive.picture') return this.host.drive?.(Number(id), name, args)
         if (name === 'native.done') return // a page goes on running: there is nothing to tell the browser
+        if (name === 'native.refuse') { const said = new Reader(args), who = said.text(); return this.deliver(id, who, 'failed', null, new Failure('failed', said.text())) }
         const [plugin, kind] = name.split(/\.(.*)/s), call = new Call(this, id, plugin, args)
         if (name === 'native.stop') { const id = BigInt.asUintN(64, call.args.big()), stopped = this.running.get(id); this.running.delete(id); stopped?.onStop?.(); return }
         try {
@@ -244,7 +247,7 @@ export class Native {
     deliver(id, plugin, event, fill, failed, newest) {
         if (this.ended) return
         const w = new Writer().text(plugin).text(event).flag(!failed)
-        if (failed) w.text(failed.code).text(failed.message)
+        if (failed) w.text(failed.code).text(failed.message).text(failed.theirCode)
         else fill?.(w)
         // One of which only the newest counts takes the place of the one still waiting.
         const only = newest ? `${plugin}.${event}` : null
@@ -314,14 +317,17 @@ export class Native {
         if (!source) { host.renderer.picture(slot, null); return }
         const stop = new AbortController(), entry = { slot, source, w, h, stop }
         this.pictures.set(slot, entry)
-        let bitmap = null
+        let bitmap = null, unreached = false
         try {
-            const blob = /^https?:/.test(source) ? await fetch(source, { signal: stop.signal }).then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.blob() }) : await this.files.blob(source)
+            // `fetch` and a body cut off on its way throw a TypeError. A server that answers, even with 404, does not.
+            const blob = /^https?:/.test(source) ? await fetch(source, { signal: stop.signal }).then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.blob() })
+                .catch((e) => { unreached = e instanceof TypeError; throw e }) : await this.files.blob(source)
             const unpack = () => decode(blob, w * devicePixelRatio, h * devicePixelRatio)
             bitmap = await (blob.size < LARGE ? unpack() : turn(stop.signal, unpack))
         } catch (e) { if (!stop.signal.aborted) console.warn(`Blood: the picture ${source} did not load.`, e) }
         if (stop.signal.aborted) { bitmap?.close(); return }
-        const size = bitmap ? [bitmap.width, bitmap.height] : [0, 0]
+        // Without a picture, a height of 1 says the server was not reached, so another try is worth it.
+        const size = bitmap ? [bitmap.width, bitmap.height] : [0, unreached ? 1 : 0]
         if (bitmap) { host.renderer.picture(slot, bitmap); bitmap.close() }
         // A page in the background takes no events, so this waits until it is back.
         while (!host.send(259, slot, ...size)) { await new Promise((r) => setTimeout(r, 200)); if (stop.signal.aborted || host.broken) return }
@@ -587,6 +593,12 @@ function textPlugin(m) {
         // last caret it set.
         let asked = false, told = '', claimed = false, serial = 0, telling = false
         const chosenAt = () => rich ? rich.selection() : document.activeElement === e ? [e.selectionStart, e.selectionEnd] : null
+        // How far up the words have gone: what Blood draws for a covered editor stands at the same place.
+        let toldAt = -1
+        const scrolled = () => {
+            const at = Math.round(e.scrollTop)
+            if (at !== toldAt) { toldAt = at; say('@scrolled', (w) => w.num(at)) }
+        }
         // Once what is changing it is over, and only when it is news.
         const tell = () => {
             if (!asked || telling) return
@@ -616,6 +628,8 @@ function textPlugin(m) {
                 wire(e, say, echo)
             }
             for (const event of ['input', 'selectionchange', 'keyup', 'click', 'focus', 'blur', 'scroll']) e.addEventListener(event, tell)
+            e.addEventListener('scroll', scrolled)
+            queueMicrotask(scrolled)
             // While a list is open its keys go to it, except those an input method is composing with. Before the editor's own.
             e.addEventListener('keydown', (k) => {
                 const which = keys[k.key]

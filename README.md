@@ -32,10 +32,12 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | [A link that opens your app](docs/links.md) | From `app.json` to a check that it works |
 | [Using the phone](docs/device.md) | Health, camera, maps, purchases and 46 more plugins, and how to write one |
 | [Widgets and Live Activities](docs/widgets.md) | |
+| [Accounts with Better Auth](docs/betterauth.md) | The client for the server you have |
 | [Every component](docs/api/components.md) and [every plugin](docs/api/plugins.md) | Each function and type, written from the code |
 | [iPhone, Android, Mac, Windows, Linux and the web](docs/platforms.md) | Building for each, and what works where |
 | [How Vein is built](docs/design/architecture.md) and [its words](GLOSSARY.md) | The parts, what each may know about, and the rules |
 | [Next to Flutter and Expo](docs/compared.md) | What is better, what is missing |
+| [Coming from Expo](docs/coming-from-expo.md) | Your calls beside ours |
 | [Package by package of Expo](docs/native-features.md) | Each one, what to use in Vein, and on which platforms |
 
 ![The Gallery app, light and dark: controls, a list, a sheet, charts, an alert and a menu](docs/gallery.png)

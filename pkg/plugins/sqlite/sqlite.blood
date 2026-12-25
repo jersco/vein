@@ -9,8 +9,14 @@ namespace sqlite
 
 @derive(native.Data)
 pub enum Value { Null, Int(i64), Num(f64), Text(str), Bytes(Vec<u8>) }
+/// What a statement answers. `changed` is how many rows it inserted, updated or deleted itself, not counting what a
+/// trigger did, and 0 for any other statement. `last_id` is the id of the row inserted last since the app started.
 @derive(native.Data)
 pub struct Rows { pub columns: Vec<str>, pub rows: Vec<Vec<Value>>, pub changed: i64, pub last_id: i64 }
+/// One statement of a `batch`.
+@derive(native.Data)
+pub struct Statement { pub sql: str, pub values: Vec<Value> = [] }
+
 @derive(native.Events)
 pub enum Event { Rows(Rows), Failed(native.Error) }
 
@@ -18,14 +24,161 @@ pub enum Event { Rows(Rows), Failed(native.Error) }
 pub enum Call {
     /// Answered with `Rows`.
     Run { sql: str, values: [Value] }
+    /// Answered with the `Rows` of the last statement.
+    Batch { statements: [Statement] }
 }
 
-/// Runs one statement on the app's database, in the order you ask. Values take the place of each `?`.
-pub fn run<Msg>(mut c: ui.Cmds<Msg>, sql: str, values: [Value]) -> u64 { native.send(mut c, Call.Run { sql: sql.clone(), values }) }
+const TWO: str = "one statement at a time, as SQLite would drop whatever follows the first."
+
+/// Runs one statement on the app's database, in the order you ask. Values take the place of each `?`. Text with a
+/// second statement in it is not run and answers `Failed`: SQLite would read the first and drop the rest.
+pub fn run<Msg>(mut c: ui.Cmds<Msg>, sql: str, values: [Value]) -> u64 {
+    if goes_on(sql) { return native.refuse(mut c, "sqlite", "sqlite.run takes $TWO") }
+    native.send(mut c, Call.Run { sql: sql.clone(), values })
+}
+
+/// Runs the statements in order, all or nothing: when one fails, or the app is killed in the middle, the database is as
+/// it was. Answered with the `Rows` of the last one. The batch is a transaction itself, so it takes no BEGIN or COMMIT.
+///
+/// ```blood
+/// // A new database: `PRAGMA user_version` answered 0.
+/// sqlite.batch(mut cmds, [
+///     sqlite.Statement { sql: "CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT)" },
+///     sqlite.Statement { sql: "INSERT INTO notes (words) VALUES (?)", values: [.Text(s.draft)] },
+///     sqlite.Statement { sql: "PRAGMA user_version = 1" },
+/// ])
+/// ```
+pub fn batch<Msg>(mut c: ui.Cmds<Msg>, statements: [Statement]) -> u64 {
+    for i in 0..statements.len() {
+        let fault = if goes_on(statements[i].sql) { "sqlite.batch takes $TWO" } else if ends_batch(statements[i].sql) { "sqlite.batch is a transaction itself: leave BEGIN, COMMIT and the like out." } else { "" }
+        if fault != "" { return native.refuse(mut c, "sqlite", "Statement ${i + 1u64}: $fault") }
+    }
+    native.send(mut c, Call.Batch { statements })
+}
 
 /// The value as text, a number, or empty when it is something else.
 pub fn Value.text(v: Value) -> str { if v is .Text(x) { x.clone() } else { "" } }
 pub fn Value.int(v: Value) -> i64 { match v { .Int(x) => x, .Num(x) => x.to_i64(), _ => 0 } }
 pub fn Value.num(v: Value) -> f64 { match v { .Int(x) => x.to_f64(), .Num(x) => x, _ => 0.0 } }
 
+/// Where the column of this name stands, to ask `get` for it row by row. `columns.len()` when there is none.
+///
+/// ```blood
+/// let words = got.column("words")
+/// for i in 0..got.rows.len() { s.notes.push(got.get(i, words).text()) }
+/// ```
+pub fn Rows.column(r: Rows, name: str) -> u64 {
+    for i in 0..r.columns.len() { if r.columns[i] == name { return i } }
+    r.columns.len()
+}
+
+/// The value in this row and column, or `Null` when there is no such row or column.
+pub fn Rows.get(r: Rows, row: u64, column: u64) -> Value {
+    if row >= r.rows.len() || column >= r.rows[row].len() { return .Null }
+    r.rows[row][column].clone()
+}
+
 pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+
+/// Whether anything but space, comments and ";" comes after the first statement.
+priv fn goes_on(sql: str) -> bool {
+    // SQLite reads past a ";" with nothing before it.
+    let at = 0u64
+    loop {
+        let (from, to) = mark(sql, at)
+        if from == to || sql.byte(from) != ';' { break }
+        at = to
+    }
+    // A trigger has statements in its body: it ends at "; END;" and not at its first ";".
+    let trigger = is_trigger(sql, at)
+    // The last two words or marks: 1 is ";", 2 is "END".
+    let (last, before) = (0u64, 0u64)
+    loop {
+        let (from, to) = mark(sql, at)
+        if from == to { return false }
+        at = to
+        let ends = sql.byte(from) == ';'
+        if ends && (!trigger || (last == 2 && before == 1)) { break }
+        before = last
+        last = if ends { 1 } else if is_word(sql, from, to, "end") { 2 } else { 0 }
+    }
+    loop {
+        let (from, to) = mark(sql, at)
+        if from == to { return false }
+        if sql.byte(from) != ';' { return true }
+        at = to
+    }
+}
+
+/// Whether the statement would begin or end a transaction, and so break a batch in two.
+priv fn ends_batch(sql: str) -> bool {
+    let at = 0u64
+    loop {
+        let (from, to) = mark(sql, at)
+        if from == to { return false }
+        at = to
+        if sql.byte(from) == ';' { continue }
+        for word in ["begin", "commit", "end", "rollback", "savepoint", "release"] { if is_word(sql, from, to, word) { return true } }
+        return false
+    }
+}
+
+/// CREATE TRIGGER, CREATE TEMP TRIGGER, and either of them explained.
+priv fn is_trigger(sql: str, start: u64) -> bool {
+    let at = start
+    let created = false
+    loop {
+        let (from, to) = mark(sql, at)
+        if from == to { return false }
+        at = to
+        if !created {
+            if is_word(sql, from, to, "create") { created = true } else if !(is_word(sql, from, to, "explain") || is_word(sql, from, to, "query") || is_word(sql, from, to, "plan")) { return false }
+        } else if is_word(sql, from, to, "trigger") {
+            return true
+        } else if !(is_word(sql, from, to, "temp") || is_word(sql, from, to, "temporary")) {
+            return false
+        }
+    }
+}
+
+/// Where the next word or mark at or after `at` starts and ends, past spaces and comments; both are the length of `sql`
+/// when there is none. A quoted text or name is one mark, whatever is in it.
+priv fn mark(sql: str, at: u64) -> (u64, u64) {
+    let n = sql.len()
+    let i = at
+    loop {
+        if i >= n { return (n, n) }
+        let b = sql.byte(i)
+        let next = if i + 1 < n { sql.byte(i + 1) } else { 0u8 }
+        if b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == 12u8 {
+            i += 1
+        } else if b == '-' && next == '-' {
+            while i < n && sql.byte(i) != '\n' { i += 1 }
+        } else if b == '/' && next == '*' {
+            i += 2
+            while i < n && !(sql.byte(i) == '*' && i + 1 < n && sql.byte(i + 1) == '/') { i += 1 }
+            i += 2
+        } else {
+            break
+        }
+    }
+    let first = sql.byte(i)
+    let end = i + 1
+    if first == '\'' || first == '"' || first == '`' || first == '[' {
+        // A quote written twice inside reads as two marks side by side, which says the same here.
+        let close = if first == '[' { ']' } else { first }
+        while end < n && sql.byte(end) != close { end += 1 }
+        return (i, std.num.min<u64>(end + 1, n))
+    }
+    if in_word(first) { while end < n && in_word(sql.byte(end)) { end += 1 } }
+    (i, end)
+}
+
+priv fn in_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$' || b >= 128u8 }
+
+/// Whether `sql` from `from` to `to` is `word`, given in small letters, however it is written.
+priv fn is_word(sql: str, from: u64, to: u64, word: str) -> bool {
+    if to - from != word.len() { return false }
+    for k in 0..word.len() { if (sql.byte(from + k) | 32u8) != word.byte(k) { return false } }
+    true
+}

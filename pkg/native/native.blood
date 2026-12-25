@@ -33,10 +33,29 @@ pub fn Args.packed(move a: Args) -> Vec<u8> { move a.w }
 /// Ends a running call, such as a location watch.
 pub fn stop<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = c.native("native.stop", Args.new().int(id.to_i64()).packed()) }
 
+/// In place of a plugin's call that cannot be meant: the phone answers `Failed` for `plugin`, saying `words`, and does
+/// nothing else. Returns the id that answer carries.
+pub fn refuse<Msg>(mut c: ui.Cmds<Msg>, plugin: str, words: str) -> u64 { c.native("native.refuse", Args.new().text(plugin).text(words).packed()) }
+
+/// Refuses a moment or a length of time thousands of years off, which is milliseconds where seconds are meant: every
+/// time in Vein is seconds. `.None` when `seconds` can be meant, and then you make the call.
+///
+/// ```blood
+/// if native.refuse_far(mut c, "calendar", start) is .Some(id) { return id }
+/// ```
+pub fn refuse_far<Msg>(mut c: ui.Cmds<Msg>, plugin: str, seconds: f64) -> Option<u64> {
+    if seconds > -100_000_000_000.0 && seconds < 100_000_000_000.0 { return .None }
+    .Some(refuse(mut c, plugin, "That time is thousands of years away. Times are in seconds, not milliseconds: divide by 1000."))
+}
+
 /// Why the phone could not do something. `code` is short and stable: "denied", "missing", "cancelled",
-/// "unavailable" or "failed". `words` is for people.
+/// "unavailable" or "failed". `words` is for people. `their_code` is what a company's kit or a server called it, such as
+/// "card_declined", as that one writes it, and "" where nothing did.
 @derive(Eq)
-pub struct Error { pub code: str, pub words: str }
+pub struct Error { pub code: str, pub words: str, pub their_code: str = "" }
+
+/// Whether the person closed the sheet, or said no to what it offered. That is a choice, not a fault: an app shows nothing for it.
+pub fn Error.cancelled(e: Error) -> bool { e.code == "cancelled" }
 
 /// One answer or event from the phone.
 pub struct Reply {
@@ -54,7 +73,7 @@ pub fn Reply.read(id: u64, bytes: [u8]) -> Reply {
     let r = Reply { id, plugin: "", event: "", error: .None, body: copy(bytes, 0, bytes.len()) }
     r.plugin = r.text()
     r.event = r.text()
-    if !r.flag() { r.error = .Some(Error { code: r.text(), words: r.text() }) }
+    if !r.flag() { r.error = .Some(Error { code: r.text(), words: r.text(), their_code: r.text() }) }
     r
 }
 
@@ -123,7 +142,7 @@ pub fn Answer.slowly(move a: Answer, secs: f32) -> Answer { a.after = secs; a }
 /// The bytes a host would send.
 pub fn Answer.packet(a: Answer) -> Vec<u8> {
     let head = native.Args.new().text(a.plugin).text(a.event).flag(a.error is .None)
-    if a.error is .Some(e) { head = head.text(e.code).text(e.words) }
+    if a.error is .Some(e) { head = head.text(e.code).text(e.words).text(e.their_code) }
     let bytes = head.packed()
     for b in a.body { bytes.push(b) }
     bytes
@@ -190,6 +209,7 @@ pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A,
     if r.plugin == "view" && r.event == "blur" { w.stopped_typing(id); return }
     if r.plugin == "view" && r.event == "caret" { let has = r.flag(); let words = r.text(); let units = r.int().to_u64(); w.editor_caret(id, has, words, units, r.num().to_f32(), r.num().to_f32(), r.num().to_f32()); return }
     if r.plugin == "view" && r.event == "key" { ui.catch_up(mut w, mut app); ui.editor_key(mut w, mut app, id, r.int()); return }
+    if r.plugin == "view" && r.event == "@scrolled" { w.native_scrolled(id, r.num().to_f32()); return }
     if r.plugin == "view" && r.event == "select" { let words = r.text(); let from = r.int().to_u64(); w.editor_selected(id, words, from, r.int().to_u64()); return }
     if r.plugin == "view" && r.event == "restyle" { w.editor_restyle(id); return }
     if r.plugin == "view" {
@@ -232,7 +252,8 @@ pub fn asleep<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, 
 /// `view(_:)`. `args` set it up and are sent again when they change. `send` turns what it says into a message. It shows
 /// through a hole in Blood's drawing. With `over` it lies on top, so that what Blood draws there, such as a panel, shows where
 /// the view is clear. On Android that is for views that stand still between changes, such as text: Blood shows a picture of
-/// it. While something covers such a view nothing of it shows: draw what stands in for it when `v.native_covered(key)`.
+/// it. While something covers such a view nothing of it shows: draw what stands in for it when `v.native_covered(key)`,
+/// from where `v.native_offset(key)` says its view has scrolled.
 @inline
 pub fn view<Msg>(mut v: ui.View<Msg>, key: str, kind: str, move args: Args, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |mut Reply| -> Option<Msg>, over: bool = false) {
     if v.native_box(key, kind, args.packed(), w, h, radius, over) is .Some(bytes) {

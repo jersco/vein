@@ -4,14 +4,14 @@ import { Failure } from 'blood'
 const sockets = new Map()
 
 export default {
-    async send({ request: { url: address, method, headers, body, timeout: seconds, saveTo: path } }, answers) {
+    async send({ request: { url: address, method, headers, body, timeout: seconds, saveTo: path, cookies } }, answers) {
         if (!URL.canParse(address)) throw new Failure('failed', `"${address}" is not a web address.`)
         const stop = new AbortController()
         let why = null
         const timer = seconds > 0 && setTimeout(() => { why = new Failure('unavailable', 'The request timed out.'); stop.abort() }, seconds * 1000)
         answers.onStop(() => { why = new Failure('cancelled', 'Cancelled.'); stop.abort() })
         try {
-            const r = await fetch(address, { method, headers: headers.map((h) => [h.name, h.value]), body: body.length ? body : undefined, signal: stop.signal })
+            const r = await fetch(address, { method, headers: headers.map((h) => [h.name, h.value]), body: body.length ? body : undefined, credentials: cookies ? 'include' : 'same-origin', signal: stop.signal })
             let got = new Uint8Array(0)
             if (path) {
                 const all = Number(r.headers.get('content-length')), parts = []

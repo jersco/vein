@@ -75,16 +75,18 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 function opened(fails) {
     failing = fails
     workers.length = 0
-    const said = [], view = camera.views.preview({ say: (x) => said.push(x.code ?? x.failed.words) })
+    // What it says it can do as it opens is not what these are about, and is looked at once, below.
+    const said = [], can = [], view = camera.views.preview({ say: (x) => x.opened ? can.push(x.opened) : said.push(x.code ?? x.failed.words) })
     const codes = (on) => view.update({ front: false, torch: false, codes: on, shots: 0 })
     codes(true)
-    return { said, view, codes, again: () => page_.dispatchEvent(new Event('online')) }
+    return { said, can, view, codes, again: () => page_.dispatchEvent(new Event('online')) }
 }
 
 const COULD_NOT = 'The reader for codes could not be loaded. It is tried again when the network is back.'
 let c = opened(2)
 await wait(100)
 assert.deepEqual(c.said, [COULD_NOT], 'a reader that does not load is told')
+assert.deepEqual(c.can, [{ mostZoom: 1, flash: false, torch: false }], 'a camera with no zoom and no light says so')
 c.again()
 await wait(100)
 assert.deepEqual([c.said, workers.length], [[COULD_NOT], 2], 'it is tried again when the network is back, and told once')
@@ -130,6 +132,79 @@ for (const marks of [true, false]) {
     const highlights = { get: () => ({ clear: () => {}, add: (range) => did.push(`marked ${range}`) }) }
     new Function('getSelection', 'innerHeight', 'scrollBy', 'CSS', 'globalThis', showFound)(() => selection, 800, (_, y) => did.push(`down ${y}`), { highlights }, { Highlight: marks })
     assert.deepEqual(did, ['into view', 'down 500', ...marks ? ['marked the words', 'let go'] : []])
+}
+
+// Stripe's sheet, with Stripe.js and the page made up here: from the press on Pay to Stripe's answer nothing may say
+// "cancelled", since the money may be taken.
+{
+    const folder = mkdtempSync(join(tmpdir(), 'vein-stripe-'))
+    writeFileSync(join(folder, 'blood.mjs'), 'export class Failure { constructor(code, words, theirCode = "") { Object.assign(this, { code, words, theirCode }) } }')
+    writeFileSync(join(folder, 'stripe.mjs'), String(file('pkg/plugins/stripe/stripe.js')).replace("from 'blood'", "from './blood.mjs'"))
+    const made = [], kept = new Map()
+    const element = (kind) => ({ kind, style: {}, heard: {}, setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] }, addEventListener(k, f) { this.heard[k] = f }, append() {} })
+    globalThis.document = { fonts: [], createElement: (kind) => made[made.push(element(kind)) - 1] }
+    globalThis.matchMedia = () => ({ matches: false })
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k), removeItem: (k) => kept.delete(k) } })
+    globalThis.location = { href: 'https://shop.example/' }
+    const OPEN = { paymentIntent: { amount: 100, currency: 'usd', status: 'requires_payment_method' } }, PAID = { paymentIntent: { status: 'succeeded' } }
+    let intent, confirm
+    globalThis.Stripe = () => ({
+        retrievePaymentIntent: async () => intent,
+        confirmPayment: () => confirm,
+        elements: () => ({ create: () => ({ on: (k, f) => k === 'ready' && f(), mount() {}, destroy() {} }) }),
+    })
+    const stripe = (await import(pathToFileURL(join(folder, 'stripe.mjs')))).default
+    const tick = () => new Promise((done) => setTimeout(done, 5))
+    /** A sheet that is open, with what there is to press and how it ends. */
+    async function sheet() {
+        intent = OPEN
+        made.length = 0
+        const page = element('dialog')
+        let close
+        const done = new Promise((r) => close = r)
+        const plugin = Object.assign(Object.create(stripe), { config: {}, sheet: () => ({ element: page, done, close }) })
+        const said = plugin.paymentSheet({ publishableKey: 'pk_test_1', merchantDisplayName: 'Shop', intent: { payment: 'pi_1_secret_2' }, look: { light: {}, dark: {} } })
+        await tick()
+        const [x, pay] = made.filter((e) => e.kind === 'button')
+        return { said, page, x, pay, close }
+    }
+    const asked = () => { let answer, fail; confirm = new Promise((a, f) => { answer = a; fail = f }); return { answer, fail } }
+
+    let s = await sheet(), stripes = asked()
+    s.pay.onclick()
+    let held = false
+    s.page.heard.cancel({ preventDefault: () => held = true })
+    assert.deepEqual([s.x.disabled, s.page.closedby, held], [true, 'none', true], 'nothing closes a sheet that is paying')
+    s.close()
+    await tick()
+    stripes.answer(PAID)
+    assert.equal(await s.said, 'completed', 'closed all the same, it still tells how the payment went')
+
+    for (const [how, after, expected] of [['breaks off after paying', PAID, 'completed'], ['breaks off', OPEN, 'broke off']]) {
+        s = await sheet(), stripes = asked()
+        s.pay.onclick()
+        intent = after
+        stripes.fail(new Error('broke off'))
+        const said = await s.said
+        assert.deepEqual([said.failed?.words ?? said, kept.size], [expected, 0], `a confirm that ${how} ends the sheet and keeps nothing`)
+    }
+
+    s = await sheet(), asked()
+    s.pay.onclick()
+    const back = new Event('pageshow')
+    back.persisted = true
+    page_.dispatchEvent(back)
+    assert.equal(await s.said, 'cancelled', 'back from the bank by the back button, the sheet is not held for good')
+
+    const type = 'api_error'
+    for (const [error, theirs] of [[{ decline_code: 'insufficient_funds', code: 'card_declined', type }, 'insufficient_funds'], [{ code: 'card_declined', type }, 'card_declined'], [{ type }, type]]) {
+        s = await sheet(), stripes = asked()
+        s.pay.onclick()
+        stripes.answer({ error: { ...error, message: 'No.' } })
+        const { failed } = await s.said
+        assert.deepEqual([failed.code, failed.words, failed.theirCode], ['failed', 'No.', theirs], 'their_code is the most telling Stripe has')
+    }
+    rmSync(folder, { recursive: true })
 }
 
 // The kinds of address that are never opened are listed once, in pkg/native: Blood asks there before a call leaves, and
@@ -252,4 +327,4 @@ function view(content = 0) {
     v.selected()
     assert.deepEqual(put, [[256, 0, 1, 1]], 'Blood hears where the cursor went')
 }
-console.log('ok: codes are read from drawn pictures, a reader that fails is tried again, the import map comes first, an opened link reaches the app, words are found in a page given as HTML, a plugin is told once that the page has gone, and a form leaves nothing behind in the page')
+console.log('ok: codes are read from drawn pictures, a reader that fails is tried again, the import map comes first, an opened link reaches the app, words are found in a page given as HTML, a plugin is told once that the page has gone, a payment is never told as cancelled while it may be taken, and a form leaves nothing behind in the page')

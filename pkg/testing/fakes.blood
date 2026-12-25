@@ -45,6 +45,15 @@ fn Phone.take_calls<Msg>(mut p: Phone<Msg>, move calls: Vec<ui.NativeCall>) {
             continue
         }
         p.calls.push(testing.Asked { id: c.id, name: c.name.clone(), args: c.args.clone() })
+        // A call the app itself refused answers as a phone does, with no fake to write.
+        if c.name == "native.refuse" {
+            let said = native.call_values(c.args)
+            let plugin = said.text()
+            p.fakes.push(testing.Fake { call: c.name.clone(), holding: "", answer: native.failure(plugin, "failed", said.text()) })
+            p.calls[p.calls.len() - 1].due = .Some(p.w.now_ns)
+            p.calls[p.calls.len() - 1].reply = .Some(p.fakes.len() - 1)
+            continue
+        }
         p.plan(p.calls.len() - 1)
     }
 }
@@ -101,7 +110,7 @@ fn Phone.answer_due<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<
     while i < p.calls.len() {
         if p.calls[i].due is .Some(t) && t <= p.w.now_ns && p.calls[i].reply is .Some(k) {
             p.calls[i].due = .None
-            let a = p.fakes[k].answer
+            let a = p.fakes[k].answer.clone()
             p.deliver(mut app, p.calls[i].id, a.plugin, a.event, a.error, a.body)
         }
         i += 1
@@ -110,7 +119,7 @@ fn Phone.answer_due<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<
 
 fn Phone.deliver<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, id: u64, plugin: str, event: str, error: Option<native.Error>, body: Vec<u8>, mods: u32 = 0u32) {
     let head = native.Args.new().text(plugin).text(event).flag(error is .None)
-    if error is .Some(e) { head = head.text(e.code).text(e.words) }
+    if error is .Some(e) { head = head.text(e.code).text(e.words).text(e.their_code) }
     let bytes = head.packed()
     for b in body { bytes.push(b) }
     // `a` and `b` of the event are the low and high half of the call's id.

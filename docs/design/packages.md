@@ -91,7 +91,7 @@ In this order, before anything rarer:
 ## Not before 1.0
 
 Asked by few apps, and each a promise to keep: watching a folder, the age range, any Android action, airplane mode, how far
-a folding phone is open, storeless updates, Stripe's own kit. A plugin can add each without us.
+a folding phone is open, storeless updates. A plugin can add each without us.
 
 Dropped on 24 December 2026: signed-in requests, versioned saved data and a starter with an account. An app does these its own
 way, on `http` and `secure`.

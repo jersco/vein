@@ -22,7 +22,7 @@ class ApplicationPlugin : Plugin(), ApplicationCalls {
         val app = context.packageManager.getPackageInfo(context.packageName, 0)
         return ApplicationEvent.About(ApplicationAbout(
             context.applicationInfo.loadLabel(context.packageManager).toString(), context.packageName, app.versionName ?: "",
-            "${app.longVersionCode}", app.firstInstallTime / 1000, source()))
+            "${app.longVersionCode}", app.firstInstallTime / 1000, source(), native.config.optBoolean("dev")))
     }
 
     override suspend fun locale(): ApplicationEvent {

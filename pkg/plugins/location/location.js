@@ -1,6 +1,7 @@
 import { Failure } from 'blood'
 
-const options = { enableHighAccuracy: true, timeout: 30000, maximumAge: 5000 }
+// A browser has two grades: from 'high' on it is asked for the satellites.
+const options = (accuracy) => ({ enableHighAccuracy: ['high', 'highest', 'bestForNavigation'].includes(accuracy), timeout: 30000, maximumAge: 5000 })
 const why = (e) => new Failure(['failed', 'denied', 'unavailable', 'unavailable'][e.code] ?? 'failed', e.code === 1 ? 'The app may not use your location.' : e.message || 'The location is not known.')
 const need = () => { if (!navigator.geolocation) throw new Failure('unavailable', 'This browser does not know where it is.') }
 const at = ({ coords: c, timestamp }) => ({ at: { lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, altitude: c.altitude ?? 0, speed: c.speed ?? -1, course: Number.isFinite(c.heading) ? c.heading ?? -1 : -1, time: timestamp / 1000 } })
@@ -24,14 +25,19 @@ export default {
     },
     addressOf: noMaps,
     find: noMaps,
-    once() {
+    once({ accuracy }) {
         need()
-        return new Promise((done, fail) => navigator.geolocation.getCurrentPosition((p) => done(at(p)), (e) => fail(why(e)), options))
+        return new Promise((done, fail) => navigator.geolocation.getCurrentPosition((p) => done(at(p)), (e) => fail(why(e)), options(accuracy)))
     },
-    watch({ meters: step }, answers) {
+    // Only what the browser holds already: with no time to look, it times out where it holds nothing.
+    last() {
+        need()
+        return new Promise((done, fail) => navigator.geolocation.getCurrentPosition((p) => done(at(p)), (e) => fail(e.code === 3 ? new Failure('missing', 'This browser remembers no place yet.') : why(e)), { maximumAge: Infinity, timeout: 0 }))
+    },
+    watch({ meters: step, accuracy }, answers) {
         need()
         let last = null
-        const id = navigator.geolocation.watchPosition((p) => { if (!last || meters(last, p.coords) >= step) { last = p.coords; answers.send(at(p)) } }, (e) => answers.fail(why(e)), options)
+        const id = navigator.geolocation.watchPosition((p) => { if (!last || meters(last, p.coords) >= step) { last = p.coords; answers.send(at(p)) } }, (e) => answers.fail(why(e)), options(accuracy))
         answers.onStop(() => navigator.geolocation.clearWatch(id))
     },
     async compass(_, answers) {

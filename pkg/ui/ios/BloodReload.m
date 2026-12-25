@@ -25,13 +25,19 @@ static void hear_stderr(void) {
         dup2(ends[1], STDERR_FILENO);
         close(ends[1]);
         dispatch_async(dispatch_queue_create("blood.stderr", DISPATCH_QUEUE_SERIAL), ^{
-            char line[2048];
+            char line[2048], mine[24];
+            snprintf(mine, sizeof mine, "[%d:", getpid());
             while (fgets(line, sizeof line, in)) {
                 write(was, line, strlen(line));
                 // Under a debugger the system writes its log here too: that must not go round again.
                 if (strstr(line, "Blood: ")) continue;
+                // NSLog writes here too, a date and `[pid:thread]` first. A system framework's line is in the log
+                // already, and is not the app's. The host's own go on: the log keeps their words only from here.
+                const char *stamp = line[0] == '2' ? strstr(line, mine) : NULL, *words = line;
+                if (stamp && !strstr(stamp, "Blood")) continue;
+                if (stamp && strstr(stamp, "] ")) words = strstr(stamp, "] ") + 2;
                 line[strcspn(line, "\n")] = 0;
-                os_log(OS_LOG_DEFAULT, "Blood: %{public}s", line);
+                os_log(OS_LOG_DEFAULT, "Blood: %{public}s", words);
             }
         });
     });
@@ -281,7 +287,12 @@ static void serve(BloodReload *__weak weak, uint16_t port, NSString *token) {
 }
 
 - (void)note:(NSString *)words {
-    NSLog(@"Blood reload: %@", words ?: @"ok");
+    // Not NSLog: the system's log keeps a string it is handed as `<private>`. A line each, for `vein logs` to know them.
+    NSString *mark = @"Blood reload:";
+    for (NSString *line in [(words ?: @"ok") componentsSeparatedByString:@"\n"]) {
+        os_log(OS_LOG_DEFAULT, "%{public}@ %{public}@", mark, line);
+        mark = @"Blood:";
+    }
     [_note removeFromSuperview];
     _note = nil;
     UIView *view = _view;

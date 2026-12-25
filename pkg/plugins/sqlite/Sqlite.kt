@@ -21,6 +21,22 @@ class SqlitePlugin : Plugin(), SqliteCalls {
     override suspend fun run(sql: String, values: List<SqliteValue>): SqliteEvent = suspendCoroutine { c ->
         queue.execute { try { c.resume(SqliteEvent.Rows(rows(sql, values))) } catch (e: Exception) { c.resumeWithException(e) } }
     }
+    override suspend fun batch(statements: List<SqliteStatement>): SqliteEvent = suspendCoroutine { c ->
+        queue.execute { try { c.resume(SqliteEvent.Rows(together(statements))) } catch (e: Exception) { c.resumeWithException(e) } }
+    }
+    private fun together(statements: List<SqliteStatement>): SqliteRows {
+        db.beginTransaction()
+        try {
+            var last = SqliteRows(emptyList(), emptyList(), 0L, 0L)
+            statements.forEachIndexed { i, s -> last = try { rows(s.sql, s.values) } catch (e: Exception) {
+                // A full phone is told in the words every plugin has for it.
+                if (full(e)) throw e
+                throw Failure("failed", "Statement ${i + 1}: ${e.message}")
+            } }
+            db.setTransactionSuccessful()
+            return last
+        } finally { db.endTransaction() }
+    }
     private fun bind(to: SQLiteProgram, values: List<SqliteValue>) = values.forEachIndexed { i, v ->
         when (v) {
             is SqliteValue.Int -> to.bindLong(i + 1, v.value)
@@ -31,8 +47,20 @@ class SqlitePlugin : Plugin(), SqliteCalls {
         }
     }
     private fun number(sql: String) = db.compileStatement(sql).use { it.simpleQueryForLong() }
+
+    // How many rows changed and the last one's id belong to a connection, and outside a transaction Android puts such a
+    // question to one that only reads: it answered 0. A statement that may write gets a transaction around both. Not
+    // every statement may have one (`VACUUM`, some `PRAGMA`s).
+    private val writes = Regex("^(\\s|--[^\n]*\n|/\\*[\\s\\S]*?\\*/)*(INSERT|REPLACE|UPDATE|DELETE|WITH)\\b", RegexOption.IGNORE_CASE)
+    private var lastId = 0L
     private fun rows(sql: String, values: List<SqliteValue>): SqliteRows {
-        val rows = ArrayList<List<SqliteValue>>(); var columns = emptyArray<String>(); val before = number("SELECT total_changes()")
+        if (db.inTransaction() || !writes.containsMatchIn(sql)) return asked(sql, values)
+        db.beginTransactionNonExclusive()
+        try { return asked(sql, values).also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+    }
+    private fun asked(sql: String, values: List<SqliteValue>): SqliteRows {
+        val rows = ArrayList<List<SqliteValue>>(); var columns = emptyArray<String>()
+        val before = if (db.inTransaction()) number("SELECT total_changes()") else null
         val kind = DatabaseUtils.getSqlStatementType(sql); val asks = kind == DatabaseUtils.STATEMENT_SELECT || kind == DatabaseUtils.STATEMENT_PRAGMA || (kind == DatabaseUtils.STATEMENT_UPDATE && Regex("\\bRETURNING\\b", RegexOption.IGNORE_CASE).containsMatchIn(sql)) || Regex("^\\s*(WITH|EXPLAIN|VALUES)\\b", RegexOption.IGNORE_CASE).containsMatchIn(sql)
         if (asks) db.rawQueryWithFactory({ _, driver, table, query -> bind(query, values); SQLiteCursor(driver, table, query) }, sql, null, "").use { c ->
             columns = c.columnNames
@@ -46,6 +74,9 @@ class SqlitePlugin : Plugin(), SqliteCalls {
                 }
             })
         } else db.compileStatement(sql).use { bind(it, values); it.execute() }
-        return SqliteRows(columns.asList(), rows, number("SELECT total_changes()") - before, number("SELECT last_insert_rowid()"))
+        // `changes()` keeps the last writing statement's count, so it is this one's only when the total moved.
+        val changed = if (before != null && number("SELECT total_changes()") != before) number("SELECT changes()") else 0L
+        if (before != null) lastId = number("SELECT last_insert_rowid()")
+        return SqliteRows(columns.asList(), rows, changed, lastId)
     }
 }

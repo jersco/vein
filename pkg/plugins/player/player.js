@@ -25,14 +25,17 @@ const report = () => {
 const go = () => now?.audio.play().catch(() => report())
 const button = (name, body) => { try { session()?.setActionHandler(name, body) } catch {} }
 const jump = (seconds) => { now.audio.currentTime = Math.max(0, seconds); report() }
+const within = (volume) => Math.max(0, Math.min(1, volume))
 
 export default {
-    async play({ track: { source, title, artist, album, artwork, from, speed, skips } }, answers) {
+    async play({ track: { source, title, artist, album, artwork, from, speed, volume, loops, skips } }, answers) {
         const remote = /^https?:\/\//.test(source), url = remote ? source : await this.files.url(source)
         const picture = artwork ? await this.files.url(artwork).catch(() => null) : null
         end()
         const audio = new Audio(url)
         audio.defaultPlaybackRate = audio.playbackRate = Math.max(0.5, Math.min(2, speed))
+        audio.volume = within(volume)
+        audio.loop = loops
         if (from > 0) audio.currentTime = from
         now = { answers, audio, url, remote, timer: setInterval(report, 500) }
         audio.onplay = audio.onpause = report
@@ -54,11 +57,13 @@ export default {
         report()
     },
     pause({ id }) { if (now?.answers.id === id) now.audio.pause() },
-    goOn({ id }) { if (now?.answers.id === id) go() },
+    resume({ id }) { if (now?.answers.id === id) go() },
     seek({ id, seconds }) { if (now?.answers.id === id) jump(seconds) },
     setSpeed({ id, speed }) {
         if (now?.answers.id !== id) return
         now.audio.defaultPlaybackRate = now.audio.playbackRate = Math.max(0.5, Math.min(2, speed))
         report()
     },
+    setVolume({ id, volume }) { if (now?.answers.id === id) now.audio.volume = within(volume) },
+    setLoops({ id, loops }) { if (now?.answers.id === id) now.audio.loop = loops },
 }

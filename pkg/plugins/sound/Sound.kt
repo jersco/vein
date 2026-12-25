@@ -24,14 +24,14 @@ class SoundPlugin : Plugin(), SoundCalls {
     private val waiting = ArrayList<Continuation<SoundEvent>>()
     private class Speech(val answers: Answers<SoundEvent>, val words: String, val voice: String, val language: String, val rate: Float, val pitch: Float, val volume: Float)
 
-    override suspend fun play(path: String, volume: Double, repeats: Boolean, answers: Answers<SoundEvent>) {
+    override suspend fun play(path: String, volume: Double, loops: Boolean, answers: Answers<SoundEvent>) {
         val player = MediaPlayer()
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
         val at = files.at(path)
         if (!at.exists()) throw Failure("missing", "There is no file $path.")
         try { player.setDataSource(at.path); player.prepare() } catch (_: java.io.IOException) { player.release(); throw Failure("failed", "$path cannot be played.") }
         player.setVolume(volume.toFloat(), volume.toFloat())
-        player.isLooping = repeats
+        player.isLooping = loops
         answers.hold(AudioNeed.effect)
         player.start()
         // Android tells how loud it is only to an app that may use the microphone, so apps get none.

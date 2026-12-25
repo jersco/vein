@@ -25,7 +25,7 @@ socket and reads no file of `.vein`. What it cannot ask `vein` for, it cannot do
 | Add a place to a running session, reload | keys in the terminal only | the session's door |
 | Open a build or a link | `vein open FILE --on PLACE --device NAME` | |
 | Open a project on a phone | `vein dev phone`, `vein run phone`, `vein go phone` | |
-| Logs | `vein logs --follow --json` | an iPhone's log, which nothing reads yet |
+| Logs | `vein logs --json`, asked again while the view is open | an iPhone's log, which nothing reads yet |
 | A picture of the running app | `vein do picture` | a phone in Vein Go, which `vein do` cannot reach |
 | Vein Go's link and QR code | printed by `vein dev --lan` | asking a running session for them |
 
@@ -35,7 +35,7 @@ I read "the picture and QR code of Vein Go" as the last two rows.
 `.vein/session/<app>-<pid>.json` with a loopback port and a random token, and answers `places`, `open|PLACE|DEVICE`,
 `again`, `again|restart`, `code` and `stop`. A key in the terminal and a word at the door call the same function.
 `code` answers the link, the six digits and the QR code as rows of `0` and `1`, so that the app draws it with ordinary
-parts. `vein ps --json` gives each place's `project`; `--all` reads the projects listed in this copy of vein.
+parts. `vein ps --json` gives each place's `project` and `wrong`, why the latest save did not build; `--all` reads the projects listed in this copy of vein.
 
 A session that is building hears nothing until the build is done, as with its keys.
 
@@ -97,6 +97,55 @@ Where Vein's parts do not fit:
   The project's row listens with `View.hover`.
 - **Headless pictures** draw the web's icons, so an SF Symbol without a drawing there is a dashed square.
 - **A dropped folder**: the app's plugin takes it, as step 0 saw. No drag from the Finder has been made by hand.
+- **The bar stays under the three window buttons.** Tried beside them: a click works, but a drag that starts on a button
+  moves the window and a double click on one zooms it. Left until after 1.0.
+
+## Step 4: what was made
+
+A press on a project's row opens its own view. For each app that runs: a picture of each place (`vein do picture`),
+Reload and Restart (`vein session again`), "Add a place" (`vein session open`, on the device picked beside the title when
+it is of that kind) and "Vein Go code". The log below is `vein logs`, the last 40 lines of one place at a time.
+
+Nothing of a project is asked until its view is open, and nothing behind another app. A picture is taken when the view
+opens, after Reload or Restart and when its camera is pressed. The log is read again every 3 seconds, and every 9 where a
+Mac or a simulator is among the places. The code is asked for only when its button is pressed, because that opens the door
+for phones on the network, which stays open until `vein dev` ends.
+
+The pictures stand 12 points from the card all round, all of one height: as high as lets every one fit, down to 110
+points, and only then does the strip move sideways. A name is cut at its picture's width and the camera stands beside it.
+A save that does not build is said under the pictures (`wrong` of `vein ps --json`), since they show what was built
+before. While a build waits, the row has what `vein dev` said last, such as "Unlock your iPhone to open the app...", when
+the window started it. There is no log until an app runs.
+
+"Automatic" names the place it will take, which is the one `vein devices --json` marks `automatic`: the same choice
+`vein dev` makes with no place, and `Run` is told it, so that nothing else is taken than what was read. A web place with
+no page open has a button that opens one, and nothing in the window speaks of the terminal.
+
+What did not fit:
+
+- **A Mac's and a simulator's log take 2 seconds to read.** `vein logs` asks `log show --last 5m`, and `--follow` asks it
+  again and again. Following with `log stream` would cost next to nothing.
+- **A canvas holds 128 triangles**, fewer than a code takes: each row of it has a canvas of its own.
+- **`View.picture` reads only the app's own folders**, so the plugin hands over the pictures `vein` wrote, and no other file.
+- **A phone and Vein Go** give no picture and an iPhone no log, as `vein do` and `vein logs` do not reach them.
+
+## Step 5: what was made
+
+An item in the menu bar, in the app's own plugin: `NSStatusBar` by name, no change to `vein build mac`. Its menu has each
+project that runs with where it runs, "Reload" and "Vein Go code" for it, then "Open Vein Desktop" and "Quit Vein
+Desktop". The app says what the lines are and what a chosen one does (`apps/desktop/menu.blood`); the plugin only shows
+them.
+
+Nothing is asked while the menu is closed. As it opens it shows what was last heard, asks `vein ps` once and lists that.
+While it is open and the window is not on screen, the plugin holds the app awake (`Plugin.hold`), or nothing it asked
+would reach it. Quitting leaves `vein dev` running.
+
+**Closing the window hides the app.** A Mac app with one window ends when it closes, and the item with it, so the close
+button (and Cmd+W) puts the app away as Cmd+H does. Cmd+Q and the menu's Quit end it.
+
+Seen on the Mac: the menu opens, "Reload" and "Vein Go code" work with the app hidden, and the window comes back with the
+code. A line was chosen by the arrow keys with the app in view and by the app itself while hidden: no real click on a
+line has been made.
 
 ## Steps, each its own branch
 

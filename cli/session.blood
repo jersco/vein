@@ -43,6 +43,8 @@ pub struct Session {
     /// The door `vein stop` and Vein Desktop ask by, and what its file last said (`asked.blood`).
     own: Vec<SessionDoor> = []
     noted: str = ""
+    /// The first line of why the latest save did not build, "" when it did.
+    wrong: str = ""
     /// The door was asked to stop it.
     stopped: bool = false
 }
@@ -79,7 +81,13 @@ pub fn Project.session(p: Project, a: App, kinds: Vec<str>) -> Session needs { M
 /// `vein dev`: opens each of `places` and keeps them up to date until `q`. `name` is `--device`'s. `exact`: compile
 /// just what is written, and tell no literal ahead.
 pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bool, lan: bool, quiet: bool, exact: bool, new_key: bool = false) needs { Mac, Wires } fails { Stop } {
-    let wanted: Vec<str> = if places.len() == 0 { [""] } else { places.clone() }
+    // With no place it goes where `taken` says, and says so before anything else.
+    let (wanted, name): (Vec<str>, str) = if places.len() > 0 { (places.clone(), name.clone()) } else if name != "" { ([""], name.clone()) } else {
+        let (iphones, sims) = (phones(), simulators())
+        let chosen = taken(iphones.clone(), sims)
+        say(choice_words(chosen.clone(), iphones))
+        if chosen is .Some(d) { ([place(d)], d.id.clone()) } else { (["web"], "") }
+    }
     let kinds: Vec<str> = []
     for w in wanted { for k in if w == "web" { page_kinds() } else { native_kinds() } { if !has(kinds, k) { kinds.push(k.clone()) } } }
     let s = p.session(a, kinds)?
@@ -240,10 +248,11 @@ fn Session.compile(mut s: Session, at: Place, number: u64, fast: bool) -> Made n
 }
 
 fn Session.compile_here(mut s: Session, at: Place, number: u64, fast: bool) -> Made needs { Mac, Wires } fails { Stop } {
-    let c = s.command(at, number, fast)?
+    // A file that cannot be read or written is said like any mistake: the next save is tried, and the session goes on.
+    let c = try { s.command(at, number, fast)? } catch { Stop { words } => return .Wrong(words) }
     let copy = s.built_in(at) != ""
     let .Some(r) = s.wait_for(c, fast, copy) else { return .Stopped }
-    s.linked(at, number, r)?
+    try { s.linked(at, number, r)? } catch { Stop { words } => .Wrong(words) }
 }
 
 /// Runs the compiler. A fast build with nobody else to serve is waited for. Otherwise it is watched: browsers are heard
@@ -419,6 +428,13 @@ fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { S
             if plan.build { if places[i] is .Native(n) { s.natives[n].again(plan.names, start, mut s.watch)?; s.prime(places[i])? } }
         }
     }
+    if costs.len() > 0 { s.wrong = said_first(wrong); s.note() }
+}
+
+/// The first line of the compiler's words, which `vein ps` gives for a save that did not build.
+pub fn said_first(words: str) -> str {
+    for line in words.split("\n") { return line.replace("[load] rejected ", "") }
+    ""
 }
 
 /// When a pause is long enough, the newest code is built again, optimized, once for each target.

@@ -27,6 +27,17 @@ pub struct Channel { pub id: str, pub name: str, pub importance: Importance = .H
 @derive(native.Data)
 pub struct Button { pub id: str, pub words: str, pub destructive: bool = false }
 
+/// How often `every` brings a note. Times of day are the phone's own, so 9 stays 9 when the clocks change.
+pub enum Every {
+    /// Every so many seconds from now on, 60 at least.
+    Seconds(f64)
+    /// Every week on this day at this time: `.Week { day: .Mon, hour: 9, minute: 0 }`.
+    Week { day: std.time.Weekday, hour: i64, minute: i64 }
+    /// Every month on this day at this time. A month without that day brings it on the 1st of the next, so the 31st
+    /// comes on 1 March for February: keep to 1 to 28 to have it every month on its day.
+    Month { day: i64, hour: i64, minute: i64 }
+}
+
 @derive(native.Events)
 pub enum Event {
     /// From `here`: whether this device can show notes. Some browsers cannot.
@@ -35,8 +46,8 @@ pub enum Event {
     Access(native.Access)
     /// The person tapped the note, or the button `button`.
     Tapped { id: str, button: str, data: str }
-    /// It came while the app was open. It is shown anyway.
-    Arrived(str)
+    /// It came while the app was open. It is shown anyway. `data` is `Note.data`, or what a server put under "data".
+    Arrived { id: str, title: str, body: str, data: str }
     Scheduled(str)
     /// The ids still to come.
     Waiting(Vec<str>)
@@ -57,6 +68,12 @@ pub enum Call {
     Daily { note: Note, hour: i64, minute: i64 }
     /// Answered with `Scheduled`.
     At { note: Note, time: f64 }
+    /// Answered with `Scheduled`.
+    Every { note: Note, seconds: f64 }
+    /// Answered with `Scheduled`. `weekday` is 1 for Sunday to 7 for Saturday.
+    Weekly { note: Note, weekday: i64, hour: i64, minute: i64 }
+    /// Answered with `Scheduled`.
+    Monthly { note: Note, day: i64, hour: i64, minute: i64 }
     @native.Calls(silent: true)
     Cancel { id: str }
     @native.Calls(silent: true)
@@ -78,11 +95,49 @@ pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access)
 /// Asks for permission where the system still asks (`CanAsk`), and answers `Access` either way.
 pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
 /// Shows the note once, this many seconds from now. Answered with `Scheduled`.
-pub fn after<Msg>(mut c: ui.Cmds<Msg>, note: Note, seconds: f64) -> u64 { native.send(mut c, Call.After { note: note.clone(), seconds }) }
+pub fn after<Msg>(mut c: ui.Cmds<Msg>, note: Note, seconds: f64) -> u64 {
+    if native.refuse_far(mut c, "notify", seconds) is .Some(id) { return id }
+    native.send(mut c, Call.After { note: note.clone(), seconds })
+}
 /// Every day at this time.
-pub fn daily<Msg>(mut c: ui.Cmds<Msg>, note: Note, hour: i64, minute: i64) -> u64 { native.send(mut c, Call.Daily { note: note.clone(), hour, minute }) }
-/// Once, at this moment in seconds since 1970.
-pub fn at<Msg>(mut c: ui.Cmds<Msg>, note: Note, time: f64) -> u64 { native.send(mut c, Call.At { note: note.clone(), time }) }
+pub fn daily<Msg>(mut c: ui.Cmds<Msg>, note: Note, hour: i64, minute: i64) -> u64 {
+    if !is_time(hour, minute) { return native.refuse(mut c, "notify", NO_TIME) }
+    native.send(mut c, Call.Daily { note: note.clone(), hour, minute })
+}
+/// Once, at this moment in seconds since 1970, not milliseconds.
+pub fn at<Msg>(mut c: ui.Cmds<Msg>, note: Note, time: f64) -> u64 {
+    if native.refuse_far(mut c, "notify", time) is .Some(id) { return id }
+    native.send(mut c, Call.At { note: note.clone(), time })
+}
+/// Again and again: every so many seconds, weekly or monthly, until `cancel`. Answered with `Scheduled`.
+///
+/// ```blood
+/// let _ = notify.every(mut cmds, note, .Week { day: .Mon, hour: 9, minute: 0 })
+/// ```
+pub fn every<Msg>(mut c: ui.Cmds<Msg>, note: Note, how: Every) -> u64 {
+    match how {
+        .Seconds(seconds) => {
+            if native.refuse_far(mut c, "notify", seconds) is .Some(id) { return id }
+            if !(seconds >= 60.0) { return native.refuse(mut c, "notify", "A repeating note comes once a minute at most: 60 seconds or more.") }
+            native.send(mut c, Call.Every { note: note.clone(), seconds })
+        }
+        .Week { day, hour, minute } => {
+            if !is_time(hour, minute) { return native.refuse(mut c, "notify", NO_TIME) }
+            native.send(mut c, Call.Weekly { note: note.clone(), weekday: counted_from_sunday(day), hour, minute })
+        }
+        .Month { day, hour, minute } => {
+            if !is_time(hour, minute) { return native.refuse(mut c, "notify", NO_TIME) }
+            if day < 1 || day > 31 { return native.refuse(mut c, "notify", "A day of the month is 1 to 31.") }
+            native.send(mut c, Call.Monthly { note: note.clone(), day, hour, minute })
+        }
+    }
+}
+priv const NO_TIME: str = "A time of day is an hour from 0 to 23 and a minute from 0 to 59."
+priv fn is_time(hour: i64, minute: i64) -> bool { hour >= 0 && hour < 24 && minute >= 0 && minute < 60 }
+/// As the phones count: 1 for Sunday.
+priv fn counted_from_sunday(day: std.time.Weekday) -> i64 {
+    match day { .Sun => 1, .Mon => 2, .Tue => 3, .Wed => 4, .Thu => 5, .Fri => 6, .Sat => 7 }
+}
 /// Takes back a note, waiting or shown.
 pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: str) { let _ = native.send(mut c, Call.Cancel { id: id.clone() }) }
 /// Takes back every note, waiting or shown.

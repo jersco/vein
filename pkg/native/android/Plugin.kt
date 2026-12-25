@@ -162,9 +162,6 @@ private object OnMain : AbstractCoroutineContextElement(ContinuationInterceptor)
     }
 }
 
-/** Why something could not be done. The codes are the ones `native.Error` promises: denied, missing, cancelled, unavailable, failed. */
-class Failure(val code: String, words: String) : Exception(words)
-
 /** One call from Blood. */
 class Call internal constructor(private val native: Native, val id: Long, private val plugin: String, val function: String, args: ByteArray) {
     val args = Reads(args)
@@ -204,10 +201,12 @@ class Call internal constructor(private val native: Native, val id: Long, privat
     }
     fun reply(event: String, fill: Writes.() -> Unit = {}) = native.deliver(id, plugin, event, null, fill)
     fun fail(code: String, words: String) = native.deliver(id, plugin, "failed", Failure(code, words)) {}
-    fun fail(e: Throwable) = when (e) {
-        is Failure -> native.deliver(id, plugin, "failed", e) {}
-        is SecurityException -> fail("denied", e.message ?: "The app may not do that.")
-        is FileNotFoundException -> fail("missing", e.message ?: "There is no such file.")
+    fun fail(e: Throwable) = when {
+        e is Failure -> native.deliver(id, plugin, "failed", e) {}
+        e is SecurityException -> fail("denied", e.message ?: "The app may not do that.")
+        // Before the next one: a new file that finds no room is said to be a file that is not found.
+        full(e) -> { Log.w("Blood", e); fail("failed", NO_ROOM) }
+        e is FileNotFoundException -> fail("missing", e.message ?: "There is no such file.")
         else -> {
             val words = lost(e)
             Log.w("Blood", e)
@@ -321,6 +320,7 @@ class Native internal constructor(internal val context: Context) {
         val call = Call(this, id, name.substringBefore('.'), name.substringAfter('.'), args)
         if (name == "native.stop") { running.remove(call.args.long())?.onStop?.invoke(); return }
         if (name == "native.done") { val job = call.args.int(); finish(job, call.args.flag()); return }
+        if (name == "native.refuse") { val who = call.args.text(); deliver(id, who, "failed", Failure("failed", call.args.text())) {}; return }
         try {
             val named = name.substringBefore('.')
             val plugin = plugin(named)
@@ -337,7 +337,7 @@ class Native internal constructor(internal val context: Context) {
     internal fun deliver(id: Long, plugin: String, event: String, failure: Failure?, newest: Boolean, fill: Writes.() -> Unit) = deliver(id, plugin, event, failure, 0, newest, fill)
     private fun deliver(id: Long, plugin: String, event: String, failure: Failure?, job: Int, newest: Boolean, fill: Writes.() -> Unit) {
         val w = Writes().text(plugin).text(event).flag(failure == null)
-        if (failure != null) w.text(failure.code).text(failure.message ?: "") else w.fill()
+        if (failure != null) failure.write(w) else w.fill()
         val only = if (newest && job == 0) "$plugin.$event" else null
         val add = Runnable {
             // While answers are being given, the list is being read: nothing in it is changed.

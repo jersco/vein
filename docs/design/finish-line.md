@@ -38,8 +38,7 @@ Never tried on a real phone, so item 1 of [the testing](#3-then-features-stop) h
 - **Photo library (4), held launch screen (6), attitude (7), sharing into the app (8).** None of these.
 
 Left for after 1.0, because few apps ask for them ([packages.md](packages.md)): watching a folder, the age range, any
-Android action, airplane mode, how far a folding phone is open, `updates` (new code without the store) and `stripe` (a
-company's own kit). `blur-view` and `glass-effect`: Vein's look has neither.
+Android action, airplane mode, how far a folding phone is open and `updates` (new code without the store). `blur-view` and `glass-effect`: Vein's look has neither.
 
 ## 2. What else helps
 
@@ -66,6 +65,10 @@ Looked for in the code on 25 December 2026, for the rows that said **build**:
 
 These come before what is left above. [packages.md](packages.md) says what each is: forms, and errors and events in one
 place. The packages are also put in order there, because names and calls may not change after 1.0.
+
+Four kits of companies came on 25 December 2026, asked for by name: [Stripe](../stripe.md), [RevenueCat](../revenuecat.md),
+[PostHog](../posthog.md) and [Better Auth](../betterauth.md). None has been tried with a real account yet: no payment, no
+purchase, no sign-in with Apple or Google.
 
 After 1.0: layout for Arabic and Hebrew ([right-to-left.md](right-to-left.md)). It touches every part. Decided on
 24 December 2026.

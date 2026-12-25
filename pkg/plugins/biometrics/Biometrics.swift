@@ -1,9 +1,14 @@
 import LocalAuthentication
 
 final class BiometricsPlugin: Plugin, BiometricsCalls {
-    func confirm(reason: String) async throws -> BiometricsEvent {
+    func confirm(prompt: BiometricsPrompt) async throws -> BiometricsEvent {
+        let context = LAContext()
+        // Without a title of its own the button that leads to the code is not shown.
+        if !prompt.passcode { context.localizedFallbackTitle = "" }
+        if prompt.cancel != "" { context.localizedCancelTitle = prompt.cancel }
         do {
-            guard try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else { throw Failure(.denied, "Not recognized.") }
+            let policy: LAPolicy = prompt.passcode ? .deviceOwnerAuthentication : .deviceOwnerAuthenticationWithBiometrics
+            guard try await context.evaluatePolicy(policy, localizedReason: prompt.reason) else { throw Failure(.denied, "Not recognized.") }
             return .passed
         } catch let error as LAError {
             switch error.code {

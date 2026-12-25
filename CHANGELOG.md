@@ -4,6 +4,201 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.3.0
+
+The last version with new features before 1.0: from here on only faults are fixed. In short: Stripe, RevenueCat, PostHog
+and Better Auth, each one `vein add` away and close to what you know from Expo. The packages were read beside Expo's and
+got what was missing. An app takes a bad day better: no network, a full phone, a call in the middle. With `vein dev` in
+two places a save of the Gallery takes 2.5 seconds instead of 20.
+
+### To change in your app
+
+`vein check` stops at most of these, and says the new name of a call that was renamed.
+
+- Location is asked for at about a hundred meters unless you say more. As before: `location.once(cmds, .Highest)` and
+  `location.watch(cmds, 5.0, .Highest)`.
+- `files`: `.Picked(paths) => files.read(mut c, paths[0].clone())` is
+  `.Picked(all) => files.read(mut c, all[0].path.clone())`. A rare Apple name for a kind of file, such as
+  `"com.apple.package"`, is its MIME type.
+- `contacts`: `c.phones[0]` is `c.phones[0].number`, and `c.emails[0]` is `c.emails[0].address`.
+- `notify`: `.Arrived(id)` is `.Arrived { id, .. }`.
+- `photos.pick_videos(mut cmds, 3)` is `photos.pick(mut cmds, 3, .Videos)`, and `photos.pick(mut cmds)` picks one.
+- `player.go_on` is `player.resume`, and `device.About.model` is `model_id`: it holds the maker's short name, not the one
+  on the box.
+- A `match` that names every case needs one more arm: `.Changed` and `.Removed` for `calendar.Event`, `.Opened { .. }` for
+  `camera.Event`, `.ReturnAddress` for `web.Event`.
+- In a plugin of your own, the `Failed` of its events is `Failed(native.Error)`. Any other shape no longer builds: what a
+  phone threw was dropped there without a word.
+
+### Company kits
+
+- `vein add stripe`: Stripe's payment sheet on an iPhone, Android and the web, in the app's colors. See
+  [docs/stripe.md](docs/stripe.md).
+- `vein add revenuecat`: subscriptions and purchases through RevenueCat, with its own kits on iPhone, Mac, Android and
+  the web, and `revenuecat_ui` for its paywall and Customer Center ([docs/revenuecat.md](docs/revenuecat.md)). No
+  purchase has been tried with a real account.
+- `vein add posthog`, for [PostHog](docs/posthog.md): events under PostHog's own names, identify, groups, feature
+  flags, opting out, errors and crashes. With it, what `report` queues goes to PostHog.
+- `vein add betterauth`: the client of [Better Auth](docs/betterauth.md) for accounts on your own server.
+- `native.Error` has a third field, `their_code`: what a company's kit or a server called the failure, such as
+  "card_declined", or "". A `report.error` sends it too.
+- `why.cancelled()` says that a `native.Error` is the person closing a sheet or saying no to what it offered. The
+  examples in the docs and the Gallery show nothing for it now.
+- `web.return_address` answers the address a sign-in server comes back to: `myapp://sign-in`, or `back.html` on the
+  web.
+- `web.prepare`, called in a tap, opens the window of a sign-in page before its address is there, so that a browser lets
+  it open however long the server takes. `betterauth.social` calls it itself.
+- `http.Request` has `cookies`: on the web, the browser's cookies go to a server on another address too.
+- A plugin can say in its `plugin.json` that another one cannot be in the same app, and why: `"not_with": { "NAME":
+  "why" }`. `vein add` refuses the second, and a build of an app with both stops and names the two.
+
+### More of the phone
+
+- **Location is now asked for at about a hundred meters, not as exact as the phone can.** `location.once` and `watch`
+  take `.Balanced` where nothing is said, which is kinder to the battery and quicker to the first fix. `trip` and
+  `geofence` keep their own.
+- `location.last(cmds)` is the place the phone already knows, at once, for a first screen.
+- Notes that come again and again: `notify.every(cmds, note, .Week { day: .Mon, hour: 9, minute: 0 })`, `.Month { day: 1,
+  … }` or `.Seconds(3600.0)`. A month without that day brings it on the 1st of the next, on every platform.
+- A note that arrived says what it showed: `notify.Event.Arrived { id, title, body, data }`.
+- A `video.Spec` has `volume`, `speed` and `from`, where to begin, and `video.seek(mut cmds, key, seconds)` moves the
+  video whose view has that key. `Time` comes also when a video is paused or moved, so an app can keep the place and go on
+  there.
+- The live camera has a flash, a light and zoom: `camera.Live { flash: .Auto, torch: true, zoom: 2.0 }`, and the same
+  in `camera.Spec`. As it opens or turns it says what it can do, as `camera.Event.Opened { most_zoom, flash, torch }`.
+- `photos.pick(mut cmds)` picks one picture, and `photos.pick(mut cmds, 0)` as many as the system lets the person. A
+  third word, `.Videos` or `.Both`, picks videos, or both at once.
+- A `photos.Photo` says its file's `size` in bytes, its `mime` type and, for a video, its `length` in seconds. An app
+  that makes one itself need not: they have defaults.
+- `recorder.pause` and `recorder.resume`: one recording with a rest in it.
+- A `player.Track` has `volume` (0 to 1) and `loops`, and `player.set_volume` and `player.set_loops` change them while
+  it plays.
+- `sound.play` needs only the file: it plays once at the device's volume. `sound.play(mut cmds, path, 1.0, false)` can
+  be `sound.play(mut cmds, path)`, and the last word is called `loops`, no longer `repeats`.
+- `haptics.tap(mut cmds)` is a medium tap. The weight is only said for another one.
+- `files.read_text` and `files.write_text`, `files.info` (is it there, how large, what kind, how old), `files.copy` and
+  `files.rename`.
+- A picked file says its name, size and kind, and its path ends in its name.
+- `files.pick` and `View.on_drop` read kinds of file the same way: MIME types such as `image/*`, or Apple's names for
+  the common ones. A kind nobody knows no longer stands for every file: `files.pick` answers `Failed` naming it, and a
+  drop target takes nothing and says why.
+- `sqlite.batch` runs a list of statements, all or nothing, as for a new version of your tables.
+- `rows.column("title")` finds a column by its name, and `rows.get(row, column)` reads it.
+- `secure.put_locked` and `secure.get_locked` keep a value behind Face ID, Touch ID or a finger, with `biometrics` in the
+  app. It is gone when the lock code is removed or a face or finger is added.
+- `biometrics.confirm_with` asks for a face or a finger alone (`passcode: false`) and names the button that gives up.
+  `biometrics.confirm` with an empty reason answers `Failed` instead of closing the app on an iPhone.
+- `contacts`: a contact has `given` and `family`, and each number and address says what it is for in `label`. On
+  Android 17 and newer the picker also shows people who have neither.
+- `calendar`: an appointment can be for whole days (`all_day`), ring before it starts (`alarms`) and has an `id`.
+  `calendar.change` and `calendar.remove` change and take out one by that id, though not a repeating one yet. `add`,
+  `agenda` and `remind` refuse a time in milliseconds, and `add` an end before its start.
+- `web.finish(cmds)` closes the page `web.open` shows, or ends a `web.sign_in`. On iPhone and Android the app now
+  hears answers while that page is up; they waited until it was closed. `sign_in`'s `private` may now be left out:
+  `web.sign_in(cmds, url, "myapp")`.
+- `application.about` says in `dev` whether the build is made for development: `vein dev`, a Debug build on an iPhone,
+  Vein Go.
+- `report` keeps 1,000 entries and 1,000,000 characters (before: 500 and 256,000), and `report.flush` hands over what
+  waits at once. An entry is added to the file, not all of them written again for each. What an app had waiting is kept.
+
+### `vein` and Vein Desktop
+
+- A save no longer waits for the whole program to be checked again after a build for another platform. With `vein dev`
+  in two places, say web and Android, that was every save: 7 s for a new app and 20 s for the Gallery. It was also the
+  ten seconds of a first save in the browser. Each platform now has a folder of its own in `.blood`, which takes more
+  disk: about 140 MB each for a new app, 400 MB for the Gallery. `vein doctor` says how large the old shared store in
+  `.blood` is, and `vein doctor --fix` removes it.
+- `vein dev` with no place says first where it goes. It passes over an iPhone that is locked or does not trust the Mac
+  when there is a simulator, and opens the browser where there is neither phone nor simulator, where it used to stop.
+  `vein devices --json` marks that place `automatic`, and Vein Desktop's "Automatic" names it.
+- In Vein Desktop a project opens its own view: a picture of each place it runs, its log, reload and restart, another
+  place and the code Vein Go scans.
+- Vein Desktop keeps an item in the Mac's menu bar: the projects that run, Reload and Vein Go's code for each, the
+  window and Quit. Closing its window hides it, and `vein dev` goes on when the app is quit.
+- `vein ps --json` says, as `wrong`, why a session's latest save did not build.
+- `vein do open_address /PATH` opens the page. It said it had and did nothing, on every platform. It now says when the
+  app has no page at that address, or no addresses at all.
+- `vein do scroll_to` also looks for what a long page has not made yet, and a command that does not find its target
+  names it.
+- On a slow Android phone `vein do`, and `vein test --on android`, wait for the app's first screen. They could be told
+  "The app cannot take a request now" right after it opened.
+- `vein test --on web` can test an app that uses `sqlite`. The browser refused its file there.
+- A page for those who know Expo, [Coming from Expo](docs/coming-from-expo.md), and in
+  [device.md](docs/device.md#your-own-sign-in-server) how to sign in with an OpenID server of your own.
+
+### Put right
+
+- A redirect to another server, port or scheme no longer takes `Authorization` or `Cookie` along. On Android a `Cookie`
+  went to any server it was sent on to, and on an iPhone too. An iPhone now keeps `Authorization` when the redirect stays
+  on the same server, as Android and the web do.
+- An app that reads the phone's answers in `reply` and has no `App.heard` hears them on a phone too. It passed its tests
+  and heard nothing.
+- Two `vein` commands at once in one project, such as `vein test` beside `vein check` or `vein dev`, no longer end one
+  of them with "cannot read this file" or "superseded by a newer owner".
+- `vein dev` no longer ends when another command, such as Vein Desktop asking for the log, brings a newer framework into
+  the project while it builds.
+- On a Mac and in a simulator `vein logs` says how a reload went once, where it said it twice, and no longer shows a
+  system framework's line as one of the app's own.
+- An Android library that takes its versions from a list (a Maven BOM) gets them. They were passed over, so an app could
+  be given a Compose older than the library was built for, and stop with `NoSuchMethodError`. An app keeps what its
+  `vein.lock` says until its plugins name other libraries.
+- An Android app with two libraries that declare the same styleable, as Material and ConstraintLayout do, builds.
+- So does one with `stripe`, or another plugin that names its Android library, beside `push`, `ai`, `store` and the
+  others that list older AndroidX libraries under their old names.
+- A time given in milliseconds to `notify.at` or `notify.after` is refused, in words that say so. It planned a note tens
+  of thousands of years off. `motion.steps_between` refuses one too.
+- On Android a daily note that falls into the hour summer time skips no longer stays an hour late from then on.
+- On Android, `changed` and `last_id` of a `sqlite` answer were 0 after an insert. `changed` is also 0 now after a
+  statement that writes no rows, where an iPhone and a browser repeated the last one's count.
+- On Android `files.pick` and `on_drop` with `text/csv`, `application/xml` or `audio/wav` take such files: Android has
+  names of its own for them, and its picker showed them greyed out. A picked file and `files.info` say the usual name.
+- On an iPhone `files.pick` reads MIME types such as `application/pdf` and `image/*`, as Android and the web do. It
+  let any file be picked.
+- `sqlite.run` with a second statement in its text answers `Failed` and runs nothing. It ran the first and dropped the
+  rest without a word. Run each statement by itself.
+- The docs of `secure` said secrets stay when the app is deleted. On Android they go with it.
+- On Android the live camera comes back when the app does. It stayed frozen, and `camera.record` answered "The camera is
+  not ready." A video under way when the app is left is now kept, and `Video` follows: it was lost, unplayable.
+- On an iPhone a recording that the app dies in the middle of, by a crash, for lack of memory or swiped away, is at its
+  path by the next start and plays, all but its last second or two. It was a file that did not play. While it records,
+  the sound is beside the path, as `….recording.aac`.
+- On a phone with no room `recorder.start` answers `Failed` before the old file is touched, and a recording that fills
+  the phone ends and says why; on Android `camera.record` too. On Android sound was recorded over the old file and thrown
+  away without a word.
+- On Android a download that finds no room now ends with `TransferFailed` and the words above. Android told nobody, and
+  the download stood at 0% for ever. A file already there is no longer lost when the new one cannot be written beside
+  it, and `Progress` comes only when the download has moved.
+- On Android a write that finds no room says "The phone has no room left. Free some space and try again.": `files`,
+  `sqlite`, `http` with `save_to` and whatever else keeps a file. It was the system's own words, such as "write failed:
+  ENOSPC". What was kept before stays.
+- On an iPhone too, a file or a download that finds no room says "The phone has no room left. Free some space and try
+  again.", and a transfer's is `failed`.
+- A web socket whose other end has gone without a word now fails, within a minute, as a dropped connection does. A phone
+  pings it every 25 seconds while the app is in front. A browser cannot: see the guide on sockets for what an app does.
+- On an iPhone a socket that breaks says "The connection was lost. Try again." and is `unavailable`. It could say the
+  system's own words, such as "Socket is not connected", as `failed`.
+- A video from a web address that does not open says to check the connection, on a phone and on the web.
+- On Android a `webview.page` that cannot be had no longer shows Android's own error page, with the address on it. As on
+  an iPhone, the page before it stays, or the ground, and the app hears `Broke`.
+- A picture that did not load for want of a connection is tried again: three times over 40 seconds while it is on
+  screen, and when the app comes back to the front. It stayed empty until it was scrolled away and back. One that is
+  missing or broken is left as it was.
+- On the web `receive` tells the app `Failed` when part of what was shared could not be read. The app never heard it.
+- In a table that goes sideways, the column that names the row takes two lines before a name is cut. In one shown as a
+  list, the name has the whole line at the largest text.
+- Rather than be cut, these are set a little smaller: the hint of an empty search field, a label of one long word, and
+  a navigation title once it has scrolled into the bar.
+- Where the pointer is a mouse, words that wrap, and rows of more than two lines of them, keep the finger's room over
+  and under. A row of two lines stays 44 points high.
+- `chat.entry_box`: with nothing at one of its ends, the words keep a margin there. They stood against the edge.
+- A test's picture shows an editor's words, where it had an empty box.
+- A drag on an editor for many lines that seemed to move nothing now shows what it does. Where a tab bar or a header
+  covers part of the editor, its words are drawn from where it has scrolled to, not from the first.
+- On an iPhone, a drag that an editor's words cannot follow moves the page, as it does on Android, and the page glides
+  on when let go. At either end of long words it moved nothing.
+- On Android, the first quick drag on an editor scrolls it and leaves it there. As the finger lifted, the editor took
+  the focus and jumped back to the caret.
+
 ## 0.2.9
 
 Three faults of web apps put right. If you have built one with 0.2.7 or 0.2.8, build it again with this and put it on

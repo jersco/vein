@@ -12,12 +12,11 @@ import android.content.Intent
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Calendar
 
 class NotifyPlugin : Plugin(), NotifyCalls {
     private val manager by lazy { context.getSystemService(NotificationManager::class.java) }
 
-    override fun setup() { Notes.shown = { id -> if (native.screen?.suspended == false) emit(NotifyEvent.Arrived(id)) } }
+    override fun setup() { Notes.shown = { note -> if (native.screen?.suspended == false) emit(arrived(note)) } }
 
     override suspend fun here(): NotifyEvent = NotifyEvent.Here(NativeHere.Yes)
     override suspend fun access(): NotifyEvent = NotifyEvent.Access(when {
@@ -33,6 +32,12 @@ class NotifyPlugin : Plugin(), NotifyCalls {
     override suspend fun after(note: NotifyNote, seconds: Double) = add(written(note).put("at", System.currentTimeMillis() + (maxOf(0.1, seconds) * 1000).toLong()))
     override suspend fun at(note: NotifyNote, time: Double) = add(written(note).put("at", (time * 1000).toLong()))
     override suspend fun daily(note: NotifyNote, hour: Long, minute: Long) = add(written(note).put("hour", hour).put("minute", minute))
+    override suspend fun every(note: NotifyNote, seconds: Double): NotifyEvent {
+        val step = (maxOf(60.0, seconds) * 1000).toLong()
+        return add(written(note).put("every", step).put("at", System.currentTimeMillis() + step))
+    }
+    override suspend fun weekly(note: NotifyNote, weekday: Long, hour: Long, minute: Long) = add(written(note).put("weekday", weekday).put("hour", hour).put("minute", minute))
+    override suspend fun monthly(note: NotifyNote, day: Long, hour: Long, minute: Long) = add(written(note).put("day", day).put("hour", hour).put("minute", minute))
     override suspend fun cancel(id: String) { Notes.drop(context, id); manager.cancel(id, 0) }
     override suspend fun cancelAll() { for (id in Notes.waiting(context)) Notes.drop(context, id); manager.cancelAll() }
     override suspend fun waiting(): NotifyEvent = NotifyEvent.Waiting(Notes.waiting(context))
@@ -65,10 +70,12 @@ class NotifyPlugin : Plugin(), NotifyCalls {
     }
 }
 
+private fun arrived(n: JSONObject) = NotifyEvent.Arrived(n.getString("id"), n.optString("title"), n.optString("body"), n.optString("data"))
+
 /** Planned notifications. They are written down too, since Android forgets alarms when the phone restarts. */
 internal object Notes {
     /** Hears of one that comes while the app is open. */
-    var shown: (String) -> Unit = {}
+    var shown: (JSONObject) -> Unit = {}
     private fun kept(c: Context) = c.getSharedPreferences("blood.notes", Context.MODE_PRIVATE)
     fun waiting(c: Context) = kept(c).all.keys.sorted()
     /** Buttons a notification from a server names by `category`. */
@@ -79,11 +86,10 @@ internal object Notes {
     fun plan(c: Context, note: JSONObject) {
         val id = note.getString("id")
         kept(c).edit().putString(id, note.toString()).apply()
-        val at = if (note.has("at")) note.getLong("at") else Calendar.getInstance().run {
-            set(Calendar.HOUR_OF_DAY, note.getInt("hour")); set(Calendar.MINUTE, note.getInt("minute")); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DATE, 1)
-            timeInMillis
-        }
+        val now = System.currentTimeMillis()
+        val at = if (note.has("every")) nextStep(now, note.getLong("at"), note.getLong("every"))
+            else if (note.has("hour")) nextNote(now, note.getInt("hour"), note.getInt("minute"), note.optInt("weekday"), note.optInt("day"))
+            else note.getLong("at")
         val alarms = c.getSystemService(AlarmManager::class.java)
         // To the second where the person allows it. Otherwise Android may take some minutes.
         if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm(c, id)) else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm(c, id))
@@ -92,9 +98,9 @@ internal object Notes {
     fun again(c: Context) { for (note in kept(c).all.values) plan(c, JSONObject(note as String)) }
     fun ring(c: Context, id: String) {
         val note = JSONObject(kept(c).getString(id, null) ?: return)
-        if (note.has("hour")) plan(c, note) else kept(c).edit().remove(id).apply()
+        if (note.has("hour") || note.has("every")) plan(c, note) else kept(c).edit().remove(id).apply()
         show(c, note)
-        shown(id)
+        shown(note)
     }
     fun show(c: Context, note: JSONObject) {
         val id = note.getString("id"); val loud = note.optBoolean("sound", true); val manager = c.getSystemService(NotificationManager::class.java)

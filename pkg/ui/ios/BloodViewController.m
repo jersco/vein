@@ -18,7 +18,7 @@ enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, TookKey = 16,
 // An EV_PAN of Blood's gesture.blood, and its phases.
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
 enum { Pinch = 263, RawTouch = 264, Wheel = 265, SecondFinger = 1 << 8 };
-enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8, OtherButton = 32 };
+enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8, Taken = 16, OtherButton = 32 };
 enum { Notched = 1, Phased = 2, Begins = 4, Ends = 8 };
 // `native.EV_WAKE`.
 enum { Woken = 270 };
@@ -37,6 +37,7 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 - (void)fresh:(uint32_t)slot width:(uint32_t)w height:(uint32_t)h;
 - (void)forget:(uint32_t)slot;
 - (void)drew;
+- (void)taken:(uint32_t)phase at:(CGPoint)p;
 - (uint64_t)seenAt;
 @property(nonatomic) uint64_t handle;
 // The focused Blood field after the last frame, and the field the input session mirrors.
@@ -315,9 +316,7 @@ static BloodSurface *__weak shown;
 #include "BloodLocale.inc"
 
 UIView *blood_native_surface(void) { return shown; }
-void blood_native_scroll(CGPoint at, CGFloat dy) {
-    [shown send:Scroll mods:(uint32_t)MAX(0, at.x) << 16 | (uint32_t)MAX(0, at.y) a:0 b:(int32_t)lrint(dy * 16) text:nil];
-}
+void blood_native_drag(uint32_t phase, CGPoint at) { [shown taken:phase at:at]; }
 extern bool blood_native_covers(double x, double y);
 extern bool blood_native_shows(void);
 

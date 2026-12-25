@@ -32,30 +32,53 @@ async function save(plugin, { sql, db }) {
     saving = false
 }
 
+// One statement: its answer, and whether it may have changed the database.
+function step({ sql: { capi: c }, db }, words, values) {
+    const statement = db.prepare(words)
+    try {
+        values.forEach((value, at) => {
+            const i = at + 1
+            if (value === 'null') statement.bind(i, null)
+            else if ('int' in value) statement.bind(i, BigInt(value.int))
+            else if ('num' in value) db.checkRc(c.sqlite3_bind_double(statement.pointer, i, value.num))
+            else if ('text' in value) statement.bind(i, value.text)
+            else statement.bindAsBlob(i, value.bytes)
+        })
+        const rows = [], columns = statement.columnCount ? statement.getColumnNames([]) : [], reads = c.sqlite3_stmt_readonly(statement.pointer), before = c.sqlite3_total_changes(db.pointer)
+        while (statement.step()) rows.push(columns.map((_, i) => {
+            const kind = c.sqlite3_column_type(statement.pointer, i)
+            if (kind === c.SQLITE_INTEGER) return { int: c.sqlite3_column_int64(statement.pointer, i) }
+            if (kind === c.SQLITE_FLOAT) return { num: Number(statement.get(i)) }
+            if (kind === c.SQLITE_TEXT) return { text: String(statement.get(i)) }
+            if (kind === c.SQLITE_BLOB) return { bytes: statement.get(i) }
+            return 'null'
+        }))
+        // `sqlite3_changes` keeps the last writing statement's count, after a `CREATE` too.
+        return [{ rows: { columns, rows, changed: c.sqlite3_total_changes(db.pointer) === before ? 0 : c.sqlite3_changes(db.pointer), lastId: c.sqlite3_last_insert_rowid(db.pointer) } }, !reads]
+    } finally { statement.finalize() }
+}
+
 export default {
-    async run({ sql: words, values }) {
-        const all = await open(this), { sql: { capi: c }, db } = all, statement = db.prepare(words)
+    async run({ sql, values }) {
+        const all = await open(this), [answer, wrote] = step(all, sql, values)
+        if (wrote) save(this, all)
+        return answer
+    },
+    // No `await` once the database is open: nothing else runs between the first statement and the last.
+    async batch({ statements }) {
+        const all = await open(this), { db, sql: { capi: c } } = all
+        let answer = { rows: { columns: [], rows: [], changed: 0, lastId: 0n } }, wrote = false
+        db.exec('BEGIN')
         try {
-            values.forEach((value, at) => {
-                const i = at + 1
-                if (value === 'null') statement.bind(i, null)
-                else if ('int' in value) statement.bind(i, BigInt(value.int))
-                else if ('num' in value) db.checkRc(c.sqlite3_bind_double(statement.pointer, i, value.num))
-                else if ('text' in value) statement.bind(i, value.text)
-                else statement.bindAsBlob(i, value.bytes)
+            statements.forEach(({ sql, values }, at) => {
+                try {
+                    const [said, changes] = step(all, sql, values)
+                    answer = said; wrote ||= changes
+                } catch (e) { throw new Failure('failed', `Statement ${at + 1}: ${e.message}`) }
             })
-            const rows = [], columns = statement.columnCount ? statement.getColumnNames([]) : [], reads = c.sqlite3_stmt_readonly(statement.pointer)
-            while (statement.step()) rows.push(columns.map((_, i) => {
-                const kind = c.sqlite3_column_type(statement.pointer, i)
-                if (kind === c.SQLITE_INTEGER) return { int: c.sqlite3_column_int64(statement.pointer, i) }
-                if (kind === c.SQLITE_FLOAT) return { num: Number(statement.get(i)) }
-                if (kind === c.SQLITE_TEXT) return { text: String(statement.get(i)) }
-                if (kind === c.SQLITE_BLOB) return { bytes: statement.get(i) }
-                return 'null'
-            }))
-            const answer = { rows: { columns, rows, changed: c.sqlite3_changes(db.pointer), lastId: c.sqlite3_last_insert_rowid(db.pointer) } }
-            if (!reads) save(this, all)
-            return answer
-        } finally { statement.finalize() }
+            db.exec('COMMIT')
+        } finally { if (!c.sqlite3_get_autocommit(db.pointer)) db.exec('ROLLBACK') }
+        if (wrote) save(this, all)
+        return answer
     },
 }

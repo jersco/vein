@@ -160,3 +160,38 @@ test "drop: a drop area offers to drag where there is a mouse" {
     assert p.tap(mut app, "Drop files here, PNG or JPEG")
     assert p.check(p.sees("pick"), "a click asks for the picker too")
 }
+
+priv struct Kinds { system: vein.System = vein.System {}, got: str = "" }
+
+impl ui.App<Msg> for Kinds {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            let mime = v.open_col("mime", ui.Box { w: .Fill, h: .Fixed(60.0) })
+            let _ = v.on_drop(["image/*", "application/pdf", "text/plain", "text/comma-separated-values"], { move d => .Any(move d) })
+            vein.text(mut v, e, "m", "By MIME type", .Body, .Primary)
+            v.end(mime)
+            let odd = v.open_col("odd", ui.Box { w: .Fill, h: .Fixed(60.0) })
+            let _ = v.on_drop(["public.image", "public.pgn"], { move d => .Picture(move d) })
+            vein.text(mut v, e, "o", "Misspelled", .Body, .Primary)
+            v.end(odd)
+            vein.text(mut v, e, "got", s.got, .Body, .Primary)
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Any(d) => s.got = said("any", d), .Picture(d) => s.got = said("picture", d), _ => () }
+    }
+}
+
+test "drop: a target takes MIME types too, and one with a kind nobody knows takes nothing" {
+    let app = Kinds {}
+    let p = testing.phone()
+    assert p.drop(mut app, "By MIME type", ["a.png", "b.pdf"])
+    assert p.check(p.sees("any: tmp:dropped/0/a.png,tmp:dropped/1/b.pdf [] <>"), "a group and a type")
+    assert p.drop(mut app, "By MIME type", [], "Hello")
+    assert p.check(p.sees("any:  [Hello] <>"), "text/plain is dragged words")
+    assert p.check(p.drop(mut app, "By MIME type", ["c.csv"]), "Android's name for CSV is the same kind")
+    assert p.check(!p.drop(mut app, "Misspelled", ["a.png"]), "not even what it spells right")
+    assert p.check(p.w.take_kind_note() is .Some(_), "and the developer is told which")
+    assert p.check(p.w.take_kind_note() is .None, "once")
+}

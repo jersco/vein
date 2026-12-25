@@ -93,7 +93,10 @@ internal class Dev(private val view: BloodView) {
     private fun ask(line: ByteArray): String {
         var said = "no|The app did not answer. It may be in the background."; val done = CountDownLatch(1)
         var number = 0
-        view.later.post {
+        val last = System.nanoTime() + 30_000_000_000
+        fun hand() {
+            // This door is open before the first screen is drawn, which on a slow phone takes a while.
+            if (view.starting && System.nanoTime() < last) { view.later.postDelayed(::hand, 50); return }
             number = ++requests
             asked[number.toLong()] = { said = it; done.countDown() }
             if (!view.send(Drive, 0, number, 0, line)) {
@@ -101,6 +104,7 @@ internal class Dev(private val view: BloodView) {
                 said = "no|The app cannot take a request now. Is it in front?"; done.countDown()
             }
         }
+        view.later.post(::hand)
         if (!done.await(62, TimeUnit.SECONDS)) view.later.post { asked.remove(number.toLong()) }
         return said
     }

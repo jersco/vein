@@ -19,11 +19,28 @@ const store = (f, otherwise) => {
     }
 }
 const allowed = () => store((s) => s.getItem(`${app}|no`) === null, false)
-/** The entries' keys, taken apart. */
-const keys = () => store((s) => Array.from({ length: s.length }, (_, i) => s.key(i))
-    .filter((key) => key?.startsWith(`${app}|`) && key !== `${app}|no`)
-    .map((key) => { const [, rank, at, size, number, sealed] = key.split('|'); return { key, rank: +rank, at: +at, size: +size, number: +number, sealed: !!sealed } }), [])
-const remove = (key) => store((s) => s.removeItem(key))
+
+// What the storage holds, so that noting one more entry does not walk all of it: read anew before a batch is handed
+// over and before entries are deleted, and told by the storage what other tabs do in between.
+let index = null, total = 0
+const know = (key) => {
+    if (!index || index.has(key) || !key.startsWith(`${app}|`) || key === `${app}|no`) return
+    const [, rank, at, size, number, sealed] = key.split('|')
+    index.set(key, { key, rank: +rank, at: +at, size: +size, number: +number, sealed: !!sealed })
+    total += +size
+}
+const unknow = (key) => {
+    total -= index?.get(key)?.size ?? 0
+    index?.delete(key)
+}
+/** The entries' keys, taken apart, as the storage has them now. */
+const keys = () => {
+    index = new Map()
+    total = 0
+    store((s) => Array.from({ length: s.length }, (_, i) => s.key(i)).forEach(know))
+    return [...index.values()]
+}
+const remove = (key) => { unknow(key); store((s) => s.removeItem(key)) }
 const forget = () => keys().forEach((k) => remove(k.key))
 
 /** What a key holds, or null when it makes no sense. */
@@ -50,7 +67,7 @@ const ringAfter = (ms) => {
 /** Something waits: hand it over at once when there is a batch's worth, else in ten seconds. */
 const wait = () => {
     if (!leading || out.size) return
-    const n = keys().length
+    const n = index?.size ?? keys().length
     if (n >= 20) give()
     else if (n && timer === null) ringAfter(10_000)
 }
@@ -62,7 +79,9 @@ const put = (e) => {
     e.number = (high % 2 ** 20) * 2 ** 32 + low
     const size = 100 + letters(e.name) + letters(e.version) + letters(e.system) + e.fields.reduce((n, [a, b]) => n + 8 + letters(a) + letters(b), 0)
     const key = `${app}|${kinds.indexOf(e.kind)}|${e.at}|${size}|${e.number}`
-    return store((s) => (s.setItem(key, JSON.stringify(e)), true), false) ? key : null
+    if (!store((s) => (s.setItem(key, JSON.stringify(e)), true), false)) return null
+    know(key)
+    return key
 }
 
 // A flood of entries costs one write a second.
@@ -93,7 +112,11 @@ const give = () => {
         const e = entry(k.key)
         if (!e) { remove(k.key); continue }
         // Under another name from now on, so that no tab counts onto what has left.
-        if (!k.sealed) store((s) => { const raw = s.getItem(k.key); s.removeItem(k.key); s.setItem(`${k.key}|out`, raw) })
+        if (!k.sealed) {
+            store((s) => { const raw = s.getItem(k.key); s.removeItem(k.key); s.setItem(`${k.key}|out`, raw) })
+            unknow(k.key)
+            know(`${k.key}|out`)
+        }
         out.add(e.number)
         batch.push(e)
     }
@@ -102,15 +125,13 @@ const give = () => {
     ringAfter(pause)
 }
 
-// At most 500 entries and 256,000 characters: the oldest events go first, then errors, crashes last.
+// At most 1,000 entries and 1,000,000 characters: the oldest events go first, then errors, crashes last.
 const trim = () => {
-    const all = keys().sort((a, b) => a.rank - b.rank || a.at - b.at)
-    let total = all.reduce((n, k) => n + k.size, 0), left = all.length
-    for (const k of all) {
-        if (left <= 500 && total <= 256_000) break
-        remove(k.key)
-        total -= k.size
-        left -= 1
+    if (!index) keys()
+    while (index.size > 1000 || total > 1_000_000) {
+        let old = null
+        for (const k of index.values()) if (!old || (k.rank - old.rank || k.at - old.at) < 0) old = k
+        remove(old.key)
     }
 }
 
@@ -183,9 +204,11 @@ export default {
         })
         addEventListener('pagehide', () => { if (writing !== null) write() })
         addEventListener('storage', ({ key, newValue }) => {
-            if (newValue === null || !key?.startsWith(`${app}|`)) return
-            if (key === `${app}|no`) quiet()
-            else wait()
+            if (!key?.startsWith(`${app}|`)) return
+            if (newValue === null) return unknow(key)
+            if (key === `${app}|no`) return quiet()
+            know(key)
+            wait()
         })
         lead()
     },
@@ -200,6 +223,11 @@ export default {
         wait()
     },
     allowed: () => ({ allowed: allowed() }),
+    flush() {
+        out.clear()
+        pause = 30_000
+        give()
+    },
     allow({ yes }) {
         if (yes === allowed()) return
         // Forgotten either way, so that nothing from the time of a no is ever handed over.

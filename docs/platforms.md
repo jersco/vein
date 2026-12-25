@@ -214,6 +214,7 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `biometrics` | Touch ID | No |
 | `passkeys` | Yes, with a site of yours | Yes |
 | `appleid` | Yes, on a paid Apple team | No. Use `web.sign_in` with your server |
+| `betterauth` | Yes | Yes. A server on another host has to allow your app's address: [the server](betterauth.md#the-server) |
 | `contacts` | Yes | Picking one, in Chrome on Android. No reading |
 | `calendar` | Yes. Android has no reminders | A calendar file to save. No reading |
 | `motion` | No | Tilt on phones, the other sensors in few browsers. No steps |
@@ -227,11 +228,14 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `device` | Yes | No network address or maker, and a model only in some browsers |
 | `cellular` | No mobile network | Only in some browsers |
 | `haptics` | No | A buzz on Android |
+| `stripe` | Not tried | Yes, with Stripe's Payment Element |
 | `store` | In an app from the App Store. [Practice products](device.md#selling-and-practicing-it) in a simulator | Practice products while you develop |
+| [`revenuecat`](revenuecat.md), `revenuecat_ui` | Built only; needs your RevenueCat project | RevenueCat's web billing. No Customer Center |
 | `health` | No | No |
 | `shortcuts` | Siri and Shortcuts actions. Quick actions were not tried | No |
 | `receive` | Not tried | No |
 | `attest` | Not tried | No |
+| `posthog` | Not tried | Yes, with no events for leaving and coming back. `.US`, `.EU` and your own server must allow your site (PostHog's do) |
 | `tracking` | Not tried | No |
 | `widgets`: widgets, Live Activities | Widgets | No |
 

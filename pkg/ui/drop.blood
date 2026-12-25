@@ -25,8 +25,9 @@ struct DropRequest { id: ui.Id, what: ui.Dropped }
 const DROP_KINDS: u64 = 6
 
 /// Lets files, words and links that are dragged in from outside be let go on the node declared last: a button, a box, or
-/// a container whose first call this is. `kinds` are up to six type names, as `files.pick` takes them, plus
-/// "public.plain-text" for dragged words and "public.url" for a link. The slide is 1 while something it takes is held
+/// a container whose first call this is. `kinds` are up to six, as `files.pick` takes them: "text/plain" is also dragged
+/// words and "public.url" a link. With a kind nobody knows among them it takes nothing, and says why where `vein dev`
+/// shows what the app says. The slide is 1 while something it takes is held
 /// over the node, and -1 while something none takes is, to `View.follow`: nothing is drawn again for it. `send` gets
 /// what was let go.
 ///
@@ -43,7 +44,10 @@ pub fn View.on_drop<Msg>(mut v: ui.View<Msg>, kinds: [str], send: |move ui.Dropp
     hold_memo(mut v)
     let takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
     let count = if kinds.len() < DROP_KINDS { kinds.len() } else { DROP_KINDS }
-    for i in 0..count { takes[i] = kinds[i].hash() }
+    let odd = ""
+    for kind in kinds { if ui.mime_of_kind(kind) == "" { odd = kind.clone() } }
+    if odd != "" { v.odd_kind = odd }
+    else { for i in 0..count { takes[i] = drop_name(kinds[i]).hash() } }
     let lit = id.child("ui.drop")
     v.pans.push(ui.PanAt { id, node, how: .Any, takes, moves_x: .Some(lit) })
     let asked = std.mem.replace(mut v.drop_request, .None)
@@ -59,6 +63,21 @@ pub fn View.on_drop<Msg>(mut v: ui.View<Msg>, kinds: [str], send: |move ui.Dropp
     // Only painted, as `View.live`'s are: it is this that has a host asked for refreshes while it fades.
     v.springs.slides[i].live = true
     v.springs.slides[i].read(v.now_ns)
+}
+
+/// The name a kind goes by here: what a target takes and what a host says is held are read alike, so that either may
+/// say "image/png" where the other says "public.png".
+priv fn drop_name(kind: str) -> str {
+    let mime = ui.mime_of_kind(kind)
+    if mime == "" { return kind.clone() }
+    // Android has names of its own for some kinds.
+    if mime == "text/comma-separated-values" { return "text/csv" }
+    if mime == "text/xml" { return "application/xml" }
+    if mime == "audio/x-wav" { return "audio/wav" }
+    for (of, name) in [("*/*", "public.item"), ("image/*", "public.image"), ("video/*", "public.movie"), ("audio/*", "public.audio"), ("text/*", "public.text"), ("text/plain", "public.plain-text"), ("text/uri-list", "public.url")] {
+        if mime == of { return name.clone() }
+    }
+    mime
 }
 
 /// One item of what is held.
@@ -81,7 +100,7 @@ priv fn held_items(text: [u8]) -> Vec<Held> {
 
 priv fn takes_item(takes: [u64; 6], item: Held) -> bool {
     for t in 0..item.types.len() {
-        let h = item.types[t].hash()
+        let h = drop_name(item.types[t]).hash()
         for k in 0..DROP_KINDS { if takes[k] == h { return true } }
     }
     false

@@ -8,3 +8,36 @@ test "bytes and the names in a folder arrive as they were written" {
     let .Some(.Names { entries, .. }) = files.heard(mut names) else { assert false; return }
     assert entries.len() == 1 && entries[0].name == "a" && entries[0].size == 3 && !entries[0].folder
 }
+
+test "the phone is asked for MIME types, and a kind nobody knows is refused" {
+    let c = ui.Cmds.new<u64>()
+    files.pick(mut c, ["com.adobe.pdf", "Image/*"], false)
+    let as_is = ui.Cmds.new<u64>()
+    native.send(mut as_is, files.Call.Pick { kinds: ["application/pdf", "image/*"], many: false })
+    assert c.calls[0].name == "files.pick" && c.calls[0].args == as_is.calls[0].args
+    let c = ui.Cmds.new<u64>()
+    files.pick(mut c, ["application/pdf", "public.pfd"], false)
+    assert c.calls[0].name == "native.refuse"
+    for bad in ["pdf", "image/", "aplication/pdf", "application/*", ""] { assert ui.mime_of_kind(bad) == "" }
+}
+
+test "text is written as bytes, and a folder is not put into itself" {
+    let c = ui.Cmds.new<u64>()
+    files.write_text(mut c, "a.txt", "hé")
+    let as_bytes = ui.Cmds.new<u64>()
+    files.write(mut as_bytes, "a.txt", std.bytes.of_str("hé"))
+    assert c.calls[0].name == "files.write" && c.calls[0].args == as_bytes.calls[0].args
+    for (from, to, goes) in [("a", "b", true), ("a", "ab/a", true), ("a", "a/b", false), ("notes", "notes/old/notes", false)] {
+        let c = ui.Cmds.new<u64>()
+        files.copy(mut c, from, to)
+        files.rename(mut c, from, to)
+        assert c.calls[0].name == if goes { "files.copy" } else { "native.refuse" }
+        assert c.calls[1].name == if goes { "files.rename" } else { "native.refuse" }
+    }
+    let text = native.reply(files.Event.Text { path: "a.txt", text: "hé" })
+    let .Some(.Text { text: said, .. }) = files.heard(mut text) else { assert false; return }
+    assert said == "hé"
+    let about = native.reply(files.Event.Info(files.Info { path: "a.txt", exists: true, size: 3, mime: "text/plain", modified: 12.5 }))
+    let .Some(.Info(got)) = files.heard(mut about) else { assert false; return }
+    assert got.size == 3 && got.mime == "text/plain" && got.modified == 12.5 && !got.folder
+}

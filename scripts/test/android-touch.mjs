@@ -82,11 +82,16 @@ await press('Controls', 'the tab bar')
     await sleep(1000)
     const still = await nodes()
     await finger('0 down 200 700', ...path([200, 700], [200, 600], 10), '5 up 200 600')
+    // An emulator can stop showing frames for a second or more, and the page stands where the last one had it. That is
+    // not the rest a flick comes to, so the page gets some seconds to get going, and the check says when it needed them.
+    const since = Date.now()
+    while (-moved(still, await nodes()) <= 160 && Date.now() - since < 6000) await sleep(100)
+    const late = Date.now() - since
     const flung = await rest()
     checks.push(
         [`a drag follows the finger (${(-moved(start, dragged)).toFixed(0)} points of 100)`, -moved(start, dragged) > 60],
         [`a finger that rested flicks nothing`, Math.abs(moved(dragged, still)) < 0.5],
-        [`a flick goes on when the finger lets go and comes to rest (${flung ? (-moved(still, flung)).toFixed(0) : 'no rest'} points for 100 of the finger)`, !!flung && -moved(still, flung) > 160])
+        [`a flick goes on when the finger lets go and comes to rest (${flung ? (-moved(still, flung)).toFixed(0) : 'no rest'} points for 100 of the finger${late > 1500 ? `, after ${(late / 1000).toFixed(1)} s in which it hardly moved` : ''})`, !!flung && -moved(still, flung) > 160])
     // Back to the top, slowly enough that nothing flies.
     for (let i = 0; i < 4; i++) await finger('0 down 200 200', ...path([200, 200], [200, 700], 25), '100 up 200 700')
     await sleep(1500)

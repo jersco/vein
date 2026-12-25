@@ -16,11 +16,10 @@ private const val CarryOver = 0
 private const val CarryAway = 1
 private const val CarryDrop = 2
 
-private val uti = mapOf("image/png" to "public.png", "image/jpeg" to "public.jpeg", "application/pdf" to "com.adobe.pdf", "text/plain" to "public.plain-text", "application/json" to "public.json", "text/csv" to "public.comma-separated-values-text", "application/zip" to "public.zip-archive")
 private val wider = mapOf("image" to "public.image", "video" to "public.movie", "audio" to "public.audio", "text" to "public.text")
 
 /** What a file of a MIME type is, as `View.on_drop` may name it. */
-private fun conforms(mime: String) = listOfNotNull(mime, uti[mime], wider[mime.substringBefore('/')], "public.item", "public.data").joinToString(" ")
+private fun conforms(mime: String) = listOfNotNull(mime, wider[mime.substringBefore('/')], "public.item", "public.data").joinToString(" ")
 
 private fun clean(words: String) = words.replace("\u001E", "").replace("\u001F", "")
 private fun thing(sort: Char, types: String, value: String = "") = "$sort ${clean(types)}\u001F${clean(value)}"

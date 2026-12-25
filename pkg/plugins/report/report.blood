@@ -10,6 +10,8 @@
 /// They come back to `update` in batches, through `report.heard`: 20 at once, 10 seconds after the first, when the
 /// app goes away, or at the next start. The app sends a batch to its server and says `report.sent`; the next one comes
 /// after that. A batch that is not said to be sent comes again, with longer and longer pauses, also after a restart.
+///
+/// At most 1,000 entries and 1,000,000 characters wait: then the oldest events go first, then errors, crashes last.
 namespace report
 
 @derive(native.Data, std.Json)
@@ -63,6 +65,8 @@ pub enum Call {
     @native.Calls(silent: true)
     Allow { yes: bool }
     Allowed
+    @native.Calls(silent: true)
+    Flush
 }
 
 /// One thing to know about an event or an error: `report.field("items", "3")`.
@@ -78,6 +82,7 @@ pub fn event<Msg>(mut c: ui.Cmds<Msg>, name: str, fields: Vec<report.Field> = []
 /// may hold what a person typed.
 pub fn error<Msg>(mut c: ui.Cmds<Msg>, name: str, error: native.Error, fields: Vec<report.Field> = []) -> u64 {
     let all: Vec<report.Field> = [field("code", error.code), field("words", error.words)]
+    if error.their_code != "" { all.push(field("their_code", error.their_code)) }
     for i in 0u64..fields.len() { all.push(fields[i].clone()) }
     native.send(mut c, Call.Add { kind: .Error, name: cut(name, 100u64), fields: bounded(all) })
 }
@@ -118,6 +123,10 @@ pub fn allow<Msg>(mut c: ui.Cmds<Msg>, yes: bool) -> u64 { native.send(mut c, Ca
 
 /// Asks what the phone remembers of `allow`, answered with `Allowed`: for the switch that shows the person's answer.
 pub fn allowed<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Allowed) }
+
+/// Hands over what waits now, without the ten seconds or the pause, also a batch that was handed over and not said to
+/// be sent: for when the app knows the network is back. Not while its request for the last batch is still on the way.
+pub fn flush<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Flush) }
 
 /// Reads the phone's answers, in `App.heard`: a `Batch` of entries for the app to send.
 pub fn heard(mut r: native.Reply) -> Option<report.Event> {

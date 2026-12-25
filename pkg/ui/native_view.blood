@@ -11,7 +11,10 @@ pub struct NativeAt { pub slot: u32, pub key: u64, pub kind: str, pub args: Vec<
 
 /// Whether this host can put views on top, whether it draws them into the picture for that, and which of those that want
 /// to be there are covered now.
-pub struct NativeOver { pub able: bool = false, pub drawn: bool = false, pub covered: Vec<u64> = [], talk: ui.CaretTalk = ui.CaretTalk {} }
+pub struct NativeOver { pub able: bool = false, pub drawn: bool = false, pub covered: Vec<u64> = [], talk: ui.CaretTalk = ui.CaretTalk {}, scrolled: Vec<NativeScrolled> = [] }
+
+/// How far view `key` has scrolled what it holds.
+struct NativeScrolled { key: u64, y: f32 }
 
 /// Something view `key` told the app.
 struct NativeRequest { key: u64, bytes: Vec<u8> }
@@ -50,6 +53,27 @@ pub fn View.native_box<Msg>(mut v: ui.View<Msg>, key: str, kind: str, move args:
 
 /// Whether something covers the view `key`, which `wants_over`: then draw what it shows, for nothing of it is seen.
 pub fn View.native_covered<Msg>(v: ui.View<Msg>, key: str) -> bool { v.native_over.covered.contains(v.scope_id().child(key).bits) }
+
+/// How far the view `key` has scrolled from the start of what it holds, in points, as its host last said. What stands in
+/// for it while it is covered is drawn from the same place.
+pub fn View.native_offset<Msg>(v: ui.View<Msg>, key: str) -> f32 {
+    let id = v.scope_id().child(key).bits
+    for s in v.native_over.scrolled { if s.key == id { return s.y } }
+    0.0
+}
+
+/// Keeps what a host said of how far view `key` is scrolled. It goes on scrolling while covered, out of sight, so then
+/// what stands in for it is drawn again.
+pub fn Scene.native_scrolled<Msg>(mut w: ui.Scene<Msg>, key: u64, y: f32) {
+    keep_scrolled(mut w.slab.v.native_over.scrolled, key, y)
+    keep_scrolled(mut w.draft.native_over.scrolled, key, y)
+    if w.draft.native_over.covered.contains(key) { w.invalidate() }
+}
+
+priv fn keep_scrolled(mut all: Vec<NativeScrolled>, key: u64, y: f32) {
+    for i in 0..all.len() { if all[i].key == key { all[i] = NativeScrolled { key, y }; return } }
+    all.push(NativeScrolled { key, y })
+}
 
 /// Answers the draw that asked `native_box`.
 pub fn View.native_reply<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.reply = .Some(move msg) }

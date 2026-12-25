@@ -107,9 +107,10 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
     nonisolated(unsafe) let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "blood.camera"), photo = AVCapturePhotoOutput(), scanner = AVCaptureMetadataOutput()
     private var allowed = false, open = true, front: Bool?, code = "", torch = false, codes = false
+    private var flash = CameraFlash.off, zoom = 1.0
     /// Frames for Blood, where someone wants them.
     private let frames: AVCaptureVideoDataOutput?
-    private let tell: (CameraEvent) -> Void
+    fileprivate let tell: (CameraEvent) -> Void
 
     init(frames: AVCaptureVideoDataOutput? = nil, tell: @escaping (CameraEvent) -> Void) {
         self.frames = frames
@@ -119,16 +120,20 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         session.automaticallyConfiguresApplicationAudioSession = false
     }
 
-    func set(front: Bool, torch: Bool, codes: Bool) {
+    func set(front: Bool, torch: Bool, codes: Bool, flash: CameraFlash, zoom: Double) {
         self.torch = torch
         self.codes = codes
-        if self.front != front { self.front = front; start() } else if allowed { scan(); light() }
+        self.flash = flash
+        self.zoom = zoom
+        if self.front != front { self.front = front; start() } else if allowed { scan(); adjust() }
     }
     func shoot() {
         guard allowed, let c = photo.connection(with: .video), c.isActive else { return }
         level(c)
         // HEVC where the phone makes it, else the JPEG that the usual settings give.
         let settings = photo.availablePhotoCodecTypes.contains(.hevc) ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc]) : AVCapturePhotoSettings()
+        let burst: AVCaptureDevice.FlashMode = switch flash { case .off: .off; case .on: .on; case .auto: .auto }
+        if photo.supportedFlashModes.contains(burst) { settings.flashMode = burst }
         photo.capturePhoto(with: settings, delegate: self)
     }
     func stop() { open = false; film?.stopRecording(); let s = session; queue.async { s.stopRunning() } }
@@ -182,6 +187,8 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         film = out
         if let c = out.connection(with: .video) { level(c) }
         session.commitConfiguration()
+        // Another preset takes the zoom back to 1.
+        adjust()
         out.startRecording(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("camera-\(UUID().uuidString).mov"), recordingDelegate: self)
     }
     func finish() throws {
@@ -197,7 +204,7 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         if frames != nil, session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
     }
     private func filmed(_ from: URL, _ words: String?) {
-        if let film { session.beginConfiguration(); put(back: film); session.commitConfiguration() }
+        if let film { session.beginConfiguration(); put(back: film); session.commitConfiguration(); adjust() }
         film = nil
         let path = "tmp:\(from.lastPathComponent)"
         do {
@@ -247,7 +254,8 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
             session.commitConfiguration()
             follow(camera)
             allowed = true
-            light()
+            adjust()
+            tell(.opened(mostZoom: camera.maxAvailableVideoZoomFactor, flash: camera.hasFlash, torch: camera.hasTorch))
             let s = session
             queue.async { s.startRunning() }
         }
@@ -280,9 +288,11 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         let wanted: [AVMetadataObject.ObjectType] = [.qr, .ean13, .ean8, .code128, .code39, .upce, .pdf417, .aztec, .dataMatrix]
         scanner.metadataObjectTypes = codes ? wanted.filter(scanner.availableMetadataObjectTypes.contains) : []
     }
-    private func light() {
-        guard let camera = (session.inputs.first as? AVCaptureDeviceInput)?.device, camera.hasTorch, (try? camera.lockForConfiguration()) != nil else { return }
-        camera.torchMode = torch ? .on : .off
+    /// The light and the zoom, as far as this camera has them.
+    private func adjust() {
+        guard let camera = (session.inputs.first as? AVCaptureDeviceInput)?.device, (try? camera.lockForConfiguration()) != nil else { return }
+        if camera.hasTorch { camera.torchMode = torch ? .on : .off }
+        camera.videoZoomFactor = min(max(zoom, camera.minAvailableVideoZoomFactor), camera.maxAvailableVideoZoomFactor)
         camera.unlockForConfiguration()
     }
 
@@ -315,8 +325,8 @@ private final class CameraView: NativeView, CameraPreviewView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(front: Bool, torch: Bool, codes: Bool, shots: Int) {
-        lens.set(front: front, torch: torch, codes: codes)
+    func update(front: Bool, torch: Bool, codes: Bool, shots: Int, flash: CameraFlash, zoom: Double) {
+        lens.set(front: front, torch: torch, codes: codes, flash: flash, zoom: zoom)
         if let before = self.shots, shots > before { lens.shoot() }
         self.shots = shots
     }
@@ -342,10 +352,15 @@ private final class LiveCamera: LivePicture, AVCaptureVideoDataOutputSampleBuffe
         output.setSampleBufferDelegate(self, queue: DispatchQueue(label: "blood.camera.frames", qos: .userInteractive))
     }
     override func update(_ options: [String]) {
+        let zoom = options.lazy.compactMap { $0.hasPrefix("zoom=") ? Double($0.dropFirst(5)) : nil }.first.map { $0 / 100 } ?? 1
         #if targetEnvironment(simulator)
+        // The test picture can be zoomed, so that a pinch can be tried. It has no flash and no light.
+        if card.shows != options.contains("front") { lens.tell(.opened(mostZoom: TestCard.mostZoom, flash: false, torch: false)) }
+        card.zoom = min(zoom, TestCard.mostZoom)
         card.start(front: options.contains("front")) { [weak self] in self?.show($0) }
         #else
-        lens.set(front: options.contains("front"), torch: options.contains("torch"), codes: options.contains("codes"))
+        let flash: CameraFlash = options.contains("flash") ? .on : options.contains("auto") ? .auto : .off
+        lens.set(front: options.contains("front"), torch: options.contains("torch"), codes: options.contains("codes"), flash: flash, zoom: zoom)
         #endif
     }
     override func stop() {
@@ -392,6 +407,10 @@ private final class Newest: @unchecked Sendable {
 /// The simulator has no camera. This moves, so everything around it can be tried.
 @MainActor private final class TestCard: NSObject {
     private var link: CADisplayLink?, pool: CVPixelBufferPool?, front = false, show: (CVPixelBuffer) -> Void = { _ in }
+    static let mostZoom = 4.0
+    var zoom = 1.0
+    /// Which side it shows, while it runs.
+    var shows: Bool? { link == nil ? nil : front }
     private let size = CGSize(width: 720, height: 960)
 
     func start(front: Bool, show: @escaping (CVPixelBuffer) -> Void) {
@@ -423,6 +442,9 @@ private final class Newest: @unchecked Sendable {
     }
     private func paint(_ c: CGContext) {
         let t = CACurrentMediaTime(), (w, h) = (size.width, size.height)
+        c.translateBy(x: w / 2, y: h / 2)
+        c.scaleBy(x: zoom, y: zoom)
+        c.translateBy(x: -w / 2, y: -h / 2)
         let sky = front ? [UIColor(red: 0.98, green: 0.62, blue: 0.42, alpha: 1), UIColor(red: 0.55, green: 0.2, blue: 0.5, alpha: 1)] : [UIColor(red: 0.45, green: 0.75, blue: 0.98, alpha: 1), UIColor(red: 0.1, green: 0.3, blue: 0.62, alpha: 1)]
         c.drawLinearGradient(CGGradient(colorsSpace: nil, colors: sky.map(\.cgColor) as CFArray, locations: [0, 1])!, start: .zero, end: CGPoint(x: 0, y: h), options: [])
         for i in 0..<4 {

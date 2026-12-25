@@ -122,15 +122,6 @@ extension PluginEvent { var newest: Bool { false } }
     func end() { call.over() }
 }
 
-/// Why something could not be done. The codes are the ones `native.Error` promises.
-struct Failure: Error {
-    enum Code: String { case denied, missing, cancelled, unavailable, failed }
-    let code: Code, words: String
-    init(_ code: Code, _ words: String) { self.code = code; self.words = words }
-    init(_ r: PacketReader) { code = Code(rawValue: r.text()) ?? .failed; words = r.text() }
-    func write(into w: inout PacketWriter) { w.text(code.rawValue); w.text(words) }
-}
-
 /// One call from Blood.
 @MainActor final class Call {
     let id: UInt64, plugin: String, args: PacketReader
@@ -184,8 +175,7 @@ struct Failure: Error {
         native.deliver(id: id, plugin: plugin, event: "failed", failure: Failure(code, words))
     }
     func fail(_ error: Error) {
-        let f = error as? Failure ?? Failure(.failed, error.localizedDescription)
-        fail(f.code, f.words)
+        native.deliver(id: id, plugin: plugin, event: "failed", failure: error as? Failure ?? Failure(.failed, bloodFull(error) ? bloodNoRoom : error.localizedDescription))
     }
 }
 
@@ -393,6 +383,10 @@ private let corePlugins: [String: Plugin.Type] = ["text": TextPlugin.self]
         let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
         let call = Call(self, id: id, plugin: parts[0], args: args)
         if name == "native.done" { return finish(call.args.int(), call.args.flag()) }
+        if name == "native.refuse" {
+            let who = call.args.text()
+            return deliver(id: id, plugin: who, event: "failed", failure: Failure(.failed, call.args.text()))
+        }
         if name == "native.stop" {
             let stopped = running.removeValue(forKey: UInt64(call.args.int()))
             stopped?.onStop?()
@@ -411,7 +405,7 @@ private let corePlugins: [String: Plugin.Type] = ["text": TextPlugin.self]
         w.text(plugin)
         w.text(event)
         w.flag(failure == nil)
-        if let failure { w.text(failure.code.rawValue); w.text(failure.words) } else { fill(&w) }
+        if let failure { failure.write(into: &w) } else { fill(&w) }
         // While answers are being given, the list is being read: nothing in it is changed.
         let only = newest && job == 0 ? "\(plugin).\(event)" : nil
         if let only, !flushing, let old = waiting.lastIndex(where: { $0.id == id && $0.newest == only }) { waiting[old].packet = w.bytes }

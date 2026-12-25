@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessionWebSocketDelegate {
     private lazy var session: URLSession = {
@@ -15,6 +15,44 @@ final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessio
     }()
     private struct Download { let answers: Answers<HttpEvent>, file: URL }
     private var downloads: [Int: Download] = [:], sockets: [Int: URLSessionWebSocketTask] = [:], socketAnswers: [Int: Answers<HttpEvent>] = [:]
+    /// The pings of each open socket, and what looks at them.
+    private var beats: [Int: SocketBeat] = [:], clock: Timer?
+
+    override func setup() {
+        NotificationCenter.default.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(back), name: UIApplication.willEnterForegroundNotification, object: nil)
+    }
+    @objc private func left() { clock?.invalidate() }
+    @objc private func back() {
+        for id in beats.keys { beats[id]?.back() }
+        // The app still calls itself in the background here.
+        schedule()
+    }
+    private func schedule() {
+        clock?.invalidate()
+        if beats.isEmpty { return }
+        clock = Timer.scheduledTimer(withTimeInterval: SocketBeat.look, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
+    }
+    private func look() {
+        for (id, task) in sockets {
+            switch beats[id]?.look() {
+            case .ping: task.sendPing { [weak self] error in
+                if error == nil { DispatchQueue.main.async { MainActor.assumeIsolated { self?.beats[id]?.heard() } } }
+            }
+            case .giveUp: lose(task)
+            default: break
+            }
+        }
+        schedule()
+    }
+    /// Nothing answers: the same end as a connection that drops.
+    private func lose(_ task: URLSessionWebSocketTask) {
+        guard let answers = socketAnswers[task.taskIdentifier] else { return }
+        forget(task)
+        task.cancel()
+        answers.fail(Failure(.unavailable, "The connection was lost. Try again."))
+        answers.end()
+    }
 
     func send(request asked: HttpRequest, answers: Answers<HttpEvent>) async throws {
         guard let url = URL(string: asked.url), url.scheme != nil else { throw Failure(.failed, "\"\(asked.url)\" is not a web address.") }
@@ -66,11 +104,9 @@ final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessio
         answers.end()
     }
     private static func fail(_ answers: Answers<HttpEvent>, _ error: Error) {
-        switch (error as? URLError)?.code {
-        case .cancelled: answers.fail(Failure(.cancelled, "Cancelled."))
-        case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .timedOut: answers.fail(Failure(.unavailable, error.localizedDescription))
-        default: answers.fail(error)
-        }
+        if (error as? URLError)?.code == .cancelled { answers.fail(Failure(.cancelled, "Cancelled.")) }
+        else if let words = bloodLost(error) { answers.fail(Failure(.unavailable, words)) }
+        else { answers.fail(error) }
         answers.end()
     }
 
@@ -78,6 +114,7 @@ final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessio
         task.receive { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, self.sockets[answers.id] != nil else { return }
+                self.beats[answers.id]?.heard()
                 switch result {
                 case .success(.string(let words)): answers.send(.message(words))
                 case .success(.data(let bytes)): answers.send(.bytes(bytes))
@@ -91,10 +128,16 @@ final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessio
     private func forget(_ task: URLSessionTask) {
         guard let answers = socketAnswers.removeValue(forKey: task.taskIdentifier) else { return }
         sockets[answers.id] = nil
+        beats[answers.id] = nil
     }
 
     nonisolated func urlSession(_ session: URLSession, webSocketTask task: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        MainActor.assumeIsolated { socketAnswers[task.taskIdentifier]?.send(.opened) }
+        MainActor.assumeIsolated {
+            guard let answers = socketAnswers[task.taskIdentifier] else { return }
+            answers.send(.opened)
+            beats[answers.id] = SocketBeat()
+            if beats.count == 1 { schedule() }
+        }
     }
     nonisolated func urlSession(_ session: URLSession, webSocketTask task: URLSessionWebSocketTask, didCloseWith code: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         MainActor.assumeIsolated {

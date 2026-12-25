@@ -2,7 +2,8 @@
 //   1. every public function of the components and the plugins is named in the docs,
 //   2. what the docs call in `vein`, in a plugin or in the `vein` tool exists,
 //   3. every link inside the docs leads somewhere,
-//   4. every public function has a comment, which docs/api is made from.
+//   4. every public function has a comment, which docs/api is made from,
+//   5. a block of code that says where it is compiled, with `<!-- in: PATH -->` before it, is there line for line.
 // What had no docs when this began is in docs-exceptions.txt. That list only gets shorter.
 //
 //   node scripts/check/docs.mjs            check
@@ -98,6 +99,17 @@ for (const page of pages) {
       if (!commands.has(m[1]) && !plan(page)) wrong.push(`${name}:${line(c.index + m.index)} says "vein ${m[1]}", which is not a command.`)
     }
   }
+}
+const trimmed = t => `\n${t.split('\n').map(l => l.trim()).filter(Boolean).join('\n')}\n`
+for (const page of pages) {
+  for (const m of read(page).matchAll(/^<!-- in: (\S+) -->\n```blood\n([\s\S]*?)^```/gm)) {
+    const at = join(root, m[1])
+    if (!existsSync(at) || !trimmed(read(at)).includes(trimmed(m[2]))) wrong.push(`${relative(root, page)} shows code that is not in ${m[1]}, starting "${m[2].split('\n')[0]}". Change both, so that it stays compiled.`)
+  }
+}
+// Of Coming from Expo every block is such a one, so that none goes stale.
+for (const m of read(join(root, 'docs/coming-from-expo.md')).matchAll(/(^<!-- in: \S+ -->\n)?^```blood\n(.*)/gm)) {
+  if (!m[1]) wrong.push(`docs/coming-from-expo.md has code that nothing compiles, starting "${m[2]}": put it in a file and name the file with <!-- in: PATH -->.`)
 }
 if (wrong.length) { console.error(wrong.join('\n')); process.exit(1) }
 console.log(`ok: ${functions.length - missing.filter(m => !m.includes(' ')).length} of ${functions.length} public functions are in the docs, and every link and name in them is right`)

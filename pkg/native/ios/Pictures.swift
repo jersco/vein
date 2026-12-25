@@ -71,16 +71,18 @@ import UIKit
         let scale = UIScreen.main.scale
         running[slot] = Task {
             // Off the main thread, and told when this task is cancelled, so that the download stops with it.
-            let work = Task.detached(priority: .userInitiated) { () -> Pixels? in
+            let work = Task.detached(priority: .userInitiated) { () -> (Pixels?, unreached: Bool) in
                 let size = CGSize(width: w * scale, height: h * scale)
-                guard let data = await bytes(source, covering: size), !Task.isCancelled else { return nil }
-                return Pixels(data, covering: size)
+                let (data, unreached) = await bytes(source, covering: size)
+                guard let data, !Task.isCancelled else { return (nil, unreached) }
+                return (Pixels(data, covering: size), false)
             }
-            let pixels = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            let (pixels, unreached) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             if Task.isCancelled { return }
             let ok = pixels?.bytes.withUnsafeBufferPointer { blood_native_picture(host, slot, UInt32(pixels!.width), UInt32(pixels!.height), $0.baseAddress) } ?? false
             // An app in the background takes no events, so this waits until it is back.
-            while !blood_native_pictured(host, slot, ok ? Int32(pixels!.width) : 0, ok ? Int32(pixels!.height) : 0) {
+            // Without a picture, a height of 1 says the server was not reached, so another try is worth it.
+            while !blood_native_pictured(host, slot, ok ? Int32(pixels!.width) : 0, ok ? Int32(pixels!.height) : unreached ? 1 : 0) {
                 try? await Task.sleep(for: .milliseconds(200))
                 if Task.isCancelled { return }
             }
@@ -88,16 +90,22 @@ import UIKit
         }
     }
 
-    private nonisolated static func bytes(_ source: String, covering size: CGSize) async -> Data? {
+    private nonisolated static func bytes(_ source: String, covering size: CGSize) async -> (Data?, unreached: Bool) {
         if source.hasPrefix("plugin:") {
             let parts = source.dropFirst(7).split(separator: ":", maxSplits: 1).map(String.init)
-            return parts.count == 2 ? await BloodNative.shared.plugin(parts[0])?.picture(parts[1], covering: size) : nil
+            return (parts.count == 2 ? await BloodNative.shared.plugin(parts[0])?.picture(parts[1], covering: size) : nil, false)
         }
         if source.hasPrefix("https:") || source.hasPrefix("http:") {
-            guard let url = URL(string: source), let (data, answer) = try? await web.data(from: url) else { return nil }
-            return (answer as? HTTPURLResponse)?.statusCode == 200 ? data : nil
+            guard let url = URL(string: source) else { return (nil, false) }
+            do {
+                let (data, answer) = try await web.data(from: url)
+                return ((answer as? HTTPURLResponse)?.statusCode == 200 ? data : nil, false)
+            } catch {
+                let lost: [URLError.Code] = [.notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .timedOut, .dataNotAllowed, .internationalRoamingOff, .callIsActive]
+                return (nil, (error as? URLError).map { lost.contains($0.code) } ?? false)
+            }
         }
-        return try? Data(contentsOf: BloodFiles.url(source), options: .mappedIfSafe)
+        return (try? Data(contentsOf: BloodFiles.url(source), options: .mappedIfSafe), false)
     }
 }
 

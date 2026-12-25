@@ -65,8 +65,11 @@ class TransfersPlugin : Plugin(), TransfersCalls {
         if (watching || !front) return
         watching = true
         val tick = object : Runnable {
+            val said = HashMap<String, Double>()
             override fun run() {
-                for ((name, part) in Transfers.progress(context)) emit(TransfersEvent.Progress(name, part))
+                // Only what moved: one that stands still is not news twice a second.
+                for ((name, part) in Transfers.progress(context)) if (said.put(name, part) != part) emit(TransfersEvent.Progress(name, part))
+                for (id in Transfers.gaveUp(context)) Transfers.finished(context, id) {}
                 // Until the server has answered there is nothing to say yet, and without a network not for a long while.
                 if (front && Transfers.downloading(context)) main.postDelayed(this, 500) else watching = false
             }
@@ -144,6 +147,17 @@ internal object Transfers {
         }
     }
 
+    /** Downloads that ended for want of room, or of a place to write. Android tells nobody about these. */
+    fun gaveUp(c: Context): List<Long> = names(c).mapNotNull { name ->
+        val id = entry(c, name)?.optLong("download", -1) ?: return@mapNotNull null
+        if (id < 0) return@mapNotNull null
+        downloads(c).query(DownloadManager.Query().setFilterById(id))?.use { q ->
+            if (!q.moveToFirst() || q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) != DownloadManager.STATUS_FAILED) return@use null
+            val why = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+            id.takeIf { why == DownloadManager.ERROR_INSUFFICIENT_SPACE || why == DownloadManager.ERROR_DEVICE_NOT_FOUND }
+        }
+    }
+
     /** The system has finished with one of its downloads. Off the main thread: the file may be large. */
     fun finished(c: Context, id: Long, done: () -> Unit) {
         val name = names(c).firstOrNull { entry(c, it)?.optLong("download", -1) == id } ?: return done()
@@ -156,12 +170,14 @@ internal object Transfers {
                 try {
                     val from = File(Uri.parse(q.getString(q.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))).path!!)
                     val to = Files(c).at(path); to.parentFile?.mkdirs()
-                    if (!from.renameTo(to)) { from.copyTo(to, overwrite = true); from.delete() }
+                    // A copy is made beside the old file, which stays when there is no room for both.
+                    if (!from.renameTo(to)) { Files(c).write(path) { into -> from.inputStream().use { it.copyTo(into) } }; from.delete() }
                     status = 200
-                } catch (e: Exception) { code = "failed"; words = "$path could not be written: ${e.message}" }
+                } catch (e: Exception) { code = "failed"; words = if (full(e)) NO_ROOM else "$path could not be written: ${e.message}" }
             } else {
                 val why = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
                 if (why in 100..599) { code = "failed"; words = "The server answered $why." }
+                else if (why == DownloadManager.ERROR_INSUFFICIENT_SPACE) { code = "failed"; words = NO_ROOM }
             }
         }
         downloads(c).remove(id)

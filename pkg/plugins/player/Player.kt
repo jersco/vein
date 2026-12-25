@@ -30,6 +30,10 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         /** Paused by what the phone or the app's own microphone did, to go on when that is over. */
         var stopped = false
         var speed = 1f
+        var volume = 1f
+        var quiet = false
+        /** A spoken notification makes it quieter for as long as it lasts. */
+        fun loudness() { val v = if (quiet) volume / 4 else volume; player.setVolume(v, v) }
         var title = ""
         var artist = ""
     }
@@ -41,11 +45,13 @@ class PlayerPlugin : Plugin(), PlayerCalls {
 
     override suspend fun play(track: PlayerTrack, answers: Answers<PlayerEvent>) = start(track, answers)
     override suspend fun pause(id: Long) { if (mine(id)) set(false) }
-    override suspend fun goOn(id: Long) { if (mine(id)) resume() }
+    override suspend fun resume(id: Long) { if (mine(id)) resume() }
     override suspend fun seek(id: Long, seconds: Double) { if (mine(id)) jump((seconds * 1000).toLong()) }
     override suspend fun setSpeed(id: Long, speed: Double) {
         if (mine(id)) track?.let { it.speed = speed.toFloat().coerceIn(0.5f, 2f); set(it.playing || it.stopped) }
     }
+    override suspend fun setVolume(id: Long, volume: Double) { if (mine(id)) track?.let { it.volume = volume.toFloat().coerceIn(0f, 1f); it.loudness() } }
+    override suspend fun setLoops(id: Long, loops: Boolean) { if (mine(id)) track?.player?.isLooping = loops }
 
     private fun mine(id: Long) = id == track?.answers?.id
 
@@ -63,6 +69,8 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         val session = MediaSession(context, "player")
         val t = Playing(answers, player, session, hold(), what.skips)
         t.speed = what.speed.toFloat().coerceIn(0.5f, 2f); t.title = what.title; t.artist = what.artist
+        t.volume = what.volume.toFloat().coerceIn(0f, 1f); t.loudness()
+        player.isLooping = what.loops
         track = t
         val about = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, what.title).putString(MediaMetadata.METADATA_KEY_ARTIST, what.artist).putString(MediaMetadata.METADATA_KEY_ALBUM, what.album)
         if (what.artwork.isNotEmpty()) BitmapFactory.decodeFile(files.at(what.artwork).path)?.let { about.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
@@ -110,8 +118,8 @@ class PlayerPlugin : Plugin(), PlayerCalls {
             AudioWord.pause -> if (t.playing) { set(false); t.stopped = true }
             AudioWord.stop -> set(false)
             AudioWord.goOn -> if (t.stopped) set(true)
-            AudioWord.quieter -> t.player.setVolume(0.25f, 0.25f)
-            AudioWord.louder -> t.player.setVolume(1f, 1f)
+            AudioWord.quieter -> { t.quiet = true; t.loudness() }
+            AudioWord.louder -> { t.quiet = false; t.loudness() }
             AudioWord.end -> {}
         }
     }

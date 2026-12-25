@@ -6,6 +6,11 @@ for the web, as Apple's in Xcode 26 cannot, `vein` gets Zig (about 55 MB) the fi
 what is missing and how to get it. `vein doctor --fix` also mends what needs no password, no licence and no large download,
 and says each thing it did.
 
+Blood keeps what it has built in the project's `.blood`, in a folder for each platform: about 140 MB each for a new app.
+Deleting `.blood` only makes the next builds slower. A project from vein 0.2.9 or earlier also has there the one store
+that all platforms shared, `.blood/store-main`, which no build reads any more: `vein doctor` says how large it is, and
+`vein doctor --fix` removes it.
+
 ```sh
 curl -fsSL https://github.com/jersco/vein/releases/latest/download/install.sh | sh
 cd ~/Code
@@ -19,7 +24,8 @@ gets the newest version, and `vein upgrade 0.1.0` a certain one. To remove it, d
 `# vein` from your shell's settings.
 
 The first time, `vein` downloads the Blood compiler (about 120 MB) and checks it. After that a new app takes a tenth of a
-second. `vein dev` opens it on your iPhone if one is connected, and else in a simulator. `vein dev web` runs it for your browser instead, at the address it prints.
+second. `vein dev` opens it on your iPhone if one is connected and unlocked, else in a simulator, else in your browser,
+and says which before it builds. `vein dev web` runs it for your browser, at the address it prints.
 
 Open `app.blood`, change a text and save. The running app changes at once and keeps its state; other changes take the
 compiler about a second.

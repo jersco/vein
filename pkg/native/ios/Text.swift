@@ -71,6 +71,8 @@ private final class TextEditor: NativeView, UITextViewDelegate {
     /// The words as they were when nothing was composed last, and what the app chose while something is.
     private var settled = ""
     private var waiting: [(base: String, theirs: String, heard: Int)] = []
+    /// How far up the words had gone when that was last said.
+    private var told_at = -1.0
     /// The words' own font and colour: set again, they would wipe every look.
     private var font = UIFont.systemFont(ofSize: 17), color = UIColor.label
     override var passesScroll: Bool { true }
@@ -242,6 +244,18 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         // A text that fits leaves the drag to the page.
         input.isScrollEnabled = input.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height > bounds.height + 1
         tellCaret()
+        tellScroll()
+    }
+    /// Says how far up the words have gone: what Blood draws for a covered editor stands at the same place.
+    private func tellScroll() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let far = self.input.contentSize.height - self.input.bounds.height
+            let at = Double(max(0, min(self.input.contentOffset.y, far)).rounded())
+            guard at != self.told_at else { return }
+            self.told_at = at
+            self.say("@scrolled") { $0.num(at) }
+        }
     }
     override func didMoveToWindow() { super.didMoveToWindow(); takeKeyboard() }
     /// Once it is on screen: a view that is not cannot have the keyboard.
@@ -257,7 +271,7 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         tellCaret()
         looks.tell(input, say: { self.say($0, $1) })
     }
-    func scrollViewDidScroll(_ scroll: UIScrollView) { tellCaret() }
+    func scrollViewDidScroll(_ scroll: UIScrollView) { tellCaret(); tellScroll() }
     /// Where Return sends, the line break typed by itself is the app's news and never the field's text: with nothing
     /// to send, the app's words would not change and the break would stay.
     func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {

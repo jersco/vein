@@ -1,4 +1,10 @@
-/// The Keychain: passwords, tokens and keys, encrypted by the phone. They stay when the app is deleted.
+/// The Keychain: passwords, tokens and keys, encrypted by the phone.
+///
+/// An app can read them once the phone has been unlocked after it started, also while it is locked again, so that work
+/// in the background has its token. For a value that only the owner may see, `put_locked`.
+///
+/// Deleting the app: on an iPhone or a Mac they stay, and the app finds them when it is installed again (Apple does not
+/// promise it). On Android they go with the app. A browser keeps them until the site's data is cleared.
 namespace secure
 
 @derive(native.Events)
@@ -15,6 +21,8 @@ pub enum Event {
 pub enum Call {
     Put { key: str, value: str }
     Get { key: str }
+    PutLocked { key: str, value: str }
+    GetLocked { key: str, reason: str }
     @native.Calls(silent: true)
     Remove { key: str }
     /// Asks the phone once for true randomness, answered with `Seed`.
@@ -23,8 +31,28 @@ pub enum Call {
 
 /// Keeps `value` under `key`, where the system keeps secrets. Answered with `Kept`.
 pub fn put<Msg>(mut c: ui.Cmds<Msg>, key: str, value: str) -> u64 { native.send(mut c, Call.Put { key: key.clone(), value: value.clone() }) }
-/// What is kept under `key`, answered with `Value`.
+/// What is kept under `key`, answered with `Value`. For a key that `put_locked` wrote it answers `Failed`.
 pub fn get<Msg>(mut c: ui.Cmds<Msg>, key: str) -> u64 { native.send(mut c, Call.Get { key: key.clone() }) }
+
+/// Keeps `value` under `key` behind Face ID, Touch ID or a finger: only `get_locked` reads it, and the passcode does not.
+/// Answered with `Kept`, and it asks the person nothing. A key holds one value: this and `put` replace each other.
+///
+/// The value stays on this phone, out of every backup, and is **gone for good** (`get_locked` answers `.None`) when:
+///
+/// - the passcode or screen lock is removed, on both;
+/// - a face or finger is added, on both;
+/// - a face or finger is removed, on an iPhone; on Android only when the last one is.
+///
+/// So keep nothing here that cannot be had again, by signing in for one. It needs `biometrics` in package.blood too, for
+/// the words Face ID shows. It answers `Failed` with "unavailable" on a phone with no face or finger set up, in a
+/// browser, and on a Mac unless Apple signed the app for it.
+pub fn put_locked<Msg>(mut c: ui.Cmds<Msg>, key: str, value: str) -> u64 { native.send(mut c, Call.PutLocked { key: key.clone(), value: value.clone() }) }
+/// Asks for the person's face or finger and answers `Value` with what `put_locked` kept. `reason` says why, and
+/// completes "The app wants to…". A person who turns it down answers `Failed` with "cancelled".
+pub fn get_locked<Msg>(mut c: ui.Cmds<Msg>, key: str, reason: str) -> u64 {
+    if reason == "" { return native.refuse(mut c, "secure", "secure.get_locked needs words for why, such as \"open your vault\".") }
+    native.send(mut c, Call.GetLocked { key: key.clone(), reason: reason.clone() })
+}
 /// Forgets what is kept under `key`.
 pub fn remove<Msg>(mut c: ui.Cmds<Msg>, key: str) { let _ = native.send(mut c, Call.Remove { key: key.clone() }) }
 

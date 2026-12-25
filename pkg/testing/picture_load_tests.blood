@@ -176,3 +176,42 @@ test "one that moves ends with the frame that leaves it out, as it did" {
     app.count = 0
     assert p.check(after(mut p, mut app) == [GONE], "ended at once")
 }
+
+test "one that was not reached is tried again after growing waits and then rests, and nothing is drawn in between" {
+    let (p, app) = started()
+    let _ = present(mut p)
+    for secs in [2.0f32, 8.0, 30.0] {
+        p.w.pictures.arrived(1, 0, 1, p.w.now_ns)
+        p.w.repaint()
+        p.frame(mut app)
+        assert p.check(present(mut p).len() == 0u64, "not at once")
+        p.wait(mut app, secs - 0.5)
+        assert p.check(present(mut p).len() == 0u64 && !p.w.wants_frame_now(), "still waiting, with nothing to draw")
+        assert p.check(p.w.next_deadline_ns() is .Some(_), "woken when it is time")
+        p.wait(mut app, 1.0)
+        assert p.check(present(mut p) == [ONE], "tried again")
+    }
+    p.w.pictures.arrived(1, 0, 1, p.w.now_ns)
+    p.w.repaint()
+    p.wait(mut app, 120.0)
+    assert p.check(present(mut p).len() == 0u64, "three tries, then it rests")
+    assert p.check(p.w.next_deadline_ns() is .None, "and nothing wakes the phone for it")
+}
+
+test "one that was not reached is asked for again when the app comes to the front, and a missing one never" {
+    let (p, app) = started()
+    let _ = present(mut p)
+    p.w.pictures.arrived(1, 0, 1, p.w.now_ns)
+    p.w.repaint()
+    p.frame(mut app)
+    let _ = present(mut p)
+    p.away(mut app, 1.0)
+    assert p.check(present(mut p) == [ONE], "tried as the app comes back")
+    p.w.pictures.arrived(1, 0, 0, p.w.now_ns)
+    p.w.repaint()
+    p.frame(mut app)
+    let _ = present(mut p)
+    p.away(mut app, 1.0)
+    p.wait(mut app, 60.0)
+    assert p.check(present(mut p).len() == 0u64, "what is not there is not asked for again")
+}

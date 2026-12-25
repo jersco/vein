@@ -9,37 +9,30 @@ const video = (blob) => new Promise((done, fail) => {
     v.onerror = () => fail(new Failure('failed', 'This browser cannot read that video.'))
 })
 
+// Each chosen file is copied, and told as it is: a video's size and length, a picture's size the way up it is shown.
 async function keep(files, chosen) {
     const all = []
     for (const f of chosen) {
-        const b = await createImageBitmap(f).catch(() => null)
-        if (!b) continue
-        const path = fresh(f.type.split('/')[1]?.replace('jpeg', 'jpg') ?? 'img')
+        const moves = f.type.startsWith('video/')
+        const seen = await (moves ? video(f) : createImageBitmap(f)).catch(() => null)
+        // A picture that cannot be read is left out. A video is kept all the same: another player may know it.
+        if (!seen && !moves) continue
+        const path = fresh(moves ? f.name?.split('.').pop() || (f.type.includes('mp4') ? 'mp4' : 'webm') : f.type.split('/')[1]?.replace('jpeg', 'jpg') ?? 'img')
         await files.write(path, f)
-        all.push({ path, width: b.width, height: b.height })
-        b.close()
+        const length = moves && Number.isFinite(seen?.duration) ? seen.duration : 0
+        all.push({ path, width: (moves ? seen?.videoWidth : seen.width) ?? 0, height: (moves ? seen?.videoHeight : seen.height) ?? 0, length, size: f.size, mime: f.type })
+        if (moves) seen && URL.revokeObjectURL(seen.src)
+        else seen.close()
     }
     if (!all.length) throw new Failure('failed', 'This browser cannot read that picture.')
     return { picked: all }
 }
 
-async function films(files, chosen) {
-    const all = []
-    for (const f of chosen) {
-        const path = fresh(f.name?.split('.').pop() || (f.type.includes('mp4') ? 'mp4' : 'webm'))
-        await files.write(path, f)
-        const v = await video(f).catch(() => null)
-        all.push({ path, width: v?.videoWidth ?? 0, height: v?.videoHeight ?? 0 })
-        v && URL.revokeObjectURL(v.src)
-    }
-    if (!all.length) throw new Failure('failed', 'This browser cannot read that video.')
-    return { picked: all }
-}
-
 const canvasPicture = async (files, canvas, png, quality) => {
-    const path = fresh(png ? 'png' : 'jpg')
-    await files.write(path, await new Promise((r) => canvas.toBlob(r, png ? 'image/png' : 'image/jpeg', quality)))
-    return { picked: [{ path, width: canvas.width, height: canvas.height }] }
+    const path = fresh(png ? 'png' : 'jpg'), mime = png ? 'image/png' : 'image/jpeg'
+    const made = await new Promise((r) => canvas.toBlob(r, mime, quality))
+    await files.write(path, made)
+    return { picked: [{ path, width: canvas.width, height: canvas.height, length: 0, size: made.size, mime }] }
 }
 
 const stored = async (files, path) => new Blob([await files.read(path)])
@@ -50,14 +43,11 @@ const bitmap = async (files, path) => {
 }
 
 export default {
-    async pick({ limit }) {
-        const most = Math.max(1, limit)
-        return keep(this.files, (await choose({ accept: 'image/*', multiple: most > 1 })).slice(0, most))
-    },
-
-    async videos({ limit }) {
-        const most = Math.max(1, limit)
-        return films(this.files, (await choose({ accept: 'video/*', multiple: most > 1 })).slice(0, most))
+    async pick({ limit, what }) {
+        // 0 is as many as the person likes.
+        const most = limit === 0 ? Infinity : Math.max(1, limit)
+        const accept = { pictures: 'image/*', videos: 'video/*', both: 'image/*,video/*' }[what]
+        return keep(this.files, (await choose({ accept, multiple: most > 1 })).slice(0, most))
     },
 
     async save({ path }) {

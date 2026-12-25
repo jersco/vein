@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import java.lang.ref.WeakReference
 import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Gravity
@@ -13,10 +14,15 @@ import android.widget.MediaController
 import kotlin.math.max
 import kotlin.math.min
 
-class VideoPlugin : Plugin(), VideoViews { override fun player(): VideoPlayerView = VideoView(this) }
+class VideoPlugin : Plugin(), VideoCalls, VideoViews {
+    /** The videos on screen, by the key the app seeks them by. */
+    internal val shown = HashMap<String, WeakReference<VideoView>>()
+    override fun player(): VideoPlayerView = VideoView(this)
+    override suspend fun seek(name: String, seconds: Double) { shown[name]?.get()?.jump(seconds) }
+}
 
 @SuppressLint("ViewConstructor")
-class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTextureListener, MediaController.MediaPlayerControl {
+class VideoView(private val videos: VideoPlugin) : VideoPlayerView(videos), TextureView.SurfaceTextureListener, MediaController.MediaPlayerControl {
     private val screen = TextureView(context)
     private val buttons = MediaController(context)
     private var player: MediaPlayer? = null
@@ -28,11 +34,17 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
     private var sound: AudioHold? = null
     /** Paused by what the phone or the app's own microphone did, to go on when that is over. */
     private var waiting = false
+    private var name = ""; private var volume = 1f; private var quieter = false; private var speed = 1f
+    /** While a jump is on its way the player does not yet say where it is. */
+    private var seeking = false
+    /** The last place the app was told. */
+    private var told = -1
     private val clock = object : Runnable {
         override fun run() {
             float()
-            // The app hears nothing while the window is small, so what comes twice a second is not kept for it.
-            if (ready && isPlaying && !plugin.native.view.small) say(VideoEvent.Time(currentPosition / 1000.0))
+            // The app hears nothing while the window is small, so what comes twice a second is not kept for it. A paused
+            // one says where it is once, when it has stopped or been moved.
+            if (ready && !seeking && !plugin.native.view.small && (isPlaying || currentPosition != told)) { told = currentPosition; say(VideoEvent.Time(told / 1000.0)) }
             postDelayed(this, 500)
         }
     }
@@ -53,7 +65,18 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
             if (held.paused) { waiting = true; return }
         }
         player?.start()
+        pace()
     }
+    /** Setting a speed starts a paused player too, so it is set on one that plays. */
+    private fun pace() { val p = player ?: return; if (ready && p.isPlaying && p.playbackParams.speed != speed) p.playbackParams = p.playbackParams.setSpeed(speed) }
+    fun jump(seconds: Double) {
+        val p = player ?: return
+        if (!ready) { begin = seconds; return }
+        seeking = true
+        p.seekTo((seconds * 1000).toLong().coerceAtLeast(0), MediaPlayer.SEEK_CLOSEST)
+    }
+    /** Where to begin, until the video is ready. */
+    private var begin = 0.0
     private fun quiet() { sound?.release(); sound = null; waiting = false }
     private fun hear(word: AudioWord) {
         val p = player ?: return
@@ -61,8 +84,8 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
             AudioWord.pause -> if (ready && p.isPlaying) { waiting = true; p.pause() }
             AudioWord.stop -> { waiting = false; if (ready && p.isPlaying) p.pause() }
             AudioWord.goOn -> if (waiting) { waiting = false; p.start() }
-            AudioWord.quieter -> p.setVolume(0.25f, 0.25f)
-            AudioWord.louder -> volume()
+            AudioWord.quieter -> { quieter = true; volume() }
+            AudioWord.louder -> { quieter = false; volume() }
             AudioWord.end -> {}
         }
         float()
@@ -77,8 +100,12 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
         setOnClickListener { if (shows && ready) { if (buttons.isShowing) buttons.hide() else buttons.show(3000) } }
         post(clock)
     }
-    override fun update(source: String, playing: Boolean, controls: Boolean, loops: Boolean, muted: Boolean, fill: Boolean, background: Boolean) {
+    override fun update(name: String, source: String, playing: Boolean, controls: Boolean, loops: Boolean, muted: Boolean, volume: Double, speed: Double, from: Double, fill: Boolean, background: Boolean) {
         val next = source; val play = playing
+        if (name != this.name) { this.name = name; videos.shown.entries.removeAll { it.value.get() == null }; videos.shown[name] = WeakReference(this) }
+        this.volume = volume.toFloat().coerceIn(0f, 1f)
+        val pace = speed.toFloat().coerceIn(0.5f, 2f)
+        if (pace != this.speed) { this.speed = pace; pace() }
         shows = controls; this.loops = loops; mute = muted; fills = fill; behind = background
         if (!shows) buttons.hide()
         if (next != this.source) {
@@ -87,10 +114,16 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
             quiet()
             player?.release()
             ready = false
+            seeking = false
+            told = -1
+            begin = from
             player = MediaPlayer().also { p ->
-                p.setOnPreparedListener { ready = true; fit(); volume(); say(VideoEvent.Ready(max(0, p.duration) / 1000.0)); if (this.playing) play() else p.seekTo(1); float() }
+                p.setOnPreparedListener { ready = true; fit(); volume(); say(VideoEvent.Ready(max(0, p.duration) / 1000.0)); if (begin > 0) jump(begin) else if (!this.playing) p.seekTo(1); if (this.playing) play(); float() }
+                p.setOnSeekCompleteListener { seeking = false }
                 p.setOnVideoSizeChangedListener { _, _, _ -> fit() }
-                p.setOnErrorListener { _, _, _ -> ready = false; say(VideoEvent.Failed(Failure("failed", "The video did not open."))); true }
+                // The player does not say why. From a web address it is most often the connection.
+                val words = if (next.startsWith("http")) "The video did not open. Check the connection and try again." else "The video did not open."
+                p.setOnErrorListener { _, _, _ -> ready = false; say(VideoEvent.Failed(Failure("failed", words))); true }
                 p.setOnCompletionListener { p.seekTo(0); if (this.loops) p.start() else { quiet(); this.playing = false; say(VideoEvent.Ended) } }
                 screen.surfaceTexture?.let { p.setSurface(Surface(it)) }
                 try { if (next.startsWith("http")) p.setDataSource(context, Uri.parse(next)) else p.setDataSource(plugin.files.at(next).path); p.prepareAsync() } catch (_: Exception) { say(VideoEvent.Failed(Failure("missing", "There is no video $next."))) }
@@ -102,7 +135,7 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
         float()
     }
     private fun volume() {
-        val v = if (mute) 0f else 1f
+        val v = if (mute) 0f else if (quieter) volume / 4 else volume
         player?.setVolume(v, v)
         if (mute) quiet() else if (sound == null && ready && player?.isPlaying == true) play()
     }

@@ -105,3 +105,56 @@ test "table: choosing ten thousand rows at once does not move the chosen along f
     counted(mut t, data, .Move(10000, true))
     assert t.chosen.count(10000) == 10000
 }
+
+enum Msg { Tap }
+
+/// Three clients, or one row named by a number of `named` alone.
+priv struct Clients { named: str = "" }
+
+impl vein.TableRows for Clients {
+    fn row_count(rows: Self) -> u64 { if rows.named == "" { 3 } else { 1 } }
+    fn row_key(_rows: Self, row: u64) -> u64 { row }
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell {
+        if col == 0 && rows.named != "" { return .Words(rows.named.clone()) }
+        if col == 0 { .Words(if row == 0 { "Northwind Traders" } else if row == 1 { "Fable Ceramics" } else { "Juniper & Sons" }) } else { .Number(1740.15) }
+    }
+}
+
+priv struct Wide { system: vein.System = vein.System {}, table: vein.Table = vein.Table {}, named: str = "" }
+
+impl ui.App<Msg> for Wide {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            let columns: Vec<vein.Column> = [vein.Column { head: "Client" }, vein.Column { head: "Amount", number: true, places: 2 }, vein.Column { head: "Paid", number: true, places: 2 }]
+            vein.table(mut v, e, "t", vein.TableSpec { columns, select: .Many, h: 900.0 }, s.table, Clients { named: s.named.clone() }, { move _t => .Tap })
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "table: on a narrow phone, at every text size, the name that names a row is not cut" {
+    // The widest of them with the largest text an iPhone has.
+    for (wide, text) in [(320i32, 1.0f32), (320, 1.35), (320, 2.0), (360, 1.0), (430, 1.35), (393, 3.1)] {
+        let p = testing.phone_of<Msg>(wide, 700)
+        p.text_size(text)
+        let app = Wide { system: p.system }
+        p.show(mut app)
+        assert p.settle(mut app)
+        for x in p.problems(mut app) { assert p.check(x.kind != "cut off", "$wide at $text: ${x.words}: ${x.why}") }
+    }
+}
+
+test "table: a number that names a row is set smaller on its one line, and not broken in two" {
+    let p = testing.phone_of<Msg>(320i32, 700)
+    let app = Wide { system: p.system, named: "202600012301" }
+    p.show(mut app)
+    assert p.settle(mut app)
+    for x in p.problems(mut app) { assert p.check(x.kind != "cut off", "${x.words}: ${x.why}") }
+    let seen = 0u64
+    for t in ui.ios.letterings(p.w) {
+        if t.words == "202600012301" { seen += 1; assert t.rect.h < 30.0 && t.points < 17.0 }
+    }
+    assert seen == 1
+}

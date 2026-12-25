@@ -1,5 +1,7 @@
 package blood
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import java.io.BufferedInputStream
 import java.io.EOFException
@@ -18,22 +20,40 @@ import javax.net.ssl.SSLSocketFactory
 
 class HttpPlugin : Plugin(), HttpCalls {
     private val sockets = HashMap<Long, WebSocket>()
+    private var front = false
+    private val clock = Handler(Looper.getMainLooper())
+    private val look = object : Runnable {
+        override fun run() {
+            for (socket in sockets.values) when (socket.beat?.look()) {
+                SocketBeat.Do.ping -> beside(socket::ping)
+                SocketBeat.Do.giveUp -> beside(socket::cut)
+                else -> {}
+            }
+            schedule()
+        }
+    }
+    /** Looks again shortly, while there is a socket and the app is in front: nothing is woken for one that is away. */
+    private fun schedule() {
+        clock.removeCallbacks(look)
+        if (front && sockets.isNotEmpty()) clock.postDelayed(look, SocketBeat.LOOK)
+    }
+    override fun active(on: Boolean) {
+        front = on
+        if (on) for (socket in sockets.values) socket.beat?.back()
+        schedule()
+    }
 
     override suspend fun send(request: HttpRequest, answers: Answers<HttpEvent>) {
         val address = request.url
         val url = try { URL(address) } catch (_: java.net.MalformedURLException) { throw Failure("failed", "\"$address\" is not a web address.") }
         if (url.protocol != "http" && url.protocol != "https") throw Failure("failed", "\"$address\" is not a web address.")
-        val c = url.openConnection() as HttpURLConnection
+        var open: HttpURLConnection? = null
         var stopped = false
-        answers.onStop { stopped = true; beside(c::disconnect) }
+        answers.onStop { stopped = true; open?.let { beside(it::disconnect) } }
         work(answers) {
             try {
-                c.requestMethod = request.method
                 val wait = (request.timeout * 1000).toInt().coerceAtLeast(1)
-                c.connectTimeout = wait; c.readTimeout = wait
-                for (header in request.headers) c.setRequestProperty(header.name, header.value)
-                val body = request.body
-                if (body.isNotEmpty()) { c.doOutput = true; c.setFixedLengthStreamingMode(body.size); c.outputStream.use { it.write(body) } }
+                val c = askServer(url, request.method, request.headers.map { it.name to it.value }, request.body) { it.connectTimeout = wait; it.readTimeout = wait; open = it }
                 val status = c.responseCode; val from: InputStream? = if (status >= 400) c.errorStream else c.inputStream
                 val got: ByteArray
                 if (request.saveTo.isEmpty() || status >= 400) got = from?.use { it.readBytes() } ?: ByteArray(0)
@@ -56,7 +76,7 @@ class HttpPlugin : Plugin(), HttpCalls {
                 if (!stopped) { answers.send(HttpEvent.Got(HttpResponse(status.toLong(), about, got))); answers.end() }
             } catch (e: Throwable) {
                 if (!stopped) { answers.fail(e); answers.end() }
-            } finally { c.disconnect() }
+            } finally { open?.disconnect() }
         }
     }
     override suspend fun socket(url: String, headers: List<HttpHeader>, answers: Answers<HttpEvent>) {
@@ -71,9 +91,14 @@ class HttpPlugin : Plugin(), HttpCalls {
             try {
                 socket.open()
                 answers.send(HttpEvent.Opened)
+                socket.beat = SocketBeat()
+                activity.runOnUiThread(::schedule)
                 while (true) { val (words, bytes) = socket.next() ?: break; answers.send(if (words != null) HttpEvent.Message(words) else HttpEvent.Bytes(bytes!!)) }
                 ended { answers.send(HttpEvent.Closed) }
-            } catch (e: Throwable) { ended { answers.fail(e) } } finally { socket.close() }
+            } catch (e: Throwable) {
+                // Cut here for want of an answer, the same end as a connection that drops.
+                ended { answers.fail(if (socket.silent) java.net.SocketException("The other end does not answer.") else e) }
+            } finally { socket.close() }
         }
     }
     override suspend fun write(socket: Long, words: String) {
@@ -88,10 +113,17 @@ private class WebSocket(private val at: URI, private val headers: List<HttpHeade
     private lateinit var from: InputStream
     private lateinit var to: OutputStream
     private val dice = SecureRandom()
+    private val plain = Socket()
+    /** Set once the line is open. */
+    @Volatile var beat: SocketBeat? = null
+    @Volatile var silent = false
+
+    fun ping() { try { send(9, ByteArray(0)) } catch (_: IOException) {} }
+    /** Ends a line that no longer answers. Nothing is said on it first: that could wait for ever. */
+    fun cut() { silent = true; try { plain.close() } catch (_: IOException) {} }
 
     fun open() {
         val safe = at.scheme == "wss"; val port = if (at.port > 0) at.port else if (safe) 443 else 80
-        val plain = Socket()
         plain.connect(java.net.InetSocketAddress(at.host, port), 20_000)
         socket = if (safe) (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(plain, at.host, port, true).also {
             it as SSLSocket
@@ -113,13 +145,14 @@ private class WebSocket(private val at: URI, private val headers: List<HttpHeade
     }
     private fun line(): String { val s = StringBuilder(); while (true) { val c = byte(); if (c == 10) return s.toString().trimEnd('\r'); if (s.length > 16384) throw IOException("The answer is too long."); s.append(c.toChar()) } }
     private fun byte() = from.read().also { if (it < 0) throw EOFException("The connection closed.") }
-    private fun bytes(n: Int): ByteArray { val b = ByteArray(n); var i = 0; while (i < n) { val k = from.read(b, i, n - i); if (k < 0) throw EOFException("The connection closed."); i += k }; return b }
+    private fun bytes(n: Int): ByteArray { val b = ByteArray(n); var i = 0; while (i < n) { val k = from.read(b, i, n - i); if (k < 0) throw EOFException("The connection closed."); i += k; beat?.heard() }; return b }
 
     /** The next message: words or bytes. Null when the other side closes. */
     fun next(): Pair<String?, ByteArray?>? {
         var kind = 0; val all = java.io.ByteArrayOutputStream()
         while (true) {
             val head = byte(); val code = head and 15; val second = byte()
+            beat?.heard()
             var size = (second and 127).toLong()
             if (size == 126L) size = (byte() shl 8 or byte()).toLong() else if (size == 127L) { size = 0; repeat(8) { size = size shl 8 or byte().toLong() } }
             if (size < 0 || size + all.size() > 64L shl 20) throw IOException("The message is too large.")

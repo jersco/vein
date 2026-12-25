@@ -22,6 +22,8 @@ Before you send a change:
 - Change how codes are read, or `index.html`? `node scripts/test/web-test.mjs`.
 - Change the web app's service worker, or what a web build writes? `node scripts/test/web-open.mjs` opens a built app on a
   server that hangs, fails and changes under it.
+- Change `files`, `sqlite` or `secure`, or how a host keeps things? `sh scripts/test/storage/run.sh web` asks for all of it in
+  a real app; `sim`, `android` and `mac` do the same there, and all four have to answer alike.
 - Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/web/shaders.js`, then run
   `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
 - Change Kotlin? `./vein build gallery android && sh scripts/check/android-lint.sh`. A call newer than Android 10 that does not

@@ -8,7 +8,7 @@ export default {
         const system = navigator.userAgentData?.platform || (/iPhone|iPad/.test(agent) ? 'iOS' : /Android/.test(agent) ? 'Android' : /Mac/.test(agent) ? 'macOS' : /Win/.test(agent) ? 'Windows' : 'Linux')
         const tablet = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) >= 600
         return { about: {
-            maker: '', model: more?.model ?? '', system: `${name} ${parseInt(browser?.[2]) || ''} on ${system}`, tablet, simulator: false,
+            maker: '', modelId: more?.model ?? '', system: `${name} ${parseInt(browser?.[2]) || ''} on ${system}`, tablet, simulator: false,
             memory: (navigator.deviceMemory ?? 0) * 2 ** 30, cores: navigator.hardwareConcurrency ?? 0,
         } }
     },

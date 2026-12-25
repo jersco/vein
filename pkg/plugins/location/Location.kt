@@ -41,14 +41,29 @@ class LocationPlugin : Plugin(), LocationCalls {
         // The person can choose to tell only roughly.
         if (!has(Manifest.permission.ACCESS_FINE_LOCATION) && !has(Manifest.permission.ACCESS_COARSE_LOCATION)) throw Failure("denied", "The app may not use your location.")
     }
-    private fun source(): String {
+    /** Satellites are asked first only from `High` on: below it, the network's rough place is enough and costs little. */
+    private fun source(accuracy: LocationAccuracy): String {
         val on = places.getProviders(true)
-        return (if (Build.VERSION.SDK_INT >= 31) listOf(LocationManager.FUSED_PROVIDER) else emptyList()).plus(listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER))
+        val ours = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        return (if (Build.VERSION.SDK_INT >= 31) listOf(LocationManager.FUSED_PROVIDER) else emptyList()).plus(if (satellites(accuracy)) ours else ours.reversed())
             .firstOrNull { it in on && (it != LocationManager.GPS_PROVIDER || has(Manifest.permission.ACCESS_FINE_LOCATION)) } ?: throw Failure("unavailable", "Location is turned off on this phone.")
     }
-    /** As exact as the person allows. Left to itself, Android does not turn the satellites on for this. */
-    @TargetApi(31) private fun exact(every: Long, meters: Float) = LocationRequest.Builder(every).setQuality(if (has(Manifest.permission.ACCESS_FINE_LOCATION)) LocationRequest.QUALITY_HIGH_ACCURACY else LocationRequest.QUALITY_BALANCED_POWER_ACCURACY)
-        .setMinUpdateDistanceMeters(meters)
+    private fun satellites(accuracy: LocationAccuracy) = accuracy >= LocationAccuracy.High
+    /** Left to itself, Android does not turn the satellites on. */
+    @TargetApi(31) private fun request(accuracy: LocationAccuracy, every: Long, meters: Float) = LocationRequest.Builder(every).setQuality(when {
+        accuracy <= LocationAccuracy.Low -> LocationRequest.QUALITY_LOW_POWER
+        !satellites(accuracy) || !has(Manifest.permission.ACCESS_FINE_LOCATION) -> LocationRequest.QUALITY_BALANCED_POWER_ACCURACY
+        else -> LocationRequest.QUALITY_HIGH_ACCURACY
+    }).setMinUpdateDistanceMeters(meters)
+    /** How far off a fix from a moment ago may be to answer for a new one. */
+    private fun near(accuracy: LocationAccuracy) = when (accuracy) {
+        LocationAccuracy.Lowest -> 3000f
+        LocationAccuracy.Low -> 1000f
+        LocationAccuracy.Balanced -> 100f
+        LocationAccuracy.High -> 20f
+        else -> 10f
+    }
+    private fun remembered() = places.getProviders(true).mapNotNull { try { places.getLastKnownLocation(it) } catch (e: SecurityException) { null } }.maxByOrNull { it.elapsedRealtimeNanos }
     private fun at(p: Location) = LocationEvent.At(LocationPlace(p.latitude, p.longitude, p.accuracy.toDouble(), p.altitude,
         if (p.hasSpeed()) p.speed.toDouble() else -1.0, if (p.hasBearing()) p.bearing.toDouble() else -1.0, p.time / 1000.0))
     @Suppress("OVERRIDE_DEPRECATION")
@@ -92,25 +107,30 @@ class LocationPlugin : Plugin(), LocationCalls {
         allow(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         return access()
     }
-    override suspend fun once(): LocationEvent {
+    override suspend fun last(): LocationEvent {
         allowed()
-        val from = source()
+        return at(remembered() ?: throw Failure("missing", "This phone remembers no place yet."))
+    }
+    override suspend fun once(accuracy: LocationAccuracy): LocationEvent {
+        allowed()
+        val from = source(accuracy)
         // Where it was a moment ago is an answer without waiting for the satellites.
-        val known = places.getProviders(true).mapNotNull { try { places.getLastKnownLocation(it) } catch (e: SecurityException) { null } }.maxByOrNull { it.elapsedRealtimeNanos }
-        if (known != null && android.os.SystemClock.elapsedRealtimeNanos() - known.elapsedRealtimeNanos < 30_000_000_000) return at(known)
+        val known = remembered()
+        if (known != null && android.os.SystemClock.elapsedRealtimeNanos() - known.elapsedRealtimeNanos < 30_000_000_000 && known.accuracy <= near(accuracy)) return at(known)
         return suspendCoroutine { answer ->
             val got = java.util.function.Consumer<Location?> { p ->
                 val found = p ?: known
                 if (found != null) answer.resume(at(found)) else answer.resumeWithException(Failure("unavailable", "This phone does not know where it is."))
             }
             if (Build.VERSION.SDK_INT >= 30) {
-                if (Build.VERSION.SDK_INT >= 31) places.getCurrentLocation(from, exact(0, 0f).setDurationMillis(15_000).build(), null, context.mainExecutor, got)
+                if (Build.VERSION.SDK_INT >= 31) places.getCurrentLocation(from, request(accuracy, 0, 0f).setDurationMillis(15_000).build(), null, context.mainExecutor, got)
                 else places.getCurrentLocation(from, null, context.mainExecutor, got)
             } else {
                 // Android 10 has no call that gives up by itself, and satellites are not heard indoors: the network and
                 // the satellites are both asked, the first answer counts, and after 15 seconds there is none to wait for.
                 val on = places.getProviders(true)
-                val asked = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in on && (it != LocationManager.GPS_PROVIDER || has(Manifest.permission.ACCESS_FINE_LOCATION)) }
+                val both = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in on && (it != LocationManager.GPS_PROVIDER || has(Manifest.permission.ACCESS_FINE_LOCATION)) }
+                val asked = if (!satellites(accuracy) && LocationManager.NETWORK_PROVIDER in both) listOf(LocationManager.NETWORK_PROVIDER) else both
                 var open = true
                 val main = android.os.Handler(android.os.Looper.getMainLooper())
                 var watch: Watch? = null
@@ -129,15 +149,17 @@ class LocationPlugin : Plugin(), LocationCalls {
             }
         }
     }
-    override suspend fun watch(meters: Double, answers: Answers<LocationEvent>) {
+    override suspend fun watch(meters: Double, accuracy: LocationAccuracy, answers: Answers<LocationEvent>) {
         // A stop during the permission question counts.
         var open = true; val watch = Watch { answers.send(at(it)) }
         answers.onStop { open = false; places.removeUpdates(watch) }
         allowed()
         if (!open) return
         val step = maxOf(0f, meters.toFloat())
-        if (Build.VERSION.SDK_INT >= 31) places.requestLocationUpdates(source(), exact(1000, step).build(), context.mainExecutor, watch)
-        else places.requestLocationUpdates(source(), 1000, step, watch)
+        // How often the phone may look, by how exact it is to be, as Expo does.
+        val every = listOf(10_000L, 5_000L, 3_000L, 2_000L, 1_000L, 500L)[accuracy.ordinal]
+        if (Build.VERSION.SDK_INT >= 31) places.requestLocationUpdates(source(accuracy), request(accuracy, every, step).build(), context.mainExecutor, watch)
+        else places.requestLocationUpdates(source(accuracy), every, step, watch)
     }
     override suspend fun compass(answers: Answers<LocationEvent>) {
         val turn = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: throw Failure("unavailable", "This device has no compass.")
@@ -163,12 +185,12 @@ class LocationPlugin : Plugin(), LocationCalls {
         if (!has(Manifest.permission.ACCESS_FINE_LOCATION) && !has(Manifest.permission.ACCESS_COARSE_LOCATION)) return
         fun north(p: Location) { off = GeomagneticField(p.latitude.toFloat(), p.longitude.toFloat(), p.altitude.toFloat(), System.currentTimeMillis()).declination }
         // It changes little over many kilometers, so any place the phone remembers does.
-        val known = places.getProviders(true).mapNotNull { try { places.getLastKnownLocation(it) } catch (e: SecurityException) { null } }.maxByOrNull { it.elapsedRealtimeNanos }
+        val known = remembered()
         if (known != null) north(known)
         else try {
             val first = Watch { places.removeUpdates(waiting!!); north(it) }
             waiting = first
-            places.requestLocationUpdates(source(), 0, 0f, first)
+            places.requestLocationUpdates(source(LocationAccuracy.Balanced), 0, 0f, first)
         } catch (e: Failure) {
             // Location is switched off: magnetic north.
         }

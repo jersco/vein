@@ -18,6 +18,8 @@ import android.os.IBinder
 class RecorderPlugin : Plugin(), RecorderCalls {
     /** The recording there is: how to end it, keeping the file or not. */
     private var running: ((Boolean) -> Unit)? = null
+    /** Pauses it, or goes on. */
+    private var holding: ((Boolean) -> Unit)? = null
 
     override suspend fun start(path: String, answers: Answers<RecorderEvent>) = ask(Manifest.permission.RECORD_AUDIO) { yes ->
         // The notification that says it is recording shows only with a yes to this. It records either way.
@@ -31,6 +33,9 @@ class RecorderPlugin : Plugin(), RecorderCalls {
             if (running != null) throw Failure("unavailable", "It is recording already.")
             val at = files.at(path)
             at.parentFile?.mkdirs()
+            // Refused before anything is touched: what was recorded under this name stays.
+            val left = { at.parentFile!!.usableSpace }
+            if (left() < 2L shl 20) throw Failure("failed", NO_ROOM)
             @Suppress("DEPRECATION")
             val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(activity) else MediaRecorder()
             r.setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -45,15 +50,19 @@ class RecorderPlugin : Plugin(), RecorderCalls {
             // Before the microphone starts, while the app is still in front.
             if (away) RecordService.hold(context)
             try { r.prepare(); r.start() } catch (_: Exception) { if (away) RecordService.drop(); r.release(); throw Failure("failed", "The microphone did not start.") }
-            val began = System.nanoTime()
+            var began = System.nanoTime()
+            // When it was paused, or 0.
+            var idle = 0L
             val swipes = RecordService.swipes
             val later = native.later
             var over = false
+            var ticks = 0
             lateinit var tick: Runnable
             fun end(keep: Boolean) {
                 if (over) return
                 over = true
                 running = null
+                holding = null
                 later.removeCallbacks(tick)
                 // Stopped before the first sound, there is nothing to keep.
                 try { r.stop() } catch (_: RuntimeException) {}
@@ -64,12 +73,19 @@ class RecorderPlugin : Plugin(), RecorderCalls {
             }
             tick = Runnable {
                 if (away && RecordService.swipes != swipes) end(true)
+                // With no room Android records on and throws the sound away, without a word. Looked at once a second.
+                else if (++ticks % 10 == 0 && left() < 1L shl 20) { end(true); answers.fail(Failure("failed", "The phone has no room left, so the recording ended.")) }
                 else {
-                    answers.send(RecorderEvent.At((System.nanoTime() - began) / 1e9, r.maxAmplitude / 32767.0))
+                    if (idle == 0L) answers.send(RecorderEvent.At((System.nanoTime() - began) / 1e9, r.maxAmplitude / 32767.0))
                     later.postDelayed(tick, 100)
                 }
             }
             running = ::end
+            holding = { on ->
+                if (on && idle == 0L) { r.pause(); idle = System.nanoTime() }
+                // The time it was paused is not part of the recording.
+                if (!on && idle != 0L) { r.resume(); began += System.nanoTime() - idle; idle = 0L }
+            }
             answers.onStop { end(true) }
             later.post(tick)
         } catch (e: Exception) { answers.fail(e); answers.end() }
@@ -78,6 +94,9 @@ class RecorderPlugin : Plugin(), RecorderCalls {
     override suspend fun finish() = ending(true)
     override suspend fun cancel() = ending(false)
     private fun ending(keep: Boolean) = (running ?: throw Failure("unavailable", "Nothing is being recorded."))(keep)
+    override suspend fun pause() = hold(true)
+    override suspend fun resume() = hold(false)
+    private fun hold(on: Boolean) = (holding ?: throw Failure("unavailable", "Nothing is being recorded."))(on)
 
     /** Whether app.json says a recording goes on while the app is left: then the build has put the service in. */
     private fun goesOn() = runCatching { context.packageManager.getServiceInfo(ComponentName(context, RecordService::class.java), 0) }.isSuccess

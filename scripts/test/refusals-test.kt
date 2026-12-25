@@ -1,5 +1,7 @@
 import blood.NO_MORE
+import blood.SocketBeat
 import blood.Questions
+import blood.full
 import blood.lost
 import blood.refusals
 
@@ -23,6 +25,8 @@ fun main() {
     println("✓ refusals")
     questions()
     connection()
+    room()
+    beat()
 }
 
 /** Two asked at once are shown one after the other, and each hears its own answer. */
@@ -63,4 +67,34 @@ fun connection() {
     check(lost(java.net.ProtocolException("Too many follow-up requests")) == null)
     check(lost(java.io.IOException("No space left on device")) == null)
     println("✓ lost connections")
+}
+
+/** A write that found no room is told apart from other failures. */
+fun room() {
+    check(full(java.io.IOException("write failed: ENOSPC (No space left on device)")))
+    check(full(java.io.FileNotFoundException("/data/x.part: open failed: ENOSPC (No space left on device)")))
+    check(full(RuntimeException("database or disk is full (code 13 SQLITE_FULL)")))
+    check(full(RuntimeException("disk I/O error (code 4874 SQLITE_IOERR_SHMSIZE): , while compiling: PRAGMA journal_mode")))
+    check(full(RuntimeException("x", java.io.IOException("write failed: EDQUOT (Quota exceeded)"))))
+    check(!full(java.io.IOException("write failed: EIO (I/O error)")))
+    check(!full(java.io.FileNotFoundException("/data/x: open failed: ENOENT (No such file or directory)")))
+    println("✓ no room left")
+}
+
+/** A socket is pinged while the app is in front, and given up when nothing comes back. */
+fun beat() {
+    fun SocketBeat.looks(n: Int) = List(n) { look() }
+    val wait = SocketBeat.Do.wait; val ping = SocketBeat.Do.ping; val giveUp = SocketBeat.Do.giveUp
+    val beat = SocketBeat()
+    check(beat.looks(5) == listOf(wait, wait, wait, wait, ping)) { "the first ping after 25 seconds" }
+    check(beat.looks(2) == listOf(wait, wait))
+    beat.heard()
+    check(beat.looks(3) == listOf(wait, wait, ping)) { "answered: the next one 25 seconds after the last" }
+    check(beat.looks(4) == listOf(wait, wait, wait, giveUp)) { "no answer in 20 seconds" }
+    val away = SocketBeat()
+    away.looks(5)
+    away.back()
+    check(away.look() == ping) { "back: it asks again, and does not give up for what it missed" }
+    check(away.looks(4) == listOf(wait, wait, wait, giveUp))
+    println("✓ a socket's beat")
 }

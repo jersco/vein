@@ -8,13 +8,13 @@ final class SoundPlugin: Plugin, SoundCalls, AVSpeechSynthesizerDelegate {
     // What it holds of the phone's sound goes with its calls, which are stopped before this.
     override func end() { synthesizer.stopSpeaking(at: .immediate) }
 
-    func play(path: String, volume: Double, repeats: Bool, answers: Answers<SoundEvent>) async throws {
+    func play(path: String, volume: Double, loops: Bool, answers: Answers<SoundEvent>) async throws {
         let url = BloodFiles.url(path)
         guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file \(path).") }
         try answers.hold(.effect)
         let player = try AVAudioPlayer(contentsOf: url)
         player.volume = Float(volume)
-        player.numberOfLoops = repeats ? -1 : 0
+        player.numberOfLoops = loops ? -1 : 0
         player.isMeteringEnabled = true
         guard player.play() else { throw Failure(.failed, "\(path) cannot be played.") }
         follow(answers, stop: { player.stop() }) {

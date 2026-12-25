@@ -5,7 +5,7 @@ namespace tool
 pub enum Kind { Phone, Simulator, Mac, Android }
 
 /// `id` is what Xcode or adb calls it. `signer` is the certificate its apps are signed with, for an iPhone, and where adb is, for Android.
-pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false }
+pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false, unpaired: bool = false }
 
 /// As Xcode names its folders of built apps.
 pub fn Device.platform(d: Device) -> str { match d.kind { .Phone => "iphoneos", .Simulator => "iphonesimulator", .Mac => "maccatalyst", .Android => "android" } }
@@ -41,7 +41,8 @@ pub fn phones() -> Vec<Device> needs { Mac } {
     for d in told(["xcrun", "devicectl", "list", "devices"]).at("result").at("devices").items() {
         let hw = d.at("hardwareProperties")
         if hw.word("platform", "") != "iOS" || hw.word("reality", "") != "physical" || d.at("connectionProperties").word("tunnelState", "") == "unavailable" { continue }
-        found.push(Device { kind: .Phone, id: hw.word("udid", ""), name: d.at("deviceProperties").word("name", "iPhone") })
+        let unpaired = d.at("connectionProperties").word("pairingState", "") == "unpaired"
+        found.push(Device { kind: .Phone, id: hw.word("udid", ""), name: d.at("deviceProperties").word("name", "iPhone"), unpaired })
     }
     found
 }
@@ -61,6 +62,35 @@ fn told(move args: Vec<str>) -> Data needs { Mac } {
 pub fn pick(all: Vec<Device>, name: str) -> Option<Device> {
     for d in all { if name == "" || d.name == name || d.id == name { return .Some(d.clone()) } }
     .None
+}
+
+/// What is taken when no place is named, by `vein dev` and by Vein Desktop's "Automatic": a phone that can be used, else
+/// a simulator, else a phone that cannot be yet, which says what it needs. None: there is no iPhone and no simulator.
+/// `held` are the identifiers of the phones that are locked or do not trust this Mac.
+pub fn by_itself(phones: Vec<Device>, sims: Vec<Device>, held: Vec<str>) -> Option<Device> {
+    for d in phones { if !has(held, d.id) { return .Some(d.clone()) } }
+    if sims.len() > 0 { pick(sims, "") } else { pick(phones, "") }
+}
+
+/// `by_itself` for what is there now. A phone is asked whether it is locked only where a simulator could stand in for it,
+/// and one whose answer cannot be read counts as ready.
+pub fn taken(phones: Vec<Device>, sims: Vec<Device>) -> Option<Device> needs { Mac } {
+    let held: Vec<str> = []
+    if sims.len() > 0 {
+        for d in phones {
+            let ask: Vec<str> = ["xcrun", "devicectl", "device", "info", "lockState", "--timeout", "5", "--device", d.id.clone()]
+            if d.unpaired || told(ask).at("result").flag("passcodeRequired") { held.push(d.id.clone()) }
+        }
+    }
+    by_itself(phones, sims, held)
+}
+
+/// The first line of `vein dev` with no place: what it opens on, and how to have another. `phones` are those there are.
+pub fn choice_words(taken: Option<Device>, phones: Vec<Device>) -> str {
+    let .Some(d) = taken else { return "Opens in the browser: there is no iPhone and no simulator. Another: vein dev mac" }
+    if d.kind == .Phone { return "Opens on ${d.name}. Another: vein dev web" }
+    if phones.len() == 0 { return "Opens on the ${d.name} simulator. Another: vein dev web" }
+    "Opens on the ${d.name} simulator: ${phones[0].name} is locked or does not trust this Mac. Another: vein dev phone"
 }
 
 /// The team that the development certificate on this Mac belongs to.

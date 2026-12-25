@@ -71,6 +71,14 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
     private var committed = ""
     private var loading = false
     private var broken = false
+    /** A page has come whole, so there is one to go back to when the next cannot be had. */
+    private var had = false
+    /** The title of the last page that came, not of Android's own about a failure. That one's title is there before
+     * the failure is said, so a title is taken only once a page has come. */
+    private var title = ""
+    private var come = false
+    /** Going back to it. The app has heard of the failure and hears nothing of the way. */
+    private var returning = false
     private var slow = false
     private var last = ""
     private var tucked = false
@@ -133,6 +141,7 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
     private fun load(text: String) {
         val page = page ?: return
         broken = false
+        returning = false
         // Loaded this way no rule of the client is asked, so they are asked here.
         if (text.startsWith("<")) { page.loadDataWithBaseURL(null, "<script>${shim()}</script>$text", "text/html", "utf-8", null); return }
         val at = Uri.parse(text)
@@ -169,8 +178,10 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
 
     private fun tellState() {
         val page = page ?: return
+        if (returning) return
+        if (come && !broken) title = page.title ?: ""
         val secure = !broken && committed.startsWith("https:") && page.certificate != null
-        val at = WebviewPage(committed, page.title ?: "", (page.progress / 10) / 10.0, loading, page.canGoBack(), page.canGoForward(), secure, slow && loading, web.browser)
+        val at = WebviewPage(committed, title, (page.progress / 10) / 10.0, loading, page.canGoBack(), page.canGoForward(), secure, slow && loading, web.browser)
         val now = listOf(at.url, at.title, at.progress, at.loading, at.back, at.forward, at.secure, at.slow).joinToString("\u0000")
         if (now == last) return
         last = now
@@ -229,6 +240,7 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
             }
             loading = true
             broken = false
+            come = false
             slow = false
             removeCallbacks(late)
             postDelayed(late, 10_000)
@@ -237,6 +249,8 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
 
         /** The page is there: its address is the one to tell. A page that moves about by itself comes here too. */
         override fun doUpdateVisitedHistory(view: WebView, url: String, reload: Boolean) {
+            // Android's page about the failure is not one of the app's.
+            if (broken) return
             val next = if (own()) "about:blank" else url
             if (Uri.parse(next).host != Uri.parse(committed).host) { anchor = 0; if (tucked) { tucked = false; say(WebviewEvent.Scrolled(false)) } }
             committed = next
@@ -244,7 +258,8 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
-            view.alpha = 1f
+            view.alpha = if (broken) 0f else 1f
+            come = !broken
             view.evaluateJavascript(shim(), null)
             tellState()
         }
@@ -252,6 +267,15 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
         override fun onPageFinished(view: WebView, url: String) {
             loading = false
             removeCallbacks(late)
+            // Where a page could not be had Android shows one of its own, with the address on it. An iPhone keeps what
+            // it showed before, or its ground: that page is hidden, and the last whole one is put back.
+            if (broken) {
+                if (had && !returning && view.canGoBack()) { returning = true; view.goBack() } else returning = false
+                return
+            }
+            had = true
+            come = true
+            returning = false
             view.alpha = 1f
             view.evaluateJavascript(shim(), null)
             tellState()
@@ -262,8 +286,11 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
             val words = error.description.toString()
             // Stopped, or given to another to deal with.
             if ("ERR_ABORTED" in words) return
+            view.alpha = 0f
             broken = true
             loading = false
+            // The last one is not to be had either: the ground stays.
+            if (returning) return
             val cause = when {
                 "ERR_NAME_NOT_RESOLVED" in words -> WebviewCause.NotFound
                 "ERR_CERT" in words || "ERR_SSL" in words -> WebviewCause.Certificate
@@ -351,6 +378,10 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
     private fun drop() {
         val old = page ?: return
         page = null
+        had = false
+        returning = false
+        title = ""
+        come = false
         if (rules.private && --web.hidden == 0) CookieManager.getInstance().setAcceptCookie(true)
         removeView(old)
         old.destroy()

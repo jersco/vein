@@ -5,10 +5,21 @@ import PhotosUI
 
 final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
     private var waiting: CheckedContinuation<PhotosEvent, any Error>?
-    private var videos = false
 
-    func pick(limit: Int) async throws -> PhotosEvent { try await choose(limit, videos: false) }
-    func videos(limit: Int) async throws -> PhotosEvent { try await choose(limit, videos: true) }
+    func pick(limit: Int, what: PhotosMedia) async throws -> PhotosEvent {
+        guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
+        var setup = PHPickerConfiguration()
+        // 0 is as many as the person likes.
+        setup.selectionLimit = limit == 0 ? 0 : max(1, limit)
+        setup.filter = switch what {
+        case .pictures: .images
+        case .videos: .videos
+        case .both: .any(of: [.images, .videos])
+        }
+        let picker = PHPickerViewController(configuration: setup)
+        picker.delegate = self
+        return try await shown(picker, on: screen)
+    }
     func save(path: String) async throws -> PhotosEvent {
         let url = BloodFiles.url(path)
         guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file \(path).") }
@@ -31,7 +42,7 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
         let from = BloodFiles.url(path), longest = max(1, longest)
         let made = Self.path("jpg"), to = BloodFiles.url(made)
         let size = try await Task.detached { try PhotosPlugin.copy(from, to: to, longest: longest) }.value
-        return Self.picked([(made, size)])
+        return Self.picked([Self.described(made, size)])
     }
 
     func frame(path: String, seconds: Double, longest: Int) async throws -> PhotosEvent {
@@ -47,7 +58,7 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
         do { still = try await maker.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: 600)).image }
         catch { throw Failure(.failed, "That video can't be read there.") }
         try Self.write(still, to: to, png: false, quality: 0.85)
-        return Self.picked([(made, (still.width, still.height))])
+        return Self.picked([Self.described(made, (still.width, still.height))])
     }
 
     func edit(path: String, change: PhotosEdit) async throws -> PhotosEvent {
@@ -57,7 +68,7 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
         let how = Change(turn: change.turn, mirror: change.mirror, crop: crop, longest: change.longest, width: change.width,
             height: change.height, png: change.png, quality: change.quality)
         let size = try await Task.detached { try PhotosPlugin.changed(from, to: to, how) }.value
-        return Self.picked([(made, size)])
+        return Self.picked([Self.described(made, size)])
     }
 
     private struct Change: Sendable {
@@ -126,8 +137,15 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
         guard CGImageDestinationFinalize(made) else { throw Failure(.failed, "The picture could not be saved.") }
     }
 
-    private static func picked(_ found: [(String, (Int, Int))]) -> PhotosEvent {
-        .picked(found.map { PhotosPhoto(path: $0.0, width: $0.1.0, height: $0.1.1) })
+    private static func picked(_ found: [PhotosPhoto]) -> PhotosEvent { .picked(found) }
+
+    /// What the app is told of a file: its size in bytes and what is in it, which a picture says itself.
+    private static func described(_ path: String, _ dots: (Int, Int), length: Double = 0) -> PhotosPhoto {
+        let url = BloodFiles.url(path)
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        let said = CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceGetType($0) } as String?
+        let kind = said.flatMap { UTType($0) } ?? UTType(filenameExtension: url.pathExtension)
+        return PhotosPhoto(path: path, width: dots.0, height: dots.1, length: length, size: bytes, mime: kind?.preferredMIMEType ?? "")
     }
 
     /// One picker at a time: whoever still waited for one hears that nothing came of it.
@@ -137,17 +155,6 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
             waiting = done
             screen.present(picker, animated: true)
         }
-    }
-
-    private func choose(_ limit: Int, videos: Bool) async throws -> PhotosEvent {
-        guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
-        var setup = PHPickerConfiguration()
-        setup.selectionLimit = max(1, limit)
-        setup.filter = videos ? .videos : .images
-        let picker = PHPickerViewController(configuration: setup)
-        picker.delegate = self
-        self.videos = videos
-        return try await shown(picker, on: screen)
     }
 
     private nonisolated static func copy(_ from: URL, to: URL, longest: Int) throws -> (Int, Int) {
@@ -166,13 +173,16 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
         let w = about[kCGImagePropertyPixelWidth] as? Int ?? 0, h = about[kCGImagePropertyPixelHeight] as? Int ?? 0
         return (about[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 ? (h, w) : (w, h)
     }
-    private nonisolated static func videoSize(_ url: URL) async -> (Int, Int) {
-        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
-              let (natural, turned) = try? await track.load(.naturalSize, .preferredTransform) else { return (0, 0) }
+    /// A video's size the way up it is shown, and how long it runs.
+    private nonisolated static func film(_ url: URL) async -> ((Int, Int), Double) {
+        let asset = AVURLAsset(url: url)
+        let length = (try? await asset.load(.duration).seconds) ?? 0
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let (natural, turned) = try? await track.load(.naturalSize, .preferredTransform) else { return ((0, 0), length.isFinite ? length : 0) }
         let size = natural.applying(turned)
-        return (Int(abs(size.width)), Int(abs(size.height)))
+        return ((Int(abs(size.width)), Int(abs(size.height))), length.isFinite ? length : 0)
     }
-    private func finish(_ found: [(String, (Int, Int))]) {
+    private func finish(_ found: [PhotosPhoto]) {
         if found.isEmpty { waiting?.resume(throwing: Failure(.cancelled, "Nothing was picked.")) }
         else { waiting?.resume(returning: Self.picked(found)) }
         waiting = nil
@@ -180,10 +190,10 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
-        let videos = self.videos
         Task { @MainActor in
-            var found: [(String, (Int, Int))] = []
+            var found: [PhotosPhoto] = []
             for result in results {
+                let videos = !result.itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
                 let kind = videos ? UTType.movie : UTType.image
                 // The library says what a video is called, so that players know its kind.
                 let end = result.itemProvider.registeredContentTypes.first(where: { $0.conforms(to: kind) })?.preferredFilenameExtension
@@ -195,7 +205,11 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
                         done.resume(returning: (try? FileManager.default.copyItem(at: url, to: to)) != nil)
                     }
                 }
-                if copied { found.append((path, videos ? await PhotosPlugin.videoSize(to) : PhotosPlugin.size(to))) }
+                guard copied else { continue }
+                if videos {
+                    let (dots, length) = await PhotosPlugin.film(to)
+                    found.append(PhotosPlugin.described(path, dots, length: length))
+                } else { found.append(PhotosPlugin.described(path, PhotosPlugin.size(to))) }
             }
             finish(found)
         }

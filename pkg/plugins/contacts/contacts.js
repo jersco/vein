@@ -9,7 +9,9 @@ export default {
         if (!navigator.contacts) throw new Failure('unavailable', 'This browser does not show contacts.')
         const [c] = await navigator.contacts.select(['name', 'tel', 'email'])
         if (!c) throw new Failure('cancelled', 'Nothing was picked.')
-        return { picked: { name: c.name?.[0] ?? '', phones: c.tel ?? [], emails: c.email ?? [] } }
+        // A browser gives whole names and no labels.
+        const phones = (c.tel ?? []).map((number) => ({ number, label: '' })), emails = (c.email ?? []).map((address) => ({ address, label: '' }))
+        return { picked: { name: c.name?.[0] ?? '', given: '', family: '', phones, emails } }
     },
     all() { throw new Failure('unavailable', 'A browser lets a page have only the contacts the person picks.') },
 }

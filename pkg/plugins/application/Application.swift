@@ -25,7 +25,18 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
         return .about(ApplicationAbout(
             name: info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "", id: Bundle.main.bundleIdentifier ?? "",
             version: info["CFBundleShortVersionString"] as? String ?? "", build: info["CFBundleVersion"] as? String ?? "",
-            installed: Int(installed?.timeIntervalSince1970 ?? 0), source: await Self.source()))
+            installed: Int(installed?.timeIntervalSince1970 ?? 0), source: await Self.source(), dev: Self.dev))
+    }
+
+    /// A build made for development, or a project that Vein Go shows.
+    private static var dev: Bool {
+        #if DEBUG
+        true
+        #elseif BLOOD_GUEST
+        BloodFiles.guest != nil
+        #else
+        false
+        #endif
     }
 
     func locale() async throws -> ApplicationEvent {

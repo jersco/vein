@@ -33,11 +33,10 @@ const apple = /Mac|iPhone|iPad/.test(navigator.platform)
 const element = (kind, css, parent) => { const e = document.createElement(kind); e.style.cssText = css; parent?.append(e); return e }
 const fill = 'position:absolute;inset:0;'
 // What a dragged thing of a type is, by the names `files.pick` uses, and the type itself.
-const uti = { 'image/png': 'public.png', 'image/jpeg': 'public.jpeg', 'application/pdf': 'com.adobe.pdf', 'text/plain': 'public.plain-text', 'application/json': 'public.json', 'text/csv': 'public.comma-separated-values-text', 'application/zip': 'public.zip-archive' }
 const wider = { image: 'public.image', video: 'public.movie', audio: 'public.audio', text: 'public.text' }
 // What a page or a file's name says cannot pass for one more thing.
 const plain = (words) => words.replace(/[\u001E\u001F]/g, '')
-const conforms = (type) => [type, uti[type], wider[type.split('/')[0]], 'public.item', 'public.data'].filter(Boolean).join(' ')
+const conforms = (type) => [type, wider[type.split('/')[0]], 'public.item', 'public.data'].filter(Boolean).join(' ')
 
 export class BloodView {
     /**

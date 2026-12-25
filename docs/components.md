@@ -914,8 +914,9 @@ let lit = v.on_drop(["public.item", "public.url"], { move got => .Added(move got
 ```
 
 Say it for the node declared last, or as the first call inside a container. It takes up to six kinds, named as
-`files.pick` names them, plus `"public.plain-text"` for dragged words and `"public.url"` for a link; a link from a page
-is a link and not words too. `lit` is 1 while something it takes is held over it and -1 while something nothing there
+`files.pick` names them: MIME types such as `"image/*"`, or Apple's names for the common ones. `"text/plain"` is also
+dragged words and `"public.url"` a link; a link from a page is a link and not words too. With a kind nobody knows it
+takes nothing, and `vein dev` says which. `lit` is 1 while something it takes is held over it and -1 while something nothing there
 takes is, for `v.follow`. Of nested targets the innermost that takes it wins, and only what it takes reaches it. Under
 an open sheet or dialog nothing behind takes a drop. Before the drop only the kinds of what is held can be known.
 

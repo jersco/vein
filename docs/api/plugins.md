@@ -9,52 +9,57 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [application](#application): `About`, `Locale`, `Event`, `Clock`, `Shift`, `Clock.ahead`, `Clock.day`, `Clock.minute`, `Clock.at`, `about`, `locale`, `watch_clock`, `unwatch`, `now`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`, `locale`, `about`
 - [attest](#attest): `Event`, `here`, `new_key`, `prove`, `sign`, `check`
 - [background](#background): `Schedule`, `Event`, `here`, `schedule`, `unschedule`, `hold`, `finish`, `due`
-- [biometrics](#biometrics): `Event`, `confirm`, `here`, `kind`
+- [betterauth](#betterauth): `Auth.heard`, `Auth.take`, `User`, `Factor`, `Event`, `Step`, `Auth`, `client`, `Auth.user`, `Auth.loading`, `Auth.start`, `Auth.refresh`, `Auth.sign_up`, `Auth.sign_in`, `Auth.sign_out`, `Auth.social`, `Auth.id_token`, `Auth.magic_link`, `Auth.send_email_otp`, `Auth.email_otp`, `Auth.request_password_reset`, `Auth.reset_password`, `Auth.verify_two_factor`, `Auth.send_two_factor_otp`, `Auth.passkey_options`, `Auth.passkey`, `Auth.fetch`, `Auth.post`, `Auth.send_to_server`, `user`, `signed_in`, `session`, `ended`, `two_factor`, `error`, `done`, `signed_out`, `kept`
+- [biometrics](#biometrics): `Prompt`, `Event`, `confirm`, `confirm_with`, `here`, `kind`
 - [ble](#ble): `Device`, `Characteristic`, `Event`, `here`, `access`, `ask`, `scan`, `connect`, `disconnect`, `read`, `write`, `watch`, `uuid`, `unwatch`
-- [calendar](#calendar): `Appointment`, `Reminder`, `Here`, `Event`, `here`, `access`, `ask`, `add`, `agenda`, `remind`, `reminders`, `complete`
-- [camera](#camera): `Spec`, `Event`, `View`, `Live`, `live`, `shoot`, `record`, `finish`, `take`, `take_video`, `here`, `access`, `ask`, `preview`, `said`, `photo`
+- [calendar](#calendar): `Appointment`, `Reminder`, `Here`, `Event`, `here`, `access`, `ask`, `add`, `agenda`, `change`, `remove`, `remind`, `reminders`, `complete`
+- [camera](#camera): `Flash`, `Spec`, `Event`, `View`, `Live`, `live`, `shoot`, `record`, `finish`, `take`, `take_video`, `here`, `access`, `ask`, `preview`, `said`, `photo`, `opened`
 - [cellular](#cellular): `About`, `Event`, `about`, `about`
 - [clipboard](#clipboard): `Event`, `copy`, `paste`, `copy_picture`, `paste_picture`
 - [compose](#compose): `Mail`, `Message`, `Here`, `Outcome`, `Event`, `here`, `mail`, `message`
-- [contacts](#contacts): `Contact`, `Event`, `here`, `access`, `ask`, `pick`, `all`
+- [contacts](#contacts): `Phone`, `Email`, `Contact`, `Event`, `here`, `access`, `ask`, `pick`, `all`
 - [device](#device): `About`, `Event`, `about`, `network_address`, `watch_battery`, `watch_network`, `unwatch`, `about`, `network_address`
 - [dictation](#dictation): `Event`, `here`, `access`, `ask`, `listen`, `finish`, `cancel`, `level`, `words`, `ended`
-- [files](#files): `Entry`, `Event`, `read`, `write`, `remove`, `list`, `pick`
+- [files](#files): `Entry`, `Info`, `Picked`, `Event`, `read`, `read_text`, `write_text`, `write`, `remove`, `list`, `info`, `copy`, `rename`, `pick`
 - [geofence](#geofence): `crossed`, `Fence`, `Event`, `here`, `access`, `ask`, `add`, `remove`, `list`
 - [haptics](#haptics): `Weight`, `Outcome`, `Event`, `tap`, `tick`, `outcome`, `here`
 - [health](#health): `Kind`, `Kind.unit`, `Value`, `Sleep`, `Entry`, `Workout`, `Reach`, `Event`, `here`, `ask`, `today`, `daily`, `entries`, `latest`, `sleep`, `workouts`, `save`, `watch`, `shared`, `unwatch`
 - [http](#http): `got`, `offline`, `Header`, `Request`, `Response`, `Response.ok`, `Response.text`, `Response.header`, `Event`, `send`, `get`, `post_json`, `cancel`, `finish`, `socket`, `socket_with`, `write`, `Asked`, `asked`
 - [library](#library): `saved`, `Item`, `Album`, `Event`, `save`, `here`, `access`, `ask`, `choose`, `albums`, `page`, `copy`, `delete`, `favorite`, `add_to`, `picture`
 - [livephoto](#livephoto): `here`, `picked`, `Event`, `View`, `here`, `pick`, `photo`
-- [location](#location): `at`, `Place`, `Address`, `Spot`, `Event`, `here`, `access`, `ask`, `once`, `watch`, `compass`, `address_of`, `find`, `Place.distance`, `unwatch`
+- [location](#location): `at`, `Place`, `Accuracy`, `Address`, `Spot`, `Event`, `here`, `access`, `ask`, `once`, `watch`, `last`, `compass`, `address_of`, `find`, `Place.distance`, `unwatch`
 - [maps](#maps): `Region`, `Pin`, `Style`, `Spec`, `Event`, `View`, `map`, `said`
 - [motion](#motion): `here`, `reading`, `attitude`, `Sensor`, `Here`, `Event`, `watch`, `watch_attitude`, `watch_steps`, `sense`, `steps_between`, `here`, `access`, `ask`, `unwatch`
 - [nfc](#nfc): `Kind`, `Record`, `Tag`, `Event`, `here`, `read`, `write`, `cancel`, `text`, `link`, `data`
-- [notify](#notify): `access`, `Note`, `Importance`, `Channel`, `Button`, `Event`, `here`, `access`, `ask`, `after`, `daily`, `at`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`
+- [notify](#notify): `access`, `Note`, `Importance`, `Channel`, `Button`, `Every`, `Event`, `here`, `access`, `ask`, `after`, `daily`, `at`, `every`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`
 - [ocr](#ocr): `here`, `read`, `Point`, `Corners`, `Word`, `Line`, `Page`, `Event`, `here`, `read`
 - [passkeys](#passkeys): `made`, `signed_in`, `Event`, `here`, `create`, `sign_in`
-- [photos](#photos): `Shape`, `Cropper`, `CropTap`, `Cropper.open`, `Cropper.cut`, `Cropper.failed`, `Cropper.area`, `Cropper.change`, `Cropper.follow`, `cropper`, `picked`, `Photo`, `Event`, `pick`, `save`, `jpeg`, `pick_videos`, `frame`, `Crop`, `Edit`, `edit`
-- [player](#player): `at`, `ended`, `next`, `previous`, `Track`, `Event`, `play`, `pause`, `go_on`, `seek`, `set_speed`, `cancel`
+- [photos](#photos): `Shape`, `Cropper`, `CropTap`, `Cropper.open`, `Cropper.cut`, `Cropper.failed`, `Cropper.area`, `Cropper.change`, `Cropper.follow`, `cropper`, `picked`, `Photo`, `Media`, `Event`, `pick`, `save`, `jpeg`, `frame`, `Crop`, `Edit`, `edit`
+- [player](#player): `at`, `ended`, `next`, `previous`, `Track`, `Event`, `play`, `pause`, `resume`, `seek`, `set_speed`, `set_volume`, `set_loops`, `cancel`
+- [posthog](#posthog): `ready`, `flags`, `Host`, `Profiles`, `Prop`, `prop`, `Flag`, `Flag.on`, `Flag.variant`, `Client`, `Client.start`, `Client.capture`, `Client.screen`, `Client.exception`, `Client.identify`, `Client.alias`, `Client.group`, `Client.register`, `Client.unregister`, `Client.reset`, `Client.flag`, `Client.peek`, `Client.payload`, `Client.reload_flags`, `Client.flush`, `Client.opt_out`, `Client.opt_in`, `Client.opted_out`, `Client.distinct_id`, `Event`, `Client.heard`, `Client.take`, `State`, `Msg`, `App`, `App.heard`, `App.screen`, `App.update`
 - [printing](#printing): `Paper`, `Paper.letter`, `Event`, `page`, `file`, `pdf`, `pdf_of_pictures`
 - [push](#push): `token`, `message`, `Event`, `here`, `register`, `unregister`
 - [receive](#receive): `Shared`, `Event`
-- [recorder](#recorder): `Event`, `start`, `finish`, `cancel`, `here`, `access`, `ask`
-- [report](#report): `batch`, `Kind`, `Field`, `Entry`, `Event`, `field`, `event`, `error`, `sent`, `allow`, `allowed`
+- [recorder](#recorder): `Event`, `start`, `pause`, `resume`, `finish`, `cancel`, `here`, `access`, `ask`
+- [report](#report): `batch`, `Kind`, `Field`, `Entry`, `Event`, `field`, `event`, `error`, `sent`, `allow`, `allowed`, `flush`
+- [revenuecat](#revenuecat): `offerings`, `customer_info`, `purchased`, `person`, `failed`, `Configuration`, `Period`, `Period.words`, `Product`, `Package`, `Offering`, `Offering.package`, `Offering.monthly`, `Offering.annual`, `Offerings`, `Offerings.offering`, `Entitlement`, `CustomerInfo`, `CustomerInfo.entitlement`, `CustomerInfo.has`, `Event`, `Attribute`, `configure`, `offerings`, `purchase`, `restore`, `customer_info`, `log_in`, `log_out`, `set_attributes`, `manage_subscriptions`
+- [revenuecat_ui](#revenuecat_ui): `purchased`, `restored`, `cancelled`, `Event`, `paywall`, `paywall_if_needed`, `customer_center`
 - [review](#review): `request`
 - [scanner](#scanner): `here`, `pages`, `Event`, `here`, `scan`
 - [screen](#screen): `here`, `screenshot`, `recording`, `brightness`, `Turn`, `Ink`, `Here`, `Event`, `ready`, `here`, `lock`, `brightness`, `set_brightness`, `restore_brightness`, `protect`, `watch_capture`, `status_bar`, `bottom_bar`, `unwatch`
 - [search](#search): `Item`, `Event`, `item`, `here`, `add`, `remove`, `clear`
-- [secure](#secure): `Event`, `put`, `get`, `remove`, `seed`, `Dice`, `Dice.new`, `Dice.unset`, `Dice.ready`, `Dice.roll`, `Dice.secret`, `Dice.uuid`, `challenge`
+- [secure](#secure): `Event`, `put`, `get`, `put_locked`, `get_locked`, `remove`, `seed`, `Dice`, `Dice.new`, `Dice.unset`, `Dice.ready`, `Dice.roll`, `Dice.secret`, `Dice.uuid`, `challenge`
 - [share](#share): `Event`, `text`, `link`, `file`, `files`
 - [shortcuts](#shortcuts): `Action`, `Event`, `here`, `set`
 - [sound](#sound): `voices`, `Event`, `Speaker`, `Voice`, `play`, `speak`, `cancel`, `voices`
-- [sqlite](#sqlite): `Value`, `Rows`, `Event`, `run`, `Value.text`, `Value.int`, `Value.num`
+- [sqlite](#sqlite): `Value`, `Rows`, `Statement`, `Event`, `run`, `batch`, `Value.text`, `Value.int`, `Value.num`, `Rows.column`, `Rows.get`
 - [store](#store): `Product`, `Trial`, `Trial.words`, `Purchase`, `Event`, `products`, `buy`, `owned`, `restore`, `consumables`, `finish`
+- [stripe](#stripe): `declined`, `Intent`, `Customer`, `PaymentSheet`, `Event`, `Paint`, `Look`, `payment_sheet`, `wrong`, `look`
 - [tracking](#tracking): `Event`, `here`, `access`, `ask`, `advertising_id`
 - [transfers](#transfers): `transferred`, `transfer_failed`, `Transfer`, `Event`, `download`, `upload`, `cancel`, `list`
 - [trip](#trip): `moved`, `Watch`, `Event`, `here`, `access`, `ask`, `watch`, `unwatch`
-- [video](#video): `Spec`, `Event`, `View`, `view`, `said`
-- [web](#web): `Event`, `open`, `sign_in`
+- [video](#video): `Spec`, `Event`, `View`, `seek`, `view`, `said`
+- [web](#web): `Event`, `open`, `sign_in`, `prepare`, `finish`, `return_address`
 - [webview](#webview): `Shown`, `Browser`, `BrowserTap`, `Browser.open`, `address`, `Browser.address_now`, `Browser.name`, `Browser.follow`, `browser`, `Cause`, `Trouble`, `Page`, `Rules`, `Verdict`, `judge`, `scheme_of`, `host_of`, `host_name`, `Do`, `Event`, `View`, `tell`, `page`
 - [widgets](#widgets): `Event`, `publish`, `load`, `share_picture`, `Activity`, `show_activity`, `start_tokens`, `content_state`, `finish_activity`
 
@@ -244,6 +249,11 @@ pub struct About {
     /// another store, or "" where it is not told, as in a browser, a simulator or a build you put on a phone yourself.
     /// An app can be lied to about this: a server that has to know asks `attest`.
     pub source: str = ""
+    /// A build made for development: `vein dev`, on an iPhone also `vein build sim` and a Debug run from Xcode, and a
+    /// project that Vein Go shows. `false` in what you give people. `vein test` runs no build: there it is what the test
+    /// says, `false` unless asked (`application.fake.about("store", true)`). For what should not count while you work, such
+    /// as analytics.
+    pub dev: bool = false
 }
 ```
 
@@ -352,7 +362,8 @@ pub fn Clock.at(c: Clock, day: i64, minute: i64) -> i64
 
 ### application.about
 
-Asks what this app is: its name, identifier, version and where this copy came from. Sends `About`.
+Asks what this app is: its name, identifier, version, where this copy came from and whether it is a development
+build. Sends `About`.
 
 ```blood
 pub fn about<Msg>(mut c: ui.Cmds<Msg>) -> u64
@@ -459,10 +470,11 @@ pub fn locale(right_to_left: bool = false) -> application.Event
 
 ### application.about
 
-What `application.about` answers, for an app called "App" from `source`, such as "store" or "testflight".
+What `application.about` answers, for an app called "App" from `source`, such as "store" or "testflight", and with
+`dev` for a build made for development.
 
 ```blood
-pub fn about(source: str = "store") -> application.Event
+pub fn about(source: str = "store", dev: bool = false) -> application.Event
 ```
 
 ## attest
@@ -610,7 +622,372 @@ The time `background.schedule` asked for has come, for `Phone.says`.
 pub fn due(job: u64 = 1) -> background.Event
 ```
 
+## betterauth
+
+### betterauth.Auth.heard
+
+What `r` holds for this client, in `App.heard`. It takes only answers to its own calls, and of the links that open
+the app only those that come back from the server.
+
+```blood
+pub fn Auth.heard(a: betterauth.Auth, mut r: native.Reply) -> Option<betterauth.Step>
+```
+
+### betterauth.Auth.take
+
+Takes what `heard` found, in `update`. What the app has to know comes back.
+
+```blood
+pub fn Auth.take<Msg>(mut a: betterauth.Auth, step: betterauth.Step, mut c: ui.Cmds<Msg>) -> Option<betterauth.Event>
+```
+
+### User
+
+Who is signed in.
+
+```blood
+pub struct User {
+    pub id: str
+    pub email: str = ""
+    pub name: str = ""
+    pub email_verified: bool = false
+    pub image: str = ""
+    /// All the server said of them, as JSON: your own fields and those of its plugins, such as "role" or "username".
+    pub json: str = ""
+}
+```
+
+### Factor
+
+The second step of a sign-in, for a person who has two-factor on.
+
+```blood
+pub enum Factor {
+    /// From an authenticator app.
+    Totp(str)
+    /// The code `send_two_factor_otp` had sent.
+    Otp(str)
+    /// One of the codes kept for when nothing else works.
+    BackupCode(str)
+}
+```
+
+### Event
+
+```blood
+pub enum Event {
+    /// Who is signed in, or `.None`: when the app starts, after signing in or out, and when the session ends.
+    Session(Option<betterauth.User>)
+    /// `sign_in` needs a second step: `verify_two_factor`. The ways the server offers, "totp" and "otp".
+    TwoFactor(Vec<str>)
+    /// An email is on its way, with a link or a code.
+    Sent
+    /// Done, with no change to who is signed in: a password was reset, an account made that has to verify its email first.
+    Done
+    /// The person opened the link of `request_password_reset`: ask for a new password and give it to `reset_password`.
+    ResetPassword(str)
+    /// The options the server made for `passkeys.sign_in` or `passkeys.create`: what that answers goes to `passkey`.
+    Passkey(str)
+    /// What `fetch`, `post` or `send_to_server` got, by the number they returned.
+    Answer { id: u64, response: http.Response }
+    /// `their_code` and `words` are Better Auth's, such as "INVALID_EMAIL_OR_PASSWORD". `code` is "cancelled" when the
+    /// person closed a sign-in page or said no on it.
+    Failed(native.Error)
+}
+```
+
+### Step
+
+What `heard` found for this client: give it to `take`.
+
+```blood
+pub struct Step { priv id: u64, priv got: Got }
+```
+
+### Auth
+
+A client of one server. Keep it in your app, outside what `App.save` keeps: it keeps itself.
+
+```blood
+pub struct Auth {
+}
+```
+
+### betterauth.client
+
+The client of the Better Auth server at `url`, such as "https://api.example.com". Where the server has another
+`basePath` than "/api/auth", give all of it. `scheme` is your app's, under `links` in `app.json`, and among the server's
+`trustedOrigins` as "myapp://".
+
+```blood
+pub fn client(url: str, scheme: str) -> betterauth.Auth
+```
+
+### betterauth.Auth.user
+
+Who is signed in.
+
+```blood
+pub fn Auth.user(a: betterauth.Auth) -> Option<betterauth.User>
+```
+
+### betterauth.Auth.loading
+
+Until the kept session has been read, after `start`.
+
+```blood
+pub fn Auth.loading(a: betterauth.Auth) -> bool
+```
+
+### betterauth.Auth.start
+
+Call it when the app starts. The session kept from last time comes first, as `.Session`, then the server is asked
+whether it still holds.
+
+```blood
+pub fn Auth.start<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>)
+```
+
+### betterauth.Auth.refresh
+
+Asks the server again who is signed in: when the app comes back to the front, for one. `.Session` comes only when
+something changed.
+
+```blood
+pub fn Auth.refresh<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>)
+```
+
+### betterauth.Auth.sign_up
+
+A new account. `.Session` when the server signs the person in at once, else `.Done`.
+
+```blood
+pub fn Auth.sign_up<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str, password: str, name: str)
+```
+
+### betterauth.Auth.sign_in
+
+Email and password: `.Session`, or `.TwoFactor`.
+
+```blood
+pub fn Auth.sign_in<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str, password: str)
+```
+
+### betterauth.Auth.sign_out
+
+Signs out: at once on this device, and `.Session(.None)` once the server has heard or cannot be reached.
+
+```blood
+pub fn Auth.sign_out<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>)
+```
+
+### betterauth.Auth.social
+
+Signs in on the provider's web page, such as "google", "github" or "apple". Answered with `.Session`. On iPhone and
+Android the server needs Better Auth's `expo()` plugin.
+
+```blood
+pub fn Auth.social<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, provider: str)
+```
+
+### betterauth.Auth.id_token
+
+Signs in with a token the app got from the provider itself, such as `appleid`'s. `nonce` is the one the token was
+made with.
+
+```blood
+pub fn Auth.id_token<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, provider: str, token: str, nonce: str = "")
+```
+
+### betterauth.Auth.magic_link
+
+Emails a link that signs in (Better Auth's `magicLink` plugin): `.Sent`, and `.Session` once the link is opened.
+
+```blood
+pub fn Auth.magic_link<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str)
+```
+
+### betterauth.Auth.send_email_otp
+
+Emails a code that signs in (the `emailOTP` plugin): `.Sent`, then `email_otp`.
+
+```blood
+pub fn Auth.send_email_otp<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str)
+```
+
+### betterauth.Auth.email_otp
+
+Signs in with the code of `send_email_otp`.
+
+```blood
+pub fn Auth.email_otp<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str, otp: str)
+```
+
+### betterauth.Auth.request_password_reset
+
+Emails a link to choose a new password: `.Sent`, and `.ResetPassword` once the link is opened.
+
+```blood
+pub fn Auth.request_password_reset<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str)
+```
+
+### betterauth.Auth.reset_password
+
+The new password, with the token of `.ResetPassword`.
+
+```blood
+pub fn Auth.reset_password<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, token: str, new_password: str)
+```
+
+### betterauth.Auth.verify_two_factor
+
+The second step after `.TwoFactor`. With `trust` this device is not asked again for a while.
+
+```blood
+pub fn Auth.verify_two_factor<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, factor: betterauth.Factor, trust: bool = false)
+```
+
+### betterauth.Auth.send_two_factor_otp
+
+Has the server send the code of `.Otp`.
+
+```blood
+pub fn Auth.send_two_factor_otp<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>)
+```
+
+### betterauth.Auth.passkey_options
+
+Asks for `.Passkey` options: to sign in, or with `adding` to make a passkey for who is signed in. Needs Better Auth's
+`passkey` plugin, and the app runs Vein's `passkeys` with them.
+
+```blood
+pub fn Auth.passkey_options<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, adding: bool = false)
+```
+
+### betterauth.Auth.passkey
+
+What `passkeys` answered for those options: `.Session` when signing in, `.Done` for a new passkey.
+
+```blood
+pub fn Auth.passkey<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, answer: str)
+```
+
+### betterauth.Auth.fetch
+
+Asks an endpoint of the server this client has no call for, such as "/organization/list", in the name of who is signed
+in. Answered with `.Answer`; read it with `std.json.decode<T>(response.text())`.
+
+```blood
+pub fn Auth.fetch<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, path: str) -> u64
+```
+
+### betterauth.Auth.post
+
+The same with a body, sent as JSON with POST.
+
+```blood
+pub fn Auth.post<T: std.Json, Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, path: str, body: T) -> u64
+```
+
+### betterauth.Auth.send_to_server
+
+A request to your own app's server, in the name of who is signed in: the server of the client, and no other. Its
+`url` is a path there, such as "/api/notes", or a whole address that begins with the server's. Any other is refused,
+with nothing sent. Answered with `.Answer`, whatever the status.
+
+```blood
+pub fn Auth.send_to_server<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, q: http.Request) -> u64
+```
+
+### betterauth.user
+
+The person of these answers, made up.
+
+```blood
+pub fn user(email: str = "ada@example.com", name: str = "Ada") -> str
+```
+
+### betterauth.signed_in
+
+The answer to signing in, by any of the ways: the person, and the session in a cookie.
+
+```blood
+pub fn signed_in(email: str = "ada@example.com", name: str = "Ada") -> http.Event
+```
+
+### betterauth.session
+
+The answer to `/get-session`, for a session that holds.
+
+```blood
+pub fn session(email: str = "ada@example.com", name: str = "Ada") -> http.Event
+```
+
+### betterauth.ended
+
+The answer to `/get-session` once the session has ended.
+
+```blood
+pub fn ended() -> http.Event
+```
+
+### betterauth.two_factor
+
+A sign-in that needs the second step, with the cookie the second step is asked with.
+
+```blood
+pub fn two_factor() -> http.Event
+```
+
+### betterauth.error
+
+The server's refusal, in its code and words: `error(401, "INVALID_EMAIL_OR_PASSWORD", "Invalid email or password")`.
+
+```blood
+pub fn error(status: i64, code: str, words: str) -> http.Event
+```
+
+### betterauth.done
+
+The answer to sending an email, or to a password that was reset.
+
+```blood
+pub fn done() -> http.Event
+```
+
+### betterauth.signed_out
+
+Nothing kept from last time: the answer to `secure.get` of a phone where nobody signed in.
+
+```blood
+pub fn signed_out() -> secure.Event
+```
+
+### betterauth.kept
+
+A session kept from last time.
+
+```blood
+pub fn kept(email: str = "ada@example.com", name: str = "Ada") -> secure.Event
+```
+
 ## biometrics
+
+### Prompt
+
+How `confirm_with` asks.
+
+```blood
+pub struct Prompt {
+    /// Completes "The app wants to…".
+    pub reason: str
+    /// The phone's code will do where a face or a finger will not. With `false` only a face or a finger does, and `kind`
+    /// says whether there is one.
+    pub passcode: bool = true
+    /// The words on the button that gives up, "" for the phone's own. Android takes them only with `passcode: false`.
+    pub cancel: str = ""
+}
+```
 
 ### Event
 
@@ -628,10 +1005,23 @@ pub enum Event {
 
 ### biometrics.confirm
 
-`reason` completes "The app wants to…".
+Asks the person to show that the phone is theirs, with a face, a finger or the phone's code, and answers `Passed` or
+`Failed`. `reason` completes "The app wants to…".
 
 ```blood
 pub fn confirm<Msg>(mut c: ui.Cmds<Msg>, reason: str) -> u64
+```
+
+### biometrics.confirm_with
+
+`confirm` with a say in how.
+
+```blood
+biometrics.confirm_with(mut cmds, biometrics.Prompt { reason: "show your codes", passcode: false, cancel: "Not now" })
+```
+
+```blood
+pub fn confirm_with<Msg>(mut c: ui.Cmds<Msg>, prompt: Prompt) -> u64
 ```
 
 ### biometrics.here
@@ -811,7 +1201,21 @@ pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64)
 `from` and `to` are seconds since 1970.
 
 ```blood
-pub struct Appointment { pub title: str, pub from: f64, pub to: f64, pub place: str = "", pub notes: str = "" }
+pub struct Appointment {
+    pub title: str
+    pub from: f64
+    pub to: f64
+    pub place: str = ""
+    pub notes: str = ""
+    /// For whole days: those that `from` to `to` touch, where the person is. `agenda` gives it from the midnight its
+    /// first day starts to the midnight its last day ends.
+    pub all_day: bool = false
+    /// When the calendar rings, in minutes before `from`: `[60, 0]` rings an hour before and at the start. A whole
+    /// day starts at midnight.
+    pub alarms: Vec<i64> = []
+    /// The device gives it, and `change` and `remove` take it. All the times of a repeating appointment have one.
+    pub id: str = ""
+}
 ```
 
 ### Reminder
@@ -843,6 +1247,10 @@ pub enum Event {
     /// Whether the app may use the calendar: `.Partly` where it may only add to it.
     Access(native.Access)
     Added(str)
+    /// The appointment with this id is as `change` said.
+    Changed(str)
+    /// The appointment with this id is gone.
+    Removed(str)
     Agenda(Vec<Appointment>)
     Reminders(Vec<Reminder>)
     /// The reminder with this id is marked done.
@@ -878,7 +1286,8 @@ pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 ### calendar.add
 
-Adds to the calendar. Asks for permission to add, not to read.
+Adds to the calendar, answered with `Added` and its id. Asks for permission to add, not to read. The `id` given is
+not looked at.
 
 ```blood
 pub fn add<Msg>(mut c: ui.Cmds<Msg>, a: Appointment) -> u64
@@ -890,6 +1299,25 @@ What is in the calendar between two moments. Asks for permission.
 
 ```blood
 pub fn agenda<Msg>(mut c: ui.Cmds<Msg>, from: f64, to: f64) -> u64
+```
+
+### calendar.change
+
+Puts `a` in place of the appointment that has its `id`, answered with `Changed`. Every field is replaced, so start
+from what `agenda` gave and change that. Asks for permission to read and add. A repeating appointment is not
+changed: it answers `Failed`, as a browser does.
+
+```blood
+pub fn change<Msg>(mut c: ui.Cmds<Msg>, a: Appointment) -> u64
+```
+
+### calendar.remove
+
+Takes an appointment out of the calendar, answered with `Removed`. Asks for permission to read and add. A repeating
+one is not removed: it answers `Failed`.
+
+```blood
+pub fn remove<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64
 ```
 
 ### calendar.remind
@@ -918,17 +1346,30 @@ pub fn complete<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64
 
 ## camera
 
+### Flash
+
+The flash for a photo of the live camera: a burst as it is taken. `.Auto` leaves it to the camera, by the light there is.
+
+```blood
+pub enum Flash { Off, On, Auto }
+```
+
 ### Spec
 
 ```blood
 pub struct Spec {
     pub front: bool = false
+    /// The light that stays on, to film or to read codes in the dark. A camera without one stays dark.
     pub torch: bool = false
     /// Looks for QR and bar codes: QR, EAN-8 and EAN-13 (a UPC-A is read as the EAN-13 with a 0 in front), UPC-E,
     /// Code 39, Code 128, PDF417, Aztec and Data Matrix. Android needs the `barcodes` package beside `camera`.
     pub codes: bool = false
     /// Add 1 to take a photo.
     pub shots: i64 = 0
+    /// What `shoot` and `shots` take with it. A camera without a flash takes the photo without one.
+    pub flash: Flash = .Off
+    /// How many times as large as the lens sees: 1 is all of it. Held to what the camera can do, as `Opened` says.
+    pub zoom: f64 = 1.0
 }
 ```
 
@@ -936,6 +1377,9 @@ pub struct Spec {
 
 ```blood
 pub enum Event {
+    /// The camera on screen opened, or turned to its other side: `zoom` goes up to `most_zoom` times, and it has a
+    /// `flash` for photos and a light for `torch`, or does not.
+    Opened { most_zoom: f64, flash: bool, torch: bool }
     /// What a code says. The same code is told once until another is seen.
     Code(str)
     /// A photo, from `shoot` or `take`: a path for `files`, `vein.picture` and `photos`, and its size in pixels, the way
@@ -958,7 +1402,7 @@ pub enum Event {
 ```blood
 pub enum View {
     /// Apple's own view of the camera, behind the page.
-    Preview { front: bool, torch: bool, codes: bool, shots: i64 }
+    Preview { front: bool, torch: bool, codes: bool, shots: i64, flash: Flash, zoom: f64 }
 }
 ```
 
@@ -967,9 +1411,14 @@ pub enum View {
 ```blood
 pub struct Live {
     pub front: bool = false
+    /// The light that stays on, as `Spec.torch` says.
     pub torch: bool = false
     /// Looks for QR and bar codes, as `Spec.codes` says.
     pub codes: bool = false
+    /// What `shoot` takes with it, as `Spec.flash` says.
+    pub flash: Flash = .Off
+    /// As `Spec.zoom` says. Change it with every frame of a pinch: it goes to the camera with the frame.
+    pub zoom: f64 = 1.0
     pub fit: ui.Fit = .Fill
 }
 ```
@@ -1004,7 +1453,9 @@ Starts a video with the live camera on screen. `Recording` says it has begun, an
 browser ask for the microphone when recording starts, and record without sound when the person says no. On Android
 it has sound only in an app that declares the microphone itself, so that one which only takes photos does not: in
 app.json, `"android": { "permissions": ["RECORD_AUDIO"] }`. An app with the `recorder` plugin has that.
-While it records with sound, what plays in the app pauses, and a phone call ends the video.
+While it records with sound, what plays in the app pauses, and a phone call ends the video. So does leaving the app:
+`Video` follows with what there is. On Android a phone with little room left answers `Failed`, and one that fills
+ends the video with what there is and says so.
 
 ```blood
 pub fn record<Msg>(mut c: ui.Cmds<Msg>)
@@ -1085,6 +1536,14 @@ What `camera.take` and `camera.shoot` bring back.
 pub fn photo(path: str = "tmp:photo.jpg") -> camera.Event
 ```
 
+### camera.opened
+
+What a camera on screen says as it opens: with `p.says`. A back camera with a flash and a light, unless told otherwise.
+
+```blood
+pub fn opened(most_zoom: f64 = 8.0, flash: bool = true, torch: bool = true) -> camera.Event
+```
+
 ## cellular
 
 ### About
@@ -1137,7 +1596,8 @@ pub enum Event {
 
 ### clipboard.copy
 
-Puts words on the clipboard, in place of what was there.
+Puts words on the clipboard, in place of what was there. Android shows them on screen as it takes them, and there is
+no way yet to mark them as secret.
 
 ```blood
 pub fn copy<Msg>(mut c: ui.Cmds<Msg>, words: str)
@@ -1145,7 +1605,9 @@ pub fn copy<Msg>(mut c: ui.Cmds<Msg>, words: str)
 
 ### clipboard.paste
 
-Answers with `Text`. iOS asks the person first when another app put it there.
+Answers with `Text`. With no words there, an empty clipboard too, it answers `Failed` with "missing": there is no
+call that only asks whether there are some. An iPhone asks the person first when another app put them there, and a
+person who says no is answered the same way; a browser may ask too.
 
 ```blood
 pub fn paste<Msg>(mut c: ui.Cmds<Msg>) -> u64
@@ -1250,10 +1712,28 @@ pub fn message<Msg>(mut c: ui.Cmds<Msg>, m: Message) -> u64
 
 ## contacts
 
-### Contact
+### Phone
+
+A number or an address says what it is for in `label`: "mobile", "home", "work", "other", the person's own word as
+they typed it, or "" where the phone does not say, as a browser never does.
 
 ```blood
-pub struct Contact { pub name: str, pub phones: Vec<str> = [], pub emails: Vec<str> = [] }
+pub struct Phone { pub number: str, pub label: str = "" }
+```
+
+### Email
+
+```blood
+pub struct Email { pub address: str, pub label: str = "" }
+```
+
+### Contact
+
+`name` is the whole name as the phone writes it. `given` and `family` are its parts, "" where the phone does not say:
+in a browser, and from the one number an older Android lends.
+
+```blood
+pub struct Contact { pub name: str, pub given: str = "", pub family: str = "", pub phones: Vec<Phone> = [], pub emails: Vec<Email> = [] }
 ```
 
 ### Event
@@ -1298,7 +1778,7 @@ pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 Lets the person pick one contact, answered with `Picked`. It asks for no permission: the app gets what was picked and
 nothing about anybody else. That is the name, every number and every address on an iPhone and on Android 17 and
-newer, whose picker shows only people who have a number or an address. **An older Android lends one number:** the
+newer. **An older Android lends one number:** the
 name and the number tapped come, `emails` is empty, and people without a number are not listed. An app that was let
 read contacts (`ask`) gets everything there too.
 
@@ -1323,7 +1803,8 @@ What the app runs on.
 ```blood
 pub struct About {
     pub maker: str
-    pub model: str
+    /// The maker's short name for the model, such as "iPhone18,2" or "Pixel 8". It is not the name on the box.
+    pub model_id: str
     /// The system and its version, such as "Android 15", or the browser and the system it is on.
     pub system: str
     pub tablet: bool
@@ -1513,16 +1994,36 @@ pub fn ended() -> dictation.Event
 pub struct Entry { pub name: str, pub size: i64, pub folder: bool }
 ```
 
+### Info
+
+One file or folder, as `info` tells it. `mime` goes by the name's ending and is "" for one nobody knows, `modified`
+is in seconds since 1970 and 0 where it is not told. A folder's `size` is 0.
+
+```blood
+pub struct Info { pub path: str, pub exists: bool, pub folder: bool = false, pub size: i64 = 0, pub mime: str = "", pub modified: f64 = 0.0 }
+```
+
+### Picked
+
+A copy of a file the person picked, under `tmp:`: `path` ends in its `name`.
+
+```blood
+pub struct Picked { pub path: str, pub name: str, pub size: i64 = 0, pub mime: str = "" }
+```
+
 ### Event
 
 ```blood
 pub enum Event {
     Data { path: str, bytes: Vec<u8> }
+    /// What `read_text` asked for.
+    Text { path: str, text: str }
     Names { path: str, entries: Vec<Entry> }
-    /// Written, or removed.
+    Info(Info)
+    /// Written, removed, copied or moved.
     Done(str)
-    /// Copies of what the person picked, as paths to `read`.
-    Picked(Vec<str>)
+    /// Copies of what the person picked.
+    Picked(Vec<Picked>)
     Failed(native.Error)
 }
 ```
@@ -1533,6 +2034,22 @@ Reads a whole file, and answers `Data` with its bytes.
 
 ```blood
 pub fn read<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64
+```
+
+### files.read_text
+
+Reads a whole file of UTF-8, and answers `Text`. Other bytes answer `Failed`.
+
+```blood
+pub fn read_text<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64
+```
+
+### files.write_text
+
+`write` for text.
+
+```blood
+pub fn write_text<Msg>(mut c: ui.Cmds<Msg>, path: str, text: str) -> u64
 ```
 
 ### files.write
@@ -1559,9 +2076,37 @@ What is in a folder, "" for the app's Documents, and answers `Names`.
 pub fn list<Msg>(mut c: ui.Cmds<Msg>, folder: str) -> u64
 ```
 
+### files.info
+
+Whether there is a file or a folder, and how large, of what kind and how old: answers `Info`. A path that is not
+there is `exists: false`, not `Failed`.
+
+```blood
+pub fn info<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64
+```
+
+### files.copy
+
+Copies a file, or a folder with what is in it, and answers `Done(to)`. It makes the folders it needs, and answers
+`Failed` when something is at `to` already: `remove` it first.
+
+```blood
+pub fn copy<Msg>(mut c: ui.Cmds<Msg>, from: str, to: str) -> u64
+```
+
+### files.rename
+
+`copy`, and `from` is gone after it: a new name, or another folder.
+
+```blood
+pub fn rename<Msg>(mut c: ui.Cmds<Msg>, from: str, to: str) -> u64
+```
+
 ### files.pick
 
-Lets the person pick files. `kinds` are type names such as "public.image", "com.adobe.pdf" or "public.item".
+Lets the person pick files, and answers `Picked`. `kinds` are MIME types such as "application/pdf" or "image/*", or Apple's names for the
+common ones such as "public.image" and "com.adobe.pdf" (`ui.mime_of_kind`). None is any file. A kind nobody knows
+answers `Failed`.
 
 ```blood
 pub fn pick<Msg>(mut c: ui.Cmds<Msg>, kinds: [str], many: bool) -> u64
@@ -1680,7 +2225,7 @@ pub enum Event {
 A single tap, such as when something snaps into place.
 
 ```blood
-pub fn tap<Msg>(mut c: ui.Cmds<Msg>, weight: Weight)
+pub fn tap<Msg>(mut c: ui.Cmds<Msg>, weight: Weight = .Medium)
 ```
 
 ### haptics.tick
@@ -1935,6 +2480,10 @@ pub struct Request {
     pub timeout: f64 = 60.0
     /// Writes the answer to this file, named as in `files`, and leaves `body` empty. For anything large.
     pub save_to: str = ""
+    /// On the web, sends the browser's cookies to a server on another address too, and keeps those it sets. That server
+    /// has to name the page's address in `Access-Control-Allow-Origin`, not `*`, and answer
+    /// `Access-Control-Allow-Credentials: true`. iPhone and Android keep no cookies: send them as a header.
+    pub cookies: bool = false
 }
 ```
 
@@ -2021,7 +2570,8 @@ pub fn finish<Msg>(mut c: ui.Cmds<Msg>, socket: u64)
 
 ### http.socket
 
-Opens a web socket. `finish` closes it.
+Opens a web socket. `finish` closes it. A phone pings it while the app is in front, so that a line nothing answers
+on any more fails. A browser cannot: there the app sends a message of its own now and then and waits for an answer.
 
 ```blood
 pub fn socket<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64
@@ -2317,6 +2867,29 @@ Degrees, meters, meters per second and seconds since 1970. `speed` and `course` 
 pub struct Place { pub lat: f64, pub lon: f64, pub accuracy: f64, pub altitude: f64, pub speed: f64, pub course: f64, pub time: f64 }
 ```
 
+### Accuracy
+
+How exact a fix should be, under Expo's names. The more exact, the longer the first fix and the more battery: from
+`.High` on a phone turns its satellite receiver on. The person may let an app know only roughly, whatever it asks.
+
+```blood
+pub enum Accuracy {
+    /// Within about three kilometers, from cell towers. Costs next to nothing.
+    Lowest
+    /// Within about a kilometer.
+    Low
+    /// Within about a hundred meters, from Wi-Fi and cell towers. Enough for what is nearby.
+    Balanced
+    /// Within about ten meters, by satellite.
+    High
+    /// As exact as the phone can tell.
+    Highest
+    /// As exact as it can be, with the phone's motion sensors too on an iPhone. For turn-by-turn directions, and best
+    /// while the phone charges.
+    BestForNavigation
+}
+```
+
 ### Address
 
 What stands at a place, as far as the map knows. Any part may be "". `area` is the state, province or county.
@@ -2379,10 +2952,10 @@ pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 ### location.once
 
-One answer. Asks for permission the first time.
+One answer, as exact as `accuracy` says. Asks for permission the first time.
 
 ```blood
-pub fn once<Msg>(mut c: ui.Cmds<Msg>) -> u64
+pub fn once<Msg>(mut c: ui.Cmds<Msg>, accuracy: Accuracy = .Balanced) -> u64
 ```
 
 ### location.watch
@@ -2390,7 +2963,17 @@ pub fn once<Msg>(mut c: ui.Cmds<Msg>) -> u64
 Sends `At` whenever the phone moved about `meters`, until `unwatch`.
 
 ```blood
-pub fn watch<Msg>(mut c: ui.Cmds<Msg>, meters: f64) -> u64
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>, meters: f64, accuracy: Accuracy = .Balanced) -> u64
+```
+
+### location.last
+
+Where the phone last knew it was, at once and without turning anything on: for a first screen. Its `time` and
+`accuracy` say how much to trust it. Fails with "missing" where the phone remembers no place, and then `once` asks.
+Asks for permission the first time.
+
+```blood
+pub fn last<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ```
 
 ### location.compass
@@ -2840,6 +3423,22 @@ pub struct Channel { pub id: str, pub name: str, pub importance: Importance = .H
 pub struct Button { pub id: str, pub words: str, pub destructive: bool = false }
 ```
 
+### Every
+
+How often `every` brings a note. Times of day are the phone's own, so 9 stays 9 when the clocks change.
+
+```blood
+pub enum Every {
+    /// Every so many seconds from now on, 60 at least.
+    Seconds(f64)
+    /// Every week on this day at this time: `.Week { day: .Mon, hour: 9, minute: 0 }`.
+    Week { day: std.time.Weekday, hour: i64, minute: i64 }
+    /// Every month on this day at this time. A month without that day brings it on the 1st of the next, so the 31st
+    /// comes on 1 March for February: keep to 1 to 28 to have it every month on its day.
+    Month { day: i64, hour: i64, minute: i64 }
+}
+```
+
 ### Event
 
 ```blood
@@ -2850,8 +3449,8 @@ pub enum Event {
     Access(native.Access)
     /// The person tapped the note, or the button `button`.
     Tapped { id: str, button: str, data: str }
-    /// It came while the app was open. It is shown anyway.
-    Arrived(str)
+    /// It came while the app was open. It is shown anyway. `data` is `Note.data`, or what a server put under "data".
+    Arrived { id: str, title: str, body: str, data: str }
     Scheduled(str)
     /// The ids still to come.
     Waiting(Vec<str>)
@@ -2901,10 +3500,22 @@ pub fn daily<Msg>(mut c: ui.Cmds<Msg>, note: Note, hour: i64, minute: i64) -> u6
 
 ### notify.at
 
-Once, at this moment in seconds since 1970.
+Once, at this moment in seconds since 1970, not milliseconds.
 
 ```blood
 pub fn at<Msg>(mut c: ui.Cmds<Msg>, note: Note, time: f64) -> u64
+```
+
+### notify.every
+
+Again and again: every so many seconds, weekly or monthly, until `cancel`. Answered with `Scheduled`.
+
+```blood
+let _ = notify.every(mut cmds, note, .Week { day: .Mon, hour: 9, minute: 0 })
+```
+
+```blood
+pub fn every<Msg>(mut c: ui.Cmds<Msg>, note: Note, how: Every) -> u64
 ```
 
 ### notify.cancel
@@ -3240,7 +3851,8 @@ pub fn cropper<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: vein.
 
 ### photos.picked
 
-What the person picks in `photos.pick`, and what `photos.jpeg`, `edit` and `frame` make.
+What the person picks in `photos.pick`, and what `photos.jpeg`, `edit` and `frame` make. A path that ends ".mp4" or
+".mov" is a video of twelve seconds.
 
 ```blood
 pub fn picked(paths: Vec<str>) -> photos.Event
@@ -3251,7 +3863,24 @@ pub fn picked(paths: Vec<str>) -> photos.Event
 A copy the app may keep using until iOS cleans up. `path` works with `files` and `vein.image`.
 
 ```blood
-pub struct Photo { pub path: str, pub width: i64, pub height: i64 }
+pub struct Photo {
+    pub path: str
+    pub width: i64
+    pub height: i64
+    /// How long a video runs, in seconds, and 0 for a picture.
+    pub length: f64 = 0.0
+    /// The file's size in bytes, and what is in it, such as "image/jpeg", "image/heic" or "video/mp4".
+    pub size: i64 = 0
+    pub mime: str = ""
+}
+```
+
+### Media
+
+What to let the person choose from.
+
+```blood
+pub enum Media { Pictures, Videos, Both }
 ```
 
 ### Event
@@ -3270,10 +3899,11 @@ pub enum Event {
 
 ### photos.pick
 
-Lets the person pick up to `limit` pictures. It needs no permission: the app gets only what they pick.
+Lets the person pick one picture, or up to `limit` of them, or as many as the system lets them where `limit` is 0.
+`what` can be `.Videos` or `.Both` instead. It needs no permission: the app gets only what they pick.
 
 ```blood
-pub fn pick<Msg>(mut c: ui.Cmds<Msg>, limit: i64) -> u64
+pub fn pick<Msg>(mut c: ui.Cmds<Msg>, limit: i64 = 1, what: Media = .Pictures) -> u64
 ```
 
 ### photos.save
@@ -3293,14 +3923,6 @@ a library's pictures can be large, and a format a server does not take. It answe
 
 ```blood
 pub fn jpeg<Msg>(mut c: ui.Cmds<Msg>, path: str, longest: i64) -> u64
-```
-
-### photos.pick_videos
-
-Videos from the library, up to `limit`. It answers `Picked` like `pick`: the paths are of videos.
-
-```blood
-pub fn pick_videos<Msg>(mut c: ui.Cmds<Msg>, limit: i64) -> u64
 ```
 
 ### photos.frame
@@ -3405,6 +4027,10 @@ pub struct Track {
     pub from: f64 = 0.0
     /// 1 is the usual speed, from 0.5 to 2.
     pub speed: f64 = 1.0
+    /// From 0 to 1, of the device's own. A browser on an iPhone keeps to the device's.
+    pub volume: f64 = 1.0
+    /// Starts over at its end, so `Ended` does not come.
+    pub loops: bool = false
     /// Shows buttons for the next and the previous track, which arrive as `Next` and `Previous`.
     pub skips: bool = false
 }
@@ -3437,18 +4063,18 @@ pub fn play<Msg>(mut c: ui.Cmds<Msg>, t: Track) -> u64
 
 ### player.pause
 
-Stops where it is. `go_on` goes on from there.
+Stops where it is. `resume` goes on from there.
 
 ```blood
 pub fn pause<Msg>(mut c: ui.Cmds<Msg>, id: u64)
 ```
 
-### player.go_on
+### player.resume
 
 Goes on after `pause`.
 
 ```blood
-pub fn go_on<Msg>(mut c: ui.Cmds<Msg>, id: u64)
+pub fn resume<Msg>(mut c: ui.Cmds<Msg>, id: u64)
 ```
 
 ### player.seek
@@ -3467,12 +4093,376 @@ How fast it plays: 1.0 is as it was recorded.
 pub fn set_speed<Msg>(mut c: ui.Cmds<Msg>, id: u64, speed: f64)
 ```
 
+### player.set_volume
+
+How loud it plays, as `Track.volume`.
+
+```blood
+pub fn set_volume<Msg>(mut c: ui.Cmds<Msg>, id: u64, volume: f64)
+```
+
+### player.set_loops
+
+Whether it starts over at its end, as `Track.loops`.
+
+```blood
+pub fn set_loops<Msg>(mut c: ui.Cmds<Msg>, id: u64, loops: bool)
+```
+
 ### player.cancel
 
 Ends the track, and takes it off the lock screen.
 
 ```blood
 pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64)
+```
+
+## posthog
+
+### posthog.ready
+
+The phone has answered all that `start` asks, for a build that is not one for development.
+
+```blood
+pub fn ready() -> posthog.Event
+```
+
+### posthog.flags
+
+The server's answer to a request for the flags: `values` is a JSON object of each flag's key and what it says, `true`,
+`false` or a variant's name.
+
+```blood
+pub fn flags(values: str) -> http.Event
+```
+
+### Host
+
+Where the project's data is.
+
+```blood
+pub enum Host {
+    US, EU
+    /// Your own server, such as "https://ph.example.com".
+    Own(str)
+}
+```
+
+### Profiles
+
+Whose events make a person in PostHog, which changes what your project pays for.
+
+```blood
+pub enum Profiles {
+    /// Those of people who were identified, have a group or an alias. The default, as PostHog's own.
+    IdentifiedOnly
+    Always
+    /// Nobody: `identify`, `alias` and `group` do nothing.
+    Never
+}
+```
+
+### Prop
+
+One property: a name and any value that can be written as JSON. `posthog.prop("seats", 3i64)`.
+
+```blood
+pub struct Prop { pub name: str, pub json: str }
+```
+
+### posthog.prop
+
+One property, such as `posthog.prop("plan", s.plan)`.
+
+```blood
+pub fn prop<T: std.Json>(name: str, value: T) -> posthog.Prop
+```
+
+### Flag
+
+What a feature flag says.
+
+```blood
+pub enum Flag {
+    Off, On
+    /// A flag with several variants says which one.
+    Variant(str)
+}
+```
+
+### posthog.Flag.on
+
+Whether it is on, or on a variant.
+
+```blood
+pub fn Flag.on(f: posthog.Flag) -> bool
+```
+
+### posthog.Flag.variant
+
+The variant's key, or "".
+
+```blood
+pub fn Flag.variant(f: posthog.Flag) -> str
+```
+
+### Client
+
+PostHog in an app. Keep one in your app's struct: it holds the person, the flags and what is on the way.
+
+```blood
+pub struct Client {
+    /// The project's key, "phc_…". It is in the app for anyone to read, as in every app that uses PostHog.
+    pub key: str
+    pub host: posthog.Host = .US
+    pub profiles: posthog.Profiles = .IdentifiedOnly
+    /// Capture "Application Installed", "Updated", "Opened" and "Backgrounded".
+    pub app_events: bool = true
+    /// Load the feature flags at the start and when the person changes. An app without flags saves the requests.
+    pub load_flags: bool = true
+    /// Send from a development build too.
+    pub in_dev: bool = false
+    /// What the client holds. Leave it as it is.
+    pub state: posthog.State = posthog.State.new()
+}
+```
+
+### posthog.Client.start
+
+Reads what was kept from the last time, loads the flags and captures that the app opened. Call it at
+`native.Life.Started`; a call that captures or asks something does it too.
+
+```blood
+pub fn Client.start<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>)
+```
+
+### posthog.Client.capture
+
+Something a person did, with what to know about it. What is in the properties leaves the phone: put in nothing that a
+person typed and no password.
+
+```blood
+pub fn Client.capture<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, props: Vec<posthog.Prop> = [])
+```
+
+### posthog.Client.screen
+
+The screen the person is on now: captured as "$screen", and said with every event after it.
+
+```blood
+pub fn Client.screen<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, props: Vec<posthog.Prop> = [])
+```
+
+### posthog.Client.exception
+
+An error the app met, in PostHog's error tracking. The app's own crashes go there by themselves.
+
+```blood
+pub fn Client.exception<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, error: native.Error, props: Vec<posthog.Prop> = [])
+```
+
+### posthog.Client.identify
+
+Who the person is, after they signed in: your own id for them. What they did before is counted as theirs. `set`
+changes what PostHog knows about them, `set_once` only what it does not know yet.
+
+```blood
+pub fn Client.identify<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, id: str, set: Vec<posthog.Prop> = [], set_once: Vec<posthog.Prop> = [])
+```
+
+### posthog.Client.alias
+
+Another name for the same person.
+
+```blood
+pub fn Client.alias<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, alias: str)
+```
+
+### posthog.Client.group
+
+The company, team or project the person is in now, such as `group(cmds, "company", "id7")`, said with every event.
+
+```blood
+pub fn Client.group<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, kind: str, key: str, props: Vec<posthog.Prop> = [])
+```
+
+### posthog.Client.register
+
+Properties that go with every event from now on, also after a restart.
+
+```blood
+pub fn Client.register<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, props: Vec<posthog.Prop>)
+```
+
+### posthog.Client.unregister
+
+```blood
+pub fn Client.unregister<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str)
+```
+
+### posthog.Client.reset
+
+When the person signs out: a new anonymous id, and nothing of theirs left. What waits to be sent stays theirs.
+
+```blood
+pub fn Client.reset<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>)
+```
+
+### posthog.Client.flag
+
+What the flag `key` says, or `.None` before the flags have come or when there is none of that name. Tells PostHog
+that it was read ("$feature_flag_called", once for each answer), as experiments need. In a screen use `peek`.
+
+```blood
+pub fn Client.flag<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, key: str) -> Option<posthog.Flag>
+```
+
+### posthog.Client.peek
+
+What the flag says, without telling PostHog: for a screen.
+
+```blood
+pub fn Client.peek(c: posthog.Client, key: str) -> Option<posthog.Flag>
+```
+
+### posthog.Client.payload
+
+What was written with the flag's answer in PostHog, as JSON.
+
+```blood
+pub fn Client.payload(c: posthog.Client, key: str) -> Option<std.json.Value>
+```
+
+### posthog.Client.reload_flags
+
+Asks for the flags again. `take` of `.Flags` says they came.
+
+```blood
+pub fn Client.reload_flags<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>)
+```
+
+### posthog.Client.flush
+
+Sends what waits now, without the ten seconds.
+
+```blood
+pub fn Client.flush<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>)
+```
+
+### posthog.Client.opt_out
+
+The person said no: from this moment nothing is captured or sent, what waited is deleted, and the phone remembers.
+
+```blood
+pub fn Client.opt_out<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>)
+```
+
+### posthog.Client.opt_in
+
+```blood
+pub fn Client.opt_in<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>)
+```
+
+### posthog.Client.opted_out
+
+What the person last said, for the switch that shows it. `false` until the phone has answered `start`.
+
+```blood
+pub fn Client.opted_out(c: posthog.Client) -> bool
+```
+
+### posthog.Client.distinct_id
+
+The id events are captured under: yours after `identify`, else one made up on this phone. "" before `start` is done.
+
+```blood
+pub fn Client.distinct_id(c: posthog.Client) -> str
+```
+
+### Event
+
+What the phone and the server answer, for `take`. An app looks at `.Flags`, and may look at `.Active` and
+`.Inactive`, which it would otherwise not hear.
+
+```blood
+pub enum Event {
+    /// The server's answer to the flags: after `take`, `peek` says the new ones.
+    Flags { status: i64, body: Vec<u8> }
+    /// The person looks at the app again, or no longer does: as `application.heard` says it, which this package takes.
+    Active, Inactive
+    /// A test's: the phone has answered everything, for a build that is not one for development.
+    Ready
+    Saved(str)
+    Seed(secure.Dice)
+    About(application.About)
+    Device(device.About)
+    Locale(application.Locale)
+    Zone(str)
+    Consent(bool)
+    Batch(Vec<report.Entry>)
+    Sent(i64)
+    Written(u64)
+}
+```
+
+### posthog.Client.heard
+
+Reads the answers that are this package's, in `App.heard`, before the app's own `application`, `report`, `http`,
+`files`, `secure` and `device`. An answer to a call of the app's own is left for them.
+
+```blood
+pub fn Client.heard(c: posthog.Client, mut r: native.Reply) -> Option<posthog.Event>
+```
+
+### posthog.Client.take
+
+Takes what `heard` gave, in `App.update`.
+
+```blood
+pub fn Client.take<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, e: posthog.Event)
+```
+
+### State
+
+The client's own memory. It has nothing for an app.
+
+```blood
+pub struct State {
+}
+```
+
+### Msg
+
+```blood
+pub enum Msg { Heard(posthog.Event), Start, Buy, Twice, Open, SignIn, Alias, Team, Register, SignOut, Out, In, Read, Flush, Fail, Source, About(application.Event), Allowed }
+```
+
+### App
+
+```blood
+pub struct App {
+    system: vein.System = vein.System {}
+    ph: posthog.Client = posthog.Client { key: "phc_test", host: .Own("http://ph.test/") }
+    said: str = ""
+}
+```
+
+### posthog.App.heard
+
+```blood
+pub fn App.heard(s: App, mut r: native.Reply) -> Option<Msg>
+```
+
+### posthog.App.screen
+
+```blood
+pub fn App.screen(s: App, mut v: ui.View<Msg>)
+```
+
+### posthog.App.update
+
+```blood
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>)
 ```
 
 ## printing
@@ -3659,9 +4649,31 @@ unless app.json says `"background_recording": true` (or the words Android's noti
 Ask for that only where people mean to keep recording: the stores ask why. A phone call or an alarm ends a
 recording, and `Recorded` follows with what came before. Swiping the app out of the recent apps ends it, and `Recorded`
 may then never arrive: at the next start, look for the file with `files.list`.
+So it is with an app that dies while recording (a crash, no memory left): the file is at its path by the next start,
+all but its last second or two.
+
+A phone with no room answers `Failed` and leaves what was there. A recording that fills the phone ends with
+`Recorded` and then `Failed`, which says why.
 
 ```blood
 pub fn start<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64
+```
+
+### recorder.pause
+
+Stops hearing for a while, until `resume` goes on in the same file. No `At` comes meanwhile, and the microphone stays
+the app's. `finish` keeps what there is.
+
+```blood
+pub fn pause<Msg>(mut c: ui.Cmds<Msg>)
+```
+
+### recorder.resume
+
+Goes on after `pause`.
+
+```blood
+pub fn resume<Msg>(mut c: ui.Cmds<Msg>)
 ```
 
 ### recorder.finish
@@ -3820,6 +4832,371 @@ Asks what the phone remembers of `allow`, answered with `Allowed`: for the switc
 
 ```blood
 pub fn allowed<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### report.flush
+
+Hands over what waits now, without the ten seconds or the pause, also a batch that was handed over and not said to
+be sent: for when the app knows the network is back. Not while its request for the last batch is still on the way.
+
+```blood
+pub fn flush<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+## revenuecat
+
+### revenuecat.offerings
+
+One offering, "default", with a month and a year.
+
+```blood
+pub fn offerings(monthly: str = "$$9.99", annual: str = "$$79.99") -> revenuecat.Event
+```
+
+### revenuecat.customer_info
+
+A person with these entitlements, and with none when it is given none.
+
+```blood
+pub fn customer_info(entitlements: [str] = []) -> revenuecat.Event
+```
+
+### revenuecat.purchased
+
+The answer to a purchase that went through.
+
+```blood
+pub fn purchased(entitlements: [str], product: str = "pro.monthly") -> revenuecat.Event
+```
+
+### revenuecat.person
+
+The person of `customer_info`, where a test needs it as it is.
+
+```blood
+pub fn person(entitlements: [str]) -> revenuecat.CustomerInfo
+```
+
+### revenuecat.failed
+
+A failure as theirs are told: `failed("unavailable", "No network.", "10")`.
+
+```blood
+pub fn failed(code: str, words: str, their_code: str = "") -> revenuecat.Event
+```
+
+### Configuration
+
+The public key of each platform, from the dashboard's API keys. These are not secret. A key that begins with `test_`
+is the Test Store's: it works in development builds only, and a release build with one stops as it starts.
+
+```blood
+pub struct Configuration {
+    /// `appl_…` (or `test_…`), for iPhone and Mac.
+    pub apple: str = ""
+    /// `goog_…` (or `test_…`), for Android.
+    pub google: str = ""
+    /// `rcb_…` (or `test_…`), for the web, which needs RevenueCat's own web billing.
+    pub web: str = ""
+    /// The app's own id of the person, where it has one already. "" is an id RevenueCat makes up.
+    pub app_user_id: str = ""
+}
+```
+
+### Period
+
+Such as 3 and "month". `unit` is "day", "week", "month" or "year".
+
+```blood
+pub struct Period { pub count: i64, pub unit: str }
+```
+
+### revenuecat.Period.words
+
+"3 days", "1 week".
+
+```blood
+pub fn Period.words(p: Period) -> str
+```
+
+### Product
+
+`price` is written the way the store writes it.
+
+```blood
+pub struct Product {
+    pub id: str, pub name: str, pub about: str, pub price: str
+    /// How often a subscription is paid for, and `None` for a one-time purchase.
+    pub period: Option<Period> = .None
+    /// What the price comes to each month, for a period longer than a month, and "" for every other.
+    pub monthly: str = ""
+    /// How long it is free at first, if this person can still have that.
+    pub trial: Option<Period> = .None
+}
+```
+
+### Package
+
+A product under a name such as "$$rc_monthly" that stays when the product changes. Give it to `purchase` as it came.
+
+```blood
+pub struct Package { pub id: str, pub offering: str, pub product: Product }
+```
+
+### Offering
+
+```blood
+pub struct Offering { pub id: str, pub about: str, pub available_packages: Vec<Package> }
+```
+
+### revenuecat.Offering.package
+
+```blood
+pub fn Offering.package(o: Offering, id: str) -> Option<Package>
+```
+
+### revenuecat.Offering.monthly
+
+```blood
+pub fn Offering.monthly(o: Offering) -> Option<Package>
+```
+
+### revenuecat.Offering.annual
+
+```blood
+pub fn Offering.annual(o: Offering) -> Option<Package>
+```
+
+### Offerings
+
+What there is to sell. `current` is the offering the dashboard says to show.
+
+```blood
+pub struct Offerings { pub current: Option<Offering>, pub all: Vec<Offering> }
+```
+
+### revenuecat.Offerings.offering
+
+```blood
+pub fn Offerings.offering(o: Offerings, id: str) -> Option<Offering>
+```
+
+### Entitlement
+
+Something the person has access to now.
+
+```blood
+pub struct Entitlement {
+    pub id: str
+    /// The product that gives it.
+    pub product: str
+    /// Seconds since 1970, and 0 for one that does not end.
+    pub expiration_date: i64 = 0
+    pub will_renew: bool = false
+    /// In its free start.
+    pub trial: bool = false
+    /// The last payment did not go through. Ask the person to look at it: `manage_subscriptions`.
+    pub billing_issue: bool = false
+    pub sandbox: bool = false
+}
+```
+
+### CustomerInfo
+
+```blood
+pub struct CustomerInfo {
+    /// The first id this person had here.
+    pub original_app_user_id: str
+    pub active_entitlements: Vec<Entitlement>
+    /// Product ids.
+    pub active_subscriptions: Vec<str>
+    pub all_purchased_product_ids: Vec<str>
+    /// The last day of the longest one, in seconds since 1970, and 0 where there is none.
+    pub latest_expiration_date: i64 = 0
+    /// Where the person ends a subscription, and "" where there is nothing to end.
+    pub management_url: str = ""
+}
+```
+
+### revenuecat.CustomerInfo.entitlement
+
+```blood
+pub fn CustomerInfo.entitlement(c: CustomerInfo, id: str) -> Option<Entitlement>
+```
+
+### revenuecat.CustomerInfo.has
+
+Whether the person has this entitlement now.
+
+```blood
+pub fn CustomerInfo.has(c: CustomerInfo, id: str) -> bool
+```
+
+### Event
+
+```blood
+pub enum Event {
+    Offerings(Offerings)
+    /// What the person has. It answers `customer_info`, `restore`, `log_in` and `log_out`, and comes by itself whenever it
+    /// changes: a renewal, a purchase on another device, a yes from a parent.
+    CustomerInfo(CustomerInfo)
+    /// The product's id, and what the person has now.
+    Purchased(str, CustomerInfo)
+    Cancelled
+    /// Someone else, such as a parent, has to say yes first. `CustomerInfo` comes by itself if they do.
+    Waiting
+    /// `their_code` is RevenueCat's own error number, such as "3", and "" where the fault is not theirs.
+    Failed(native.Error)
+}
+```
+
+### Attribute
+
+Something the dashboard and your server learn about the person. "" takes it away. "$$email", "$$displayName" and the
+other names that begin with `$$` are RevenueCat's.
+
+```blood
+pub struct Attribute { pub key: str, pub value: str }
+```
+
+### revenuecat.configure
+
+At start, before anything else here. A key that is wrong shows in `Failed`, or at the first call that needs it.
+
+```blood
+pub fn configure<Msg>(mut c: ui.Cmds<Msg>, configuration: Configuration) -> u64
+```
+
+### revenuecat.offerings
+
+What there is to sell, with prices, answered with `Offerings`.
+
+```blood
+pub fn offerings<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### revenuecat.purchase
+
+Shows the store's payment sheet. Answered with `Purchased`, `Cancelled`, `Waiting` or `Failed`.
+
+```blood
+pub fn purchase<Msg>(mut c: ui.Cmds<Msg>, package: Package) -> u64
+```
+
+### revenuecat.restore
+
+For a "Restore Purchases" button. May ask for the store's password. Answered with `CustomerInfo`.
+
+```blood
+pub fn restore<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### revenuecat.customer_info
+
+What the person has, answered with `CustomerInfo`.
+
+```blood
+pub fn customer_info<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### revenuecat.log_in
+
+Once the person has signed in to the app, with its id of them.
+
+```blood
+pub fn log_in<Msg>(mut c: ui.Cmds<Msg>, app_user_id: str) -> u64
+```
+
+### revenuecat.log_out
+
+When they sign out: from here on an id RevenueCat makes up.
+
+```blood
+pub fn log_out<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### revenuecat.set_attributes
+
+Puts these on the person, such as `revenuecat.Attribute { key: "$$email", value: "ada@example.com" }`.
+
+```blood
+pub fn set_attributes<Msg>(mut c: ui.Cmds<Msg>, attributes: [Attribute]) -> u64
+```
+
+### revenuecat.manage_subscriptions
+
+Opens where the person changes or ends a subscription.
+
+```blood
+pub fn manage_subscriptions<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+## revenuecat_ui
+
+### revenuecat_ui.purchased
+
+Bought on the paywall, and what the person has now.
+
+```blood
+pub fn purchased(entitlements: [str]) -> revenuecat_ui.Event
+```
+
+### revenuecat_ui.restored
+
+Restored on the paywall. With no entitlements when there was nothing to restore.
+
+```blood
+pub fn restored(entitlements: [str] = []) -> revenuecat_ui.Event
+```
+
+### revenuecat_ui.cancelled
+
+The paywall was closed without buying.
+
+```blood
+pub fn cancelled() -> revenuecat_ui.Event
+```
+
+### Event
+
+```blood
+pub enum Event {
+    Purchased(revenuecat.CustomerInfo)
+    /// The person pressed "Restore Purchases". They may have nothing: ask `info.has`.
+    Restored(revenuecat.CustomerInfo)
+    /// The person closed the paywall without buying.
+    Cancelled
+    /// The person has the entitlement already.
+    NotPresented
+    /// The Customer Center was closed.
+    Closed
+    /// `their_code` is RevenueCat's own error number. Their paywall has told the person itself.
+    Failed(native.Error)
+}
+```
+
+### revenuecat_ui.paywall
+
+The paywall of the offering the dashboard says to show, or of the one named.
+
+```blood
+pub fn paywall<Msg>(mut c: ui.Cmds<Msg>, offering: str = "") -> u64
+```
+
+### revenuecat_ui.paywall_if_needed
+
+The same, only for a person who does not have the entitlement.
+
+```blood
+pub fn paywall_if_needed<Msg>(mut c: ui.Cmds<Msg>, entitlement: str, offering: str = "") -> u64
+```
+
+### revenuecat_ui.customer_center
+
+Where a person looks after what they bought: ends a subscription, asks for money back. iPhone, Mac and Android.
+
+```blood
+pub fn customer_center<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ```
 
 ## review
@@ -4146,10 +5523,38 @@ pub fn put<Msg>(mut c: ui.Cmds<Msg>, key: str, value: str) -> u64
 
 ### secure.get
 
-What is kept under `key`, answered with `Value`.
+What is kept under `key`, answered with `Value`. For a key that `put_locked` wrote it answers `Failed`.
 
 ```blood
 pub fn get<Msg>(mut c: ui.Cmds<Msg>, key: str) -> u64
+```
+
+### secure.put_locked
+
+Keeps `value` under `key` behind Face ID, Touch ID or a finger: only `get_locked` reads it, and the passcode does not.
+Answered with `Kept`, and it asks the person nothing. A key holds one value: this and `put` replace each other.
+
+The value stays on this phone, out of every backup, and is **gone for good** (`get_locked` answers `.None`) when:
+
+- the passcode or screen lock is removed, on both;
+- a face or finger is added, on both;
+- a face or finger is removed, on an iPhone; on Android only when the last one is.
+
+So keep nothing here that cannot be had again, by signing in for one. It needs `biometrics` in package.blood too, for
+the words Face ID shows. It answers `Failed` with "unavailable" on a phone with no face or finger set up, in a
+browser, and on a Mac unless Apple signed the app for it.
+
+```blood
+pub fn put_locked<Msg>(mut c: ui.Cmds<Msg>, key: str, value: str) -> u64
+```
+
+### secure.get_locked
+
+Asks for the person's face or finger and answers `Value` with what `put_locked` kept. `reason` says why, and
+completes "The app wants to…". A person who turns it down answers `Failed` with "cancelled".
+
+```blood
+pub fn get_locked<Msg>(mut c: ui.Cmds<Msg>, key: str, reason: str) -> u64
 ```
 
 ### secure.remove
@@ -4369,10 +5774,11 @@ pub struct Voice {
 
 ### sound.play
 
-Plays a file and sends `At` ten times a second, until it has played or `cancel`.
+Plays a file and sends `At` ten times a second, until it has played or `cancel`. `volume` is from 0 to 1, of the
+device's own. With `loops` it starts over at its end, until `cancel`.
 
 ```blood
-pub fn play<Msg>(mut c: ui.Cmds<Msg>, path: str, volume: f64, repeats: bool) -> u64
+pub fn play<Msg>(mut c: ui.Cmds<Msg>, path: str, volume: f64 = 1.0, loops: bool = false) -> u64
 ```
 
 ### sound.speak
@@ -4409,8 +5815,19 @@ pub enum Value { Null, Int(i64), Num(f64), Text(str), Bytes(Vec<u8>) }
 
 ### Rows
 
+What a statement answers. `changed` is how many rows it inserted, updated or deleted itself, not counting what a
+trigger did, and 0 for any other statement. `last_id` is the id of the row inserted last since the app started.
+
 ```blood
 pub struct Rows { pub columns: Vec<str>, pub rows: Vec<Vec<Value>>, pub changed: i64, pub last_id: i64 }
+```
+
+### Statement
+
+One statement of a `batch`.
+
+```blood
+pub struct Statement { pub sql: str, pub values: Vec<Value> = [] }
 ```
 
 ### Event
@@ -4421,10 +5838,29 @@ pub enum Event { Rows(Rows), Failed(native.Error) }
 
 ### sqlite.run
 
-Runs one statement on the app's database, in the order you ask. Values take the place of each `?`.
+Runs one statement on the app's database, in the order you ask. Values take the place of each `?`. Text with a
+second statement in it is not run and answers `Failed`: SQLite would read the first and drop the rest.
 
 ```blood
 pub fn run<Msg>(mut c: ui.Cmds<Msg>, sql: str, values: [Value]) -> u64
+```
+
+### sqlite.batch
+
+Runs the statements in order, all or nothing: when one fails, or the app is killed in the middle, the database is as
+it was. Answered with the `Rows` of the last one. The batch is a transaction itself, so it takes no BEGIN or COMMIT.
+
+```blood
+// A new database: `PRAGMA user_version` answered 0.
+sqlite.batch(mut cmds, [
+    sqlite.Statement { sql: "CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT)" },
+    sqlite.Statement { sql: "INSERT INTO notes (words) VALUES (?)", values: [.Text(s.draft)] },
+    sqlite.Statement { sql: "PRAGMA user_version = 1" },
+])
+```
+
+```blood
+pub fn batch<Msg>(mut c: ui.Cmds<Msg>, statements: [Statement]) -> u64
 ```
 
 ### sqlite.Value.text
@@ -4445,6 +5881,27 @@ pub fn Value.int(v: Value) -> i64
 
 ```blood
 pub fn Value.num(v: Value) -> f64
+```
+
+### sqlite.Rows.column
+
+Where the column of this name stands, to ask `get` for it row by row. `columns.len()` when there is none.
+
+```blood
+let words = got.column("words")
+for i in 0..got.rows.len() { s.notes.push(got.get(i, words).text()) }
+```
+
+```blood
+pub fn Rows.column(r: Rows, name: str) -> u64
+```
+
+### sqlite.Rows.get
+
+The value in this row and column, or `Null` when there is no such row or column.
+
+```blood
+pub fn Rows.get(r: Rows, row: u64, column: u64) -> Value
 ```
 
 ## store
@@ -4564,6 +6021,146 @@ finished before, or with `Failed` and nothing changed.
 pub fn finish<Msg>(mut c: ui.Cmds<Msg>, payment: str) -> u64
 ```
 
+## stripe
+
+### stripe.declined
+
+A card the bank turned down, in Stripe's words and codes.
+
+```blood
+pub fn declined(their_code: str = "generic_decline") -> stripe.Event
+```
+
+### Intent
+
+What the sheet is for, with the client secret your server got from Stripe.
+
+```blood
+pub enum Intent {
+    /// A PaymentIntent's: money is taken now.
+    Payment(str)
+    /// A SetupIntent's: a way to pay is saved for later, and nothing is taken.
+    Setup(str)
+}
+```
+
+### Customer
+
+A Stripe customer, so that the sheet offers what they saved and can save more.
+
+```blood
+pub struct Customer {
+    /// "cus_…"
+    pub id: str
+    /// The client secret of a CustomerSession that your server made for this customer.
+    pub session_client_secret: str
+}
+```
+
+### PaymentSheet
+
+What the sheet shows and takes.
+
+```blood
+pub struct PaymentSheet {
+    /// "pk_test_…" or "pk_live_…". A secret key ("sk_…", "rk_…") is refused: it must never be in an app.
+    pub publishable_key: str
+    /// Your shop's name, as the person reads it on the sheet and in Apple Pay.
+    pub merchant_display_name: str
+    pub intent: Intent
+    pub customer: Option<Customer> = .None
+    /// Offers Apple Pay on an iPhone. `app.json` needs `"stripe": {"merchant_id": "merchant.com.you.app"}`.
+    pub apple_pay: bool = false
+    /// Offers Google Pay on Android. It is Google's test environment with a test key.
+    pub google_pay: bool = false
+    /// The country your Stripe account is in, such as "US". Apple Pay and Google Pay need it.
+    pub merchant_country_code: str = ""
+    /// Google Pay with a SetupIntent needs a currency, such as "usd": a SetupIntent has none of its own.
+    pub currency_code: str = ""
+    /// Also offers ways to pay that finish days later, such as bank debits.
+    pub allows_delayed_payment_methods: bool = false
+    /// The sheet takes its colors, corners and font from this: give it the theme your screens are drawn with.
+    pub theme: vein.Theme = vein.Theme {}
+}
+```
+
+### Event
+
+What the app is told, once for each sheet.
+
+```blood
+pub enum Event {
+    /// The person went through with it. The money, or the saved way to pay, can still be on its way: your server's
+    /// webhook decides.
+    Completed
+    /// The person closed the sheet.
+    Cancelled
+    /// Stripe or the bank said no, or it never got that far. `words` are Stripe's own where Stripe answered. `code` is
+    /// "missing", "unavailable" or "failed". `their_code` is the bank's reason where it gave one, such as
+    /// "insufficient_funds", else Stripe's code, such as "card_declined", else Stripe's type; "" where Stripe said nothing.
+    Failed(native.Error)
+}
+```
+
+### Paint
+
+The colors of one mode, as 0xAARRGGBB.
+
+```blood
+pub struct Paint {
+    pub tint: u32
+    pub on_tint: u32
+    pub background: u32
+    pub surface: u32
+    pub border: u32
+    pub divider: u32
+    pub text: u32
+    pub secondary: u32
+    pub placeholder: u32
+    pub danger: u32
+}
+```
+
+### Look
+
+What the sheet's looks are made of.
+
+```blood
+pub struct Look {
+    pub light: Paint
+    pub dark: Paint
+    pub field_radius: f32
+    pub button_radius: f32
+    pub border: f32
+    /// 0 for the system's font, 1 for the app's own, else `ui.ios.family_key` of a family's name.
+    pub font: u32
+}
+```
+
+### stripe.payment_sheet
+
+Shows Stripe's payment sheet, and is answered once with an `Event`.
+
+```blood
+pub fn payment_sheet<Msg>(mut c: ui.Cmds<Msg>, sheet: PaymentSheet) -> u64
+```
+
+### stripe.wrong
+
+What keeps a sheet from being shown at all, in words for whoever builds the app, or "".
+
+```blood
+pub fn wrong(publishable_key: str, intent: Intent, customer: Option<Customer>, wallets: bool, country: str) -> str
+```
+
+### stripe.look
+
+The parts of a theme that Stripe's sheet can take.
+
+```blood
+pub fn look(theme: vein.Theme) -> Look
+```
+
 ## tracking
 
 ### Event
@@ -4655,8 +6252,9 @@ pub enum Event {
     Progress { name: str, value: f64 }
     /// A download is in its file, or an upload has its answer: `status` and `body` are the server's.
     Transferred { name: str, status: i64, body: Vec<u8>, job: u64 }
-    /// "unavailable" when there was no answer, "failed" when the server refused a download, "cancelled" when the
-    /// person closed the app in a way that stops its transfers.
+    /// "unavailable" when there was no answer, "failed" when the server refused a download or the phone had no room for
+    /// it, "cancelled" when the person closed the app in a way that stops its transfers. Android wakes no app for a
+    /// download that found no room: the app hears of it when it is next on screen.
     TransferFailed { name: str, error: native.Error, job: u64 }
     /// The names still under way, after `list`.
     Names(Vec<str>)
@@ -4676,6 +6274,7 @@ pub fn download<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64
 
 The same for an upload. The file must stay until the answer is in. On Android 14 and newer one of 20 MB or more,
 asked for while the app is on screen, is not cut off after ten minutes, and the phone shows it to the person.
+A server may get one twice, so put an id in the headers that says so, such as `Idempotency-Key`.
 
 ```blood
 pub fn upload<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64
@@ -4787,6 +6386,13 @@ pub struct Spec {
     pub controls: bool = true
     pub loops: bool = false
     pub muted: bool = false
+    /// From 0 to 1, of the device's own. A browser on an iPhone keeps to the device's.
+    pub volume: f64 = 1.0
+    /// 1 is the usual speed, from 0.5 to 2.
+    pub speed: f64 = 1.0
+    /// Where to begin, in seconds. Read once, as the video is loaded, so an app may hand back what `Time` last said. To
+    /// go somewhere else later, `seek`.
+    pub from: f64 = 0.0
     /// Crops the video to fill its box.
     pub fill: bool = false
     /// Goes on when the app is left, on Android, an iPhone and an iPad in a small window over other apps. iOS wants
@@ -4801,7 +6407,7 @@ pub struct Spec {
 pub enum Event {
     /// Ready to play, this many seconds long.
     Ready(f64)
-    /// Now at this second. Comes twice a second while it plays.
+    /// Now at this second. Comes twice a second while it plays, and when it is paused or moved.
     Time(f64)
     Ended
     Failed(native.Error)
@@ -4812,13 +6418,21 @@ pub enum Event {
 
 ```blood
 pub enum View {
-    Player { source: str, playing: bool, controls: bool, loops: bool, muted: bool, fill: bool, background: bool }
+    Player { name: str, source: str, playing: bool, controls: bool, loops: bool, muted: bool, volume: f64, speed: f64, from: f64, fill: bool, background: bool }
 }
+```
+
+### video.seek
+
+Jumps to this second of the video whose `view` has the key `name`.
+
+```blood
+pub fn seek<Msg>(mut c: ui.Cmds<Msg>, name: str, seconds: f64)
 ```
 
 ### video.view
 
-`source` is a web address or a path as in `files`, such as "asset:intro.mp4".
+`source` is a web address or a path as in `files`, such as "asset:intro.mp4". `key` is the name `seek` knows it by.
 
 ```blood
 pub fn view<Msg>(mut v: ui.View<Msg>, key: str, source: str, spec: Spec, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |Event| -> Option<Msg>)
@@ -4844,6 +6458,8 @@ pub enum Event {
     Closed
     /// The sign-in page sent them back to this link.
     Back(str)
+    /// The answer to `return_address`.
+    ReturnAddress(str)
     Failed(native.Error)
 }
 ```
@@ -4858,10 +6474,39 @@ pub fn open<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64
 
 ### web.sign_in
 
-Opens a sign-in page and waits for it to return to `scheme://…`. Shares cookies with Safari unless `private`.
+Opens a sign-in page and waits for it to return to `scheme://…`. It shares the browser's cookies, so someone signed in
+there stays so, unless `private`.
 
 ```blood
-pub fn sign_in<Msg>(mut c: ui.Cmds<Msg>, url: str, scheme: str, private: bool) -> u64
+pub fn sign_in<Msg>(mut c: ui.Cmds<Msg>, url: str, scheme: str, private: bool = false) -> u64
+```
+
+### web.prepare
+
+Call it in the tap when the address for `sign_in` has yet to be fetched: a browser lets a window open only right after
+a tap, so on the web this opens it at once, blank, and the next `sign_in` sends it to the page. `native.stop` closes
+it when no page is to come. In an app it does nothing.
+
+```blood
+pub fn prepare<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### web.finish
+
+Closes the page `open` shows, which then answers `Closed`, or a sign-in under way, which then fails with
+"cancelled". Does nothing where neither is up. On a Mac a page of `open` is Safari's, and stays.
+
+```blood
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>)
+```
+
+### web.return_address
+
+The address to give a sign-in server to come back to: `scheme://sign-in` in an app, and on the web the page
+`back.html` beside this one. Answered with `ReturnAddress`.
+
+```blood
+pub fn return_address<Msg>(mut c: ui.Cmds<Msg>, scheme: str) -> u64
 ```
 
 ## webview
@@ -5114,7 +6759,7 @@ What a page tells the app.
 pub enum Event {
     /// A page inside a screen: where it is now.
     Changed(Page)
-    /// It could not be shown.
+    /// It could not be shown. The page before it stays, or the ground where there was none: say what happened.
     Broke(Trouble)
     /// Its main frame called `window.webkit.messageHandlers.app.postMessage(text)`. It is a stranger's word: any page
     /// that is shown can send anything, so check it as you would what someone typed.

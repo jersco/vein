@@ -52,7 +52,8 @@ To remove it all, delete `~/bench`.
 - **A new app to running.** The commands its documentation starts with. *Cold* has nothing cached and nothing the
   framework's tools fetch by themselves; *warm* is one more app after that. Bytes are counted by a proxy
   ([proxy.py](scripts/proxy.py)) that all the tools go through.
-- **A change to seen.** A word (the title) or a line of logic (what number a row shows) is changed in the source file,
+- **A change to seen.** A word (the title) or a line of logic (what number a row shows) is changed in the source file (the timed
+  saves of logic each write a text that has not been compiled, so no tool can load what it made before),
   and the clock runs until the screen (or the page in a browser) shows it. Each is a session of its own: the first save
   by itself, then 20 ([devloop.js](scripts/devloop.js)). Compose has no hot reload from the command line, so its number
   is a build, an install and a start.

@@ -18,7 +18,10 @@ const [file, old, next] = FILES[fw];
 const path = `${dir}/${file}`;
 const original = fs.readFileSync(path, 'utf8');
 if (!original.includes(old)) throw new Error(`no ${old} in ${path}`);
-const save = (changed) => fs.writeFileSync(path, changed ? original.replace(old, () => next) : original);
+// A number is another line of logic than `true` gives. Each timed one is new: Blood (and Metro) keep what they have
+// compiled by content, so a line switched back and forth is only loaded again.
+const save = (changed) => fs.writeFileSync(path, !changed ? original
+  : original.replace(old, () => (typeof changed === 'number' ? next.replace('+ 1', `+ ${changed}`) : next)));
 const vein = `${process.env.B}/vein/vein`;
 const port = 8700 + Math.floor(Math.random() * 90);
 const command = {
@@ -111,7 +114,17 @@ async function first_save() {
 }
 async function until(want, limit = 600) {
   const end = now() + limit;
-  while (now() < end) if (cut(await capture()).equals(want)) return;
+  while (now() < end) if (cut(await capture()).equals(want)) return now();
+  throw new Error('never saw the change');
+}
+// A new text has no picture to wait for: the first that is not the old one.
+let shown;
+async function other(than, limit = 600) {
+  const end = now() + limit;
+  while (now() < end) {
+    const shot = cut(await capture());
+    if (!shot.equals(than)) { shown = shot; return now(); }
+  }
   throw new Error('never saw the change');
 }
 
@@ -156,12 +169,15 @@ async function until(want, limit = 600) {
   let t = now(); for (let i = 0; i < 5; i++) await capture();
   console.log(`CAPTURE ${((now() - t) / 5).toFixed(3)}`);
   save(false); nudge(); await until(wantOld); await sleep(5000);
-  for (let i = 1, again = 0; i <= Number(runs); i++) {
+  for (let i = 1, again = 0, text = 100; i <= Number(runs); i++) {
     const load = fs.readFileSync('/proc/loadavg', 'utf8').split(' ')[0], before = lost;
-    t = now(); save(true); nudge(); await until(wantNew);
+    t = now(); save(change_ === 'logic' ? ++text : true); nudge();
+    const came = change_ === 'logic' ? await other(wantOld) : await until(wantNew);
     if (lost > before && again++ < 5) { console.log(`AGAIN ${change_} ${fw} ${where} ${i}`); i--; }
-    else console.log(`DEV ${change_} ${fw} ${where} ${i} seconds=${(now() - t).toFixed(2)} load=${load}`);
-    await sleep(5000); save(false); nudge(); await until(wantOld); await sleep(5000);
+    else console.log(`DEV ${change_} ${fw} ${where} ${i} seconds=${(came - t).toFixed(2)} load=${load}`);
+    await sleep(5000);
+    // What came first has to be what stayed, or the time was taken of something on the way there.
+    if (shown && !cut(await capture()).equals(shown)) console.log(`FLASH ${change_} ${fw} ${where} ${i}`); save(false); nudge(); await until(wantOld); await sleep(5000);
   }
   // Vein says how long each part took.
   if (fw === 'vein') for (const line of output.split('\n')) if (/on screen in|already/.test(line)) console.log(`SAID ${line.replace(/\x1b\[[0-9;]*m/g, '')}`);

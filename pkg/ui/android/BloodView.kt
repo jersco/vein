@@ -96,6 +96,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     var broken = false; private set
     var suspended = false
     private var shown = false
+    /** Whether it is on its way to the first screen, or back to one. Until then it takes no events. */
+    val starting get() = !shown && !suspended && !broken
     /** The window is the small one over other apps, with one view filling it. */
     var small = false; private set
     /** Blood's drawing goes while the window is small: it would cover the view, and there is no room to read it. */

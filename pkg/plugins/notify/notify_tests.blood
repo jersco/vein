@@ -18,3 +18,53 @@ test "whether the app may, and what there is left to do, in the words every plug
     let _ = notify.ask(mut c)
     assert c.calls[0].name == "notify.here" && c.calls[1].name == "notify.access" && c.calls[2].name == "notify.ask"
 }
+
+/// What a call was asked with after its note, which has no buttons here.
+priv fn after_note(c: ui.Cmds<bool>, i: u64) -> native.Reply {
+    let r = native.call_values(c.calls[i].args)
+    for _ in 0..4 { let _ = r.text() }
+    let _ = r.flag()
+    let _ = r.int()
+    let _ = r.count()
+    let _ = r.text()
+    r
+}
+
+test "weekly and monthly notes are asked for with the day as the phones count it" {
+    let c = ui.Cmds<bool>.new()
+    let note = notify.Note { id: "bins", title: "Bins" }
+    let _ = notify.every(mut c, note, .Week { day: .Sun, hour: 19, minute: 30 })
+    let _ = notify.every(mut c, note, .Week { day: .Mon, hour: 9, minute: 0 })
+    let _ = notify.every(mut c, note, .Month { day: 31, hour: 9, minute: 0 })
+    let _ = notify.every(mut c, note, .Seconds(60.0))
+    assert c.calls[0].name == "notify.weekly" && c.calls[1].name == "notify.weekly" && c.calls[2].name == "notify.monthly" && c.calls[3].name == "notify.every"
+    let sunday = after_note(c, 0)
+    assert sunday.int() == 1 && sunday.int() == 19 && sunday.int() == 30
+    let monday = after_note(c, 1)
+    assert monday.int() == 2
+    let last = after_note(c, 2)
+    assert last.int() == 31 && last.int() == 9
+    let minute = after_note(c, 3)
+    assert minute.num() == 60.0
+}
+
+test "a time that cannot be meant is refused before any phone is asked" {
+    let c = ui.Cmds<bool>.new()
+    let note = notify.Note { id: "n", title: "N" }
+    let _ = notify.at(mut c, note, 1_798_800_000_000.0)
+    let _ = notify.after(mut c, note, 1_798_800_000_000.0)
+    let _ = notify.every(mut c, note, .Seconds(30.0))
+    let _ = notify.every(mut c, note, .Week { day: .Mon, hour: 24, minute: 0 })
+    let _ = notify.every(mut c, note, .Month { day: 32, hour: 9, minute: 0 })
+    let _ = notify.daily(mut c, note, 9, 60)
+    assert c.calls.len() == 6u64
+    for i in 0..6u64 { assert c.calls[i].name == "native.refuse" }
+    let why = native.call_values(c.calls[0].args)
+    assert why.text() == "notify" && why.text().contains("seconds, not milliseconds")
+}
+
+test "one that comes while the app is open says what it showed" {
+    let said = notify.Event.Arrived { id: "bins", title: "Bins", body: "Tonight", data: "blue" }
+    let .Some(.Arrived { id, title, body, data }) = notify.heard(mut native.reply(said)) else { assert false; return }
+    assert id == "bins" && title == "Bins" && body == "Tonight" && data == "blue"
+}

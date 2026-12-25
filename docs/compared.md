@@ -30,19 +30,17 @@ on an Android emulator and a headless browser that draw in software. Vein is the
 | Seconds | Vein | Flutter | Expo | Compose |
 |---|---|---|---|---|
 | A changed word, emulator | **0.56** | 0.69 | 0.66 | 6.7 ¹ (no hot reload: build and start) |
-| A changed line of logic, emulator ⁶ | 1.9 | **0.39** | 0.59 | |
+| A changed line of logic, emulator ⁶ | 3.1 | **0.72** | 0.92 | |
 | A changed word, browser | 0.26 | **0.13** | 0.27 | |
-| A changed line of logic, browser ⁶ | 1.9 | **0.14** | 0.27 | |
+| A changed line of logic, browser ⁶ | 3.4 | **0.23** | 0.36 | |
 | A second release build | **3.5** | 20 | 26 | 1.4 ¹ |
 
-⁶ **Too good for Vein, maybe by half.** The line was switched between two texts, and Blood keeps what it has compiled: from
-the third save on it was mostly loaded again. On another machine a new text at every save took 4.4 to 5.0 s in a browser
-where switching took 2.5 to 2.8 s. It will be measured again, for all three.
+⁶ A text at each save that had not been compiled before, in a later run on another of GitHub's machines that is slower
+for all three: compare along the row, not with the other rows.
 
 A word or number that is drawn [does not wait for the compiler](design/literal-reload.md). **Anything else does, and
-there Vein is far behind:** about five times Flutter on the emulator and thirteen times in the browser, and the first
-such change in the browser takes about ten seconds. [bench/results.md](../bench/results.md) has the spread, the first
-saves and where the time goes.
+there Vein is far behind:** about four times Flutter on the emulator and fifteen times in the browser.
+[bench/results.md](../bench/results.md) has the spread, the first saves and where the time goes.
 
 **The rest.** Release APKs are for one CPU type, arm64. The first line of each pair is shrunk with R8, which Vein and
 Flutter do as they come; the second is what each starter does.
@@ -85,8 +83,8 @@ SwiftUI was not measured: it needs a Mac and a test iPhone ([what it would take]
 - **Android is young.** Apps are drawn by Blood there too, but were only run in an emulator. `maps` is drawn from
   OpenStreetMap rather than by Google, purchases were not tried with Google Play itself, and TalkBack was not tried.
   See [platforms.md](platforms.md#android).
-- **A change to code is slow to show.** 1.9 s from a save to the screen, where Flutter takes 0.14 to 0.39 and Expo
-  0.27 to 0.59; most of it is the Blood compiler. See [Measured](#measured).
+- **A change to code is slow to show.** 3.1 to 3.4 s from a save to the screen, where Flutter takes 0.23 to 0.72 and
+  Expo 0.36 to 0.92 on the same machine; most of it is the Blood compiler. See [Measured](#measured).
 - **Windows and Linux** get the web app, not a native one. Flutter builds native apps for both.
 - **Addresses** (`vein.addresses`) are one `place` for the whole app. Expo Router also has nested routes and route files.
   A link from a real site has not been tried on a phone.

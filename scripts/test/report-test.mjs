@@ -25,12 +25,14 @@ const tabs = []
 // A change in one tab is heard by the others.
 const changed = (key, newValue) => { for (const tab of tabs) if (tab !== current && !tab.closed) for (const f of tab.on.storage ?? []) as(tab, () => f({ key, newValue })) }
 const guard = () => { if (broken) throw new Error('storage is refused') }
+// The keys in order, kept for `key(i)`, and how often something walked them.
+let listed = null, walks = 0
 global('localStorage', {
     get length() { guard(); return kept.size },
-    key: (i) => [...kept.keys()][i] ?? null,
+    key: (i) => { if (i === 0) walks += 1; return (listed ??= [...kept.keys()])[i] ?? null },
     getItem: (k) => { guard(); return kept.get(k) ?? null },
-    setItem: (k, v) => { guard(); kept.set(k, String(v)); changed(k, String(v)) },
-    removeItem: (k) => { guard(); kept.delete(k); changed(k, null) },
+    setItem: (k, v) => { guard(); listed = null; kept.set(k, String(v)); changed(k, String(v)) },
+    removeItem: (k) => { guard(); listed = null; kept.delete(k); changed(k, null) },
 })
 let holder = null
 const grant = () => {
@@ -53,7 +55,7 @@ const open = async () => {
     const plugin = (await import(`${file}?tab=${++loaded}`)).default
     current = null
     const self = Object.assign(Object.create(plugin), { config: { bundle: 'b', version: '1' }, emit: (e) => tab.heard.push({ at: steady, batch: e.batch }) })
-    for (const name of ['start', 'add', 'sent', 'allow']) tab[name] = (args) => as(tab, () => self[name](args))
+    for (const name of ['start', 'add', 'sent', 'allow', 'flush']) tab[name] = (args) => as(tab, () => self[name](args))
     tab.event = (name, fields = [], kind = 'event') => tab.add({ kind, name, fields: fields.map(([n, value]) => ({ name: n, value })) })
     tab.got = () => tab.heard.at(-1)?.batch ?? []
     tab.ack = () => tab.sent({ numbers: tab.got().map((e) => e.number) })
@@ -65,7 +67,7 @@ const open = async () => {
 }
 const entries = () => [...kept].filter(([k]) => k.startsWith('blood.report:b|') && !k.endsWith('|no')).map(([, v]) => JSON.parse(v))
 const names = () => entries().map((e) => e.name).sort().join(' ')
-const fresh = () => { for (const tab of tabs) tab.close(); tabs.length = 0; stopped.length = 0; kept.clear(); timers.clear(); waiting.length = 0; holder = null }
+const fresh = () => { for (const tab of tabs) tab.close(); tabs.length = 0; stopped.length = 0; kept.clear(); listed = null; timers.clear(); waiting.length = 0; holder = null }
 
 let a = await open(), b = await open()
 a.event('from a'); b.event('from b')
@@ -112,11 +114,19 @@ says('the other tab took over', b.got()[0]?.kind === 'crash' && a.heard.length =
 
 fresh(); a = await open()
 a.event('old error', [], 'error')
-for (let i = 0; i < 600; i++) a.event('many', [['i', String(i)]])
-says('at most 500, the error stays while old events go', entries().length === 500 && entries().some((e) => e.kind === 'error'))
+walks = 0
+for (let i = 0; i < 1100; i++) a.event('many', [['i', String(i)]])
+says('at most 1,000, the error stays while old events go', entries().length === 1000 && entries().some((e) => e.kind === 'error'))
+says(`noting them walks the storage a few times, not once each (${walks})`, walks <= 3)
 fresh(); a = await open()
-for (let i = 0; i < 40; i++) a.event('big', Array.from({ length: 32 }, (_, j) => ['f' + j, `${i}`.padEnd(500, 'x')]), 'error')
-says(`about 256,000 characters at most (${entries().length} entries)`, entries().length >= 12 && entries().length <= 16)
+for (let i = 0; i < 100; i++) a.event('big', Array.from({ length: 32 }, (_, j) => ['f' + j, `${i}`.padEnd(500, 'x')]), 'error')
+says(`about 1,000,000 characters at most (${entries().length} entries)`, entries().length >= 55 && entries().length <= 62)
+
+fresh(); a = await open()
+a.event('now'); a.flush()
+says('flush hands over at once', a.got().map((e) => e.name).join() === 'now')
+await pass(5000); a.flush()
+says('and again what was not said to be sent', a.heard.length === 2 && a.got().map((e) => e.name).join() === 'now')
 
 fresh(); a = await open()
 for (let i = 0; i < 1000; i++) { a.event('flood', [], 'error'); await pass(5) }

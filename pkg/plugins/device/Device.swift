@@ -19,7 +19,7 @@ final class DevicePlugin: Plugin, DeviceCalls {
         let os = "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
         #endif
         return .about(DeviceAbout(
-            maker: "Apple", model: process.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine, system: os, tablet: tablet,
+            maker: "Apple", modelId: process.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine, system: os, tablet: tablet,
             simulator: process.environment["SIMULATOR_MODEL_IDENTIFIER"] != nil, memory: Int(process.physicalMemory),
             cores: process.processorCount))
     }

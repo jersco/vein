@@ -7,6 +7,12 @@
     [self send:RawTouch mods:phase | (_mouse ? MouseBit : 0) a:fixed(p.x) b:fixed(p.y) text:nil];
     _own = 0;
 }
+// A finger that a native view hands on: it is already on its way, so it came down a frame ago.
+- (void)taken:(uint32_t)phase at:(CGPoint)p {
+    _mouse = NO;
+    NSTimeInterval now = CACurrentMediaTime();
+    [self touch:phase == DownPhase ? DownPhase | Taken : phase at:p time:phase == DownPhase ? now - 1.0 / 60 : now];
+}
 - (void)scrolled:(uint32_t)flags at:(CGPoint)at by:(CGPoint)by {
     uint32_t x = (uint32_t)MAX(0, MIN(at.x, 0x3FFF)), y = (uint32_t)MAX(0, MIN(at.y, 0x3FFF));
     _own = (uint64_t)(CACurrentMediaTime() * 1e9);

@@ -95,6 +95,8 @@ test "a tune is played, paused and stopped, and says where it is" {
     p.wait(mut app, 0.5)
     assert p.value("Stop the tune") == "1:05 of 3:00"
     assert p.scroll_to(mut app, "Pause") && p.tap(mut app, "Pause") && p.asked("player.pause") == 1u64
+    assert p.scroll_to(mut app, "Play it round") && p.tap(mut app, "Play it round") && p.asked("player.set_loops") == 1u64
+    assert p.scroll_to(mut app, "Play it quieter") && p.tap(mut app, "Play it quieter") && p.asked("player.set_volume") == 1u64
     assert p.scroll_to(mut app, "Stop the tune") && p.tap(mut app, "Stop the tune")
     assert p.sees("Play a tune") && !p.sees("Pause")
 }
@@ -122,7 +124,7 @@ test "the words in a picture are read and shown, and why not is said" {
     p.fake("ocr.read", ocr.fake.read(["Two eggs", "Open daily"]))
     assert p.scroll_to(mut app, "Read the sample") && p.tap(mut app, "Read the sample")
     p.wait(mut app, 0.5)
-    assert p.value("Read the sample") == "2 lines" && p.sees("Two eggs") && p.sees("Open daily")
+    assert p.value("Read the sample") == "2 lines" && p.sees("Two eggs") && p.scroll_to(mut app, "Open daily")
     p.fake("ocr.read", ocr.Event.Failed(native.Error { code: "failed", words: "That picture can't be read." }))
     assert p.scroll_to(mut app, "Read the sample") && p.tap(mut app, "Read the sample")
     p.wait(mut app, 0.5)
@@ -181,6 +183,8 @@ test "a voice note is recorded, kept and played, and the camera app's photo is s
     p.says(mut app, native.Life.Started)
     assert p.tap(mut app, "Device")
     assert p.scroll_to(mut app, "Record a note") && p.tap(mut app, "Record a note") && p.asked("recorder.start") == 1u64
+    assert p.tap(mut app, "Pause the note") && p.asked("recorder.pause") == 1u64 && p.value("Stop and keep it") == "Paused"
+    assert p.tap(mut app, "Resume the note") && p.asked("recorder.resume") == 1u64
     assert p.tap(mut app, "Stop and keep it") && p.asked("recorder.finish") == 1u64
     p.says(mut app, recorder.Event.Recorded("tmp:note.m4a"))
     assert p.tap(mut app, "Play the note") && p.asked("sound.play") == 1u64
@@ -227,4 +231,44 @@ test "a picture from the library is kept, marked, moved and deleted" {
     assert p.asked("library.favorite") == 2u64 && p.asked("library.add_to") == 1u64
     assert p.scroll_to(mut app, "Delete it") && p.tap(mut app, "Delete it")
     assert p.asked("library.delete") == 1u64 && app.device.shelf.note == "Deleted."
+}
+
+test "pictures and videos are picked together, and the first is told of" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    p.fake("photos.pick", photos.fake.picked(["tmp:photos/a.mp4", "tmp:photos/b.jpg"]))
+    assert p.scroll_to(mut app, "Pick pictures or videos") && p.tap(mut app, "Pick pictures or videos")
+    p.wait(mut app, 0.5)
+    assert p.value("Pick pictures or videos") == "2 chosen, video/mp4, 250 kB, 12 s"
+}
+
+test "closing the photo picker says nothing, and a real refusal is said" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device") && p.scroll_to(mut app, "Pick a photo")
+    let before = p.value("Pick a photo")
+    p.fake("photos.pick", photos.Event.Failed(native.Error { code: "cancelled", words: "Nothing was picked." }))
+    assert p.tap(mut app, "Pick a photo")
+    p.wait(mut app, 0.5)
+    assert p.value("Pick a photo") == before
+    p.fake("photos.pick", photos.Event.Failed(native.Error { code: "denied", words: "The app may not see photos." }))
+    assert p.tap(mut app, "Pick a photo")
+    p.wait(mut app, 0.5)
+    assert p.value("Pick a photo") == "The app may not see photos."
+}
+
+test "a note that is paused says so, whatever was still on its way" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device") && p.scroll_to(mut app, "Record a note") && p.tap(mut app, "Record a note")
+    p.says(mut app, recorder.Event.At { seconds: 4.0, level: 0.5 })
+    assert p.value("Stop and keep it") == "0:04"
+    assert p.scroll_to(mut app, "Pause the note") && p.tap(mut app, "Pause the note")
+    p.says(mut app, recorder.Event.At { seconds: 5.0, level: 0.5 })
+    assert p.value("Stop and keep it") == "Paused"
+    assert p.asked("recorder.pause") == 1u64
 }

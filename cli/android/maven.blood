@@ -63,8 +63,9 @@ pub fn Repo.work_out(mut r: Repo, roots: Vec<Need>) -> Vec<Artifact> needs { Mac
     }
 }
 
-/// One library and version that another needs, and what it wants left out below it.
-pub struct Need { group: str, name: str, version: str, without: Vec<str> = [] }
+/// One library and version that another needs, and what it wants left out below it. The version is "" where a list of
+/// versions (a BOM) is to give it, and `platform` is such a list itself.
+pub struct Need { group: str, name: str, version: str, without: Vec<str> = [], platform: bool = false }
 
 /// What a description says: the kind of file it is, what it needs, and versions it insists on for what others need.
 pub struct About { kind: str, needs: Vec<Need> = [], at_least: Vec<Need> = [] }
@@ -158,10 +159,12 @@ fn about_pom(pom: Pom) -> About fails { Stop } {
         if version == "" { version = with_values(pom.values, pom.managed.lookup("$group:$name") ?? "") }
         let without: Vec<str> = []
         if d.child("exclusions") is .Some(all) { for x in all.every("exclusion") { without.push("${x.said("groupId")}:${x.said("artifactId")}") } }
-        out.needs.push(Need { group: checked(group)?, name: checked(name)?, version: checked(exact_version(version))?, without })
+        out.needs.push(Need { group: checked(group)?, name: checked(name)?, version: checked_version(version)?, without })
     }
     out
 }
+
+fn checked_version(v: str) -> str fails { Stop } { if v == "" { "" } else { checked(exact_version(v))? } }
 
 /// The version a Gradle description asks for.
 fn asked(v: Data) -> str {
@@ -189,10 +192,9 @@ pub fn about_module(module: Data, kind: str) -> Option<About> fails { Stop } {
     }
     let out = About { kind: kind.clone() }
     for d in v.at("dependencies").items() {
-        let version = asked(d.at("version"))
-        if version == "" { continue }
         let without = d.at("excludes").items().map { x => "${x.word("group", "*")}:${x.word("module", "*")}" }
-        out.needs.push(Need { group: checked(d.word("group", ""))?, name: checked(d.word("module", ""))?, version: checked(exact_version(version))?, without })
+        let platform = d.at("attributes").word("org.gradle.category", "").ends_with("platform")
+        out.needs.push(Need { group: checked(d.word("group", ""))?, name: checked(d.word("module", ""))?, version: checked_version(asked(d.at("version")))?, without, platform })
     }
     for d in v.at("dependencyConstraints").items() {
         let version = asked(d.at("version"))
@@ -209,6 +211,19 @@ fn Repo.about(r: Repo, group: str, name: str, version: str) -> About fails { Sto
         if about_module(module, if pom.kind == "aar" { "aar" } else { "jar" })? is .Some(a) { return a.clone() }
     }
     about_pom(pom)?
+}
+
+/// What a list of versions (a BOM) asks of the app that takes it as a platform, as Gradle reads it: nothing is added,
+/// and what is needed is at least as new as the list says.
+fn Repo.platform(r: Repo, group: str, name: str, version: str) -> About fails { Stop, Missing } {
+    let pom = r.pom(group, name, version, 0)?
+    let out = About { kind: "" }
+    for key in pom.managed.keys() {
+        let part = key.split(":")
+        let least = exact_version(pom.managed.lookup(key) ?? "")
+        if part.len() == 2 && least != "" { out.at_least.push(Need { group: part[0].clone(), name: part[1].clone(), version: least.clone() }) }
+    }
+    out
 }
 
 /// Kotlin's own library comes with Kotlin, once, and the notes it has for the compiler are not for the phone.
@@ -235,6 +250,8 @@ pub fn Repo.resolve(mut r: Repo, roots: Vec<Need>) -> Vec<Artifact> fails { Stop
         let changed = false
         let seen: Set<str> = Set.new()
         let found: Vec<Artifact> = []
+        // Needed with no version, and no list has given one yet: the library, and who needs it.
+        let unfilled: Vec<(str, str)> = []
         let todo: Vec<Need> = roots.clone()
         let next = 0u64
         while next < todo.len() {
@@ -246,7 +263,7 @@ pub fn Repo.resolve(mut r: Repo, roots: Vec<Need>) -> Vec<Artifact> fails { Stop
             let version = chosen.lookup(key) ?? n.version.clone()
             let id = "$key:$version"
             if !r.known.contains(id) {
-                let a = r.about(n.group, n.name, version)?
+                let a = if n.platform { r.platform(n.group, n.name, version)? } else { r.about(n.group, n.name, version)? }
                 r.known.insert(id.clone(), a)
             }
             let said = r.known.lookup(id) ?? About { kind: "" }
@@ -255,24 +272,29 @@ pub fn Repo.resolve(mut r: Repo, roots: Vec<Need>) -> Vec<Artifact> fails { Stop
                 let k = "${c.group}:${c.name}"
                 if !floor.contains(k) || newer(c.version, floor.lookup(k) ?? "") {
                     floor.insert(k.clone(), c.version.clone())
-                    if chosen.contains(k) && newer(c.version, chosen.lookup(k) ?? "") { chosen.insert(k.clone(), c.version.clone()); changed = true }
+                    // It may fill a version that was wanted before it was read.
+                    changed = true
+                    if chosen.contains(k) && newer(c.version, chosen.lookup(k) ?? "") { chosen.insert(k.clone(), c.version.clone()) }
                 }
             }
             for d in said.needs {
                 if comes_with_kotlin(d.group, d.name) || left_out(n.without, d.group, d.name) { continue }
                 let k = "${d.group}:${d.name}"
                 let want = d.version.clone()
-                if floor.lookup(k) is .Some(least) && newer(least, want) { want = least.clone() }
+                if floor.lookup(k) is .Some(least) && (want == "" || newer(least, want)) { want = least.clone() }
+                if want == "" { want = chosen.lookup(k) ?? "" }
+                if want == "" { unfilled.push((k.clone(), key.clone())); continue }
                 if !chosen.contains(k) || newer(want, chosen.lookup(k) ?? "") {
-                    chosen.insert(k.clone(), want)
+                    chosen.insert(k.clone(), want.clone())
                     changed = true
                 }
                 let without = d.without.clone()
                 for w in n.without { without.push(w.clone()) }
-                todo.push(Need { group: d.group.clone(), name: d.name.clone(), version: d.version.clone(), without })
+                todo.push(Need { group: d.group.clone(), name: d.name.clone(), version: want.clone(), without, platform: d.platform })
             }
         }
         if !changed {
+            if unfilled.len() > 0 { fail Stop { words: "${unfilled[0].1} needs ${unfilled[0].0} and says no version of it, and no list of versions (BOM) that the libraries bring gives one." } }
             found.sort_by { a, b => "${a.group}:${a.name}".cmp("${b.group}:${b.name}") }
             return found
         }

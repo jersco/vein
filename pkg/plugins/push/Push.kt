@@ -97,7 +97,7 @@ internal object Push {
             val id = sent["id"] ?: m.notification?.tag ?: m.messageId ?: "push"
             if (c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) Notes.show(c, JSONObject().put("id", id).put("title", title ?: "").put("body", body ?: "")
                 .put("data", words).put("channel", sent["channel"] ?: m.notification?.channelId ?: "").put("category", sent["category"] ?: "").put("badge", sent["badge"]?.toIntOrNull() ?: -1))
-            if (front) Headless.current()?.plugin("notify")?.emit(NotifyEvent.Arrived(id))
+            if (front) Headless.current()?.plugin("notify")?.emit(NotifyEvent.Arrived(id, title ?: "", body ?: "", words))
         }
         // Words alone are for the person: they do not wake the app.
         if (visible && words.isEmpty()) return done()

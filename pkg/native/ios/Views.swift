@@ -4,7 +4,8 @@ import UIKit
 /// `TorchViews`.
 @MainActor class NativeView: UIView {
     fileprivate(set) var key: UInt64 = 0
-    /// Whether a drag on it scrolls the Blood page around it. Views that scroll or pan by themselves say false.
+    /// Whether a drag on it is a finger on the Blood page around it, while no scroll view inside can go that way. Views
+    /// that scroll or pan by themselves say false.
     var passesScroll: Bool { false }
     /// Whether it lies on top of Blood's drawing now, so that what is under its clear parts shows. `native.view` asks for
     /// it with `over`. While something covers it, it is behind, where only the screen's own background shows.
@@ -117,15 +118,35 @@ private final class Clip: UIView {
         let e = Entry(view: view, kind: kind, update: update)
         e.clip.clipsToBounds = true
         e.clip.addSubview(view)
-        if view.passesScroll { view.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(pan))) }
+        if view.passesScroll {
+            let drag = UIPanGestureRecognizer(target: self, action: #selector(pan))
+            drag.delegate = self
+            // A finger's: a mouse that drags over words chooses them.
+            drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            view.addGestureRecognizer(drag)
+        }
         entries[key] = e
         return e
     }
 
+    /// The page has the finger from where it came down: it follows, and glides on when let go.
     @objc private func pan(_ g: UIPanGestureRecognizer) {
-        let dy = g.translation(in: layer).y
-        g.setTranslation(.zero, in: layer)
-        if dy != 0 { blood_native_scroll(g.location(in: layer), dy) }
+        let at = g.location(in: layer)
+        switch g.state {
+        case .began:
+            let by = g.translation(in: layer)
+            blood_native_drag(0, CGPoint(x: at.x - by.x, y: at.y - by.y))
+            blood_native_drag(1, at)
+        case .changed: blood_native_drag(1, at)
+        case .ended: blood_native_drag(2, at)
+        case .cancelled: blood_native_drag(3, at)
+        default: break
+        }
+    }
+
+    private func further(_ view: UIView, back: Bool) -> Bool {
+        if let s = view as? UIScrollView, s.isScrollEnabled, ScrollRules.further(offset: s.contentOffset.y, content: s.contentSize.height, box: s.bounds.height, before: s.adjustedContentInset.top, after: s.adjustedContentInset.bottom, back: back) { return true }
+        return view.subviews.contains { further($0, back: back) }
     }
 
     fileprivate var shows: Bool { entries.values.contains { !$0.clip.isHidden } }
@@ -137,6 +158,20 @@ private final class Clip: UIView {
             let clip = e.clip.convert(e.clip.bounds, to: layer)
             return clip.contains(p) && e.view.frame.offsetBy(dx: clip.minX, dy: clip.minY).contains(p) && !e.covers.contains { $0.contains(p) }
         }
+    }
+}
+
+extension NativeViews: UIGestureRecognizerDelegate {
+    /// The page has a drag up or down that nothing in the view can follow.
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard let drag = g as? UIPanGestureRecognizer, let view = g.view else { return true }
+        let speed = drag.velocity(in: layer)
+        return abs(speed.y) > abs(speed.x) && !further(view, back: speed.y > 0)
+    }
+    /// So a scroll view inside waits for that answer.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard let scroll = other.view as? UIScrollView, let view = g.view else { return false }
+        return other === scroll.panGestureRecognizer && scroll.isDescendant(of: view)
     }
 }
 

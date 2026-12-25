@@ -11,6 +11,18 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const under = dir => readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap(f =>
   f.isDirectory() ? under(join(dir, f.name)) : f.name.endsWith('.blood') && !f.name.endsWith('_tests.blood') && f.name !== 'package.blood' ? [join(dir, f.name)] : [])
 
+/** A type without the fields that are its package's own. */
+const open = (text) => {
+  const kept = []
+  let comment = []
+  for (const line of text.split('\n')) {
+    if (/^\s+\/\//.test(line)) { comment.push(line); continue }
+    if (!/^\s+priv /.test(line)) kept.push(...comment, line)
+    comment = []
+  }
+  return [...kept, ...comment].join('\n')
+}
+
 /** What a file offers: its public functions and types, each with its comment and how it is written. */
 export function offered(file) {
   const lines = readFileSync(file, 'utf8').split('\n')
@@ -36,7 +48,7 @@ export function offered(file) {
         text = text.slice(0, end).trimEnd()
       } else if (!/\}\s*$/.test(l) || (l.match(/\{/g) ?? []).length !== (l.match(/\}/g) ?? []).length) {
         while (i + 1 < lines.length && !/^\}/.test(lines[i + 1])) text += '\n' + lines[++i]
-        text += '\n}'
+        text = open(text) + '\n}'
         i++
       }
       found.push({ kind: m[1], name: m[2], text, comment: comment.join('\n').trim() })

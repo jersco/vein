@@ -26,6 +26,8 @@ export default {
         const value = found ? new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: found.iv }, await key(this.files), found.data)) : null
         return { value: { key: name, value } }
     },
+    putLocked() { throw new Failure('unavailable', 'A browser cannot lock a secret behind your face or finger.') },
+    getLocked() { throw new Failure('unavailable', 'A browser cannot lock a secret behind your face or finger.') },
     remove({ key: name }) { return kept(this.files, 'readwrite', (s) => s.delete(`secret:${name}`)) },
     seed: () => ({ seed: { seed: crypto.getRandomValues(new Uint8Array(32)) } }),
 }

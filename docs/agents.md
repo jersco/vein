@@ -43,8 +43,8 @@ alone prints the tools.
 | `hold TARGET` `swipe [TARGET] WAY` `drag TARGET TO` `pinch [TARGET] SCALE` | the rest of a hand, as real touches; `swipe --far`, `drag --by x,y`, `drag --hold` to lift first, `pinch --turn DEGREES` to turn the two fingers | yes |
 | `activate TARGET` | presses it as a screen reader does | yes |
 | `turn` | turns the phone on its side, or back | yes (simulator and Android emulator) |
-| `scroll_to TARGET`, `scroll down` | brings it into view, or moves the page on; `scroll` also takes points | yes |
-| `back`, `key KEYS`, `open_link URL`, `open_address /PATH` | what closes the top or goes back; a shortcut such as `cmd+n`; a deep link; an address, as in a browser | yes |
+| `scroll_to TARGET`, `scroll down` | brings it into view, looking further down and up for what a long page has not made yet (which `tap` does not), or moves the page on; `scroll` also takes points | yes |
+| `back`, `key KEYS`, `open_link URL`, `open_address /PATH` | what closes the top or goes back; a shortcut such as `cmd+n`; a deep link; an address, as in a browser, which says so when the app has no page there | yes |
 | `why` | what the last action did: the `Msg`s sent, what changed in the state, how often the view was drawn, requests made | yes |
 | `state [PATH]` | what the app holds, or a part of it such as `kept.tasks.0` | yes |
 | `requests [N]`, `wait --request PART` | the requests made and their answers, headers and bodies of one | yes |

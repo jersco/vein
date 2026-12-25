@@ -1,5 +1,7 @@
 // What someone shares into the installed app. The service worker (worker.js) keeps it in a cache of its own and
 // opens the app, which takes it here.
+import { Failure } from 'blood'
+
 export default {
     async start() {
         if (!globalThis.caches) return
@@ -22,7 +24,7 @@ export default {
                 let text = item.text.trim(), link = item.link.trim()
                 if (!link && /^https?:\/\/\S+$/.test(text)) link = text
                 if (text === link) text = ''
-                if (lost) this.emit({ failed: { code: 'failed', words: 'Some of what was shared could not be read.' } })
+                if (lost) this.emit({ failed: new Failure('failed', 'Some of what was shared could not be read.') })
                 if (text || link || files.length) this.emit({ got: { text, link, files } })
             }
         } catch (e) { console.warn('Blood: what was shared could not be taken.', e) }

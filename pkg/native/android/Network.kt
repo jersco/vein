@@ -10,6 +10,16 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 
+/** What a person is told when something could not be written for lack of room. */
+internal const val NO_ROOM = "The phone has no room left. Free some space and try again."
+
+/** Whether a write failed for lack of room, which Java and SQLite each say their own way. */
+internal fun full(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(8).any { c ->
+    val m = c.message.orEmpty()
+    // The last one is a database that cannot make the small file it shares, which it needs even to read.
+    "ENOSPC" in m || "EDQUOT" in m || "SQLITE_FULL" in m || "SQLITE_IOERR_SHMSIZE" in m
+}
+
 /** What a person is told when something did not get through, or null when the connection is not to blame. Java's own
  * words are for whoever wrote the program. */
 internal fun lost(e: Throwable): String? = when {

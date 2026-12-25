@@ -46,6 +46,15 @@ fn Project.mark_of(p: Project, packs: Vec<(str, str)>) -> str needs { std.sys.Fs
     sha256(all)
 }
 
+/// Leaves nothing in the package of that program, not even what it depends on, which may be removed later.
+fn Project.empty(p: Project, a: App) needs { Mac } {
+    let folder = "$DECLARES/${a.name}"
+    try {
+        write(p.path("$folder/main.blood"), "namespace ${a.name}.declare\n")?
+        write(p.path("$folder/package.blood"), pack_text("${a.name}.declare", [], ""))?
+    } catch { Stop { .. } => () }
+}
+
 /// Builds and runs the program that prints every declaration of `a`, one JSON object a line.
 fn Project.describe(p: Project, a: App, packs: Vec<(str, str)>, enums: Vec<str>) -> str needs { Mac } fails { Stop } {
     let folder = "$DECLARES/${a.name}"
@@ -54,13 +63,25 @@ fn Project.describe(p: Project, a: App, packs: Vec<(str, str)>, enums: Vec<str>)
     write(p.path("$folder/package.blood"), pack_text("${a.name}.declare", deps, ""))?
     let lines = std.text.join(enums.map { e => "    line($e.declaration(.None))?" }, "\n")
     write(p.path("$folder/main.blood"), "namespace ${a.name}.declare\n\nfn line(words: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(\"$$words\\n\")? }\n\nfn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n$lines\n}\n")?
-    // Gone again afterwards, so that nothing else compiles it.
-    defer { remove(p.path("$folder/package.blood")); remove(p.path("$folder/main.blood")) }
+    // Empty again afterwards, so that nothing else compiles it. Not gone: another command may be reading the project.
+    defer p.empty(a)
     // Xcode's settings, when it runs this, would confuse Blood's compiler.
     let c = command(["env", "-u", "SDKROOT", "-u", "LIBRARY_PATH", "-u", "CPATH", p.blood(), "run", "${a.name}.declare.main"], p.root, p.env(false))
     let r = run_blood(c)
     if !r.ok { fail Stop { words: p.short(r.words()) } }
     r.out.clone()
+}
+
+/// What was answered before, when nothing it depends on has changed.
+fn Project.answered_before(p: Project, kept: str, mark: str) -> Option<str> needs { std.sys.Fs } fails { Stop } {
+    let had = if exists(p.path(kept)) { read_text(p.path(kept))? } else { "" }
+    if had.starts_with("$mark\n") { .Some(had[mark.len() + 1..].clone()) } else { .None }
+}
+
+fn Project.ask_plugins(p: Project, a: App, packs: Vec<(str, str)>, enums: Vec<str>, kept: str, mark: str) -> str needs { Mac } fails { Stop } {
+    let said = p.describe(a, packs, enums)?
+    write(p.path(kept), "$mark\n$said")?
+    said
 }
 
 /// Every plugin of `a` that declares something.
@@ -78,11 +99,14 @@ pub fn Project.declared(p: Project, a: App) -> Typed needs { Mac } fails { Stop 
     if enums.len() == 0 { return all }
     let kept = "$DECLARES/${a.name}/said"
     let mark = p.mark_of(packs)?
-    let had = if exists(p.path(kept)) { read_text(p.path(kept))? } else { "" }
-    let said = if had.starts_with("$mark\n") { had[mark.len() + 1..].clone() } else {
-        let said = p.describe(a, packs, enums)?
-        write(p.path(kept), "$mark\n$said")?
-        said
+    let said = ""
+    if p.answered_before(kept, mark)? is .Some(had) { said = had } else {
+        // Two commands can come here at once. One asks, and the other finds the answer there.
+        make_dir(p.path("$DECLARES/${a.name}"))?
+        let turn = lock(p.path("$DECLARES/${a.name}/lock"))?
+        let wrong = try { said = p.answered_before(kept, mark)? ?? p.ask_plugins(a, packs, enums, kept, mark)?; "" } catch { Stop { words, .. } => words }
+        unlock(turn)
+        if wrong != "" { fail Stop { words: wrong } }
     }
     for line in said.lines() { if line.starts_with("{") { all.take(parse(line, kept)?) } }
     all

@@ -32,8 +32,9 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *_Nonnull packet
 bool blood_native_deliver(uint64_t host, uint64_t id, const uint8_t *packet, size_t size);
 // The view Blood draws in, or nil. It covers the native views, which it leaves holes for, but for those on top.
 UIView *_Nullable blood_native_surface(void);
-// Scrolls what is under a point, as a finger moving by `dy` would.
-void blood_native_scroll(CGPoint at, CGFloat dy);
+// A finger that began on a native view with no use for it, said to Blood as its own: `phase` 0 down, 1 moved, 2 up,
+// 3 taken away. What is under where it came down takes it over, and nothing there is pressed.
+void blood_native_drag(uint32_t phase, CGPoint at);
 // Puts a picture in a slot that Blood draws from. `pixels` is sRGB RGBA with straight alpha. Null empties the slot.
 bool blood_native_picture(uint64_t host, uint32_t slot, uint32_t width, uint32_t height, const uint8_t *_Nullable pixels);
 // Puts the next frame of a moving picture in a slot, without copying it: one 8-bit BGRA plane in an IOSurface.

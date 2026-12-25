@@ -161,8 +161,8 @@ priv fn there<Msg>(w: ui.Scene<Msg>, at: drive.wire.Aim, part: bool, in_view: bo
     if in_view { which.any({ i => !drive.reach(w, all[i]).off }) } else { which.len() > 0 }
 }
 
-/// What to do next when it is not there.
-priv fn missing<Msg>(w: ui.Scene<Msg>, at: drive.wire.Aim) -> str {
+/// What to do next when it is not there. With `looked`, the page was already scrolled for it.
+priv fn missing<Msg>(w: ui.Scene<Msg>, at: drive.wire.Aim, looked: bool = false) -> str {
     let near: Vec<str> = []
     let wanted = drive.lower(at.words)
     for f in drive.found(w) {
@@ -171,7 +171,8 @@ priv fn missing<Msg>(w: ui.Scene<Msg>, at: drive.wire.Aim) -> str {
         if wanted != "" && (low.contains(wanted) || wanted.contains(low)) { near.push("\"${f.words}\"") }
     }
     let hint = if near.len() > 0 { " Close: ${std.text.join(near, ", ")}." } else { "" }
-    "${named(at)} is not on the screen.$hint Run `see` (with --all for what is further down)."
+    let next = if looked { "Nor was it further down or up. Run `see` to see what is there." } else { "Run `see` (with --all for what is further down), or `scroll_to` it where the page goes on." }
+    "${named(at)} is not on the screen.$hint $next"
 }
 
 priv fn finger(phase: u32, number: u32, x: f32, y: f32, t_ns: u64) -> ui.engine.HostEvent {
@@ -220,8 +221,9 @@ priv fn Job.seek<Msg>(mut j: Job, w: ui.Scene<Msg>, at: drive.wire.Aim, now: u64
     let .Some(f) = meant(w, at, spoken) else {
         // What is still on its way in gets time; a screen at rest does not have it.
         if j.search == 0 && j.still < 6 && !late { return .Going }
-        if !at.strict || late || j.search >= DOWN_LOOKS + UP_LOOKS { return refused(missing(w, at)) }
-        // What a test means is looked for further down, then back up, as a person looks.
+        let looks = at.strict || j.action is .Scroll { .. }
+        if !looks || late || j.search >= DOWN_LOOKS + UP_LOOKS { return refused(missing(w, at, j.search > 0)) }
+        // What a test means, or `scroll_to`, is looked for further down, then back up, as a person looks.
         if j.search == 0 { j.ends = now + LONGEST_NS }
         let way: f32 = if j.search < DOWN_LOOKS { 1.0 } else { -1.0 }
         j.search += 1
@@ -415,7 +417,12 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
             }
             j.said = "pressed $keys"
         },
-        .Open { url } => { out.feed.push((event(ui.EV_ADDRESS, 0u32, 0, ui.AT_LINK, now), url.clone())); j.said = "opened $url" },
+        .Open { url } => {
+            // A path is no link: `History.linked` takes only those with a scheme.
+            let how = if url.starts_with("/") { ui.AT_PATH } else { ui.AT_LINK }
+            out.feed.push((event(ui.EV_ADDRESS, 0u32, 0, how, now), url.clone()))
+            j.said = "opened $url"
+        },
         .Picture { .. } => { out.pictures.push((j.id, ui.Rect { x: 0.0, y: 0.0, w: wide, h: high })); return .Handed },
         // These are answered without touching anything.
         .See { .. } | .Find { .. } | .Wait { .. } | .Why | .Timings | .Logs { .. } | .Record { .. } | .State { .. } | .Requests { .. } => return refused("The app cannot do that here."),
@@ -473,11 +480,25 @@ priv fn check<Msg>(w: ui.Scene<Msg>, until: drive.wire.Until, late: bool) -> Nex
     }
 }
 
+/// The page a path names: what follows "?" and "#", a "/" at the end and how a letter is written aside.
+priv fn page_named(path: str) -> str {
+    let bare = std.text.split(std.text.split(path, "#")[0].clone(), "?")[0].clone()
+    while bare.len() > 1 && bare.ends_with("/") { bare = bare[0..bare.len() - 1].clone() }
+    drive.door.unpercent(bare)
+}
+
+/// Why `path` shows no page: the address the app stands at says which of the two it is.
+priv fn no_page(path: str, stands: str) -> str {
+    if stands == "" { return "The app gives its pages no addresses (`vein.addresses`), so there is none at $path." }
+    "The app has no page at $path, or sends you elsewhere: it stands at $stands."
+}
+
 /// What the screen being at rest answers. A field gets its text then, too.
 priv fn Job.finish<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, late: bool, now: u64, mut out: Step) -> Next {
     let moving = j.still < 2
     let said = if moving { "${j.said}; something is still moving" } else { j.said.clone() }
     match j.action.clone() {
+        .Open { url } => if url.starts_with("/") && page_named(url.clone()) != page_named(w.address()) { refused(no_page(url.clone(), w.address())) } else { done(said) },
         .See { .. } => .Answered(drive.listing(w, dark, moving)),
         .Find { at } => {
             let all = drive.found(w)

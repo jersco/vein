@@ -9,34 +9,39 @@ GitHub, 4 cores, AMD EPYC 9V45: one machine, one session after another, nothing 
 graphics in software, where **Vein's arm64 code is translated** and Flutter's and Expo's is not, and a headless browser
 that also draws in software. No phone. From the file being saved until a screenshot shows the change; a screenshot
 takes 0.12–0.19 s on the emulator and 0.03 s in the browser, so smaller differences there say little. A **changed word**
-is the title. A **changed line of logic** is what number a row shows, the same line's work in all three. Vein as it stood
-after 0.2.6, unreleased.
+is the title. Vein as it stood after 0.2.6, unreleased.
 
 Twenty saves after the first: the middle, and in brackets what 95 in 100 are under.
 
 | Seconds | Vein | Flutter | Expo |
 |---|---|---|---|
 | Emulator, changed word | **0.56** (0.69) | 0.69 (0.85) | 0.66 (0.71) |
-| Emulator, changed logic | 1.87 (2.18) | **0.39** (0.66) | 0.59 (0.71) |
 | Browser, changed word | 0.26 (0.30) | **0.13** (0.16) | 0.27 (0.28) |
-| Browser, changed logic | 1.88 (2.19) | **0.14** (0.23) | 0.27 (0.27) |
 
 The first save of a session, timed by itself, once each:
 
 | Seconds | Vein | Flutter | Expo |
 |---|---|---|---|
 | Emulator, changed word | **0.64** | 0.70 | 0.75 |
-| Emulator, changed logic | 2.07 | **0.50** | 0.82 |
 | Browser, changed word | 0.29 | **0.27** | 0.33 |
-| Browser, changed logic | 9.20 | **0.32** | 0.46 |
 
-**Vein's two rows for later saves of logic are too good, maybe by half.** The line was switched between two texts, and Blood
-keeps what it has compiled by its content: from the third save on it was mostly loaded again. On another machine (the
-web, 1,000 rows) a new text at every save took 4.4 to 5.0 s where switching took 2.5 to 2.8 s. The rows will be measured
-again with a new text at each save, for all three.
+A **changed line of logic** is what number a row shows, the same line's work in all three, and a text that has not been
+compiled before at each save: Blood keeps what it has compiled by its content, so a line switched between two texts is
+mostly loaded again. These rows are from a later run, on another of GitHub's machines (4 cores, Intel Xeon 8573C) that is
+slower for all three: compare along a row, not with the rows above. Vein with a compile store for each target.
 
-**A word is level or close; a line of logic is where Vein loses:** about five times Flutter on the emulator and thirteen
-times in the browser. The first change to a line of logic in the browser took 8 to 15 seconds in three runs.
+| Seconds | Vein | Flutter | Expo |
+|---|---|---|---|
+| Emulator, changed logic | 3.05 (3.28) | **0.72** (0.81) | 0.92 (0.97) |
+| Browser, changed logic | 3.41 (3.50) | **0.23** (0.26) | 0.36 (0.37) |
+| Emulator, the first save | 3.10 | **1.06** | **1.06** |
+| Browser, the first save | 3.43 | **0.40** | **0.40** |
+
+On that machine `vein dev` itself said 2.8 s for a new text on the emulator and 2.3 s for one it had compiled before, and
+3.0 and 2.0 s in the browser. An earlier run switched between two texts and gave 1.9 s for both.
+
+**A word is level or close; a line of logic is where Vein loses:** about four times Flutter on the emulator and fifteen
+times in the browser.
 
 Compose has no hot reload from the command line: a build, an install and a start took 6.7 s (6.5–6.8), in an older run
 on another machine.
@@ -46,19 +51,20 @@ run; why is not known. Those saves were timed again.
 
 ### Where Vein's time goes
 
-The middle of the same saves, from the lines `vein dev` prints; the parts of "sent" on the emulator were timed with
-temporary lines that are not in the tree.
+The middle of the same saves, from the lines `vein dev` prints: the logic columns from the later run (Xeon 8573C), the word
+columns from the first (EPYC 9V45). The parts of "sent" on the emulator were timed in an earlier session with temporary
+lines that are not in the tree.
 
 | Step, ms | Whose | Emulator, logic | Browser, logic | Emulator, word | Browser, word |
 |---|---|---|---|---|---|
 | The save is noticed | Vein | 14 | 14 | 14 | 14 |
-| Compile and link, with a copy of the framework (7–15) | Blood, the copy Vein | 1532 | 1394 | | |
-| Sent, taken over and drawn | Vein | 127 | 82 | 61 | 13 |
-| **What `vein dev` says** | | **1675** | **1488** | **74** | **26** |
-| What a screenshot sees | | 1870 | 1880 | 560 | 260 |
+| Compile and link, with a copy of the framework (7–15) | Blood, the copy Vein | 2500 | 2822 | | |
+| Sent, taken over and drawn | Vein | 284 | 115 | 61 | 13 |
+| **What `vein dev` says** | | **2795** | **2952** | **74** | **26** |
+| What a screenshot sees | | 3050 | 3410 | 560 | 260 |
 
-A changed line of logic is nine tenths compiler. Of the 127 ms on the emulator about 51 push the library, 4 load it and
-72 swap it in, 65 of them drawing the screen. A screenshot sees the change 0.2 to 0.5 s after Vein says it is there:
+A changed line of logic is nine tenths compiler. In the earlier session, of 127 ms on the emulator about 51 pushed the
+library, 4 loaded it and 72 swapped it in, 65 of them drawing the screen. A screenshot sees the change 0.2 to 0.5 s after Vein says it is there:
 that is the screenshot itself and the software graphics still working on the frame. **The biggest step that is Vein's and
 not the compiler's is that frame.** A probe with the same browser and settings on another of GitHub's machines (EPYC
 7763) saw one frame of 0.53–0.58 s after every change, of a word or of code, and none in 3 idle seconds, while Vein had

@@ -245,7 +245,7 @@ priv fn attributes_fault(said: Data) -> str {
 }
 
 // Every key a plugin.json may have, and what may stand under its "android".
-const MANIFEST_KEYS: [str; 23] = ["actions", "android", "app_group", "background_recording", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "lingers", "packages", "plist", "practice", "privacy", "share_page", "swift", "uses", "web", "web_later", "web_worker"]
+const MANIFEST_KEYS: [str; 24] = ["actions", "android", "app_group", "background_recording", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "lingers", "not_with", "packages", "plist", "practice", "privacy", "share_page", "swift", "uses", "web", "web_later", "web_worker"]
 const ANDROID_KEYS: [str; 12] = ["application", "application_attributes", "brought_by", "features", "libraries", "permissions", "provides", "queries", "shared", "small_window", "wants", "without"]
 
 /// A key that is none of `known`, said with the one it was most likely meant to be.
@@ -394,6 +394,9 @@ pub fn manifest_fault(info: Data) -> str {
     let js = info.word("js", "")
     if js != "" && kind_of(js) != ".js" && kind_of(js) != ".mjs" { return "\"js\" is $js, which is not a JavaScript file" }
     for name in info.words("uses") { if wrong_name(name) != "" { return "\"uses\" has $name, which is not a plugin's name" } }
+    let apart = info.at("not_with")
+    if !(apart is .Null) && !(apart is .Dict(_)) { return "\"not_with\" is not an object" }
+    for f in apart.fields() { if wrong_name(f.key) != "" || apart.word(f.key, "") == "" { return "\"not_with\".\"${f.key}\" needs a plugin's name, and why the two cannot be in one app" } }
     // What goes to the linker: frameworks by name, and no other switch than these two, as some load code into it.
     let weak = false
     for f in info.words("frameworks") {
@@ -455,6 +458,17 @@ pub fn Project.check_plugin(p: Project, m: Plugin) needs { std.sys.Fs } fails { 
         }
     }
     if fault != "" { fail Stop { words: "$named: $fault." } }
+}
+
+/// Refuses an app with two packages of which one says, in "not_with", that the other cannot be beside it.
+pub fn kept_apart(mods: Vec<Plugin>, all: Vec<Pack>) fails { Stop } {
+    for m in mods {
+        let not = m.info.at("not_with")
+        for f in not.fields() {
+            if !all.any({ k => k.name == f.key }) { continue }
+            fail Stop { words: "${m.name} and ${f.key} cannot both be in one app: ${not.word(f.key, "")}. Remove one: vein remove ${m.name}, or vein remove ${f.key}." }
+        }
+    }
 }
 
 /// What a package wants from another one and no package of the app gives: the words in the app's code that show it is

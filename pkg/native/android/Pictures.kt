@@ -116,16 +116,22 @@ internal class Pictures(private val native: Native) {
         (if (e.source.startsWith("http://") || e.source.startsWith("https://")) far else near).execute {
             if (e.dropped) return@execute
             var held = 0
-            val made = try { decode(e, e.w * scale, e.h * scale, maker) { held = it; room.acquireUninterruptibly(it) } } catch (x: Exception) { if (!e.dropped) Log.w("Blood", "The picture ${e.source} did not load: ${x.message}"); null }
+            var unreached = false
+            val made = try { decode(e, e.w * scale, e.h * scale, maker) { held = it; room.acquireUninterruptibly(it) } } catch (x: Exception) {
+                unreached = e.source.startsWith("http") && lost(x) != null
+                if (!e.dropped) Log.w("Blood", "The picture ${e.source} did not load: ${x.message}")
+                null
+            }
             finally { room.release(held) }
-            native.view.later.post { arrived(e, made) }
+            native.view.later.post { arrived(e, made, unreached) }
         }
     }
-    private fun arrived(e: Entry, made: Bitmap?) {
+    /** Without a picture, a height of 1 says the server was not reached, so another try is worth it. */
+    private fun arrived(e: Entry, made: Bitmap?, unreached: Boolean) {
         if (still[e.slot] !== e) { made?.recycle(); return }
-        if (native.view.suspended) { native.view.later.postDelayed({ arrived(e, made) }, 200); return }
+        if (native.view.suspended) { native.view.later.postDelayed({ arrived(e, made, unreached) }, 200); return }
         if (made != null) Host.picture(e.slot, made)
-        if (!native.view.send(PictureCame, e.slot, made?.width ?: 0, made?.height ?: 0)) { native.view.later.postDelayed({ arrived(e, made) }, 50); return }
+        if (!native.view.send(PictureCame, e.slot, made?.width ?: 0, made?.height ?: if (unreached) 1 else 0)) { native.view.later.postDelayed({ arrived(e, made, unreached) }, 50); return }
         made?.recycle()
     }
     /** `hold` waits until there is room for so many bytes of a file. */

@@ -1,6 +1,5 @@
 package blood
 
-import android.graphics.Color
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -23,7 +22,7 @@ class Reads(bytes: ByteArray) {
     fun date(): Long = (num() * 1000).toLong()
     fun <T> list(item: () -> T): List<T> = List(int().coerceIn(0, b.limit())) { item() }
     /** A color packed as `0xRRGGBB` and an opacity. */
-    fun color(): Int { val c = int(); return Color.argb((num() * 255 + 0.5).toInt().coerceIn(0, 255), c shr 16 and 255, c shr 8 and 255, c and 255) }
+    fun color(): Int { val c = int(); return ((num() * 255 + 0.5).toInt().coerceIn(0, 255) shl 24) or (c and 0xFFFFFF) }
 }
 
 /** Packs values for `native.Reply`. */
@@ -42,4 +41,14 @@ class Writes {
     /** From milliseconds since 1970. */
     fun date(ms: Long) = num(ms / 1000.0)
     fun <T> list(items: Collection<T>, write: Writes.(T) -> Unit) = apply { int(items.size); for (x in items) write(x) }
+}
+
+/**
+ * Why something could not be done. The codes are the ones `native.Error` promises: denied, missing, cancelled,
+ * unavailable, failed. `theirCode` is what a company's kit or a server called it, as that one writes it, and "" where
+ * nothing did.
+ */
+class Failure(val code: String, words: String, val theirCode: String = "") : Exception(words) {
+    constructor(r: Reads) : this(r.text(), r.text(), r.text())
+    fun write(w: Writes) { w.text(code).text(message ?: "").text(theirCode) }
 }
