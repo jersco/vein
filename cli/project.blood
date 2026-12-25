@@ -9,7 +9,7 @@
 ///       .vein/           the framework, put there by `vein`. Not yours to edit, and not for git
 namespace tool
 
-pub const VERSION: str = "0.2.5"
+pub const VERSION: str = "0.2.6"
 /// The compiler that goes with it.
 pub const BLOOD: str = "0.0.22"
 /// What a phone, a Mac and a browser say when Blood has stopped, and what the button there says. Each build writes
@@ -44,6 +44,8 @@ pub struct Project {
     adding: bool = false
     /// Set by `vein dev`: the app is built with `drive`, so that `vein do` can see and use it.
     drive: bool = false
+    /// Set by `vein dev`: the copy of the project the compiler runs in, "" for the project itself (`shadow.blood`).
+    build_in: str = ""
 }
 
 /// Files the tool writes for Xcode.
@@ -128,8 +130,23 @@ pub fn installed(home: str) -> bool needs { std.sys.Fs } { exists("$home/bin/vei
 
 /// Paths in messages read better without the way to the project. One into a plugin's copy names the folder it was copied
 /// from: a change made in the copy is lost at the next build.
+/// The folders that are packages, as `workspace.blood` names them: Blood has to be told.
+fn Project.members(p: Project) -> Vec<str> needs { std.sys.Fs } {
+    let members: Vec<str> = []
+    for k in p.packs { if !k.folder.starts_with(p.pkg) { members.push(if k.folder == "" { "." } else { k.folder.clone() }) } }
+    members.push("${p.pkg}/**")
+    // The tool shares the protocol of `vein do` with the apps.
+    if p.own() && exists(p.path("cli/package.blood")) { members.push("cli"); members.push("cli/live") }
+    if p.apps.len() > 0 { members.push("$DECLARES/**"); members.push("$BRIDGES/**") }
+    members.push(WORDS.clone())
+    members
+}
+
+/// Where the compiler runs.
+pub fn Project.cwd(p: Project) -> str { if p.build_in == "" { p.root.clone() } else { p.build_in.clone() } }
+
 pub fn Project.short(p: Project, words: str) -> str {
-    let out = words.replace("${p.root}/", "")
+    let out = words.replace("/.vein/live/", "/").replace("${p.root}/", "")
     // Xcode says /tmp for /private/tmp.
     if p.root.starts_with("/private/") { out = out.replace("${p.root[8..]}/", "") }
     for k in p.packs { if k.source != "" { out = out.replace("${k.folder}/", "${k.source}/") } }
@@ -172,7 +189,7 @@ pub fn open_at(root: str) -> Project needs { Mac } fails { Stop } {
 pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
     p.apps = []
     p.packs = []
-    let files = walk(p.root).filter { f => name_of(f) == "package.blood" && !f.starts_with("build/") && f != "cli/package.blood" }
+    let files = walk(p.root).filter { f => name_of(f) == "package.blood" && !f.starts_with("build/") && f != "cli/package.blood" && f != "cli/live/package.blood" }
     if !p.own() { for f in walk(p.path(p.pkg)) { if name_of(f) == "package.blood" { files.push(join(p.pkg, f)) } } }
     for f in files {
         let pack = read_pack(read_text(p.path(f))?, folder_of(f))
@@ -186,15 +203,7 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
     for k in p.copies()? { p.packs.push(k.clone()) }
     p.add_fakes()
     p.tell_apart()?
-    // Blood has to be told which folders are packages.
-    let members: Vec<str> = []
-    for k in p.packs { if !k.folder.starts_with(p.pkg) { members.push(if k.folder == "" { "." } else { k.folder.clone() }) } }
-    members.push("${p.pkg}/**")
-    // The tool shares the protocol of `vein do` with the apps.
-    if p.own() && exists(p.path("cli/package.blood")) { members.push("cli") }
-    if p.apps.len() > 0 { members.push("$DECLARES/**"); members.push("$BRIDGES/**") }
-    members.push(WORDS.clone())
-    write(p.path("workspace.blood"), "Workspace { members: [${std.text.join(members.map { m => "\"$m\"" }, ", ")}] }\n")?
+    write(p.path("workspace.blood"), "Workspace { members: [${std.text.join(p.members().map { m => "\"$m\"" }, ", ")}] }\n")?
     // What package.lock holds, fetched.
     let locked = p.locked()
     p.fetch(locked)?

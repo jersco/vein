@@ -7,11 +7,17 @@ final class SecurePlugin: Plugin, SecureCalls {
         #if targetEnvironment(macCatalyst)
         if older { try OlderKeychain.put(key, value); return .kept(key) }
         #endif
-        var status = SecItemUpdate(item(key), [kSecValueData: value] as CFDictionary)
+        let changed = NSMutableDictionary(dictionary: [kSecValueData: value])
+        var open = kSecAttrAccessibleAfterFirstUnlock
+        #if BLOOD_GUEST
+        // Vein Go's own, the keys of the computers it trusts: they stay on this phone, out of every backup's reach.
+        if scope.isEmpty { open = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly; changed[kSecAttrAccessible] = open }
+        #endif
+        var status = SecItemUpdate(item(key), changed)
         if status == errSecItemNotFound {
             let new = NSMutableDictionary(dictionary: item(key))
             new[kSecValueData] = value
-            new[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
+            new[kSecAttrAccessible] = open
             status = SecItemAdd(new, nil)
         }
         try check(status)
@@ -50,7 +56,7 @@ final class SecurePlugin: Plugin, SecureCalls {
     }()
     #endif
     private func item(_ key: String) -> CFDictionary {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: Bundle.main.bundleIdentifier ?? "blood", kSecAttrAccount: key] as CFDictionary
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: Bundle.main.bundleIdentifier ?? "blood", kSecAttrAccount: scope + key] as CFDictionary
     }
     private func check(_ status: OSStatus) throws {
         if status != errSecSuccess { throw Failure(.failed, SecCopyErrorMessageString(status, nil) as String? ?? "Keychain error \(status)") }
@@ -86,7 +92,7 @@ private enum OlderKeychain {
     }
 
     #if DEBUG
-    private static let file = BloodFiles.support.appending(path: "debug-secrets.plist")
+    private static let file = BloodFiles.home.appending(path: "debug-secrets.plist")
     private static var all: [String: Data] { (try? Data(contentsOf: file)).flatMap { try? PropertyListDecoder().decode([String: Data].self, from: $0) } ?? [:] }
     private static func save(_ secrets: [String: Data]) throws {
         try PropertyListEncoder().encode(secrets).write(to: file, options: .atomic)

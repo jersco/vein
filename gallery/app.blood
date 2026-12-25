@@ -12,7 +12,7 @@ pub enum Msg {
     ShowSettings, Settings(SettingsMsg)
     ShowComponents, Components(CatalogMsg)
     Under(bool), OpenUnder
-    Clock(ClockTap), Chat(ChatTap), Read(ReadTap), Language(str), Cards(CardsMsg), Questions(QuestionsMsg)
+    Clock(ClockTap), Chat(ChatTap), Read(ReadTap), Write(WriteTap), Language(str), Cards(CardsMsg), Questions(QuestionsMsg)
     Tables(TablesTap)
     Palette(vein.PaletteTap<Msg>), Browser(webview.BrowserTap), Visit(str, webview.Shown), EditAddress(bool), PickProject, MovedTo(str)
 }
@@ -32,6 +32,7 @@ pub struct App {
     lens: Lens = Lens {}
     clocks: Clocks = Clocks {}
     reading: Reading = Reading {}
+    writing: Writing = Writing {}
     chat: Chat = Chat {}
     lists: Lists = Lists {}
     cards: Cards = Cards {}
@@ -173,7 +174,7 @@ priv fn App.controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let bar = vein.Bar { title: e.say("Controls"), action: "globe", action_words: if other == "de" { "Deutsch" } else { "English" } }
     vein.navigation(mut v, e, "controls", bar, { t => if t is .Action { .Language(other.clone()) } else { .None } }) { mut v =>
         vein.section(mut v, e, "buttons", e.say("Buttons"), "") { mut v =>
-            vein.row(mut v, e, "styles") { mut v =>
+            vein.cell(mut v, e, "styles", vein.Cell {}) { mut v =>
                 vein.beside(mut v, e, "three", .Item) { mut v =>
                     vein.button(mut v, e, "prominent", e.say("Prominent"), vein.ButtonSpec { style: .Prominent }, .Tapped)
                     vein.button(mut v, e, "bordered", e.say("Bordered"), vein.ButtonSpec { style: .Bordered }, .Tapped)
@@ -183,7 +184,7 @@ priv fn App.controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.button(mut v, e, "delete", e.say("Delete"), vein.ButtonSpec { role: .Destructive }, .Tapped)
             vein.button(mut v, e, "off", e.say("Disabled"), vein.ButtonSpec { disabled: true }, .Tapped)
             vein.button(mut v, e, "large", e.say("Large"), vein.ButtonSpec { style: .Prominent, size: .Large }, .Tapped)
-            vein.labeled_content(mut v, e, "taps", e.say("Taps"), e.whole(s.taps.to_f64()))
+            vein.row(mut v, e, "taps", vein.Row { title: e.say("Taps"), value: e.whole(s.taps.to_f64()) })
         }
         vein.section(mut v, e, "values", e.say("Values"), "") { mut v =>
             vein.toggle(mut v, e, "wifi", e.say("Wi-Fi"), s.wifi) { on => .Wifi(on) }
@@ -198,14 +199,14 @@ priv fn App.controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         vein.section(mut v, e, "plan", e.say("Inline picker"), "") { mut v => vein.picker_inline(mut v, e, "plans", [e.say("Free"), e.say("Pro")], s.plan) { i => .Plan(i) } }
         vein.section(mut v, e, "text", e.say("Text"), e.say("Shown on your profile.")) { mut v =>
             vein.text_field(mut v, e, "name", e.say("Name"), s.name) { move x => .Name(move x) }
-            vein.labeled_content(mut v, e, "hello", e.say("Hello"), s.name)
+            vein.row(mut v, e, "hello", vein.Row { title: e.say("Hello"), value: s.name.clone() })
         }
         vein.section(mut v, e, "progress", e.say("Progress"), "") { mut v =>
             vein.progress_view(mut v, e, "bar", "", s.volume)
             vein.progress_view(mut v, e, "loading", e.say("Loading"), 0.3)
             vein.progress_parts(mut v, e, "steps", e.say("In steps"), s.volume, 9)
             vein.toggle(mut v, e, "under", e.say("Something under way"), s.under) { on => .Under(on) }
-            vein.row(mut v, e, "round") { mut v =>
+            vein.cell(mut v, e, "round", vein.Cell {}) { mut v =>
                 vein.activity(mut v, e, "wait")
                 chart.gauge(mut v, e, "cpu", chart.Gauge { words: e.say("CPU"), shown: "${(s.volume * 100.0 + 0.5).to_u64()}", value: s.volume })
             }
@@ -222,6 +223,7 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         if s.list_screen(mut v, e, title) { return }
         if s.clock_screen(mut v, e, title) { return }
         if s.markdown_screen(mut v, e, title) { return }
+        if s.editor_screen(mut v, e, title) { return }
         if title == "Chat" { s.chat_page(mut v, e); return }
         if s.turning_screen(mut v, e, title) { return }
         if s.words_screen(mut v, e, title) { return }
@@ -239,8 +241,8 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             if title == "A wall" { s.wall_page(mut v, e); return }
             vein.section(mut v, e, "body", "", "") { mut v =>
                 vein.text(mut v, e, "words", "This is the ${title} screen.", .Body, .Primary)
-                vein.navigation_link(mut v, e, "deeper", "Go deeper", "", "", .Open("Deeper"))
-                vein.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
+                vein.row(mut v, e, "deeper", vein.Row { title: "Go deeper", tap: .Some(.Open("Deeper")), ends: .Arrow })
+                vein.row(mut v, e, "taps", vein.Row { title: "Taps", value: "${s.taps}" })
             }
         }
     }
@@ -257,35 +259,38 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             }
         }
         vein.section(mut v, e, "nav", "Navigation", "") { mut v =>
-            vein.navigation_link(mut v, e, "pictures", "Pictures", "photo", "", .Open("Pictures"))
-            vein.navigation_link(mut v, e, "long", "100,000 rows", "list.number", "", .Open("100,000 rows"))
-            vein.navigation_link(mut v, e, "wall", "A wall", "rectangle.grid.2x2", "", .Open("A wall"))
-            vein.navigation_link(mut v, e, "general", "General", "gear", "", .Open("General"))
-            vein.navigation_link(mut v, e, "privacy", "Privacy", "hand.raised", "3", .Open("Privacy"))
-            vein.row(mut v, e, "inbox") { mut v =>
+            vein.row(mut v, e, "pictures", vein.Row { title: "Pictures", picture: .Symbol("photo"), tap: .Some(.Open("Pictures")), ends: .Arrow })
+            vein.row(mut v, e, "long", vein.Row { title: "100,000 rows", picture: .Symbol("list.number"), tap: .Some(.Open("100,000 rows")), ends: .Arrow })
+            vein.row(mut v, e, "wall", vein.Row { title: "A wall", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("A wall")), ends: .Arrow })
+            vein.row(mut v, e, "general", vein.Row { title: "General", picture: .Symbol("gear"), tap: .Some(.Open("General")), ends: .Arrow })
+            vein.row(mut v, e, "privacy", vein.Row { title: "Privacy", picture: .Symbol("hand.raised"), value: "3", tap: .Some(.Open("Privacy")), ends: .Arrow })
+            vein.cell(mut v, e, "inbox", vein.Cell {}) { mut v =>
                 vein.image(mut v, e, "icon", "tray", 20.0, .Tint)
                 vein.span(mut v, e, "label", "Inbox", .Body, .Primary)
                 vein.badge(mut v, e, "count", "12")
             }
-            vein.labeled_content(mut v, e, "version", "Version", "1.0")
+            vein.row(mut v, e, "version", vein.Row { title: "Version", value: "1.0" })
         }
         vein.section(mut v, e, "moves", "Under your finger", "Hold a row for its menu. Swipe from the left edge to go back.") { mut v =>
-            for (name, symbol) in MOVES { vein.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
-            vein.navigation_link(mut v, e, "turning", "Turning", "arrow.triangle.2.circlepath", "", .Open("Turning"))
-            vein.navigation_link(mut v, e, "words", "Text", "square.and.pencil", "", .Open("Text"))
-            vein.navigation_link(mut v, e, "fit", "What fits", "rectangle.grid.2x2", "", .Open("What fits"))
-            vein.navigation_link(mut v, e, "cards", "Cards", "rectangle.grid.2x2", "", .Open("Cards"))
-            vein.navigation_link(mut v, e, "questions", "Questions", "checkmark.circle", "", .Open("Questions"))
+            for (name, symbol) in MOVES { vein.row(mut v, e, name, vein.Row { title: name.clone(), picture: .Symbol(symbol.clone()), tap: .Some(.Open(name.clone())), ends: .Arrow }) }
+            vein.row(mut v, e, "turning", vein.Row { title: "Turning", picture: .Symbol("arrow.triangle.2.circlepath"), tap: .Some(.Open("Turning")), ends: .Arrow })
+            vein.row(mut v, e, "words", vein.Row { title: "Text", picture: .Symbol("square.and.pencil"), tap: .Some(.Open("Text")), ends: .Arrow })
+            vein.row(mut v, e, "fit", vein.Row { title: "What fits", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("What fits")), ends: .Arrow })
+            vein.row(mut v, e, "cards", vein.Row { title: "Cards", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("Cards")), ends: .Arrow })
+            vein.row(mut v, e, "questions", vein.Row { title: "Questions", picture: .Symbol("checkmark.circle"), tap: .Some(.Open("Questions")), ends: .Arrow })
         }
         vein.section(mut v, e, "native", "Native views", "") { mut v =>
             for (name, symbol) in [("Map", "map"), ("Web page", "globe"), ("Browser", "globe"), ("Video", "play.rectangle"), ("Live camera", "camera.viewfinder"), ("Camera", "camera"), ("Photo library", "photo"), ("Bluetooth", "dot.radiowaves.left.and.right"), ("NFC tags", "tag"), ("Writing", "square.and.pencil")] {
-                vein.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone()))
+                vein.row(mut v, e, name, vein.Row { title: name.clone(), picture: .Symbol(symbol.clone()), tap: .Some(.Open(name.clone())), ends: .Arrow })
             }
         }
         vein.section(mut v, e, "more", "", "Changes apply right away.") { mut v =>
-            vein.disclosure_group(mut v, e, "advanced", "Advanced", s.advanced, .Advanced) { mut v =>
-                vein.text(mut v, e, "dev", "Developer mode", .Body, .Primary)
-                vein.text(mut v, e, "diag", "Diagnostics", .Body, .Primary)
+            vein.row(mut v, e, "advanced", vein.Row { title: "Advanced", tap: .Some(.Advanced), ends: .Open(s.advanced) })
+            vein.unfold(mut v, e, "advanced.inside", s.advanced) { mut v =>
+                vein.section(mut v, e, "rows", "", "") { mut v =>
+                    vein.row(mut v, e, "dev", vein.Row { title: "Developer mode" })
+                    vein.row(mut v, e, "diag", vein.Row { title: "Diagnostics" })
+                }
             }
         }
         vein.section(mut v, e, "date", "Date", "") { mut v =>
@@ -293,17 +298,18 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.date_picker(mut v, e, "due", s.date, s.month) { d => .Date(d) }
         }
         vein.section(mut v, e, "lists_that_move", "Lists that move", "Swipe, hold to reorder, choose several.") { mut v =>
-            for (name, symbol) in LISTS { vein.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
+            for (name, symbol) in LISTS { vein.row(mut v, e, name, vein.Row { title: name.clone(), picture: .Symbol(symbol.clone()), tap: .Some(.Open(name.clone())), ends: .Arrow }) }
         }
         vein.section(mut v, e, "looks", "", "") { mut v =>
-            vein.navigation_link(mut v, e, "components", "Components", "rectangle.grid.2x2", "", .ShowComponents)
-            vein.navigation_link(mut v, e, "layout", "Layout", "rectangle.grid.2x2", "", .Open("Layout"))
-            vein.navigation_link(mut v, e, "type", "Fonts and icons", "textformat", "", .Open("Fonts and icons"))
-            vein.navigation_link(mut v, e, "window", "Settings window", "gear", "", .ShowSettings)
-            vein.navigation_link(mut v, e, "clocks", "Clocks", "clock", "", .Open("Clocks"))
-            vein.navigation_link(mut v, e, "markdown", "Markdown", "list.bullet.rectangle", "", .Open("Markdown"))
-            vein.navigation_link(mut v, e, "chat", "Chat", "bubble.left", "", .Open("Chat"))
-            vein.navigation_link(mut v, e, "table", "Table", "list.bullet.rectangle", "", .Open("Table"))
+            vein.row(mut v, e, "components", vein.Row { title: "Components", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.ShowComponents), ends: .Arrow })
+            vein.row(mut v, e, "layout", vein.Row { title: "Layout", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("Layout")), ends: .Arrow })
+            vein.row(mut v, e, "type", vein.Row { title: "Fonts and icons", picture: .Symbol("textformat"), tap: .Some(.Open("Fonts and icons")), ends: .Arrow })
+            vein.row(mut v, e, "window", vein.Row { title: "Settings window", picture: .Symbol("gear"), tap: .Some(.ShowSettings), ends: .Arrow })
+            vein.row(mut v, e, "clocks", vein.Row { title: "Clocks", picture: .Symbol("clock"), tap: .Some(.Open("Clocks")), ends: .Arrow })
+            vein.row(mut v, e, "markdown", vein.Row { title: "Markdown", picture: .Symbol("list.bullet.rectangle"), tap: .Some(.Open("Markdown")), ends: .Arrow })
+            vein.row(mut v, e, "editor", vein.Row { title: "Editor", picture: .Symbol("square.and.pencil"), tap: .Some(.Open("Editor")), ends: .Arrow })
+            vein.row(mut v, e, "chat", vein.Row { title: "Chat", picture: .Symbol("bubble.left"), tap: .Some(.Open("Chat")), ends: .Arrow })
+            vein.row(mut v, e, "table", vein.Row { title: "Table", picture: .Symbol("list.bullet.rectangle"), tap: .Some(.Open("Table")), ends: .Arrow })
         }
     }
 }
@@ -320,8 +326,8 @@ priv fn App.overlays(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.button(mut v, e, "commands", "Show commands", vein.ButtonSpec {}, .ShowCommands)
             vein.button(mut v, e, "popover", "Show popover", vein.ButtonSpec {}, .ShowPopover)
             vein.button(mut v, e, "cover", "Show cover", vein.ButtonSpec {}, .Cover(true))
-            vein.labeled_content(mut v, e, "last", "Last choice", s.last)
-            vein.group_box(mut v, e, "storage", "Storage") { mut v => vein.span(mut v, e, "used", "12 GB of 64 GB used", .Body, .Primary) }
+            vein.row(mut v, e, "last", vein.Row { title: "Last choice", value: s.last.clone() })
+            vein.row(mut v, e, "storage", vein.Row { title: "Storage", caption: "12 GB of 64 GB used" })
             vein.content_unavailable(mut v, e, "empty", "No Mail", "tray", "New messages will appear here.")
         }
         vein.section(mut v, e, "type", "Text styles", "") { mut v =>
@@ -342,7 +348,7 @@ priv fn App.styles(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
             vein.slider(mut v, e, "volume", "Volume", s.volume, vein.Range {}) { x => .Volume(x) }
             vein.picker_segmented(mut v, e, "span", SPANS, s.span) { i => .Span(i) }
-            vein.row(mut v, e, "buttons") { mut v =>
+            vein.cell(mut v, e, "buttons", vein.Cell {}) { mut v =>
                 vein.beside(mut v, e, "three", .Item) { mut v =>
                     vein.button(mut v, e, "prominent", "Prominent", vein.ButtonSpec { style: .Prominent }, .Tapped)
                     vein.button(mut v, e, "bordered", "Bordered", vein.ButtonSpec { style: .Bordered }, .Tapped)
@@ -356,9 +362,9 @@ priv fn App.styles(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.picker_segmented(mut v, e, "lines", LINES, k.lines) { i => .Lines(i) }
         }
         vein.section(mut v, e, "shape", "Shape", "") { mut v =>
-            vein.labeled_content(mut v, e, "corners_is", "Corners", "${k.corners.to_u64()} pt")
+            vein.row(mut v, e, "corners_is", vein.Row { title: "Corners", value: "${k.corners.to_u64()} pt" })
             vein.slider(mut v, e, "corners", "Corners", k.corners, vein.Range { min: 0.0, max: 20.0, step: 1.0 }) { x => .Corners(x) }
-            vein.labeled_content(mut v, e, "density_is", "Row height", "${(k.density * 100.0 + 0.5).to_u64()}%")
+            vein.row(mut v, e, "density_is", vein.Row { title: "Row height", value: "${(k.density * 100.0 + 0.5).to_u64()}%" })
             // Below 0.85 a row is lower than a finger needs.
             vein.slider(mut v, e, "density", "Row height", k.density, vein.Range { min: 0.85, max: 1.4 }) { x => .Density(x) }
         }
@@ -461,6 +467,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Clock(x) => s.clocks.on(x, mut cmds)
         .Chat(x) => s.chat.on(x, mut cmds)
         .Read(x) => s.reading.on(x, mut cmds)
+        .Write(x) => s.writing.on(x)
         .Lists(x) => s.lists.on(x, mut cmds)
         .Cards(x) => s.cards.on(x)
         .Questions(x) => s.questions.on(x)

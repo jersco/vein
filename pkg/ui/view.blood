@@ -31,6 +31,8 @@ pub struct View<Msg> {
     kept_ctx: Vec<ui.canvas.Ctx> = []
     /// What is being declared lies on a sheet, whose card floats this far above the screen's edge. Below 0, on none.
     pub on_sheet: f32 = -1.0
+    /// See `View.said`.
+    told: Vec<(u64, str)> = []
     lazies: ui.engine.LazyBook = ui.engine.LazyBook {}
     /// The UIKit views this draw declared, and what one of them told the app.
     pub natives: Vec<ui.NativeAt> = []
@@ -43,6 +45,9 @@ pub struct View<Msg> {
     painted_boxes: Vec<ui.PaintedAt> = []
     painted_from: Option<u64> = .None
     pan_request: Option<ui.PanRequest> = .None
+    hover_request: Option<ui.HoverRequest> = .None
+    /// Who had the keyboard when this draw began, for `View.has_keys`. Not in the spring book: a probe writes that one.
+    focused: ui.Id = ui.Id.none()
     drop_request: Option<ui.DropRequest> = .None
     felt: Option<ui.Feel> = .None
     msgs: Vec<Msg>
@@ -200,6 +205,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.pans.clear()
     v.pan_request = .None
     v.drop_request = .None
+    v.hover_request = .None
     v.painted_boxes.clear()
     v.painted_from = .None
     v.felt = .None
@@ -329,11 +335,12 @@ priv fn fill_hover_trail(d: ui.engine.Decl, hover: ui.Id, mut trail: Vec<ui.Id>)
 }
 
 /// Internal to `pkg/ui`: seeds hover state and strict ancestor trail from `prior` after `v.begin()`.
-fn View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, hover: ui.Id, x: f32, y: f32) {
-    v.hovered = hover
-    v.pointer_x = x
-    v.pointer_y = y
-    fill_hover_trail(prior, hover, mut v.hover_trail)
+fn View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, eph: ui.engine.Ephemera) {
+    v.hovered = eph.hover
+    v.pointer_x = eph.pointer_x
+    v.pointer_y = eph.pointer_y
+    v.focused = eph.focus
+    fill_hover_trail(prior, eph.hover, mut v.hover_trail)
 }
 
 /// Internal to `pkg/ui`: seeds the pruned probe ancestor trail from `prior` for `target`.
@@ -384,13 +391,14 @@ fn View.probe_done<Msg>(v: ui.View<Msg>) -> bool {
 
 /// Internal to `pkg/ui`: captures `hover`'s strict ancestor trail from `v.decl`, calls `v.begin()`,
 /// and retains the seeded hover state without reallocating the trail buffer on warm frames.
-fn View.begin_with_hover<Msg>(mut v: ui.View<Msg>, hover: ui.Id, x: f32, y: f32) {
+fn View.begin_with_hover<Msg>(mut v: ui.View<Msg>, eph: ui.engine.Ephemera) {
     let trail = std.mem.replace(mut v.hover_trail, [])
-    fill_hover_trail(v.decl, hover, mut trail)
+    fill_hover_trail(v.decl, eph.hover, mut trail)
     v.begin()
-    v.hovered = hover
-    v.pointer_x = x
-    v.pointer_y = y
+    v.hovered = eph.hover
+    v.pointer_x = eph.pointer_x
+    v.pointer_y = eph.pointer_y
+    v.focused = eph.focus
     v.hover_trail = move trail
 }
 
@@ -480,6 +488,12 @@ fn View.measure_stale<Msg>(v: ui.View<Msg>) -> bool {
         && (v.measure_font_epoch != v.measure.font_epoch
             || (v.measure_miss && v.measure_fill_rev != v.measure.fill_rev)
             || v.measure.pending_len() > 0u64)
+}
+
+/// Internal to `pkg/ui`: what a draw from now on reads in place of literals. Kept parts of the view are drawn again.
+fn View.hear<Msg>(mut v: ui.View<Msg>, told: Vec<(u64, str)>) {
+    v.told = told.clone()
+    for i in 0..v.memo.entries.len() { v.memo.entries[i].ready = false }
 }
 
 /// Internal to `pkg/ui`: retains all live memo entries across the next `View.begin()` advance
@@ -1167,8 +1181,10 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         native_over: std.mem.replace(mut v.native_over, ui.NativeOver {})
         pans: std.mem.replace(mut v.pans, [])
         pan_request: std.mem.replace(mut v.pan_request, .None)
+        hover_request: std.mem.replace(mut v.hover_request, .None)
         drop_request: std.mem.replace(mut v.drop_request, .None)
         felt: v.felt
+        focused: v.focused
         msgs: []
         fields: std.mem.replace(mut v.fields, [])
         field_stops: std.mem.replace(mut v.field_stops, [])
@@ -1235,6 +1251,7 @@ priv fn scope_restore_buffers<Msg, Child>(
     v.native_over = std.mem.replace(mut child.native_over, ui.NativeOver {})
     v.pans = std.mem.replace(mut child.pans, [])
     v.pan_request = std.mem.replace(mut child.pan_request, .None)
+    v.hover_request = std.mem.replace(mut child.hover_request, .None)
     v.drop_request = std.mem.replace(mut child.drop_request, .None)
     v.felt = child.felt
     v.fields = std.mem.replace(mut child.fields, [])

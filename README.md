@@ -52,7 +52,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | `vein devices`, `vein config` | What can run an app here, and what vein reads of the project. `--json` for scripts |
 | `vein test`, `vein check` | Tests, and mistakes in the code |
 | `vein build [mac, web, ios, android]` | What to give to people |
-| `vein plugins`, `add`, `remove` | What the app uses |
+| `vein plugins`, `add`, `remove` | What there is to add, and what the app uses |
 | `vein measure` | [Times every frame](docs/components.md#speed) |
 | `vein doctor` | What is missing on this Mac |
 

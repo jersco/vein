@@ -1,0 +1,311 @@
+/// `View.hover` and `View.take_keys`: what a box reads of a mouse and of the keyboard with no message of the app's.
+namespace testing.hover_tests
+
+pub enum Msg { Said(str), Other }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// Say nothing about moves inside the column the pointer is in, each 50 points wide.
+    columns: bool = false
+    /// The box shows where the pointer is by a `View.follow` and asks to be told of no move inside it.
+    follows: bool = false
+    /// The box does nothing with Escape.
+    idle: bool = false
+    /// What puts the box out of the mouse's reach: something above it that pushes it down, a sheet over it, a page
+    /// that does not draw it, and a page long enough to scroll.
+    pushed: bool = false
+    sheet: bool = false
+    gone: bool = false
+    long: bool = false
+    /// The box takes its numbers and gives them back in every draw, as a chart does.
+    keeps: bool = false
+    /// Escape lets go of something the box keeps, once.
+    lets_go: bool = false
+    /// Behind the box lies a row that can be tapped.
+    under: bool = false
+    heard: Vec<str> = []
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Said(what) => s.heard.push("$what")
+        .Other => {}
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        if s.under { v.col("row", ui.Box { h: .Fill }) { mut v => v.button_box("hit", "The row", .Fill, .Fill, v.style(ui.Style {}), .Said("row")) } }
+        if s.long {
+            v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                s.page(mut v, e)
+                v.col("rest", ui.Box { h: .Fixed(2000.0) }) { mut _v => }
+            }
+        } else {
+            v.col("page", ui.Box { h: .Fill }) { mut v => s.page(mut v, e) }
+        }
+        vein.sheet(mut v, e, "sheet", s.sheet, vein.SheetBar { title: "Over", cancel: "Leave", detent: .Large }, { _t => .Other }) { mut v =>
+            vein.text(mut v, e, "w", "Over the box", .Body, .Primary)
+        }
+    }
+}
+
+fn App.page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    if s.pushed { v.col("above", ui.Box { h: .Fixed(400.0) }) { mut _v => } }
+    v.key(.Escape, ui.Mods {}, .Said("closed"))
+    vein.button(mut v, e, "before", "Before", vein.ButtonSpec {}, .Other)
+    if s.gone { return }
+    v.col("chart", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
+        let at = v.slide("at", 0.0)
+        let numbers = v.kept("kept", 2)
+        if s.follows {
+            if v.hover(.Some(at)) is .Some(_) { v.quiet_within(ui.Rect { x: 0.0, y: 0.0, w: 1000.0, h: 200.0 }) }
+            v.col("line", ui.Box { w: .Fixed(2.0), h: .Fixed(20.0) }) { mut v => v.follow(at, [ui.Stop { at: 0.0, x: 0.0 }, ui.Stop { at: 1000.0, x: 1000.0 }]) }
+        } else if v.hover() is .Some(ev) {
+            let column = (ev.x / 50.0).to_i32()
+            if ev.kind is .End { v.answer(.Said("left")) } else {
+                v.answer(.Said("over $column"))
+                if s.columns { v.quiet_within(ui.Rect { x: column.to_f32() * 50.0, y: 0.0, w: 50.0, h: 200.0 }) }
+            }
+        }
+        if v.take_keys() is .Some(key) {
+            match key {
+                .Left => v.answer(.Said("key left"))
+                .Right => v.answer(.Said("key right"))
+                .Home => v.answer(.Said("key home"))
+                .End => v.answer(.Said("key end"))
+                .Escape => if s.lets_go { numbers[0] = 1.0 } else if !s.idle { v.answer(.Said("key escape")) }
+                _ => {}
+            }
+        }
+        v.text("words", if v.has_keys() { "has the keys" } else { "has no keys" }, v.style(ui.Style {}))
+        if s.keeps || s.lets_go { v.keep("kept", move numbers) }
+    }
+}
+
+fn ready(move given: App) -> (testing.Phone<Msg>, App) {
+    let app = move given
+    let p = testing.phone<Msg>()
+    app.system = p.system
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// A phone that has a mouse from its first draw.
+fn desk(move given: App) -> (testing.Phone<Msg>, App) {
+    let app = move given
+    let p = testing.phone<Msg>()
+    app.system = p.system
+    p.mouse()
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+fn all(app: App) -> str {
+    let said = ""
+    for h in app.heard { said = "$said$h, " }
+    said
+}
+
+test "a mouse over the box is heard, and that it left" {
+    let (p, app) = desk(App {})
+    let box = p.rect("has no keys")
+    p.hover(mut app, box.x + 10.0, box.y + 5.0)
+    p.hover(mut app, box.x + 160.0, box.y + 5.0)
+    p.hover(mut app, box.x + 10.0, 800.0)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, over 3, left, ", all(app))
+}
+
+test "moves where it said to be quiet are not told" {
+    let (p, app) = desk(App { columns: true })
+    let box = p.rect("has no keys")
+    for x in [10.0f32, 20.0, 30.0, 40.0, 60.0, 70.0, 110.0] { p.hover(mut app, box.x + x, box.y + 5.0) }
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, over 1, over 2, ", all(app))
+}
+
+test "a mouse that leaves the window has left the box" {
+    let (p, app) = desk(App {})
+    let box = p.rect("has no keys")
+    p.hover(mut app, box.x + 10.0, box.y + 5.0)
+    p.hover(mut app, -1.0, -1.0)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, left, ", all(app))
+}
+
+test "a follow goes with the pointer and draw does not run" {
+    let (p, app) = desk(App { follows: true })
+    let box = p.rect("has no keys")
+    p.hover(mut app, box.x + 10.0, box.y + 5.0)
+    let _ = p.settle(mut app)
+    let before = p.work()
+    for x in [50.0f32, 90.0, 130.0, 170.0] { p.hover(mut app, box.x + x, box.y + 5.0) }
+    let spent = p.work().since(before)
+    assert p.check(spent.changes + spent.events + spent.motions == 0, "draw ran ${spent.changes} + ${spent.events} + ${spent.motions} times")
+    assert p.check(spent.paints + spent.layouts > 0, "nothing was painted")
+    // The keys it takes are not lost by taking no pointer.
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "tab")
+    let _ = p.settle(mut app)
+    assert p.check(p.sees("has the keys"), p.screen())
+    assert p.key(mut app, "right")
+    assert p.check(all(app).contains("key right"), all(app))
+}
+
+test "a finger never hovers" {
+    let (p, app) = ready(App {})
+    let box = p.rect("has no keys")
+    p.finger_down(mut app, box.x + 10.0, box.y + 5.0)
+    p.move_to(mut app, box.x + 120.0, box.y + 5.0, 0.2)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.heard.len() == 0, all(app))
+}
+
+test "Tab reaches the box, the arrows come to it, and it knows while it has them" {
+    let (p, app) = ready(App {})
+    assert p.sees("has no keys")
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "tab")
+    let _ = p.settle(mut app)
+    assert p.check(p.sees("has the keys"), p.screen())
+    for key in ["right", "left", "home", "end", "escape"] { assert p.key(mut app, key) }
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "key right, key left, key home, key end, key escape, ", all(app))
+    assert p.key(mut app, "shift+tab")
+    let _ = p.settle(mut app)
+    assert p.check(p.sees("has no keys"), p.screen())
+}
+
+test "with a mouse in hand the box still knows that it has the keys" {
+    let (p, app) = desk(App {})
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "tab")
+    let _ = p.settle(mut app)
+    assert p.check(p.sees("has the keys"), p.screen())
+}
+
+test "an Escape the box does nothing with goes on to close what it would close" {
+    let (p, app) = ready(App { idle: true })
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "escape")
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "closed, ", all(app))
+}
+
+/// A desk with the mouse over the box.
+fn pointing(move given: App) -> (testing.Phone<Msg>, App) {
+    let (p, app) = desk(move given)
+    let box = p.rect("has no keys")
+    p.hover(mut app, box.x + 10.0, box.y + 5.0)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+test "a box that is pushed from under a resting mouse has lost it, and hears nothing when it comes back" {
+    let (p, app) = pointing(App {})
+    app.pushed = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, left, ", all(app))
+    app.pushed = false
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, left, ", all(app))
+}
+
+test "a page that scrolls the box away takes the mouse from it" {
+    let (p, app) = pointing(App { long: true })
+    p.scroll(mut app, 600.0)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, left, ", all(app))
+}
+
+test "a sheet over the box takes the mouse from it" {
+    let (p, app) = pointing(App {})
+    app.sheet = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, left, ", all(app))
+}
+
+test "a finger elsewhere takes over from the mouse" {
+    let (p, app) = pointing(App {})
+    p.pointer = false
+    p.tap_at(mut app, 200.0, 700.0)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, left, ", all(app))
+}
+
+test "an app that goes away tells the box that the mouse has left" {
+    let (p, app) = pointing(App {})
+    p.away(mut app, 1.0)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, left, ", all(app))
+}
+
+test "a box that is not drawn hears that the mouse left when it is drawn again" {
+    let (p, app) = pointing(App {})
+    app.gone = true
+    p.show(mut app)
+    p.hover(mut app, 200.0, 700.0)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, ", all(app))
+    app.gone = false
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "over 0, left, ", all(app))
+}
+
+test "a mouse given after the first draw is told to the app before the next key" {
+    let (p, app) = ready(App {})
+    p.mouse()
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "tab")
+    let _ = p.settle(mut app)
+    assert p.check(p.sees("has the keys"), p.screen())
+}
+
+test "keeping the same numbers again is not using Escape" {
+    let (p, app) = ready(App { idle: true, keeps: true })
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "escape")
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "closed, ", all(app))
+}
+
+test "a box that takes keys is no control: VoiceOver hears no nameless button" {
+    let (p, app) = ready(App {})
+    let found = p.problems(mut app)
+    assert p.check(found.len() == 0, p.screen())
+}
+
+test "a tap on a box that takes keys goes to the row behind it" {
+    let (p, app) = ready(App { under: true })
+    let box = p.rect("has no keys")
+    p.tap_at(mut app, box.x + 10.0, box.y + 5.0)
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "row, ", all(app))
+}
+
+test "Escape that lets something go is the box's, and the next one is not" {
+    let (p, app) = ready(App { idle: true, lets_go: true })
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "escape")
+    let _ = p.settle(mut app)
+    assert p.check(app.heard.len() == 0, all(app))
+    assert p.key(mut app, "escape")
+    let _ = p.settle(mut app)
+    assert p.check(all(app) == "closed, ", all(app))
+}

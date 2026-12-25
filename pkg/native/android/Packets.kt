@@ -12,6 +12,7 @@ class Reads(bytes: ByteArray) {
     fun int(): Int = long().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
     fun num(): Double = Double.fromBits(long())
     fun flag(): Boolean = b.hasRemaining() && b.get() != 0.toByte()
+    fun byte(): Int = if (b.hasRemaining()) b.get().toInt() and 255 else 0
     fun data(): ByteArray {
         val n = long()
         if (n < 0 || n > b.remaining()) { b.position(b.limit()); return ByteArray(0) }

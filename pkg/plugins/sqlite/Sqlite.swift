@@ -16,13 +16,14 @@ final class SqlitePlugin: Plugin, SqliteCalls {
 private final class Database: @unchecked Sendable {
     private var db: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
+    // Taken as the plugin is made: in Vein Go, work still queued must not reach the next project's database.
+    private let dir = BloodFiles.support
 
     private func check(_ code: Int32) throws {
         if code != SQLITE_OK { throw Failure(.failed, db.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite error \(code)") }
     }
     private func open() throws {
         if db != nil { return }
-        let dir = BloodFiles.support
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try check(sqlite3_open(dir.appending(path: "app.sqlite").path, &db))
         // Writes do not hold up reads, and are safe if the app is killed.

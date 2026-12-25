@@ -33,6 +33,12 @@ final class ShortcutsPlugin: Plugin, ShortcutsCalls {
                                       icon: $0.symbol.isEmpty ? nil : UIApplicationShortcutIcon(systemImageName: $0.symbol))
         }
     }
+    // A closed project's actions would stay on the icon and reach the next one.
+    override func end() {
+        NotificationCenter.default.removeObserver(self)
+        UIApplication.shared.shortcutItems = nil
+        Shortcuts.waiting = []
+    }
     @objc private func tell() {
         let ids = Shortcuts.waiting
         Shortcuts.waiting = []

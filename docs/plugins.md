@@ -323,7 +323,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
     vein.navigation(mut v, e, "home", vein.Bar { title: "Confetti" }, { _t => .Throw }) { mut v =>
         vein.section(mut v, e, "start", "", "Tap the button, or the box below.") { mut v =>
-            vein.labeled_content(mut v, e, "said", "Last", s.said)
+            vein.row(mut v, e, "said", vein.Row { title: "Last", value: s.said.clone() })
             vein.button(mut v, e, "throw", "Throw confetti", vein.ButtonSpec { style: .Prominent, size: .Large }, .Throw)
         }
         native.show(mut v, "cannon", confetti.View.Cannon { label: "Tap me" }, .Fill, .Fixed(160.0), 12.0) { x => .Some(.Heard(x)) }
@@ -354,6 +354,18 @@ test that uses it. An app that tests with yours names it beside `testing` in its
 The fake comes with a plugin that is in the app's project or added from a folder. It does not come with one added from
 git, as Blood fetches a package without the packages inside it: there a test writes the answers as events, as below.
 
+The one it wrote answers `greet`. Write what confetti says in its place:
+
+<!-- file: fake/fake.blood -->
+```blood
+/// What the phone answers in a test: `p.fake("confetti.burst", confetti.fake.burst(60))`. An app that tests with it
+/// adds `Dep { name: "confetti.fake", allow_ffi: true }` to its package.blood, beside `testing`.
+namespace confetti.fake
+
+/// The answer to `Burst`.
+pub fn burst(pieces: i64 = 60) -> confetti.Event { .Burst(pieces) }
+```
+
 <!-- file: confetti_tests.blood -->
 ```blood
 namespace confetti.confetti_tests
@@ -372,7 +384,7 @@ namespace confetti_example.app_tests
 test "what the phone answers is shown" {
     let p = testing.phone<confetti_example.Msg>()
     let app = confetti_example.App { system: p.system }
-    p.fake("confetti.burst", confetti.Event.Burst(60))
+    p.fake("confetti.burst", confetti.fake.burst(60))
     assert p.tap(mut app, "Throw confetti") && p.wait_for(mut app, "60 pieces")
     p.says(mut app, confetti.Event.Settled)
     assert p.sees("All fallen")
@@ -732,8 +744,8 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
     vein.navigation(mut v, e, "home", vein.Bar { title: "Pulse" }, { _t => .Count }) { mut v =>
         vein.section(mut v, e, "start", "", "") { mut v =>
-            vein.labeled_content(mut v, e, "ticks", "Ticks", "${s.ticks} so far")
-            vein.labeled_content(mut v, e, "camera", "Camera", s.camera)
+            vein.row(mut v, e, "ticks", vein.Row { title: "Ticks", value: "${s.ticks} so far" })
+            vein.row(mut v, e, "camera", vein.Row { title: "Camera", value: s.camera.clone() })
             vein.button(mut v, e, "count", "Start counting", vein.ButtonSpec { style: .Prominent, size: .Large }, .Count)
             vein.button(mut v, e, "ask", "Ask for the camera", vein.ButtonSpec { size: .Large }, .Ask)
         }
@@ -762,6 +774,18 @@ test "what the phone says is read" {
 }
 ```
 
+The fake the template wrote answers `greet`, which pulse has not got. Its tests depend on the package all the same,
+so write one for what pulse says:
+
+<!-- pulse: fake/fake.blood -->
+```blood
+/// What the phone says in a test: `p.says(mut app, pulse.fake.tick(1))`.
+namespace pulse.fake
+
+/// One tick of `Count`.
+pub fn tick(count: i64) -> pulse.Event { .Tick(count) }
+```
+
 `p.says` also stands for the answers of a call that stays.
 
 <!-- pulse: example/app_tests.blood -->
@@ -774,13 +798,27 @@ test "several answers, a permission and a word from the background" {
     p.fake("pulse.ask", pulse.Event.Access(.Allowed))
     assert p.tap(mut app, "Ask for the camera") && p.wait_for(mut app, "Allowed")
     assert p.tap(mut app, "Start counting")
-    p.says(mut app, pulse.Event.Tick(1))
-    p.says(mut app, pulse.Event.Tick(2))
+    p.says(mut app, pulse.fake.tick(1))
+    p.says(mut app, pulse.fake.tick(2))
     assert p.sees("2 so far")
     p.says(mut app, pulse.Event.Left(7))
     assert p.asked("native.done") == 1
 }
 ```
+
+## Ending with the app
+
+An app normally ends with its process, and there is nothing to do. In Vein Go it does not: a project is closed and the
+process goes on. A plugin that holds something without a running call lets go of it in `end()`, as Vein's do with the
+screen kept awake, brightness and orientation, the audio session, Bluetooth connections and fences:
+
+```swift
+override func end() { if kept { UIApplication.shared.isIdleTimerDisabled = false } }
+```
+
+It is called once, after the plugin's running calls were stopped, and nothing sent from then on arrives. Kotlin has the
+same `override fun end()`. On a web page the browser says when a page is left for good, and the function is `gone()`,
+since `end` may be the name of a call.
 
 ## Starting with the app
 
@@ -841,7 +879,9 @@ can change it) or `.Forbidden` (by whoever manages the device, such as a parent)
 
 They travel like any other value: Swift says `.access(.partly)`, Kotlin `Access(NativeAccess.Partly)` and JavaScript
 `{ access: 'partly' }`. A plugin with several things to answer for carries a struct with a field for each, all of
-the same type, as `compose.Here { mail: native.Here, message: native.Here }` does. On Android, `canAsk(permission)` says whether the question would
+the same type, as `compose.Here { mail: native.Here, message: native.Here }` does. A plugin with no file for a platform
+writes none to say so: the host answers its `here()` there with `.NoneHere`, and its other calls fail with `missing`.
+On Android, `canAsk(permission)` says whether the question would
 still be shown, which is what parts `.CanAsk` from `.SettingsOnly`. Android does not say when it has stopped asking, so
 refusals are counted: after two, the answer is `.SettingsOnly`, also for a person who twice closed the question without
 answering. The `pulse` plugin above does this for the camera.
@@ -883,16 +923,19 @@ its part in `plugin.json`, as Vein's own do:
 | `"practice": ["confetti_test"]` | the same for what only builds made for development carry | store, dictation |
 | `"ends_launch_hold": true` | app.json may say `"launch_hold"`: the plugin says when the launch screen goes | screen |
 | `"app_group": true` | its Swift reads `BloodShared`, what the app and its widgets both see in their App Group | widgets |
+| `"lingers": true` | the system goes on with what it began after the app is gone: Vein Go calls its `end()` also as it starts | background, geofence, search, shortcuts, transfers, trip |
 | `"web_credentials": true` | with `"domains"` in app.json, the app and the site share sign-ins | passkeys |
 | `"actions": "Confetti.pick"` | app.json's `"actions"` become Siri's and Shortcuts', each calling this Swift function with its id | shortcuts |
 | `"share_page": "Extension.swift"` | with `"receives"` in app.json, this file is the app's page in the iPhone's share sheet | receive |
 | `"web_worker": "worker.js"` | this is part of the web app's service worker, and runs while no page is open | notify, push, receive |
 | `"background_recording": "ConfettiService"` | app.json may say `"background_recording"`: this Android service of the plugin's Kotlin keeps a recording going while the app is away, as [Device](device.md#while-the-app-is-away) describes | recorder |
+| `"android": { "application_attributes": { "largeHeap": "true" } }` | `<application>` in the app's manifest carries `android:largeHeap="true"`. Two packages that give one attribute different values stop the build, and the ones vein writes itself cannot be named | library |
 | `"android": { "provides": … }` | other packages can use this Kotlin class, [by a name](#one-package-using-another) | barcodes |
 | `"android": { "wants": … }` | the build warns when the app's code needs [such a class](#one-package-using-another) and no package provides it | camera |
 
 What `"config"` names is `this.config.confetti` in JavaScript, `config["confetti"]` in Swift and
-`config.opt…("confetti")` in Kotlin. What `"practice"` names is in `this.config` under `vein dev`, in Kotlin's `config`
+`config.opt…("confetti")` in Kotlin. A plugin reads it through these, never from the bundle: in Vein Go the bundle
+is Go's, and they give the config of the project on screen. What `"practice"` names is in `this.config` under `vein dev`, in Kotlin's `config`
 in a development build, and on an iPhone in Info.plist as base64 text under `VeinPractice` and the key's name
 (`VeinPracticeConfettiTest`): text as it stands, anything else as JSON.
 

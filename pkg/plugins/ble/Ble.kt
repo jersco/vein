@@ -36,6 +36,7 @@ class BlePlugin : Plugin(), BleCalls {
     private val main = Handler(Looper.getMainLooper())
     private val links = HashMap<String, Link>()
 
+    override fun end() { for (link in links.values.toList()) link.drop(Failure("cancelled", "Disconnected.")) }
     // Before Android 12 what is near counts as where the phone is.
     private val wanted = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
 

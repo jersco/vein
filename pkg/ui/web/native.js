@@ -1,4 +1,5 @@
 // Finds plugins, runs calls and brings the answers back: pkg/native/ios for web pages. See docs/native.md.
+import { readLooks, styledEditor, styles } from './styled.js'
 
 /** Reads what `native.Args` packed. A value that is not there reads as 0, false or "". */
 export class Reader {
@@ -15,6 +16,7 @@ export class Reader {
     whole() { const n = this.big(); return n >= Number.MIN_SAFE_INTEGER && n <= Number.MAX_SAFE_INTEGER ? Number(n) : n }
     num() { return this.#word((p) => this.view.getFloat64(p, true)) ?? 0 }
     flag() { return this.at < this.bytes.length && this.bytes[this.at++] !== 0 }
+    byte() { return this.at < this.bytes.length ? this.bytes[this.at++] : 0 }
     data() {
         const n = this.int()
         if (n < 0 || n > this.bytes.length - this.at) { this.at = this.bytes.length; return new Uint8Array(0) }
@@ -124,6 +126,8 @@ export const bound = (plugin, declared) => (m) => {
     }
     if (plugin.live) m.live((how) => plugin.live.call(self, how))
     plugin.start?.call(self)
+    // `end` may be the name of a call, so a plugin of a web page says it as `gone`, as a view does.
+    m.gone = () => plugin.gone?.call(self)
 }
 
 /** A native plugin, as its `.js` file sees it. */
@@ -200,6 +204,17 @@ export class Native {
         document.addEventListener('visibilitychange', () => { if (!document.hidden) this.woke() })
         // From the event's own address: the app may have written another one since.
         addEventListener('hashchange', (e) => { const link = takeLink(e.newURL); if (link) this.opened(link) })
+        // Kept for Back is not gone.
+        addEventListener('pagehide', (e) => { if (!e.persisted) this.leave() })
+    }
+    /** The page is left for good: what runs is stopped, each plugin told, and nothing more is answered. */
+    leave() {
+        if (this.ended) return
+        this.ended = true
+        for (const call of [...this.running.values()]) call.onStop?.()
+        this.running.clear()
+        this.waiting = []
+        for (const m of this.plugins.values()) m.gone?.()
     }
     woke() { this.deliver(0n, '@clock', 'woke') }
     /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
@@ -210,6 +225,7 @@ export class Native {
     async run(id, name, args) {
         if (name === 'picture.load') return this.picture(new Reader(args))
         if (name === 'view.place') return this.views.place(new Reader(args))
+        if (name === '@drive.field') return this.views.drive(new Reader(args))
         // The one wake the app asked for: a new one takes its place.
         if (name === '@clock.wake') { clearTimeout(this.clock); this.clock = setTimeout(() => this.woke(), new Reader(args).num() * 1000); return }
         // `vein do`'s answers, and the pictures it asks for: only a `vein dev` page has them.
@@ -226,6 +242,7 @@ export class Native {
         } catch (e) { call.fail(e) }
     }
     deliver(id, plugin, event, fill, failed, newest) {
+        if (this.ended) return
         const w = new Writer().text(plugin).text(event).flag(!failed)
         if (failed) w.text(failed.code).text(failed.message)
         else fill?.(w)
@@ -241,11 +258,20 @@ export class Native {
         if (this.flushing) return
         this.flushing = true
         while (this.waiting.length) {
+            // A refresh that is owed goes first, or thousands of answers, each asking for the next, would hold the screen
+            // still. The answers wait in line meanwhile.
+            if (this.holding()) { setTimeout(() => { this.flushing = false; this.flush() }); return }
             const [id, bytes] = this.waiting[0], n = BigInt.asIntN(64, id)
             if (!this.host.send(258, LATER, Number(BigInt.asIntN(32, n)), Number(n >> 32n), bytes)) break
             this.waiting.shift()
         }
         this.flushing = false
+    }
+    /** Whether a refresh is asked for and answers have been handed out for 50 ms without the page getting a turn: only
+     *  then do they keep it from coming. One that arrives as a task of its own never waits. */
+    holding() {
+        if (!this.since) { this.since = performance.now(); setTimeout(() => { this.since = 0 }) }
+        return !!this.host.waiting && !document.hidden && performance.now() - this.since > 50
     }
 
     // MARK: Pictures
@@ -445,6 +471,11 @@ class Views {
         if (holes !== this.holes) { this.holes = holes; host.touch.style.clipPath = holes ? `path(evenodd, "M0 0H${host.width}V${host.full}H0z${holes}")` : '' }
     }
     gone(key, e) { this.entries.delete(key); e.view.gone?.(); e.clip.remove() }
+    /** `vein do`, and a test played here, do to a text view what a person would: see pkg/drive. */
+    drive(r) {
+        const key = BigInt.asUintN(64, r.big()), what = r.text(), words = r.text()
+        this.entries.get(key)?.view.drive?.(what, words)
+    }
     entry(key, kind) {
         const old = this.entries.get(key)
         if (old?.kind === kind) return old
@@ -520,14 +551,17 @@ function textPlugin(m) {
         return line
     }
     const keys = { ArrowUp: 0, ArrowDown: 1, Enter: 2, Escape: 3, Tab: 4 }
+    // The plain textarea, and the box of styled.js where the app gives the words looks of its own.
     m.view('editor', ({ say }) => {
-        const e = field('textarea', 'line-height:1.21;'), echo = new Echo()
-        e.dataset.scrolls = ''
-        let begins = false, on = false, behind = ''
-        const back = () => { e.style.backgroundColor = on ? 'transparent' : behind }
+        const box = document.createElement('div'), echo = new Echo()
+        box.style.cssText = 'width:100%;height:100%'
+        box.dataset.scrolls = ''
+        let e = null, rich = null, begins = false, on = false, behind = ''
+        const back = () => { if (e) e.style.backgroundColor = on ? 'transparent' : behind }
         // Whether the app asks where the caret is, what it was last told, whether a list takes keys, and the number of the
         // last caret it set.
         let asked = false, told = '', claimed = false, serial = 0, telling = false
+        const chosenAt = () => rich ? rich.selection() : document.activeElement === e ? [e.selectionStart, e.selectionEnd] : null
         // Once what is changing it is over, and only when it is news.
         const tell = () => {
             if (!asked || telling) return
@@ -535,44 +569,74 @@ function textPlugin(m) {
             queueMicrotask(() => {
                 telling = false
                 if (!asked || !e.isConnected) return
-                const has = document.activeElement === e && e.selectionStart === e.selectionEnd
-                const line = has ? caretLine(e) : { x: 0, y: 0, h: 0 }
-                const words = has ? e.value : '', units = has ? e.selectionStart : 0
+                const at = document.activeElement === e ? chosenAt() : null
+                const has = !!at && at[0] === at[1]
+                const line = !has ? { x: 0, y: 0, h: 0 } : rich ? rich.line() : caretLine(e)
+                const words = has ? rich ? rich.value() : e.value : '', units = has ? at[0] : 0
                 const now = JSON.stringify([has, words, units, line])
                 if (now === told) return
                 told = now
                 say('caret', (w) => w.flag(has).text(words).int(units).num(line.x).num(line.y).num(line.h))
             })
         }
-        wire(e, say, echo)
-        for (const event of ['input', 'selectionchange', 'keyup', 'click', 'focus', 'blur', 'scroll']) e.addEventListener(event, tell)
-        // While a list is open its keys go to it, except those an input method is composing with.
-        e.addEventListener('keydown', (k) => {
-            const which = keys[k.key]
-            if (!claimed || which === undefined || k.isComposing || k.keyCode === 229 || k.shiftKey || k.ctrlKey || k.metaKey || k.altKey) return
-            k.preventDefault()
-            k.stopPropagation()
-            say('key', (w) => w.int(which))
-        })
-        return { element: e, over(x) { on = x; back() }, update(r) {
-            const text = r.text()
-            e.placeholder = r.text()
-            e.setAttribute('aria-label', e.placeholder)
-            look(e, r)
-            behind = e.style.backgroundColor
+        const make = (looks) => {
+            if (looks && styles()) {
+                rich = styledEditor({ say })
+                e = rich.element
+                e.style.cssText = `display:block;box-sizing:border-box;width:100%;height:100%;border:0;outline:none;background:none;margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.21;`
+                e.addEventListener('focus', () => say('focus'))
+                e.addEventListener('blur', () => say('blur'))
+            } else {
+                e = field('textarea', 'line-height:1.21;')
+                wire(e, say, echo)
+            }
+            for (const event of ['input', 'selectionchange', 'keyup', 'click', 'focus', 'blur', 'scroll']) e.addEventListener(event, tell)
+            // While a list is open its keys go to it, except those an input method is composing with. Before the editor's own.
+            e.addEventListener('keydown', (k) => {
+                const which = keys[k.key]
+                if (!claimed || which === undefined || k.isComposing || k.keyCode === 229 || k.shiftKey || k.ctrlKey || k.metaKey || k.altKey) return
+                k.preventDefault()
+                k.stopImmediatePropagation()
+                say('key', (w) => w.int(which))
+            }, true)
+            box.append(e)
+        }
+        const drive = (what, words) => {
+            e.focus({ preventScroll: true })
+            if (what === 'focus' || e.readOnly) return
+            const typed = what === 'enter' ? '\n' : words
+            // An open list takes Return.
+            if (claimed && typed === '\n') return say('key', (w) => w.int(keys.Enter))
+            if (rich) return rich.drive(what, typed)
+            if (what === 'type') e.value = typed
+            else e.setRangeText(typed, e.selectionStart, e.selectionEnd, 'end')
+            e.dispatchEvent(new Event('input'))
+        }
+        return { element: box, drive, over(x) { on = x; back() }, update(r) {
+            const text = r.text(), hint = r.text(), size = r.num(), ink = r.color(), faint = r.color(), tint = r.color(), under = r.color()
+            const side = r.num(), locked = r.flag(), begin = r.flag(), sends = r.flag(), asks = r.flag()
+            const claims = r.flag(), number = r.int(), units = r.int()
+            const looks = readLooks(r)
+            if (!e) make(looks)
+            claimed = claims
+            if (rich) { e.dataset.hint = hint; rich.locked(locked) }
+            else { e.placeholder = hint; e.readOnly = locked }
+            e.setAttribute('aria-label', hint)
+            Object.assign(e.style, { fontSize: `${size}px`, color: ink, caretColor: tint, padding: `12px ${side}px` })
+            e.style.setProperty('--hint', faint)
+            behind = under
             back()
-            e.style.padding = `12px ${r.num()}px`
-            e.readOnly = r.flag()
-            const begin = r.flag()
             if (begin && !begins) setTimeout(() => e.focus({ preventScroll: true }), 0)
             begins = begin
-            e.enterKeyHint = r.flag() ? 'send' : ''
-            const asks = r.flag()
-            claimed = r.flag()
-            const number = r.int(), units = r.int()
+            e.enterKeyHint = sends ? 'send' : ''
             // A new caret to set means the app chose these words, whatever was typed before.
             const chosen = number !== 0 && number !== serial
-            if (chosen) { serial = number; if (text !== e.value) e.value = text; e.setSelectionRange(units, units) }
+            if (chosen) serial = number
+            if (rich) {
+                rich.words(text, chosen ? Infinity : looks?.heard)
+                if (chosen) rich.place(units)
+                if (looks) rich.looks(looks, text)
+            } else if (chosen) { if (text !== e.value) e.value = text; e.setSelectionRange(units, units) }
             else put(e, text, echo)
             if (asks !== asked) { asked = asks; told = '' }
             tell()
@@ -582,8 +646,16 @@ function textPlugin(m) {
         const e = field('input', ''), echo = new Echo()
         e.type = 'password'
         wire(e, say, echo)
-        e.addEventListener('keydown', (k) => { if (k.key === 'Enter') { e.blur(); say('done') } })
-        return { element: e, update(r) {
+        const done = () => { e.blur(); say('done') }
+        e.addEventListener('keydown', (k) => { if (k.key === 'Enter') done() })
+        const drive = (what, words) => {
+            e.focus({ preventScroll: true })
+            if (what === 'focus') return
+            if (what === 'enter') return done()
+            e.value = what === 'type' ? words : e.value + words
+            e.dispatchEvent(new Event('input'))
+        }
+        return { element: e, drive, update(r) {
             const text = r.text()
             e.placeholder = r.text()
             e.setAttribute('aria-label', e.placeholder)

@@ -6,6 +6,11 @@ final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessio
         let how = URLSessionConfiguration.default
         how.httpCookieStorage = nil
         how.httpShouldSetCookies = false
+        #if BLOOD_GUEST
+        // No answer or password one project got is kept for the next.
+        how.urlCache = nil
+        how.urlCredentialStorage = nil
+        #endif
         return URLSession(configuration: how, delegate: self, delegateQueue: .main)
     }()
     private struct Download { let answers: Answers<HttpEvent>, file: URL }

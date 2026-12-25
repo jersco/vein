@@ -392,7 +392,8 @@ pub fn now<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ### application.open
 
 Opens a link in whichever app takes it: https, which goes to the browser itself, tel:, mailto:, maps:. One that could
-run code or read a file of the app's (`native.never_opened`) is not opened.
+run code or read a file of the app's (`native.never_opened`) is not opened. Nor is an address with no scheme, such as
+"example.com" for "https://example.com": a development build says so in its log.
 
 ```blood
 pub fn open<Msg>(mut c: ui.Cmds<Msg>, link: str) -> u64
@@ -432,6 +433,7 @@ pub fn hide_keyboard<Msg>(mut c: ui.Cmds<Msg>)
 While `on`, a finger dragged down into the keyboard puts it away, as `scrollDismissesKeyboard(.interactively)` does,
 except that the keyboard goes at once rather than following the finger. For a conversation above a native text view,
 such as `vein.growing_field`. On iPhone and Android.
+A field of Blood's own keeps its focus, and a tap brings its keyboard back.
 
 ```blood
 pub fn drag_hides_keyboard<Msg>(mut c: ui.Cmds<Msg>, on: bool)
@@ -2077,6 +2079,8 @@ pub struct Item {
     pub taken: i64
     /// How long a video is, in seconds. 0 for a photo.
     pub seconds: f64
+    /// Whether it is one of the person's favorites, as `favorite` sets it. Always false on Android 10, which has none.
+    pub favorite: bool = false
 }
 ```
 
@@ -2191,7 +2195,8 @@ pub fn copy<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64
 ### library.delete
 
 Removes these from the library. The system asks the person first; `Failed` with the code "cancelled" says they said
-no. It answers `Deleted` with the ids that are gone. An iPhone keeps them among the recently deleted for a while.
+no, or on Android 10, which asks once for the storage and not about each picture, "denied". It answers `Deleted` with
+the ids that are gone. An iPhone keeps them among the recently deleted for a while.
 
 ```blood
 pub fn delete<Msg>(mut c: ui.Cmds<Msg>, ids: Vec<str>) -> u64
@@ -2573,7 +2578,9 @@ pub enum Event {
     History { steps: i64, meters: f64 }
     /// What `here` asked for.
     Here(Here)
-    /// From `access` and `ask`: whether the app may count steps. Most sensors need no permission; Safari asks for them.
+    /// From `access` and `ask`: whether the app may count steps, and in Safari read the sensors. Most sensors need no
+    /// permission, so an Android app that does not name the one for steps is answered `.Allowed` too, for those
+    /// sensors: that it can count no steps is `here`'s to say, with `.NotSetUp`, and `watch_steps` fails saying why.
     Access(native.Access)
     Failed(native.Error)
 }

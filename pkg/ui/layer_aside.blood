@@ -16,6 +16,7 @@ struct LayerAside {
     last_closed: u32
     edit_floor: u64
     uncached: bool
+    hosting: u32
 }
 
 /// From here to `View.layer_end`, what is declared goes to `decl`, not the screen.
@@ -39,24 +40,28 @@ fn View.layer_begin<Msg>(mut v: ui.View<Msg>, move decl: ui.engine.Decl) -> ui.L
         last_closed: v.last_closed
         edit_floor: v.memo_edit_floor
         uncached: v.memo_uncached
+        hosting: v.springs.hosting
     }
     v.msg_floor = 0u64
     v.last_closed = ui.NO_NODE
     v.memo_uncached = true
+    // Parts said in here belong to what is in here.
+    v.springs.hosting = 0u32
     aside
 }
 
-/// Puts the screen's declaration back and keeps what the layer declared in its entry `i`.
-fn View.layer_end<Msg>(mut v: ui.View<Msg>, move aside: ui.LayerAside, i: u64) {
+/// Puts the screen's declaration back and returns what was written aside.
+fn View.aside_end<Msg>(mut v: ui.View<Msg>, move aside: ui.LayerAside, part: ui.Part) -> ui.engine.Said {
     require_view_closed(v.open.len(), v.memo.stack.len(), v.scopes.len())
-    let ui.LayerAside { decl, fields, stops, pans, painted, open, next_ord, scopes, runs, msg_floor, last_closed, edit_floor, uncached } = move aside
-    v.springs.layers.entries[i].decl = std.mem.replace(mut v.decl, move decl)
-    v.springs.layers.entries[i].fields = std.mem.replace(mut v.fields, move fields)
-    v.springs.layers.entries[i].stops = std.mem.replace(mut v.field_stops, move stops)
-    v.springs.layers.entries[i].pans = std.mem.replace(mut v.pans, move pans)
-    v.springs.layers.entries[i].painted = std.mem.replace(mut v.painted_boxes, move painted)
-    v.springs.layers.entries[i].wrote = v.springs.draw
-    v.springs.layers.written.push(i)
+    let ui.LayerAside { decl, fields, stops, pans, painted, open, next_ord, scopes, runs, msg_floor, last_closed, edit_floor, uncached, hosting } = move aside
+    let said = ui.engine.Said {
+        part
+        decl: std.mem.replace(mut v.decl, move decl)
+        fields: std.mem.replace(mut v.fields, move fields)
+        stops: std.mem.replace(mut v.field_stops, move stops)
+        pans: std.mem.replace(mut v.pans, move pans)
+        painted: std.mem.replace(mut v.painted_boxes, move painted)
+    }
     v.open = move open
     v.next_ord = move next_ord
     v.scopes = move scopes
@@ -65,6 +70,20 @@ fn View.layer_end<Msg>(mut v: ui.View<Msg>, move aside: ui.LayerAside, i: u64) {
     v.last_closed = last_closed
     v.memo_edit_floor = edit_floor
     v.memo_uncached = uncached
+    v.springs.hosting = hosting
+    said
+}
+
+/// Puts the screen's declaration back and keeps what the layer declared in its entry `i`.
+fn View.layer_end<Msg>(mut v: ui.View<Msg>, move aside: ui.LayerAside, i: u64) {
+    let ui.engine.Said { part: _, decl, fields, stops, pans, painted } = v.aside_end(move aside, .Head)
+    v.springs.layers.entries[i].decl = move decl
+    v.springs.layers.entries[i].fields = move fields
+    v.springs.layers.entries[i].stops = move stops
+    v.springs.layers.entries[i].pans = move pans
+    v.springs.layers.entries[i].painted = move painted
+    v.springs.layers.entries[i].wrote = v.springs.draw
+    v.springs.layers.written.push(i)
 }
 
 /// Opens a stack with this `Id`.

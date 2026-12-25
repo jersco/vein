@@ -66,55 +66,67 @@ fn indent_at(s: str, at: u64) -> Option<str> {
     if from == 0 || s.byte(from - 1) == 10 { .Some(s[from..at].clone()) } else { .None }
 }
 
-/// The server's entry, on lines of its own under `indent`, or on one line.
-fn json_entry(command: str, args: Vec<str>, indent: Option<str>, unit: str) -> str {
-    let list = texts(args).json()
-    let said = quoted(command)
+/// A value as it is written under `indent`: an object on lines of its own, anything else on one. With no indent, all of
+/// it on one line.
+fn json_laid(d: Data, indent: Option<str>, unit: str) -> str {
+    if !(d is .Dict(_)) { return d.json() }
+    let fields = d.fields()
     match indent {
-        .Some(i) => "{\n$i$unit\"command\": $said,\n$i$unit\"args\": $list\n$i}",
-        .None => "{\"command\": $said, \"args\": $list}",
+        .Some(i) => {
+            let lines = fields.map { f => "$i$unit${quoted(f.key)}: ${json_laid(f.value.clone(), .Some("$i$unit"), unit)}" }
+            "{\n${std.text.join(lines, ",\n")}\n$i}"
+        },
+        .None => "{${std.text.join(fields.map { f => "${quoted(f.key)}: ${json_laid(f.value.clone(), .None, unit)}" }, ", ")}}",
     }
 }
 
-/// What an edit of the file of MCP servers comes to.
+/// `value` under the names of `path` from the one numbered `from` on: what is put where they are not there yet.
+fn json_under(path: Vec<str>, from: u64, value: Data) -> Data {
+    let d = value.clone()
+    for k in 0..path.len() - from { d = make([(path[path.len() - 1u64 - k].clone(), d)]) }
+    d
+}
+
+/// What an edit of a JSON file comes to: its new text, and what changes, "" when nothing does.
 pub struct Edited { pub text: str, pub change: str }
 
-/// The file of a client's MCP servers with the server in it as "vein": added, or put in place of the "vein" it had.
-/// Everything else is left as it was.
-pub fn with_vein(had: str, command: str, args: Vec<str>) -> Edited fails { Stop } {
+/// `had`, a JSON object or nothing yet, with `value` under the names of `path`: added, or put in place of what was there.
+/// Everything else is left as it was. `file` is what it is called when it cannot be changed.
+pub fn with_member(had: str, path: Vec<str>, value: Data, file: str) -> Edited fails { Stop } {
     if had.trim() == "" {
-        let text = "{\n  \"mcpServers\": {\n    \"vein\": ${json_entry(command, args, .Some("    "), "  ")}\n  }\n}\n"
+        let text = "${json_laid(json_under(path.clone(), 0, value.clone()), .Some(""), "  ")}\n"
         return Edited { change: "It is new:\n$text", text }
     }
-    let all = parse(had, "the file of MCP servers")?
-    if !(all is .Dict(_)) { fail Stop { words: "The file of MCP servers is not a JSON object." } }
-    let top = json_after_space(had, if had.starts_with("\u{feff}") { 3u64 } else { 0u64 })
-    let outer = members_at(had, top)
-    let unit: str = if outer.len() > 0 { indent_at(had, outer[0].at) ?? "  " } else { "  " }
-    let servers: Option<u64> = .None
-    for i in 0..outer.len() { if outer[i].key == "mcpServers" { servers = .Some(i) } }
-    let .Some(servers) = servers else {
-        let indent: Option<str> = if outer.len() == 0 { .Some(unit.clone()) } else { indent_at(had, outer[0].at) }
-        let inner: Option<str> = if indent is .Some(i) { .Some("$i$unit") } else { .None }
-        let held = json_entry(command, args, inner, unit)
-        let member = match indent { .Some(i) => "\"mcpServers\": {\n$i$unit\"vein\": $held\n$i}", .None => "\"mcpServers\": {\"vein\": $held}" }
-        return Edited { text: put_first(had, top, outer.len() == 0, indent, member), change: "Adds:\n$member" }
+    if !(parse(had, file)? is .Dict(_)) { fail Stop { words: "$file is not a JSON object. Nothing was written." } }
+    let open = json_after_space(had, if had.starts_with("\u{feff}") { 3u64 } else { 0u64 })
+    let top = members_at(had, open)
+    let unit: str = if top.len() > 0 { indent_at(had, top[0].at) ?? "  " } else { "  " }
+    // The blanks before the name of the object that is open.
+    let above: Option<str> = .Some("")
+    for k in 0..path.len() {
+        let held = members_at(had, open)
+        let found: Option<u64> = .None
+        for i in 0..held.len() { if held[i].key == path[k] { found = .Some(i) } }
+        let .Some(i) = found else {
+            let indent: Option<str> = if held.len() > 0 { indent_at(had, held[0].at) } else if above is .Some(a) { .Some(if k == 0u64 { unit.clone() } else { "$a$unit" }) } else { .None }
+            let member = "${quoted(path[k])}: ${json_laid(json_under(path.clone(), k + 1u64, value.clone()), indent.clone(), unit)}"
+            let change = if k == 0u64 { "Adds:\n$member" } else { "Adds to \"${path[k - 1u64]}\":\n$member" }
+            return Edited { text: put_first(had, open, held.len() == 0, indent, member), change }
+        }
+        let m_at = held[i].at
+        let from = held[i].from
+        let to = held[i].to
+        if k + 1u64 == path.len() {
+            let next = json_laid(value.clone(), indent_at(had, m_at), unit)
+            let old = had[from..to].clone()
+            if old == next { break }
+            return Edited { text: "${had[0..from]}$next${had[to..]}", change: "\"${path[k]}\" was:\n$old\nand becomes:\n$next" }
+        }
+        if had.byte(from) != '{' { fail Stop { words: "\"${path[k]}\" in $file is not an object. Nothing was written." } }
+        above = indent_at(had, m_at)
+        open = from
     }
-    let open = outer[servers].from
-    if had.byte(open) != '{' { fail Stop { words: "\"mcpServers\" in that file is not an object. Nothing was written." } }
-    let held = members_at(had, open)
-    for m in held {
-        if m.key != "vein" { continue }
-        let indent = indent_at(had, m.at)
-        let next = json_entry(command, args, indent, unit)
-        let old = had[m.from..m.to].clone()
-        if old == next { return Edited { text: had.clone(), change: "" } }
-        return Edited { text: "${had[0..m.from]}$next${had[m.to..]}", change: "\"vein\" was:\n$old\nand becomes:\n$next" }
-    }
-    let above = indent_at(had, outer[servers].at)
-    let indent: Option<str> = if held.len() > 0 { indent_at(had, held[0].at) } else if above is .Some(i) { .Some("$i$unit") } else { .None }
-    let member = "\"vein\": ${json_entry(command, args, indent, unit)}"
-    Edited { text: put_first(had, open, held.len() == 0, indent, member), change: "Adds to \"mcpServers\":\n$member" }
+    Edited { text: had.clone(), change: "" }
 }
 
 /// `member` as the first of the object that opens at `open`.

@@ -175,6 +175,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private fun stops(app: Long): String? = Host.trap()?.also { Stops.tell(app, it, config.optBoolean("dev")) }
     fun stop() {
         later.removeCallbacks(due)
+        Saved.flush()
         failure?.let(::hideOver)
         native.close()
         if (handle != 0L && !broken) Host.close(handle)
@@ -183,6 +184,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
     /** Runs newer code in place of the old. Says what became of the app's state. */
     fun swap(code: Long): String {
+        // What waits is written by the code that made it.
+        Saved.flush()
         val kept = if (broken || handle == 0L) 0 else Host.swap(handle, code)
         if (kept == 0) {
             val saved = if (broken || handle == 0L) saved() else Host.snapshot(handle)
@@ -200,9 +203,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         return if (kept == 2) "state kept" else if (kept == 1) "data kept, view state reset" else "restarted from saved data"
     }
     fun saved(): ByteArray? = Saved.read(activity)
-    private val keep = Runnable {
-        if (broken || handle == 0L) return@Runnable
-        Saved.write(activity, Host.snapshot(handle) ?: run { stops(handle)?.let { fail("Blood stopped: $it") }; return@Runnable })
+    private val copy = {
+        if (broken || handle == 0L) null else Host.snapshot(handle) ?: run { stops(handle)?.let { fail("Blood stopped: $it") }; null }
     }
     /** Something came while the app cannot draw. See `Headless.wake`. */
     fun wake(id: Long, packet: ByteArray): Int = if (broken || handle == 0L || busy) 0 else Headless.wake(activity, handle, id, packet)
@@ -213,6 +215,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (broken) return
         broken = true
         Log.e("Blood", words)
+        // What the app asked to stay awake for is over.
+        activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val dark = night
         failure = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -381,7 +385,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             if (wants and FeelsKnock != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             else if (wants and FeelsTick != 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
-        if (wants and Snapshot != 0) { later.removeCallbacks(keep); later.postDelayed(keep, 100) }
+        if (wants and Snapshot != 0) Saved.changed(activity, copy)
         room = wants ushr 8 and 0xFFFF
         if (wants and WantsKeyboard != 0) type(kind, tapped = kind == RawTouch && mods and 7 == UpPhase && wants and Moved == 0) else if (mirrored != 0L) quiet()
         if (Host.presented()) {
@@ -550,6 +554,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (!e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_MOVE -> if (!finger) { mouse = true; val p = place(e, 0); previous = p; touched(HoverPhase, 0, p, e.nanos) }
+            // The mouse left the window. One that is about to press says so too, and the press that follows takes it back.
+            MotionEvent.ACTION_HOVER_EXIT -> if (!finger) touched(HoverPhase, 0, At(-1f, -1f), e.nanos)
             MotionEvent.ACTION_SCROLL -> {
                 val p = place(e, 0); val by = e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 64
                 send(Wheel, (Notched shl 28) or (p.x.toInt().coerceIn(0, 0x3FFF) shl 14) or p.y.toInt().coerceIn(0, 0x3FFF), 0, fixed(by), null, e.nanos)
@@ -683,8 +689,12 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         mirroring = true
         input.text.clear()
         mirroring = false
-        keyboard.hideSoftInputFromWindow(windowToken, 0)
-        requestFocus()
+        // A tap that went from Blood's field to a native text view: the keyboard and the focus are that view's now.
+        val on = activity.currentFocus
+        if (on == null || on === input || !on.onCheckIsTextEditor()) {
+            keyboard.hideSoftInputFromWindow(windowToken, 0)
+            requestFocus()
+        }
         input.isFocusable = false
     }
     private fun edited() {

@@ -48,6 +48,9 @@ abstract class Plugin {
     fun provided(what: String): Any? = Made.provided(what)
 
     open fun setup() {}
+    /** Called once when the app this plugin belongs to goes: in Vein Go, when a project is closed. Let go here of what is
+     * held without a running call. An app's own screen coming and going is not that. */
+    open fun end() {}
     /** Makes the Android view `plugin.kind` that `native.view` asks for. */
     open fun view(kind: String): NativeView? = null
     private val viewMakers = HashMap<String, () -> Pair<NativeView, (Reads) -> Unit>>()
@@ -120,6 +123,8 @@ interface PluginList {
     fun make(name: String): Plugin?
     fun bind(p: Plugin)
     fun provided(what: String): Any? = null
+    /** What `here` answers for a plugin with no Kotlin: this device has none. */
+    fun absent(name: String): PluginEvent? = null
 }
 
 /** The answers of a call that goes on, until `native.stop` or `end`. */
@@ -248,6 +253,12 @@ class Native internal constructor(internal val context: Context) {
         opened?.let { opened = null; open(it) }
         view.activity.intent?.let(::intent)
     }
+    /** Vein Go closes a project: what runs is stopped, then each plugin lets go. Nothing else calls this. */
+    internal fun end() {
+        close()
+        for (plugin in plugins.values) runCatching { plugin.end() }
+        plugins.clear()
+    }
     internal fun close() {
         closed = true
         main.removeCallbacks(woke)
@@ -269,6 +280,7 @@ class Native internal constructor(internal val context: Context) {
     /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
     internal fun asked(id: Long, name: String, args: ByteArray) { main.post { if (!closed) run(id, name, args) } }
     private fun run(id: Long, name: String, args: ByteArray) {
+        if (name == "@drive.field") { if (screen != null) views.drive(Reads(args)); return }
         if (name.startsWith("@drive")) { drive?.invoke(id, name, args); return }
         if (name == "picture.load") { if (screen != null) pictures.load(Reads(args)); return }
         if (name == "view.place") { if (screen != null) views.place(Reads(args)); return }
@@ -277,7 +289,12 @@ class Native internal constructor(internal val context: Context) {
         if (name == "native.stop") { running.remove(call.args.long())?.onStop?.invoke(); return }
         if (name == "native.done") { val job = call.args.int(); finish(job, call.args.flag()); return }
         try {
-            val plugin = plugin(name.substringBefore('.')) ?: throw Failure("missing", "This app has no plugin \"${name.substringBefore('.')}\" for Android. It needs a \"kotlin\" file in its plugin.json.")
+            val named = name.substringBefore('.')
+            val plugin = plugin(named)
+            if (plugin == null) {
+                Made.absent(named)?.takeIf { call.function == "here" }?.let { return call.reply(it) }
+                throw Failure("missing", "This app has no plugin \"$named\" for Android. It needs a \"kotlin\" file in its plugin.json.")
+            }
             val declared = plugin.declared ?: throw Failure("missing", "$name does not exist on Android.")
             call.run { declared(call) }
         } catch (e: Exception) { call.fail(e) }

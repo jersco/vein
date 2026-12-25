@@ -31,6 +31,11 @@ class TripPlugin : Plugin(), TripCalls {
         allow(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         return access()
     }
+    // The system goes on by itself, and a restart of the phone would take the trip up again.
+    override fun end() {
+        Trips.kept(context).edit().clear().commit()
+        context.stopService(Intent(context, TripService::class.java))
+    }
     override suspend fun watch(how: TripWatch) {
         if (!Trips.may(context)) throw Failure("denied", "The app may not use your location.")
         // For the notification, which Android 13 hides without it. It watches either way.
@@ -85,7 +90,9 @@ class TripService : Service() {
             val places = getSystemService(LocationManager::class.java)
             places.removeUpdates(heard)
             val on = places.getProviders(true)
-            val from = (if (Build.VERSION.SDK_INT >= 31) listOf(LocationManager.FUSED_PROVIDER) else emptyList()).plus(listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)).firstOrNull { it in on }
+            val wanted = (if (Build.VERSION.SDK_INT >= 31) listOf(LocationManager.FUSED_PROVIDER) else emptyList()).plus(listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER))
+            // With the location switched off nothing is on. Ask all the same: Android answers once it is switched on.
+            val from = wanted.firstOrNull { it in on } ?: wanted.firstOrNull { it in places.allProviders }
             val meters = watch.getDouble("meters").toFloat()
             // As exact as the person allows. Left to itself, Android does not turn the satellites on for this.
             if (from != null && Build.VERSION.SDK_INT >= 31) places.requestLocationUpdates(from, LocationRequest.Builder(2_000).setMinUpdateDistanceMeters(meters)

@@ -104,25 +104,28 @@ fn end_of(series: [u64], held: [Vec<f32>], i: u64, way: f32) -> u64 {
 
 /// What each colour of a chart stands for, on as many rows as `width` needs.
 fn legend<Msg>(mut v: ui.View<Msg>, e: vein.Env, names: [str], colors: [ui.Color], width: f32) {
-    // Measured in the font the names are set in, which grows with the text.
-    let font = e.font(.Caption)
-    // The row each stands on.
+    let font = key_font(e, ui.FACE_REGULAR, .Left)
+    // The row each stands on, and whether its name alone is wider than the chart: then it wraps.
     let rows: Vec<u64> = []
+    let long: Vec<bool> = []
     let (row, used) = (0u64, 0.0f32)
     for name in names {
         let wide = 15.0 + std.f32.ceil(v.measure_text(name, font))
         if used > 0.0 && used + 14.0 + wide > width { row += 1; used = 0.0 }
         used += if used > 0.0 { 14.0 + wide } else { wide }
         rows.push(row)
+        long.push(wide > width)
     }
     v.col("names", ui.Box { gap: e.space(.Tight) }) { mut v =>
         for r in 0..row + 1 {
             v.row_ix(r, ui.Box { gap: e.space(.Item), align: .Center }) { mut v =>
                 for k in 0..names.len() {
                     if rows[k] != r { continue }
-                    v.row_ix(k, ui.Box { w: .Hug, gap: e.space(.Tight), align: .Center }) { mut v =>
+                    let written = name_font(mut v, names[k], font, width - 9.0 - e.space(.Tight))
+                    let st = v.style(ui.Style { font: written, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                    v.row_ix(k, ui.Box { w: if long[k] { .Fill } else { .Hug }, gap: e.space(.Tight), align: .Center }) { mut v =>
                         vein.shape(mut v, "dot", .Fixed(9.0), .Fixed(9.0), colors[k], .Circle, 0.0)
-                        vein.span(mut v, e, "name", names[k], .Caption, .Secondary)
+                        if long[k] { v.col("name", ui.Box { w: .Fill }) { mut v => v.text_box("t", names[k], .Fill, .Hug, st) } } else { v.text("name", names[k], st) }
                     }
                 }
             }
@@ -160,7 +163,7 @@ fn lying<Msg>(mut v: ui.View<Msg>, e: vein.Env, c: chart.Plot) {
     for x in seen { low = std.num.min<f32>(low, x); high = std.num.max<f32>(high, x) }
     if c.scale.range is .Some(r) { low = std.num.min<f32>(r.0, 0.0); high = std.num.max<f32>(r.1, 0.0) }
     let span = std.num.max<f32>(high - low, 0.001)
-    let font = e.type_at(KEY_TEXT, ui.FACE_REGULAR, .Left)
+    let font = key_font(e, ui.FACE_REGULAR, .Left)
     let figured = font.tabular()
     v.col("rows", ui.Box { gap: e.space(.Near) }) { mut v =>
         let all = if c.width > 0.0 { c.width } else { v.room(ui.Size { w: v.width() - 32.0, h: 0.0 }).w }
@@ -180,9 +183,12 @@ fn lying<Msg>(mut v: ui.View<Msg>, e: vein.Env, c: chart.Plot) {
             if i < c.names.len() { widest_name = std.num.max<f32>(widest_name, v.measure_text(c.names[i], font)) }
             totals.push(move words)
         }
-        let name_w = std.num.min<f32>(std.f32.ceil(widest_name) + 2.0, all * 0.34)
         let number_w = std.f32.ceil(widest) + 2.0
         let between = e.space(.Near)
+        let column = std.num.min<f32>(std.f32.ceil(widest_name) + 2.0, all * 0.34)
+        // A name stands over its bar where a word of it has no room beside, or the bar none, as with large text.
+        let over = widest_word(mut v, c.names, font) > column || all - column - number_w - between * 2.0 < all * 0.25
+        let name_w = if over { 0.0 } else { column }
         let room = ui.nonneg_f32(all - name_w - number_w - (if name_w > 2.0 { between * 2.0 } else { between }))
         let zero = std.f32.round(0.0 - low / span * room)
         let colors = mark_colors(e, e.card(v), c.marks)
@@ -194,35 +200,43 @@ fn lying<Msg>(mut v: ui.View<Msg>, e: vein.Env, c: chart.Plot) {
             // A screen reader hears a row as one thing, laid over what is seen of it.
             v.stack_ix(i, ui.Box {}) { mut v =>
                 if i == 0 && c.words != "" { vein.aloud(mut v, "name", c.words) }
-                v.row("seen", ui.Box { gap: between, align: .Center, pad: ui.Insets.xy(0.0, e.space(.Tight)) }) { mut v =>
-                    if name_w > 2.0 {
-                        v.col("name", ui.Box { w: .Fixed(name_w) }) { mut v => v.text_box("t", if i < c.names.len() { c.names[i] } else { "" }, .Fill, .Hug, secondary) }
-                        v.decorative()
+                v.col("seen", ui.Box { gap: e.space(.Lines), pad: ui.Insets.xy(0.0, e.space(.Tight)) }) { mut v =>
+                    if over && i < c.names.len() {
+                    let written = name_font(mut v, c.names[i], font, all)
+                    let over_st = v.style(ui.Style { font: written, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                    v.text_box("name", c.names[i], .Fill, .Hug, over_st)
+                    v.decorative()
                     }
-                    v.col("bars", ui.Box { gap: e.space(.Lines), w: .Fixed(room + between + number_w) }) { mut v =>
-                        for line in 0..(if c.stacked { 1u64 } else { series.len() }) {
-                            v.row_ix(line, ui.Box { gap: between, align: .Center }) { mut v =>
-                                v.stack("line", ui.Box { w: .Fixed(room), h: .Fixed(thick) }) { mut v =>
-                                    let (over, under) = (zero, zero)
-                                    for s in 0..series.len() {
-                                        if !c.stacked && s != line { continue }
-                                        let k = series[s]
-                                        let value = if c.marks[k] is .Bars { values, .. } { if i < values.len() { values[i] } else { 0.0 } } else { 0.0 }
-                                        let wide = vein.glide(mut v, "wide.${s}.${i}", 0.0, std.f32.abs(value) / span * room, e.theme.motion.reflow)
-                                        if value == 0.0 || wide < 0.25 { continue }
-                                        let x = if value > 0.0 { over } else { under - wide }
-                                        let gap: f32 = if c.stacked && std.f32.abs(x - zero) > 0.5 && std.f32.abs(x + wide - zero) > 0.5 { 1.5 } else { 0.0 }
-                                        if value > 0.0 { over += wide } else { under -= wide }
-                                        let color = if c.mark is .Some(j) && j != i { ui.Color.mix_srgb(e.card(v), colors[k], 0.35) } else { colors[k] }
-                                        v.col_ix(s, ui.Box { w: .Fixed(std.num.max<f32>(wide - gap, 1.0)), h: .Fixed(thick) }) { mut v =>
-                                            v.shift(x + (if value > 0.0 { gap } else { 0.0 }), 0.0)
-                                            vein.shape(mut v, "bar", .Fill, .Fill, color, .Rounded, std.num.min<f32>(thick * 0.25, wide * 0.5))
+                    v.row("bar", ui.Box { gap: between, align: .Center }) { mut v =>
+                        if name_w > 2.0 {
+                            v.col("name", ui.Box { w: .Fixed(name_w) }) { mut v => v.text_box("t", if i < c.names.len() { c.names[i] } else { "" }, .Fill, .Hug, secondary) }
+                            v.decorative()
+                        }
+                        v.col("bars", ui.Box { gap: e.space(.Lines), w: .Fixed(room + between + number_w) }) { mut v =>
+                            for line in 0..(if c.stacked { 1u64 } else { series.len() }) {
+                                v.row_ix(line, ui.Box { gap: between, align: .Center }) { mut v =>
+                                    v.stack("line", ui.Box { w: .Fixed(room), h: .Fixed(thick) }) { mut v =>
+                                        let (over, under) = (zero, zero)
+                                        for s in 0..series.len() {
+                                            if !c.stacked && s != line { continue }
+                                            let k = series[s]
+                                            let value = if c.marks[k] is .Bars { values, .. } { if i < values.len() { values[i] } else { 0.0 } } else { 0.0 }
+                                            let wide = vein.glide(mut v, "wide.${s}.${i}", 0.0, std.f32.abs(value) / span * room, e.theme.motion.reflow)
+                                            if value == 0.0 || wide < 0.25 { continue }
+                                            let x = if value > 0.0 { over } else { under - wide }
+                                            let gap: f32 = if c.stacked && std.f32.abs(x - zero) > 0.5 && std.f32.abs(x + wide - zero) > 0.5 { 1.5 } else { 0.0 }
+                                            if value > 0.0 { over += wide } else { under -= wide }
+                                            let color = if c.mark is .Some(j) && j != i { ui.Color.mix_srgb(e.card(v), colors[k], 0.35) } else { colors[k] }
+                                            v.col_ix(s, ui.Box { w: .Fixed(std.num.max<f32>(wide - gap, 1.0)), h: .Fixed(thick) }) { mut v =>
+                                                v.shift(x + (if value > 0.0 { gap } else { 0.0 }), 0.0)
+                                                vein.shape(mut v, "bar", .Fill, .Fill, color, .Rounded, std.num.min<f32>(thick * 0.25, wide * 0.5))
+                                            }
                                         }
                                     }
+                                    v.col("n", ui.Box { w: .Fixed(number_w) }) { mut v => v.text_box("t", if line < totals[i].len() { totals[i][line] } else { "" }, .Fill, .Hug, primary) }
                                 }
-                                v.col("n", ui.Box { w: .Fixed(number_w) }) { mut v => v.text_box("t", if line < totals[i].len() { totals[i][line] } else { "" }, .Fill, .Hug, primary) }
+                                v.decorative()
                             }
-                            v.decorative()
                         }
                     }
                 }

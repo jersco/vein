@@ -3,25 +3,54 @@ import Foundation
 /// How plugins name files. A path is relative to the app's Documents, `tmp:` paths are temporary, and
 /// `asset:` paths are files in the app's `assets` folder.
 enum BloodFiles {
+    #if BLOOD_GUEST
+    /// Vein Go: the folder of the project on screen. What it keeps is in there, apart from Go's own and other projects'.
+    static var guest: URL?
+    /// The identifier a project's web pages keep their cookies and storage under, from its folder's name.
+    static func webStore(_ project: String) -> UUID? {
+        var hex = Array(project.prefix(32))
+        guard hex.count == 32 else { return nil }
+        for at in [20, 16, 12, 8] { hex.insert("-", at: at) }
+        return UUID(uuidString: String(hex))
+    }
+    /// Where a project's `tmp:` paths are.
+    static func temporary(of project: String) -> URL { temporary.appending(path: "projects/\(project)", directoryHint: .isDirectory) }
+    #endif
     static func url(_ path: String) -> URL {
+        #if BLOOD_GUEST
+        if let guest {
+            if path.hasPrefix("tmp:") { return made(temporary(of: guest.lastPathComponent)).appending(path: path.dropFirst(4)) }
+            if path.hasPrefix("asset:") { return guest.appending(path: "app/assets").appending(path: path.dropFirst(6)) }
+            return guest.appending(path: "data").appending(path: path)
+        }
+        #endif
         if path.hasPrefix("tmp:") { return temporary.appending(path: path.dropFirst(4)) }
         if path.hasPrefix("asset:") { return (Bundle.main.resourceURL ?? URL(filePath: "/")).appending(path: "assets").appending(path: path.dropFirst(6)) }
         return documents.appending(path: path)
     }
-    #if targetEnvironment(macCatalyst)
-    // On a Mac these folders are shared by every app, and Documents is the person's own. The app keeps to a folder of its own.
     /// For what the app keeps and nobody opens, such as its database.
-    static let support = own(URL.applicationSupportDirectory)
-    private static let documents = own(support, "Documents")
-    private static let temporary = own(FileManager.default.temporaryDirectory)
-    private static func own(_ parent: URL, _ name: String = Bundle.main.bundleIdentifier ?? "blood") -> URL {
-        let dir = parent.appending(path: name, directoryHint: .isDirectory)
+    static var support: URL {
+        #if BLOOD_GUEST
+        if let guest { return made(guest.appending(path: "support", directoryHint: .isDirectory)) }
+        #endif
+        return home
+    }
+    private static func made(_ dir: URL) -> URL {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
+    #if targetEnvironment(macCatalyst)
+    // On a Mac these folders are shared by every app, and Documents is the person's own. The app keeps to a folder of its own.
+    /// The app's own `support`, also while Vein Go shows a project.
+    static let home = own(URL.applicationSupportDirectory)
+    private static let documents = own(home, "Documents")
+    private static let temporary = own(FileManager.default.temporaryDirectory)
+    private static func own(_ parent: URL, _ name: String = Bundle.main.bundleIdentifier ?? "blood") -> URL {
+        made(parent.appending(path: name, directoryHint: .isDirectory))
+    }
     #else
-    /// For what the app keeps and nobody opens, such as its database.
-    static let support = URL.applicationSupportDirectory
+    /// The app's own `support`, also while Vein Go shows a project.
+    static let home = URL.applicationSupportDirectory
     private static let documents = URL.documentsDirectory
     private static let temporary = FileManager.default.temporaryDirectory
     #endif

@@ -19,6 +19,8 @@ pub struct Mark {
     decorative: bool = false
     draggable: bool = false
     input_handler: bool = false
+    /// The input handler hears keys and no pointer.
+    keys_only: bool = false
     reads_first: bool = false
     /// Not 0: see `View.way_out`.
     way: u8 = 0u8
@@ -71,6 +73,26 @@ priv fn listen(decl: ui.engine.Decl, mut a: ui.engine.Access) {
     a.asked = move now
 }
 
+/// What a mark says without its words and numbers, each in bits of its own.
+@budget(max_heap_allocs: 0)
+fn mark_bits(mark: Mark) -> u64 {
+    (if mark.is_switch { 1u64 } else { 0u64 })
+        | (if mark.is_dialog { 2u64 } else { 0u64 })
+        | (if mark.multiline_field { 4u64 } else { 0u64 })
+        | (if mark.decorative { 8u64 } else { 0u64 })
+        | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
+        | (if mark.draggable { 32u64 } else { 0u64 })
+        | (if mark.input_handler { 64u64 } else { 0u64 })
+        | (if mark.is_heading { 128u64 } else { 0u64 })
+        | (if mark.reads_first { 256u64 } else { 0u64 })
+        | (if mark.grave { 1u64 << 49u64 } else { 0u64 })
+        | (mark.live.to_u64() << 17u64)
+        | (mark.way.to_u64() << 25u64)
+        | (mark.choice.to_u64() << 33u64) | (mark.stop.to_u64() << 41u64)
+        | (if mark.keys_only { 1u64 << 50u64 } else { 0u64 })
+        | (mark.flags.to_u64() << 9u64)
+}
+
 /// Only sparse semantic rows can change independently of a declaration.
 /// Reuse the diff's byte hash so an in-place, same-length value edit counts.
 /// There is no walk of layout/paint nodes on a hover-only frame.
@@ -78,22 +100,9 @@ priv fn listen(decl: ui.engine.Decl, mut a: ui.engine.Access) {
 fn mark_signature(decl: Decl) -> u64 {
     let h = decl.marks.len()
     for mark in decl.marks {
-        let bits: u64 = (if mark.is_switch { 1u64 } else { 0u64 })
-            | (if mark.is_dialog { 2u64 } else { 0u64 })
-            | (if mark.multiline_field { 4u64 } else { 0u64 })
-            | (if mark.decorative { 8u64 } else { 0u64 })
-            | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
-            | (if mark.draggable { 32u64 } else { 0u64 })
-            | (if mark.input_handler { 64u64 } else { 0u64 })
-            | (if mark.is_heading { 128u64 } else { 0u64 })
-            | (if mark.reads_first { 256u64 } else { 0u64 })
-            | (if mark.grave { 1u64 << 49u64 } else { 0u64 })
-            | (mark.live.to_u64() << 17u64)
-            | (mark.way.to_u64() << 25u64)
-            | (mark.choice.to_u64() << 33u64) | (mark.stop.to_u64() << 41u64)
         h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
         if mark.place is .Some((at, n)) { h = (h ^ (at.to_u64() << 32u64) ^ n.to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
-        h = (h ^ ((mark.flags.to_u64() << 9u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
+        h = (h ^ mark_bits(mark)).wrapping_mul(std.hash.FNV_PRIME)
         if mark.field_label is .Some((lat, llen)) {
             h = (h ^ llen.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
             if llen != 0u32 {
@@ -143,3 +152,38 @@ pub fn View.say<Msg>(v: ui.View<Msg>, key: str) -> str { v.decl.words.say(key) }
 /// if s.step > 0 { v.on_back(.Earlier) }
 /// ```
 pub fn View.on_back<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.key(ui.KeyIn.Back, ui.Mods {}, msg) }
+
+test "no two things a mark says share a bit" {
+    let plain = ui.engine.Mark { node: 0u32, flags: 0u8, value_at: 0u32, value_len: 0u32 }
+    let marks: Vec<ui.engine.Mark> = []
+    for k in 0..15u64 {
+        let m = plain
+        match k {
+            0 => m.is_switch = true
+            1 => m.is_dialog = true
+            2 => m.multiline_field = true
+            3 => m.decorative = true
+            4 => m.field_label = .Some((0u32, 0u32))
+            5 => m.draggable = true
+            6 => m.input_handler = true
+            7 => m.is_heading = true
+            8 => m.reads_first = true
+            9 => m.grave = true
+            10 => m.keys_only = true
+            11 => m.live = 255u8
+            12 => m.way = 255u8
+            13 => m.choice = 255u8
+            _ => m.stop = 255u8
+        }
+        marks.push(m)
+    }
+    let flags = plain
+    flags.flags = 255u8
+    marks.push(flags)
+    let seen: u64 = 0
+    for m in marks {
+        let bits = ui.engine.mark_bits(m)
+        assert bits != 0u64 && (seen & bits) == 0u64
+        seen = seen | bits
+    }
+}

@@ -5,7 +5,13 @@
 enum { Carry = 271, CarryOver = 0, CarryAway = 1, CarryDrop = 2, TakesDrop = 1 << 26 };
 
 // Where `tmp:` paths are, as `BloodFiles` of the native plugins has it.
+#if BLOOD_GUEST
+extern NSURL *blood_guest_temporary(void);
+#endif
 static NSURL *temporary(void) {
+#if BLOOD_GUEST
+    return blood_guest_temporary();  // a project's own in Vein Go
+#endif
     NSURL *dir = NSFileManager.defaultManager.temporaryDirectory;
 #if TARGET_OS_MACCATALYST
     dir = [dir URLByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier ?: @"blood" isDirectory:YES];

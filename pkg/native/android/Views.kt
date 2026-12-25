@@ -29,6 +29,8 @@ abstract class NativeView(val plugin: Plugin) : FrameLayout(plugin.activity) {
     val scale get() = plugin.scale
     /** Reads what `native.view` packed: once at the start, and again whenever it changes. */
     open fun update(r: Reads) {}
+    /** A view that text is typed into does `what` the player of `vein do` asks: `focus`, `type`, `write` or `enter`. */
+    open fun drive(what: String, words: String) {}
     /** It left the screen for good. */
     open fun gone() {}
     /** Width over height while this view wants to go on in a small window over other apps when the app is left, else 0. */
@@ -72,6 +74,11 @@ internal class Views(private val native: Native) {
         }
         for ((key, e) in entries.toMap()) if (!e.seen) remove(key, e)
         tell()
+    }
+    /** `vein do`, and a test played here, do to a text view what a person would: see pkg/drive. */
+    fun drive(r: Reads) {
+        val key = r.long(); val what = r.text(); val words = r.text()
+        entries[key]?.view?.drive(what, words)
     }
     private fun lay(e: Entry) {
         val s = native.view.scale

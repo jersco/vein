@@ -45,7 +45,7 @@ pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
         return
     }
     if rows {
-        cell(mut v, e, key, 0.0, 15.0) { mut v => pill(mut v, e, "button", words, symbol, spec, ink, msg.clone()) }
+        inset(mut v, e, key, 0.0, 15.0) { mut v => pill(mut v, e, "button", words, symbol, spec, ink, msg.clone()) }
     } else { pill(mut v, e, key, words, symbol, spec, ink, move msg) }
 }
 
@@ -147,23 +147,22 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
     // The symbol's box, the gap and the words, between the button's sides.
     let said: f32 = if spec.bare { 0.0 } else { beside + v.measure_text(words, base.font) }
     let w: ui.Sizing = if spec.fill { .Fill } else if marked { .Fixed(std.num.max<f32>(side * 2.0 + mark * 1.25 + said, if spec.bare { reach } else { 0.0 })) } else { .Hug }
+    // What cannot be pressed is a line of words, which paints no ground of its own.
+    let still = spec.disabled || e.busy
     if !layered {
         let look = v.style(styled)
-        if e.busy {
+        if still {
             let _ = move msg
-            let spin = styled.color ?? e.color(.Primary)
             // As wide as with its words, so that nothing around it moves.
-            v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
-                v.text_box("words", words, .Fill, .Fixed(h), v.style(ui.Style { color: .Some(ui.Color.clear()), ..styled }))
+            v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(ui.Style { pad: ui.Insets.zero(), ..styled }) }) { mut v =>
+                let words_only = bare(styled)
+                v.text_box("words", words, .Fill, .Fixed(h), v.style(if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only }))
                 v.describe_disabled()
-                v.describe(0u8, around.say("Loading"))
-                v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", spin, e.theme.size.activity) }
+                if e.busy {
+                    v.describe(0u8, around.say("Loading"))
+                    v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", styled.color ?? e.color(.Primary), e.theme.size.activity) }
+                }
             }
-        } else if spec.disabled {
-            let _ = move msg
-            v.text_box(key, words, w, .Fixed(h), look)
-            v.describe_disabled()
-            v.transition(e.theme.text_motion.words)
         } else {
             v.button_box(key, words, w, .Fixed(h), look, move msg)
             v.transition(e.theme.text_motion.words)
@@ -194,6 +193,7 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
                 }
             }
         } else if painter != 0u32 { backing(mut v, styled, told) }
+        else if still { v.rect("ground", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets.zero(), ..styled }) }) }
         let plate = if painter != 0u32 || tall { bare(styled) } else { styled }
         let words_only = if tall { ui.Style { pad: centered(side, reach, e.pt(size) * e.theme.text.scale), ..plate } } else { plate }
         let front = v.style(if marked { ui.Style { font: silent(), ..words_only } } else if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
@@ -203,13 +203,8 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
             v.describe_disabled()
             v.describe(0u8, around.say("Loading"))
             v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", spin, e.theme.size.activity) }
-        } else if spec.disabled {
-            let _ = move msg
-            v.text_box("face", words, .Fill, .Fixed(reach), front)
-            v.describe_disabled()
-            v.transition(e.theme.text_motion.words)
         } else {
-            v.button_box("face", words, .Fill, .Fixed(reach), front, move msg)
+            press_box(mut v, "face", words, .Fill, .Fixed(reach), front, spec.disabled, move msg)
             v.transition(e.theme.text_motion.words)
         }
         // One whose words stand on their own ground takes its color there.
@@ -257,11 +252,7 @@ pub fn pressable<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, b:
         let was = look.bg ?? ui.Color.clear()
         let bg = e.under_mouse(was, e.hovered(mut v, id))
         let face = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), pad: ui.Insets.zero(), transition: .Snap, ..look }))
-        if off {
-            let _ = move msg
-            v.text_box("press", words, .Fill, .Fill, face)
-            v.describe_disabled()
-        } else { v.button_box("press", words, .Fill, .Fill, face, move msg) }
+        press_box(mut v, "press", words, .Fill, .Fill, face, off, move msg)
         v.col("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v => body(mut v, p) }
         v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - e.theme.state.press_shrink }])
     }
@@ -281,7 +272,7 @@ pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words:
 /// Without a color it is the text's.
 priv fn icon_button_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, points: f32, own: Option<ui.Color>, move msg: Msg) {
     let around = around.tuned(.IconButton)
-    if around.barred { lone_button(mut v, around, key, words, symbol, own, move msg); return }
+    if around.barred || v.springs.barred { lone_button(mut v, around, key, words, symbol, own, move msg); return }
     let side = around.theme.size.icon_button
     v.stack(key, ui.Box.fixed(side, side)) { mut v =>
         let id = v.scope_id().child("action")
@@ -294,11 +285,7 @@ priv fn icon_button_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words:
         let painter = e.theme.parts.icon_button
         let shown = e.ringed(face)
         let st = v.style(ui.Style { opacity: shown.opacity * e.faint(), ..shown })
-        if off {
-            let _ = move msg
-            v.text_box("action", words, .Fill, .Fill, st)
-            v.describe_disabled()
-        } else { v.button_box("action", words, .Fill, .Fill, st, move msg) }
+        press_box(mut v, "action", words, .Fill, .Fill, st, off, move msg)
         v.painted_last(e.told(painter, .IconButton, shown, Doing { hovered }))
         let color = own ?? e.color(.Primary)
         let box = std.num.min<f32>(std.num.max<f32>(points * 1.34, side * 0.545_454_5), side)
@@ -379,11 +366,7 @@ priv fn hover_plate<Msg>(mut v: ui.View<Msg>, e: Env, key: str, over: bool, inse
 /// The button of a bar and its symbol, with nothing under them.
 priv fn bar_face<Msg>(mut v: ui.View<Msg>, e: Env, words: str, symbol: str, own: Option<ui.Color>, move msg: Msg) {
     let st = v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.ringed(unseen()) })
-    if e.is_disabled() {
-        let _ = move msg
-        v.text_box("action", words, .Fill, .Fill, st)
-        v.describe_disabled()
-    } else { v.button_box("action", words, .Fill, .Fill, st, move msg) }
+    press_box(mut v, "action", words, .Fill, .Fill, st, e.is_disabled(), move msg)
     let points = e.theme.size.bar_symbol
     v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.decorative()
@@ -493,8 +476,7 @@ pub fn action_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
             shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, pad: ui.Insets.zero()
         }
         let st = v.style(e.ringed(e.keyed(look, r, high)))
-        if off { let _ = move msg; v.text_box("action", words, .Fill, .Fill, st); v.describe_disabled() }
-        else { v.button_box("action", words, .Fill, .Fill, st, move msg) }
+        press_box(mut v, "action", words, .Fill, .Fill, st, off, move msg)
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near) }) { mut v =>
             v.decorative()
             v.stack("turning", ui.Box.fixed(points, points)) { mut v =>

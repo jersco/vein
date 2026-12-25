@@ -9,6 +9,7 @@ import android.icu.util.ULocale
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import java.util.Locale
 import java.util.TimeZone
 
@@ -63,6 +64,9 @@ class ApplicationPlugin : Plugin(), ApplicationCalls {
     override suspend fun open(link: String) {
         try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) } catch (_: android.content.ActivityNotFoundException) { throw Failure("unavailable", "Nothing on this device opens $link.") }
     }
+    override suspend fun bare(link: String) {
+        if (native.config.optBoolean("dev")) Log.w("Blood", "application.open(\"$link\") opens nothing: an address starts with its scheme. For a web page, write \"https://$link\".")
+    }
     override suspend fun canOpen(link: String): ApplicationEvent =
         ApplicationEvent.CanOpen(link, Intent(Intent.ACTION_VIEW, Uri.parse(link)).resolveActivity(context.packageManager) != null)
     override suspend fun settings() { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))) }
@@ -72,7 +76,9 @@ class ApplicationPlugin : Plugin(), ApplicationCalls {
         activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(native.view.windowToken, 0)
     }
     override suspend fun dragHidesKeyboard(on: Boolean) { native.view.dragHidesKeyboard = on }
-    override suspend fun awake(on: Boolean) { native.awake(on) }
+    private var kept = false
+    override suspend fun awake(on: Boolean) { kept = on; native.awake(on) }
+    override fun end() { if (kept) native.awake(false) }
     /** The store that installed this copy: the app's installer as Android remembers it. */
     @Suppress("DEPRECATION")
     private fun source(): String {

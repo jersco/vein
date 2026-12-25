@@ -1,0 +1,144 @@
+/// Parts of a component said inside its body: they are drawn where the component keeps them, in the same draw, and
+/// press as anything else does.
+namespace testing.parts_said_tests
+
+pub enum Msg { Sheet(vein.SheetTap), Make, Help, Foot, Later }
+
+pub struct App { system: vein.System, open: bool = true, made: u64 = 0, helped: u64 = 0, memo: bool = false, fit: bool = false, footless: bool = false, two: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Sheet(_) => s.open = false
+        .Make => s.made += 1
+        .Help => s.helped += 1
+        .Foot => s.footless = !s.footless
+        .Later => s.helped += 100
+    }
+}
+
+fn said_in_memo(mut v: ui.View<Msg>, _n: u64) {
+    let e = vein.System {}.env(vein.Theme {})
+    vein.foot(mut v) { mut v => vein.button(mut v, e, "kept", "Kept", vein.ButtonSpec { fill: true }, .Make) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let inside = e
+    v.stack("page", ui.Box { h: .Fill }) { mut v =>
+        let bar = vein.SheetBar { title: "New list", detent: if s.fit { .Fit } else { .Large } }
+        vein.sheet(mut v, e, "new", s.open, bar, { t => .Sheet(t) }) { mut v =>
+            vein.text(mut v, inside, "words", "A new list", .Body, .Primary)
+            if s.memo { v.memo("kept", 1u64, said_in_memo) }
+            if s.fit { vein.button(mut v, inside, "toggle", "Foot", vein.ButtonSpec {}, .Foot) }
+            if !s.footless { vein.foot(mut v) { mut v => vein.button(mut v, inside, "make", "Make it", vein.ButtonSpec { fill: true }, .Make) } }
+            if s.two { vein.foot(mut v) { mut v => vein.button(mut v, inside, "later", "Later", vein.ButtonSpec { fill: true }, .Later) } }
+            vein.trailing(mut v) { mut v => vein.icon_button(mut v, inside, "help", "Help", "questionmark", .Help) }
+        }
+    }
+}
+
+test "parts: a sheet's foot and bar buttons said in its body stand where the sheet keeps them" {
+    let p = testing.phone<Msg>()
+    let app = App { system: vein.System {} }
+    p.show(mut app)
+    assert p.settle(mut app)
+    let (words, make, help) = (p.rect("A new list"), p.rect("Make it"), p.rect("Help"))
+    assert p.check(make.y > 700.0, "the foot is at the foot of the sheet")
+    assert p.check(help.y < words.y, "the button is in the bar, over the body")
+    assert p.tap(mut app, "Make it") && p.tap(mut app, "Help")
+    assert p.check(app.made == 1 && app.helped == 1, "each sends its own")
+    assert p.accessible(mut app)
+}
+
+test "parts: one said inside a memo is still there on the next draw" {
+    let p = testing.phone<Msg>()
+    let app = App { system: vein.System {}, memo: true }
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Kept") && p.tap(mut app, "Help") && p.tap(mut app, "Kept")
+    assert p.check(app.made == 2 && app.helped == 1, "drawn again, it is still said")
+}
+
+test "parts: a sheet with no foot keeps no room for one, and takes one that comes and goes" {
+    let p = testing.phone<Msg>()
+    let app = App { system: vein.System {}, fit: true, footless: true }
+    p.show(mut app)
+    assert p.settle(mut app)
+    // A sheet as high as what is in it, so room kept at its foot would show as a higher sheet.
+    let bare = p.rect("A new list").y
+    assert p.tap(mut app, "Foot") && p.settle(mut app)
+    assert p.check(p.sees("Make it") && p.rect("A new list").y < bare, "the sheet grew for its foot")
+    assert p.tap(mut app, "Make it") && p.check(app.made == 1, "and it presses")
+    assert p.tap(mut app, "Foot") && p.settle(mut app)
+    assert p.check(!p.sees("Make it") && p.rect("A new list").y == bare, "gone again, with no room left")
+}
+
+test "parts: two feet both show, in the order they were said" {
+    let p = testing.phone<Msg>()
+    let app = App { system: vein.System {}, two: true }
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.rect("Make it").y < p.rect("Later").y, "one under the other")
+    assert p.tap(mut app, "Make it") && p.tap(mut app, "Later")
+    assert p.check(app.made == 1 && app.helped == 100, "each sends its own")
+}
+
+/// A screen with a card in it, under the bar of a tab view.
+pub struct Pages { system: vein.System, made: u64 = 0, helped: u64 = 0, card: u64 = 0, side: u64 = 0 }
+
+pub enum PagesMsg { Make, Help, Card, Side, Tab }
+
+impl ui.App<PagesMsg> for Pages {
+    fn draw(s: Self, mut v: ui.View<PagesMsg>) { s.pages(mut v) }
+    fn on(mut s: Self, msg: PagesMsg, mut _cmds: ui.Cmds<PagesMsg>) { s.update(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<PagesMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn Pages.update(mut s: Pages, msg: PagesMsg) {
+    match msg {
+        .Make => s.made += 1
+        .Help => s.helped += 1
+        .Card => s.card += 1
+        .Side => s.side += 1
+        .Tab => ()
+    }
+}
+
+pub fn Pages.pages(s: Pages, mut v: ui.View<PagesMsg>) {
+    let e = s.system.env(vein.Theme {})
+    let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "All", symbol: "list.bullet" }]
+    vein.tab_view(mut v, e, "tabs", tabs, 0u64, { _i => .Tab }) { mut v =>
+        let inside = e.above_tabs()
+        vein.screen(mut v, inside, "home", vein.Bar { title: "Home", large: false }) { mut v =>
+            vein.card(mut v, inside, "plan", vein.CardSpec { title: "This week" }) { mut v =>
+                vein.foot(mut v) { mut v => vein.button(mut v, inside, "go", "Start", vein.ButtonSpec {}, .Card) }
+                vein.text(mut v, inside, "about", "Three runs.", .Body, .Primary)
+            }
+            vein.leading(mut v) { mut v => vein.icon_button(mut v, inside, "help", "Help", "questionmark", .Help) }
+            vein.foot(mut v) { mut v => vein.button(mut v, inside, "make", "Make it", vein.ButtonSpec { fill: true }, .Make) }
+        }
+        vein.trailing(mut v) { mut v => vein.icon_button(mut v, e, "side", "Add", "plus", .Side) }
+    }
+}
+
+test "parts: a screen, a card in it and the tab view around each keep their own" {
+    let p = testing.phone<PagesMsg>()
+    let app = Pages { system: vein.System {} }
+    p.show(mut app)
+    assert p.settle(mut app)
+    let (title, about, start, help) = (p.rect("Home"), p.rect("Three runs."), p.rect("Start"), p.rect("Help"))
+    let (make, add, all) = (p.rect("Make it"), p.rect("Add"), p.rect("All"))
+    assert p.check(start.y > about.y && start.y < 400.0, "the card's foot is under the card's words, said before them")
+    assert p.check(help.x < title.x && help.y < about.y, "the screen's button is in its bar")
+    assert p.check(make.y > 600.0 && make.y + make.h <= all.y, "the screen's foot is over the tab bar")
+    assert p.check(add.x > all.x && add.y > 700.0, "the tab view's button is beside its bar")
+    assert p.tap(mut app, "Start") && p.tap(mut app, "Help") && p.tap(mut app, "Make it") && p.tap(mut app, "Add")
+    assert p.check(app.card == 1 && app.helped == 1 && app.made == 1 && app.side == 1, "each sends its own")
+    assert p.accessible(mut app)
+}

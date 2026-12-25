@@ -32,7 +32,7 @@ final class WidgetsPlugin: Plugin, WidgetsCalls {
         throw Failure(.unavailable, "A Mac has no Live Activities.")
     }
     func startTokens() async throws { throw Failure(.unavailable, "A Mac has no Live Activities.") }
-    func end(name: String, seconds: Double) async throws {}
+    func finishActivity(name: String, seconds: Double) async throws {}
     #else
     func show(name: String, lock: Data, compactLeading: Data, compactTrailing: Data, minimal: Data, leading: Data, trailing: Data, center: Data, bottom: Data, pushed: Bool) async throws -> WidgetsEvent {
         let places = ["lock": lock, "compact_leading": compactLeading, "compact_trailing": compactTrailing, "minimal": minimal,
@@ -56,7 +56,7 @@ final class WidgetsPlugin: Plugin, WidgetsCalls {
             for await made in Activity<BloodActivity>.activityUpdates { tokens(made) }
         }
     }
-    func end(name: String, seconds: Double) async throws {
+    func finishActivity(name: String, seconds: Double) async throws {
         await WidgetsPlugin.running(name)?.end(nil, dismissalPolicy: seconds < 0 ? .default : seconds == 0 ? .immediate : .after(.now + seconds))
     }
 

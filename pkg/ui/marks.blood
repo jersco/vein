@@ -6,6 +6,12 @@ namespace ui.engine
 pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
     if v.last_closed == ui.NO_NODE { return false }
     let node = v.last_closed
+    ui.engine.mark_input_node(mut v, node, false)
+}
+
+/// The same for `node`, which may still be open. With `keys_only` it hears keys and no pointer, so that a mouse moving
+/// over it runs no `draw`. A node marked once without it hears both.
+pub fn mark_input_node<Msg>(mut v: ui.View<Msg>, node: u32, keys_only: bool = false) -> bool {
     let ix = node.to_u64()
     if ix < v.msg_floor || ix >= v.decl.len() { return false }
     if v.decl.kind[ix] is ui.engine.Kind.Scroll || v.decl.id[ix].is_none() { return false }
@@ -22,13 +28,14 @@ pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
     loop {
         if pos >= n || v.decl.marks[pos].node != node { break () }
         if v.decl.marks[pos].input_handler {
+            if !keys_only { v.decl.marks[pos].keys_only = false }
             already = true
             break ()
         }
         pos = pos + 1u64
     }
     if !already {
-        let fresh = ui.engine.Mark { node, input_handler: true, flags: 0u8, value_at: 0u32, value_len: 0u32 }
+        let fresh = ui.engine.Mark { node, input_handler: true, keys_only, flags: 0u8, value_at: 0u32, value_len: 0u32 }
         v.decl.marks.push(fresh)
         let k = n
         loop {
@@ -41,4 +48,27 @@ pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
     v.decl.has_routes = true
     v.memo_edit(ix)
     true
+}
+
+/// A box that is here for the keys alone: a stop of the Tab key, but nothing to a finger, a mouse or a screen reader.
+pub fn keys_stop_only(d: ui.engine.Decl, node: u64) -> bool {
+    keys_only_node(d, node) && !(d.kind[node] is .Button) && d.msg[node] is .None && !is_draggable_node(d, node)
+}
+
+/// Whether the input handler at `node` hears keys only.
+fn keys_only_node(d: ui.engine.Decl, node: u64) -> bool {
+    for m in d.marks {
+        let at = m.node.to_u64()
+        if at > node { break }
+        if at == node && m.input_handler { return m.keys_only }
+    }
+    false
+}
+
+/// `rect_in_list` as a pointer sees it: what hears keys only has no rectangle here, so no pointer event reaches it.
+fn pointer_rect_in(list: Vec<ui.engine.DisplayedRect>, key: u64) -> Option<ui.Rect> {
+    for item in list {
+        if item.key == key { return if item.keys_only { .None } else { .Some(item.rect) } }
+    }
+    .None
 }

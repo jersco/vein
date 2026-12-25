@@ -14,7 +14,7 @@ pub enum FruitMsg { Fruit(vein.ListEvent) }
 
 pub fn fruit_list(mut v: ui.View<FruitMsg>, e: vein.Env, fruit: [Fruit]) {
     vein.list(mut v, e, "fruit", vein.ListSpec { count: fruit.len(), delete: true, empty: "No Fruit" }, { i => fruit[i].id }, { x => .Fruit(x) }) { mut v, r =>
-        if r.part is .Row { vein.row(mut v, e, "row") { mut v => vein.span(mut v, e, "name", fruit[r.row].name, .Body, .Primary) } }
+        if r.part is .Row { vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "name", fruit[r.row].name, .Body, .Primary) } }
     }
 }
 
@@ -70,7 +70,7 @@ pub enum TaskMsg { Tasks(vein.ListEvent) }
 pub fn task_list(mut v: ui.View<TaskMsg>, e: vein.Env, tasks: [Task]) {
     let spec = vein.ListSpec { count: tasks.len(), delete: true }
     vein.list_rows(mut v, e, "tasks", spec, { i => tasks[i].id }, { i => vein.RowSpec { leaving: tasks[i].leaving } }, { x => .Tasks(x) }) { mut v, r =>
-        if r.part is .Row { vein.row(mut v, e, "row") { mut v => vein.span(mut v, e, "name", "Task ${tasks[r.row].id}", .Body, .Primary) } }
+        if r.part is .Row { vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "name", "Task ${tasks[r.row].id}", .Body, .Primary) } }
     }
 }
 
@@ -103,7 +103,7 @@ pub fn mail_list(mut v: ui.View<MailMsg>, e: vein.Env, subjects: [str]) {
     }
     vein.list(mut v, e, "mail", spec, { i => i }, { x => .Mail(x) }) { mut v, r =>
         match r.part {
-            .Row => vein.row(mut v, e, "row") { mut v => vein.span(mut v, e, "subject", subjects[r.row], .Body, .Primary) }
+            .Row => vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "subject", subjects[r.row], .Body, .Primary) }
             .Header(_) | .Footer(_) | .Action(_, _, _) | .Empty => ()
         }
     }
@@ -134,46 +134,46 @@ pub fn note_row(mut v: ui.View<NoteMsg>, e: vein.Env, id: u64, words: str) {
         vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }
     ]
     vein.swipe_row(mut v, e, "note.${id}", actions) { mut v =>
-        vein.row(mut v, e, "row") { mut v => vein.text(mut v, e, "words", words, .Body, .Primary) }
+        vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.text(mut v, e, "words", words, .Body, .Primary) }
     }
 }
 ```
 
 ## Rows that are one button
 
-`vein.item_row` is the row most lists are made of: a picture, a title with a line of detail under it, a value and a
-button, any of which can be left out. You give it what to show and the messages to send. `tap` is for the row, the
-button has its own `msg`, and `actions` are swiped to, or chosen with a screen reader, which hears the row as one
-button with those words. A test finds it by some of them: `testing.containing("Porridge")`.
+`vein.row` is the row most lists are made of: a picture, a title with a line under it and a value at the end, any of
+which can be left out ([all of it](components.md#rows)). You give it what to show and the messages to send. `tap` is
+for the row and `actions` are swiped to, or chosen with a screen reader, which hears the row as one button with those
+words. A test finds it by some of them: `testing.containing("Porridge")`. `row_with` adds a button of its own at the
+end.
 
 ```blood
 pub enum Meal { Open(u64), Again(u64), Delete(u64), Undo, Kept }
 
 pub fn meal_row(mut v: ui.View<Meal>, e: vein.Env, id: u64, name: str, at: str) {
-    vein.item_row(mut v, e, "meal.${id}", vein.Item {
-        lead: at.clone(), title: name.clone(), picture: .Symbol("fork.knife")
-        detail: [.Mark("P", e.theme.colors.tint, "14 g"), .Words("320 g")], value: "410", unit: "kcal"
-        button: .Some(vein.ItemButton { symbol: "plus", words: "Log again", msg: .Again(id) })
-        hint: "Opens the meal", tap: .Open(id)
+    let inside = e
+    vein.row_with(mut v, e, "meal.${id}", vein.Row {
+        title: name.clone(), picture: .Symbol("fork.knife")
+        detail: [.Words(at.clone()), .Mark("P", e.theme.colors.tint, "14 g"), .Words("320 g")], value: "410 kcal"
+        tap: .Some(.Open(id)), ends: .Button
         actions: [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]
-    })
+    }) { mut v =>
+        vein.icon_button(mut v, inside, "again", "Log again", "plus", .Again(id))
+    }
 }
 ```
 
 The title takes 2 lines at most, 3 from a text size of 1.2, and ends in "…" where there is more. Where the value does
 not fit beside the words, as on a narrow phone with large text, it stands under them, and the detail goes on to more
-lines. No number breaks.
+lines.
 
-`picture` is `.None`, `.Symbol(name)`, `.Image(source)`, `.Letters(words)`, or `.Own` with `vein.item_row_with`, whose
-block draws it. Give `said` when the row should be read in other words than the ones it shows.
-
-For content of your own, `vein.row_button` makes the whole row one button. It reads the words in it, unless you give it
+For content of your own, `vein.cell` makes the whole row one button. It reads the words in it, unless you give it
 `said`, and a button inside it still works by itself.
 
 ```blood
 pub fn weight_row(mut v: ui.View<Meal>, e: vein.Env, kilos: str) {
     let inside = e
-    vein.row_button(mut v, e, "weight", vein.RowButton { hint: "Opens the trend" }, .Open(0)) { mut v =>
+    vein.cell(mut v, e, "weight", vein.Cell { tap: .Some(.Open(0)), hint: "Opens the trend" }) { mut v =>
         vein.span(mut v, inside, "name", "Weight", .Body, .Primary)
         vein.spacer(mut v)
         vein.span(mut v, inside, "value", kilos, .Body, .Secondary)
@@ -183,7 +183,7 @@ pub fn weight_row(mut v: ui.View<Meal>, e: vein.Env, kilos: str) {
 
 ## A menu where it is held
 
-`vein.item_row` and `vein.row_button` also open their `actions` as a menu when the row is held. `vein.context_menu` does
+`vein.row` and `vein.cell` also open their `actions` as a menu when the row is held. `vein.context_menu` does
 the same around anything else you draw. It keeps itself open and closes itself, so there is nothing to keep in your app:
 the line chosen sends its `msg`.
 
@@ -229,7 +229,7 @@ pub enum BoardMsg { Board(vein.ListEvent) }
 pub fn board(mut v: ui.View<BoardMsg>, e: vein.Env) {
     let groups: Vec<vein.Section> = [vein.Section { count: 3, title: "To do" }, vein.Section { count: 2, title: "Done", footer: "Kept for a week.", closed: true }]
     vein.list(mut v, e, "board", vein.ListSpec { sections: move groups, reorder: .Handle }, { i => i }, { x => .Board(x) }) { mut v, r =>
-        if r.part is .Row { vein.row(mut v, e, "row") { mut v => vein.span(mut v, e, "name", "Card ${r.row} in group ${r.section}", .Body, .Primary) } }
+        if r.part is .Row { vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "name", "Card ${r.row} in group ${r.section}", .Body, .Primary) } }
     }
 }
 ```

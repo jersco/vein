@@ -46,6 +46,8 @@ struct CaretTalk {
     seen: Vec<CaretSeen> = []
     placed: Vec<CaretPlaced> = []
     serial: u64 = 0
+    /// The editors with looks of their own: see `styled.blood`.
+    looks: Vec<EditorLook> = []
 }
 
 /// The caret of the field or editor declared under `key`, or inside the part declared under it. `.None` while it has no
@@ -73,7 +75,7 @@ pub fn View.caret<Msg>(mut v: ui.View<Msg>, key: str) -> Option<ui.Caret> {
 /// ```
 pub fn View.claim_keys<Msg>(mut v: ui.View<Msg>, key: str, send: |ui.ListKey| -> Msg from {}) {
     let .Some((id, native)) = field_under(v, key) else { return }
-    v.take_keys(id, native)
+    v.ask_for_keys(id, native)
     let taken: [(ui.KeyIn, ui.ListKey); 5] = [(.Up, .Up), (.Down, .Down), (.Enter, .Accept), (.Tab, .Accept), (.Escape, .Dismiss)]
     for (pressed, means) in taken { v.bind_claim(id, pressed, send(means)) }
 }
@@ -109,14 +111,14 @@ pub fn View.list_at_caret<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, from
     v.native_over.talk.lists[at] = list
     if list.closed || count == 0 { return .None }
     // The keys a list moves by are bound too, so that a browser hands them over: the engine hears them first.
-    v.take_keys(id, native)
+    v.ask_for_keys(id, native)
     // The keys a list moves by are bound too, so that a browser hands them over: the engine hears them first.
     for pressed in [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Enter, ui.KeyIn.Tab, ui.KeyIn.Escape] { v.bind_claim(id, pressed, accept(list.on)) }
     .Some(list.on)
 }
 
 /// Has the host leave the list's keys alone in the field `id`: it must know before one is pressed.
-priv fn View.take_keys<Msg>(mut v: ui.View<Msg>, id: u64, native: bool) {
+priv fn View.ask_for_keys<Msg>(mut v: ui.View<Msg>, id: u64, native: bool) {
     let i = ask_of(mut v, id, native)
     v.native_over.talk.asks[i].claimed = true
 }
@@ -248,6 +250,7 @@ priv fn ask_of<Msg>(mut v: ui.View<Msg>, id: u64, native: bool) -> u64 {
 fn View.begin_natives<Msg>(mut v: ui.View<Msg>) {
     v.natives.clear()
     v.native_over.talk.asks.clear()
+    begin_looks(mut v.native_over.talk.looks)
     // The two lists change places, so a call that stands allocates nothing.
     let old = std.mem.replace(mut v.native_over.talk.stood, [])
     let was = std.mem.replace(mut v.native_over.talk.placing, move old)
@@ -260,6 +263,16 @@ fn View.begin_natives<Msg>(mut v: ui.View<Msg>) {
         list.called = false
         v.native_over.talk.lists[i] = list
     }
+}
+
+/// A draw made ahead of the refresh is drawn over when the refresh comes, and what it placed is placed only once: a
+/// caret it had to set goes with the draw that does show.
+fn View.take_carets<Msg>(mut v: ui.View<Msg>, ahead: ui.View<Msg>) {
+    for p in ahead.native_over.talk.placed.clone() {
+        v.native_over.talk.placed.retain { q => q.id != p.id }
+        v.native_over.talk.placed.push(p)
+    }
+    v.native_over.talk.serial = std.num.max<u64>(v.native_over.talk.serial, ahead.native_over.talk.serial)
 }
 
 /// Starts a draw into a view of its own, with what is kept from the frame that shows.
@@ -357,6 +370,9 @@ pub fn Scene.move_caret<Msg>(mut w: ui.Scene<Msg>, at: u64) {
 /// The phone's own view `id` says it has the keyboard.
 pub fn Scene.typing_in<Msg>(mut w: ui.Scene<Msg>, id: u64) { w.eph.typed_native = id }
 
+/// The phone's own view that has the keyboard, else 0.
+pub fn Scene.typed_native<Msg>(w: ui.Scene<Msg>) -> u64 { w.eph.typed_native }
+
 /// The phone's own view `id` says it has the keyboard no longer.
 pub fn Scene.stopped_typing<Msg>(mut w: ui.Scene<Msg>, id: u64) { if w.eph.typed_native == id { w.eph.typed_native = 0 } }
 
@@ -423,8 +439,10 @@ pub fn Scene.editor_talk<Msg>(w: ui.Scene<Msg>, id: u64, words: str) -> (bool, b
     (asked, claimed, serial, units)
 }
 
-/// The carets to set went out with the frame.
+/// The frame that went out had these carets to place. One placed by a draw that is not on the screen yet has still to
+/// go: what a view says is drawn at the next refresh, and the last frame is sent again before that.
 pub fn Scene.carets_sent<Msg>(mut w: ui.Scene<Msg>) {
+    let went = [p.serial for p in w.slab.v.native_over.talk.placed]
     w.slab.v.native_over.talk.placed.clear()
-    w.draft.native_over.talk.placed.clear()
+    w.draft.native_over.talk.placed.retain { p => !went.contains(p.serial) }
 }

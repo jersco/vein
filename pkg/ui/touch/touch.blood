@@ -58,6 +58,8 @@ priv const LONGEST_GAP: f32 = 1000.0
 /// A scroll with no news for this long began anew, and a swipe by it has ended.
 /// A finger slower than this, in points a second, flicks nothing.
 priv const SLOWEST: f32 = 100.0
+/// A frame this long after the one before it, or after the finger came down, is a slow one.
+priv const SLOW_FRAME: u64 = 50_000_000
 priv const WHEEL_REST: u64 = 140_000_000
 priv const SWIPE_OVER: u64 = 90_000_000
 
@@ -363,10 +365,10 @@ priv fn Touch.follow(mut t: ui.touch.Touch, shown_ns: u64, say: |u32, u32, i32, 
     }
     // Sideways is not a scroll: a press that waited goes to what the finger came down on.
     if t.one.held && std.f32.abs(x - t.one.x0) > std.num.max<f32>(PLAY, std.f32.abs(y - t.one.y0)) { t.point(ui.engine.EV_MOVE, t.one.x0, t.one.y0, say) }
-    t.track(x, y, say)
+    t.track(x, y, say, shown_ns > std.num.max<u64>(t.frame_ns, t.one.since_ns) + SLOW_FRAME)
 }
 
-priv fn Touch.track(mut t: ui.touch.Touch, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+priv fn Touch.track(mut t: ui.touch.Touch, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen, late: bool = false) {
     let (dx, dy) = (x - t.one.x0, y - t.one.y0)
     if t.one.finger is .Panning { t.one.last_x = x; t.one.last_y = y; let _ = t.pan(ui.PAN_MOVE, x, y, say); return }
     if t.one.finger is .Sliding { t.point(ui.engine.EV_MOVE, x, y, say); return }
@@ -376,13 +378,22 @@ priv fn Touch.track(mut t: ui.touch.Touch, x: f32, y: f32, say: |u32, u32, i32, 
         // A sideways drag belongs to the control under the finger, an up or down drag to the list.
         if t.seen.grabbed && std.f32.abs(dx) > std.f32.abs(dy) { t.one.finger = .Sliding; t.point(ui.engine.EV_MOVE, x, y, say); return }
         t.one.rested = true
-        if t.pan(ui.PAN_BEGIN, x, y, say) { t.one.finger = .Panning; t.one.sideways = t.seen.sideways; return }
+        // A pan counts from where it began. After slow frames that is put where the play ends, and then moved on.
+        let part = if late { PLAY / std.f32.sqrt(dx * dx + dy * dy) } else { 1.0 }
+        if t.pan(ui.PAN_BEGIN, t.one.x0 + dx * part, t.one.y0 + dy * part, say) {
+            t.one.finger = .Panning
+            t.one.sideways = t.seen.sideways
+            if late { t.one.last_x = x; t.one.last_y = y; let _ = t.pan(ui.PAN_MOVE, x, y, say) }
+            return
+        }
         // A mouse has a wheel to scroll with. Held down, it only presses.
         if t.one.mouse { t.one.finger = .Sliding; t.point(ui.engine.EV_MOVE, x, y, say); return }
         t.one.finger = .Dragging
         t.one.last_x = x
         t.one.last_y = y
         if !t.one.caught { t.point(ui.engine.EV_BLUR, t.one.x0, t.one.y0, say) }
+        // After slow frames the finger may be far by now, or gone: what it went beyond the play is not dropped.
+        if late && std.f32.abs(dy) > PLAY { t.scroll(if dy > 0.0 { dy - PLAY } else { dy + PLAY }, false, say) }
     } else if t.one.finger is .Dragging {
         let by = y - t.one.last_y
         t.one.last_x = x
@@ -513,6 +524,9 @@ priv fn Touch.leave(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch
     if t.one.mouse { t.point(ui.engine.EV_MOVE, t.one.last_x, t.one.last_y, say) } else { t.point(ui.engine.EV_MOVE, -1.0, -1.0, say) }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn Touch.by(t: ui.touch.Touch) -> u32 { if t.one.mouse { MOUSE } else { 0u32 } }
+
 priv fn Touch.point(mut t: ui.touch.Touch, kind: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
     if kind == ui.engine.EV_DOWN {
         // A press that would move the keyboard, or bring it up, may be the start of a scroll: it waits.
@@ -521,9 +535,13 @@ priv fn Touch.point(mut t: ui.touch.Touch, kind: u32, x: f32, y: f32, say: |u32,
     } else if t.one.held {
         t.one.held = false
         // A scroll goes to what is under the finger, so it needs the place without the press.
-        if !(t.one.finger is .Up) { t.seen = say(if kind == ui.engine.EV_BLUR { ui.engine.EV_MOVE } else { ui.engine.EV_DOWN }, 0u32, sixteenths(t.one.x0), sixteenths(t.one.y0)) }
+        if !(t.one.finger is .Up) {
+            t.seen = if kind == ui.engine.EV_BLUR { say(ui.engine.EV_MOVE, 0u32, sixteenths(t.one.x0), sixteenths(t.one.y0)) }
+            else { say(ui.engine.EV_DOWN, t.by(), sixteenths(t.one.x0), sixteenths(t.one.y0)) }
+        }
     }
-    t.seen = say(kind, 0u32, sixteenths(x), sixteenths(y))
+    // A press says whether a mouse made it: a finger leaves the keyboard with the field that has it.
+    t.seen = say(kind, if kind == ui.engine.EV_DOWN { t.by() } else { 0u32 }, sixteenths(x), sixteenths(y))
 }
 
 priv fn Touch.light(mut t: ui.touch.Touch, how: u32, say: |u32, u32, i32, i32| -> ui.touch.Seen) { t.seen = say(EV_LIGHT, how, 0, 0) }

@@ -68,6 +68,10 @@ export default {
         else location.href = scheme === 'maps' ? link.replace(/^maps:/i, 'https://maps.apple.com/') : link
     },
 
+    bare({ link }) {
+        if (this.config.dev) console.warn(`Blood: application.open("${link}") opens nothing: an address starts with its scheme. For a web page, write "https://${link}".`)
+    },
+
     // A page is never told what is installed: only the links every browser hands on are certain.
     canOpen({ link }) {
         if (!/^(https?|mailto|tel):/i.test(link)) throw new Failure('unavailable', 'A browser does not tell a page which apps are there.')

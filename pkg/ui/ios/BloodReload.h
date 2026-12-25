@@ -21,6 +21,8 @@ typedef struct {
 - (instancetype)initWithView:(UIView *)view swap:(NSString *(^)(BloodCode code))swap;
 // `vein do`: sends a request into the running app, on the main thread. NO when it cannot take one now.
 @property(nonatomic, copy) BOOL (^drive)(uint32_t number, NSData *line);
+// Literals changed since this code was built, for `ui.EV_TELL`. NO when the app cannot take them.
+@property(nonatomic, copy) BOOL (^tell)(NSData *words);
 - (void)stop;
 // Shows words over the app, or takes them away.
 - (void)note:(NSString *)words;

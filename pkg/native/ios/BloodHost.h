@@ -40,3 +40,16 @@ bool blood_native_picture(uint64_t host, uint32_t slot, uint32_t width, uint32_t
 bool blood_native_frame(uint64_t host, uint32_t slot, CVPixelBufferRef frame);
 // Tells Blood the picture is there, or with 0 by 0 that it cannot be loaded. False like `blood_native_deliver`.
 bool blood_native_pictured(uint64_t host, uint32_t slot, int32_t width, int32_t height);
+
+#if BLOOD_GUEST
+// Vein Go: another app's library in place of this app's code, which goes on unseen. See pkg/ui/ios/BloodGuest.inc.
+// The library's path, where its state is kept, and who is told what its menu chose. Returns what went wrong, or "".
+NSString *_Nonnull blood_guest_show(NSString *_Nonnull library, NSString *_Nonnull state, void (^_Nonnull chose)(NSString *_Nonnull));
+void blood_guest_close(void);
+// Words shown over the project until the next call, "" for none, and the menu opened from outside.
+void blood_guest_note(NSString *_Nonnull words);
+void blood_guest_menu(void);
+// Whether this app's own code is the one running, unseen, and the way an answer reaches it then.
+bool blood_guest_home_running(void);
+bool blood_guest_home_deliver(uint64_t host, uint64_t id, const uint8_t *_Nonnull packet, size_t size);
+#endif

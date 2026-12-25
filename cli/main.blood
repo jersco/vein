@@ -72,6 +72,8 @@ priv fn help_of(command: str) -> str {
               --device NAME      one phone or simulator, by its name or identifier
               --register         lets Xcode register the app with your Apple team, which Health and widgets need on a phone
               --lan              with web: other devices on your network can open it too
+              --exact            compile just what is written: without it a changed word or number is on the screen
+                                 before the compile is done
 
             Keys: i a w m p open the simulator, Android, the web, the Mac and the phone, or start the app again where it
             is open; I A P let you choose which one. r builds again, R starts the app afresh, o opens the browser,
@@ -110,20 +112,23 @@ priv fn help_of(command: str) -> str {
               --junit FILE       also write the results as JUnit XML, for CI
               --slow             also run the files that end in _slow_tests.blood
               --part 2/3         only the second of three equal parts, for several machines at once
-              --on web           plays the tests that say p.replayable() in a real browser
+              --on PLACE         plays the tests that say p.replayable() in the real app: web, sim, mac or android
+              --device NAME      which simulator or Android device, with --on
+              --repeat 20        with --on: every test 20 times, and how often each failed
+              --retry 2          with --on: a test that failed is run again; one that needed it is named
               --pictures         draw the screens the tests take with p.picture and compare them with the saved ones
               --update           with --pictures: save what the screens look like now
             """,
         "add" => """
-            vein add PLUGIN...
+            vein add NAME...
             vein add github.com/you/vein-torch
             vein add ../torch
 
-            Puts a plugin in the app's package.blood and brings its native code along. It then says what
+            Puts a part, a feature or a plugin in the app's package.blood and brings its native code along. It then says what
             a plugin of somebody else's brings: permissions, native files, libraries, and where it does not work.
             Vein runs no script that a plugin brings. Its Swift, Kotlin and JavaScript do run as part of your app.
 
-              a plugin's name    one of vein's own: vein plugins lists them
+              a plugin's name    one of vein's own. vein add alone lists them, as vein plugins does
               a git address      the newest version tag, or else the main branch. Choose one with @v1.2.0, @a_branch
                                  or @a_commit. The exact commit is kept in package.lock: commit that file
               a folder           a plugin of your own. Inside your project it is used where it is; outside it is
@@ -208,7 +213,7 @@ priv fn help_of(command: str) -> str {
               --as NAME    save it as your drawing for an SF Symbol's name, for Android and the web
               --for-web    with phosphor or material: draw, for the web, the SF names the app uses
             """,
-        "plugins" => "vein plugins\n\nLists the plugins, and marks those the app uses.\n",
+        "plugins" => "vein plugins [--json]\n\nLists what there is to add, parts for the screen and features of the device, and marks those the app uses.\n",
         "devices" => """
             vein devices [--json]
 
@@ -337,7 +342,7 @@ fn Project.app_or_place(p: Project, name: str) -> App needs { Mac } fails { Stop
 
 /// The folders with tests in them.
 fn Project.tested(p: Project) -> Vec<str> needs { std.sys.Fs } {
-    let found: Vec<str> = if p.own() { ["cli"] } else { [] }
+    let found: Vec<str> = if p.own() { ["cli", "cli/live"] } else { [] }
     for k in p.packs {
         if !p.own() && k.folder.starts_with(p.pkg) { continue }
         // Somebody else's plugin, or the copy of one: its tests are run in its own folder.
@@ -401,11 +406,11 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "dev" => {
             // Mistakes in the words are better told before anything starts.
-            let _ = ask(args, ["--register", "--lan", "--quiet"], ["--device"])?
+            let _ = ask(args, ["--register", "--lan", "--quiet", "--exact"], ["--device"])?
             return open_project()?.watched(args)?
         },
         "dev-work" => {
-            let q = ask(args, ["--register", "--lan", "--quiet"], ["--device"])?
+            let q = ask(args, ["--register", "--lan", "--quiet", "--exact"], ["--device"])?
             let places = q.places()
             let p = open_project()?
             p.locked_or_stop()?
@@ -413,7 +418,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             let a = p.app_or_place(q.app()?)?
             if q.flag("--lan") && !has(places, "web") { fail Stop { words: "--lan goes with web: vein dev web --lan", code: 2 } }
             if q.value("--device") != "" && places.filter({ x => x != "web" }).len() > 1 { fail Stop { words: "--device goes with one place. Add the others with their keys, or run `vein dev` for them again.", code: 2 } }
-            p.dev(a, places, q.value("--device"), q.flag("--register"), q.flag("--lan"), q.flag("--quiet"))?
+            p.dev(a, places, q.value("--device"), q.flag("--register"), q.flag("--lan"), q.flag("--quiet"), q.flag("--exact"))?
         },
         "build" => {
             let q = ask(args, ["--register", "--bundle"], ["--notarize"])?
@@ -439,7 +444,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         "do" => return open_project()?.drive_do(args)?,
         "mcp" => mcp_command(args)?,
         "test" => {
-            let q = ask(args, ["--slow", "--pictures", "--update", "--report", "--watch"], ["-k", "--junit", "--on", "--part"])?
+            let q = ask(args, ["--slow", "--pictures", "--update", "--report", "--watch"], ["-k", "--junit", "--on", "--device", "--part", "--retry", "--repeat"])?
             let p = open_project()?
             p.locked_or_stop()?
             let what = q.app()?
@@ -455,8 +460,9 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             }
             if folders.len() == 0 { fail Stop { words: "There are no tests yet. Put some in app_tests.blood: vein help test" } }
             let (part, parts) = part_from(if q.value("--part") == "" { "1/1" } else { q.value("--part") })?
-            let how = Wanted { only: q.value("-k"), slow: q.flag("--slow"), pictures: q.flag("--pictures") || q.flag("--update"), update: q.flag("--update"), report: q.flag("--report"), junit: q.value("--junit"), on: q.value("--on"), part, parts }
-            if how.on != "" && how.on != "web" { fail Stop { words: "Tests play on the web for now: vein test --on web" } }
+            let how = Wanted { only: q.value("-k"), slow: q.flag("--slow"), pictures: q.flag("--pictures") || q.flag("--update"), update: q.flag("--update"), report: q.flag("--report"), junit: q.value("--junit"), on: q.value("--on"), device: q.value("--device"), retry: count_of(q.value("--retry"), "--retry", 0)?, repeat: count_of(q.value("--repeat"), "--repeat", 1)?, part, parts }
+            if (how.retry > 0u64 || how.repeat > 1u64) && how.on == "" { fail Stop { words: "--retry and --repeat go with --on: without a screen a test does the same every time.", code: 2 } }
+            if how.retry > 0u64 && how.repeat > 1u64 { fail Stop { words: "Take --repeat to count how often a test fails, or --retry to let it pass another time, not both.", code: 2 } }
             // A test that names a call nobody has can pass for nothing: never answered, never counted.
             for a in p.apps {
                 if !has(folders, a.folder) { continue }
@@ -516,6 +522,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "add" | "remove" | "update" => {
             let q = ask(args, [], ["--app"])?
+            if name == "add" && q.words.len() == 0 { list_plugins(false)?; return 0 }
             let p = open_project()?
             let a = p.app(q.value("--app"))?
             if name == "add" { p.add(a, q.words)? } else if name == "update" { p.update(a, q.words)? } else { p.drop(a, q.words)? }
@@ -533,15 +540,9 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             }
         },
         "plugins" => {
-            let mine: Vec<str> = []
-            let pkg = "${home()?}/pkg"
-            // Works outside a project too, to see what there is.
-            try {
-                let p = open_project()?
-                let a = p.app("")?
-                mine = p.used(a.name).map { k => k.name.clone() }
-            } catch { Stop { .. } => () }
-            list_plugins(pkg, mine)?
+            let q = ask(args, ["--json"], [])?
+            if q.words.len() > 0 { fail Stop { words: "vein plugins takes no \"${q.words[0]}\".", code: 2 } }
+            list_plugins(q.flag("--json"))?
         },
         "measure" => {
             let q = ask(args, [], ["--device", "--plan", "--json"])?
@@ -570,6 +571,12 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             if !upgrade(home()?, if q.words.len() > 0 { q.words[0].clone() } else { "" })? { return 1 }
         },
         "for-xcode" => for_xcode()?,
+        // For `scripts/literals.mjs`: makes the copy `vein dev` would compile, and says where it is.
+        "live-copy" => {
+            let q = ask(args, [], [])?
+            let p = open_project()?
+            say(shadow_open(p, p.app(q.app()?)?)?.dir)
+        },
         "devices" => {
             let q = ask(args, ["--json"], [])?
             if q.words.len() > 0 { fail Stop { words: "vein devices takes no \"${q.words[0]}\".", code: 2 } }

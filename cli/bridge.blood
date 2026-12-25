@@ -18,6 +18,8 @@ const DRIVER: str = """
     fn driven(mut it: APP.App, mut surface: ui.ios.Surface<APP.Msg>, ev: ui.engine.HostEvent, text: [u8], motion: ui.MotionPref, now: f64, zone: f64, handle: u64) -> u32 needs { ui.WindowHost, native.Phone } {
         let asked = 0u32
         surface.window.watching = true
+        // Literals `vein dev` saw changed, to draw with until their compile is done: see `live/`.
+        if ev.kind == ui.EV_TELL { surface.window.tell(std.text.from_utf8_slice(text) ?? "") }
         let sent: Vec<drive.Sent> = []
         if ev.kind != drive.wire.EV_DRIVE {
             drive.before(surface.window, mut surface.kept, ev, text)
@@ -34,6 +36,7 @@ const DRIVER: str = """
         drive.note(mut surface.kept, later, heard, ev.t_ns)
         for r in more.replies { native.Phone.call(handle, r.0, "@drive", std.bytes.of_str(r.1)) }
         for s in more.states { native.Phone.call(handle, s.0, "@drive", std.bytes.of_str(drive.wire.state_reply(STATE, s.1))) }
+        for x in more.fields { native.Phone.call(handle, x.0, "@drive.field", native.Args.new().word(x.1).text(x.2).text(x.3).packed()) }
         for x in more.pictures { native.Phone.call(handle, x.0, "@drive.picture", native.Args.new().num(x.1.x.to_f64()).num(x.1.y.to_f64()).num(x.1.w.to_f64()).num(x.1.h.to_f64()).packed()) }
         if more.busy { asked = asked | 1u32 }
         asked
@@ -41,11 +44,15 @@ const DRIVER: str = """
 
     """
 
+/// Also only in a `vein dev` build: new code forgets what was told to the old, having its own literals.
+const FORGET: str = "let _ = ui.ios.with<APP.App, APP.Msg, u32>(handle, 0u32) { mut _it, mut surface => { surface.window.tell(\"\"); 0u32 } }\n    "
+
 /// What a bridge says that differs when the app is built with `drive`: for people, nothing of it.
 pub fn driven_words(drive: bool) -> Vec<(str, str)> {
     [
         ("EVENT", if drive { DRIVEN } else { PLAIN })
         ("DRIVER", if drive { DRIVER } else { "" })
+        ("FORGET", if drive { FORGET } else { "" })
         // In a `vein dev` build, what the app asks of the phone is noted on its way, for `requests`.
         ("CALL_NOTES", if drive { ", mut sent: Vec<drive.Sent>" } else { "" })
         ("TO_PHONE", if drive { "{ drive.hear_call(mut sent, id, name, args); native.Phone.call(handle, id, name, args) }" } else { "native.Phone.call(handle, id, name, args)" })

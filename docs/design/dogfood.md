@@ -111,3 +111,52 @@ widget_preview(mut v, e, "preview", .Small, data)
 ```js
 if (!names || plan(page) || names.has(m[2]) /* … */) continue
 ```
+
+## Vein Go: what the launcher ran into
+
+Met while writing `apps/go`, an app made of public parts and one plugin of its own.
+
+### The start of an app is hard to find
+
+- **Wanted**: to do something as Go opens.
+- **Happened**: I looked on `ui.App`, found nothing, and wrote a way around it. It is `phone.Event.Started`, in the
+  `phone` plugin, which an app that makes no calls has no reason to add.
+- **How often**: once.
+- **Natural**: the page about the app loop says where the start is, or `vein new` adds the line.
+
+### A plugin's calls have no short form
+
+- **Wanted**: `gohost.connect(mut cmds, hosts, port)`.
+- **Had to write**, or a wrapper for each call in the plugin, as `camera.shoot` is one:
+
+```blood
+let _ = native.send(mut cmds, gohost.Call.Connect { hosts: c.hosts.clone(), port: c.port.to_i64() })
+```
+
+- **How often**: 16 times in `apps/go/app.blood`.
+- **Natural**: `@derive(native.Calls)` makes the short form too.
+
+### An answer to a question is a number
+
+- **Wanted**: each action of an alert to name its message.
+- **Had to write**: `{ i => .Trust(i) }` and then `if yes == 1`, where 1 is the place of the button. Cancel and the
+  other one change places without the compiler knowing.
+- **How often**: twice.
+- **Natural**: an action carries its message.
+
+```blood
+vein.Action { words: "Trust", msg: .Some(.Trust) }
+```
+
+### Bytes are pushed one at a time
+
+- **Wanted**: to add a slice of bytes to a `Vec<u8>`, and the bytes of a `str`.
+- **Had to write**: `for b in bytes { to.push(b) }`. `extend` takes an owned `Vec`, so a `[u8]` or a view does not fit.
+- **How often**: five times, with a helper.
+- **Natural**: `extend` takes a slice (Blood's standard library).
+
+### Moving something to the front of a list
+
+- **Wanted**: the computer just used to be first.
+- **Had to write**: a new list, since `insert` and `remove` can fail and `update` has no way to say so.
+- **How often**: twice.

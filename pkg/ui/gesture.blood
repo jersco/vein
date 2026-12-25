@@ -54,7 +54,19 @@ pub struct PanEvent {
 @derive(Copy)
 struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None, zoom: Option<ui.Zoomed> = .None, moves_x: Option<ui.Id> = .None, moves_y: Option<ui.Id> = .None
     /// A drop target and not a pan: the hashes of the kinds it takes, see `drop.blood`.
-    takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64], asks: bool = false }
+    takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64], hears: Hears = .Finger }
+
+/// What an entry of the list of listeners is for. Only `.Finger`'s take a finger.
+@derive(Copy, Eq)
+enum Hears {
+    Finger
+    /// A mouse over the box, see `hover.blood`.
+    Pointer
+    /// Keys, while the box has the keyboard.
+    Keys
+    /// What can be done with the box, asked for by key: see `actions.blood`.
+    Actions
+}
 
 /// The moves of a finger that are not told: those that stay in `rect`, or with `within` false those that stay out of it.
 @derive(Copy)
@@ -328,10 +340,25 @@ pub fn View.keep<Msg>(mut v: ui.View<Msg>, name: str, move numbers: Vec<f32>) {
 pub fn View.keep_at<Msg>(mut v: ui.View<Msg>, of: ui.Id, name: str, move numbers: Vec<f32>) {
     let id = of.child(name)
     let draw = v.springs.draw
+    // The same numbers again are no news: nothing is painted anew for them, and no key counts as used. `kept` takes
+    // them out, so what they were is remembered apart from them.
+    let said = fingerprint(numbers)
+    for i in 0..v.springs.numbers.len() {
+        if v.springs.numbers[i].id != id { continue }
+        if v.springs.numbers[i].said != said { v.springs.numbers[i].said = said; v.springs.changed = true }
+        v.springs.numbers[i].numbers = numbers
+        v.springs.numbers[i].seen = draw
+        return
+    }
     v.springs.changed = true
-    for i in 0..v.springs.numbers.len() { if v.springs.numbers[i].id == id { v.springs.numbers[i].numbers = numbers; v.springs.numbers[i].seen = draw; return } }
-    v.springs.numbers.push(ui.engine.KeptNumbers { id, numbers, seen: draw })
+    v.springs.numbers.push(ui.engine.KeptNumbers { id, numbers, seen: draw, said })
 }
+priv fn fingerprint(numbers: Vec<f32>) -> u64 {
+    let h = std.hash.FNV_BASIS ^ numbers.len()
+    for x in numbers { h = (h ^ x.to_bits().to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
+    h
+}
+
 /// The time of this frame in seconds, on a clock that only goes forward.
 pub fn View.now<Msg>(v: ui.View<Msg>) -> f64 { v.now_ns.to_f64() / 1_000_000_000.0 }
 
@@ -386,7 +413,7 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held
     for edge in [true, false] {
         for k in 0..n {
             let p = w.slab.v.pans[n - 1 - k]
-            if p.takes[0] != 0u64 || p.asks || (p.how is .Edge) != edge || (p.how is .Pinch) != two { continue }
+            if p.takes[0] != 0u64 || !(p.hears is .Finger) || (p.how is .Edge) != edge || (p.how is .Pinch) != two { continue }
             // One finger moves what is zoomed in; otherwise it scrolls the page.
             if !two && p.zoom is .Some(z) && (w.slide_at(z.scale) ?? 1.0) <= 1.01 { continue }
             let i = p.node.to_u64()
@@ -670,9 +697,13 @@ priv fn send_pan<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
 
 priv const KEEPS_FOCUS: str = "ui.keeps_focus"
 
-/// Buttons directly in this container leave the focus to the text field that has it, so the keyboard stays open: for a
-/// button that clears the text, say. A text field directly in it keeps the keyboard open on Return, as a chat does.
+/// Buttons in this container leave the keyboard open and the text field focused, as a bar of them over it should. A
+/// text field in it keeps the keyboard open on Return, as a chat does.
 pub fn View.keeps_focus<Msg>(mut v: ui.View<Msg>) { let _ = v.slide(KEEPS_FOCUS, 0.0) }
+
+/// An overlay that covers the page and calls this leaves the field under it its keyboard, as a menu does on a phone.
+/// Without it, what covers a field takes the keyboard from it.
+pub fn View.keeps_keyboard<Msg>(mut v: ui.View<Msg>) { v.spacer(ui.engine.KEEPS_KEYBOARD, .Fixed(0.0), .Fixed(0.0)) }
 
 /// The text field declared last takes the keyboard when it first appears, as a sheet with one thing to type does. It
 /// does not take it back later: leave the field out of a draw and it is new again.
@@ -713,19 +744,34 @@ fn focus_new_field<Msg>(mut w: ui.Scene<Msg>) {
 /// Whether `id` is in a container that keeps the focus with the field that has it: see `View.keeps_focus`.
 fn Scene.keeps_typing<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
     let .Some(node) = w.slab.v.decl.find(id) else { return false }
-    let i = node.to_u64()
-    if w.slab.v.decl.parent[i] == ui.NO_NODE { return false }
-    let mark = w.slab.v.decl.id[w.slab.v.decl.parent[i].to_u64()].child(KEEPS_FOCUS)
-    for k in w.slab.v.springs.slides { if k.id == mark { return true } }
+    let up = w.slab.v.decl.parent[node.to_u64()]
+    while up != ui.NO_NODE {
+        let mark = w.slab.v.decl.id[up.to_u64()].child(KEEPS_FOCUS)
+        for k in w.slab.v.springs.slides { if k.id == mark { return true } }
+        up = w.slab.v.decl.parent[up.to_u64()]
+    }
     false
 }
 
-/// Gives the focus back to `field` when what took it is a button in a container that keeps it.
-fn Scene.return_focus<Msg>(mut w: ui.Scene<Msg>, field: ui.Id) {
-    if !w.keeps_typing(w.eph.focus) { return }
-    let _ = ui.focus_button(mut w.eph, field)
-    let _ = ui.engine.place_field_focus(mut w, field)
-    w.repaint()
+/// Whether a press on `id` leaves the focus, and so the keyboard, with the field being typed in. A finger does so on
+/// everything pressed that takes no words, as on a phone: a toggle, a slider, a row, a menu. A press beside every
+/// control takes the focus away. A mouse moves it to what it clicks, as on a computer, except in a container that
+/// keeps it. What comes up over the field takes the keyboard from it, whatever opened it.
+fn Scene.leaves_keyboard<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    if id.is_none() || id == w.eph.focus { return false }
+    let .Some(f) = ui.engine.current_field(w, w.eph.focus) else { return false }
+    if !(f.kind is .SingleLine) || f.read_only { return false }
+    if w.keeps_typing(id) { return true }
+    w.eph.finger && ui.engine.current_field(w, id) is .None
+}
+
+/// Moves the focus to a part that hears its own presses, unless the press leaves the keyboard where it is. Whether the
+/// focus moved, and whether it was placed in a field.
+fn Scene.focus_pressed<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, owner: ui.authority.Owner) -> (bool, bool) {
+    if w.leaves_keyboard(id) { return (false, false) }
+    let moved = ui.focus_button(mut w.eph, id)
+    w.eph.focus_owner = .Some(owner)
+    (moved, ui.engine.place_field_focus(mut w, id))
 }
 
 /// Return closes the keyboard.

@@ -31,7 +31,7 @@ start: few packages that make sense to somebody who never saw Vein, and first wh
 | A place on Earth | `lat` and `lon` |
 
 `native.Here` and `native.Access` are there once, in `pkg/native`. A package adds an answer of its own only for something
-no other package has.
+no other package has. `node scripts/words.mjs` checks what each package declares against this table.
 
 ## Device packages: what changes
 
@@ -69,6 +69,8 @@ An app gets the core. The rest is one `vein add` away, and each has a name of it
 | `markdown` | reading, showing and writing Markdown |
 | `chat` | bubbles, the entry line, mentions |
 | `board` | boards and grids of cards that are rearranged |
+
+Each says in its package file how it is added, as `vein add chart`, and `vein plugins` lists those that do.
 
 Within the core: one way to make a row, a heading, a sheet and a menu that a newcomer sees first; others are options of
 it. Arguments stand in one order: what it is about, what it is now, what happens, then a struct of options. A control that

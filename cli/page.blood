@@ -35,6 +35,14 @@ struct Page {
     token: str = ""
     /// Whether lines have to say that they are about the browser.
     several: bool = false
+    /// The drawing files the code of the pages was built from, and what they have been told since (`shadow.blood`).
+    base: Vec<(str, str)> = []
+    said: str = ""
+    /// A save that was told ahead and waits for a page to say so: its files, when it was noticed, and how long that took.
+    telling: Option<(str, u64, u64)> = .None
+    /// How long the save at hand took to be noticed, and whether the pages show it already.
+    seen: u64 = 0
+    quiet: bool = false
     /// The number of the last request of `vein do`, and the page it goes to: the trusted one opened last.
     asked: u64 = 0
     newest: i32 = -1
@@ -126,14 +134,45 @@ fn Page.tell(mut s: Page, mut w: Watch, kind: str, value: Data) needs { Mac, Wir
 
 fn Page.open(s: Page) -> u64 { let n: u64 = 0; for v in s.visits.values() { if v.stream { n += 1 } }; n }
 
-/// Compiles. Returns the compiler's words when it fails.
+/// Sends the open pages the literals that differ from their code. Whether there was anything to send, and someone to.
+fn Page.ahead(mut s: Page, mut w: Watch, words: str, names: str, start: u64, seen: u64) -> bool needs { Mac, Wires } {
+    if words == s.said || s.open() == 0 { return false }
+    s.said = words.clone()
+    s.telling = .Some((names.clone(), start, seen))
+    s.tell(mut w, "tell", text(words))
+    true
+}
+
+/// Tells the pages again, after new code, what was saved since that code was built. Each such save has had its line.
+fn Page.tell_again(mut s: Page, mut w: Watch, words: str) needs { Mac, Wires } {
+    s.said = words.clone()
+    s.telling = .None
+    s.tell(mut w, "tell", text(words))
+}
+
+/// Compiles, for the first time a session serves the app. Returns the compiler's words when it fails.
 fn Page.compile(mut s: Page) -> Option<str> needs { Mac } fails { Stop } {
-    let out = "${s.home}/objects"
+    let wrong = s.compiled(run_blood(s.command()?))?
+    if wrong is .None || s.p.build_in == "" { return wrong }
+    // As in `Session.compile`: what the copy does not compile is compiled as written, and names the right lines.
+    let copy = s.p.build_in.clone()
+    s.p.build_in = ""
+    let plain = s.compiled(run_blood(s.command()?))?
+    if plain is .Some(_) { s.p.build_in = copy } else if wrong is .Some(words) { s.p.copy_fault(words) }
+    plain
+}
+
+/// The compile of the code the pages run.
+fn Page.command(mut s: Page) -> std.sys.Command needs { Mac } fails { Stop } {
     // Without --opt 1, Blood 0.0.22 makes code that stops with `memory access out of bounds` as the page loads.
     s.p.bridge(s.a)?
-    let r = s.p.compile([s.a.entry(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev", "--opt", "1", "-o", out.clone()], s.p.web_env(true, "dev"), false)?
+    s.p.compiler([s.a.entry(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev", "--opt", "1", "-o", "${s.home}/objects"], s.p.web_env(true, "dev"), false)?
+}
+
+/// What became of `command`: the compiler's words when it failed, else its code is what the pages are given.
+fn Page.compiled(mut s: Page, r: Ran) -> Option<str> needs { Mac } fails { Stop } {
     if !r.ok { return .Some(s.p.short(r.words())) }
-    s.objects = read_text(out)?.split_whitespace()
+    s.objects = read_text("${s.home}/objects")?.split_whitespace()
     .None
 }
 
@@ -203,7 +242,15 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
         let words = ""
         for c in std.text.from_utf8_lossy(body).chars() { if c == 10 || c >= 32 && c != 127 && !(c >= 128 && c < 160) { words.push_scalar(c) } }
         let here = if s.several { ", the browser" } else { "" }
-        if s.saved is .Some(x) { say("${green(x.0)}  on screen in ${ms_since(x.1)} ms (${x.2} to build)$here: $words") } else { say(words) }
+        if words == "told" {
+            if s.telling is .Some(x) { let ms = ms_since(x.1); say("${green(x.0)}  on screen in ${x.2 + ms} ms (seen ${x.2}, sent $ms)$here") }
+            s.telling = .None
+            return
+        }
+        if s.saved is .Some(x) {
+            let total = ms_since(x.1)
+            if !(s.quiet && words == "state kept") { say("${green(x.0)}  on screen in ${s.seen + total} ms (seen ${s.seen}, compiled ${x.2}, sent ${total - std.num.min<u64>(x.2, total)})$here: $words") }
+        } else { say(words) }
         s.saved = .None
         return
     }
@@ -392,14 +439,6 @@ fn Web.turn(mut b: Web, mut w: Watch) needs { Mac, Wires } {
     }
 }
 
-/// Files were saved.
-fn Web.saved(mut b: Web, mut w: Watch, all: Vec<str>) needs { Mac, Wires } {
-    let files = all.filter { f => has(page_kinds(), kind_of(f)) }
-    if files.len() == 0 { return }
-    let address = b.address.clone()
-    try { b.page.changed(mut w, files, address)? } catch { Stop { words } => say(red(words)) }
-}
-
 /// `R`: open browsers load the page again, and the app starts new.
 fn Web.reload(mut b: Web, mut w: Watch) needs { Mac, Wires } { b.page.tell(mut w, "page", .Null) }
 
@@ -427,21 +466,31 @@ fn Page.greet(mut s: Page, port: u16, lan: bool) -> str needs { Mac, Wires } fai
     address
 }
 
-fn Page.changed(mut s: Page, mut w: Watch, files: Vec<str>, address: str) needs { Mac, Wires } fails { Stop } {
+/// A save on its way to the pages. `code`: it takes a compile. `whole`: the page is written again.
+struct Update { names: str, start: u64, code: bool, whole: bool }
+
+/// What a save asks of the pages, and everything of it but the compile. Nothing when it asks for neither.
+fn Page.prepare(mut s: Page, files: Vec<str>) -> Option<Update> needs { Mac } fails { Stop } {
     let start = std.sys.Clock.now()
     let names = names_of(files)
     let words = files.any { f => is_words(f) }
     if words { s.p.write_words("")? }
     // The page is told which languages there are, so one more or less writes it again.
     let listed = words && std.text.join(s.p.languages(s.a), " ") != s.languages
-    let blood = words || files.any { f => swaps(s.p, f) || name_of(f) == "package.blood" }
-    let rest = listed || files.any { f => !is_words(f) && (kind_of(f) != ".blood" || name_of(f) == "package.blood") }
-    if !blood && !rest { return }
-    if rest { s.make()? }
-    if blood {
-        if s.compile()? is .Some(words) {
+    let code = words || files.any { f => swaps(s.p, f) || name_of(f) == "package.blood" }
+    let whole = listed || files.any { f => !is_words(f) && (kind_of(f) != ".blood" || name_of(f) == "package.blood") }
+    if !code && !whole { return .None }
+    if whole { s.make()? }
+    .Some(Update { names, start, code, whole })
+}
+
+/// After the compile: the open pages get the new code, or the compiler's words.
+fn Page.finish(mut s: Page, mut w: Watch, update: Update, wrong: Option<str>, address: str) needs { Mac, Wires } {
+    let names = update.names.clone()
+    if update.code {
+        if wrong is .Some(words) {
+            // The session says it, once for all places.
             s.wrong = words.clone()
-            say("${red(names)}\n$words")
             s.tell(mut w, "error", text(words))
             return
         }
@@ -449,8 +498,9 @@ fn Page.changed(mut s: Page, mut w: Watch, files: Vec<str>, address: str) needs 
         s.wrong = ""
     }
     if s.open() == 0 { say("${green(names)}  built. No page is open: $address"); return }
-    if rest { say("${green(names)}  opening the page again"); s.tell(mut w, "page", .Null); return }
-    s.saved = .Some((names, start, ms_since(start)))
+    if update.whole { say("${green(names)}  opening the page again"); s.tell(mut w, "page", .Null); return }
+    s.saved = .Some((names, update.start, ms_since(update.start)))
+    s.said = ""
     // Its data, a stack and some more, in case the new code has more text than the old.
     s.tell(mut w, "code", .Number("${std.num.max(s.room + s.room / 4, 3_145_728)}"))
 }

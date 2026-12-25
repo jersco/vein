@@ -7,6 +7,11 @@ final class GeofencePlugin: Plugin, GeofenceCalls, CLLocationManagerDelegate {
 
     override func setup() { manager.delegate = self }
 
+    // The system goes on watching by itself, so the fences are ended here.
+    override func end() {
+        for region in manager.monitoredRegions { manager.stopMonitoring(for: region) }
+    }
+
     func here() async throws -> GeofenceEvent { .here(CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self) ? .yes : .noneHere) }
     func access() async throws -> GeofenceEvent {
         let may: NativeAccess = switch manager.authorizationStatus {

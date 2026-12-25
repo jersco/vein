@@ -18,23 +18,8 @@ static const char *stopped(void) {
 #endif
 }
 
-// Writes down what the app wants kept. NO when Blood stopped over it, and then nothing is written.
-static BOOL save(uint64_t handle, NSURL *url) {
-    NSMutableData *data = [NSMutableData dataWithLength:8192];
-    uint64_t n = code.snapshot(handle, data.mutableBytes, data.length);
-    if (n > data.length) {
-        data.length = n;
-        n = code.snapshot(handle, data.mutableBytes, data.length);
-    }
-    // Nothing to keep is written down too, or what an app cleared would come back. Not so when Blood stopped.
-    if (!n && stopped()) return NO;
-    BOOL whole = n <= data.length;
-    if (whole) data.length = n;
-    NSError *error = nil;
-    if (!whole || ![data writeToURL:url options:NSDataWritingAtomic error:&error])
-        NSLog(@"Cannot save Blood snapshot: %@", error);
-    return YES;
-}
+// Drops the write that waits: a run that stopped is not asked for its state again. In BloodSaved.inc.
+static void forgetSaved(void);
 
 #if !BLOOD_RELOAD
 // The screen of an app that stopped, over everything in `root`, as on Android and the web. A screen reader says its
@@ -81,6 +66,7 @@ static UIView *stopped_screen(UIView *root, id target, SEL again) {
 @end
 @implementation BloodSurface (Stopped)
 - (void)broke {
+    forgetSaved();
 #if BLOOD_RELOAD
     // A note on screen says where, and new code takes this one's place.
     if (self.trapped) self.trapped(@(stopped() ?: "Cannot open the saved state."));

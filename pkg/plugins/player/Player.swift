@@ -36,7 +36,7 @@ final class PlayerPlugin: Plugin, PlayerCalls {
             url = BloodFiles.url(source)
             guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file \(source).") }
         }
-        end()
+        over()
         try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try AVAudioSession.sharedInstance().setActive(true)
         let item = AVPlayerItem(url: url)
@@ -78,7 +78,7 @@ final class PlayerPlugin: Plugin, PlayerCalls {
         }
         // Answers reach the app while it is not on screen, so that it can go to the next track.
         job = hold()
-        answers.onStop { [weak self] in self?.end() }
+        answers.onStop { [weak self] in self?.over() }
         set(playing: true)
     }
 
@@ -124,11 +124,11 @@ final class PlayerPlugin: Plugin, PlayerCalls {
 
     private func broke(_ source: String) {
         guard let answers else { return }
-        end()
+        over()
         answers.fail(Failure(.failed, "\(source) cannot be played."))
     }
 
-    private func end() {
+    private func over() {
         let held = job
         job = 0
         close()

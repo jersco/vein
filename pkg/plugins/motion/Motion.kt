@@ -91,7 +91,8 @@ class MotionPlugin : Plugin(), MotionCalls {
     }
 
     override suspend fun access(): MotionEvent = MotionEvent.Access(when {
-        // An app that counts no steps has nothing to ask for.
+        // An app that names no step permission has nothing to ask for. No `Access` word means "not set up", and an app
+        // that tilts asks this for Safari's sake: any other answer would leave its sensors unwatched here.
         Build.VERSION.SDK_INT < 29 || !named() || has(Manifest.permission.ACTIVITY_RECOGNITION) -> NativeAccess.Allowed
         canAsk(Manifest.permission.ACTIVITY_RECOGNITION) -> NativeAccess.CanAsk
         else -> NativeAccess.SettingsOnly

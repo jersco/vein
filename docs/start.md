@@ -18,7 +18,8 @@ gets the newest version, and `vein upgrade 0.1.0` a certain one. To remove it, d
 The first time, `vein` downloads the Blood compiler (about 120 MB) and checks it. After that a new app takes a tenth of a
 second. `vein dev` opens it on your iPhone if one is connected, and else in a simulator.
 
-Open `app.blood`, change a text and save. The running app changes in well under a second and keeps its state.
+Open `app.blood`, change a text and save. The running app changes at once and keeps its state; other changes take the
+compiler about a second.
 While it runs, `i`, `a`, `w` and `m` open it in more places too, and every save goes to all of them; `?` lists the keys.
 
 ## What is in the folder
@@ -28,7 +29,7 @@ While it runs, `i`, `a`, `w` and `m` open it in more places too, and every save 
 | `app.blood` | Your app. Split it into as many files as you like, with the same `namespace` |
 | `app_tests.blood` | Tests that use it the way a person does |
 | `app.json` | Name, bundle identifier, permission texts, widgets |
-| `icon.png` | Add it yourself: the icon, 1024 by 1024 pixels, without see-through parts |
+| `icon.png` | Add it yourself: the icon, 1024 by 1024 pixels, without see-through parts. `icon-dark.png` and `icon-tinted.png` beside it are what an iPhone shows on a dark or tinted Home Screen |
 | `launch.png` | Add it yourself: the picture shown while the app opens. See [the launch screen](platforms.md#the-launch-screen) |
 | `assets/` | Add it yourself: pictures, fonts and sounds that go into the app |
 | `package.blood` | The packages it uses. `vein add` and `vein remove` edit it |
@@ -59,7 +60,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
     vein.navigation(mut v, e, "home", vein.Bar { title: "Hello" }, { _t => .Tapped }) { mut v =>
         vein.section(mut v, e, "start", "", "") { mut v =>
-            vein.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
+            vein.row(mut v, e, "taps", vein.Row { title: "Taps", value: "${s.taps}" })
             vein.button(mut v, e, "tap", "Tap me", vein.ButtonSpec { style: .Prominent }, .Tapped)
         }
     }
@@ -88,6 +89,29 @@ pub fn App.load(data: str) -> App { App { kept: std.json.decode<Kept>(data) ?? K
 
 Set `s.dirty = true` in `update` after a change worth keeping. For more than a few hundred entries use a database:
 `vein add sqlite`.
+
+### When it is written
+
+iPhone, iPad, Mac, Android and the web keep the same rule:
+
+- A change is written at once when the last write is more than a second old, and else a second after it. However busy
+  the app is, there is at most one write a second, and what is on disk is about a second old at most.
+- It is written at once when the person leaves: the app goes to the background or another one comes in front, the page
+  is hidden or closed, another window comes in front of it, and before `vein dev` puts new code in. What the app changes
+  as it hears that it was left is written too. An iPhone or iPad app hears `application.Event.Inactive` only when it is back, so what
+  it changes on hearing it is not kept if it is ended while away.
+- It is written in one step: an app killed in the middle still has the one before.
+- `App.save` runs on the app's own thread, so keep it quick. The writing happens beside it.
+- An app woken with nothing on screen writes before it goes back to sleep.
+
+So a crash, a kill or an empty battery can take about the last second of an app in front. All of what `App.save` gives is
+written each time: 1 MB that changes all the time is 3.6 GB an hour, which wears the phone and its battery.
+
+Phones keep it in a file of the app's. A browser keeps it in IndexedDB, and only when that is refused in `localStorage`,
+which holds about 3 MB. A state larger than that may lose its last second when a page is closed or reloaded. Where all
+storage is refused the app still runs, and starts afresh the next time. Versions of
+Vein before 0.2.6 kept it in `localStorage`: it is moved on the first start. An app that is put back to such a version
+starts empty there.
 
 ## Using the phone
 

@@ -7,6 +7,9 @@ pub struct App {
     system: vein.System = vein.System {}
     turns: bool = false
     marked: bool = false
+    /// A button at the right end of a box that cuts what is in it, as a picture's frame does.
+    framed: bool = false
+    pressed: u64 = 0
 }
 
 impl ui.App<Msg> for App {
@@ -15,16 +18,25 @@ impl ui.App<Msg> for App {
         v.scroll("page", ui.Box { h: .Fill }) { mut v =>
             v.col("space", ui.Box { h: .Fixed(100.0) }) { mut _v => () }
             vein.zoomable(mut v, e, "plan", vein.Zoomable { w: 300.0, h: 300.0, turns: s.turns }) { mut v =>
-                v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.button_box("open", "Dot", .Fixed(40.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
-                    if s.marked { v.button_box("mark", "Mark", .Fixed(40.0), .Fixed(40.0), ui.StyleId.none(), .Pressed) }
+                if s.framed {
+                    let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+                    v.col("picture", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+                        v.row("frame", ui.Box { w: .Fill, h: .Fixed(100.0), align: .Center, justify: .End, style: cut }) { mut v =>
+                            v.button_box("far", "Far", .Fixed(40.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
+                        }
+                    }
+                } else {
+                    v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.button_box("open", "Dot", .Fixed(40.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
+                        if s.marked { v.button_box("mark", "Mark", .Fixed(40.0), .Fixed(40.0), ui.StyleId.none(), .Pressed) }
+                    }
                 }
             }
             for i in 0..30u64 { v.button_box("below ${i}", "Below ${i}", .Fill, .Fixed(40.0), ui.StyleId.none(), .Pressed) }
         }
     }
 
-    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.pressed += 1 }
 }
 
 priv fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) < by }
@@ -91,6 +103,27 @@ test "zoomed in, a finger drags it, it glides on and stops at the edge" {
     // Its right edge is at the right edge of its place, and half the dot is past the left one.
     let r = p.rect("Dot")
     assert near(r.x, 0.0, 1.0) && near(r.w, 40.0, 3.0)
+}
+
+// The frame's cut moves with it: what a drag brings in from outside the zoomable is shown and takes a finger.
+test "what a drag brings into sight is there, inside a box that cuts it too" {
+    let p = testing.phone<Msg>()
+    let app = App { framed: true }
+    p.show(mut app)
+    // Two times about its middle: the button at its right end is then from 370 to 450, past the zoomable's edge.
+    p.finger_down(mut app, 110.0, 250.0)
+    p.second_down(mut app, 190.0, 250.0)
+    p.both_to(mut app, 70.0, 250.0, 230.0, 250.0)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    p.finger_down(mut app, 250.0, 180.0)
+    p.move_by(mut app, -250.0, 0.0, 0.1)
+    p.lift(mut app)
+    p.rest(mut app, 4.0)
+    // Dragged to its right edge, the button is from 220 to 300.
+    p.tap_at(mut app, 260.0, 250.0)
+    assert p.check(app.pressed == 1, "the button took the tap") && p.sees("Far")
 }
 
 test "not zoomed, a finger on it scrolls the page" {

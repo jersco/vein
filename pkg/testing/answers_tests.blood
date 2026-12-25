@@ -1,0 +1,195 @@
+/// Answers and events of the phone, as a host hands them over: `update` runs for each at once, and the screen is drawn
+/// once, at the next frame.
+namespace testing.answers_tests
+
+pub enum Msg { Line(u64), Edit, Chain, Second, Late, Drop, Pressed(u64), Text(str), Wait, Tock(u64), Seen(i64), InView(u64), OutOfView(u64), Add(u64), Remove(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    lines: Vec<u64> = []
+    editing: bool = false
+    words: str = ""
+    watched: bool = false
+    items: Vec<u64> = [1, 2]
+    /// What happened, in the order it happened.
+    log: Vec<str> = []
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if r.plugin != "t" { return .None }
+    if r.event == "line" { return .Some(.Line(r.int().to_u64())) }
+    if r.event == "edit" { return .Some(.Edit) }
+    if r.event == "chain" { return .Some(.Chain) }
+    if r.event == "drop" { return .Some(.Drop) }
+    if r.event == "add" { return .Some(.Add(r.int().to_u64())) }
+    if r.event == "remove" { return .Some(.Remove(r.int().to_u64())) }
+    if r.event == "wait" { return .Some(.Wait) }
+    if r.event == "seen" { return .Some(.Seen(r.int())) }
+    .None
+}
+
+fn field_key() -> ui.Id { ui.key("app").child("say") }
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Line(n) => { s.lines.push(n); let _ = cmds.native("t.seen", native.Args.new().int(n.to_i64()).packed()) }
+        .Edit => { s.editing = true; cmds.focus(field_key()) }
+        .Chain => { s.log.push("chain"); cmds.send(.Second) }
+        .Second => { s.log.push("second"); cmds.after(std.time.millis(50), .Late) }
+        .Late => s.log.push("late")
+        .Drop => s.items.retain { i => i != 1 }
+        .Add(i) => s.items.push(i)
+        .Remove(n) => s.items.retain { i => i != n }
+        .Pressed(i) => s.log.push("pressed $i")
+        .Text(x) => s.words = x.clone()
+        .Wait => for i in 0..3u64 { cmds.after(std.time.millis(10), .Tock(i)) }
+        .Tock(i) => { s.log.push("tock $i"); if i == 2 { cmds.send(.Second) } }
+        .Seen(x) => s.log.push("seen $x")
+        .InView(n) => s.log.push("in view $n")
+        .OutOfView(n) => s.log.push("out of view $n")
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("app", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        v.text_box("count", "${s.lines.len()} lines", .Fill, .Hug, v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Primary)) }))
+        v.transition(.Number)
+        if s.lines.len() > 0 { v.announce("${s.lines.len()} in") }
+        if s.editing { v.field("say", "Say", s.words, ui.FieldSpec {}) { move x => .Text(move x) } }
+        for i in s.items {
+            vein.button(mut v, e, "item$i", "Item $i", vein.ButtonSpec {}, .Pressed(i))
+            if s.watched { v.on_visible(seen: .InView(i), gone: .Some(.OutOfView(i))) }
+        }
+    }
+}
+
+/// A shown app, on a phone that draws a frame only when a real one would.
+fn shown() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    p.exactly()
+    (move p, move app)
+}
+
+/// The phone answers as a real host does: more may follow, so the event itself draws nothing.
+fn says(mut p: testing.Phone<Msg>, mut app: App, event: str, x: i64 = 0) {
+    p.deliver(mut app, 0, "t", event, .None, native.Args.new().int(x).packed(), ui.ios.LATER)
+}
+
+test "many answers before a frame cost one draw, and each is heard and answered at once, in order" {
+    let (p, app) = shown()
+    let before = p.work()
+    for i in 0..100 { says(mut p, mut app, "line", i.to_i64()) }
+    assert p.check(app.lines.len() == 100, "every answer is heard without a frame")
+    for i in 0..100u64 { assert app.lines[i] == i }
+    assert p.check(p.asked("t.seen") == 100, "what update asked for went out at once")
+    assert p.check(p.work().since(before).draws() == 0, "nothing drew yet: ${p.work().since(before).draws()} draws")
+    assert p.check(p.moving(), "a frame is owed, so nothing takes the screen for finished: `vein do`, `p.settle`")
+    p.frame(mut app)
+    assert p.check(p.work().since(before).draws() == 1, "one draw for all: ${p.work().since(before).draws()}")
+    assert p.sees("100 lines")
+}
+
+test "a single answer is on the screen at the next frame" {
+    let (p, app) = shown()
+    says(mut p, mut app, "line", 7)
+    p.frame(mut app)
+    assert p.sees("1 lines")
+}
+
+test "focus asked by an answer lands on a field the same answer put on screen" {
+    let (p, app) = shown()
+    says(mut p, mut app, "edit")
+    p.frame(mut app)
+    assert p.check(p.w.focused() == field_key(), "the new field has the focus")
+    p.write(mut app, "hello")
+    assert p.check(app.words == "hello", "typing goes there: ${app.words}")
+}
+
+test "what an answer sends and waits for happens, without a frame for the send" {
+    let (p, app) = shown()
+    says(mut p, mut app, "chain")
+    assert p.check(app.log == ["chain", "second"], "the send ran at once")
+    p.wait(mut app, 0.2)
+    assert p.check(app.log == ["chain", "second", "late"], "the timer fired")
+}
+
+/// The low 32 bits of `x`, as an event carries an id.
+fn low(x: u64) -> i32 {
+    let bits = (x & 0xFFFFFFFFu64).to_i64()
+    (if bits >= 2147483648 { bits - 4294967296 } else { bits }).to_i32()
+}
+
+test "a press for a row an answer took away does nothing, though no frame came between" {
+    let (p, app) = shown()
+    let .Some(row) = p.find("Item 1") else { assert false; return }
+    let before = p.work()
+    says(mut p, mut app, "drop")
+    // As a screen reader presses: by the row it was told of, with nothing drawn in between.
+    p.send(mut app, ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, low(row.id.bits), low(row.id.bits >> 32u64))
+    assert p.check(!app.log.contains("pressed 1"), "the row that was gone was not pressed: ${app.log.len()}")
+    assert p.check(p.work().since(before).draws() >= 1, "the press found the app as it is now")
+}
+
+test "timers due at one refresh are all heard and cost one draw" {
+    let (p, app) = shown()
+    says(mut p, mut app, "wait")
+    p.frame(mut app)
+    let before = p.work()
+    p.frame(mut app)
+    assert p.check(app.log == ["tock 0", "tock 1", "tock 2", "second"], "all three, in order, and what the last one sent: ${app.log.len()}")
+    assert p.check(p.work().since(before).draws() == 1, "one draw for them: ${p.work().since(before).draws()}")
+}
+
+test "every event of a stream reaches update, also one whose state was never drawn" {
+    let (p, app) = shown()
+    for x in [1i64, 0, 1, 0] { says(mut p, mut app, "seen", x) }
+    assert p.check(app.log == ["seen 1", "seen 0", "seen 1", "seen 0"], "none left out: ${app.log.len()}")
+}
+
+test "a screen reader is told what the last state says, once" {
+    let (p, app) = shown()
+    for i in 0..3i64 { says(mut p, mut app, "line", i) }
+    p.frame(mut app)
+    assert p.check(p.heard("3 in") == 1u64, "the last state: ${p.heard("3 in")}")
+    assert p.check(p.heard("1 in") == 0u64 && p.heard("2 in") == 0u64, "what was never on screen is not said")
+    p.frame(mut app)
+    assert p.heard("3 in") == 1u64
+}
+
+test "a change animation runs from what was on screen to the last state" {
+    let (p, app) = shown()
+    says(mut p, mut app, "line", 1)
+    says(mut p, mut app, "line", 2)
+    p.frame(mut app)
+    assert p.check(p.moving(), "the count rolls from 0 to 2, though it was 1 in between")
+    assert p.check(p.settle(mut app), "and comes to rest")
+    assert p.sees("2 lines")
+}
+
+test "on_visible hears of what answers put on screen and took away, though no frame came between" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, watched: true }
+    let _ = p.settle(mut app)
+    p.exactly()
+    assert p.check(app.log == ["in view 1", "in view 2"], "both rows are seen: ${app.log.len()}")
+    app.log = []
+    // Row 3 comes and row 1 goes before any frame. Row 4 comes and goes between two answers: it was never in view.
+    says(mut p, mut app, "add", 3)
+    says(mut p, mut app, "add", 4)
+    says(mut p, mut app, "remove", 4)
+    says(mut p, mut app, "drop")
+    let _ = p.settle(mut app)
+    assert p.check(app.log == ["out of view 1", "in view 3"], "what went first, then what came: ${app.log.len()}")
+}

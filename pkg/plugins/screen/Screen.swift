@@ -3,9 +3,14 @@ import ObjectiveC
 
 final class ScreenPlugin: Plugin, ScreenCalls {
     private var turns: UIInterfaceOrientationMask?
-    private var statusInk = ScreenInk.auto, statusHidden = false, homeHidden = false, adopted = false
+    private var statusInk = ScreenInk.auto, statusHidden = false, homeHidden = false
     private var wanted: CGFloat?, before: CGFloat?
-    private var field: UITextField?, cover: UIView?, protecting = false
+    private var cover: UIView?, protecting = false
+    // What is put on the window or taught to its view controller stays there, and in Vein Go a project's plugin comes
+    // and goes: the field is one for all, and what was taught asks the plugin that spoke last, if it is still there.
+    private static var field: UITextField?
+    private static var taught = false
+    private static weak var current: ScreenPlugin?
 
     private var window: UIWindow? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -103,6 +108,20 @@ final class ScreenPlugin: Plugin, ScreenCalls {
         root.setNeedsUpdateOfHomeIndicatorAutoHidden()
     }
 
+    override func end() {
+        if let before, let screen = window?.windowScene?.screen { screen.brightness = before }
+        (wanted, before) = (nil, nil)
+        if protecting, let window { shield(window, false) }
+        cover?.removeFromSuperview()
+        cover = nil
+        turns = nil
+        (statusInk, statusHidden, homeHidden) = (.auto, false, false)
+        guard let root = window?.rootViewController else { return }
+        root.setNeedsStatusBarAppearanceUpdate()
+        root.setNeedsUpdateOfHomeIndicatorAutoHidden()
+        root.setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+
     private func needPhone(_ why: String) throws { if mac { throw Failure(.unavailable, why) } }
 
     /// How the phone is held. A screen given back is turned to this: iOS would leave it as it was until the phone moves.
@@ -117,28 +136,29 @@ final class ScreenPlugin: Plugin, ScreenCalls {
         }
     }
 
-    private var every: UIInterfaceOrientationMask { UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown }
+    private static var every: UIInterfaceOrientationMask { UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown }
 
     /// The app's own view controller says nothing about these, or only how its page looks. It is taught the rest here.
     private func adopt(_ root: UIViewController) {
-        if adopted { return }
-        adopted = true
+        Self.current = self
+        if Self.taught { return }
+        Self.taught = true
         let kind: AnyClass = type(of: root)
         func answer(_ selector: Selector, _ types: String, _ block: Any) {
             class_addMethod(kind, selector, imp_implementationWithBlock(block), types)
         }
-        let orientations: @convention(block) (AnyObject) -> UInt = { [unowned self] _ in (turns ?? every).rawValue }
+        let orientations: @convention(block) (AnyObject) -> UInt = { _ in (ScreenPlugin.current?.turns ?? ScreenPlugin.every).rawValue }
         answer(#selector(getter: UIViewController.supportedInterfaceOrientations), "Q@:", orientations)
-        let hidden: @convention(block) (AnyObject) -> Bool = { [unowned self] _ in statusHidden }
+        let hidden: @convention(block) (AnyObject) -> Bool = { _ in ScreenPlugin.current?.statusHidden ?? false }
         answer(#selector(getter: UIViewController.prefersStatusBarHidden), "B@:", hidden)
-        let home: @convention(block) (AnyObject) -> Bool = { [unowned self] _ in homeHidden }
+        let home: @convention(block) (AnyObject) -> Bool = { _ in ScreenPlugin.current?.homeHidden ?? false }
         answer(#selector(getter: UIViewController.prefersHomeIndicatorAutoHidden), "B@:", home)
         let selector = #selector(getter: UIViewController.preferredStatusBarStyle)
         if let method = class_getInstanceMethod(kind, selector) {
             typealias Style = @convention(c) (AnyObject, Selector) -> Int
             let page = unsafeBitCast(method_getImplementation(method), to: Style.self)
-            let style: @convention(block) (AnyObject) -> Int = { [unowned self] me in
-                switch statusInk {
+            let style: @convention(block) (AnyObject) -> Int = { me in
+                switch ScreenPlugin.current?.statusInk ?? .auto {
                 case .light: UIStatusBarStyle.lightContent.rawValue
                 case .dark: UIStatusBarStyle.darkContent.rawValue
                 case .auto: page(me, selector)
@@ -152,7 +172,7 @@ final class ScreenPlugin: Plugin, ScreenCalls {
     /// field then turns that on and off.
     private func shield(_ window: UIWindow, _ on: Bool) {
         protecting = on
-        if field == nil && on {
+        if Self.field == nil && on {
             let secure = UITextField()
             secure.isUserInteractionEnabled = false
             secure.isSecureTextEntry = true
@@ -160,9 +180,9 @@ final class ScreenPlugin: Plugin, ScreenCalls {
             secure.layoutIfNeeded()
             window.layer.superlayer?.addSublayer(secure.layer)
             secure.layer.sublayers?.last?.addSublayer(window.layer)
-            field = secure
+            Self.field = secure
         }
-        field?.isSecureTextEntry = on
+        Self.field?.isSecureTextEntry = on
     }
 
     @objc private func leaving() {

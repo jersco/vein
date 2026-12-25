@@ -1,0 +1,113 @@
+// A part of a component said inside its body and drawn where the component keeps it: a sheet's foot, a bar's buttons.
+// It is written aside, as a layer's body is (`View.present`), and put in place later in the same draw: nothing is laid
+// out twice and nothing comes a frame late.
+
+namespace ui.engine
+
+/// What a component keeps of the parts said inside it, until `View.parts_done`.
+struct Host { from: u64, keeps: u32, was: u32 }
+
+/// One part that was said and is not placed yet.
+struct Said { part: ui.Part, decl: Decl, fields: Vec<FieldBinding>, stops: Vec<ui.authority.GlyphStop>, pans: Vec<ui.PanAt>, painted: Vec<ui.PaintedAt> }
+
+namespace ui
+
+/// Where a part of a component goes.
+@derive(Copy, Eq)
+pub enum Part { Head, Leading, Trailing, Foot }
+
+fn ui.Part.bit(p: ui.Part) -> u32 {
+    match p { .Head => 1u32, .Leading => 2u32, .Trailing => 4u32, .Foot => 8u32 }
+}
+
+/// Says `part` of the nearest component around that keeps such a part: `body` is drawn where that component keeps it, in
+/// a box as `b` says, a row for a bar's buttons and a column otherwise. With none around that keeps it, it is drawn here.
+fn View.say_part<Msg>(mut v: ui.View<Msg>, part: ui.Part, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let bar = part == .Leading || part == .Trailing
+    // `hosting` has a bit for each part that is kept, and four bits higher one for those that stand on their own ground.
+    if v.springs.hosting & part.bit() == 0u32 { body(mut v); return }
+    // A memo that replays does not run this again, and would lose the part: what says one is drawn every time.
+    if v.memo.recording is .Some(r) {
+        v.memo.entries[r.slot].ready = false
+        v.memo.entries[r.slot].msgs.clear()
+        v.memo.recording = .None
+    }
+    // The buffers are kept from draw to draw. The place is taken before the body runs, for what says parts in there.
+    let n = v.springs.said_len
+    if n == v.springs.said.len() { v.springs.said.push(ui.engine.Said { part, decl: ui.engine.Decl.new(0), fields: [], stops: [], pans: [], painted: [] }) }
+    v.springs.said_len = n + 1
+    let id = v.scope_id().child("part").index(n).index(if bar { 1u64 } else { 0u64 })
+    // The memo groups around stay open over it: inside is a view of its own, which has to close with none.
+    let memos = std.mem.replace(mut v.memo.stack, [])
+    let aside = v.layer_begin(std.mem.replace(mut v.springs.said[n].decl, ui.engine.decl_empty()))
+    let was = v.springs.barred
+    v.springs.barred = v.springs.hosting & (part.bit() << 4u32) != 0u32
+    let kind = if bar { ui.engine.Kind.Row { align: b.align, full: b.row_full() } } else { ui.engine.Kind.Col { align: b.align } }
+    let root = open_box_id(mut v, id, kind, b.gap, b)
+    body(mut v)
+    v.end(move root)
+    v.springs.barred = was
+    v.springs.said[n] = v.aside_end(move aside, part)
+    v.memo.stack = move memos
+}
+
+/// Says that the component being drawn keeps the parts `keeps`: what is said of them from here on is its own. With
+/// `grounded`, the buttons of its bar parts stand on a ground of their own.
+fn View.host_parts<Msg>(mut v: ui.View<Msg>, keeps: [ui.Part], grounded: bool) {
+    let mask = 0u32
+    for p in keeps { mask = mask | p.bit() }
+    let was = v.springs.hosting
+    let ground = if grounded { mask & (ui.Part.Leading.bit() | ui.Part.Trailing.bit()) } else { 0u32 }
+    v.springs.hosting = (was & ((mask << 4u32) ^ 0xffu32)) | mask | (ground << 4u32)
+    v.springs.hosts.push(ui.engine.Host { from: v.springs.said_len, keeps: mask, was })
+}
+
+/// Where the parts of the component being drawn begin, the last to call `View.host_parts`.
+priv fn first_said<Msg>(v: ui.View<Msg>) -> u64 { v.springs.hosts[v.springs.hosts.len() - 1].from }
+
+/// Whether anything was said for `part` of the component being drawn.
+fn View.has_part<Msg>(v: ui.View<Msg>, part: ui.Part) -> bool {
+    for i in first_said(v)..v.springs.said_len { if v.springs.said[i].part == part { return true } }
+    false
+}
+
+/// Puts what was said for `part` of the component being drawn here, after what the open box holds already.
+fn View.place_part<Msg>(mut v: ui.View<Msg>, part: ui.Part) {
+    for i in first_said(v)..v.springs.said_len {
+        if v.springs.said[i].part != part || v.open.len() == 0 { continue }
+        let base = v.decl.len()
+        let canvases = v.decl.canvases.len()
+        let parent = v.open[v.open.len() - 1]
+        ui.engine.append_root(v.springs.said[i].decl, mut v.springs.layers.remap, mut v.decl, parent)
+        for k in 0..v.springs.said[i].painted.len() {
+            let at = v.springs.said[i].painted[k]
+            let plain = v.springs.layers.remap[at.plain.to_u64()]
+            v.painted_boxes.push(ui.PaintedAt { node: (at.node.to_u64() + base).to_u32(), rec: (at.rec.to_u64() + canvases).to_u32(), plain, what: at.what })
+        }
+        let stops = v.field_stops.len()
+        for k in 0..v.springs.said[i].fields.len() {
+            let f = v.springs.said[i].fields[k]
+            v.fields.push(ui.engine.FieldBinding { node: (f.node.to_u64() + base).to_u32(), first_stop: (f.first_stop.to_u64() + stops).to_u32(), ..f })
+        }
+        for s in v.springs.said[i].stops { v.field_stops.push(s) }
+        for k in 0..v.springs.said[i].pans.len() {
+            let p = v.springs.said[i].pans[k]
+            v.pans.push(ui.PanAt { node: (p.node.to_u64() + base).to_u32(), ..p })
+        }
+    }
+}
+
+/// The component that called `View.host_parts` is drawn. What was said in it of parts it does not keep stays for the
+/// one around.
+fn View.parts_done<Msg>(mut v: ui.View<Msg>) {
+    let host = v.springs.hosts[v.springs.hosts.len() - 1]
+    v.springs.hosts.truncate(v.springs.hosts.len() - 1)
+    let n = host.from
+    for i in host.from..v.springs.said_len {
+        if host.keeps & v.springs.said[i].part.bit() != 0u32 { continue }
+        if i != n { v.springs.said.swap(i, n) }
+        n += 1
+    }
+    v.springs.said_len = n
+    v.springs.hosting = host.was
+}

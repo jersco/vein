@@ -76,7 +76,8 @@ class BloodActivity : Activity() {
     override fun onBackPressed() { if (view.takesBack() || view.way() != null) view.backEnded(true) else super.onBackPressed() }
 
     override fun onResume() { super.onResume(); closing = false; view.suspended = false; view.send(Away, 0, 0, 0); view.native.active(true); view.redraw() }
-    override fun onPause() { view.native.active(false); super.onPause() }
+    // After the app has heard that it is left, so that what it changes then is written too.
+    override fun onPause() { view.native.active(false); Saved.leave(); super.onPause() }
     override fun onStart() { super.onStart(); stopped = false }
     override fun onStop() {
         stopped = true
@@ -84,6 +85,7 @@ class BloodActivity : Activity() {
         // What was in view is gone for `View.on_visible`, while the app still hears of it.
         view.send(Away, 1, 0, 0)
         view.suspended = true
+        Saved.flush()
         super.onStop()
     }
     override fun onUserLeaveHint() { super.onUserLeaveHint(); view.native.views.leave() }

@@ -266,7 +266,7 @@ pub fn Project.android_code(p: Project, a: App, k: Kit, out: str, dev: bool, fas
         }
         env.push(("VEIN_STATE", state))
     }
-    command(args, p.root, env)
+    command(args, p.cwd(), env)
 }
 
 fn kotlin_in(p: Project, folder: str) -> Vec<str> needs { Mac } {
@@ -315,6 +315,27 @@ fn Project.framework_jar(p: Project, k: Kit, out: str, compiled: Ran, mark: str)
 fn record_service(service_class: str, words: str) -> Data fails { Stop } {
     let service = "<service android:name=\"blood.$service_class\" android:foregroundServiceType=\"microphone\" android:exported=\"false\"><meta-data android:name=\"blood.words\" android:value=\"${attr(words)}\"/></service>"
     parse("{\"permissions\": [\"FOREGROUND_SERVICE\", \"FOREGROUND_SERVICE_MICROPHONE\", \"POST_NOTIFICATIONS\"], \"application\": ${quoted(service)}}", "what a recording needs")?
+}
+
+/// What the plugins write on <application>, as XML. Two that want one attribute to say different things stop the build.
+pub fn application_attributes(mods: Vec<Plugin>) -> str fails { Stop } {
+    let said: Vec<(str, str, str)> = []
+    let out = ""
+    for m in mods {
+        for f in m.info.at("android").at("application_attributes").fields() {
+            let value = f.value.str_or("")
+            let again = false
+            for x in said {
+                if x.0 != f.key { continue }
+                if x.1 != value { fail Stop { words: "The plugins ${x.2} and ${m.name} both set android:${f.key} of the app, to \"${x.1}\" and to \"$value\". An app can have only one of the two." } }
+                again = true
+            }
+            if again { continue }
+            said.push((f.key.clone(), value.clone(), m.name.clone()))
+            out.push(" android:${f.key}=\"${attr(value)}\"")
+        }
+    }
+    out
 }
 
 fn Project.manifest(p: Project, a: App, mods: Vec<Plugin>, libs: Vec<(str, str)>, dev: bool) -> str needs { std.sys.Fs } fails { Stop } {
@@ -369,7 +390,7 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Plugin>, libs: Vec<(str, str)>
     // Asked for, but a phone without one can still have the app.
     for x in features { out.push("  <uses-feature android:name=\"${attr(x)}\" android:required=\"false\"/>\n") }
     out.push("  <uses-feature android:glEsVersion=\"0x00030000\" android:required=\"true\"/>\n")
-    out.push("  <application android:label=\"${attr(a.title())}\" android:icon=\"@mipmap/icon\" android:theme=\"@style/Blood\" android:hasCode=\"true\" android:extractNativeLibs=\"true\" android:enableOnBackInvokedCallback=\"true\" android:supportsRtl=\"true\"${if dev { " android:debuggable=\"true\" android:usesCleartextTraffic=\"true\"" } else { "" }}${if p.languages(a).len() > 0 { " android:localeConfig=\"@xml/locales_config\"" } else { "" }}>\n")
+    out.push("  <application android:label=\"${attr(a.title())}\" android:icon=\"@mipmap/icon\" android:theme=\"@style/Blood\" android:hasCode=\"true\" android:extractNativeLibs=\"true\" android:enableOnBackInvokedCallback=\"true\" android:supportsRtl=\"true\"${application_attributes(mods)?}${if dev { " android:debuggable=\"true\" android:usesCleartextTraffic=\"true\"" } else { "" }}${if p.languages(a).len() > 0 { " android:localeConfig=\"@xml/locales_config\"" } else { "" }}>\n")
     out.push("    <activity android:name=\"blood.BloodActivity\" android:exported=\"true\" android:launchMode=\"singleTask\"$small android:windowSoftInputMode=\"adjustResize\" android:configChanges=\"orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection|colorMode\">\n      <intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter>$links\n    </activity>\n")
     out.push("    <provider android:name=\"blood.Shared\" android:authorities=\"${attr(bundle)}.shared\" android:exported=\"false\" android:grantUriPermissions=\"true\"/>\n    $inside\n  </application>\n")
     if queries != "" { out.push("  <queries>$queries</queries>\n") }

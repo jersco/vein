@@ -80,6 +80,23 @@ no seam.
 
 Steps 4 and 5 alone are a normal frame of an animation.
 
+**What the app did not get from a hand does not draw a frame of its own.** An answer of a plugin, an event of a call
+that goes on answering (a sensor, a socket) and a moment of `cmds.at` run `update` as they come, in order, and what
+`update` asks for goes out at once (`ui.post`). The view is drawn once, at the next frame, for all that came until
+then: a thousand answers of a database cost one `draw`, not a thousand. Timers of `cmds.after` that are due at the same
+refresh run one after another too, and that refresh draws once. A screen that gets no refreshes, such as a tab that is
+hidden, is not drawn however much arrives, and once when it is back. So:
+
+- `draw` does not see the app between two of them. What came and went in between was never on the screen, and starts no
+  movement: a spring goes from where it is to the last value `draw` reads.
+- An update that asks for the focus, `cmds.animate` or a change of what can be pressed has its view drawn at once, so
+  that it finds what the update just made. When two updates before one frame both ask for the focus, or both animate
+  the same thing, the later one wins. The calls, timers and haptics of both go out.
+- A touch or a key finds the app's last view: it is drawn first where no frame came yet. A row that is gone cannot be
+  pressed.
+- In a browser one answer can follow another without the page getting a turn. After 50 ms of that with a frame asked
+  for, Vein lets the frame happen before it hands out the next.
+
 ## Turned things
 
 `v.turn` (`rotationEffect`) turns a container and all in it at paint time; layout knows nothing of it. A turned row keeps its

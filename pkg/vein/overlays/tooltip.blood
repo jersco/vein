@@ -73,17 +73,13 @@ pub fn tooltip<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, spec: Tip
     }
 }
 
-/// Milliseconds that start over before an `f32` stops counting them one by one.
-priv const TIP_WRAP: u64 = 16_000_000
-
 priv fn tip_bubble<Msg>(mut v: ui.View<Msg>, e: Env, words: str, spec: TipSpec, keyed: bool) {
     let id = v.scope_id()
-    let now = ((v.now_ns / 1_000_000u64) % TIP_WRAP).to_f32()
+    let now = ((v.now_ns / 1_000_000u64) % MS_WRAP).to_f32()
     // When the last tooltip of any control was up: they share it.
     let i = v.springs.slide(ui.Id.none().child("vein.tooltip"), -1.0e9)
     let warm = v.springs.slides[i].read(v.now_ns)
     let kept = v.slide("tip.phase", 0.0)
-    let since = v.slide("tip.since", now)
     let was: TipPhase = if kept.x > 2.5 { .Dismissed } else if kept.x > 1.5 { .Shown } else if kept.x > 0.5 { .Waiting } else { .Hidden }
     let phase = was
     let held = v.pan(.Hold) is .Some(ev) && !(ev.kind is .End | .Cancel)
@@ -92,15 +88,8 @@ priv fn tip_bubble<Msg>(mut v: ui.View<Msg>, e: Env, words: str, spec: TipSpec, 
     else if !e.held.is_none() && v.hover_within(id) { phase = tip_step(phase, .Pressed) }
     else if keyed { phase = tip_step(phase, .Keyed) }
     else if !v.hover_within(id) { phase = tip_step(phase, .Out) }
-    else {
-        phase = tip_step(phase, .Over { warm: now - warm.x < TIP_WARM * 1000.0 })
-        // Numbers are written when they change and never every frame, so that what rests draws nothing.
-        if was == TipPhase.Hidden { v.slide_set(since, now) } else { phase = tip_step(phase, .Waited((now - since.x) / 1000.0)) }
-    }
-    if phase == TipPhase.Waiting {
-        let gone = if was == TipPhase.Hidden { 0.0 } else { (now - since.x) / 1000.0 }
-        v.draw_in(std.num.min<f32>(TIP_DELAY - gone, TIP_DELAY) + 0.002)
-    }
+    else { phase = tip_step(phase, .Over { warm: now - warm.x < TIP_WARM * 1000.0 }) }
+    if waited(mut v, "tip.since", phase == TipPhase.Waiting, TIP_DELAY) { phase = tip_step(phase, .Waited(TIP_DELAY)) }
     if was == TipPhase.Shown && phase != TipPhase.Shown { v.slide_set(warm, now) }
     v.slide_set(kept, match phase { .Hidden => 0.0, .Waiting => 1.0, .Shown => 2.0, .Dismissed => 3.0 })
     let a = ui.clamp01(v.spring("tip.there", if phase == TipPhase.Shown { 1.0 } else { 0.0 }, e.theme.motion.point))

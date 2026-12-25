@@ -551,7 +551,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## Hex — MIT License
 
 Vein's look, the values in `pkg/vein/tokens/`, takes its palette and measures from Hex, Anomaly's dictation app
-(<https://github.com/anomalyco/hex>), and the dot field of its progress bar (`dot_field` in `pkg/vein/controls/controls.blood`)
+(<https://github.com/anomalyco/hex>), and the dot field of its progress bar (`dot_field` in `pkg/vein/controls/progress.blood`)
 follows Hex's Dot Scope. The settings window (`sidebar_view` in `pkg/vein/shell`, the rows, headings and keycaps in
 `pkg/vein/containers`) takes its measures and the shape of its keycaps from Hex's. Hex's name, logo and icons are not
 used.

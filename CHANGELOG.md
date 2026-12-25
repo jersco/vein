@@ -2,6 +2,201 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.2.6
+
+- A long `vein.list` (some hundreds of rows) no longer scrolls on past its last row: a fast flick or a hard wheel spin
+  could leave it thousands of points past the end, on an empty screen.
+- On Android a `trip.watch` started while the phone's location is switched off reports once it is switched on: it
+  showed its notification and said nothing, ever.
+
+**Speed**
+
+- Shift choosing many rows of a `vein.table` (a shift-click, or shift with the arrows, Page Down or End) is quick however
+  many it takes. At 10,000 rows it could hold the app for a third of a second, at 100,000 for half a minute.
+- A closed `vein.combobox` no longer looks at its options, and an open one looks through them once in each drawing and
+  copies only the ones it shows. With 100,000 options a typed letter took some 65 ms and takes under 7.
+- A `vein.table` no longer stops the app when shift and an arrow are pressed after rows have gone from it.
+- What comes by itself (an answer of the database or the network, a sensor, `cmds.at`, timers of `cmds.after` due
+  together) no longer draws the screen each time. `update` runs as each one comes, and the view is drawn once, at the
+  next frame, for all of them. An app that gets many answers in a row, with a long list on screen, is many times quicker
+  through them. A hidden tab is no longer drawn for what arrives. `draw` no longer sees what stood between two answers
+  of one frame.
+- A kanban board or a grid with hundreds of cards scrolls many times faster: `board.columns` and `board.grid` are drawn
+  again for a scroll only while a card is carried. A grid of more than about a thousand cards no longer redraws without
+  end while nothing happens. `v.where_is` and `v.autoscroll` take `false` last where you make nothing of what moved,
+  and then a scroll that moves it costs no draw.
+
+**Parts**
+
+- Rows are two functions. `vein.row` is the row of a list: a title, and if you like a caption, details, a picture and a
+  value; `vein.row_with` adds a control of your own at its end. `vein.cell` is the place a row stands, for content of your
+  own. Both take a tap, an arrow and `actions`. An `unfold` among a section's rows draws rows of that card, and a
+  `section` inside a section sets its rows a step in: docs/components.md, "Rows".
+- `vein.heading_with(key, words) { }` is a heading with your own buttons at its end, such as "See all" or "Edit".
+- A `pager` takes `arrows: false` and `said`, what a screen reader says for the page shown. `week_strip` is built on it:
+  a screen reader steps through the weeks as through pages, with no "Previous week" and "Next week" buttons of their
+  own, and what is under the strip stands a point higher.
+
+**Text that fits**
+
+- The keys of pie and radar charts, the stages of a funnel and the names beside bars lying down grow with the text,
+  set in the caption size like the names under a chart (13 points, not 12). Where a name has no room beside its numbers
+  or its bar, they stand under each other.
+
+**Typing into the system's own fields**
+
+- `vein do` and `vein test --on` tap and type into long, growing and secure fields, on every system. What goes into a
+  secure field is not said back and not written into a report or a recorded test.
+
+**Tests in the real app**
+
+- `vein test --on sim`, `--on mac` and `--on android` play the tests marked `.replayable()` on a simulator, as a Mac app
+  and on a phone or emulator, as `--on web` does in a browser. They run a copy of the app named with `.veintest`, so the
+  app you use stays as it is. [In the real app](docs/testing.md#in-the-real-app).
+- A test that fails there stands on the page of `vein test --report`, with what each step did and a picture of it.
+- `--repeat 20` runs every test twenty times there and says how often each failed. `--retry 2` runs a failed one again
+  and marks a test that needed it with ⚠ and the attempt that passed, never ✓.
+
+**Plugins**
+
+- A plugin with no file for a platform answers `here()` there with `.NoneHere` by itself: `livephoto.here` on Android
+  is an answer now, not a `missing` failure.
+- `icon-dark.png` and `icon-tinted.png` beside `icon.png` are what an iPhone shows with dark and tinted icons.
+- A plugin has `end()`, on the web `gone()`: called once when the app it belongs to goes while the process goes on, as
+  when a project is closed in Vein Go. See [plugins](docs/plugins.md#ending-with-the-app).
+- A plugin whose work the system goes on with after the app is gone says `"lingers": true` in plugin.json, so that
+  Vein Go can end it for a project that is closed.
+- A finger on a toggle, a checkbox, a choice, a slider, a stepper, a row, a menu or a button no longer closes the
+  keyboard of the field you are typing in, and the caret stays where it was. A tap beside everything closes it, as do a
+  sheet or an alert that comes over the field, and `application.hide_keyboard` where a button should. A click with a
+  mouse moves the focus to what it clicks, as before. A menu of your own, drawn over the page, says
+  `v.keeps_keyboard()` to leave the field its keyboard.
+
+**Keyboard**
+
+- On Android, going from a field to a native text view such as `vein.growing_field` took two taps: the keyboard closed
+  on the first.
+- On iPhone `application.drag_hides_keyboard` closes the keyboard of a Blood field too: it came straight back before.
+
+**A mouse and the keys, for a component of your own**
+
+- `v.hover()` says where a mouse or a pen is over a box, and can move a `View.follow` with it without running `draw`.
+- `v.take_keys()` makes a box a stop of the Tab key and returns Left, Right, Home, End and Escape; `v.has_keys()` says
+  whether it has the keyboard. Neither needs a message of your app's.
+- In a test, `p.mouse()`, dark mode and other settings changed after the first draw reach the app before the next
+  action, not after it.
+
+**The tool**
+
+- A changed word, size or colour in a view is on the screen before the compile is done, in a few hundredths of a second
+  on a Mac; the compile follows as before. `vein dev` compiles a copy of your app for this
+  ([how](docs/design/literal-reload.md)); `--exact` turns it off. Each save's line says where its time went.
+- `vein plugins`, and `vein add` without a name, list the parts for the screen (`chart`, `markdown`) as well as the
+  features of the device; `--json` gives both.
+
+**The device**
+
+- Each `library.Item` says whether it is a `favorite`, so that a grid can draw a heart.
+- A plugin may name attributes of Android's `<application>`, under `"android": { "application_attributes": … }`. Two
+  that give one of them different values stop the build.
+
+**Parts said inside the body**
+
+- `vein.foot`, `vein.leading` and `vein.trailing` say a part of the component around: what stays under what scrolls, and
+  what stands in its bar. A sheet and a screen keep all three, a card its foot, a tab view what stands beside its bar.
+  With no `foot` no room is kept for one.
+
+**Look**
+
+- A disabled button keeps a quiet ground, in light and dark: a large one showed only its words.
+- The colour a colour panel shows is as high as the field beside it.
+- The boxes of a code field are theme sizes (`code_w`, `code_h`, `code_text`). On a desk, the arrows of a date picker
+  and the − and + of a stepper follow the sizes for a mouse.
+
+**Menus**
+
+- A menu lies over everything wherever it is declared, as an alert and a sheet do: you no longer have to draw it at the
+  root of your screen.
+
+**Keeping data**
+
+- What `App.save` gives is written the same way everywhere: at once, at most once a second while the app is busy, and at
+  once when it is left ([when it is written](docs/start.md#when-it-is-written)). An Android app that changed all the time
+  saved nothing while it was open. The web keeps it in IndexedDB: a page is no longer held up after every change, and a
+  state of more than 3 MB is kept. What was kept before is moved over on the first start.
+
+**Charts**
+
+- A mouse over a chart shows the value under it as a finger does, and Tab reaches a chart: Left, Right, Home and End
+  step through its values and Escape lets go. A screen reader says the step the arrows come to.
+
+**Markdown**
+
+- `vein.markdown_editor` writes Markdown as it is: marks fade beside the words they style, Return goes on with a list, an
+  address pasted over words links them, buttons stand over the phone's keyboard, and a wide window can show the result
+  beside. Keep a `vein.MarkdownDraft` and give it what the editor says with `take`.
+- Its parts serve other things: `vein.styled_editor` is the system's editor with looks you give the words (code in color,
+  say), with `vein.markdown_styles` and `vein.markdown_edit`.
+- Tried in Chromium and an iPhone simulator. The Android app builds and was not run. An older browser without
+  `contenteditable="plaintext-only"` shows a plain text box, where the buttons and Command+B do nothing.
+
+**Fixed**
+
+- A picture pinched larger and dragged shows the part that comes into view, in `vein.viewer` and in any box of a
+  `vein.zoomable` that cuts what is in it. On an iPhone or a Mac, part of the screen stayed blank.
+- An app with `webview` did not start on iOS 18's simulators, which lack a library of Apple's that finding words in a page
+  asked for.
+- `vein measure` on a simulator says so, with what the app said last, when a start ends without a first frame. It said
+  nothing before.
+- A flick that reaches the app in only a few steps, as a testing tool's swipe does, moves a list by all of it, and turns
+  a page or closes a sheet. Fingers were not affected.
+- After the app's logic has stopped on an error, `application.stay_awake` no longer holds the screen on, on iPhone and Android.
+- `library.delete` on Android 10 answered `Deleted` for a picture the app had not saved, and the file stayed on the
+  phone. It deletes it now, and `Deleted` names only what is really gone, on every version.
+- `vein.styled_editor` and `vein.markdown_editor`: words your app changes (capitals, a limit, a filter) reach the editor.
+  An edit or words of yours that arrive after more was typed, or while a keyboard composes, go in around what was
+  typed. A picture pasted on the web no longer takes the selected words away.
+- A caret you place after words changed, as behind a mention chosen with the keyboard, is no longer lost.
+- `vein.styled_editor` on iPhone and Android: words pasted over others that start the same keep their looks.
+
+**To change**
+
+- in your plugin, if it has something of its own called `end()` or `scope`: rename it. A plugin's `end()` is what the
+  host calls when the app it belongs to goes, and `scope` is what stands in front of the names it keeps things under.
+- in your app: `.Here(yes)` of `search` and `shortcuts` is `.Here(here)`, as the others: `yes` was `here == .Yes`.
+- in your app: the row functions are now `vein.row`, `vein.row_with` and `vein.cell`. A `Row` keeps its words, so pass a
+  variable as `name.clone()`, and a generic part of your own that draws a row needs `Msg: std.Clone + std.Storable`.
+  | Old | New |
+  |---|---|
+  | `row(key) { }` | `cell(key, vein.Cell {}) { }` |
+  | `row_button(key, RowButton { said, hint, actions, ends_in_button: true }, msg) { }` | `cell(key, vein.Cell { tap: .Some(msg), said, hint, actions, ends: .Button }) { }` |
+  | `setting_block(key) { }` | `cell(key, vein.Cell {}) { }`; put a `v.col` in it for more than one thing |
+  | `navigation_link(key, words, symbol, detail, msg)` | `row(key, vein.Row { title: words, picture: .Symbol(symbol), value: detail, tap: .Some(msg), ends: .Arrow })` |
+  | `labeled_content(key, name, value)` | `row(key, vein.Row { title: name, value })` |
+  | `setting(key, title, SettingSpec { symbol, caption, command, flash }) { }` | `row_with(key, vein.Row { title, picture: .Symbol(symbol), caption, detail: [.Code(command)], flash }) { }` |
+  | `setting_link(key, title, spec, value, choose, msg)` | `row(key, vein.Row { title, value, tap: .Some(msg), ends: .Menu })`, or `ends: .Arrow` |
+  | `value_button(key, words, value, choose, msg)` | the whole row: `row` with `value`, `tap` and `ends` |
+  | `item_row(key, Item { .. })` | `row(key, vein.Row { .. })`: `lead` is a `.Words` detail, `unit` goes into `value`, `button` is drawn by `row_with` with `ends: .Button`, `tap` is `.Some(msg)`; `said` and `hint` are gone |
+  | `item_row_with` and `ItemPicture.Own` | a `cell` of your own |
+  | `disclosure_group(key, words, open, msg) { }` | `row(key, vein.Row { title: words, tap: .Some(msg), ends: .Open(open) })`, then `unfold("${key}.inside", open)` with a `section` in it |
+  | `folding(key, words, open, msg) { }` | a `cell` with `ends: .Open(open)` and a `heading` in it, then `unfold` |
+  | `section_heading(key, words) { }` | `heading_with(key, words) { }` |
+  | `group_box(key, title) { }` | `card`, or a `section` of its own |
+  A theme still tunes rows that lead on as `.Link` and rows that open as `.Disclosure`.
+- in your app, only if it has a table: what `TableRows.row_cell` answers is now `vein.TableCell`, not `vein.Cell`.
+- In looks: a row's symbol is centered, gray and as big as the body text asks, its title is in the body weight, the
+  value is gray, and the lines between settings rows stop at `theme.space.line_inset` like every other row's. Where the
+  words, the value and what stands at a row's end do not fit side by side, the value and the end stand under the words;
+  at twice the text and more the picture may stand over them too. A heading that opens has its arrow at the far end.
+- `application.open("example.com")`, an address with no scheme, still opens nothing, and a development build now says
+  so in its log, with the address to write: `https://example.com`.
+- in an app with `library`: on Android 10 it now asks for the older kind of access to the storage
+  (`requestLegacyExternalStorage`, and `WRITE_EXTERNAL_STORAGE` up to Android 10), and the person is not asked about
+  each picture there.
+- in your app, if you use `v.keeps_focus()`: it now covers every button and text field inside the container, however
+  deep, not only those directly in it. Where a button deeper inside should take the keyboard away, move it out of the
+  container.
+
 ## 0.2.5
 
 **Speed**

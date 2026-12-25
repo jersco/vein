@@ -42,7 +42,13 @@ static NSURL *searchHit(NSUserActivity *activity) {
     [self page:BloodLaunchURL ?: searchHit(options.userActivities.anyObject)];
 }
 // The app's own pages (`vein.addresses`).
-- (void)page:(NSURL *)url { if (url) [(BloodViewController *)self.window.rootViewController openLink:url]; }
+- (void)page:(NSURL *)url {
+#if BLOOD_GUEST
+    // A computer's link carries its key: it is for Go's plugins to hear, never for the project that may be on screen.
+    if ([url.scheme.lowercaseString isEqualToString:@"veingo"]) return;
+#endif
+    if (url) [(BloodViewController *)self.window.rootViewController openLink:url];
+}
 - (void)opened:(NSURL *)url {
     if (!url) return;
     [NSNotificationCenter.defaultCenter postNotificationName:@"BloodOpenURL" object:url];

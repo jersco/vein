@@ -34,7 +34,7 @@ pub fn pie<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, p: chart.Pie) {
     let n = p.parts.len()
     let total = 0.0f32
     for s in p.parts { total += std.num.max<f32>(s.value, 0.0) }
-    let font = e.type_at(KEY_TEXT, ui.FACE_REGULAR, .Left)
+    let font = key_font(e, ui.FACE_REGULAR, .Left)
     let colors = shades(e, e.card(v), [s.ink for s in p.parts])
     let values: Vec<f32> = [s.value for s in p.parts]
     let whole = shares_of(values)
@@ -48,7 +48,7 @@ pub fn pie<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, p: chart.Pie) {
         let widest = 0.0f32
         for i in 0..n { widest = std.num.max<f32>(widest, v.measure_text("${p.parts[i].words}${amounts[i]}${shares[i]}", font)) }
         let beside = all - across_round - 24.0 >= std.num.max<f32>(widest + 56.0, 160.0)
-        let at: Option<u64> = part_at(mut v, p, total, across_round)
+        let (at, keyed) = part_at(mut v, p, total, across_round, beside, side)
         let shown: Option<u64> = if at is .Some(_) { at } else { p.mark }
         let box = if beside { ui.Box { gap: e.space(.Part), align: .Center } } else { ui.Box { gap: e.space(.Item), align: .Center } }
         if beside {
@@ -62,23 +62,30 @@ pub fn pie<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, p: chart.Pie) {
                 key_rows(mut v, e, colors, [s.words.clone() for s in p.parts], amounts, shares, amounts, shown, all)
             }
         }
+        // What the arrows come to is said, as the screen shows it.
+        if keyed && at is .Some(i) && i < n { v.announce("${p.parts[i].words}: ${amounts[i]}, ${shares[i]}") }
     }
 }
 
-/// The part under a finger sliding over the round.
-priv fn part_at<Msg>(mut v: ui.View<Msg>, p: chart.Pie, total: f32, size: f32) -> Option<u64> {
-    held_step(mut v, .Sideways, if total > 0.0 { p.parts.len() } else { 0 }) { ev =>
-        // The round stands at the top left, or in the middle where the legend is under it.
-        let x = ev.x - ev.rect.x - (if ev.rect.w > size * 1.8 { size * 0.5 } else { ev.rect.w * 0.5 })
-        let y = ev.y - ev.rect.y - size * 0.5
+/// The part being read: the one a finger or a mouse is over, or the arrows have come to. `beside` puts the round at
+/// the left of the box, `side` in, and otherwise it stands in the middle.
+priv fn part_at<Msg>(mut v: ui.View<Msg>, p: chart.Pie, total: f32, size: f32, beside: bool, side: f32) -> (Option<u64>, bool) {
+    // Where the round stood at the last draw.
+    let round_is = v.where_is(v.scope_id().child("body").child("round"), ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    read_step(mut v, .Sideways, 0, if total > 0.0 { p.parts.len() } else { 0 }) { x, y, rect =>
+        let drawn = round_is.w > 0.0
+        let cx = if drawn { round_is.x + round_is.w * 0.5 - rect.x } else if beside { side + size * 0.5 } else { rect.w * 0.5 }
+        let cy = if drawn { round_is.y + round_is.h * 0.5 - rect.y } else { size * 0.5 }
+        let (dx, dy) = (x - cx, y - cy)
         // A part of a turn, clockwise from the top.
-        let turn = std.f32.atan2(x, 0.0 - y) / ui.motion.TAU
+        let turn = std.f32.atan2(dx, 0.0 - dy) / ui.motion.TAU
         let part = if turn < 0.0 { turn + 1.0 } else { turn }
+        let reach = size * 0.5 + 8.0
         let upto = 0.0f32
-        let found: Option<(u64, Option<ui.Rect>)> = .None
+        let found: Option<chart.Under> = .None
         for i in 0..p.parts.len() {
             upto += std.num.max<f32>(p.parts[i].value, 0.0) / total
-            if part <= upto + 0.0001 { found = .Some((i, .None)); break }
+            if part <= upto + 0.0001 { found = .Some(chart.Under { step: i, on: dx * dx + dy * dy <= reach * reach }); break }
         }
         found
     }
@@ -125,7 +132,7 @@ priv fn round<Msg>(mut v: ui.View<Msg>, e: vein.Env, p: chart.Pie, total: f32, c
             let words = if shown is .Some(i) { p.parts[i].words.clone() } else if p.middle != "" { unit } else { "Total" }
             let amount = if shown is .Some(i) { amounts[i].clone() } else if p.middle != "" { number_of } else { e.amount(total.to_f64(), 0, "") }
             let big = e.type_at(24.0, ui.FACE_BOLD, .Center).tabular()
-            let small = e.type_at(KEY_TEXT, ui.FACE_REGULAR, .Center)
+            let small = e.type_at(FITTED_TEXT, ui.FACE_REGULAR, .Center)
             let inner = std.num.max<f32>(size * p.hole - 8.0, 1.0)
             // A number too long for the hole is written short, and smaller if it must be.
             let long = v.measure_text(amount, big) > inner

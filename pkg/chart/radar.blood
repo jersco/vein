@@ -43,12 +43,12 @@ pub fn radar<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, r: chart.Radar) {
     let (box, side) = in_card(v, e)
     v.col(key, ui.Box { gap: e.space(.Item), ..box }) { mut v =>
         let all = ui.nonneg_f32(v.room(ui.Size { w: v.width() - 32.0, h: 0.0 }).w - side * 2.0)
-        let line = std.f32.ceil(e.pt(KEY_TEXT) * 1.3)
+        let line = std.f32.ceil(FITTED_TEXT * e.theme.text.scale * 1.3)
         // Room for the names at the sides, and over and under: two lines of each.
         let name_w = std.num.max<f32>(std.num.min<f32>(all * 0.24, 110.0), 40.0)
         let reach = std.num.max<f32>(std.num.min<f32>(r.size * 0.5 - line * 2.0 - 8.0, all * 0.5 - name_w - 8.0), 20.0)
         let high = (reach + line * 2.0 + 8.0) * 2.0
-        let at = axis_at(mut v, n, all, high)
+        let (at, keyed) = axis_at(mut v, n, all, high)
         let shown: Option<u64> = if at is .Some(_) { at } else { r.mark }
         v.stack("web", ui.Box { w: .Fixed(all), h: .Fixed(high) }) { mut v =>
             web(mut v, e, r, n, top, colors, shown, all, high, reach)
@@ -67,6 +67,12 @@ pub fn radar<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, r: chart.Radar) {
         for s in r.series { for i in 0..n { widest.push(radar_amount(e, s.values, i)) } }
         // One series with no name has nothing to say until an axis is read.
         if names.len() > 1 || (names.len() == 1 && (names[0] != "" || values[0] != "")) { key_rows(mut v, e, colors, names, values, [], widest, .None, all) }
+        // What the arrows come to is said: the axis and each series' value on it.
+        if keyed && at is .Some(i) && i < n {
+            let said = ""
+            for s in r.series { said = "${said}${if said != "" { ", " } else { "" }}${s.name}${if s.name != "" { " " } else { "" }}${radar_amount(e, s.values, i)}" }
+            v.announce("${r.axes[i]}: ${said}")
+        }
     }
 }
 
@@ -74,12 +80,17 @@ priv fn radar_amount(e: vein.Env, values: [f32], i: u64) -> str {
     plain(e, if i < values.len() { values[i] } else { 0.0 })
 }
 
-/// The axis nearest a finger sliding over the web.
-priv fn axis_at<Msg>(mut v: ui.View<Msg>, n: u64, wide: f32, high: f32) -> Option<u64> {
-    held_step(mut v, .Sideways, n) { ev =>
-        let turn = std.f32.atan2(ev.x - ev.rect.x - wide * 0.5, 0.0 - (ev.y - ev.rect.y - high * 0.5)) / ui.motion.TAU
+/// The axis being read: the one nearest a finger or a mouse over the web, or the one the arrows have come to.
+priv fn axis_at<Msg>(mut v: ui.View<Msg>, n: u64, wide: f32, high: f32) -> (Option<u64>, bool) {
+    // Where the web stood at the last draw.
+    let web_is = v.where_is(v.scope_id().child("web"), ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    read_step(mut v, .Sideways, 0, n) { x, y, rect =>
+        let drawn = web_is.w > 0.0
+        let cx = if drawn { web_is.x + web_is.w * 0.5 - rect.x } else { rect.w * 0.5 }
+        let cy = if drawn { web_is.y + web_is.h * 0.5 - rect.y } else { high * 0.5 }
+        let turn = std.f32.atan2(x - cx, 0.0 - (y - cy)) / ui.motion.TAU
         let part = if turn < 0.0 { turn + 1.0 } else { turn }
-        .Some((std.f32.round(part * n.to_f32()).to_u64() % n, .None))
+        .Some(chart.Under { step: std.f32.round(part * n.to_f32()).to_u64() % n, on: std.f32.abs(y - cy) <= high * 0.5 && std.f32.abs(x - cx) <= wide * 0.5 })
     }
 }
 
@@ -137,7 +148,7 @@ priv fn web<Msg>(mut v: ui.View<Msg>, e: vein.Env, r: chart.Radar, n: u64, top: 
 /// The name of each axis beyond the end of its spoke. Where two would meet, the later is left out.
 priv fn axis_names<Msg>(mut v: ui.View<Msg>, e: vein.Env, r: chart.Radar, n: u64, shown: Option<u64>, wide: f32, high: f32, reach: f32, name_w: f32) {
     let middle = ui.canvas.Pt.new(wide * 0.5, high * 0.5)
-    let line = std.f32.ceil(e.pt(KEY_TEXT) * 1.3)
+    let line = std.f32.ceil(FITTED_TEXT * e.theme.text.scale * 1.3)
     let taken: Vec<ui.Rect> = []
     // The one being read goes first, so that it is always there.
     let order: Vec<u64> = []
@@ -148,7 +159,7 @@ priv fn axis_names<Msg>(mut v: ui.View<Msg>, e: vein.Env, r: chart.Radar, n: u64
         let across_of = (p.x - middle.x) / (reach + 8.0)
         let down = (p.y - middle.y) / (reach + 8.0)
         let align: ui.TextAlign = if across_of > 0.3 { .Left } else if across_of < -0.3 { .Right } else { .Center }
-        let font = e.type_at(KEY_TEXT, if shown == .Some(i) { ui.FACE_BOLD } else { ui.FACE_REGULAR }, align)
+        let font = e.type_at(FITTED_TEXT, if shown == .Some(i) { ui.FACE_BOLD } else { ui.FACE_REGULAR }, align)
         let room = if across_of > 0.3 { wide - p.x } else if across_of < -0.3 { p.x } else { name_w * 1.5 }
         let w = std.num.min<f32>(std.f32.ceil(v.measure_text(r.axes[i], font)) + 2.0, std.num.max<f32>(std.num.min<f32>(room, name_w * 1.5), 1.0))
         let h = if std.f32.ceil(v.measure_text(r.axes[i], font)) + 2.0 > w { line * 2.0 } else { line }

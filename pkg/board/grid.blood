@@ -157,15 +157,16 @@ pub fn grid<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key
             let whole = if h < 0.0 { guess } else { h + pad * 2.0 }
             tall.push(if c.resizes && grid.arranging { std.num.max<f32>(whole, TWO_KEYS - gap) } else { whole })
         }
-        let order: Vec<u64> = [i for i in 0..n]
-        let rest = pack(order, spans.clone(), tall.clone(), cols, cw, gap, !looks)
+        let rest = pack(order_of(n), spans.clone(), tall.clone(), cols, cw, gap, !looks)
         // The card in the hand: how far the page has gone under it, where that puts it, and which place is nearest.
         // There is no edge to scroll from at the very top of a page.
         // Below the top bar, or out of reach above the screen.
-        let head = if v.autoscroll(0.0) > 0.5 { e.look.safe.top + 44.0 } else { -v.height() * 2.0 }
+        // The page is followed only while a card is in the hand: without one, its scrolling draws no grid again.
+        let holding = up is .Some(_)
+        let head = if v.autoscroll(0.0, holding) > 0.5 { e.look.safe.top + 44.0 } else { -v.height() * 2.0 }
         let page = ui.Rect { x: 0.0, y: head, w: 0.0, h: v.height() - e.look.safe.bottom - head }
         let speed = if up is .Some(_) { vein.edge_speed(sy.x, page) } else { 0.0 }
-        let scrolled = v.autoscroll(speed)
+        let scrolled = v.autoscroll(speed, holding)
         let carried = if up is .Some(_) { scrolled - top.x } else { 0.0 }
         let place = at.x.to_u64()
         let room: f32 = 0.0
@@ -374,6 +375,14 @@ priv fn card_edge<Msg>(mut v: ui.View<Msg>, e: vein.Env, lift: f32) {
     }
 }
 
+/// Corner `k` of the four round a card `w` by `h`, `off` out from it: whether it is at the right and at the foot, where
+/// its marks meet, and where the arm across and the arm down, each `long`, begin.
+priv fn corner_of(k: u64, w: f32, h: f32, off: f32, long: f32) -> (bool, bool, f32, f32, f32, f32) {
+    let (right, low) = (k % 2 == 1, k >= 2)
+    let (x, y) = (if right { w + off } else { 0.0 - off }, if low { h + off } else { 0.0 - off })
+    (right, low, x, y, if right { x - long } else { x }, if low { y - long } else { y })
+}
+
 /// The four corner marks of a card being arranged, half the gap between cards away from it, so that neighbours share
 /// theirs.
 priv fn card_marks<Msg>(mut v: ui.View<Msg>, e: vein.Env, shown: ui.Slide, w: f32, h: f32) {
@@ -384,16 +393,13 @@ priv fn card_marks<Msg>(mut v: ui.View<Msg>, e: vein.Env, shown: ui.Slide, w: f3
     v.stack("marks", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0) }) { mut v =>
         v.follow(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
         for corner in 0..4u64 {
-            let right = corner == 1 || corner == 3
-            let low = corner >= 2
-            let x = if right { w + off } else { 0.0 - off }
-            let y = if low { h + off } else { 0.0 - off }
+            let (_, _, x, y, ax, ay) = corner_of(corner, w, h, off, long)
             v.col_ix(corner * 2, ui.Box { w: .Fixed(long), h: .Fixed(thick) }) { mut v =>
-                v.shift(if right { x - long } else { x }, y - thick * 0.5)
+                v.shift(ax, y - thick * 0.5)
                 v.rect("a", ui.Box { h: .Fill, style: st })
             }
             v.col_ix(corner * 2 + 1, ui.Box { w: .Fixed(thick), h: .Fixed(long) }) { mut v =>
-                v.shift(x - thick * 0.5, if low { y - long } else { y })
+                v.shift(x - thick * 0.5, ay)
                 v.rect("b", ui.Box { h: .Fill, style: st })
             }
         }
@@ -437,18 +443,13 @@ priv fn card_landing<Msg>(mut v: ui.View<Msg>, e: vein.Env, to: Option<Spot>, wi
         let (w, h) = (spot.w, spot.h)
         let (cx, cy) = (w * 0.5, h * 0.5)
         for corner in 0..4u64 {
-            let right = corner == 1 || corner == 3
-            let low = corner >= 2
-            let px = if right { w + off } else { 0.0 - off }
-            let py = if low { h + off } else { 0.0 - off }
+            let (right, low, px, py, ax, ay) = corner_of(corner, w, h, off, long)
             // The arm along the card's width, out to the page's edge one way and to the middle of the card the other.
-            let ax = if right { px - long } else { px }
             // An arm is its box, painted: what grows of a box is its own paint, not what is in it.
             v.col_ix(corner * 2, ui.Box { w: .Fixed(long), h: .Fixed(thick), style: st }) { mut v =>
                 v.shift(ax, py - thick * 0.5)
                 v.follow(reach, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: (if right { cx } else { px - fx }) - ax, wider: (if right { px + fx - cx } else { cx - px + fx }) - long, taller: fine - thick, fill: .Some(lit) }], 0.0, 0.0)
             }
-            let ay = if low { py - long } else { py }
             v.col_ix(corner * 2 + 1, ui.Box { w: .Fixed(thick), h: .Fixed(long), style: st }) { mut v =>
                 v.shift(px - thick * 0.5, ay)
                 v.follow(reach, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: (if low { cy } else { py - fy }) - ay, taller: (if low { py + fy - cy } else { cy - py + fy }) - long, wider: fine - thick, fill: .Some(lit) }], 0.0, 0.0)

@@ -58,7 +58,7 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         val remote = source.startsWith("https://") || source.startsWith("http://")
         val file = if (remote) null else files.at(source)
         if (file != null && !file.exists()) throw Failure("missing", "There is no file $source.")
-        end()
+        over()
         val player = MediaPlayer()
         val sound = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
         player.setAudioAttributes(sound)
@@ -74,7 +74,7 @@ class PlayerPlugin : Plugin(), PlayerCalls {
             override fun onPlay() = set(true)
             override fun onPause() = set(false)
             override fun onSeekTo(pos: Long) = jump(pos)
-            override fun onStop() = end()
+            override fun onStop() = over()
             override fun onSkipToNext() { track?.answers?.send(PlayerEvent.Next) }
             override fun onSkipToPrevious() { track?.answers?.send(PlayerEvent.Previous) }
         })
@@ -88,11 +88,11 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         }
         player.setOnSeekCompleteListener { report() }
         player.setOnCompletionListener { if (track === t) finished() }
-        player.setOnErrorListener { _, _, _ -> if (track === t) { end(); answers.fail(Failure("failed", "$source cannot be played.")) }; true }
+        player.setOnErrorListener { _, _, _ -> if (track === t) { over(); answers.fail(Failure("failed", "$source cannot be played.")) }; true }
         try {
             if (file != null) player.setDataSource(file.path) else player.setDataSource(context, Uri.parse(source))
             player.prepareAsync()
-        } catch (_: Exception) { end(); throw Failure("failed", "$source cannot be played.") }
+        } catch (_: Exception) { over(); throw Failure("failed", "$source cannot be played.") }
         val manager = context.getSystemService(AudioManager::class.java)
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(sound)
             // A phone call or another player: stop, and leave it to the person to go on.
@@ -104,7 +104,7 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         context.startForegroundService(Intent(context, PlayerService::class.java))
         native.later.postDelayed(tick, 500)
         // Last, so that a stop which came already finds all of it.
-        answers.onStop { end() }
+        answers.onStop { over() }
     }
 
     private fun set(on: Boolean) {
@@ -170,7 +170,7 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         if (track == null) leave()
     }
 
-    internal fun end() {
+    internal fun over() {
         val t = track ?: return
         close()
         leave()
@@ -214,5 +214,5 @@ class PlayerService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) { PlayerPlugin.current?.end() }
+    override fun onTaskRemoved(rootIntent: Intent?) { PlayerPlugin.current?.over() }
 }

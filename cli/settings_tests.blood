@@ -51,6 +51,18 @@ test "a key of app.json that nothing reads stops the build, with the one meant o
     }
 }
 
+test "app.json asks for a recording to go on only of an app with a package that records" {
+    provide { std.sys.Host } {
+        let asks = "{\"name\": \"Toy\", \"background_recording\": \"Your walk\"}"
+        let p = project("records", asks, TORCH, "{\"background_recording\": \"Holds\"}")?
+        assert refused(p) == ""
+        tool.remove(p.root)
+        let p = project("records-not", asks, "", "{\"background_recording\": \"Holds\"}")?
+        assert refused(p).contains("\"background_recording\", which the ") && refused(p).contains("add it (vein add ")
+        tool.remove(p.root)
+    }
+}
+
 test "a plugin that is not Vein's gets the same parts of a build" {
     provide { std.sys.Host } {
         let json = "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"apple_team\": \"ABCDE12345\", \"domains\": [\"example.com\"], \"glow\": {\"level\": 3}, \"spare\": \"abc\", \"receives\": [\"text\"], \"actions\": [{\"id\": \"on\", \"title\": \"Light on\"}]}"
@@ -60,6 +72,8 @@ test "a plugin that is not Vein's gets the same parts of a build" {
         p.generate()?
         let xcode = tool.read_text(p.path("${p.xcodeproj()}/project.pbxproj"))?
         assert xcode.contains("torch/Page.swift") && xcode.contains("ToyShare") && xcode.contains("VEIN_PRACTICE_SPARE")
+        // Only an app whose app.json says "guest" can load another app's code.
+        assert !xcode.contains("BLOOD_GUEST")
         let plist = tool.read_text(p.path(".vein/made/toy/Info.plist"))?
         assert plist.contains("<key>BloodConfig</key>") && plist.contains("<key>level</key>") && plist.contains("$$(VEIN_PRACTICE_SPARE)") && !plist.contains("abc")
         assert tool.read_text(p.path(".vein/made/toy/Actions.swift"))?.contains("Torch.pick(\"on\")")
@@ -71,4 +85,30 @@ test "a plugin that is not Vein's gets the same parts of a build" {
         assert tool.read_text("${p.root}/web/app.webmanifest")?.contains("share-target")
         tool.remove(p.root)
     }
+}
+
+/// In Vein Go the bundle is Go's, so a plugin that read BloodConfig from it would read Go's app.json, not the project's.
+test "a plugin reads its config from whoever it belongs to" {
+    provide { std.sys.Host } {
+        let swift = tool.read_text("${tool.here()}/pkg/native/ios/Plugin.swift")?
+        assert swift.contains("final var config: [String: Any] { native.config }")
+        assert swift.contains("BloodNative.openGuest(scope:") && swift.contains("app/app.json")
+    }
+}
+
+test "only an app's own app.json asks for the loader of other code, and no release but Vein Go's carries it" {
+    provide { std.sys.Host } {
+        let p = project("loads", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"guest\": true}", "", "{}")?
+        p.adding = true
+        p.generate()?
+        let xcode = tool.read_text(p.path("${p.xcodeproj()}/project.pbxproj"))?
+        // Once, in the build that is made to be tried.
+        assert xcode.split("BLOOD_GUEST=1").len() == 2 && xcode.contains("DEBUG BLOOD_GUEST")
+        // The host finds what to sweep in a list the build writes, and names no package itself.
+        assert tool.read_text(p.path(".vein/made/toy/Starts.swift"))?.contains("let bloodLingeringPlugins: [String] = []")
+        let said = try { p.release_or_stop(p.app("toy")?)?; "" } catch { tool.Stop { words, .. } => words.clone() }
+        assert said.contains("\"guest\": true") && said.contains("no release")
+        tool.remove(p.root)
+    }
+    assert tool.manifest_fault(tool.parse("{\"guest\": true}", "plugin.json")?).contains("not a plugin's to say")
 }

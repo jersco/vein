@@ -5,6 +5,12 @@ final class SoundPlugin: Plugin, SoundCalls, AVSpeechSynthesizerDelegate {
     private var speaking: [ObjectIdentifier: Answers<SoundEvent>] = [:]
 
     override func setup() { synthesizer.delegate = self }
+    // The audio session is the process's: what it was set to would stay.
+    override func end() {
+        synthesizer.stopSpeaking(at: .immediate)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        try? AVAudioSession.sharedInstance().setCategory(.soloAmbient)
+    }
 
     func play(path: String, volume: Double, repeats: Bool, answers: Answers<SoundEvent>) async throws {
         let url = BloodFiles.url(path)

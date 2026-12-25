@@ -14,6 +14,11 @@ import kotlin.coroutines.suspendCoroutine
 
 class SoundPlugin : Plugin(), SoundCalls {
     private var voice: TextToSpeech? = null
+    override fun end() {
+        voice?.shutdown()
+        voice = null
+        ready = false
+    }
     private var ready = false
     private val speaking = LinkedHashMap<String, Speech>()
     private val waiting = ArrayList<Continuation<SoundEvent>>()

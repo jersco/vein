@@ -64,3 +64,116 @@ priv fn notice_spec<Msg>(e: Env, role: ToastRole, undo: Option<u64>, move msg: M
     let _ = move msg
     ToastSpec<Msg> { role, seconds: 4.0 }
 }
+
+/// What a toast tells: news, something to look out for, or something that went wrong. The last two have a color of
+/// their own, a symbol where the toast was given none, and are read out as a warning or an error.
+@derive(Copy, Eq)
+pub enum ToastRole { Normal, Warning, Destructive }
+
+/// The button of a toast, such as Undo.
+pub struct ToastAction<Msg> {
+    pub words: str
+    /// What choosing it sends. Close the toast when you hear it.
+    pub msg: Msg
+}
+
+/// What a toast is beyond its words.
+pub struct ToastSpec<Msg> {
+    pub role: ToastRole = .Normal
+    pub action: Option<ToastAction<Msg>> = .None
+    /// It sends `closed` by itself after this long. At 0 one with an action does after 8 seconds, and one without stays
+    /// until you close it. New words start its time again.
+    pub seconds: f32 = 0.0
+}
+
+/// A short message that rises from the bottom. Keep drawing it with `open: false` so that it can leave. It sends `closed` when
+/// it is pushed down, and by itself after `seconds`, or after 8 with an action. While a screen reader is on, one with an
+/// action stays and has a button that dismisses it, which only that reads.
+///
+/// ```blood
+/// vein.toast(mut v, e, "toast", s.gone, "Deleted", "trash", .UndoGone, .Some(vein.ToastSpec { action: .Some(vein.ToastAction { words: "Undo", msg: .Undo }) }))
+/// ```
+pub fn toast<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, words: str, symbol: str, move closed: Msg, move spec: Option<ToastSpec<Msg>> = .None) {
+    let e = around.tuned(.Toast)
+    let ToastSpec { role, action, seconds } = spec ?? ToastSpec<Msg> {}
+    let held = action is .Some(_) && e.look.screen_reader
+    let at = v.slide(key, 0.0)
+    // Someone using a screen reader puts away a toast with an action themselves: it does not leave under them.
+    let waits: f32 = if held { 0.0 } else if seconds > 0.0 { seconds } else if action is .Some(_) { 8.0 } else { 0.0 }
+    if toast_due(mut v, key, open && !at.held, words, waits) { if ui.copied(closed) is .Some(msg) { v.answer(move msg) } }
+    if !open && !(at.x > 0.004) && !at.held { v.slide_to(at, 0.0, e.theme.motion.toast); let _ = move closed; return }
+    let inside = e
+    // Over the window, so that it rises from the foot of the screen wherever the app calls it. It takes no touches but its
+    // own, and no screen reader is kept in it.
+    let _ = v.present(key, ui.Layer { open: true, holds: .Nothing, kept: true }) { mut v, move _at =>
+        if ui.copied(closed) is .Some(msg) { snackbar(mut v, inside, key, open, at, words, symbol, role, action, held, move msg) }
+    }
+    let _ = move closed
+}
+
+/// Whether the toast's time has just run out: true in one draw only, for words that have been up `seconds`.
+priv fn toast_due<Msg>(mut v: ui.View<Msg>, key: str, showing: bool, words: str, seconds: f32) -> bool {
+    let what = v.slide("$key.words", 0.0)
+    let mark = (words.hash() % 1_000_000u64).to_f32()
+    let since = "$key.since"
+    if what.x != mark { v.slide_set(what, mark); let _ = waited(mut v, since, false, seconds) }
+    let told = v.slide("$key.told", 0.0)
+    if !waited(mut v, since, showing && seconds > 0.0, seconds) { v.slide_set(told, 0.0); return false }
+    if told.x > 0.0 { return false }
+    v.slide_set(told, 1.0)
+    true
+}
+
+/// The toast itself, across the screen.
+priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, at: ui.Slide, words: str, symbol: str, role: ToastRole, action: Option<ToastAction<Msg>>, held: bool, move closed: Msg) {
+    let c = e.theme.colors
+    let symbol = if symbol != "" { symbol } else if role is .Warning { "exclamationmark.triangle" } else if role is .Destructive { "exclamationmark.circle" } else { "" }
+    let font = e.font(.Subheadline)
+    // As high as its words need: the sides of the screen, its own padding and its symbol are not theirs.
+    let beside: f32 = if action is .Some(a) { v.measure_text(a.words, e.font(.Body)) + 36.0 } else { 0.0 }
+    let margin = e.margin(v.width())
+    let wide = std.num.min<f32>(v.width() - margin * 2.0 - e.look.safe.left - e.look.safe.right, e.pt(480.0))
+    let room = wide - 32.0 - (if symbol == "" { 0.0 } else { e.pt(20.0) + 12.0 }) - beside
+    let lines = std.f32.ceil(v.measure_text(words, font) / std.num.max<f32>(room, 1.0))
+    let line = e.pt(e.theme.text.subheadline) * e.theme.text.scale * 1.3
+    let tall = e.pt(e.theme.size.toast_h) + line * std.num.max<f32>(std.num.min<f32>(lines, 3.0) - 1.0, 0.0)
+    let under = e.look.safe.bottom + 12.0
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
+    v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: margin + e.look.safe.left, top: 0.0, right: margin + e.look.safe.right, bottom: under }, style: layer }) { mut v =>
+        // A screen reader has no push down to put it away with.
+        if held && open { if ui.copied(closed) is .Some(msg) { v.way_out(.Dismiss); v.spoken_action(e.say("Dismiss"), move msg) } }
+        v.row("line", ui.Box { h: .Fixed(tall), justify: .Center }) { mut v =>
+            v.shift(0.0, (1.0 - at.x) * (tall + under))
+            if v.pan(.Vertical) is .Some(ev) {
+                let x = at.x - ev.my / (tall * 2.0)
+                if x > 1.0 { x = 1.0 + (x - 1.0) * 0.5 }
+                v.slide_hold(at, x, 0.0 - ev.vy / (tall * 2.0))
+                if ev.kind is .End | .Cancel {
+                    let away = x < 0.8 || ev.vy > 200.0
+                    v.slide_to(at, if away { 0.0 } else { 1.0 }, e.theme.motion.toast)
+                    if away { v.answer(move closed) } else { let _ = move closed }
+                } else { let _ = move closed }
+            } else {
+                let _ = move closed
+                if !at.held { v.slide_to(at, if open { 1.0 } else { 0.0 }, e.theme.motion.toast) }
+            }
+            let ink = e.picked(c.on_toast, e.color(.Primary))
+            let r = e.theme.shape.toast
+            let pane = ui.Style { overlay: true, blocks_input: true, ..e.pane(.Panel, r) }
+            let base = if c.toast is .Some(t) { ui.Style { bg: .Some(e.of(t)), ..pane } } else { pane }
+            let painter = e.theme.parts.toast
+            let st = v.style(base)
+            v.row("panel", ui.Box { w: .Fixed(wide), h: .Fixed(tall), align: .Center, gap: e.space(.Item), pad: ui.Insets.xy(e.theme.space.group, 0.0), style: st }) { mut v =>
+                v.painted(e.told(painter, .Toast, base, Doing { on: ui.clamp01(at.x) }))
+                let mark = if role is .Warning { e.color(.Orange) } else if role is .Destructive { e.color(.Red) } else { e.picked(c.toast_mark, e.picked(c.on_toast, e.color(.Secondary))) }
+                if symbol != "" { v.system_symbol("icon", symbol, e.pt(20.0), e.pt(18.0), ui.FACE_REGULAR, .Color { color: mark }); v.decorative() }
+                v.text_box("words", words, .Fill, .Hug, v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() }))
+                let kind = if role is .Warning { e.say("warning") } else if role is .Destructive { e.say("error") } else { "" }
+                if kind != "" { v.describe(0u8, kind) }
+                if action is .Some(a) { if ui.copied(a.msg) is .Some(msg) { button(mut v, e, "action", a.words, ButtonSpec { style: .Plain }, move msg) } }
+                // Nothing else tells whoever cannot see it that it came up.
+                if open { v.announce(if kind == "" { words.clone() } else { "$words, $kind" }, role is .Destructive) }
+            }
+        }
+    }
+}

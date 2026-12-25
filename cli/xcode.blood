@@ -4,8 +4,9 @@
 /// entitlements along.
 namespace tool
 
-const HOST: [str; 10] = ["native/ios/main.m", "ui/ios/BloodViewController.m", "ui/ios/BloodReload.m", "ui/mac/metal_mac.m",
-    "native/ios/Packet.swift", "native/ios/Plugin.swift", "native/ios/AppFiles.swift", "native/ios/Pictures.swift", "native/ios/Views.swift", "native/ios/Text.swift"]
+const HOST: [str; 11] = ["native/ios/main.m", "ui/ios/BloodViewController.m", "ui/ios/BloodReload.m", "ui/mac/metal_mac.m",
+    "native/ios/Packet.swift", "native/ios/Plugin.swift", "native/ios/AppFiles.swift", "native/ios/Pictures.swift", "native/ios/Views.swift", "native/ios/Text.swift",
+    "native/ios/TextStyle.swift"]
 const FRAMEWORKS: [str; 9] = ["UIKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "IOSurface", "CoreVideo", "UniformTypeIdentifiers"]
 
 /// The sizes a widget can have, as WidgetKit calls them.
@@ -176,6 +177,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     if a.bundle() == "" { fail Stop { words: "${a.path("app.json")} has no \"bundle\", such as \"com.you.${a.name}\"." } }
 
     let plist = host.clone()
+    plist.set("VeinVersion", text(VERSION))
     plist.set("BloodStoppedWords", text(STOPPED))
     plist.set("BloodStartAgain", text(START_AGAIN))
     let entitlements = dict()
@@ -238,7 +240,8 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     }
     let early = std.text.join(used.filter { m => m.info.flag("early") }.map { m => quoted(m.name) }, ", ")
     let launch = std.text.join(used.filter { m => m.info.flag("launch") }.map { m => quoted(m.name) }, ", ")
-    write(p.path("$made/Starts.swift"), "// Written by vein from the deps in package.blood.\nlet bloodEarlyPlugins: [String] = [$early]\nlet bloodLaunchPlugins: [String] = [$launch]\n")?
+    let lingers = std.text.join(used.filter { m => m.info.flag("lingers") }.map { m => quoted(m.name) }, ", ")
+    write(p.path("$made/Starts.swift"), "// Written by vein from the deps in package.blood.\nlet bloodEarlyPlugins: [String] = [$early]\nlet bloodLaunchPlugins: [String] = [$launch]\nlet bloodLingeringPlugins: [String] = [$lingers]\n")?
 
     // The app
     let common = make([
@@ -310,8 +313,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     resources.push(x.file("$made/symbols.json"))
     resources.push(x.file("$made/PrivacyInfo.xcprivacy"))
     if exists(p.path(a.path("icon.png"))) {
-        write("$catalog/AppIcon.appiconset/icon.png", read(p.path(a.path("icon.png")))?)?
-        write("$catalog/AppIcon.appiconset/Contents.json", "{\"images\":[{\"filename\":\"icon.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}],\"info\":{\"author\":\"xcode\",\"version\":1}}")?
+        p.app_icon(a, "$catalog/AppIcon.appiconset")?
         settings.set("ASSETCATALOG_COMPILER_APPICON_NAME", text("AppIcon"))
     }
     if exists("$catalog/Contents.json") { resources.push(x.file("$made/Assets.xcassets")) }
@@ -386,7 +388,14 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         hot.set(practice_setting(k), text(base64(std.bytes.of_str(said))))
     }
     hot.merge(make([("GCC_PREPROCESSOR_DEFINITIONS", texts(["BLOOD_RELOAD=1", inherited.clone()])), ("GCC_SYMBOLS_PRIVATE_EXTERN", text("NO"))]))
-    let configs = x.configs(name, settings, hot, release)
+    let shipped = release.clone()
+    // `"guest": true` in app.json: the app loads other apps' code, as hot reload does, and Vein Go does so in the
+    // finished app too. A release of no other app gets any of this: `Project.release_or_stop` says so.
+    if c.flag("guest") {
+        hot = loads_guests(hot, "DEBUG BLOOD_GUEST")
+        if p.is_go(a) { shipped = loads_guests(shipped, "BLOOD_GUEST") }
+    }
+    let configs = x.configs(name, settings, hot, shipped)
     let made_ = x.target(name, "application", phases, configs, after)
     if products_.len() > 0 { x.put(made_.0, "packageProductDependencies", texts(products_)) }
     targets.push(made_.0.clone())
@@ -399,6 +408,37 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     groups.push(x.group(name, shown))
 }
 
+
+/// The app's icon in the asset catalog at `set`: icon.png, and where they are beside it icon-dark.png and
+/// icon-tinted.png, which an iPhone shows when its Home Screen is dark or tinted.
+fn Project.app_icon(p: Project, a: App, set: str) needs { Mac } fails { Stop } {
+    let images: Vec<str> = []
+    for (name, look) in [("icon.png", ""), ("icon-dark.png", "dark"), ("icon-tinted.png", "tinted")] {
+        if !exists(p.path(a.path(name))) { continue }
+        write("$set/$name", read(p.path(a.path(name)))?)?
+        let when = if look == "" { "" } else { "\"appearances\":[{\"appearance\":\"luminosity\",\"value\":\"$look\"}]," }
+        images.push("{$when\"filename\":\"$name\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}")
+    }
+    write("$set/Contents.json", "{\"images\":[${std.text.join(images, ",")}],\"info\":{\"author\":\"xcode\",\"version\":1}}")?
+}
+
+/// Whether `a` is Vein's own Vein Go, the only app whose release may load other code.
+pub fn Project.is_go(p: Project, a: App) -> bool { p.path(a.folder) == join(p.home, "apps/go") }
+
+/// Stops the release of an app that asks to load other code.
+pub fn Project.release_or_stop(p: Project, a: App) fails { Stop } {
+    if !a.config.flag("guest") || p.is_go(a) { return }
+    fail Stop { words: "${a.path("app.json")} has \"guest\": true, with which the app loads and runs code it was not built with. vein makes no release of such an app: take it out." }
+}
+
+/// A build configuration that can load another app's library, which finds the host's functions.
+fn loads_guests(move config: Data, swift: str) -> Data {
+    config.set("GCC_PREPROCESSOR_DEFINITIONS", texts(["BLOOD_RELOAD=1", "BLOOD_GUEST=1", setting("inherited")]))
+    config.set("SWIFT_ACTIVE_COMPILATION_CONDITIONS", text(swift))
+    config.set("GCC_SYMBOLS_PRIVATE_EXTERN", text("NO"))
+    config.set("STRIP_STYLE", text("debugging"))
+    config
+}
 
 /// The part of WidgetKit that has to be known before any code runs.
 fn widget_code(widgets: Data, live: bool) -> str {

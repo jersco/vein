@@ -223,7 +223,7 @@ pub fn healed(d: Document, b: Block) -> Option<Vec<Span>>
 `text` with the box at `at`, as a task's `mark_at` says, ticked or not.
 
 ```blood
-pub fn tick(text: str, at: u64, done: bool) -> str
+pub fn tick(text: str, at: u64, done: bool) -> str from
 ```
 
 ### Token

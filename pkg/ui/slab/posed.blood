@@ -37,7 +37,7 @@ fn Zoomed.apply(z: ui.engine.Zoomed, r: ui.Rect) -> ui.Rect { ui.Rect { x: r.x *
 /// Text and icons keep the size they
 /// rest at, which `encode_gpu` hands to the shell together with the scale, so no glyph is drawn anew.
 @budget(max_heap_allocs: 0)
-fn zoom_rows(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
+fn zoom_rows(decl: ui.engine.Decl, laid: ui.engine.Laid, mut shown: ui.engine.Shown) {
     let n = shown.presented.len()
     for i in 0..n { shown.zoomed.push(ui.engine.Zoomed { rest: shown.presented[i] }) }
     // The innermost first.
@@ -46,28 +46,43 @@ fn zoom_rows(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
         let top = z.node.to_u64()
         if top >= n || z.rests() { continue }
         let step = z.step(shown.presented[top])
-        let outer = shown.clip[top]
-        let outer_r = shown.clip_radii_at(top)
         let end = std.num.min<u64>(decl.end[top].to_u64(), n)
         for i in top..std.num.max<u64>(end, top + 1) {
             let old = shown.zoomed[i]
             shown.zoomed[i] = ui.engine.Zoomed { rest: old.rest, s: old.s * z.s, tx: old.tx * z.s + step.tx, ty: old.ty * z.s + step.ty }
             shown.presented[i] = step.apply(shown.presented[i])
-            // What clips the whole of it from outside stays.
-            if i > top && shown.clip[i] != outer {
-                if !is_no_clip(shown.clip[i]) {
-                    let cr = shown.clip_radii_at(i)
-                    let (c, r2) = clip_rounded_to(outer, outer_r, step.apply(shown.clip[i]), [cr[0u64] * z.s, cr[1u64] * z.s, cr[2u64] * z.s, cr[3u64] * z.s])
-                    shown.clip[i] = c
-                    if i < shown.clip_radii.len() { shown.clip_radii[i] = r2 }
-                }
-            }
             let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
             st[0u64].radius = st[0u64].radius * z.s
             st[0u64].border_w = st[0u64].border_w * z.s
             st[0u64].shadow_blur = st[0u64].shadow_blur * z.s
             st[0u64].shadow_dy = st[0u64].shadow_dy * z.s
             if st[0u64].radii is .Some(q) { st[0u64].radii = .Some(ui.CornerRadii.new(q.tl * z.s, q.tr * z.s, q.br * z.s, q.bl * z.s)) }
+        }
+    }
+    recut_zoomed(decl, laid, mut shown)
+}
+
+/// Cuts what is in a zoomed node again, from where its boxes are now: a clip made where they rested and moved along
+/// would hide what a zoom or a drag brings in from outside it. What clips the whole node from outside stays.
+@budget(max_heap_allocs: 0)
+priv fn recut_zoomed(decl: ui.engine.Decl, laid: ui.engine.Laid, mut shown: ui.engine.Shown) {
+    let n = shown.presented.len()
+    let done: u64 = 0
+    // In tree order, so what one zoom cuts again takes the zooms inside it along.
+    for z in decl.zooms {
+        let top = z.node.to_u64()
+        if top >= n || top < done || z.rests() { continue }
+        done = std.num.min<u64>(decl.end[top].to_u64(), n)
+        for i in (top + 1)..std.num.max<u64>(done, top + 1) {
+            let p = decl.parent[i].to_u64()
+            let (c, cr) = if clips_kids(decl, p) || shown.style[p].clip_children || laid.sticks[p] {
+                let (inner, own_r) = inner_clip_box(shown.style[p], shown.presented[p])
+                clip_rounded_to(shown.clip[p], shown.clip_radii_at(p), inner, own_r)
+            } else {
+                (shown.clip[p], shown.clip_radii_at(p))
+            }
+            shown.clip[i] = if laid.left_out_at(i) { empty_clip() } else { c }
+            if i < shown.clip_radii.len() { shown.clip_radii[i] = cr }
         }
     }
 }

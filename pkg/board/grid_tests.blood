@@ -268,3 +268,54 @@ test "the example of the docs compiles and works" {
     p.tap(mut app, "Remove Protein")
     assert p.check(app.order.len() == 2u64, "one less")
 }
+
+test "a page of cards scrolls without the grid being drawn again, and a card held then stays where it is" {
+    let p = testing.phone<Msg>()
+    let app = App { order: [i for i in 1u64..40u64] }
+    shown(mut p, mut app)
+    for round in 0..2u64 {
+        let top = p.rect("Card 20").y
+        let drawn = p.work()
+        p.wheel(mut app, 200.0, 400.0, if round == 0 { 300.0 } else { -120.0 })
+        assert p.settle(mut app)
+        assert p.check(std.f32.abs(p.rect("Card 20").y - top) > 80.0, "the page scrolled")
+        assert p.equals(p.work().since(drawn).draws(), 0u64, "draws in round $round")
+        // What the page scrolled by is known in the draw that lifts a card, or the others would move away from it.
+        let (from, other) = (p.rect("Card 16"), p.rect("Card 14"))
+        let (x, y) = (from.x + 30.0, from.y + 10.0)
+        p.finger_down(mut app, x, y)
+        p.wait(mut app, 1.0)
+        p.move_to(mut app, x + 6.0, y + 4.0, 0.3)
+        let held = p.rect("Card 14")
+        assert p.check(std.f32.abs(held.x - other.x) < 2.0 && std.f32.abs(held.y - other.y) < 2.0, "the others stay: ${held.x - other.x}, ${held.y - other.y}")
+        p.lift(mut app)
+        assert p.settle(mut app)
+        assert p.check(order_is(app, [i for i in 1u64..40u64]), "order: ${order_words(app)}")
+    }
+}
+
+/// As many boxes that ask how big they turned out as a large grid has cards.
+pub struct Many {}
+
+impl ui.App<Msg> for Many {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..1100u64 {
+                // As the grid does: it draws again until every size is known.
+                if v.room_at(v.scope_id().index(i).child("own"), ui.Size { w: 0.0, h: -1.0 }).h < 0.0 { v.keep_drawing() }
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => v.col("own", ui.Box { w: .Fill, h: .Fixed(2.0) }) { mut _v => () } }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { let _ = msg }
+}
+
+test "what more than a thousand boxes ask about their size is kept, and the screen comes to rest" {
+    let p = testing.phone<Msg>()
+    let app = Many {}
+    p.show(mut app)
+    assert p.settle(mut app)
+    let drawn = p.work()
+    p.wait(mut app, 1.0)
+    assert p.equals(p.work().since(drawn).draws(), 0u64, "draws while nothing happens")
+}

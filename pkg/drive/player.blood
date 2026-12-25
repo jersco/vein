@@ -12,6 +12,10 @@ const LONGEST_NS: u64 = 5_000_000_000u64
 const DOWN_LOOKS: u64 = 20u64
 const UP_LOOKS: u64 = 40u64
 
+/// Frames at rest before an answer about one of the system's own views: the host does it after the frame, and the view
+/// then says to the app what it holds.
+const HOST_REST: u64 = 8u64
+
 priv enum Phase {
     /// Looking for the target, scrolling to it.
     Seek
@@ -34,8 +38,9 @@ priv struct Job {
     action: drive.wire.Action
     phase: Phase = .Seek
     ends: u64 = 0
-    /// Frames in a row in which nothing moved.
+    /// Frames in a row in which nothing moved, and how many of them make a screen at rest.
     still: u64 = 0
+    rest: u64 = 2
     scrolls: u64 = 0
     /// Half screens looked through, and whether what lay under a bar has been brought out once.
     search: u64 = 0
@@ -66,6 +71,10 @@ pub struct Step {
     /// A request's number and the path into the app's state it asks for, which only the bridge can read: see
     /// `drive.wire.state_reply`.
     pub states: Vec<(u64, str)>
+    /// A request's number, the key of one of the system's own text views, and what the host does to it, with its words:
+    /// `focus`, `type` (all it holds), `write` (at the caret) or `enter` (Return). The player's taps and typing do not
+    /// reach such a view, so the host does them, the same on every system.
+    pub fields: Vec<(u64, u64, str, str)>
     /// Keep the screen's refreshes coming.
     pub busy: bool = false
 }
@@ -247,9 +256,7 @@ priv fn Job.seek<Msg>(mut j: Job, w: ui.Scene<Msg>, at: drive.wire.Aim, now: u64
     }
     // A test may tap what is disabled, to see that nothing happens. Whoever asks by hand is told.
     if f.disabled && !at.strict { match j.action { .Tap { .. } | .Hold { .. } | .Type { .. } => return refused("$what is disabled."), _ => {} } }
-    if j.action is .Type { .. } && (f.role.raw() != ui.engine.Role.TextField.raw() || f.text_view != 0) {
-        return refused(if f.text_view != 0 { "$what is the system's own view, which vein cannot type into yet." } else { "$what is not a text field." })
-    }
+    if j.action is .Type { .. } && f.role.raw() != ui.engine.Role.TextField.raw() { return refused("$what is not a text field.") }
     j.act(w, .Some(f), r.x, r.y, now, mut out)
 }
 
@@ -258,6 +265,24 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
     let what = "the screen"
     if thing is .Some(f) { what = "${drive.kind_word(f.role)} \"${drive.wire.safe_words(f.words)}\"" }
     let (wide, high) = drive.screen_size(w)
+    // A tap and words for one of the system's own views go by the host.
+    let view: u64 = 0
+    if thing is .Some(f) { view = f.text_view }
+    if view != 0 {
+        match j.action.clone() {
+            .Tap { .. } | .Press { .. } => { j.said = "tapped $what"; return j.ask_host(view, "focus", "", now, mut out) },
+            .Type { text, enter, .. } => {
+                let field = if thing is .Some(f) { f.words.clone() } else { "" }
+                let (_, secure) = drive.held(w, view)
+                j.said = "typed ${j.typing(field, text, secure)} into $what${if enter { " and pressed Return" } else { "" }}"
+                j.typed = true
+                out.fields.push((j.id, view, "type", text.clone()))
+                if !enter { return j.wait_for_host(now) }
+                return j.ask_host(view, "enter", "", now, mut out)
+            },
+            _ => {},
+        }
+    }
     match j.action.clone() {
         .Tap { times, .. } => {
             let beats = drive.press(x, y, PRESS_NS)
@@ -268,7 +293,7 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
         .TapAt { x: px, y: py } => { j.said = "tapped at ${px.to_i64()}, ${py.to_i64()}"; return j.fingers(drive.press(px.to_f32(), py.to_f32(), PRESS_NS), now) },
         .Type { text, enter, .. } => {
             let field = if thing is .Some(f) { f.words.clone() } else { "" }
-            j.said = "typed ${j.typing(field, text)} into $what${if enter { " and pressed Return" } else { "" }}"
+            j.said = "typed ${j.typing(field, text, false)} into $what${if enter { " and pressed Return" } else { "" }}"
             return j.fingers(drive.press(x, y, PRESS_NS), now)
         },
         .Hold { seconds, .. } => { j.said = "held $what"; return j.fingers(drive.press(x, y, secs_ns(seconds)), now) },
@@ -331,13 +356,24 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
             let id = w.focused()
             let nowhere = id.is_none()
             let field = ""
+            let own = false
             for f in drive.found(w) {
-                if f.id != id { continue }
-                if f.role is .TextField { field = f.words.clone() } else { nowhere = true }
+                if f.text_view != 0 || f.id != id { continue }
+                if f.role is .TextField { field = f.words.clone(); own = true } else { nowhere = true }
+            }
+            // With no field of the app's own, one of the system's may have the keyboard.
+            let at_view = w.typed_native()
+            if !own && at_view != 0 {
+                for f in drive.found(w) {
+                    if f.text_view != at_view { continue }
+                    let (_, secure) = drive.held(w, at_view)
+                    j.said = "wrote ${j.typing(f.words, text, secure)}"
+                    return j.ask_host(at_view, "write", text, now, mut out)
+                }
             }
             if nowhere { return refused("No field has the keyboard, so there is nowhere to write. A tap on the field comes first.") }
             out.feed.push((event(ui.engine.EV_COMMIT, 0u32, 0, 0, now), text.clone()))
-            j.said = "wrote ${j.typing(field, text)}"
+            j.said = "wrote ${j.typing(field, text, false)}"
         },
         .Scroll { way, .. } => {
             let .Some(way) = way else { return refused("Say what to scroll to, or --way up, down, left or right.") }
@@ -358,6 +394,10 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
             }
         },
         .Key { keys } => {
+            if keys == "enter" && w.focused().is_none() && w.typed_native() != 0 {
+                j.said = "pressed enter"
+                return j.ask_host(w.typed_native(), "enter", "", now, mut out)
+            }
             match drive.key_of(keys) {
                 // Down and up again: a key that stays down does not press a second time.
                 .Ok(k) => for kind in [ui.engine.EV_KEY, ui.engine.EV_KEY_UP] { out.feed.push((event(kind, k.1, k.0, 0, now), "")) },
@@ -372,6 +412,20 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
     }
     j.phase = .Settle
     j.still = 0
+    .Going
+}
+
+/// Has the host do `what` to the system's own view `key`, then waits for what the view tells the app.
+priv fn Job.ask_host(mut j: Job, key: u64, what: str, words: str, now: u64, mut out: Step) -> Next {
+    out.fields.push((j.id, key, what.clone(), words.clone()))
+    j.wait_for_host(now)
+}
+
+priv fn Job.wait_for_host(mut j: Job, now: u64) -> Next {
+    j.phase = .Settle
+    j.rest = HOST_REST
+    j.still = 0
+    j.ends = now + LONGEST_NS
     .Going
 }
 
@@ -422,9 +476,14 @@ priv fn Job.finish<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, late: bool, no
                 return .Going
             }
             // Return often empties a field. Without it the field has to hold what was typed.
-            if !enter && meant(w, at, false) is .Some(f) && f.value != text {
-                let held = if drive.wire.private_value(f.words, f.value) { "something else" } else { "\"${f.value}\"" }
-                return refused("The field did not take it: it holds $held. It may not allow these characters, or be read only.")
+            if !enter && meant(w, at, false) is .Some(f) {
+                let (has, secure) = if f.text_view != 0 { drive.held(w, f.text_view) } else { (f.value.clone(), false) }
+                if has != text {
+                    // One of the system's views tells the app in its own time.
+                    if f.text_view != 0 && !late { return .Going }
+                    let held = if secure || drive.wire.private_value(f.words, has) { "something else" } else { "\"$has\"" }
+                    return refused("The field did not take it: it holds $held. It may not allow these characters, or be read only.")
+                }
             }
             done(said)
         },
@@ -433,8 +492,8 @@ priv fn Job.finish<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, late: bool, no
 }
 
 /// How what is typed into `field` is said, and what of it is kept from whatever is told later.
-fn Job.typing(mut j: Job, field: str, text: str) -> str {
-    if !drive.wire.private_value(field, text) { return "\"$text\"" }
+fn Job.typing(mut j: Job, field: str, text: str, secure: bool) -> str {
+    if !secure && !drive.wire.private_value(field, text) { return "\"$text\"" }
     j.secret = text.clone()
     "a secret"
 }
@@ -467,7 +526,7 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, log: drive.Exchanges, dar
             j.ends = now + LONGEST_NS
             .Going
         },
-        .Settle => if j.still < 2 && !late { .Going } else { j.finish(w, dark, late, now, mut out) },
+        .Settle => if j.still < j.rest && !late { .Going } else { j.finish(w, dark, late, now, mut out) },
         .Seek => {
             if j.action is .Wait { until, .. } { return check(w, until, late) }
             // Nothing is done to a screen that still moves: a finger would only stop it.
@@ -529,7 +588,7 @@ pub fn note(mut kept: ui.ios.Kept, sent: Vec<drive.Sent>, heard: Vec<str>, now: 
 /// Gives the player an event the app loop has had, with the calls the app made in it, or a request
 /// (`drive.wire.EV_DRIVE`, with the line in `text`). `state` reads what the app holds, as JSON, or "".
 pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEvent, text: [u8], sent: Vec<drive.Sent>, state: || -> str) -> Step {
-    let out = Step { feed: [], replies: [], pictures: [], states: [] }
+    let out = Step { feed: [], replies: [], pictures: [], states: [], fields: [] }
     let asked = ev.kind == drive.wire.EV_DRIVE
     if kept.tool == 0 && !asked && sent.len() == 0 { return out }
     let p = taken(mut kept)

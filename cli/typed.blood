@@ -34,6 +34,48 @@ priv fn events_name(d: Declared) -> str {
 /// What a call comes back with, "" for nothing.
 priv fn answer_of(d: Declared, c: Variant) -> str { if c.silent || c.stays { "" } else { events_name(d) } }
 
+// A platform a plugin has no file for
+
+/// The events and the case that answer `here` for a plugin that has no file for a platform: this device has none. The
+/// host says it, so no plugin writes a file to. `with` are those that have one.
+priv fn none_here(t: Typed, d: Declared, with: Vec<str>) -> Option<(str, Variant)> {
+    if has(with, d.name) || !d.calls.any({ l => l.cases.any({ c => c.wire == "here" }) }) { return .None }
+    for l in d.events {
+        for c in l.cases {
+            if c.wire == "here" && !c.fields.any({ f => !all_here(t, f.type_) }) { return .Some((host_name(l.path), c.clone())) }
+        }
+    }
+    .None
+}
+
+/// Whether `type_` is `native.Here`, or a struct of nothing else: compose.Here says it of each thing it does.
+priv fn all_here(t: Typed, type_: str) -> bool {
+    type_ == "native.Here" || parts(t, type_).len() > 0 && !parts(t, type_).any({ f => !all_here(t, f.type_) })
+}
+
+/// The fields of a struct that travels.
+priv fn parts(t: Typed, type_: str) -> Vec<Given> {
+    for x in t.types { if x.path == type_ { return x.fields.clone() } }
+    []
+}
+
+/// Such a value with `.NoneHere` everywhere, in each language.
+priv fn swift_none(t: Typed, type_: str) -> str {
+    if type_ == "native.Here" { return ".noneHere" }
+    let all = parts(t, type_).map { f => "${swift_word(f.name)}: ${swift_none(t, f.type_)}" }
+    "${host_name(type_)}(${std.text.join(all, ", ")})"
+}
+
+priv fn kotlin_none(t: Typed, type_: str) -> str {
+    if type_ == "native.Here" { return "NativeHere.NoneHere" }
+    "${host_name(type_)}(${std.text.join(parts(t, type_).map { f => kotlin_none(t, f.type_) }, ", ")})"
+}
+
+priv fn js_none(t: Typed, type_: str) -> str {
+    if type_ == "native.Here" { return "'noneHere'" }
+    "{ ${std.text.join(parts(t, type_).map { f => "${camel(f.name)}: ${js_none(t, f.type_)}" }, ", ")} }"
+}
+
 // Swift
 
 priv fn swift_type(t: str) -> str {
@@ -243,6 +285,15 @@ pub fn made_swift(t: Typed, plugins: Vec<str>) -> str {
         bind.push(" }\n")
     }
     out.push("\n/// Connects a plugin that was just made to the calls it declares.\n@MainActor func bloodBind(_ plugin: Plugin) {\n$bind}\n")
+    let absent = ""
+    for d in t.plugins {
+        let .Some((events, c)) = none_here(t, d, plugins) else { continue }
+        let all: Vec<str> = []
+        for f in c.fields { all.push(if c.positional { swift_none(t, f.type_) } else { "${swift_word(f.name)}: ${swift_none(t, f.type_)}" }) }
+        absent.push("    case ${quoted(d.name)}: return $events.${swift_word(c.wire)}(${std.text.join(all, ", ")})\n")
+    }
+    out.push("\n/// What `here` answers for a plugin with no Swift: this device has none.\n")
+    out.push("func bloodAbsent(_ name: String) -> (any PluginEvent)? {\n    switch name {\n$absent    default: return nil\n    }\n}\n")
     out
 }
 
@@ -446,6 +497,12 @@ pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>, early: Vec<str>, provides
     out.push("    override val early = listOf<String>(${std.text.join(early.map { n => quoted(n) }, ", ")})\n")
     out.push("    override fun make(name: String): Plugin? = when (name) {\n$made        else -> null\n    }\n")
     out.push("    override fun bind(p: Plugin) {\n        when (p) {\n$bind        }\n    }\n")
+    let absent = ""
+    for d in t.plugins {
+        let .Some((events, c)) = none_here(t, d, with) else { continue }
+        absent.push("        ${quoted(d.name)} -> $events.${c.name}(${std.text.join(c.fields.map { f => kotlin_none(t, f.type_) }, ", ")})\n")
+    }
+    if absent != "" { out.push("    override fun absent(name: String): PluginEvent? = when (name) {\n$absent        else -> null\n    }\n") }
     if provides.len() > 0 {
         let given_to = ""
         for x in provides { given_to.push("        ${quoted(x.0)} -> ${x.1}()\n") }
@@ -525,8 +582,9 @@ priv fn js_travels(t: Travels) -> str {
     out
 }
 
-/// What the runtime needs of each plugin: how to read the arguments of a call and write an event.
-pub fn made_js(t: Typed) -> str {
+/// What the runtime needs of each plugin: how to read the arguments of a call and write an event. `with` are those that
+/// have JavaScript.
+pub fn made_js(t: Typed, with: Vec<str>) -> str {
     let out = "// Written by vein from what the plugins declare. Not yours to edit.\nimport { Failure } from 'blood'\n\n"
     for x in t.types { out.push(js_travels(x)) }
     out.push("\nexport const declared = {\n")
@@ -551,6 +609,19 @@ pub fn made_js(t: Typed) -> str {
         out.push("        },\n    },\n")
     }
     out.push("}\n")
+    let absent: Vec<str> = []
+    for d in t.plugins {
+        let .Some((_, c)) = none_here(t, d, with) else { continue }
+        let all = c.fields.map { f => js_none(t, f.type_) }
+        let value = if c.positional && all.len() == 1 { all[0].clone() } else {
+            let keyed: Vec<str> = []
+            for i in 0..all.len() { keyed.push("${js_key(c, i)}: ${all[i]}") }
+            "{ ${std.text.join(keyed, ", ")} }"
+        }
+        absent.push("    ${d.name}: { here: () => ({ ${camel(c.wire)}: $value }) },\n")
+    }
+    out.push("\n/** Stands in for a plugin with no JavaScript, to answer `here`: this device has none. */\n")
+    out.push("export const absent = {\n${std.text.join(absent, "")}}\n")
     out
 }
 

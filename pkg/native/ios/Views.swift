@@ -14,6 +14,8 @@ import UIKit
 
     /// Reads what `native.view` packed: once after `init`, and again whenever it changes.
     func update(_ args: PacketReader) {}
+    /// A view that text is typed into does `what` the player of `vein do` asks: `focus`, `type`, `write` or `enter`.
+    func drive(_ what: String, _ words: String) {}
 
     /// Tells the app something. It arrives in the view's `send`.
     final func say(_ event: String, _ fill: (inout PacketWriter) -> Void = { _ in }) {
@@ -82,6 +84,12 @@ private final class Clip: UIView {
         }
         CATransaction.commit()
         for (key, e) in entries where !e.seen { e.view.endEditing(true); e.clip.removeFromSuperview(); entries[key] = nil }
+    }
+
+    /// `vein do`, and a test played here, do to a text view what a person would: see pkg/drive.
+    func drive(_ r: PacketReader) {
+        let key = UInt64(bitPattern: Int64(r.int())), what = r.text(), words = r.text()
+        entries[key]?.view.drive(what, words)
     }
 
     private func entry(_ key: UInt64, _ kind: String) -> Entry? {

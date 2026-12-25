@@ -49,16 +49,17 @@ write such a link, so a link never connects without asking. While the door is op
 itself as `_vein._tcp` with its name and the first 8 bytes of SHA-256(KEY), never the key; everybody on the network can
 read the project's name there. An emulator, a simulator and a cabled Android reach it on 127.0.0.1 (`adb reverse`).
 
-The words and bytes are `pkg/drive/wire/door.blood`, used by both ends:
+The words and bytes are `pkg/drive/door/door.blood`, used by both ends:
 
 - Greeting: phone `vein-go 1 PN MAC` with MAC = HMAC(KEY, "vein-go 1 phone PN"), computer `vein-go 1 SN MAC` with
   MAC = HMAC(KEY, "vein-go 1 answer PN SN"). PN and SN are 16 random bytes as 32 hex digits. A frame's key is
   HMAC(KEY, "vein-go 1 session PN SN"), so a recording of an old talk opens nothing. No right greeting, no answer at all.
-- A frame is a line `N KIND LENGTH MAC`, then LENGTH bytes. MAC is HMAC-SHA-256 over `FROM N KIND LENGTH\n` and the bytes,
-  FROM being `p` (phone) or `s` (computer), compared in constant time. N is 1 for the first frame each way and one more
-  every time. A wrong line, number or MAC ends the talk.
+- A frame is a line `N KIND LENGTH HEAD MAC`, then LENGTH bytes. HEAD is the first 32 hex digits of HMAC-SHA-256 over
+  `FROM head N KIND LENGTH`, so that a length is believed only from the other end; MAC is HMAC-SHA-256 over
+  `FROM N KIND LENGTH\n` and the bytes. FROM is `p` (phone) or `s` (computer), and both are compared in constant time.
+  N is 1 for the first frame each way and one more every time. A wrong line, number or MAC ends the talk.
 - Before a greeting is right: at most 128 bytes, within 5 seconds, at most 8 callers waiting, and none of them holds up
-  another or a save. A frame's line is at most 128 bytes and LENGTH is checked before anything is read: `code` and `file`
+  another or a save. A frame's line is at most 160 bytes and LENGTH is checked before anything is read: `code` and `file`
   64 MB, `answer` 8 MB, the rest 1 MB.
 - Phone to computer: `hello` (name, system, Go's Vein version, target, the native plugins it carries, on an iPhone the
   team Go was signed with), `want` (files it lacks), `ran` (the number now on screen, or what went wrong), `again`
@@ -132,6 +133,86 @@ flow; `adb` is not affected.
 [Play](https://support.google.com/googleplay/android-developer/answer/9888379))
 
 The other way, Go with the web build in the App Store, is weighed in [go-store.md](go-store.md).
+
+### What is built
+
+`apps/go` is an ordinary Vein app with one plugin of its own, `apps/go/host`.
+
+- **The launcher** scans the code (with the `camera` plugin), takes a typed address, or opens a `veingo://` link, keeps
+  the computers you said yes to, and forgets one. Before the first connection it asks "Trust this computer?", with the
+  computer's name, six digits to compare and what a yes allows. Nothing is connected to before the yes.
+- **The talk** is `drive.wire`'s door, read in Blood (`link.blood`, `session.blood`). A frame's signature and number are
+  checked before anything looks at its body; a file also has to have the size and SHA-256 the computer listed. A wrong
+  key, a changed byte, a frame sent again, one recorded from an earlier talk, one that is too long and a connection lost
+  half way each have a test.
+- **On the iPhone** the project's library runs with plugins, files and secrets of its own, while Go's code goes on unseen
+  and hears the computer. The menu over a project is a button that can be dragged to any edge, a shake or three fingers
+  held: reload, start again, what went wrong, and back.
+
+Not built yet: the computer's side (`cli/phone.blood`), `vein go`, the list of computers near by, `tell` for changed
+words, a project's own fonts and symbols, and Go on Android.
+
+### Who Go trusts
+
+What comes over the network becomes code, so this is the whole of it.
+
+**Whom.** A computer is whoever holds its key: 16 random bytes that the computer makes, one for each project, and shows
+inside the QR code and in the address under it. A "computer" in Go's list is one such key. There is no key exchange over
+the network. The camera, or the person's typing, is the only way
+the key reaches the phone. So **the QR code is a secret**: whoever photographs it, or sees it in a shared screen, can
+stand in for the computer to the phone that trusts it, and for the phone to the computer. Go connects only to private
+network addresses, so a link cannot send it out to the internet.
+
+**The yes.** The first time, Go asks "Trust this computer?" and shows six digits made from the key, which the computer
+is to show too (with its side, below). They are there for a code or a link that did not come from your own screen: a sticker, a message. They are
+not proof against somebody who has seen your screen: six digits can be matched by trying, and whoever saw the screen
+may have the key itself. The question opens with the digits, and the name under them is cut to letters, figures and a
+few marks, 40 at most. While it is on the screen, other links are ignored.
+
+**A computer already trusted.** Its link connects without a question only when the key in it is the kept one, compared
+whole, and the address is one Go knows. A new address is asked about, and a link never renames a computer. Each key is an
+entry of its own: a yes to another one, as for a second project of the same computer, leaves the others and what they kept
+until the person forgets them.
+
+**Each talk.** Both sides draw a nonce. The phone's first line is signed with the key, and the computer answers with a
+signature over both nonces, so neither a stranger nor a recording gets an answer. Every frame after that is signed with
+a key made from the two nonces and carries a number that goes up by one. An altered, repeated, reordered or old frame,
+and one from another talk, ends the talk; a frame's first line is signed by itself, so a length is not believed from a
+stranger. A talk that breaks under a running project is hung up. **Signed, not secret:** anybody on the same network
+can read a project's code and files on their way.
+
+**How long.** Until the computer is forgotten. There is no date on it.
+
+**Taking it back.** "Forget" on the phone deletes the key from the Keychain, and the computer's projects with what they
+wrote and kept secret. A computer makes a new key when `.vein/phone.key` is deleted (or `vein dev --new-key`), and every
+phone has to be asked again. The computer's side of this is not built yet.
+
+**What a yes gives away.** A project is native code inside Go's own process, so **it can do whatever Go can**. The
+question says so. Only trust a computer whose code you would install. It can open any file of Go's, read any item of its
+Keychain (the keys of the other trusted computers too), and go on running after "Back to Vein Go" until Go is closed.
+What the phone allowed Go (camera, location, and so on) every project has without being asked again.
+
+**Apart by accident, not by a wall.** A project that uses Vein's plugins, as written, gets its own of each: `files`
+(documents and `tmp:`), `sqlite` and other support files, `secure`, `report`'s queue, and a web view's cookies and
+storage. `http` and pictures keep no answers on disk. "Forget" removes all of it: web storage a few seconds after the
+rest, as WebKit lets go of it, and what it would not give up is logged and tried again when Go next starts. Shared,
+because the phone has one for all of Go: the photo library, contacts, health, what Safari knows in a sign-in that is not
+private, and what native code of a project keeps in places of its own.
+
+**What ends with a project.** Back on Go's own screen: what was running, the screen kept awake, fences and location in
+the background, scheduled runs and transfers, Spotlight entries and the icon's quick actions. The same again when Go
+starts, for what a killed Go left behind.
+
+**Notifications.** What a project scheduled stays while it is closed, since one arriving then is what somebody is
+trying. It is cancelled when another project is opened, on "Start again", and on "Forget".
+
+**What Go keeps, and where.** A computer's key: the Keychain, on this phone only and in no backup. Its name, its addresses and a fingerprint of the key: Go's
+saved state. A project's code and files: a folder per computer and bundle. Go only dials out; it listens to nobody,
+hot reload's listener included, and no link of a computer's is handed to a project.
+
+**Outside Go.** The code that loads a library is compiled only into an app whose own app.json says `"guest": true`; no plugin can
+say it, and vein refuses a release of any app but Go's own that does. A project
+built with `vein build` has none of it.
 
 ## 3. Vein Desktop
 

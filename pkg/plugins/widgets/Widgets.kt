@@ -31,5 +31,5 @@ class WidgetsPlugin : Plugin(), WidgetsCalls {
         return WidgetsEvent.Started(name)
     }
     override suspend fun startTokens() { throw Failure("unavailable", "Android changes a Live Activity only from the app, not by push.") }
-    override suspend fun end(name: String, seconds: Double) = Live.end(context, name, seconds)
+    override suspend fun finishActivity(name: String, seconds: Double) = Live.end(context, name, seconds)
 }

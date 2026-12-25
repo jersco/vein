@@ -155,14 +155,7 @@ priv fn say<Msg>(mut v: ui.View<Msg>, what: str, on: bool) {
 priv fn said<Msg>(mut v: ui.View<Msg>, what: str) -> bool { v.slide(what, 0.0).x > 0.5 }
 
 /// Tells the section around the innermost open container what goes on in it. Say it in every draw while it does.
-priv fn tell<Msg>(mut v: ui.View<Msg>, what: str) {
-    let k = v.open.len()
-    while k > 0 {
-        k -= 1
-        let id = v.decl.id[v.open[k].to_u64()]
-        for at in v.springs.slides { if at.id == id.child(what) { v.slide_set(ui.Slide { id: id.child(what), x: 0.0, v: 0.0, to: 0.0, held: false }, 1.0); return } }
-    }
-}
+priv fn tell<Msg>(mut v: ui.View<Msg>, what: str) { say(mut v, what, true) }
 /// Something changes height by itself, so the section need not make that smooth.
 priv const FLOW: str = "vein.flow"
 /// A row is lifted off, and must not be cut off at the edges of the section.
@@ -189,7 +182,8 @@ priv fn height_in<Msg>(mut v: ui.View<Msg>, key: str) -> f32 { let id = v.scope_
 
 /// What opens out from under what stands above it: as high as the part of its way it is on and cut off meanwhile, so
 /// that what follows moves with it, and not there at all while it is shut. Turned around midway it goes back from where
-/// it is. `disclosure_group`, `accordion` and `folding` are made of it.
+/// it is. `accordion` is made of it. Among the rows of a section, what it opens are rows
+/// of that card too: put them in a `section` of their own to set them in a step.
 ///
 /// ```blood
 /// vein.unfold(mut v, e, "reply", s.replying) { mut v =>
@@ -204,7 +198,17 @@ pub fn unfold<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, body: |mut
     if !whole { tell(mut v, FLOW) }
     let all = height_in(mut v, key)
     let clip = v.style(ui.Style { clip_children: !whole, opacity: ui.clamp01(part * 1.5), transition: .Snap, pad: ui.Insets.zero() })
-    cut_off(mut v, key, if whole { .None } else { .Some(all * part) }, clip) { mut v => body(mut v) }
+    // Among the rows of a section, what it opens is among them too.
+    let rows = row_place(v).0
+    cut_off(mut v, key, if whole { .None } else { .Some(all * part) }, clip) { mut v =>
+        // Opened by hand, so that `body` is called in one place.
+        let among: Option<ui.Group> = if rows { .Some(v.open_col(MORE, ui.Box {})) } else { .None }
+        body(mut v)
+        match move among {
+            .Some(group) => v.end(move group)
+            .None => ()
+        }
+    }
 }
 
 /// The height a section shows while a row comes or goes, or `.None` for all of it.

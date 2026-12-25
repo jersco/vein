@@ -1,0 +1,179 @@
+/// What Go does with what a computer says, from the greeting to the project on the screen. It asks nothing of the phone
+/// itself: it says what is to be done, so that `vein test` can be the computer.
+namespace go
+
+/// What this phone is and carries, as the computer is told.
+pub struct Phone { pub name: str = "", pub system: str = "", pub version: str = "", pub target: str = "", pub team: str = "", pub plugins: Vec<str> = [] }
+
+/// Why a project cannot run here, with each thing by its name.
+pub struct Refusal { pub why: str = "", pub things: Vec<Thing> = [] }
+/// One of them: what kind (`plugin`, `plugin`, `permission`, `version`), its name, and a plain sentence.
+pub struct Thing { pub what: str, pub name: str, pub words: str }
+
+/// What the app is to do, in this order.
+pub enum Do {
+    /// Bytes to put on the connection.
+    Send(Vec<u8>)
+    /// A file of the project's, checked against what the computer listed. The path is inside the project's folder.
+    Keep { path: str, bytes: Vec<u8> }
+    /// A new build, to show once every file is kept.
+    Run { number: str, library: Vec<u8> }
+    /// The computer cannot run it here, or Go will not.
+    Refuse(Refusal)
+    /// The computer's compiler said no. The project on the screen stays.
+    Say(str)
+    /// The literals that changed since the last build, for the running app.
+    Tell(str)
+    /// Something to do from the computer's menu.
+    Menu(str)
+    /// The talk is over, and why. Nothing more of it is used.
+    End(str)
+}
+
+/// One talk with one computer.
+pub struct Session {
+    link: Link
+    phone: Phone
+    /// The project, once the computer has named it.
+    pub project: Option<drive.door.Welcome> = .None
+    /// The files of it that are on this phone, as path and SHA-256, from earlier talks too.
+    pub have: Vec<drive.door.Listed> = []
+    /// What earlier talks left on this phone, of every project.
+    pub earlier: Vec<Held> = []
+    missing: Vec<str> = []
+}
+
+/// `key` is the computer's, `nonce` new for this talk.
+pub fn session(key: [u8], nonce: str, move phone: Phone) -> Session { Session { link: link(key, nonce), phone } }
+
+/// The first bytes to send.
+pub fn Session.greeting(s: Session) -> Vec<u8> { s.link.greeting() }
+
+/// The name a project's folder has on the phone: the computer's and the bundle's, so that no other computer's project
+/// of the same bundle reads it. All of a computer's are in one, so that forgetting it takes them all.
+pub fn folder(key: [u8], bundle: str) -> str {
+    let both = key.to_vec()
+    for b in std.bytes.of_str(bundle) { both.push(b) }
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha256(both.view_of()), 16)
+    "${projects_of(drive.door.door_seen(key))}/$hex"
+}
+
+/// The folder that holds the projects of the computer `id`.
+pub fn projects_of(id: str) -> str { "projects/$id" }
+
+pub fn sha(bytes: [u8]) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha256(bytes), 32)
+    hex
+}
+
+fn Session.say(mut s: Session, kind: str, body: str, mut out: Vec<Do>) {
+    if s.link.say(kind, std.bytes.of_str(body)) is .Some(frame) { out.push(.Send(frame)) }
+}
+
+fn Session.stop(mut s: Session, why: str, mut out: Vec<Do>) {
+    s.link.ended = true
+    out.push(.End(why.clone()))
+}
+
+/// Takes what arrived on the connection.
+pub fn Session.take(mut s: Session, bytes: [u8]) -> Vec<Do> {
+    let out: Vec<Do> = []
+    for heard in s.link.take(bytes) {
+        match heard {
+            .Greeted => s.hello(mut out)
+            .Broken(why) => { out.push(.End(why.clone())) }
+            .Frame { kind, body } => { if !s.link.ended { s.frame(kind, body.view_of(), mut out) } }
+        }
+    }
+    out
+}
+
+fn Session.hello(mut s: Session, mut out: Vec<Do>) {
+    let p = s.phone.clone()
+    let carried: Vec<drive.door.Carried> = []
+    for m in p.plugins { carried.push(drive.door.Carried { name: m.clone(), version: p.version.clone() }) }
+    let words = drive.door.Hello { device: p.name.clone(), system: p.system.clone(), version: p.version.clone(), target: p.target.clone(), team: p.team.clone(), plugins: carried }.write()
+    s.say("hello", words, mut out)
+}
+
+/// A frame that is signed and in order. What it says is still the computer's to get wrong.
+fn Session.frame(mut s: Session, kind: str, body: [u8], mut out: Vec<Do>) {
+    let words = std.text.from_utf8_lossy(body)
+    if kind == "welcome" { s.welcomed(words, mut out) }
+    else if kind == "no" { out.push(.Refuse(refusal(words))) }
+    else if kind == "file" { s.file(body, mut out) }
+    else if kind == "code" { s.code(body, mut out) }
+    else if kind == "txt" { out.push(.Say(words)) }
+    else if kind == "tell" { out.push(.Tell(words)) }
+    else if kind == "menu" { out.push(.Menu(words)) }
+    else if kind == "bye" { s.stop("The computer ended it.", mut out) }
+}
+
+/// The body of `no`: why, then a line for each thing.
+fn refusal(body: str) -> Refusal {
+    let lines = body.split("\n")
+    let out = Refusal { why: lines[0].clone() }
+    for i in 1..lines.len() {
+        let f = drive.wire.unpack(lines[i])
+        if f.len() >= 3 { out.things.push(Thing { what: f[0].clone(), name: f[1].clone(), words: f[2].clone() }) }
+    }
+    out
+}
+
+fn Session.welcomed(mut s: Session, body: str, mut out: Vec<Do>) {
+    let .Some(w) = drive.door.Welcome.read(body) else { s.stop("The computer named a file outside the project.", mut out); return }
+    if w.version != s.phone.version {
+        let words = "The computer has Vein ${w.version}, and this Go is ${s.phone.version}. Install Go again with vein go."
+        out.push(.Refuse(Refusal { why: words.clone(), things: [Thing { what: "version", name: w.version.clone(), words: words.clone() }] }))
+        s.stop(words, mut out)
+        return
+    }
+    let at = folder(s.link.key.view_of(), w.bundle)
+    for h in s.earlier {
+        if h.folder == at && !s.have.any({ x => x.path == h.path }) { s.have.push(drive.door.Listed { path: h.path.clone(), sha: h.sha.clone(), size: h.size }) }
+    }
+    s.missing = []
+    for f in w.files { if !s.have.any({ h => h.path == f.path && h.sha == f.sha }) { s.missing.push(f.path.clone()) } }
+    s.project = .Some(w)
+    s.say("want", std.text.join(s.missing.clone(), "\n"), mut out)
+}
+
+fn Session.file(mut s: Session, body: [u8], mut out: Vec<Do>) {
+    let .Some(first) = drive.door.door_first(body) else { s.stop("The computer sent a file with no name.", mut out); return }
+    let path = first.0.clone()
+    let bytes = body[first.1..body.len()].to_vec()
+    let listed: Option<drive.door.Listed> = .None
+    if s.project is .Some(w) { for f in w.files { if f.path == path { listed = .Some(f.clone()) } } }
+    let .Some(as_listed) = listed else { s.stop("The computer sent a file it had not listed.", mut out); return }
+    if bytes.len() != as_listed.size || sha(bytes.view_of()) != as_listed.sha {
+        s.stop("$path is not the file the computer listed.", mut out)
+        return
+    }
+    s.have = s.have.filter { h => h.path != path }
+    s.have.push(as_listed)
+    s.missing = s.missing.filter { m => m != path }
+    out.push(.Keep { path, bytes })
+}
+
+fn Session.code(mut s: Session, body: [u8], mut out: Vec<Do>) {
+    if s.project is .None { s.stop("The computer sent code before saying what it is.", mut out); return }
+    if s.missing.len() > 0 { s.stop("The computer sent code before all its files.", mut out); return }
+    let .Some(first) = drive.door.door_first(body) else { s.stop("The computer sent code with no number.", mut out); return }
+    out.push(.Run { number: first.0.clone(), library: body[first.1..body.len()].to_vec() })
+}
+
+/// Tells the computer what became of a build: its number, and what went wrong or nothing.
+pub fn Session.ran(mut s: Session, number: str, problem: str) -> Vec<Do> {
+    let out: Vec<Do> = []
+    s.say("ran", "$number\n$problem", mut out)
+    out
+}
+
+/// Asks the computer to build again, or to start the app afresh: "reload" or "restart".
+pub fn Session.again(mut s: Session, how: str) -> Vec<Do> {
+    let out: Vec<Do> = []
+    s.say("again", how, mut out)
+    out
+}

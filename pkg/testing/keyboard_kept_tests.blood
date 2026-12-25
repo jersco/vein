@@ -1,0 +1,164 @@
+/// A finger on something that is not a text field leaves the keyboard up and the caret where it was, on every control.
+/// A mouse may take the focus ring, and what covers the field takes the keyboard.
+namespace testing.keyboard_kept_tests
+
+pub enum Msg { Words(str), Toggled(bool), Checked, Chose(u64), Span(u64), Level(f32), Count(i64), Pressed, Menu, Picked(Option<u64>), Sheet, Sheeted(vein.SheetTap), Ask, Asked(u64), Left }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    words: str = ""
+    on: bool = false
+    checked: bool = false
+    radio: u64 = 0
+    span: u64 = 0
+    level: f32 = 0.2
+    count: i64 = 2
+    pressed: u64 = 0
+    from: Option<ui.Rect> = .None
+    picked: Option<u64> = .None
+    sheet: bool = false
+    asks: bool = false
+    left: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 16.0 } }) { mut v =>
+            vein.text_field(mut v, e, "words", "Type here", s.words) { move x => .Words(move x) }
+            v.field("told", "Told when left", "", ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Words(move x) }
+            v.on_input({ move ev => if ev.kind is .Blur { .Send(.Left) } else { .Pass } })
+            vein.toggle(mut v, e, "on", "Wi-Fi", s.on) { x => .Toggled(x) }
+            vein.check(mut v, e, "check", "Agree", s.checked, .Checked)
+            vein.picker_inline(mut v, e, "radio", ["Small", "Large"], s.radio) { i => .Chose(i) }
+            vein.picker_segmented(mut v, e, "span", ["Day", "Week"], s.span) { i => .Span(i) }
+            vein.slider(mut v, e, "level", "Level", s.level, vein.Range {}) { x => .Level(x) }
+            vein.stepper(mut v, e, "count", "Guests", s.count, 0, 9) { n => .Count(n) }
+            vein.button_row(mut v, e, "row", "A row", "", .Pressed)
+            vein.button(mut v, e, "more", "More", vein.ButtonSpec {}, .Menu)
+            vein.button(mut v, e, "open", "Open a sheet", vein.ButtonSpec {}, .Sheet)
+            vein.button(mut v, e, "ask", "Ask", vein.ButtonSpec {}, .Ask)
+        }
+        vein.menu(mut v, e, "menu", s.from, [vein.Action { words: "Camera" }, vein.Action { words: "Photos" }], .None, { i => .Picked(i) })
+        vein.sheet(mut v, e, "sheet", s.sheet, vein.SheetBar { title: "Sheet", done: "Done" }, { t => .Sheeted(t) }) { mut v =>
+            vein.text(mut v, e, "in", "Nothing to type here", .Body, .Primary)
+        }
+        vein.alert(mut v, e, "alert", s.asks, "Sure?", "", [vein.Action { words: "OK" }]) { i => .Asked(i) }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Words(x) => s.words = x.clone()
+            .Toggled(x) => s.on = x
+            .Checked => s.checked = !s.checked
+            .Chose(i) => s.radio = i
+            .Span(i) => s.span = i
+            .Level(x) => s.level = x
+            .Count(n) => s.count = n
+            .Pressed => s.pressed += 1u64
+            .Menu => s.from = .Some(s.system.pressed)
+            .Picked(i) => { s.from = .None; s.picked = i }
+            .Sheet => s.sheet = true
+            .Sheeted(_) => s.sheet = false
+            .Ask => s.asks = true
+            .Asked(_) => s.asks = false
+            .Left => s.left += 1u64
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn typed(mut app: App) -> testing.Phone<Msg> {
+    let p = testing.phone<Msg>()
+    app.system = p.system
+    p.show(mut app)
+    assert p.tap(mut app, "Type here")
+    p.write(mut app, "ab")
+    assert p.typing()
+    p
+}
+
+test "a finger on a control leaves the keyboard up and the words go on where the caret was" {
+    let app = App {}
+    let p = typed(mut app)
+    // The caret between the a and the b.
+    assert p.key(mut app, "left")
+    assert p.tap(mut app, "Wi-Fi")
+    assert app.on && p.typing() // toggle
+    assert p.tap(mut app, "Agree")
+    assert app.checked && p.typing() // checkbox
+    assert p.tap(mut app, "Large")
+    assert app.radio == 1u64 && p.typing() // radio
+    assert p.tap(mut app, "Week")
+    assert app.span == 1u64 && p.typing() // segmented
+    assert p.tap(mut app, "Level")
+    assert app.level != 0.2 && p.typing() // slider
+    assert p.tap(mut app, "Increment Guests")
+    assert app.count == 3 && p.typing() // stepper
+    assert p.tap(mut app, "A row")
+    assert app.pressed == 1u64 && p.typing() // a row's press
+    // The caret is still after the a.
+    assert p.key(mut app, "backspace")
+    assert app.words == "b"
+}
+
+test "a menu is opened and chosen from with the keyboard up" {
+    let app = App {}
+    let p = typed(mut app)
+    assert p.tap(mut app, "More")
+    p.wait(mut app, 1.0)
+    assert p.typing() // the menu's button
+    assert p.tap(mut app, "Photos")
+    p.wait(mut app, 1.0)
+    assert app.picked == .Some(1u64) && p.typing() // a line of the menu
+}
+
+test "what covers the field takes the keyboard" {
+    let app = App {}
+    let p = typed(mut app)
+    assert p.tap(mut app, "Open a sheet")
+    p.wait(mut app, 1.0)
+    assert app.sheet && !p.typing() // a sheet
+    let other = App {}
+    let q = typed(mut other)
+    assert q.tap(mut other, "Ask")
+    q.wait(mut other, 1.0)
+    assert other.asks && !q.typing() // an alert
+}
+
+test "a finger beside everything closes it" {
+    let app = App {}
+    let p = typed(mut app)
+    p.tap_point(mut app, 8.0, 8.0)
+    assert !p.typing()
+}
+
+test "a field that says when it is left says nothing for a control or a menu" {
+    let app = App {}
+    let p = testing.phone<Msg>()
+    app.system = p.system
+    p.show(mut app)
+    assert p.tap(mut app, "Told when left")
+    assert app.left == 0u64
+    assert p.tap(mut app, "Wi-Fi")
+    assert app.left == 0u64
+    assert p.tap(mut app, "More")
+    p.wait(mut app, 1.0)
+    assert p.typing() && app.left == 0u64
+    assert p.tap(mut app, "Photos")
+    p.wait(mut app, 1.0)
+    assert p.typing() && app.left == 0u64
+    p.tap_point(mut app, 8.0, 8.0)
+    assert !p.typing() && app.left == 1u64
+}
+
+test "a click moves the focus to what it clicks, as on a computer" {
+    let app = App {}
+    let p = testing.phone<Msg>()
+    p.mouse()
+    app.system = p.system
+    p.show(mut app)
+    assert p.tap(mut app, "Type here")
+    assert p.typing()
+    assert p.tap(mut app, "Wi-Fi")
+    assert app.on && !p.typing()
+}

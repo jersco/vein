@@ -18,6 +18,11 @@ final class PacketReader {
         defer { at += 1 }
         return bytes[at] != 0
     }
+    func byte() -> UInt8 {
+        guard at < bytes.endIndex else { return 0 }
+        defer { at += 1 }
+        return bytes[at]
+    }
     func data() -> Data {
         let n = word()
         guard n <= UInt64(bytes.endIndex - at) else { at = bytes.endIndex; return Data() }

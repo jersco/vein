@@ -13,6 +13,22 @@ struct Editor {
     serial: u64 = 0
     /// What it last said: the caret and the words, while it says any.
     said: Option<(u64, str)> = .None
+    /// A styled editor's side: see pkg/ui/styled.blood. Its looks, in bytes of `painted`, and their number.
+    gen: u64 = 0
+    runs: Vec<ui.TextRun> = []
+    painted: str = ""
+    /// Looks it missed, to ask for.
+    lost: bool = false
+    /// What is selected, whether the app asks, and what it was last told.
+    chosen: (u64, u64)
+    selects: bool = false
+    told: Option<(u64, u64, str)> = .None
+    /// The number of the last edit it typed, one it has yet to type, and what undo goes back to.
+    typed: u64 = 0
+    /// How many times it has said its words.
+    said_words: u64 = 0
+    edit: Option<ui.TextEdit> = .None
+    before: Vec<str> = []
 }
 
 /// Reads where the editors are in what the host was told to show, and does with each what a phone does.
@@ -39,18 +55,27 @@ priv fn packed_of(bytes: Vec<u8>) -> native.Reply {
 }
 
 priv fn Phone.hear_editor<Msg>(mut p: Phone<Msg>, id: u64, body: Vec<u8>) {
-    let first = packed_of(body.clone())
-    let words = first.text()
-    let n = body.len()
-    let asked = body[n - 18] != 0u8
-    let claimed = body[n - 17] != 0u8
-    let serial = std.bytes.load_u64_le(body.view_of(), n - 16)
-    let units = std.bytes.load_u64_le(body.view_of(), n - 8)
+    let r = packed_of(body)
+    let words = r.text()
+    let _ = r.text()
+    let _ = r.num()
+    for _ in 0..4 { let _ = r.int(); let _ = r.num() }
+    let _ = r.num()
+    for _ in 0..3 { let _ = r.flag() }
+    let asked = r.flag()
+    let claimed = r.flag()
+    let serial = r.int().to_u64()
+    let units = r.int().to_u64()
     let k = p.editors.len()
     for i in 0..p.editors.len() { if p.editors[i].id == id { k = i } }
-    if k == p.editors.len() { p.editors.push(testing.Editor { id, words: words.clone(), caret: words.len() }) }
-    if p.editors[k].words != words {
-        p.editors[k].caret = words.len()
+    if k == p.editors.len() { p.editors.push(testing.Editor { id, words: words.clone(), caret: words.len(), chosen: (words.len(), words.len()) }) }
+    // A styled editor leaves words that are older than its own, as a host does.
+    let older = p.editors[k].gen > 0 && std.bytes.load_u64_le(body.view_of(), body.len() - 8) < p.editors[k].said_words
+    if p.editors[k].words != words && !older {
+        // A styled editor keeps the caret by the words it was at.
+        let at = if p.editors[k].gen > 0 { moved_caret(p.editors[k].caret, p.editors[k].words, words) } else { words.len() }
+        p.editors[k].caret = at
+        p.editors[k].chosen = (at, at)
         p.editors[k].words = words.clone()
     }
     if serial != 0 && serial != p.editors[k].serial {
@@ -59,6 +84,160 @@ priv fn Phone.hear_editor<Msg>(mut p: Phone<Msg>, id: u64, body: Vec<u8>) {
     }
     p.editors[k].asked = asked
     p.editors[k].claimed = claimed
+    if r.flag() { take_looks(mut p.editors[k], mut r) }
+}
+
+/// Puts the looks on the words as a host does: those of the stretch sent in place of the old ones, and the others moved
+/// with what was typed since.
+priv fn take_looks(mut e: testing.Editor, mut r: native.Reply) {
+    let gen = r.int().to_u64()
+    let base = r.int().to_u64()
+    let from = ui.byte_of_utf16(e.words, r.int().to_u64())
+    let to = ui.byte_of_utf16(e.words, r.int().to_u64())
+    let runs: Vec<ui.TextRun> = []
+    for _ in 0..r.count() {
+        let a = ui.byte_of_utf16(e.words, r.int().to_u64())
+        let b = ui.byte_of_utf16(e.words, r.int().to_u64())
+        let face = r.byte()
+        let size = r.num().to_f32()
+        let marks = r.byte()
+        let ink: Option<ui.Color> = if r.flag() { let rgb = r.int().to_u64().to_u32(); .Some(ui.Color.from_rgb(rgb, r.num().to_f32())) } else { .None }
+        let kind: ui.TextFace = if face == 1u8 { .Bold } else if face == 2u8 { .Italic } else if face == 3u8 { .BoldItalic } else if face == 4u8 { .Mono } else { .Regular }
+        runs.push(ui.TextRun { from: a, to: b, face: kind, size, ink, struck: marks & 1u8 != 0u8, underline: marks & 2u8 != 0u8, plate: marks & 4u8 != 0u8 })
+    }
+    if r.flag() {
+        let number = r.int().to_u64()
+        let a = r.int().to_u64()
+        let b = r.int().to_u64()
+        let more = r.text()
+        let s0 = r.int().to_u64()
+        let s1 = r.int().to_u64()
+        let undo = r.flag()
+        if number != e.typed {
+            e.typed = number
+            e.edit = .Some(ui.TextEdit { from: a, to: b, words: more, select: (s0, s1), undo })
+        }
+    }
+    e.selects = r.flag()
+    if gen == e.gen { return }
+    if base != 0 && base != e.gen { e.gen = 0; e.lost = true; return }
+    let kept: Vec<ui.TextRun> = []
+    if base != 0 {
+        for old in moved_runs(e.runs, e.painted, e.words) {
+            if old.from < from { let left = old; left.to = std.num.min<u64>(old.to, from); kept.push(left) }
+        }
+    }
+    for x in runs { kept.push(x) }
+    if base != 0 {
+        for old in moved_runs(e.runs, e.painted, e.words) {
+            if old.to > to { let right = old; right.from = std.num.max<u64>(old.from, to); kept.push(right) }
+        }
+    }
+    e.runs = kept
+    e.painted = e.words.clone()
+    e.gen = gen
+}
+
+/// iOS and Android keep no looks on words that others are put over, even where the new ones are the same: `old` had the
+/// bytes from `at` to `end` replaced by `more` bytes.
+priv fn drop_looks(mut e: testing.Editor, old: str, at: u64, end: u64, more: u64) {
+    let kept: Vec<ui.TextRun> = []
+    for r in moved_runs(e.runs, e.painted, old) {
+        if r.from < at { let left = r; left.to = std.num.min<u64>(r.to, at); kept.push(left) }
+        if r.to > end { let right = r; right.from = std.num.max<u64>(r.from, end) - end + at + more; right.to = r.to - end + at + more; kept.push(right) }
+    }
+    e.runs = kept
+    let now = ""
+    now.push(old[0..at])
+    for _ in 0..more { now.push(" ") }
+    now.push(old[end..old.len()])
+    e.painted = now
+}
+
+/// `runs` of `was` where they are in `now`.
+priv fn moved_runs(runs: Vec<ui.TextRun>, was: str, now: str) -> Vec<ui.TextRun> {
+    let head: u64 = 0
+    while head < was.len() && head < now.len() && was.byte(head) == now.byte(head) { head += 1 }
+    let tail: u64 = 0
+    while tail < was.len() - head && tail < now.len() - head && was.byte(was.len() - 1 - tail) == now.byte(now.len() - 1 - tail) { tail += 1 }
+    let end = was.len() - tail
+    let out: Vec<ui.TextRun> = []
+    for r in runs {
+        let next = r
+        next.from = moved_place(r.from, head, end, was.len(), now.len())
+        next.to = moved_place(r.to, head, end, was.len(), now.len())
+        if next.to > next.from { out.push(next) }
+    }
+    out
+}
+
+/// Where the caret `x` of `was` is in `now`: after what was put in at it.
+priv fn moved_caret(x: u64, was: str, now: str) -> u64 {
+    let head: u64 = 0
+    while head < was.len() && head < now.len() && was.byte(head) == now.byte(head) { head += 1 }
+    let tail: u64 = 0
+    while tail < was.len() - head && tail < now.len() - head && was.byte(was.len() - 1 - tail) == now.byte(now.len() - 1 - tail) { tail += 1 }
+    if x >= was.len() - tail { x + now.len() - was.len() } else { std.num.min<u64>(x, now.len() - tail) }
+}
+
+priv fn moved_place(x: u64, head: u64, end: u64, was: u64, now: u64) -> u64 { if x <= head { x } else if x >= end { x + now - was } else { head } }
+
+/// Selects bytes `from` to `to` of the words in the editor with the keyboard, as dragging its handles does.
+pub fn Phone.select<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, from: u64, to: u64) {
+    if !p.shown { p.show(mut app) }
+    p.step("select $from to $to")
+    if p.editing() is .Some(i) {
+        p.editors[i].chosen = (ui.whole_before(p.editors[i].words, from), ui.whole_before(p.editors[i].words, to))
+        p.editors[i].caret = p.editors[i].chosen.1
+        p.say_carets(mut app)
+    }
+    p.show(mut app)
+}
+
+/// The looks of the words in the editor with the keyboard, as its host has them: `vein.styled_editor`'s runs.
+pub fn Phone.looks<Msg>(p: Phone<Msg>) -> Vec<ui.TextRun> {
+    if p.editing() is .Some(i) { p.editors[i].runs.clone() } else { [] }
+}
+
+/// What a styled editor says of its selection.
+priv fn Phone.say_selected<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, i: u64) {
+    let e = p.editors[i].clone()
+    if !e.selects || e.id != p.typing { return }
+    let now = (e.chosen.0, e.chosen.1, e.words.clone())
+    if e.told is .Some(t) { if t.0 == now.0 && t.1 == now.1 && t.2 == now.2 { return } }
+    p.editors[i].told = .Some(now)
+    p.view_said(mut app, e.id, "select", native.Args.new().text(e.words).int(ui.utf16_before(e.words, e.chosen.0).to_i64()).int(ui.utf16_before(e.words, e.chosen.1).to_i64()))
+}
+
+/// Types the edit an app gave the editor `i`, as the host does: in one step of its own undo.
+priv fn Phone.type_edit<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, i: u64, x: ui.TextEdit) {
+    let old = p.editors[i].words.clone()
+    let now = ""
+    if x.undo {
+        if p.editors[i].before.len() == 0 { return }
+        now = p.editors[i].before[p.editors[i].before.len() - 1].clone()
+        p.editors[i].before.truncate(p.editors[i].before.len() - 1)
+        p.editors[i].chosen = (now.len(), now.len())
+    } else {
+        now.push(old[0..ui.byte_of_utf16(old, x.from)])
+        now.push(x.words)
+        now.push(old[ui.byte_of_utf16(old, x.to)..old.len()])
+        p.editors[i].before.push(old)
+        p.editors[i].chosen = (ui.byte_of_utf16(now, x.select.0), ui.byte_of_utf16(now, x.select.1))
+    }
+    p.editors[i].words = now.clone()
+    p.editors[i].caret = p.editors[i].chosen.1
+    p.say_text(mut app, i)
+    p.refresh(mut app)
+}
+
+/// The editor says its words, and what is selected in them first, as a host does before the app draws again. A host
+/// takes a frame only once it has said all it had to, so the words are counted before anything goes.
+priv fn Phone.say_text<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, i: u64) {
+    p.editors[i].said_words += 1
+    p.say_selected(mut app, i)
+    let id = p.editors[i].id
+    p.view_said(mut app, id, "text", native.Args.new().text(p.editors[i].words.clone()))
 }
 
 /// The editor with the keyboard, as its place in `editors`.
@@ -73,6 +252,20 @@ fn Phone.say_carets<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<
     for _ in 0..4 {
         let said = false
         for i in 0..p.editors.len() {
+            let waiting = p.editors[i].edit.clone()
+            if waiting is .Some(x) {
+                p.editors[i].edit = .None
+                p.type_edit(mut app, i, x)
+                said = true
+                continue
+            }
+            if p.editors[i].lost {
+                p.editors[i].lost = false
+                p.view_said(mut app, p.editors[i].id, "restyle", native.Args.new())
+                said = true
+                continue
+            }
+            p.say_selected(mut app, i)
             let e = p.editors[i].clone()
             let now: Option<(u64, str)> = if e.asked && e.id == p.typing { .Some((e.caret, e.words.clone())) } else { .None }
             if same_said(e.said, now) { continue }
@@ -82,8 +275,8 @@ fn Phone.say_carets<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<
             let words = if now is .Some(x) { x.1.clone() } else { "" }
             p.view_said(mut app, e.id, "caret", native.Args.new().flag(now is .Some(_)).text(words).int(ui.utf16_before(e.words, at).to_i64()).num(0.0).num(12.0).num(20.0))
         }
+        p.refresh(mut app)
         if !said { return }
-        p.draw(mut app)
     }
 }
 
@@ -97,10 +290,11 @@ priv fn same_said(a: Option<(u64, str)>, b: Option<(u64, str)>) -> bool {
 
 /// Puts the caret of the field with the keyboard after `at` bytes of its words, as a tap between two letters does.
 pub fn Phone.caret<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, at: u64) {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     p.step("caret to $at")
     if p.editing() is .Some(i) {
         p.editors[i].caret = ui.whole_before(p.editors[i].words, at)
+        p.editors[i].chosen = (p.editors[i].caret, p.editors[i].caret)
         p.say_carets(mut app)
     } else {
         p.w.move_caret(at)
@@ -112,25 +306,61 @@ pub fn Phone.caret<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
 
 /// Types `words` where the caret is, leaving the rest of the field as it is: `write` replaces all of it.
 pub fn Phone.insert<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, words: str) {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     p.step("type \"$words\"")
-    if p.editing() is .Some(i) { p.put_in(mut app, i, words) }
-    else { let _ = p.happen(mut app, p.event(ui.engine.EV_COMMIT, 0u32, 0, 0), std.bytes.of_str(words)) }
+    if p.editing() is .Some(i) {
+        p.put_in(mut app, i, words)
+        p.after_frame(mut app)
+        return
+    }
+    let _ = p.happen(mut app, p.event(ui.engine.EV_COMMIT, 0u32, 0, 0), std.bytes.of_str(words))
     p.show(mut app)
+    p.say_carets(mut app)
+}
+
+/// Puts `words` in place of all the editor `i` holds.
+fn Phone.put_all<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, i: u64, words: str) {
+    p.editors[i].before.push(p.editors[i].words.clone())
+    p.editors[i].words = words.clone()
+    p.editors[i].caret = words.len()
+    p.editors[i].chosen = (words.len(), words.len())
+    p.say_text(mut app, i)
+    p.refresh(mut app)
+    p.say_carets(mut app)
 }
 
 priv fn Phone.put_in<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, i: u64, more: str) {
     let old = p.editors[i].words.clone()
-    let at = p.editors[i].caret
+    // What is selected is typed over.
+    let (from, to) = p.editors[i].chosen
+    let at = if from == to { p.editors[i].caret } else { std.num.min<u64>(from, old.len()) }
+    let end = if from == to { at } else { std.num.min<u64>(to, old.len()) }
     let bytes = std.bytes.Bytes.with_capacity(old.len() + more.len())
     for j in 0..at { bytes.push_byte(old.byte(j)) }
     for j in 0..more.len() { bytes.push_byte(more.byte(j)) }
-    for j in at..old.len() { bytes.push_byte(old.byte(j)) }
+    for j in end..old.len() { bytes.push_byte(old.byte(j)) }
     let now = bytes.to_str() ?? old.clone()
     p.editors[i].caret = at + more.len()
+    p.editors[i].chosen = (p.editors[i].caret, p.editors[i].caret)
+    p.editors[i].before.push(old.clone())
+    if end > at { drop_looks(mut p.editors[i], old, at, end, more.len()) }
     p.editors[i].words = now.clone()
-    let id = p.editors[i].id
-    p.view_said(mut app, id, "text", native.Args.new().text(now))
+    p.say_text(mut app, i)
+    // A styled editor's Return, and words put over a selection.
+    if p.editors[i].gen > 0 && (more == "\n" || (end > at && more.len() > 1)) {
+        let under: str = old[at..end].clone()
+        let id = p.editors[i].id
+        p.view_said(mut app, id, "entered", native.Args.new().text(now).int(ui.utf16_before(now, at).to_i64()).int(ui.utf16_before(now, at + more.len()).to_i64()).text(under))
+    }
+    p.refresh(mut app)
+    p.say_carets(mut app)
+}
+
+/// The number of the key as `vein.EditorKey` counts: Tab, Shift+Tab, and Command or Ctrl with B, I and K.
+priv fn styled_key(code: i32, mods: u32) -> Option<i64> {
+    if code == 9 { return if mods == 0u32 { .Some(0) } else if mods == 2u32 { .Some(1) } else { .None } }
+    if mods != 1u32 && mods != 8u32 { return .None }
+    match code { 98 => .Some(2), 105 => .Some(3), 107 => .Some(4), _ => .None }
 }
 
 /// Whether the editor with the keyboard takes this key itself, or leaves it to the app that claimed it.
@@ -142,6 +372,12 @@ fn Phone.editor_takes<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phon
         p.view_said(mut app, id, "key", native.Args.new().int(which))
     } else if code == 13 {
         p.put_in(mut app, i, "\n")
+    } else if p.editors[i].gen > 0 && styled_key(code, mods) is .Some(which) {
+        // A styled editor hands these to the app.
+        let id = p.editors[i].id
+        p.view_said(mut app, id, "command", native.Args.new().int(which))
+        p.refresh(mut app)
+        p.say_carets(mut app)
     } else { return false }
     p.show(mut app)
     true

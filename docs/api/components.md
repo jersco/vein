@@ -10,13 +10,15 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `icon_button`, `icon_button_sized`, `bar_group`, `bar_item`, `bar_chip`, `action_button`, `floating_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
 - [Card](#card): `CardSpec`, `card`, `card_with`, `card_link`, `card_foot`, `News`, `Stat`, `stat`, `stat_link`, `tiles`
+- [Cell](#cell): `Ends`, `Cell`, `cell`
+- [Check](#check): `check`
+- [Chip](#chip): `chip`
 - [Choices](#choices): `Choice`, `Choices`, `choices`
 - [Code field](#code-field): `CodeSpec`, `code_field`
 - [Color panel](#color-panel): `ColorPanel`, `ColorTap`, `ColorSpec`, `ColorPanel.follow`, `parse_hex`, `hex_code`, `color_panel`
 - [Color picker](#color-picker): `color_picker`
 - [Colors](#colors): `Tone`, `tone`, `same`, `Colors`, `Fills`, `Tinted`
 - [Combobox](#combobox): `ComboTap`, `Combobox`, `Combobox.follow`, `ComboSpec`, `combobox`
-- [Controls](#controls): `toggle`, `stepper`, `StepSpec`, `stepper_with`, `picker_segmented`, `picker_segmented_sized`, `picker_menu`, `picker_inline`, `text_field`, `FieldOptions`, `field`, `Env.field_box`, `text_editor`, `growing_lines`, `growing_height`, `growing_field`, `secure_field`, `FieldButton`, `search_field`, `progress_view`, `activity`, `check`
 - [Copy button](#copy-button): `Copied`, `Copied.mark`, `Copied.at`, `CopyPhase`, `CopyEvent`, `copy_step`, `copy_button`, `copy_words_button`
 - [Cover](#cover): `cover`, `cover_with`
 - [Date picker](#date-picker): `Month`, `DateTap`, `Month.of`, `Month.next`, `Month.previous`, `Month.days`, `Month.blanks`, `Env.weekday_column`, `DayLook`, `DayMark`, `DateSpec`, `date_picker`
@@ -25,59 +27,69 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Draw](#draw): `table`, `table_with`
 - [Drop area](#drop-area): `DropTap`, `DropSpec`, `drop_area`
 - [Env](#env): `System`, `System.follow`, `Env`, `System.env`, `Env.say`, `Env.fill`, `Env.count`, `Env.in_language`, `System.say`, `System.fill`, `Env.with`, `Env.in_bar`, `Env.disabled`, `Env.loading`, `Env.is_disabled`, `Env.tuned`, `TextStyle`, `Ink`, `Env.pt`, `Env.face`, `Env.type_at`, `Env.type_of`, `Env.font_in`, `Env.font`, `Env.of`, `Env.lifted`, `Env.card`, `Env.color`, `Env.accent`, `Env.fill_ink`, `Env.on_fill`, `Env.words_in`, `Env.corners`, `Env.outlined`, `Env.keyed`, `Pane`, `Env.pane`, `pane`, `centered`, `unseen`, `shape`
-- [Extras](#extras): `ToastRole`, `ToastAction`, `ToastSpec`, `toast`, `popover`, `on_hold`, `chip`, `skeleton`, `placeholder`, `rating`
+- [Find](#find): `Flash`, `flash_step`, `find_field`, `Find`, `Find.jump`, `Find.flash`, `found`
 - [Flow](#flow): `StepEvent`, `Steps`, `steps`
-- [Ghost](#ghost): `skeleton_row`, `skeleton_card`
 - [Header](#header): `Bar`, `Refresh`, `BarTap`, `navigation`, `navigation_with`, `screen`, `screen_with`, `scroll_edge`
-- [Held menu](#held-menu): `context_menu`
+- [Held menu](#held-menu): `context_menu`, `on_hold`
 - [Hold button](#hold-button): `hold_button`
 - [Hooks](#hooks): `live`, `drive`, `release`, `Anim`, `animate`, `clock`, `waited`, `Ease`, `Key`, `keyframes`, `after`, `Pose`, `fade`, `rise`, `fall`, `from_left`, `from_right`, `pop`, `Appear`, `appear`, `swap`
 - [Icons](#icons): `Icon`, `Icon.name`
-- [Item](#item): `RowButton`, `row_button`, `ItemPicture`, `Detail`, `ItemButton`, `Item`, `item_row`, `item_row_with`
 - [Keys](#keys): `Chord`, `chord`, `chord_signs`, `chord_words`, `Keys`, `Keys.step`, `Keys.holds`, `KeySize`, `keycap`, `key_hint`, `hint_down`
 - [Layout](#layout): `column`, `OnLine`, `WhenFull`, `Beside`, `beside`, `beside_with`, `padded`, `middle`, `framed`, `Aside`, `aside`
 - [Linked](#linked): `Words`, `LinkedLook`, `linked_text`
 - [List](#list): `lazy_section`, `lazy_grid`, `Section`, `Reorder`, `RowLook`, `ListMotion`, `ScrollTo`, `ListSpec`, `RowSpec`, `Side`, `RowPart`, `ListRow`, `Gesture`, `Stage`, `ListEvent`, `list`, `list_rows`
+- [List row](#list-row): `RowPicture`, `Detail`, `Row`, `row`, `row_with`
 - [Markdown](#markdown): `MarkdownEvent`, `MarkdownSpec`, `markdown`, `markdown_of`, `markdown_with`
+- [Markdown edit](#markdown-edit): `MarkdownEdit`, `markdown_edit`
+- [Markdown editor](#markdown-editor): `MarkdownDraft`, `MarkdownSaid`, `MarkdownDraft.take`, `MarkdownEditorSpec`, `markdown_editor`
+- [Markdown styles](#markdown-styles): `markdown_styles`
 - [Masonry](#masonry): `Masonry`, `MasonryEvent`, `masonry`, `masonry_sized`
 - [Menu](#menu): `menu`, `menu_on`, `button_menu`, `menu_beside`, `Picked`, `Picked.run`, `command_menu`
 - [Metrics](#metrics): `Shape`, `Mouse`, `Sizes`
 - [Motion](#motion): `glide`, `unfold`
-- [Navigation](#navigation): `navigation_link`, `disclosure_group`, `Path`, `Path.push`, `Path.pop`, `Path.clear`, `Path.at`, `Path.len`, `navigation_stack`
+- [Navigation](#navigation): `Path`, `Path.push`, `Path.pop`, `Path.clear`, `Path.at`, `Path.len`, `navigation_stack`
 - [Numbers](#numbers): `DateStyle`, `Env.whole`, `Env.decimal`, `Env.percent`, `Env.short`, `Env.amount`, `Env.parse_decimal`, `Env.date`, `Env.day`, `Env.today`, `Env.date_of`, `Env.clock`, `Env.first_weekday`, `Env.month_name`, `Env.weekday_name`
 - [Pages](#pages): `CrumbTap`, `Breadcrumb`, `Breadcrumb.follow`, `breadcrumb`, `pagination`
 - [Palette](#palette): `Command`, `PalettePage`, `Palette`, `PaletteTap`, `Palette.follow`, `Palette.into`, `commands`, `palette`
 - [Panes](#panes): `Panes`, `PaneTap`, `Panes.follow`, `PanesSpec`, `panes`
 - [Parts](#parts): `Component`, `PartKind`, `part_of`, `over`, `Parts`, `fill_rect`, `stroke_rect`
+- [Picker](#picker): `picker_segmented`, `picker_segmented_sized`, `picker_menu`, `picker_inline`
 - [Picture](#picture): `PictureSpec`, `picture`, `avatar`, `Member`, `avatar_group`
+- [Popover](#popover): `popover`
 - [Presentation](#presentation): `Action`, `alert`, `prompt`, `prompt_field`, `confirmation_dialog`
+- [Progress](#progress): `progress_view`, `activity`
 - [Progress parts](#progress-parts): `progress_parts`
 - [Pulse](#pulse): `Pulse`, `Pulse.rise`, `Pulse.ticks`
 - [Range](#range): `Range`
+- [Rating](#rating): `rating`
 - [Reading](#reading): `ReadingSpec`, `reading`, `aloud`, `figures`
 - [Reorder](#reorder): `move_item`, `move_buttons`, `reorder`, `edge_speed`
 - [Rich](#rich): `Run`, `rich`
-- [Row](#row): `in_section`, `row`, `spacer`, `section`, `form`
-- [Setting](#setting): `SettingSpec`, `setting`, `setting_block`, `setting_link`, `value_button`, `Flash`, `flash_step`, `section_heading`, `heading`, `folding`, `find_field`, `Find`, `Find.jump`, `Find.flash`, `found`
+- [Row](#row): `in_section`, `spacer`, `heading`, `heading_with`, `section`, `form`
 - [Shadows](#shadows): `Shadow`, `Shadows`
 - [Sheet](#sheet): `Detent`, `SheetBar`, `SheetTap`, `sheet`, `footed_sheet`, `sheet_with`, `layered_sheet`, `sheet_foot_h`
-- [Sheet bar](#sheet-bar): `sheet_bar`, `sheet_foot`
+- [Sheet bar](#sheet-bar): `sheet_bar`, `sheet_foot`, `foot`, `leading`, `trailing`
 - [Side scroll](#side-scroll): `side_scroll`
 - [Sidebar](#sidebar): `SidebarItem`, `Sidebar`, `SidebarTap`, `Sidebar.follow`, `SidebarAct`, `sidebar_step`, `SidebarPart`, `SidebarSpec`, `sidebar_view`
+- [Skeleton](#skeleton): `skeleton_row`, `skeleton_card`, `skeleton`, `placeholder`
 - [Slider](#slider): `slider`
 - [Space](#space): `Gap`, `Space`, `Env.space`, `Env.margin`, `Env.over_caps`
 - [Split](#split): `Split`, `SplitTap`, `Split.follow`, `Split.clear`, `Split.back`, `Split.show`, `Split.shown`, `Split.chosen`, `SplitSpec`, `Columns`, `split_columns`, `split_view`, `Env.beside`, `Env.shows_back`, `Env.chosen`
 - [Split button](#split-button): `SplitButton`, `SplitButtonTap`, `SplitButton.follow`, `split_button`
 - [Springs](#springs): `spring`, `springs`, `instant_spring`, `snap_spring`, `settle_spring`, `reflow_spring`, `glide_spring`, `morph_spring`, `pop_spring`, `Motion`, `Motion.paced`
 - [State tile](#state-tile): `TileState`, `TileEvent`, `StateTile`, `state_tile`
+- [Stepper](#stepper): `stepper`, `StepSpec`, `stepper_with`
+- [Styled editor](#styled-editor): `EditorKey`, `EditorSaid`, `EditorSpec`, `styled_editor`
 - [Swipe](#swipe): `SwipeSide`, `RowAction`, `Face`, `delete_action`, `SwipeSpec`, `SwipeStage`, `swipe_row`, `Pages`, `pager`, `carousel`, `Paged`, `page_pan`, `page_dots`, `scroll_row`
 - [Tab bar](#tab-bar): `Tab`, `Env.above_tabs`, `Env.over_tabs`, `tab_view`, `tab_view_with`
-- [Table](#table): `Cell`, `Column`, `CellAt`, `TableSelect`, `TableNarrow`, `TableSpec`, `TableSort`, `Chosen`, `Chosen.has`, `Chosen.count`, `Chosen.clear`, `Chosen.set`, `Table`, `Table.row`, `TablePress`, `TableTap`, `TableDid`, `Table.follow`, `Table.changed`
-- [Text](#text): `text`, `span`, `ticking`, `image`, `image_in`, `label`, `labeled_content`, `badge`, `status`, `divider`, `group_box`, `content_unavailable`, `content_unavailable_with`
+- [Table](#table): `TableCell`, `Column`, `CellAt`, `TableSelect`, `TableNarrow`, `TableSpec`, `TableSort`, `Chosen`, `Chosen.has`, `Chosen.count`, `Chosen.clear`, `Chosen.set`, `Table`, `Table.row`, `TablePress`, `TableTap`, `TableDid`, `Table.follow`, `Table.changed`
+- [Text](#text): `text`, `span`, `ticking`, `image`, `image_in`, `label`, `badge`, `status`, `divider`, `content_unavailable`, `content_unavailable_with`
+- [Text field](#text-field): `text_field`, `FieldOptions`, `field`, `Env.field_box`, `text_editor`, `growing_lines`, `growing_height`, `growing_field`, `secure_field`, `FieldButton`, `search_field`
 - [Theme](#theme): `Theme`, `TextMotion`, `ProgressForm`, `Density`, `Forms`, `States`, `Only`, `Kinds`, `Theme.only`
 - [Themes](#themes): `Theme.fit`
 - [Time field](#time-field): `TimeField`, `TimeTap`, `TimeField.follow`, `time_field`, `parse_time`
-- [Toasts](#toasts): `Notice`, `ToastTap`, `Toasts`, `Toasts.add`, `Toasts.len`, `Toasts.follow`, `toasts`
+- [Toasts](#toasts): `Notice`, `ToastTap`, `Toasts`, `Toasts.add`, `Toasts.len`, `Toasts.follow`, `toasts`, `ToastRole`, `ToastAction`, `ToastSpec`, `toast`
+- [Toggle](#toggle): `toggle`
 - [Tooltip](#tooltip): `TipPhase`, `TipEvent`, `tip_step`, `TipSide`, `TipSpec`, `tooltip`
 - [Tree](#tree): `TreeItem`, `Tree`, `TreeTap`, `TreeEdit`, `TreeSpec`, `TreeNews`, `opened_tree`, `Tree.is_open`, `Tree.set_open`, `Tree.follow`, `Tree.edit`, `tree`, `editable_tree`
 - [Type](#type): `Design`, `family`, `Type`
@@ -558,6 +570,7 @@ pub fn card_link<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, spec: C
 ### vein.card_foot
 
 The foot of a card: a hairline and, under it, what `body` draws side by side, at the end. Call it last in the card.
+A `foot` said anywhere in the card is drawn the same way.
 
 ```blood
 vein.card_foot(mut v, e, "foot") { mut v => vein.button(mut v, e, "go", "Start", vein.ButtonSpec { style: .Prominent }, .Start) }
@@ -629,6 +642,85 @@ vein.tiles(mut v, e, "today", 4, 150.0) { mut v, i => vein.stat(mut v, e, "stat"
 
 ```blood
 pub fn tiles<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, narrowest: f32, body: |mut ui.View<Msg>, u64| -> ())
+```
+
+## Cell
+
+### Ends
+
+How a row ends.
+
+```blood
+pub enum Ends {
+    None
+    /// An arrow that points on: the row leads to another screen. Hidden where that screen stands beside it.
+    Arrow
+    /// An arrow that points down: a press opens a list to choose from.
+    Menu
+    /// An arrow that turns: down while what the row heads is open. Put that in an `unfold` after the row.
+    Open(bool)
+    /// Your content ends in a button 44 points wide. The row leaves less room after it.
+    Button
+}
+```
+
+### Cell
+
+What the place of a row does. Leave out what it has not got.
+
+```blood
+pub struct Cell<Msg> {
+    /// What a tap on the row sends. Without one it is not pressed.
+    pub tap: Option<Msg> = .None
+    pub ends: Ends = .None
+    /// Swiped, held for a menu, or chosen with a screen reader.
+    pub actions: Vec<RowAction<Msg>> = []
+    /// What a screen reader calls a row that is pressed. Empty, it reads the words in it.
+    pub said: str = ""
+    /// What it adds after that, such as "Opens the meal".
+    pub hint: str = ""
+    /// Change it to shade the row for a moment and scroll it into view, as after a search: see `Find`. 0 does nothing.
+    pub flash: u64 = 0
+}
+```
+
+### vein.cell
+
+The place of a row, with your own content: the room around it, the line between it and the one above, the press, the
+arrow at its end and what else can be done with it. It is as high as its content, and never lower than a row of one
+line. Controls in the content work by themselves. In a `section` it is a row of the card. `row` is the usual content
+in one.
+
+```blood
+vein.cell(mut v, e, "trend", vein.Cell { tap: .Some(.Trend), ends: .Arrow }) { mut v =>
+    vein.span(mut v, e, "name", "Weight", .Body, .Primary)
+    vein.spacer(mut v)
+    vein.span(mut v, e, "value", "82 kg", .Body, .Secondary)
+}
+```
+
+```blood
+pub fn cell<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Cell<Msg>, body: |mut ui.View<Msg>| -> ())
+```
+
+## Check
+
+### vein.check
+
+A row with a round box to tick, as in Reminders.
+
+```blood
+pub fn check<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg)
+```
+
+## Chip
+
+### vein.chip
+
+A small key to choose or filter by, which stays down while it is chosen. Put several in a `scroll_row`.
+
+```blood
+pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg, said: str = "")
 ```
 
 ## Choices
@@ -934,7 +1026,7 @@ pub struct Colors {
     pub fab: Option<Tone> = .Some(Tone { light: 0x1c1c1cu32, dark: 0xf2f2f2u32 })
     pub on_fab: Option<Tone> = .Some(Tone { light: 0xffffffu32, dark: 0x161616u32 })
     /// The ground and words of a disabled button.
-    pub disabled_fill: Option<Tone> = .Some(Tone { light: 0xf5f5f5u32, dark: 0x222222u32 })
+    pub disabled_fill: Option<Tone> = .Some(Tone { light: 0x000000u32, dark: 0xffffffu32, light_a: 0.06, dark_a: 0.09 })
     pub disabled_ink: Option<Tone> = .Some(Tone { light: 0x8f8f8fu32, dark: 0x6e6e6eu32 })
     /// What goes with one tint, where the tint itself is too deep or too pale for words. It holds while `tint` is the one it
     /// names: set a tint of your own and words, the focus ring and a `.Prominent` button take that.
@@ -1035,234 +1127,6 @@ vein.combobox(mut v, e, "city", vein.ComboSpec { label: "City", hint: "Type a ci
 
 ```blood
 pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, o: ComboSpec, state: Combobox, options: [str], send: |move ComboTap| -> Msg)
-```
-
-## Controls
-
-### vein.toggle
-
-`send` gets the new setting. Tap the row, or drag the switch. With `labels_hidden` the switch is drawn alone, no
-wider than itself, for a row that has its own words; `words` is still what VoiceOver says.
-
-```blood
-pub fn toggle<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool = false)
-```
-
-### vein.stepper
-
-A label with minus and plus. `send` gets the new value, always between `min` and `max`. Holding one repeats it.
-
-```blood
-pub fn stepper<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, min: i64, max: i64, send: |i64| -> Msg)
-```
-
-### StepSpec
-
-`by` is how far one press goes. `name` is what VoiceOver calls the value, when `words` also shows it: with
-`name: "Calories"` the buttons are "Decrement Calories" and "Increment Calories".
-
-```blood
-pub struct StepSpec {
-    pub by: i64 = 1
-    pub name: str = ""
-}
-```
-
-### vein.stepper_with
-
-`stepper` in other steps, or with a name of its own. With no `words` it is the minus and plus alone, to stand
-after a value of your own.
-
-```blood
-pub fn stepper_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, min: i64, max: i64, spec: StepSpec, send: |i64| -> Msg)
-```
-
-### vein.picker_segmented
-
-`Picker` with `.segmented`: every choice side by side. `send` gets the index. Tap one, or slide the plate to it.
-
-```blood
-pub fn picker_segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg)
-```
-
-### vein.picker_segmented_sized
-
-`picker_segmented` at a height and text size of its own: a small one beside a card's title is 26 with 15.
-
-```blood
-pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, height: f32, text: f32, send: |u64| -> Msg)
-```
-
-### vein.picker_menu
-
-`Picker` with `.menu`: a row showing the choice. Open a `menu` of the choices on `msg`.
-
-```blood
-pub fn picker_menu<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, choice: str, move msg: Msg)
-```
-
-### vein.picker_inline
-
-`Picker` with `.inline`: one row per choice, with a checkmark on the chosen one.
-
-```blood
-pub fn picker_inline<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg)
-```
-
-### vein.text_field
-
-One line of text. `send` gets the whole new text on every change.
-
-```blood
-pub fn text_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg)
-```
-
-### FieldOptions
-
-What a `field` shows and asks for. Everything left out is as `text_field` has it.
-
-```blood
-pub struct FieldOptions {
-    /// Shown in grey while the field is empty.
-    pub hint: str = ""
-    /// What VoiceOver and tests call the field. Empty is the hint.
-    pub name: str = ""
-    pub keyboard: ui.Keyboard = .Text
-    /// Of the box and of its words, in points at the default text size. The words stay in the middle. 0 is the theme's.
-    pub height: f32 = 0.0
-    pub size: f32 = 0.0
-    pub weight: u8 = ui.FACE_REGULAR
-    /// The words stand on the right, as a number in a column does.
-    pub right: bool = false
-    // Around a field that stands alone:
-    /// Over the box.
-    pub label: str = ""
-    /// Under the box, and what is wrong with what is written, which takes its place and turns the box red.
-    pub note: str = ""
-    pub wrong: str = ""
-    /// In the box: an SF Symbol before the words, and what they count after them, such as "kg".
-    pub symbol: str = ""
-    pub unit: str = ""
-    /// Room kept clear at the right end of a field that stands alone, for a control of yours laid over it.
-    pub keeps: f32 = 0.0
-}
-```
-
-### vein.field
-
-`text_field` with a name of its own, a keyboard, words around it, or another height and size.
-
-```blood
-vein.field(mut v, e, "weight", vein.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
-```
-
-```blood
-pub fn field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg)
-```
-
-### vein.Env.field_box
-
-The box of a field that stands alone: a soft fill, and in it a line that comes with the keyboard.
-
-```blood
-pub fn Env.field_box(e: Env, typed_in: bool, wrong: bool) -> ui.Style
-```
-
-### vein.text_editor
-
-SwiftUI's `TextEditor`: many lines, `lines` of them before it scrolls. `send` gets the whole new text.
-
-```blood
-pub fn text_editor<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg)
-```
-
-### vein.growing_lines
-
-How many lines `value` wraps to in `width` points, in the body font: at least one, at most `most`.
-
-```blood
-pub fn growing_lines<Msg>(mut v: ui.View<Msg>, e: Env, value: str, width: f32, most: u64) -> u64
-```
-
-### vein.growing_height
-
-How high a `growing_field` of `lines` lines is: the lines and 12 points above and below them.
-
-```blood
-pub fn growing_height(e: Env, lines: u64) -> f32
-```
-
-### vein.growing_field
-
-SwiftUI's `TextField(axis: .vertical)`, as a chat's box has it: words with no box behind them, `lines` lines high
-(`growing_lines` says how many the words need), which scrolls past that. Return starts a new line. The words reach the
-sides of the field and stand 12 points under its top. `send` gets the whole new text. On a card give `behind`,
-the color under the words: then what Blood draws there shows through, and the color is only for the first frame. Left out,
-what is under the screen shows. With `begins` the keyboard comes up with the field.
-`sends` names the Return key Send, for a box that takes a line break as sending.
-
-```blood
-let n = vein.growing_lines(mut v, e, s.draft, w, 5)
-vein.growing_field(mut v, e, "say", "Reply", s.draft, n) { move x => .Draft(move x) }
-// On a card:
-vein.growing_field(mut v, e, "note", "Add a note", s.note, n, { move x => .Note(move x) }, .Some(e.theme.colors.card))
-```
-
-```blood
-pub fn growing_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg, behind: Option<Tone> = .None, begins: bool = false, sends: bool = false)
-```
-
-### vein.secure_field
-
-SwiftUI's `SecureField`. The password manager can fill it in, or suggest a strong password when it is `new`.
-
-```blood
-pub fn secure_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, new: bool, send: |move str| -> Msg)
-```
-
-### FieldButton
-
-A button at the end of a `search_field`, such as one that scans a barcode. `words` is what VoiceOver says.
-
-```blood
-pub struct FieldButton<Msg> { pub symbol: str, pub words: str, pub msg: Msg }
-```
-
-### vein.search_field
-
-SwiftUI's `.searchable` field: a box with a magnifying glass, a clear button, and a button of your own at its `end`:
-
-```blood
-vein.search_field(mut v, e, "search", "Foods", s.search, { move x => .Search(move x) }, .Some(vein.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Scan }))
-```
-
-```blood
-pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg, end: Option<FieldButton<Msg>> = .None)
-```
-
-### vein.progress_view
-
-`ProgressView(value:)`, from 0 to 1. Leave `words` empty for the bar alone.
-
-```blood
-pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32)
-```
-
-### vein.activity
-
-`ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length. `size` is its side in points,
-or the theme's with 0.
-
-```blood
-pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str, size: f32 = 0.0)
-```
-
-### vein.check
-
-A row with a round box to tick, as in Reminders.
-
-```blood
-pub fn check<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg)
 ```
 
 ## Copy button
@@ -2101,107 +1965,77 @@ A colored shape. Use `.Capsule`, `.Circle`, `.Rounded` or `.Squircle` for the co
 pub fn shape<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, color: ui.Color, corners: ui.CornerShape, radius: f32)
 ```
 
-## Extras
+## Find
 
-### ToastRole
+### Flash
 
-What a toast tells: news, something to look out for, or something that went wrong. The last two have a color of
-their own, a symbol where the toast was given none, and are read out as a warning or an error.
-
-```blood
-pub enum ToastRole { Normal, Warning, Destructive }
-```
-
-### ToastAction
-
-The button of a toast, such as Undo.
+Where the shade of a found row stands.
 
 ```blood
-pub struct ToastAction<Msg> {
-    pub words: str
-    /// What choosing it sends. Close the toast when you hear it.
-    pub msg: Msg
+pub enum Flash {
+    Dark
+    /// Shaded for the jump of this number.
+    Lit(u64)
+    /// That jump has been shown: it is not shaded again.
+    Done(u64)
 }
 ```
 
-### ToastSpec
+### vein.flash_step
 
-What a toast is beyond its words.
+`jump` is the row's `Row.flash`, and `since` the seconds gone by since it last changed.
 
 ```blood
-pub struct ToastSpec<Msg> {
-    pub role: ToastRole = .Normal
-    pub action: Option<ToastAction<Msg>> = .None
-    /// It sends `closed` by itself after this long. At 0 one with an action does after 8 seconds, and one without stays
-    /// until you close it. New words start its time again.
-    pub seconds: f32 = 0.0
+pub fn flash_step(phase: Flash, jump: u64, since: f32) -> Flash
+```
+
+### vein.find_field
+
+The search field of a sidebar: compact, with the signs of `shortcut` at its end where there is a mouse, until
+something is typed, and a button that clears it after. `asked` goes up each time the app's shortcut wants it to take the keyboard. Escape
+clears it.
+
+```blood
+pub fn find_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, asked: u64, send: |move str| -> Msg, shortcut: str = "cmd+k")
+```
+
+### Find
+
+Where a search of the settings stands. Keep one in your app, `find: vein.Find = vein.Find {}`.
+
+```blood
+pub struct Find {
+    /// What is typed.
+    pub words: str = ""
+    /// The key of the row that was jumped to.
+    pub row: str = ""
+    /// Goes up with each jump, so that the row is shaded again.
+    pub jumps: u64 = 0
 }
 ```
 
-### vein.toast
+### vein.Find.jump
 
-A short message that rises from the bottom. Keep drawing it with `open: false` so that it can leave. It sends `closed` when
-it is pushed down, and by itself after `seconds`, or after 8 with an action. While a screen reader is on, one with an
-action stays and has a button that dismisses it, which only that reads.
+Goes to the row `key`, which `flash` then shades.
 
 ```blood
-vein.toast(mut v, e, "toast", s.gone, "Deleted", "trash", .UndoGone, .Some(vein.ToastSpec { action: .Some(vein.ToastAction { words: "Undo", msg: .Undo }) }))
+pub fn Find.jump(mut f: Find, key: str)
 ```
 
+### vein.Find.flash
+
+What to put in `Row.flash` or `Cell.flash` for the row `key`.
+
 ```blood
-pub fn toast<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, words: str, symbol: str, move closed: Msg, move spec: Option<ToastSpec<Msg>> = .None)
+pub fn Find.flash(f: Find, key: str) -> u64
 ```
 
-### vein.popover
+### vein.found
 
-Any content in a panel `w` wide next to `from`, usually the `System.pressed` you saved. `.None` hides it.
-An `h` of 0 is as high as what is in it, below `from` or above it, wherever there is more room. A tap outside
-sends `closed`.
+Whether `words` are all in `text`, ignoring case.
 
 ```blood
-pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, w: f32, h: f32, move closed: Msg, body: |mut ui.View<Msg>| -> ())
-```
-
-### vein.on_hold
-
-Holding a finger on what `body` draws sends where it is, for something of your own that opens there. For a menu of
-things to do, `context_menu` keeps its own state.
-
-```blood
-pub fn on_hold<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, body: |mut ui.View<Msg>| -> ())
-```
-
-### vein.chip
-
-A small key to choose or filter by, which stays down while it is chosen. Put several in a `scroll_row`.
-
-```blood
-pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg, said: str = "")
-```
-
-### vein.skeleton
-
-Grey lines that breathe where text will be, while it loads.
-
-```blood
-pub fn skeleton<Msg>(mut v: ui.View<Msg>, around: Env, key: str, lines: u64)
-```
-
-### vein.placeholder
-
-One gray bar that breathes where a word, a number or a picture will be, `w` by `h`, for a placeholder in the shape of
-what is on its way.
-
-```blood
-pub fn placeholder<Msg>(mut v: ui.View<Msg>, around: Env, key: str, w: ui.Sizing, h: f32)
-```
-
-### vein.rating
-
-`most` stars, the first `value` of them filled. Tap one, or slide over them.
-
-```blood
-pub fn rating<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: u64, most: u64, send: |u64| -> Msg)
+pub fn found(text: str, words: str) -> bool
 ```
 
 ## Flow
@@ -2253,33 +2087,6 @@ vein.steps(mut v, e, "ask", vein.Steps { at: s.at, of: 2, title: titles[s.at], r
 
 ```blood
 pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: Steps, send: |StepEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
-```
-
-## Ghost
-
-### vein.skeleton_row
-
-A row on its way: a picture and two lines that breathe, as high and as far in as an `item_row`. Put several in a
-`section` where the rows will be.
-
-```blood
-vein.section(mut v, e, "coming", "", "") { mut v => for i in 0..3 { vein.skeleton_row(mut v, e, "coming $i") } }
-```
-
-```blood
-pub fn skeleton_row<Msg>(mut v: ui.View<Msg>, around: Env, key: str, picture: bool = true)
-```
-
-### vein.skeleton_card
-
-A `card` on its way: the shape of its head and `lines` of text that breathe on a card's ground.
-
-```blood
-if s.plan is .None { vein.skeleton_card(mut v, e, "plan") }
-```
-
-```blood
-pub fn skeleton_card<Msg>(mut v: ui.View<Msg>, around: Env, key: str, lines: u64 = 2)
 ```
 
 ## Header
@@ -2387,7 +2194,7 @@ pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade:
 ### vein.context_menu
 
 Holding a finger on what `body` draws opens a menu of `actions` beside it, and the one chosen sends its `msg`. It
-keeps itself open and closes itself: there is nothing to keep in your app. `item_row` and `row_button` do this with
+keeps itself open and closes itself: there is nothing to keep in your app. `vein.row` and `vein.cell` do this with
 their `actions` by themselves. By keyboard, Shift+F10, the Menu key or Control-Return on it open the same menu, and
 Return does where there is nothing else to press. Opened so inside a swipe row or a list's row, the row's actions
 follow its own.
@@ -2401,6 +2208,15 @@ vein.context_menu(mut v, e, "note", [vein.RowAction { words: "Delete", symbol: "
 
 ```blood
 pub fn context_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move actions: Vec<RowAction<Msg>>, body: |mut ui.View<Msg>| -> ())
+```
+
+### vein.on_hold
+
+Holding a finger on what `body` draws sends where it is, for something of your own that opens there. For a menu of
+things to do, `context_menu` keeps its own state.
+
+```blood
+pub fn on_hold<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, body: |mut ui.View<Msg>| -> ())
 ```
 
 ## Hold button
@@ -2657,125 +2473,6 @@ The three in one text, which is how every component takes it.
 
 ```blood
 pub fn Icon.name(i: Icon) -> str
-```
-
-## Item
-
-### RowButton
-
-What a `row_button` says, and what else can be done with it.
-
-```blood
-pub struct RowButton<Msg> {
-    /// What a screen reader calls the row. Empty, it reads the words that are in it.
-    pub said: str = ""
-    /// What it adds after that, such as "Opens the meal".
-    pub hint: str = ""
-    /// Swiped, held for a menu, or chosen with a screen reader.
-    pub actions: Vec<RowAction<Msg>> = []
-    /// The content ends in a button 44 points wide. The row leaves 10 points after it rather than 16, so that what is
-    /// drawn inside the button stands as far from its edge as the words at the other end do.
-    pub ends_in_button: bool = false
-}
-```
-
-### vein.row_button
-
-A row of a `section` with your own content, the whole of it one button that sends `msg`. It is as high as its content
-and 8 points above and below, and never lower than a row of one line. Buttons in the content work by themselves.
-
-```blood
-vein.row_button(mut v, e, "trend", vein.RowButton { hint: "Opens the trend" }, .Trend) { mut v =>
-    vein.span(mut v, e, "name", "Weight", .Body, .Primary)
-    vein.spacer(mut v)
-    vein.span(mut v, e, "value", "82 kg", .Body, .Secondary)
-}
-```
-
-```blood
-pub fn row_button<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move what: RowButton<Msg>, move msg: Msg, body: |mut ui.View<Msg>| -> ())
-```
-
-### ItemPicture
-
-The picture at the start of an `item_row`. `.Own` is what the block of `item_row_with` draws, in the same square.
-
-```blood
-pub enum ItemPicture { None, Own, Symbol(str), Image(str), Letters(str) }
-```
-
-### Detail
-
-One thing of the line under an `item_row`'s title: words, a symbol, or a colored letter with its value.
-
-```blood
-pub enum Detail { Words(str), Symbol(str), Mark(str, Tone, str) }
-```
-
-### ItemButton
-
-The button at the end of an `item_row`.
-
-```blood
-pub struct ItemButton<Msg> {
-    pub symbol: str
-    /// What a screen reader calls it.
-    pub words: str
-    pub msg: Msg
-}
-```
-
-### Item
-
-What an `item_row` shows and does.
-
-```blood
-pub struct Item<Msg> {
-    pub title: str
-    /// Before the picture, in a narrow column of its own, such as a time.
-    pub lead: str = ""
-    pub picture: ItemPicture = .None
-    pub detail: Vec<Detail> = []
-    pub value: str = ""
-    pub unit: str = ""
-    pub button: Option<ItemButton<Msg>> = .None
-    /// What a screen reader calls the row. Empty, it is put together from the words above.
-    pub said: str = ""
-    pub hint: str = ""
-    /// What a tap on the row sends.
-    pub tap: Msg
-    /// Swiped, held for a menu, or chosen with a screen reader.
-    pub actions: Vec<RowAction<Msg>> = []
-}
-```
-
-### vein.item_row
-
-A row of a list: a picture, a title with a line of detail under it, a value and a button, any of which can be left out.
-
-The title takes 2 lines at most, 3 from a text size of 1.2, and ends in "…" where there is more; a screen reader has
-all of it. Where the value does not fit beside the words, it stands under them, and the detail goes on to more lines.
-
-```blood
-vein.item_row(mut v, e, "meal.${id}", vein.Item {
-    lead: "12:30", title: "Porridge with berries", picture: .Symbol("fork.knife"),
-    detail: [.Mark("P", vein.same(0x3478f6u32), "14 g"), .Words("320 g")], value: "410", unit: "kcal",
-    button: .Some(vein.ItemButton { symbol: "plus", words: "Log again", msg: .Again(id) }),
-    tap: .Open(id),
-    actions: [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }],
-})
-```
-
-```blood
-pub fn item_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, item: Item<Msg>)
-```
-
-### vein.item_row_with
-
-An `item_row` whose `.Own` picture `picture` draws.
-
-```blood
-pub fn item_row_with<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, item: Item<Msg>, picture: |mut ui.View<Msg>| -> ())
 ```
 
 ## Keys
@@ -3078,7 +2775,7 @@ pub fn linked_text<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, parts:
 ### vein.lazy_section
 
 `count` rows as one card, inside a `form`, `navigation` or sheet. `guess` is about how high a row is, 52 for one
-line of text. `body` draws one row with `row`, `text`, `navigation_link` and so on.
+line of text. `body` draws one row with `row`, `text` and so on.
 
 ```blood
 pub fn lazy_section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, guess: f32, body: |mut ui.View<Msg>, u64| -> ())
@@ -3353,7 +3050,7 @@ pub enum ListEvent {
 
 The list `key` of `spec.count` rows. `id` gives the key of the row at a place, which stays the same when rows are
 added, removed or moved: that is how rows know where to go. `body` draws a row with `row`, `text`,
-`navigation_link` and so on. `send` turns what happens into your messages. Put it in a `form`, `navigation`,
+`vein.cell` and so on. `send` turns what happens into your messages. Put it in a `form`, `navigation`,
 `sheet` or other scroll view.
 
 ```blood
@@ -3373,6 +3070,81 @@ The same with `row` saying what each row is like: its own buttons, whether it mo
 
 ```blood
 pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: ListSpec, id: |u64| -> u64, row: |u64| -> RowSpec, send: |ListEvent| -> Msg, body: |mut ui.View<Msg>, ListRow| -> ())
+```
+
+## List row
+
+### RowPicture
+
+The picture at the start of a row.
+
+```blood
+pub enum RowPicture { None, Symbol(str), Image(str), Letters(str) }
+```
+
+### Detail
+
+One thing of the line under a row's title: words, a symbol, or a colored letter with its value.
+
+```blood
+pub enum Detail {
+    Words(str)
+    Symbol(str)
+    Mark(str, Tone, str)
+    /// A command, in the monospaced face. It stands on a line of its own.
+    Code(str)
+}
+```
+
+### Row
+
+What a row shows and does. Only the title has to be said.
+
+```blood
+pub struct Row<Msg> {
+    pub title: str
+    /// A quieter line under the title.
+    pub caption: str = ""
+    /// A line of small things under it: words, symbols, colored letters with their values, a command.
+    pub detail: Vec<Detail> = []
+    pub picture: RowPicture = .None
+    /// At the end, quieter: what is set, how much. Where it does not fit beside the words it stands under them.
+    pub value: str = ""
+    /// What a tap on the row sends. Without one it is not pressed.
+    pub tap: Option<Msg> = .None
+    pub ends: Ends = .None
+    /// Swiped, held for a menu, or chosen with a screen reader.
+    pub actions: Vec<RowAction<Msg>> = []
+    /// Change it to shade the row for a moment and scroll it into view, as after a search: see `Find`. 0 does nothing.
+    pub flash: u64 = 0
+}
+```
+
+### vein.row
+
+A row of a list. In a `section` it is a row of the card.
+
+```blood
+vein.row(mut v, e, "wifi", vein.Row { title: "Wi-Fi", value: "Home", tap: .Some(.Wifi), ends: .Arrow })
+```
+
+```blood
+pub fn row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move what: Row<Msg>)
+```
+
+### vein.row_with
+
+A row with something of your own at its end: a switch, a badge, a button. It stays a thing of its own to a finger,
+a screen reader and the keyboard when the row is pressed too. With a button 44 points wide, say `ends: .Button`.
+
+```blood
+vein.row_with(mut v, e, "sound", vein.Row { title: "Sound effects", picture: .Symbol("speaker.wave.2") }) { mut v =>
+    vein.toggle(mut v, e, "on", "Sound effects", s.sound, { on => .Sound(on) }, true)
+}
+```
+
+```blood
+pub fn row_with<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Row<Msg>, end: |mut ui.View<Msg>| -> ())
 ```
 
 ## Markdown
@@ -3463,6 +3235,120 @@ vein.markdown_with(mut v, e, "doc", s.doc, { move x => .Text(x) }, vein.Markdown
 
 ```blood
 pub fn markdown_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec, own: |mut ui.View<Msg>, move markdown.Block| -> bool)
+```
+
+## Markdown edit
+
+### MarkdownEdit
+
+What `markdown_edit` does to the selected words: marks around them, a mark before their lines, or what Return does.
+
+```blood
+pub enum MarkdownEdit { Bold, Italic, Code, Link, List, Task, Quote, Heading, Indent, Outdent, Enter }
+```
+
+### vein.markdown_edit
+
+The edit for `what`, with bytes `from` to `to` of `words` selected. A mark that is already there is taken away.
+Return (`.Enter`) goes on with a list, a task or a quote, and ends it on an empty item.
+
+```blood
+// A button of your own, for the editor under "note":
+if v.selected("note") is .Some((from, to)) { vein.button(mut v, e, "bold", "Bold", .Edit(vein.markdown_edit(s.text, from, to, .Bold))) }
+// and give the editor what it sent: vein.EditorSpec { edit: s.edit }
+```
+
+```blood
+pub fn markdown_edit(words: str, from: u64, to: u64, what: vein.MarkdownEdit) -> ui.TextEdit from
+```
+
+## Markdown editor
+
+### MarkdownDraft
+
+What a `markdown_editor` holds: the words, plain Markdown, and an edit it has yet to type. Keep it in your state,
+give it what the editor says with `take`, and read `words`.
+
+```blood
+pub struct MarkdownDraft {
+    pub words: str
+    pub edit: Option<ui.TextEdit> = .None
+}
+```
+
+### MarkdownSaid
+
+What a `markdown_editor` says. Hand it to `MarkdownDraft.take`.
+
+```blood
+pub enum MarkdownSaid {
+    /// The words as they are now.
+    Words(str),
+    /// Return, or words put over a selection: see `vein.EditorSaid`.
+    Entered(u64, u64, str),
+    /// A button or a key asks for this, with these bytes selected.
+    Do(vein.MarkdownEdit, u64, u64),
+    Undo,
+    /// A press in the preview. `take` ticks a box; opening a link or copying code is yours.
+    Pressed(vein.MarkdownEvent),
+}
+```
+
+### vein.MarkdownDraft.take
+
+Takes what the editor said: the new words, or an edit for it to type.
+
+```blood
+.Note(said) => s.note.take(move said)
+```
+
+```blood
+pub fn MarkdownDraft.take(mut d: vein.MarkdownDraft, move said: vein.MarkdownSaid)
+```
+
+### MarkdownEditorSpec
+
+```blood
+pub struct MarkdownEditorSpec {
+    /// How many lines high the words are; 0 fills the height it is given.
+    pub lines: u64 = 0
+    /// The keyboard comes up with it.
+    pub begins: bool = false
+    /// The row of buttons under the words, which stands over a phone's keyboard.
+    pub bar: bool = true
+    /// The words plain, and on a window wide enough how they read beside them. A box ticked there is ticked in the words.
+    pub preview: bool = false
+}
+```
+
+### vein.markdown_editor
+
+Markdown written as it is: marks fade beside the words they style. Return goes on with a list and ends it on an empty
+item, Tab indents, an address pasted onto words makes them a link, and Command or Ctrl with B, I and K do what the
+buttons do.
+
+```blood
+vein.markdown_editor(mut v, e, "note", "Write", s.note, { move said => .Note(move said) })
+// In on():  .Note(said) => s.note.take(move said)
+```
+
+```blood
+pub fn markdown_editor<Msg>(mut v: ui.View<Msg>, e: Env, key: str, hint: str, draft: vein.MarkdownDraft, send: |move vein.MarkdownSaid| -> Msg, spec: MarkdownEditorSpec = MarkdownEditorSpec {})
+```
+
+## Markdown styles
+
+### vein.markdown_styles
+
+The runs for a `styled_editor` of Markdown: bytes `from` to `to` of `words`, a stretch from the start of a paragraph
+to the end of one. The words stay as they are typed; only how they are drawn says what they are.
+
+```blood
+vein.styled_editor(mut v, e, "note", "Write", s.text, { words, from, to => vein.markdown_styles(e, words, from, to) }, { move said => .Editor(move said) })
+```
+
+```blood
+pub fn markdown_styles(e: Env, words: str, from: u64, to: u64) -> Vec<ui.TextRun>
 ```
 
 ## Masonry
@@ -3732,6 +3618,10 @@ pub struct Sizes {
     pub reading: f32 = 40.0
     pub reading_unit: f32 = 0.42
     pub check: f32 = 20.0
+    /// A box of a code field, at its widest, and the figure in it.
+    pub code_w: f32 = 46.0
+    pub code_h: f32 = 52.0
+    pub code_text: f32 = 22.0
     pub swatch: f32 = 44.0
     pub chip_h: f32 = 34.0
     pub chip_text: f32 = 15.0
@@ -3843,7 +3733,8 @@ pub fn glide<Msg>(mut v: ui.View<Msg>, name: str, start: f32, target: f32, token
 
 What opens out from under what stands above it: as high as the part of its way it is on and cut off meanwhile, so
 that what follows moves with it, and not there at all while it is shut. Turned around midway it goes back from where
-it is. `disclosure_group`, `accordion` and `folding` are made of it.
+it is. `accordion` is made of it. Among the rows of a section, what it opens are rows
+of that card too: put them in a `section` of their own to set them in a step.
 
 ```blood
 vein.unfold(mut v, e, "reply", s.replying) { mut v =>
@@ -3856,22 +3747,6 @@ pub fn unfold<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, body: |mut
 ```
 
 ## Navigation
-
-### vein.navigation_link
-
-A row that leads to another screen. Leave `symbol` or `detail` empty to hide it.
-
-```blood
-pub fn navigation_link<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, detail: str, move msg: Msg)
-```
-
-### vein.disclosure_group
-
-A row that opens to show more rows. Made of a `tap_cell` and `unfold`.
-
-```blood
-pub fn disclosure_group<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, open: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ())
-```
 
 ### Path
 
@@ -4421,6 +4296,40 @@ The outline of the same, `width` points wide, inside `r`.
 pub fn stroke_rect(mut g: ui.canvas.Ctx, r: ui.Rect, radius: f32, width: f32, ink: ui.Color)
 ```
 
+## Picker
+
+### vein.picker_segmented
+
+`Picker` with `.segmented`: every choice side by side. `send` gets the index. Tap one, or slide the plate to it.
+
+```blood
+pub fn picker_segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg)
+```
+
+### vein.picker_segmented_sized
+
+`picker_segmented` at a height and text size of its own: a small one beside a card's title is 26 with 15.
+
+```blood
+pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, height: f32, text: f32, send: |u64| -> Msg)
+```
+
+### vein.picker_menu
+
+`Picker` with `.menu`: a row showing the choice. Open a `menu` of the choices on `msg`.
+
+```blood
+pub fn picker_menu<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, choice: str, move msg: Msg)
+```
+
+### vein.picker_inline
+
+`Picker` with `.inline`: one row per choice, with a checkmark on the chosen one.
+
+```blood
+pub fn picker_inline<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg)
+```
+
 ## Picture
 
 ### PictureSpec
@@ -4479,6 +4388,18 @@ vein.avatar_group(mut v, e, "team", [vein.Member { name: "Ann Lee" }, vein.Membe
 pub fn avatar_group<Msg>(mut v: ui.View<Msg>, e: Env, key: str, people: [Member], size: f32 = 32.0, most: u64 = 4)
 ```
 
+## Popover
+
+### vein.popover
+
+Any content in a panel `w` wide next to `from`, usually the `System.pressed` you saved. `.None` hides it.
+An `h` of 0 is as high as what is in it, below `from` or above it, wherever there is more room. A tap outside
+sends `closed`.
+
+```blood
+pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, w: f32, h: f32, move closed: Msg, body: |mut ui.View<Msg>| -> ())
+```
+
 ## Presentation
 
 ### Action
@@ -4526,6 +4447,25 @@ Choices in a dialog in the middle of the screen. `from` is usually the `System.p
 
 ```blood
 pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, title: str, actions: [Action], send: |Option<u64>| -> Msg)
+```
+
+## Progress
+
+### vein.progress_view
+
+`ProgressView(value:)`, from 0 to 1. Leave `words` empty for the bar alone.
+
+```blood
+pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32)
+```
+
+### vein.activity
+
+`ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length. `size` is its side in points,
+or the theme's with 0.
+
+```blood
+pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str, size: f32 = 0.0)
 ```
 
 ## Progress parts
@@ -4590,6 +4530,16 @@ The values a `slider` can take. `step: 0.0` is continuous.
 
 ```blood
 pub struct Range { pub min: f32 = 0.0, pub max: f32 = 1.0, pub step: f32 = 0.0 }
+```
+
+## Rating
+
+### vein.rating
+
+`most` stars, the first `value` of them filled. Tap one, or slide over them.
+
+```blood
+pub fn rating<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: u64, most: u64, send: |u64| -> Msg)
 ```
 
 ## Reading
@@ -4711,14 +4661,6 @@ Whether what is drawn here stands as a row of a section, which pads it from the 
 pub fn in_section<Msg>(v: ui.View<Msg>) -> bool
 ```
 
-### vein.row
-
-A row with your own content. A row is 52 points high for one line of text.
-
-```blood
-pub fn row<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ())
-```
-
 ### vein.spacer
 
 Takes the room that is left in a row, and so pushes what follows to the end.
@@ -4727,9 +4669,35 @@ Takes the room that is left in a row, and so pushes what follows to the end.
 pub fn spacer<Msg>(mut v: ui.View<Msg>)
 ```
 
+### vein.heading
+
+A heading over a card. With a button at its end, as "See all" or "Edit", use `heading_with`.
+
+```blood
+pub fn heading<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str)
+```
+
+### vein.heading_with
+
+A heading with something of your own at its end. The end keeps to the heading's line, and goes under it where the
+two do not fit side by side. A button there needs no size of its own beyond `.Small`: a finger still gets its
+44 points.
+
+```blood
+vein.heading_with(mut v, e, "agent", "Control with an agent") { mut v =>
+    vein.button(mut v, e, "install", "Install skill", vein.ButtonSpec { style: .Bordered, size: .Small }, .Install)
+}
+vein.section(mut v, e, "rows", "", "") { mut v => agent_rows(mut v, e) }
+```
+
+```blood
+pub fn heading_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, end: |mut ui.View<Msg>| -> ())
+```
+
 ### vein.section
 
-SwiftUI's `Section`: a rounded card of rows with lines between them.
+SwiftUI's `Section`: a rounded card of rows with lines between them. Inside another section it is a step in: its
+rows are rows of the same card, set in from the left, as under a row that opens.
 
 ```blood
 pub fn section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, header: str, footer: str, body: |mut ui.View<Msg>| -> ())
@@ -4741,174 +4709,6 @@ SwiftUI's `Form`, and `List` in its inset grouped style: a scrolling page of sec
 
 ```blood
 pub fn form<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ())
-```
-
-## Setting
-
-### SettingSpec
-
-What a setting row has besides its name.
-
-```blood
-pub struct SettingSpec {
-    pub symbol: str = ""
-    /// A quieter line under the name.
-    pub caption: str = ""
-    /// A command under the name, in the monospaced face.
-    pub command: str = ""
-    /// The icon sits in the middle of the row rather than beside the name.
-    pub icon_middle: bool = false
-    /// Change it to shade the row for a moment and scroll it into view, as after a search. 0 does nothing.
-    pub flash: u64 = 0
-}
-```
-
-### vein.setting
-
-A row for one setting, with `control` at its end.
-
-```blood
-vein.setting(mut v, e, "sound", "Sound effects", vein.SettingSpec { symbol: "speaker.wave.2" }) { mut v =>
-    vein.toggle(mut v, e, "on", "Sound effects", s.sound, { on => .Sound(on) }, true)
-}
-```
-
-```blood
-pub fn setting<Msg>(mut v: ui.View<Msg>, around: Env, key: str, title: str, spec: SettingSpec, control: |mut ui.View<Msg>| -> ())
-```
-
-### vein.setting_block
-
-A row of your own in a card of settings, with what `body` draws one under the other, divided from the rows around it
-like theirs.
-
-```blood
-pub fn setting_block<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ())
-```
-
-### vein.setting_link
-
-A row that is one button, showing `value` with an arrow: into another screen, or, with `choose`, to a menu.
-
-```blood
-pub fn setting_link<Msg>(mut v: ui.View<Msg>, around: Env, key: str, title: str, spec: SettingSpec, value: str, choose: bool, move msg: Msg)
-```
-
-### vein.value_button
-
-A value with its arrow, as a control of its own for the end of a `setting`: `choose` points it down, for a menu.
-
-```blood
-pub fn value_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: str, choose: bool, move msg: Msg)
-```
-
-### Flash
-
-Where the shade of a found row stands.
-
-```blood
-pub enum Flash {
-    Dark
-    /// Shaded for the jump of this number.
-    Lit(u64)
-    /// That jump has been shown: it is not shaded again.
-    Done(u64)
-}
-```
-
-### vein.flash_step
-
-`jump` is the row's `SettingSpec.flash`, and `since` the seconds gone by since it last changed.
-
-```blood
-pub fn flash_step(phase: Flash, jump: u64, since: f32) -> Flash
-```
-
-### vein.section_heading
-
-A heading over a card, with what `actions` draws at its end.
-
-```blood
-vein.section_heading(mut v, e, "agent", "Control with an agent") { mut v =>
-    vein.button(mut v, e, "install", "Install skill", vein.ButtonSpec { style: .Bordered, size: .Small }, .Install)
-}
-vein.section(mut v, e, "rows", "", "") { mut v => agent_rows(mut v, e) }
-```
-
-```blood
-pub fn section_heading<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, actions: |mut ui.View<Msg>| -> ())
-```
-
-### vein.heading
-
-A heading over a card with nothing at its end.
-
-```blood
-pub fn heading<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str)
-```
-
-### vein.folding
-
-A heading that opens and closes what is under it: an arrow beside the words turns, and what follows moves with it.
-Made of a button and `unfold`.
-
-```blood
-vein.folding(mut v, e, "dictation", "Dictation", s.dictation, .OpenDictation) { mut v =>
-    vein.section(mut v, e, "rows", "", "") { mut v => dictation_rows(mut v, e) }
-}
-```
-
-```blood
-pub fn folding<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, open: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ())
-```
-
-### vein.find_field
-
-The search field of a sidebar: compact, with the signs of `shortcut` at its end where there is a mouse, until
-something is typed, and a button that clears it after. `asked` goes up each time the app's shortcut wants it to take the keyboard. Escape
-clears it.
-
-```blood
-pub fn find_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, asked: u64, send: |move str| -> Msg, shortcut: str = "cmd+k")
-```
-
-### Find
-
-Where a search of the settings stands. Keep one in your app, `find: vein.Find = vein.Find {}`.
-
-```blood
-pub struct Find {
-    /// What is typed.
-    pub words: str = ""
-    /// The key of the row that was jumped to.
-    pub row: str = ""
-    /// Goes up with each jump, so that the row is shaded again.
-    pub jumps: u64 = 0
-}
-```
-
-### vein.Find.jump
-
-Goes to the row `key`, which `spec_flash` then shades.
-
-```blood
-pub fn Find.jump(mut f: Find, key: str)
-```
-
-### vein.Find.flash
-
-What to put in `SettingSpec.flash` for the row `key`.
-
-```blood
-pub fn Find.flash(f: Find, key: str) -> u64
-```
-
-### vein.found
-
-Whether `words` are all in `text`, ignoring case.
-
-```blood
-pub fn found(text: str, words: str) -> bool
 ```
 
 ## Shadows
@@ -5069,6 +4869,44 @@ vein.footed_sheet(mut v, e, "new", s.open, vein.SheetBar { title: "New bed" }, {
 pub fn sheet_foot<Msg>(mut v: ui.View<Msg>, e: Env, body: |mut ui.View<Msg>| -> ())
 ```
 
+### vein.foot
+
+What stays under what scrolls, said from inside the body of the sheet, screen or card around.
+
+```blood
+vein.sheet(mut v, e, "new", s.open, bar, { t => .Sheet(t) }) { mut v =>
+    vein.text(mut v, e, "words", "A new list", .Body, .Primary)
+    vein.foot(mut v) { mut v => vein.button(mut v, e, "make", "Make it", vein.ButtonSpec { fill: true }, .Make) }
+}
+```
+
+Where the call stands in the body does not matter, and two show one under the other. With none, no room is kept.
+The nearest component around that has a place for a part takes it: a sheet and a screen keep all three, a card its
+foot, a tab view `leading` and `trailing`. With none around that keeps it, a part is drawn where it stands. A `v.memo`
+that says one is not replayed: it is drawn every time, so keep what is costly in a memo of its own. All of this holds
+for `leading` and `trailing` too.
+
+```blood
+pub fn foot<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ())
+```
+
+### vein.leading
+
+What stands at the start of the bar of the sheet or screen around, after its way back or "Cancel", or before the
+tab bar of a tab view.
+
+```blood
+pub fn leading<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ())
+```
+
+### vein.trailing
+
+What stands at the end of that bar, before "Done" or the cross, or after the tab bar.
+
+```blood
+pub fn trailing<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ())
+```
+
 ## Side scroll
 
 ### vein.side_scroll
@@ -5213,6 +5051,50 @@ vein.sidebar_view(mut v, e, "side", places(), s.side, vein.SidebarSpec {}, { t =
 
 ```blood
 pub fn sidebar_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, items: Vec<SidebarItem>, side: Sidebar, spec: SidebarSpec, send: |SidebarTap| -> Msg, body: |mut ui.View<Msg>, move SidebarPart| -> ())
+```
+
+## Skeleton
+
+### vein.skeleton_row
+
+A row on its way: a picture and two lines that breathe, as high and as far in as a `row`. Put several in a
+`section` where the rows will be.
+
+```blood
+vein.section(mut v, e, "coming", "", "") { mut v => for i in 0..3 { vein.skeleton_row(mut v, e, "coming $i") } }
+```
+
+```blood
+pub fn skeleton_row<Msg>(mut v: ui.View<Msg>, around: Env, key: str, picture: bool = true)
+```
+
+### vein.skeleton_card
+
+A `card` on its way: the shape of its head and `lines` of text that breathe on a card's ground.
+
+```blood
+if s.plan is .None { vein.skeleton_card(mut v, e, "plan") }
+```
+
+```blood
+pub fn skeleton_card<Msg>(mut v: ui.View<Msg>, around: Env, key: str, lines: u64 = 2)
+```
+
+### vein.skeleton
+
+Grey lines that breathe where text will be, while it loads.
+
+```blood
+pub fn skeleton<Msg>(mut v: ui.View<Msg>, around: Env, key: str, lines: u64)
+```
+
+### vein.placeholder
+
+One gray bar that breathes where a word, a number or a picture will be, `w` by `h`, for a placeholder in the shape of
+what is on its way.
+
+```blood
+pub fn placeholder<Msg>(mut v: ui.View<Msg>, around: Env, key: str, w: ui.Sizing, h: f32)
 ```
 
 ## Slider
@@ -5725,6 +5607,98 @@ vein.state_tile(mut v, e, "photo", vein.StateTile { words: "Photo", state: s.sta
 pub fn state_tile<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, what: StateTile, send: |TileEvent| -> Msg, body: |mut ui.View<Msg>, f32| -> ())
 ```
 
+## Stepper
+
+### vein.stepper
+
+A label with minus and plus. `send` gets the new value, always between `min` and `max`. Holding one repeats it.
+
+```blood
+pub fn stepper<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, min: i64, max: i64, send: |i64| -> Msg)
+```
+
+### StepSpec
+
+`by` is how far one press goes. `name` is what VoiceOver calls the value, when `words` also shows it: with
+`name: "Calories"` the buttons are "Decrement Calories" and "Increment Calories".
+
+```blood
+pub struct StepSpec {
+    pub by: i64 = 1
+    pub name: str = ""
+}
+```
+
+### vein.stepper_with
+
+`stepper` in other steps, or with a name of its own. With no `words` it is the minus and plus alone, to stand
+after a value of your own.
+
+```blood
+pub fn stepper_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, min: i64, max: i64, spec: StepSpec, send: |i64| -> Msg)
+```
+
+## Styled editor
+
+### EditorKey
+
+The keys an editor hands to the app: Tab, Shift+Tab, and Command or Ctrl with B, I and K.
+
+```blood
+pub enum EditorKey { Tab, BackTab, Bold, Italic, Link }
+```
+
+### EditorSaid
+
+What a `styled_editor` says: all of its words as they are now, or a key it left to you.
+
+`Entered(from, to, under)` follows the `Text` of a Return, or of words put over a selection in one go, as by a paste:
+bytes `from` to `to` of the words are what was entered, and `under` is what was there. Continue a list from it, or
+make a link of a pasted address. Undo never says it.
+
+```blood
+pub enum EditorSaid { Text(str), Key(vein.EditorKey), Entered(u64, u64, str) }
+```
+
+### EditorSpec
+
+```blood
+pub struct EditorSpec {
+    /// How many lines high it is; 0 fills the height it is given.
+    pub lines: u64 = 0
+    /// Words for the editor to type itself, so that its undo holds them. It is typed when it appears or changes.
+    pub edit: Option<ui.TextEdit> = .None
+    /// The keyboard comes up with it.
+    pub begins: bool = false
+    /// The color under the words. Left out, the card's color on a card, and elsewhere what is under the screen shows.
+    pub behind: Option<Tone> = .None
+    /// A number of yours: change it when `style` would now answer differently for the same words.
+    pub look: u64 = 0
+    /// Room left and right of the words. Left out, what a row has on a card, and what a field has elsewhere.
+    pub inset: Option<f32> = .None
+}
+```
+
+### vein.styled_editor
+
+An editor of plain words that are drawn as `style` says: marks dimmed, headings larger, code in color. `value` and
+what `send` hears are always plain text. The editor is the system's, with its spelling, dictation, input methods,
+selection and undo; only the looks are yours.
+
+`style` is given the words and a stretch of them from the start of a paragraph to the end of one, and returns the
+runs in that stretch, in order and none over another. It is asked only for what changed. `v.selected(key)` says
+what is selected, `v.caret(key)` where the caret is, and `v.claim_keys` takes the arrows and Return for a list at
+the caret.
+
+```blood
+vein.styled_editor(mut v, e, "note", "Write", s.text, { words, from, to => vein.markdown_styles(e, words, from, to) }, { move said => .Editor(move said) })
+// In on():  .Editor(.Text(t)) => s.text = t.clone()
+```
+
+```blood
+pub fn styled_editor<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, style: |str, u64, u64| -> Vec<ui.TextRun>, send: |move EditorSaid| -> Msg, spec: EditorSpec = EditorSpec {})
+```
+
 ## Swipe
 
 ### SwipeSide
@@ -5811,7 +5785,7 @@ the outermost. Pulling another row or touching elsewhere closes it. `vein.list` 
 vein.swipe_row(mut v, e, "note", [
     vein.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .Pin(id) },
     vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) },
-]) { mut v => vein.row(mut v, e, "words") { mut v => vein.text(mut v, e, "w", "Milk", .Body, .Primary) } }
+]) { mut v => vein.cell(mut v, e, "words", vein.Cell {}) { mut v => vein.text(mut v, e, "w", "Milk", .Body, .Primary) } }
 ```
 
 ```blood
@@ -5832,6 +5806,10 @@ pub struct Pages {
     /// How much of the neighbouring pages shows at the sides, so that a person sees there is more; 0 is none. A page
     /// is then narrower than the room, unless `width` says how wide it is.
     pub peek: f32 = 0.0
+    /// The arrows a mouse gets at the sides. Off where what is on a page stands at its edges.
+    pub arrows: bool = true
+    /// What a screen reader says for the page shown, in place of "Page 2 of 5": the week, the month, a name.
+    pub said: str = ""
 }
 ```
 
@@ -5839,6 +5817,7 @@ pub struct Pages {
 
 `TabView` in its page style: one page of `count` at a time, `at` the one to show. Swipe to turn. With the keyboard
 on it the arrow keys turn, a screen reader swipes it up and down, and a mouse has an arrow at each side.
+Only the pages in sight are drawn, so `count` may be all the weeks of a century.
 
 ```blood
 pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, spec: Pages, send: |u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
@@ -5954,12 +5933,12 @@ pub fn tab_view_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab
 
 ## Table
 
-### Cell
+### TableCell
 
 What one cell holds.
 
 ```blood
-pub enum Cell {
+pub enum TableCell {
     Words(str)
     /// Written as the owner writes numbers, with the column's `places` and `unit`, and sorted by its value.
     Number(f64)
@@ -6227,7 +6206,7 @@ pub enum TableDid {
     Retry
     /// Put what was typed into the row of your data at this column, a `.Number` for a column of numbers and `.Words`
     /// for one of words, and call `Table.changed`.
-    Edit(u64, u64, Cell)
+    Edit(u64, u64, TableCell)
     /// Do the action at this place in `spec.actions`, to the row of your data and to whatever else is chosen with it.
     Act(u64, u64)
 }
@@ -6308,14 +6287,6 @@ A symbol and words in one line.
 pub fn label<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str)
 ```
 
-### vein.labeled_content
-
-A name on the left and its value on the right, or under the name where both do not fit in a line.
-
-```blood
-pub fn labeled_content<Msg>(mut v: ui.View<Msg>, e: Env, key: str, name: str, value: str)
-```
-
 ### vein.badge
 
 A count in a red capsule.
@@ -6340,14 +6311,6 @@ A hairline across, in the color of lines.
 pub fn divider<Msg>(mut v: ui.View<Msg>, e: Env, key: str)
 ```
 
-### vein.group_box
-
-A titled box around what belongs together, on a ground of its own.
-
-```blood
-pub fn group_box<Msg>(mut v: ui.View<Msg>, e: Env, key: str, title: str, body: |mut ui.View<Msg>| -> ())
-```
-
 ### vein.content_unavailable
 
 An icon, a title and a line of detail, for a screen with nothing to show.
@@ -6369,6 +6332,139 @@ vein.content_unavailable_with(mut v, e, "none", "No runs yet", "figure.run", "Yo
 
 ```blood
 pub fn content_unavailable_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, title: str, symbol: str, detail: str, actions: |mut ui.View<Msg>| -> (), small: bool = false)
+```
+
+## Text field
+
+### vein.text_field
+
+One line of text. `send` gets the whole new text on every change.
+
+```blood
+pub fn text_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg)
+```
+
+### FieldOptions
+
+What a `field` shows and asks for. Everything left out is as `text_field` has it.
+
+```blood
+pub struct FieldOptions {
+    /// Shown in grey while the field is empty.
+    pub hint: str = ""
+    /// What VoiceOver and tests call the field. Empty is the hint.
+    pub name: str = ""
+    pub keyboard: ui.Keyboard = .Text
+    /// Of the box and of its words, in points at the default text size. The words stay in the middle. 0 is the theme's.
+    pub height: f32 = 0.0
+    pub size: f32 = 0.0
+    pub weight: u8 = ui.FACE_REGULAR
+    /// The words stand on the right, as a number in a column does.
+    pub right: bool = false
+    // Around a field that stands alone:
+    /// Over the box.
+    pub label: str = ""
+    /// Under the box, and what is wrong with what is written, which takes its place and turns the box red.
+    pub note: str = ""
+    pub wrong: str = ""
+    /// In the box: an SF Symbol before the words, and what they count after them, such as "kg".
+    pub symbol: str = ""
+    pub unit: str = ""
+    /// Room kept clear at the right end of a field that stands alone, for a control of yours laid over it.
+    pub keeps: f32 = 0.0
+}
+```
+
+### vein.field
+
+`text_field` with a name of its own, a keyboard, words around it, or another height and size.
+
+```blood
+vein.field(mut v, e, "weight", vein.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
+```
+
+```blood
+pub fn field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg)
+```
+
+### vein.Env.field_box
+
+The box of a field that stands alone: a soft fill, and in it a line that comes with the keyboard.
+
+```blood
+pub fn Env.field_box(e: Env, typed_in: bool, wrong: bool) -> ui.Style
+```
+
+### vein.text_editor
+
+SwiftUI's `TextEditor`: many lines, `lines` of them before it scrolls. `send` gets the whole new text.
+
+```blood
+pub fn text_editor<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg)
+```
+
+### vein.growing_lines
+
+How many lines `value` wraps to in `width` points, in the body font: at least one, at most `most`.
+
+```blood
+pub fn growing_lines<Msg>(mut v: ui.View<Msg>, e: Env, value: str, width: f32, most: u64) -> u64
+```
+
+### vein.growing_height
+
+How high a `growing_field` of `lines` lines is: the lines and 12 points above and below them.
+
+```blood
+pub fn growing_height(e: Env, lines: u64) -> f32
+```
+
+### vein.growing_field
+
+SwiftUI's `TextField(axis: .vertical)`, as a chat's box has it: words with no box behind them, `lines` lines high
+(`growing_lines` says how many the words need), which scrolls past that. Return starts a new line. The words reach the
+sides of the field and stand 12 points under its top. `send` gets the whole new text. On a card give `behind`,
+the color under the words: then what Blood draws there shows through, and the color is only for the first frame. Left out,
+what is under the screen shows. With `begins` the keyboard comes up with the field.
+`sends` names the Return key Send, for a box that takes a line break as sending.
+
+```blood
+let n = vein.growing_lines(mut v, e, s.draft, w, 5)
+vein.growing_field(mut v, e, "say", "Reply", s.draft, n) { move x => .Draft(move x) }
+// On a card:
+vein.growing_field(mut v, e, "note", "Add a note", s.note, n, { move x => .Note(move x) }, .Some(e.theme.colors.card))
+```
+
+```blood
+pub fn growing_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg, behind: Option<Tone> = .None, begins: bool = false, sends: bool = false)
+```
+
+### vein.secure_field
+
+SwiftUI's `SecureField`. The password manager can fill it in, or suggest a strong password when it is `new`.
+
+```blood
+pub fn secure_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, new: bool, send: |move str| -> Msg)
+```
+
+### FieldButton
+
+A button at the end of a `search_field`, such as one that scans a barcode. `words` is what VoiceOver says.
+
+```blood
+pub struct FieldButton<Msg> { pub symbol: str, pub words: str, pub msg: Msg }
+```
+
+### vein.search_field
+
+SwiftUI's `.searchable` field: a box with a magnifying glass, a clear button, and a button of your own at its `end`:
+
+```blood
+vein.search_field(mut v, e, "search", "Foods", s.search, { move x => .Search(move x) }, .Some(vein.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Scan }))
+```
+
+```blood
+pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg, end: Option<FieldButton<Msg>> = .None)
 ```
 
 ## Theme
@@ -6415,7 +6511,7 @@ vein.Theme { text_motion: vein.TextMotion { numbers: .Fade, words: .None } }
 
 ```blood
 pub struct TextMotion {
-    /// A value in `labeled_content`, a badge, a stepper's number, a chart's reading and other numbers.
+    /// A value in a `row`, a badge, a stepper's number, a chart's reading and other numbers.
     pub numbers: ui.TextChange = .Number
     /// A button's words and a screen's title.
     pub words: ui.TextChange = .Fade
@@ -6652,6 +6748,66 @@ vein.toasts(mut v, e, "toasts", s.toasts, { move t => .Toasts(t) })
 
 ```blood
 pub fn toasts<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, state: Toasts, send: |move ToastTap| -> Msg)
+```
+
+### ToastRole
+
+What a toast tells: news, something to look out for, or something that went wrong. The last two have a color of
+their own, a symbol where the toast was given none, and are read out as a warning or an error.
+
+```blood
+pub enum ToastRole { Normal, Warning, Destructive }
+```
+
+### ToastAction
+
+The button of a toast, such as Undo.
+
+```blood
+pub struct ToastAction<Msg> {
+    pub words: str
+    /// What choosing it sends. Close the toast when you hear it.
+    pub msg: Msg
+}
+```
+
+### ToastSpec
+
+What a toast is beyond its words.
+
+```blood
+pub struct ToastSpec<Msg> {
+    pub role: ToastRole = .Normal
+    pub action: Option<ToastAction<Msg>> = .None
+    /// It sends `closed` by itself after this long. At 0 one with an action does after 8 seconds, and one without stays
+    /// until you close it. New words start its time again.
+    pub seconds: f32 = 0.0
+}
+```
+
+### vein.toast
+
+A short message that rises from the bottom. Keep drawing it with `open: false` so that it can leave. It sends `closed` when
+it is pushed down, and by itself after `seconds`, or after 8 with an action. While a screen reader is on, one with an
+action stays and has a button that dismisses it, which only that reads.
+
+```blood
+vein.toast(mut v, e, "toast", s.gone, "Deleted", "trash", .UndoGone, .Some(vein.ToastSpec { action: .Some(vein.ToastAction { words: "Undo", msg: .Undo }) }))
+```
+
+```blood
+pub fn toast<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, words: str, symbol: str, move closed: Msg, move spec: Option<ToastSpec<Msg>> = .None)
+```
+
+## Toggle
+
+### vein.toggle
+
+`send` gets the new setting. Tap the row, or drag the switch. With `labels_hidden` the switch is drawn alone, no
+wider than itself, for a row that has its own words; `words` is still what VoiceOver says.
+
+```blood
+pub fn toggle<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool = false)
 ```
 
 ## Tooltip

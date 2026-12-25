@@ -81,6 +81,12 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
     private func make() -> WKWebView {
         let config = WKWebViewConfiguration()
         if rules.private { config.websiteDataStore = .nonPersistent() }
+        #if BLOOD_GUEST
+        // Cookies and storage of a project's own, which "Forget" removes.
+        if !rules.private, let project = BloodFiles.guest?.lastPathComponent, #available(iOS 17.0, *) {
+            config.websiteDataStore = BloodFiles.webStore(project).map { WKWebsiteDataStore(forIdentifier: $0) } ?? .nonPersistent()
+        }
+        #endif
         config.userContentController.add(Relay(self), name: "app")
         if !rules.location {
             // There is no delegate that refuses a place, so the page is not given the means to ask.
@@ -128,9 +134,11 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
         case .reload: if committed == nil { load(source) } else { web.reload() }
         case .stop: web.stopLoading(); tellState()
         case .go(let url): load(url)
-        case .find(let words): web.find(words, configuration: WKFindConfiguration()) { _ in }
+        // `__find`, the call as Objective-C has it: Swift's own lies in a library that iOS 18's simulators do not have, and
+        // an app that names it does not start there (WebKit bug 293831).
+        case .find(let words): web.__find(words, with: WKFindConfiguration()) { _ in }
         // WebKit takes its mark off when a search finds nothing, here for a character no page has.
-        case .unfind: web.find("\u{E000}", configuration: WKFindConfiguration()) { _ in web.evaluateJavaScript("window.getSelection().removeAllRanges()", completionHandler: nil) }
+        case .unfind: web.__find("\u{E000}", with: WKFindConfiguration()) { _ in web.evaluateJavaScript("window.getSelection().removeAllRanges()", completionHandler: nil) }
         }
     }
 

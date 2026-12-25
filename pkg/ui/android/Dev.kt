@@ -76,6 +76,8 @@ internal class Dev(private val view: BloodView) {
             val bytes = ByteArray(size.toInt()).also(from::readFully)
             answer(when (kind) {
                 "so" -> load(n.toLong(), bytes)
+                // 272 is `ui.EV_TELL`: literals changed since this code was built.
+                "tell" -> main { if (view.send(272, 0, 0, 0, bytes)) "told" else "the app cannot take it now" }
                 "txt" -> { main { say(String(bytes)) }; "shown" }
                 "nodes" -> main { nodes() }
                 "press" -> main { val id = String(bytes).toLong(); view.nodes.find { it.id == id }?.let { view.press(it); "pressed" } ?: "nothing there" }

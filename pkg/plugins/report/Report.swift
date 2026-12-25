@@ -25,7 +25,6 @@ final class ReportPlugin: Plugin, ReportCalls {
 
     /// On a Mac every app shares the folder, hence the app's name in the files'.
     private func file(_ kind: String) -> URL {
-        let folder = URL.applicationSupportDirectory
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appending(path: "blood-report-\(Bundle.main.bundleIdentifier ?? "app").\(kind)")
     }
@@ -61,7 +60,20 @@ final class ReportPlugin: Plugin, ReportCalls {
         return true
     }
 
+    /// The app's own, or in Vein Go the project's, so that no project is handed another's reports. Set once, as the plugin
+    /// is made: Go's own stays where it is while a project is on screen.
+    private var folder = URL.applicationSupportDirectory
+
+    override func end() {
+        NotificationCenter.default.removeObserver(self)
+        if writing != nil { write() }
+        stopTimer()
+    }
+
     override func setup() {
+        #if BLOOD_GUEST
+        if let project = BloodFiles.guest { folder = project }
+        #endif
         // The host says it once, on the main thread, when Blood stops. Not in a `vein dev` build.
         let heard = [(Notification.Name("BloodStopped"), #selector(stopped)),
                      (Notification.Name("BloodStarted"), #selector(started)),

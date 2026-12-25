@@ -28,6 +28,13 @@ final class BlePlugin: Plugin, BleCalls, CBCentralManagerDelegate, CBPeripheralD
         }
     }
 
+    override func end() {
+        guard let central else { return }
+        if central.state == .poweredOn { central.stopScan() }
+        for device in devices.values where device.state != .disconnected { central.cancelPeripheralConnection(device) }
+        (scans, told, watches) = ([:], [:], [:])
+    }
+
     // MARK: Finding
 
     // Every iPhone and Mac has a radio, and asking the radio itself would ask the person. A simulator has none.

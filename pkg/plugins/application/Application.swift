@@ -9,6 +9,12 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
         center.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(inactive), name: UIApplication.willResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(keyboardMoves), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        center.addObserver(self, selector: #selector(appStopped), name: Notification.Name("BloodStopped"), object: nil)
+    }
+    /// The app that asked for these is gone, and the one "Start again" opens has not.
+    @objc private func appStopped() {
+        UIApplication.shared.isIdleTimerDisabled = false
+        drag.view?.removeGestureRecognizer(drag)
     }
 
     func about() async throws -> ApplicationEvent {
@@ -63,6 +69,11 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
     func open(link: String) async throws {
         guard let url = URL(string: link), await UIApplication.shared.open(url) else { throw Failure(.unavailable, "Nothing on this device opens \(link).") }
     }
+    func bare(link: String) async throws {
+        #if DEBUG
+        NSLog("Blood: application.open(\"%@\") opens nothing: an address starts with its scheme. For a web page, write \"https://%@\".", link, link)
+        #endif
+    }
     func canOpen(link: String) async throws -> ApplicationEvent {
         .canOpen(link: link, can: URL(string: link).map(UIApplication.shared.canOpenURL) ?? false)
     }
@@ -72,7 +83,9 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
         drag.view?.removeGestureRecognizer(drag)
         if on { screen?.view.window?.addGestureRecognizer(drag) }
     }
-    func awake(on: Bool) async throws { UIApplication.shared.isIdleTimerDisabled = on }
+    private var kept = false
+    func awake(on: Bool) async throws { kept = on; UIApplication.shared.isIdleTimerDisabled = on }
+    override func end() { if kept { UIApplication.shared.isIdleTimerDisabled = false } }
     /// Where this copy came from. A simulator was given it by nobody.
     private static func source() async -> String {
         // A Mac has no marketplaces to ask about.
@@ -105,6 +118,8 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
     @objc private func dragged(_ pan: UIPanGestureRecognizer) {
         guard let window = pan.view as? UIWindow, pan.velocity(in: window).y > 0,
               window.convert(pan.location(in: window), to: window.screen.coordinateSpace).y >= keyboardTop else { return }
+        // Blood's host would open the keyboard again for a field of its own, so it is told first.
+        NotificationCenter.default.post(name: Notification.Name("BloodKeyboardPutAway"), object: window)
         window.endEditing(true)
     }
 

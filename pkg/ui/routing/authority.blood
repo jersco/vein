@@ -581,6 +581,42 @@ pub fn node_occluded_by(d: Decl, s: Shown, i: u64, backdrops: [u32]) -> bool {
     false
 }
 
+/// What `View.keeps_keyboard` declares in an overlay.
+pub const KEEPS_KEYBOARD: str = "ui.keeps_keyboard"
+
+/// Whether the field being typed in is under nothing but menus, which leave it the keyboard: it keeps the focus, and is
+/// not told that it was left, though the menu takes its way in from it.
+@budget(max_heap_allocs: 0)
+fn typing_under_menu(d: Decl, s: Shown, eph: Ephemera) -> bool {
+    if !d.has_overlay || eph.caret is .None || d.len() != s.exiting_from.to_u64() { return false }
+    let .Some(node) = d.find(eph.focus) else { return false }
+    let i = node.to_u64()
+    let .Some(test_area) = focus_test_area(d, s, i) else { return false }
+    let own_overlay = s.style[i].overlay
+    let i_end = d.end[i].to_u64()
+    for k in 0..d.len() {
+        if backdrop_covers_node(d, s, i, i_end, own_overlay, test_area, k) && !in_a_menu(d, k) { return false }
+    }
+    true
+}
+
+/// Whether `k` or something around it declared `View.keeps_keyboard`.
+@budget(max_heap_allocs: 0)
+priv fn in_a_menu(d: Decl, k: u64) -> bool {
+    let at = k.to_u32()
+    while at != ui.NO_NODE {
+        let p = at.to_u64()
+        let mark = d.id[p].child(KEEPS_KEYBOARD)
+        let c = p + 1u64
+        while c < d.end[p].to_u64() {
+            if d.id[c] == mark { return true }
+            c = d.end[c].to_u64()
+        }
+        at = d.parent[p]
+    }
+    false
+}
+
 /// Clears focus, caret, selection, and focus owner on `eph`.
 @budget(max_heap_allocs: 0)
 fn clear_focus_state(mut eph: Ephemera) {
@@ -595,7 +631,7 @@ fn clear_focus_state(mut eph: Ephemera) {
 @budget(max_heap_allocs: 0)
 fn release_occluded_focus(d: Decl, s: Shown, mut eph: Ephemera) -> bool {
     let id = eph.focus
-    if id.is_none() || !focus_occluded(d, s, id) { return false }
+    if id.is_none() || !focus_occluded(d, s, id) || typing_under_menu(d, s, eph) { return false }
     clear_focus_state(mut eph)
     true
 }

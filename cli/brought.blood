@@ -48,17 +48,13 @@ fn only(s: str, more: str) -> bool {
     true
 }
 
-/// Whether `path` names something inside the folder it is in: no way up, no way from the top, and no character that
-/// means something to a file that lists it.
-pub fn safe_path(path: str) -> bool {
-    if path == "" || path.starts_with("/") || path.starts_with("~") { return false }
-    for part in path.split("/") { if part == "" || part == "." || part == ".." || !only(part, "_-.+@ ") { return false } }
-    true
-}
+/// Whether a plugin may name `path`: inside its folder, and with no character that means something to a file that
+/// lists it.
+pub fn plugin_path(path: str) -> bool { drive.wire.safe_path(path) && path.split("/").all({ part => only(part, "_-.+@ ") }) }
 
 /// Why `file` of the plugin in `folder` is not to be used, or "". A link could lead out of the folder.
 fn file_fault(folder: str, file: str) -> str needs { std.sys.Fs } {
-    if !safe_path(file) { return "\"$file\" is not a path inside the plugin's folder" }
+    if !plugin_path(file) { return "\"$file\" is not a path inside the plugin's folder" }
     let at = folder.clone()
     for part in file.split("/") {
         at = join(at, part)
@@ -128,9 +124,24 @@ priv fn permission_ok(x: str) -> bool {
     true
 }
 
+// What vein writes on <application> itself: a plugin has no say in it.
+const WRITTEN_ATTRIBUTES: [str; 10] = ["label", "icon", "theme", "hasCode", "extractNativeLibs", "enableOnBackInvokedCallback", "supportsRtl", "debuggable", "usesCleartextTraffic", "localeConfig"]
+
+/// "android.application_attributes": names of <application>'s "android:" attributes, each with its value as text.
+priv fn attributes_fault(said: Data) -> str {
+    if said is .Null { return "" }
+    if !(said is .Dict(_)) { return "\"android\".\"application_attributes\" is not an object" }
+    for f in said.fields() {
+        if !only(f.key, "") { return "\"android\".\"application_attributes\" has \"${f.key}\", which is not an attribute's name (write it without \"android:\")" }
+        for x in WRITTEN_ATTRIBUTES { if x == f.key { return "\"android\".\"application_attributes\" has \"${f.key}\", which vein writes itself" } }
+        if !(f.value is .Text(_)) { return "\"android\".\"application_attributes\".\"${f.key}\" is not text" }
+    }
+    ""
+}
+
 // Every key a plugin.json may have, and what may stand under its "android".
-const MANIFEST_KEYS: [str; 23] = ["actions", "android", "app_group", "background_recording", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "packages", "plist", "practice", "privacy", "share_page", "swift", "uses", "web", "web_credentials", "web_later", "web_worker"]
-const ANDROID_KEYS: [str; 10] = ["application", "features", "libraries", "permissions", "provides", "queries", "shared", "small_window", "wants", "without"]
+const MANIFEST_KEYS: [str; 24] = ["actions", "android", "app_group", "background_recording", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "lingers", "packages", "plist", "practice", "privacy", "share_page", "swift", "uses", "web", "web_credentials", "web_later", "web_worker"]
+const ANDROID_KEYS: [str; 11] = ["application", "application_attributes", "features", "libraries", "permissions", "provides", "queries", "shared", "small_window", "wants", "without"]
 
 /// A key that is none of `known`, said with the one it was most likely meant to be.
 fn unknown_key(given: Data, known: Vec<str>, inside: str) -> str {
@@ -154,7 +165,7 @@ fn parts_fault(info: Data) -> str {
             if own_key(k) { return "\"$key\" has \"$k\", which vein reads itself" }
         }
     }
-    for key in ["app_group", "early", "ends_launch_hold", "launch", "web_credentials"] { if !(info.at(key) is .Null) && !(info.at(key) is .Flag(_)) { return "\"$key\" is not true or false" } }
+    for key in ["app_group", "early", "ends_launch_hold", "launch", "lingers", "web_credentials"] { if !(info.at(key) is .Null) && !(info.at(key) is .Flag(_)) { return "\"$key\" is not true or false" } }
     for (key, kind) in [("share_page", ".swift"), ("web_worker", ".js")] {
         let v = info.at(key)
         if !(v is .Null) && !(v is .Text(_) && kind_of(info.word(key, "")) == kind) { return "\"$key\" is not the name of a $kind file" }
@@ -200,6 +211,8 @@ pub fn provided(mods: Vec<Plugin>) -> Vec<(str, str)> fails { Stop } {
 /// The first thing wrong with what a plugin's plugin.json says, or "".
 pub fn manifest_fault(info: Data) -> str {
     if !(info is .Dict(_)) { return "it is not an object" }
+    // It would put a loader of other code into every app that adds the plugin.
+    if !(info.at("guest") is .Null) { return "\"guest\" is not a plugin's to say, only an app's own app.json: with it the app loads code it was not built with" }
     let unknown = unknown_key(info, list_of(MANIFEST_KEYS), "")
     if unknown != "" { return unknown }
     let parts = parts_fault(info)
@@ -231,6 +244,8 @@ pub fn manifest_fault(info: Data) -> str {
     for key in ["permissions", "features", "libraries", "shared", "without"] { if text_list(droid, key) is .None { return "\"android\".\"$key\" is not a list of words" } }
     for x in droid.words("permissions") { if !permission_ok(x) { return "\"android\".\"permissions\" has \"$x\", which is not a name, or has a limit vein does not know" } }
     for x in droid.words("features") { if !only(x, "_.") { return "\"android\".\"features\" has \"$x\", which is not a name" } }
+    let attributes = attributes_fault(droid.at("application_attributes"))
+    if attributes != "" { return attributes }
     let packages = packages_fault(info.at("packages"))
     if packages != "" { return packages }
     let privacy = privacy_fault(info.at("privacy"))
@@ -315,6 +330,7 @@ pub fn brings(info: Data) -> Vec<(str, str)> {
     let inside = droid.word("application", "")
     for x in droid.words("shared") { inside.push(x) }
     if inside != "" || droid.word("queries", "") != "" { out.push(("Android manifest", "services, receivers or screens of its own")) }
+    for f in droid.at("application_attributes").fields() { out.push(("Android app is", "android:${f.key}=\"${f.value.str_or("")}\"")) }
     let links = info.words("frameworks")
     if links.len() > 0 { out.push(("Links", std.text.join(links, " "))) }
     // A list written out with checksums names everything it needs, which is long: it is counted.

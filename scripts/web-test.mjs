@@ -138,4 +138,22 @@ assert.deepEqual(heard.splice(0), ['@app started', '@app opened myapp://notes/1'
 // A later one, in an address the app has already written over when the browser tells of it.
 listeners.hashchange({ newURL: 'https://example.com/notes#link=' + encodeURIComponent('myapp://notes/2') })
 assert.deepEqual(heard, ['@app opened myapp://notes/2'])
-console.log('ok: codes are read from drawn pictures, a reader that fails is tried again, the import map comes first, and an opened link reaches the app')
+
+// A plugin is told once when the page is left for good, and nothing is answered after.
+let told = 0, stopped = 0, open
+const torch = (m) => { m.gone = () => told++; m.on('wait', (call) => { open = call; call.onStop = () => stopped++ }) }
+const left = new Native({ config: {}, send: hears }, { torch })
+left.start()
+await left.run(1n, 'torch.wait', new Uint8Array(0))
+heard.length = 0
+listeners.pagehide({ persisted: true })
+assert.deepEqual([told, stopped], [0, 0], 'a page kept for Back has not gone')
+open.reply('back')
+assert.equal(heard.length, 1, 'what was watching still answers when the page comes back')
+heard.length = 0
+listeners.pagehide({ persisted: false })
+listeners.pagehide({ persisted: false })
+open.reply('late')
+left.plugin('torch').emit('late')
+assert.deepEqual([told, stopped, heard], [1, 1, []])
+console.log('ok: codes are read from drawn pictures, a reader that fails is tried again, the import map comes first, and an opened link reaches the app, and a plugin is told once that the page has gone')

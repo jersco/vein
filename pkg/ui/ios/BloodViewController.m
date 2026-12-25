@@ -46,6 +46,8 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @property(nonatomic, copy) void (^trapped)(NSString *);
 @property(nonatomic) NSRange fieldSelection;
 @property(nonatomic) BOOL mirroring;
+// The keyboard was put away over a field that keeps its focus. A tap, or another field, brings it back.
+@property(nonatomic) BOOL away;
 @property(nonatomic) UiMetal *renderer;
 @property(nonatomic) NSURL *snapshotURL;
 @property(nonatomic) CADisplayLink *link;
@@ -90,6 +92,7 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @end
 
 #include "BloodStopped.inc"
+#include "BloodSaved.inc"
 
 @interface BloodElement : UIAccessibilityElement
 @property(nonatomic) uint64_t node;
@@ -330,7 +333,7 @@ uint64_t blood_native_unseen(void) {
     BloodSurface *s = shown;
     if (s.handle) return s.handle;
     if (!unseen) {
-        NSData *data = [NSData dataWithContentsOfURL:BloodStateURL()];
+        NSData *data = readSaved(BloodStateURL());
         stop_told = false;
         unseen = code.open(data.bytes, data.length);
         if (!unseen) NSLog(@"Cannot open Blood snapshot: %s", stopped() ?: "it makes no sense");
@@ -348,13 +351,22 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     s.inFlight = YES;
     uint32_t requests = (uint32_t)code.event(handle, Woken, 0, (int32_t)id, (int32_t)(id >> 32), s ? [s seenAt] : (uint64_t)(CACurrentMediaTime() * 1e9), false, packet, size);
     s.inFlight = NO;
-    if (stopped() || (requests & Snapshot && !save(handle, s.snapshotURL ?: BloodStateURL()))) {
+    __weak BloodSurface *view = s;
+    BOOL viewed = s != nil;
+    void (^drop)(void) = ^{
         // With no view the run is dropped, and the view that comes opens another from what was saved.
-        [s broke];
+        [view broke];
 #if !BLOOD_RELOAD
-        if (!s) unseen = 0;
+        if (!viewed) unseen = 0;
 #endif
-        return 1;
+    };
+    if (stopped()) { drop(); return 1; }
+    if (requests & Snapshot) {
+        changedSaved(handle, s.snapshotURL ?: BloodStateURL(), drop);
+        // An app woken with nothing on screen is stopped again when it has answered.
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) finishSaved();
+        // It may have stopped while it was asked for what to keep.
+        if (stopped()) return 1;
     }
     return requests & 1 ? 2 : 1;
 }
@@ -439,6 +451,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(edited:) name:UITextFieldTextDidChangeNotification object:_input];
     [nc addObserver:self selector:@selector(keyboardMoves:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [nc addObserver:self selector:@selector(putAway:) name:@"BloodKeyboardPutAway" object:nil];
     // Before `suspend:`, which stops events: keys that come up while another app is in front are never said.
     [nc addObserver:self selector:@selector(letKeysGo:) name:UIApplicationWillResignActiveNotification object:nil];
 #if TARGET_OS_MACCATALYST
@@ -482,7 +495,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [mac_workspace() removeObserver:self forKeyPath:@"voiceOverEnabled"];
 #endif
     [_due invalidate];
-    if (_handle && !_screen) code.close(_handle);
+    if (_handle && !_screen) { flushSaved(); code.close(_handle); }
     if (_renderer) ui_metal_destroy(_renderer);
 }
 
@@ -554,7 +567,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
             shown = self;
             blood_native_adopt(_handle);
         } else {
-            NSData *data = [NSData dataWithContentsOfURL:_snapshotURL];
+            NSData *data = readSaved(_snapshotURL);
             stop_told = false;
             _handle = code.open(data.bytes, data.length);
             if (!_handle) { NSLog(@"Cannot open Blood snapshot: %s", stopped() ?: "it makes no sense"); [self broke]; return; }
@@ -636,6 +649,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 #if BLOOD_RELOAD
 // Runs new code on the state the old code left behind.
 - (NSString *)swap:(BloodCode)next {
+    // What waits is written by the code that made it.
+    flushSaved();
     BloodExchange(code, next);
     uint32_t kept = _handle ? next.adopt(_handle) : 0;
     if (_handle && !kept) {
@@ -810,12 +825,17 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         if (!_knocks) _knocks = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
         [_knocks impactOccurred];
     }
-    if (requests & Snapshot && !save(_handle, _snapshotURL)) { [self broke]; return NO; }
+    if (requests & Snapshot) {
+        __weak BloodSurface *weak = self;
+        changedSaved(_handle, _snapshotURL, ^{ [weak broke]; });
+    }
     _editorBytes = requests >> 8 & 0xFFFF;
+    BOOL tapped = kind == RawTouch && (mods & 7) == UpPhase && !(requests & Moved);
+    if (!(requests & WantsKeyboard) || _mirrored != _field || tapped) _away = NO;
     if (requests & WantsKeyboard) {
         _mirroring = YES;
         [self mirror:kind == UI_EV_COMMIT || kind == UI_EV_PREEDIT];
-        if (!_input.isFirstResponder && [_input becomeFirstResponder]) [self mirror:NO];
+        if (!_away && !_input.isFirstResponder && [_input becomeFirstResponder]) [self mirror:NO];
         _mirroring = NO;
     } else if (_input.isFirstResponder || _input.hasText) {
         if (_input.isFirstResponder) { [_input resignFirstResponder]; [self performSelector:@selector(listen) withObject:nil afterDelay:0]; }
@@ -940,7 +960,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 @implementation BloodViewController {
     NSURL *_url;
     __weak BloodSurface *_surface;
-#if BLOOD_RELOAD
+#if BLOOD_RELOAD && !BLOOD_GUEST
     BloodReload *_reload;
 #endif
 }
@@ -969,12 +989,18 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     self.view.keyboardLayoutGuide.usesBottomSafeArea = NO;
     [self addSurface];
     start_hold(self.view);
-#if BLOOD_RELOAD
+#if BLOOD_GUEST
+    // Vein Go is always a build that can load code, so its "stopped" is a note, under the menu that has "Start again".
+    void blood_guest_note(NSString *);  // BloodGuest.inc, below
+    _surface.trapped = ^(NSString *words) { blood_guest_note(words); };
+#elif BLOOD_RELOAD
     __weak BloodSurface *weak = _surface;
     BloodReload *reload = _reload = [[BloodReload alloc] initWithView:self.view swap:^(BloodCode next) { return [weak swap:next] ?: @"no view"; }];
     _surface.trapped = ^(NSString *words) { [reload note:words]; };
     // 280 is `drive.wire.EV_DRIVE`.
     reload.drive = ^BOOL(uint32_t number, NSData *line) { return [weak send:280 mods:0 a:(int32_t)number b:0 text:line]; };
+    // 272 is `ui.EV_TELL`.
+    reload.tell = ^BOOL(NSData *words) { return [weak send:272 mods:0 a:0 b:0 text:words]; };
 #endif
 }
 - (void)addSurface {
@@ -999,3 +1025,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     ]];
 }
 @end
+
+#if BLOOD_GUEST
+#include "BloodGuest.inc"
+#endif

@@ -99,7 +99,7 @@ final class LibraryPlugin: Plugin, LibraryCalls {
         let items = (start..<end).map { i in
             let a = found.object(at: i)
             return LibraryItem(id: a.localIdentifier, video: a.mediaType == .video, width: a.pixelWidth, height: a.pixelHeight,
-                taken: Int(a.creationDate?.timeIntervalSince1970 ?? 0), seconds: a.duration)
+                taken: Int(a.creationDate?.timeIntervalSince1970 ?? 0), seconds: a.duration, favorite: a.isFavorite)
         }
         return .page(album: album, from: start, items: items, more: end < found.count)
     }

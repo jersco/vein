@@ -60,7 +60,7 @@ block:
 
 ```blood
 fn open_row(mut v: ui.View<Msg>, e: vein.Env, body: |mut ui.View<Msg>| -> ()) {
-    vein.row(mut v, e, "row") { mut v =>
+    vein.cell(mut v, e, "row", vein.Cell {}) { mut v =>
         vein.pressable(mut v, e, "open", "Open", ui.Box {}, .Open) { mut v, _down => body(mut v) }  // `e` again
     }
 }
@@ -78,7 +78,7 @@ way to write one.
 
 ```blood
 fn open(mut v: ui.View<Msg>, e: vein.Env, move msg: Msg) {
-    vein.row(mut v, e, "row") { mut v => vein.button(mut v, e, "go", "Go", vein.ButtonSpec {}, msg) }  // gives `msg` away
+    vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.button(mut v, e, "go", "Go", vein.ButtonSpec {}, msg) }  // gives `msg` away
 }
 ```
 

@@ -1,28 +1,80 @@
-/// What the charts do the same way: a finger on one, a number, the shades of one ink, and the key under a round one.
+/// What the charts do the same way: reading one, a number, the shades of one ink, and the key under a round one.
 namespace chart
 
-/// The size of the numbers on a scale, and of the words of a key, before the user's own text size.
+/// The size of the numbers on a scale, before the user's own text size.
 const SCALE_TEXT: f32 = 11.0
-const KEY_TEXT: f32 = 12.0
+/// The size of words set into a drawing, which has no room for larger: the names at the ends of a radar's spokes and
+/// what is under the number in a pie's hole.
+const FITTED_TEXT: f32 = 12.0
+/// How wide the dot of a key is.
+const DOT: f32 = 10.0
 
-/// The step a finger has slid to, kept from one draw to the next, and `.None` with no finger. `pick` says which of
-/// `count` is under it, or `.None` to stay on the last, and where the finger may move with nothing new to show. Each
-/// new step is felt.
-fn held_step<Msg>(mut v: ui.View<Msg>, how: ui.Pan, count: u64, pick: |ui.PanEvent| -> Option<(u64, Option<ui.Rect>)>) -> Option<u64> {
-    // 0 with no finger, else the place of its step, plus one. Given back below: that asks for the one `draw` that shows
-    // what the finger did, and for none after it.
-    let held = v.kept("on", 1)
-    let now = held[0] - 1.0
+/// The font of a key: of the names under a chart and of the rows beside one. It grows with the user's text.
+fn key_font(e: vein.Env, weight: u8, align: ui.TextAlign) -> ui.Font { e.type_at(e.pt(e.theme.text.caption), weight, align) }
+
+/// The widest word among `names`: in a column narrower than it, a word would break.
+fn widest_word<Msg>(mut v: ui.View<Msg>, names: [str], font: ui.Font) -> f32 {
+    let out = 0.0f32
+    for name in names { for word in std.text.split(name, " ") { out = std.num.max<f32>(out, std.f32.ceil(v.measure_text(word, font)) + 1.0) } }
+    out
+}
+
+/// Which step of a chart is at a place: its number, where the pointer may go with nothing new to show, and whether
+/// the place is on the drawing. A finger that has begun reading goes on wherever it is; a mouse reads only on it.
+struct Under { step: u64, still: Option<ui.Rect> = .None, on: bool = true }
+
+/// Who reads: kept beside the step, so that each lets go of its own reading alone.
+const BY_FINGER: f32 = 1.0
+const BY_MOUSE: f32 = 2.0
+const BY_KEYS: f32 = 3.0
+
+/// The step being read, of `count` from `first`, and whether the keys read it: the one a finger has slid to, a mouse
+/// is over or the arrows have come to, and `.None` with none. Call it first in the box that is read, in every draw.
+/// Every chart reads through this, so that all three say the same and mark the same.
+///
+/// `pick` says what is at a place, from the box's left and top, with `rect` the box on screen. `how` is the finger's
+/// slide. Left and Right go one step, Home and End to the first and the last, and Escape lets go; each new step under
+/// a finger is felt.
+fn read_step<Msg>(mut v: ui.View<Msg>, how: ui.Pan, first: u64, count: u64, pick: |f32, f32, ui.Rect| -> Option<chart.Under>) -> (Option<u64>, bool) {
+    // 0 with nothing read, else the place of its step plus one, and who reads. Given back below: that asks for the one
+    // `draw` that shows what was done, and for none after it.
+    let held = v.kept("on", 2)
+    let (now, by) = (held[0] - 1.0, held[1])
     if v.pan(how) is .Some(ev) {
-        if ev.kind is .End | .Cancel || count == 0 { now = -1.0 } else if pick(ev) is .Some(found) {
-            if found.0.to_f32() != now { v.feel(.Tick) }
-            now = found.0.to_f32()
-            if found.1 is .Some(still) { v.quiet_within(still) }
+        if ev.kind is .End | .Cancel || count <= first { now = -1.0 } else if pick(ev.x - ev.rect.x, ev.y - ev.rect.y, ev.rect) is .Some(at) {
+            if at.step.to_f32() != now { v.feel(.Tick) }
+            now = at.step.to_f32()
+            by = BY_FINGER
+            if at.still is .Some(r) { v.quiet_within(ui.Rect { x: r.x + ev.rect.x, y: r.y + ev.rect.y, w: r.w, h: r.h }) }
         }
     }
+    if v.hover() is .Some(ev) {
+        let at: Option<chart.Under> = if ev.kind is .Move && count > first { pick(ev.x, ev.y, ev.rect) } else { .None }
+        if at is .Some(found) && found.on {
+            now = found.step.to_f32()
+            by = BY_MOUSE
+            if found.still is .Some(r) { v.quiet_within(r) }
+        } else if by == BY_MOUSE { now = -1.0 }
+    }
+    if count > first {
+        if v.take_keys() is .Some(key) {
+            let (low, high) = (first.to_f32(), (count - 1).to_f32())
+            match key {
+                .Left => { now = if now < 0.0 { high } else { std.num.max<f32>(now - 1.0, low) } }
+                .Right => { now = if now < 0.0 { low } else { std.num.min<f32>(now + 1.0, high) } }
+                .Home => { now = low }
+                .End => { now = high }
+                .Escape => { now = -1.0 }
+                _ => {}
+            }
+            by = BY_KEYS
+        }
+        if by == BY_KEYS && !v.has_keys() { now = -1.0 }
+    }
     held[0] = now + 1.0
+    held[1] = by
     v.keep("on", move held)
-    if now < 0.0 || now.to_u64() >= count { .None } else { .Some(now.to_u64()) }
+    (if now < 0.0 || now.to_u64() < first || now.to_u64() >= count { .None } else { .Some(now.to_u64()) }, by == BY_KEYS)
 }
 
 /// A number of a chart, with a decimal where it has one.
@@ -48,33 +100,56 @@ fn name_alone<Msg>(mut v: ui.View<Msg>, words: str) {
     if words != "" { v.stack("name", ui.Box { h: .Fixed(1.0) }) { mut v => vein.aloud(mut v, "name", words) } }
 }
 
+/// `font` for the name `words` in `room`: smaller only where one word of it is wider than all of that, as a long word
+/// is at the largest text, so that the word is whole instead of cut.
+fn name_font<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> ui.Font {
+    let word = widest_word(mut v, [words.clone()], font)
+    if word > room && word > 0.0 { font.shrinks(std.num.max<f32>(room, 1.0) / word) } else { font }
+}
+
 /// A row for each colour of a round chart: its name, its number and, where `shares` has them, its share. `widest` is
 /// every number a row may come to hold, so that their column keeps its width. The row `picked` has its name in bold.
+/// Where a name has no room beside its numbers, as with large text, they stand under it.
 fn key_rows<Msg>(mut v: ui.View<Msg>, e: vein.Env, colors: [ui.Color], names: [str], values: [str], shares: [str], widest: [str], picked: Option<u64>, width: f32) {
-    let font = e.type_at(KEY_TEXT, ui.FACE_REGULAR, .Left)
-    let bold = e.type_at(KEY_TEXT, ui.FACE_BOLD, .Left)
+    let (font, bold) = (key_font(e, ui.FACE_REGULAR, .Left), key_font(e, ui.FACE_BOLD, .Left))
     let (value_w, share_w) = (0.0f32, 0.0f32)
     for x in widest { value_w = std.num.max<f32>(value_w, std.f32.ceil(v.measure_text(x, bold.tabular())) + 1.0) }
     for x in shares { share_w = std.num.max<f32>(share_w, std.f32.ceil(v.measure_text(x, font.tabular())) + 1.0) }
+    let wide = std.num.max<f32>(std.num.min<f32>(width, e.pt(320.0)), 1.0)
+    let beside = DOT + value_w + share_w + e.space(.Near) * (if shares.len() > 0 { 3.0 } else { 2.0 })
+    let under = widest_word(mut v, names, bold) > wide - beside
     // With no share beside it, a number may be missing: its column holds the line.
-    let held: ui.Sizing = if shares.len() == 0 { .Fixed(std.f32.ceil(e.pt(KEY_TEXT) * 1.3)) } else { .Hug }
-    v.col("keys", ui.Box { gap: e.space(.Near), w: .Fixed(std.num.max<f32>(std.num.min<f32>(width, 320.0), 1.0)) }) { mut v =>
+    let held: ui.Sizing = if shares.len() == 0 { .Fixed(std.f32.ceil(e.pt(e.theme.text.caption) * 1.3)) } else { .Hug }
+    v.col("keys", ui.Box { gap: e.space(.Near), w: .Fixed(wide) }) { mut v =>
         for i in 0..names.len() {
-            let name_st = v.style(ui.Style { font: if picked == .Some(i) { bold } else { font }, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+            let written = name_font(mut v, names[i], if picked == .Some(i) { bold } else { font }, wide - DOT - e.space(.Near))
+            let name_st = v.style(ui.Style { font: written, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
             let strong = v.style(ui.Style { font: bold.tabular(), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
             let quiet = v.style(ui.Style { font: font.tabular(), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
             v.stack_ix(i, ui.Box {}) { mut v =>
-                v.row("seen", ui.Box { gap: e.space(.Near), align: .Center }) { mut v =>
+                v.col("seen", ui.Box { gap: e.space(.Lines) }) { mut v =>
                     // The whole row: its words are said together below.
                     v.decorative()
-                    vein.shape(mut v, "dot", .Fixed(10.0), .Fixed(10.0), colors[i], .Circle, 0.0)
-                    v.col("name", ui.Box { w: .Fill }) { mut v => v.text_box("t", names[i], .Fill, .Hug, name_st) }
-                    v.col("value", ui.Box { w: .Fixed(value_w), h: held }) { mut v => if values[i] != "" { v.text_box("t", values[i], .Fill, .Hug, strong) } }
-                    if shares.len() > 0 { v.col("share", ui.Box { w: .Fixed(share_w) }) { mut v => v.text_box("t", shares[i], .Fill, .Hug, quiet) } }
+                    v.row("name", ui.Box { gap: e.space(.Near), align: .Center }) { mut v =>
+                        vein.shape(mut v, "dot", .Fixed(DOT), .Fixed(DOT), colors[i], .Circle, 0.0)
+                        v.col("name", ui.Box { w: .Fill }) { mut v => v.text_box("t", names[i], .Fill, .Hug, name_st) }
+                        if !under { key_numbers(mut v, values[i], if shares.len() > 0 { shares[i] } else { "" }, value_w, share_w, held, strong, quiet) }
+                    }
+                    if under {
+                        v.row("numbers", ui.Box { gap: e.space(.Near), pad: ui.Insets { left: DOT + e.space(.Near), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            key_numbers(mut v, values[i], if shares.len() > 0 { shares[i] } else { "" }, value_w, share_w, held, strong, quiet)
+                        }
+                    }
                 }
                 let told = if values[i] == "" { names[i].clone() } else { "${names[i]}: ${values[i]}" }
                 vein.aloud(mut v, "told", if shares.len() > 0 { "${told}, ${shares[i]}" } else { told })
             }
         }
     }
+}
+
+/// The number of a key's row and its share, where it has one, each in a column of its own.
+priv fn key_numbers<Msg>(mut v: ui.View<Msg>, value: str, share: str, value_w: f32, share_w: f32, held: ui.Sizing, strong: ui.StyleId, quiet: ui.StyleId) {
+    v.col("value", ui.Box { w: .Fixed(value_w), h: held }) { mut v => if value != "" { v.text_box("t", value, .Fill, .Hug, strong) } }
+    if share != "" { v.col("share", ui.Box { w: .Fixed(share_w) }) { mut v => v.text_box("t", share, .Fill, .Hug, quiet) } }
 }

@@ -3,7 +3,7 @@
 namespace vein
 
 /// What one cell holds.
-pub enum Cell {
+pub enum TableCell {
     Words(str)
     /// Written as the owner writes numbers, with the column's `places` and `unit`, and sorted by its value.
     Number(f64)
@@ -18,7 +18,7 @@ pub enum Cell {
 /// impl vein.TableRows for Invoices {
 ///     fn row_count(rows: Self) -> u64 { rows.all.len() }
 ///     fn row_key(rows: Self, row: u64) -> u64 { rows.all[row].number }
-///     fn row_cell(rows: Self, row: u64, col: u64) -> vein.Cell {
+///     fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell {
 ///         if col == 0 { .Words(rows.all[row].client.clone()) } else { .Number(rows.all[row].amount) }
 ///     }
 /// }
@@ -28,7 +28,7 @@ pub trait TableRows {
     /// What a row is known by, which stays its own when rows come and go: it keeps the right one chosen.
     fn row_key(rows: Self, row: u64) -> u64
     /// What the row has in a column.
-    fn row_cell(rows: Self, row: u64, col: u64) -> vein.Cell
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell
 }
 
 /// One column. `head` names it.
@@ -99,7 +99,7 @@ pub struct Chosen {
     version: u64 = 0
 }
 
-pub fn Chosen.has(c: Chosen, key: u64) -> bool { c.all != (chosen_at(c.keys, key) < c.keys.len() && c.keys[chosen_at(c.keys, key)] == key) }
+pub fn Chosen.has(c: Chosen, key: u64) -> bool { c.all != among(c.keys, key) }
 
 /// How many of `rows` rows are chosen.
 pub fn Chosen.count(c: Chosen, rows: u64) -> u64 { if c.all { rows - std.num.min<u64>(c.keys.len(), rows) } else { c.keys.len() } }
@@ -114,6 +114,31 @@ pub fn Chosen.set(mut c: Chosen, key: u64, on: bool) {
     if want != there { c.version += 1 }
     if want && !there { c.keys.insert(i, key) catch { NotFound {} => {} } }
     if !want && there { let _ = c.keys.remove(i) catch { NotFound {} => key } }
+}
+
+/// `set(key, true)` for many keys at once. One at a time, each would move the rest of the list along.
+priv fn Chosen.set_many(mut c: Chosen, more: [u64]) {
+    // Those that have to change, in order and once each. As in `set`: with `all` they leave `keys`.
+    let changes: Vec<u64> = [k for k in more if among(c.keys, k) == c.all]
+    if changes.len() == 0 { return }
+    changes.sort()
+    changes.dedup()
+    c.version += changes.len()
+    if c.all { c.keys.retain { k => !among(changes, k) }; return }
+    // Merged from the end, in place: only what stands after a new key moves.
+    let old = c.keys.len()
+    for k in changes { c.keys.push(k) }
+    let left = changes.len()
+    let to = c.keys.len()
+    while left > 0 {
+        to -= 1
+        if old > 0 && c.keys[old - 1] > changes[left - 1] { old -= 1; c.keys[to] = c.keys[old] } else { left -= 1; c.keys[to] = changes[left] }
+    }
+}
+
+priv fn among(keys: [u64], key: u64) -> bool {
+    let i = chosen_at(keys, key)
+    i < keys.len() && keys[i] == key
 }
 
 /// Where `key` is or would be in `keys`, which are in order.
@@ -238,7 +263,7 @@ pub enum TableDid {
     Retry
     /// Put what was typed into the row of your data at this column, a `.Number` for a column of numbers and `.Words`
     /// for one of words, and call `Table.changed`.
-    Edit(u64, u64, Cell)
+    Edit(u64, u64, TableCell)
     /// Do the action at this place in `spec.actions`, to the row of your data and to whatever else is chosen with it.
     Act(u64, u64)
 }
@@ -250,8 +275,8 @@ pub fn Table.follow<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableS
     did
 }
 
-/// The cell as it is typed: a number with no groups, which reads back as it is.
-priv fn typed_words(c: Cell) -> str from {} {
+/// The cell as it is typed and copied: a number in plain digits, with no groups and no ".0" on a whole one.
+priv fn typed_words(c: TableCell) -> str from {} {
     match c {
         .Words(w) => "$w"
         .Number(n) => if n == std.f64.floor(n) && std.f64.abs(n) < 1.0e15 { "${n.to_i64()}" } else { "$n" }
@@ -352,18 +377,13 @@ priv fn Table.take<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableSp
             if spec.select == .None || how is .Open && spec.select == .Many { return .Some(.Open(row)) }
             let key = data.row_key(row)
             if spec.select == .One {
-                t.chosen.clear()
-                t.chosen.set(key, true)
-                t.anchor = at
+                t.choose_only(key, at)
                 return .Some(.Chose)
             }
             match how {
-                .Only | .Open => { t.chosen.clear(); t.chosen.set(key, true); t.anchor = at }
+                .Only | .Open => t.choose_only(key, at)
                 .Also => { t.chosen.set(key, !t.chosen.has(key)); t.anchor = at }
-                .Range => {
-                    let from = std.num.min<u64>(t.anchor, rows - 1)
-                    for p in std.num.min<u64>(from, at)..std.num.max<u64>(from, at) + 1 { t.chosen.set(data.row_key(t.row(p, rows)), true) }
-                }
+                .Range => t.choose_span(t.anchor, at, data)
             }
             return .Some(.Chose)
         }
@@ -383,11 +403,10 @@ priv fn Table.take<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableSp
             t.moves += 1
             if spec.select == .None { return .None }
             if range && spec.select == .Many {
-                for p in std.num.min<u64>(from, next)..std.num.max<u64>(from, next) + 1 { t.chosen.set(data.row_key(t.row(p, rows)), true) }
+                t.choose_span(from, next, data)
             } else {
-                t.chosen.clear()
-                t.chosen.set(data.row_key(t.row(next, rows)), true)
-                t.anchor = next
+                let key = data.row_key(t.row(next, rows))
+                t.choose_only(key, next)
             }
             return .Some(.Chose)
         }
@@ -439,6 +458,19 @@ priv fn Table.take<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableSp
     .None
 }
 
+/// Chooses the row at place `at` and no other, and a range begins there.
+priv fn Table.choose_only(mut t: Table, key: u64, at: u64) { t.chosen.clear(); t.chosen.set(key, true); t.anchor = at }
+
+/// Chooses every row from one place on screen to another, either way round. A place that the rows no longer reach
+/// counts as the last one.
+priv fn Table.choose_span<R: vein.TableRows>(mut t: Table, a: u64, b: u64, data: R) {
+    let rows = data.row_count()
+    let first = std.num.min<u64>(std.num.min<u64>(a, b), rows - 1)
+    let last = std.num.min<u64>(std.num.max<u64>(a, b), rows - 1)
+    let keys: Vec<u64> = [data.row_key(t.row(p, rows)) for p in first..last + 1]
+    t.chosen.set_many(keys)
+}
+
 /// Opens the menu of the row at a place, which is chosen for it where it was not among the chosen.
 priv fn Table.menu_of<R: vein.TableRows>(mut t: Table, at: u64, spec: TableSpec, data: R) -> Option<TableDid> {
     let rows = data.row_count()
@@ -448,9 +480,7 @@ priv fn Table.menu_of<R: vein.TableRows>(mut t: Table, at: u64, spec: TableSpec,
     if spec.select == .None { return .None }
     let key = data.row_key(t.row(at, rows))
     if t.chosen.has(key) { return .None }
-    t.chosen.clear()
-    t.chosen.set(key, true)
-    t.anchor = at
+    t.choose_only(key, at)
     .Some(.Chose)
 }
 
@@ -501,7 +531,7 @@ fn table_sums<R: vein.TableRows>(chosen: Chosen, spec: TableSpec, data: R) -> Ve
 /// What a row is sorted by in one column.
 priv struct TableKey { n: f64, words: str }
 
-priv fn table_key(c: Cell) -> TableKey {
+priv fn table_key(c: TableCell) -> TableKey {
     match c {
         .Words(w) => TableKey { n: 0.0, words: std.text.lower(w) }
         .Number(n) => TableKey { n, words: "" }
@@ -555,12 +585,7 @@ priv fn Table.copied<R: vein.TableRows>(t: Table, spec: TableSpec, data: R) -> s
         for c in t.shown(spec.columns.len()) {
             if !first { out.push("\t") }
             first = false
-            match data.row_cell(row, c) {
-                .Words(w) => { out.push(w) }
-                // Plain digits, which a spreadsheet reads: no groups, and no ".0" on a whole number.
-                .Number(n) => { if n == std.f64.floor(n) && std.f64.abs(n) < 1.0e15 { out.push("${n.to_i64()}") } else { out.push("$n") } }
-                .Value(w, _) => { out.push(w) }
-            }
+            out.push(typed_words(data.row_cell(row, c)))
         }
         out.push("\n")
     }

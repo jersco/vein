@@ -5,8 +5,8 @@ library. To see them, run the Gallery.
 
 | For | `vein` |
 |---|---|
-| Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` and `screen` ([a page's header](#headers-tabs-and-the-button-between-them)), `navigation_link`, `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
-| Groups | `section`, `form`, `card` ([cards](#cards-and-what-stands-on-a-page)), `accordion`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
+| Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` and `screen` ([a page's header](#headers-tabs-and-the-button-between-them)), `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
+| Groups | `section`, `heading`, `heading_with`, `row`, `row_with` and `cell` ([rows](#rows)), `form`, `card` ([cards](#cards-and-what-stands-on-a-page)), `accordion`, `spacer`, `divider` |
 | Long lists | `list` ([lists.md](lists.md)), `masonry` for columns of unequal height, `lazy_section`, `lazy_grid`. 100,000 rows are fine |
 | Buttons | `button`, `buttons` ([side by side](#buttons-side-by-side)), `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker`, `color_panel` ([any color](#any-color)) |
@@ -16,7 +16,7 @@ library. To see them, run the Gallery.
 | Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast`, `webview.browser` ([a browser](device.md#a-browser-and-pages-in-a-screen)) |
 | Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row`, `board.grid` ([below](#cards-a-person-lays-out)) and `board.columns` ([carried between columns](#cards-carried-between-columns)), after `vein add board` |
 | Tables | `table`, `table_with`, `status` ([below](#tables)) |
-| Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `description_list`, `stat` and `tiles`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `callout`, `content_unavailable`, `linked_text` (a sentence with links in it) |
+| Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `description_list`, `stat` and `tiles`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `callout`, `content_unavailable`, `linked_text` (a sentence with links in it) |
 | Charts | `chart`, `pie`, `heat`, `radar`, `funnel` ([below](#charts)), `ring_chart` |
 | Waiting | `progress_view`, `progress_parts` (steps that can be counted), `activity`, `gauge`, `skeleton`, `placeholder` |
 | Over the tabs | `bottom_accessory`: a bar of your own, for what is playing or under way ([below](#a-bar-of-your-own-over-the-tabs)) |
@@ -33,7 +33,7 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
 - There are no bindings. A control shows the value you pass and sends a message; `on` saves the new value.
 - `e` is a `vein.Env`: your theme, dark mode, text size and safe area. Keep a `system: vein.System` in your app, which is
   kept up to date for you, and start `draw` with `let e = s.system.env(theme)`, as the gallery does.
-- Inside a `section`, a control becomes a full-width row. Use `row` to put several in one row.
+- Inside a `section`, a control becomes a full-width row. Use a `cell` to put several in one row.
   In a loop, a plain `v.col_ix(i, ui.Box {})` around each keeps them rows. A column with a gap, padding, a size or a
   style is a layout of your own: what is in it is drawn as it is.
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
@@ -298,6 +298,81 @@ page's own `above_tabs()`. Without tabs, pass your plain `e`. For a menu on a he
 what you draw. For a bar of its own colors, hand `bottom_accessory` an `Env` with them and give your pages your own with
 only its `look.safe`.
 
+## Rows
+
+A row of a list is `vein.row`. In a `section` it is a row of the card. Say what it shows and what a tap sends; leave out
+the rest.
+
+```blood
+vein.section(mut v, e, "network", "Network", "") { mut v =>
+    vein.row(mut v, e, "wifi", vein.Row { title: "Wi-Fi", value: "Home", tap: .Some(.Wifi), ends: .Arrow })
+    vein.row(mut v, e, "version", vein.Row { title: "Version", value: "2.4" })
+}
+```
+
+- `title` is all that has to be said. `caption` is a quieter line under it, `detail` a line of small things (`.Words`,
+  `.Symbol`, `.Mark` for a colored letter and its value, `.Code` for a command on a line of its own), `picture` a
+  `.Symbol`, `.Image` or `.Letters`, and `value` what stands at the end. Where the value does not fit beside the words,
+  it stands under them.
+- Without a `tap` the row is not pressed. `ends` says how it ends: `.Arrow` to another screen, `.Menu` for a list to
+  choose from, `.Open(open)` for rows under it, `.Button` after a button of your own.
+- `actions` are swiped to, held for a menu, or chosen with a screen reader.
+- A screen reader hears a pressed row as one button, with its title, caption, details and value.
+
+`row_with` draws something of your own at the end: a switch, a badge, a button. It stays a thing of its own to a
+finger, a screen reader and the keyboard.
+
+```blood
+vein.row_with(mut v, e, "sound", vein.Row { title: "Sound effects", picture: .Symbol("speaker.wave.2") }) { mut v =>
+    vein.toggle(mut v, e, "on", "Sound effects", s.sound, { on => .Sound(on) }, true)
+}
+```
+
+For content of your own, `cell` is the place of a row: the room around it, the line above it, the press, the arrow and
+the actions. It reads the words in it, unless you give it `said`, and a button inside still works by itself.
+
+```blood
+vein.cell(mut v, e, "trend", vein.Cell { tap: .Some(.Trend), hint: "Opens the trend", ends: .Arrow }) { mut v =>
+    vein.span(mut v, e, "name", "Weight", .Body, .Primary)
+    vein.spacer(mut v)
+    vein.span(mut v, e, "value", "82 kg", .Body, .Secondary)
+}
+```
+
+**Rows that open.** A row with `ends: .Open(open)` and an `unfold` under it. A `section` inside the `unfold` sets its
+rows a step in, in the same card.
+
+```blood
+vein.row(mut v, e, "advanced", vein.Row { title: "Advanced", tap: .Some(.Advanced), ends: .Open(s.advanced) })
+vein.unfold(mut v, e, "advanced.inside", s.advanced) { mut v =>
+    vein.section(mut v, e, "rows", "", "") { mut v =>
+        vein.row(mut v, e, "model", vein.Row { title: "Model", value: "Small" })
+    }
+}
+```
+
+**A heading with a button** is `heading_with`: what you draw in its block stands at the heading's end, as "See all",
+"Edit" or two buttons. Where the two do not fit side by side, at large text or on a narrow screen, the end goes under
+the heading, and the card still stands close under both.
+
+```blood
+vein.heading_with(mut v, e, "agent", "Control with an agent") { mut v =>
+    vein.button(mut v, e, "install", "Install", vein.ButtonSpec { style: .Bordered, size: .Small }, .Install)
+}
+vein.section(mut v, e, "rows", "", "") { mut v => agent_rows(mut v, e) }
+```
+
+**A heading that opens** what is under it is a `cell` with a heading in it.
+
+```blood
+vein.cell(mut v, e, "more", vein.Cell { tap: .Some(.More), ends: .Open(s.more) }) { mut v =>
+    vein.heading(mut v, e, "words", "More")
+}
+vein.unfold(mut v, e, "more.inside", s.more) { mut v =>
+    vein.section(mut v, e, "rows", "", "") { mut v => more_rows(mut v, e) }
+}
+```
+
 ## Cards and what stands on a page
 
 Each of these fills the width it is given and fits a phone 320 points wide with large text. The Gallery's **Components**
@@ -331,7 +406,7 @@ vein.accordion(mut v, e, "order", folds, s.open, { i => .Open(i) }) { mut v, i =
 ```
 
 One head is open at a time. It sends the head to open, or `.None` for the one that was open. For heads that open on
-their own, use `disclosure_group`.
+their own, use [rows that open](#rows).
 
 ```blood
 vein.unfold(mut v, e, "answers", s.replying) { mut v =>
@@ -340,8 +415,8 @@ vein.unfold(mut v, e, "answers", s.replying) { mut v =>
 ```
 
 `unfold` is the opening alone, under a head of your own: the answers under a message, the rest of a long text. It is as
-high as it is open, what follows moves with it, and nothing of it is there while it is shut. `disclosure_group`,
-`accordion` and `folding` are made of it.
+high as it is open, what follows moves with it, and nothing of it is there while it is shut. rows that
+open and `accordion` are made of it.
 
 ```blood
 vein.callout(mut v, e, "trial", "Your trial ends on Friday.", vein.CalloutSpec { kind: .Warning }) { mut v =>
@@ -457,6 +532,8 @@ vein.pager(mut v, e, "tips", 4, s.tip, vein.Pages { height: 160.0, peek: 24.0 },
 
 A `pager` shows one page at a time, turned by a finger, the arrow keys or the arrows a mouse gets at its sides; a
 finger going up or down scrolls the page it is on. `peek` lets the next one show at the side, which says there is more.
+`arrows: false` leaves the mouse's arrows out, and `said` is what a screen reader says for the page shown, in place of
+"Page 2 of 4": the week strip is a pager of weeks. Only the pages in sight are drawn, so there may be thousands.
 `carousel` is the same without your app knowing the page, and without the arrows and keys.
 
 ## Cards carried between columns
@@ -687,6 +764,64 @@ pub fn read() {
 }
 ```
 
+## Writing Markdown
+
+`vein.markdown_editor` edits Markdown as plain text: the marks stay, dimmed, and the words they mark look as they will.
+
+```blood
+pub enum Page { Note(vein.MarkdownSaid) }
+
+pub fn page(mut v: ui.View<Page>, e: vein.Env, note: vein.MarkdownDraft) {
+    vein.markdown_editor(mut v, e, "note", "Write", note, { move said => .Note(move said) })
+}
+
+pub fn said(what: vein.MarkdownSaid, mut note: vein.MarkdownDraft) {
+    note.take(move what)
+}
+```
+
+Keep the draft and hand it what the editor says (`s.note.take(said)`); `words` is the value. Return goes on with a list, a task
+or a quote and ends it on an empty item, Tab indents, an address pasted onto words makes them a link, and a row of
+buttons stands under the words. `vein.MarkdownEditorSpec { preview: true }` writes plainly and shows the result beside, on
+a window wide enough, where a box ticked is ticked in the words.
+
+The editor is the system's own, so spelling, dictation, input methods, selection and undo are what they are anywhere.
+Only the looks are added. An older browser without `contenteditable="plaintext-only"` shows a plain text box: the words
+have no looks, and the buttons and Command+B do nothing.
+
+### An editor with looks of your own
+
+`vein.styled_editor` is the block under it: you say how stretches of the words look, as runs of bytes. Code in color is
+one use.
+
+```blood
+pub enum Field { Said(vein.EditorSaid) }
+
+fn todo(e: vein.Env, words: str, from: u64, to: u64) -> Vec<ui.TextRun> {
+    let at = words[from..to].find("TODO")
+    if at is .Some(i) { [ui.TextRun { from: from + i, to: from + i + 4, face: .Bold, ink: .Some(e.color(.Orange)) }] }
+    else { [] }
+}
+
+pub fn field(mut v: ui.View<Field>, e: vein.Env, words: str) {
+    vein.styled_editor(mut v, e, "code", "Code", words, { text, from, to => todo(e, text, from, to) }, { move said => .Said(move said) })
+}
+```
+
+Your function is asked only for the paragraphs that changed. It hears `.Text` with all the words, `.Key` for Tab,
+Shift+Tab and Command or Ctrl with B, I and K, and `.Entered` after a Return or a paste over a selection. `v.selected(key)` says what is selected, `v.caret(key)` where the caret
+is, and `v.claim_keys` takes the arrows and Return for a list at the caret. To change the words from the app, give the
+editor a `ui.TextEdit` in `vein.EditorSpec { edit }`: it types it itself, so undo takes it back. `vein.markdown_edit`
+makes such edits for Markdown, so a button of yours can stand anywhere:
+
+```blood
+pub fn bold(words: str, from: u64, to: u64) -> ui.TextEdit { vein.markdown_edit(words, from, to, .Bold) }
+
+pub fn looks(e: vein.Env, words: str) -> Vec<ui.TextRun> { vein.markdown_styles(e, words, 0, words.len()) }
+```
+
+Under `vein.styled_editor` are `v.style_editor` and `v.edit_editor`, for an editor you place with `native.view` yourself.
+
 ## Any color
 
 `color_picker` offers a few colors in a row of a settings page. `color_panel` offers all of them.
@@ -895,7 +1030,7 @@ A window with a sidebar of places, a panel for the page, and cards of settings, 
 | For | `vein` |
 |---|---|
 | The window | `sidebar_view`, `Sidebar` |
-| Settings | `setting`, `setting_link`, `setting_block`, `value_button`, `section_heading`, `heading`, `folding` |
+| Settings | `section`, `heading`, `heading_with`, `row`, `row_with`, `cell` ([rows](#rows)) |
 | Finding one | `find_field`, `Find`, `found` |
 | Keys | `key_hint`, `keycap`, `chord_words` |
 | Small things | `copy_button`, `copy_words_button`, `tooltip` |
@@ -928,39 +1063,30 @@ vein.sidebar_view(mut v, e, "side", places, s.side, vein.SidebarSpec { footer: t
 
 ### Rows of settings
 
-Rows go in a `section`, which is their card. `setting` takes any control at its end, `setting_link` is a row that is
-pressed as a whole, and `value_button` is a value with an arrow for a menu. `setting_block` is a row you fill yourself.
+Rows go in a `section`, which is their card: see [rows](#rows). A control at the end of a row is what `row_with` draws.
 
 ```blood
 fn general(mut v: ui.View<Msg>, e: vein.Env, s: App) {
     vein.section(mut v, e, "keys", "", "") { mut v =>
-        vein.setting(mut v, e, "shortcut", "Dictation shortcut", vein.SettingSpec { symbol: "keyboard" }) { mut v => vein.key_hint(mut v, e, "caps", "opt") }
-        vein.setting(mut v, e, "sound", "Sound", vein.SettingSpec { symbol: "speaker.wave.2", caption: "A click when it starts" }) { mut v =>
+        vein.row_with(mut v, e, "shortcut", vein.Row { title: "Dictation shortcut", picture: .Symbol("keyboard") }) { mut v => vein.key_hint(mut v, e, "caps", "opt") }
+        vein.row_with(mut v, e, "sound", vein.Row { title: "Sound", caption: "A click when it starts", picture: .Symbol("speaker.wave.2") }) { mut v =>
             vein.toggle(mut v, e, "on", "Sound", s.sound, { on => .Sound(on) }, true)
         }
-        vein.setting_link(mut v, e, "model", "Speech model", vein.SettingSpec { symbol: "waveform" }, "Small", false, .Model)
-    }
-    vein.section_heading(mut v, e, "agent", "Control with an agent") { mut v => vein.button(mut v, e, "install", "Install", .Bordered, .Install) }
-    vein.folding(mut v, e, "more", "More", s.more, .More) { mut v =>
-        vein.section(mut v, e, "rows", "", "") { mut v =>
-            vein.setting(mut v, e, "latest", "Summarize my last meeting", vein.SettingSpec { command: "quill meetings show latest" }) { mut v =>
-                vein.tooltip(mut v, e, "tip", "Copy for your agent", vein.TipSpec { side: .Before }) { mut v =>
-                    vein.copy_button(mut v, e, "copy", "Copy the command", s.copied.at("latest"), .Copy)
-                }
+        vein.row(mut v, e, "model", vein.Row { title: "Speech model", picture: .Symbol("waveform"), value: "Small", tap: .Some(.Model), ends: .Arrow })
+        vein.row_with(mut v, e, "latest", vein.Row { title: "Summarize my last meeting", detail: [.Code("quill meetings show latest")] }) { mut v =>
+            vein.tooltip(mut v, e, "tip", "Copy for your agent", vein.TipSpec { side: .Before }) { mut v =>
+                vein.copy_button(mut v, e, "copy", "Copy the command", s.copied.at("latest"), .Copy)
             }
         }
     }
 }
 ```
 
-`caption` is a gray line under the title, and `command` one in the code's font. `folding` is a heading that opens and
-closes what is under it, and what follows moves along.
-
 ### Finding a setting
 
 Keep a `find: vein.Find` in your app. While `find.words` is not empty, show the rows whose words match
 (`vein.found(title, words)`). Choosing one calls `find.jump(key)`, and the row that has
-`flash: s.find.flash(key)` in its `SettingSpec` is shaded for a moment. `asked` goes up each time you want the field to
+`flash: s.find.flash(key)` in its `Row` or `Cell` is shaded for a moment. `asked` goes up each time you want the field to
 take the keyboard; cmd+K does that by itself.
 
 ### Keys, copying and tooltips
@@ -1047,10 +1173,10 @@ A component is a function: it takes the view, the `Env`, what it shows, and a `b
 
 ```blood
 /// A row of a section that is one button, with whatever the caller draws in it.
-fn open_row<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+fn open_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
     // The row is given `e`, so what presses inside it gets a copy of its own.
     let inside = e
-    vein.row(mut v, e, key) { mut v =>
+    vein.cell(mut v, e, key, vein.Cell {}) { mut v =>
         vein.pressable(mut v, inside, "open", words, ui.Box {}, msg.clone()) { mut v, _down => body(mut v) }
     }
 }
@@ -1085,7 +1211,7 @@ has in a column. Only the rows on screen are built, so 100,000 are as quick as t
 impl vein.TableRows for Invoices {
     fn row_count(rows: Self) -> u64 { rows.all.len() }
     fn row_key(rows: Self, row: u64) -> u64 { rows.all[row].number }
-    fn row_cell(rows: Self, row: u64, col: u64) -> vein.Cell {
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell {
         if col == 0 { .Words(rows.all[row].client.clone()) } else { .Number(rows.all[row].amount) }
     }
 }
@@ -1184,8 +1310,15 @@ chart.plot(mut v, e, "weight", chart.Plot {
 `at` places the steps (days, so that a gap stays a gap), `names` says what each is called, `window` shows that much and
 lets the rest scroll back, `columns` with `today` is a week, and `axes: false` leaves only the marks. A finger reads one
 step: `chart.plot_with(…) { mut v, move at => … }` hands it to what stands over the chart, so that one number on the page
-shows the latest value and then the one being read, and `tells` sets a slide of yours to it. A screen reader reads the
-chart step by step from `names`. A change of `marks` moves there from what was drawn.
+shows the latest value and then the one being read, and `tells` sets a slide of yours to it. Take `plot_with` for what
+stands right over the chart, which is drawn with the step being read; take `tells` where the step is shown elsewhere,
+such as in another card: what stands above the chart then shows it one draw late. A screen reader reads the chart step
+by step from `names`. A change of `marks` moves there from what was drawn.
+
+Every chart that is read, pies, radars and heat maps too and what `chart.under_finger` is around, is read the same
+way by a mouse over it, and by the keys: Tab reaches it, Left and Right go a step, Home and End to the first and the
+last, and Escape lets go. A screen reader says each step the arrows come to; around `under_finger`, where the words are
+yours, say them with `v.announce`.
 
 A line with `shape: .Steps` is level across each step and goes straight to the next: a price, a plan.
 
@@ -1437,6 +1570,11 @@ v.stack("photo", ui.Box {}) { mut v =>
 
 `pkg/ui/gesture.blood` explains the rest, and `pkg/vein/lists/swipe.blood` is built with it.
 
+A mouse or a pen over a box, and the keys while it has the keyboard, are read the same way, with no message of your
+app's: `v.hover()` returns where the pointer is (a finger never hovers), `v.take_keys()` makes the box a stop of the Tab
+key and returns Left, Right, Home, End and Escape, and `v.has_keys()` says whether it has the keyboard. `v.hover` takes
+`View.follow` slides or `v.quiet_within` where `draw` should not run at every move. `pkg/ui/hover.blood` has the rest.
+
 Two fingers pinch and turn with `pan(.Pinch)`. `scale` is how many times as far apart they are as when it began, `turn`
 how many degrees clockwise they have turned, and `dx`, `dy` how far their middle went:
 
@@ -1629,7 +1767,7 @@ changes without moving.
 
 ## Text that moves
 
-Components move their own numbers and words when they change. The digits that changed in a `labeled_content` value, a
+Components move their own numbers and words when they change. The digits that changed in the value of a `row`, a
 badge, a stepper's number, a `reading`, a dial, a gauge or the now bar's figure roll, up when the number grows and down
 when it falls. A screen's title and a button's words fade into the new ones. A theme turns this off or picks another way:
 

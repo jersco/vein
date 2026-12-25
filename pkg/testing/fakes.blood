@@ -117,15 +117,21 @@ fn Phone.deliver<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg
     let _ = p.happen(mut app, p.event(native.EV_NATIVE, mods, half(id), half(id >> 32u64)), bytes.view_of())
 }
 
-/// One of the phone's own views says something to the app.
+/// One of the phone's own views says something to the app. As a host's, it goes ahead of the frame: what the app makes
+/// of it is drawn at the next `refresh`, and what the phone is sent at once is still of the last one.
 fn Phone.view_said<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: u64, event: str, move body: native.Args) {
-    p.deliver(mut app, view, "view", event, .None, body.packed())
+    p.deliver(mut app, view, "view", event, .None, body.packed(), ui.ios.LATER)
+}
+
+/// The screen's next refresh, when something said is waiting for it. A host says all it has to before that one.
+fn Phone.refresh<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    if p.w.waits { p.tick(mut app, 8_000_000) }
 }
 
 /// The phone says something by itself: a plugin's event that nobody asked for, such as `application.Event.Active`.
 pub fn Phone.says<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, event: E) {
     let what = native.answered(event)
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     p.deliver(mut app, 0, what.plugin, what.event, what.error, what.body)
     p.show(mut app)
 }
@@ -134,7 +140,7 @@ pub fn Phone.says<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storabl
 /// of one kind, `nth` picks, counted from 0 in the order they are drawn. False when the app shows no such view.
 pub fn Phone.view_says<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: str, event: E, nth: u64 = 0) -> bool {
     let what = native.answered(event)
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     let keys: Vec<u64> = []
     let there: Vec<str> = []
     for n in p.w.slab.v.natives {
@@ -158,7 +164,7 @@ priv fn Phone.view_said_event<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut
 /// made that call.
 pub fn Phone.answer<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, name: str, event: E) -> bool {
     let answer = native.answered(event)
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     let k = p.calls.len()
     while k > 0 {
         k -= 1

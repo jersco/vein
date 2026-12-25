@@ -18,6 +18,16 @@ class ScreenPlugin : Plugin(), ScreenCalls {
     private var bottomHidden = false
     private var keeping: ViewTreeObserver.OnPreDrawListener? = null
 
+    override fun end() {
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        activity.window.attributes = activity.window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+        statusInk = ScreenInk.Auto
+        bottomInk = ScreenInk.Auto
+        statusHidden = false
+        bottomHidden = false
+        bars()
+    }
     override suspend fun here(): ScreenEvent {
         val yes = NativeHere.Yes
         fun since(version: Int) = if (Build.VERSION.SDK_INT >= version) yes else NativeHere.NoneHere

@@ -253,8 +253,8 @@ pub fn sparkline(values: [f32], w: f32, h: f32) -> chart.Plot
 
 ### chart.under_finger
 
-Which of `places`, points from the left edge, a finger sliding sideways over what this is called in is nearest, and
-`.None` with no finger on it. Call it in the column that holds a chart and what is said under it, give it to the
+Which of `places`, points from the left edge, a finger sliding sideways over what this is called in is nearest, or a
+mouse over it, or what the arrows have come to once Tab reached it, and `.None` with none of them. Call it in the column that holds a chart and what is said under it, give it to the
 chart as its `mark`, and both can show the value.
 
 ```blood

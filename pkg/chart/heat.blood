@@ -44,7 +44,7 @@ pub fn heat<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, h: chart.Heat) {
         let first_column = columns - shown_columns
         let wide = std.num.max<f32>(std.num.min<f32>((room + gap) / shown_columns.to_f32() - gap, if calendar { 16.0 } else { 64.0 }), 1.0)
         let high = if calendar { wide } else { std.num.max<f32>(std.num.min<f32>(wide, 36.0), line_high + 4.0) }
-        let at: Option<u64> = cell_at(mut v, h, name_w + side, wide + gap, high + gap, line_high + 6.0 + (if side > 0.0 { 14.0 } else { 0.0 }), shown_columns, rows, first_column, lead)
+        let (at, keyed) = cell_at(mut v, h, name_w + side, wide + gap, high + gap, line_high + 6.0 + (if side > 0.0 { 14.0 } else { 0.0 }), shown_columns, rows, first_column, lead)
         if h.tells is .Some(slide) { v.slide_set(slide, if at is .Some(i) { i.to_f32() } else { -1.0 }) }
 
         let ground = e.card(v)
@@ -112,18 +112,38 @@ pub fn heat<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, h: chart.Heat) {
                 vein.aloud(mut v, "told", row_words(e, h, r, rows, columns, lead, first_column, row_names[r]))
             }
         }
+        // What the arrows come to is said: its row and column, or its day, and its number.
+        if keyed && at is .Some(j) && j < n { v.announce(cell_words(e, h, j, columns, lead, row_names)) }
     }
 }
 
-/// The cell under a finger sliding over the map.
-priv fn cell_at<Msg>(mut v: ui.View<Msg>, h: chart.Heat, left: f32, across_one: f32, down_one: f32, top: f32, columns: u64, rows: u64, first_column: u64, lead: u64) -> Option<u64> {
-    held_step(mut v, .Sideways, h.values.len()) { ev =>
-        let (x, y) = (ev.x - ev.rect.x - left, ev.y - ev.rect.y - top)
+/// The cell being read: the one under a finger or a mouse, or the one the arrows have come to.
+priv fn cell_at<Msg>(mut v: ui.View<Msg>, h: chart.Heat, left: f32, across_one: f32, down_one: f32, top: f32, columns: u64, rows: u64, first_column: u64, lead: u64) -> (Option<u64>, bool) {
+    let n = h.values.len()
+    // The first that is shown: a calendar leaves out its oldest weeks on a narrow screen.
+    let hidden = if h.first is .Some(_) { first_column * 7 } else { 0 }
+    let from: u64 = if hidden > lead { hidden - lead } else { 0 }
+    read_step(mut v, .Sideways, from, n) { px, py, _rect =>
+        let (x, y) = (px - left, py - top)
         let (c, r) = ((x / across_one).to_u64(), (y / down_one).to_u64())
         let k = c + first_column
         let i = if h.first is .Some(_) { k * 7 + r } else { r * std.num.max<u64>(h.columns.len(), 1) + k }
-        if x >= 0.0 && y >= 0.0 && c < columns && r < rows && i >= lead && i - lead < h.values.len() { .Some((i - lead, .None)) } else { .None }
+        if x >= 0.0 && y >= 0.0 && c < columns && r < rows && i >= lead && i - lead < n { .Some(chart.Under { step: i - lead, still: .Some(ui.Rect { x: left + c.to_f32() * across_one, y: top + r.to_f32() * down_one, w: across_one, h: down_one }) }) } else { .None }
     }
+}
+
+/// What one cell says when the arrows come to it.
+priv fn cell_words(e: vein.Env, h: chart.Heat, i: u64, columns: u64, lead: u64, row_names: [str]) -> str {
+    let value = plain(e, h.values[i])
+    if h.first is .Some(d) {
+        let date = std.time.civil_from_days(d + i.to_i64())
+        return "${e.month_name(date.month.to_u64(), true)} ${date.day.to_i64()}: ${value}"
+    }
+    let across = std.num.max<u64>(columns, 1)
+    let (r, k) = ((i + lead) / across, (i + lead) % across)
+    let row = if r < row_names.len() { row_names[r].clone() } else { "" }
+    let column = if k < h.columns.len() { h.columns[k].clone() } else { "" }
+    "${row}${if row != "" { ", " } else { "" }}${column} ${value}"
 }
 
 /// What a row says to a screen reader: its name and each column's number. A calendar's row is a day of the week.

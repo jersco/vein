@@ -153,19 +153,6 @@ priv fn lines_of<Msg>(mut v: ui.View<Msg>, e: Env, actions: [Action], checked: b
 priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, place: MenuPlace, at_rest: bool, send: |Option<u64>| -> Msg) {
     let e = around.tuned(.Menu)
     let s = e.theme.size
-    // The control it opened from may move under it, as when the keyboard goes: the menu goes along.
-    let at: Option<ui.Rect> = .None
-    // It belongs to the control it opened from, though its own lines are pressed next: `System.pressed` can be given as
-    // it is.
-    let was = v.slide("${key}.up", 0.0)
-    if from is .Some(r) {
-        let first = kept(mut v, "${key}.first", if was.x > 0.5 { .None } else { .Some(r) })
-        at = .Some(v.anchored(key, first))
-    } else { v.unanchor(key) }
-    v.slide_set(was, if from is .Some(_) { 1.0 } else { 0.0 })
-    let near = kept(mut v, key, at)
-    // The row of a `picker_menu` has its choice at the end, and the menu belongs to that.
-    if checked is .Some(_) && near.w > 250.0 { near = ui.Rect { x: near.x + near.w - e.theme.space.group - 90.0, w: 90.0, ..near } }
     // A shortcut works whether the menu is up or not. Those of commands are heard by `commands` while it is down.
     if at_rest {
         for i in 0..actions.len() {
@@ -174,14 +161,22 @@ priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
             if ui.copied(one) is .Some(m) { menu_key(mut v, actions[i].keys, move m) }
         }
     }
-    let open = from is .Some(_)
-    let shown = v.live("${key}.in", if open { 1.0 } else { 0.0 }, e.theme.motion.droplet, 0.0)
-    if !open && !(shown.x > 0.01) { return }
-    if !open { v.draw_when_there(shown) }
+    // It belongs to the control it opened from, though its own lines are pressed next: `System.pressed` can be given as
+    // it is. That control may move under it, as when the keyboard goes: the menu goes along.
+    let was = v.slide("${key}.up", 0.0)
+    v.slide_set(was, if from is .Some(_) { 1.0 } else { 0.0 })
+    let Option.Some(r) = from else {
+        v.unanchor(key)
+        let _ = v.present(key, ui.Layer { open: false, motion: e.theme.motion.droplet }) { mut _v, move _at => () }
+        return
+    }
+    let first = kept(mut v, "${key}.first", if was.x > 0.5 { .None } else { .Some(r) })
+    let near = v.anchored(key, first)
+    // The row of a `picker_menu` has its choice at the end, and the menu belongs to that.
+    if checked is .Some(_) && near.w > 250.0 { near = ui.Rect { x: near.x + near.w - e.theme.space.group - 90.0, w: 90.0, ..near } }
     let sends: Vec<Msg> = []
     for i in 0..actions.len() { sends.push(send(.Some(i))) }
     let leave = send(.None)
-    let screen = ui.Size { w: v.width(), h: v.height() }
     let row_h = e.pt(s.menu_row)
     let lines = lines_of(mut v, e, actions, checked is .Some(_))
     let air = s.menu_air
@@ -189,30 +184,48 @@ priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
     let inset = s.menu_pad
     // One `inset` more keeps the words from the checkmark, or from the end.
     let wide = lines.wide + 2.0 * (air + inset) + inset + 4.0 + (if lines.icons { mark + inset } else { 0.0 }) + (if lines.ticks { mark + inset } else { 0.0 }) + if lines.keys > 0.0 { lines.keys + inset } else { 0.0 }
-    let w = between(wide, s.menu_w, screen.w - 24.0)
+    let w = between(wide, s.menu_w, v.width() - 24.0)
     let all = if lines.ends.len() > 0 { lines.ends[lines.ends.len() - 1] } else { 0.0 }
     let h = all + air * 2.0
+    let left = v.present(key, ui.Layer { open: true, near: .Rect(near), motion: e.theme.motion.droplet }) { mut v, move at =>
+        menu_panel(mut v, e, at, actions, checked, place, lines, sends.view_of(), ui.copied(leave), w, h)
+    }
+    if left is .Some(_) { if ui.copied(leave) is .Some(m) { v.answer(move m) } }
+}
+
+/// What lies over the window while a menu is up, and grows out of the button.
+priv fn menu_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, at: ui.Stands, actions: [Action], checked: Option<u64>, place: MenuPlace, lines: MenuLines, sends: [Msg], move leave: Option<Msg>, w: f32, h: f32) {
+    let near = at.from
+    let shown = at.shown
+    let screen = ui.Size { w: at.window.w, h: at.window.h }
     let (left, top) = match place { .At => at_button(e, near, w, h, screen), .On => upon(e, near, w, h, screen), .Beside => over_row(e, near, w, h, screen) }
-    let layer = layer_style(mut v, open, ui.Color.clear())
-    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
+    let air = e.theme.size.menu_air
+    let all = h - air * 2.0
+    let row_h = e.pt(e.theme.size.menu_row)
+    // A menu leaves a field that is being typed in its keyboard, and so does a tap beside it.
+    v.keeps_keyboard()
+    // A screen reader's Dismiss stays above the menu, or it would stand over the choices, and a finger anywhere beside it
+    // closes.
+    v.way_out_above(top - 4.0)
+    v.stack("menu", ui.Box { h: .Fill }) { mut v =>
+        v.rect("beside", ui.Box { h: .Fill, style: v.style(unseen()) })
+        if leave is .Some(m) { v.on_click(move m) }
+        v.decorative()
         if place is .Beside && near.h > 0.0 {
             v.stack("page", ui.Box { h: .Fill }) { mut v =>
                 all_but(mut v, near, std.num.min<f32>(e.theme.shape.card, near.h * 0.5), e.shade(1.0))
                 v.follow(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
             }
         }
-        if open { if ui.copied(leave) is .Some(m) { dim(mut v, ui.Color.clear(), top - 4.0, move m) } }
-        let (hot, picked) = if open { slid_down(mut v, ui.Rect { x: left, y: top + air, w, h: all }, lines.ends) } else { (Option<u64>.None, Option<u64>.None) }
+        let (hot, picked) = slid_down(mut v, ui.Rect { x: left, y: top + air, w, h: all }, lines.ends)
         if picked is .Some(i) && !actions[i].disabled { if ui.copied(sends[i]) is .Some(m) { v.answer(move m) } }
         v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
             let pane = ui.Style { overlay: true, blocks_input: true, clip_children: true, transition: .Snap, ..e.pane(.Panel, e.theme.shape.menu) }
             v.stack("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(air), style: v.style(pane) }) { mut v =>
                 v.describe_dialog()
                 // Up, the menu holds back the keys of the page, so it hears its own.
-                if open {
-                    for i in 0..actions.len() {
-                        if actions[i].keys != "" && !actions[i].disabled { if ui.copied(sends[i]) is .Some(m) { menu_key(mut v, actions[i].keys, move m) } }
-                    }
+                for i in 0..actions.len() {
+                    if actions[i].keys != "" && !actions[i].disabled { if ui.copied(sends[i]) is .Some(m) { menu_key(mut v, actions[i].keys, move m) } }
                 }
                 if e.theme.parts.panel != 0u32 { v.painted(e.told(e.theme.parts.panel, .Panel, pane, Doing { on: 1.0 })) }
                 // Out of the middle of the button's side that it faces.
@@ -221,13 +234,13 @@ priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
                 let ay: f32 = if place is .On { ui.clamp01((near.y + near.h * 0.5 - top) / h) } else if up { 1.0 } else { 0.0 }
                 opens_from(mut v, shown, ax, ay, up)
                 let once: Vec<Option<Msg>> = [ui.copied(sends[k]) for k in 0..sends.len()]
-                menu_lines(mut v, e, actions, checked, lines, hot, open, row_h, up, shown, mut once)
+                menu_lines(mut v, e, actions, checked, lines, hot, row_h, up, shown, mut once)
             }
         }
     }
 }
 
-priv fn menu_lines<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Action], checked: Option<u64>, lines: MenuLines, hot: Option<u64>, open: bool, row_h: f32, up: bool, shown: ui.Slide, mut sends: Vec<Option<Msg>>) {
+priv fn menu_lines<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Action], checked: Option<u64>, lines: MenuLines, hot: Option<u64>, row_h: f32, up: bool, shown: ui.Slide, mut sends: Vec<Option<Msg>>) {
     let s = e.theme.size
     let air = s.menu_air
     let mark = e.pt(s.menu_icon)
@@ -237,7 +250,7 @@ priv fn menu_lines<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Act
         let on: Option<u64> = if hot is .Some(i) && !actions[i].disabled { hot } else { .None }
         for i in 0..actions.len() {
             let id = v.scope_id().index(i).child("hit").child("action")
-            if hot is .None && open && !actions[i].disabled && (e.held == id || e.hovered(mut v, id)) { on = .Some(i) }
+            if hot is .None && !actions[i].disabled && (e.held == id || e.hovered(mut v, id)) { on = .Some(i) }
         }
         let was = v.slide("was", 0.0)
         let fresh = on is .Some(_) && !(v.slide("up", 0.0).x > 0.5)
@@ -265,13 +278,13 @@ priv fn menu_lines<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Act
                 let far = (if up { actions.len() - 1 - i } else { i }).to_f32()
                 let way = std.num.min<f32>(3.0 + far * 2.5, 16.0)
                 v.follow(shown, [ui.Stop { at: 0.0, y: if up { way } else { 0.0 - way } }, ui.Stop { at: 1.0 }])
-                if pick(mut sends, i) is .Some(m) { menu_line(mut v, e, actions[i], (checked is .Some(c) && c == i) || (actions[i].tick is .Some(t) && t), on is .Some(n) && n == i, lines, open, above, row_h, mark, i > 0, move m) }
+                if pick(mut sends, i) is .Some(m) { menu_line(mut v, e, actions[i], (checked is .Some(c) && c == i) || (actions[i].tick is .Some(t) && t), on is .Some(n) && n == i, lines, above, row_h, mark, i > 0, move m) }
             }
         }
     }
 }
 
-priv fn menu_line<Msg>(mut v: ui.View<Msg>, e: Env, a: Action, on: bool, lit: bool, lines: MenuLines, open: bool, above: f32, row_h: f32, mark: f32, later: bool, move msg: Msg) {
+priv fn menu_line<Msg>(mut v: ui.View<Msg>, e: Env, a: Action, on: bool, lit: bool, lines: MenuLines, above: f32, row_h: f32, mark: f32, later: bool, move msg: Msg) {
     let s = e.theme.size
     let ink = e.color(if a.disabled { .Tertiary } else { action_ink(a.role) })
     if a.divider && later {
@@ -297,15 +310,9 @@ priv fn menu_line<Msg>(mut v: ui.View<Msg>, e: Env, a: Action, on: bool, lit: bo
         }
         if lines.ticks { pop_symbol(mut v, e, "check", on, "checkmark", mark, mark * 0.72, ui.FACE_SEMIBOLD, e.color(.Primary)) }
     } }
-    if open {
-        if a.role is .Destructive { v.destroys() }
-        v.col("hit", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
-            if a.disabled {
-                let _ = move msg
-                v.text_box("action", a.words, .Fill, .Fill, v.style(ui.Style { font: silent() }))
-                v.describe_disabled()
-            } else { v.button_box("action", a.words, .Fill, .Fill, v.style(e.ringed(unseen())), move msg) }
-            if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") } else if a.tick is .Some(_) || lines.ticks { v.describe(ui.SELECTABLE, "") }
-        }
-    } else { let _ = move msg }
+    if a.role is .Destructive { v.destroys() }
+    v.col("hit", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
+        press_box(mut v, "action", a.words, .Fill, .Fill, v.style(if a.disabled { ui.Style { font: silent() } } else { e.ringed(unseen()) }), a.disabled, move msg)
+        if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") } else if a.tick is .Some(_) || lines.ticks { v.describe(ui.SELECTABLE, "") }
+    }
 }

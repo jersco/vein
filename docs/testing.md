@@ -55,7 +55,7 @@ vein test -k "water"       only tests with these words in their name
 vein test --watch          again after every change, only what the change can affect
 vein test --junit out.xml  also as JUnit XML, for CI
 vein test --report         also a page, .vein/report/index.html
-vein test --on web         taps and checks in a real browser
+vein test --on web         taps and checks in a real browser; also --on sim, mac and android
 vein test --part 2/3       the second of three equal parts, for several machines at once
 ```
 
@@ -260,7 +260,7 @@ The same computer draws the same pixels each time. Another system has other font
 the one your CI uses. Icons are the web's drawings, not Apple's. A picture from the app's own `assets` folder is in the
 picture, fitted as on a phone; one that the app downloads shows its placeholder.
 
-## In a real browser
+## In the real app
 
 The phone without a screen is fast because nothing on it is real. `vein test --on web` runs a test against the
 built web app in a browser without a window: the same taps, typing and swipes, sent as touches, and the same `p.sees`
@@ -278,11 +278,25 @@ test "a task can be added" {
 ```
 
 It finds things by what a screen reader hears, waits for them, waits for the page to stop moving, and scrolls to them.
-A failure says what was on the screen and keeps a picture of it in `.vein/web-tests/`.
+It taps and types into long, growing and secure fields too, which are the system's own views.
+A failure says what was on the screen and leaves a folder, `.vein/report/on-web/APP/TEST/`: `steps.json`, a picture of
+each step, `log.txt` and `requests.txt`, with secrets hidden. `steps.json` holds `test`, `app`, `target` and `steps`, and
+each step `step`, `ok`, `said` (what the app answered), `ms`, `before` and `after` (the screen as `vein do see` writes it)
+and `picture` (a file beside it, or ""). `vein test --report` shows the same on its page.
 
-The browser starts the app from nothing, with no network. So a test that sets up state in code, or fakes what a server
+`--on sim` plays the same tests on a simulator (`--device NAME` says which) and `--on mac` as a Mac app. Vein builds a
+copy of the app for this, named with `.veintest`, empties it before each test and removes what it kept afterwards: the app
+you use, and what you typed into it, stay as they are. The screen there is the size it is, and the run says when that is
+not the test's. A simulator is set light or dark as the test says, and put back. `p.browser_back` plays on the web only.
+On a Mac, what an app keeps in the Keychain or in your Documents stays between tests.
+`--repeat 20` runs every test twenty times there and says how often each failed. `--retry 2` runs one that failed up to
+two more times, for a CI: the run passes when an attempt does, and the test is marked ⚠ with the attempt it
+needed, never ✓, in `--junit` and `--report` too.
+`--on android` does the same on a connected phone or an emulator (`--device NAME` takes what `adb devices` calls it).
+
+The app starts from nothing, in the browser with no network. So a test that sets up state in code, or fakes what a server
 says, cannot be played there. Files without a `p.replayable()` are left out of such a run, so run `vein test` too. Of the checks, only `p.sees` and `p.gone` with words travel: `assert` on your own values
-stays on the test phone. `p.open_address` and `p.browser_back` travel too. It needs Node and Playwright, like pictures.
+stays on the test phone. `p.open_address` travels too. The browser needs Node and Playwright, like pictures.
 
 ## Time
 
@@ -352,7 +366,8 @@ picture takes seconds, and a simulator loads the system's libraries in its own s
 ## The phone's answers
 
 A call to the device or the network waits until the test answers it. Say the answer before the call, or give it at the
-moment you choose:
+moment you choose. As on a phone, `update` runs as each answer comes and the screen is drawn once for all of them:
+`p.answer` and `p.says` leave it drawn, so there is nothing to wait for before you look.
 
 ```blood
 test "a slow and a failing answer" {

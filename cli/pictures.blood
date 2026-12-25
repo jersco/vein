@@ -67,6 +67,9 @@ pub fn Project.pictures(p: Project, folder: str, name: str, frames: str, update:
     fine
 }
 
+/// How the report marks a test. One that passed only on another attempt is never marked as passed.
+pub fn report_mark(c: Case) -> str { if c.failed { "✗" } else if c.flaky != "" { "⚠" } else { "✓" } }
+
 /// The page of `vein test --report`: every test with its time, and for a failed one what it said and, as pictures, the
 /// screens before each of its last actions.
 pub fn Project.report(p: Project, suites: Vec<Suite>) -> str needs { Mac } fails { Stop } {
@@ -77,8 +80,9 @@ pub fn Project.report(p: Project, suites: Vec<Suite>) -> str needs { Mac } fails
         body.push("<h2>${escaped(s.name)}</h2>\n")
         if s.problem != "" { body.push("<pre>${escaped(p.short(s.problem))}</pre>\n"); continue }
         for c in s.cases {
-            if !c.failed { continue }
-            body.push("<section><h3>✗ ${escaped(c.name)} <small>${seconds(c.ms)}</small></h3>\n<pre>${escaped(p.short(said_by_test(c.detail)))}</pre>\n")
+            // A test that needed another attempt is shown too: what went wrong the first time is a finding.
+            if !c.failed && c.flaky == "" { continue }
+            body.push("<section${if c.failed { "" } else { " class=flaky" }}><h3>${report_mark(c)} ${escaped(c.name)}${if c.flaky == "" { "" } else { ", ${escaped(c.flaky)}" }} <small>${seconds(c.ms)}</small></h3>\n<pre>${escaped(p.short(said_by_test(c.detail)))}</pre>\n")
             let frames: Vec<str> = []
             for l in c.detail.lines() { if l.contains("VEINSTEP ") { frames.push(l.clone()) } }
             if frames.len() > 0 {
@@ -90,13 +94,17 @@ pub fn Project.report(p: Project, suites: Vec<Suite>) -> str needs { Mac } fails
                 if r.ok { body.push(read_text("$folder/steps.html")?) }
                 else { say(yellow("The report has no pictures: ${if r.out.trim() == "" { "Node is needed to draw them." } else { r.out.trim().clone() }}")) }
             }
+            // Played on a real target: what it left there.
+            if c.folder.starts_with("$folder/") {
+                body.push(target_steps(c.folder[folder.len() + 1..].clone(), parse(read_text("${c.folder}/steps.json")?, "steps.json")?))
+            }
             body.push("</section>\n")
         }
         body.push("<details><summary>${s.cases.len()} tests</summary><table>\n")
-        for c in s.cases { body.push("<tr><td>${if c.failed { "✗" } else { "✓" }}</td><td>${escaped(c.name)}</td><td>${seconds(c.ms)}</td></tr>\n") }
+        for c in s.cases { body.push("<tr><td>${report_mark(c)}</td><td>${escaped(c.name)}${if c.flaky == "" { "" } else { " <b>${escaped(c.flaky)}</b>" }}</td><td>${seconds(c.ms)}</td></tr>\n") }
         body.push("</table></details>\n")
     }
-    let style = "body{font:15px/1.5 system-ui,sans-serif;margin:2em;max-width:1400px}pre{background:#8881;padding:1em;border-radius:8px;white-space:pre-wrap}h3{color:#c22}small,td:last-child{color:#888;font-weight:400}td{padding:0 .6em}.steps{display:flex;gap:16px;overflow-x:auto;padding:0;list-style:none;align-items:flex-start}.steps li{flex:none;width:240px}.screen{position:relative;border:1px solid #8884;border-radius:16px;overflow:hidden}.screen img{width:100%;display:block}.tap{position:absolute;width:32px;height:32px;margin:-18px;border:2px solid #f0d;border-radius:50%;background:#f0d3}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}}"
+    let style = "body{font:15px/1.5 system-ui,sans-serif;margin:2em;max-width:1400px}pre{background:#8881;padding:1em;border-radius:8px;white-space:pre-wrap}h3{color:#c22}.flaky h3{color:#a60}small,td:last-child{color:#888;font-weight:400}td{padding:0 .6em}.steps{display:flex;gap:16px;overflow-x:auto;padding:0;list-style:none;align-items:flex-start}.steps li{flex:none;width:240px}.screen{position:relative;border:1px solid #8884;border-radius:16px;overflow:hidden}.screen img{width:100%;display:block}.real{flex-wrap:wrap}.steps pre{font-size:11px;padding:.6em}.tap{position:absolute;width:32px;height:32px;margin:-18px;border:2px solid #f0d;border-radius:50%;background:#f0d3}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}}"
     write("$folder/index.html", "<!doctype html>\n<meta charset=utf-8>\n<title>Test report</title>\n<style>$style</style>\n<h1>Test report</h1>\n$body")?
     "$folder/index.html"
 }

@@ -1,5 +1,5 @@
 /// A session of `vein dev`: the one loop. It watches the files and the keys, and every save goes to every place the app
-/// runs in: the apps on devices and on this Mac (`dev.blood`), and the web server (`page.blood`).
+/// runs in (`place.blood`): the apps on devices and on this Mac (`dev.blood`), and the web server (`page.blood`).
 ///
 /// A save is compiled once for each target, the one that was quickest last time first, and sent on as soon as it is
 /// built: two simulators share one build. What needs a whole build comes after.
@@ -17,6 +17,8 @@ pub struct Session {
     web: Vec<Web> = []
     /// Files saved that no place has been given yet.
     pending: Vec<str> = []
+    /// How many fast builds in a row were stopped for a newer save.
+    restarts: u64 = 0
     /// The number of the code made last, the same for every app.
     number: u64 = 0
     /// How long the last build for a target took.
@@ -27,6 +29,8 @@ pub struct Session {
     register: bool = false
     lan: bool = false
     quiet: bool = false
+    /// The copy of the project that is compiled, so that literals can be told ahead. None with `--exact`.
+    shadow: Vec<Shadow> = []
     /// Which of these the next digit means, after Shift and a key.
     asking: Vec<Spot> = []
 }
@@ -51,8 +55,9 @@ pub fn Project.session(p: Project, a: App, kinds: Vec<str>) -> Session needs { M
     Session { p: p.clone(), a: a.clone(), watch, cost: Map.new() }
 }
 
-/// `vein dev`: opens each of `places` and keeps them up to date until `q`. `name` is `--device`'s.
-pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bool, lan: bool, quiet: bool) needs { Mac, Wires } fails { Stop } {
+/// `vein dev`: opens each of `places` and keeps them up to date until `q`. `name` is `--device`'s. `exact`: compile
+/// just what is written, and tell no literal ahead.
+pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bool, lan: bool, quiet: bool, exact: bool) needs { Mac, Wires } fails { Stop } {
     let wanted: Vec<str> = if places.len() == 0 { [""] } else { places.clone() }
     let kinds: Vec<str> = []
     for w in wanted { for k in if w == "web" { page_kinds() } else { native_kinds() } { if !has(kinds, k) { kinds.push(k.clone()) } } }
@@ -60,6 +65,7 @@ pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bo
     s.register = register
     s.lan = lan
     s.quiet = quiet
+    if !exact { s.make_copy() }
     for w in wanted { s.open(w, if w == "web" { "" } else { name })? }
     s.run()?
 }
@@ -69,27 +75,204 @@ fn Session.open(mut s: Session, place: str, name: str) needs { Mac, Wires } fail
     if place == "web" {
         if s.web.len() > 0 { s.web[0].open(); return }
         s.watch.also(page_kinds())
+        s.ready()?
         let w = s.p.web_place(s.a, s.lan, s.quiet, mut s.watch)?
         s.web.push(w)
+        let now = s.snapshot()
+        if s.web[0].page.wrong == "" { s.has_now(.Web, now) }
+        s.check()
     } else {
         let d = device(place, name)?
         for i in 0..s.natives.len() {
-            if s.natives[i].d.kind == d.kind && s.natives[i].d.id == d.id { s.natives[i].afresh(mut s.watch)?; return }
+            if s.natives[i].d.kind == d.kind && s.natives[i].d.id == d.id { s.natives[i].afresh(mut s.watch)?; s.retell(.Native(i)); return }
         }
         s.watch.also(native_kinds())
         let first = !s.natives.any({ x => x.d.platform() == d.platform() })
+        s.ready()?
         let dev = s.p.native(s.a, d, s.register, first, s.slots, mut s.watch)?
         s.slots += 1
         s.natives.push(dev)
+        s.prime(.Native(s.natives.len() - 1))?
     }
     s.several()
 }
 
 /// Each line says which place it is about when there is more than one.
 fn Session.several(mut s: Session) {
-    let several = s.natives.len() + s.web.len() > 1
-    for i in 0..s.natives.len() { s.natives[i].several = several }
-    for i in 0..s.web.len() { s.web[i].page.several = several }
+    let all = s.places()
+    for at in all { s.name_itself(at, all.len() > 1) }
+}
+
+/// Makes the copy that is compiled. Without one, the session goes on and says why.
+fn Session.make_copy(mut s: Session) needs { Mac } {
+    try {
+        // The copy starts from the files as this session writes them, `vein do`'s way in with them: a bridge that
+        // changes after the first compile has the compiler redo the whole app at the first save.
+        s.p.look()?
+        let made = shadow_open(s.p, s.a)?
+        s.p.build_in = made.dir.clone()
+        s.shadow.push(made)
+    } catch { Stop { words } => say(yellow("Literals are compiled like any other change: $words")) }
+}
+
+/// Before a compile: the files the tool writes for it, in the copy too.
+fn Session.ready(mut s: Session) needs { Mac } fails { Stop } {
+    if s.shadow.len() == 0 { return }
+    s.p.bridge(s.a)?
+    s.shadow[0].made()?
+}
+
+/// Whether some place found that the copy does not compile what the project does. Then there is none from here on.
+fn Session.check(mut s: Session) needs { Mac } {
+    if s.shadow.len() == 0 || !(s.natives.any({ d => d.p.build_in == "" }) || s.web.any({ w => w.page.p.build_in == "" })) { return }
+    say(yellow("Literals are compiled like any other change from here on: the copy that tells them ahead did not compile. That is a fault in vein; .vein/live-fault.txt has what the compiler said."))
+    s.shadow = []
+    s.p.build_in = ""
+    for i in 0..s.natives.len() { s.natives[i].p.build_in = "" }
+    for i in 0..s.web.len() { s.web[i].page.p.build_in = "" }
+    for at in s.places() { s.has_now(at, []) }
+}
+
+/// What was saved, as paths from the project's folder.
+fn Session.relative(s: Session, files: Vec<str>) -> Vec<str> {
+    let root = "${s.p.root}/"
+    files.map { f => if f.starts_with(root) { f[root.len()..].clone() } else { f.clone() } }
+}
+
+/// Brings the copy up to date with what was saved.
+fn Session.take(mut s: Session, files: Vec<str>) needs { Mac } fails { Stop } {
+    if s.shadow.len() > 0 { s.shadow[0].take(s.relative(files))? }
+}
+
+fn Session.snapshot(s: Session) -> Vec<(str, str)> { if s.shadow.len() > 0 { s.shadow[0].snapshot() } else { [] } }
+
+/// Before anything is compiled: a save that only changed literals of drawing code goes to each place as it is. Which of
+/// `places` have what was saved on their screen already.
+fn Session.ahead(mut s: Session, places: Vec<Place>, files: Vec<str>, start: u64, seen: u64) -> Vec<u64> needs { Mac, Wires } {
+    let told: Vec<u64> = []
+    if s.shadow.len() == 0 { return told }
+    let saved = s.relative(files)
+    if saved.len() == 0 || !saved.all({ f => s.shadow[0].draws(f) }) { return told }
+    let now = s.shadow[0].written()
+    let names = names_of(files)
+    for i in 0..places.len() {
+        if s.shadow[0].since(s.base(places[i]), now.clone()) is .Some(words) {
+            // Told already, while the build before this one ran or right after it: it has its line.
+            if words != "" && words == s.said(places[i]) { told.push(i) } else if s.tell(places[i], words, names.clone(), start, seen) { told.push(i) }
+        }
+    }
+    told
+}
+
+/// A place has new code: what has been saved since that code was built is told to it again.
+fn Session.retell(mut s: Session, at: Place) needs { Mac, Wires } {
+    if s.shadow.len() == 0 { return }
+    let now = s.shadow[0].written()
+    if s.shadow[0].since(s.base(at), now) is .Some(words) { s.tell_again(at, words) }
+}
+
+/// The app that has just opened has the code as written. It is given the copy's, which can be told things. A page's code
+/// is the copy's from the first.
+fn Session.prime(mut s: Session, at: Place) needs { Mac, Wires } fails { Stop } {
+    let .Native(i) = at else { return }
+    if s.shadow.len() == 0 || s.natives[i].behind { return }
+    s.ready()?
+    let now = s.snapshot()
+    s.number += 1
+    let number = s.number
+    let made = s.compile(at, number, true)?
+    s.check()
+    if made is .Code(file) {
+        if s.shadow.len() == 0 || s.natives[i].wire.fd < 0 { return }
+        s.natives[i].latest = .Some(Sent { file: file.clone(), number, from: now })
+        let _ = s.natives[i].give(mut s.watch)
+    }
+}
+
+/// Compiles for a place into what its running app can load. `fast` leaves out optimizing. What the copy does not compile
+/// is compiled as written: its words name the right lines, and when it does compile the copy was at fault, and
+/// `vein dev` goes on without one.
+fn Session.compile(mut s: Session, at: Place, number: u64, fast: bool) -> Made needs { Mac, Wires } fails { Stop } {
+    let made = s.compile_here(at, number, fast)?
+    let copy = s.built_in(at)
+    if copy == "" || !(made is .Wrong(_)) { return made }
+    s.build_in(at, "")
+    let plain = s.compile_here(at, number, fast)?
+    if !(plain is .Code(_)) { s.build_in(at, copy) } else if made is .Wrong(words) { s.p.copy_fault(words) }
+    plain
+}
+
+fn Session.compile_here(mut s: Session, at: Place, number: u64, fast: bool) -> Made needs { Mac, Wires } fails { Stop } {
+    let c = s.command(at, number, fast)?
+    let copy = s.built_in(at) != ""
+    let .Some(r) = s.wait_for(c, fast, copy) else { return .Stopped }
+    s.linked(at, number, r)?
+}
+
+/// Runs the compiler. A fast build with nobody else to serve is waited for. Otherwise it is watched: browsers are heard
+/// meanwhile, and an optimized build is stopped by a save that matters, which waits in `pending`. Nothing when it was
+/// stopped.
+///
+/// While literals are told ahead a fast build is watched too. A save that only changed literals is told at once and the
+/// build goes on. Any other starts it again, but not a third time in a row, so that saving often never holds it off.
+fn Session.wait_for(mut s: Session, c: std.sys.Command, fast: bool, copy: bool) -> Option<Ran> needs { Mac, Wires } {
+    if fast && s.web.len() == 0 && !copy { return .Some(run_blood(c)) }
+    // As `run_blood` does: a compiler that gave way to another build of these files is asked again, or what the other
+    // build did would pass for a fault in the code, or in the copy.
+    let waits: Vec<i64> = [200, 500, 1000, 2000, 4000]
+    for ms in waits {
+        let .Some(r) = s.watched(c, fast, copy) else { return .None }
+        if r.ok || !r.superseded() { return .Some(r) }
+        std.sys.Clock.sleep(std.time.millis(ms))
+    }
+    s.watched(c, fast, copy)
+}
+
+fn Session.watched(mut s: Session, c: std.sys.Command, fast: bool, copy: bool) -> Option<Ran> needs { Mac, Wires } {
+    let kinds = s.kinds()
+    let serve = s.web.len() > 0
+    // What the compiler is reading: the copy as it was last written.
+    let reading: Vec<(str, str)> = if copy && s.shadow.len() > 0 { s.shadow[0].snapshot() } else { [] }
+    let other = false
+    let heard = s.pending.len() > 0
+    try {
+        let job = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
+        loop {
+            if (job.try_wait() ?? .Some(.Unknown)) is .Some(_) { break }
+            for f in s.watch.wait(if fast { 2 } else { 20 }) { if !has(s.pending, f) { s.pending.push(f.clone()) }; heard = true }
+            for i in 0..s.web.len() { s.web[i].turn(mut s.watch) }
+            s.watch.ready = []
+            if heard {
+                heard = false
+                let saved = s.pending.filter { f => matters(f, kinds, serve) }
+                if saved.len() > 0 { other = !copy || !s.told_meanwhile(reading.clone(), saved) }
+            }
+            if (!fast && s.pending.any({ f => matters(f, kinds, serve) })) || (fast && copy && other && s.restarts < 2u64) {
+                std.sys.Process.kill(job.pid().to_u64(), 2) ?? ()
+                let _ = std.sys.IoChild.close(move job)?
+                if fast { s.restarts += 1 }
+                return .None
+            }
+        }
+        if fast { s.restarts = 0 }
+        .Some(ran(std.sys.IoChild.close(move job)?))
+    } catch { std.sys.IoError { kind, .. } => .Some(Ran { ok: false, out: "", err: kind.message() }) }
+}
+
+/// Tells what was saved while a build ran, when all of it is literals that changed since `reading`. Whether it was.
+fn Session.told_meanwhile(mut s: Session, reading: Vec<(str, str)>, saved: Vec<str>) -> bool needs { Mac, Wires } {
+    if s.shadow.len() == 0 || !s.relative(saved.clone()).all({ f => s.shadow[0].draws(f) }) { return false }
+    if !(s.shadow[0].since(reading, s.shadow[0].written()) is .Some(_)) { return false }
+    let _ = s.ahead(s.places(), saved.clone(), std.sys.Clock.now(), noticed(saved))
+    true
+}
+
+/// How long ago the newest of these files was written, in milliseconds.
+fn noticed(files: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let newest: i64 = 0
+    for f in files { newest = std.num.max(newest, try { std.sys.Fs.stat(f)?.modified.ns } catch { std.sys.IoError { .. } => 0i64 }) }
+    let ago = std.sys.Clock.wall().ns - newest
+    if ago < 0 || ago > 60_000_000_000 { 0 } else { (ago / 1_000_000).to_u64() }
 }
 
 /// Waits and takes turns until someone says q.
@@ -98,12 +281,11 @@ pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
         if s.pending.len() == 0 { let ms = s.patience(); s.pending = s.watch.wait(ms) }
         let key = s.watch.key()
         if (key == 'q' && s.asking.len() == 0) || key == 3 || key == 4 { s.close(); return }
-        for i in 0..s.natives.len() { s.natives[i].lost(mut s.watch) }
-        for i in 0..s.web.len() { s.web[i].turn(mut s.watch) }
+        for at in s.places() { s.turn(at) }
         s.watch.ready = []
         if key != 0 { if s.pressed(key)? { continue } }
         if s.pending.len() == 0 {
-            for i in 0..s.natives.len() { s.natives[i].idle(mut s.watch)? }
+            for i in 0..s.natives.len() { if s.natives[i].idle(mut s.watch)? { s.retell(.Native(i)) } }
             s.optimize()?
             continue
         }
@@ -126,52 +308,60 @@ fn Session.kinds(s: Session) -> Vec<Kind> { s.natives.map { d => d.d.kind } }
 /// Files were saved: each place gets the new code, or a new app.
 fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { Stop } {
     let start = std.sys.Clock.now()
+    let seen = noticed(files)
+    let places = s.places()
+    let told = s.ahead(places.clone(), files, start, seen)
+    s.take(files)?
     let plans: Vec<Option<Plan>> = []
-    for i in 0..s.natives.len() { plans.push(s.natives[i].plan(files)?) }
-    let page = s.web.len() > 0 && files.any({ f => has(page_kinds(), kind_of(f)) })
+    for at in places { plans.push(s.plan(at, files)?) }
     let targets: Vec<str> = []
-    if page { targets.push("web") }
-    for i in 0..s.natives.len() {
-        if plans[i] is .Some(plan) { if !plan.build && !has(targets, s.natives[i].d.platform()) { targets.push(s.natives[i].d.platform()) } }
+    for i in 0..places.len() {
+        if plans[i] is .Some(plan) { if !plan.build && !has(targets, s.target(places[i])) { targets.push(s.target(places[i])) } }
     }
     let costs: Vec<(u64, str)> = targets.map { t => (s.cost.lookup(t) ?? 0, t.clone()) }
     costs.sort_by { a, b => a.0.cmp(b.0) }
-    if plans.any({ p => p is .Some(_) }) || page { s.number += 1 }
+    if plans.any({ p => p is .Some(_) }) { s.number += 1 }
     let number = s.number
     // The same mistake is in every target; it is said once.
     let wrong = ""
+    if costs.len() > 0 { s.ready()? }
+    let now = s.snapshot()
     for t in costs {
         let target = t.1.clone()
         let began = std.sys.Clock.now()
-        if target == "web" {
-            s.web[0].saved(mut s.watch, files)
-            s.cost.insert(target, ms_since(began))
-            continue
-        }
         let those: Vec<u64> = []
-        for i in 0..s.natives.len() { if s.natives[i].d.platform() == target { if plans[i] is .Some(plan) { if !plan.build { those.push(i) } } } }
+        for i in 0..places.len() { if s.target(places[i]) == target { if plans[i] is .Some(plan) { if !plan.build { those.push(i) } } } }
         if those.len() == 0 { continue }
         let names = if plans[those[0]] is .Some(plan) { plan.names.clone() } else { "" }
-        let kinds = s.kinds()
-        let first = those[0]
-        let made = s.natives[first].link(number, true, kinds, s.web.len() > 0, mut s.watch, mut s.pending, mut s.web)?
+        let first = places[those[0]]
+        let shown = told.any({ x => x == those[0] })
+        let made = s.build(first, number, files.clone(), seen, shown)?
         s.cost.insert(target, ms_since(began))
         let built = ms_since(start)
+        s.check()
         match made {
-            // Another save came: it has this one's changes too.
-            .Stopped => (),
+            // Another save came: the build for it has this one's changes too.
+            .Stopped => { for f in files { if !has(s.pending, f) { s.pending.push(f.clone()) } }; return },
             .Wrong(words) => {
                 if words != wrong { say("${red(names)}\n$words"); wrong = words.clone() }
-                for i in those { s.natives[i].wrong(words, number, mut s.watch)? }
+                for i in those { if places[i] is .Native(n) { s.natives[n].wrong(words, number, mut s.watch)? } }
             },
             .Code(file) => {
-                for i in those { s.natives[i].show(file, number, names, built, start, mut s.watch)? }
-                s.natives[first].tidy(file)
+                for i in those {
+                    let .Native(n) = places[i] else { continue }
+                    let made = Sent { file: file.clone(), number, from: now.clone() }
+                    if s.natives[n].show(made, names, built, seen, start, told.any({ x => x == i }), mut s.watch)? { s.retell(places[i]) }
+                }
+                if first is .Native(n) { s.natives[n].tidy(file) }
             },
+            .Shown => for i in those { s.has_now(places[i], now.clone()); s.retell(places[i]) },
+            .Kept => (),
         }
     }
-    for i in 0..s.natives.len() {
-        if plans[i] is .Some(plan) { if plan.build { s.natives[i].again(plan.names, start, mut s.watch)? } }
+    for i in 0..places.len() {
+        if plans[i] is .Some(plan) {
+            if plan.build { if places[i] is .Native(n) { s.natives[n].again(plan.names, start, mut s.watch)?; s.prime(places[i])? } }
+        }
     }
 }
 
@@ -185,17 +375,23 @@ fn Session.optimize(mut s: Session) needs { Mac, Wires } fails { Stop } {
         if !due || has(done, target) { continue }
         done.push(target.clone())
         let number = s.number + 1
+        s.ready()?
+        let now = s.snapshot()
+        let made = s.compile(.Native(i), number, false)?
         let kinds = s.kinds()
-        let made = s.natives[i].link(number, false, kinds, s.web.len() > 0, mut s.watch, mut s.pending, mut s.web)?
         let taken = false
         for k in 0..s.natives.len() {
             if s.natives[k].d.platform() != target { continue }
             s.natives[k].rough = 0
             if made is .Code(file) {
-                if !s.pending.any({ f => matters(f, kinds, s.web.len() > 0) }) { s.natives[k].optimized(file, number, mut s.watch); taken = true }
+                if !s.pending.any({ f => matters(f, kinds, s.web.len() > 0) }) {
+                    if s.natives[k].optimized(Sent { file: file.clone(), number, from: now.clone() }, mut s.watch) { s.retell(.Native(k)) }
+                    taken = true
+                }
             }
         }
         if taken { s.number = number }
+        s.check()
     }
 }
 
@@ -209,15 +405,16 @@ fn Session.pressed(mut s: Session, key: u8) -> bool needs { Mac, Wires } fails {
     if key == '?' { say(keys_help()); return true }
     if key == 'o' { for w in s.web { w.open() } }
     if key == 'R' {
-        for i in 0..s.natives.len() { s.natives[i].afresh(mut s.watch)? }
-        for i in 0..s.web.len() { s.web[i].reload(mut s.watch) }
+        for at in s.places() { s.restart(at)? }
         return true
     }
     if key == 'r' {
-        for i in 0..s.web.len() { s.web[i].again(mut s.watch)? }
-        for i in 0..s.natives.len() { s.natives[i].rebuild(mut s.watch)? }
+        s.take(s.pending.clone())?
+        s.ready()?
+        let had = false
+        for at in s.places() { if s.rebuild(at)? { had = true } }
         // The builds just made have what was saved.
-        if s.natives.len() > 0 { s.pending = []; return true }
+        if had { s.pending = []; return true }
     }
     false
 }
@@ -249,8 +446,7 @@ fn Session.answered(mut s: Session, key: u8) needs { Mac, Wires } fails { Stop }
 
 /// Ends what `vein do` is told about the places.
 fn Session.close(s: Session) needs { Mac } {
-    for d in s.natives { d.close() }
-    for w in s.web { w.close() }
+    for at in s.places() { s.stop(at) }
 }
 
 /// Whether a saved file is part of what runs somewhere: it stops a build that is under way.

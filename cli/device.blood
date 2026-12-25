@@ -150,6 +150,7 @@ pub fn Project.said(p: Project, r: Ran) fails { Stop } {
 
 /// Runs Xcode's build and keeps only what went wrong. Returns the app.
 pub fn Project.xcode(p: Project, a: App, d: Device, release: bool, out: str, more: Vec<str>) -> str needs { Mac } fails { Stop } {
+    if release { p.release_or_stop(a)? }
     let kind = if release { "Release" } else { "Debug" }
     let args: Vec<str> = ["xcodebuild", "-project", p.path(p.xcodeproj()), "-scheme", a.target(), "-configuration", kind.clone(), "-derivedDataPath", out.clone()]
     for x in more { args.push(x.clone()) }
@@ -184,7 +185,13 @@ pub fn Device.start(mut d: Device, app: str, bundle: str, args: Vec<str>) needs 
             for _i in 0..100 { if run(["pgrep", "-f", "$app/Contents/MacOS/"]).ok { std.sys.Clock.sleep(std.time.millis(20)) } else { break } }
             let open: Vec<str> = ["open", app.clone(), "--args"]
             for x in args { open.push(x.clone()) }
-            let _ = or_stop(run(open))?
+            // For a moment after the app stopped, macOS still counts it as running and `open` fails with error -600.
+            for again in 0..30 {
+                let r = run(open.clone())
+                if r.ok { break }
+                if again == 29 || !r.words().contains("error -600") { let _ = or_stop(r)? }
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
         },
         .Phone => {
             for l in run(["codesign", "-dvv", app.clone()]).err.lines() { if d.signer == "" && l.starts_with("Authority=") { d.signer = l[10..].clone() } }

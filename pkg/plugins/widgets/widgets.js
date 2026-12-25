@@ -9,5 +9,5 @@ export default {
     sharePicture() {},
     show: none,
     startTokens: none,
-    end() {},
+    finishActivity() {},
 }

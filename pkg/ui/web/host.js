@@ -3,6 +3,7 @@ import { Fonts } from './text.js'
 import { Renderer } from './render.js'
 import { Native } from './native.js'
 import { AddressBar } from './address.js'
+import { Saved } from './saved.js'
 import { localeLines } from './locale.js'
 
 const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh does
@@ -43,7 +44,12 @@ export class BloodView {
         // Whether the app is the page, not a part of one.
         this.whole = whole
         this.config = config
-        this.storage = `blood:${config.bundle}`
+        // Read while the app's code is still on its way.
+        this.store = new Saved(config.bundle, () => {
+            if (this.broken || !this.handle) return null
+            try { return this.saved() } catch (error) { this.fail(error); return null }
+        })
+        this.restored = this.store.read()
         this.encoder = new TextEncoder()
         this.decoder = new TextDecoder()
         if (getComputedStyle(box).position === 'static') box.style.position = 'relative'
@@ -147,13 +153,14 @@ export class BloodView {
     async start(module) {
         const instance = await WebAssembly.instantiate(module, this.imports)
         this.adopt(instance.exports)
-        const saved = localStorage.getItem(this.storage)
-        this.open(saved ? Uint8Array.from(atob(saved), (c) => c.charCodeAt(0)) : new Uint8Array(0))
+        this.open(await this.restored)
         this.listen()
         this.measure()
         // An app that is only a part of a page leaves the page's address alone.
         if (this.whole) { this.bar = new AddressBar(this); this.bar.start() }
         this.native.start()
+        // After the app and its modules listen, so that what they do as the page is left is in what is written then.
+        this.store.watch()
         this.touch.focus({ preventScroll: true })
     }
     adopt(code) {
@@ -176,12 +183,14 @@ export class BloodView {
     free(p, n) { if (n) this.code.blood_free(p, n) }
     /** What the app wants to keep. */
     saved() {
-        for (let room = 8192; ;) {
+        // Room for what it was last time, so that `App.save` is asked once.
+        for (let room = this.largest ?? 8192; ;) {
             const p = this.code.blood_alloc(room, 1) >>> 0, n = Number(this.code.blood_ios_snapshot(this.handle, p, room))
             const data = n <= room ? new Uint8Array(this.memory.buffer, p, n).slice() : null
             this.code.blood_free(p, room)
+            this.largest = Math.max(8192, n + (n >> 3))
             if (data) return data
-            room = n
+            room = this.largest
         }
     }
 
@@ -356,7 +365,7 @@ export class BloodView {
         if (wants & WantsFrame) this.wake()
         else if (wait) this.due = setTimeout(() => this.wake(), wait)
         if (wants & (FeelsTick | FeelsKnock) && this.felt) navigator.vibrate?.(wants & FeelsKnock ? 14 : 4)
-        if (wants & Snapshot) this.keep()
+        if (wants & Snapshot) this.store.changed()
         if (wants & HasAddress) this.bar?.take()
         this.room = wants >>> 8 & 0xFFFF
         this.pans = (wants & Pans) !== 0
@@ -364,18 +373,6 @@ export class BloodView {
         else if (document.activeElement === this.input) { this.input.value = ''; this.mirrored = 0n; this.touch.focus({ preventScroll: true }) }
         this.native.flush()
         return true
-    }
-
-    keep() {
-        clearTimeout(this.keeping)
-        this.keeping = setTimeout(() => {
-            if (this.broken) return
-            let data
-            try { data = this.saved() } catch (error) { this.fail(error); return }
-            let text = ''
-            for (let i = 0; i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192))
-            try { localStorage.setItem(this.storage, btoa(text)) } catch (error) { console.warn('Cannot save:', error) }
-        }, 0)
     }
 
     /**
@@ -467,7 +464,7 @@ export class BloodView {
         // The input keeps the focus, and with it the keyboard, until Blood says otherwise. So does a native text field
         // while the press is on something to press.
         e.preventDefault()
-        const p = this.place(e), writing = document.activeElement !== this.input && /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName)
+        const p = this.place(e), writing = document.activeElement !== this.input && (/^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName) || !!document.activeElement?.isContentEditable)
         if (document.activeElement !== this.input && !(writing && this.pressable(p))) this.touch.focus({ preventScroll: true })
         this.touch.setPointerCapture?.(e.pointerId)
         const mouse = e.pointerType === 'mouse', number = this.fingers.size ? this.counted = this.counted % 255 + 1 : (this.counted = 0)

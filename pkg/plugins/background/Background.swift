@@ -3,17 +3,30 @@ import UIKit
 
 /// The scheduled run and the time to finish something.
 final class BackgroundPlugin: Plugin, BackgroundCalls {
+    static weak var shared: BackgroundPlugin?
+    private static var named = false
     private let bundle = Bundle.main.bundleIdentifier ?? "blood"
     private var holds: [Int: (job: Int, task: UIBackgroundTaskIdentifier)] = [:]
     private static let kept = "blood.background.schedule"
 
     override func setup() {
-        // Both have to be named before the app has finished launching.
+        BackgroundPlugin.shared = self
+        // Both have to be named before the app has finished launching, and naming one again ends the app. Vein Go makes a
+        // plugin for every project.
+        if Self.named { return }
+        Self.named = true
         for kind in ["refresh", "processing"] {
             BGTaskScheduler.shared.register(forTaskWithIdentifier: "\(bundle).\(kind)", using: .main) { task in
-                MainActor.assumeIsolated { self.run(task) }
+                MainActor.assumeIsolated {
+                    guard let plugin = BackgroundPlugin.shared else { return task.setTaskCompleted(success: false) }
+                    plugin.run(task)
+                }
             }
         }
+    }
+    override func end() {
+        UserDefaults.standard.removeObject(forKey: Self.kept)
+        cancelRuns()
     }
 
     func here() async throws -> BackgroundEvent {

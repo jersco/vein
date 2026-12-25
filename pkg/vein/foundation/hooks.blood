@@ -75,33 +75,31 @@ pub fn animate<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.motio
 /// Seconds since `running` turned true, 0 while it is false. The page is drawn in every frame while it runs, so stop it
 /// (`running: false`) when what you show is done. With Reduce Motion on it is already long past every end.
 pub fn clock<Msg>(mut v: ui.View<Msg>, name: str, running: bool) -> f32 {
-    // Milliseconds that start over before an `f32` stops counting them one by one.
-    let wrap: u64 = 16_000_000
+    // Under Reduce Motion no start is noted, so that it starts from 0 once motion is back.
+    if running && !(v.springs.pref is .Full) { v.slide(name, -1.0); return 1.0e6 }
+    let secs = seconds_running(mut v, name, running)
+    if running { v.keep_drawing() }
+    secs
+}
+
+/// Milliseconds that start over before an `f32` stops counting them one by one.
+priv const MS_WRAP: u64 = 16_000_000
+
+/// Seconds since `running` turned true, noted under `name`; 0 while it is false.
+priv fn seconds_running<Msg>(mut v: ui.View<Msg>, name: str, running: bool) -> f32 {
     let at = v.slide(name, -1.0)
-    if !running {
-        v.slide_set(at, -1.0)
-        return 0.0
-    }
-    if !(v.springs.pref is .Full) { return 1.0e6 }
-    let now = (v.now_ns / 1_000_000u64) % wrap
-    let since: u64 = if at.x < 0.0 { v.slide_set(at, now.to_f32()); 0 } else { (now + wrap - at.x.to_u64()) % wrap }
-    v.keep_drawing()
-    since.to_f32() / 1000.0
+    if !running { v.slide_set(at, -1.0); return 0.0 }
+    let now = (v.now_ns / 1_000_000u64) % MS_WRAP
+    if at.x < 0.0 { v.slide_set(at, now.to_f32()); return 0.0 }
+    ((now + MS_WRAP - at.x.to_u64()) % MS_WRAP).to_f32() / 1000.0
 }
 
 /// Whether `secs` seconds have passed since `running` turned true; false while it is false. For something that only
 /// waits: nothing is drawn meanwhile, and one draw is asked for when the time is up. Waiting is not
 /// moving, so it takes as long under Reduce Motion.
 pub fn waited<Msg>(mut v: ui.View<Msg>, name: str, running: bool, secs: f32) -> bool {
-    let wrap: u64 = 16_000_000
-    let at = v.slide(name, -1.0)
-    if !running {
-        v.slide_set(at, -1.0)
-        return false
-    }
-    let now = (v.now_ns / 1_000_000u64) % wrap
-    let since: u64 = if at.x < 0.0 { v.slide_set(at, now.to_f32()); 0 } else { (now + wrap - at.x.to_u64()) % wrap }
-    let left = secs - since.to_f32() / 1000.0
+    let left = secs - seconds_running(mut v, name, running)
+    if !running { return false }
     if !(left > 0.0) { return true }
     // The clock is read in whole milliseconds, so a little more than is left.
     v.draw_in(left + 0.002)

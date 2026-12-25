@@ -8,6 +8,9 @@
 
 void BloodExchange(BloodCode a, BloodCode b) { blood_exchange(a.state, b.state); }
 
+// Vein Go swaps whole libraries itself (BloodGuest.inc). It takes none from `tmp`, where a project can write, and listens
+// to nobody.
+#if !BLOOD_GUEST
 @implementation BloodReload {
     __weak UIView *_view;
     NSString *(^_swap)(BloodCode);
@@ -144,6 +147,15 @@ static void talk(BloodReload *__weak weak, int fd, NSString *token) {
             me = nil;
             continue;
         }
+        if (strcmp(kind, "tell") == 0) {
+            NSMutableData *words = size <= 1 << 20 ? [NSMutableData dataWithLength:size] : nil;
+            if (!words || fread(words.mutableBytes, 1, size, in) != size) break;
+            __block BOOL took = NO;
+            dispatch_sync(dispatch_get_main_queue(), ^{ took = me.tell && me.tell(words); });
+            dprintf(fd, "%s\n", took ? "told" : "the app cannot take it now");
+            me = nil;
+            continue;
+        }
         NSString *path = [me->_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"net%ld.%s", number, kind]];
         if (!take(in, path, size)) break;
         NSString *words = [me load:path number:number];
@@ -262,4 +274,5 @@ static void serve(BloodReload *__weak weak, uint16_t port, NSString *token) {
     ]];
 }
 @end
+#endif
 #endif

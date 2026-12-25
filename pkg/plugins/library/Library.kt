@@ -2,7 +2,6 @@ package blood
 
 import android.Manifest
 import android.app.PendingIntent
-import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.pm.PackageManager
@@ -14,6 +13,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
@@ -83,17 +83,22 @@ class LibraryPlugin : Plugin(), LibraryCalls {
     // Asking again is how Android shows the choice of pictures again.
     override suspend fun choose(): LibraryEvent = LibraryEvent.Access(if (seen() == NativeAccess.Allowed) NativeAccess.Allowed else asked())
 
-    // Changing. Android asks the person about other apps' files, with a screen of its own.
+    // Changing. Android asks the person about other apps' files, with a screen of its own. Android 10 has that question
+    // too, but its delete only forgets the file and leaves it lying there. So on 10 the app keeps the older kind of access
+    // to the storage (plugin.json), for which the person is asked once, and then changes the files itself.
 
     private suspend fun agree(question: PendingIntent) {
         val answer = suspendCoroutine { c -> visit(question.intentSender) { c.resume(it) } }
         if (answer == null) throw Failure("cancelled", "The person said no.")
     }
-    /** Android 10 has no question for many at once: it refuses one, and says how to ask about it. */
-    private suspend fun <T> allowed(what: () -> T): T = try { what() } catch (e: RecoverableSecurityException) {
-        agree(e.userAction.actionIntent)
-        what()
+    /** Before Android 10 changes `items`: nothing to ask for what the app saved itself. */
+    private suspend fun mayChange(items: List<Uri>) {
+        if (aside { items.all { first(it, MediaStore.MediaColumns.OWNER_PACKAGE_NAME) == context.packageName } }) return
+        // An app that was updated to this on the phone may not have got the older access: a reinstall gives it.
+        if (!Environment.isExternalStorageLegacy()) throw Failure("failed", "Android 10 does not let this app change other apps' pictures until it is installed anew.")
+        if (!allow(Manifest.permission.WRITE_EXTERNAL_STORAGE)) throw Failure("denied", "The app may not change your photos.")
     }
+    private fun first(at: Uri, column: String): String? = context.contentResolver.query(at, arrayOf(column), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
     /** Those of `ids` that are there, each with where it is. */
     private suspend fun existing(ids: List<String>): List<Pair<String, Uri>> = aside {
         ids.map { it to uri(it) }.filter { (_, at) -> context.contentResolver.query(at, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true }
@@ -102,14 +107,16 @@ class LibraryPlugin : Plugin(), LibraryCalls {
     override suspend fun delete(ids: List<String>): LibraryEvent {
         read()
         val items = existing(ids)
-        if (Build.VERSION.SDK_INT >= 30) {
-            agree(MediaStore.createDeleteRequest(context.contentResolver, items.map { it.second }))
-            return LibraryEvent.Deleted(items.map { it.first })
+        // Where each lies, to see afterwards that it is gone.
+        val paths = aside { items.map { (_, at) -> first(at, MediaStore.MediaColumns.DATA) } }
+        if (Build.VERSION.SDK_INT >= 30) agree(MediaStore.createDeleteRequest(context.contentResolver, items.map { it.second }))
+        else {
+            mayChange(items.map { it.second })
+            aside { for ((_, at) in items) context.contentResolver.delete(at, null, null) }
         }
-        val gone = mutableListOf<String>()
-        // A "no" part of the way leaves what was agreed to gone, and the answer says which.
-        try { for ((id, at) in items) { allowed { context.contentResolver.delete(at, null, null) }; gone.add(id) } }
-        catch (e: Failure) { if (gone.isEmpty()) throw e }
+        // `Deleted` names only what is really gone, from the library and from the storage.
+        val gone = aside { items.indices.filter { first(items[it].second, MediaStore.MediaColumns._ID) == null && paths[it]?.let { path -> File(path).exists() } != true }.map { items[it].first } }
+        if (gone.isEmpty()) throw Failure("failed", "Android did not delete it.")
         return LibraryEvent.Deleted(gone)
     }
 
@@ -127,10 +134,10 @@ class LibraryPlugin : Plugin(), LibraryCalls {
             if (album.isEmpty()) null else query(album, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH)).use { if (it.moveToFirst()) it.getString(0) else null }
         } ?: throw Failure("missing", "There is no such album.")
         val items = existing(ids).map { it.second }
-        if (Build.VERSION.SDK_INT >= 30) agree(MediaStore.createWriteRequest(context.contentResolver, items))
+        if (Build.VERSION.SDK_INT >= 30) agree(MediaStore.createWriteRequest(context.contentResolver, items)) else mayChange(items)
         val move = ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH, folder) }
         for (at in items) {
-            try { allowed { context.contentResolver.update(at, move, null, null) } }
+            try { aside { context.contentResolver.update(at, move, null, null) } }
             catch (e: IllegalArgumentException) { throw Failure("failed", "Android does not let this one go into that folder.") }
         }
         return LibraryEvent.Changed
@@ -171,7 +178,9 @@ class LibraryPlugin : Plugin(), LibraryCalls {
         read()
         return aside {
             val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT,
-                MediaStore.MediaColumns.ORIENTATION, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DURATION)
+                MediaStore.MediaColumns.ORIENTATION, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DURATION) +
+                // Android 10 has no favorites, and refuses to be asked about them.
+                (if (Build.VERSION.SDK_INT >= 30) arrayOf(MediaStore.MediaColumns.IS_FAVORITE) else emptyArray())
             query(album, columns).use { c ->
                 val start = from.coerceIn(0, c.count.toLong()).toInt(); val end = minOf(c.count.toLong(), start + maxOf(0, count)).toInt()
                 val items = (start until end).map { i ->
@@ -179,7 +188,7 @@ class LibraryPlugin : Plugin(), LibraryCalls {
                     val kind = c.getInt(1); val turned = c.getInt(4) % 180 != 0
                     val taken = c.getLong(5)
                     LibraryItem(id(kind, c.getLong(0)), kind == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO, c.getLong(if (turned) 3 else 2), c.getLong(if (turned) 2 else 3),
-                        if (taken > 0) taken / 1000 else c.getLong(6), c.getLong(7) / 1000.0)
+                        if (taken > 0) taken / 1000 else c.getLong(6), c.getLong(7) / 1000.0, Build.VERSION.SDK_INT >= 30 && c.getInt(8) == 1)
                 }
                 LibraryEvent.Page(album, start.toLong(), items, end < c.count)
             }

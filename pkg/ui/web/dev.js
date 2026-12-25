@@ -34,10 +34,11 @@ export async function develop(view, about, key) {
     let { state, number } = about
     const swap = async (bytes) => {
         const old = view.code
+        // What is not written yet goes to disk before any other code runs.
+        if (!view.broken) await view.store.flush()
         const again = async (how) => {
             // Its own memory, from what the app saved.
-            const saved = view.broken ? null : view.saved()
-            if (saved) { try { localStorage.setItem(view.storage, btoa(String.fromCharCode(...saved))) } catch { /* Too large to pass on. */ } }
+            if (!view.broken) { view.store.changed(); await view.store.flush() }
             await say(how)
             location.reload()
         }
@@ -96,6 +97,8 @@ export async function develop(view, about, key) {
         if (kind === 'run') { if ((run ?? words[0]) !== words[0] || number < words[1]) location.reload(); run = words[0] }
         if (kind === 'page') location.reload()
         if (kind === 'do') view.asked(words[0], words[1])
+        // Literals changed since this code was built, in the order they and new code arrive. 272 is `ui.EV_TELL`.
+        if (kind === 'tell') busy = busy.then(() => { if (view.send(272, 0, 0, 0, view.encoder.encode(words))) return say('told') })
         if (kind === 'error') note(words)
         if (kind === 'code') busy = busy.then(() => swap(words)).catch((e) => { console.error(e); say(`failed: ${e.message}`); location.reload() })
     }

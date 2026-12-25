@@ -21,14 +21,15 @@ struct Room { id: ui.Id, size: ui.Size, draw: u64 }
 struct Short { id: ui.Id, yes: bool = false, draw: u64 }
 
 /// Whether a scroll view is past `y`, for `View.scrolled`.
-struct Passed { id: ui.Id, y: f32, past: bool, draw: u64, follow: bool = false, at: f32 = 0.0 }
+/// Here and in `Anchor`, `quiet`: a change draws nothing again. `loud` is the last draw that wanted it to, 0 for none.
+struct Passed { id: ui.Id, y: f32, past: bool, draw: u64, follow: bool = false, at: f32 = 0.0, quiet: bool = false, loud: u64 = 0 }
 
 /// Where a container is in its scroll view, for `View.top_in_scroll`.
 struct Spot { id: ui.Id, scroll: ui.Id, y: f32, draw: u64 }
 
 /// A control something opened from, for `View.anchored`: its place then, which control that was (none when no control
 /// was there), and its place now.
-struct Anchor { id: ui.Id, from: ui.Rect, of: ui.Id, now: ui.Rect, sought: bool = false }
+struct Anchor { id: ui.Id, from: ui.Rect, of: ui.Id, now: ui.Rect, sought: bool = false, quiet: bool = false, loud: u64 = 0 }
 
 /// How far a scroll view still has to be moved for `View.autoscroll`, and when a draw last asked.
 struct Nudge { id: ui.Id, at: u64, by: f32 = 0.0 }
@@ -45,6 +46,9 @@ pub struct LazyBook {
     reveals: Vec<ui.engine.Reveal> = []
     spots: Vec<ui.engine.Spot> = []
     anchors: Vec<ui.engine.Anchor> = []
+    /// Where `where_is` and `View.room` last found what they were asked for, for `round`.
+    anchored_at: u64 = 0
+    roomed_at: u64 = 0
     shapes: Vec<ui.engine.PictureShape> = []
     lists: Vec<ui.engine.ListState> = []
     /// What `View.wall_plan` keeps of each masonry.
@@ -81,7 +85,10 @@ fn look<Msg>(mut w: ui.Scene<Msg>) -> bool {
     for k in 0..w.slab.v.lazies.passed.len() {
         let offset = w.eph.scroll_of(w.slab.v.lazies.passed[k].id)
         if w.slab.v.lazies.passed[k].follow {
-            if offset != w.slab.v.lazies.passed[k].at { w.slab.v.lazies.passed[k].at = offset; again = true }
+            if offset != w.slab.v.lazies.passed[k].at {
+                w.slab.v.lazies.passed[k].at = offset
+                if !w.slab.v.lazies.passed[k].quiet { again = true }
+            }
             continue
         }
         let past = offset > w.slab.v.lazies.passed[k].y
@@ -113,10 +120,17 @@ fn look<Msg>(mut w: ui.Scene<Msg>) -> bool {
         }
         if w.rect_of(w.slab.v.lazies.anchors[k].of) is .Some(r) && apart(r, w.slab.v.lazies.anchors[k].now) > 0.5 {
             w.slab.v.lazies.anchors[k].now = r
-            again = true
+            if !w.slab.v.lazies.anchors[k].quiet { again = true }
         }
     }
     again
+}
+
+/// The place to look at in step `k` of a search through `n` records that begins at `from` and goes round. What is
+/// asked for card by card comes in the same order in every draw, so it is at the first place looked at.
+fn round(from: u64, k: u64, n: u64) -> u64 {
+    let i = std.num.min<u64>(from, n) + k
+    if i < n { i } else { i - n }
 }
 
 fn apart(a: ui.Rect, b: ui.Rect) -> f32 { std.f32.abs(a.x - b.x) + std.f32.abs(a.y - b.y) + std.f32.abs(a.w - b.w) + std.f32.abs(a.h - b.h) }
@@ -313,13 +327,25 @@ pub fn View.anchored<Msg>(mut v: ui.View<Msg>, key: str, from: ui.Rect) -> ui.Re
 }
 
 /// Where the box `of` is in the window, or `guess` before it has been laid out: for what must stay inside the window.
-/// Ask in every draw while it matters, and call `unwhere` once it does not.
-pub fn View.where_is<Msg>(mut v: ui.View<Msg>, of: ui.Id, guess: ui.Rect) -> ui.Rect {
+/// Ask in every draw while it matters, and call `unwhere` once it does not. A box that moved is drawn again, so that
+/// what you made of its place follows. Pass `false` for `follow` in the draws that make nothing of it, such as those
+/// before a card is carried: the place is still kept, and a scroll that moves it costs no draw.
+pub fn View.where_is<Msg>(mut v: ui.View<Msg>, of: ui.Id, guess: ui.Rect, follow: bool = true) -> ui.Rect {
     let id = of.child("ui.where")
     v.memo.recording = .None
     v.memo_poisoned = true
-    for a in mut v.lazies.anchors { if a.id == id { return a.now } }
-    v.lazies.anchors.push(ui.engine.Anchor { id, from: guess, of, now: guess, sought: true })
+    let n = v.lazies.anchors.len()
+    for k in 0..n {
+        let i = ui.engine.round(v.lazies.anchored_at, k, n)
+        if v.lazies.anchors[i].id != id { continue }
+        v.lazies.anchored_at = i + 1
+        // One who does not follow takes nothing from one who does, in the same draw.
+        if follow { v.lazies.anchors[i].loud = v.springs.draw }
+        v.lazies.anchors[i].quiet = !follow && v.lazies.anchors[i].loud != v.springs.draw
+        return v.lazies.anchors[i].now
+    }
+    let loud = if follow { v.springs.draw } else { 0u64 }
+    v.lazies.anchors.push(ui.engine.Anchor { id, from: guess, of, now: guess, sought: true, quiet: !follow, loud })
     guess
 }
 
@@ -367,9 +393,18 @@ priv fn room_of<Msg>(mut v: ui.View<Msg>, id: ui.Id, guess: ui.Size) -> ui.Size 
     v.memo_poisoned = true
     v.lazies.draw += 1
     let draw = v.lazies.draw
-    for r in mut v.lazies.rooms { if r.id == id { r.draw = draw; return r.size } }
-    // Containers off screen for long make room.
-    if v.lazies.rooms.len() >= 128 { v.lazies.rooms.retain { r => r.draw + 1024 > draw } }
+    let n = v.lazies.rooms.len()
+    for k in 0..n {
+        let i = ui.engine.round(v.lazies.roomed_at, k, n)
+        if v.lazies.rooms[i].id != id { continue }
+        v.lazies.roomed_at = i + 1
+        v.lazies.rooms[i].draw = draw
+        return v.lazies.rooms[i].size
+    }
+    // Containers off screen for long make room. "Long" grows with their number: a grid asks for each of its cards in
+    // every draw, and with a fixed time its first cards would be gone before the draw that asks for them again.
+    let long = std.num.max<u64>(1024, v.lazies.rooms.len() * 2)
+    if v.lazies.rooms.len() >= 128 { v.lazies.rooms.retain { r => r.draw + long > draw } }
     // No guess is the screen: more room than there can be, so nothing is cut short in the draw that is not shown.
     let size = if guess.w < 0.0 { ui.Size { w: v.vw, h: v.vh } } else { guess }
     v.lazies.rooms.push(ui.engine.Room { id, size, draw })
@@ -428,15 +463,24 @@ pub fn View.scroll_offset<Msg>(mut v: ui.View<Msg>, key: str) -> f32 {
     v.memo.recording = .None
     v.memo_poisoned = true
     let id = v.scope_id().child(key)
-    offset_of(mut v, id)
+    offset_of(mut v, id, true)
 }
 
-priv fn offset_of<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> f32 {
+/// How far the scroll view `id` is down. With `follow` a change of it draws again.
+priv fn offset_of<Msg>(mut v: ui.View<Msg>, id: ui.Id, follow: bool) -> f32 {
     v.lazies.draw += 1
     let draw = v.lazies.draw
-    for p in mut v.lazies.passed { if p.id == id && p.follow { p.draw = draw; return p.at } }
+    let this = v.springs.draw
+    for p in mut v.lazies.passed {
+        if p.id != id || !p.follow { continue }
+        p.draw = draw
+        if follow { p.loud = this }
+        p.quiet = !follow && p.loud != this
+        return p.at
+    }
     if v.lazies.passed.len() >= 32 { v.lazies.passed.retain { p => p.draw + 1024 > draw } }
-    v.lazies.passed.push(ui.engine.Passed { id, y: 0.0, past: false, draw, follow: true })
+    let loud = if follow { this } else { 0u64 }
+    v.lazies.passed.push(ui.engine.Passed { id, y: 0.0, past: false, draw, follow: true, quiet: !follow, loud })
     0.0
 }
 
@@ -459,8 +503,9 @@ pub fn View.reveal<Msg>(mut v: ui.View<Msg>, turn: u64 = 0, align: ui.ScrollAlig
 
 /// Moves the scroll view the open container is inside by `speed` points a second, down when positive, for as long as
 /// draws ask, and says how far down it is: for a drag held near the edge of a page. Ask with 0 to only learn where it
-/// is, which does not keep the screen drawing. 0 outside a scroll view.
-pub fn View.autoscroll<Msg>(mut v: ui.View<Msg>, speed: f32) -> f32 {
+/// is, which does not keep the screen drawing. 0 outside a scroll view. A scroll view that moved is drawn again, so
+/// that what follows it does; pass `false` for `follow` where nothing does, and its moving costs no draw.
+pub fn View.autoscroll<Msg>(mut v: ui.View<Msg>, speed: f32, follow: bool = true) -> f32 {
     v.memo.recording = .None
     v.memo_poisoned = true
     let k = v.open.len()
@@ -485,7 +530,7 @@ pub fn View.autoscroll<Msg>(mut v: ui.View<Msg>, speed: f32) -> f32 {
         }
         if !known { v.lazies.nudges.push(ui.engine.Nudge { id, at: now }) }
     }
-    offset_of(mut v, id)
+    offset_of(mut v, id, follow)
 }
 
 /// How many points under the top of its scroll view the open container begins, below 0 when it has been scrolled past,

@@ -1,0 +1,84 @@
+/// The player and the system's own text views: what it asks a host to do to them, and what it then says.
+namespace testing.drive_views_tests
+
+enum Msg { Name(str), Password(str) }
+
+struct Form { system: vein.System = vein.System {}, name: str = "", password: str = "" }
+
+impl ui.App<Msg> for Form {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("form", ui.Box {}) { mut v =>
+            vein.growing_field(mut v, e, "name", "Your name", s.name, 3) { move x => .Name(move x) }
+            vein.secure_field(mut v, e, "password", "Password", s.password, false) { move x => .Password(move x) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Name(x) => s.name = x.clone(), .Password(x) => s.password = x.clone() }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Sends one action and runs frames until it is answered, doing what a host does to its views when it is asked. What
+/// it was asked comes back too.
+priv fn played(mut p: testing.Phone<Msg>, mut app: Form, action: drive.wire.Action) -> (str, Vec<str>) {
+    let asked: Vec<str> = []
+    let line = std.bytes.of_str(drive.wire.request(action.clone()))
+    let ev = ui.engine.HostEvent { kind: drive.wire.EV_DRIVE, mods: 0u32, a: 7, b: 0, t_ns: p.w.now_ns }
+    let step = drive.step(p.w, mut p.kept, ev, line, [], { => "" })
+    for _ in 0..3000 {
+        for e in step.feed { let _ = p.happen(mut app, e.0, std.bytes.of_str(e.1)) }
+        for f in step.fields {
+            asked.push("${f.2} ${f.3}".trim().clone())
+            p.view_said(mut app, f.1, "focus", native.Args.new())
+            if f.2 == "type" || f.2 == "write" {
+                let had = if f.2 == "write" { drive.held(p.w, f.1).0 } else { "" }
+                p.view_said(mut app, f.1, "text", native.Args.new().text("$had${f.3}"))
+            }
+            p.show(mut app)
+        }
+        if step.replies.len() > 0 {
+            let .Some(answer) = drive.wire.Answer.read(step.replies[0].1) else { return ("unreadable", asked) }
+            let said = match answer { .Done { said } => said.clone(), .No { why } => "no: $why", _ => "something else" }
+            return (said, asked)
+        }
+        p.frame(mut app)
+        step = drive.step(p.w, mut p.kept, ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0, b: 0, t_ns: p.w.now_ns }, [], [], { => "" })
+    }
+    ("never answered", asked)
+}
+
+priv fn meant(words: str) -> drive.wire.Aim { drive.wire.Aim { words: words.clone() } }
+
+test "a tap and words for the system's own views go to the host, and no secret is said back" {
+    let p = testing.phone<Msg>()
+    let app = Form { system: p.system }
+    p.show(mut app)
+
+    let tapped = played(mut p, mut app, .Tap { at: meant("Your name"), times: 1u64 })
+    assert p.check(tapped.0 == "tapped text field \"Your name\"" && tapped.1.len() == 1 && tapped.1[0] == "focus", tapped.0)
+    let wrote = played(mut p, mut app, .Write { text: "Ada" })
+    assert p.check(wrote.0 == "wrote \"Ada\"" && wrote.1[0] == "write Ada" && app.name == "Ada", wrote.0)
+
+    let typed = played(mut p, mut app, .Type { at: meant("Password"), text: "hunter2", enter: false })
+    assert p.check(typed.0 == "typed a secret into text field \"Password\"" && typed.1[0] == "type hunter2" && app.password == "hunter2", typed.0)
+    let entered = played(mut p, mut app, .Type { at: meant("Password"), text: "hunter3", enter: true })
+    assert p.check(entered.1.len() == 2 && entered.1[1] == "enter" && !entered.0.contains("hunter"), entered.0)
+}
+
+test "a view that does not take what was typed is said so, without its secret" {
+    let p = testing.phone<Msg>()
+    let app = Form { system: p.system, password: "old-secret" }
+    p.show(mut app)
+    // A host that hears nothing: the app goes on holding what it held.
+    let line = std.bytes.of_str(drive.wire.request(.Type { at: meant("Password"), text: "new-secret", enter: false }))
+    let step = drive.step(p.w, mut p.kept, ui.engine.HostEvent { kind: drive.wire.EV_DRIVE, mods: 0u32, a: 7, b: 0, t_ns: p.w.now_ns }, line, [], { => "" })
+    for _ in 0..3000 {
+        if step.replies.len() > 0 { break }
+        p.frame(mut app)
+        step = drive.step(p.w, mut p.kept, ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0, b: 0, t_ns: p.w.now_ns }, [], [], { => "" })
+    }
+    assert step.replies.len() == 1
+    let .Some(.No { why: said }) = drive.wire.Answer.read(step.replies[0].1) else { assert false; return }
+    assert p.check(said.contains("did not take it") && !said.contains("old-secret") && !said.contains("new-secret"), said)
+}

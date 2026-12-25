@@ -46,19 +46,20 @@ pub struct ComboSpec {
 /// ```
 pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, o: ComboSpec, state: Combobox, options: [str], send: |move ComboTap| -> Msg) {
     let e = around.tuned(.Field)
-    let offered = offered_for(options, state.text)
-    let n = offered.len()
-    let at = if n == 0 { 0 } else { std.num.min<u64>(state.at, n - 1) }
     let most = std.num.max<u64>(o.most, 1)
+    // A closed box looks at no option.
+    let offered = if state.open { offered_for(options, state.text, std.num.max<u64>(std.num.min<u64>(state.at, options.len()) + 1, most)) } else { ComboOffer {} }
+    let n = offered.count
+    let at = if n == 0 { 0 } else { std.num.min<u64>(state.at, n - 1) }
     let first = if at >= most { at + 1 - most } else { 0 }
-    let window: Vec<str> = [offered[i].clone() for i in first..std.num.min<u64>(n, first + most)]
+    let window: Vec<str> = [options[offered.places[i]].clone() for i in first..std.num.min<u64>(n, first + most)]
     let picks: Vec<Msg> = [send(.Pick(window[i].clone())) for i in 0..window.len()]
     // What the keys do, all of it here.
     let keys: Vec<Msg> = []
     if state.open && n > 0 {
         keys.push(send(.To(if at == 0 { n - 1 } else { at - 1 })))
         keys.push(send(.To((at + 1) % n)))
-        keys.push(send(.Pick(offered[at].clone())))
+        keys.push(send(.Pick(options[offered.places[at]].clone())))
     }
     let away = send(.Close)
     let toggle = send(if state.open { .Close } else { .Open })
@@ -97,16 +98,34 @@ pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env,
     }
 }
 
+/// What a box offers: how many options, and where in its list the first of them stand.
+priv struct ComboOffer { count: u64 = 0, places: Vec<u64> = [] }
+
 /// The options that have every word typed: those that begin with it first. A box that holds one of them as it stands
-/// offers them all again.
-priv fn offered_for(options: [str], typed: str) -> Vec<str> {
-    let all = typed == ""
-    for x in options { if x == typed { all = true } }
-    if all { return [x.clone() for x in options] }
-    let start = lowered_words(typed)
-    let out: Vec<str> = [x.clone() for x in options if lowered_words(x).starts_with(start)]
-    for x in options { if found(x, typed) && !lowered_words(x).starts_with(start) { out.push(x.clone()) } }
-    out
+/// offers them all again. It looks through the options once and copies none; `keep` is how many places are wanted.
+priv fn offered_for(options: [str], typed: str, keep: u64) -> ComboOffer {
+    if typed != "" {
+        let start = std.text.lower(typed)
+        let words = std.text.split(start, " ")
+        let begins: Vec<u64> = []
+        let later: Vec<u64> = []
+        let count: u64 = 0
+        let whole = false
+        for i in 0..options.len() {
+            if options[i] == typed { whole = true; break }
+            let low = std.text.lower(options[i])
+            let first = low.starts_with(start)
+            if !first && !has_words(low, words) { continue }
+            count += 1
+            if first && begins.len() < keep { begins.push(i) }
+            if !first && later.len() < keep { later.push(i) }
+        }
+        if !whole {
+            for i in later { if begins.len() < keep { begins.push(i) } }
+            return ComboOffer { count, places: begins }
+        }
+    }
+    ComboOffer { count: options.len(), places: [i for i in 0..std.num.min<u64>(options.len(), keep)] }
 }
 
 /// The list, at the field: nothing under it takes a finger, and the keys stay with the field.

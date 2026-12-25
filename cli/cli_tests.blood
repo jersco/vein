@@ -254,6 +254,12 @@ test "how long Android says a start took" {
     assert tool.middle([5u64, 1u64, 9u64]) == 5
 }
 
+test "a start without a first frame is said, with what the app said last" {
+    let said = tool.no_first_frame("iPhone 16 Pro", "launching\nfatal: no such symbol")
+    assert said.starts_with("The app drew no first frame on iPhone 16 Pro.") && said.contains("fatal: no such symbol")
+    assert tool.no_first_frame("Sim", "  ").contains("DiagnosticReports")
+}
+
 test "vein add shows the lines a plugin's README says to write, and nothing that drives the terminal" {
     let readme = "# A\n\n## Use it\n\n```sh\nvein add x\n```\n\n```blood\n.Greet => x\n\nb\u{1b}[2J()\n```\n\n## Work on it\n"
     assert tool.to_write(readme) == "    .Greet => x\n\n    b[2J()\n"
@@ -347,8 +353,31 @@ test "an event of which only the newest counts says so to all three hosts" {
     let t = tool.Typed { plugins: [tool.Declared { name: "torch", folder: "torch", events: [events] }] }
     assert tool.made_swift(t, []).contains("var newest: Bool {\n        switch self {\n        case .at: true\n        default: false")
     assert tool.made_kotlin(t, [], [], []).contains("override val eventNewest: Boolean get() = this is At\n")
-    assert tool.made_js(t).contains("at: { name: 'at', newest: true, write:")
-    assert tool.made_js(t).contains("done: { name: 'done', write:")
+    assert tool.made_js(t, []).contains("at: { name: 'at', newest: true, write:")
+    assert tool.made_js(t, []).contains("done: { name: 'done', write:")
+}
+
+test "a plugin with no file for a platform has its `here` answered there: this device has none" {
+    let call = tool.Variant { name: "Here", wire: "here", doc: "", positional: false, silent: false, stays: false, newest: false, fields: [] }
+    let each = tool.Given { name: "0", type_: "lamp.Here", doc: "" }
+    let answer = tool.Variant { name: "Here", wire: "here", doc: "", positional: true, silent: false, stays: false, newest: false, fields: [each] }
+    let both: Vec<tool.Given> = [tool.Given { name: "red", type_: "native.Here", doc: "" }, tool.Given { name: "far_red", type_: "native.Here", doc: "" }]
+    let t = tool.Typed {
+        plugins: [tool.Declared {
+            name: "lamp", folder: "lamp",
+            calls: [tool.Listing { kind: "calls", path: "lamp.Call", doc: "", cases: [call] }],
+            events: [tool.Listing { kind: "events", path: "lamp.Event", doc: "", cases: [answer] }],
+        }],
+        types: [tool.Travels { path: "lamp.Here", doc: "", fields: both, cases: [] }],
+    }
+    assert tool.made_kotlin(t, [], [], []).contains("override fun absent(name: String): PluginEvent? = when (name) {\n        \"lamp\" -> LampEvent.Here(LampHere(NativeHere.NoneHere, NativeHere.NoneHere))\n")
+    assert tool.made_swift(t, []).contains("case \"lamp\": return LampEvent.here(LampHere(red: .noneHere, farRed: .noneHere))\n")
+    assert tool.made_js(t, []).contains("lamp: { here: () => ({ here: { red: 'noneHere', farRed: 'noneHere' } }) },\n")
+    assert tool.plugin_script([]).contains("for (const name in absent) plugins[name] = bound(absent[name], declared[name])\n")
+    // With a file of its own, the plugin answers itself.
+    assert !tool.made_kotlin(t, [("lamp".clone(), "LampPlugin".clone())], [], []).contains("fun absent")
+    assert !tool.made_swift(t, ["lamp"]).contains("case \"lamp\"")
+    assert !tool.made_js(t, ["lamp"]).contains("lamp: { here:")
 }
 
 test "an app.json that says dev opens no door in an Android app for people" {

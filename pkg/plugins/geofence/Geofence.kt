@@ -39,6 +39,10 @@ class GeofencePlugin : Plugin(), GeofenceCalls {
     }
     override suspend fun remove(id: String) = Fences.remove(context, id)
     override suspend fun list(): GeofenceEvent = GeofenceEvent.Fences(Fences.all(context).map { (id, f) -> GeofenceFence(id, f.getDouble("latitude"), f.getDouble("longitude"), f.getDouble("radius")) })
+    // The system goes on watching by itself, so the fences are ended here.
+    override fun end() {
+        for ((id, _) in Fences.all(context)) Fences.remove(context, id)
+    }
 }
 
 internal object Fences {

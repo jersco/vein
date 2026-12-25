@@ -14,18 +14,24 @@ git clone https://github.com/jersco/vein && cd vein
 Before you send a change:
 
 - Add a test that fails without it. [Testing](docs/testing.md) shows how to tap, type and read what is there.
+- Change what a tap, typing, a view or the player in `pkg/drive` does? `./vein test gallery --on web` plays the
+  Gallery's `replayable()` tests in a real browser. `./vein test` does not, so run both.
 - Change what a page does in the browser? `./vein build gallery web && node scripts/web-touch.mjs` drags it with a finger.
 - Change how codes are read, or `index.html`? `node scripts/web-test.mjs`.
 - Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/web/shaders.js`, then run
   `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
 - Change Kotlin? `./vein build gallery android && sh scripts/android-lint.sh`. A call newer than Android 10 that does not
-  ask for the version first builds fine and closes the app on an older phone; this fails on one.
+  ask for the version first builds fine and closes the app on an older phone; this fails on one. The checks also use the
+  Gallery on an Android 11 emulator, with `scripts/android-walk.sh` (which walks a phone of your own too), and fail when it
+  dies.
 - Write it down. A public function has a `///` comment that says what it does, and a page of `docs/` that shows when to use
   it. `node scripts/docs.mjs` finds what is missing, and names in the docs that are no longer in the code.
   `node scripts/api.mjs` writes the reference in `docs/api` from the comments.
 - `sh scripts/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
 - `sh scripts/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
+- `node scripts/words.mjs`: a package of `pkg/plugins` uses the words every one does for whether the device can, may
+  the app, what went wrong, how to end it and where it is (docs/design/packages.md).
 - `node scripts/package-names.mjs`: no host, tool or test phone names a package of `pkg/plugins`. What one needs, it
   says in its `plugin.json`, as anybody's plugin does.
 - Look at it in light and dark, with a finger and with a mouse.

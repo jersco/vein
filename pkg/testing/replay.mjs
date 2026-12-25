@@ -60,31 +60,6 @@ function request(line) {
     }), [id, line])
 }
 
-/**
- * A field the browser edits itself (`vein.growing_field`, a password) is an element over the app: a finger reaches it, a
- * tap made inside the app does not. The app has scrolled it into view by now, so the browser taps it as a person does.
- */
-async function tapOwn(words) {
-    const at = await page.evaluate((words) => {
-        for (const e of document.querySelectorAll('.blood-text')) {
-            const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
-            if ((e.value || e.placeholder) === words && document.elementFromPoint(x, y) === e) return { x, y }
-        }
-        return null
-    }, words)
-    if (!at) return
-    await page.touchscreen.tap(at.x, at.y)
-    await stands(page)
-}
-/** Writes into such a field when it has the keyboard. Says whether it did. */
-async function writeOwn(words) {
-    if (!await page.evaluate(() => !!document.activeElement?.classList.contains('blood-text'))) return false
-    await page.keyboard.press('ControlOrMeta+a')
-    await page.keyboard.insertText(words)
-    await stands(page)
-    return true
-}
-
 async function answer(line) {
     const [first, ...rest] = line.split('|').map(unescape)
     if (first === 'logs') return `log|${escape(logged.slice(-Number(rest[0])).join('\n'))}`
@@ -96,8 +71,6 @@ async function answer(line) {
     if (what === 'open') await open(+args[0], +args[1], args[2] === '1')
     else if (what === 'goto') await go(args[0])
     else if (what === 'back') { await page.evaluate(() => history.back()); await page.waitForTimeout(300); await stands(page) }
-    else if (what === 'tap') await tapOwn(args[0])
-    else if (what === 'write') { if (!await writeOwn(args[0])) return no('') }
     else if (what === 'picture') return `png|${(await page.screenshot()).toString('base64')}`
     else if (what !== 'quit') return no(`A browser cannot "${what}".`)
     return failed.length ? no(`The app's page failed: ${failed[0]}`) : yes('')

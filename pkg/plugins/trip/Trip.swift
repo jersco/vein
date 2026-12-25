@@ -12,6 +12,9 @@ final class TripPlugin: Plugin, TripCalls, CLLocationManagerDelegate {
         if let meters = UserDefaults.standard.object(forKey: Self.watched) as? Double { start(meters) }
     }
 
+    // The system goes on by itself, and a later start of the app would take the trip up again.
+    override func end() { stop() }
+
     func here() async throws -> TripEvent { .here(await LocationPlugin.here()) }
     func access() async throws -> TripEvent { .access(LocationPlugin.access(manager)) }
     func ask() async throws -> TripEvent {
@@ -26,7 +29,9 @@ final class TripPlugin: Plugin, TripCalls, CLLocationManagerDelegate {
         UserDefaults.standard.set(how.meters, forKey: Self.watched)
         start(how.meters)
     }
-    func unwatch() async throws {
+    func unwatch() async throws { stop() }
+
+    private func stop() {
         UserDefaults.standard.removeObject(forKey: Self.watched)
         manager.stopUpdatingLocation()
         manager.stopMonitoringSignificantLocationChanges()

@@ -21,7 +21,7 @@ priv fn Phone.finger<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone
 
 /// A finger comes down at `x`, `y` and stays there until `lift`.
 pub fn Phone.finger_down<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     if p.hand.down { p.lift(mut app) }
     p.hand = testing.Hand { down: true, x, y }
     p.finger(mut app, ui.touch.DOWN, x, y)
@@ -107,7 +107,7 @@ pub fn Phone.move_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone
 
 /// Moves the mouse to `x`, `y` with no button down, after `Phone.mouse`.
 pub fn Phone.hover<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     p.finger(mut app, ui.touch.HOVER | ui.touch.MOUSE, x, y)
     p.frame(mut app)
 }
@@ -115,7 +115,7 @@ pub fn Phone.hover<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
 /// A trackpad or a mouse wheel moves what is under `x`, `y` on by `dy` points (down the page), in `steps` steps one frame
 /// apart. `notched` is a mouse's wheel, whose pushes glide on.
 pub fn Phone.wheel<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, dy: f32, steps: u64 = 1, notched: bool = false) {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     for k in 0..steps {
         let flags = if notched { ui.touch.NOTCHED } else { ui.touch.PHASED | (if k == 0 { ui.touch.BEGINS } else if k + 1 == steps { ui.touch.ENDS } else { 0u32 }) }
         let mods = (flags << 28) | (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
@@ -155,25 +155,27 @@ pub fn Phone.tap<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Targe
     let .Some(f) = p.locate(mut app, "tap", T.by(on)) else { return false }
     // What is only said to a screen reader has no place a finger finds: a tap there would press what lies under it.
     if p.w.said_only(f.id) { p.note("tap: \"${f.words}\" is only said to a screen reader: use activate"); return false }
-    // A button that keeps the focus leaves the phone's own editor its keyboard, as on a phone.
-    if f.text_view != 0 || !p.w.keeps_typing(f.id) { p.typing = f.text_view }
+    // A finger on a control leaves the phone's own editor its keyboard, as on a phone; so does a mouse on one that keeps
+    // the focus.
+    if f.text_view != 0 || ui.engine.current_field(p.w, f.id) is .Some(_) || (p.pointer && !p.w.keeps_typing(f.id)) { p.typing = f.text_view }
     let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
     p.step("tap \"${f.words}\"", x, y)
     p.record("tap", [f.words.clone(), p.after(f)])
     // A tap on one of the phone's own views: it says that it has the keyboard now.
     if f.text_view == 0 { p.tap_point(mut app, x, y) } else { p.view_said(mut app, p.typing, "focus", native.Args.new()); p.show(mut app) }
+    if f.text_view == 0 && p.typing != 0 { p.say_carets(mut app) }
     true
 }
 
 pub fn Phone.tap_at<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     p.step("tap at ${x.to_i32()}, ${y.to_i32()}", x, y)
     p.record("at", ["${x.to_i32()}", "${y.to_i32()}"])
     p.tap_point(mut app, x, y)
 }
 
 fn Phone.tap_point<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     for phase in [ui.touch.DOWN, ui.touch.UP] {
         p.finger(mut app, phase, x, y)
         // As after any event a test sends: see `Phone.exactly`.
@@ -251,7 +253,7 @@ pub fn Phone.swipe_across<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: test
 pub fn Phone.fling<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, way: drive.wire.Way, points: f32 = 300.0) {
     let (dx, dy) = drive.vector(way)
     let (x, y) = (p.wide.to_f32() * 0.5 - dx * points * 0.5, p.down().to_f32() * 0.5 - dy * points * 0.5)
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     p.step("fling ${way.word()}", x, y)
     p.record("fling", [way.word(), "${points.to_i32()}"])
     p.finger_down(mut app, x, y)
@@ -305,7 +307,7 @@ fn Phone.scroll_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
 
 /// Scrolls until `on` is well in view, down first and then back up.
 pub fn Phone.scroll_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     let by = T.by(on)
     if by.exact != "" { p.record("reach", [by.exact.clone()]) }
     let (low, high) = (p.top.to_f32() + 60.0, p.down().to_f32() - p.bottom.to_f32() - 80.0)
@@ -340,16 +342,21 @@ fn Phone.words_at<Msg>(p: Phone<Msg>) -> str {
 
 /// Replaces the text of the field that was tapped last.
 pub fn Phone.write<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, words: str) {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     p.step("write \"$words\"")
     p.record("write", [words.clone()])
     // The field's whole text, from the keyboard, or from the phone's own view what it holds.
     if p.typing == 0 { let _ = p.happen(mut app, p.event(ui.engine.EV_COMMIT, 0u32, 0, 0), std.bytes.of_str(words)) }
     else {
-        if p.editing() is .Some(i) { p.editors[i].words = words.clone(); p.editors[i].caret = words.len() }
+        if p.editing() is .Some(i) {
+            p.put_all(mut app, i, words)
+            p.after_frame(mut app)
+            return
+        }
         p.view_said(mut app, p.typing, "text", native.Args.new().text(words))
     }
     p.show(mut app)
+    p.say_carets(mut app)
 }
 
 /// The Return key.
@@ -370,10 +377,11 @@ pub fn Phone.key<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg
         .Ok(k) => { code = k.0; mods = k.1 },
         .Err(why) => { p.note("key: $why"); return false },
     }
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     p.step("press $keys")
     p.record("key", [keys.clone()])
     if !p.editor_takes(mut app, code, mods) { p.tapped_key(mut app, mods, code) }
+    p.say_carets(mut app)
     true
 }
 
@@ -412,7 +420,7 @@ priv fn leaving(way: u8) -> testing.By { testing.By { kind: .Some(.Button), way,
 
 /// Goes back, as Android's gesture and the swipe from the left edge do: closes what lies on top, or leaves the screen.
 pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {
-    if !p.shown { p.show(mut app) }
+    p.ready(mut app)
     // A step of the app's own comes first (`View.on_back`).
     if p.w.takes_back() || p.w.lists_open() {
         p.record("back")

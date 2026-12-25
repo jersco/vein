@@ -23,7 +23,12 @@ import UIKit
     /// Web pictures stay on disk between launches, for as long as their server allows.
     private static let web: URLSession = {
         let c = URLSessionConfiguration.default
+        #if BLOOD_GUEST
+        // One project's pictures are not kept where the next one could ask for them.
+        c.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 0)
+        #else
         c.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 256 << 20)
+        #endif
         c.httpMaximumConnectionsPerHost = 8
         return URLSession(configuration: c)
     }()
@@ -32,6 +37,9 @@ import UIKit
         for task in running.values { task.cancel() }
         running = [:]
         for slot in live.keys { end(slot) }
+        #if BLOOD_GUEST
+        web.configuration.urlCache?.removeAllCachedResponses()
+        #endif
     }
 
     private static func end(_ slot: UInt32) {

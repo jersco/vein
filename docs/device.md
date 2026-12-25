@@ -240,9 +240,14 @@ vein.picture(mut v, e, "p", library.picture(s.items[i].id), "A photo", 110.0, 11
   words of [every permission](#can-this-device-and-may-the-app): `.Allowed` is all of it, `.Partly` only what they
   chose. Where it is `.Partly`, offer a button that calls `library.choose`, then ask for the first page again.
 - `library.save(path, "Trips")` puts a picture or video of yours into an album, which it makes when there is none.
+- Each item of a page says whether it is a `favorite`, so that you can draw a heart on it.
 - `library.favorite(id, true)` marks an item, `library.add_to(album, ids)` puts items into an album, and
-  `library.delete(ids)` removes them. They answer `Changed`, `Changed` and `Deleted(ids)`. The system asks the person
-  where it has to: a "no" is `Failed` with the code `cancelled`.
+  `library.delete(ids)` removes them. They answer `Changed`, `Changed` and `Deleted(ids)`, which names what is really
+  gone. The system asks the person where it has to: a "no" is `Failed` with the code `cancelled`.
+- Android 10 is different: its own question about one picture forgets the picture and leaves the file on the phone. So
+  there an app with `library` keeps the older kind of access to the storage (the manifest says
+  `requestLegacyExternalStorage`, and `WRITE_EXTERNAL_STORAGE` up to Android 10). The person is asked once for the
+  storage, not about each picture, and a "no" is `Failed` with the code `denied`. Saving asks nothing.
 - An album is not the same thing on both. An iPhone lists an item in the album and keeps it where it was. On Android an
   album is a folder, so `add_to` moves the file, and only into folders Android lets that kind of file into. Android 10
   has no favorites.
@@ -322,7 +327,7 @@ simulator has none. An iPhone does not tell apps how bright it is, and Android k
 
 An app that counts steps with `motion.watch_steps` names the permission in app.json for Android, since Google Play asks
 why: `"android": { "permissions": ["ACTIVITY_RECOGNITION"] }`. Without it `here` answers `.NotSetUp` for steps and
-`watch_steps` fails with those words. Tilt and the other sensors need none.
+`watch_steps` fails with those words. Tilt and the other sensors need none, and `access` answers `.Allowed` for them.
 
 `motion.watch` sends where gravity pulls and how the phone is being pushed. `motion.watch_attitude` sends the same
 phone as three angles in radians, the same on iPhone, Android and the web: `pitch`, how far the top is tipped up,

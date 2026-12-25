@@ -46,6 +46,14 @@ static uint32_t modOf(UIKey *key) {
         else if ([self code:key]) [self send:KeyUp mods:modsOf(key.modifierFlags) a:[self code:key] b:0 text:nil];
     }
 }
+// A module put the keyboard away (`application.drag_hides_keyboard`). Blood's field keeps its focus, so without this
+// the next frame would bring the keyboard straight back. A tap brings it, as on Android.
+- (void)putAway:(NSNotification *)notification {
+    if (notification.object != self.window || !_input.isFirstResponder) return;
+    _away = YES;
+    [_input resignFirstResponder];
+    [self performSelector:@selector(listen) withObject:nil afterDelay:0];
+}
 // While typing, Up and Down are the text's unless the app has bound them, and UIKit's field would keep them to itself.
 - (NSArray<UIKeyCommand *> *)keyCommands {
     if (!_input.isFirstResponder) return @[];

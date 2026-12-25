@@ -32,7 +32,7 @@ and state, when it is still, and why a tap would miss. Nobody guesses coordinate
 | `logs [N]` | the last lines the app and its host logged, secrets hidden | yes (web and Android; simulator and Mac not yet tried) |
 | `timings` | how long the last action took to come to rest, the frames in it and the longest wait between two | yes |
 | `record NAME` | what is then done becomes a test in `app_tests.blood`: see below | yes |
-| `compare`, `vein test --on ios\|android\|mac\|web` | pictures compared by what moved and changed; tests played in the real app | later (`--on web` runs today) |
+| `compare`, `vein test --on ios\|android\|mac\|web` | pictures compared by what moved and changed; tests played in the real app | later (`--on web`, `sim`, `mac` and `android` run today) |
 | boot, install, permissions, buttons, rotate, appearance, text size, push, links, location, network, video, system logs | what an app cannot reach: `simctl` and `adb` behind one interface | later |
 
 A TARGET is words on the screen (exact, else a part of them) or a handle from `see`, narrowed by `--role`, `--near`,

@@ -108,7 +108,7 @@ vein.form(mut v, e, "page") { mut v =>
         }
     }
     vein.section(mut v, e, "meals", "Meals", "") { mut v =>
-        for meal in ["Breakfast", "Lunch"] { vein.navigation_link(mut v, e, meal, meal, "fork.knife", "", .Tapped) }
+        for meal in ["Breakfast", "Lunch"] { vein.row(mut v, e, meal, vein.Row { title: meal, picture: .Symbol("fork.knife"), tap: .Some(.Tapped), ends: .Arrow }) }
     }
 }
 ```
@@ -298,12 +298,14 @@ disclosure group as the page scrolls:
 ```blood
 let down = v.scroll_offset("page")
 if down > 0.0 { vein.drive(mut v, "more", .Disclosure, ui.clamp01(down / 120.0)) }
-vein.disclosure_group(mut v, e, "more", "More", s.open, .Open(!s.open)) { mut v => ... }
+vein.row(mut v, e, "more", vein.Row { title: "More", tap: .Some(.Open(!s.open)), ends: .Open(s.open) })
+vein.unfold(mut v, e, "more.inside", s.open) { mut v => ... }
 ```
 
 A scroll view can also be moved from inside it, for a drag held near the edge of a page. `v.autoscroll(speed)` moves
 it by `speed` points a second for as long as draws ask, and says how far down it is, so the dragged thing can be
-kept under the finger.
+kept under the finger. A scroll view that moved is drawn again, so that what you keep there follows it; where nothing
+does, pass `false` last, `v.autoscroll(speed, false)`, and its moving costs no draw.
 
 For a number from a finger, see "Gestures of your own" in [components.md](components.md).
 
@@ -391,7 +393,7 @@ for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never run
 | `menu` and its like | `size.menu_*`, `shape.menu`, `shadows.panel` | `panel`, `panel_fill`, `line` | `droplet`, `follow` | `parts.panel` |
 | `navigation`, `screen` | `size.nav_bar`, `size.bar_symbol`, `shape.control` | `background`, `primary` | `settle` | `Bar`'s slots |
 | `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
-| `disclosure_group`, `navigation_link` | — | `primary`, `tertiary` | `reflow` | your own body |
+| `row` and `cell` that open or lead on | — | `primary`, `tertiary` | `reflow` | a `cell` of your own |
 | `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
 | `board.grid` | `size.card_*`, `space.group`, `shape.card`, `shape.badge`, `shadows.float` | `card`, `tertiary` (marks), `tint` (the card in the hand, its place), `plate` | `lift`, `tick` | — |
 | charts | your size; a gauge `size.gauge` and `pulse` (its ticks) | each series' `Ink`, `line`, `tick`, `secondary`, `tertiary` | `grow`, `reflow` | — |
