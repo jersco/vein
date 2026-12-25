@@ -1,0 +1,80 @@
+/// A week of days in a row, to pick one from.
+namespace vein
+
+/// What a `week_strip` shows beyond the chosen day. Today is marked without asking.
+pub struct WeekSpec {
+    /// Days before `first` and after `last` are dim and cannot be picked, and the strip goes no further than their weeks.
+    pub first: Option<std.time.Date> = .None
+    pub last: Option<std.time.Date> = .None
+    pub marks: Vec<DayMark> = []
+    pub mark: DayLook = .Line
+    /// The month over the days, and a key that leads back to today. Off for a page with a title of its own.
+    pub head: bool = true
+}
+
+/// Seven days in a row, `chosen` one of them, turned by a finger week by week. It sends the day tapped, or after a turn
+/// the same weekday of the week it came to, so the app keeps one date and nothing else.
+///
+///     vein.week_strip(mut v, e, "week", s.date) { d => .Day(d) }
+///     vein.week_strip(mut v, e, "week", s.date, { d => .Day(d) }, vein.WeekSpec { marks: s.marks(), last: .Some(e.today()) })
+pub fn week_strip<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.time.Date, send: |std.time.Date| -> Msg, spec: WeekSpec = WeekSpec {}) {
+    let e = around.tuned(.Date)
+    let start = e.first_weekday()
+    let first = if spec.first is .Some(d) { std.time.days_from_civil(d) } else { std.i64.MIN }
+    let last = if spec.last is .Some(d) { std.time.days_from_civil(d) } else { std.i64.MAX }
+    let day = std.time.days_from_civil(chosen)
+    let today = std.time.days_from_civil(e.today())
+    // Weeks counted from the one 1 January 1970 is in, and the day each begins on.
+    let begins = day - weekday_after(day, start).to_i64()
+    let week = (begins + 4 - start.to_i64()) / 7
+    v.col(key, ui.Box {}) { mut v =>
+        if spec.head {
+            v.row("head", ui.Box { h: .Fixed(44.0), align: .Center, pad: ui.Insets.xy(e.theme.space.group, 0.0) }) { mut v =>
+                span(mut v, e, "title", e.date(chosen, .Month), .Headline, .Primary)
+                spacer(mut v)
+                if day != today && today >= first && today <= last {
+                    button(mut v, e, "today", ui.words.today(e.words), ButtonSpec { style: .Bordered, size: .Small }, send(std.time.civil_from_days(today)))
+                }
+            }
+        }
+        // A screen reader has no finger to turn with.
+        v.row("turns", ui.Box { h: .Fixed(1.0) }) { mut v =>
+            for by in 0..2u64 {
+                if (by == 0 && begins > first) || (by == 1 && begins + 7 <= last) {
+                    let to = std.num.max<i64>(std.num.min<i64>(if by == 0 { day - 7 } else { day + 7 }, last), first)
+                    v.col_ix(by, ui.Box.fixed(1.0, 1.0)) { mut v => v.button_box("turn", if by == 0 { around.say("Previous week") } else { around.say("Next week") }, .Fixed(1.0), .Fixed(1.0), v.style(unseen()), send(std.time.civil_from_days(to))) }
+                }
+            }
+        }
+        let side = e.theme.size.day
+        let high = std.num.max<f32>(std.f32.round(side * (if spec.mark == .Ring && spec.marks.len() > 0 { 1.85 } else { 1.6 })) + 6.0, e.theme.size.touch)
+        let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+        v.stack("weeks", ui.Box { h: .Fixed(high), style: clip }) { mut v =>
+            let wide = v.room(ui.Size { w: v.width(), h: high }).w
+            let here = week.to_f32()
+            let (at, rest) = turning(mut v, e, "week_at", here, begins > first, begins + 7 <= last, wide)
+            if rest is .Some(r) && r != here {
+                let to = std.num.max<i64>(std.num.min<i64>(day + 7 * (r - here).to_i64(), last), first)
+                v.answer(send(std.time.civil_from_days(to)))
+            }
+            let figure = figure_box(mut v, e.type_at(day_size(e), ui.FACE_MEDIUM, .Center))
+            let raised = spec.marks.len() > 0 && spec.mark != .Ring
+            let (low, above) = pages(mut v, at, here)
+            for k in low..=above {
+                v.row_ix((k + 100_000).to_u64(), ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+                    side_by_side(mut v, at, k.to_f32(), wide)
+                    let from = k.to_i64() * 7 + start.to_i64() - 4
+                    let col = wide / 7.0
+                    for c in 0..7u64 {
+                        v.col_ix(c, ui.Box { w: .Fixed(col), h: .Fixed(high) }) { mut v =>
+                            let n = from + c.to_i64()
+                            let date = std.time.civil_from_days(n)
+                            let face = DayFace { n: date.day.to_u64(), chosen: n == day, today: n == today, off: n < first || n > last, raised, look: spec.mark, mark: mark_on(spec.marks, n) }
+                            day_key(mut v, e, face, spec.marks, ui.Size { w: col, h: high }, figure, initial(e, (start + c) % 7), e.date(date, .Long), send(date))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,148 @@
+/// What is being typed in stays above the keyboard, and in view when the phone is turned.
+namespace testing.typed_tests
+
+@derive(Eq, Show)
+pub enum Msg { Name(str), Note(str), Send }
+
+pub struct App { system: vein.System, name: str = "", note: str = "" }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Name(words) => s.name = words.clone()
+            .Note(words) => s.note = words.clone()
+            .Send => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// A page with a field of Blood's own and, further down, one of the phone's.
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("rows", ui.Box { w: .Fill, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            vein.button(mut v, e, "send", "Send", vein.ButtonSpec {}, .Send)
+            for i in 0..3u64 { v.col_ix(i, ui.Box { h: .Fixed(60.0) }) { mut v => vein.text(mut v, e, "row", "Row ${i + 1}", .Body, .Primary) } }
+            vein.text_field(mut v, e, "name", "Name", s.name, { move x => .Name(move x) })
+            vein.growing_field(mut v, e, "note", "Note", s.note, 1, { move x => .Note(move x) })
+            for i in 3..30u64 { v.col_ix(i, ui.Box { h: .Fixed(60.0) }) { mut v => vein.text(mut v, e, "row", "Row ${i + 1}", .Body, .Primary) } }
+        }
+    }
+}
+
+/// On its side an iPhone is 390 points high, and its keyboard takes half.
+const ABOVE: f32 = 195.0
+
+fn open(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    app
+}
+
+/// Whether all of the field named `words` is above the keyboard and on the page.
+fn seen(mut p: testing.Phone<Msg>, words: str) -> bool {
+    let r = p.rect(words)
+    p.check(r.h > 0.0 && r.y >= 0.0 && r.y + r.h <= ABOVE, "$words stands from ${r.y} to ${r.y + r.h}, and the keyboard begins at $ABOVE")
+}
+
+test "on its side, a field the keyboard would cover is scrolled above it" {
+    for words in ["Name", "Note"] {
+        let p = testing.phone<Msg>()
+        let app = open(mut p)
+        p.resize(mut app, 844, 390)
+        assert p.check(p.rect(words).y + p.rect(words).h > ABOVE, "$words starts where the keyboard will be")
+        assert p.tap(mut app, words)
+        p.keyboard(mut app, true)
+        p.wait(mut app, 1.0)
+        assert seen(mut p, words)
+    }
+}
+
+test "turned with the keyboard up, the field typed in stays above it" {
+    for words in ["Name", "Note"] {
+        let p = testing.phone<Msg>()
+        let app = open(mut p)
+        assert p.tap(mut app, words)
+        p.keyboard(mut app, true)
+        p.wait(mut app, 1.0)
+        p.resize(mut app, 844, 390)
+        p.wait(mut app, 1.0)
+        assert seen(mut p, words)
+    }
+}
+
+test "a button pressed while typing does not take the field's place" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Note")
+    p.keyboard(mut app, true)
+    p.wait(mut app, 1.0)
+    assert p.tap(mut app, "Send")
+    p.wait(mut app, 1.0)
+    p.resize(mut app, 844, 390)
+    p.wait(mut app, 1.0)
+    assert seen(mut p, "Note")
+}
+
+test "a half-visible button can be pressed without the page moving under the finger" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    // Half of it is above the top of the page.
+    let by = p.rect("Send").y + p.rect("Send").h * 0.5
+    p.scroll(mut app, by)
+    p.wait(mut app, 2.0)
+    let r = p.rect("Send")
+    assert p.check(r.y < 0.0 && r.y + r.h > 0.0, "Send is half out of sight, it stands from ${r.y} to ${r.y + r.h}")
+    p.finger_down(mut app, r.x + r.w * 0.5, r.y + r.h * 0.75)
+    p.wait(mut app, 0.5)
+    assert p.check(p.rect("Send").y == r.y, "the page moved under the finger, Send went from ${r.y} to ${p.rect("Send").y}")
+    p.lift(mut app)
+}
+
+test "a field of the phone's that was left is not gone back to" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Note")
+    p.keyboard(mut app, true)
+    p.wait(mut app, 1.0)
+    p.view_said(mut app, p.typing, "blur", native.Args.new())
+    p.keyboard(mut app, false)
+    p.wait(mut app, 1.0)
+    p.resize(mut app, 844, 260)
+    p.wait(mut app, 1.0)
+    assert p.check(p.rect("Note").y + p.rect("Note").h > 260.0, "Note was scrolled to, it stands at ${p.rect("Note").y}")
+}
+
+test "turned back upright, the field is not left under a bar at the top" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Note")
+    p.keyboard(mut app, true)
+    p.wait(mut app, 1.0)
+    p.resize(mut app, 844, 320)
+    p.wait(mut app, 1.0)
+    p.resize(mut app, 402, 874)
+    p.wait(mut app, 1.0)
+    assert p.check(p.rect("Note").y >= 112.0, "Note stands at ${p.rect("Note").y}")
+}
+
+test "a field scrolled away from stays away when the phone is turned or the keyboard goes" {
+    for words in ["Name", "Note"] {
+        let p = testing.phone<Msg>()
+        let app = open(mut p)
+        assert p.tap(mut app, words)
+        p.keyboard(mut app, true)
+        p.wait(mut app, 1.0)
+        p.scroll(mut app, 600.0)
+        p.wait(mut app, 2.0)
+        assert p.check(p.rect(words).y + p.rect(words).h < 0.0, "$words scrolled off above, it stands at ${p.rect(words).y}")
+        p.keyboard(mut app, false)
+        p.wait(mut app, 1.0)
+        assert p.check(p.rect(words).y + p.rect(words).h < 0.0, "without the keyboard $words came back to ${p.rect(words).y}")
+        p.resize(mut app, 844, 390)
+        p.wait(mut app, 1.0)
+        assert p.check(p.rect(words).y + p.rect(words).h < 0.0, "turned, $words came back to ${p.rect(words).y}")
+    }
+}

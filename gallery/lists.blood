@@ -1,0 +1,196 @@
+/// `vein.list` three ways: an inbox with everything a row can do, groups that rows move between, and a hundred
+/// thousand rows.
+namespace gallery
+
+priv const LISTS: [(str, str); 3] = [("Inbox", "tray"), ("Groups", "square.stack.fill"), ("Big list", "list.number")]
+priv const BIG: u64 = 100000
+priv const SENDERS: [str; 8] = ["Ada", "Grace", "Alan", "Katherine", "Linus", "Margaret", "Dennis", "Barbara"]
+priv const SUBJECTS: [str; 8] = ["Notes on the engine", "A moth in the relay", "Can it think?", "Numbers for the launch", "Talk is cheap", "Priority display", "A smaller kernel", "On substitution"]
+
+pub enum ListsMsg {
+    Inbox(vein.ListEvent), Groups(vein.ListEvent), Big(vein.ListEvent)
+    Edit, DeleteChosen, Insert, Shuffle, Refresh, Refreshed, Jump
+}
+
+pub struct Note { id: u64, unread: bool = true, flag: bool = false, selected: bool = false, leaving: bool = false }
+
+priv fn notes(from: u64, n: u64) -> Vec<Note> { [Note { id: from + i, unread: i % 3 != 2 } for i in 0..n] }
+
+pub struct Lists {
+    inbox: Vec<Note> = notes(0, 30)
+    next: u64 = 30
+    editing: bool = false
+    loading: bool = false
+    pages: u64 = 0
+    /// The keys of each group, in order.
+    groups: Vec<Vec<u64>> = [[0u64, 1, 2], [3u64, 4, 5, 6], [7u64, 8]]
+    big: Vec<u64> = []
+    /// What the last hooks said, newest first.
+    heard: str = ""
+    jumps: u64 = 0
+}
+
+/// Moves one item, as `ui.ListMove` counts it.
+priv fn reordered(all: [u64], from: u64, to: u64) -> Vec<u64> {
+    let x = all[from]
+    let rest = [all[i] for i in 0..all.len() if i != from]
+    [if i == to { x } else { rest[if i > to { i - 1 } else { i }] } for i in 0..rest.len() + 1]
+}
+
+priv fn Lists.move_note(mut l: Lists, from: u64, to: u64) {
+    let places: Vec<u64> = [i for i in 0..l.inbox.len()]
+    let order = reordered(places, from, to)
+    let next = [l.inbox[i].clone() for i in order]
+    l.inbox = move next
+}
+
+priv fn Lists.move_between(mut l: Lists, m: ui.ListMove) {
+    let rest = [k for k in l.groups[m.from_group] if k != m.key]
+    l.groups[m.from_group] = move rest
+    let into = [k for k in l.groups[m.to_group]]
+    let at = std.num.min<u64>(m.to_index, into.len())
+    l.groups[m.to_group] = [if i == at { m.key } else { into[if i > at { i - 1 } else { i }] } for i in 0..into.len() + 1]
+}
+
+priv fn Lists.remove_task(mut l: Lists, key: u64) {
+    for i in 0..l.groups.len() {
+        let rest = [k for k in l.groups[i] if k != key]
+        l.groups[i] = move rest
+    }
+}
+
+fn Lists.on(mut l: Lists, x: ListsMsg, mut cmds: ui.Cmds<Msg>) {
+    match x {
+        .Edit => { l.editing = !l.editing; for n in mut l.inbox { n.selected = false } }
+        .DeleteChosen => { l.inbox.retain { n => !n.selected }; l.editing = false }
+        .Insert => {
+            let new = notes(l.next, 1)
+            l.next += 1
+            for n in l.inbox { new.push(n.clone()) }
+            l.inbox = move new
+        }
+        .Shuffle => if l.inbox.len() > 3 { l.move_note(0, 3); l.move_note(2, 0) }
+        .Refresh => { l.loading = true; cmds.after(std.time.millis(800), .Lists(.Refreshed)) }
+        .Refreshed => { l.loading = false; l.on(.Insert, mut cmds) }
+        .Jump => l.jumps += 1
+        .Inbox(ev) => match ev {
+            .Delete { key, .. } => for n in mut l.inbox { if n.id == key { n.leaving = true } }
+            .Gone { key } => l.inbox.retain { n => n.id != key }
+            .Action { key, id, .. } => for n in mut l.inbox { if n.id == key { if id == 1 { n.unread = !n.unread } else { n.flag = !n.flag } } }
+            .Move(m) => l.move_note(m.from, m.to)
+            .Select { key, .. } => for n in mut l.inbox { if n.id == key { n.selected = !n.selected } }
+            .Tap { key, .. } => for n in mut l.inbox { if n.id == key { n.unread = false } }
+            .More => if l.pages < 2 {
+                l.pages += 1
+                for n in notes(l.next, 20) { l.inbox.push(n.clone()) }
+                l.next += 20
+            }
+            .Away(_) => ()
+            .Stage { what, stage, .. } => l.heard = "${if what is .Swipe { "swipe" } else { "drag" }} ${stage_words(stage)}, ${l.heard}"
+        }
+        .Groups(ev) => match ev {
+            .Move(m) => l.move_between(m)
+            .Delete { key, .. } => l.remove_task(key)
+            .Action { .. } | .Select { .. } | .Tap { .. } | .More | .Gone { .. } | .Away(_) | .Stage { .. } => ()
+        }
+        .Big(ev) => match ev {
+            .Move(m) => {
+                // In place: a copy of a hundred thousand keys for every move would be felt.
+                if m.from < m.to { for i in m.from..m.to { l.big[i] = l.big[i + 1] } }
+                else { let i = m.from; while i > m.to { l.big[i] = l.big[i - 1]; i -= 1 } }
+                l.big[m.to] = m.key
+            }
+            .Delete { key, .. } => l.big.retain { k => k != key }
+            .Action { .. } | .Select { .. } | .Tap { .. } | .More | .Gone { .. } | .Away(_) | .Stage { .. } => ()
+        }
+    }
+}
+
+priv fn stage_words(s: vein.Stage) -> str { match s { .Started => "started", .Crossed => "crossed", .Released => "released", .Settled => "settled" } }
+
+/// The keys of the big list are made when it is first opened.
+fn Lists.open(mut l: Lists, title: str) {
+    if title == "Big list" && l.big.len() == 0 { l.big = [i for i in 0..BIG] }
+}
+
+/// Draws the screen `title` when it is one of these.
+fn App.list_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool {
+    let known = false
+    for (name, _icon) in LISTS { if name == title { known = true } }
+    if !known { return false }
+    let l = s.lists
+    let inbox = title == "Inbox"
+    let bar = vein.Bar {
+        title: title.clone(), large: false, back: true
+        action: if inbox { if l.editing { "checkmark" } else { "pencil" } } else if title == "Big list" { "arrow.up.arrow.down" } else { "" }
+        action_words: if inbox { if l.editing { "Done" } else { "Edit" } } else { "Jump" }
+        refresh: if !inbox { .Off } else if l.loading { .Busy } else { .Ready }
+    }
+    vein.navigation(mut v, e, title, bar, { t => match t { .Refresh => .Lists(.Refresh), .Back => .Back, .Action => .Lists(if inbox { .Edit } else { .Jump }) } }) { mut v =>
+        match title {
+            "Inbox" => s.inbox_list(mut v, e)
+            "Groups" => s.group_list(mut v, e)
+            _ => s.big_list(mut v, e)
+        }
+    }
+    true
+}
+
+priv fn App.inbox_list(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let l = s.lists
+    vein.section(mut v, e, "tools", "", "") { mut v =>
+        if l.editing {
+            let n = [x.id for x in l.inbox if x.selected].len()
+            vein.button(mut v, e, "chosen", "Delete $n chosen", vein.ButtonSpec { role: .Destructive, disabled: n == 0 }, .Lists(.DeleteChosen))
+        } else {
+            vein.button(mut v, e, "add", "New message", vein.ButtonSpec {}, .Lists(.Insert))
+            vein.button(mut v, e, "shuffle", "Shuffle", vein.ButtonSpec {}, .Lists(.Shuffle))
+        }
+    }
+    let spec = vein.ListSpec {
+        count: l.inbox.len(), delete: true, reorder: .Hold, editing: l.editing, tap: true, stages: true, more: 3
+        leading: [vein.RowAction { words: "Read", symbol: "envelope.open", color: .Some(e.theme.colors.tint), swipe: .Leading, msg: 1u64 }]
+        trailing: [vein.RowAction { words: "Flag", symbol: "flag", color: .Some(vein.same(0xff9230u32)), face: .Over, msg: 2u64 }]
+        empty: "No Mail", empty_hint: "Pull down for more."
+    }
+    vein.list_rows(mut v, e, "inbox", spec, { i => l.inbox[i].id }, { i => vein.RowSpec { selected: l.inbox[i].selected, leaving: l.inbox[i].leaving, label: "${SENDERS[l.inbox[i].id % 8]} ${l.inbox[i].id + 1}, ${SUBJECTS[l.inbox[i].id % 8]}" } }, { x => .Lists(.Inbox(x)) }) { mut v, r =>
+        if r.part is .Row {
+            let n = l.inbox[r.row].clone()
+            vein.row(mut v, e, "row") { mut v =>
+                vein.image(mut v, e, "unread", "circle.fill", 10.0, if n.unread { .Tint } else { .Tertiary })
+                v.col("words", ui.Box { w: .Fill }) { mut v =>
+                    vein.span(mut v, e, "from", "${SENDERS[n.id % 8]} ${n.id + 1}", .Headline, .Primary)
+                    vein.span(mut v, e, "about", SUBJECTS[n.id % 8], .Subheadline, .Secondary)
+                }
+                if n.flag { vein.image(mut v, e, "flag", "flag.fill", 14.0, .Orange) }
+            }
+        }
+    }
+    vein.text(mut v, e, "heard", l.heard, .Footnote, .Secondary)
+}
+
+priv const GROUP_NAMES: [str; 3] = ["To do", "Doing", "Done"]
+
+priv fn App.group_list(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let l = s.lists
+    let flat: Vec<u64> = []
+    for g in l.groups { for k in g { flat.push(k) } }
+    let sections = [vein.Section { count: l.groups[g].len(), title: GROUP_NAMES[g], footer: if g == 2 { "Hold the lines at the end of a row and drag." } else { "" } } for g in 0..3]
+    vein.list(mut v, e, "tasks", vein.ListSpec { sections: move sections, delete: true, reorder: .Handle }, { i => flat[i] }, { x => .Lists(.Groups(x)) }) { mut v, r =>
+        if r.part is .Row {
+            let k = flat[r.row]
+            vein.row(mut v, e, "row") { mut v => vein.span(mut v, e, "words", "Task ${k + 1}", .Body, .Primary) }
+        }
+    }
+}
+
+priv fn App.big_list(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let l = s.lists
+    let spec = vein.ListSpec { count: l.big.len(), delete: true, reorder: .Handle, row_height: 52.0, plain: true, scroll_to: if l.jumps > 0 { .Some(vein.ScrollTo { row: 50000, turn: l.jumps }) } else { .None } }
+    vein.list(mut v, e, "big", spec, { i => l.big[i] }, { x => .Lists(.Big(x)) }) { mut v, r =>
+        if r.part is .Row {
+            let k = l.big[r.row]
+            vein.row(mut v, e, "row") { mut v => vein.span(mut v, e, "words", "Row ${k + 1}", .Body, .Primary) }
+        }
+    }
+}

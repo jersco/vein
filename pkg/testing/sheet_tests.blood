@@ -1,0 +1,309 @@
+/// A sheet's bar with parts of its own and a confirm that can be off, and a menu with titled groups.
+namespace testing.sheet_tests
+
+pub enum Msg { Sheet(vein.SheetTap), Menu, Picked(Option<u64>), Title, Ready }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    ready: bool = false
+    done: u64 = 0
+    closed: u64 = 0
+    titles: u64 = 0
+    menu: Option<ui.Rect> = .None
+    picked: Option<u64> = .None
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Sheet(t) => if t == .Done { s.done += 1 } else { s.closed += 1 }
+        .Menu => s.menu = .Some(s.system.pressed)
+        .Picked(i) => { s.picked = i; s.menu = .None }
+        .Title => s.titles += 1
+        .Ready => s.ready = true
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        let bar = vein.SheetBar { done: "Finish", detent: .Large, disabled: !s.ready }
+        vein.sheet_with(mut v, e, "run", true, bar, { t => .Sheet(t) }, { mut v, move e =>
+            vein.icon_button(mut v, e, "away", "Minimize", "chevron.down", .Sheet(.Dismiss))
+            vein.button(mut v, e, "title", "0:12", vein.ButtonSpec {}, .Title)
+        }, { mut _v, move _e => () }, { mut v =>
+            vein.button(mut v, e, "more", "More", vein.ButtonSpec {}, .Menu)
+            vein.button(mut v, e, "ready", "Get ready", vein.ButtonSpec {}, .Ready)
+        }, { mut _v => () })
+        vein.menu(mut v, e, "menu", s.menu, [vein.Action { words: "Bench press", header: "Exercises" }, vein.Action { words: "Add exercise", divider: true }], .None, { i => .Picked(i) })
+    }
+}
+
+test "a title of one's own at the start of a sheet's bar, a button that puts it away and a confirm that waits" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, "0:12") && app.titles == 1
+    assert p.disabled("Finish")
+    assert p.tap(mut app, "Get ready") && !p.disabled("Finish")
+    assert p.tap(mut app, "Finish") && app.done == 1
+    assert p.tap(mut app, "Minimize") && app.closed == 1
+}
+
+test "a menu's titled group is read and its choices are counted without the title" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, "More")
+    assert p.wait_for(mut app, "Exercises")
+    assert p.tap(mut app, "Add exercise")
+    assert app.picked == .Some(1u64)
+}
+
+pub enum Low { Open, Chose(Option<u64>) }
+
+pub struct Lower { system: vein.System = vein.System {}, menu: Option<ui.Rect> = .None, high: f32 = 0.0 }
+
+impl ui.App<Low> for Lower {
+    fn draw(s: Self, mut v: ui.View<Low>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            v.col("at", ui.Box { pad: ui.Insets { left: 16.0, top: s.high, right: 16.0, bottom: 0.0 } }) { mut v => vein.button(mut v, e, "open", "Options", vein.ButtonSpec {}, .Open) }
+            vein.button_menu(mut v, e, "menu", s.menu, [vein.Action { words: "Show" }, vein.Action { words: "Remove" }], { i => .Chose(i) })
+        }
+    }
+    fn on(mut s: Self, msg: Low, mut _cmds: ui.Cmds<Low>) {
+        match msg { .Open => s.menu = .Some(s.system.pressed), .Chose(_) => s.menu = .None }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Low>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a button's menu opens under it, and over it where there is no room below" {
+    for at in [120.0f32, 760.0f32] {
+        let p = testing.phone<Low>()
+        let app = Lower { system: p.system, high: at }
+        p.show(mut app)
+        // The page is out of reach while the menu is up.
+        let button = p.rect("Options")
+        assert p.tap(mut app, "Options")
+        p.wait(mut app, 1.0)
+        let above = p.rect("Remove").y < button.y
+        assert above == (at > 400.0)
+    }
+}
+
+pub enum Ask { Answer(u64) }
+
+/// `added` asks without a Cancel of its own, so the dialog adds one.
+pub struct Question { system: vein.System = vein.System {}, long: bool = false, added: bool = false }
+
+impl ui.App<Ask> for Question {
+    fn draw(s: Self, mut v: ui.View<Ask>) {
+        let theme = vein.Theme {}
+        let e = s.system.env(theme)
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            let first = if s.long { "Discard the whole workout" } else { "Delete" }
+            if s.added {
+                vein.confirmation_dialog(mut v, e, "own", .Some(ui.Rect { x: 200.0, y: 400.0, w: 40.0, h: 40.0 }), "Sure?", [vein.Action { words: "Delete", role: .Destructive }], { i => .Answer(i ?? 9u64) })
+                return
+            }
+            // Cancel is given second, and still goes on the left.
+            let actions: [vein.Action; 2] = [vein.Action { words: first, role: .Destructive }, vein.Action { words: "Keep", role: .Cancel }]
+            vein.alert(mut v, e, "ask", true, "Sure?", "", actions, { i => .Answer(i) })
+        }
+    }
+    fn on(mut s: Self, _msg: Ask, mut _cmds: ui.Cmds<Ask>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Ask>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "an alert's two buttons sit side by side with Cancel on the left, and are stacked with Cancel last when their words do not fit" {
+    let p = testing.phone<Ask>()
+    let short = Question { system: p.system }
+    assert p.wait_for(mut short, "Keep")
+    assert p.wait_for(mut short, "Delete")
+    let (no, keep) = (p.rect("Delete"), p.rect("Keep"))
+    assert p.equals(keep.y, no.y, "one row")
+    assert keep.x < no.x
+
+    let q = testing.phone<Ask>()
+    let long = Question { system: q.system, long: true }
+    assert q.wait_for(mut long, "Keep")
+    let (above, below) = (q.rect("Discard the whole workout"), q.rect("Keep"))
+    assert below.y > above.y + above.h * 0.5
+}
+
+test "the Cancel a confirmation dialog adds is in the app's words" {
+    let p = testing.phone<Ask>()
+    let q = Question { system: p.system, added: true }
+    p.language("de")
+    assert p.wait_for(mut q, "Delete")
+    assert p.sees("Abbrechen") && !p.sees("Cancel")
+}
+
+pub enum Tip { Close }
+
+pub struct Tipped { system: vein.System = vein.System {}, open: bool = true, y: f32 = 0.0 }
+
+impl ui.App<Tip> for Tipped {
+    fn draw(s: Self, mut v: ui.View<Tip>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            vein.popover(mut v, e, "tip", if s.open { .Some(ui.Rect { x: 100.0, y: s.y, w: 100.0, h: 44.0 }) } else { .None }, 240.0, 0.0, .Close) { mut v =>
+                vein.text(mut v, e, "words", "In the popover", .Body, .Primary)
+            }
+        }
+    }
+    fn on(mut s: Self, _msg: Tip, mut _cmds: ui.Cmds<Tip>) { s.open = false }
+    fn system_event(mut s: Self, mut w: ui.Scene<Tip>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a popover of no given height is as high as what is in it, below its point or above it" {
+    for y in [100.0f32, 780.0] {
+        let p = testing.phone<Tip>()
+        let app = Tipped { system: p.system, y }
+        p.show(mut app)
+        p.wait(mut app, 1.0)
+        let at = p.rect("In the popover")
+        if y < 400.0 { assert p.check(at.y > y + 44.0 && at.y < y + 100.0, "below, at ${at.y}") }
+        else { assert p.check(at.y + at.h < y && at.y > y - 80.0, "above, at ${at.y}") }
+    }
+}
+
+pub enum Tool { Tapped(u64), Closed(vein.SheetTap) }
+
+pub struct Summary { system: vein.System = vein.System {}, shared: u64 = 0, more: u64 = 0 }
+
+impl ui.App<Tool> for Summary {
+    fn draw(s: Self, mut v: ui.View<Tool>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            let bar = vein.SheetBar { title: "Summary", done: "Done", detent: .Large }
+            vein.sheet_with(mut v, e, "done", true, bar, { t => .Closed(t) }, { mut _v, move _e => () }, { mut v, move e =>
+                vein.bar_group(mut v, e, "tools", 2) { mut v, move e =>
+                    vein.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Tapped(0))
+                    vein.bar_item(mut v, e, "more", "More", "ellipsis", .Tapped(1))
+                }
+            }, { mut _v => () }, { mut _v => () })
+        }
+    }
+    fn on(mut s: Self, msg: Tool, mut _cmds: ui.Cmds<Tool>) { if msg is .Tapped(i) { if i == 0 { s.shared += 1 } else { s.more += 1 } } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Tool>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "buttons of your own stand together at the far end of a sheet's bar, before its confirm" {
+    let p = testing.phone<Tool>()
+    let app = Summary { system: p.system }
+    assert p.tap(mut app, "Share") && app.shared == 1
+    assert p.tap(mut app, "More") && app.more == 1
+    let (share, more, done) = (p.rect("Share"), p.rect("More"), p.rect("Done"))
+    assert p.equals(share.y, done.y, "one row")
+    assert p.equals(more.x - share.x - share.w, 0.0, "side by side")
+    assert more.x + more.w <= done.x
+}
+
+priv struct Grouped { system: vein.System = vein.System {} }
+
+impl ui.App<Tool> for Grouped {
+    fn draw(s: Self, mut v: ui.View<Tool>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box.fill()) { mut v =>
+            vein.bar_group(mut v, e, "tools", 2) { mut v, move e =>
+                vein.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Tapped(0))
+                vein.bar_item(mut v, e, "more", "More", "ellipsis", .Tapped(1))
+            }
+        }
+    }
+    fn on(mut s: Self, _msg: Tool, mut _cmds: ui.Cmds<Tool>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Tool>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a group of icon buttons outside a bar has no ground of its own" {
+    let p = testing.phone<Tool>()
+    let app = Grouped { system: p.system }
+    p.show(mut app)
+    for st in p.w.slab.shown.style { assert !(st.radius > 0.0 && (st.border_w > 0.0 || st.shadow_alpha > 0.0)) }
+    assert p.rect("More").x > p.rect("Share").x
+}
+
+pub enum Held { Sheet(vein.SheetTap), Agree }
+
+pub struct Notice { system: vein.System = vein.System {}, kept: bool = false, open: bool = true, dismissed: u64 = 0 }
+
+impl ui.App<Held> for Notice {
+    fn draw(s: Self, mut v: ui.View<Held>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            vein.sheet(mut v, e, "notice", s.open, vein.SheetBar { detent: .Large, kept: s.kept }, { t => .Sheet(t) }) { mut v =>
+                vein.button(mut v, e, "agree", "Agree", vein.ButtonSpec {}, .Agree)
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Held, mut _cmds: ui.Cmds<Held>) {
+        match msg {
+            .Sheet(_) => { s.dismissed += 1; s.open = false }
+            .Agree => s.open = false
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Held>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a pull puts a sheet away, but not a kept one, which only its own button closes" {
+    let p = testing.phone<Held>()
+    let app = Notice { system: p.system }
+    assert p.swipe(mut app, "Agree", .Down, 600.0)
+    p.wait(mut app, 1.0)
+    assert p.check(p.gone("Agree") && app.dismissed == 1, "pulled away")
+
+    let q = testing.phone<Held>()
+    let held = Notice { system: q.system, kept: true }
+    q.show(mut held)
+    let at = q.rect("Agree")
+    assert q.swipe(mut held, "Agree", .Down, 600.0)
+    q.wait(mut held, 1.0)
+    assert q.check(held.dismissed == 0 && held.open && q.sees("Agree"), "still up")
+    assert q.check(q.rect("Agree").y == at.y, "and back where it was, ${q.rect("Agree").y} against ${at.y}")
+    q.tap_at(mut held, 20.0, 20.0)
+    q.wait(mut held, 0.5)
+    assert q.check(held.dismissed == 0 && q.gone("Dismiss"), "nor by a tap outside")
+    assert q.tap(mut held, "Agree")
+    q.wait(mut held, 1.0)
+    assert q.gone("Agree")
+}
+
+priv struct Barred { system: vein.System = vein.System {}, bar: vein.SheetBar = vein.SheetBar {}, sent: Vec<vein.SheetTap> = [] }
+
+impl ui.App<Held> for Barred {
+    fn draw(s: Self, mut v: ui.View<Held>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            vein.sheet(mut v, e, "barred", true, s.bar.clone(), { t => .Sheet(t) }) { mut v => vein.text(mut v, e, "words", "Body", .Body, .Primary) }
+        }
+    }
+    fn on(mut s: Self, msg: Held, mut _cmds: ui.Cmds<Held>) { if msg is .Sheet(t) { s.sent.push(t) } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Held>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a sheet's bar ends with a cross unless words or a way back leave it, or nothing may" {
+    let p = testing.phone<Held>()
+    let plain = Barred { system: p.system, bar: vein.SheetBar { title: "Beds", detent: .Large } }
+    assert p.tap(mut plain, "Close") && plain.sent.len() == 1 && plain.sent[0] == vein.SheetTap.Dismiss
+    let (title, close) = (p.rect("Beds"), p.rect("Close"))
+    assert p.check(title.x < 20.0 && close.x + close.w > 380.0, "the title at the start, the cross at the end: ${title.x}, ${close.x}")
+
+    let q = testing.phone<Held>()
+    let worded = Barred { system: q.system, bar: vein.SheetBar { title: "Beds", cancel: "Cancel", done: "Save", detent: .Large } }
+    assert q.tap(mut worded, "Save") && q.tap(mut worded, "Cancel") && worded.sent.len() == 2
+    assert q.check(worded.sent[0] == vein.SheetTap.Done && worded.sent[1] == vein.SheetTap.Dismiss && q.gone("Close"), "two words and no cross")
+    assert q.rect("Cancel").x < q.rect("Beds").x && q.rect("Beds").x < q.rect("Save").x
+
+    let r = testing.phone<Held>()
+    let deeper = Barred { system: r.system, bar: vein.SheetBar { title: "Beds", back: true, detent: .Large } }
+    assert r.tap(mut deeper, "Back") && deeper.sent[0] == vein.SheetTap.Dismiss && r.gone("Close")
+
+    let k = testing.phone<Held>()
+    let kept = Barred { system: k.system, bar: vein.SheetBar { title: "Beds", kept: true, detent: .Large } }
+    assert k.wait_for(mut kept, "Beds") && k.gone("Close")
+}

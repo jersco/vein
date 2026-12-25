@@ -1,0 +1,443 @@
+namespace testing.table_tests
+
+priv enum Msg { Table(vein.TableTap), Tab(u64) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    table: vein.Table = vein.Table {}
+    data: Data = Data { rows: 6 }
+    select: vein.TableSelect = .Many
+    narrow: vein.TableNarrow = .Scroll
+    /// The width of the first column, or none for what its words need.
+    first: f32 = 0.0
+    failed: str = ""
+    actions: bool = false
+    /// What the table said was done.
+    did: str = ""
+    edits: bool = false
+    /// A button and two tabs over the table: somewhere else to tap.
+    beside: bool = false
+    tab: u64 = 0
+    /// The last value typed into a cell, which what the same tap did next does not write over.
+    typed: str = ""
+}
+
+/// What the rows are read from: a field of its own, so that the table may change while its cells are read.
+priv struct Data { rows: u64 }
+
+priv const NAMES: [str; 6] = ["Cedar", "Alder", "Elm", "Birch", "Fir", "Dogwood"]
+priv const AMOUNTS: [f64; 6] = [300.0, 100.0, 500.0, 200.0, 600.0, 400.0]
+
+priv fn App.spec(s: App) -> vein.TableSpec {
+    vein.TableSpec {
+        columns: [
+            vein.Column { head: "Client", w: s.first, edits: s.edits }, vein.Column { head: "Amount", number: true, sum: true, edits: s.edits }, vein.Column { head: "Due", w: 90.0 }
+            vein.Column { head: "Contact person", w: 160.0 }, vein.Column { head: "Notes", w: 200.0 }
+        ]
+        select: s.select, narrow: s.narrow, failed: s.failed.clone()
+        actions: if s.actions { [vein.Action { words: "Open" }, vein.Action { words: "Delete", role: .Destructive }] } else { [] }
+    }
+}
+
+impl vein.TableRows for Data {
+    fn row_count(rows: Self) -> u64 { rows.rows }
+    fn row_key(rows: Self, row: u64) -> u64 { 1000 + row }
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.Cell { table_cell(row, col) }
+}
+
+priv fn table_cell(row: u64, col: u64) -> vein.Cell {
+    let at = row % 6
+    let name = if row < 6 { NAMES[at].clone() } else { "${NAMES[at]} $row" }
+    match col {
+        0 => .Words(name)
+        1 => .Number(AMOUNTS[at])
+        2 => .Value("Mar ${at + 1}", at.to_f64())
+        3 => .Words("Ada ${NAMES[at]}")
+        _ => .Words("Net thirty")
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+            if s.beside {
+                vein.button(mut v, e, "other", "Elsewhere", vein.ButtonSpec {}, .Tab(s.tab))
+                vein.picker_segmented(mut v, e, "tabs", ["Invoices", "Notes tab"], s.tab) { i => .Tab(i) }
+            }
+            if s.tab == 0 { vein.table(mut v, e, "t", s.spec(), s.table, s.data) { move t => .Table(move t) } }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tab(tab) => s.tab = tab
+            .Table(t) => {
+                let spec = s.spec()
+                if s.table.follow(t, spec, s.data) is .Some(did) {
+                    if did is .Edit(row, col, cell) {
+                        s.typed = match cell { .Number(n) => "edit $row $col number $n", .Words(w) => "edit $row $col words $w", .Value(_, _) => "edit a value" }
+                    }
+                    match did {
+                        .Open(row) => s.did = "open $row"
+                        .Copy(text) => s.did = text
+                        .Retry => s.did = "retry"
+                        .Chose => s.did = "chose"
+                        .Sorted => s.did = "sorted"
+                        .Act(action, row) => s.did = "act $action $row"
+                        .Edit(row, col, cell) => s.did = match cell { .Number(n) => "edit $row $col number $n", .Words(w) => "edit $row $col words $w", .Value(_, _) => "edit a value" }
+                    }
+                }
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// The row of a client, which a screen reader says in one breath.
+priv fn of(name: str) -> testing.By { testing.containing("Client: $name,") }
+
+/// Whether the row of `a` stands above that of `b`.
+priv fn above(p: testing.Phone<Msg>, a: str, b: str) -> bool { p.rect(of(a)).y < p.rect(of(b)).y }
+
+test "a press on a head sorts, a second turns it round, and a third takes it off" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App {}
+    p.show(mut app)
+    assert above(p, "Cedar", "Alder")
+    assert p.tap(mut app, "Amount")
+    assert p.check(above(p, "Alder", "Birch") && above(p, "Birch", "Cedar"), "the smallest first")
+    assert p.tap(mut app, "Amount, Sorted ascending")
+    assert above(p, "Fir", "Elm")
+    assert p.tap(mut app, "Amount, Sorted descending")
+    assert above(p, "Cedar", "Alder")
+    assert app.did == "sorted"
+}
+
+test "the foot adds up a column and says how many rows are chosen" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App {}
+    p.show(mut app)
+    assert p.sees("2,100") && p.sees("6 rows")
+    let due = p.rect("Due")
+    assert p.tap(mut app, "Select all")
+    assert p.sees("6 selected")
+    assert app.table.chosen.count(6) == 6
+    assert p.tap(mut app, "Select all")
+    assert app.table.chosen.count(6) == 0
+    // With rows chosen the foot adds up those alone.
+    assert p.tap(mut app, "Select Cedar") && p.tap(mut app, "Select Alder")
+    assert p.sees("400") && p.sees("2 selected") && !p.sees("2,100")
+    // And the columns stay where they were.
+    assert p.check(p.rect("Due").x == due.x, "${p.rect("Due").x} from ${due.x}")
+}
+
+test "a finger opens a row and only its box chooses; a mouse's press chooses that row alone" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App {}
+    p.show(mut app)
+    assert p.tap(mut app, "Select Alder") && p.tap(mut app, "Select Birch")
+    assert p.check(app.table.chosen.has(1001) && app.table.chosen.has(1003), "both")
+    // With some chosen, a tap on a row still opens it.
+    assert p.tap(mut app, of("Elm"))
+    assert p.check(app.did == "open 2" && app.table.chosen.count(6) == 2, app.did.clone())
+    // The box is hit from the table's edge, and is as high as anything to be hit.
+    let box = p.rect("Select Elm")
+    assert p.check(box.w >= 44.0 && box.h >= 44.0 && box.x <= p.rect(of("Elm")).x + 1.0, "${box.x} ${box.w} ${box.h}")
+    p.mouse()
+    p.show(mut app)
+    assert p.tap(mut app, of("Elm"))
+    assert p.check(app.table.chosen.count(6) == 1 && app.table.chosen.has(1002), "that one alone")
+}
+
+test "the keyboard walks the rows, shift chooses a range and copy takes them as lines" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App {}
+    p.show(mut app)
+    assert p.tap(mut app, of("Alder"))
+    assert p.key(mut app, "down") && p.key(mut app, "down")
+    assert p.check(app.table.chosen.has(1003) && app.table.chosen.count(6) == 1, "two down")
+    assert p.key(mut app, "shift+down")
+    assert app.table.chosen.count(6) == 2
+    assert p.key(mut app, "cmd+c")
+    assert p.check(app.did == "Birch\t200\tMar 4\tAda Birch\tNet thirty\nFir\t600\tMar 5\tAda Fir\tNet thirty\n", app.did.clone())
+    assert p.key(mut app, "enter")
+    assert p.check(app.did == "open 4", app.did.clone())
+}
+
+test "chosen rows stay chosen when the order changes" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App {}
+    p.show(mut app)
+    assert p.tap(mut app, "Select Alder")
+    assert p.tap(mut app, "Client")
+    assert app.table.chosen.has(1001) && app.table.row(0, 6) == 1
+}
+
+test "a held row opens its menu, chosen for it, and a mouse has a button at its end" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App { actions: true }
+    p.show(mut app)
+    assert p.hold(mut app, of("Alder"))
+    assert p.check(app.table.chosen.count(6) == 1 && app.table.chosen.has(1001), "the held row alone")
+    assert p.tap(mut app, "Delete")
+    assert p.check(app.did == "act 1 1", app.did.clone())
+    p.mouse()
+    p.show(mut app)
+    let elm = p.rect(of("Elm"))
+    p.hover(mut app, elm.x + 40.0, elm.y + elm.h * 0.5)
+    assert p.tap(mut app, "More") && p.tap(mut app, "Delete")
+    assert p.check(app.did == "act 1 2", app.did.clone())
+}
+
+test "the mouse's right button opens a row's menu" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App { actions: true }
+    p.show(mut app)
+    assert p.right_click(mut app, of("Cedar"))
+    assert p.check(app.table.chosen.count(6) == 1 && app.table.chosen.has(1000), "that row")
+    assert p.tap(mut app, "Delete")
+    assert p.check(app.did == "act 1 0", app.did.clone())
+}
+
+test "a hundred thousand rows cost a screenful" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App { data: Data { rows: 100000 }, select: .None }
+    p.show(mut app)
+    assert p.sees(of("Cedar")) && !p.sees(of("Alder 99997"))
+    assert p.check(p.w.slab.v.decl.len() < 1500, "${p.w.slab.v.decl.len()} nodes")
+    assert p.tap(mut app, of("Cedar"))
+    assert app.did == "open 0"
+}
+
+test "narrow, the first column stays and a finger moves the others" {
+    let p = testing.phone_of<Msg>(360, 700)
+    let app = App {}
+    p.show(mut app)
+    let name = p.rect("Client")
+    let due = p.rect("Due")
+    assert p.swipe(mut app, of("Cedar"), .Left, 200.0)
+    let _ = p.settle(mut app)
+    assert p.check(p.rect("Client").x == name.x, "the first stays")
+    assert p.check(p.rect("Due").x < due.x - 100.0, "the others moved: ${p.rect("Due").x} from ${due.x}")
+}
+
+test "with no room to hold the first column beside the rest, the rows are a list" {
+    let p = testing.phone_of<Msg>(320, 700)
+    let app = App { first: 200.0 }
+    p.show(mut app)
+    let row = p.rect(testing.containing("Client: Cedar,"))
+    p.text_size(1.35)
+    p.show(mut app)
+    // A table's row grows with the text; a list's row has two lines of it.
+    let large = p.rect(testing.containing("Client: Cedar,"))
+    assert p.check(large.h > row.h * 1.6, "a list at large text: ${large.h} from ${row.h}")
+}
+
+test "narrow and as a list, each row shows its ranked columns, with what they are sorted by above and the sum below" {
+    let p = testing.phone_of<Msg>(360, 700)
+    let app = App { narrow: .Rows }
+    p.show(mut app)
+    assert p.check(p.rect(of("Cedar")).h > 50.0, "two lines")
+    assert p.sees("2,100")
+    assert p.tap(mut app, "Sort by") && p.tap(mut app, "Client")
+    assert above(p, "Alder", "Cedar")
+    assert p.sees("Sorted by Client, Sorted ascending")
+    // The same column picked again goes the other way.
+    assert p.tap(mut app, "Sorted by Client, Sorted ascending") && p.tap(mut app, "Client")
+    assert above(p, "Cedar", "Alder")
+}
+
+test "rows that did not come say so and can be asked for again" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App { data: Data { rows: 0 }, failed: "No connection" }
+    p.show(mut app)
+    assert p.sees("No connection")
+    assert p.tap(mut app, "Try again")
+    assert app.did == "retry"
+    app.failed = ""
+    p.show(mut app)
+    assert p.sees("No rows")
+}
+
+test "a head's menu pins, moves, hides and brings back its column, and copying follows" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App {}
+    p.show(mut app)
+    let client = p.rect("Client")
+    assert p.right_click(mut app, "Due")
+    assert p.tap(mut app, "Pin to the start")
+    assert p.check(p.rect("Due").x < p.rect("Client").x, "pinned first: ${p.rect("Due").x}")
+    assert app.table.pinned == 1
+    assert p.right_click(mut app, "Due") && p.tap(mut app, "Unpin")
+    assert app.table.pinned == 0
+    assert p.right_click(mut app, "Client") && p.tap(mut app, "Move left")
+    assert p.right_click(mut app, "Amount") && p.tap(mut app, "Hide column")
+    assert p.check(p.gone("Amount"), "hidden")
+    assert p.tap(mut app, of("Alder")) && p.key(mut app, "cmd+c")
+    assert p.check(app.did == "Alder\tMar 2\tAda Alder\tNet thirty\n", app.did.clone())
+    assert p.right_click(mut app, "Due") && p.tap(mut app, "Show Amount")
+    assert p.sees("Amount") && app.table.hidden.len() == 0
+    assert p.right_click(mut app, "Due") && p.tap(mut app, "Reset columns")
+    assert p.check(p.rect("Client").x == client.x, "as written again")
+}
+
+test "a column's edge is dragged, under a mouse at once and under a finger once resizing is asked for" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App {}
+    p.show(mut app)
+    let due = p.rect("Due")
+    p.finger_down(mut app, due.x + due.w - 3.0, due.y + due.h * 0.5)
+    p.move_by(mut app, 60.0, 0.0)
+    p.lift(mut app)
+    assert p.check(p.rect("Due").w > due.w + 50.0, "${p.rect("Due").w} from ${due.w}")
+    // The head was not pressed by it.
+    assert app.table.sort.len() == 0
+
+    let q = testing.phone_of<Msg>(900, 700)
+    let other = App {}
+    q.show(mut other)
+    let was = q.rect("Due")
+    assert q.hold(mut other, "Due") && q.tap(mut other, "Resize")
+    q.finger_down(mut other, was.x + was.w - 20.0, was.y + was.h * 0.5)
+    q.move_by(mut other, 50.0, 0.0)
+    q.lift(mut other)
+    assert q.check(q.rect("Done").w > was.w + 40.0, "${q.rect("Done").w} from ${was.w}")
+    assert q.tap(mut other, "Done") && q.sees("Due") && q.check(other.table.sizing.is_none(), "left")
+}
+
+test "a tap beside a row's menu closes it, also beside the table" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App { actions: true }
+    p.show(mut app)
+    assert p.hold(mut app, of("Alder")) && p.settle(mut app)
+    p.tap_at(mut app, 3.0, 3.0)
+    assert p.settle(mut app)
+    assert p.check(p.gone("Delete"), "closed")
+    // The row was chosen for its menu, and nothing was done with it.
+    assert p.sees("Due") && app.did == "chose"
+}
+
+test "a finger that asks to resize a column cut off at the edge is shown its handle" {
+    let p = testing.phone_of<Msg>(440, 700)
+    let app = App {}
+    p.show(mut app)
+    // Cut off at the edge, and then all 160 points of it.
+    assert p.rect("Contact person").w < 120.0
+    assert p.hold(mut app, "Contact person") && p.tap(mut app, "Resize") && p.settle(mut app)
+    let now = p.rect("Done")
+    assert p.check(now.w > 158.0, "${now.x} ${now.w}")
+    // A press anywhere else leaves the sizing, and nothing more: the next one opens the row.
+    assert p.tap(mut app, of("Alder"))
+    assert p.check(app.table.sizing.is_none() && app.did == "", app.did.clone())
+    assert p.tap(mut app, of("Alder"))
+    assert p.check(app.did == "open 1", app.did.clone())
+}
+
+test "a finger taps a cell and types in it, and a tap elsewhere keeps what was typed" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App { edits: true }
+    p.show(mut app)
+    assert p.tap(mut app, "Amount: 100")
+    p.write(mut app, "1005")
+    assert p.check(app.did == "", app.did.clone())
+    assert p.tap(mut app, of("Elm"))
+    assert p.check(app.typed == "edit 1 1 number 1005.0", app.typed.clone())
+    // The head says Done while a cell of its column is typed in, and a comma is a point.
+    assert p.tap(mut app, "Amount: 500")
+    p.write(mut app, "500,5")
+    assert p.tap(mut app, "Done")
+    assert p.check(app.typed == "edit 2 1 number 500.5" && app.table.sort.len() == 0, app.typed.clone())
+}
+
+test "what is no number stays to be put right, and escape drops it" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = App { edits: true }
+    p.show(mut app)
+    assert p.tap(mut app, "Amount: 100")
+    p.write(mut app, "x")
+    p.enter(mut app)
+    assert p.check(app.did == "" && app.table.editing.is_some(), app.did.clone())
+    assert p.key(mut app, "escape")
+    assert p.check(app.did == "" && app.table.editing.is_none(), app.did.clone())
+}
+
+test "a mouse's first click chooses the row and the next one types in the cell" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App { edits: true }
+    p.show(mut app)
+    assert p.tap(mut app, "Client: Alder")
+    assert p.check(app.table.editing.is_none() && app.table.chosen.has(1001), "chosen")
+    assert p.tap(mut app, "Client: Alder")
+    p.write(mut app, "Alderman")
+    p.enter(mut app)
+    assert p.check(app.did == "edit 1 0 words Alderman", app.did.clone())
+}
+
+test "the keyboard walks the cells of a row, types in one and lets go of them before the rows" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App { edits: true }
+    p.show(mut app)
+    assert p.tap(mut app, "Client: Alder")
+    assert p.key(mut app, "right") && p.key(mut app, "right")
+    assert p.check(app.table.across == .Some(1), "at the amount")
+    // A screen reader hears the column and the value it came to, and again on the next row.
+    assert p.heard("Amount: 100") == 1u64
+    assert p.key(mut app, "down") && p.heard("Amount: 500") == 1u64
+    assert p.key(mut app, "up")
+    p.enter(mut app)
+    assert p.check(app.table.editing.is_some() && app.did == "chose", app.did.clone())
+    p.write(mut app, "7")
+    p.enter(mut app)
+    assert p.check(app.did == "edit 1 1 number 7.0", app.did.clone())
+    // The keyboard is back at the row: it moves on, and keeps its column.
+    assert p.key(mut app, "down")
+    assert p.check(app.table.across == .Some(1) && app.table.chosen.has(1002), "still there after typing")
+    assert p.key(mut app, "end")
+    assert app.table.across == .Some(4)
+    assert p.key(mut app, "home") && p.key(mut app, "escape")
+    assert p.check(app.table.across.is_none() && app.table.chosen.count(6) == 1, "the cell first")
+    assert p.key(mut app, "escape")
+    assert app.table.chosen.count(6) == 0
+}
+
+test "what was typed is kept when the keyboard goes elsewhere: a button, a tab, another cell, a scroll" {
+    let p = testing.phone_of<Msg>(900, 500)
+    p.mouse()
+    let app = App { edits: true, beside: true }
+    p.show(mut app)
+    assert p.tap(mut app, "Client: Alder") && p.tap(mut app, "Client: Alder")
+    p.write(mut app, "Alderman")
+    assert p.tap(mut app, "Elsewhere")
+    assert p.check(app.table.editing.is_none() && app.typed == "edit 1 0 words Alderman", app.typed.clone())
+    // A number half typed, and then the other tab: it is the app's by the time the table is gone.
+    assert p.tap(mut app, "Amount: 100")
+    p.write(mut app, "12")
+    assert p.tap(mut app, "Notes tab")
+    assert p.check(app.tab == 1 && app.typed == "edit 1 1 number 12.0", app.typed.clone())
+    assert p.tap(mut app, "Invoices")
+    assert p.check(app.table.editing.is_none() && p.sees("Amount: 100"), "no field is left open")
+    // Another row: the words are kept and that row is chosen.
+    assert p.tap(mut app, "Client: Alder")
+    p.write(mut app, "Aldous")
+    assert p.tap(mut app, "Client: Elm")
+    assert p.check(app.table.editing.is_none() && app.typed == "edit 1 0 words Aldous", app.typed.clone())
+    // Scrolled out of sight and back, what is half typed is still there.
+    app.data.rows = 40
+    p.show(mut app)
+    assert p.tap(mut app, "Client: Elm")
+    p.write(mut app, "Elmer")
+    p.wheel(mut app, 300.0, 300.0, 900.0)
+    p.settle(mut app)
+    assert p.gone("Select Elm")
+    p.wheel(mut app, 300.0, 300.0, -900.0)
+    p.settle(mut app)
+    assert p.check(app.table.draft == "Elmer" && app.table.editing.is_some(), app.table.draft.clone())
+    assert p.tap(mut app, "Elsewhere")
+    assert p.check(app.typed == "edit 2 0 words Elmer", app.typed.clone())
+}

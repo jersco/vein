@@ -1,0 +1,164 @@
+/// `vein.zoomable`: pinched, dragged and tapped twice, without `draw`.
+namespace testing.zoom_tests
+
+pub enum Msg { Pressed }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    turns: bool = false
+    marked: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("space", ui.Box { h: .Fixed(100.0) }) { mut _v => () }
+            vein.zoomable(mut v, e, "plan", vein.Zoomable { w: 300.0, h: 300.0, turns: s.turns }) { mut v =>
+                v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.button_box("open", "Dot", .Fixed(40.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
+                    if s.marked { v.button_box("mark", "Mark", .Fixed(40.0), .Fixed(40.0), ui.StyleId.none(), .Pressed) }
+                }
+            }
+            for i in 0..30u64 { v.button_box("below ${i}", "Below ${i}", .Fill, .Fixed(40.0), ui.StyleId.none(), .Pressed) }
+        }
+    }
+
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) < by }
+priv fn mid(r: ui.Rect) -> (f32, f32) { (r.x + r.w / 2.0, r.y + r.h / 2.0) }
+
+/// Whether the dot, in the middle of the 300 by 300 at 0, 100 to begin with, is `w` wide with its middle at `x`, `y`.
+priv fn dot_is(p: testing.Phone<Msg>, w: f32, x: f32, y: f32) -> bool {
+    let r = p.rect("Dot")
+    let (mx, my) = mid(r)
+    near(r.w, w, 2.0) && near(mx, x, 3.0) && near(my, y, 3.0)
+}
+
+test "two fingers that part make it larger about their middle, without drawing" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    assert dot_is(p, 40.0, 150.0, 250.0)
+    p.finger_down(mut app, 110.0, 250.0)
+    p.second_down(mut app, 190.0, 250.0)
+    let before = p.work()
+    p.both_to(mut app, 70.0, 250.0, 230.0, 250.0)
+    assert p.work().since(before).draws() == 0u64
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    assert dot_is(p, 80.0, 150.0, 250.0)
+}
+
+test "past the most and below its own size it springs back" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    assert p.pinch(mut app, "Dot", 8.0)
+    p.rest(mut app, 1.0)
+    assert dot_is(p, 160.0, 150.0, 250.0)
+    let q = testing.phone<Msg>()
+    let other = App {}
+    q.show(mut other)
+    assert q.pinch(mut other, "Dot", 0.4)
+    q.rest(mut other, 1.0)
+    assert dot_is(q, 40.0, 150.0, 250.0)
+}
+
+test "zoomed in, a finger drags it, it glides on and stops at the edge" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    assert p.pinch(mut app, "Dot", 2.0)
+    p.rest(mut app, 1.0)
+    p.finger_down(mut app, 200.0, 180.0)
+    let before = p.work()
+    p.move_by(mut app, -16.0, 0.0, 0.1)
+    assert p.work().since(before).draws() == 0u64
+    assert near(mid(p.rect("Dot")).0, 142.0, 3.0)
+    p.lift(mut app)
+    p.rest(mut app, 4.0)
+    // The finger left at 160 points a second, which carries it some 80 further.
+    let (x, y) = mid(p.rect("Dot"))
+    assert near(x, 62.0, 6.0) && near(y, 250.0, 3.0)
+    p.finger_down(mut app, 200.0, 180.0)
+    p.move_by(mut app, -250.0, 0.0, 0.1)
+    p.lift(mut app)
+    p.rest(mut app, 2.0)
+    // Its right edge is at the right edge of its place, and half the dot is past the left one.
+    let r = p.rect("Dot")
+    assert near(r.x, 0.0, 1.0) && near(r.w, 40.0, 3.0)
+}
+
+test "not zoomed, a finger on it scrolls the page" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    p.finger_down(mut app, 150.0, 350.0)
+    p.move_by(mut app, 0.0, -80.0)
+    p.lift(mut app)
+    assert p.rect("Dot").y < 170.0
+}
+
+test "a second tap zooms in at the finger, and another pair out again" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    p.tap_at(mut app, 100.0, 200.0)
+    p.rest(mut app, 0.1)
+    p.tap_at(mut app, 100.0, 200.0)
+    p.rest(mut app, 1.0)
+    // What was under the finger, 50 up and left of the dot, is under it still.
+    assert dot_is(p, 100.0, 225.0, 325.0)
+    p.tap_at(mut app, 100.0, 200.0)
+    p.rest(mut app, 0.1)
+    p.tap_at(mut app, 100.0, 200.0)
+    p.rest(mut app, 1.0)
+    assert dot_is(p, 40.0, 150.0, 250.0)
+}
+
+test "a drag and then a tap are no double tap" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    p.finger_down(mut app, 100.0, 300.0)
+    p.move_by(mut app, 0.0, -100.0)
+    p.lift(mut app)
+    p.tap_at(mut app, 100.0, 200.0)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Dot").w, 40.0, 2.0)
+}
+
+test "two fingers turn it where it says they may" {
+    let p = testing.phone<Msg>()
+    let app = App { marked: true, turns: true }
+    p.show(mut app)
+    assert p.pinch(mut app, "Dot", 2.0, 90.0)
+    p.rest(mut app, 1.0)
+    // The mark was right of the dot, and a quarter turn puts it below.
+    let ((dx, dy), (mx, my)) = (mid(p.rect("Dot")), mid(p.rect("Mark")))
+    assert near(mx, dx, 4.0) && near(my, dy + 80.0, 6.0)
+    let q = testing.phone<Msg>()
+    let still = App { marked: true }
+    q.show(mut still)
+    assert q.pinch(mut still, "Dot", 2.0, 90.0)
+    q.rest(mut still, 1.0)
+    assert near(mid(q.rect("Mark")).1, mid(q.rect("Dot")).1, 4.0)
+}
+
+/// What a host says for two fingers on a trackpad, or Ctrl and the wheel: no finger is on the screen.
+test "a host's own pinch zooms it too" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let at: i32 = (150 * 16) << 16 | (250 * 16)
+    let (begins, moves, ends): (u32, u32, u32) = (0, 1, 2)
+    p.send(mut app, ui.EV_PINCH, begins << 28 | 4096u32, 0, at)
+    p.send(mut app, ui.EV_PINCH, moves << 28 | 8192u32, 0, at)
+    p.send(mut app, ui.EV_PINCH, ends << 28 | 8192u32, 0, at)
+    p.rest(mut app, 1.0)
+    assert dot_is(p, 80.0, 150.0, 250.0)
+}

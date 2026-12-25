@@ -1,0 +1,192 @@
+/// One finger shared by a sheet and its page, by a folding header and its list, and by a list and the one it lies in.
+namespace testing.shared_finger_tests
+
+pub enum Msg { Sheet(vein.SheetTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    detent: vein.Detent = .Both
+    open: bool = true
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Sheet(t) => if t is .Dismiss { s.open = false } } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        let bar = vein.SheetBar { done: "", detent: s.detent }
+        vein.layered_sheet(mut v, e, "sheet", s.open, bar, { t => .Sheet(t) }, { mut _v, move _e => () }, { mut _v, move _e => () }, { mut _v => () }, { mut v => lines(mut v, e, "Line", 60) }, { mut _v => () }, { mut _v => () })
+    }
+}
+
+priv fn lines(mut v: ui.View<Msg>, e: vein.Env, what: str, n: u64) {
+    for k in 0u64..n {
+        v.col_at("row", k, ui.Box { h: .Fixed(44.0) }) { mut v => vein.text(mut v, e, "words", "$what $k", .Body, .Primary) }
+    }
+}
+
+/// Lets the frames that guess where the finger will be catch up with where it rests.
+priv fn rest(mut p: testing.Phone<Msg>, mut app: App, x: f32, y: f32) {
+    p.move_to(mut app, x, y, 0.3)
+    p.wait(mut app, 0.1)
+}
+
+/// Takes the finger up and down over `ys` and checks that `words` stays as far under it as it was at the first.
+priv fn follows(mut p: testing.Phone<Msg>, mut app: App, words: str, ys: [f32]) -> bool {
+    rest(mut p, mut app, 200.0, ys[0])
+    let under = p.rect(words).y - ys[0]
+    let ok = true
+    for y in ys {
+        rest(mut p, mut app, 200.0, y)
+        let now = p.rect(words).y - y
+        ok = p.check(std.f32.abs(now - under) < 1.5, "at $y the line is $now under the finger, not $under") && ok
+    }
+    ok
+}
+
+test "one finger takes a sheet from half to full and scrolls on, and back, without a jump" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let first = p.rect("Line 6")
+    let y = first.y + 8.0
+    p.finger_down(mut app, 200.0, y)
+    p.move_to(mut app, 200.0, y - 30.0, 0.1)
+    p.wait(mut app, 0.1)
+    let before = p.work()
+    assert follows(mut p, mut app, "Line 6", [y - 30.0, y - 200.0, y - 380.0, y - 460.0, y - 520.0])
+    assert p.check(p.rect("Line 0").y < 0.0 + 60.0, "the page scrolled on past the top, ${p.rect("Line 0").y}")
+    // And back again, over the same places.
+    assert follows(mut p, mut app, "Line 6", [y - 460.0, y - 300.0, y - 100.0, y - 30.0, y + 40.0])
+    assert p.equals(p.work().since(before).draws(), 0u64, "draws while the finger is down")
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+}
+
+test "the same finger takes a full sheet's page to its top and then the sheet down" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, detent: .Large }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let start = p.rect("Line 8").y
+    let y = start + 8.0
+    p.finger_down(mut app, 200.0, y)
+    assert follows(mut p, mut app, "Line 8", [y - 30.0, y - 200.0, y - 30.0, y + 100.0, y + 200.0, y - 100.0])
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(app.open && p.rect("Line 8").y < start - 60.0, "it stays full and its page scrolled")
+}
+
+test "a page that is flicked down to its top does not throw its sheet away" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, detent: .Large }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let start = p.rect("Line 0").y
+    assert p.swipe(mut app, "Line 10", .Up, 300.0)
+    p.wait(mut app, 1.0)
+    p.finger_down(mut app, 200.0, 300.0)
+    p.move_to(mut app, 200.0, 700.0, 0.1)
+    p.lift(mut app)
+    p.wait(mut app, 1.5)
+    assert p.check(app.open, "it is still open")
+    assert p.check(std.f32.abs(p.rect("Line 0").y - start) < 2.0, "the page is at its top, ${p.rect("Line 0").y}")
+    p.finger_down(mut app, 200.0, 300.0)
+    p.move_to(mut app, 200.0, 700.0, 0.1)
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(!app.open, "and from its top a flick closes it")
+}
+
+test "a flick that fills a sheet goes on in its page" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    p.finger_down(mut app, 200.0, 700.0)
+    p.move_to(mut app, 200.0, 150.0, 0.12)
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(p.rect("Line 0").y < 0.0 - 300.0, "the page glided on: line 0 is at ${p.rect("Line 0").y}")
+}
+
+// An app's own: a header 200 high that goes up until 60 of it shows, ahead of its list, and a list inside another.
+
+pub enum Own { No }
+
+pub struct Fold {
+    system: vein.System = vein.System {}
+    nested: bool = false
+}
+
+impl ui.App<Own> for Fold {
+    fn draw(s: Self, mut v: ui.View<Own>) {
+        let e = s.system.env(vein.Theme {})
+        if s.nested {
+            v.scroll("outer", ui.Box { h: .Fill }) { mut v =>
+                v.scroll("inner", ui.Box { h: .Fixed(300.0) }) { mut v => rows(mut v, e, "Inner", 12) }
+                rows(mut v, e, "Outer", 40)
+            }
+            return
+        }
+        let folded = v.live("folded", 0.0, ui.motion.SETTLE)
+        v.col("app", ui.Box { h: .Fill }) { mut v =>
+            v.follow(folded, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: -140.0 }])
+            let _ = v.drag(folded, .Vertical, -140.0, [0.0, 1.0], ui.motion.SETTLE, 0.3, 0.2, false, true, true)
+            v.col("header", ui.Box { h: .Fixed(200.0) }) { mut v =>
+                vein.text(mut v, e, "title", "Header", .Body, .Primary)
+            }
+            v.scroll("list", ui.Box { h: .Fill }) { mut v => rows(mut v, e, "Row", 40) }
+        }
+    }
+    fn on(mut s: Self, _msg: Own, mut _cmds: ui.Cmds<Own>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Own>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn rows(mut v: ui.View<Own>, e: vein.Env, what: str, n: u64) {
+    for k in 0u64..n {
+        v.col_at(what, k, ui.Box { h: .Fixed(44.0) }) { mut v => vein.text(mut v, e, "words", "$what $k", .Body, .Primary) }
+    }
+}
+
+priv fn slide(mut p: testing.Phone<Own>, mut app: Fold, y: f32) {
+    p.move_to(mut app, 200.0, y, 0.3)
+    p.wait(mut app, 0.1)
+}
+
+test "a header folds before its list scrolls, and unfolds only from the top of it" {
+    let p = testing.phone<Own>()
+    let app = Fold { system: p.system }
+    p.show(mut app)
+    p.finger_down(mut app, 200.0, 500.0)
+    slide(mut p, mut app, 470.0)
+    let under = p.rect("Row 5").y - 470.0
+    for y in [400.0f32, 250.0, 150.0, 300.0, 470.0] {
+        slide(mut p, mut app, y)
+        assert p.check(std.f32.abs(p.rect("Row 5").y - y - under) < 1.5, "at $y the row is ${p.rect("Row 5").y - y} under the finger, not $under")
+    }
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+}
+
+// Twelve rows in 300 leave the inner list 228 to go. The outer one's row 3 is at 432 before it moves.
+test "a list inside a list hands the finger on at its end" {
+    let p = testing.phone<Own>()
+    let app = Fold { system: p.system, nested: true }
+    p.show(mut app)
+    p.finger_down(mut app, 200.0, 280.0)
+    slide(mut p, mut app, 250.0)
+    slide(mut p, mut app, 100.0)
+    assert p.check(std.f32.abs(p.rect("Outer 3").y - 432.0) < 0.5, "the inner one first, the outer one not yet: ${p.rect("Outer 3").y}")
+    let inner = 0.0 - p.rect("Inner 0").y
+    slide(mut p, mut app, -100.0)
+    let outer = 432.0 - p.rect("Outer 3").y
+    assert p.check(std.f32.abs(0.0 - p.rect("Inner 0").y - outer - 228.0) < 0.5, "the inner one is at its end: ${0.0 - p.rect("Inner 0").y - outer}")
+    assert p.check(std.f32.abs(outer - (200.0 - (228.0 - inner))) < 0.5, "and the outer one took the rest, $outer after $inner")
+    p.lift(mut app)
+}

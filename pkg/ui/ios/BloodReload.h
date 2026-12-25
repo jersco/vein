@@ -1,0 +1,30 @@
+// The compiled Blood code a view runs. A debug build can swap it while the app is open.
+#import <UIKit/UIKit.h>
+#import "BloodState.h"
+
+typedef struct {
+    uint64_t (*open)(const uint8_t *data, size_t size);
+    void (*close)(uint64_t handle);
+    uint64_t (*event)(uint64_t handle, uint32_t kind, uint32_t mods, int32_t a, int32_t b, uint64_t t_ns, bool reduce, const uint8_t *text, size_t size);
+    uint64_t (*snapshot)(uint64_t handle, uint8_t *out, size_t size);
+    uint32_t (*adopt)(uint64_t handle);
+#if BLOOD_RELOAD
+    size_t (*state)(BloodPart *parts);
+    const char *(*trap)(void);
+#endif
+} BloodCode;
+
+#if BLOOD_RELOAD
+// Takes what `vein dev` sends: new code, or a compile error to show. It comes over the network, or as files in tmp/hot
+// (`N-SIZE.dylib` and `N-SIZE.txt`, answered in `tmp/hot/status`). `swap` says what became of the app's state.
+@interface BloodReload : NSObject
+- (instancetype)initWithView:(UIView *)view swap:(NSString *(^)(BloodCode code))swap;
+// `vein do`: sends a request into the running app, on the main thread. NO when it cannot take one now.
+@property(nonatomic, copy) BOOL (^drive)(uint32_t number, NSData *line);
+- (void)stop;
+// Shows words over the app, or takes them away.
+- (void)note:(NSString *)words;
+@end
+// Swaps the runtime state of two pieces of code, so the app's data moves from one to the other.
+void BloodExchange(BloodCode a, BloodCode b);
+#endif

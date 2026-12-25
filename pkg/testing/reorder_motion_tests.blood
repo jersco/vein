@@ -1,0 +1,94 @@
+/// A row held and dragged goes with the finger without `draw`: the list hears only when it passes a neighbour.
+namespace testing.reorder_motion_tests
+
+pub enum Msg { Move(u64, u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    moved: Option<(u64, u64)> = .None
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "form") { mut v =>
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                vein.reorder(mut v, e, "list", 6u64, { from, to => .Move(from, to) }) { mut v, i =>
+                    vein.labeled_content(mut v, e, "row", "Item $i", "")
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Move(a, b) => s.moved = .Some((a, b)) } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a held row goes with the finger, and draws only as it passes a neighbour" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    let r = p.rect("Item 1")
+    let tall = p.rect("Item 2").y - r.y
+    let y = r.y + r.h / 2.0
+    p.finger_down(mut app, 100.0, y)
+    p.wait(mut app, 2.0)
+    // Within its own place: nothing to say, and nothing still coming to rest.
+    p.move_to(mut app, 100.0, y + tall * 0.2, 0.2)
+    let before = p.work()
+    p.move_to(mut app, 100.0, y + tall * 0.4, 0.5)
+    assert p.equals(p.work().since(before).draws(), 0u64, "draws within its place")
+    p.wait(mut app, 0.1)
+    assert p.check(std.f32.abs(p.rect("Item 1").y - r.y - tall * 0.4) < 1.5, "under the finger: ${p.rect("Item 1").y - r.y}")
+    // Past two neighbours, which make way.
+    let third = p.rect("Item 3").y
+    p.move_to(mut app, 100.0, y + tall * 2.1, 0.5)
+    p.wait(mut app, 1.0)
+    assert p.check(std.f32.abs(p.rect("Item 1").y - r.y - tall * 2.1) < 1.5, "still under it: ${p.rect("Item 1").y - r.y}")
+    assert p.check(std.f32.abs(third - p.rect("Item 3").y - tall) < 1.5, "the one it passed moved up: ${third - p.rect("Item 3").y}")
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(app.moved is .Some(m) && m.0 == 1u64 && m.1 == 3u64, "told once where it went")
+}
+
+// An app's own: a chip moved in both directions.
+
+pub enum Own { No }
+
+pub struct Chip { system: vein.System = vein.System {} }
+
+impl ui.App<Own> for Chip {
+    fn draw(s: Self, mut v: ui.View<Own>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("chip", ui.Box { h: .Fixed(80.0) }) { mut v =>
+            let x = v.slide("x", 0.0)
+            let y = v.slide("y", 0.0)
+            v.follow(x, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: 1.0 }])
+            v.follow(y, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 1.0 }])
+            if v.pan(.Any, .Some(x), .Some(y)) is .Some(ev) && !(ev.kind is .End | .Cancel) {
+                v.quiet_within(ui.Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 })
+            }
+            vein.text(mut v, e, "words", "Drag me", .Body, .Primary)
+        }
+    }
+    fn on(mut s: Self, _msg: Own, mut _cmds: ui.Cmds<Own>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Own>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a pan moves an x and a y that one box follows, without draw" {
+    let p = testing.phone<Own>()
+    let app = Chip { system: p.system }
+    p.show(mut app)
+    p.finger_down(mut app, 100.0, 40.0)
+    p.move_to(mut app, 130.0, 60.0, 0.2)
+    p.wait(mut app, 0.1)
+    // The pan began a little way from where the finger came down: what counts is how far it goes from here.
+    let r = p.rect("Drag me")
+    let before = p.work()
+    p.move_to(mut app, 250.0, 300.0, 0.3)
+    p.wait(mut app, 0.1)
+    assert p.equals(p.work().since(before).draws(), 0u64, "draws")
+    let now = p.rect("Drag me")
+    assert p.check(std.f32.abs(now.x - r.x - 120.0) < 1.5 && std.f32.abs(now.y - r.y - 240.0) < 1.5, "both ways: ${now.x - r.x}, ${now.y - r.y}")
+}

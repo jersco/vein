@@ -1,0 +1,103 @@
+/// What differs between two states of an app, a line for each, for `why`. A secret is named, never said.
+namespace drive.wire
+
+/// The most lines said, and the most of one value.
+const LINES: u64 = 20u64
+const VALUE: u64 = 60u64
+
+fn short(v: std.json.Value) -> str {
+    let out = ""
+    put_value(v, mut out)
+    if out.len() > VALUE { "${out[0..whole_chars(out, VALUE)]}…" } else { out }
+}
+
+/// What a thing in a list is known by: its `id`, when it has one.
+fn id_of(v: std.json.Value) -> str {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] == "id" { return values[i].encode() } }
+    }
+    ""
+}
+
+/// The place in `list` of the thing that is `v`: the one with its `id`, else the one that reads the same.
+fn found_in(list: std.json.Value, v: std.json.Value) -> Option<u64> {
+    let id = id_of(v.clone())
+    let same = v.encode()
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { continue }
+        if if id != "" { id_of(x.clone()) == id } else { x.encode() == same } { return .Some(i) }
+    }
+    .None
+}
+
+fn under(path: str, name: str) -> str { if path == "" { name.clone() } else { "$path.$name" } }
+
+fn walk(a: std.json.Value, b: std.json.Value, path: str, mut lines: Vec<str>) {
+    if a.encode() == b.encode() { return }
+    let name = if path == "" { "the state" } else { path.clone() }
+    match a.clone() {
+        .Object { keys, values } => if b is .Object { keys: now, values: held } {
+            for i in 0..keys.len() {
+                let there = false
+                for j in 0..now.len() {
+                    if now[j] != keys[i] { continue }
+                    there = true
+                    let here = under(path, keys[i].clone())
+                    // Under a secret's name only that it changed is said.
+                    if !secret_name(keys[i].clone()) { walk(values[i].clone(), held[j].clone(), here, mut lines) }
+                    else if values[i].encode() != held[j].encode() { lines.push("$here changed (hidden)") }
+                }
+                if !there { lines.push("${under(path, keys[i].clone())} is gone") }
+            }
+            for j in 0..now.len() {
+                let had = false
+                for i in 0..keys.len() { if keys[i] == now[j] { had = true } }
+                if !had { lines.push("${under(path, now[j].clone())} is new: ${if secret_name(now[j].clone()) { HIDDEN.clone() } else { short(held[j].clone()) }}") }
+            }
+            return
+        },
+        .List { .. } => if b is .List { .. } {
+            // Things with an `id` are followed wherever they moved; so is anything when some were added or taken.
+            let by_id = a.len() > 0 && a.at_view(0) is .Some(x) && id_of(x.clone()) != ""
+            if a.len() == b.len() && !by_id {
+                for i in 0..a.len() {
+                    if a.at_view(i) is .Some(x) && b.at_view(i) is .Some(y) { walk(x.clone(), y.clone(), under(path, "$i"), mut lines) }
+                }
+                return
+            }
+            if a.len() != b.len() { lines.push("$name: ${a.len()} -> ${b.len()} in the list") }
+            let before = lines.len()
+            for i in 0..a.len() {
+                let .Some(x) = a.at_view(i) else { continue }
+                match found_in(b.clone(), x.clone()) {
+                    .Some(j) => if by_id && b.at_view(j) is .Some(y) { walk(x.clone(), y.clone(), under(path, "$j"), mut lines) },
+                    .None => lines.push("$name lost ${short(x.clone())}"),
+                }
+            }
+            for j in 0..b.len() {
+                let .Some(y) = b.at_view(j) else { continue }
+                if found_in(a.clone(), y.clone()) is .None { lines.push("${under(path, "$j")} is new: ${short(y.clone())}") }
+            }
+            if lines.len() == before && a.len() == b.len() { lines.push("$name is in another order") }
+            return
+        },
+        _ => {},
+    }
+    lines.push("$name: ${short(a)} -> ${short(b)}")
+}
+
+/// The changes between `before` and `after`, both JSON. Empty when nothing changed, or when either is not JSON.
+pub fn changes(before: str, after: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    if before == after { return lines }
+    try {
+        let a = std.json.Value.parse(before)?
+        let b = std.json.Value.parse(after)?
+        walk(a, b, "", mut lines)
+    } catch { std.json.Bad { .. } => () }
+    if lines.len() <= LINES { return lines }
+    let out: Vec<str> = []
+    for i in 0..LINES { out.push(lines[i].clone()) }
+    out.push("and ${lines.len() - LINES} changes more: `state` shows what is held now")
+    out
+}

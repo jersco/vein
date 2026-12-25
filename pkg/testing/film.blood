@@ -1,0 +1,151 @@
+/// A film of the screen: every frame from `roll` to `cut`, each node where it was drawn, and what a person would see
+/// go wrong in it.
+///
+///     p.animations()
+///     p.roll()
+///     assert p.tap(mut app, "Show sheet")
+///     assert p.settle(mut app)
+///     let film = p.cut()
+///     assert film.smooth() && film.prompt() && film.quiet(4)
+///     assert film.stayed("Home")
+namespace testing
+
+/// One node as a frame showed it.
+@derive(Copy)
+struct Shot { id: ui.Id, rect: ui.Rect, alpha: f32 }
+
+struct Shots { t_ns: u64, nodes: Vec<testing.Shot> }
+
+struct Named { id: ui.Id, words: str }
+
+pub struct Film {
+    frames: Vec<testing.Shots>
+    names: Vec<testing.Named>
+    /// The frame the first touch or key came in.
+    touched: u64
+    /// What `draw` was run for while it rolled.
+    pub work: ui.Work
+}
+
+/// Starts filming. Take the frames with `animations`, at 120 a second of the test's clock. From here on a frame is
+/// drawn only when a phone would draw one, as after `exactly`.
+pub fn Phone.roll<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    if !p.shown { p.show(mut app) }
+    p.exactly()
+    p.reel = []
+    p.rolling = true
+    p.touched_at = .None
+    p.reel_from = p.work()
+    p.shoot()
+}
+
+/// Stops filming and gives what was filmed.
+pub fn Phone.cut<Msg>(mut p: Phone<Msg>) -> testing.Film {
+    p.rolling = false
+    let names: Vec<testing.Named> = []
+    for f in p.all() { names.push(testing.Named { id: f.id, words: f.words.clone() }) }
+    let frames: Vec<testing.Shots> = []
+    for f in p.reel { let nodes: Vec<testing.Shot> = []; for n in f.nodes { nodes.push(n) }; frames.push(testing.Shots { t_ns: f.t_ns, nodes }) }
+    testing.Film { frames, names, touched: p.touched_at ?? 0, work: p.work().since(p.reel_from) }
+}
+
+/// Adds the frame now on the screen to the film. What cannot be seen is left out.
+fn Phone.shoot<Msg>(mut p: Phone<Msg>) {
+    if !p.rolling { return }
+    let (wide, high) = (p.wide.to_f32(), p.high.to_f32())
+    let nodes: Vec<testing.Shot> = []
+    for i in 0..p.w.slab.shown.id.len() {
+        let rect = p.w.slab.shown.presented[i]
+        let alpha = if i < p.w.slab.shown.alpha.len() { p.w.slab.shown.alpha[i] } else { 0.0 }
+        if alpha <= 0.02 || rect.w <= 0.0 || rect.h <= 0.0 || rect.x >= wide || rect.y >= high || rect.x + rect.w <= 0.0 || rect.y + rect.h <= 0.0 { continue }
+        nodes.push(testing.Shot { id: p.w.slab.shown.id[i], rect, alpha })
+    }
+    let t_ns = p.w.now_ns
+    let shot = testing.Shots { t_ns, nodes }
+    // Drawn twice at one time, only the second is seen.
+    if p.reel.len() > 0 && p.reel[p.reel.len() - 1].t_ns == t_ns { p.reel[p.reel.len() - 1] = move shot } else { p.reel.push(move shot) }
+}
+
+priv fn shot(f: testing.Shots, id: ui.Id, near: u64) -> Option<testing.Shot> {
+    if near < f.nodes.len() && f.nodes[near].id == id { return .Some(f.nodes[near]) }
+    for n in f.nodes { if n.id == id { return .Some(n) } }
+    .None
+}
+
+/// The largest change of a place or size.
+priv fn change(a: ui.Rect, b: ui.Rect) -> f32 {
+    std.num.max<f32>(std.num.max<f32>(std.f32.abs(b.x - a.x), std.f32.abs(b.y - a.y)), std.num.max<f32>(std.f32.abs(b.w - a.w), std.f32.abs(b.h - a.h)))
+}
+
+priv fn Film.called(film: testing.Film, id: ui.Id, at: ui.Rect) -> str {
+    for n in film.names { if n.id == id && n.words != "" { return "\"${n.words}\"" } }
+    "the box ${at.w.to_i32()} by ${at.h.to_i32()} at ${at.x.to_i32()}, ${at.y.to_i32()}"
+}
+
+/// How far the node went in the step from frame `i - 1` to frame `i`, 0 when it was not in both.
+priv fn Film.step(film: testing.Film, id: ui.Id, near: u64, i: u64) -> f32 {
+    if i == 0 || i >= film.frames.len() { return 0.0 }
+    let .Some(a) = shot(film.frames[i - 1], id, near) else { return 0.0 }
+    let .Some(b) = shot(film.frames[i], id, near) else { return 0.0 }
+    change(a.rect, b.rect)
+}
+
+/// Nothing jumped: no step of more than 8 points that is far larger than the steps before and after it.
+pub fn Film.smooth(film: testing.Film) -> bool {
+    for i in 1..film.frames.len() {
+        for k in 0..film.frames[i].nodes.len() {
+            let n = film.frames[i].nodes[k]
+            let here = film.step(n.id, k, i)
+            if here <= 8.0 { continue }
+            let around = std.num.max<f32>(film.step(n.id, k, i - 1), film.step(n.id, k, i + 1))
+            if here > around * 2.5 {
+                say_failed("smooth: ${film.called(n.id, n.rect)} jumped $here points in frame $i of ${film.frames.len()}; the frames around moved ${film.step(n.id, k, i - 1)} and ${film.step(n.id, k, i + 1)}")
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// What says `words` never moved or changed its size by a quarter of a point.
+pub fn Film.stayed(film: testing.Film, words: str) -> bool {
+    let seen = false
+    for named in film.names {
+        if named.words != words { continue }
+        let first: Option<ui.Rect> = .None
+        for i in 0..film.frames.len() {
+            let .Some(s) = shot(film.frames[i], named.id, 0) else { continue }
+            seen = true
+            if first is .Some(a) && change(a, s.rect) >= 0.25 {
+                say_failed("stayed: \"$words\" moved ${change(a, s.rect)} points in frame $i")
+                return false
+            }
+            if first is .None { first = .Some(s.rect) }
+        }
+    }
+    if !seen { say_failed("stayed: nothing on the screen says \"$words\"") }
+    seen
+}
+
+/// Something moved, faded or came within `within` frames of the first touch.
+pub fn Film.prompt(film: testing.Film, within: u64 = 3) -> bool {
+    for i in (film.touched + 1)..film.frames.len() {
+        for k in 0..film.frames[i].nodes.len() {
+            let n = film.frames[i].nodes[k]
+            let moved = if shot(film.frames[i - 1], n.id, k) is .Some(a) { change(a.rect, n.rect) > 0.05 || std.f32.abs(a.alpha - n.alpha) > 0.01 } else { true }
+            if !moved { continue }
+            if i - film.touched <= within { return true }
+            say_failed("prompt: nothing moved until ${i - film.touched} frames after the touch")
+            return false
+        }
+    }
+    say_failed("prompt: nothing moved after the touch")
+    false
+}
+
+/// `draw` ran at most `most` times, and never only because something was moving.
+pub fn Film.quiet(film: testing.Film, most: u64) -> bool {
+    if film.work.motions == 0 && film.work.draws() <= most { return true }
+    say_failed("quiet: draw ran ${film.work.draws()} times, ${film.work.motions} to move, in ${film.work.frames} frames")
+    false
+}

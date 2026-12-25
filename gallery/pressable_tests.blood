@@ -1,0 +1,220 @@
+/// Cards and buttons of an app's own, made with `vein.pressable`.
+namespace gallery.pressable_tests
+
+priv enum Msg { Open, Inner }
+
+priv struct App { system: vein.System = vein.System {}, opened: u64 = 0, inner: u64 = 0, off: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "form") { mut v =>
+            let surface = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card)), corners: .Squircle, radius: 20.0 })
+            vein.pressable(mut v, e.disabled(s.off), "card", "Open the run", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0, style: surface }, .Open) { mut v, down =>
+                vein.span(mut v, e, "name", "Morning run", .Headline, .Primary)
+                vein.span(mut v, e, "far", "5 km", .Body, .Secondary)
+                vein.button(mut v, e, "inner", "Share", vein.ButtonSpec { style: .Bordered }, .Inner)
+            }
+            vein.span(mut v, e, "after", "After the card", .Body, .Primary)
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => s.opened += 1
+            .Inner => s.inner += 1
+        }
+    }
+}
+
+test "a pressable is as tall as its content, and buttons in it work by themselves" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let card = p.rect("Open the run")
+    let after = p.rect("After the card")
+    assert p.check(card.h > 80.0 && card.h < 200.0, "height ${card.h.to_u64()}")
+    assert p.check(after.y > card.y + card.h - 1.0, "what follows is below it")
+    assert p.tap(mut app, "Share")
+    assert p.equals(app.inner, 1u64, "inner") && p.equals(app.opened, 0u64, "opened")
+    assert p.tap(mut app, "Open the run")
+    assert p.equals(app.opened, 1u64, "opened")
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Open the run")
+}
+
+priv struct Page { system: vein.System = vein.System {}, added: u64 = 0, large: bool = true }
+priv enum PageMsg { Add, None }
+
+impl ui.App<PageMsg> for Page {
+    fn draw(s: Self, mut v: ui.View<PageMsg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.navigation_with(mut v, e, "page", vein.Bar { title: "Today", subtitle: "Friday", large: s.large }, { _t => .None },
+            { mut v, move e => vein.icon_button(mut v, e, "me", "Profile", "person", .None) },
+            { mut v, move e => vein.icon_button(mut v, e, "add", "Add", "plus", .Add) }) { mut v => vein.span(mut v, e, "words", "Body", .Body, .Primary) }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<PageMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: PageMsg, mut cmds: ui.Cmds<PageMsg>) { if msg is .Add { s.added += 1 } }
+}
+
+test "a bar takes a subtitle and views of your own" {
+    let p = testing.phone<PageMsg>()
+    let app = Page { system: p.system }
+    p.show(mut app)
+    assert p.sees("Friday")
+    assert p.check(p.rect("Profile").x < p.rect("Add").x, "left, then right")
+    assert p.tap(mut app, "Add")
+    assert p.equals(app.added, 1u64, "added")
+    app.large = false
+    p.show(mut app)
+    assert p.sees("Friday") && p.sees("Today")
+}
+
+test "an app's own color goes where an Ink does" {
+    let p = testing.phone<Msg>()
+    let pink = vein.tone(0xe0245eu32, 0xff5c8au32)
+    let e = p.system.env(vein.Theme { colors: vein.Colors { own: [pink; 8] } })
+    assert e.color(.Own(3)).r == e.of(pink).r && e.color(.Of(pink)).g == e.of(pink).g
+}
+
+priv struct Rows { system: vein.System = vein.System {}, kcal: i64 = 100 }
+priv enum RowsMsg { Kcal(i64), Open }
+
+impl ui.App<RowsMsg> for Rows {
+    fn draw(s: Self, mut v: ui.View<RowsMsg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "form") { mut v =>
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                vein.button_row(mut v, e, "goal", "Goal", "${s.kcal} kcal", .Open)
+                vein.button_row(mut v, e, "note", "Note", "A value far too long to stand on one line beside its words, or on two, so the row has to make room for all of it", .Open)
+                vein.stepper_with(mut v, e, "kcal", "Calories: ${s.kcal}", s.kcal, 0, 112, vein.StepSpec { by: 5, name: "Calories" }) { n => .Kcal(n) }
+            }
+            chart.plot(mut v, e, "trend", chart.Plot { marks: [.Line { values: [3.0, 1.0, 4.0, 1.0, 5.0], fill: true, end: true }, .Rule { value: 6.0, words: "Target" }], width: 200.0, height: 60.0, axes: false })
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<RowsMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: RowsMsg, mut cmds: ui.Cmds<RowsMsg>) { if msg is .Kcal(n) { s.kcal = n } }
+}
+
+test "a button row says its value and grows with it, and a stepper steps by 5" {
+    let p = testing.phone<RowsMsg>()
+    let app = Rows { system: p.system }
+    p.show(mut app)
+    assert p.equals(p.value("Goal"), "100 kcal", "value")
+    assert p.check(p.rect("Note").h > 70.0, "height ${p.rect("Note").h.to_u64()}")
+    assert p.check(p.rect("Goal").h < 53.0, "one line ${p.rect("Goal").h.to_u64()}")
+    assert p.tap(mut app, "Increment Calories")
+    assert p.equals(app.kcal, 105i64, "up")
+    assert p.tap(mut app, "Increment Calories") && p.tap(mut app, "Increment Calories")
+    assert p.equals(app.kcal, 112i64, "the last step stops at the limit")
+}
+
+priv struct Bare { system: vein.System = vein.System {} }
+
+impl ui.App<RowsMsg> for Bare {
+    fn draw(s: Self, mut v: ui.View<RowsMsg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("own", ui.Box { w: .Fixed(e.theme.size.stepper_w) }) { mut v =>
+            vein.stepper_with(mut v, e, "s", "", 5, 0, 9, vein.StepSpec { name: "Minutes" }) { n => .Kcal(n) }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<RowsMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: RowsMsg, mut cmds: ui.Cmds<RowsMsg>) { let _ = msg }
+}
+
+test "a stepper with no words is the minus and plus alone, as wide as they are" {
+    let p = testing.phone<RowsMsg>()
+    let app = Bare { system: p.system }
+    p.show(mut app)
+    let width = p.system.env(vein.Theme {}).theme.size.stepper_w
+    let more = p.rect("Increment Minutes")
+    assert p.check(p.rect("Decrement Minutes").x < 1.0 && more.x + more.w <= width + 1.0, "ends at ${(more.x + more.w).to_u64()}")
+}
+
+/// A sheet with another to come over it: covered first, so it can be measured, then with the other there.
+priv struct Piled { system: vein.System = vein.System {}, step: i64 = 0 }
+
+impl ui.App<RowsMsg> for Piled {
+    fn draw(s: Self, mut v: ui.View<RowsMsg>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("root", ui.Box.fill()) { mut v =>
+            vein.sheet(mut v, e, "under", true, vein.SheetBar { detent: .Large, done: "", covered: s.step > 0 }, { _t => .Kcal(0) }) { mut v =>
+                vein.button(mut v, e, "open", "Under", vein.ButtonSpec {}, .Kcal(s.step + 1))
+            }
+            vein.sheet(mut v, e, "over", s.step > 1, vein.SheetBar { detent: .Large, done: "", stacked: true }, { _t => .Kcal(1) }) { mut v =>
+                vein.button(mut v, e, "close", "Over", vein.ButtonSpec {}, .Kcal(0))
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<RowsMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: RowsMsg, mut cmds: ui.Cmds<RowsMsg>) { if msg is .Kcal(n) { s.step = n } }
+}
+
+test "a covered sheet draws back to show behind the one stacked on it" {
+    let p = testing.phone<RowsMsg>()
+    let app = Piled { system: p.system }
+    p.show(mut app)
+    let alone = p.rect("Under")
+    assert p.tap(mut app, "Under")
+    let back = p.rect("Under")
+    // It shrinks about its middle, 16 points at each edge, so what is inside moves a little less than that.
+    assert p.check(back.x > alone.x + 13.0, "drawn back to ${back.x.to_u64()}")
+    assert p.tap(mut app, "Under")
+    let over = p.rect("Over")
+    assert p.check(over.y > alone.y + 5.0 && over.x == alone.x, "the one on top stands lower, at full width")
+    assert p.tap(mut app, "Over")
+    assert p.check(p.rect("Under").x < alone.x + 1.0, "back again")
+}
+
+priv struct Charts { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Charts {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let theme = vein.Theme { text: vein.Type { section_size: 13.0, caps: true } }
+        let e = s.system.env(theme)
+        vein.form(mut v, e, "form") { mut v =>
+            vein.section(mut v, e, "weight", "Trend", "") { mut v =>
+                chart.plot(mut v, e, "weight", chart.Plot { words: "Weight", names: ["December 20", "December 21", "December 22", "December 23"], marks: [
+                    .Line { values: [80.0, 79.0, 79.5, 78.0], ink: .Secondary, name: "Scale" },
+                    .Line { values: [80.0, 79.6, 79.4, 78.9], name: "Trend" }] })
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { let _ = msg }
+}
+
+test "a chart of two lines names them, and section headers have their own face" {
+    let p = testing.phone<Msg>()
+    let app = Charts { system: p.system }
+    p.show(mut app)
+    assert p.sees("Scale") && p.sees("Trend") && p.sees("TREND")
+    assert p.check(p.rect("TREND").h < 20.0, "small ${p.rect("TREND").h.to_u64()}")
+}
+
+priv struct Form { system: vein.System = vein.System {}, grams: str = "" }
+priv enum FormMsg { Grams(str) }
+
+impl ui.App<FormMsg> for Form {
+    fn draw(s: Self, mut v: ui.View<FormMsg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "form") { mut v =>
+            vein.section(mut v, e, "food", "", "") { mut v =>
+                vein.field(mut v, e, "grams", vein.FieldOptions { hint: "0", name: "Protein, grams", keyboard: .Decimal, height: 80.0, size: 28.0 }, s.grams) { move x => .Grams(move x) }
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<FormMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: FormMsg, mut cmds: ui.Cmds<FormMsg>) { if msg is .Grams(x) { s.grams = x.clone() } }
+}
+
+test "a field has a name of its own, and a height" {
+    let p = testing.phone<FormMsg>()
+    let app = Form { system: p.system }
+    p.show(mut app)
+    assert p.check(p.rect("Protein, grams").h > 77.0, "height ${p.rect("Protein, grams").h.to_u64()}")
+    assert p.tap(mut app, "Protein, grams")
+    p.write(mut app, "31")
+    assert p.equals(app.grams, "31", "typed")
+}

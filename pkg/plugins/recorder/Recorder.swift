@@ -1,0 +1,67 @@
+import AVFoundation
+import UIKit
+
+final class RecorderPlugin: Plugin, RecorderCalls {
+    /// The recording there is: how to end it, keeping the file or not.
+    private var running: ((Bool) -> Void)?
+
+    func start(path: String, answers: Answers<RecorderEvent>) async throws {
+        guard await AVAudioApplication.requestRecordPermission() else { throw Failure(.denied, "The app may not use the microphone.") }
+        guard running == nil else { throw Failure(.unavailable, "It is recording already.") }
+        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, options: .defaultToSpeaker)
+        try AVAudioSession.sharedInstance().setActive(true)
+        let recorder = try AVAudioRecorder(url: BloodFiles.url(path), settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1])
+        recorder.isMeteringEnabled = true
+        guard recorder.record() else { throw Failure(.failed, "The microphone did not start.") }
+        // An app that plays in the background would go on recording there too: it does only when app.json says so.
+        let asked = Bundle.main.object(forInfoDictionaryKey: "BloodBackgroundRecording") as? Bool == true
+        // One that goes on ends when the app is swiped away, so that the file is whole.
+        let ends = asked ? UIApplication.willTerminateNotification : UIApplication.didEnterBackgroundNotification
+        let left = NotificationCenter.default.addObserver(forName: ends, object: nil, queue: .main) { _ in recorder.stop() }
+        var over = false
+        var timer: Timer?
+        let end = { [weak self] (keep: Bool) in
+            guard !over else { return }
+            over = true
+            timer?.invalidate()
+            // A call or another app can have taken the microphone: the file is finished then too.
+            recorder.stop()
+            NotificationCenter.default.removeObserver(left)
+            self?.running = nil
+            answers.end()
+            if keep { answers.send(.recorded(path)) } else { recorder.deleteRecording() }
+        }
+        let tick = Timer(timeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard recorder.isRecording else { return end(true) }
+                recorder.updateMeters()
+                answers.send(.at(seconds: recorder.currentTime, level: pow(10, Double(recorder.averagePower(forChannel: 0)) / 20)))
+            }
+        }
+        timer = tick
+        RunLoop.main.add(tick, forMode: .common)
+        running = end
+        answers.onStop { end(true) }
+    }
+
+    func finish() async throws { try ending(keep: true) }
+    func cancel() async throws { try ending(keep: false) }
+    private func ending(keep: Bool) throws {
+        guard let running else { throw Failure(.unavailable, "Nothing is being recorded.") }
+        running(keep)
+    }
+
+    func here() async throws -> RecorderEvent { .here(AVCaptureDevice.default(for: .audio) == nil ? .noneHere : .yes) }
+    func access() async throws -> RecorderEvent {
+        let may: NativeAccess = switch AVAudioApplication.shared.recordPermission {
+        case .undetermined: .canAsk
+        case .granted: .allowed
+        default: .settingsOnly
+        }
+        return .access(may)
+    }
+    func ask() async throws -> RecorderEvent {
+        _ = await AVAudioApplication.requestRecordPermission()
+        return try await access()
+    }
+}

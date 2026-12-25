@@ -1,0 +1,442 @@
+/// What a hand can do. It puts raw touches in, as a phone's host does, so the rules are the phone's own: 7 points of
+/// play before a drag, 0.42 seconds for a long press, a page that glides on when it is flicked.
+namespace testing
+
+/// Where the test's finger is. What it means is worked out by `ui.touch`, as on a phone.
+struct Hand {
+    down: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    second: Option<(f32, f32)> = .None
+}
+
+priv fn sixteenths(x: f32) -> i32 { std.f32.floor(x * 16.0 + 0.5).to_i32() }
+
+/// What a host says of a finger: `phase` is one of `ui.touch`'s, `after` how long from now it is. After `Phone.mouse` it
+/// is a mouse, whose drag does not scroll.
+priv fn Phone.finger<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, phase: u32, x: f32, y: f32, after: u64 = 0, number: u32 = 0) {
+    let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: (number << 8) | (if p.pointer { phase | ui.touch.MOUSE } else { phase }), a: sixteenths(x), b: sixteenths(y), t_ns: p.w.now_ns + after }
+    let _ = p.happen(mut app, ev, [])
+}
+
+/// A finger comes down at `x`, `y` and stays there until `lift`.
+pub fn Phone.finger_down<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+    if !p.shown { p.show(mut app) }
+    if p.hand.down { p.lift(mut app) }
+    p.hand = testing.Hand { down: true, x, y }
+    p.finger(mut app, ui.touch.DOWN, x, y)
+    p.frame(mut app)
+}
+
+/// Comes down on `on` and stays.
+pub fn Phone.touch<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
+    let .Some(f) = p.locate(mut app, "touch", T.by(on)) else { return false }
+    p.finger_down(mut app, f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    true
+}
+
+/// Moves the finger that is down to `x`, `y`, taking `secs` seconds. It stays down.
+pub fn Phone.move_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, secs: f32 = 0.25) {
+    if !p.hand.down { p.note("move_to: no finger is down. Use finger_down or touch first."); return }
+    let (from_x, from_y) = (p.hand.x, p.hand.y)
+    let n = std.num.max<u64>(std.f32.floor(ui.nonneg_f32(secs) * 120.0 + 0.5).to_u64(), 1)
+    for k in 1..=n {
+        let t = k.to_f32() / n.to_f32()
+        p.hand.x = from_x + (x - from_x) * t
+        p.hand.y = from_y + (y - from_y) * t
+        // The finger is there when the next frame is shown, so what is dragged lands on it.
+        p.finger(mut app, ui.touch.MOVE, p.hand.x, p.hand.y, testing.FRAME)
+        p.frame(mut app)
+    }
+}
+
+/// A second finger comes down at `x`, `y` while the first is down, for `both_to`.
+pub fn Phone.second_down<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+    if !p.hand.down { p.note("second_down: no finger is down. Use finger_down or touch first."); return }
+    p.hand.second = .Some((x, y))
+    p.finger(mut app, ui.touch.DOWN, x, y, 0, 1)
+    p.frame(mut app)
+}
+
+/// Moves both fingers at once, the first to `x`, `y` and the second to `x2`, `y2`, taking `secs` seconds.
+pub fn Phone.both_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, x2: f32, y2: f32, secs: f32 = 0.25) {
+    let .Some((from_x2, from_y2)) = p.hand.second else { p.note("both_to: use second_down first."); return }
+    let (from_x, from_y) = (p.hand.x, p.hand.y)
+    let n = std.num.max<u64>(std.f32.floor(ui.nonneg_f32(secs) * 120.0 + 0.5).to_u64(), 1)
+    for k in 1..=n {
+        let t = k.to_f32() / n.to_f32()
+        p.hand.x = from_x + (x - from_x) * t
+        p.hand.y = from_y + (y - from_y) * t
+        let (bx, by) = (from_x2 + (x2 - from_x2) * t, from_y2 + (y2 - from_y2) * t)
+        p.hand.second = .Some((bx, by))
+        p.finger(mut app, ui.touch.MOVE, p.hand.x, p.hand.y, testing.FRAME)
+        p.finger(mut app, ui.touch.MOVE, bx, by, testing.FRAME, 1)
+        p.frame(mut app)
+    }
+}
+
+/// The second finger comes up.
+pub fn Phone.second_lift<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    let .Some((x, y)) = p.hand.second else { return }
+    p.hand.second = .None
+    p.finger(mut app, ui.touch.UP, x, y, 0, 1)
+    p.frame(mut app)
+}
+
+/// Two fingers on the middle of `on`, 80 points apart, that end `scale` times as far apart and turned `turn` degrees
+/// clockwise about the same middle, and lift. False when `on` is not on the screen.
+pub fn Phone.pinch<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, scale: f32, turn: f32 = 0.0) -> bool {
+    let .Some(f) = p.locate(mut app, "pinch", T.by(on)) else { return false }
+    let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.finger_down(mut app, x - drive.SPREAD, y)
+    p.second_down(mut app, x + drive.SPREAD, y)
+    // In small steps, so that a turn goes round the middle and not across it.
+    for k in 1..=12u64 {
+        let (dx, dy) = drive.spread_at(scale, turn, k.to_f32() / 12.0)
+        p.both_to(mut app, x - dx, y - dy, x + dx, y + dy, 0.025)
+    }
+    p.second_lift(mut app)
+    p.lift(mut app)
+    true
+}
+
+/// Moves the finger that is down by `dx`, `dy` points.
+pub fn Phone.move_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, dx: f32, dy: f32, secs: f32 = 0.25) {
+    p.move_to(mut app, p.hand.x + dx, p.hand.y + dy, secs)
+}
+
+/// Moves the mouse to `x`, `y` with no button down, after `Phone.mouse`.
+pub fn Phone.hover<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+    if !p.shown { p.show(mut app) }
+    p.finger(mut app, ui.touch.HOVER | ui.touch.MOUSE, x, y)
+    p.frame(mut app)
+}
+
+/// A trackpad or a mouse wheel moves what is under `x`, `y` on by `dy` points (down the page), in `steps` steps one frame
+/// apart. `notched` is a mouse's wheel, whose pushes glide on.
+pub fn Phone.wheel<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, dy: f32, steps: u64 = 1, notched: bool = false) {
+    if !p.shown { p.show(mut app) }
+    for k in 0..steps {
+        let flags = if notched { ui.touch.NOTCHED } else { ui.touch.PHASED | (if k == 0 { ui.touch.BEGINS } else if k + 1 == steps { ui.touch.ENDS } else { 0u32 }) }
+        let mods = (flags << 28) | (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
+        let ev = ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods, a: 0, b: sixteenths(0.0 - dy / steps.to_f32()), t_ns: p.w.now_ns + testing.FRAME }
+        let _ = p.happen(mut app, ev, [])
+        p.frame(mut app)
+    }
+}
+
+/// The finger stays where it is for `secs` seconds. After 0.42 that is a long press.
+pub fn Phone.rest<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, secs: f32) {
+    let n = std.f32.floor(ui.nonneg_f32(secs) * 120.0 + 0.5).to_u64()
+    for _ in 0..n { p.frame(mut app) }
+}
+
+/// The finger comes up. A page that was flicked glides on.
+pub fn Phone.lift<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    if !p.hand.down { return }
+    p.hand.down = false
+    p.finger(mut app, ui.touch.UP, p.hand.x, p.hand.y)
+    if !p.lively {
+        for _ in 0..600 { if !p.kept.touch.coasting() { break }; p.frame(mut app) }
+        p.show(mut app)
+    }
+}
+
+/// The phone takes the touch away, as when a call comes in.
+pub fn Phone.lose_touch<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    if !p.hand.down { return }
+    p.hand.down = false
+    p.finger(mut app, ui.touch.CANCEL, p.hand.x, p.hand.y)
+    p.show(mut app)
+}
+
+/// Taps the thing with these words. False when it is not on the screen.
+pub fn Phone.tap<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
+    let .Some(f) = p.locate(mut app, "tap", T.by(on)) else { return false }
+    // What is only said to a screen reader has no place a finger finds: a tap there would press what lies under it.
+    if p.w.said_only(f.id) { p.note("tap: \"${f.words}\" is only said to a screen reader: use activate"); return false }
+    // A button that keeps the focus leaves the phone's own editor its keyboard, as on a phone.
+    if f.text_view != 0 || !p.w.keeps_typing(f.id) { p.typing = f.text_view }
+    let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.step("tap \"${f.words}\"", x, y)
+    p.record("tap", [f.words.clone(), p.after(f)])
+    // A tap on one of the phone's own views: it says that it has the keyboard now.
+    if f.text_view == 0 { p.tap_point(mut app, x, y) } else { p.view_said(mut app, p.typing, "focus", native.Args.new()); p.show(mut app) }
+    true
+}
+
+pub fn Phone.tap_at<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+    if !p.shown { p.show(mut app) }
+    p.step("tap at ${x.to_i32()}, ${y.to_i32()}", x, y)
+    p.record("at", ["${x.to_i32()}", "${y.to_i32()}"])
+    p.tap_point(mut app, x, y)
+}
+
+fn Phone.tap_point<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+    if !p.shown { p.show(mut app) }
+    for phase in [ui.touch.DOWN, ui.touch.UP] {
+        p.finger(mut app, phase, x, y)
+        // As after any event a test sends: see `Phone.exactly`.
+        if !(p.exact && p.lively) { p.show(mut app) }
+    }
+}
+
+/// Taps twice, quickly.
+pub fn Phone.double_tap<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
+    let .Some(f) = p.locate(mut app, "double_tap", T.by(on)) else { return false }
+    let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.step("tap twice \"${f.words}\"", x, y)
+    p.record("tap2", [f.words.clone(), p.after(f)])
+    p.tap_point(mut app, x, y)
+    p.wait(mut app, 0.1)
+    p.tap_point(mut app, x, y)
+    true
+}
+
+/// Clicks `on` with the mouse's right button: what a finger gets by holding.
+pub fn Phone.right_click<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
+    let .Some(f) = p.locate(mut app, "right_click", T.by(on)) else { return false }
+    let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.step("right click \"${f.words}\"", x, y)
+    p.record("right_click", [f.words.clone(), p.after(f)])
+    for phase in [ui.touch.DOWN | ui.touch.OTHER_BUTTON | ui.touch.MOUSE, ui.touch.UP | ui.touch.MOUSE] {
+        p.finger(mut app, phase, x, y)
+        p.show(mut app)
+    }
+    true
+}
+
+/// Presses and holds for `secs` seconds, then lets go.
+pub fn Phone.hold<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, secs: f32 = 0.6) -> bool {
+    let .Some(f) = p.locate(mut app, "hold", T.by(on)) else { return false }
+    p.step("hold \"${f.words}\"", f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.record("hold", [f.words.clone(), p.after(f), "$secs"])
+    p.kept.touch.still()
+    p.finger_down(mut app, f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.rest(mut app, secs)
+    p.lift(mut app)
+    true
+}
+
+/// A short swipe over `on`, about 120 points: enough to show a row's actions or turn a page.
+pub fn Phone.swipe<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, way: drive.wire.Way, points: f32 = 120.0) -> bool {
+    let .Some(f) = p.locate(mut app, "swipe", T.by(on)) else { return false }
+    let (dx, dy) = drive.vector(way)
+    let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.step("swipe \"${f.words}\" ${way.word()}", x, y)
+    p.record("swipe", [f.words.clone(), p.after(f), way.word(), "${points.to_i32()}"])
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + dx * points, y + dy * points, 0.2)
+    p.lift(mut app)
+    true
+}
+
+/// A swipe over `on` from one side of its row most of the way to the other: what takes a row's first action.
+pub fn Phone.swipe_across<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, way: drive.wire.Way) -> bool {
+    let .Some(f) = p.locate(mut app, "swipe_across", T.by(on)) else { return false }
+    let (dx, dy) = drive.vector(way)
+    let row = drive.row_of(p.w, f.rect, f.parent)
+    let high = p.down().to_f32()
+    let x = if dx < 0.0 { row.x + row.w * 0.95 } else if dx > 0.0 { row.x + row.w * 0.05 } else { f.rect.x + f.rect.w / 2.0 }
+    let y = if dy == 0.0 { f.rect.y + f.rect.h / 2.0 } else if dy < 0.0 { high * 0.85 } else { f.rect.y + f.rect.h / 2.0 }
+    p.step("swipe across \"${f.words}\" ${way.word()}", x, y)
+    p.record("across", [f.words.clone(), p.after(f), way.word()])
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + dx * row.w * 0.85, y + dy * high * 0.6, 0.3)
+    p.lift(mut app)
+    true
+}
+
+/// A flick of the page: the finger goes up, say, lets go while moving, and the page glides on.
+pub fn Phone.fling<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, way: drive.wire.Way, points: f32 = 300.0) {
+    let (dx, dy) = drive.vector(way)
+    let (x, y) = (p.wide.to_f32() * 0.5 - dx * points * 0.5, p.down().to_f32() * 0.5 - dy * points * 0.5)
+    if !p.shown { p.show(mut app) }
+    p.step("fling ${way.word()}", x, y)
+    p.record("fling", [way.word(), "${points.to_i32()}"])
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + dx * points, y + dy * points, 0.08)
+    p.lift(mut app)
+}
+
+/// Drags `from` onto `to` and lets go there.
+pub fn Phone.drag<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target, U: testing.Target>(mut p: Phone<Msg>, mut app: A, from: T, to: U) -> bool {
+    p.carry(mut app, "drag", T.by(from), U.by(to), false)
+}
+
+/// Holds `from` until it lifts off, drags it onto `to` and drops it there: how a list is put in order.
+pub fn Phone.hold_and_drag<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target, U: testing.Target>(mut p: Phone<Msg>, mut app: A, from: T, to: U) -> bool {
+    p.carry(mut app, "hold_and_drag", T.by(from), U.by(to), true)
+}
+
+priv fn Phone.carry<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, action: str, from: By, to: By, held: bool) -> bool {
+    let .Some(a) = p.locate(mut app, action, from) else { return false }
+    let .Some(b) = p.locate(mut app, action, to) else { return false }
+    p.step("$action \"${a.words}\" onto \"${b.words}\"", a.rect.x + a.rect.w / 2.0, a.rect.y + a.rect.h / 2.0)
+    p.record("drag", [a.words.clone(), p.after(a), b.words.clone(), p.after(b), if held { "1" } else { "0" }])
+    p.finger_down(mut app, a.rect.x + a.rect.w / 2.0, a.rect.y + a.rect.h / 2.0)
+    if held { p.rest(mut app, 0.5) }
+    p.move_to(mut app, b.rect.x + b.rect.w / 2.0, b.rect.y + b.rect.h / 2.0, 0.4)
+    // Still when let go, so it lands where it is and is not thrown.
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    true
+}
+
+/// Drags `on` by `dx`, `dy` points: a slider's thumb, a card.
+pub fn Phone.drag_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, dx: f32, dy: f32) -> bool {
+    let .Some(f) = p.locate(mut app, "drag_by", T.by(on)) else { return false }
+    p.step("drag \"${f.words}\" by ${dx.to_i32()}, ${dy.to_i32()}", f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.record("dragby", [f.words.clone(), p.after(f), "${dx.to_i32()}", "${dy.to_i32()}"])
+    p.finger_down(mut app, f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.move_by(mut app, dx, dy)
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    true
+}
+
+/// Moves the page up by `dy` points, or down when it is below 0, as a mouse's wheel does.
+pub fn Phone.scroll<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, dy: f32) {
+    p.record("scroll", ["${dy.to_i32()}"])
+    p.scroll_by(mut app, dy)
+}
+
+fn Phone.scroll_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, dy: f32) { p.send(mut app, ui.engine.EV_SCROLL, (20u32 << 16) | 400u32, 0, sixteenths(0.0 - dy)) }
+
+/// Scrolls until `on` is well in view, down first and then back up.
+pub fn Phone.scroll_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
+    if !p.shown { p.show(mut app) }
+    let by = T.by(on)
+    if by.exact != "" { p.record("reach", [by.exact.clone()]) }
+    let (low, high) = (p.top.to_f32() + 60.0, p.down().to_f32() - p.bottom.to_f32() - 80.0)
+    for way in [1.0f32, -1.0f32] {
+        let last = ""
+        for _ in 0..400 {
+            if p.find(testing.By.by(by)) is .Some(f) {
+                let y = f.rect.y + f.rect.h / 2.0
+                if y >= low && y <= high && p.on_screen(f.rect) { return true }
+                // Close by: go just far enough.
+                let before = p.words_at()
+                p.scroll_by(mut app, y - (low + high) * 0.5)
+                if p.words_at() == before { return p.on_screen(f.rect) }
+                continue
+            }
+            let seen = p.words_at()
+            if seen == last { break }
+            last = seen
+            p.scroll_by(mut app, way * (high - low) * 0.6)
+        }
+    }
+    p.missing("scroll_to", by)
+    false
+}
+
+/// What is where, to tell whether a scroll moved anything.
+fn Phone.words_at<Msg>(p: Phone<Msg>) -> str {
+    let out = ""
+    for f in p.all() { out.push("${f.words}@${f.rect.y.to_i32()};") }
+    out
+}
+
+/// Replaces the text of the field that was tapped last.
+pub fn Phone.write<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, words: str) {
+    if !p.shown { p.show(mut app) }
+    p.step("write \"$words\"")
+    p.record("write", [words.clone()])
+    // The field's whole text, from the keyboard, or from the phone's own view what it holds.
+    if p.typing == 0 { let _ = p.happen(mut app, p.event(ui.engine.EV_COMMIT, 0u32, 0, 0), std.bytes.of_str(words)) }
+    else {
+        if p.editing() is .Some(i) { p.editors[i].words = words.clone(); p.editors[i].caret = words.len() }
+        p.view_said(mut app, p.typing, "text", native.Args.new().text(words))
+    }
+    p.show(mut app)
+}
+
+/// The Return key.
+pub fn Phone.enter<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) { p.tapped_key(mut app, 0u32, ui.tokens.KEY_ENTER.to_i32()) }
+
+/// A key down and, when it is one that presses, up again: the engine takes it for held until it is. An event more draws
+/// once more, which no other key needs.
+fn Phone.tapped_key<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, mods: u32, code: i32) {
+    p.send(mut app, ui.engine.EV_KEY, mods, code, 0)
+    if ui.presses_once(ui.engine.mac_key(code)) { p.send(mut app, ui.engine.EV_KEY_UP, mods, code, 0) }
+}
+
+/// Presses a key or a shortcut: `"escape"`, `"cmd+n"`, `"shift+tab"`.
+pub fn Phone.key<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, keys: str) -> bool {
+    let code: i32 = 0
+    let mods: u32 = 0
+    match drive.key_of(keys) {
+        .Ok(k) => { code = k.0; mods = k.1 },
+        .Err(why) => { p.note("key: $why"); return false },
+    }
+    if !p.shown { p.show(mut app) }
+    p.step("press $keys")
+    p.record("key", [keys.clone()])
+    if !p.editor_takes(mut app, code, mods) { p.tapped_key(mut app, mods, code) }
+    true
+}
+
+/// The low 32 bits of `x`, as the event carries them.
+fn half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+
+/// Moves a slider or a wheel on by one, as a swipe up does with VoiceOver and the right arrow key with a keyboard.
+pub fn Phone.more<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool { p.adjust(mut app, "more", T.by(on), ui.engine.A11Y_ACT_MORE) }
+/// Moves a slider or a wheel back by one.
+pub fn Phone.less<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool { p.adjust(mut app, "less", T.by(on), ui.engine.A11Y_ACT_LESS) }
+
+fn Phone.adjust<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, verb: str, move by: By, act: u32) -> bool {
+    by.spoken = true
+    let .Some(f) = p.locate(mut app, verb, by) else { return false }
+    p.step("${verb} \"${f.words}\"", f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.record(verb, [f.words.clone(), p.after(f)])
+    p.send(mut app, ui.engine.EV_A11Y_ACTION, act, half(f.id.bits), half(f.id.bits >> 32u64))
+    true
+}
+
+/// Presses what VoiceOver would press: the thing itself, wherever a finger would land.
+pub fn Phone.activate<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
+    let by = T.by(on)
+    by.spoken = true
+    let .Some(f) = p.locate(mut app, "activate", by) else { return false }
+    p.step("activate \"${f.words}\"", f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.record("activate", [f.words.clone(), p.after(f)])
+    p.send(mut app, ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, half(f.id.bits), half(f.id.bits >> 32u64))
+    true
+}
+
+priv fn leaving(way: u8) -> testing.By { testing.By { kind: .Some(.Button), way, spoken: true } }
+
+/// Goes back, as Android's gesture and the swipe from the left edge do: closes what lies on top, or leaves the screen.
+pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {
+    if !p.shown { p.show(mut app) }
+    // A step of the app's own comes first (`View.on_back`).
+    if p.w.takes_back() || p.w.lists_open() {
+        p.record("back")
+        p.send(mut app, ui.engine.EV_KEY, 0, drive.KEY_BACK, 0)
+        return true
+    }
+    let real = p.real
+    // As the phones choose (`View.way_out`): what closes something on top, else the page's way back.
+    let on_top = p.find(leaving(1u8)) is .Some(_)
+    let back: Option<u64> = .None
+    let all = p.find_all(leaving(2u8))
+    for i in 0..all.len() { if !all[i].disabled { back = .Some(i) } }
+    if on_top || back is .Some(_) { p.record("back") }
+    // What the test phone does to go back is its own business.
+    p.real = false
+    defer { p.real = real }
+    if on_top { return p.activate(mut app, leaving(1u8)) }
+    let .Some(n) = back else { p.note("back: there is nowhere to go back from. No button is a way out: see `View.way_out`."); return false }
+    let y = p.down().to_f32() * 0.5
+    p.finger_down(mut app, 5.0, y)
+    p.move_to(mut app, 25.0, y, 0.05)
+    // A stack of screens follows the finger. A screen with only a Back button has the button pressed, as on Android.
+    if !p.w.is_panning() { p.lose_touch(mut app); return p.activate(mut app, leaving(2u8).nth(n)) }
+    p.move_to(mut app, p.wide.to_f32() * 0.75, y, 0.25)
+    p.lift(mut app)
+    true
+}

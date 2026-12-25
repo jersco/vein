@@ -1,0 +1,66 @@
+namespace vein
+
+/// One thing to tell in a `toasts` queue.
+pub struct Notice {
+    pub words: str
+    pub symbol: str = ""
+    pub role: ToastRole = .Normal
+    /// With a number here the toast offers Undo, and `Toasts.follow` hands you the number back: whatever says what to
+    /// put back, such as the id of what was removed.
+    pub undo: Option<u64> = .None
+}
+
+/// What happened to the toast of that number. Hand it to `Toasts.follow`.
+@derive(Eq)
+pub enum ToastTap { Gone(u64), Undo(u64) }
+
+/// The toasts that wait their turn. Keep one in your state.
+pub struct Toasts {
+    waiting: Vec<Notice> = []
+    /// The number of the one that shows, and of the one that is leaving with what it said.
+    turn: u64 = 0
+    leaving: Option<Notice> = .None
+}
+
+/// Puts `n` at the end of the line.
+pub fn Toasts.add(mut s: Toasts, move n: Notice) { s.waiting.push(n) }
+
+/// How many wait, the one that shows with them.
+pub fn Toasts.len(s: Toasts) -> u64 { s.waiting.len() }
+
+/// Lets the next one come. The number to put back when Undo was chosen, and nothing otherwise.
+pub fn Toasts.follow(mut s: Toasts, tap: ToastTap) -> Option<u64> {
+    let (of, undone) = match tap { .Gone(i) => (i, false), .Undo(i) => (i, true) }
+    // A toast that is on its way out has nothing more to say.
+    if of != s.turn || s.waiting.len() == 0 { return .None }
+    let gone = try { s.waiting.remove(0)? } catch { NotFound {} => return .None }
+    let back = if undone { gone.undo } else { .None }
+    s.leaving = .Some(gone)
+    s.turn += 1
+    back
+}
+
+/// A `toast` for each `Notice` in turn, the next rising as the last one leaves. Draw it once, anywhere in `draw`.
+///
+/// ```blood
+/// vein.toasts(mut v, e, "toasts", s.toasts, { move t => .Toasts(t) })
+/// // when something is removed:  s.toasts.add(vein.Notice { words: "Deleted", undo: .Some(id) })
+/// // and in `on`:  .Toasts(t) => if s.toasts.follow(t) is .Some(id) { s.restore(id) }
+/// ```
+pub fn toasts<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, state: Toasts, send: |move ToastTap| -> Msg) {
+    if state.leaving is .Some(n) {
+        let before = state.turn - 1
+        toast(mut v, e, "$key.$before", false, n.words, n.symbol, send(.Gone(before)), .Some(notice_spec(e, n.role, n.undo, send(.Undo(before)))))
+    }
+    if state.waiting.len() == 0 { return }
+    let now = state.turn
+    let n = state.waiting[0].clone()
+    toast(mut v, e, "$key.$now", true, n.words, n.symbol, send(.Gone(now)), .Some(notice_spec(e, n.role, n.undo, send(.Undo(now)))))
+}
+
+priv fn notice_spec<Msg>(e: Env, role: ToastRole, undo: Option<u64>, move msg: Msg) -> ToastSpec<Msg> {
+    // A queue has to move on by itself: one with nothing to press stays 4 seconds.
+    if undo is .Some(_) { return ToastSpec<Msg> { role, action: .Some(ToastAction<Msg> { words: e.say("Undo"), msg }) } }
+    let _ = move msg
+    ToastSpec<Msg> { role, seconds: 4.0 }
+}

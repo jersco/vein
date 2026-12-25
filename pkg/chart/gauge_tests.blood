@@ -1,0 +1,72 @@
+/// A ring's shares add up, and a wheel has its scale only for amounts.
+namespace chart.gauge_tests
+
+pub enum Msg { None, Fill }
+pub struct App { system: vein.System = vein.System {}, choices: u64 = 0, load: f32 = 0.1 }
+
+priv fn choice(set: u64, i: u64) -> str {
+    let names: [str; 3] = ["Weekly", "Monthly", "Yearly"]
+    match set { 0 => "${i * 5}", 1 => "${120 + i} cm", 2 => "-${i}", _ => names[i].clone() }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            if s.choices == 4 {
+                chart.pie(mut v, e, "ring", chart.Pie { parts: [chart.Part { words: "Photos", value: 31.0, ink: .Yellow }, chart.Part { words: "Apps", value: 22.0, ink: .Red }, chart.Part { words: "Mail", value: 6.0, ink: .Blue }, chart.Part { words: "System", value: 14.0, ink: .Purple }], middle: "73 GB", size: 130.0 })
+            } else if s.choices == 5 {
+                vein.button(mut v, e, "fill", "Fill", vein.ButtonSpec {}, .Fill)
+                chart.gauge(mut v, e, "cpu", chart.Gauge { words: "Load", shown: "9", value: s.load })
+            } else {
+                vein.wheel(mut v, e, "wheel", "Choices", 3, 1, { i => choice(s.choices, i) }) { _i => .None }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Fill => s.load = 0.9, .None => {} }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// How many marks of a scale are painted: flat ones as wide as a tick of a pulse line.
+priv fn ticks(choices: u64) -> u64 {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, choices }
+    p.show(mut app)
+    let line = vein.Theme {}.pulse
+    let n: u64 = 0
+    for paint in p.w.slab.v.decl.paints { if paint.mark.at.h == line.width { n += 1 } }
+    n
+}
+
+test "a wheel of amounts has a scale that passes a mark" {
+    for set in 0..3u64 {
+        let n = ticks(set)
+        // Three choices: a long tick for each, three between two of them, and the mark.
+        assert testing.phone<Msg>().equals(n, 10u64, "ticks for ${choice(set, 1)}")
+    }
+}
+
+test "a wheel of names has no scale" {
+    assert testing.phone<Msg>().equals(ticks(3), 0u64, "ticks beside names")
+}
+
+test "the shares beside a ring add up to 100, the point left over going to the largest remainder" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, choices: 4 }
+    assert p.wait_for(mut app, "Photos: 31, 43%") && p.sees("Apps: 22, 30%") && p.sees("Mail: 6, 8%") && p.sees("System: 14, 19%")
+    assert chart.shares_of([1.0, 1.0, 1.0]) == [34u64, 33, 33] && chart.shares_of([0.0, 0.0]) == [0u64, 0]
+}
+
+// A gauge is a canvas drawn from its spring, on a change of data only.
+test "a gauge draws its way to a new value, and no more" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, choices: 5 }
+    let _ = p.settle(mut app)
+    let before = p.work()
+    assert p.check(p.hold(mut app, "Fill", 0.2), "nothing called Fill") && p.settle(mut app)
+    let n = p.work().since(before).motions
+    assert p.check(n > 0 && n <= 80, "draw ran $n times to move")
+}

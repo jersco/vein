@@ -1,0 +1,99 @@
+/// `vein measure` and how long a start takes: from a cold start to the first frame with the app in it.
+namespace tool
+
+/// Cold starts timed. The middle one is what is said.
+const STARTS: u64 = 5
+
+pub fn middle(move v: Vec<u64>) -> u64 { v.sort(); if v.len() == 0 { 0 } else { v[v.len() / 2] } }
+
+fn listed(v: Vec<u64>) -> str { std.text.join(v.map { n => "$n" }, ", ") }
+
+/// "+1s23ms", as Android says how long something took, in milliseconds. 0 when there is none.
+pub fn android_time(line: str) -> u64 {
+    let at = line.find("+") ?? { return 0 }
+    let total: u64 = 0
+    let n: u64 = 0
+    let i = at + 1
+    while i < line.len() {
+        let c = line.byte(i)
+        if std.text.is_ascii_digit(c) { n = n * 10 + (c - '0').to_u64() }
+        else if c == 's' { total += n * 1000; n = 0 }
+        else if c == 'm' { return total + n }
+        else { break }
+        i += 1
+    }
+    total
+}
+
+/// The last line of a log with `words` in it, or "".
+fn said_line(log: str, words: str) -> str {
+    let found = ""
+    for l in log.lines() { if l.contains(words) { found = l.trim().clone() } }
+    found
+}
+
+fn saved_numbers(into: str, times: Vec<u64>) needs { Mac } fails { Stop } {
+    if into != "" { write(into, make([("start", Data.List(times.map { n => text("$n") }))]).pretty())? }
+}
+
+pub fn Project.start_android(p: Project, a: App, d: Device, into: str) needs { Mac } fails { Stop } {
+    let apk = p.android(a, false, false)?
+    d.start_android(apk, a.bundle(), [])?
+    // The first start after installing is Android's own work, and is left out.
+    std.sys.Clock.sleep(std.time.seconds(8))
+    say("${d.name} opens the app $STARTS times...")
+    let times: Vec<u64> = []
+    let steps = ""
+    for _i in 0..STARTS {
+        let _ = d.adb(["shell", "am", "force-stop", a.bundle()])
+        std.sys.Clock.sleep(std.time.seconds(2))
+        let _ = d.adb(["logcat", "-c"])
+        let _ = or_stop(d.adb(["shell", "am", "start", "-W", "-n", "${a.bundle()}/blood.BloodActivity"]))?
+        let drawn = ""
+        for _t in 0..60 {
+            drawn = said_line(d.adb(["logcat", "-d", "-v", "raw", "-s", "ActivityTaskManager:I"]).out, "Fully drawn ${a.bundle()}/")
+            if drawn != "" { break }
+            std.sys.Clock.sleep(std.time.millis(500))
+        }
+        if drawn == "" { fail Stop { words: "The app did not say that it has drawn. Is it on ${d.name}'s screen, with the screen unlocked?" } }
+        times.push(android_time(drawn))
+        steps = said_line(d.adb(["logcat", "-d", "-v", "raw", "-s", "BloodStart:I"]).out, "frame ")
+    }
+    saved_numbers(into, times.clone())?
+    say("\nFrom the tap on its icon to the app's first frame: ${bold("${middle(times.clone())} ms")} (${listed(times)})")
+    say("The last start, in ms since its process began: $steps")
+}
+
+/// What an iPhone or a simulator says when it has drawn: `BloodStart: window 90 open 95 gpu 130 frame 160`.
+pub fn Project.start_apple(p: Project, d: Device, open: Vec<str>, into: str) needs { Mac } fails { Stop } {
+    let times: Vec<u64> = []
+    let steps = ""
+    // One more than asked: the first start after installing is the system's own work.
+    for i in 0..STARTS + 1 {
+        let r = run(open.clone())
+        let line = said_line(r.words(), "BloodStart: ")
+        if line == "" { return }
+        let from = line.find("BloodStart: ") ?? { return }
+        steps = line[from + 12..].clone()
+        let at = steps.find("frame ") ?? { return }
+        if i > 0 { times.push(whole_ms(steps[at + 6..].trim())) }
+    }
+    saved_numbers(if into == "" { "" } else { "$into.start" }, times.clone())?
+    say("\nFrom the start of the process to the app's first frame: ${bold("${middle(times.clone())} ms")} (${listed(times)})")
+    say("The last start: $steps")
+}
+
+pub fn Project.start_web(p: Project, a: App, into: str) needs { Mac } fails { Stop } {
+    p.build_web(a)?
+    let r = run_command(command(["node", p.path("${p.pkg}/testing/start.mjs"), p.build("web/${a.name}"), "$STARTS"], p.root, []))
+    if !r.ok { fail Stop { words: r.words() } }
+    let said = parse(r.out.trim(), "What the browser says")?
+    let times = said.at("ms").items().map { x => whole_ms(x.str_or("0")) }
+    let raw = whole_ms(said.word("raw", "0"))
+    let sent = whole_ms(said.word("sent", "0"))
+    saved_numbers(into, times.clone())?
+    say("\nFrom asking for the page to the app's first frame, in a browser without a window on this computer: ${bold("${middle(times.clone())} ms")} (${listed(times)})")
+    say("Loaded for it: ${said.word("files", "0")} files, ${raw / 1000} kB, ${sent / 1000} kB as they cross the network, gzipped.")
+}
+
+fn whole_ms(s: str) -> u64 { try { std.num.parse_f64(s)?.to_u64() } catch { std.Malformed { .. } => 0u64 } }

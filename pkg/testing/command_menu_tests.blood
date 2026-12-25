@@ -1,0 +1,83 @@
+/// `vein.command_menu` draws what the app can do, said once as `vein.Command`s, and a choice that is off does nothing, in a
+/// menu and in a dialog.
+namespace testing.command_menu_tests
+
+pub enum Msg { Open, Menu(vein.Picked<Msg>), Rename, Delete, Archive, Ask, Answered(Option<u64>) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    from: Option<ui.Rect> = .None
+    ask: Option<ui.Rect> = .None
+    did: str = ""
+    renamed: u64 = 0
+}
+
+priv fn commands() -> Vec<vein.Command<Msg>> {
+    [
+        vein.Command<Msg> { words: "Rename", send: .Rename, keys: "cmd+r", group: "Project" }
+        vein.Command<Msg> { words: "Archive", send: .Archive, disabled: true, keys: "cmd+e", group: "Project" }
+        vein.Command<Msg> { words: "Delete", send: .Delete, group: "Danger" }
+    ]
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.button(mut v, e, "more", "More", vein.ButtonSpec {}, .Open)
+            vein.button(mut v, e, "ask", "Ask", vein.ButtonSpec {}, .Ask)
+        }
+        let list = commands()
+        vein.commands(mut v, list.view_of())
+        vein.command_menu(mut v, e, "menu", s.from, list.view_of()) { move picked => .Menu(move picked) }
+        vein.confirmation_dialog(mut v, e, "dialog", s.ask, "Sure?", [vein.Action { words: "Keep a copy", disabled: true }, vein.Action { words: "Remove", role: .Destructive }]) { i => .Answered(i) }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => s.from = .Some(s.system.pressed)
+            .Menu(picked) => { s.from = .None; picked.run(mut cmds) }
+            .Rename => { s.did = "rename"; s.renamed += 1 }
+            .Delete => s.did = "delete"
+            .Archive => s.did = "archive"
+            .Ask => s.ask = .Some(s.system.pressed)
+            .Answered(i) => { s.did = if i is .Some(n) { "answer $n" } else { "closed" }; s.ask = .None }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a menu of commands sends the chosen one's own message, and one that is off sends nothing" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    assert p.tap(mut app, "More")
+    assert p.sees("Rename") && p.sees("Danger")
+    assert p.tap(mut app, "Archive")
+    assert p.check(app.did == "" && app.from.is_some(), app.did.clone())
+    assert p.tap(mut app, "Delete")
+    assert p.check(app.did == "delete" && app.from.is_none(), app.did.clone())
+}
+
+test "a key does its command once, with the menu open or not, and not one that is off" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = App {}
+    p.show(mut app)
+    let _ = p.key(mut app, "cmd+e")
+    assert p.check(app.did == "", app.did.clone())
+    assert p.key(mut app, "cmd+r")
+    assert p.check(app.did == "rename" && app.renamed == 1, app.did.clone())
+    assert p.tap(mut app, "More") && p.key(mut app, "cmd+r")
+    assert p.check(app.renamed == 2 && app.from.is_none(), "${app.renamed} renames")
+}
+
+test "an answer that is off in a dialog does nothing" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    assert p.tap(mut app, "Ask")
+    assert p.tap(mut app, "Keep a copy")
+    assert p.check(app.did == "" && app.ask.is_some(), app.did.clone())
+    assert p.tap(mut app, "Remove")
+    assert p.check(app.did == "answer 1", app.did.clone())
+}

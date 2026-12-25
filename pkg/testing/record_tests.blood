@@ -1,0 +1,244 @@
+/// `record` on the test phone: what a finger or the player does comes out as steps by words.
+namespace testing.record_tests
+
+priv fn start() -> (testing.Phone<testing.testing_tests.Msg>, testing.testing_tests.App) {
+    let p = testing.phone<testing.testing_tests.Msg>()
+    let app = testing.testing_tests.App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+/// One event, as the bridge of a `vein dev` build passes it on: the player sees it before the app does.
+priv fn happens<A: ui.App<M>, M: std.Clone + std.Storable>(mut p: testing.Phone<M>, mut app: A, ev: ui.engine.HostEvent, text: str = "") {
+    drive.before(p.w, mut p.kept, ev, std.bytes.of_str(text))
+    let _ = p.happen(mut app, ev, std.bytes.of_str(text))
+}
+
+/// Sends a tool of the table, as `vein do` reads it, and runs frames until it is answered.
+priv fn ask<A: ui.App<M>, M: std.Clone + std.Storable>(mut p: testing.Phone<M>, mut app: A, tool: str, args: Vec<str>) -> drive.wire.Answer {
+    let .Some(t) = drive.wire.tool(tool) else { return .No { why: "no such tool" } }
+    let action = match drive.wire.action_of(t.clone(), args) { .Ok(a) => a.clone(), .Err(why) => return .No { why: why.clone() } }
+    let line = std.bytes.of_str(drive.wire.request(action.clone()))
+    let ev = ui.engine.HostEvent { kind: drive.wire.EV_DRIVE, mods: 0u32, a: 7, b: 0, t_ns: p.w.now_ns }
+    let step = drive.step(p.w, mut p.kept, ev, line, [], { => "" })
+    for _ in 0..3000 {
+        for e in step.feed { happens(mut p, mut app, e.0, e.1.clone()) }
+        if step.replies.len() > 0 {
+            let .Some(answer) = drive.wire.Answer.read(step.replies[0].1) else { return .No { why: "unreadable" } }
+            return answer
+        }
+        p.frame(mut app)
+        let tick = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0, b: 0, t_ns: p.w.now_ns }
+        step = drive.step(p.w, mut p.kept, tick, [], [], { => "" })
+    }
+    .No { why: "never answered" }
+}
+
+priv fn refused(a: drive.wire.Answer) -> bool { a is .No { .. } }
+
+priv fn step_word(s: drive.wire.Recorded) -> str {
+    match s {
+        .Check { words } => "see $words",
+        .Secret { field } => "secret $field",
+        .Note { words } => "note $words",
+        .Did { action } => match action {
+            .Tap { at, .. } => "tap ${at.words}",
+            .Write { text } => "write $text",
+            .Open { url } => "open $url",
+            .Scroll { at: .Some(at), .. } => "scroll_to ${at.words}",
+            .Hold { at, seconds } => "hold ${at.words} $seconds",
+            _ => action.name(),
+        },
+    }
+}
+
+/// The steps a `record stop` answers with, in a line.
+priv fn steps(a: drive.wire.Answer) -> str {
+    match a { .Steps { steps: all, .. } => std.text.join([step_word(x.clone()) for x in all], "; "), _ => "no steps" }
+}
+
+/// A person's finger at the middle of the thing with these words.
+priv fn touched(mut p: testing.Phone<testing.testing_tests.Msg>, mut app: testing.testing_tests.App, words: str, phase: u32) {
+    for f in drive.found(p.w) {
+        if f.words != words { continue }
+        let (x, y) = drive.middle(f.rect)
+        happens(mut p, mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: p.w.now_ns })
+        p.frame(mut app)
+        return
+    }
+    assert false
+}
+
+test "record keeps what is done by words, and what a field ends up holding" {
+    let (p, app) = start()
+    assert refused(ask(mut p, mut app, "record", ["check", "Tap me"]))
+    assert !refused(ask(mut p, mut app, "record", ["start", ""]))
+    assert !refused(ask(mut p, mut app, "tap", ["Tap me", "", "", "", ""]))
+    assert !refused(ask(mut p, mut app, "type", ["Name", "", "", "", "", "Ada", ""]))
+    assert !refused(ask(mut p, mut app, "tap", ["Line 29", "", "", "", ""]))
+    assert !refused(ask(mut p, mut app, "record", ["check", "Line 29"]))
+    assert refused(ask(mut p, mut app, "record", ["check", "Not there"]))
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    match r.clone() { .Steps { wide, high, .. } => assert wide == 402 && high == 874, _ => assert false }
+    assert p.equals(steps(r), "tap Tap me; scroll_to Name; tap Name; write Ada; scroll_to Line 29; tap Line 29; see Line 29", "steps")
+    assert refused(ask(mut p, mut app, "record", ["stop", ""]))
+}
+
+test "record tells a hold from a tap by how long the finger rests" {
+    let (p, app) = start()
+    assert !refused(ask(mut p, mut app, "record", ["start", ""]))
+    touched(mut p, mut app, "Tap me", ui.touch.DOWN)
+    touched(mut p, mut app, "Tap me", ui.touch.UP)
+    touched(mut p, mut app, "Tap me", ui.touch.DOWN)
+    p.rest(mut app, 0.6)
+    touched(mut p, mut app, "Tap me", ui.touch.UP)
+    let got = steps(ask(mut p, mut app, "record", ["stop", ""]))
+    assert p.equals(got, "tap Tap me; hold Tap me 0.6", "steps")
+}
+
+test "timings says how long the last action took to come to rest" {
+    let (p, app) = start()
+    assert refused(ask(mut p, mut app, "timings", []))
+    assert !refused(ask(mut p, mut app, "tap", ["Tap me", "", "", "", ""]))
+    match ask(mut p, mut app, "timings", []) {
+        .Done { said } => assert said.starts_with("tap: at rest ") && said.contains("screen refreshes in that time") && said.contains("The app's view was drawn "),
+        _ => assert false,
+    }
+}
+
+pub enum Sign { Entry(str), Notes(str), Key(str) }
+/// `shown` is what "show password" leaves in the secure field's place: 1 a text editor, 2 a text field.
+pub struct Form { system: vein.System = vein.System {}, entry: str = "", notes: str = "", key: str = "", shown: u64 = 0 }
+
+impl ui.App<Sign> for Form {
+    fn draw(s: Self, mut v: ui.View<Sign>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("form", ui.Box { h: .Fill }) { mut v =>
+            if s.shown == 0 { vein.secure_field(mut v, e, "entry", "Entry", s.entry, false) { move x => .Entry(move x) } }
+            else if s.shown == 1 { vein.text_editor(mut v, e, "entry_shown", "Entry", s.entry, 1) { move x => .Entry(move x) } }
+            else { vein.text_field(mut v, e, "entry_plain", "Entry", s.entry) { move x => .Entry(move x) } }
+            vein.text_editor(mut v, e, "notes", "Notes", s.notes, 3) { move x => .Notes(move x) }
+            vein.text_editor(mut v, e, "key", "API key", s.key, 1) { move x => .Key(move x) }
+        }
+    }
+    fn on(mut s: Self, msg: Sign, mut _cmds: ui.Cmds<Sign>) {
+        match msg { .Entry(x) => s.entry = x.clone(), .Notes(x) => s.notes = x.clone(), .Key(x) => s.key = x.clone() }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Sign>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// One of the phone's own fields says what it holds, as it does on a phone.
+priv fn spells(mut p: testing.Phone<Sign>, mut app: Form, hint: str, words: str) {
+    let key: u64 = 0
+    for f in drive.found(p.w) { if f.words == hint { key = f.text_view } }
+    assert key != 0
+    let bytes = native.Args.new().text("view").text("text").flag(true).text(words).packed()
+    let ev = ui.engine.HostEvent { kind: native.EV_NATIVE, mods: 0u32, a: low_half(key), b: low_half(key >> 32u64), t_ns: p.w.now_ns }
+    drive.before(p.w, mut p.kept, ev, bytes.view_of())
+    let _ = p.happen(mut app, ev, bytes.view_of())
+    p.show(mut app)
+}
+
+priv fn low_half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+
+test "what the phone's own fields hold is recorded, and a secret only as a value to give" {
+    let p = testing.phone<Sign>()
+    let app = Form { system: p.system }
+    p.show(mut app)
+    assert !refused(ask(mut p, mut app, "record", ["start", ""]))
+    spells(mut p, mut app, "Entry", "hunt")
+    spells(mut p, mut app, "Entry", "hunter2")
+    spells(mut p, mut app, "Notes", "buy milk")
+    spells(mut p, mut app, "API key", "k-12345")
+    assert app.entry == "hunter2" && app.notes == "buy milk"
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    assert p.equals(steps(r), "tap Entry; secret Entry; tap Notes; write buy milk; tap API key; secret API key", "steps")
+    // The words of the two secret fields are in no step.
+    assert !steps(r).contains("hunter2") && !steps(r).contains("k-12345")
+}
+
+test "a secure field that the app then shows is secret to the end of the recording" {
+    let p = testing.phone<Sign>()
+    let app = Form { system: p.system }
+    p.show(mut app)
+    // As a text editor, which says what it holds as the phone's fields do.
+    assert !refused(ask(mut p, mut app, "record", ["start", ""]))
+    spells(mut p, mut app, "Entry", "hunter2")
+    app.shown = 1
+    p.show(mut app)
+    spells(mut p, mut app, "Entry", "hunter2Z")
+    assert app.entry == "hunter2Z"
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    std.test.assert_msg(!steps(r).contains("hunter2"), "a text editor in its place wrote the words")
+    // As a text field that Blood draws: one arrow key is enough to have it read.
+    app.shown = 0
+    p.show(mut app)
+    assert !refused(ask(mut p, mut app, "record", ["start", ""]))
+    app.shown = 2
+    p.show(mut app)
+    assert !refused(ask(mut p, mut app, "tap", ["Entry", "", "", "", ""]))
+    assert !refused(ask(mut p, mut app, "key", ["left"]))
+    let after = ask(mut p, mut app, "record", ["stop", ""])
+    std.test.assert_msg(!steps(after).contains("hunter2"), "a text field in its place wrote the words")
+    assert p.equals(steps(after), "tap Entry; secret Entry", "steps")
+}
+
+pub enum Gate { Typed(str), Go }
+pub struct Login { system: vein.System = vein.System {}, typed: str = "" }
+
+impl ui.App<Gate> for Login {
+    fn draw(s: Self, mut v: ui.View<Gate>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("login", ui.Box { h: .Fill }) { mut v =>
+            vein.text_field(mut v, e, "password", "Password", s.typed) { move x => .Typed(move x) }
+            vein.button(mut v, e, "link", "https://x.co/reset?token=S3CRET", vein.ButtonSpec {}, .Go)
+        }
+    }
+    fn on(mut s: Self, msg: Gate, mut _cmds: ui.Cmds<Gate>) {
+        match msg { .Typed(x) => s.typed = x.clone(), .Go => {} }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Gate>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn words_of(a: drive.wire.Answer) -> str {
+    match a {
+        .Done { said } => said.clone(),
+        .No { why } => why.clone(),
+        .App { words } => words.clone(),
+        .Seen { all, .. } => std.text.join([ "${e.words} ${e.value}" for e in all ], "; "),
+        _ => steps(a),
+    }
+}
+
+test "a typed password is said back by nothing, and a signed link that names a button is written nowhere" {
+    let p = testing.phone<Gate>()
+    let app = Login { system: p.system }
+    p.show(mut app)
+    assert !refused(ask(mut p, mut app, "record", ["start", ""]))
+    let typed = words_of(ask(mut p, mut app, "type", ["Password", "", "", "", "", "hunter2", ""]))
+    let why = words_of(ask(mut p, mut app, "why", []))
+    let seen = words_of(ask(mut p, mut app, "see", [""]))
+    let tapped = words_of(ask(mut p, mut app, "tap", ["https://x.co/reset?token=S3CRET", "", "", "", ""]))
+    let got = steps(ask(mut p, mut app, "record", ["stop", ""]))
+    assert app.typed == "hunter2"
+    for said in [typed.clone(), why.clone(), seen.clone(), tapped.clone(), got.clone()] {
+        std.test.assert_msg(!said.contains("hunter2") && !said.contains("S3CRET"), said.clone())
+    }
+    std.test.assert_msg(typed.contains("typed a secret into text field \"Password\""), typed.clone())
+    std.test.assert_msg(got.contains("secret Password") && got.contains("holds a secret"), got.clone())
+}
+
+test "an opened link is recorded without what is secret in it" {
+    let (p, app) = start()
+    assert !refused(ask(mut p, mut app, "record", ["start", ""]))
+    for link in ["myapp://magic?code=S3CRET", "/reset?token=S3CRET"] {
+        happens(mut p, mut app, ui.engine.HostEvent { kind: ui.EV_ADDRESS, mods: 0u32, a: 0, b: ui.AT_LINK, t_ns: p.w.now_ns }, link.clone())
+    }
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    let got = steps(r)
+    assert !got.contains("S3CRET")
+    assert got.contains("open myapp://magic?code=hidden") && got.contains("open /reset?token=hidden") && got.contains("had a secret in it")
+}

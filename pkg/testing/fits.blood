@@ -1,0 +1,77 @@
+/// One check that nothing comes out of its place, on narrow and wide phones, with large text and long words.
+namespace testing
+
+/// A screen to walk the page on.
+priv struct Screen {
+    wide: i32
+    high: i32
+    /// The text size, in thousandths.
+    letters: i32
+    /// `testing.LONG`, or "" for the language the test speaks.
+    long: bool = false
+}
+
+priv fn screens() -> [Screen; 10] {
+    [
+        Screen { wide: 320, high: 693, letters: 1000 }, Screen { wide: 320, high: 693, letters: 1350 },
+        Screen { wide: 375, high: 812, letters: 1000 }, Screen { wide: 375, high: 812, letters: 1350 },
+        Screen { wide: 402, high: 874, letters: 1000 }, Screen { wide: 402, high: 874, letters: 1350 },
+        Screen { wide: 440, high: 956, letters: 1000 }, Screen { wide: 440, high: 956, letters: 1350 },
+        Screen { wide: 320, high: 693, letters: 1350, long: true }, Screen { wide: 402, high: 874, letters: 1000, long: true }
+    ]
+}
+
+/// Walks the page from top to bottom (the first eight screens of a long one) on phones 320, 375, 402 and 440 points wide, with the usual text and the
+/// larger one, and twice more in long words (`testing.LONG`), and lists what is cut off, broken, sticking out or
+/// lying on top of something, each once, with the screen it was first seen on. Words in `but` excuse what has
+/// them. The phone is left as it was.
+pub fn Phone.misfits<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, but: Vec<str> = []) -> Vec<testing.Problem> {
+    if !p.shown { p.show(mut app) }
+    let (wide, high, letters, language) = (p.wide, p.high, p.letters, p.spoken_language.clone())
+    let out: Vec<testing.Problem> = []
+    let had = ""
+    for walk in screens() {
+        p.letters = walk.letters
+        p.language(if walk.long { testing.LONG } else { language.clone() })
+        p.resize(mut app, walk.wide, walk.high)
+        p.scroll_by(mut app, -100000.0)
+        let seen = ""
+        // Eight screens down is enough of a list that goes on: its rows are alike.
+        for _ in 0..8 {
+            let now_wrong: Vec<testing.Problem> = []
+            p.drawn_wrong(mut now_wrong)
+            for x in now_wrong {
+                let key = "\n${x.kind}:${x.words}\n"
+                if but.contains(x.words.clone()) || had.contains(key.clone()) { continue }
+                had.push(key)
+                let long = if walk.long { ", in long words" } else { "" }
+                out.push(testing.Problem { kind: x.kind.clone(), words: x.words.clone(), why: "${x.why} (${walk.wide} wide, text ${walk.letters.to_f32() / 1000.0}$long)" })
+            }
+            let now = p.words_at()
+            if now == seen { break }
+            seen = now
+            p.scroll_by(mut app, (walk.high - 240).to_f32())
+        }
+        p.scroll_by(mut app, -100000.0)
+    }
+    p.letters = letters
+    p.language(language)
+    p.resize(mut app, wide, high)
+    out
+}
+
+/// Whether everything on the page stays in its place on every width, text size and in long words: what `misfits`
+/// finds, said when something is. One call for each page of an app.
+///
+/// ```blood
+/// assert p.fits(mut app)
+/// assert p.fits(mut app, ["A name that may be cut"])
+/// ```
+pub fn Phone.fits<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, but: Vec<str> = []) -> bool {
+    let found = p.misfits(mut app, but)
+    if found.len() == 0 { return true }
+    let out = "does not fit:"
+    for x in found { out.push("\n  ${x.kind}: \"${x.words}\": ${x.why}") }
+    p.note(out)
+    false
+}

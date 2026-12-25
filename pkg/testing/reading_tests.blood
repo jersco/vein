@@ -1,0 +1,120 @@
+/// A reading rolls only the figures that change, by `View.transition`, up when the number grows, and says itself once to a screen reader.
+namespace testing.reading_tests
+
+pub enum Msg { Show(str) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    shown: str = "72"
+    next: str = "73"
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg { .Show(x) => s.shown = x.clone() }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("app", ui.Box { h: .Fill }) { mut v =>
+        vein.reading(mut v, e, "weight", s.shown, vein.ReadingSpec { unit: "kg", words: "Weight" })
+        vein.button(mut v, e, "next", "Next", vein.ButtonSpec {}, .Show(s.next.clone()))
+    }
+}
+
+/// A figure as it is painted now: the numeral and where.
+struct Seen { words: str, x: f32, y: f32 }
+
+priv fn painted(p: testing.Phone<Msg>) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    for n in ui.ios.letterings(p.w) {
+        if n.points > 20.0 { out.push(Seen { words: n.words.clone(), x: n.rect.x, y: n.rect.y }) }
+    }
+    out
+}
+
+/// The figures from left to right, as one word.
+priv fn read(p: testing.Phone<Msg>) -> str {
+    let all = painted(p)
+    let out = ""
+    let after: f32 = -1.0
+    loop {
+        let best: f32 = 100000.0
+        let word = ""
+        for n in all {
+            if n.x > after && n.x < best { best = n.x; word = n.words.clone() }
+        }
+        if word == "" { break out }
+        out = "${out}${word}"
+        after = best
+    }
+}
+
+/// How far the letter `words`, on its way, stands below its line. `.None` when it is not on its way.
+priv fn off_line(p: testing.Phone<Msg>, words: str) -> Option<f32> {
+    let d = p.w.slab.v.decl
+    let bytes: [u8] = d.bytes.view_of()
+    for l in d.letters {
+        let at = l.off.to_u64()
+        if l.len.to_u64() == words.len() && std.text.from_utf8_lossy(bytes[at..at + words.len()]) == words { return .Some(l.dy) }
+    }
+    .None
+}
+
+priv fn ready(from: str, to: str, moving: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    if moving { p.animations() }
+    let app = App { shown: from.clone(), next: to.clone() }
+    p.show(mut app)
+    assert p.settle(mut app)
+    (p, app)
+}
+
+test "at rest it shows the number and says it once" {
+    let (p, app) = ready("1,840", "1,900", true)
+    assert p.check(read(p) == "1,840", "painted ${read(p)}")
+    let said = 0u64
+    for n in ui.ios.spoken(p.w) {
+        if n.words.contains("1") || n.words.contains("8") || n.words.contains("kg") {
+            assert p.check(n.words == "Weight, 1,840 kg", "also said ${n.words}")
+            said += 1
+        }
+    }
+    assert p.check(said == 1, "said $said times")
+}
+
+test "only the figure that changes moves and up when the number grows" {
+    let (p, app) = ready("72", "73", true)
+    assert p.tap(mut app, "Next")
+    for _ in 0..6 { p.frame(mut app) }
+    assert p.check(off_line(p, "7") is .Some(seven) && seven == 0.0, "the tens moved")
+    assert p.check(off_line(p, "2") is .Some(two) && two < 0.0, "the 2 did not go up")
+    assert p.check(off_line(p, "3") is .Some(three) && three > 0.0, "the 3 does not come from below")
+    assert p.settle(mut app) && p.check(read(p) == "73", "ends at ${read(p)}")
+}
+
+test "a smaller number comes from above" {
+    let (p, app) = ready("73", "72", true)
+    assert p.tap(mut app, "Next")
+    for _ in 0..6 { p.frame(mut app) }
+    assert p.check(off_line(p, "2") is .Some(two) && two < 0.0, "the 2 does not come from above")
+    assert p.check(off_line(p, "3") is .Some(three) && three > 0.0, "the 3 does not leave downwards")
+    assert p.settle(mut app) && p.check(read(p) == "72", "ends at ${read(p)}")
+}
+
+test "a longer number keeps the ones in their places" {
+    let (p, app) = ready("999", "1,000", true)
+    assert p.tap(mut app, "Next")
+    assert p.settle(mut app) && p.check(read(p) == "1,000", "ends at ${read(p)}")
+}
+
+test "with reduce motion it is there at once" {
+    let (p, app) = ready("72", "58", false)
+    assert p.tap(mut app, "Next")
+    assert p.check(read(p) == "58", "shows ${read(p)}")
+}

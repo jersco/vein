@@ -1,0 +1,38 @@
+/// What a site has to say before a link to it opens the app.
+namespace tool.domains_tests
+
+/// The files and what is in them, without the spaces, or "stopped" and the reason.
+priv fn served(app_json: str, base: str, passkeys: bool) -> str {
+    try {
+        let said = ""
+        for f in tool.site_files(tool.parse(app_json, "app.json")?, base, passkeys)? { said.push("${f.0} ${f.1}") }
+        let tight = ""
+        for c in said.chars() { if c != ' ' && c != '\n' { tight.push_char(c) } }
+        tight
+    } catch { tool.Stop { words } => "stopped: $words" }
+}
+
+const PRINT: str = "14:6d:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5"
+
+test "nothing is written for an app that names no team and no key" {
+    assert served("{\"bundle\": \"com.example.a\", \"domains\": [\"example.com\"]}", "/", false) == ""
+}
+
+test "Apple's file claims every path under the app's folder for the team's app" {
+    let said = served("{\"bundle\": \"com.example.a\", \"apple_team\": \"ABCDE12345\"}", "/app/", false)
+    assert said == "apple-app-site-association{\"applinks\":{\"details\":[{\"appIDs\":[\"ABCDE12345.com.example.a\"],\"components\":[{\"/\":\"/app/*\"}]}]}}"
+    let with = served("{\"bundle\": \"com.example.a\", \"apple_team\": \"ABCDE12345\"}", "/", true)
+    assert with.ends_with("\"webcredentials\":{\"apps\":[\"ABCDE12345.com.example.a\"]}}")
+}
+
+test "Android's names the package and the key, written in capitals" {
+    let said = served("{\"bundle\": \"com.example.a\", \"android\": {\"sha256\": \"$PRINT\"}}", "/", false)
+    assert said.starts_with("assetlinks.json[{\"relation\":[\"delegate_permission/common.handle_all_urls\"]")
+    assert said.contains("\"package_name\":\"com.example.a\"") && said.contains("\"14:6D:E9:83:")
+}
+
+test "a team or a key that cannot be one is said, not written" {
+    for wrong in ["{\"apple_team\": \"MyTeam\"}", "{\"android\": {\"sha256\": \"14:6D\"}}", "{\"android\": {\"sha256\": [7]}}"] {
+        assert served(wrong.clone(), "/", false).starts_with("stopped:")
+    }
+}

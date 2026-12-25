@@ -1,0 +1,80 @@
+/// The screen as a short list, and where a finger can reach each thing on it.
+namespace drive
+
+/// The screen's size in points.
+pub fn screen_size<Msg>(w: ui.Scene<Msg>) -> (f32, f32) {
+    if w.slab.laid.target.len() == 0 { return (0.0, 0.0) }
+    (w.slab.laid.target[0].w, w.slab.laid.target[0].h)
+}
+
+/// A short name for an element, which stays while the element does: `@k3f9`.
+pub fn handle_of(id: ui.Id) -> str {
+    let left = id.hash()
+    let out: Vec<u8> = ['@']
+    for _ in 0..4 {
+        let digit = (left % 36u64).to_u8()
+        out.push(if digit < 10u8 { '0' + digit } else { 'a' + digit - 10u8 })
+        left /= 36u64
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Where a finger can touch `f`, and what stands in the way.
+pub struct Reach {
+    pub x: f32, pub y: f32
+    /// Outside the screen or scrolled out of its area.
+    pub off: bool = false
+    /// Something that takes the touch lies over it.
+    pub covered: bool = false
+    /// The scroll area it is in, to bring it into view.
+    pub scroll: Option<ui.Rect> = .None
+}
+
+/// Where `f` would be touched, and whether it is off the screen or covered.
+pub fn reach<Msg>(w: ui.Scene<Msg>, f: drive.Found) -> Reach {
+    let (x, y) = drive.middle(f.rect)
+    let (wide, high) = screen_size(w)
+    let out = Reach { x, y, off: x < 0.0 || y < 0.0 || x > wide || y > high }
+    let .Some(node) = w.slab.v.decl.find(f.id) else { return out }
+    let at = node.to_u64()
+    let hits = w.slab.out.hits.len()
+    let own_end = w.slab.v.decl.end[at].to_u64()
+    for k in 0..hits {
+        let h = w.slab.out.hits[k]
+        let i = h.node.to_u64()
+        // The innermost scroll area that holds it. Hits are in paint order, so the last one wins.
+        if h.kind is .Scroll && i < at && at < w.slab.v.decl.end[i].to_u64() {
+            out.scroll = .Some(h.at)
+            if !h.at.contains(x, y) { out.off = true }
+        }
+        if h.blocks && i >= own_end && h.at.contains(x, y) { out.covered = true }
+    }
+    out
+}
+
+/// What `see` says: the screen, then each thing, also what is off it. Who asked decides how much of that to show.
+pub fn listing<Msg>(w: ui.Scene<Msg>, dark: bool, moving: bool) -> drive.wire.Answer {
+    let all = drive.found(w)
+    let which: Vec<u64> = []
+    // A control of one point is there for a screen reader alone.
+    for i in 0..all.len() { if all[i].rect.w > 1.5 || all[i].rect.h > 1.5 { which.push(i) } }
+    listing_of(w, all, which, dark, moving)
+}
+
+/// The same for the things of `all` that `which` picks: what `find` says.
+pub fn listing_of<Msg>(w: ui.Scene<Msg>, all: Vec<drive.Found>, which: Vec<u64>, dark: bool, moving: bool) -> drive.wire.Answer {
+    let (wide, high) = screen_size(w)
+    let screen = drive.wire.Screen { wide: std.num.max<f32>(wide, 0.0).to_u64(), high: std.num.max<f32>(high, 0.0).to_u64(), dark, moving }
+    let out: Vec<drive.wire.Element> = []
+    for i in which {
+        let f = all[i]
+        let r = reach(w, f)
+        out.push(drive.wire.Element {
+            handle: handle_of(f.id), role: drive.kind_word(f.role), words: drive.wire.safe_words(f.words),
+            value: if drive.wire.private_value(f.words, f.value) { drive.wire.HIDDEN.clone() } else { f.value.clone() },
+            chosen: f.chosen, disabled: f.disabled, off: r.off, covered: r.covered && !r.off,
+            x: f.rect.x.to_i64(), y: f.rect.y.to_i64(), w: f.rect.w.to_i64(), h: f.rect.h.to_i64(),
+        })
+    }
+    .Seen { screen, all: out }
+}

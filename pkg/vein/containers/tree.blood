@@ -1,0 +1,473 @@
+/// Folders and files that open and close, as in Finder's list: an outline of anything that holds more of its kind.
+namespace vein
+
+/// One line of a tree. Give all of them in the order they show when everything is open: what a folder holds comes
+/// right after it, one deeper.
+pub struct TreeItem {
+    /// Names the line, whatever opens or closes around it.
+    pub id: u64
+    pub words: str
+    pub depth: u64 = 0
+    pub folder: bool = false
+    /// An SF Symbol; "" is a folder or a page.
+    pub symbol: str = ""
+}
+
+/// Which folders are open and what is chosen. Keep one in your state, `files: vein.Tree = vein.Tree {}`, and pass what
+/// it sends to `follow`.
+pub struct Tree {
+    /// The open folders, by id, in order.
+    open: Vec<u64> = []
+    pub chosen: Option<u64> = .None
+    /// Grows when the chosen line should be brought into view.
+    turn: u64 = 0
+    /// The line being renamed, and what is written for it.
+    renaming: Option<u64> = .None
+    draft: str = ""
+}
+
+@derive(Copy)
+pub enum TreeTap {
+    Press(u64)
+    Up
+    Down
+    Left
+    Right
+    /// Return: what is chosen is pressed.
+    Enter
+    Stays
+}
+
+/// What an `editable_tree` sends, for `Tree.edit`.
+pub enum TreeEdit {
+    /// What any tree does.
+    Tap(TreeTap)
+    Rename(u64)
+    Typed(str)
+    Done
+    Undo
+    /// The line goes into this folder, or with `.None` out to the top.
+    Move(u64, Option<u64>)
+}
+
+/// What a person may change in an `editable_tree`.
+pub struct TreeSpec {
+    /// Hold a line and let go, click it with the other button or press F2 to write its name.
+    pub renames: bool = true
+    /// Hold a line and carry it into a folder; with the keyboard `opt` and the arrows left and right.
+    pub moves: bool = true
+}
+
+/// What `Tree.edit` found done, each with the id of the line.
+@derive(Copy)
+pub enum TreeNews {
+    /// A line that is no folder was pressed: your app opens it.
+    Open(u64)
+    Renamed(u64)
+    Moved(u64)
+}
+
+/// A tree with these folders open and this line chosen, for one that should not start closed.
+pub fn opened_tree(folders: [u64], chosen: Option<u64> = .None) -> Tree {
+    let t = Tree { chosen }
+    for id in folders { t.set_open(id, true) }
+    t
+}
+
+pub fn Tree.is_open(t: Tree, id: u64) -> bool { let at = open_place(t.open, id); at < t.open.len() && t.open[at] == id }
+
+pub fn Tree.set_open(mut t: Tree, id: u64, open: bool) {
+    let at = open_place(t.open, id)
+    let has = at < t.open.len() && t.open[at] == id
+    if open && !has { t.open.push(id); let i = t.open.len() - 1; while i > at { t.open[i] = t.open[i - 1]; i -= 1 }; t.open[at] = id }
+    if !open && has { let kept: Vec<u64> = []; for x in t.open { if x != id { kept.push(x) } }; t.open = move kept }
+}
+
+/// Follows a tap or a key. `.Some` is the id of a line that is no folder and was pressed, or chosen with Return: what
+/// your app opens. `t.chosen` is what the arrows are on.
+pub fn Tree.follow(mut t: Tree, tap: TreeTap, items: [TreeItem]) -> Option<u64> {
+    let pressed: Option<u64> = match tap {
+        .Press(id) => .Some(id)
+        .Enter => t.chosen
+        _ => .None
+    }
+    if pressed is .Some(id) {
+        t.chosen = .Some(id)
+        for item in items {
+            if item.id != id { continue }
+            if !item.folder { return .Some(id) }
+            let open = t.is_open(id)
+            t.set_open(id, !open)
+            break
+        }
+        return .None
+    }
+    if tap is .Stays | .Press(_) | .Enter { return .None }
+    let shown = tree_shown(items, t)
+    if shown.len() == 0 { return .None }
+    let at: Option<u64> = .None
+    if t.chosen is .Some(id) { for i in 0..shown.len() { if items[shown[i].to_u64()].id == id { at = .Some(i); break } } }
+    let .Some(here) = at else { t.choose(items, shown, 0); return .None }
+    let item = items[shown[here].to_u64()].id
+    let depth = items[shown[here].to_u64()].depth
+    let folder = items[shown[here].to_u64()].folder
+    match tap {
+        .Up => if here > 0 { t.choose(items, shown, here - 1) }
+        .Down => if here + 1 < shown.len() { t.choose(items, shown, here + 1) }
+        .Right => if folder && !t.is_open(item) { t.set_open(item, true) }
+            else if folder && here + 1 < shown.len() && items[shown[here + 1].to_u64()].depth > depth { t.choose(items, shown, here + 1) }
+        .Left => if folder && t.is_open(item) { t.set_open(item, false) }
+            else {
+                let up = here
+                while up > 0 && items[shown[up].to_u64()].depth >= depth { up -= 1 }
+                if items[shown[up].to_u64()].depth < depth { t.choose(items, shown, up) }
+            }
+        _ => {}
+    }
+    .None
+}
+
+/// `follow` for an `editable_tree`: it renames and moves the lines in your `items` itself, and says what was done so
+/// that you can keep it.
+///
+/// ```blood
+/// // In on():  .Files(t) => if s.files.edit(t, mut s.items) is .Some(news) { keep what changed }
+/// ```
+pub fn Tree.edit(mut t: Tree, change: TreeEdit, mut items: Vec<TreeItem>) -> Option<TreeNews> {
+    match change {
+        .Rename(id) => for i in 0..items.len() {
+            if items[i].id != id { continue }
+            t.renaming = .Some(id)
+            t.draft = items[i].words.clone()
+            t.chosen = .Some(id)
+        }
+        .Typed(words) => t.draft = words.clone()
+        .Done => {
+            let .Some(id) = t.renaming else { return .None }
+            t.renaming = .None
+            for i in 0..items.len() {
+                if items[i].id != id || t.draft == "" || items[i].words == t.draft { continue }
+                items[i].words = t.draft.clone()
+                return .Some(.Renamed(id))
+            }
+        }
+        .Undo => t.renaming = .None
+        .Move(id, into) => if tree_move(mut items, id, into) {
+            if into is .Some(folder) { t.set_open(folder, true) }
+            t.chosen = .Some(id)
+            t.turn += 1u64
+            return .Some(.Moved(id))
+        }
+        .Tap(tap) => if t.follow(tap, items) is .Some(id) { return .Some(.Open(id)) }
+    }
+    .None
+}
+
+priv fn tree_place(items: [TreeItem], id: u64) -> Option<u64> {
+    for i in 0..items.len() { if items[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The place after the line at `at` and all it holds.
+priv fn tree_end(items: [TreeItem], at: u64) -> u64 {
+    let end = at + 1
+    while end < items.len() && items[end].depth > items[at].depth { end += 1 }
+    end
+}
+
+/// The place of the folder that holds the line at `at`.
+priv fn tree_holder(items: [TreeItem], at: u64) -> Option<u64> {
+    let depth = items[at].depth
+    if depth == 0 { return .None }
+    let up = at
+    while up > 0 && items[up].depth >= depth { up -= 1 }
+    if items[up].depth < depth { .Some(up) } else { .None }
+}
+
+/// Whether the line at `from` can go into the folder at `into`: not into itself or what it holds, and not where it is.
+priv fn tree_may_move(items: [TreeItem], from: u64, into: Option<u64>) -> bool {
+    let .Some(folder) = into else { return items[from].depth > 0 }
+    if !items[folder].folder || (folder >= from && folder < tree_end(items, from)) { return false }
+    tree_holder(items, from) != .Some(folder)
+}
+
+/// Takes a line, with all it holds, to the end of a folder.
+priv fn tree_move(mut items: Vec<TreeItem>, id: u64, into: Option<u64>) -> bool {
+    let .Some(from) = tree_place(items, id) else { return false }
+    let folder: Option<u64> = .None
+    if into is .Some(name) {
+        let .Some(at) = tree_place(items, name) else { return false }
+        folder = .Some(at)
+    }
+    if !tree_may_move(items, from, folder) { return false }
+    let end = tree_end(items, from)
+    let before = if folder is .Some(f) { tree_end(items, f) } else { items.len() }
+    let deep = if folder is .Some(f) { items[f].depth + 1 } else { 0u64 }
+    let was = items[from].depth
+    let out: Vec<TreeItem> = []
+    for k in 0..items.len() + 1 {
+        if k == before { for j in from..end { out.push(tree_copy(items[j], items[j].depth - was + deep)) } }
+        if k < items.len() && (k < from || k >= end) { out.push(tree_copy(items[k], items[k].depth)) }
+    }
+    items = move out
+    true
+}
+
+priv fn tree_copy(item: TreeItem, depth: u64) -> TreeItem { TreeItem { id: item.id, words: item.words.clone(), depth, folder: item.folder, symbol: item.symbol.clone() } }
+
+priv fn Tree.choose(mut t: Tree, items: [TreeItem], shown: Vec<u32>, at: u64) {
+    t.chosen = .Some(items[shown[at].to_u64()].id)
+    t.turn += 1u64
+}
+
+priv fn open_place(open: Vec<u64>, id: u64) -> u64 {
+    let low: u64 = 0
+    let high = open.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if open[mid] < id { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// The places in `items` of the lines that show: not those inside a closed folder.
+priv fn tree_shown(items: [TreeItem], t: Tree) -> Vec<u32> {
+    let shown: Vec<u32> = []
+    let under: u64 = 0xffffffffffffffffu64
+    for i in 0..items.len() {
+        let depth = items[i].depth
+        if depth > under { continue }
+        under = 0xffffffffffffffffu64
+        shown.push(i.to_u32())
+        if items[i].folder && !t.is_open(items[i].id) { under = depth }
+    }
+    shown
+}
+
+/// The tree of `items`, in all the room there is, with only the lines in sight drawn: ten thousand are as quick as
+/// ten. A press opens or closes a folder. With the keyboard the arrows work as in Finder: up and down move, right
+/// opens a folder and then goes into it, left closes it and then goes to the folder around it, Return presses.
+///
+/// ```blood
+/// let items: Vec<vein.TreeItem> = [vein.TreeItem { id: 1u64, words: "Photos", folder: true }, vein.TreeItem { id: 2u64, words: "Beach.jpg", depth: 1u64 }]
+/// vein.tree(mut v, e, "files", items, s.files, t => .Files(t))
+/// // In on():  .Files(t) => if s.files.follow(t, s.items) is .Some(id) { open the file }
+/// ```
+///
+/// For lines a person renames and carries into folders there is `editable_tree`.
+pub fn tree<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, items: [TreeItem], state: Tree, send: |TreeTap| -> Msg from {}) {
+    tree_of(mut v, e, key, items, state, { move x => send(if x is .Tap(tap) { tap } else { .Stays }) }, TreeSpec { renames: false, moves: false })
+}
+
+/// `tree` for lines a person changes. Holding a line and letting go, a click with the other button or F2 writes its
+/// name in place; holding and carrying it puts it into a folder, and so do `opt` and the arrows left and right. A
+/// screen reader has "Rename", "Move to …" and "Move out" on the chosen line. `Tree.edit` follows what it sends.
+///
+/// ```blood
+/// vein.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) })
+/// // In on():  .Files(t) => if s.files.edit(t, mut s.items) is .Some(news) { keep what changed }
+/// ```
+pub fn editable_tree<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, items: [TreeItem], state: Tree, send: |move TreeEdit| -> Msg from {}, spec: TreeSpec = TreeSpec {}) {
+    tree_of(mut v, e, key, items, state, { move x => send(move x) }, spec)
+}
+
+priv fn tree_of<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, items: [TreeItem], state: Tree, send: |move TreeEdit| -> Msg from {}, spec: TreeSpec) {
+    let shown = tree_shown(items, state)
+    let mark = v.declared()
+    // Each depth steps in by this much: less where there is little room.
+    let step = if v.width() < 500.0 { e.space(.Item) } else { e.space(.Group) }
+    let each = std.num.max<f32>(e.theme.size.touch, 30.0)
+    let tall = e.pt(each)
+    let clear = Tone { light: 0u32, dark: 0u32, light_a: 0.0, dark_a: 0.0 }
+    let look = RowLook { bg: .Some(clear), line: false, min_height: .Some(tall), ..e.theme.rows }
+    // The arrows may have gone to a line that is not drawn: scrolled away from, or a folder far above. A line that was
+    // not drawn cannot bring itself into view, so then the list is sent to it.
+    let turned = v.slide("$key.turn", 0.0)
+    let first = v.slide("$key.first", 0.0)
+    let last = v.slide("$key.last", -1.0)
+    let far: Option<ScrollTo> = .None
+    if turned.x != state.turn.to_f32() {
+        v.slide_set(turned, state.turn.to_f32())
+        for i in 0..shown.len() {
+            if state.chosen != .Some(items[shown[i].to_u64()].id) { continue }
+            if i.to_f32() < first.x || i.to_f32() > last.x { far = .Some(ScrollTo { row: i, turn: state.turn }) }
+            break
+        }
+    }
+    let low: f32 = 1000000000.0
+    let high: f32 = -1.0
+    // A line in the hand, kept in live numbers: where it was, the finger, and where the first line stands.
+    let up = v.slide("$key.up", 0.0)
+    let lifted = v.slide("$key.lifted", 0.0)
+    let finger_x = v.slide("$key.x", 0.0)
+    let finger_y = v.slide("$key.y", 0.0)
+    let gone = v.slide("$key.gone", 0.0)
+    let base = v.slide("$key.base", 0.0)
+    let from = lifted.x.to_u64()
+    let held = up.x > 0.0 && from < shown.len()
+    let carrying = held && spec.moves && gone.x > 0.0
+    // The folder it would go into, and the line of it that says so.
+    let goes = false
+    let into: Option<u64> = .None
+    let marked: Option<u64> = .None
+    if carrying {
+        let over = ui.nonneg_f32((finger_y.x - base.x) / tall).to_u64()
+        let at: Option<u64> = .None
+        if over < shown.len() {
+            let line = shown[over].to_u64()
+            at = if items[line].folder { .Some(line) } else { tree_holder(items, line) }
+        }
+        goes = tree_may_move(items, shown[from].to_u64(), at)
+        if at is .Some(f) {
+            into = .Some(items[f].id)
+            for k in 0..shown.len() { if goes && shown[k].to_u64() == f { marked = .Some(k) } }
+        }
+    }
+    // What a screen reader can do with the chosen line, made here: the rows' own closure builds no messages.
+    let acts: Vec<str> = []
+    let does: Vec<Msg> = []
+    if state.chosen is .Some(id) && state.renaming is .None {
+        if tree_place(items, id) is .Some(line) {
+            if spec.renames { acts.push(e.say("Rename")); does.push(send(.Rename(id))) }
+            if spec.moves {
+                if tree_folder_before(items, line) is .Some(f) { acts.push(e.fill("Move to {name}", [("name", items[f].words.clone())])); does.push(send(.Move(id, .Some(items[f].id)))) }
+                if tree_holder(items, line) is .Some(f) { acts.push(e.say("Move out")); does.push(send(.Move(id, tree_out_of(items, f)))) }
+            }
+        }
+    }
+    let port = ui.Rect.zero()
+    let stands: Option<f32> = .None
+    let rows = ListSpec { count: shown.len(), tap: true, plain: true, look: .Some(look), row_height: each, scroll_to: far }
+    // Opened and ended, not a closure's body: inside one, the closures below would take `send` for themselves.
+    let room = v.open_stack("$key.tree", ui.Box { w: .Fill, h: .Fill })
+    port = v.where_is(v.scope_id(), ui.Rect.zero())
+    if (spec.renames || spec.moves) && state.renaming is .None {
+        if v.pan(.Hold) is .Some(ev) {
+            let row = if ev.kind is .Start { ui.nonneg_f32((ev.y - base.x) / tall).to_u64() } else { from }
+            if ev.kind is .Start && row < shown.len() {
+                v.feel(.Knock)
+                v.slide_set(up, 1.0)
+                v.slide_set(lifted, row.to_f32())
+                v.slide_set(gone, 0.0)
+            }
+            v.slide_set(finger_x, ev.x)
+            v.slide_set(finger_y, ev.y)
+            if std.f32.abs(ev.dx) + std.f32.abs(ev.dy) > 10.0 { v.slide_set(gone, 1.0) }
+            if ev.kind is .End | .Cancel {
+                v.slide_set(up, 0.0)
+                if ev.kind is .End && held {
+                    let name = items[shown[from].to_u64()].id
+                    if gone.x == 0.0 && spec.renames { v.answer(send(.Rename(name))) }
+                    else if carrying && goes { v.answer(send(.Move(name, into))) }
+                }
+            }
+        }
+    }
+    list_rows(mut v, e, key, rows, { i => items[shown[i].to_u64()].id }, { i =>
+        let item = items[shown[i].to_u64()]
+        let kind = if !item.folder { "" } else if state.is_open(item.id) { e.say(", folder, open") } else { e.say(", folder, closed") }
+        RowSpec { selected: state.chosen == .Some(item.id), label: "${item.words}$kind" }
+    }, { x => send(.Tap(if x is .Tap { key, .. } { .Press(key) } else { .Stays })) }) { mut v, r =>
+        let item = items[shown[r.row].to_u64()]
+        let on = state.chosen == .Some(item.id)
+        low = std.num.min<f32>(low, r.row.to_f32())
+        high = std.num.max<f32>(high, r.row.to_f32())
+        if on { v.reveal(state.turn, .Nearest) }
+        // Any line that is drawn tells where the first one stands.
+        let here = v.where_is(v.scope_id(), ui.Rect.zero())
+        if stands is .None && here.h > 0.0 { stands = .Some(here.y - r.row.to_f32() * tall) }
+        if carrying && port.h > 0.0 {
+            let _ = v.autoscroll(edge_speed(finger_y.x, port))
+        }
+        let ground = v.style(ui.Style { bg: .Some(if marked == .Some(r.row) { e.color(.Tint).with_alpha(0.3) } else if on { e.color(.Tint).with_alpha(0.14) } else { ui.Color.clear() }), radius: e.theme.shape.control, pad: ui.Insets.zero() })
+        let pad = ui.Insets { left: e.space(.Near) + step * item.depth.to_f32(), top: 0.0, right: e.space(.Near), bottom: 0.0 }
+        v.row("line", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, gap: e.space(.Near), pad, style: ground }) { mut v =>
+            let open = item.folder && state.is_open(item.id)
+            let mark_wide = e.pt(14.0)
+            v.row("chevron", ui.Box { w: .Fixed(mark_wide), h: .Fixed(tall), align: .Center, justify: .Center }) { mut v =>
+                if item.folder { v.system_symbol("turn", if open { "chevron.down" } else { "chevron.right" }, mark_wide, e.pt(11.0), ui.FACE_BOLD, .Color { color: e.color(.Secondary) }); v.decorative() }
+            }
+            let symbol = if item.symbol != "" { item.symbol.clone() } else if item.folder { "folder".clone() } else { "doc.text".clone() }
+            v.system_symbol("symbol", symbol, e.pt(22.0), e.pt(16.0), ui.FACE_REGULAR, .Color { color: e.color(if item.folder { .Tint } else { .Secondary }) })
+            v.decorative()
+            if state.renaming != .Some(item.id) {
+                v.text_box("words", item.words, .Fill, .Hug, v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+                v.decorative()
+            }
+            // What a screen reader can do with the line it chose.
+            if on { for i in 0..acts.len() { v.spoken_action(acts[i].clone(), does[i].clone()) } }
+        }
+    }
+    if stands is .Some(y) { v.slide_set(base, y) }
+    if carrying {
+        let item = items[shown[from].to_u64()]
+        let _ = v.present("$key.carried", ui.Layer { open: true, holds: .Nothing }) { mut v, move _at =>
+            let pass = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+            v.col("over", ui.Box { w: .Fill, h: .Fill, align: .Start, pad: ui.Insets { left: ui.nonneg_f32(finger_x.x + 12.0), top: ui.nonneg_f32(finger_y.x - tall * 0.5), right: 0.0, bottom: 0.0 }, style: pass }) { mut v =>
+                let ground = v.style(e.card_ground(v))
+                v.row("card", ui.Box { w: .Hug, h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(e.space(.Item), 0.0), style: ground }) { mut v => v.text("words", item.words, v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })) }
+            }
+        }
+    }
+    v.slide_set(first, low)
+    v.slide_set(last, high)
+    // The keys, or the field over the row being renamed: the field's closure takes `send` with it, so one arm has each.
+    if state.renaming is .None {
+        v.end(room)
+        if (e.focused.is_none() && state.chosen.is_some()) || v.has_since(mark, e.focused) {
+            if state.chosen is .Some(id) {
+                if spec.renames { v.key(.F { n: 2u8 }, ui.Mods {}, send(.Rename(id))) }
+                if spec.moves && tree_place(items, id) is .Some(line) {
+                    if tree_folder_before(items, line) is .Some(f) { v.key(.Right, ui.Mods { opt: true }, send(.Move(id, .Some(items[f].id)))) }
+                    if tree_holder(items, line) is .Some(f) { v.key(.Left, ui.Mods { opt: true }, send(.Move(id, tree_out_of(items, f)))) }
+                }
+            }
+            v.key(.Up, ui.Mods {}, send(.Tap(.Up)))
+            v.key(.Down, ui.Mods {}, send(.Tap(.Down)))
+            v.key(.Left, ui.Mods {}, send(.Tap(.Left)))
+            v.key(.Right, ui.Mods {}, send(.Tap(.Right)))
+            v.key(.Enter, ui.Mods {}, send(.Tap(.Enter)))
+        }
+    } else {
+        // Where the row being renamed stands: the field is laid over it.
+        let renamed: Option<u64> = .None
+        if state.renaming is .Some(id) {
+            for k in 0..shown.len() { if items[shown[k].to_u64()].id == id { renamed = .Some(k); break } }
+        }
+        let top = if renamed is .Some(k) { base.x + k.to_f32() * tall - port.y } else { 0.0 - tall }
+        if renamed is .Some(k) && top > 0.0 - tall && top < port.h {
+            let left = e.space(.Near) * 3.0 + step * items[shown[k].to_u64()].depth.to_f32() + e.pt(14.0) + e.pt(22.0)
+            let over = v.open_col("name", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: ui.nonneg_f32(top), right: e.space(.Near), bottom: 0.0 } })
+            let row = v.open_col("field", ui.Box { w: .Fill, h: .Fixed(tall), justify: .Center })
+            // What was written is kept when the keyboard goes elsewhere.
+            let done = send(.Done)
+            let leave = done.clone()
+            let o = FieldOptions { name: e.say("Name"), height: each - 6.0 }
+            field_leaving(mut v, e, "field", o, state.draft, true, { move x => send(.Typed(move x)) }, { => .Some(leave.clone()) })
+            v.takes_focus()
+            v.key(.Enter, ui.Mods {}, done)
+            v.key(.Escape, ui.Mods {}, send(.Undo))
+            v.end(row)
+            v.end(over)
+        }
+        v.end(room)
+    }
+}
+
+/// The folder just above the line at the same depth: what it goes into with the keyboard.
+priv fn tree_folder_before(items: [TreeItem], at: u64) -> Option<u64> {
+    let depth = items[at].depth
+    let up = at
+    while up > 0 {
+        up -= 1
+        if items[up].depth < depth { return .None }
+        if items[up].depth == depth { return if items[up].folder { .Some(up) } else { .None } }
+    }
+    .None
+}
+
+/// Where a line goes on its way out of the folder at `folder`.
+priv fn tree_out_of(items: [TreeItem], folder: u64) -> Option<u64> {
+    let .Some(above) = tree_holder(items, folder) else { return .None }
+    .Some(items[above].id)
+}

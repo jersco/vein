@@ -1,0 +1,162 @@
+/// The header of a page with its buttons, the tab bar with the button beside it, the menu they open, and fields.
+namespace gallery.bars_tests
+
+enum Msg { None, Tab(u64), Menu(bool), Pick(Option<u64>), Words(str) }
+
+struct App {
+    system: vein.System
+    tab: u64 = 0
+    tabs: u64 = 5
+    menu: bool = false
+    words: str = ""
+    page: u64 = 0
+}
+
+const NAMES: [str; 5] = ["Overview", "Food", "Workouts", "Ask", "Search"]
+const ICONS: [str; 5] = ["square.grid.2x2", "fork.knife", "dumbbell", "message", "magnifyingglass"]
+
+fn App.home(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.screen_with(mut v, e, "home", vein.Bar { title: NAMES[s.tab], subtitle: "Wednesday, December 23" }, { mut v, move e => vein.icon_button(mut v, e, "me", "Profile", "person", .None) }, { mut v, move e =>
+        vein.bar_chip(mut v, e, "streak", "6 days in a row", .None) { mut v, move e =>
+            vein.image(mut v, e, "flame", "flame", 18.0, .Orange)
+            vein.span(mut v, e, "days", "6", .Headline, .Primary)
+        }
+        vein.bar_group(mut v, e, "tools", 2) { mut v, move e =>
+            vein.bar_item(mut v, e, "calendar", "Calendar", "calendar", .None)
+            vein.bar_item(mut v, e, "more", "More", "ellipsis", .Menu(true))
+        }
+    }) { mut v =>
+        for k in 0..4u64 {
+            vein.section(mut v, e, "part${k}", if k == 0 { "Today" } else { "" }, "") { mut v =>
+                for i in 0..4u64 { vein.navigation_link(mut v, e, "row${i}", "Water the beds", "leaf", "09:00", .None) }
+            }
+        }
+    }
+}
+
+fn App.fields(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.screen(mut v, e, "fields", vein.Bar { title: "Fields", large: false }) { mut v =>
+        v.col("all", ui.Box { gap: 14.0 }) { mut v =>
+            vein.search_field(mut v, e, "search", "Foods, recipes, workouts", "") { move x => .Words(move x) }
+            vein.field(mut v, e, "email", vein.FieldOptions { label: "Email", hint: "you@example.com", symbol: "envelope", keyboard: .Email }, "") { move x => .Words(move x) }
+            vein.field(mut v, e, "name", vein.FieldOptions { label: "Name", hint: "Name", note: "Others see this." }, s.words) { move x => .Words(move x) }
+            vein.field(mut v, e, "weight", vein.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: "That is more than anyone has lifted." }, "9000") { move x => .Words(move x) }
+            vein.button(mut v, e, "go", "Continue", vein.ButtonSpec { style: .Prominent, size: .Large, fill: true }, .None)
+            vein.section(mut v, e, "in", "In a section", "") { mut v =>
+                vein.text_field(mut v, e, "plot", "Plot", "Plot 14") { move x => .Words(move x) }
+                vein.text_field(mut v, e, "note", "Note", "") { move x => .Words(move x) }
+            }
+            vein.text_field(mut v, e, "plain", "Add a note", "") { move x => .Words(move x) }
+        }
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let tabs = [vein.Tab { words: NAMES[i], symbol: ICONS[i], badge: if i == 3 { "2" } else { "" } } for i in 0..s.tabs]
+        v.stack("root", ui.Box.fill()) { mut v =>
+            vein.tab_view_with(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }, { _v, move _e => () }, { mut v, move e => vein.action_button(mut v, e, "add", "Add", "plus", .Menu(!s.menu), false, s.menu) }) { mut v =>
+                if s.page == 0 { s.home(mut v, e.above_tabs()) } else { s.fields(mut v, e.above_tabs()) }
+            }
+            let near: Option<ui.Rect> = if s.menu { .Some(s.system.pressed) } else { .None }
+            vein.button_menu(mut v, e, "menu", near, [
+                vein.Action { words: "Edit", symbol: "pencil" }, vein.Action { words: "Share", symbol: "square.and.arrow.up" }, vein.Action { words: "Pin to the top", symbol: "pin", tick: .Some(true) }
+                vein.Action { words: "Delete", symbol: "trash", role: .Destructive, divider: true }
+            ]) { i => .Pick(i) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tab(i) => s.tab = i
+            .Menu(on) => s.menu = on
+            .Pick(_) => s.menu = false
+            .Words(x) => s.words = x.clone()
+            .None => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn phone(dark: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    if dark { p.dark() }
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    (move p, move app)
+}
+
+test "bars and fields as they look" {
+    for dark in [false, true] {
+        let mode = if dark { "dark" } else { "light" }
+        let (p, app) = phone(dark)
+        p.picture(mut app, "bars-$mode")
+        p.tap(mut app, "Food")
+        p.wait(mut app, 1.0)
+        p.scroll(mut app, 120.0)
+        p.wait(mut app, 1.0)
+        p.picture(mut app, "bars scrolled-$mode")
+        p.tap(mut app, "More")
+        p.wait(mut app, 1.0)
+        p.picture(mut app, "bars menu-$mode")
+        let (p, app) = phone(dark)
+        p.tap(mut app, "Add")
+        p.wait(mut app, 1.0)
+        p.picture(mut app, "bars add-$mode")
+        let (p, app) = phone(dark)
+        app.page = 1
+        p.show(mut app)
+        p.tap(mut app, "Name")
+        p.wait(mut app, 1.0)
+        p.picture(mut app, "bars fields-$mode")
+        let (p, app) = phone(dark)
+        app.tabs = 3
+        p.show(mut app)
+        p.wait(mut app, 1.0)
+        p.picture(mut app, "bars three-$mode")
+    }
+}
+
+test "a menu given the live press stays at the button it opened from, and a choice closes it" {
+    let (p, app) = phone(false)
+    assert p.tap(mut app, "More")
+    let was = p.rect("Share")
+    let button = p.rect("More")
+    assert p.check(was.y > button.y + button.h, "it opens under its button")
+    assert p.touch(mut app, "Share")
+    p.rest(mut app, 0.1)
+    assert p.equals(p.rect("Share").y, was.y, "the line under the finger")
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.gone("Share")
+}
+
+test "the button beside the tabs opens a menu over them, and closes it again" {
+    let (p, app) = phone(false)
+    let add = p.rect("Add")
+    let last = p.rect("Search")
+    assert p.check(add.x >= last.x + last.w && std.f32.abs(add.y + add.h * 0.5 - last.y - last.h * 0.5) < 1.0, "it stands beside the bar")
+    assert p.tap(mut app, "Add")
+    let line = p.rect("Delete")
+    assert p.check(line.y + line.h < add.y, "the menu is over the button")
+    p.tap_at(mut app, add.x + add.w * 0.5, add.y + add.h * 0.5)
+    assert p.settle(mut app)
+    assert p.gone("Delete")
+}
+
+/// How many of `words` stand in the row of the header's buttons.
+priv fn in_bar(p: testing.Phone<Msg>, words: str) -> u64 {
+    let row = p.rect("Profile")
+    let n = 0u64
+    for f in p.find_all(words) { if f.rect.y >= row.y && f.rect.y + f.rect.h <= row.y + row.h { n += 1 } }
+    n
+}
+
+test "the small title comes up in the bar as the large one goes under it" {
+    let (p, app) = phone(false)
+    assert p.equals(in_bar(p, "Overview"), 0u64, "titles in the bar at the top of the page")
+    p.scroll(mut app, 200.0)
+    assert p.settle(mut app)
+    assert p.equals(in_bar(p, "Overview"), 1u64, "titles in the bar further down")
+}

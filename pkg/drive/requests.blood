@@ -1,0 +1,154 @@
+/// The requests the app made and what came back, kept in the app as they happen, for `requests` and `wait --request`.
+/// What is said of them has its secrets hidden: see `drive.wire.hide_line`.
+namespace drive
+
+/// A call the app made of the phone, as the bridge hears it go out.
+pub struct Sent { pub id: u64, pub name: str, pub args: Vec<u8> }
+
+/// Adds a call that is on its way to `sent`.
+pub fn hear_call(mut sent: Vec<Sent>, id: u64, name: str, args: [u8]) {
+    let kept: Vec<u8> = []
+    for b in args { kept.push(b) }
+    sent.push(Sent { id, name: name.clone(), args: kept })
+}
+
+/// How many requests are kept, and how much of each body.
+const KEPT: u64 = 40u64
+const BODY: u64 = 32_768u64
+
+struct Exchange {
+    /// Its number as `requests` says it, from 1.
+    n: u64
+    id: u64
+    method: str
+    url: str
+    headers: Vec<http.Header> = []
+    body: Vec<u8> = []
+    sent_ns: u64
+    socket: bool = false
+    /// 0 until the server answers.
+    status: i64 = 0
+    done_ns: u64 = 0
+    /// Why there was no answer.
+    failed: str = ""
+    answer_headers: Vec<http.Header> = []
+    answer: Vec<u8> = []
+    /// How long the answer was, which can be more than is kept.
+    long: u64 = 0
+    /// How many times an open socket has spoken.
+    heard: u64 = 0
+}
+
+struct Exchanges { all: Vec<Exchange> = [], count: u64 = 0 }
+
+/// The start of a body, as much of it as is kept.
+priv fn cut(b: [u8]) -> Vec<u8> {
+    let end = std.num.min<u64>(b.len(), BODY)
+    // Not in the middle of a character, or the rest would no longer be text.
+    if end < b.len() { while end > 0 && (b[end] & 0xC0u8) == 0x80u8 { end -= 1 } }
+    let out: Vec<u8> = []
+    for i in 0..end { out.push(b[i]) }
+    out
+}
+
+/// Takes note of a call that went out, when it goes over the network.
+fn Exchanges.sent(mut x: Exchanges, call: Sent, now: u64) {
+    let .Some(asked) = http.asked(call.name, call.args) else { return }
+    let q = asked.request.clone()
+    x.count += 1
+    let method = if asked.socket { "SOCKET" } else { q.method.clone() }
+    let body: Vec<u8> = if asked.socket { [] } else { cut(q.body.view_of()) }
+    x.all.push(Exchange { n: x.count, id: call.id, method, url: q.url.clone(), headers: q.headers.clone(), body, sent_ns: now, socket: asked.socket })
+    if x.all.len() > KEPT { try { let _ = x.all.remove(0)? } catch { std.NotFound {} => () } }
+}
+
+/// Takes note of what came back for one of them.
+fn Exchanges.heard(mut x: Exchanges, ev: ui.engine.HostEvent, bytes: [u8], now: u64) {
+    if ev.kind != native.EV_NATIVE { return }
+    let id = native.id_of(ev.a, ev.b)
+    for e in mut x.all {
+        if e.id != id || (e.done_ns != 0 && !e.socket) { continue }
+        let r = native.Reply.read(id, bytes)
+        let .Some(event) = http.heard(mut r) else { continue }
+        match event {
+            .Failed(why) => { e.failed = why.words.clone(); e.done_ns = now },
+            .Got(res) => {
+                e.status = res.status
+                e.answer_headers = res.headers.clone()
+                e.long = res.body.len()
+                e.answer = cut(res.body.view_of())
+                e.done_ns = now
+            },
+            .Opened => { e.status = 101; e.done_ns = now },
+            .Message(words) => {
+                e.heard += 1
+                e.long = words.len()
+                e.answer = cut(std.bytes.of_str(words))
+            },
+            .Closed => e.failed = "closed",
+            .Progress(_) | .Bytes(_) => {},
+        }
+    }
+}
+
+priv fn size(n: u64) -> str { if n < 1024 { "$n B" } else { "${n / 1024}.${(n % 1024) * 10 / 1024} KB" } }
+
+priv fn lasted(from: u64, to: u64) -> str {
+    let ms = if to > from { (to - from) / 1_000_000u64 } else { 0u64 }
+    if ms < 1000 { "$ms ms" } else { "${ms / 1000}.${ms % 1000 / 100} s" }
+}
+
+priv fn line(e: Exchange, now: u64) -> str {
+    let url = drive.wire.hide_line(e.url)
+    let state = if e.socket && e.done_ns != 0 && e.failed == "" { "open, ${e.heard} messages" }
+        else if e.done_ns == 0 { "waiting, ${lasted(e.sent_ns, now)} so far" }
+        else if e.failed != "" { "failed: ${e.failed}" }
+        else { "${e.status}, ${size(e.long)}, ${lasted(e.sent_ns, e.done_ns)}" }
+    "${e.n} ${e.method} $url -> $state"
+}
+
+priv fn content_is(headers: Vec<http.Header>, part: str) -> bool {
+    headers.any({ h => std.text.ascii_lower_str(h.name) == "content-type" && h.value.contains(part) })
+}
+
+priv fn part(headers: Vec<http.Header>, body: Vec<u8>, mut out: str) {
+    for h in headers { out.push("\n  ${h.name}: ${drive.wire.hide_header(h.name, h.value.clone())}") }
+    let words = drive.wire.hide_body(body, content_is(headers, "x-www-form-urlencoded"))
+    if words == "" { return }
+    if words.len() <= drive.wire.LONGEST / 2 { out.push("\n  body: $words") }
+    else { out.push("\n  body (the start of ${size(body.len())}): ${words[0..drive.wire.whole_chars(words, drive.wire.LONGEST / 2)]}") }
+}
+
+/// What `requests` answers: a line for each, only those with `match` in their address when it says one, or all about
+/// number `n`. The error says what to do.
+fn Exchanges.told(x: Exchanges, n: Option<u64>, matching: str, failed: bool, now: u64) -> Result<str, str> {
+    if n is .Some(wanted) {
+        for e in x.all {
+            if e.n != wanted { continue }
+            let out = line(e, now)
+            out.push("\nsent")
+            part(e.headers, e.body.clone(), mut out)
+            if e.done_ns != 0 && e.failed == "" { out.push("\ngot"); part(e.answer_headers, e.answer.clone(), mut out) }
+            return .Ok(out)
+        }
+        return .Err("There is no request $wanted. `requests` lists them, the last $KEPT.")
+    }
+    let out: Vec<str> = []
+    for e in x.all {
+        if matching != "" && !e.url.contains(matching) { continue }
+        if failed && !(e.failed != "" || e.status >= 400) { continue }
+        out.push(line(e, now))
+    }
+    if out.len() == 0 { return .Ok(if x.all.len() == 0 { "no request has been made since the app started" } else { "none of the ${x.all.len()} requests is one of these" }) }
+    .Ok(std.text.join(out, "\n"))
+}
+
+/// The lines of those made after number `from`, for `why`.
+fn Exchanges.since(x: Exchanges, from: u64, now: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in x.all { if e.n > from { out.push(line(e, now)) } }
+    out
+}
+
+/// Whether a request with `words` in its address has been answered.
+fn Exchanges.answered(x: Exchanges, words: str) -> bool { x.all.any({ e => e.url.contains(words) && e.done_ns != 0 }) }

@@ -1,0 +1,91 @@
+/// A number that matters: large, its unit small beside it. A new value rolls in, figure by figure: only those that
+/// change move, up when the number grows. The roll costs no `draw`, and with Reduce Motion the old number fades into
+/// the new.
+namespace vein
+
+/// How a reading is written beside its number.
+pub struct ReadingSpec {
+    pub unit: str = ""
+    /// What a screen reader says before the number: "Eaten today".
+    pub words: str = ""
+    /// Points at the normal text size. 0 is `Sizes.reading`.
+    pub size: f32 = 0.0
+    pub ink: Ink = .Primary
+}
+
+/// ```blood
+/// vein.reading(mut v, e, "kcal", "1,840", vein.ReadingSpec { unit: "kcal", words: "Eaten today" })
+/// ```
+///
+/// `shown` is the number as you write it, separators and all: "1,840", "12:05", "-3.5". A screen reader says the words,
+/// the number and the unit as one.
+pub fn reading<Msg>(mut v: ui.View<Msg>, around: Env, key: str, shown: str, spec: ReadingSpec) {
+    let e = around.tuned(.Text)
+    let s = e.theme.size
+    let points = e.pt(if spec.size > 0.0 { spec.size } else { s.reading })
+    let small = std.num.max<f32>(points * s.reading_unit, e.pt(12.0))
+    // What is seen is one thing and what is heard another, one over the other.
+    v.stack(key, ui.Box { w: .Hug }) { mut v =>
+        v.row("seen", ui.Box { w: .Hug, align: .Baseline, gap: std.f32.round(points * 0.08) }) { mut v =>
+            figures(mut v, e, "figures", shown, e.type_at(points, ui.FACE_MEDIUM, .Center), e.color(spec.ink))
+            if spec.unit != "" {
+                let st = v.style(ui.Style { font: e.type_at(small, ui.FACE_MEDIUM, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.text_box("unit", spec.unit, .Hug, .Hug, st)
+                v.decorative()
+            }
+        }
+        let said = if spec.unit == "" { shown.clone() } else { "${shown} ${spec.unit}" }
+        aloud(mut v, "said", if spec.words == "" { said } else { "${spec.words}, ${said}" })
+    }
+}
+
+/// Words of no size: they are for a screen reader, and nothing that looks at the screen is to find them.
+pub fn aloud<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), transition: .Snap })
+    v.text_box(key, words, .Fill, .Fill, st)
+}
+
+/// The figures of a reading, for a component that sets a number of its own: the middle of a dial, the value of a chart.
+/// Those that change roll: see `View.transition`. They say nothing to a screen reader: say the value beside them.
+pub fn figures<Msg>(mut v: ui.View<Msg>, e: Env, key: str, shown: str, font: ui.Font, ink: ui.Color) {
+    let st = v.style(ui.Style { font: font.tabular().shrinks(e.theme.text.figure_least), color: .Some(ink), pad: ui.Insets.zero(), transition: .Snap })
+    v.row(key, ui.Box { w: .Hug, align: .Baseline }) { mut v =>
+        v.decorative()
+        v.text_box("t", shown, .Hug, .Fixed(std.f32.ceil(font.effective_pt() * 1.22)), st)
+        v.transition(e.theme.text_motion.numbers, amount(shown, e.locale.decimal).to_f64())
+    }
+}
+
+priv const NUMERALS: [str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+/// How wide the widest numeral of `font` is.
+fn figure_box<Msg>(mut v: ui.View<Msg>, font: ui.Font) -> f32 {
+    let box: f32 = 0.0
+    for d in 0..10u64 { box = std.num.max<f32>(box, v.measure_text(NUMERALS[d], font)) }
+    std.f32.ceil(box)
+}
+
+/// Places as wide as one another, and set close: large figures stand apart by themselves.
+fn figure_place(box: f32) -> f32 { std.f32.round(box * 0.95) }
+
+priv const ZERO: u8 = 48u8
+priv fn is_digit(c: u8) -> bool { c >= ZERO && c <= ZERO + 9u8 }
+
+/// The number in `text`, as far as it says which of two is more: separators are passed over.
+priv fn amount(text: [u8], point: u32) -> f32 {
+    let (whole, part, scale): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let less = false
+    for i in 0..text.len() {
+        let c = text[i]
+        // A minus before the first figure, and the point of the decimals.
+        if c == 45u8 && whole == 0.0 { less = true }
+        if c.to_u32() == point && scale == 0.0 { scale = 1.0 }
+        if !is_digit(c) { continue }
+        let d = (c - ZERO).to_u64().to_f32()
+        if scale == 0.0 { whole = whole * 10.0 + d } else {
+            scale = scale * 0.1
+            part += d * scale
+        }
+    }
+    if less { -(whole + part) } else { whole + part }
+}

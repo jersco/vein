@@ -1,0 +1,113 @@
+/// UIKit views inside a Blood screen. Blood leaves a hole where one goes and the host puts the view behind it, so
+/// it scrolls, rounds and fades with its neighbours, and bars, menus and sheets still cover it. One that
+/// `wants_over` lies on top of Blood's drawing instead where the host can, so that what Blood draws shows over it. While something
+/// covers it it is put behind and has no hole: Blood draws what stands in for it, and blurs that as all else. A host that
+/// draws such views into Blood's own picture, as Android's does, needs none of that.
+/// `native.view` is the function to call; this is what it stands on.
+namespace ui
+
+/// What the host has to show in `slot`: a view of `kind`, set up with `args`.
+pub struct NativeAt { pub slot: u32, pub key: u64, pub kind: str, pub args: Vec<u8>, pub wants_over: bool = false, pub over: bool = false }
+
+/// Whether this host can put views on top, whether it draws them into the picture for that, and which of those that want
+/// to be there are covered now.
+pub struct NativeOver { pub able: bool = false, pub drawn: bool = false, pub covered: Vec<u64> = [], talk: ui.CaretTalk = ui.CaretTalk {} }
+
+/// Something view `key` told the app.
+struct NativeRequest { key: u64, bytes: Vec<u8> }
+
+/// Declares the view and returns what it has to say in this draw, if anything.
+pub fn View.native_box<Msg>(mut v: ui.View<Msg>, key: str, kind: str, move args: Vec<u8>, w: ui.Sizing, h: ui.Sizing, radius: f32, wants_over: bool = false) -> Option<Vec<u8>> {
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let id = v.scope_id().child(key)
+    // A list open at its caret lies over it: it goes under the drawing, where it still shows, caret and all, instead of
+    // counting as covered. A host that draws it into the picture needs none of this.
+    let wants_over = wants_over && (v.native_over.drawn || !v.listing(id.bits))
+    let slot = ((id.bits ^ (id.bits >> 32u64)) & 0xFFFFFFFFu64).to_u32()
+    let covered = wants_over && v.native_over.covered.contains(id.bits)
+    let over = wants_over && v.native_over.able && !covered
+    let hole = v.style(ui.Style { hole: !over && !covered, radius, corners: if radius > 0.0 { .Squircle } else { .Sharp }, pad: ui.Insets.zero() })
+    let drawn = over && v.native_over.drawn
+    v.stack(key, ui.Box { w, h, style: hole }) { mut v =>
+        v.surface_styled("view", slot, .Fill, .Fill, v.style(ui.Style { radius }))
+        if drawn {
+            let node = put_styled(mut v, "picture", ui.engine.Kind.Icon, .Fill, .Fill, 0.0, Option<u32>.None, "", ui.StyleId.none())
+            v.decl.images.push(ui.engine.ImageAt { node, image: ui.ImageId { raw: ui.IMAGE_EXTERNAL | slot } })
+        }
+    }
+    v.natives.push(NativeAt { slot, key: id.bits, kind: kind.clone(), args: move args, wants_over, over })
+    let req = std.mem.replace(mut v.native_request, .None)
+    match move req {
+        .Some(r) => {
+            if r.key == id.bits { v.request_consumed = true; return .Some(move r.bytes) }
+            v.native_request = .Some(move r)
+            .None
+        }
+        .None => .None
+    }
+}
+
+/// Whether something covers the view `key`, which `wants_over`: then draw what it shows, for nothing of it is seen.
+pub fn View.native_covered<Msg>(v: ui.View<Msg>, key: str) -> bool { v.native_over.covered.contains(v.scope_id().child(key).bits) }
+
+/// Answers the draw that asked `native_box`.
+pub fn View.native_reply<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.reply = .Some(move msg) }
+
+/// Gives `app` what native view `key` said.
+pub fn native_said<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, key: u64, move bytes: Vec<u8>) {
+    begin_probe_draw(mut w, ui.Id.none(), false)
+    w.draft.native_request = .Some(NativeRequest { key, bytes: move bytes })
+    ui.App.draw(app, mut w.draft)
+    w.draft.native_request = .None
+    let (reply, _kind) = finish_input_draft(mut w)
+    if move reply is .Some(msg) { dispatch(mut w, mut app, msg) }
+}
+
+/// Ends editing in Blood's own fields, for when a native view takes the keyboard.
+pub fn drop_focus<Msg>(mut w: ui.Scene<Msg>) {
+    w.eph.caret = .None
+    w.eph.selection = .None
+    let _ = w.eph.focus_to(ui.Id.none())
+    w.invalidate()
+}
+
+/// Learns from the frame just shown which views that want to be on top are covered. When that changed, the next frame
+/// puts them behind, or back.
+pub fn Scene.settle_natives<Msg>(mut w: ui.Scene<Msg>, places: Vec<NativePlace>, able: bool, drawn: bool = false) {
+    let covered: Vec<u64> = []
+    for p in places {
+        let n = w.slab.v.natives[p.view]
+        if n.wants_over && !drawn && p.covers.len() > 0 { covered.push(n.key) }
+    }
+    if w.draft.native_over.able == able && w.draft.native_over.drawn == drawn && w.draft.native_over.covered == covered { return }
+    w.slab.v.native_over.able = able
+    w.slab.v.native_over.drawn = drawn
+    w.slab.v.native_over.covered = covered.clone()
+    w.draft.native_over.able = able
+    w.draft.native_over.drawn = drawn
+    w.draft.native_over.covered = move covered
+    w.invalidate()
+}
+
+/// Where a native view is, and what covers it from touches.
+pub struct NativePlace { pub at: ui.engine.SurfacePlacement, pub view: u64, pub covers: Vec<ui.Rect> }
+
+/// The native views of the frame last shown. `view` is an index into `natives`.
+pub fn Scene.native_places<Msg>(w: ui.Scene<Msg>) -> Vec<NativePlace> {
+    let out: Vec<NativePlace> = []
+    for i in 0..w.slab.v.natives.len() {
+        let slot = w.slab.v.natives[i].slot
+        let .Some(at) = w.surface(slot) else { continue }
+        let node: u32 = 0
+        for s in w.slab.v.decl.surfaces { if s.slot_id == slot { node = s.node } }
+        let covers: Vec<ui.Rect> = []
+        for h in w.slab.out.hits {
+            if h.node <= node || h.kind is .Scroll || covers.len() == 64 { continue }
+            let r = w.slab.shown.presented[h.node.to_u64()]
+            if r.x < at.rect.right() && r.right() > at.rect.x && r.y < at.rect.bottom() && r.bottom() > at.rect.y { covers.push(r) }
+        }
+        out.push(NativePlace { at, view: i, covers })
+    }
+    out
+}

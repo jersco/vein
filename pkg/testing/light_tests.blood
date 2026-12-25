@@ -1,0 +1,98 @@
+/// When a press shows. On a page that scrolls it waits until the finger has rested, so a scroll lights up nothing.
+namespace testing.light_tests
+
+pub enum Msg { Tapped, None }
+pub struct App { system: vein.System = vein.System {}, taps: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Tapped => s.taps += 1, _ => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("all", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            for i in 0..30 { v.col_ix(i, ui.Box {}) { mut v => vein.button(mut v, e, "go", "Row $i", vein.ButtonSpec { fill: true }, .Tapped) } }
+        }
+        vein.button(mut v, e, "foot", "Foot", vein.ButtonSpec { fill: true }, .Tapped)
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    (p, app)
+}
+
+priv fn lit(app: App) -> bool { !app.system.held.is_none() }
+
+test "a scroll that begins on a button never lights it" {
+    let (p, app) = start()
+    let r = p.rect("Row 5")
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    p.finger_down(mut app, x, y)
+    assert !lit(app)
+    for k in 0..20u64 { p.move_to(mut app, x, y - 4.0 * (k + 1).to_f32(), 1.0 / 120.0); assert !lit(app) }
+    p.lift(mut app)
+    for _ in 0..30 { p.frame(mut app); assert !lit(app) }
+    assert app.taps == 0 && p.rect("Row 5").y < r.y - 40.0
+}
+
+test "a finger that rests on a button lights it, and a scroll from there puts it out" {
+    let (p, app) = start()
+    let r = p.rect("Row 5")
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 0.06)
+    assert !lit(app)
+    p.wait(mut app, 0.1)
+    assert lit(app)
+    p.move_to(mut app, x, y - 30.0, 0.1)
+    assert !lit(app)
+    p.lift(mut app)
+    assert !lit(app) && app.taps == 0
+}
+
+test "a quick tap is heard at once and shows for a moment" {
+    let (p, app) = start()
+    let r = p.rect("Row 5")
+    p.finger_down(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+    p.lift(mut app)
+    assert app.taps == 1 && lit(app)
+    p.wait(mut app, 0.2)
+    assert !lit(app)
+}
+
+test "what is on no page shows it at once, and so does a mouse" {
+    let (p, app) = start()
+    assert p.touch(mut app, "Foot") && lit(app)
+    p.lift(mut app)
+    p.wait(mut app, 0.2)
+    assert !lit(app)
+    p.mouse()
+    assert p.touch(mut app, "Row 5") && lit(app)
+    p.lift(mut app)
+    assert !lit(app)
+}
+
+/// Whether anything on the screen is drawn as if a mouse were over it.
+priv fn hovers(p: testing.Phone<Msg>) -> bool { !p.w.eph.hover.is_none() }
+
+test "nothing lights up as it passes under a finger that scrolls, nor after" {
+    let (p, app) = start()
+    let r = p.rect("Row 8")
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x, y - 20.0, 0.05)
+    for k in 0..60u64 {
+        p.move_to(mut app, x, y - 20.0 - 4.0 * (k + 1).to_f32(), 1.0 / 120.0)
+        assert !hovers(p) && !lit(app)
+    }
+    p.lift(mut app)
+    for _ in 0..240 { p.frame(mut app); assert !hovers(p) && !lit(app) }
+}

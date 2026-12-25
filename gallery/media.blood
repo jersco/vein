@@ -1,0 +1,160 @@
+/// Screens behind the Lists tab: pictures from the web, the app and the photo library.
+namespace gallery
+
+priv const WALL: [u64; 9] = [10, 15, 28, 29, 57, 76, 110, 167, 184]
+
+fn App.pictures(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = v.width() - 32.0
+    vein.picture(mut v, e, "hero", "asset:hills.jpg", "Hills at sunset", w, 220.0, vein.PictureSpec { radius: .Some(e.theme.shape.card) })
+    vein.section(mut v, e, "closer", "Look closer", "Pinch it, drag it, tap twice.") { mut v =>
+        vein.zoomable(mut v, e, "closer", vein.Zoomable { w, h: 220.0, turns: true }) { mut v => vein.picture(mut v, e, "close", "asset:hills.jpg", "Hills to look into", w, 220.0, vein.PictureSpec { radius: .Some(e.theme.shape.card) }) }
+    }
+    vein.section(mut v, e, "people", "Avatars", "") { mut v =>
+        vein.row(mut v, e, "row") { mut v =>
+            vein.avatar(mut v, e, "ada", "https://picsum.photos/id/64/200", "Ada Lovelace", 44.0)
+            vein.avatar(mut v, e, "alan", "", "Alan Turing", 44.0)
+            vein.avatar(mut v, e, "grace", "", "Grace Hopper", 44.0)
+            vein.avatar(mut v, e, "none", "missing.png", "Not There", 44.0)
+        }
+    }
+    vein.section(mut v, e, "fit", "Fit", "The picture is wider than its box.") { mut v =>
+        vein.row(mut v, e, "row") { mut v =>
+            for i in 0..3u64 {
+                let fits: [ui.Fit; 3] = [.Fill, .Contain, .Stretch]
+                vein.picture(mut v, e, "fit${i}", "asset:hills.jpg", "", 90.0, 110.0, vein.PictureSpec { fit: fits[i] })
+            }
+        }
+    }
+    let gap: f32 = 6.0
+    let side = (w - gap * 2.0) / 3.0
+    let cols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("wall", ui.Box { gap }, cols) { mut v =>
+        for id in WALL { vein.picture(mut v, e, "p${id}", "https://picsum.photos/id/${id}/600/600", "Photo ${id}", side, side, vein.PictureSpec {}) }
+    }
+}
+
+priv const LONG: u64 = 100_000
+
+/// A hundred thousand rows, some of them two lines high.
+fn App.long_list(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.lazy_section(mut v, e, "rows", LONG, 66.0) { mut v, i =>
+        vein.row(mut v, e, "row") { mut v =>
+            vein.avatar(mut v, e, "face", if i % 4 == 0 { "https://picsum.photos/id/${i / 4 % 80 + 100}/200" } else { "" }, NAMES[i % 6], 36.0)
+            v.col("words", ui.Box { w: .Fill }) { mut v =>
+                vein.span(mut v, e, "name", "${NAMES[i % 6]} ${i + 1}", .Body, .Primary)
+                if i % 3 == 0 { vein.span(mut v, e, "more", "This row has a second line", .Subheadline, .Secondary) }
+            }
+        }
+    }
+}
+priv const NAMES: [str; 6] = ["Ada Lovelace", "Alan Turing", "Grace Hopper", "Barbara Liskov", "Donald Knuth", "Margaret Hamilton"]
+
+/// What the screens with native views keep.
+pub struct Screens {
+    area: maps.Region = big_ben()
+    satellite: bool = false
+    pin: str = "Tap a pin, or hold a finger on the map"
+    page: str = "Loading"
+    playing: bool = false
+    second: f64 = 0.0
+    clip: str = ""
+    seen: str = "Point at a QR code"
+    shots: i64 = 0
+    photo: str = ""
+    note: str = ""
+    password: str = ""
+}
+
+pub enum Media { Map(maps.Event), Satellite(bool), Home, Page(webview.Event), Play, Video(video.Event), Camera(camera.Event), Shoot, Note(str), Password(str) }
+
+priv fn big_ben() -> maps.Region { maps.Region { lat: 51.5007, lon: 0.0 - 0.1246, meters: 3000.0 } }
+priv const SIGHTS: [str; 3] = ["Big Ben", "London Eye", "Buckingham Palace"]
+
+fn Screens.on(mut s: Screens, m: Media) {
+    match m {
+        .Map(e) => match e {
+            .Moved(r) => s.area = r
+            .Tapped(i) => if i < 3 { s.pin = SIGHTS[i].clone() }
+            .Held(lat, lon) => s.pin = "Held at ${decimals(lat)}, ${decimals(lon)}"
+        }
+        .Satellite(on) => s.satellite = on
+        .Home => s.area = big_ben()
+        .Page(e) => match e { .Changed(p) => if p.title != "" { s.page = p.title.clone() }, .Broke(t) => s.page = t.words.clone(), .Said(x) => s.page = x.clone(), _ => {} }
+        .Play => s.playing = !s.playing
+        .Video(e) => match e { .Ready(n) => s.clip = "${n.to_u64()} seconds", .Time(t) => s.second = t, .Ended => s.playing = false, .Failed(x) => s.clip = x.words.clone() }
+        .Camera(e) => match e { .Code(x) => s.seen = x.clone(), .Photo { path, .. } => s.photo = path.clone(), .Failed(x) => s.seen = x.words.clone(), _ => () }
+        .Shoot => s.shots += 1
+        .Note(x) => s.note = x.clone()
+        .Password(x) => s.password = x.clone()
+    }
+}
+
+/// Two decimals.
+priv fn decimals(x: f64) -> str {
+    let n = (std.f64.abs(x) * 100.0 + 0.5).to_u64()
+    let rest = n % 100
+    "${if x < 0.0 { "-" } else { "" }}${n / 100}.${if rest < 10 { "0" } else { "" }}${rest}"
+}
+
+priv fn word_count(s: str) -> u64 {
+    let n: u64 = 0
+    let gap = true
+    for c in s.chars() { let blank = c == ' ' || c == '\n'; if gap && !blank { n += 1 }; gap = blank }
+    n
+}
+
+/// The screen `title`, if it is one of these.
+fn App.native_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool {
+    let m = s.screens
+    let r = e.theme.shape.card
+    if title == "Map" {
+        let pins = [
+            maps.Pin { lat: 51.5007, lon: 0.0 - 0.1246, title: "Big Ben", symbol: "clock" }, maps.Pin { lat: 51.5033, lon: 0.0 - 0.1196, title: "London Eye", symbol: "circle.dashed" }
+            maps.Pin { lat: 51.5014, lon: 0.0 - 0.1419, title: "Buckingham Palace", symbol: "crown" }
+        ]
+        maps.map(mut v, "map", m.area, pins, maps.Spec { style: if m.satellite { .Hybrid } else { .Standard } }, .Fill, .Fixed(420.0), r) { x => .Some(.Media(.Map(x))) }
+        vein.section(mut v, e, "about", "", "") { mut v =>
+            vein.text(mut v, e, "pin", m.pin, .Body, .Primary)
+            vein.labeled_content(mut v, e, "center", "Center", "${decimals(m.area.lat)}, ${decimals(m.area.lon)}")
+            vein.toggle(mut v, e, "satellite", "Satellite", m.satellite) { on => .Media(.Satellite(on)) }
+            vein.button(mut v, e, "home", "Back to Big Ben", vein.ButtonSpec {}, .Media(.Home))
+        }
+    } else if title == "Web page" {
+        webview.page(mut v, "page", "https://en.m.wikipedia.org/wiki/Blood", .Fill, .Fixed(520.0), r) { x => .Some(.Media(.Page(x))) }
+        vein.section(mut v, e, "about", "", "") { mut v => vein.labeled_content(mut v, e, "title", "Title", m.page) }
+    } else if title == "Browser" {
+        vein.section(mut v, e, "browser", "", "A browser of the app's own, pulled away by its header.") { mut v =>
+            vein.button(mut v, e, "cover", "Open blood-lang.org", vein.ButtonSpec {}, .Visit("https://blood-lang.org", .Cover))
+            vein.button(mut v, e, "sheet", "In a sheet", vein.ButtonSpec {}, .Visit("https://en.m.wikipedia.org/wiki/Blood", .Sheet))
+            vein.button(mut v, e, "page", "As a page", vein.ButtonSpec {}, .Visit("https://developer.mozilla.org", .Page))
+            vein.toggle(mut v, e, "edit", "Address can be changed", s.browser.edit_address) { on => .EditAddress(on) }
+        }
+    } else if title == "Video" {
+        video.view(mut v, "video", "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8", video.Spec { playing: m.playing, muted: true }, .Fill, .Fixed(210.0), r) { x => .Some(.Media(.Video(x))) }
+        vein.section(mut v, e, "about", "", "") { mut v =>
+            vein.button(mut v, e, "play", if m.playing { "Pause" } else { "Play" }, vein.ButtonSpec {}, .Media(.Play))
+            vein.labeled_content(mut v, e, "time", "Time", "${m.second.to_u64()} s")
+            vein.labeled_content(mut v, e, "length", "Length", m.clip)
+        }
+    } else if title == "Camera" {
+        camera.preview(mut v, "camera", camera.Spec { codes: true, shots: m.shots }, .Fill, .Fixed(420.0), r) { x => .Some(.Media(.Camera(x))) }
+        vein.section(mut v, e, "about", "", "") { mut v =>
+            vein.text(mut v, e, "seen", m.seen, .Body, .Primary)
+            vein.button(mut v, e, "shoot", "Take photo", vein.ButtonSpec {}, .Media(.Shoot))
+            if m.photo != "" { vein.row(mut v, e, "photo") { mut v => vein.picture(mut v, e, "picture", m.photo, "The photo", 160.0, 200.0, vein.PictureSpec {}) } }
+        }
+    } else if title == "Photo library" {
+        s.shelf_screen(mut v, e)
+    } else if title == "Bluetooth" {
+        s.radio_screen(mut v, e)
+    } else if title == "NFC tags" {
+        s.tags_screen(mut v, e)
+    } else if title == "Writing" {
+        vein.section(mut v, e, "note", "Note", "${word_count(m.note)} words") { mut v => vein.text_editor(mut v, e, "note", "Write something", m.note, 6) { move x => .Media(.Note(move x)) } }
+        vein.section(mut v, e, "sign", "Sign in", "${m.password.len()} characters") { mut v =>
+            vein.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(move x) }
+            vein.secure_field(mut v, e, "password", "Password", m.password, false) { move x => .Media(.Password(move x)) }
+        }
+    } else { return false }
+    true
+}
