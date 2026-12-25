@@ -352,7 +352,8 @@ picture takes seconds, and a simulator loads the system's libraries in its own s
 ## The phone's answers
 
 A call to the device or the network waits until the test answers it. Say the answer before the call, or give it at the
-moment you choose:
+moment you choose. As on a phone, `update` runs as each answer comes and the screen is drawn once for all of them:
+`p.answer` and `p.says` leave it drawn, so there is nothing to wait for before you look.
 
 ```blood
 test "a slow and a failing answer" {

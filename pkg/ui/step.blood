@@ -164,6 +164,8 @@ pub struct Scene<Msg> {
     bindings: Vec<ui.engine.Bindings<Msg>>
     draft: View<Msg>
     staged: bool = false
+    /// `post` ran `on`, and the view has not been drawn since.
+    behind: bool = false
     pending: ui.engine.FrameKind
     later: Vec<ui.engine.Later<Msg>>
     /// The wall clock, and what waits for a moment of it.
@@ -652,6 +654,7 @@ fn purge_retired_simple_fields<Msg>(mut w: Scene<Msg>) {
 priv fn prepare_build_view<Msg>(mut w: Scene<Msg>) -> bool {
     let measure_dropped = w.staged_measure_dropped
     w.staged_measure_dropped = false
+    w.behind = false
     if w.staged && !measure_dropped && w.draft.now_ns == w.now_ns && w.draft.vw == w.slab.v.vw && w.draft.vh == w.slab.v.vh
         && (!w.draft.reads_hover || w.draft.hovered == w.eph.hover)
         && !w.draft.measure_stale() && !(w.draft.springs.moving && w.draft.springs.pref != w.motion.pref) {
@@ -721,6 +724,7 @@ fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
 
 fn begin_draft<Msg>(mut w: Scene<Msg>) {
     w.drew(.Msg)
+    w.behind = false
     restore_staged_probe(mut w, false)
     w.hover_only_paint = false
     w.staged = false
@@ -1643,13 +1647,6 @@ fn run_effect<Msg>(mut w: ui.Scene<Msg>, move effect: ui.Effect<Msg>) {
     }
 }
 
-priv fn drain_sink<Msg>(mut sink: ui.Cmds<Msg>, mut dst: Vec<ui.Effect<Msg>>) {
-    loop {
-        let .Some(eff) = sink.pop() else { break }
-        dst.push(move eff)
-    }
-}
-
 /// Internal to `pkg/ui`: marks a rebuild and takes the reusable `Cmds` sink before calling `on`.
 fn dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg> {
     w.hover_only_paint = false
@@ -1661,17 +1658,9 @@ fn dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg> {
     sink
 }
 
-/// Internal to `pkg/ui`: moves `sink`'s effects onto `w.cmd_pending`, returns `sink` to `w`,
-/// and prepares `w.draft` for `draw(app, mut w.draft)`.
+/// Internal to `pkg/ui`: takes what `on` asked for and prepares `w.draft` for `draw(app, mut w.draft)`.
 fn dispatch_commit<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>) {
-    drain_sink(mut sink, mut w.cmd_pending)
-    w.native_serial = sink.serial
-    sink.calls.reverse()
-    loop {
-        let call = try { sink.calls.pop()? } catch { NotFound {} => break }
-        w.native.push(move call)
-    }
-    w.cmd_buf = move sink
+    take_effects(mut w, move sink)
     begin_draft(mut w)
     w.draft.clear_simple_field_rollback()
 }
@@ -3076,6 +3065,24 @@ fn InputDriver.begin_mods<Msg>(mut w: ui.Scene<Msg>, mods: ui.Mods, time_ns: u64
 
 /// Advances `d` after the caller invoked `draw(app, mut w.draft)` (both for scratch field draws
 /// and for the `refresh_live` draw triggered immediately after `on` + `dispatch_commit`).
+/// What follows the message of a timer: what it sent, then the next timer that is due.
+fn after_timer<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Pump<Msg> {
+    if ui.pop_next_send(mut w, d.floor) is .Some(next) { return .On { msg: move next } }
+    let idx = d.tick_idx
+    let rem = d.tick_rem
+    if ui.pop_due_timer(mut w, d.tick_now, mut idx, mut rem) is .Some(msg) {
+        d.tick_idx = idx
+        d.tick_rem = rem
+        return .On { msg: move msg }
+    }
+    d.need = d.need.join(ui.input_tick_need(w))
+    if try_sync_input_focus(mut d, mut w) is .Some(p) { return p }
+    if start_next_leave_probe(mut d, mut w) is .Some(p) { return p }
+    d.phase = .Done
+    ui.input_finish(mut w, d.need)
+    .Done
+}
+
 fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Pump<Msg> {
     match d.phase {
         .Done => .Done
@@ -3456,26 +3463,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
             let had_drag = w.eph.drag is .Some(_)
             ui.finish_refresh_live(mut w)
             arm_leave_if_drag_cleared(mut d, mut w, had_drag)
-            if ui.pop_next_send(mut w, d.floor) is .Some(next) {
-                return .On { msg: move next }
-            }
-            let idx = d.tick_idx
-            let rem = d.tick_rem
-            match ui.pop_due_timer(mut w, d.tick_now, mut idx, mut rem) {
-                .Some(msg) => {
-                    d.tick_idx = idx
-                    d.tick_rem = rem
-                    .On { msg: move msg }
-                }
-                .None => {
-                    d.need = d.need.join(ui.input_tick_need(w))
-                    if try_sync_input_focus(mut d, mut w) is .Some(p) { return p }
-                    if start_next_leave_probe(mut d, mut w) is .Some(p) { return p }
-                    d.phase = .Done
-                    ui.input_finish(mut w, d.need)
-                    .Done
-                }
-            }
+            after_timer(mut d, mut w)
         }
         .AfterCaretDraw => {
             let had_drag = w.eph.drag is .Some(_)
@@ -3512,8 +3500,16 @@ fn pump_input_app<A: ui.App<Msg>, Msg: std.Clone>(
                 if w.watching { w.heard.push(msg.clone()) }
                 let sink = dispatch_prepare(mut w)
                 ui.App.on(mut app, msg, mut sink)
-                dispatch_commit(mut w, move sink)
-                pump = .Draw
+                take_effects(mut w, move sink)
+                // A timer's message comes with a refresh, which draws right after: one view for all that are due.
+                if drv.phase is .AfterTickDraw && !about_the_view(w, drv.floor) {
+                    w.stale()
+                    pump = ui.engine.after_timer(mut drv, mut w)
+                } else {
+                    begin_draft(mut w)
+                    w.draft.clear_simple_field_rollback()
+                    pump = .Draw
+                }
             }
         }
     }

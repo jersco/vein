@@ -2,6 +2,14 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+- What comes by itself (an answer of the database or the network, a sensor, `cmds.at`, timers of `cmds.after` due
+  together) no longer draws the screen each time. `update` runs as each one comes, and the view is drawn once, at the
+  next frame, for all of them. An app that gets many answers in a row, with a long list on screen, is many times quicker
+  through them. A hidden tab is no longer drawn for what arrives. `draw` no longer sees what stood between two answers
+  of one frame.
+
 ## 0.2.5
 
 **Speed**

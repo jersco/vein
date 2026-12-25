@@ -241,11 +241,20 @@ export class Native {
         if (this.flushing) return
         this.flushing = true
         while (this.waiting.length) {
+            // A refresh that is owed goes first, or thousands of answers, each asking for the next, would hold the screen
+            // still. The answers wait in line meanwhile.
+            if (this.holding()) { setTimeout(() => { this.flushing = false; this.flush() }); return }
             const [id, bytes] = this.waiting[0], n = BigInt.asIntN(64, id)
             if (!this.host.send(258, LATER, Number(BigInt.asIntN(32, n)), Number(n >> 32n), bytes)) break
             this.waiting.shift()
         }
         this.flushing = false
+    }
+    /** Whether a refresh is asked for and answers have been handed out for 50 ms without the page getting a turn: only
+     *  then do they keep it from coming. One that arrives as a task of its own never waits. */
+    holding() {
+        if (!this.since) { this.since = performance.now(); setTimeout(() => { this.since = 0 }) }
+        return !!this.host.waiting && !document.hidden && performance.now() - this.since > 50
     }
 
     // MARK: Pictures
