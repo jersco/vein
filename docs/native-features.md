@@ -125,8 +125,8 @@ Apps often want these, which Expo leaves to others.
 | Health data | `health`: Apple Health, and Health Connect on Android |
 | In-app purchases | `store`: the App Store and Google Play. No real purchase has been tried |
 | Home Screen quick actions | `shortcuts`, on iPhone and Android |
-| The phone's language model | `model`: Apple's Foundation Models, streamed or as a struct. iPhone and Mac with Apple Intelligence only; run on a Mac's model and in an iPhone simulator, never on a real iPhone |
-| Spotlight | `search`: a hit opens the app at its address. iPhone and Mac only; on a Mac not yet tried |
+| The phone's language model | `model`: Apple's on-device model, and Gemini Nano through ML Kit on the Android phones that have it, streamed or as a struct. Run on a Mac's model and in an iPhone simulator, never on a real iPhone; the Android side has never met a model. ML Kit brings Google's terms and sends Google metrics |
+| Spotlight, app search | `search`: a hit opens the app at its address. On Android the launcher lists only the 11 newest, by title; seen on a Pixel emulator only. On a Mac not yet tried |
 | Bluetooth Low Energy | `ble`: finding, connecting, reading, writing, notifications. Not yet run against a device: it needs a real phone |
 | NFC | `nfc`: reading and writing NDEF tags. Not yet run against a tag: it needs a real phone. An iPhone also needs a paid team |
 

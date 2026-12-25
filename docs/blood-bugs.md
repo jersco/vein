@@ -21,6 +21,24 @@ fn a(mut out: Vec<M>, e: Env) {
 
 It compiles without the function field, without the loop, or when the callback keeps nothing.
 
+The callback does not have to be in the loop. A body that is only called under a condition is enough, and `ui` calls a
+container's body that way, so a component meets this:
+
+```blood
+@inline fn maybe(go: bool, mut out: Vec<M>, body: |mut Vec<M>| -> ()) { if go { body(mut out) } }
+fn a(mut out: Vec<M>, go: bool, send: |u64| -> M) {
+    maybe(go, mut out) { mut o =>
+        let n = o.len()
+        field(mut o) { x => send(x + n) }
+    }
+    for i in 0..3u64 { out.push(send(i)) }
+}
+```
+
+It compiles when `maybe` always calls `body`. In a component: a row or column with such a callback, then a loop that
+uses `send`. Move the row into a function of its own, as `code_row` in `pkg/sui/controls/color_panel.blood` does.
+`vein check` does not see it; a test or a build does.
+
 So nothing an app passes around holds a function: not `sui.Env`, `ui.View` or `System`. A theme names painters by number
 (`sui.Parts`) and keeps what differs for a kind as data (`Theme.only`). `gallery/style_tests.blood` has a test that uses
 an `Env` after such a loop.

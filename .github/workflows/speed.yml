@@ -1,0 +1,39 @@
+name: speed
+on: { push: { branches: ["speed/**"] } }
+permissions: { contents: read }
+env:
+  VEIN_DOWNLOADS: ${{ github.workspace }}/.downloads
+jobs:
+  apple:
+    name: iPhone and Mac apps
+    runs-on: macos-15
+    timeout-minutes: 30
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - &tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .toolchain/bin/vein
+            .toolchain/bin/vein.of
+          key: tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vein', 'cli/*.blood', 'pkg/drive/wire/*.blood') }}
+      - name: Pack the tool as a release does, install it, and make an app
+        run: sh scripts/package.sh out && sh scripts/install-test.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vein-macos-arm64
+          path: out/vein-*.tar.gz
+          if-no-files-found: error
+      - &mac
+        name: Build for Mac
+        run: ./vein build gallery mac
+      # An app for a real iPhone needs somebody's certificate. The simulator's has the same code and needs none.
+      - &iphone
+        name: Build for iPhone
+        run: |
+          set -o pipefail
+          xcodebuild -project Apps.xcodeproj -scheme Gallery -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .vein/xcode/ci ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -40
+

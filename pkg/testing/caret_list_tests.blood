@@ -12,6 +12,9 @@ pub struct App {
     wanted: bool = true
     /// The editor lies on a card, so it asks to be on top.
     card: bool = false
+    /// The field stands lower, and the app asks where its caret is.
+    lower: bool = false
+    follow: bool = false
     took: Vec<u64> = []
     behind: u64 = 0
 }
@@ -22,9 +25,11 @@ impl ui.App<Msg> for App {
         v.col("page", ui.Box { gap: 8.0 }) { mut v =>
             // As a sheet or a page behind would: Escape leaves it.
             v.key(.Escape, ui.Mods {}, .Behind)
+            if s.lower { v.spacer("above", .Fill, .Fixed(100.0)) }
             if s.card { sui.growing_field(mut v, e, "say", "Say", s.words, 3, { move w => .Words(move w) }, .Some(e.theme.colors.card)) }
             else if s.editor { sui.growing_field(mut v, e, "say", "Say", s.words, 3, { move w => .Words(move w) }) }
             else { sui.text_field(mut v, e, "say", "Say", s.words) { move w => .Words(move w) } }
+            if s.follow && v.caret("say") is .Some(c) { sui.text(mut v, e, "at", "the caret is in ${c.at}", .Body, .Primary) }
             if s.wanted {
                 let from: u64 = if s.words.starts_with("x") { 1 } else { 0 }
                 if v.list_at_caret("say", from, s.count, { i => .Took(i) }) is .Some(on) { sui.text(mut v, e, "on", "row $on of ${s.count}", .Body, .Primary) }
@@ -98,6 +103,29 @@ test "the rows of a list on the phone's editor" { rows(true) }
 test "the rows of a list on the engine's own field" { rows(false) }
 test "Escape on the phone's editor" { escape(true) }
 test "Escape on the engine's own field" { escape(false) }
+
+priv fn back(editor: bool) {
+    let (p, app) = start(editor)
+    assert p.back(mut app) && p.sees("no list")
+    assert p.check(app.behind == 0 && app.took.len() == 0, "only the list closed")
+    assert p.check(!p.w.lists_open(), "nothing left to take the next way back")
+}
+
+test "a phone's way back closes the list on its editor first" { back(true) }
+test "a phone's way back closes the list on the engine's field first" { back(false) }
+
+test "the caret of the phone's editor goes where its field goes, without being said again" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, editor: true, follow: true }
+    assert p.tap(mut app, "Say")
+    p.w.invalidate()
+    p.frame(mut app)
+    p.frame(mut app)
+    let was = p.w.slab.v.native_over.talk.seen[0].rect.y
+    app.lower = true
+    p.show(mut app)
+    assert p.check(p.w.slab.v.native_over.talk.seen[0].rect.y > was + 99.0, "the caret went down with its field")
+}
 
 test "while an input method composes, the engine's field gives the list no keys" {
     let (p, app) = start(false)

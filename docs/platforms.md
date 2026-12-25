@@ -13,6 +13,11 @@ people install the web app from the browser: it gets an icon and its own window,
 `dev` swaps your code in as you save, with the app's state kept, on all of them. `vein dev web --lan` also
 lets phones and other computers on your network open it, and shows a code to scan.
 
+One `vein dev` serves several places at once: `vein dev web sim mac`. A save is compiled once for each kind of machine
+and goes to all of them. While it runs, `i` opens the simulator, `a` Android, `w` the web, `m` the Mac and `p` your
+phone; `I`, `A` and `P` ask which one first. `r` builds again, `R` starts the app afresh, `?` lists the keys and `q`
+quits.
+
 `vein` itself runs on a Mac with an Apple chip, which can build all of these, and on Linux from 2020 or later, which can
 build for Android and the web. On Linux with an ARM chip it is the web only, because Google makes no Android tools for it.
 Linux needs nothing else installed: without clang 16 or later, `vein` gets a compiler of its own.

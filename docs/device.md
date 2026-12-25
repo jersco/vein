@@ -668,9 +668,9 @@ The Mac's and Siri's voice were not tried.
 
 ## The phone's search
 
-`search` puts the app's things, such as a recipe, a note or a person, in Spotlight on an iPhone or a Mac. Each carries
-the address of its place, so give your places [addresses](components.md#addresses) first: a tap on a hit opens the app
-there, with nothing more to write.
+`search` puts the app's things, such as a recipe, a note or a person, in Spotlight on an iPhone or a Mac, and in the
+launcher's search on Android. Each carries the address of its place, so give your places
+[addresses](components.md#addresses) first: a tap on a hit opens the app there, with nothing more to write.
 
 ```blood
 pub enum Msg { Saved(u64), Deleted(u64), SignedOut, Search(search.Event) }
@@ -692,19 +692,50 @@ Adding the same place again replaces what was there, and an item's `words` are m
 stays until the app takes it away or is deleted. In a test, `p.asked("search.add")` counts the calls, and
 `p.open_address` is a tap on a hit.
 
-Android and the web have none of this: `search.here` answers false, and the other calls `.Failed`. A web page is found
-by search engines. Android has no search an app can count on being shown in: the launcher of an Android 15 emulator did
-not even list an app's shortcut there.
+**Android holds far less.** The one way in that a stock launcher shows is a shortcut, so each item is one:
 
-In an iPhone simulator a hit opened the app at its place, both closed and running. On a Mac it was only built.
+- An app holds 11 items, the newest ones: add more and the oldest go, with no word of it. A phone that allows an app
+  fewer than 15 shortcuts holds fewer. Give it what the person used last, not everything.
+- Only the title is searched. `words` do nothing there, and `text` shows only where a launcher has room for it.
+- The launcher lists up to five of an app's items for one search, below what the web suggests.
+- A long press on the app's icon shows the items too, under its [quick actions](#quick-actions-and-siri), when the app
+  has fewer than four of those.
+- An item the person drags to a home screen stays there, and is greyed out once the app takes it away (not tried).
+- The icon beside each is the app's own.
+
+`search.here` is true on every Android phone, but only the Pixel launcher of an Android 15 emulator has been seen to list
+the items. Other makers' launchers and older Androids were not tried. The web has none of this: `search.here` answers
+false, and the other calls `.Failed`. A web page is found by search engines.
+
+In an iPhone simulator a hit opened the app at its place, both closed and running, and the same on the Android emulator.
+On a Mac it was only built.
 
 ## The phone's language model
 
-`model` asks the language model that is part of the phone. That is Apple's, from iOS 26 and macOS 26, with Apple
-Intelligence turned on: an iPhone 15 Pro, any iPhone from the 16 on, an iPad or Mac with an M1 or later, an iPad mini with
-A17 Pro. It runs on the device, so what the person wrote stays there, and it adds nothing to the app's size. Android,
-the web and other iPhones answer `.NotThisPhone`. It has been run against the model on a Mac, from the Gallery in an
-iPhone simulator and from a test program, and never on a real iPhone or iPad.
+> **On Android `model` is Google's ML Kit, and its terms bind you, the app's owner.** Google's
+> [GenAI terms](https://developers.google.com/ml-kit/genai-terms) say you must be 18 or over, and that you will not use it
+> in an app that is "directed towards or is likely to be accessed by individuals under the age of 18", in clinical
+> practice, or to give medical advice. The [ML Kit terms](https://developers.google.com/ml-kit/terms) apply too.
+> What the person writes and what the model answers are processed on the phone, and those terms say ML Kit does not
+> send them to Google. **It does send Google metrics** about how it performs and is used in your app, and it contacts
+> Google's servers for fixes and newer models. Telling your users is your job, and so is Google Play's Data safety form:
+> [what ML Kit collects](https://developers.google.com/ml-kit/android-data-disclosure) includes device information, an
+> identifier, performance figures, the sizes of what goes in and comes out, and error codes. An app without `model`
+> carries none of this.
+
+`model` asks the language model that is part of the phone.
+
+- **iPhone and Mac:** Apple's, from iOS 26 and macOS 26, with Apple Intelligence turned on: an iPhone 15 Pro, any iPhone
+  from the 16 on, an iPad or Mac with an M1 or later, an iPad mini with A17 Pro. Vein asks what Apple calls its
+  on-device model (`SystemLanguageModel`) and never Private Cloud Compute. It adds nothing to the app's size and needs
+  no entry in the privacy manifest. Run against the model on a Mac, from the Gallery in an iPhone simulator and from a
+  test program, never on a real iPhone or iPad.
+- **Android:** Gemini Nano, on [the phones Google lists](https://developers.google.com/ml-kit/genai/prompt/android), which
+  are few, and not on one with an unlocked bootloader. Most phones answer `.NotThisPhone`. A phone that has not fetched
+  the model yet answers `.NeedsDownload`, and asking starts the download. It answers only while the app is on screen. It
+  adds about 2 MB to the APK. It has been built, and run on an emulator, which has no model: **it has never answered a
+  question.**
+- **The web and other iPhones** answer `.NotThisPhone`.
 
 ```blood
 @derive(native.Data, model.Answer)
@@ -746,8 +777,10 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 ask before you show a button for it. `.Writing` brings the answer so far, longer each time.
 
 `fill` asks for a struct that derives `model.Answer` beside `native.Data`: numbers, flags, text, lists, options, other
-such structs and enums without fields. A field's doc comment tells the model what to put there, and the model can only
-answer in that shape, but what it writes into it can still be wrong.
+such structs and enums without fields. A field's doc comment tells the model what to put there. What it writes into the
+struct can still be wrong. Apple's model can only answer in the struct's shape. Android's only writes text: it is asked
+for JSON, which is then checked against the struct, every field there and of the right kind and nothing else. An answer
+that does not fit is `.Failed`, never a half filled struct.
 
 The model is small: a question and its answer together hold a few thousand words, and it knows little of the world.
 Give it what it should work from. In a test, answer for it with `p.fake("model.ask", model.Event.Done("Tomato"))`, or
@@ -904,7 +937,10 @@ the phone for nothing, that is taken care of. You have about twenty seconds: kee
 A tap on a notification opens the app, also when it was not running, and `Tapped` reaches `update` once it has started.
 On an iPhone this was tried in the simulator, with messages pushed by Apple's `simctl` and with the app's own
 notifications. A message that wakes a closed iPhone app without the person tapping it has not been tried: the simulator
-does not deliver those, and no real phone has had one.
+does not deliver those, and no real phone has had one. On Android it was tried on an emulator, with messages injected as
+Google Play services would send them: a closed app ran `update`, and taps on a message's notification, on one of the
+app's own and on one Firebase shows by itself all reached `Tapped`. Where Android has put several of an app's
+notifications in one group, a tap on the group opens the app without saying which.
 
 A test sends one with `p.says(mut app, testing.push_message("sale", false, 7))`.
 

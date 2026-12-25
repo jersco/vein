@@ -1,37 +1,58 @@
 package blood
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Typeface
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.os.Process
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.widget.FrameLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+/** A request of `vein do`, as the app hears it: `drive.wire.EV_DRIVE`. */
+private const val Drive = 280
 
 /**
- * Takes what `vein` sends while an app is made: newer code, a compile error to show, or a question about what is on screen.
- * It also plays fingers, for `scripts/android-touch.mjs`.
+ * Takes what `vein` sends while an app is made: newer code, a compile error to show, a question about what is on screen,
+ * or a request of `vein do`. It also plays fingers, for `scripts/android-touch.mjs`.
  * Only in debug builds, and only from adb. A message is "number kind size\n" and that many bytes. Each gets one line back.
+ * `vein do` also has to say `token`, which `vein dev` started the app with: what `adb forward` opens on the computer,
+ * any program there can reach.
  */
-internal class Dev(private val view: BloodView) {
+internal class Dev(private val view: BloodView, private val token: String?) {
     private val door = try { LocalServerSocket("vein.${view.activity.packageName}") } catch (e: IOException) { Log.w("Blood", "No door for vein: ${e.message}"); null }
     private val folder = File(view.activity.codeCacheDir, "hot").apply { deleteRecursively(); mkdirs() }
     private var number = 0L
     private var note: TextView? = null
     @Volatile private var open = true
+    /** Requests of `vein do` that wait for the app's answer, by their number. Only the main thread touches them. */
+    private val asked = HashMap<Long, (String) -> Unit>()
+    private var requests = 0
 
-    fun start() = Thread({
+    fun start() {
+        // What the app says back to `vein do` comes as a call of its own.
+        view.native.drive = ::driven
+        listen()
+    }
+    private fun listen() = Thread({
         while (open) {
             val who = try { door?.accept() ?: return@Thread } catch (_: IOException) { return@Thread }
             // adb runs as the shell, or as root on some emulators. Other apps on the phone get nothing.
@@ -39,13 +60,14 @@ internal class Dev(private val view: BloodView) {
             Thread({ try { if (who.peerCredentials.uid == Process.SHELL_UID || who.peerCredentials.uid == 0) talk(who) } catch (e: IOException) { Log.i("Blood", "vein left: ${e.message}") } finally { who.close() } }, "vein").start()
         }
     }, "vein").start()
-    fun stop() { open = false; door?.close() }
+    fun stop() { open = false; view.native.drive = null; door?.close() }
 
     @Suppress("DEPRECATION")
     private fun talk(who: LocalSocket) {
         val from = DataInputStream(who.inputStream.buffered())
         fun answer(words: String) { who.outputStream.write((words.replace('\n', ' ') + "\n").toByteArray()); who.outputStream.flush() }
-        from.readLine() ?: return
+        val first = from.readLine() ?: return
+        val known = token != null && first == token
         answer("$number")
         while (true) {
             val (n, kind, size) = (from.readLine() ?: return).split(' ').takeIf { it.size == 3 } ?: return
@@ -57,10 +79,57 @@ internal class Dev(private val view: BloodView) {
                 "press" -> main { val id = String(bytes).toLong(); view.nodes.find { it.id == id }?.let { view.press(it); "pressed" } ?: "nothing there" }
                 "times" -> main { times() }
                 "finger" -> { fingers(String(bytes)); "done" }
+                "do" -> if (known) ask(bytes) else "no|The app does not know who is asking. Start it again with `vein dev android`."
                 else -> "what is $kind?"
             })
         }
     }
+    /** One request: into the app on the main thread, and back with its answer. */
+    private fun ask(line: ByteArray): String {
+        var said = "no|The app did not answer. It may be in the background."; val done = CountDownLatch(1)
+        var number = 0
+        view.later.post {
+            number = ++requests
+            asked[number.toLong()] = { said = it; done.countDown() }
+            if (!view.send(Drive, 0, number, 0, line)) {
+                asked.remove(number.toLong())
+                said = "no|The app cannot take a request now. Is it in front?"; done.countDown()
+            }
+        }
+        if (!done.await(62, TimeUnit.SECONDS)) view.later.post { asked.remove(number.toLong()) }
+        return said
+    }
+    /** The answer to a request, or the box of a picture the app wants taken. On the main thread. */
+    private fun driven(id: Long, name: String, args: ByteArray) {
+        val answer = asked.remove(id) ?: return
+        if (name != "@drive.picture") return answer(String(args))
+        val box = ByteBuffer.wrap(args).order(ByteOrder.LITTLE_ENDIAN)
+        if (args.size < 32) return answer("no|There is no screen to take a picture of.")
+        picture(box.double, box.double, box.double, box.double, answer)
+    }
+    /** The box, in points, as a PNG with one pixel to a point. Android's own views are under what Blood draws. */
+    private fun picture(x: Double, y: Double, w: Double, h: Double, answer: (String) -> Unit) {
+        val wide = view.surface.width; val high = view.surface.height
+        val failed = "no|The screen could not be drawn. Is the app in front?"
+        if (wide <= 0 || high <= 0) return answer(failed)
+        val drawn = Bitmap.createBitmap(wide, high, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(view.surface, drawn, { result ->
+                if (result != PixelCopy.SUCCESS) answer(failed) else {
+                    val all = Bitmap.createBitmap(wide, high, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(all)
+                    view.views.draw(canvas)
+                    canvas.drawBitmap(drawn, 0f, 0f, null)
+                    val left = (x * view.scale).roundToInt().coerceIn(0, wide - 1); val top = (y * view.scale).roundToInt().coerceIn(0, high - 1)
+                    val cut = Bitmap.createBitmap(all, left, top, (w * view.scale).roundToInt().coerceIn(1, wide - left), (h * view.scale).roundToInt().coerceIn(1, high - top))
+                    val small = Bitmap.createScaledBitmap(cut, (cut.width / view.scale).roundToInt().coerceAtLeast(1), (cut.height / view.scale).roundToInt().coerceAtLeast(1), true)
+                    val png = ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    answer("ok|" + Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP))
+                }
+            }, view.later)
+        } catch (e: IllegalArgumentException) { answer(failed) }
+    }
+
     private var downTime = 0L; private var touchTime = 0L
     /**
      * Puts a finger on the view as Android would, so that the host's own code takes it. A line is one event: how many

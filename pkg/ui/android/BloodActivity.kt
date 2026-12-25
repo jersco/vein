@@ -21,17 +21,24 @@ class BloodActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
+        Start.mark("activity")
         val config = JSONObject(assets.open("app.json").use { String(it.readBytes()) })
         edges()
         Host.letters = Letters(this, config)
+        Start.mark("fonts")
         view = BloodView(this, config)
         setContentView(view)
         view.wayChanged = ::back
-        view.native.opened = intent?.data?.toString()
+        view.native.opened = intent?.data?.takeIf { it.scheme != "vein-search" }?.toString()
         view.start(File(applicationInfo.nativeLibraryDir, "libblood.so").path, view.saved())
         // Not when Android brings back an app it had closed: that intent's link was shown long ago.
         if (saved == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent?.data?.let { view.link(it.toString()) }
-        if (config.optBoolean("dev")) dev = Dev(view).apply { start() }
+        if (config.optBoolean("dev")) {
+            // `vein dev` starts the app with it. Remembered, for when you open the app again by hand.
+            val kept = getSharedPreferences("blood.dev", MODE_PRIVATE)
+            intent?.getStringExtra("BLOOD_HOT")?.let { kept.edit().putString("BLOOD_HOT", it).apply() }
+            dev = Dev(view, kept.getString("BLOOD_HOT", null)?.substringAfter(':')?.takeIf { it.length >= 16 }).apply { start() }
+        }
         val unread = Host.letters.unread
         if (unread.isNotEmpty()) view.post { dev?.say("Cannot read the font file ${unread.joinToString()}. Its text is drawn in the system's font.") }
     }
@@ -46,7 +53,8 @@ class BloodActivity : Activity() {
     }
 
     // The app hears a back gesture only while it has somewhere to go back to. Without that, Android shows the home screen behind it.
-    private var listening = false
+    // What the callback is registered at, or null while it is not. Above the default, it comes before the keyboard.
+    private var listening: Int? = null
     private val callback: Any? by lazy {
         if (Build.VERSION.SDK_INT >= 34) object : OnBackAnimationCallback {
             override fun onBackStarted(e: BackEvent) { view.backBegan(e.touchY) }
@@ -57,11 +65,13 @@ class BloodActivity : Activity() {
     }
     private fun back() {
         if (Build.VERSION.SDK_INT < 33) return
-        val wants = view.takesBack() || view.way() != null
+        // A list open at the caret closes before the keyboard goes.
+        val wants = if (view.listOpen()) OnBackInvokedDispatcher.PRIORITY_OVERLAY
+            else if (view.takesBack() || view.way() != null) OnBackInvokedDispatcher.PRIORITY_DEFAULT else null
         if (wants == listening) return
+        if (listening != null) onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback as OnBackInvokedCallback)
         listening = wants
-        if (wants) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback as OnBackInvokedCallback)
-        else onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback as OnBackInvokedCallback)
+        if (wants != null) onBackInvokedDispatcher.registerOnBackInvokedCallback(wants, callback as OnBackInvokedCallback)
     }
     @Suppress("DEPRECATION") @Deprecated("Android 13 has another way.")
     override fun onBackPressed() { if (view.takesBack() || view.way() != null) view.backEnded(true) else super.onBackPressed() }

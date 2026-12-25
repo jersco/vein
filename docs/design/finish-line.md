@@ -41,8 +41,8 @@ Not from that list: `updates` (new code without the store) and `stripe` (a compa
 | 19 | Crash reports that name the line of Blood, without anyone's service | **build** | **build** | **build** |
 | 20 | Apple's privacy file, which the App Store asks for | **build** | – | – |
 
-Waiting for a decision: layout for Arabic and Hebrew ([right-to-left.md](right-to-left.md)). It touches every part, so it
-comes before the testing or after 1.0, not between.
+After 1.0: layout for Arabic and Hebrew ([right-to-left.md](right-to-left.md)). It touches every part. Decided on
+24 December 2026.
 
 ## 3. Then features stop
 
