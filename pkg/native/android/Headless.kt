@@ -3,7 +3,6 @@ package blood
 import android.content.Context
 import android.util.Log
 import java.io.File
-import java.io.IOException
 
 /** The app's code running with nothing on screen, for what wakes it: a message from a server, a time, a place. */
 internal object Headless {
@@ -35,7 +34,7 @@ internal object Headless {
     fun wake(c: Context, handle: Long, id: Long, packet: ByteArray): Int {
         val asked = Host.event(handle, Woken, Later, id.toInt(), (id shr 32).toInt(), System.nanoTime(), false, packet).toInt()
         if (stops(c, handle)) return 0
-        if (asked and Snapshot != 0) Host.snapshot(handle)?.let { Saved.write(c, it) } ?: stops(c, handle)
+        if (asked and Snapshot != 0) Host.snapshot(handle)?.let { Saved.writeNow(c, it) } ?: stops(c, handle)
         return if (asked and 1 != 0) 2 else 1
     }
 
@@ -53,14 +52,4 @@ internal object Headless {
 
     private const val Woken = 270 // native.EV_WAKE
     private const val Snapshot = 4
-}
-
-/** What `App.save` gave, on disk. */
-internal object Saved {
-    private fun file(c: Context) = File(c.filesDir, "state")
-    fun read(c: Context): ByteArray? = try { file(c).readBytes() } catch (_: IOException) { null }
-    fun write(c: Context, data: ByteArray) {
-        // In one step, so a crash leaves the old one.
-        try { val new = File(c.filesDir, "state.new"); new.writeBytes(data); new.renameTo(file(c)) } catch (e: IOException) { Log.w("Blood", "Cannot save.", e) }
-    }
 }

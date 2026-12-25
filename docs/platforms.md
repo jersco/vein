@@ -124,6 +124,8 @@ readers, and typing goes through a real text field, so other languages' keyboard
   or get a set's for the names you use with `vein icons add`. See [fonts and icons](fonts-and-icons.md).
 - **Fonts.** The web uses the system font of whoever visits. Fonts listed in `"fonts"` in `app.json` come along and load
   before the first frame.
+- **What the app keeps** stays in IndexedDB, for the address it is served at. See
+  [when it is written](start.md#when-it-is-written).
 - **Other sites** answer `http` only if they allow it (CORS). Your own server can.
 - **Maps** come from OpenStreetMap: see [Maps](#maps).
 - **Back and addresses** are the browser's once the app says where it is, with [`vein.addresses`](components.md#addresses).

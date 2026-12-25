@@ -90,6 +90,7 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @end
 
 #include "BloodStopped.inc"
+#include "BloodSaved.inc"
 
 @interface BloodElement : UIAccessibilityElement
 @property(nonatomic) uint64_t node;
@@ -330,7 +331,7 @@ uint64_t blood_native_unseen(void) {
     BloodSurface *s = shown;
     if (s.handle) return s.handle;
     if (!unseen) {
-        NSData *data = [NSData dataWithContentsOfURL:BloodStateURL()];
+        NSData *data = readSaved(BloodStateURL());
         stop_told = false;
         unseen = code.open(data.bytes, data.length);
         if (!unseen) NSLog(@"Cannot open Blood snapshot: %s", stopped() ?: "it makes no sense");
@@ -348,13 +349,22 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     s.inFlight = YES;
     uint32_t requests = (uint32_t)code.event(handle, Woken, 0, (int32_t)id, (int32_t)(id >> 32), s ? [s seenAt] : (uint64_t)(CACurrentMediaTime() * 1e9), false, packet, size);
     s.inFlight = NO;
-    if (stopped() || (requests & Snapshot && !save(handle, s.snapshotURL ?: BloodStateURL()))) {
+    __weak BloodSurface *view = s;
+    BOOL viewed = s != nil;
+    void (^drop)(void) = ^{
         // With no view the run is dropped, and the view that comes opens another from what was saved.
-        [s broke];
+        [view broke];
 #if !BLOOD_RELOAD
-        if (!s) unseen = 0;
+        if (!viewed) unseen = 0;
 #endif
-        return 1;
+    };
+    if (stopped()) { drop(); return 1; }
+    if (requests & Snapshot) {
+        changedSaved(handle, s.snapshotURL ?: BloodStateURL(), drop);
+        // An app woken with nothing on screen is stopped again when it has answered.
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) finishSaved();
+        // It may have stopped while it was asked for what to keep.
+        if (stopped()) return 1;
     }
     return requests & 1 ? 2 : 1;
 }
@@ -482,7 +492,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [mac_workspace() removeObserver:self forKeyPath:@"voiceOverEnabled"];
 #endif
     [_due invalidate];
-    if (_handle && !_screen) code.close(_handle);
+    if (_handle && !_screen) { flushSaved(); code.close(_handle); }
     if (_renderer) ui_metal_destroy(_renderer);
 }
 
@@ -554,7 +564,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
             shown = self;
             blood_native_adopt(_handle);
         } else {
-            NSData *data = [NSData dataWithContentsOfURL:_snapshotURL];
+            NSData *data = readSaved(_snapshotURL);
             stop_told = false;
             _handle = code.open(data.bytes, data.length);
             if (!_handle) { NSLog(@"Cannot open Blood snapshot: %s", stopped() ?: "it makes no sense"); [self broke]; return; }
@@ -636,6 +646,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 #if BLOOD_RELOAD
 // Runs new code on the state the old code left behind.
 - (NSString *)swap:(BloodCode)next {
+    // What waits is written by the code that made it.
+    flushSaved();
     BloodExchange(code, next);
     uint32_t kept = _handle ? next.adopt(_handle) : 0;
     if (_handle && !kept) {
@@ -810,7 +822,10 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         if (!_knocks) _knocks = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
         [_knocks impactOccurred];
     }
-    if (requests & Snapshot && !save(_handle, _snapshotURL)) { [self broke]; return NO; }
+    if (requests & Snapshot) {
+        __weak BloodSurface *weak = self;
+        changedSaved(_handle, _snapshotURL, ^{ [weak broke]; });
+    }
     _editorBytes = requests >> 8 & 0xFFFF;
     if (requests & WantsKeyboard) {
         _mirroring = YES;

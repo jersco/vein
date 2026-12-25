@@ -34,10 +34,11 @@ export async function develop(view, about, key) {
     let { state, number } = about
     const swap = async (bytes) => {
         const old = view.code
+        // What is not written yet goes to disk before any other code runs.
+        if (!view.broken) await view.store.flush()
         const again = async (how) => {
             // Its own memory, from what the app saved.
-            const saved = view.broken ? null : view.saved()
-            if (saved) { try { localStorage.setItem(view.storage, btoa(String.fromCharCode(...saved))) } catch { /* Too large to pass on. */ } }
+            if (!view.broken) { view.store.changed(); await view.store.flush() }
             await say(how)
             location.reload()
         }

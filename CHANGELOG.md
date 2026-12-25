@@ -2,6 +2,15 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+**Keeping data**
+
+- What `App.save` gives is written the same way everywhere: at once, at most once a second while the app is busy, and at
+  once when it is left ([when it is written](docs/start.md#when-it-is-written)). An Android app that changed all the time
+  saved nothing while it was open. The web keeps it in IndexedDB: a page is no longer held up after every change, and a
+  state of more than 3 MB is kept. What was kept before is moved over on the first start.
+
 ## 0.2.5
 
 **Speed**

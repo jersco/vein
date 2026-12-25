@@ -254,9 +254,12 @@ JAVA(jlong, event)(JNIEnv *e, jclass, jlong handle, jint kind, jint mods, jint a
 }
 JAVA(jstring, trap)(JNIEnv *e, jclass) { return code.trap && code.trap() ? e->NewStringUTF(code.trapWords ? code.trapWords() : "unknown") : nullptr; }
 JAVA(jbyteArray, snapshot)(JNIEnv *e, jclass, jlong handle) {
-    std::vector<uint8_t> data(8192);
+    // Room for what it was last time, so that `App.save` is asked once.
+    static size_t largest = 8192;
+    std::vector<uint8_t> data(largest);
     uint64_t n = code.snapshot((uint64_t)handle, data.data(), data.size());
     if (n > data.size()) { data.resize(n); n = code.snapshot((uint64_t)handle, data.data(), data.size()); }
+    largest = n + n / 8 > 8192 ? n + n / 8 : 8192;
     if (n > data.size() || (!n && code.trap && code.trap())) return nullptr;
     auto a = e->NewByteArray((jsize)n);
     e->SetByteArrayRegion(a, 0, (jsize)n, (const jbyte *)data.data());

@@ -1,0 +1,71 @@
+/// The app of the tests of saving (scripts/saving): it counts, says how often it was left, and can be made as large as
+/// wanted. What it is to do is in what it saved.
+namespace savingapp
+
+@derive(std.Json)
+pub struct Task { id: u64, text: str, done: bool = false }
+
+@derive(std.Json)
+pub struct Kept {
+    n: u64 = 0
+    /// Up to here it counts on by itself, every 30 ms, as a stopwatch or a game does.
+    until: u64 = 0
+    /// How often it heard that it was left.
+    left: u64 = 0
+    /// Makes what is saved as large as a test wants.
+    filler: str = ""
+    /// The same as many small things, as most apps have it: measure.mjs fills it.
+    tasks: Vec<Task> = []
+}
+
+pub enum Msg { Tick, Poke, Started, Left, None }
+
+pub struct App {
+    kept: Kept = Kept {}
+    system: vein.System = vein.System {}
+    dirty: bool = false
+}
+
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+pub fn App.load(data: str) -> App { App { kept: std.json.decode<Kept>(data) ?? Kept {} } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "saving", vein.Bar { title: "Saving" }, { _t => .None }) { mut v =>
+        vein.section(mut v, e, "count", "", "") { mut v =>
+            vein.button(mut v, e, "poke", "Poke", vein.ButtonSpec {}, .Poke)
+            v.key(.Enter, ui.Mods {}, .Poke)
+            vein.labeled_content(mut v, e, "n", "Count", "${s.kept.n}")
+        }
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .None => return
+        .Started => { if s.kept.n < s.kept.until { cmds.after(std.time.millis(30), .Tick) }; return }
+        .Tick => {
+            s.kept.n += 1
+            if s.kept.n < s.kept.until { cmds.after(std.time.millis(30), .Tick) }
+        }
+        .Poke => s.kept.n += 1
+        .Left => s.kept.left += 1
+    }
+    s.dirty = true
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if native.life(mut r) is .Some(.Started) { return .Some(.Started) }
+    if application.heard(mut r) is .Some(.Inactive) { return .Some(.Left) }
+    .None
+}

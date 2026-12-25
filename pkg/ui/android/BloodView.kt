@@ -175,6 +175,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private fun stops(app: Long): String? = Host.trap()?.also { Stops.tell(app, it, config.optBoolean("dev")) }
     fun stop() {
         later.removeCallbacks(due)
+        Saved.flush()
         failure?.let(::hideOver)
         native.close()
         if (handle != 0L && !broken) Host.close(handle)
@@ -183,6 +184,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
     /** Runs newer code in place of the old. Says what became of the app's state. */
     fun swap(code: Long): String {
+        // What waits is written by the code that made it.
+        Saved.flush()
         val kept = if (broken || handle == 0L) 0 else Host.swap(handle, code)
         if (kept == 0) {
             val saved = if (broken || handle == 0L) saved() else Host.snapshot(handle)
@@ -200,9 +203,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         return if (kept == 2) "state kept" else if (kept == 1) "data kept, view state reset" else "restarted from saved data"
     }
     fun saved(): ByteArray? = Saved.read(activity)
-    private val keep = Runnable {
-        if (broken || handle == 0L) return@Runnable
-        Saved.write(activity, Host.snapshot(handle) ?: run { stops(handle)?.let { fail("Blood stopped: $it") }; return@Runnable })
+    private val copy = {
+        if (broken || handle == 0L) null else Host.snapshot(handle) ?: run { stops(handle)?.let { fail("Blood stopped: $it") }; null }
     }
     /** Something came while the app cannot draw. See `Headless.wake`. */
     fun wake(id: Long, packet: ByteArray): Int = if (broken || handle == 0L || busy) 0 else Headless.wake(activity, handle, id, packet)
@@ -381,7 +383,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             if (wants and FeelsKnock != 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             else if (wants and FeelsTick != 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
-        if (wants and Snapshot != 0) { later.removeCallbacks(keep); later.postDelayed(keep, 100) }
+        if (wants and Snapshot != 0) Saved.changed(activity, copy)
         room = wants ushr 8 and 0xFFFF
         if (wants and WantsKeyboard != 0) type(kind, tapped = kind == RawTouch && mods and 7 == UpPhase && wants and Moved == 0) else if (mirrored != 0L) quiet()
         if (Host.presented()) {
