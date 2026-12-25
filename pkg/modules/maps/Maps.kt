@@ -107,7 +107,7 @@ private class Spot(val lat: Double, val lon: Double, val title: String)
 
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
 class MapView(module: Plugin) : MapsMapView(module) {
-    private val config = module.native.config.optJSONObject("tiles")
+    private val config = module.config.optJSONObject("tiles")
     private val standard = config?.optString("standard").orEmpty().ifEmpty { "https://tile.openstreetmap.org/{z}/{x}/{y}.png" }
     private val satellite = config?.optString("satellite").orEmpty()
     private val credit = config?.optString("credit").orEmpty().ifEmpty { "© OpenStreetMap" }

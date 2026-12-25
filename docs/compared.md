@@ -34,10 +34,10 @@ An empty cell was not checked. **Speed has not been compared side by side.** The
   A link from a real site has not been tried on a phone.
 - **Wide screens** are not laid out by themselves. There are split views and sidebars, which you choose; without them
   cards stay in a column in the middle.
-- **Text.** No limit on the number of lines, and no cutting in the middle. Words in several styles are one paragraph with
+- **Text.** Cut at the end after some lines, but not in the middle or at the start. Words in several styles are one paragraph with
   `sui.rich`, and links in a paragraph work with `sui.linked_text`, but not the two together.
 - **Languages written right to left** are not laid out that way. Flutter and SwiftUI do it by themselves. How Vein
-  will is [designed](design/right-to-left.md), not built.
+  will is [designed](design/right-to-left.md), and comes after 1.0.
 - **Effects on symbols.** SwiftUI's `variableColor`, `wiggle`, `breathe` and `rotate` are not there, nor is a part of a
   symbol lit after another: the platform draws each icon as one picture. Use `.Pulse` for something that goes on,
   `sui.progress_view` for something under way, and `v.follow` to turn a box. `blurReplace` is a plain fade.

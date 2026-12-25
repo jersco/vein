@@ -85,6 +85,8 @@ final class ScreenPlugin: Plugin, ScreenCalls {
         }
         tell()
     }
+    // The view over the app listens for this.
+    func ready() async throws { NotificationCenter.default.post(name: Notification.Name("BloodReady"), object: nil) }
     func status(ink: ScreenInk, hidden: Bool) async throws {
         try needPhone("A Mac has no status bar.")
         guard let root = window?.rootViewController else { throw Failure(.unavailable, "The app is not on screen.") }

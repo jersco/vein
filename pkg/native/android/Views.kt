@@ -200,10 +200,4 @@ internal class Views(private val native: Native) {
     }
     /** Whether the person types in one of these views. */
     fun typing() = entries.values.any { it.view.hasFocus() && it.view.findFocus()?.onCheckIsTextEditor() == true }
-    /** Scrolls the view being typed in above the keyboard. */
-    fun reveal() {
-        val e = entries.values.find { it.view.hasFocus() } ?: return
-        val over = e.at.bottom + 12 - native.view.down
-        if (over > 0) native.view.scrollAt(At(e.at.centerX(), max(1f, native.view.down * 0.4f)), -min(over, max(0f, e.at.top - 120)))
-    }
 }

@@ -1,11 +1,22 @@
 package blood
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -35,6 +46,12 @@ class SoundPlugin : Plugin(), SoundCalls {
     }
 
     override suspend fun record(path: String, answers: Answers<SoundEvent>) = ask(Manifest.permission.RECORD_AUDIO) { yes ->
+        // The notification that says it is recording shows only with a yes to this. It records either way.
+        if (yes && goesOn() && Build.VERSION.SDK_INT >= 33) ask(Manifest.permission.POST_NOTIFICATIONS) { begin(true, path, answers) }
+        else begin(yes, path, answers)
+    }
+
+    private fun begin(yes: Boolean, path: String, answers: Answers<SoundEvent>) {
         try {
             if (!yes) throw Failure("denied", "The app may not use the microphone.")
             val at = files.at(path)
@@ -47,12 +64,21 @@ class SoundPlugin : Plugin(), SoundCalls {
             r.setAudioSamplingRate(44100)
             r.setAudioEncodingBitRate(128_000)
             r.setOutputFile(at.path)
-            try { r.prepare(); r.start() } catch (_: Exception) { r.release(); throw Failure("failed", "The microphone did not start.") }
+            val away = goesOn()
+            // Before the microphone starts, while the app is still in front.
+            if (away) RecordService.hold(context)
+            try { r.prepare(); r.start() } catch (_: Exception) { if (away) RecordService.drop(); r.release(); throw Failure("failed", "The microphone did not start.") }
             val began = System.nanoTime()
+            val swipes = RecordService.swipes
             // Stopped before the first sound, there is nothing to keep.
-            follow(answers, { try { r.stop() } catch (_: RuntimeException) {}; r.release() }, { answers.send(SoundEvent.Recorded(path)) }) { Triple((System.nanoTime() - began) / 1e9, 0.0, r.maxAmplitude / 32767.0) }
+            follow(answers, { try { r.stop() } catch (_: RuntimeException) {}; r.release(); if (away) RecordService.drop() }, { answers.send(SoundEvent.Recorded(path)) }) {
+                if (away && RecordService.swipes != swipes) null else Triple((System.nanoTime() - began) / 1e9, 0.0, r.maxAmplitude / 32767.0)
+            }
         } catch (e: Exception) { answers.fail(e); answers.end() }
     }
+
+    /** Whether app.json says a recording goes on while the app is left: then the build has put the service in. */
+    private fun goesOn() = runCatching { context.packageManager.getServiceInfo(ComponentName(context, RecordService::class.java), 0) }.isSuccess
 
     override suspend fun say(words: String, language: String, answers: Answers<SoundEvent>) = read(Speech(answers, words, "", language, 1f, 1f, 1f))
 
@@ -121,5 +147,48 @@ class SoundPlugin : Plugin(), SoundCalls {
         }
         later.post(tick)
         answers.onStop { later.removeCallbacks(tick); stop(); finished() }
+    }
+}
+
+/**
+ * While a recording goes on with the app left, Android asks for a service that says so in a notification. It is in the
+ * app only when app.json has `"background_recording"`.
+ */
+class RecordService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val words = packageManager.getServiceInfo(ComponentName(this, RecordService::class.java), PackageManager.GET_META_DATA).metaData?.getString("blood.words") ?: "Recording"
+        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("blood.recording", words, NotificationManager.IMPORTANCE_LOW))
+        val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE) }
+        val note = Notification.Builder(this, "blood.recording").setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle(applicationInfo.loadLabel(packageManager))
+            .setContentText(words).setContentIntent(open).setOngoing(true).setUsesChronometer(true)
+            // Android holds a service's notification back ten seconds unless told: a recording says so at once.
+            .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }.build()
+        try {
+            if (Build.VERSION.SDK_INT >= 30) startForeground(7001, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(7001, note)
+            running = this
+        } catch (_: Exception) {}
+        // It was asked for and given up before it started: it has to say it is in front before it may stop.
+        if (held == 0 || running == null) stop()
+        return START_NOT_STICKY
+    }
+    /** The app swiped out of the recent apps: whoever records ends, and the file is whole. */
+    override fun onTaskRemoved(rootIntent: Intent?) { swipes++ }
+    private fun stop() { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); if (running === this) running = null }
+
+    companion object {
+        private var held = 0
+        private var running: RecordService? = null
+        /** How often the app has been swiped away: a recording ends when this moves. */
+        var swipes = 0
+            private set
+        /** One more recording that may go on while the app is away. */
+        fun hold(context: Context) {
+            held++
+            // Android refuses when the app is already away: then it records as long as the app is allowed to hear.
+            if (running == null) try { context.startForegroundService(Intent(context, RecordService::class.java)) } catch (_: Exception) {}
+        }
+        fun drop() { held--; if (held == 0) running?.stop() }
     }
 }

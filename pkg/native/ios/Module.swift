@@ -23,6 +23,9 @@ import UIKit
     }
     func setup() {}
 
+    /// What app.json says under the keys that this plugin's module.json lists in "config".
+    final var config: [String: Any] { Bundle.main.object(forInfoDictionaryKey: "BloodConfig") as? [String: Any] ?? [:] }
+
     /// Makes the UIKit view `module.kind` that `native.view` asks for.
     func view(_ kind: String) -> NativeView? { nil }
     /// The same for a view a plugin declares, which `vein` connects: the view, and what reads its arguments.
@@ -83,8 +86,12 @@ protocol PluginEvent {
     static var plugin: String { get }
     var name: String { get }
     var failure: Failure? { get }
+    /// Only the newest counts: one still waiting for the app is replaced by the next of the same call.
+    var newest: Bool { get }
     func write(into w: inout PacketWriter)
 }
+
+extension PluginEvent { var newest: Bool { false } }
 
 /// The answers of a call that goes on, until `native.stop` or `end`.
 @MainActor final class Answers<Event: PluginEvent> {
@@ -145,12 +152,12 @@ struct Failure: Error {
     }
     func reply(_ event: some PluginEvent) {
         if let failure = event.failure { return fail(failure) }
-        reply(event.name) { event.write(into: &$0) }
+        reply(event.name, newest: event.newest) { event.write(into: &$0) }
     }
     fileprivate init(id: UInt64, module: String, args: Data) { self.id = id; self.module = module; self.args = PacketReader(args) }
 
-    func reply(_ event: String, _ fill: (inout PacketWriter) -> Void = { _ in }) {
-        BloodNative.shared.deliver(id: id, module: module, event: event, fill)
+    func reply(_ event: String, newest: Bool = false, _ fill: (inout PacketWriter) -> Void = { _ in }) {
+        BloodNative.shared.deliver(id: id, module: module, event: event, newest: newest, fill)
     }
     func fail(_ code: Failure.Code, _ words: String) {
         BloodNative.shared.deliver(id: id, module: module, event: "failed", failure: Failure(code, words))
@@ -171,7 +178,7 @@ private let coreModules: [String: Plugin.Type] = ["text": TextModule.self]
     private var modules: [String: Plugin] = [:]
     private var host: UInt64 = 0
     /// Answers that wait for the app to be on screen again. `job` is not 0 for what may not wait.
-    private var waiting: [(id: UInt64, packet: Data, job: Int)] = []
+    private var waiting: [(id: UInt64, packet: Data, job: Int, newest: String?)] = []
     /// What the app has not finished: what each one runs when it has.
     private var jobs: [Int: (Bool) -> Void] = [:]
     private var job = 0
@@ -182,6 +189,11 @@ private let coreModules: [String: Plugin.Type] = ["text": TextModule.self]
         // A clock set by hand or a new time zone: what counts on screen is written again.
         for name in [Notification.Name.NSSystemClockDidChange, UIApplication.significantTimeChangeNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in DispatchQueue.main.async { BloodNative.shared.woke() } }
+        }
+        // A link that opens the running app. A plugin may listen for the same notification.
+        NotificationCenter.default.addObserver(forName: Notification.Name("BloodOpenURL"), object: nil, queue: .main) { note in
+            guard let link = (note.object as? URL)?.absoluteString else { return }
+            MainActor.assumeIsolated { BloodNative.shared.opened(link) }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             // After the view's own observer, which wakes it.
@@ -213,6 +225,10 @@ private let coreModules: [String: Plugin.Type] = ["text": TextModule.self]
         for name in bloodLaunchModules { _ = module(name) }
     }
 
+    private func opened(_ link: String) {
+        deliver(id: 0, module: "@app", event: "opened") { $0.text(link) }
+    }
+
     fileprivate func start(host: UInt64) {
         let old = running.values
         running = [:]
@@ -228,7 +244,13 @@ private let coreModules: [String: Plugin.Type] = ["text": TextModule.self]
         NativeViews.shared.place(PacketReader(Data()))
         self.host = host
         for name in bloodEarlyModules { _ = module(name) }
-        deliver(id: 0, module: "phone", event: "started")
+        deliver(id: 0, module: "@app", event: "started")
+        // The link that started the app, which the launch leaves behind once the scene is connected.
+        DispatchQueue.main.async { [self] in
+            guard let link = BloodLaunchURL?.absoluteString else { return }
+            BloodLaunchURL = nil
+            opened(link)
+        }
         // A Mac and an iPad have a menu bar, which the app fills with its commands.
         #if targetEnvironment(macCatalyst)
         deliver(id: 0, module: "@menu", event: "ready")
@@ -299,13 +321,16 @@ private let coreModules: [String: Plugin.Type] = ["text": TextModule.self]
         do { try function(call) } catch { call.fail(error) }
     }
 
-    func deliver(id: UInt64, module: String, event: String, failure: Failure? = nil, job: Int = 0, _ fill: (inout PacketWriter) -> Void = { _ in }) {
+    func deliver(id: UInt64, module: String, event: String, failure: Failure? = nil, job: Int = 0, newest: Bool = false, _ fill: (inout PacketWriter) -> Void = { _ in }) {
         var w = PacketWriter()
         w.text(module)
         w.text(event)
         w.flag(failure == nil)
         if let failure { w.text(failure.code.rawValue); w.text(failure.words) } else { fill(&w) }
-        waiting.append((id, w.bytes, job))
+        // While answers are being given, the list is being read: nothing in it is changed.
+        let only = newest && job == 0 ? "\(module).\(event)" : nil
+        if let only, !flushing, let old = waiting.lastIndex(where: { $0.id == id && $0.newest == only }) { waiting[old].packet = w.bytes }
+        else { waiting.append((id, w.bytes, job, only)) }
         flush()
     }
 
@@ -314,8 +339,11 @@ private let coreModules: [String: Plugin.Type] = ["text": TextModule.self]
         // An answer given inside a call waits for its turn, so events arrive in order.
         if flushing { return }
         flushing = true
-        defer { flushing = false }
-        while let next = waiting.first {
+        // What was given is taken off in one go at the end: one at a time from the front moves all the rest each time.
+        var given = 0
+        defer { waiting.removeFirst(min(given, waiting.count)); flushing = false }
+        while given < waiting.count {
+            let next = waiting[given]
             var finished = 0
             let took = next.packet.withUnsafeBytes { bytes -> Bool in
                 let start = bytes.bindMemory(to: UInt8.self).baseAddress!
@@ -328,7 +356,7 @@ private let coreModules: [String: Plugin.Type] = ["text": TextModule.self]
                 return woke != 0
             }
             if !took { return }
-            if !waiting.isEmpty { waiting.removeFirst() }
+            given += 1
             if finished != 0 { finish(finished, true) }
         }
     }

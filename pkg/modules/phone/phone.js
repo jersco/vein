@@ -8,10 +8,6 @@ export default {
         let away = document.hidden || !document.hasFocus()
         const look = () => { const now = document.hidden || !document.hasFocus(); if (now !== away) { away = now; this.emit(now ? 'inactive' : 'active') } }
         for (const [on, name] of [[document, 'visibilitychange'], [window, 'focus'], [window, 'blur']]) on.addEventListener(name, () => setTimeout(look, 0))
-        // A page is opened with `#link=myapp://…` where a phone would open the link itself.
-        const opened = () => { const link = new URLSearchParams(location.hash.slice(1)).get('link'); if (link) { history.replaceState(history.state, '', location.pathname + location.search); this.emit({ opened: link }) } }
-        addEventListener('hashchange', opened)
-        setTimeout(opened, 0)
         document.addEventListener('visibilitychange', hold)
     },
 
@@ -132,5 +128,4 @@ export default {
     // A finger cannot be dragged over a browser's page into its keyboard.
     dragHidesKeyboard() {},
 
-    review() {},
 }

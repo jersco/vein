@@ -42,12 +42,7 @@ private final class Clip: UIView {
     /// Where Blood's own view is: rectangles are in its points.
     private let layer = UIView()
 
-    override private init() {
-        super.init()
-        NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { NativeViews.shared.reveal() }
-        }
-    }
+    override private init() { super.init() }
 
     func place(_ r: PacketReader) {
         guard let surface = blood_native_surface() else { return }
@@ -124,17 +119,6 @@ private final class Clip: UIView {
             return clip.contains(p) && e.view.frame.offsetBy(dx: clip.minX, dy: clip.minY).contains(p) && !e.covers.contains { $0.contains(p) }
         }
     }
-
-    /// Scrolls the view being typed in above the keyboard.
-    private func reveal() {
-        guard let e = entries.values.first(where: { $0.view.holdsFirstResponder }) else { return }
-        let at = e.view.convert(e.view.bounds, to: layer), over = at.maxY + 12 - layer.bounds.height
-        if over > 0 { blood_native_scroll(CGPoint(x: at.midX, y: max(1, layer.bounds.height * 0.4)), -min(over, max(0, at.minY - 120))) }
-    }
-}
-
-private extension UIView {
-    var holdsFirstResponder: Bool { isFirstResponder || subviews.contains { $0.holdsFirstResponder } }
 }
 
 /// Whether any native view is on screen.

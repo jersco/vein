@@ -14,9 +14,28 @@ final class MotionPlugin: Plugin, MotionCalls {
         }
     }
 
+    /// The yaw it began at.
+    @MainActor private final class Began { var yaw: Double? }
+
+    func attitude(timesPerSecond: Double, answers: Answers<MotionEvent>) async throws {
+        let own = CMMotionManager(), began = Began()
+        guard own.isDeviceMotionAvailable else { throw Failure(.unavailable, "This device has no motion sensors.") }
+        own.deviceMotionUpdateInterval = 1 / min(max(1, timesPerSecond), 100)
+        answers.onStop { own.stopDeviceMotionUpdates() }
+        own.startDeviceMotionUpdates(to: .main) { motion, _ in
+            guard let now = motion?.attitude else { return }
+            let pitch = now.pitch, roll = now.roll, yaw = now.yaw
+            MainActor.assumeIsolated {
+                let from = began.yaw ?? yaw
+                began.yaw = from
+                answers.send(.attitude(pitch: pitch, roll: roll, yaw: atan2(sin(yaw - from), cos(yaw - from))))
+            }
+        }
+    }
+
     func here() async throws -> MotionEvent {
         .here(MotionHere(accelerometer: manager.isAccelerometerAvailable, gyroscope: manager.isGyroAvailable, magnetometer: manager.isMagnetometerAvailable,
-                         barometer: CMAltimeter.isRelativeAltitudeAvailable(), light: false, steps: CMPedometer.isStepCountingAvailable(), history: CMPedometer.isStepCountingAvailable()))
+                         barometer: CMAltimeter.isRelativeAltitudeAvailable(), light: false, steps: CMPedometer.isStepCountingAvailable(), history: CMPedometer.isStepCountingAvailable(), angles: manager.isDeviceMotionAvailable))
     }
 
     func sense(sensor: MotionSensor, timesPerSecond: Double, answers: Answers<MotionEvent>) async throws {

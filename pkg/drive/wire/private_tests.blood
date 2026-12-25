@@ -2,17 +2,20 @@
 namespace drive.wire.private_tests
 
 test "a password, a token or a cookie comes out as hidden, whatever holds it" {
-    let said = drive.wire.hide_json("{\"email\":\"a@b.co\",\"Password\":\"hunter2\",\"session\":{\"id\":\"9\"},\"list\":[{\"apiKey\":\"abc\",\"note\":\"Bearer abcdefghij\"}],\"n\":2}") ?? ""
+    let said = drive.wire.hide_json("{\"email\":\"a@b.co\",\"Password\":\"hunter2\",\"session\":{\"id\":\"9\"},\"list\":[{\"apiKey\":\"abc\",\"note\":\"Bearer abcde12345\"}],\"n\":2}") ?? ""
     assert said == "{\"email\":\"a@b.co\",\"Password\":\"hidden\",\"session\":\"hidden\",\"list\":[{\"apiKey\":\"hidden\",\"note\":\"hidden\"}],\"n\":2}"
     assert drive.wire.hide_json("not json") is .None
 }
 
 test "an address, a header and a form keep their names and lose their secrets" {
-    assert drive.wire.hide_url("https://me:pw@x.co/a?page=2&access_token=abc#key=1") == "https://hidden@x.co/a?page=2&access_token=hidden#key=hidden"
-    assert drive.wire.hide_url("https://x.co/a") == "https://x.co/a"
+    assert drive.wire.hide_line("https://me:pw@x.co/a?page=2&access_token=abc#key=1") == "https://hidden@x.co/a?page=2&access_token=hidden#key=hidden"
+    assert drive.wire.hide_line("https://x.co/a") == "https://x.co/a"
     assert drive.wire.hide_header("Authorization", "x") == "hidden"
     assert drive.wire.hide_header("Set-Cookie", "s=1") == "hidden"
     assert drive.wire.hide_header("Content-Type", "text/plain") == "text/plain"
+    assert drive.wire.hide_header("Location", "https://x.co/cb?code=abc&state=1") == "https://x.co/cb?code=hidden&state=1"
+    assert drive.wire.hide_header("Location", "/cb?code=abc") == "/cb?code=hidden"
+    assert drive.wire.hide_body(std.bytes.of_str("code=abc").view_of(), true) == "code=hidden"
     assert drive.wire.hide_body(std.bytes.of_str("user=me&password=pw").view_of(), true) == "user=me&password=hidden"
     assert drive.wire.hide_body(std.bytes.of_str("{\"token\":\"t\"}").view_of(), false) == "{\"token\":\"hidden\"}"
 }
@@ -29,11 +32,108 @@ test "state is walked by a path and a long one is listed" {
     assert drive.wire.state_at(long, "") is .Ok(listed) && listed.contains("words: text of 6000") && listed.len() < 300
 }
 
+test "a line of a log keeps its words and loses its secrets" {
+    let rows: Vec<Vec<str>> = [
+        ["GET https://x.co/a?token=abc done", "GET https://x.co/a?token=hidden done"],
+        ["GET https://x.co/a?a=1;token=x1y2", "GET https://x.co/a?a=1;token=hidden"],
+        ["open https://x.co/?next=%2Flogin%3Fpassword%3Dx1y2", "open https://x.co/?next=%2Flogin%3Fpassword%3Dhidden"],
+        ["filter=\"a\"&password=x1y2", "filter=\"a\"&password=hidden"],
+        ["{\"body\":\"{\\\"token\\\":\\\"x1y2\\\"}\"}", "{\"body\":\"{\\\"token\\\":\\\"hidden\\\"}\"}"],
+        ["password: correct horse battery", "password: hidden"],
+        ["password=hunter2 for me", "password=hidden"],
+        ["password = hunter2 and password=\"two words\"", "password = hidden"],
+        ["Authorization:Bearer x1y2z3", "Authorization:hidden"],
+        ["Authorization: Token abc123 sent", "Authorization: hidden"],
+        ["retrying with Bearer x1y2z3, again", "retrying with Bearer hidden, again"],
+        ["q=1&password=x1y2", "q=1&password=hidden"],
+        ["password=x1y2&q=1;sid=9", "password=hidden&q=1;sid=hidden"],
+        ["q=1&code=abc", "q=1&code=hidden"],
+        ["body=\"{\\\"password\\\":\\\"x1y2\\\"}\"", "body=\"{\\\"password\\\":\\\"hidden\\\"}\""],
+        ["body=\"{\\\"password\\\":\\\"x1y2", "body=\"{\\\"password\\\":\\\"hidden\\\""],
+        ["password%3Dx1y2%26page%3D2", "password%3Dhidden%26page%3D2"],
+        ["Cookie: s9d8f7; theme=dark; id=44", "Cookie: hidden"],
+        ["sent Set-Cookie:sid=9; Path=/", "sent Set-Cookie:hidden"],
+        ["Cookie=a1; b=2", "Cookie=hidden"],
+        ["user[password]=x1y2", "user[password]=hidden"],
+        ["{'password': 'x1y2', 'n': 1}", "{'password': 'hidden', 'n': 1}"],
+        ["API key: abc", "API key: hidden"],
+        ["Card number = 4111 1111 1111 1111", "Card number = hidden"],
+        ["pin: 4821", "pin: hidden"],
+        ["session: 3f9a2c1d", "session: hidden"],
+        ["code: 804211", "code: hidden"],
+        ["{\"apiKey\":\"abc\"}", "{\"apiKey\":\"hidden\"}"],
+        ["body={\"password\":\"x1y2\"}", "body={\"password\":\"hidden\"}"],
+        ["headers={\"Authorization\":\"Bearer x1y2\"} status=200", "headers={\"Authorization\":\"hidden\"} status=200"],
+        ["got {\"n\": 1, \"apiKey\": \"x1y2\"}", "got {\"n\": 1, \"apiKey\": \"hidden\"}"],
+        ["{\"msg\":\"password: x1y2\"}", "{\"msg\":\"password: hidden\"}"],
+        ["body={\\\"password\\\":\\\"x1y2\\\"}", "body={\\\"password\\\":\\\"hidden\\\"}"],
+        ["x-api-key: x1y2", "x-api-key: hidden"],
+        ["password:\"x1y2\" for ada", "password:\"hidden\" for ada"],
+        ["next=%2Fa%3Fn%3D1%26code%3Dabc", "next=%2Fa%3Fn%3D1%26code%3Dhidden"],
+        ["Bearer: x1y2z3", "Bearer: hidden"],
+        ["/reset?token=S3CRET", "/reset?token=hidden"],
+        ["myapp://magic?code=S3CRET", "myapp://magic?code=hidden"],
+        ["GET https://x.co/verify/eyJhbGc.eyJzdWI.c2ln done", "GET https://x.co/verify/hidden done"],
+        ["sent eyJhbGc.eyJzdWI.c2ln.", "sent hidden."],
+        ["https://x.co\tpassword=x1y2", "https://x.co\tpassword=hidden"],
+        ["https://x.co,password=x1y2", "https://x.co,password=hidden"],
+        ["https://x.co:8080/a?b=1,password=x1y2 done", "https://x.co:8080/a?b=1,password=hidden done"],
+        ["{\"url\":\"https:\\/\\/me:x1y2@x.co\\/a\",\"n", "{\"url\":\"https:\\/\\/hidden@x.co\\/a\",\"n"],
+        ["DB_PASS=x1y2", "DB_PASS=hidden"],
+        ["MYSQL_PWD: x1y2", "MYSQL_PWD: hidden"],
+        ["X-Auth-Key: x1y2", "X-Auth-Key: hidden"],
+        ["X-Session-Id: x1y2", "X-Session-Id: hidden"],
+        ["ssh_private_key=x1y2", "ssh_private_key=hidden"],
+        ["aws_access_key = x1y2", "aws_access_key = hidden"],
+        ["dbPass=x1y2", "dbPass=hidden"],
+        ["user_pin: 4821", "user_pin: hidden"],
+        ["PIN code: 4821", "PIN code: hidden"],
+        ["CVC code: 123", "CVC code: hidden"],
+        ["2FA code: 1234", "2FA code: hidden"],
+        ["Credit card: 4111 1111", "Credit card: hidden"],
+        ["Passwort: x1y2", "Passwort: hidden"],
+        ["Kennwort: x1y2", "Kennwort: hidden"],
+        ["contraseña: x1y2", "contraseña: hidden"],
+        ["mot de passe: x1y2", "mot de passe: hidden"],
+        ["statusCode: 404", "statusCode: 404"],
+        ["error_code: -1009", "error_code: -1009"],
+        ["keyCode: 13", "keyCode: 13"],
+        ["GET https://x.co:8080/a?page=2", "GET https://x.co:8080/a?page=2"],
+        ["see https://x.co/a.", "see https://x.co/a."],
+        ["Code=-1009", "Code=-1009"],
+        ["exit code: 1", "exit code: 1"],
+        ["status code: 404", "status code: 404"],
+        ["session: started", "session: started"],
+        ["key: Enter", "key: Enter"],
+        ["tokens: 1523", "tokens: 1523"],
+        ["Basic usage", "Basic usage"],
+        ["Basic authentication is off", "Basic authentication is off"],
+        ["Unexpected character \" at line 3", "Unexpected character \" at line 3"],
+        ["12:04 saved 3 tasks", "12:04 saved 3 tasks"],
+        ["filter=\"a\"&page=2", "filter=\"a\"&page=2"],
+    ]
+    for row in rows { std.test.assert_eq_str(row[0].clone(), drive.wire.hide_line(row[0].clone()), row[1].clone()) }
+    // The one thing it does not see, which the docs say.
+    assert drive.wire.hide_line("password:\nx1y2") == "password:\nx1y2"
+}
+
+test "a field is secret by its kind first, then by what it is called" {
+    assert drive.wire.private_field("Entry", "", true)
+    for name in ["API key", "Passcode", "Card number", "New password", "api_key", "DB_PASS", "MYSQL_PWD", "X-Auth-Key", "X-Session-Id", "ssh_private_key", "aws_access_key", "PIN code", "CVC code", "2FA code", "Credit card", "Passwort", "Kennwort", "contraseña", "mot de passe", "Code", "Session", "Door key"] {
+        std.test.assert_msg(drive.wire.private_field(name.clone(), "abc", false), name.clone())
+    }
+    for name in ["Name", "Email", "Author", "Encoding", "Shopping list"] { std.test.assert_msg(!drive.wire.private_field(name.clone(), "abc", false), name.clone()) }
+    assert drive.wire.private_field("Link", "https://x.co/reset?token=abc", false)
+    assert drive.wire.private_field("Hidden", "••••", false)
+    assert !drive.wire.private_field("Name", "Ada", false)
+    assert !drive.wire.private_field("Notes", "", false)
+}
+
 priv fn body(words: str) -> str { drive.wire.hide_body(std.bytes.of_str(words).view_of(), false) }
 
 test "a body that was cut, holds several objects or has JSON in a text keeps no secret" {
     // Cut in the middle, as a long one is.
-    assert body("{\"access_token\":\"abc123\",\"user\":{\"name\":\"Ada\",\"no") == "{\"access_token\":\"hidden\",\"user\":{\"name\":\"Ada\",\"hidden\""
+    assert body("{\"access_token\":\"abc123\",\"user\":{\"name\":\"Ada\",\"no") == "{\"access_token\":\"hidden\",\"user\":{\"name\":\"Ada\",\"no"
     // Cut inside the secret, and what lies under a secret name.
     assert body("{\"refresh_token\" : \"abc") == "{\"refresh_token\" : \"hidden\""
     assert body("x {\"session\":{\"id\":\"9\"},\"n\":1}") == "x {\"session\":\"hidden\""
@@ -44,4 +144,24 @@ test "a body that was cut, holds several objects or has JSON in a text keeps no 
     // JSON as a text in JSON.
     assert !body("{\"body\":\"{\\\"token\\\":\\\"abc123\\\"}\"}").contains("abc123")
     assert body("Not found") == "Not found"
+}
+
+/// `unit` over and over, 200,000 characters of it.
+priv fn long(unit: str) -> str {
+    let out = ""
+    while out.len() < 200_000 { out.push(unit) }
+    out
+}
+
+test "a long line is read in a moment, whatever it is made of" {
+    provide { std.sys.Host } {
+        for unit in ["a:", "a=", "code:", "tokens:", "\"", "\\\"", "x://", "a@", "a.", "bearer:", "word ", "\" ", "%26", "eyJ."] {
+            let line = long(unit.clone())
+            let start = std.sys.Clock.now()
+            let said = drive.wire.hide_line(line)
+            let ms = (std.sys.Clock.now() - start) / 1_000_000u64
+            // Read once for each letter, it takes a fraction of a second; for each pair of them, minutes.
+            std.test.assert_msg(ms < 5_000u64 && said.len() > 0, "$unit took $ms ms")
+        }
+    }
 }

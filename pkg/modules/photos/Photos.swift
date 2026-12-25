@@ -76,8 +76,11 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate, U
             return image
         }
         if change.turn.truncatingRemainder(dividingBy: 360) != 0 || change.mirror {
-            let angle = change.turn * .pi / 180, w = CGFloat(image.width), h = CGFloat(image.height)
-            let size = CGSize(width: (abs(w * cos(angle)) + abs(h * sin(angle))).rounded(), height: (abs(w * sin(angle)) + abs(h * cos(angle))).rounded())
+            let angle = CGFloat(change.turn) * .pi / 180, w = CGFloat(image.width), h = CGFloat(image.height)
+            // Typed and in steps: a slow Mac gives up on it as one expression.
+            let across: CGFloat = abs(cos(angle)), up: CGFloat = abs(sin(angle))
+            let wide: CGFloat = w * across + h * up, tall: CGFloat = w * up + h * across
+            let size = CGSize(width: wide.rounded(), height: tall.rounded())
             let was = image
             image = try draw(size) { c in
                 c.translateBy(x: size.width / 2, y: size.height / 2)

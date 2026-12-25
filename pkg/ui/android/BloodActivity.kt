@@ -28,17 +28,16 @@ class BloodActivity : Activity() {
         Start.mark("fonts")
         view = BloodView(this, config)
         setContentView(view)
+        val hold = config.optDouble("launch_hold", 0.0)
+        // An app that Android rebuilds has no launch screen to keep.
+        if (hold > 0 && saved == null) Splash.hold(view, hold)
         view.wayChanged = ::back
-        view.native.opened = intent?.data?.toString()
-        view.start(File(applicationInfo.nativeLibraryDir, "libblood.so").path, view.saved())
         // Not when Android brings back an app it had closed: that intent's link was shown long ago.
-        if (saved == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent?.data?.let { view.link(it.toString()) }
-        if (config.optBoolean("dev")) {
-            // `vein dev` starts the app with it. Remembered, for when you open the app again by hand.
-            val kept = getSharedPreferences("blood.dev", MODE_PRIVATE)
-            intent?.getStringExtra("BLOOD_HOT")?.let { kept.edit().putString("BLOOD_HOT", it).apply() }
-            dev = Dev(view, kept.getString("BLOOD_HOT", null)?.substringAfter(':')?.takeIf { it.length >= 16 }).apply { start() }
-        }
+        val link = intent?.data?.takeIf { saved == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 }
+        view.native.opened = link?.takeIf { it.scheme != "vein-search" }?.toString()
+        view.start(File(applicationInfo.nativeLibraryDir, "libblood.so").path, view.saved())
+        link?.let { view.link(it.toString()) }
+        if (config.optBoolean("dev")) dev = Dev(view).apply { start() }
         val unread = Host.letters.unread
         if (unread.isNotEmpty()) view.post { dev?.say("Cannot read the font file ${unread.joinToString()}. Its text is drawn in the system's font.") }
     }
@@ -76,12 +75,14 @@ class BloodActivity : Activity() {
     @Suppress("DEPRECATION") @Deprecated("Android 13 has another way.")
     override fun onBackPressed() { if (view.takesBack() || view.way() != null) view.backEnded(true) else super.onBackPressed() }
 
-    override fun onResume() { super.onResume(); closing = false; view.suspended = false; view.native.active(true); view.redraw() }
+    override fun onResume() { super.onResume(); closing = false; view.suspended = false; view.send(Away, 0, 0, 0); view.native.active(true); view.redraw() }
     override fun onPause() { view.native.active(false); super.onPause() }
     override fun onStart() { super.onStart(); stopped = false }
     override fun onStop() {
         stopped = true
         if (closing) { closing = false; view.native.views.closed() }
+        // What was in view is gone for `View.on_visible`, while the app still hears of it.
+        view.send(Away, 1, 0, 0)
         view.suspended = true
         super.onStop()
     }

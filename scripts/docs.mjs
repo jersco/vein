@@ -26,7 +26,7 @@ const wrong = []
 const spaces = new Map() // namespace -> every public name in it
 const functions = [] // [namespace, name, file]
 const bare = [] // those without a comment
-const packages = [['sui', join(root, 'pkg/sui')], ['markdown', join(root, 'pkg/markdown')], ...readdirSync(join(root, 'pkg/modules')).map(m => [m, join(root, 'pkg/modules', m)])]
+const packages = [['sui', join(root, 'pkg/sui')], ['markdown', join(root, 'pkg/markdown')], ['chart', join(root, 'pkg/chart')], ['chat', join(root, 'pkg/chat')], ['board', join(root, 'pkg/board')], ...readdirSync(join(root, 'pkg/modules')).map(m => [m, join(root, 'pkg/modules', m)])]
 for (const [space, dir] of packages) {
   const names = new Set()
   for (const file of under(dir, '.blood')) {

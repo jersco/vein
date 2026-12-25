@@ -16,7 +16,10 @@ class NfcPlugin : Plugin(), NfcCalls {
 
     private fun adapter(): NfcAdapter? = NfcAdapter.getDefaultAdapter(context)
 
-    override suspend fun here(): NfcEvent = NfcEvent.Here(adapter() != null)
+    override suspend fun here(): NfcEvent {
+        val adapter = adapter() ?: return NfcEvent.Here(NativeHere.NoneHere)
+        return NfcEvent.Here(if (adapter.isEnabled) NativeHere.Yes else NativeHere.TurnedOff)
+    }
 
     // Android shows no sheet, so the message is for iPhone only.
     override suspend fun read(message: String, answers: Answers<NfcEvent>) = hold(answers) { NfcEvent.Read(read(it)) }

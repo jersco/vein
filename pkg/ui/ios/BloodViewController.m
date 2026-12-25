@@ -21,6 +21,8 @@ enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8, Oth
 enum { Notched = 1, Phased = 2, Begins = 4, Ends = 8 };
 // `native.EV_WAKE`.
 enum { Woken = 270 };
+// `ui.EV_AWAY`.
+enum { Away = 272 };
 // `ui.EV_ADDRESS`, and `ui.AT_LINK` for what kind it is.
 enum { Address = 267, AtLink = 4 };
 
@@ -497,7 +499,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 }
 
 - (void)suspend:(NSNotification *)notification {
-    (void)notification;
+    // What was in view is gone for `View.on_visible`, while the app still hears of it.
+    if ([notification.name isEqualToString:UISceneDidEnterBackgroundNotification]) [self send:Away mods:1 a:0 b:0 text:nil];
     // Takes the finger away and stops a page that is still gliding.
     [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
     _finger = _other = nil;
@@ -508,6 +511,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (void)resume:(NSNotification *)notification {
     (void)notification;
     _suspended = NO;
+    [self send:Away mods:0 a:0 b:0 text:nil];
     _size = CGSizeZero;
     [self setNeedsLayout];
 }
@@ -981,6 +985,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         [edge.widthAnchor constraintEqualToConstant:1],
         [edge.heightAnchor constraintEqualToConstant:1]
     ]];
+    start_hold(self.view);
 #if BLOOD_RELOAD
     __weak BloodSurface *weak = surface;
     BloodReload *reload = _reload = [[BloodReload alloc] initWithView:self.view swap:^(BloodCode next) { return [weak swap:next] ?: @"no view"; }];

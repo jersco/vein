@@ -7,14 +7,14 @@ library. To see them, run the Gallery.
 |---|---|
 | Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` and `screen` ([a page's header](#headers-tabs-and-the-button-between-them)), `navigation_link`, `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
 | Groups | `section`, `form`, `card` ([cards](#cards-and-what-stands-on-a-page)), `accordion`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
-| Long lists | `list` ([lists.md](lists.md)), `lazy_section`, `lazy_grid`. 100,000 rows are fine |
+| Long lists | `list` ([lists.md](lists.md)), `masonry` for columns of unequal height, `lazy_section`, `lazy_grid`. 100,000 rows are fine |
 | Buttons | `button`, `buttons` ([side by side](#buttons-side-by-side)), `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
 | Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker`, `color_panel` ([any color](#any-color)) |
 | Dates and times | `date_picker`, `week_strip`, `date_range` and `time_field` ([calendars](#calendar-and-week-strip)), `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
 | Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field`, `code_field` ([fields](#fields)) |
-| A chat | `composer`, `working` ([below](#a-chat)) |
-| Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast`, `web.browser` ([a browser](device.md#a-browser-and-pages-in-a-screen)) |
-| Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row`, `card_grid` ([below](#cards-a-person-lays-out)), `board` ([carried between columns](#cards-carried-between-columns)) |
+| A chat | `chat.composer`, `chat.working`, `chat.bubble`, after `vein add chat` ([below](#a-chat)) |
+| Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast`, `webview.browser` ([a browser](device.md#a-browser-and-pages-in-a-screen)) |
+| Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row`, `board.grid` ([below](#cards-a-person-lays-out)) and `board.columns` ([carried between columns](#cards-carried-between-columns)), after `vein add board` |
 | Tables | `table`, `table_with`, `status` ([below](#tables)) |
 | Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `description_list`, `stat` and `tiles`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `callout`, `content_unavailable`, `linked_text` (a sentence with links in it) |
 | Charts | `chart`, `pie`, `heat`, `radar`, `funnel` ([below](#charts)), `ring_chart` |
@@ -22,7 +22,7 @@ library. To see them, run the Gallery.
 | Under way | `now_bar`: a workout, a timer, an order, over the tabs ([below](#what-is-under-way)) |
 | Looks | `pane`, `shape` |
 
-`maps.map`, `video.player`, `web.page` and `camera.preview` go in a screen the same way. `camera.live` is drawn by Blood, so it can also be animated. See [device.md](device.md).
+`maps.map`, `video.player`, `webview.page` and `camera.preview` go in a screen the same way. `camera.live` is drawn by Blood, so it can also be animated. See [device.md](device.md).
 
 ```blood
 sui.section(mut v, e, "wifi", "Network", "") { mut v =>
@@ -69,7 +69,7 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   does not come up, so a welcome screen shows nothing of the app under it.
 - **A ground of its own**: a cover stands on `theme.colors.background`. Give it an `Env` with another one, such as black
   for photos: `let dark = e` and `dark.theme.colors.background = …`.
-- **A chat in a sheet**: the `foot` of a `layered_sheet` is a `sui.sheet_foot` with a `sui.composer` in it. What scrolls
+- **A chat in a sheet**: the `foot` of a `layered_sheet` is a `sui.sheet_foot` with a `chat.composer` in it. What scrolls
   fades out above the box, however far it grows, and `sui.sheet_foot_h(mut v, key, guess)` says how tall it turned out
   where the page has to know. What floats over the end of the chat, such as a key back to the newest message, goes in
   `over`: `sui.icon_button(mut v, e.in_bar(), …)` stands on a ground of its own there.
@@ -170,7 +170,7 @@ if s.step > 0 { v.on_back(.Earlier) }
 
 Declare it anywhere in the pushed page or in what the layer shows. The topmost one wins: nothing under a sheet, a menu
 or a dialog has a say while it is up. Without it the way back closes the layer or leaves the page as ever, and a pushed
-page follows Android's predictive back only then. `web.Browser` and the command palette declare their own.
+page follows Android's predictive back only then. `webview.Browser` and the command palette declare their own.
 
 ## Addresses
 
@@ -272,7 +272,7 @@ sui.card(mut v, e, "plan", sui.CardSpec { title: "This week", symbol: "calendar"
 
 - `card_with` adds actions at the end of the head. `card_link` is a card that is one button: give it the words a screen
   reader says.
-- A `card_grid` with `bare` cards takes these as they are.
+- A `board.grid` with `bare` cards takes these as they are.
 
 ```blood
 let today = [sui.Stat { name: "Steps", value: e.whole(8240.0), change: "+12%", news: .Good }, sui.Stat { name: "Sleep", value: "7.4", unit: "h" }]
@@ -422,37 +422,38 @@ finger going up or down scrolls the page it is on. `peek` lets the next one show
 ## Cards carried between columns
 
 ```blood
-sui.board(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => title(id) }, { mut v, e, id => card(mut v, e, id) })
+board.columns(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => title(id) }, { mut v, e, id => card(mut v, e, id) })
 // in `on`:  .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { s.open_card(id) }
 ```
 
-A `board` is columns of cards: what is to do, what is being done, what is done. Your app keeps the columns, each a
-`BoardColumn` with the ids of its cards, and one `sui.Board`. Hold a card to lift it and put it down in any column:
+`board.columns` is columns of cards: what is to do, what is being done, what is done. It comes with `vein add board`.
+Your app keeps the columns, each a `board.Column` with the ids of its cards, and one `board.Board`. Hold a card to lift
+it and put it down in any column:
 `follow` moves it in your list, and hands back the id of a card that was only pressed. `opt` and the arrow keys move
 the card the keyboard is on, and a screen reader has "Move up", "Move down" and "Move to Doing" on each. Where not
-every column has `BoardSpec.column` of room, one fills the screen, the next peeks in, and a card held at the side turns
+every column has `board.Spec.column` of room, one fills the screen, the next peeks in, and a card held at the side turns
 to it.
 
 ## Cards a person lays out
 
-`card_grid` is a page of cards in an order of the person's own: a home screen, a dashboard. Hold a card until it lifts
+`board.grid` is a page of cards in an order of the person's own: a home screen, a dashboard. Hold a card until it lifts
 and drag it; the others make room, and the page scrolls when the card is held near its top or bottom. While
 `arranging`, every card has a key that takes it away, and what is on it takes no touch and fades to half, so that the
 keys read first. The card in the hand is shown in full.
 
 ```blood
-pub enum Msg { Cards(sui.CardEvent) }
+pub enum Msg { Cards(board.Event) }
 
 pub fn home(mut v: ui.View<Msg>, e: sui.Env, order: Vec<u64>, half: bool, arranging: bool) {
-    let cards: Vec<sui.Card> = [sui.Card { id, wide: id == 0 && !half, label: card_name(id), resizes: id == 0 } for id in order]
-    sui.card_grid(mut v, e, "home", sui.CardGrid { cards, arranging }, { x => .Cards(x) }) { mut v, at =>
+    let cards: Vec<board.Card> = [board.Card { id, wide: id == 0 && !half, label: card_name(id), resizes: id == 0 } for id in order]
+    board.grid(mut v, e, "home", board.Grid { cards, arranging }, { x => .Cards(x) }) { mut v, at =>
         sui.text(mut v, e, "name", card_name(at.id), .Headline, .Primary)
     }
 }
 
 pub fn card_name(id: u64) -> str { match id { 0 => "Energy", 1 => "Protein", _ => "Water" } }
 
-pub fn moved(mut order: Vec<u64>, mut half: bool, x: sui.CardEvent) {
+pub fn moved(mut order: Vec<u64>, mut half: bool, x: board.Event) {
     match x {
         .Move(from, to) => sui.move_item(mut order, from, to)
         .Remove(i) => { try { let _ = order.remove(i)? } catch { NotFound {} => () } }
@@ -477,6 +478,14 @@ pub fn moved(mut order: Vec<u64>, mut half: bool, x: sui.CardEvent) {
   menu instead: put "Arrange" in it.
 - `label` is what VoiceOver calls the card. It offers "Move up" and "Move down" on every card, and says which place
   that is.
+
+## Blocks for carrying things of your own
+
+What `board` is made of, for cards or pages of your own that a person drags. `sui.page_pan` turns pages under a finger:
+give it a `slide` for where you are and the page to rest at, and it says how far apart the pages lie, how wide the window
+is and which page a swipe turned to. `sui.page_dots` draws the dots under them. `sui.edge_speed` says how fast to scroll
+for a held thing near the head or the foot of what scrolls. `sui.move_buttons` are the "Move up" and "Move down" that only
+a screen reader finds. For a list of rows, `sui.reorder` does all of this for you.
 
 ## A flow of questions
 
@@ -586,7 +595,7 @@ does a draw without the call. Up and Down go round at the ends, Return and Tab s
 Escape closes this list and nothing behind it. A screen reader hears the highlighted row if you `announce` it, as above.
 Your list may lie over the field: while it is open, a phone's editor that would be on top goes under your drawing, where
 it still shows with its caret.
-For names after a sign, `sui.mention_field` does all of this.
+For names after a sign, `chat.mention_field` does all of this.
 
 ## Markdown
 
@@ -686,19 +695,19 @@ nothing to drag from (Android wants two apps side by side), so a press is the su
 
 ## Naming people
 
-`sui.mention_field` is a field that grows, where "@" offers names:
+`chat.mention_field` is a field that grows, where "@" offers names:
 
 ```blood
-sui.mention_field(mut v, e, "note", sui.MentionField { words: s.note.clone(), names: s.names.clone(), hint: "Write a note" }) { move words => .Note(move words) }
+chat.mention_field(mut v, e, "note", chat.MentionField { words: s.note.clone(), names: s.names.clone(), hint: "Write a note" }) { move words => .Note(move words) }
 ```
 
-Each `sui.Mention` has a `name`, and may have a `detail` under it and a `picture` or `symbol` before it. Typing "@" and
+Each `chat.Mention` has a `name`, and may have a `detail` under it and a `picture` or `symbol` before it. Typing "@" and
 some letters offers up to five names at the caret, those that start with what is typed first. A tap, Return or Tab
 writes "@Ada Lovelace " into the words; Up and Down move through the list, and Escape closes it. A screen reader hears
 the highlighted name and how many there are. `sign: "#"` uses another sign, and the composer takes `names` too.
 On a card or another tone than the screen's own, say which in `behind`, as for `growing_field`.
 
-The words stay plain text. `sui.mentioned(s.note, names)` says which of the names they name, as places in `names`: a
+The words stay plain text. `chat.mentioned(s.note, names)` says which of the names they name, as places in `names`: a
 name counts where the sign starts a word, so not in an email address, written as it is in the list, and the longer of two
 that fit.
 
@@ -748,13 +757,26 @@ shape yourself where you know it, and draw pictures with `.Contain`.
 
 ## A chat
 
-`sui.composer` is the box a chat is written in: a key to add something, a field that grows to `lines` lines, a
+`vein add chat` adds the `chat` package: messages in bubbles, the line they are written on, and names that "@" offers.
+
+`chat.bubble` is one message. It is as wide as what is in it and leaves room at one side: `mine` stands at the end on a
+wash of the accent, another's at the start. `from` is who said it, which a screen reader says first.
+
+```blood
+pub fn said(mut v: ui.View<Talking>, e: sui.Env, lines: Vec<str>) {
+    for i in 0..lines.len() {
+        chat.bubble(mut v, e, "m$i", if i % 2 == 0 { "Ann" } else { "You" }, i % 2 == 1) { mut v => sui.text(mut v, e, "words", lines[i].clone(), .Body, .Primary) }
+    }
+}
+```
+
+`chat.composer` is the box a chat is written in: a key to add something, a field that grows to `lines` lines, a
 microphone, and a key that sends or stops. What it does now is one value, `now`: `.Writing`, `.Answering` with the
 message that stops the reply, or `.Recording` with how loud it is and what takes or throws away what was said. While it
-records, the field is a pulse line, which `heard_line` draws on its own for a recorder of yours. Send comes in beside the microphone once there are words, or when `ready` says there
+records, the field is a pulse line, which `chat.heard_line` draws on its own for a recorder of yours. Send comes in beside the microphone once there are words, or when `ready` says there
 is something else to send. While a reply comes and there is nothing to send, stop stands there instead. Held, the
 microphone records until it is let go. What the block draws stands above the box.
-`sui.working` says what is being worked on, with a button for the steps when you give it `open`. Put both at the foot of
+`chat.working` says what is being worked on, with a button for the steps when you give it `open`. Put both at the foot of
 the screen.
 
 ```blood
@@ -762,9 +784,9 @@ pub enum Talking { Draft(str), Send, Plus, Talk, Done, Cancel, Stop, Steps, Unme
 
 pub fn chat_foot(mut v: ui.View<Talking>, e: sui.Env, draft: str, answering: bool, recording: bool, loud: f32) {
     let inside = e
-    sui.working(mut v, e, "tools", "Looking at your week", answering, .Some(.Steps))
-    let now: sui.Composing<Talking> = if recording { .Recording { heard: loud, done: .Done, cancel: .Cancel } } else if answering { .Answering { stop: .Stop } } else { .Writing }
-    sui.composer(mut v, e, "box", sui.Composer { words: draft.clone(), hint: "Reply", send: .Send, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
+    chat.working(mut v, e, "tools", "Looking at your week", answering, .Some(.Steps))
+    let now: chat.Composing<Talking> = if recording { .Recording { heard: loud, done: .Done, cancel: .Cancel } } else if answering { .Answering { stop: .Stop } } else { .Writing }
+    chat.composer(mut v, e, "box", chat.Composer { words: draft.clone(), hint: "Reply", send: .Send, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
         sui.chip(mut v, inside, "about", "About Porridge", true, .Unmention)
     }
 }
@@ -772,15 +794,17 @@ pub fn chat_foot(mut v: ui.View<Talking>, e: sui.Env, draft: str, answering: boo
 
 ## A box to write in
 
-`sui.entry_box` is the field of a `composer` with its places left to you, for a comment, a note or a search with keys of
+`chat.entry_box` is the field of a `chat.composer` with its places left to you, for a comment, a note or a search with keys of
 its own. `above` stands over the box, `before` and `after` at its two ends, and `middle`, when it draws something, takes
 the field's place: a recording, a sound's line, what a scanner reads. `middle` is told how wide it may be, and a place
 that draws nothing takes no room. `typed` gets the whole new text, `lines` says how tall the field grows, and `names` is
-whom "@" offers, as in a `mention_field`.
+whom "@" offers, as in a `chat.mention_field`.
 
-`sui.hold_button` is the key to put at an end. A press sends `msg`; held, it sends `starts`, and on letting go `ends`. It
-is a button only when it has a `msg`, so give a key that records a press that starts and stops too. A `loud` one stands on
-the accent, and with `signs` its symbol changes in place. An `icon_button` is enough for a key that is only pressed.
+`sui.hold_button` is the key to put at an end. A press sends `msg`; held, it sends `starts`, and on letting go `ends`.
+Without a `msg`, one press sends `starts` and the next `ends`, for whoever cannot hold, and a screen reader says whether
+it is on. The key remembers that itself, so if something else can end what it started, give it a `msg` and let your app
+decide. A `loud` one stands on the accent, and with `signs` its symbol changes in place. An `icon_button` is enough for a
+key that is only pressed.
 
 A place that holds boxes with boxes of their own, such as a row of two keys, draws them in a function of yours that the
 block calls: Blood takes no block within a block here.
@@ -790,7 +814,7 @@ pub enum Noting { Note(str), Keep, Listen, Done }
 
 pub fn note_box(mut v: ui.View<Noting>, e: sui.Env, words: str, listening: bool) {
     let written = words.trim() != ""
-    sui.entry_box(mut v, e, "note", sui.EntryBox { words: words.clone(), hint: "Add a note" }, { move w => .Note(move w) },
+    chat.entry_box(mut v, e, "note", chat.EntryBox { words: words.clone(), hint: "Note" }, { move w => .Note(move w) },
         { mut _v => },
         { mut _v => },
         { mut v, _wide => if listening { sui.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
@@ -798,11 +822,11 @@ pub fn note_box(mut v: ui.View<Noting>, e: sui.Env, words: str, listening: bool)
 }
 
 priv fn note_key(mut v: ui.View<Noting>, e: sui.Env, written: bool, listening: bool) {
-    let words = if written { "Keep" } else if listening { "Done" } else { "Talk" }
+    let words = if written { "Keep" } else { "Talk" }
     let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
-    let press: Noting = if written { .Keep } else if listening { .Done } else { .Listen }
+    let press: Option<Noting> = if written { .Some(.Keep) } else { .None }
     let starts: Option<Noting> = if written { .None } else { .Some(.Listen) }
-    sui.hold_button(mut v, e, "go", words, sign, .Some(move press), written || listening, starts, .Some(.Done), ["mic", "arrow.up", "checkmark"])
+    sui.hold_button(mut v, e, "go", words, sign, press, written || listening, starts, .Some(.Done), ["mic", "arrow.up", "checkmark"])
 }
 ```
 
@@ -1085,14 +1109,17 @@ The Gallery's **Lists** tab has one with 100,000 invoices.
 ## Charts
 
 ```blood
-sui.chart(mut v, e, "weight", sui.trend([181.0, 180.4, 179.8]))
+chart.plot(mut v, e, "weight", chart.Plot { marks: [.Line { values: s.weights.clone(), fill: true, end: true }] })
 ```
 
-One part, `sui.chart`, draws them all. `sui.trend`, `sui.bars` and `sui.sparkline` are the plain ones; past those, say
-what to draw as `marks`, each with a value for every step:
+Charts are a package of their own: `vein add chart`. Each chart is drawn with the same four things: the view, the look,
+a key, and one struct of what it shows. Two calls are not charts and take what they need instead:
+`chart.sparkline(values, 60.0, 26.0)` makes the struct of a small line with nothing round it, for a row, and
+`chart.under_finger` says which of some places a finger is nearest. `chart.plot` draws everything that stands over
+steps: say what to draw as `marks`, each with a value for every step.
 
 ```blood
-sui.chart(mut v, e, "weight", sui.Chart {
+chart.plot(mut v, e, "weight", chart.Plot {
     words: "Weight",
     marks: [
         .Dots { values: s.weighed.clone() },
@@ -1116,14 +1143,14 @@ sui.chart(mut v, e, "weight", sui.Chart {
 
 `at` places the steps (days, so that a gap stays a gap), `names` says what each is called, `window` shows that much and
 lets the rest scroll back, `columns` with `today` is a week, and `axes: false` leaves only the marks. A finger reads one
-step: `sui.chart_with(…) { mut v, move at => … }` hands it to what stands over the chart, so that one number on the page
+step: `chart.plot_with(…) { mut v, move at => … }` hands it to what stands over the chart, so that one number on the page
 shows the latest value and then the one being read, and `tells` sets a slide of yours to it. A screen reader reads the
 chart step by step from `names`. A change of `marks` moves there from what was drawn.
 
 A line with `shape: .Steps` is level across each step and goes straight to the next: a price, a plan.
 
 ```blood
-sui.chart(mut v, e, "warmth", sui.Chart { names: s.days.clone(), marks: [
+chart.plot(mut v, e, "warmth", chart.Plot { names: s.days.clone(), marks: [
     .Ranges { low: s.coldest.clone(), high: s.warmest.clone(), name: "Range" },
     .Line { values: s.average.clone(), name: "Average" },
 ] })
@@ -1133,7 +1160,7 @@ A second axis is a line that is `aside`: it is read on a scale of its own, whose
 legend points to them. Name both lines.
 
 ```blood
-sui.chart(mut v, e, "both", sui.Chart { names: s.days.clone(), marks: [
+chart.plot(mut v, e, "both", chart.Plot { names: s.days.clone(), marks: [
     .Line { values: s.weight.clone(), name: "Weight" },
     .Line { values: s.steps.clone(), name: "Steps", aside: true },
 ] })
@@ -1145,28 +1172,33 @@ Parts of a whole are a donut, or a pie with `hole: 0.0`. Each part's name, numbe
 under it where there is no room, and the donut's middle says the part a finger is on:
 
 ```blood
-sui.pie(mut v, e, "macros", sui.Pie { parts: [sui.Part { words: "Protein", value: 140.0 }, sui.Part { words: "Fat", value: 70.0 }] })
+chart.pie(mut v, e, "macros", chart.Pie { parts: [chart.Part { words: "Protein", value: 140.0 }, chart.Part { words: "Fat", value: 70.0 }] })
 ```
 
 How much, by day or by row and column, is a heat map: a calendar from `first`, its first day counted from 1970, or a
 grid of `rows` and `columns`:
 
 ```blood
-sui.heat(mut v, e, "year", sui.Heat { words: "Steps", values: s.steps.clone(), first: .Some(s.first_day) })
+chart.heat(mut v, e, "year", chart.Heat { words: "Steps", values: s.steps.clone(), first: .Some(s.first_day) })
 ```
 
-`sui.heat_with(…) { mut v, move at => … }` hands the cell a finger is on to what stands over the map, as
-`chart_with` does a step.
+A `tells` slide of yours is set to the cell a finger is on.
 
 Bars and parts of one ink are told apart by their shade, so they read without colour.
 
-A few things set against each other on several counts are a radar: a shape for each `sui.Series` over `axes` from the
+A reading on a dial is a gauge:
+
+```blood
+chart.gauge(mut v, e, "water", chart.Gauge { words: "water", shown: "72%", value: 0.72 })
+```
+
+A few things set against each other on several counts are a radar: a shape for each `chart.Series` over `axes` from the
 middle. A finger reads one axis. What is left at each stage of a way is a funnel, each stage with its number and what
 part of the first it is:
 
 ```blood
-sui.radar(mut v, e, "phones", sui.Radar { axes: ["Speed", "Camera", "Battery"], top: 10.0, series: [sui.Series { name: "This one", values: [8.0, 9.0, 6.0] }] })
-sui.funnel(mut v, e, "checkout", sui.Funnel { parts: [sui.Part { words: "Saw the offer", value: 4200.0 }, sui.Part { words: "Paid", value: 640.0 }] })
+chart.radar(mut v, e, "phones", chart.Radar { axes: ["Speed", "Camera", "Battery"], top: 10.0, series: [chart.Series { name: "This one", values: [8.0, 9.0, 6.0] }] })
+chart.funnel(mut v, e, "checkout", chart.Funnel { parts: [chart.Part { words: "Saw the offer", value: 4200.0 }, chart.Part { words: "Paid", value: 640.0 }] })
 ```
 
 ## Pieces of your own
@@ -1181,11 +1213,13 @@ sui.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
 }
 ```
 
+- **What the components do** is there for yours: `sui.aloud` says words to a screen reader alone, `sui.figures` sets
+  a number whose digits roll, and `sui.in_section` tells whether it stands as a row of a section.
 - **Colors of your own** go wherever an `Ink` does. Name them, and let each theme say how they look:
   `const PROTEIN: sui.Ink = .Own(0)` and `sui.Colors { own: [sui.tone(0xe0245eu32, 0xff5c8au32); 8] }`. `.Of(tone)` is
   one that no theme changes.
 - **More from a control**: `sui.field` (a name apart from the hint, a keyboard, another height and size),
-  `sui.stepper_with` (steps of 5) and `sui.chart` with marks ([Charts](#charts)).
+  `sui.stepper_with` (steps of 5) and `chart.plot` with marks ([Charts](#charts)).
 
 ## Themes
 
@@ -1203,7 +1237,7 @@ let theme = sui.Theme {
 On an iPad, a Mac or in a browser, `space: sui.Space { widest: 760.0 }` is as wide as cards get.
 
 [Styling and animation](styling.md) says how to change one kind of component or one place, draw a knob or a track your
-own way, and hook into the animations. `pkg/sui/theme.blood` and `pkg/sui/tokens/` list every field.
+own way, and hook into the animations. `pkg/sui/foundation/theme.blood` and `pkg/sui/tokens/` list every field.
 
 Bars, sheets and menus are solid panels, and a page that scrolls goes under a bar with a hairline.
 
@@ -1533,7 +1567,7 @@ pub fn sorting<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, b
 
 The app keeps which box each thing is in, and which box is lit: `lit` sets that, and `moved` puts a thing in a box and
 puts the light out. A press on a thing sends it to the next box, which is the keyboard's way; a screen reader is offered
-every box by name. For rows that are reordered in one list, or cards in columns, use `sui.board` or a list instead.
+every box by name. For rows that are reordered in one list, or cards in columns, use `board.columns` or a list instead.
 
 ## Text that stops
 

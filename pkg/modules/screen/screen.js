@@ -18,4 +18,5 @@ export default {
     capture: none('A browser is not told of screenshots.'),
     status: none('A browser keeps its bars to itself.'),
     bottom: none('A browser keeps its bars to itself.'),
+    ready: () => { dispatchEvent(new Event('blood:ready')) },
 }

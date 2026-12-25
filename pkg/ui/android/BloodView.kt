@@ -50,6 +50,7 @@ private const val Tick = 1; private const val Resize = 2
 private const val Scroll = 6; private const val Key = 7; private const val Commit = 16; private const val Action = 17
 private const val Select = 256; private const val Traits = 257; internal const val Answer = 258; internal const val PictureCame = 259; internal const val Later = 0x10000 /* ui.ios.LATER */; private const val Pan = 260
 private const val Family = 262 // ui.ios.EV_FAMILY
+internal const val Away = 272 // ui.EV_AWAY
 private const val Address = 267; private const val AtLink = 4 // ui.EV_ADDRESS, ui.AT_LINK
 // Android's back gesture is the system's own, so the host pans with it itself.
 private const val PanBegin = 0; private const val PanMove = 1; private const val PanEnd = 2; private const val PanCancel = 3
@@ -126,7 +127,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         surface.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {}
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) = appeared(holder, w, h)
-            override fun surfaceDestroyed(holder: SurfaceHolder) { shown = false; Host.surface(null) }
+            // The surface can go before `onStop`: what is in view is gone while the app can still be told.
+            override fun surfaceDestroyed(holder: SurfaceHolder) { send(Away, 1, 0, 0); shown = false; Host.surface(null) }
         })
         isFocusable = true
         isFocusableInTouchMode = true
@@ -263,6 +265,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (again) { native.pictures.reload(); native.views.reload() }
         down = full - covered
         sendTraits(4)
+        // Coming back, `onResume` runs before there is a surface to hear it on: what is in view is seen again from here.
+        if (!suspended) send(Away, 0, 0, 0)
         redraw()
         Start.drawn(activity)
         letGo()
@@ -478,9 +482,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             val p = place(e, 0)
             if (passing) {
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_MOVE -> touched(MovePhase, 0, p, e.eventTimeNanos)
-                    MotionEvent.ACTION_UP -> touched(UpPhase, 0, p, e.eventTimeNanos)
-                    MotionEvent.ACTION_CANCEL -> touched(CancelPhase, 0, p, e.eventTimeNanos)
+                    MotionEvent.ACTION_MOVE -> touched(MovePhase, 0, p, e.nanos)
+                    MotionEvent.ACTION_UP -> touched(UpPhase, 0, p, e.nanos)
+                    MotionEvent.ACTION_CANCEL -> touched(CancelPhase, 0, p, e.nanos)
                 }
                 return true
             }
@@ -490,14 +494,14 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
                 // The page takes the finger over: it scrolls from where it is, and presses nothing.
                 mouse = false
                 send(RawTouch, DownPhase or Taken, fixed(origin.x), fixed(origin.y), null, e.downTime * 1_000_000)
-                touched(MovePhase, 0, p, e.eventTimeNanos)
+                touched(MovePhase, 0, p, e.nanos)
                 return true
             }
             return super.dispatchTouchEvent(e)
         }
         // The first finger is number 0, and every finger down is passed on with its own.
         val number = e.getPointerId(e.actionIndex)
-        val at = e.eventTimeNanos
+        val at = e.nanos
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 // Taking the focus from a native text view would close its keyboard.
@@ -526,7 +530,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         }
         return true
     }
-    private val MotionEvent.eventTimeNanos get() = if (Build.VERSION.SDK_INT >= 34) getEventTimeNanos() else eventTime * 1_000_000
+    // Not called eventTimeNanos: Android 14's own of that name would win, unchecked, and an older phone doesn't have it.
+    private val MotionEvent.nanos get() = if (Build.VERSION.SDK_INT >= 34) getEventTimeNanos() else eventTime * 1_000_000
     // Whole milliseconds, before Android 14, are a poor clock for places a few milliseconds apart.
     private fun MotionEvent.historicalNanos(h: Int) = if (Build.VERSION.SDK_INT >= 34) getHistoricalEventTimeNanos(h) else getHistoricalEventTime(h) * 1_000_000
     /** Whether something to press is there, by what a screen reader is told: a button, a field or a switch. */
@@ -534,10 +539,10 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (!e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
         when (e.actionMasked) {
-            MotionEvent.ACTION_HOVER_MOVE -> if (!finger) { mouse = true; val p = place(e, 0); previous = p; touched(HoverPhase, 0, p, e.eventTimeNanos) }
+            MotionEvent.ACTION_HOVER_MOVE -> if (!finger) { mouse = true; val p = place(e, 0); previous = p; touched(HoverPhase, 0, p, e.nanos) }
             MotionEvent.ACTION_SCROLL -> {
                 val p = place(e, 0); val by = e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 64
-                send(Wheel, (Notched shl 28) or (p.x.toInt().coerceIn(0, 0x3FFF) shl 14) or p.y.toInt().coerceIn(0, 0x3FFF), 0, fixed(by), null, e.eventTimeNanos)
+                send(Wheel, (Notched shl 28) or (p.x.toInt().coerceIn(0, 0x3FFF) shl 14) or p.y.toInt().coerceIn(0, 0x3FFF), 0, fixed(by), null, e.nanos)
             }
             else -> return super.onGenericMotionEvent(e)
         }

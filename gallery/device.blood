@@ -121,7 +121,7 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .Workout => { let _ = home.show_activity(mut c, "workout", workout(now)) }
         .EndWorkout => { d.workout = ""; home.end_activity(mut c, "workout", 0.0) }
         .Feel => haptics.outcome(mut c, .Success)
-        .Review => phone.ask_review(mut c)
+        .Review => review.ask(mut c)
         .AskMail => { let _ = phone.can_open(mut c, "mailto:someone@example.com") }
         .Media(a) => d.more.act(a, d.photo, mut c)
         .Shelf(a) => d.shelf.act(a, mut c)
@@ -131,6 +131,15 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .Trust(a) => d.trust.act(a, mut c)
         .People(a) => d.people.act(a, d.photo, mut c)
     }
+}
+
+/// What a row says for "can this device do it".
+pub fn here_words(h: native.Here) -> str {
+    match h { .Yes => "Yes", .NoneHere => "Not on this device", .TurnedOff => "Turned off", .NotSetUp => "Not set up", .NotYet => "Not yet" }
+}
+/// What a row says for "may the app".
+pub fn access_words(a: native.Access) -> str {
+    match a { .CanAsk => "Not allowed yet", .Allowed => "Allowed", .Partly => "Allowed in part", .SettingsOnly => "Refused: see Settings", .Forbidden => "Forbidden" }
 }
 
 priv fn sorry(e: native.Error) -> str { "${e.words}" }
@@ -146,6 +155,8 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
     match h {
         .Phone(e) => match e {
             .Started => {
+                // app.json holds the launch screen until here.
+                let _ = screen.ready(mut c)
                 let _ = phone.about(mut c)
                 let _ = home.load(mut c, "water")
                 let _ = phone.watch_battery(mut c)
@@ -183,10 +194,10 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             _ => ()
         }
         .Notify(e) => match e {
-            .Allowed(yes) => if yes {
+            .Access(may) => if may == .Allowed || may == .Partly {
                 let note = notify.Note { id: "hello", title: "Hello from Blood", body: "Tap to come back.", data: "from-note", buttons: [notify.Button { id: "later", words: "Later" }] }
                 let _ = notify.after(mut c, note, 3.0)
-            } else { d.note = "Not allowed" }
+            } else { d.note = gallery.access_words(may) }
             .Scheduled(_) => d.note = "Coming in 3 seconds"
             .Arrived(id) => d.note = "\"${id}\" arrived"
             .Tapped { data, .. } => d.note = "Tapped: ${data}"
@@ -252,7 +263,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
         .Share(e) => match e { .Done { sent, .. } => d.shared = if sent { "Shared" } else { "Not shared" }, .Failed(e) => d.shared = sorry(e) }
         .Clipboard(e) => match e { .Text(x) => d.pasted = x.clone(), .Picture(path) => d.people.picture = path.clone(), .Failed(e) => d.pasted = sorry(e) }
         .Sound(e) => match e { .Finished => d.spoken = "Done", .Voices(all) => d.more.listed(all), .Failed(e) => d.spoken = sorry(e), _ => () }
-        .Web(e) => match e { .Closed => d.web = "Closed", .Back(x) => d.web = x.clone(), .Failed(e) => d.web = sorry(e), _ => () }
+        .Web(e) => match e { .Closed => d.web = "Closed", .Back(x) => d.web = x.clone(), .Failed(e) => d.web = sorry(e) }
         .People(e) => d.people.hear(e)
         .Store(e) => match e { .Products(all) => d.store = "${all.len()} products", .Failed(e) => d.store = sorry(e), _ => () }
         .Home(e) => match e {

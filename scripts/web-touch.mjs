@@ -154,7 +154,9 @@ const checks = []
 // Holding a row of a list that is put in order.
 {
     const { context, page, finger, forget } = await open()
-    for (const name of ['Lists', 'Order']) { await page.getByRole('button', { name }).click({ force: true }); await page.waitForTimeout(1500) }
+    // Pressed as a screen reader does, by name: where a row stands changes with every row above it.
+    for (const name of ['Lists', 'Order']) { await page.getByRole('button', { name, exact: true }).dispatchEvent('click'); await page.waitForTimeout(1500) }
+    const there = await page.getByRole('button', { name: 'Move down' }).count() > 0
     await forget()
     await finger.down(200, 160)
     await page.waitForTimeout(800)
@@ -166,6 +168,7 @@ const checks = []
     await finger.up()
     await rest(page)
     checks.push(
+        ['the page of rows to put in order opens', there],
         ['a finger held still is a long press', knocked > 0],
         [`the row it holds is carried along (${carried.toFixed(0)} points)`, carried > 60])
     await context.close()

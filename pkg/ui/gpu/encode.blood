@@ -1261,7 +1261,9 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
             let _ = emit_surface(shown, theme, i, is_btn, false, at, clip, clip_r, alpha, mut bands, mut fb, state)
         }
         if is_run {
-            let f = if live { decl.font[i] } else { ghost_ft.font }
+            // A line that did not fit is set smaller, as layout picked.
+            let fit = if live { shown.fit_at(i) } else { 1.0 }
+            let f = if live { decl.font[i].sized_by(fit) } else { ghost_ft.font }
             // A non-positive, NaN or infinite point size draws zero pixels, never 6 pt text.
             let size_pt = f.effective_pt()
             if !(size_pt > 0.0) || !std.f32.is_finite(size_pt) { continue }
@@ -1275,10 +1277,13 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
             let zoom = if i < shown.zoomed.len() { shown.zoomed[i] } else { ui.engine.Zoomed { rest: at } }
             let zooms = zoom.s != 1.0 || zoom.tx != 0.0 || zoom.ty != 0.0
             let rest = zoom.rest
-            let tr = if is_btn {
+            let box = if is_btn {
                 if is_ml_field { editor_text_rect_in(rest, pad, shown.cell_medium) }
                 else { button_text_rect_in(rest, pad, shown.cell_medium) }
             } else { inset_rect(rest, pad) }
+            // Set smaller, a line stays on the baseline its neighbors have; in a control it stays in the middle.
+            let lift = if fit < 1.0 { (1.0 - fit) * decl.font[i].effective_pt() * if is_btn { 0.6 } else { 0.95 } } else { 0.0 }
+            let tr = ui.Rect { y: box.y + lift, ..box }
             let shown_tr = if zooms { zoom.apply(tr) } else { tr }
             // Cull on the node rect with a glyph-sized pad: a compact padded
             // button can leave a zero-height text rect, and descenders overhang.
@@ -1325,7 +1330,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
                 ghost_ft.byte_len
             }
             // Letters on their way to new words are drawn one by one in place of the text.
-            if live && !has_field && decl.letters.len() > 0 {
+            if live && !has_field && fit >= 1.0 && decl.letters.len() > 0 {
                 let ink = LetterInk { tr: run_tr, clip: run_clip, radii: run_r, size_pt, face, align, rgba, overlay, word: if f.tracking != 0.0 { f.word() } else { 0 }, zoom, zooms }
                 if emit_letters(decl, i, ink, mut bands, mut fb) { continue }
             }

@@ -59,6 +59,7 @@ class ScreenPlugin : Plugin(), ScreenCalls {
         if (stops.isEmpty()) throw Failure("unavailable", "Before Android 14, an app is not told of screenshots.")
         answers.onStop { for (stop in stops) stop() }
     }
+    override suspend fun ready() = Splash.ready()
     override suspend fun status(ink: ScreenInk, hidden: Boolean) { statusInk = ink; statusHidden = hidden; bars() }
     override suspend fun bottom(ink: ScreenInk, hidden: Boolean) { bottomInk = ink; bottomHidden = hidden; bars() }
 

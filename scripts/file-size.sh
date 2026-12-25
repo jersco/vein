@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 most=800 list=scripts/file-size-exceptions.txt
 files() { find cli pkg gallery templates -type f \( -name '*.blood' -o -name '*.m' -o -name '*.h' -o -name '*.swift' -o -name '*.kt' -o -name '*.cpp' -o -name '*.js' -o -name '*.mjs' -o -name '*.metal.inc' \) \
-  ! -path '*/build/*' ! -path '*/.*' ! -name '*_tests.blood' ! -name 'shaders.h' ! -name sqlite3.mjs | LC_ALL=C sort; }
+  ! -path '*/build/*' ! -path '*/.*' ! -name '*_tests.blood' ! -name 'shaders.h' ! -name sqlite3.mjs ! -path '*/web/zxing/*' | LC_ALL=C sort; }
 now=$(mktemp); trap 'rm -f "$now"' EXIT
 files | while read -r f; do echo "$f $(wc -l <"$f" | tr -d ' ')"; done >"$now"
 bad=$(awk -v most=$most 'NR == FNR { if ($1 !~ /^#/) may[$1] = $2; next }

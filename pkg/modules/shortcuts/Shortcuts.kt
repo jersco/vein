@@ -11,13 +11,15 @@ class ShortcutsPlugin : Plugin(), ShortcutsCalls {
 
     override suspend fun here() = ShortcutsEvent.Here(true)
     override suspend fun set(actions: List<ShortcutsAction>) {
-        manager.dynamicShortcuts = actions.take(4).map {
-            ShortcutInfo.Builder(context, it.id).setShortLabel(it.title).setLongLabel(it.subtitle.ifEmpty { it.title })
+        // Only its own: `search`'s items are shortcuts too.
+        manager.removeDynamicShortcuts(manager.dynamicShortcuts.map { it.id }.filterNot { it.startsWith("vein-search:") })
+        manager.addDynamicShortcuts(actions.take(4).mapIndexed { i, it ->
+            ShortcutInfo.Builder(context, it.id).setRank(i).setShortLabel(it.title).setLongLabel(it.subtitle.ifEmpty { it.title })
                 // Android shows the app's icon, not the symbol.
                 .setIcon(Icon.createWithResource(context, context.applicationInfo.icon))
                 .setIntent(Intent(context, BloodActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("blood.shortcut", it.id))
                 .build()
-        }
+        })
     }
     override fun intent(intent: Intent) {
         val id = intent.getStringExtra("blood.shortcut") ?: return

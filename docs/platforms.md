@@ -40,6 +40,22 @@ behind it is `"launch"` in `app.json`: one color, or one for light and one for d
 iPhone, Android and the web show it. When the app's first frame has the same picture in the same place, nobody sees where
 one ends and the other begins, and the app can go on to move it.
 
+An app that has to fetch something before it has anything to show can keep the screen up. `"launch_hold"` in `app.json`
+is the most seconds it waits, a whole number from 1 to 10, and `screen.ready` takes it away sooner. It takes the
+`screen` module, and vein refuses to build a held screen without it:
+
+```json
+"launch_hold": 5
+```
+
+```blood
+.Heard(.Loaded(items)) => { s.items = items; screen.ready(mut cmds) }
+```
+
+On Android the system's own screen stays, since the app's window draws nothing until then. On iPhone and on the web a
+cover that looks the same lies over the app. The app runs underneath and hears its events, but nobody can touch it yet.
+When the time is up the screen goes, ready or not, so a call that never comes cannot leave anyone on it.
+
 ## Android
 
 `vein setup android` gets Java, Kotlin and Google's Android SDK into vein's own folder. `vein build android` makes an
@@ -123,7 +139,7 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 
 | Module | Mac | Web |
 |---|---|---|
-| `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `speech`, `video`, `web`, `maps`, `camera`, `location` | Yes | Yes. A page embeds only if its site allows it. Codes are read only in Chrome and Edge |
+| `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `speech`, `video`, `web`, `maps`, `camera`, `location` | Yes | Yes. A page embeds only if its site allows it |
 | `secure` | Keychain | Encrypted with a key that the browser does not give out |
 | `screen` | Only hearing when the screen is recorded | Only holding it one way, in full screen or an installed app |
 | `library` | Yes | Downloads the file |

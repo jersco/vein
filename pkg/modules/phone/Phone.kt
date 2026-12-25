@@ -132,9 +132,6 @@ class PhonePlugin : Plugin(), PhoneCalls {
     }
     override suspend fun dragHidesKeyboard(on: Boolean) { native.view.dragHidesKeyboard = on }
     override suspend fun awake(on: Boolean) { native.awake(on) }
-    // Android's own question for a review comes with a library from Google. The app's page in the store is the plain way.
-    override suspend fun review() { try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${activity.packageName}"))) } catch (_: android.content.ActivityNotFoundException) {} }
-
     /** The store that installed this copy: the app's installer as Android remembers it. */
     @Suppress("DEPRECATION")
     private fun source(): String {

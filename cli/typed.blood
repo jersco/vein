@@ -154,7 +154,13 @@ priv fn swift_events(d: Declared, l: Listing) -> str {
     let failed = l.cases.any({ c => is_failed(c) })
     out.push("    var failure: Failure? {\n")
     if failed { out.push("        if case let .failed(why) = self { return why }\n") }
-    out.push("        return nil\n    }\n    func write(into w: inout PacketWriter) {\n        switch self {\n")
+    out.push("        return nil\n    }\n")
+    let newest = l.cases.filter { c => c.newest }
+    if newest.len() > 0 {
+        let cases = std.text.join(newest.map { c => ".${swift_word(c.wire)}" }, ", ")
+        out.push("    var newest: Bool {\n        switch self {\n        case $cases: true\n        default: false\n        }\n    }\n")
+    }
+    out.push("    func write(into w: inout PacketWriter) {\n        switch self {\n")
     for c in l.cases {
         let writes = if is_failed(c) { "" } else { swift_writes(c) }
         let pattern = if is_failed(c) { ".failed" } else { swift_pattern(c) }
@@ -356,6 +362,8 @@ priv fn kotlin_events(d: Declared, l: Listing) -> str {
     out.push("    }\n")
     let failed = l.cases.any({ c => is_failed(c) })
     out.push("    override val eventFailure: Failure? get() = ${if failed { "(this as? Failed)?.value" } else { "null" }}\n")
+    let newest = l.cases.filter { c => c.newest }
+    if newest.len() > 0 { out.push("    override val eventNewest: Boolean get() = ${std.text.join(newest.map { c => "this is ${c.name}" }, " || ")}\n") }
     out.push("    override fun write(w: Writes) {\n        when (this) {\n")
     for c in l.cases { out.push("            is ${c.name} -> { ${if is_failed(c) { "" } else { kotlin_writes(c, "w") }} }\n") }
     out.push("        }\n    }\n}\n")
@@ -415,7 +423,7 @@ priv fn kotlin_views(d: Declared, l: Listing) -> str {
 
 /// `plugins` are the name and the class of every plugin of the app that has Kotlin, whether or not it declares
 /// anything: the app is told them, so no class is looked up by name.
-pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>) -> str {
+pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>, early: Vec<str>) -> str {
     let out = "// Written by vein from what the plugins declare. Not yours to edit.\npackage blood\n"
     let taken = t.taken()
     let given = t.given()
@@ -435,6 +443,7 @@ pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>) -> str {
     let made = ""
     for x in plugins { made.push("        ${quoted(x.0)} -> ${x.1}()\n") }
     out.push("\n/** The app's plugins: how each is made and connected to the calls it declares. */\nobject Made : PluginList {\n")
+    out.push("    override val early = listOf<String>(${std.text.join(early.map { n => quoted(n) }, ", ")})\n")
     out.push("    override fun make(name: String): Plugin? = when (name) {\n$made        else -> null\n    }\n")
     out.push("    override fun bind(p: Plugin) {\n        when (p) {\n$bind        }\n    }\n}\n")
     out
@@ -529,7 +538,8 @@ pub fn made_js(t: Typed) -> str {
             for c in l.cases {
                 if is_failed(c) { continue }
                 let writes = js_value_writes(c, "v")
-                out.push("            ${camel(c.wire)}: { name: '${c.wire}', write: (w${if writes == "" { "" } else { ", v" }}) => { $writes } },\n")
+                let mark = if c.newest { "newest: true, " } else { "" }
+                out.push("            ${camel(c.wire)}: { name: '${c.wire}', ${mark}write: (w${if writes == "" { "" } else { ", v" }}) => { $writes } },\n")
             }
         }
         out.push("        },\n    },\n")

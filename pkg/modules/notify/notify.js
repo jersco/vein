@@ -28,6 +28,11 @@ function plan(plugin, n) {
     const wait = () => { const left = n.time - Date.now(); timers.set(n.id, left > 0 ? setTimeout(wait, Math.min(left, 6e5)) : (due(plugin, n), 0)) }
     wait()
 }
+// A browser asks once: after a no, only the settings beside the address change it.
+function access() {
+    if (!globalThis.Notification) throw new Failure('unavailable', 'This browser has no notifications.')
+    return { access: { granted: 'allowed', denied: 'settingsOnly' }[Notification.permission] ?? 'canAsk' }
+}
 function add(plugin, n) {
     if (globalThis.Notification?.permission !== 'granted') throw new Failure('denied', 'Notifications are not allowed. Call notify.ask first.')
     plan(plugin, n)
@@ -47,7 +52,9 @@ export default {
         const from = new URLSearchParams(location.hash.slice(1)).get('note')
         if (from) { history.replaceState(history.state, '', location.pathname + location.search); try { const n = JSON.parse(from); setTimeout(() => tapped(this, n.id, n.button, n.data), 0) } catch { /* Not ours. */ } }
     },
-    ask: async () => ({ allowed: globalThis.Notification ? await Notification.requestPermission() === 'granted' : false }),
+    here: () => ({ here: globalThis.Notification ? 'yes' : 'noneHere' }),
+    access,
+    async ask() { await globalThis.Notification?.requestPermission(); return access() },
     after({ note, seconds }) { return add(this, { ...note, time: Date.now() + seconds * 1000 }) },
     at({ note, time }) { return add(this, { ...note, time: time * 1000 }) },
     daily({ note, hour, minute }) { const n = { ...note, daily: true, hour, minute }; return add(this, { ...n, time: next(n) }) },

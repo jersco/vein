@@ -116,6 +116,9 @@ pub struct ListSpec {
     pub editing: bool = false
     /// Rows are buttons: a tap is reported as `.Tap`.
     pub tap: bool = false
+    /// The row closure draws the press itself, such as a ripple: `ListRow.pressed` goes from 0 to 1 on a spring, and
+    /// `draw` runs while it does. Without this it is 0 or 1, and a press costs no `draw`.
+    pub ripple: bool = false
     pub look: Option<RowLook> = .None
     pub motion: ListMotion = ListMotion {}
     /// Rows across the whole width instead of a card.
@@ -199,7 +202,7 @@ pub struct ListRow {
     /// 0 to 1: edit mode.
     pub editing: f32
     pub selected: bool
-    /// 0 to 1: under a finger, when rows are buttons.
+    /// 0 to 1: under a finger, when rows are buttons. In between only with `ListSpec.ripple`.
     pub pressed: f32
     /// Where the finger came down on the row, in points from its left and top edge: the middle of a ripple. Means
     /// something while `pressed` is above 0.
@@ -330,8 +333,12 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
             let row_data = ListRow { part: .Row, row: item.row, key: k, section: item.group, index: item.in_group, came: p.came, gone: 1.0 - cut.remains, swiped: 0.0, lifted: p.lifted, editing: frame.edit, selected: rs.selected, pressed: 0.0 }
             let swipe = list_swipe(mut v, e, spec, list, k, rs, is_row)
             row_data.swiped = swipe.x
+            let held: Option<ui.Slide> = .None
             if spec.tap && is_row {
-                row_data.pressed = e.touch(mut v, v.scope_id().child("tap"), false)
+                // The highlight follows a live number; only a row that draws its own press is told how far it is.
+                let tap = v.scope_id().child("tap")
+                row_data.pressed = if spec.ripple { e.touch(mut v, tap, false) } else if e.held == tap { 1.0 } else { 0.0 }
+                held = .Some(e.pressing(mut v, tap, false))
                 if row_data.pressed > 0.0 { row_data.touch_x = e.touch_x; row_data.touch_y = e.touch_y }
             }
             let handle = is_row && handle_shown(spec, rs)
@@ -367,7 +374,7 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
             let next: u64 = 0
             for _ in 0..dropped { if pick(mut msgs, next) is .Some(m) { v.answer(move m) }; next += 1 }
             if swipe.chosen is .Some(_) { if pick(mut msgs, next) is .Some(m) { v.answer(move m) }; next += 1 }
-            if is_row && spec.tap && !spec.editing { if pick(mut msgs, next) is .Some(m) { list_press(mut v, e, face.look, row_data.pressed, if rs.label == "" { e.fill("Row {n}", [("n", "${item.row + 1}")]) } else { rs.label.clone() }, move m) }; next += 1 }
+            if is_row && spec.tap && !spec.editing { if pick(mut msgs, next) is .Some(m) { list_press(mut v, e, face.look, held, if rs.label == "" { e.fill("Row {n}", [("n", "${item.row + 1}")]) } else { rs.label.clone() }, move m) }; next += 1 }
 
             // The buttons in sight, and what the app draws itself: their faces, the content, a header or a footer.
             let draws: Vec<ListDraw> = []
@@ -611,11 +618,14 @@ priv fn list_front<Msg>(mut v: ui.View<Msg>, e: Env, face: ListFace, f: ListFram
 }
 
 /// The highlight of a row that is a button, behind its content.
-priv fn list_press<Msg>(mut v: ui.View<Msg>, e: Env, look: RowLook, pressed: f32, name: str, move msg: Msg) {
+priv fn list_press<Msg>(mut v: ui.View<Msg>, e: Env, look: RowLook, held: Option<ui.Slide>, name: str, move msg: Msg) {
     let full = e.of(look.pressed ?? e.theme.colors.pressed)
-    let bg = full.with_alpha(full.a * pressed)
+    let bg = full.with_alpha(0.0)
     let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() })
-    v.col("press", ui.Box { h: .Fill }) { mut v => v.button_box("tap", name, .Fill, .Fill, st, move msg) }
+    v.col("press", ui.Box { h: .Fill }) { mut v =>
+        v.button_box("tap", name, .Fill, .Fill, st, move msg)
+        if held is .Some(h) { v.follow_last(h, [ui.Stop { at: 0.0, fill: .Some(bg) }, ui.Stop { at: 1.0, fill: .Some(full) }]) }
+    }
 }
 
 priv fn section_of(spec: ListSpec, g: u64) -> Section {

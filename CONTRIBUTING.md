@@ -15,6 +15,7 @@ Before you send a change:
 
 - Add a test that fails without it. [Testing](docs/testing.md) shows how to tap, type and read what is there.
 - Change what a page does in the browser? `./vein build gallery web && node scripts/web-touch.mjs` drags it with a finger.
+- Change how codes are read, or `index.html`? `node scripts/web-test.mjs`.
 - Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/web/shaders.js`, then run
   `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
 - Write it down. A public function has a `///` comment that says what it does, and a page of `docs/` that shows when to use
@@ -23,7 +24,23 @@ Before you send a change:
 - `sh scripts/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
 - `sh scripts/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
+- `node scripts/package-names.mjs`: no host, tool or test phone names a package of `pkg/modules`. What one needs, it
+  says in its `module.json`, as anybody's plugin does.
 - Look at it in light and dark, with a finger and with a mouse.
+
+## Every change is reviewed for its structure
+
+Besides the tests, somebody who did not write it reads each change before it is merged and asks:
+
+- Is it in the right package, by the rules in [packages.md](docs/design/packages.md)? Does it add a permission, a library or
+  a name in a host that not every user of the package needs?
+- Does the same knowledge exist already? Then the change uses it, and does not write it a second time.
+- Could the change make something disappear, such as a flag, a special case or a layer that only passes things on?
+- Is a word standing in for a type? A choice between known things is an `enum`, matched in one place.
+- Is it as small as it can be for its caller: few calls, few arguments, no order to remember?
+- Is it finished: docs, changelog, tests beside it, on iPhone, Android and the web, or a line that says where not?
+
+A "no" is fixed before the merge, not written on a list.
 
 GitHub runs all of this for every pull request: the tests on Linux, the Gallery in a browser, and builds for Android,
 iPhone and Mac. The web and Android builds can be downloaded from the run. The tests are shared over

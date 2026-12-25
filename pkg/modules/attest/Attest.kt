@@ -15,7 +15,7 @@ class AttestPlugin : Plugin(), AttestCalls {
     private var ready: StandardIntegrityManager.StandardIntegrityTokenProvider? = null
 
     /** The number of the Google Cloud project that Play answers for, from app.json. */
-    private val project: Long get() = native.config.optJSONObject("integrity")?.optString("cloud_project")?.toLongOrNull() ?: 0
+    private val project: Long get() = config.optJSONObject("integrity")?.optString("cloud_project")?.toLongOrNull() ?: 0
 
     override suspend fun here() = AttestEvent.Here(project > 0 && store())
     override suspend fun newKey(): AttestEvent = apples()

@@ -13,17 +13,22 @@ import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
 
 class NotifyPlugin : Plugin(), NotifyCalls {
     private val manager by lazy { context.getSystemService(NotificationManager::class.java) }
 
     override fun setup() { Notes.shown = { id -> if (native.screen?.suspended == false) emit(NotifyEvent.Arrived(id)) } }
 
+    override suspend fun here(): NotifyEvent = NotifyEvent.Here(NativeHere.Yes)
+    override suspend fun access(): NotifyEvent = NotifyEvent.Access(when {
+        manager.areNotificationsEnabled() -> NativeAccess.Allowed
+        // Before Android 13 there is no question: they are on until the person turns them off.
+        Build.VERSION.SDK_INT >= 33 && canAsk(Manifest.permission.POST_NOTIFICATIONS) -> NativeAccess.CanAsk
+        else -> NativeAccess.SettingsOnly
+    })
     override suspend fun ask(): NotifyEvent {
-        if (Build.VERSION.SDK_INT < 33) return NotifyEvent.Allowed(manager.areNotificationsEnabled())
-        return NotifyEvent.Allowed(suspendCoroutine { c -> ask(Manifest.permission.POST_NOTIFICATIONS) { c.resume(it) } })
+        if (Build.VERSION.SDK_INT >= 33) allow(Manifest.permission.POST_NOTIFICATIONS)
+        return access()
     }
     override suspend fun after(note: NotifyNote, seconds: Double) = add(written(note).put("at", System.currentTimeMillis() + (maxOf(0.1, seconds) * 1000).toLong()))
     override suspend fun at(note: NotifyNote, time: Double) = add(written(note).put("at", (time * 1000).toLong()))

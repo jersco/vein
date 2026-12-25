@@ -5,6 +5,7 @@ pub enum MediaAct {
     Turn(bool), Dim, Undim, Bars(bool), Protect(bool), WatchCapture
     Record, Flip, Keep, Mail, Text, Print, Pdf
     Sense(motion.Sensor)
+    Angles
     Voices, Slowly
     Place, Handset, Cell, Address
     Tune, Hold(bool)
@@ -29,9 +30,11 @@ pub struct MediaRows {
     filming: bool = false, film: str = ""
     /// The crop screen, and the size in pixels of the picture picked last.
     crop: photos.Cropper = photos.Cropper {}, across: i64 = 0, down: i64 = 0
-    senses: motion.Here = motion.Here { accelerometer: false, gyroscope: false, magnetometer: false, barometer: false, light: false, steps: false, history: false }
+    senses: motion.Here = motion.Here { accelerometer: false, gyroscope: false, magnetometer: false, barometer: false, light: false, steps: false, history: false, angles: false }
     /// The call that reads a sensor now, or 0.
     sensing: u64 = 0, sensor: motion.Sensor = .Accelerometer, value: str = ""
+    /// The call that reads the angles now, or 0, and what it said last.
+    angling: u64 = 0, angles: str = ""
 }
 
 pub fn media_heard(mut r: native.Reply) -> Option<MediaHeard> {
@@ -88,6 +91,9 @@ pub fn MediaRows.act(mut m: MediaRows, a: MediaAct, photo: str, mut c: ui.Cmds<M
         .Address => { let _ = phone.address(mut c) }
         .Slowly => { let _ = sound.speak(mut c, "Hello from Blood, said slowly.", sound.Voice { language: "en-US", rate: 0.6 }) }
         // A second tap on the one that reads stops it.
+        .Angles => {
+            if m.angling != 0 { native.stop(mut c, m.angling); m.angling = 0; m.angles = "" } else { m.angles = "…"; m.angling = motion.watch_attitude(mut c, 5.0) }
+        }
         .Sense(sensor) => {
             if m.sensing != 0 { native.stop(mut c, m.sensing) }
             if m.sensing != 0 && m.sensor == sensor { m.sensing = 0; m.value = "" } else { m.sensor = sensor; m.value = "…"; m.sensing = motion.sense(mut c, sensor, 5.0) }
@@ -142,6 +148,7 @@ pub fn MediaRows.felt(mut m: MediaRows, e: motion.Event) {
         .Reading { x, y, z, .. } => m.value = "${one(x)} ${one(y)} ${one(z)}"
         .Pressure { hpa, .. } => m.value = "${one(hpa)} hPa"
         .Light(lux) => m.value = "${one(lux)} lux"
+        .Attitude { pitch, roll, yaw } => m.angles = "${degree(pitch)} ${degree(roll)} ${degree(yaw)}"
         _ => ()
     }
 }
@@ -173,6 +180,12 @@ priv fn clock(seconds: f64) -> str {
     "${n / 60}:${if n % 60 < 10 { "0" } else { "" }}${n % 60}"
 }
 
+/// Radians as whole degrees.
+priv fn degree(x: f64) -> str {
+    let n = (std.f64.abs(x) * 57.29578 + 0.5).to_i64()
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}$n°"
+}
+
 /// One decimal.
 priv fn one(x: f64) -> str {
     let n = (std.f64.abs(x) * 10.0 + 0.5).to_i64()
@@ -194,13 +207,14 @@ pub fn App.media_rows(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         if m.screen.screenshots { ask(mut v, e, "Watch for screenshots", m.seen, .Media(.WatchCapture)) }
     }
     let h = m.senses
-    if h.accelerometer || h.gyroscope || h.magnetometer || h.barometer || h.light {
+    if h.accelerometer || h.gyroscope || h.magnetometer || h.barometer || h.light || h.angles {
         sui.section(mut v, e, "senses", "Sensors", "") { mut v =>
             row(mut v, e, m, h.accelerometer, "Accelerometer", .Accelerometer)
             row(mut v, e, m, h.gyroscope, "Gyroscope", .Gyroscope)
             row(mut v, e, m, h.magnetometer, "Magnetometer", .Magnetometer)
             row(mut v, e, m, h.barometer, "Barometer", .Barometer)
             row(mut v, e, m, h.light, "Light", .Light)
+            if h.angles { ask(mut v, e, "Pitch, roll, yaw", m.angles, .Media(.Angles)) }
         }
     }
     sui.section(mut v, e, "voice", "Read aloud", "") { mut v =>

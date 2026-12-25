@@ -37,7 +37,7 @@ priv struct Job {
     drawn: u64 = 0
 }
 
-struct Player { jobs: Vec<Job> = [], log: drive.Exchanges = drive.Exchanges {}, dark: bool = false, last: Option<drive.Why> = .None }
+struct Player { jobs: Vec<Job> = [], log: drive.Exchanges = drive.Exchanges {}, dark: bool = false, last: Option<drive.Why> = .None, tape: drive.Tape = drive.Tape {} }
 
 /// What the bridge does after an event.
 pub struct Step {
@@ -410,6 +410,14 @@ priv fn put_back(mut kept: ui.ios.Kept, move p: Player) {
     if kept.tool != 0 { std.hot.box_put<Player>(kept.tool, move p) } else { kept.tool = std.hot.box_new<Player>(move p) }
 }
 
+/// Every event, before the app loop has it, so that `record` sees what is under a finger before anything moves.
+pub fn before<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEvent, text: [u8]) {
+    if kept.tool == 0 { return }
+    let p = taken(mut kept)
+    p.tape.hear(w, ev, text)
+    put_back(mut kept, move p)
+}
+
 /// Takes note of what happened while the app loop had what the player fed it: the calls the app made, the names of the
 /// messages `on` was handed, and whether the finger only stopped a gliding page.
 pub fn note(mut kept: ui.ios.Kept, sent: Vec<drive.Sent>, heard: Vec<str>, now: u64) {
@@ -453,16 +461,23 @@ pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEven
     if asked || ev.kind == ui.engine.EV_TICK {
         try {
             let job = p.jobs.remove(0)?
-            if job.tool == "why" {
+            if job.tool == "record" {
+                out.replies.push((job.id, p.tape.ask(w, job.arg("way"), job.arg("words"), p.dark)))
+            } else if job.tool == "why" || job.tool == "timings" {
                 out.replies.push((job.id, match p.last {
-                    .Some(y) => drive.wire.yes([y.told(p.log.since(y.requests, now))]),
+                    .Some(y) => drive.wire.yes([if job.tool == "why" { y.told(p.log.since(y.requests, now)) } else { y.timed() }]),
                     .None => drive.wire.no("Nothing has been done to the app yet since it started: `tap`, `type` or another action comes first."),
                 }))
             } else {
                 // What the app holds is read before anything is done to it, and after.
                 if job.why is .None && drive.wire.tool(job.tool.clone()) is .Some(t) && t.acts {
-                    job.why = .Some(drive.Why { tool: job.tool.clone(), before: state(), requests: p.log.count })
+                    job.why = .Some(drive.Why { tool: job.tool.clone(), before: state(), requests: p.log.count, began: now })
                     job.drawn = w.drawn
+                }
+                if ev.kind == ui.engine.EV_TICK && job.why is .Some(had) {
+                    let y = had.clone()
+                    y.tick(now)
+                    job.why = .Some(y)
                 }
                 let answered = out.replies.len()
                 if !job.advance(w, p.log, p.dark, resting(w, kept), now, mut out) { p.jobs.insert(0, move job)? }
@@ -475,6 +490,7 @@ pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEven
                     }
                     if y.before != "" { y.changed = drive.wire.changes(y.before.clone(), state()) }
                     y.drew = w.drawn.wrapping_sub(job.drawn)
+                    y.ended = now
                     p.last = .Some(y)
                 }
             }

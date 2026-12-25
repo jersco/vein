@@ -56,6 +56,29 @@ test "what a plugin says is taken only when it is what it may say" {
     ] { assert fault(bad.clone())? != "" }
 }
 
+test "what every package of Vein's says in module.json is taken" {
+    provide { std.sys.Host } {
+        for f in vein.list("pkg/modules") {
+            let file = "pkg/modules/${f.name}/module.json"
+            if !vein.exists(file) { continue }
+            let said = vein.manifest_fault(vein.parse(vein.read_text(file)?, file)?)
+            assert "$file: $said" == "$file: "
+        }
+    }
+}
+
+test "a plugin copied from a folder keeps its fake, and leaves its example app behind" {
+    provide { std.sys.Host } {
+        let from = "${vein.here()}/.vein/test-copy"
+        vein.remove(from)
+        for file in ["package.blood", "fake/package.blood", "fake/fake.blood", "example/package.blood", "example/app.blood"] {
+            vein.write("$from/$file", std.bytes.of_str("").view_of())?
+        }
+        assert vein.files_of(from, "torch")? == ["fake/fake.blood", "fake/package.blood", "package.blood"]
+        vein.remove(from)
+    }
+}
+
 test "a plugin's files stay inside its folder" {
     assert vein.safe_path("ios/Torch.swift") && vein.safe_path("Torch+Light.swift")
     for bad in ["../x.swift", "/etc/x.swift", "~/x.swift", "a//b.swift", "a/./b.swift", "a\"b.swift", "a\nb.swift", ""] { assert !vein.safe_path(bad.clone()) }
@@ -106,4 +129,15 @@ test "a library's rules for R8 may not read or write files" {
 test "a repository without a plugin is said to be one" {
     let said = vein.refused("Hello-World", "https://github.com/octocat/Hello-World", "pkg: manifest missing: /home/me/.cache/blood/pkgs/bec0/package.blood")
     assert said == "There is no plugin at https://github.com/octocat/Hello-World: it has no package.blood at its top. Is the address right?"
+}
+
+test "a key that module.json does not have is refused, with the one meant, and a part of the build is said right" {
+    assert fault("{\"erly\": true}")? == "\"erly\" is not a key: did you mean \"early\"?"
+    assert fault("{\"android\": {\"permision\": []}}")? == "\"android\".\"permision\" is not a key: did you mean \"permissions\"?"
+    assert fault("{\"zebra\": 1}")?.starts_with("\"zebra\" is not a key: vein knows actions, android")
+    assert fault("{\"early\": 1}")? == "\"early\" is not true or false"
+    assert fault("{\"config\": [\"bundle\"]}")? == "\"config\" has \"bundle\", which vein reads itself"
+    assert fault("{\"actions\": \"pick); exit(1\"}")?.contains("written Type.function")
+    assert fault("{\"share_page\": \"Page.kt\"}")?.contains(".swift file") && fault("{\"web_worker\": 1}")?.contains(".js file")
+    assert fault("{\"config\": [\"glow\"], \"practice\": [\"spare\"], \"web_credentials\": true, \"actions\": \"Torch.pick\", \"share_page\": \"Page.swift\", \"web_worker\": \"worker.js\"}")? == ""
 }

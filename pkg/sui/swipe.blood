@@ -121,28 +121,21 @@ priv fn swipe_behind<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env,
         else { swipe_pan(mut v, room.w, width_of(leading.view_of(), spec), width_of(trailing.view_of(), spec), spec, ui.motion.REFLOW) }
     let x = s.x
     if s.chosen is .Some(t) {
-        if copied(if t is .Leading(_) { leading[0].msg } else { trailing[0].msg }) is .Some(msg) { v.answer(move msg) }
+        if ui.copied(if t is .Leading(_) { leading[0].msg } else { trailing[0].msg }) is .Some(msg) { v.answer(move msg) }
     } else if x != 0.0 {
         let side: Vec<RowAction<Msg>> = [copy_action(a) for a in if x > 0.0 { leading.view_of() } else { trailing.view_of() }]
         for part in swipe_parts(mut v, side.view_of(), x > 0.0, x, room.w, spec) {
-            if copied(side[part.i].msg) is .Some(msg) { swipe_button(mut v, e, side[part.i], part, x > 0.0, room, move msg) }
+            if ui.copied(side[part.i].msg) is .Some(msg) { swipe_button(mut v, e, side[part.i], part, x > 0.0, room, move msg) }
         }
     } else {
         // All of them for a screen reader, while the row is shut.
-        for i in 0..actions.len() { if copied(actions[i].msg) is .Some(msg) { v.spoken_action(actions[i].words, move msg, 8.0) } }
+        for i in 0..actions.len() { if ui.copied(actions[i].msg) is .Some(msg) { v.spoken_action(actions[i].words, move msg, 8.0) } }
     }
     x
 }
 
 /// Takes one of the messages made for a row. Each is made once and used once.
 priv fn pick<Msg: std.Storable>(mut msgs: Vec<Option<Msg>>, i: u64) -> Option<Msg> { std.mem.take(mut msgs[i]) }
-
-/// A copy of `msg` to send. A clone of a generic message handed straight to the view counts as still borrowed from
-/// where it came from, which refuses whatever draws next. One taken out of a list does not.
-priv fn copied<Msg: std.Clone + std.Storable>(msg: Msg) -> Option<Msg> {
-    let one: Vec<Option<Msg>> = [.Some(msg.clone())]
-    std.mem.take(mut one[0])
-}
 
 priv fn copy_action<Msg: std.Clone>(a: RowAction<Msg>) -> RowAction<Msg> { RowAction { words: a.words.clone(), symbol: a.symbol.clone(), role: a.role, color: a.color, swipe: a.swipe, msg: a.msg.clone(), face: a.face, width: a.width } }
 
@@ -291,8 +284,7 @@ pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, sp
         let pos = v.slide("pos", at.to_f32())
         let clip = v.style(ui.Style { clip_children: spec.width == 0.0, pad: ui.Insets.zero() })
         v.stack("window", ui.Box { h: .Fixed(spec.height), style: clip }) { mut v =>
-            let (step, view, turned) = page_pan(mut v, pos, count, spec)
-            if !(turned is .Some(_)) && !v.slide_now(pos).held { v.slide_to(pos, at.to_f32(), TURN) }
+            let Paged { step, view, turned } = page_pan(mut v, pos, count, .Some(at), spec)
             let before = if at > 0 { at - 1 } else { 0u64 }
             let after = if at + 1 < count { at + 1 } else { at }
             // Everything the pager can say, made in the one place that calls `send`: the two arrows' last.
@@ -314,7 +306,7 @@ pub fn carousel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, spec: Pa
         let pos = v.slide("pos", 0.0)
         let clip = v.style(ui.Style { clip_children: spec.width == 0.0, pad: ui.Insets.zero() })
         v.stack("window", ui.Box { h: .Fixed(spec.height), style: clip }) { mut v =>
-            let (step, view, _turned) = page_pan(mut v, pos, count, spec)
+            let Paged { step, view, turned: _ } = page_pan(mut v, pos, count, .None, spec)
             pages_strip(mut v, pos, count, spec, step, view) { mut v, i => body(mut v, i) }
         }
         if spec.dots { page_dots(mut v, e, count, v.slide_now(pos).x) }
@@ -323,16 +315,30 @@ pub fn carousel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, spec: Pa
 
 priv const TURN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.42, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.0 } }
 
-/// The distance between pages, the width of the window, and the page a swipe turned to.
-priv fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, spec: Pages) -> (f32, f32, Option<u64>) {
+/// Where `page_pan` found its pages.
+pub struct Paged {
+    /// From one page to the next, and the width of the window they are seen through.
+    pub step: f32
+    pub view: f32
+    /// The page a swipe just turned to.
+    pub turned: Option<u64>
+}
+
+/// Turns pages under a finger. `pos` is where they stand, a `slide` of yours counted in pages, out of `count`. Unless a
+/// finger holds them or a swipe has just turned them, they rest at page `at`; with `.None` they stay where a swipe left
+/// them.
+pub fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, spec: Pages) -> Paged {
     let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
     let page = if spec.width > 0.0 { spec.width } else if spec.peek > 0.0 && count > 1 { view - (spec.peek + spec.gap) * 2.0 } else { view }
     let step = std.num.max<f32>(page + spec.gap, 1.0)
     let last = if count > 0 { (count - 1).to_f32() } else { 0.0 }
-    let .Some(ev) = v.pan(.Sideways) else { return (step, view, .None) }
+    let .Some(ev) = v.pan(.Sideways) else {
+        if at is .Some(i) && !v.slide_now(pos).held { v.slide_to(pos, i.to_f32(), TURN) }
+        return Paged { step, view, turned: .None }
+    }
     let raw = pos.x - ev.mx / step * (if pos.x < 0.0 || pos.x > last { 0.3 } else { 1.0 })
     v.slide_hold(pos, raw, 0.0 - ev.vx / step)
-    if !(ev.kind is .End | .Cancel) { return (step, view, .None) }
+    if !(ev.kind is .End | .Cancel) { return Paged { step, view, turned: .None } }
     // One page at a time when a page fills the window, as many as the flick was worth otherwise.
     let speed = 0.0 - ev.vx / step
     let start = pos.x + ev.dx / step
@@ -340,7 +346,7 @@ priv fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, spec: Page
     let near = if spec.width > 0.0 { aim } else { std.num.max<f32>(std.num.min<f32>(aim, std.f32.floor(start + 0.5) + 1.0), std.f32.floor(start + 0.5) - 1.0) }
     let to = std.f32.floor(std.num.max<f32>(0.0, std.num.min<f32>(near, last)) + 0.5)
     v.slide_to(pos, to, TURN)
-    (step, view, .Some(to.to_u64()))
+    Paged { step, view, turned: .Some(to.to_u64()) }
 }
 
 /// Only the pages in sight and one more on each side are drawn.
@@ -398,7 +404,7 @@ priv fn page_arrow<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbo
 }
 
 /// The dots follow the finger too: the one of the page in the middle is the darkest.
-priv fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32) {
+pub fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32) {
     v.row("dots", ui.Box { h: .Fixed(8.0), gap: e.space(.Near), align: .Center, justify: .Center }) { mut v =>
         for i in 0..count {
             let near = ui.clamp01(1.0 - std.f32.abs(at - i.to_f32()))
@@ -413,12 +419,19 @@ priv fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32) {
 /// `ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high.
 @inline
 pub fn scroll_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    known_row(mut v, key, height, gap, 0.0, 0.0) { mut v => body(mut v) }
+}
+
+/// `scroll_row` for a caller that knows how wide its contents are, so nothing has to be measured first (`wide`, or 0 to
+/// measure), and where it stands when it is first shown (`start`).
+@inline
+fn known_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, wide: f32, start: f32, body: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { h: .Fixed(height) }) { mut v =>
-        let at = v.slide("at", 0.0)
         let view = v.room(ui.Size { w: v.width(), h: height }).w
         let known = v.slide("wide", view)
-        let all = known.x
+        let all = if wide > 0.0 { wide } else { known.x }
         let most = ui.nonneg_f32(all - view)
+        let at = v.slide("at", std.num.max<f32>(0.0, std.num.min<f32>(start, most)))
         if v.pan(.Sideways) is .Some(ev) {
             let x = at.x - ev.mx * (if at.x < 0.0 || at.x > most { 0.4 } else { 1.0 })
             v.slide_hold(at, x, 0.0 - ev.vx)

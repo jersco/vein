@@ -266,6 +266,24 @@ pub fn read_door_address(url: str) -> Option<Invite> {
     .Some(out)
 }
 
+/// Six digits a person compares on the computer's screen and the phone's before the phone first opens that computer.
+/// They come from the key, so they stay as long as it does.
+pub fn door_mark(key: [u8]) -> str {
+    let mac = std.crypto.hmac_sha256(key, std.bytes.of_str("$DOOR mark"))
+    let n = 0u64
+    for i in 0..8 { n = (n * 256 + mac[i].to_u64()) % 1_000_000 }
+    let digits = "${1_000_000 + n}"
+    "${digits[1..4]} ${digits[4..7]}"
+}
+
+/// What a computer says of itself in `_vein._tcp`, so that a phone knows one it remembers: the first 8 bytes of
+/// SHA-256 of the key, which do not give the key away.
+pub fn door_seen(key: [u8]) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha256(key), 8)
+    hex
+}
+
 // What the frames carry
 
 /// A module of native code and its version, as a phone carries it.
@@ -297,11 +315,13 @@ pub struct Listed { pub path: str, pub sha: str, pub size: u64 }
 
 /// `welcome`: what is about to run, and every file it needs. The phone answers `want` with the paths it lacks, one a
 /// line; they come as `file`, and then the `code`.
-pub struct Welcome { pub name: str, pub bundle: str, pub title: str, pub version: str, pub files: Vec<Listed> = [] }
+/// `notes` says what will run but differ on this phone, one plain sentence each.
+pub struct Welcome { pub name: str, pub bundle: str, pub title: str, pub version: str, pub files: Vec<Listed> = [], pub notes: Vec<str> = [] }
 
 pub fn Welcome.write(w: Welcome) -> str {
     let out = pack([w.name.clone(), w.bundle.clone(), w.title.clone(), w.version.clone()])
     for f in w.files { out.push("\n${pack([f.path.clone(), f.sha.clone(), "${f.size}"])}") }
+    for n in w.notes { out.push("\n${pack(["note", n.clone()])}") }
     out
 }
 
@@ -312,6 +332,7 @@ pub fn Welcome.read(body: str) -> Option<Welcome> {
     let out = Welcome { name: f[0].clone(), bundle: f[1].clone(), title: f[2].clone(), version: f[3].clone() }
     for i in 1..lines.len() {
         let x = unpack(lines[i])
+        if x.len() == 2 && x[0] == "note" { out.notes.push(x[1].clone()) }
         if x.len() < 3 { continue }
         if !safe_path(x[0]) || !lower_hex(x[1], 64) { return .None }
         out.files.push(Listed { path: x[0].clone(), sha: x[1].clone(), size: count_word(x[2])? })

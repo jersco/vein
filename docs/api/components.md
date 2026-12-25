@@ -6,36 +6,30 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 
 - [Accordion](#accordion): `Fold`, `accordion`
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
-- [Arrange](#arrange): `Card`, `CardGrid`, `CardEvent`, `move_item`, `CardAt`, `card_grid`, `reorder`
-- [Board](#board): `BoardColumn`, `Board`, `BoardTap`, `Board.follow`, `BoardSpec`, `board`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `icon_button`, `icon_button_sized`, `bar_group`, `bar_item`, `bar_chip`, `action_button`, `floating_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
 - [Card](#card): `CardSpec`, `card`, `card_with`, `card_link`, `card_foot`, `News`, `Stat`, `stat`, `stat_link`, `tiles`
-- [Chart](#chart): `Mark`, `LineShape`, `Scale`, `Chart`, `trend`, `bars`, `sparkline`, `goal_place`, `under_finger`, `chart`, `chart_with`
-- [Chat](#chat): `Composing`, `Composer`, `composer`, `heard_line`, `working`
 - [Choices](#choices): `Choice`, `Choices`, `choices`
 - [Code field](#code-field): `CodeSpec`, `code_field`
 - [Color panel](#color-panel): `ColorPanel`, `ColorTap`, `ColorSpec`, `ColorPanel.follow`, `parse_hex`, `hex_code`, `color_panel`
+- [Color picker](#color-picker): `color_picker`
 - [Colors](#colors): `Tone`, `tone`, `same`, `Colors`, `Fills`, `Tinted`
 - [Combobox](#combobox): `ComboTap`, `Combobox`, `Combobox.follow`, `ComboSpec`, `combobox`
-- [Controls](#controls): `toggle`, `stepper`, `StepSpec`, `stepper_with`, `picker_segmented`, `picker_segmented_sized`, `picker_menu`, `picker_inline`, `color_picker`, `text_field`, `FieldOptions`, `field`, `text_editor`, `growing_lines`, `growing_height`, `growing_field`, `secure_field`, `FieldButton`, `search_field`, `progress_view`, `activity`, `check`
+- [Controls](#controls): `toggle`, `stepper`, `StepSpec`, `stepper_with`, `picker_segmented`, `picker_segmented_sized`, `picker_menu`, `picker_inline`, `text_field`, `FieldOptions`, `field`, `Env.field_box`, `text_editor`, `growing_lines`, `growing_height`, `growing_field`, `secure_field`, `FieldButton`, `search_field`, `progress_view`, `activity`, `check`
 - [Copy button](#copy-button): `Copied`, `Copied.mark`, `Copied.at`, `CopyPhase`, `CopyEvent`, `copy_step`, `copy_button`, `copy_words_button`
 - [Cover](#cover): `cover`, `cover_with`
-- [Date picker](#date-picker): `Month`, `DateTap`, `Month.of`, `Month.next`, `Month.previous`, `Month.days`, `Month.blanks`, `DayLook`, `DayMark`, `DateSpec`, `date_picker`
+- [Date picker](#date-picker): `Month`, `DateTap`, `Month.of`, `Month.next`, `Month.previous`, `Month.days`, `Month.blanks`, `Env.weekday_column`, `DayLook`, `DayMark`, `DateSpec`, `date_picker`
 - [Date range](#date-range): `DateRange`, `RangeTap`, `DateRange.follow`, `RangeSpec`, `date_range`
 - [Description](#description): `Entry`, `description_list`, `description_list_with`
-- [Dial](#dial): `gauge`
 - [Draw](#draw): `table`, `table_with`
 - [Drop area](#drop-area): `DropTap`, `DropSpec`, `drop_area`
-- [Entry](#entry): `EntryBox`, `entry_box`, `hold_button`
-- [Env](#env): `System`, `System.follow`, `Env`, `System.env`, `Env.say`, `Env.fill`, `Env.count`, `Env.in_language`, `System.say`, `System.fill`, `Env.with`, `Env.in_bar`, `Env.disabled`, `Env.loading`, `Env.is_disabled`, `Env.tuned`, `TextStyle`, `Ink`, `Env.pt`, `Env.face`, `Env.type_at`, `Env.type_of`, `Env.font_in`, `Env.font`, `Env.of`, `Env.lifted`, `Env.card`, `Env.color`, `Env.accent`, `Env.fill_ink`, `Env.on_fill`, `Env.words_in`, `Pane`, `Env.pane`, `pane`, `centered`, `shape`
+- [Env](#env): `System`, `System.follow`, `Env`, `System.env`, `Env.say`, `Env.fill`, `Env.count`, `Env.in_language`, `System.say`, `System.fill`, `Env.with`, `Env.in_bar`, `Env.disabled`, `Env.loading`, `Env.is_disabled`, `Env.tuned`, `TextStyle`, `Ink`, `Env.pt`, `Env.face`, `Env.type_at`, `Env.type_of`, `Env.font_in`, `Env.font`, `Env.of`, `Env.lifted`, `Env.card`, `Env.color`, `Env.accent`, `Env.fill_ink`, `Env.on_fill`, `Env.words_in`, `Env.corners`, `Env.outlined`, `Env.keyed`, `Pane`, `Env.pane`, `pane`, `centered`, `unseen`, `shape`
 - [Extras](#extras): `ToastRole`, `ToastAction`, `ToastSpec`, `toast`, `popover`, `on_hold`, `chip`, `skeleton`, `placeholder`, `rating`
 - [Flow](#flow): `StepEvent`, `Steps`, `steps`
-- [Funnel](#funnel): `Funnel`, `funnel`
 - [Ghost](#ghost): `skeleton_row`, `skeleton_card`
 - [Header](#header): `Bar`, `Refresh`, `BarTap`, `navigation`, `navigation_with`, `screen`, `screen_with`, `scroll_edge`
-- [Heat](#heat): `Heat`, `heat`, `heat_with`
 - [Held menu](#held-menu): `context_menu`
+- [Hold button](#hold-button): `hold_button`
 - [Hooks](#hooks): `live`, `drive`, `release`, `Anim`, `animate`, `clock`, `waited`, `Ease`, `Key`, `keyframes`, `after`, `Pose`, `fade`, `rise`, `fall`, `from_left`, `from_right`, `pop`, `Appear`, `appear`, `swap`
 - [Icons](#icons): `Icon`, `Icon.name`
 - [Item](#item): `RowButton`, `row_button`, `ItemPicture`, `Detail`, `ItemButton`, `Item`, `item_row`, `item_row_with`
@@ -44,7 +38,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Linked](#linked): `Words`, `LinkedLook`, `linked_text`
 - [List](#list): `lazy_section`, `lazy_grid`, `Section`, `Reorder`, `RowLook`, `ListMotion`, `ScrollTo`, `ListSpec`, `RowSpec`, `Side`, `RowPart`, `ListRow`, `Gesture`, `Stage`, `ListEvent`, `list`, `list_rows`
 - [Markdown](#markdown): `MarkdownEvent`, `MarkdownSpec`, `markdown`, `markdown_of`, `markdown_with`
-- [Mention](#mention): `Mention`, `mentioned`, `MentionField`, `mention_field`
+- [Masonry](#masonry): `Masonry`, `MasonryEvent`, `masonry`, `masonry_sized`
 - [Menu](#menu): `menu`, `menu_on`, `button_menu`, `menu_beside`, `Picked`, `Picked.run`, `command_menu`
 - [Metrics](#metrics): `Shape`, `Mouse`, `Sizes`
 - [Motion](#motion): `glide`, `unfold`
@@ -56,14 +50,13 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Panes](#panes): `Panes`, `PaneTap`, `Panes.follow`, `PanesSpec`, `panes`
 - [Parts](#parts): `Component`, `PartKind`, `part_of`, `over`, `Parts`, `fill_rect`, `stroke_rect`
 - [Picture](#picture): `PictureSpec`, `picture`, `avatar`, `Member`, `avatar_group`
-- [Pie](#pie): `Part`, `Pie`, `pie`
 - [Presentation](#presentation): `Action`, `alert`, `prompt`, `prompt_field`, `confirmation_dialog`
-- [Pulse](#pulse): `Pulse`
-- [Radar](#radar): `Series`, `Radar`, `radar`
+- [Pulse](#pulse): `Pulse`, `Pulse.rise`, `Pulse.ticks`
 - [Range](#range): `Range`
-- [Reading](#reading): `ReadingSpec`, `reading`
+- [Reading](#reading): `ReadingSpec`, `reading`, `aloud`, `figures`
+- [Reorder](#reorder): `move_item`, `move_buttons`, `reorder`, `edge_speed`
 - [Rich](#rich): `Run`, `rich`
-- [Row](#row): `row`, `spacer`, `section`, `form`
+- [Row](#row): `in_section`, `row`, `spacer`, `section`, `form`
 - [Setting](#setting): `SettingSpec`, `setting`, `setting_block`, `setting_link`, `value_button`, `Flash`, `flash_step`, `section_heading`, `heading`, `folding`, `find_field`, `Find`, `Find.jump`, `Find.flash`, `found`
 - [Shadows](#shadows): `Shadow`, `Shadows`
 - [Sheet](#sheet): `Detent`, `SheetBar`, `SheetTap`, `sheet`, `footed_sheet`, `sheet_with`, `layered_sheet`, `sheet_foot_h`
@@ -76,7 +69,7 @@ What `sui` offers, by part. [Components](../components.md) shows how they are us
 - [Split button](#split-button): `SplitButton`, `SplitButtonTap`, `SplitButton.follow`, `split_button`
 - [Springs](#springs): `spring`, `springs`, `instant_spring`, `snap_spring`, `settle_spring`, `reflow_spring`, `glide_spring`, `morph_spring`, `pop_spring`, `Motion`, `Motion.paced`
 - [State tile](#state-tile): `TileState`, `TileEvent`, `StateTile`, `state_tile`
-- [Swipe](#swipe): `SwipeSide`, `RowAction`, `Face`, `delete_action`, `SwipeSpec`, `SwipeStage`, `swipe_row`, `Pages`, `pager`, `carousel`, `scroll_row`
+- [Swipe](#swipe): `SwipeSide`, `RowAction`, `Face`, `delete_action`, `SwipeSpec`, `SwipeStage`, `swipe_row`, `Pages`, `pager`, `carousel`, `Paged`, `page_pan`, `page_dots`, `scroll_row`
 - [Tab bar](#tab-bar): `Tab`, `Env.above_tabs`, `Env.over_tabs`, `tab_view`, `tab_view_with`
 - [Table](#table): `Cell`, `Column`, `CellAt`, `TableSelect`, `TableNarrow`, `TableSpec`, `TableSort`, `Chosen`, `Chosen.has`, `Chosen.count`, `Chosen.clear`, `Chosen.set`, `Table`, `Table.row`, `TablePress`, `TableTap`, `TableDid`, `Table.follow`, `Table.changed`
 - [Text](#text): `text`, `span`, `ticking`, `image`, `image_in`, `label`, `labeled_content`, `badge`, `status`, `divider`, `group_box`, `content_unavailable`, `content_unavailable_with`
@@ -267,174 +260,6 @@ nothing.
 
 ```blood
 pub fn At.from_url(url: str, domains: [str], schemes: [str]) -> Option<At>
-```
-
-## Arrange
-
-### Card
-
-One card of a `card_grid`.
-
-```blood
-pub struct Card {
-    /// Stays the same wherever the card goes.
-    pub id: u64
-    /// Takes two columns where the others take one: the whole width of a phone. A wide window shows as many columns
-    /// of `theme.size.card_min` points as fit, so two wide cards can stand side by side there.
-    pub wide: bool = false
-    /// Its name for VoiceOver, as in "Move up Protein".
-    pub label: str = ""
-    /// While the page is arranged, the card shows a key at its foot that asks for its other size. Such a card is then at
-    /// least 76 points tall, so that each of its two keys has a finger's room.
-    pub resizes: bool = false
-}
-```
-
-### CardGrid
-
-```blood
-pub struct CardGrid {
-    pub cards: Vec<sui.Card>
-    /// Every card shows its marks and a key that takes it away, and what is on the cards takes no touch.
-    pub arranging: bool = false
-    /// Your body draws the whole card, its ground and its padding, `at.w` wide and as tall as it likes. Round it as
-    /// `theme.shape.card` does: the shadow and the edge of a lifted card follow that. For photos and coloured cards.
-    pub bare: bool = false
-}
-```
-
-### CardEvent
-
-What the person did. Places are places in `CardGrid.cards`.
-
-```blood
-pub enum CardEvent {
-    /// `sui.move_item(mut s.cards, from, to)`. `from` and `to` are the same when a card was touched and left.
-    Move(u64, u64)
-    Remove(u64)
-    /// The corner key of a card that `resizes`. Give it its other size: `wide`, or what is on it. The card grows or
-    /// shrinks on a spring while the others make room.
-    Resize(u64)
-}
-```
-
-### sui.move_item
-
-Takes the item at `from` and puts it back at `to`, as a `.Move` of a `card_grid` or a `reorder` says.
-
-```blood
-pub fn move_item<T>(mut items: Vec<T>, from: u64, to: u64)
-```
-
-### CardAt
-
-The card being drawn: `w` points wide inside its padding, or the whole card's width in a `bare` grid.
-
-```blood
-pub struct CardAt {
-    pub id: u64
-    pub w: f32
-    pub wide: bool
-    pub lifted: bool
-}
-```
-
-### sui.card_grid
-
-Cards in columns that a person can put in their own order and take away. Heights come from what is on the cards.
-Holding a card lifts it, also when not `arranging`; a card with a `context_menu` of its own keeps its menu then.
-Your app keeps the order, `grid.cards`, and whether it is being arranged.
-
-```blood
-sui.card_grid(mut v, e, "home", sui.CardGrid { cards: s.cards(), arranging: s.arranging }, { x => .Cards(x) }) { mut v, at =>
-    sui.text(mut v, e, "name", s.name(at.id), .Headline, .Primary)
-}
-```
-
-```blood
-pub fn card_grid<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move grid: CardGrid, send: |CardEvent| -> Msg, body: |mut ui.View<Msg>, CardAt| -> ())
-```
-
-### sui.reorder
-
-`onMove`: rows that change places. Hold one until it lifts, then drag it. `send` gets the place it came from and
-the place it goes to: `sui.move_item(mut s.items, from, to)`. VoiceOver offers "Move up" and "Move down" on every
-row.
-
-```blood
-pub fn reorder<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, send: |u64, u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
-```
-
-## Board
-
-### BoardColumn
-
-```blood
-pub struct BoardColumn {
-    pub id: u64
-    pub title: str
-    /// The cards in it, from the top, by their ids.
-    pub cards: Vec<u64> = []
-}
-```
-
-### Board
-
-Which column a `board` shows where only one fills the screen. Keep one in your state, `plan: sui.Board = sui.Board {}`,
-and pass what it sends to `follow`.
-
-```blood
-pub struct Board {
-    pub at: u64 = 0
-}
-```
-
-### BoardTap
-
-```blood
-pub enum BoardTap {
-    Press(u64)
-    /// The card was let go in this column, `index` cards from its top.
-    Move { card: u64, column: u64, index: u64 }
-    Show(u64)
-}
-```
-
-### sui.Board.follow
-
-Follows a tap: it moves the card in `columns` itself. `.Some` is a card that was pressed, for your app to open.
-Save `columns` to keep where things were put.
-
-```blood
-pub fn Board.follow(mut b: Board, tap: BoardTap, mut columns: Vec<BoardColumn>) -> Option<u64>
-```
-
-### BoardSpec
-
-```blood
-pub struct BoardSpec {
-    /// The least a column is wide. With less room than all of them need side by side, one fills the screen and its
-    /// neighbour peeks in.
-    pub column: f32 = 240.0
-}
-```
-
-### sui.board
-
-`columns` side by side, each scrolling its own cards, in all the room there is. `card` draws what is on a card and
-`name` says what it is called, for a screen reader. Hold a card and carry it to where it belongs; near the side of a
-narrow screen the next column comes. With the keyboard on a card, Option and an arrow move it; a screen reader has
-the same as actions.
-
-```blood
-sui.board(mut v, e, "plan", s.columns, s.plan, t => .Plan(t), { id => "Card $id" }, { mut v, e, id =>
-    sui.text(mut v, e, "words", "Card $id", .Body, .Primary)
-})
-// In on():  .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { open card id }
-```
-
-```blood
-pub fn board<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, columns: [BoardColumn], state: Board, send: |BoardTap| -> Msg, name: |u64| -> str, card: |mut ui.View<Msg>, Env, u64| -> (), spec: BoardSpec = BoardSpec {})
 ```
 
 ## Button
@@ -755,7 +580,7 @@ chart. `body` is told how wide it can be.
 
 ```blood
 sui.stat(mut v, e, "steps", sui.Stat { name: "Steps", value: e.whole(8240.0), change: "+12%", news: .Good }) { mut v, wide =>
-    sui.chart(mut v, e, "week", sui.sparkline([4.0, 6.0, 5.0, 8.0], wide, 32.0))
+    chart.plot(mut v, e, "week", chart.sparkline([4.0, 6.0, 5.0, 8.0], wide, 32.0))
 }
 ```
 
@@ -782,293 +607,6 @@ sui.tiles(mut v, e, "today", 4, 150.0) { mut v, i => sui.stat(mut v, e, "stat", 
 
 ```blood
 pub fn tiles<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, narrowest: f32, body: |mut ui.View<Msg>, u64| -> ())
-```
-
-## Chart
-
-### Mark
-
-What a chart draws, each a value for every step.
-
-```blood
-pub enum Mark {
-    /// A line through the values. `fill` shades fading ground under it, `end` lights a dot on its last value, `faint` is
-    /// thinner and paler, for what the others are held against, and there is a small dot at each step of `dots_at`.
-    /// `smooth` averages over about that many steps each side; without it a line of more than 60 steps in view is
-    /// averaged over a fiftieth of them, and `.Some(0.0)` draws every value.
-    /// One `aside` is read on a scale of its own, written on the left in `Chart.aside`: a second axis. It is paler.
-    /// With `shape: .Steps` it is level across each step and goes straight to the next: a price, a plan, a count that
-    /// changes at once.
-    Line { values: Vec<f32>, ink: Ink = .Primary, fill: bool = false, end: bool = false, faint: bool = false, dots_at: Vec<u64> = [], smooth: Option<f32> = .None, name: str = "", aside: bool = false, shape: sui.LineShape = .Smooth },
-    /// The stretch between two values at each step, shaded: a likely range.
-    Band { low: Vec<f32>, high: Vec<f32>, ink: Ink = .Primary },
-    /// A small dot at each value: what a line was drawn from. Left out where more than 62 are in view.
-    Dots { values: Vec<f32>, ink: Ink = .Secondary },
-    /// A solid bar for each step, standing on 0, under it for a value below. A step of 0 has none. Several marks of
-    /// bars stand side by side, or on each other with `Chart.stacked`, told apart by their shade unless given inks.
-    Bars { values: Vec<f32>, ink: Ink = .Primary, name: str = "" },
-    /// A candle for each step: a line from `low` to `high` and a body from `open` to `close`, hollow where it closed
-    /// higher than it opened and solid where lower. Where there are more steps than room, several make one candle.
-    Candles { open: Vec<f32>, high: Vec<f32>, low: Vec<f32>, close: Vec<f32>, ink: Ink = .Primary, name: str = "" },
-    /// A bar from `low` to `high` at each step, round at both ends: a day's coldest and warmest, a night's sleep. A
-    /// `.Line` of their average goes over them, and they are then paler.
-    Ranges { low: Vec<f32>, high: Vec<f32>, ink: Ink = .Primary, name: str = "" },
-    /// A point at each value, its area following `sizes`, where given: points against `at`, or bubbles. `groups` says
-    /// which of `kinds` each is, told apart by shade and named under the chart. `trend` draws the straight line that
-    /// fits them best. A finger reads the one nearest it. Past 200 of them every so many are drawn.
-    Points { values: Vec<f32>, sizes: Vec<f32> = [], ink: Ink = .Primary, name: str = "", groups: Vec<u64> = [], kinds: Vec<str> = [], trend: bool = false },
-    /// A dashed line at a value, written in bold on the scale: an average or a plan. With `words` it is a goal: far off
-    /// a line's values it leaves the scale alone and is a chip in the corner that says them, such as "Goal 175 lb".
-    /// Over bars the words stand on the line.
-    Rule { value: f32, words: str = "" },
-}
-```
-
-### LineShape
-
-How a line gets from one value to the next.
-
-```blood
-pub enum LineShape { Smooth, Steps }
-```
-
-### Scale
-
-The numbers beside a chart.
-
-```blood
-pub struct Scale {
-    /// The bottom and top, in place of the values' own.
-    pub range: Option<(f32, f32)> = .None
-    /// The least a line's scale spans, so that small steps don't read as cliffs.
-    pub least: f32 = 0.0
-    /// Written after each number.
-    pub suffix: str = ""
-}
-```
-
-### Chart
-
-```blood
-pub struct Chart {
-    /// What it is, for a screen reader.
-    pub words: str = ""
-    pub marks: Vec<sui.Mark> = []
-    pub height: f32 = 180.0
-    /// 0 is all the width there is.
-    pub width: f32 = 0.0
-    /// Where each step stands, rising, such as its day: a gap of a month is then longer than one of a day.
-    pub at: Vec<f32> = []
-    /// What each step is called: read out, and written under the chart where `dates` says nothing.
-    pub names: Vec<str> = []
-    /// Written under the chart, each at a place as `at` counts them.
-    pub dates: Vec<(f32, str)> = []
-    pub scale: sui.Scale = sui.Scale {}
-    /// The scale of the lines that are `aside`. Its numbers stand on the lines of the other's.
-    pub aside: sui.Scale = sui.Scale {}
-    /// The grid, its numbers and what is written under. Without them it is a sparkline, which hears no finger:
-    /// `sui.under_finger` around it reads it.
-    pub axes: bool = true
-    /// How much of `at` is in view. What is older scrolls back under a finger, and the scale is fitted to what comes to
-    /// rest. A press and hold then reads a step. 0 shows everything.
-    pub window: f32 = 0.0
-    /// Several marks of bars stand on each other: the whole is each step's sum.
-    pub stacked: bool = false
-    /// Bars lie down, a row for each step with its name and number: for names too long to stand under a bar. The
-    /// height is then what the rows take.
-    pub lying: bool = false
-    /// Each step is a column with its name under it, as the days of a week.
-    pub columns: bool = false
-    /// The column to shade, whose name is bold.
-    pub today: Option<u64> = .None
-    /// A step to read as if a finger were on it, such as `sui.under_finger` gives.
-    pub mark: Option<u64> = .None
-    /// Set to the step under the finger, or -1 without one, for what shows it above the chart: a slide of yours.
-    ///
-    /// ```blood
-    /// let read = v.slide("read", -1.0)
-    /// v.text("now", "${if read.x < 0.0 { last } else { s.values[read.x.to_u64()] }}", style)
-    /// sui.chart(mut v, e, "c", sui.Chart { marks: [.Line { values: s.values.clone() }], tells: .Some(read) })
-    /// ```
-    pub tells: Option<ui.Slide> = .None
-}
-```
-
-### sui.trend
-
-A chart of one line, faded ground under it and its end lit.
-
-```blood
-sui.chart(mut v, e, "weight", sui.trend([181.0, 180.4, 179.8]))
-```
-
-```blood
-pub fn trend(values: [f32]) -> sui.Chart
-```
-
-### sui.bars
-
-A chart of bars, one for each value.
-
-```blood
-sui.chart(mut v, e, "steps", sui.bars([8200.0, 9100.0, 6420.0]))
-```
-
-```blood
-pub fn bars(values: [f32]) -> sui.Chart
-```
-
-### sui.sparkline
-
-A small line with nothing round it, `w` by `h`, for a row or a card.
-
-```blood
-sui.chart(mut v, e, "trend", sui.sparkline([181.0, 180.4, 179.8], 60.0, 26.0))
-```
-
-```blood
-pub fn sparkline(values: [f32], w: f32, h: f32) -> sui.Chart
-```
-
-### sui.goal_place
-
-Where words about a line at `goal` stand: at whichever of the end, the start and the middle the values are
-farthest from it, and whether that is under it, as it is where they are over it.
-
-```blood
-pub fn goal_place(values: [f32], goal: f32) -> (ui.TextAlign, bool)
-```
-
-### sui.under_finger
-
-Which of `places`, points from the left edge, a finger sliding sideways over what this is called in is nearest, and
-`.None` with no finger on it. Call it in the column that holds a chart and what is said under it, give it to the
-chart as its `mark`, and both can show the value.
-
-```blood
-v.col("week", ui.Box {}) { mut v =>
-    let at = sui.under_finger(mut v, [(i.to_f32() + 0.5) * v.width() / 7.0 for i in 0..7u64])
-    sui.chart(mut v, e, "chart", sui.Chart { marks: [.Line { values: s.week.clone() }], columns: true, names: days, mark: at })
-    if at is .Some(i) { v.text("read", "${days[i]}: ${totals[i]}", style) }
-}
-```
-
-```blood
-pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32]) -> Option<u64>
-```
-
-### sui.chart
-
-A chart: see `sui.Chart`. `sui.trend`, `sui.bars` and `sui.sparkline` make the plain ones.
-
-```blood
-pub fn chart<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart)
-```
-
-### sui.chart_with
-
-A chart with something over it that hears which step a finger is on, so that one number on the page shows the latest
-value and then the one being read.
-
-```blood
-sui.chart_with(mut v, e, "steps", sui.Chart { marks: [.Bars { values: s.steps.clone() }], names: s.days.clone() }) { mut v, move at =>
-    let i = at ?? s.steps.len() - 1
-    sui.reading(mut v, e, "now", "${s.steps[i]}", sui.ReadingSpec { unit: s.days[i].clone() })
-}
-```
-
-```blood
-pub fn chart_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, c: sui.Chart, head: |mut ui.View<Msg>, move Option<u64>| -> ())
-```
-
-## Chat
-
-### Composing
-
-What a `composer` is doing now.
-
-```blood
-pub enum Composing<Msg> {
-    /// Words are being written, or nothing is yet.
-    Writing
-    /// The reply is on its way, and `stop` ends it. While there is something to send, the key sends it instead: say
-    /// `.Answering` whenever a reply is coming, whatever is in the box.
-    Answering { stop: Msg }
-    /// Someone is talking. `heard` is how loud it is now, from 0 to 1; `done` takes what was said, `cancel` throws it
-    /// away.
-    Recording { heard: f32, done: Msg, cancel: Msg }
-}
-```
-
-### Composer
-
-What a `composer` holds and sends.
-
-```blood
-pub struct Composer<Msg> {
-    pub words: str
-    /// Shown while there are no words.
-    pub hint: str = "Message"
-    /// Sent by the key that shows when there is something to send.
-    pub send: Msg
-    /// There is something to send without words, such as a picture.
-    pub ready: bool = false
-    pub now: Composing<Msg> = .Writing
-    /// The key before the field, such as for adding a picture.
-    pub plus: Option<Msg> = .None
-    /// The microphone at the end of the box. The key to send or stop comes in at its right and moves it over. Held, it
-    /// records until it is let go: then `done` of `.Recording` is sent.
-    pub talk: Option<Msg> = .None
-    /// What a screen reader calls it.
-    pub talks: str = "Dictate"
-    /// How many lines the field grows to before it scrolls.
-    pub lines: u64 = 5
-    /// Whom "@" offers to name, in a list at the caret: see `mention_field`.
-    pub names: Vec<sui.Mention> = []
-}
-```
-
-### sui.composer
-
-The box a chat is written in: a key to add, the field, a microphone, and a key that sends or stops, which is there
-only when there is something for it to do. `typed` gets the whole new text. What `above` draws, such as `chip`s or the pictures to be sent, stands over the box. Put it at the foot of
-the screen: it grows upward.
-
-```blood
-sui.composer(mut v, e, "box", sui.Composer { words: s.draft, hint: "Reply", send: .Send, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
-    sui.chip(mut v, e, "about", "About Porridge", true, .Unmention)
-}
-```
-
-```blood
-pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> ())
-```
-
-### sui.heard_line
-
-The voice so far while it is recorded: a pulse line that comes in at the right, each stroke as high as it was loud.
-Give how loud it is now, from 0 to 1, for as long as someone is talking. It draws itself on meanwhile, and what has
-been heard is kept while `key` is on the screen. A `composer` shows one while it records.
-
-```blood
-sui.heard_line(mut v, e, "heard", s.loud, v.width() - 32.0, 44.0)
-```
-
-```blood
-pub fn heard_line<Msg>(mut v: ui.View<Msg>, e: Env, key: str, heard: f32, wide: f32, high: f32)
-```
-
-### sui.working
-
-What is being worked on, in a line: while `running` a short pulse line before the words. With `open` the line is a
-button, with a chevron that shows whether what it opens is out (`expanded`). `failed` marks work that went wrong.
-
-```blood
-sui.working(mut v, e, "tools", "Looking at your week", s.running, .Some(.ShowSteps), s.steps_out)
-```
-
-```blood
-pub fn working<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, words: str, running: bool, open: Option<Msg> = .None, expanded: bool = false, failed: bool = false)
 ```
 
 ## Choices
@@ -1218,6 +756,16 @@ sui.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, sui.ColorSpec { o
 
 ```blood
 pub fn color_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, state: ColorPanel, send: |move ColorTap| -> Msg, spec: ColorSpec = ColorSpec {})
+```
+
+## Color picker
+
+### sui.color_picker
+
+`ColorPicker`, as a row of swatches to tap or slide over. Colors are `0xRRGGBB`; `names` are for VoiceOver.
+
+```blood
+pub fn color_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, colors: [u32], names: [str], chosen: u64, send: |u64| -> Msg)
 ```
 
 ## Colors
@@ -1539,14 +1087,6 @@ pub fn picker_menu<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, 
 pub fn picker_inline<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg)
 ```
 
-### sui.color_picker
-
-`ColorPicker`, as a row of swatches to tap or slide over. Colors are `0xRRGGBB`; `names` are for VoiceOver.
-
-```blood
-pub fn color_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, colors: [u32], names: [str], chosen: u64, send: |u64| -> Msg)
-```
-
 ### sui.text_field
 
 One line of text. `send` gets the whole new text on every change.
@@ -1596,6 +1136,14 @@ sui.field(mut v, e, "weight", sui.FieldOptions { label: "Weight", hint: "0", uni
 
 ```blood
 pub fn field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg)
+```
+
+### sui.Env.field_box
+
+The box of a field that stands alone: a soft fill, and in it a line that comes with the keyboard.
+
+```blood
+pub fn Env.field_box(e: Env, typed_in: bool, wrong: bool) -> ui.Style
 ```
 
 ### sui.text_editor
@@ -1680,10 +1228,11 @@ pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
 
 ### sui.activity
 
-`ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length.
+`ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length. `size` is its side in points,
+or the theme's with 0.
 
 ```blood
-pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str)
+pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str, size: f32 = 0.0)
 ```
 
 ### sui.check
@@ -1854,6 +1403,14 @@ How many empty cells come before the 1st when weeks start on Sunday.
 pub fn Month.blanks(m: Month) -> u64
 ```
 
+### sui.Env.weekday_column
+
+How many days into the user's week a day is, counted from 1970: the column it stands in, in a calendar.
+
+```blood
+pub fn Env.weekday_column(e: Env, day: i64) -> u64
+```
+
 ### DayLook
 
 How the marks under or round the numbers are drawn, the same for every day.
@@ -2006,17 +1563,6 @@ The same with whatever `end` draws at the end of line `i`, such as a `copy_butto
 pub fn description_list_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, details: Vec<Entry>, end: |mut ui.View<Msg>, u64| -> ())
 ```
 
-## Dial
-
-### sui.gauge
-
-`Gauge` with `.accessoryCircular`: a dial of ticks that light up to `value`, from 0 to 1, with `shown` in the middle
-as a reading and `words` under it. The ticks rise at the value, as along a pulse line (`theme.pulse`).
-
-```blood
-pub fn gauge<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, shown: str, value: f32)
-```
-
 ## Draw
 
 ### sui.table
@@ -2083,60 +1629,6 @@ sui.drop_area(mut v, e, "photos", { move t => .Photos(t) }, sui.DropSpec { kinds
 
 ```blood
 pub fn drop_area<Msg>(mut v: ui.View<Msg>, e: Env, key: str, send: |move DropTap| -> Msg, spec: DropSpec = DropSpec {})
-```
-
-## Entry
-
-### EntryBox
-
-What an `entry_box` holds.
-
-```blood
-pub struct EntryBox {
-    pub words: str
-    /// Shown while there are no words.
-    pub hint: str = ""
-    /// How many lines the field grows to before it scrolls.
-    pub lines: u64 = 6
-    /// Whom "@" offers to name, in a list at the caret: see `mention_field`.
-    pub names: Vec<sui.Mention> = []
-}
-```
-
-### sui.entry_box
-
-A box to write in, with places around the words. `middle`, when it draws something, takes the field's place.
-
-`above` stands over the box. `before` and `after` draw what stands at its two ends, at the foot when it is tall, such
-as `icon_button`s and `hold_button`s: the words get the room they leave. `middle` is told how wide that room is.
-`typed` gets the whole new text. A `composer` is made of this. A place that holds boxes with boxes of their own, such
-as a row of keys, draws them in a function of yours that the block calls: Blood takes no block within a block here.
-
-```blood
-sui.entry_box(mut v, e, "note", sui.EntryBox { words: s.note, hint: "Note" }, { move w => .Note(move w) }, { mut _v => }, { mut _v => }, { mut _v, _wide => }, { mut v =>
-    sui.hold_button(mut v, e, "save", "Save", "checkmark", .Some(.Save), true, .None, .None, [])
-})
-```
-
-```blood
-pub fn entry_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: EntryBox, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> (), before: |mut ui.View<Msg>| -> (), middle: |mut ui.View<Msg>, f32| -> (), after: |mut ui.View<Msg>| -> ())
-```
-
-### sui.hold_button
-
-A key with one symbol that can be pressed and held. `words` is what a screen reader calls it.
-
-A press sends `msg`. Held, it sends `starts`, and on letting go `ends`, as a microphone does. Without `msg` there is
-no button, for a finger or a screen reader, so a key that can be held needs one too. A `loud` key stands on
-a plate of the accent. To change its symbol in place, give `signs` all it changes among: the new one grows out of
-the old, and `""` is none, with nothing to press.
-
-```blood
-sui.hold_button(mut v, e, "talk", "Talk", "mic", .Some(.Talk), false, .Some(.Talk), .Some(.Done), [])
-```
-
-```blood
-pub fn hold_button<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, words: str, sign: str, msg: Option<Msg> = .None, loud: bool = false, starts: Option<Msg> = .None, ends: Option<Msg> = .None, signs: [str] = [])
 ```
 
 ## Env
@@ -2513,6 +2005,31 @@ sui.button(mut v, e.words_in(.Secondary), "manage", "Manage...", .Manage)
 pub fn Env.words_in(e: Env, ink: Ink) -> Env
 ```
 
+### sui.Env.corners
+
+The corners for a radius of the theme.
+
+```blood
+pub fn Env.corners(e: Env, r: f32) -> ui.CornerShape
+```
+
+### sui.Env.outlined
+
+`s` with corners of radius `r`, and the theme's outline when it has one.
+
+```blood
+pub fn Env.outlined(e: Env, s: ui.Style, r: f32) -> ui.Style
+```
+
+### sui.Env.keyed
+
+`s` as a key that can be pressed: its ground catches the light along the top edge when it is dark, and stands on a
+lip when it is light. `high` is how high it is.
+
+```blood
+pub fn Env.keyed(e: Env, s: ui.Style, r: f32, high: f32) -> ui.Style
+```
+
 ### Pane
 
 A floating surface. `Knob` is the moving part of a control.
@@ -2544,6 +2061,14 @@ Padding that centers one line of `pt` text in a field or button `h` high, with `
 
 ```blood
 pub fn centered(x: f32, h: f32, pt: f32) -> ui.Insets
+```
+
+### sui.unseen
+
+The style of a button that shows nothing of its own.
+
+```blood
+pub fn unseen() -> ui.Style
 ```
 
 ### sui.shape
@@ -2708,31 +2233,6 @@ sui.steps(mut v, e, "ask", sui.Steps { at: s.at, of: 2, title: titles[s.at], rea
 pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: Steps, send: |StepEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
 ```
 
-## Funnel
-
-### Funnel
-
-```blood
-pub struct Funnel {
-    /// What it is, for a screen reader.
-    pub words: str = ""
-    /// The stages from the first down. Their shares are of the first.
-    pub parts: Vec<sui.Part> = []
-}
-```
-
-### sui.funnel
-
-Every stage with its name, its number and what part of the first it is.
-
-```blood
-sui.funnel(mut v, e, "signups", sui.Funnel { parts: [sui.Part { words: "Visited", value: 900.0 }, sui.Part { words: "Signed up", value: 120.0 }] })
-```
-
-```blood
-pub fn funnel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, f: sui.Funnel)
-```
-
 ## Ghost
 
 ### sui.skeleton_row
@@ -2860,44 +2360,6 @@ in: the page's color for `solid` points, then fading out over `fade`. `opacity` 
 pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade: f32, opacity: f32)
 ```
 
-## Heat
-
-### Heat
-
-```blood
-pub struct Heat {
-    /// What it is, for a screen reader.
-    pub words: str = ""
-    /// A value for each cell: row by row, or a day after another. Cells with 0 or less are empty.
-    pub values: Vec<f32> = []
-    pub columns: Vec<str> = []
-    pub rows: Vec<str> = []
-    /// The day of the first value, counted from 1970: the values are then days, drawn as a calendar with a column a week.
-    pub first: Option<i64> = .None
-    pub ink: Ink = .Primary
-}
-```
-
-### sui.heat
-
-A calendar or a grid of how much.
-
-```blood
-sui.heat(mut v, e, "year", sui.Heat { words: "Steps", values: s.steps.clone(), first: .Some(s.first_day) })
-```
-
-```blood
-pub fn heat<Msg>(mut v: ui.View<Msg>, e: Env, key: str, h: sui.Heat)
-```
-
-### sui.heat_with
-
-A heat map with something over it that hears which cell a finger is on: its place among the values.
-
-```blood
-pub fn heat_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, h: sui.Heat, head: |mut ui.View<Msg>, move Option<u64>| -> ())
-```
-
 ## Held menu
 
 ### sui.context_menu
@@ -2915,6 +2377,26 @@ sui.context_menu(mut v, e, "note", [sui.RowAction { words: "Delete", symbol: "tr
 
 ```blood
 pub fn context_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move actions: Vec<RowAction<Msg>>, body: |mut ui.View<Msg>| -> ())
+```
+
+## Hold button
+
+### sui.hold_button
+
+A key with one symbol that can be pressed and held. `words` is what a screen reader calls it.
+
+A press sends `msg`. Held, it sends `starts`, and on letting go `ends`, as a microphone does. Without `msg`, a press
+does what a hold does, for whoever cannot hold: one sends `starts` and the next `ends`, and a screen reader says
+whether it is on. The key remembers that itself, so if something else can end what it started, give it a `msg` and
+let your app decide. A `loud` key stands on a plate of the accent. To change its symbol in place, give `signs` all it
+changes among: the new one grows out of the old, and `""` is none, with nothing to press.
+
+```blood
+sui.hold_button(mut v, e, "talk", "Talk", "mic", .None, false, .Some(.Talk), .Some(.Done), [])
+```
+
+```blood
+pub fn hold_button<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, words: str, sign: str, msg: Option<Msg> = .None, loud: bool = false, starts: Option<Msg> = .None, ends: Option<Msg> = .None, signs: [str] = [])
 ```
 
 ## Hooks
@@ -3246,6 +2728,9 @@ pub struct Item<Msg> {
 ### sui.item_row
 
 A row of a list: a picture, a title with a line of detail under it, a value and a button, any of which can be left out.
+
+The title takes 2 lines at most, 3 from a text size of 1.2, and ends in "…" where there is more; a screen reader has
+all of it. Where the value does not fit beside the words, it stands under them, and the detail goes on to more lines.
 
 ```blood
 sui.item_row(mut v, e, "meal.${id}", sui.Item {
@@ -3690,6 +3175,9 @@ pub struct ListSpec {
     pub editing: bool = false
     /// Rows are buttons: a tap is reported as `.Tap`.
     pub tap: bool = false
+    /// The row closure draws the press itself, such as a ripple: `ListRow.pressed` goes from 0 to 1 on a spring, and
+    /// `draw` runs while it does. Without this it is 0 or 1, and a press costs no `draw`.
+    pub ripple: bool = false
     pub look: Option<RowLook> = .None
     pub motion: ListMotion = ListMotion {}
     /// Rows across the whole width instead of a card.
@@ -3789,7 +3277,7 @@ pub struct ListRow {
     /// 0 to 1: edit mode.
     pub editing: f32
     pub selected: bool
-    /// 0 to 1: under a finger, when rows are buttons.
+    /// 0 to 1: under a finger, when rows are buttons. In between only with `ListSpec.ripple`.
     pub pressed: f32
     /// Where the finger came down on the row, in points from its left and top edge: the middle of a ripple. Means
     /// something while `pressed` is above 0.
@@ -3953,62 +3441,68 @@ sui.markdown_with(mut v, e, "doc", s.doc, { move x => .Text(x) }, sui.MarkdownSp
 pub fn markdown_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec, own: |mut ui.View<Msg>, move markdown.Block| -> bool)
 ```
 
-## Mention
+## Masonry
 
-### Mention
+### Masonry
 
-Someone, or something, that can be named in words. `detail` stands under the name in the list, with `picture` or
-`symbol` before it.
-
-```blood
-pub struct Mention { pub name: str, pub detail: str = "", pub symbol: str = "", pub picture: str = "" }
-```
-
-### sui.mentioned
-
-Which of `names` the words name, as places in `names`, each once, in the order the words first name them. A name
-counts after `sign` where the sign starts a word, so not in an email address, written as it is in the list, and not
-run on into more letters. Where two names fit, the longer one is meant.
+What a `masonry` is like. Only `count` has to be given.
 
 ```blood
-let who = sui.mentioned(s.note, names)
-```
-
-```blood
-pub fn mentioned(words: str, names: Vec<sui.Mention>, sign: str = "@") -> Vec<u64>
-```
-
-### MentionField
-
-What `mention_field` writes and offers.
-
-```blood
-pub struct MentionField {
-    pub words: str
-    pub names: Vec<sui.Mention>
-    /// Shown while there are no words.
-    pub hint: str = ""
-    /// How many lines the field grows to before it scrolls.
-    pub lines: u64 = 5
-    /// What starts a name, such as "@" or "#".
-    pub sign: str = "@"
-    /// The tone of what is behind the field, when that is not the screen's own background: as `growing_field` takes it.
-    pub behind: Option<sui.Tone> = .None
+pub struct Masonry {
+    pub count: u64
+    pub columns: u64 = 2
+    /// As many columns as fit with each at least this wide, and never fewer than `columns`. 0 is always `columns`.
+    pub least_width: f32 = 0.0
+    /// Between columns, and between the items of one.
+    pub gap: Gap = .Near
+    /// About how high an item is, in points.
+    pub guess: f32 = 200.0
+    /// Report `.More` when this many items or fewer are left below the screen. 0 is never.
+    pub more: u64 = 0
 }
 ```
 
-### sui.mention_field
+### MasonryEvent
 
-A field that grows as `growing_field` does, where typing `sign` and some letters offers the names that fit in a list at
-the caret. A tap, Return or Tab writes the chosen one and a space; Up and Down move through them and Escape closes the
-list. The words stay plain text: read who they name with `mentioned`. `typed` gets the whole new text.
+What a `masonry` tells your app.
 
 ```blood
-sui.mention_field(mut v, e, "note", sui.MentionField { words: s.note.clone(), names: s.names.clone(), hint: "Write a note" }) { move words => .Note(move words) }
+pub enum MasonryEvent {
+    /// Few items are left below the screen (`Masonry.more`): load the next ones.
+    More
+}
+```
+
+### sui.masonry
+
+`spec.count` items in columns, each in the column that is shortest when its turn comes, inside a page that scrolls.
+Only those near the screen are drawn. `id` gives each a key, as for `list`: its height and, while the app runs, its
+column go with the key. New items at the end move nothing; a change further up places everything from there on again,
+and a new width places all again, both around the item at the top of the screen. A screen reader and the Tab key take
+the items by number.
+
+```blood
+let spec = sui.Masonry { count: s.photos.len(), more: 6 }
+sui.masonry(mut v, e, "wall", spec, { i => s.photos[i].id }, { _ => .LoadMore }) { mut v, i => card(mut v, e, s.photos[i]) }
 ```
 
 ```blood
-pub fn mention_field<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: MentionField, typed: |move str| -> Msg from {})
+pub fn masonry<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: Masonry, id: |u64| -> u64, send: |MasonryEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
+```
+
+### sui.masonry_sized
+
+The same when the app knows how high each item is at a given width, in points, before drawing it: pictures whose
+sides it knows. Every place is then exact from the start.
+
+```blood
+sui.masonry_sized(mut v, e, "wall", spec, { i => s.photos[i].id }, { i, width => width / s.photos[i].ratio }, { _ => .LoadMore }) { mut v, i =>
+    photo(mut v, e, s.photos[i])
+}
+```
+
+```blood
+pub fn masonry_sized<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: Masonry, id: |u64| -> u64, height: |u64, f32| -> f32, send: |MasonryEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
 ```
 
 ## Menu
@@ -4213,8 +3707,6 @@ pub struct Sizes {
     /// The figures of a reading, and how large its unit is beside them.
     pub reading: f32 = 40.0
     pub reading_unit: f32 = 0.42
-    /// The value over a chart.
-    pub chart_reading: f32 = 28.0
     pub check: f32 = 20.0
     pub swatch: f32 = 44.0
     pub chip_h: f32 = 34.0
@@ -4300,7 +3792,7 @@ pub struct Sizes {
     pub fab_symbol: f32 = 22.0
     /// The symbol of a button in the bar of a page.
     pub bar_symbol: f32 = 18.0
-    /// A `card_grid`: the narrowest a column gets before there is one less (two at least), the space between cards, and
+    /// A `board.grid`: the narrowest a column gets before there is one less (two at least), the space between cards, and
     /// the length and thickness of the marks at the corners of a card being arranged.
     pub card_min: f32 = 160.0
     pub card_gap: f32 = 12.0
@@ -4867,7 +4359,7 @@ For `Theme.only` and `Env.tuned`, which change the look of one kind of component
 ```blood
 pub enum Component {
     Button, IconButton, Toggle, Check, Slider, Stepper, Segmented, Picker, Swatches, Field, Search, Progress, Activity, Gauge
-    Date, Wheel, Chart, Chip, Rating, Skeleton, Badge, Toast, Popover, Menu, Dialog, Alert, Sheet, NavBar, TabBar
+    Date, Wheel, Chip, Rating, Skeleton, Badge, Toast, Popover, Menu, Dialog, Alert, Sheet, NavBar, TabBar
     Link, Disclosure, Picture, Text
 }
 ```
@@ -5022,52 +4514,6 @@ sui.avatar_group(mut v, e, "team", [sui.Member { name: "Ann Lee" }, sui.Member {
 pub fn avatar_group<Msg>(mut v: ui.View<Msg>, e: Env, key: str, people: [Member], size: f32 = 32.0, most: u64 = 4)
 ```
 
-## Pie
-
-### Part
-
-One part of a whole.
-
-```blood
-pub struct Part {
-    pub words: str
-    /// What it holds. Nothing below 0 is a part of a whole.
-    pub value: f32
-    /// Parts of one ink are told apart by their shade.
-    pub ink: Ink = .Primary
-}
-```
-
-### Pie
-
-```blood
-pub struct Pie {
-    /// What it is, for a screen reader.
-    pub words: str = ""
-    pub parts: Vec<sui.Part> = []
-    /// How wide the hole is, as a share of the whole: 0 is a pie.
-    pub hole: f32 = 0.64
-    /// How wide and high the round is. It is no wider than there is room for.
-    pub size: f32 = 200.0
-    /// Written in the hole, such as "73 GB", in place of the parts' sum. A part being read is written over it.
-    pub middle: str = ""
-    /// A part to read as if a finger were on it.
-    pub mark: Option<u64> = .None
-}
-```
-
-### sui.pie
-
-A donut of parts, or a pie with a `hole` of 0.
-
-```blood
-sui.pie(mut v, e, "macros", sui.Pie { parts: [sui.Part { words: "Protein", value: 140.0 }, sui.Part { words: "Fat", value: 70.0 }] })
-```
-
-```blood
-pub fn pie<Msg>(mut v: ui.View<Msg>, e: Env, key: str, p: sui.Pie)
-```
-
 ## Presentation
 
 ### Action
@@ -5138,50 +4584,22 @@ pub struct Pulse {
 }
 ```
 
-## Radar
+### sui.Pulse.rise
 
-### Series
-
-One thing measured on every axis.
+How far the rise reaches `off` strokes from the value: 1 at it, 0 from `reach` on, round at both ends. A `Near`
+stroke of a line rises the same way.
 
 ```blood
-pub struct Series {
-    pub name: str = ""
-    /// A value for each axis. Nothing is below the middle.
-    pub values: Vec<f32> = []
-    /// Series of one ink are told apart by their shade.
-    pub ink: Ink = .Primary
-}
+pub fn Pulse.rise(p: Pulse, off: f32) -> f32
 ```
 
-### Radar
+### sui.Pulse.ticks
+
+Ticks `from` to `to` of a dial about `mid`, one every `step` radians on from `start`, each from `inner` points out
+by `long`: one dashed arc, however many.
 
 ```blood
-pub struct Radar {
-    /// What it is, for a screen reader.
-    pub words: str = ""
-    /// What each axis is called, clockwise from the top. 24 of them at most are drawn.
-    pub axes: Vec<str> = []
-    pub series: Vec<sui.Series> = []
-    /// The value at the outer ring. 0 takes the largest there is.
-    pub top: f32 = 0.0
-    /// How high the whole may be, names and all.
-    pub size: f32 = 260.0
-    /// An axis to read as if a finger were on it.
-    pub mark: Option<u64> = .None
-}
-```
-
-### sui.radar
-
-A shape for each series over axes from the middle.
-
-```blood
-sui.radar(mut v, e, "skills", sui.Radar { axes: ["Speed", "Range", "Comfort"], series: [sui.Series { name: "Now", values: [7.0, 4.0, 9.0] }] })
-```
-
-```blood
-pub fn radar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, r: sui.Radar)
+pub fn Pulse.ticks(p: Pulse, mut g: ui.canvas.Ctx, mid: ui.canvas.Pt, inner: f32, long: f32, start: f32, step: f32, from: u64, to: u64, ink: ui.Color)
 ```
 
 ## Range
@@ -5224,6 +4642,61 @@ the number and the unit as one.
 pub fn reading<Msg>(mut v: ui.View<Msg>, around: Env, key: str, shown: str, spec: ReadingSpec)
 ```
 
+### sui.aloud
+
+Words of no size: they are for a screen reader, and nothing that looks at the screen is to find them.
+
+```blood
+pub fn aloud<Msg>(mut v: ui.View<Msg>, key: str, words: str)
+```
+
+### sui.figures
+
+The figures of a reading, for a component that sets a number of its own: the middle of a dial, the value of a chart.
+Those that change roll: see `View.transition`. They say nothing to a screen reader: say the value beside them.
+
+```blood
+pub fn figures<Msg>(mut v: ui.View<Msg>, e: Env, key: str, shown: str, font: ui.Font, ink: ui.Color)
+```
+
+## Reorder
+
+### sui.move_item
+
+Takes the item at `from` and puts it back at `to`, as a `.Move` of a `board.grid` or a `reorder` says.
+
+```blood
+pub fn move_item<T>(mut items: Vec<T>, from: u64, to: u64)
+```
+
+### sui.move_buttons
+
+"Move up" and "Move down" for a screen reader, on the card or row at place `at` (from 0) of `of`. `name` is said with
+them where the words alone would not tell which; `.None` is for an end with no way to go.
+
+```blood
+pub fn move_buttons<Msg>(mut v: ui.View<Msg>, e: Env, name: str, at: u64, of: u64, move up: Option<Msg>, move down: Option<Msg>)
+```
+
+### sui.reorder
+
+`onMove`: rows that change places. Hold one until it lifts, then drag it. `send` gets the place it came from and
+the place it goes to: `sui.move_item(mut s.items, from, to)`. VoiceOver offers "Move up" and "Move down" on every
+row.
+
+```blood
+pub fn reorder<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, send: |u64, u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
+```
+
+### sui.edge_speed
+
+Points a second something scrolls by while a held thing's finger is at `y`, inside `port` (what scrolls, on the
+screen), up below zero: faster the nearer its head or foot.
+
+```blood
+pub fn edge_speed(y: f32, port: ui.Rect) -> f32
+```
+
 ## Rich
 
 ### Run
@@ -5249,6 +4722,14 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f3
 ```
 
 ## Row
+
+### sui.in_section
+
+Whether what is drawn here stands as a row of a section, which pads it from the sides: for a component of your own.
+
+```blood
+pub fn in_section<Msg>(v: ui.View<Msg>) -> bool
+```
 
 ### sui.row
 
@@ -5815,6 +5296,9 @@ pub struct Space {
     pub margin_large: f32 = 32.0
     /// Cards get no wider than this. In a wider window they stay in the middle.
     pub widest: f32 = 760.0
+    /// A run of words gets no wider than this, at the standard text size, so that a line is not too long to read with
+    /// ease: a message in a conversation.
+    pub reading: f32 = 560.0
     /// The height of a row with one line of text.
     pub row: f32 = 52.0
     /// One number for denser (below 1) or airier: it multiplies the steps, and the height of rows and buttons. What a
@@ -6384,6 +5868,38 @@ The same without your app knowing the page: for pictures, tips and other things 
 pub fn carousel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, spec: Pages, body: |mut ui.View<Msg>, u64| -> ())
 ```
 
+### Paged
+
+Where `page_pan` found its pages.
+
+```blood
+pub struct Paged {
+    /// From one page to the next, and the width of the window they are seen through.
+    pub step: f32
+    pub view: f32
+    /// The page a swipe just turned to.
+    pub turned: Option<u64>
+}
+```
+
+### sui.page_pan
+
+Turns pages under a finger. `pos` is where they stand, a `slide` of yours counted in pages, out of `count`. Unless a
+finger holds them or a swipe has just turned them, they rest at page `at`; with `.None` they stay where a swipe left
+them.
+
+```blood
+pub fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, spec: Pages) -> Paged
+```
+
+### sui.page_dots
+
+The dots follow the finger too: the one of the page in the middle is the darkest.
+
+```blood
+pub fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32)
+```
+
 ### sui.scroll_row
 
 `ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high.
@@ -6766,7 +6282,7 @@ pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextS
 Text only as wide as its words, for use inside a row or stack.
 
 ```blood
-pub fn span<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink)
+pub fn span<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink, least: f32 = 1.0)
 ```
 
 ### sui.ticking
@@ -6810,7 +6326,7 @@ pub fn label<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str
 
 ### sui.labeled_content
 
-A name on the left and its value on the right.
+A name on the left and its value on the right, or under the name where both do not fit in a line.
 
 ```blood
 pub fn labeled_content<Msg>(mut v: ui.View<Msg>, e: Env, key: str, name: str, value: str)
@@ -6992,9 +6508,9 @@ pub struct Only {
 pub struct Kinds {
     any: u64 = 0u64
     /// 0 keeps the theme's, else the radius and 1.
-    radius: [u16; 33] = [0u16; 33]
+    radius: [u16; 32] = [0u16; 32]
     /// 0 keeps the theme's, else the place of the `Ink` and 1.
-    tint: [u8; 33] = [0u8; 33]
+    tint: [u8; 32] = [0u8; 32]
 }
 ```
 
@@ -7449,6 +6965,10 @@ pub struct Type {
     pub control_design: Option<Design> = .None
     /// Letter spacing, in points, of the words of buttons and of section headers.
     pub control_tracking: f32 = 0.0
+    /// How small a number may be set, as a share of its size, before it is cut: see `ui.Font.shrinks`.
+    pub figure_least: f32 = 0.7
+    /// The same for the words of buttons, segments, tabs and the bars of sheets. Titles and running text never shrink.
+    pub label_least: f32 = 0.85
     /// The size of an alert's title. 0 is `headline`.
     pub alert_size: f32 = 0.0
     pub section_tracking: f32 = 0.0

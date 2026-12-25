@@ -49,6 +49,12 @@ priv const PLAY: f32 = 7.0
 priv const HOLD: u64 = 420_000_000
 /// UIScrollView's normal deceleration rate, a millisecond.
 priv const DECELERATION: f32 = 0.998
+/// The steps a glide is worked out in, in milliseconds: a frame of a 120 Hz screen.
+priv const GLIDE_STEP: f32 = 8.333333
+/// What a glide keeps of its speed over one step once it is past the end.
+priv const PAST_END: f32 = 0.6
+/// A gap longer than this is a pause, not a slow frame: no more of it than this is made up.
+priv const LONGEST_GAP: f32 = 1000.0
 /// A scroll with no news for this long began anew, and a swipe by it has ended.
 /// A finger slower than this, in points a second, flicks nothing.
 priv const SLOWEST: f32 = 100.0
@@ -272,11 +278,18 @@ pub fn Touch.frame(mut t: ui.touch.Touch, shown_ns: u64, seen: ui.touch.Seen, sa
         t.point(ui.engine.EV_MOVE, t.hover_x, t.hover_y, say)
         if t.hover_x >= 0.0 { t.one.last_x = t.hover_x; t.one.last_y = t.hover_y }
     } else if t.coast != 0.0 {
-        let ms = std.num.min<f32>(if shown_ns > t.coasted_ns { (shown_ns - t.coasted_ns).to_f32() / 1_000_000.0 } else { 0.0 }, 50.0)
+        // A glide takes the time it takes whatever the frame rate: a slow frame goes all the way it missed.
+        let left = std.num.min<f32>(if shown_ns > t.coasted_ns { (shown_ns - t.coasted_ns).to_f32() / 1_000_000.0 } else { 0.0 }, LONGEST_GAP)
         t.coasted_ns = shown_ns
-        t.coast = t.coast * std.f32.pow(DECELERATION, ms)
-        if t.seen.past_end { t.coast = t.coast * 0.6 }
-        t.scroll(t.coast * ms / 1000.0, t.across, say)
+        let by: f32 = 0.0
+        while left > 0.01 && std.f32.abs(t.coast) >= 10.0 {
+            let ms = std.num.min<f32>(left, GLIDE_STEP)
+            left -= ms
+            t.coast = t.coast * std.f32.pow(DECELERATION, ms)
+            if t.seen.past_end { t.coast = t.coast * std.f32.pow(PAST_END, ms / GLIDE_STEP) }
+            by += t.coast * ms / 1000.0
+        }
+        t.scroll(by, t.across, say)
         if std.f32.abs(t.coast) < 10.0 { t.coast = 0.0; t.leave(say) }
     }
     if t.glows_ns != 0 && shown_ns >= t.glows_ns { t.glows_ns = 0; t.light(LIGHT_OFF, say) }

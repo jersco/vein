@@ -138,7 +138,7 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         DispatchQueue.main.async { [weak self] in self?.input.becomeFirstResponder() }
     }
     func textViewDidBeginEditing(_ view: UITextView) { say("focus"); tellCaret() }
-    func textViewDidEndEditing(_ view: UITextView) { tellCaret() }
+    func textViewDidEndEditing(_ view: UITextView) { say("blur"); tellCaret() }
     func textViewDidChangeSelection(_ view: UITextView) { tellCaret() }
     func scrollViewDidScroll(_ scroll: UIScrollView) { tellCaret() }
     /// Where Return sends, the line break typed by itself is the app's news and never the field's text: with nothing
@@ -194,5 +194,6 @@ private final class SecureField: NativeView, UITextFieldDelegate {
     override func layoutSubviews() { super.layoutSubviews(); input.frame = bounds.insetBy(dx: pad, dy: 0) }
     private func changed() { echo.say(input.text ?? ""); say("text") { $0.text(input.text ?? "") } }
     func textFieldDidBeginEditing(_ field: UITextField) { say("focus") }
+    func textFieldDidEndEditing(_ field: UITextField) { say("blur") }
     func textFieldShouldReturn(_ field: UITextField) -> Bool { field.resignFirstResponder(); say("done"); return false }
 }

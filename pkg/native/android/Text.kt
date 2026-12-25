@@ -56,9 +56,9 @@ class TextInput(module: Plugin, private val secret: Boolean) : NativeView(module
         input.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or (if (secret) EditorInfo.IME_ACTION_DONE else 0)
         input.addTextChangedListener(this)
         input.setOnFocusChangeListener { _, on ->
-            if (on) { say("focus"); module.native.view.later.postDelayed({ module.native.views.reveal() }, 350) }
+            if (on) say("focus")
             // The keyboard goes when no other field takes over, however the focus was lost.
-            else module.native.view.later.post { if (module.native.view.activity.currentFocus?.onCheckIsTextEditor() != true) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(module.native.view.windowToken, 0) }
+            else { say("blur"); module.native.view.later.post { if (module.native.view.activity.currentFocus?.onCheckIsTextEditor() != true) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(module.native.view.windowToken, 0) } }
         }
         input.setOnEditorActionListener { _, action, _ ->
             if (!secret || action != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false

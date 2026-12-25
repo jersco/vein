@@ -9,7 +9,7 @@ set -eu
 cd "$(dirname "$0")/.."
 list=scripts/spacing-exceptions.txt
 now=$(mktemp); trap 'rm -f "$now"' EXIT
-find pkg/sui -type f -name '*.blood' ! -name '*_tests.blood' ! -path '*/tokens/*' | LC_ALL=C sort | while read -r f; do
+find pkg/sui pkg/chart pkg/chat pkg/board -type f -name '*.blood' ! -name '*_tests.blood' ! -path '*/tokens/*' | LC_ALL=C sort | while read -r f; do
   awk -v file="$f" -v show="${1:-}" '
     # A number that is not zero, after `before`, each time it is found.
     function typed(line, before,   n, rest) {
@@ -38,4 +38,4 @@ if [ "${1:-}" = --update ] && { [ -z "$bad" ] || [ ! -s "$list" ]; }; then
   { echo "# Files that still type a gap or padding, and how many each may. Made by scripts/spacing.sh --update."; cat "$now"; } >"$list"; bad=""
 fi
 if [ -n "$bad" ]; then echo "$bad" >&2; exit 1; fi
-echo "ok: $(awk '{ n += $2 } END { print n + 0 }' "$now") typed gaps and paddings left in pkg/sui, none more than before"
+echo "ok: $(awk '{ n += $2 } END { print n + 0 }' "$now") typed gaps and paddings left in pkg/sui, pkg/chart, pkg/chat and pkg/board, none more than before"

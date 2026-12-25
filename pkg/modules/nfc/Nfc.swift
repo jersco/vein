@@ -5,7 +5,7 @@
 final class NfcPlugin: Plugin, NfcCalls {
     private var sheet: TagSheet?
 
-    func here() async throws -> NfcEvent { .here(NFCNDEFReaderSession.readingAvailable) }
+    func here() async throws -> NfcEvent { .here(NFCNDEFReaderSession.readingAvailable ? .yes : .noneHere) }
     func read(message: String, answers: Answers<NfcEvent>) async throws { try hold(nil, message, answers) }
     func write(records: [NfcRecord], message: String, answers: Answers<NfcEvent>) async throws {
         guard !records.isEmpty else { throw Failure(.failed, "Give at least one record.") }
@@ -115,7 +115,7 @@ private final class TagSheet: NSObject, @preconcurrency NFCNDEFReaderSessionDele
 #else
 /// A Mac reaches no tags.
 final class NfcPlugin: Plugin, NfcCalls {
-    func here() async throws -> NfcEvent { .here(false) }
+    func here() async throws -> NfcEvent { .here(.noneHere) }
     func read(message: String, answers: Answers<NfcEvent>) async throws { throw Failure(.unavailable, "A Mac cannot reach NFC tags.") }
     func write(records: [NfcRecord], message: String, answers: Answers<NfcEvent>) async throws { throw Failure(.unavailable, "A Mac cannot reach NFC tags.") }
 }

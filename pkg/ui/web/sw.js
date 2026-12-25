@@ -1,5 +1,7 @@
-// Written by vein. Keeps this build of the app for when there is no network.
-const kept = 'blood {hash}', files = {files}
+// Written by vein. Keeps this build of the app for when there is no network. After it stands what each module does while
+// no page is open ("web_worker" in its module.json).
+// `later` are not fetched beforehand: each is kept when the app first asks for it.
+const kept = 'blood {hash}', files = {files}, later = {later}
 addEventListener('install', (e) => e.waitUntil(caches.open(kept).then((c) => c.addAll(files.map((f) => new Request(f, { cache: 'reload' })))).then(() => skipWaiting())))
 addEventListener('activate', (e) => e.waitUntil((async () => {
     for (const k of await caches.keys()) if (k.startsWith('blood ') && k !== kept) await caches.delete(k)
@@ -14,27 +16,10 @@ addEventListener('fetch', (e) => {
             try { const r = await fetch(request); if (r.ok) return r } catch { /* No network. */ }
             return await caches.match(url.pathname.endsWith('back.html') ? 'back.html' : './', { cacheName: kept, ignoreSearch: true }) ?? Response.error()
         }
-        return await caches.match(request, { cacheName: kept }) ?? fetch(request)
-    })())
-})
-addEventListener('notificationclick', (e) => {
-    e.notification.close()
-    const { id, data } = e.notification.data ?? {}, said = { id, data, button: e.action ?? '' }
-    e.waitUntil((async () => {
-        const [open] = await clients.matchAll({ type: 'window' })
-        if (open) { await open.focus(); open.postMessage({ blood: 'tapped', ...said }) } else await clients.openWindow(`./#note=${encodeURIComponent(JSON.stringify(said))}`)
-    })())
-})
-// A message from a server, for apps with the `push` module. A browser wants the person to see each one unless the app is
-// in front of them.
-addEventListener('push', (e) => {
-    let said = {}
-    try { said = e.data?.json() ?? {} } catch { said = { body: e.data?.text() } }
-    const data = typeof said.data === 'string' ? said.data : said.data === undefined ? '' : JSON.stringify(said.data)
-    e.waitUntil((async () => {
-        const open = await clients.matchAll({ type: 'window', includeUncontrolled: true })
-        if (data) for (const page of open) page.postMessage({ blood: 'push', data })
-        if (!said.title && !said.body && open.some((page) => page.visibilityState === 'visible')) return
-        await registration.showNotification(said.title ?? '', { body: said.body, tag: said.id, data: { id: said.id ?? '', data }, actions: (said.buttons ?? []).map((b) => ({ action: b.id, title: b.words })) })
+        const found = await caches.match(request, { cacheName: kept })
+        if (found) return found
+        const r = await fetch(request)
+        if (r.ok && later.some((f) => new URL(f, location).href === url.href)) await (await caches.open(kept)).put(request, r.clone())
+        return r
     })())
 })

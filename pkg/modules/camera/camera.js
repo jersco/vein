@@ -1,5 +1,42 @@
 import { Failure } from 'blood'
 
+// The iPhone's kinds of code, by the names `BarcodeDetector` has for them.
+const KINDS = ['qr_code', 'ean_13', 'ean_8', 'code_128', 'code_39', 'upc_e', 'pdf417', 'aztec', 'data_matrix']
+
+/** Ours, in a worker of its own, so that looking for a code holds up nothing the app draws. Fetched only here. */
+async function ourReader() {
+    // A new worker each time: a load that failed is not remembered in it.
+    const worker = new Worker(new URL('./web/codes.js', import.meta.url), { type: 'module' })
+    const heard = () => new Promise((got, lost) => { worker.onmessage = (e) => got(e.data); worker.onerror = lost })
+    try { if ((await heard()).failed) throw new Error('The reader did not start.') }
+    catch (e) { worker.terminate(); throw e }
+    const canvas = document.createElement('canvas'), g = canvas.getContext('2d', { willReadFrequently: true })
+    const read = async (video) => {
+        // No larger than it takes to read a code, which keeps a look quick on a slow phone.
+        const small = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight))
+        canvas.width = Math.round(video.videoWidth * small)
+        canvas.height = Math.round(video.videoHeight * small)
+        g.drawImage(video, 0, 0, canvas.width, canvas.height)
+        const { data, width, height } = g.getImageData(0, 0, canvas.width, canvas.height), answer = heard()
+        worker.postMessage({ data, width, height }, [data.buffer])
+        return (await answer).code
+    }
+    read.close = () => worker.terminate()
+    return read
+}
+
+/** Reads the code in a video's picture: the browser's own reader, or else ours. */
+async function codeReader() {
+    const own = await globalThis.BarcodeDetector?.getSupportedFormats().catch(() => []) ?? []
+    const formats = KINDS.filter((k) => own.includes(k))
+    if (!formats.length) return ourReader()
+    const reader = new BarcodeDetector({ formats })
+    return async (video) => (await reader.detect(video))[0]?.rawValue
+}
+
+/** When the network is back, or in half a minute, for a server that only stumbled. */
+const later = () => new Promise((again) => { const go = () => { clearTimeout(timer); removeEventListener('online', go); again() }, timer = setTimeout(go, 30_000); addEventListener('online', go) })
+
 /** The camera itself, for the view and for the picture that Blood draws. */
 const lens = (m, say) => {
     const video = Object.assign(document.createElement('video'), { autoplay: true, muted: true, playsInline: true })
@@ -20,12 +57,27 @@ const lens = (m, say) => {
             light()
         } catch (e) { if (e.name === 'NotAllowedError') problem('denied', 'Camera access is off. You can turn it on beside the address.'); else problem('unavailable', 'This device has no camera.') }
     }
-    const look = () => {
-        clearInterval(scan)
+    // A look begins when the last one has ended, so each is at the newest picture.
+    const look = async () => {
+        const turn = ++scan, wanted = () => turn === scan && open
         if (!codes) return
-        if (!globalThis.BarcodeDetector) return problem('unavailable', 'This browser cannot read codes.')
-        const reader = new BarcodeDetector()
-        scan = setInterval(async () => { if (video.readyState < 2) return; const found = (await reader.detect(video).catch(() => []))[0]?.rawValue; if (found && found !== last) { last = found; say({ code: found }) } }, 200)
+        let read, told = false
+        while (!read) {
+            try { read = await codeReader() } catch {
+                // Codes may have been turned off meanwhile, or the camera taken away.
+                if (!wanted()) return
+                if (!told) problem('unavailable', 'The reader for codes could not be loaded. It is tried again when the network is back.')
+                told = true
+                await later()
+                if (!wanted()) return
+            }
+        }
+        while (wanted()) {
+            const found = video.readyState >= 2 ? await read(video).catch(() => null) : null
+            if (found && found !== last && turn === scan) { last = found; say({ code: found }) }
+            await new Promise((done) => setTimeout(done, 200))
+        }
+        read.close?.()
     }
     const it = {
         video, mirrored: false,
@@ -63,7 +115,7 @@ const lens = (m, say) => {
             if (!recorder) throw new Failure('unavailable', 'Nothing is being recorded.')
             recorder.stop()
         },
-        stop() { open = false; clearInterval(scan); recorder?.stop(); stop() },
+        stop() { open = false; scan++; recorder?.stop(); stop() },
     }
     return it
 }

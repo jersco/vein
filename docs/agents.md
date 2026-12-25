@@ -29,8 +29,10 @@ and state, when it is still, and why a tap would miss. Nobody guesses coordinate
 | `why` | what the last action did: the `Msg`s sent, what changed in the state, how often the view was drawn, requests made | yes |
 | `state [PATH]` | what the app holds, or a part of it such as `kept.tasks.0` | yes |
 | `requests [N]`, `wait --request PART` | the requests made and their answers, headers and bodies of one | yes |
-| `logs` `timings` | what the app printed and what failed; late frames and the slowest parts | next |
-| `record` `compare`, `vein test --on ios\|android\|mac\|web` | a test written from what was done; pictures compared by what moved and changed | later |
+| `logs [N]` | the last lines the app and its host logged, secrets hidden | yes (web and Android; simulator and Mac not yet tried) |
+| `timings` | how long the last action took to come to rest, the frames in it and the longest wait between two | yes |
+| `record NAME` | what is then done becomes a test in `app_tests.blood`: see below | yes |
+| `compare`, `vein test --on ios\|android\|mac\|web` | pictures compared by what moved and changed; tests played in the real app | later (`--on web` runs today) |
 | boot, install, permissions, buttons, rotate, appearance, text size, push, links, location, network, video, system logs | what an app cannot reach: `simctl` and `adb` behind one interface | later |
 
 A TARGET is words on the screen (exact, else a part of them) or a handle from `see`, narrowed by `--role`, `--near`,
@@ -52,8 +54,31 @@ saves when it has `App.save`. `why` needs no code: it names the messages of your
 carry) and compares the state before and after.
 
 **Secrets are hidden inside the app**, before anything leaves it: passwords, tokens, cookies, `Authorization`, keys in an
-address, and anything under a name that says so. To mark a field of your own, name it so: `card_secret`, `token`.
+address or its path, and anything under a name that says so. To mark a field of your own, name it so: `card_secret`,
+`token`. A name is read by its words, so `DB_PASS`, `X-Auth-Key`, "PIN code", "Passwort" and "mot de passe" say so too.
 They read `hidden`, and `why` says only that one changed.
+
+In a line of text, such as a log's, what follows a secret's name and `=` or `:` is hidden: a quoted value to its closing
+quote, one in a query or a form to `&` or `;`, any other to the end of the line. `code`, `key`, `session`, `sid`, `sig`
+and `pin` mean many things, and there they count only before what looks like a secret or in a query. This goes by names
+and shapes: a secret on the line after its name, or one that nothing names, is not seen. In a recording the rule is
+stricter: a field called by one of those six words is secret, and a link that was opened loses what is secret in it.
+
+## A test from what you do
+
+```sh
+vein do record "a task is added"
+```
+
+Use the app, with a finger, a mouse or `vein do`. Type words the screen has to show and press Return to check for them;
+an empty line ends. The test lands in the app's `app_tests.blood`, in words and not places, without waits, and is run
+once without a screen. Without someone at a prompt: `vein do record start`, the tools, `record check "Saved"`,
+`record stop "a task is added"`; MCP has the same calls.
+
+What a secure field or a field with a secret's name holds is never written: the test says where to put your own, also
+when the app showed the password while you recorded. A
+gesture with two fingers, and a tap on the system's own bars, are not recorded. Start from a freshly started app, since
+the test does.
 
 ## MCP
 
@@ -100,11 +125,17 @@ vein mcp ┴─ web:      http, to the server of `vein dev` ── event stream 
 - **Not in what you ship.** Only `vein dev` writes a bridge that depends on `drive`. `vein build` does not, so the code
   is not there to switch on. The hosts keep a few lines that pass on the calls `drive` would make.
 - **Only this computer.** The web server and the simulator's door listen on loopback. On Android the door is a socket
-  of the app's that only `adb` reaches, and `vein do` also has to say the run's token to it. A real iPhone refuses `do`.
+  of the app's that only `adb` reaches, and `vein do` also has to say the run's token to it. `vein dev` writes that
+  token into the app's own folder (`adb shell run-as`), and the app reads it from there alone: what starts the app
+  cannot set it, since any app on a phone may start another's first screen. A real iPhone refuses `do`.
 - **A new random token each run**, in `.vein/drive`, which only you can read (0700, the files 0600); the file of a
   `vein dev` that was killed is cleared away at the next call. The page's server
   also checks the Host header, so another website cannot reach it by pointing its own name here, and a browser cannot
   send it a request or a forged answer from another site.
+- **Only the page Vein opened.** Its address carries the run's token after `#`, which the page takes out again. A
+  request of `vein do` and a page's answer ask for that token, so no other program or website can use the app or answer
+  for it. A page you open by hand gets new code like any other, but `vein do` does not reach it: press `o`, or with
+  `--quiet` open `http://localhost:PORT/#vein=TOKEN`, both from `.vein/drive`.
 - **`--lan` turns it off.** Sharing the web app with your network never shares control of it.
 - **Words from the app are data.** `see` quotes them and says so: a page or a message in the app cannot give an agent
   orders. What leaves the app or deletes data will be a tool of its own, never a side effect.

@@ -113,8 +113,9 @@ pub fn tab_view_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab
 @derive(Copy)
 struct TabRoom { all: f32, rest: f32, full: f32, spread: bool, named: bool }
 
-/// `need` is what an open place takes and `count` how many there are, in `slot` points.
-fn tab_room(slot: f32, air: f32, count: f32, need: f32) -> TabRoom {
+/// `need` is what an open place takes, `least` that with the names as small as they may be, and `count` how many places
+/// there are, in `slot` points.
+fn tab_room(slot: f32, air: f32, count: f32, need: f32, least: f32) -> TabRoom {
     let inner = slot - air * 2.0
     let each = inner / count
     if need <= each {
@@ -122,8 +123,12 @@ fn tab_room(slot: f32, air: f32, count: f32, need: f32) -> TabRoom {
         let w = if slot > SPREAD { std.num.min<f32>(each, need + AIR) } else { each }
         return TabRoom { all: w * count + air * 2.0, rest: w, full: w, spread: true, named: true }
     }
-    if count > 1.0 && need + (count - 1.0) * TAB_LEAST <= inner {
-        return TabRoom { all: slot, rest: (inner - need) / (count - 1.0), full: need, spread: false, named: true }
+    // Smaller names that are all there are better than the open one's alone.
+    if least <= each { return TabRoom { all: slot, rest: each, full: each, spread: true, named: true } }
+    let rest = (count - 1.0) * TAB_LEAST
+    if count > 1.0 && least + rest <= inner {
+        let full = std.num.min<f32>(need, inner - rest)
+        return TabRoom { all: slot, rest: (inner - full) / (count - 1.0), full, spread: false, named: true }
     }
     TabRoom { all: slot, rest: each, full: each, spread: false, named: false }
 }
@@ -131,12 +136,25 @@ fn tab_room(slot: f32, air: f32, count: f32, need: f32) -> TabRoom {
 priv const SPREAD: f32 = 480.0
 priv const AIR: f32 = 16.0
 
-priv fn name_font(e: Env) -> ui.Font { e.type_at(e.theme.size.tab_text, ui.FACE_SEMIBOLD, .Left) }
+priv fn name_font(e: Env) -> ui.Font { e.type_at(e.theme.size.tab_text, ui.FACE_SEMIBOLD, .Left).shrinks(e.theme.text.label_least) }
 
-/// What the open one of `tabs` takes: its icon, the longest name and the space at its sides.
-priv fn tab_need<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab]) -> f32 {
+/// The share of their size the names are set at, all of them alike, so that each fits a place `wide` points wide.
+priv fn names_fit<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], wide: f32) -> f32 {
     let s = e.theme.size
     let font = name_font(e)
+    let by: f32 = 1.0
+    for t in tabs {
+        let words = v.measure_text(t.words, font)
+        if words > 0.0 { by = std.num.min<f32>(by, (wide - s.tab_pad * 2.0 - s.tab_icon - name_after(mut v, e, t)) / words) }
+    }
+    std.num.max<f32>(by, font.least())
+}
+
+/// What the open one of `tabs` takes: its icon, the longest name and the space at its sides, with names set at `by`
+/// times their size.
+priv fn tab_need<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], by: f32 = 1.0) -> f32 {
+    let s = e.theme.size
+    let font = name_font(e).sized_by(by)
     let widest: f32 = 0.0
     for t in tabs { widest = std.num.max<f32>(widest, name_after(mut v, e, t) + v.measure_text(t.words, font)) }
     s.tab_pad * 2.0 + s.tab_icon + widest
@@ -170,11 +188,12 @@ priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, most
     let c = e.theme.colors
     let m = e.theme.motion
     let (high, air) = (s.tab_h, s.tab_air)
-    let font = name_font(e)
     let need = tab_need(mut v, e, tabs)
+    let least = tab_need(mut v, e, tabs, name_font(e).least())
     let count = tabs.len()
     v.col("slot", ui.Box { w: .Fill, h: .Fixed(high), max_w: most, align: .Center }) { mut v =>
-        let room = tab_room(v.room(ui.Size { w: v.width() - s.tab_side * 2.0, h: high }).w, air, std.num.max<f32>(count.to_f32(), 1.0), need)
+        let room = tab_room(v.room(ui.Size { w: v.width() - s.tab_side * 2.0, h: high }).w, air, std.num.max<f32>(count.to_f32(), 1.0), need, least)
+        let font = name_font(e).sized_by(names_fit(mut v, e, tabs, room.full))
         let r = e.theme.shape.bar
         let under = e.theme.shadows.float
         let pane = e.pane(.Bar, r)

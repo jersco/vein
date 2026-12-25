@@ -20,12 +20,14 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 class CameraPlugin : Plugin(), CameraCalls, CameraViews {
     internal var picture: LiveCamera? = null
@@ -49,6 +51,13 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
     private val aside = Handler(thread.looper)
     private val main = module.native.view.later
     private var front: Boolean? = null; private var torch = false; private var open = true; private var turn = 0
+    // Codes are read on a thread of their own, from grey frames the camera sends beside the live picture.
+    private val scanning = HandlerThread("codes").apply { start() }
+    private val looking = Handler(scanning.looper)
+    @Volatile private var codes = false
+    private var grey: ImageReader? = null; private var frame = Size(1280, 960)
+    /** The surface of `grey` while the camera sends to it. */
+    private var greyed: Surface? = null
     private var device: CameraDevice? = null; private var session: CameraCaptureSession? = null; private var photo: ImageReader? = null; private var surface: Surface? = null
     private var target: SurfaceTexture? = null
     /** The size of a frame as the camera makes it, before it is turned upright. */
@@ -61,11 +70,23 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
 
     private fun problem(code: String, words: String) = main.post { tell(CameraEvent.Failed(Failure(code, words))) }
     fun set(to: SurfaceTexture?, front: Boolean, torch: Boolean, codes: Boolean) {
+        val other = this.codes != codes
         this.torch = torch
-        if (codes && !warned) { warned = true; problem("unavailable", "Android reads codes only with a library from Google.") }
-        if (this.front != front || target !== to) { this.front = front; target = to; start() } else preview()
+        this.codes = codes
+        if (codes && reader == null && !warned) { warned = true; problem("unavailable", "To read codes on Android, add the `barcodes` package to package.blood.") }
+        val still = photo
+        if (this.front != front || target !== to) { this.front = front; target = to; start() }
+        // While it records, the frames for codes come or go when the recording ends.
+        else if (other && recorder == null && session != null && still != null) join(listOf(surface!!, still.surface), turn) {}
+        else preview()
     }
     private var warned = false
+    /** The `barcodes` package's reader, in an app that has it: a grey picture, its width, height and bytes in a row. */
+    @Suppress("UNCHECKED_CAST")
+    private val reader: ((ByteArray, Int, Int, Int) -> String?)? by lazy {
+        try { Class.forName("blood.CodeReader").getDeclaredConstructor().newInstance() as (ByteArray, Int, Int, Int) -> String? }
+        catch (_: ClassNotFoundException) { null }
+    }
     private fun start() {
         close()
         val to = target ?: return; val mine = ++turn
@@ -83,6 +104,8 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
         // The camera's own shape, large enough for a screen and no larger. A photo has all it can give.
         size = sizes.getOutputSizes(SurfaceTexture::class.java).filter { max(it.width, it.height) <= 1920 }.minByOrNull { abs(it.width * 3 - it.height * 4) * 4 + abs(it.width - 1440) } ?: size
         val still = sizes.getOutputSizes(ImageFormat.JPEG).maxByOrNull { it.width.toLong() * it.height }!!
+        // The live picture's shape, and no larger than a code needs.
+        frame = sizes.getOutputSizes(ImageFormat.YUV_420_888).filter { max(it.width, it.height) <= 1280 }.minByOrNull { abs(it.width * size.height - it.height * size.width) * 4 + abs(it.width - 1280) } ?: Size(640, 480)
         angle = about.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         mirrored = about.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
         to.setDefaultBufferSize(size.width, size.height)
@@ -105,11 +128,39 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
     /** Sends the camera to `outputs`. A new set takes the place of the old one. */
     private fun join(outputs: List<Surface>, mine: Int, then: () -> Unit) {
         val d = device ?: return
-        d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs.map { OutputConfiguration(it) }, { main.post(it) }, object : CameraCaptureSession.StateCallback() {
-            override fun onConfigured(s: CameraCaptureSession) { if (mine == turn && open) { session = s; preview(); then() } }
+        fun setup(to: List<Surface>, frames: Surface?) = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, to.map { OutputConfiguration(it) }, { main.post(it) }, object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(s: CameraCaptureSession) { if (mine == turn && open) { session = s; greyed = frames; preview(); then() } }
             override fun onConfigureFailed(s: CameraCaptureSession) { problem("unavailable", "The camera did not start.") }
-        }))
+        })
+        // Not every camera has a stream to spare for codes beside a recording: then they wait until it ends.
+        val more = if (codes) reader?.let(::frames) else null
+        val wide = more?.let { setup(outputs + it, it) }?.takeIf { runCatching { d.isSessionConfigurationSupported(it) }.getOrDefault(recorder == null) }
+        greyed = null
+        d.createCaptureSession(wide ?: setup(outputs, null))
     }
+
+    private fun frames(read: (ByteArray, Int, Int, Int) -> String?): Surface {
+        grey?.let { return it.surface }
+        val from = ImageReader.newInstance(frame.width, frame.height, ImageFormat.YUV_420_888, 2)
+        var pixels = ByteArray(0); var last = 0L
+        // On the codes thread. Only the newest frame is looked at, and no more than ten a second.
+        from.setOnImageAvailableListener({ r ->
+            r.acquireLatestImage()?.use { image ->
+                val now = SystemClock.elapsedRealtime()
+                if (!codes || now - last < 100) return@use
+                last = now
+                val light = image.planes[0]
+                if (pixels.size != light.rowStride * image.height) pixels = ByteArray(light.rowStride * image.height)
+                light.buffer.get(pixels, 0, min(light.buffer.remaining(), pixels.size))
+                val text = read(pixels, image.width, image.height, light.rowStride) ?: return@use
+                main.post { if (open && codes && text != told) { told = text; tell(CameraEvent.Code(text)) } }
+            }
+        }, looking)
+        grey = from
+        return from.surface
+    }
+    /** The code last said: the same one is not said twice running, as on the iPhone. */
+    private var told = ""
 
     private var id = ""
     private var recorder: MediaRecorder? = null; private var film = ""; private var rolling = false
@@ -162,7 +213,7 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
     private fun preview() {
         val s = session ?: return; val d = device ?: return
         val to = recorder?.surface
-        try { s.setRepeatingRequest(d.createCaptureRequest(if (to == null) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface!!); to?.let(::addTarget); look() }.build(), null, aside) } catch (_: Exception) {}
+        try { s.setRepeatingRequest(d.createCaptureRequest(if (to == null) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface!!); to?.let(::addTarget); if (codes) greyed?.let(::addTarget); look() }.build(), null, aside) } catch (_: Exception) {}
     }
     /** How far to turn a frame so it is upright on the screen as the phone is held now. */
     fun upright(): Int {
@@ -177,8 +228,16 @@ internal class Lens(private val module: Plugin, private val tell: (CameraEvent) 
         val path = "tmp:camera-${UUID.randomUUID()}.jpg"
         try { module.files.write(path, bytes); main.post { tell(CameraEvent.Photo(path)) } } catch (e: Exception) { problem("failed", e.message ?: "The photo was not saved.") }
     }
-    private fun close() { turn++; session = null; if (recorder != null) finish(); device?.close(); device = null; photo?.close(); photo = null; surface?.release(); surface = null }
-    fun stop() { open = false; close(); thread.quitSafely() }
+    private fun close() {
+        turn++; session = null
+        if (recorder != null) finish()
+        device?.close(); device = null; photo?.close(); photo = null; surface?.release(); surface = null
+        greyed = null
+        // On its own thread, after any frame that is being read there.
+        grey?.let { looking.post(it::close) }
+        grey = null
+    }
+    fun stop() { open = false; close(); thread.quitSafely(); scanning.quitSafely() }
 }
 
 /** The camera as a picture that Blood draws itself. Frames stay on the graphics card all the way. */

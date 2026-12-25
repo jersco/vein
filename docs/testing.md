@@ -357,16 +357,19 @@ moment you choose:
 ```blood
 test "a slow and a failing answer" {
     let (p, app) = start()
-    p.fake("http.send", testing.offline(), "example.com")
-    p.fake("location.once", testing.place(59.3, 18.1).slowly(2.0))
+    p.fake("http.send", http.fake.offline(), "example.com")
+    p.fake("location.once", location.fake.at(59.3, 18.1), "", 2.0)
     p.show(mut app)
     assert p.equals(p.asked("http.send"), 0u64, "calls made")
 }
 ```
 
-`testing.http(200, "{...}")`, `offline()`, `place(lat, lon)`, `notifications(false)`, `photo(path)`, `picked(paths)`,
-`loud(decibels)`, `spoken(settled, unsure)` and `silent()` for speech, `failure(module, code, words)` and, for any other module, `answer(module, event, args)`. A third argument makes a
-fake fit only calls with that text in them. `p.answer(mut app, "http.send", testing.http(500, ""))` answers a call that is
+A module's answers are its own events, so a test can write any of them: `p.fake("health.here", health.Event.Here(true))`.
+Where one takes work to write, the module has a `fake` package that writes it, such as `http.fake.got(200, "{...}")`,
+`location.fake.at(59.3, 18.1)`, `photos.fake.picked(paths)` or `speech.fake.words("two eggs")`. Tests that use one name it
+in the app's `package.blood`, beside `testing`: `Dep { name: "http.fake", allow_ffi: true }`. A plugin brings its fakes the
+same way, [but not one added from git](plugins.md#3-test-it-without-a-phone). `testing.failure(module, code, words)` is a call that could not be done. A third argument makes a fake fit only
+calls with that text in them, and a fourth is how many seconds the answer takes. `p.answer(mut app, "http.send", http.fake.got(500, ""))` answers a call that is
 waiting, and `p.asked("http.send")` counts the calls. `p.says(mut app, event)` says something that no
 call asked for, and `p.view_says(mut app, "maps.map", event)` speaks for a plugin's view in the screen.
 

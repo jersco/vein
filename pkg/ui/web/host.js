@@ -7,7 +7,7 @@ import { localeLines } from './locale.js'
 
 const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh does
 const Tick = 1, Resize = 2, Key = 7, Mods = 14, Preedit = 15, Commit = 16, Action = 17, KeyUp = 18
-const Select = 256, Traits = 257, Answer = 258, Picture = 259, Family = 262, LocaleLines = 266
+const Select = 256, Traits = 257, Answer = 258, Picture = 259, Family = 262, LocaleLines = 266, Away = 272
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of.
 const Pinch = 263, Touch = 264, Wheel = 265
 // ui.EV_CARRY and what happened.
@@ -220,9 +220,10 @@ export class BloodView {
         const density = () => on(matchMedia(`(resolution: ${devicePixelRatio}dppx)`), 'change', () => { this.measure(); density() }, { once: true })
         density()
         on(document, 'visibilitychange', () => {
-            if (document.hidden) this.letGo()
+            // What was in view is gone for `View.on_visible`, while the app still hears of it.
+            if (document.hidden) { this.send(Away, 1, 0, 0); this.letGo() }
             this.suspended = document.hidden
-            if (!document.hidden) this.redraw()
+            if (!document.hidden) { this.send(Away, 0, 0, 0); this.redraw() }
         })
         document.fonts?.addEventListener?.('loadingdone', () => { this.fonts.metrics.clear(); this.fonts.widths.clear(); this.renderer.bitmaps.clear(); this.renderer.wrapped.clear(); this.redraw() })
     }

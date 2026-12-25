@@ -2,11 +2,27 @@
 import { Reader } from './native.js'
 
 /**
+ * The token of this `vein dev` run. It comes with the address vein opens, after `#vein=`, is kept for reloads and other
+ * tabs and is taken out of the address bar, before the app reads the address. A page without it gets new code like any
+ * other, but `vein do` does not speak to it.
+ */
+export function token() {
+    const at = new URLSearchParams(location.hash.slice(1)), given = at.get('vein')
+    if (!given) { try { return localStorage.getItem('vein-token') ?? '' } catch { return '' } }
+    at.delete('vein')
+    history.replaceState(history.state, '', location.pathname + location.search + (String(at) ? `#${at}` : ''))
+    try { localStorage.setItem('vein-token', given) } catch { /* A private window: a reload asks for the address again. */ }
+    return given
+}
+
+/**
  * New code shares the memory and the function table of the old code, so everything the app holds stays where it is. The
  * old code is never freed: text and functions the state points at live in it.
  */
-export async function develop(view, about) {
-    const say = (words) => fetch('/blood/said', { method: 'POST', body: words }).catch(() => {})
+export async function develop(view, about, key) {
+    // A header no page of another site can send here.
+    const own = { 'x-vein': '1' }
+    const say = (words) => fetch('/blood/said', { method: 'POST', headers: own, body: words }).catch(() => {})
     const note = (words) => {
         if (!words) { view.note?.remove(); view.note = null; return }
         if (!view.note) { view.note = document.createElement('pre'); view.note.style.cssText = 'position:absolute;left:8px;right:8px;bottom:8px;z-index:10;max-height:60%;overflow:auto;margin:0;padding:14px 16px;border-radius:14px;background:#2b0d0d;color:#ffd7d3;font:12px/1.45 ui-monospace,Menlo,monospace;white-space:pre-wrap;'; view.box.append(view.note) }
@@ -14,7 +30,7 @@ export async function develop(view, about) {
     }
     view.tell = (words) => { note(words); say(words) }
     view.failed = (words) => { note(`${words}\nSave a file to go on.`); say(`stopped: ${words}`) }
-    drive(view)
+    drive(view, { ...own, 'x-vein-token': key })
     let { state, number } = about
     const swap = async (bytes) => {
         const old = view.code
@@ -29,7 +45,7 @@ export async function develop(view, about) {
         // A page that was reloaded a hundred times has a lot of old code in it.
         if (view.memory.buffer.byteLength > 1 << 30) return again('restarted from saved data, to free memory')
         const table = old.__indirect_function_table ?? view.table, at = old.blood_alloc(bytes, 65536) >>> 0, first = table.length
-        const answer = await fetch(`/blood/link?at=${at}&room=${bytes}&table=${first}`)
+        const answer = await fetch(`/blood/link?at=${at}&room=${bytes}&table=${first}`, { headers: own })
         if (!answer.ok) return again('restarted from saved data: the new code is much larger')
         const next = JSON.parse(answer.headers.get('x-blood')), module = await WebAssembly.compile(await answer.arrayBuffer())
         table.grow(next.table)
@@ -72,7 +88,7 @@ export async function develop(view, about) {
         await say(kept === 2 ? 'state kept' : 'data kept, view state reset')
     }
     let busy = Promise.resolve()
-    const events = new EventSource('/blood/events')
+    const events = new EventSource(`/blood/events?t=${encodeURIComponent(key)}`)
     let run = null
     events.onmessage = ({ data }) => {
         const [kind, words] = JSON.parse(data)
@@ -90,10 +106,16 @@ export async function develop(view, about) {
  * takes the pictures' boxes; the page takes the picture, of what Blood draws (not of video, maps and other views of the
  * page's own).
  */
-function drive(view) {
+function drive(view, own) {
     const DRIVE = 280
-    const done = (id, words) => fetch(`/blood/done?id=${id}`, { method: 'POST', headers: { 'x-vein': '1' }, body: words }).catch(() => {})
+    const done = (id, words) => fetch(`/blood/done?id=${id}`, { method: 'POST', headers: own, body: words }).catch(() => {})
+    // The console's last lines, for `vein do logs`.
+    const logged = [], keep = (kind, words) => { logged.push(`${new Date().toISOString().slice(11, 23)} ${kind} ${words.map(String).join(' ')}`.replace(/\n/g, ' ')); if (logged.length > 500) logged.shift() }
+    for (const kind of ['log', 'info', 'warn', 'error', 'debug']) { const was = console[kind].bind(console); console[kind] = (...words) => { keep(kind, words); was(...words) } }
+    addEventListener('error', (e) => keep('error', [e.message]))
+    addEventListener('unhandledrejection', (e) => keep('error', [e.reason]))
     view.asked = (id, line) => {
+        if (line.startsWith('logs|')) return done(id, `ok|${logged.slice(-Number(line.slice(5))).join('\n').replace(/\\/g, '\\\\').replace(/\|/g, '\\p').replace(/\n/g, '\\n')}`)
         if (!view.send(DRIVE, 0, id, 0, view.encoder.encode(line))) return done(id, 'no|The app cannot take a request now. Is it still running?')
         // A page nobody looks at gets no refreshes, and the player needs them.
         if (document.hidden) { let left = 120; const t = setInterval(() => { view.send(1, 0, fixed(view.width), fixed(view.height)); if (--left === 0) clearInterval(t) }, 50) }

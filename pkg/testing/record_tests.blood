@@ -1,0 +1,171 @@
+/// `record` on the test phone: what a finger or the player does comes out as steps by words.
+namespace testing.record_tests
+
+priv fn start() -> (testing.Phone<testing.testing_tests.Msg>, testing.testing_tests.App) {
+    let p = testing.phone<testing.testing_tests.Msg>()
+    let app = testing.testing_tests.App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+/// One event, as the bridge of a `vein dev` build passes it on: the player sees it before the app does.
+priv fn happens<A: ui.App<M>, M: std.Clone + std.Storable>(mut p: testing.Phone<M>, mut app: A, ev: ui.engine.HostEvent, text: str = "") {
+    drive.before(p.w, mut p.kept, ev, std.bytes.of_str(text))
+    let _ = p.happen(mut app, ev, std.bytes.of_str(text))
+}
+
+/// Sends one request and runs frames until it is answered.
+priv fn ask<A: ui.App<M>, M: std.Clone + std.Storable>(mut p: testing.Phone<M>, mut app: A, tool: str, args: Vec<str>) -> Vec<str> {
+    let line = std.bytes.of_str(drive.wire.request(tool, args))
+    let ev = ui.engine.HostEvent { kind: drive.wire.EV_DRIVE, mods: 0u32, a: 7, b: 0, t_ns: p.w.now_ns }
+    let step = drive.step(p.w, mut p.kept, ev, line, [], { => "" })
+    for _ in 0..3000 {
+        for e in step.feed { happens(mut p, mut app, e.0, e.1.clone()) }
+        if step.replies.len() > 0 { return drive.wire.unpack(step.replies[0].1) }
+        p.frame(mut app)
+        let tick = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0, b: 0, t_ns: p.w.now_ns }
+        step = drive.step(p.w, mut p.kept, tick, [], [], { => "" })
+    }
+    ["never answered"]
+}
+
+/// The steps a `record stop` answers with, each as its fields: the screen's line is left out.
+priv fn steps(reply: Vec<str>) -> str { std.text.join([std.text.join(drive.wire.unpack(reply[i]), " ") for i in 2..reply.len()], "; ") }
+
+/// A person's finger at the middle of the thing with these words.
+priv fn touched(mut p: testing.Phone<testing.testing_tests.Msg>, mut app: testing.testing_tests.App, words: str, phase: u32) {
+    for f in drive.found(p.w) {
+        if f.words != words { continue }
+        let (x, y) = drive.middle(f.rect)
+        happens(mut p, mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: p.w.now_ns })
+        p.frame(mut app)
+        return
+    }
+    assert false
+}
+
+test "record keeps what is done by words, and what a field ends up holding" {
+    let (p, app) = start()
+    assert ask(mut p, mut app, "record", ["check", "Tap me"])[0] == "no"
+    assert ask(mut p, mut app, "record", ["start", ""])[0] == "ok"
+    assert ask(mut p, mut app, "tap", ["Tap me", "", "", "", ""])[0] == "ok"
+    assert ask(mut p, mut app, "type", ["Name", "", "", "", "", "Ada", ""])[0] == "ok"
+    assert ask(mut p, mut app, "tap", ["Line 29", "", "", "", ""])[0] == "ok"
+    assert ask(mut p, mut app, "record", ["check", "Line 29"])[0] == "ok"
+    assert ask(mut p, mut app, "record", ["check", "Not there"])[0] == "no"
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    assert p.equals(drive.wire.unpack(r[1])[0], "screen", "the screen comes first")
+    assert p.equals(steps(r), "tap Tap me ; scroll_to Name ; tap Name ; write Ada; scroll_to Line 29 ; tap Line 29 ; see Line 29", "steps")
+    assert ask(mut p, mut app, "record", ["stop", ""])[0] == "no"
+}
+
+test "record tells a hold from a tap by how long the finger rests" {
+    let (p, app) = start()
+    assert ask(mut p, mut app, "record", ["start", ""])[0] == "ok"
+    touched(mut p, mut app, "Tap me", ui.touch.DOWN)
+    touched(mut p, mut app, "Tap me", ui.touch.UP)
+    touched(mut p, mut app, "Tap me", ui.touch.DOWN)
+    p.rest(mut app, 0.6)
+    touched(mut p, mut app, "Tap me", ui.touch.UP)
+    let got = steps(ask(mut p, mut app, "record", ["stop", ""]))
+    assert p.equals(got, "tap Tap me ; hold Tap me  0.6", "steps")
+}
+
+test "timings says how long the last action took to come to rest" {
+    let (p, app) = start()
+    assert ask(mut p, mut app, "timings", [])[0] == "no"
+    assert ask(mut p, mut app, "tap", ["Tap me", "", "", "", ""])[0] == "ok"
+    let r = ask(mut p, mut app, "timings", [])
+    assert r[0] == "ok" && r[1].starts_with("tap: at rest ") && r[1].contains("screen refreshes in that time") && r[1].contains("The app's view was drawn ")
+}
+
+pub enum Sign { Entry(str), Notes(str), Key(str) }
+/// `shown` is what "show password" leaves in the secure field's place: 1 a text editor, 2 a text field.
+pub struct Form { system: sui.System = sui.System {}, entry: str = "", notes: str = "", key: str = "", shown: u64 = 0 }
+
+impl ui.App<Sign> for Form {
+    fn draw(s: Self, mut v: ui.View<Sign>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("form", ui.Box { h: .Fill }) { mut v =>
+            if s.shown == 0 { sui.secure_field(mut v, e, "entry", "Entry", s.entry, false) { move x => .Entry(move x) } }
+            else if s.shown == 1 { sui.text_editor(mut v, e, "entry_shown", "Entry", s.entry, 1) { move x => .Entry(move x) } }
+            else { sui.text_field(mut v, e, "entry_plain", "Entry", s.entry) { move x => .Entry(move x) } }
+            sui.text_editor(mut v, e, "notes", "Notes", s.notes, 3) { move x => .Notes(move x) }
+            sui.text_editor(mut v, e, "key", "API key", s.key, 1) { move x => .Key(move x) }
+        }
+    }
+    fn on(mut s: Self, msg: Sign, mut _cmds: ui.Cmds<Sign>) {
+        match msg { .Entry(x) => s.entry = x.clone(), .Notes(x) => s.notes = x.clone(), .Key(x) => s.key = x.clone() }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Sign>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// One of the phone's own fields says what it holds, as it does on a phone.
+priv fn spells(mut p: testing.Phone<Sign>, mut app: Form, hint: str, words: str) {
+    let key: u64 = 0
+    for f in drive.found(p.w) { if f.words == hint { key = f.text_view } }
+    assert key != 0
+    let bytes = native.Args.new().text("view").text("text").flag(true).text(words).packed()
+    let ev = ui.engine.HostEvent { kind: native.EV_NATIVE, mods: 0u32, a: low_half(key), b: low_half(key >> 32u64), t_ns: p.w.now_ns }
+    drive.before(p.w, mut p.kept, ev, bytes.view_of())
+    let _ = p.happen(mut app, ev, bytes.view_of())
+    p.show(mut app)
+}
+
+priv fn low_half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+
+test "what the phone's own fields hold is recorded, and a secret only as a value to give" {
+    let p = testing.phone<Sign>()
+    let app = Form { system: p.system }
+    p.show(mut app)
+    assert ask(mut p, mut app, "record", ["start", ""])[0] == "ok"
+    spells(mut p, mut app, "Entry", "hunt")
+    spells(mut p, mut app, "Entry", "hunter2")
+    spells(mut p, mut app, "Notes", "buy milk")
+    spells(mut p, mut app, "API key", "k-12345")
+    assert app.entry == "hunter2" && app.notes == "buy milk"
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    assert p.equals(steps(r), "tap Entry ; secret Entry; tap Notes ; write buy milk; tap API key ; secret API key", "steps")
+    assert !std.text.join(r, " ").contains("hunter2") && !std.text.join(r, " ").contains("k-12345")
+}
+
+test "a secure field that the app then shows is secret to the end of the recording" {
+    let p = testing.phone<Sign>()
+    let app = Form { system: p.system }
+    p.show(mut app)
+    // As a text editor, which says what it holds as the phone's fields do.
+    assert ask(mut p, mut app, "record", ["start", ""])[0] == "ok"
+    spells(mut p, mut app, "Entry", "hunter2")
+    app.shown = 1
+    p.show(mut app)
+    spells(mut p, mut app, "Entry", "hunter2Z")
+    assert app.entry == "hunter2Z"
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    std.test.assert_msg(!std.text.join(r, " ").contains("hunter2"), "a text editor in its place wrote the words")
+    // As a text field that Blood draws: one arrow key is enough to have it read.
+    app.shown = 0
+    p.show(mut app)
+    assert ask(mut p, mut app, "record", ["start", ""])[0] == "ok"
+    app.shown = 2
+    p.show(mut app)
+    assert ask(mut p, mut app, "tap", ["Entry", "", "", "", ""])[0] == "ok"
+    assert ask(mut p, mut app, "key", ["left"])[0] == "ok"
+    let after = ask(mut p, mut app, "record", ["stop", ""])
+    std.test.assert_msg(!std.text.join(after, " ").contains("hunter2"), "a text field in its place wrote the words")
+    assert p.equals(steps(after), "tap Entry ; secret Entry", "steps")
+}
+
+test "an opened link is recorded without what is secret in it" {
+    let (p, app) = start()
+    assert ask(mut p, mut app, "record", ["start", ""])[0] == "ok"
+    for link in ["myapp://magic?code=S3CRET", "/reset?token=S3CRET"] {
+        happens(mut p, mut app, ui.engine.HostEvent { kind: ui.EV_ADDRESS, mods: 0u32, a: 0, b: ui.AT_LINK, t_ns: p.w.now_ns }, link.clone())
+    }
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    let got = steps(r)
+    assert !std.text.join(r, " ").contains("S3CRET")
+    assert got.contains("open myapp://magic?code=hidden") && got.contains("open /reset?token=hidden") && got.contains("had a secret in it")
+}

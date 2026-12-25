@@ -32,6 +32,14 @@ async function icons() {
     }
 }
 
+/** The launch screen kept up until the app says `screen.ready`, or `seconds` have passed: a cover that looks the same. */
+function hold(seconds) {
+    const cover = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'hold' }))
+    // Two frames on, so that what the app drew last is what comes into view.
+    addEventListener('blood:ready', () => requestAnimationFrame(() => requestAnimationFrame(() => cover.remove())), { once: true })
+    setTimeout(() => cover.remove(), seconds * 1000)
+}
+
 async function start() {
     let about = null
     const unread = new Set()
@@ -48,8 +56,11 @@ async function start() {
         // Text is measured with the app's own fonts from the first frame on.
         ...(config.families ?? []).flatMap((f) => ['', 'italic '].flatMap((s) => [400, 500, 600, 700].map((w) => document.fonts.load(`${s}${w} 17px "${f}"`).catch(() => unread.add(f))))),
     ])
+    if (config.launch_hold > 0) hold(config.launch_hold)
+    // Before the view, which reads the address too.
+    const dev = config.dev ? await import('./dev.js') : null, key = dev?.token()
     const view = new BloodView(box, { config, symbols, modules, whole: true })
-    if (config.dev) await (await import('./dev.js')).develop(view, JSON.parse(about))
+    if (dev) await dev.develop(view, JSON.parse(about), key)
     await view.start(module)
     if (unread.size) {
         // The app still runs, in the system's font. A dev session also says so on screen and in the terminal.
@@ -63,5 +74,7 @@ async function start() {
 }
 start().catch((e) => {
     console.error(e)
+    // What went wrong is shown, so nothing stays over it.
+    document.getElementById('hold')?.remove()
     box.replaceChildren(Object.assign(document.createElement('p'), { textContent: globalThis.WebAssembly && document.createElement('canvas').getContext('webgl2') ? 'The app did not load. Check your connection and try again.' : 'This browser is too old for the app, or does not let it draw. It needs WebAssembly and WebGL 2.' }))
 })

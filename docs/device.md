@@ -12,12 +12,14 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `background` | A run now and then, time to finish something, and downloads and uploads that go on without the app |
 | `location` | Where the phone is, once or as it moves. Compass. [Addresses](#addresses) |
 | `geofence` | Says when the phone enters or leaves a place, and where it goes while the app is away |
-| `photos`, `camera` | Pick or take pictures and videos, crop, turn and resize them, take a still from a video. A live camera you can animate, with QR and barcodes (not on Android yet) |
+| `photos`, `camera` | Pick or take pictures and videos, crop, turn and resize them, take a still from a video. A live camera you can animate, with QR and barcodes (on Android, QR codes so far, with `barcodes`) |
 | `library` | [The phone's photos](#the-photo-library): albums, the newest first, saving into them |
 | `screen` | How bright it is, which way it turns, keeping it out of screenshots, the system's bars |
 | `compose` | The phone's sheets for writing an email or a text message |
 | `printing` | Prints a page or a file, and makes PDFs |
-| `maps`, `video`, `web` | A [map](platforms.md#maps), a video player and web pages inside a screen. Sign-in through the browser |
+| `maps`, `video` | A [map](platforms.md#maps) and a video player inside a screen |
+| `web` | Sign-in through the browser, and pages in [the system's browser](#a-page-in-the-systems-browser) |
+| `webview` | [Web pages inside the app](#a-browser-and-pages-in-a-screen): in a screen, or a browser of the app's own |
 | `http` | Requests and web sockets |
 | `sqlite`, `files`, `secure` | A database, files, the Keychain |
 | `store` | In-app purchases and subscriptions |
@@ -27,6 +29,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `sound` | Play, record, read aloud in a chosen voice, speed and pitch |
 | `livephoto` | Pick a Live Photo and show it move |
 | `scanner` | Paper scanned into flat, straight pictures |
+| `barcodes` | QR codes in the live camera on [Android](#the-camera-and-other-pictures-that-move): add it beside `camera` |
 | `player` | Music and podcasts that play on when the app is left, with lock screen controls |
 | `speech` | Turns what someone says into words while they say it, with how loud it is |
 | `motion` | Tilt, the accelerometer, gyroscope, compass field, barometer and light sensor, steps |
@@ -39,7 +42,8 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `attest` | [Proof for your server](#proving-the-app-to-your-server) that it is your app on a real phone |
 | `tracking` | Apple's [question before following someone](#asking-to-track) between apps |
 | `haptics`, `clipboard`, `share` | Taps you can feel, copy and paste of words and pictures, the share sheet |
-| `phone` | Model and device, language and place, battery, network and mobile network, links that open the app, reviews. The time, its zone, and how people there write dates. Putting the keyboard away (`phone.hide_keyboard`): a tap on a button leaves it up. A finger dragged down into it (`phone.drag_hides_keyboard`) |
+| `review` | Asking for a review without leaving the app: the App Store's box, or Google Play's |
+| `phone` | Model and device, language and place, battery, network and mobile network, links that open the app. The time, its zone, and how people there write dates. Putting the keyboard away (`phone.hide_keyboard`): a tap on a button leaves it up. A finger dragged down into it (`phone.drag_hides_keyboard`) |
 
 ## Calling one
 
@@ -64,6 +68,29 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 - Every failure is a `native.Error` with a fixed `code` (`denied`, `missing`, `cancelled`, `unavailable`, `failed`)
   and `words` you can show.
 - `gallery/device.blood` uses nearly all of them.
+
+## Can this device, and may the app
+
+`here` asks whether this device can do a thing at all, and is answered with `.Here(native.Here)`: `.Yes`, or why not
+(`.NoneHere`, `.TurnedOff`, `.NotSetUp`, `.NotYet`). `access` asks whether the app may, without bothering the person,
+and `ask` asks them. Both are answered with `.Access(native.Access)`:
+
+```blood
+.Open => { let _ = notify.access(mut cmds) }
+.Allow => { let _ = notify.ask(mut cmds) }
+.Settings => phone.open_settings(mut cmds)
+.Notify(.Access(may)) => s.may = may
+
+// in `draw`
+match s.may {
+    .CanAsk => sui.button(mut v, e, "ask", "Turn on reminders", sui.ButtonSpec {}, .Allow)
+    .SettingsOnly => sui.button(mut v, e, "settings", "Open Settings", sui.ButtonSpec {}, .Settings)
+    .Allowed | .Partly | .Forbidden => ()
+}
+```
+
+A person who said no is not asked again: `.SettingsOnly` says that all you can do is send them to the settings.
+`.Partly` is some of it, such as only the photos they chose. `.Forbidden` is out of their hands, as on a child's phone.
 
 ## Asking a server
 
@@ -100,7 +127,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 
 `photos.pick` and `photos.take` answer `Picked` with the pictures as they are, which can be large and, from an iPhone's
 library, HEIC. `photos.jpeg` makes an upright JPEG copy no longer than you say on its longer side, and answers `Picked`
-with it. In a test, `p.fake("photos.jpeg", testing.picked(["tmp:photos/small.jpg"]))`.
+with it. In a test, `p.fake("photos.jpeg", photos.fake.picked(["tmp:photos/small.jpg"]))`.
 
 ```blood
 pub enum Msg { Add, Photos(photos.Event) }
@@ -132,8 +159,8 @@ pub enum Msg { Turn(str), Still(str), Keep(str), Photos(photos.Event), Library(l
 .Library(e) => match e { .Saved(_) => s.note = "Saved", .Failed(why) => s.note = why.words.clone() }
 ```
 
-In a test, `p.fake("photos.edit", testing.picked(["tmp:photos/turned.jpg"]))` and
-`p.fake("library.save", testing.saved("tmp:photos/turned.jpg"))`.
+In a test, `p.fake("photos.edit", photos.fake.picked(["tmp:photos/turned.jpg"]))` and
+`p.fake("library.save", library.fake.saved("tmp:photos/turned.jpg"))`.
 
 ## Cropping a picture
 
@@ -221,7 +248,10 @@ pub enum Msg { Start, Film, ShowCode, Screen(screen.Event) }
 can be resized, may not obey `lock`. The brightness goes back when the app goes away, and returns when it comes back.
 `screen.restore_brightness` gives it back before that.
 
-In a test, `p.fake("screen.here", testing.screen_can())`, and answer `screen.capture` with `testing.screenshot()`.
+`screen.ready` takes away a launch screen that `app.json` holds, once what your app shows first is there:
+[The launch screen](platforms.md#the-launch-screen).
+
+In a test, `p.fake("screen.here", screen.fake.can())`, and answer `screen.capture` with `screen.fake.screenshot()`.
 
 ## Email, messages and printing
 
@@ -263,6 +293,11 @@ that asks again and again. A browser has nothing to ask and fails with `unavaila
 `motion.here` answers which sensors there are. `motion.sense` reads one so many times a second until `native.stop`. A
 simulator has none. An iPhone does not tell apps how bright it is, and Android keeps no history of steps.
 
+`motion.watch` sends where gravity pulls and how the phone is being pushed. `motion.watch_attitude` sends the same
+phone as three angles in radians, the same on iPhone, Android and the web: `pitch`, how far the top is tipped up,
+`roll`, how far the right side is tipped down, and `yaw`, how far it has turned since you began. Held near upright,
+`yaw` and `roll` turn about nearly the same line and can jump by half a turn; gravity says more there.
+
 ```blood
 pub enum Msg { Start, Level(bool), Motion(motion.Event) }
 pub struct App { has_level: bool = false, reading: u64 = 0, x: f64 = 0.0, y: f64 = 0.0 }
@@ -281,7 +316,8 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 ```
 
 `Pressure` comes with the meters climbed since you began. `motion.steps_between` asks an iPhone for the steps of up to a
-week. In a test, `testing.motion_here()` and `testing.reading(0, 0.0, 0.0, -1.0)`.
+week. In a test, `motion.fake.here()`, `motion.fake.reading(.Accelerometer, 0.0, 0.0, -1.0)` and
+`motion.fake.attitude(0.1, 0.0, 0.0)`.
 
 ## Bluetooth devices
 
@@ -350,12 +386,13 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 ```
 
-- `nfc.read` and `nfc.write` wait for a tag, answer once, and stop waiting. `native.stop` of the number they return
+- `nfc.read` and `nfc.write` wait for a tag, answer once, and stop waiting. `nfc.cancel` with the number they return
   gives up sooner. An iPhone shows its own sheet with your `message` on it; on Android and in a browser say on your
   screen that the app is waiting.
 - `nfc.link`, `nfc.text` and `nfc.data(mime, bytes)` make records. `write` replaces what the tag held. A small tag holds
   about 130 bytes: `room` in `Tag` says how many.
-- `nfc.here` answers whether this device can reach tags. Ask before you show a button.
+- `nfc.here` answers whether this device can reach tags, and `.TurnedOff` where the person has NFC off. Ask before you
+  show a button.
 - An iPhone needs a paid Apple developer team for this: `vein` adds the entitlement. An app signed with a free team
   turns it off in `app.json`, `"entitlements": { "com.apple.developer.nfc.readersession.formats": false }`, and then
   cannot read tags. Put your own words for the person under `"plist"`, `NFCReaderUsageDescription`.
@@ -385,6 +422,36 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 ```
+
+## Recording while the app is away
+
+When the app is left, iPhone ends a recording made with `sound.record`, and `Recorded` follows. Android lets it run on
+but it hears only silence. An app whose recordings should go on says so in `app.json`:
+
+```json
+"background_recording": true
+```
+
+or, with the words Android's notification should say, `"background_recording": "Recording your walk"`. iPhone then
+shows its orange dot, and Android its own and a notification that leads back to the app. `native.stop` ends it as
+always. Start it while the app is on screen: Android does not let an app that is away take the microphone.
+
+A phone call ends a recording on iPhone, and `Recorded` follows with what came before it. On Android the recording goes
+on and is silent for as long as the call.
+
+Swiping the app out of the recent apps ends it, and the file is whole. `Recorded` may then never arrive, so do not keep
+the only note of a recording in memory: the path is the one you gave, and at the next start `files.list(mut cmds, "")`
+says whether it is there.
+
+The stores look at apps that do this, so ask for it only where people mean to keep recording:
+
+- **Apple** allows the background audio mode only for what it is for
+  ([guideline 2.5.4](https://developer.apple.com/app-store/review/guidelines/#performance)), and asks for the person's
+  clear consent and a sign they can see or hear while you record (2.5.14). Show in your app that it is recording, and
+  say why in the microphone question: `"plist": { "NSMicrophoneUsageDescription": "…" }` in `app.json`.
+- **Google Play** asks each app for Android 14 and later to declare the service in Play Console, under App content,
+  Foreground service permissions ([how](https://support.google.com/googleplay/android-developer/answer/13392821)): the
+  type is microphone, with what it is for, what happens if it is stopped, and a video of a person starting it.
 
 ## Language, place and the phone itself
 
@@ -516,7 +583,8 @@ and to headphones. It takes a file or an "https://" address. One track plays at 
 `player.seek` jumps to a second of it, and `player.set_speed` plays it faster or slower, 1.0 being as it was recorded.
 
 `At` says where it is and whether it is playing, however that changed. With `skips`, `Next` and `Previous` arrive while
-the app is away too: `play` the next track when you hear one, or `Finished`. `native.stop` ends it.
+the app is away too: `play` the next track when you hear one, or `Finished`. `native.stop` ends it. In a test,
+`p.says` with `player.fake.at(12.0)`, `player.fake.finished()`, `player.fake.next()` or `player.fake.previous()`.
 
 Only add `player` to an app that plays this way. It declares background audio to the App Store, and on Android a
 service that plays in front of the person, and Apple turns down an app that declares it and does not use it.
@@ -567,8 +635,8 @@ A simulator has no one to listen to. Say in `app.json` what it should hear:
 ```
 
 Builds made for development hear that, one word after the other, and ask for no permission. A build for the App Store or
-Google Play listens to the microphone. In a test, answer `speech.listen` with `testing.spoken("…")`, `testing.loud` and
-`testing.silent`.
+Google Play listens to the microphone. In a test, answer `speech.listen` with `speech.fake.words("…")`, `speech.fake.level` and
+`speech.fake.ended`.
 
 ## Selling, and practicing it
 
@@ -668,9 +736,9 @@ The Mac's and Siri's voice were not tried.
 
 ## The phone's search
 
-`search` puts the app's things, such as a recipe, a note or a person, in Spotlight on an iPhone or a Mac. Each carries
-the address of its place, so give your places [addresses](components.md#addresses) first: a tap on a hit opens the app
-there, with nothing more to write.
+`search` puts the app's things, such as a recipe, a note or a person, in Spotlight on an iPhone or a Mac, and in the
+launcher's search on Android. Each carries the address of its place, so give your places
+[addresses](components.md#addresses) first: a tap on a hit opens the app there, with nothing more to write.
 
 ```blood
 pub enum Msg { Saved(u64), Deleted(u64), SignedOut, Search(search.Event) }
@@ -692,11 +760,23 @@ Adding the same place again replaces what was there, and an item's `words` are m
 stays until the app takes it away or is deleted. In a test, `p.asked("search.add")` counts the calls, and
 `p.open_address` is a tap on a hit.
 
-Android and the web have none of this: `search.here` answers false, and the other calls `.Failed`. A web page is found
-by search engines. Android has no search an app can count on being shown in: the launcher of an Android 15 emulator did
-not even list an app's shortcut there.
+**Android holds far less.** The one way in that a stock launcher shows is a shortcut, so each item is one:
 
-In an iPhone simulator a hit opened the app at its place, both closed and running. On a Mac it was only built.
+- An app holds 11 items, the newest ones: add more and the oldest go, with no word of it. A phone that allows an app
+  fewer than 15 shortcuts holds fewer. Give it what the person used last, not everything.
+- Only the title is searched. `words` do nothing there, and `text` shows only where a launcher has room for it.
+- The launcher lists up to five of an app's items for one search, below what the web suggests.
+- A long press on the app's icon shows the items too, under its [quick actions](#quick-actions-and-siri), when the app
+  has fewer than four of those.
+- An item the person drags to a home screen stays there, and is greyed out once the app takes it away (not tried).
+- The icon beside each is the app's own.
+
+`search.here` is true on every Android phone, but only the Pixel launcher of an Android 15 emulator has been seen to list
+the items. Other makers' launchers and older Androids were not tried. The web has none of this: `search.here` answers
+false, and the other calls `.Failed`. A web page is found by search engines.
+
+In an iPhone simulator a hit opened the app at its place, both closed and running, and the same on the Android emulator.
+On a Mac it was only built.
 
 ## The phone's language model
 
@@ -811,7 +891,9 @@ into your own folder. What is shared comes from another app, so treat it as some
   closes. iOS does not let that page open the app, so `Got` comes when the person next opens it, or at once if it is
   already in front. The page is a second program, with an identifier of its own (your bundle and `.share`) and an app
   group. Xcode makes both when it signs, and a free team may only make ten identifiers a week.
-- **A web page** cannot be shared into.
+- **The web.** Only an app the person has installed can be offered, and only by Chrome and Edge: on Android, ChromeOS
+  and Windows. Safari and Firefox have no such thing. Sharing opens the app, and `Got` comes as it opens. It works in a
+  built app, not under `vein dev`, which has no service worker.
 
 The Gallery has the row but no `"receives"` in its app.json, so that trying it takes no identifier from your team: add
 `"receives": ["text", "link", "image"]` to `gallery/app.json` to turn it on.
@@ -895,8 +977,8 @@ fails with `unavailable` for the rest.
 ## Links to your site
 
 `"links": ["myapp"]` in `app.json` makes `myapp://notes/1` open the app, and `"domains": ["example.com"]` the links of
-your site. An app whose pages have [addresses](components.md#addresses) shows the page. The `phone` module also says
-`phone.Event.Opened(link)`, for what is not a page. [A link that opens your app](links.md) goes from `app.json` to a
+your site. An app whose pages have [addresses](components.md#addresses) shows the page. For what is not a page, the app and every
+plugin hear `native.Life.Opened(link)`, which the `phone` module says as `phone.Event.Opened(link)`. [A link that opens your app](links.md) goes from `app.json` to a
 check that it works, with what the site has to say.
 
 ## Messages from a server
@@ -930,7 +1012,7 @@ Google Play services would send them: a closed app ran `update`, and taps on a m
 app's own and on one Firebase shows by itself all reached `Tapped`. Where Android has put several of an app's
 notifications in one group, a tap on the group opens the app without saying which.
 
-A test sends one with `p.says(mut app, testing.push_message("sale", false, 7))`.
+A test sends one with `p.says(mut app, push.fake.message("sale", false, 7))`.
 
 `notify.category(cmds, "reply", buttons)` gives buttons to a server's notification that names the category.
 `notify.channel` makes an Android channel, which the person can set up by itself. `notify.cancel(cmds, id)` takes a
@@ -1021,7 +1103,7 @@ away, and says "cancelled" when it is opened again.
 `here` is false in a browser, on the iPhone simulator, and when background refresh is turned off in Settings. A browser
 runs nothing for a closed page: `schedule` fails there, `hold` has nothing to do, and transfers last as long as the page.
 
-A test says `p.says(mut app, testing.due())`, `testing.transferred("map")` or `testing.transfer_failed("map")`.
+A test says `p.says(mut app, background.fake.due())`, `background.fake.finished("map")` or `background.fake.transfer_failed("map")`.
 Nothing has to be set up in an Apple or Google account.
 
 ## Places, while the app is away
@@ -1062,19 +1144,19 @@ An iPhone shows its location mark. It takes a lot of battery: stop when you have
 
 `app.json` can say why in your words: `"plist": { "NSLocationAlwaysAndWhenInUseUsageDescription": "…" }`. `here` is
 false in a browser: `add` fails there, and `follow` lasts as long as the page. A test says
-`p.says(mut app, testing.crossed("home"))` or `testing.moved(37.33, -122.0)`.
+`p.says(mut app, geofence.fake.crossed("home"))` or `geofence.fake.moved(37.33, -122.0)`.
 
 ## A browser, and pages in a screen
 
-`web.Browser` is a browser of the app's own: a page with its bars, over the app. Keep one in the app and give it what is
-tapped.
+`vein add webview`. `webview.Browser` is a browser of the app's own: a page with its bars, over the app. Keep one in the
+app and give it what is tapped.
 
 ```blood
-pub struct App { browser: web.Browser = web.Browser {} }
-pub enum Msg { Read, Browser(web.BrowserTap) }
+pub struct App { browser: webview.Browser = webview.Browser {} }
+pub enum Msg { Read, Browser(webview.BrowserTap) }
 
 // in `draw`, once
-web.browser(mut v, e, s.browser) { move t => .Browser(t) }
+webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
 
 // in `update`
 .Read => s.browser.open("https://blood-lang.org")
@@ -1094,15 +1176,15 @@ then out of the browser (`View.on_back`, in [components.md](components.md)).
 **To name a site yourself**, as in a list of links, read the address as the browser's bar does, not with your own split:
 
 ```blood
-let who = web.host_of("https://bank.com@Evil.com:8080/a")    // "evil.com", never "bank.com"
-let how = web.scheme_of("HTTPS://example.com")              // "https", "" with no scheme
-let shown = web.host_name("Bücher.de.")                     // "xn--bcher-kva.de"
+let who = webview.host_of("https://bank.com@Evil.com:8080/a")    // "evil.com", never "bank.com"
+let how = webview.scheme_of("HTTPS://example.com")              // "https", "" with no scheme
+let shown = webview.host_name("Bücher.de.")                     // "xn--bcher-kva.de"
 ```
 
 **What its pages may do** is plain data:
 
 ```blood
-s.browser.rules = web.Rules { hosts: ["example.com"], private: true }
+s.browser.rules = webview.Rules { hosts: ["example.com"], private: true }
 ```
 
 - `hosts`: only these, each with its subdomains. Links to any other open in the system's browser. Empty shows every host.
@@ -1113,26 +1195,32 @@ s.browser.rules = web.Rules { hosts: ["example.com"], private: true }
   module's `module.json` on Android.
 
 Whatever brings a page to an address (a link, a redirect, a script, a form, a new window) is held to the same rules by
-the host code. `file:`, `javascript:`, `data:` and `blob:` are never pages. `tel:`, `mailto:` and another app's links go
-to the system when they are tapped. Downloads go to the system's browser, a new window opens in the same page, and a
-certificate that is wrong is never passed over.
+the host code. `file:`, `javascript:`, `data:` and `blob:` are never pages (`native.never_opened(url)` says so of an
+address, from the one list in `native.never_opened_schemes()`; `native.scheme_of(url)` is its kind). `tel:`, `mailto:`
+and another app's links go to the system when they are tapped. Downloads go to the system's browser, a new window opens
+in the same page, and a certificate that is wrong is never passed over.
 
-`web.page(mut v, "help", "https://example.com/help", .Fill, .Fixed(400.0), 12.0) { x => .Some(.Page(x)) }` is a page
-inside a screen, without bars. It tells `web.Event`, and takes `web.tell(cmds, "help", .Reload)`. Given HTML instead of
+`webview.page(mut v, "help", "https://example.com/help", .Fill, .Fixed(400.0), 12.0) { x => .Some(.Page(x)) }` is a page
+inside a screen, without bars. It tells `webview.Event`, and takes `webview.tell(cmds, "help", .Reload)`. Given HTML instead of
 an address, it shows that. A page can call `window.webkit.messageHandlers.app.postMessage("…")`, which arrives as
 `.Said` from its main frame only. **Do not trust it:** any page shown can send anything.
 
 **On the web** a browser lets an app neither read nor follow another site's page, and many sites refuse to be framed, so
-`web.Browser` opens those in a new tab. Pages of the app's own address are shown in it, with history, titles and the
+`webview.Browser` opens those in a new tab. Pages of the app's own address are shown in it, with history, titles and the
 rules.
 
-`web.open` is the system's own browser over the app (Safari's sheet, a Custom Tab). Use it to send the person to pay or
-to manage an account: it has their sign-ins. **To sign in use `web.sign_in`**, not a page of your own: Google and others
-refuse to sign people in inside an app's page, and the app could read what is typed there.
-
-In a test, `p.view_says(mut app, "web.page", web.Event.Changed(web.Page { url: "https://example.com" }))` says the page
-loaded, and `web.Event.Broke(web.Trouble { cause: .Offline })` that it failed. Every `.Page` and command is in
+In a test, `p.view_says(mut app, "webview.page", webview.Event.Changed(webview.Page { url: "https://example.com" }))` says the page
+loaded, and `webview.Event.Broke(webview.Trouble { cause: .Offline })` that it failed. Every `.Page` and command is in
 [browser_tests.blood](../gallery/browser_tests.blood).
+
+## A page in the system's browser
+
+`vein add web`. `web.open(cmds, url)` is the system's own browser over the app (Safari's sheet, a Custom Tab). Use it to
+send the person to pay or to manage an account: it has their sign-ins. It tells `.Closed` when they close it.
+`web.outside(cmds, url)` hands a link to the browser itself, or to the app it belongs to. **To sign in use
+`web.sign_in`**, not a page of your own: Google and others refuse to sign people in inside an app's page, and the app
+could read what is typed there. An app that only does these carries nothing of `webview`'s: no page view, no browser, no
+Share or clipboard.
 
 ## Signing in
 
@@ -1179,12 +1267,12 @@ module on a free team, put `"entitlements": { "com.apple.developer.applesignin":
 JSON Web Token that your server checks against Apple's keys. Apple gives the name and the email only the first time, so
 keep them then. `appleid.check(cmds, user)` says whether someone still lets you.
 
-**Google**, and Apple on Android and the web, sign in on their own web pages: `web.sign_in` opens the page, and your
-server receives the answer. For Google's sheet inside an Android app instead, write a module (below) that lists Google's
+**Google**, and Apple on Android and the web, sign in on their own web pages: `web.sign_in` (`vein add web`) opens the
+page, and your server receives the answer. For Google's sheet inside an Android app instead, write a module (below) that lists Google's
 `androidx.credentials` and `googleid` libraries under `android.libraries` in its `module.json`, each as
 `group:name:version:aar:sha256` with all that they depend on.
 
-In a test, answer with `testing.passkey_made()`, `testing.passkey_used()` and `testing.apple_person()`.
+In a test, answer with `passkeys.fake.made()`, `passkeys.fake.signed_in()` and `appleid.fake.signed_in()`.
 
 ## People, dates and things to do
 
@@ -1227,9 +1315,22 @@ v.stack("me", ui.Box { w: .Fixed(160.0), h: .Fixed(160.0), style: round }) { mut
 }
 ```
 
+With `codes: true` in `camera.Live` it reads QR and bar codes, of the kinds `camera.Spec` lists. What one says arrives
+as `.Code`, once until another is seen. iPhone and Mac read them themselves.
+
+On Android, add the `barcodes` package beside `camera`. It reads with [ZXing](https://github.com/zxing/zxing), on the
+phone and without Google Play, from up to ten frames a second, and adds about 0.2 MB to the app; an app that only takes
+pictures carries none of it. So far only QR codes have been seen read from Android's camera: do not count on bar codes
+there yet. Without the package, `codes` there answers with a problem that says to add it.
+
 `camera.shoot(mut cmds)` takes a photo. It arrives in `App.heard` through `camera.heard`, as do codes and problems. The
 camera runs while something on screen shows it, and stops by itself. The simulator has none, so there it is a moving test
 picture. `gallery/lens.blood` throws one around.
+
+In a browser that reads no codes by itself (Safari, Firefox, Chrome on Windows and Linux), `codes` makes the app fetch a
+reader from its own server the first time, about 400 KB compressed (ZXing, `web/zxing/LICENSE.txt`), and keep it for
+when there is no network, until your next build, which fetches it again. It says the same kinds of code as the iPhone,
+each once.
 
 Your own module can make such a picture, from a video decoder or a filter, say:
 

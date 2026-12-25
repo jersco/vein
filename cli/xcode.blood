@@ -165,6 +165,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     let c = a.config.clone()
     let name = a.target()
     let made = "$MADE/${a.name}"
+    p.check_settings(a)?
     let used = p.modules(a.name)?
     let live = c.flag("live_activities")
     let widgets = c.at("widgets")
@@ -196,19 +197,23 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         plist.set("BloodAppGroup", text(share))
         entitlements.set("com.apple.security.application-groups", texts([share.clone()]))
     }
-    // Products to practice buying with. The list is a setting of the debug build, so a release has none of it.
-    if c.has("store") { plist.set("VeinPracticeStore", text(setting("VEIN_PRACTICE_STORE"))) }
-    if c.has("speech") { plist.set("VeinPracticeSpeech", text(setting("VEIN_PRACTICE_SPEECH"))) }
+    // What modules read in the running app, and what they practice with, such as products to buy. The second is a
+    // setting of the debug build, so a release has none of it.
+    let theirs = keys_in(used, "config").filter { k => c.has(k) }
+    if theirs.len() > 0 { plist.set("BloodConfig", .Dict(theirs.map { k => Field { key: k.clone(), value: c.at(k) } })) }
+    let practice = keys_in(used, "practice").filter { k => c.has(k) }
+    for k in practice { plist.set("VeinPractice${pascal(k)}", text(setting(practice_setting(k)))) }
     let catalog = p.path("$made/Assets.xcassets")
     remove(catalog)
     let launch = p.launch(a)?
     if launch is .Some(_) || exists(p.path(a.path("icon.png"))) { write("$catalog/Contents.json", "{\"info\":{\"author\":\"xcode\",\"version\":1}}")? }
     if launch is .Some(l) { plist.set("UILaunchScreen", p.apple_launch(a, l, catalog)?) }
+    if a.config.has("launch_hold") { plist.set("BloodLaunchHold", a.config.at("launch_hold")) }
     // Links to these open the app, and with passkeys the site and the app share them. The site has to say so too.
     let domains = web_domains(c)?
     if domains.len() > 0 {
         let claimed = domains.map { d => "applinks:$d" }
-        if used.any({ m => m.name == "passkeys" }) { for d in domains { claimed.push("webcredentials:$d") } }
+        if used.any({ m => m.info.flag("web_credentials") }) { for d in domains { claimed.push("webcredentials:$d") } }
         entitlements.join(make([("com.apple.developer.associated-domains", texts(claimed))]))
     }
     // What iOS and the Mac choose among, and offer in Settings for this app alone.
@@ -216,6 +221,8 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     if spoken.len() > 0 { plist.set("CFBundleLocalizations", texts(spoken)) }
     // The app's own words replace a module's. Its lists, such as background modes, add to them.
     plist.join(c.at("plist"))
+    // A recording goes on while the app is left, when app.json says so.
+    if recording_away(c, used) is .Some(_) { plist.join(make([("UIBackgroundModes", .List([text("audio")])), ("BloodBackgroundRecording", .Flag(true))])) }
     entitlements.join(c.at("entitlements"))
     // false leaves out what a module asks for, such as one that a free Apple team cannot sign.
     for f in c.at("entitlements").fields() { if f.value is .Flag(false) { entitlements.drop(f.key) } }
@@ -262,20 +269,27 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     sources.push("$made/Modules.swift")
     sources.push("$made/Plugins.swift")
     // What Siri and Shortcuts can run. It has to be in the app's own code, where the build finds it.
+    // `check_settings` has seen that a module takes them, but for `vein add`, which writes the project before its file.
     if c.at("actions").items().len() > 0 {
-        if !used.any({ m => m.name == "shortcuts" }) { fail Stop { words: "${a.path("app.json")} has \"actions\", which take the shortcuts module: add Dep { name: \"shortcuts\", allow_ffi: true } to package.blood." } }
-        write(p.path("$made/Actions.swift"), action_code(c.at("actions"))?)?
-        sources.push("$made/Actions.swift")
+        for m in used {
+            let take = m.info.word("actions", "")
+            if take == "" { continue }
+            write(p.path("$made/Actions.swift"), action_code(c.at("actions"), take)?)?
+            sources.push("$made/Actions.swift")
+            break
+        }
     }
     for m in used { for f in m.info.words("swift") { sources.push(join(m.folder, f)) } }
-    if extends { sources.push("${p.pkg}/widget/ios/Shared.swift") }
+    // What the app and its widgets both see is in a file of the widgets'. A module with "app_group" reads it, widgets or not.
+    let shared = extends || used.any({ m => m.info.flag("app_group") })
+    if shared { sources.push("${p.pkg}/widget/ios/Shared.swift") }
     // Why the app uses what Apple asks about: the host's reasons, each plugin's and app.json's.
     let host_says = parse(read_text(p.path("${p.pkg}/native/ios/privacy.json"))?, "privacy.json")?
     let widget_says = parse(read_text(p.path("${p.pkg}/widget/ios/privacy.json"))?, "privacy.json")?
     let mine = c.at("privacy")
     if privacy_fault(mine) != "" { fail Stop { words: "${a.path("app.json")}: ${privacy_fault(mine)}." } }
     let says: Vec<Data> = [host_says.clone()]
-    if extends { says.push(widget_says.clone()) }
+    if shared { says.push(widget_says.clone()) }
     for m in used { says.push(m.info.at("privacy")) }
     says.push(mine.clone())
     let missing: Vec<str> = []
@@ -337,13 +351,13 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     }
 
     // The app's page in the share sheet
-    if kinds.len() > 0 {
-        let from = used.filter { m => m.name == "receive" }
-        if from.len() == 0 { fail Stop { words: "${a.path("app.json")} has \"receives\", which takes the receive module: add Dep { name: \"receive\", allow_ffi: true } to package.blood." } }
+    let from = used.filter { m => m.info.has("share_page") }
+    if kinds.len() > 0 && from.len() > 0 {
+        let page = join(from[0].folder, from[0].info.word("share_page", ""))
         let side = "${name}Share"
         write(p.path("$made/Share.plist"), share_plist(kinds, share).plist())?
         write(p.path("$made/Share.entitlements"), make([("com.apple.security.application-groups", texts([share.clone()]))]).plist())?
-        let parts: Vec<str> = [x.file(join(from[0].folder, "Extension.swift"))]
+        let parts: Vec<str> = [x.file(page.clone())]
         let own = common.clone()
         own.merge(make([
             ("PRODUCT_BUNDLE_IDENTIFIER", text("${a.bundle()}$$(VEIN_COPY).share")), ("PRODUCT_NAME", text(side)), ("INFOPLIST_FILE", text("$made/Share.plist")),
@@ -352,7 +366,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         let ids = x.all_built(side, parts)
         let swift = x.phase(side, "PBXSourcesBuildPhase", ids, .Null)
         let carried: Vec<str> = [swift]
-        if privacy_uses(read_text(p.path(join(from[0].folder, "Extension.swift")))?).len() > 0 {
+        if privacy_uses(read_text(p.path(page))?).len() > 0 {
             write(p.path("$made/share/PrivacyInfo.xcprivacy"), privacy_manifest([from[0].info.at("privacy"), mine.clone()]).plist())?
             let manifest = x.all_built(side, [x.file("$made/share/PrivacyInfo.xcprivacy")])
             carried.push(x.phase(side, "PBXResourcesBuildPhase", manifest, .Null))
@@ -363,8 +377,12 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     }
 
     let hot = debug.clone()
-    if c.has("store") { hot.set("VEIN_PRACTICE_STORE", text(base64(std.bytes.of_str(c.at("store").json())))) }
-    if c.has("speech") { hot.set("VEIN_PRACTICE_SPEECH", text(base64(std.bytes.of_str(c.word("speech", ""))))) }
+    for k in practice {
+        let v = c.at(k)
+        // Text as it is, anything else as JSON.
+        let said = if v is .Text(s) { s.clone() } else { v.json() }
+        hot.set(practice_setting(k), text(base64(std.bytes.of_str(said))))
+    }
     hot.merge(make([("GCC_PREPROCESSOR_DEFINITIONS", texts(["BLOOD_RELOAD=1", inherited.clone()])), ("GCC_SYMBOLS_PRIVATE_EXTERN", text("NO"))]))
     let configs = x.configs(name, settings, hot, release)
     let made_ = x.target(name, "application", phases, configs, after)

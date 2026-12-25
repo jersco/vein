@@ -38,7 +38,7 @@ const told = (r) => {
 const made = (r) => r.kind === 'text' ? { recordType: 'text', data: r.text } : r.kind === 'link' ? { recordType: 'url', data: r.text } : { recordType: 'mime', mediaType: r.mime, data: r.bytes }
 
 export default {
-    here: () => ({ here: !!globalThis.NDEFReader }),
+    here: () => ({ here: globalThis.NDEFReader ? 'yes' : 'noneHere' }),
     async read(_, answers) {
         const tags = reader()
         const mine = begin(answers)

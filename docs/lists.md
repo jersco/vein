@@ -160,6 +160,10 @@ pub fn meal_row(mut v: ui.View<Meal>, e: sui.Env, id: u64, name: str, at: str) {
 }
 ```
 
+The title takes 2 lines at most, 3 from a text size of 1.2, and ends in "…" where there is more. Where the value does
+not fit beside the words, as on a narrow phone with large text, it stands under them, and the detail goes on to more
+lines. No number breaks.
+
 `picture` is `.None`, `.Symbol(name)`, `.Image(source)`, `.Letters(words)`, or `.Own` with `sui.item_row_with`, whose
 block draws it. Give `said` when the row should be read in other words than the ones it shows.
 
@@ -249,6 +253,46 @@ Titles and footers stay on screen while their rows are in view (`sticky: false` 
   up. Older rows added above do not move what is on screen.
   Where something floats over the foot of the page (a box over a `layered_sheet`), `under` is the points of the
   page below the list that it covers, so that the last row stays above it.
+
+## Rows that come into view
+
+`v.on_visible(seen: msg)`, after a node, sends `seen` once it has been seen, `gone` when it no longer is: for
+impressions, a video that plays only while it can be seen, or loading what a row shows.
+
+```blood
+v.text_box("title", post.title, .Fill, .Hug, st)
+v.on_visible(seen: .Seen(post.id), after: 1.0, gone: .Some(.Left(post.id)))
+```
+
+- `share: 0.5` is how much of the node, or of the page if it is larger than that, has to show; 0.0 is any of it.
+- `after` is how many seconds it has to have shown.
+- It is gone when it is scrolled out, under a sheet or another page, no longer drawn, or the app leaves the screen, and
+  seen again it sends `seen` again.
+- A node is told apart by its identity, so give rows keys (`sui.list` does). Where one place shows one thing after
+  another, `of: post.id` says which: the old one is gone and the new one has yet to be seen.
+- `draw` does not run to watch, and an app that watches nothing pays nothing.
+
+For paging use `more` (above), which does not wait for a row to be seen.
+
+## Columns of unequal height
+
+`sui.masonry` puts pictures or cards of unequal height in columns, each in the column that is shortest when its turn
+comes, and draws only those near the screen.
+
+```blood
+let spec = sui.Masonry { count: s.photos.len(), least_width: 150.0, more: 6 }
+sui.masonry_sized(mut v, e, "wall", spec, { i => s.photos[i].id }, { i, width => width / s.photos[i].ratio }, { _ => .LoadMore }) { mut v, i =>
+    photo(mut v, e, s.photos[i])
+}
+```
+
+- `columns: 2` is how many; with `least_width`, as many as fit at least that wide, and never fewer than `columns`.
+- `masonry_sized` is told each height for a width, so every place is exact from the start. `masonry` finds heights out
+  by drawing, and `guess` is about how high an item is.
+- `more` is as for `list`: `.More` when that many items or fewer are left below the screen, once for each count.
+- New items at the end move nothing. A change further up places everything from there on again, and a new width places
+  all again, both around the item at the top of the screen.
+- A screen reader and the Tab key take the items by number, not column by column.
 
 ## Looks
 

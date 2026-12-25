@@ -49,8 +49,8 @@ fn more_shown(mut v: ui.View<Msg>, e: sui.Env, c: Catalog, name: str) {
         "Color picker" => sui.color_panel(mut v, e, "ink", c.ink, { move t => .Components(.Ink(t)) }, sui.ColorSpec { opacity: true, swatches: [0xef4444u32, 0xf59e0bu32, 0x22c55eu32, 0x3b82f6u32, 0x8b5cf6u32, 0x111111u32], names: ["Red", "Amber", "Green", "Blue", "Violet", "Black"] })
         "Mention field" => {
             v.col("card", ui.Box { pad: ui.Insets.all(e.space(.Group)), gap: e.space(.Item), style: v.style(e.field_box(false, false)) }) { mut v =>
-                sui.mention_field(mut v, e, "note", sui.MentionField { words: c.mention.clone(), names: crew(), hint: "Type @ to name someone", behind: .Some(e.theme.colors.field) }, { move w => .Components(.Mention(w)) })
-                let who = sui.mentioned(c.mention, crew())
+                chat.mention_field(mut v, e, "note", chat.MentionField { words: c.mention.clone(), names: crew(), hint: "Type @ to name someone", behind: .Some(e.theme.colors.field) }, { move w => .Components(.Mention(w)) })
+                let who = chat.mentioned(c.mention, crew())
                 let named = ""
                 for i in who { named = if named == "" { crew()[i].name.clone() } else { "$named, ${crew()[i].name}" } }
                 sui.text(mut v, e, "named", if who.len() == 0 { "Nobody named yet." } else { "Named: $named" }, .Footnote, .Secondary)
@@ -77,7 +77,7 @@ fn more_shown(mut v: ui.View<Msg>, e: sui.Env, c: Catalog, name: str) {
         "Writing box" => {
             // Each place takes what an app draws there; a place left empty takes no room.
             let written = c.note.trim() != ""
-            sui.entry_box(mut v, e, "note", sui.EntryBox { words: c.note.clone(), hint: "Add a note" }, { move w => .Components(.Note(move w)) },
+            chat.entry_box(mut v, e, "note", chat.EntryBox { words: c.note.clone(), hint: "Note" }, { move w => .Components(.Note(move w)) },
                 { mut v => if c.kept != "" { sui.text(mut v, e, "kept", "Kept: ${c.kept}", .Footnote, .Secondary) } },
                 { mut v => sui.hold_button(mut v, e, "clear", "Clear", if written { "xmark" } else { "" }, .Some(.Components(.NoteCleared)), false, .None, .None, ["xmark"]) },
                 { mut v, _wide => if c.listening { sui.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
@@ -89,7 +89,7 @@ fn more_shown(mut v: ui.View<Msg>, e: sui.Env, c: Catalog, name: str) {
         }
         "Carousel" => sui.pager(mut v, e, "tips", 4, c.slide, sui.Pages { height: 130.0, peek: 24.0 }, { i => .Components(.Slide(i)) }) { mut v, i => tip(mut v, e, i) }
         "Board" => v.col("board", ui.Box { h: .Fixed(300.0) }) { mut v =>
-            sui.board(mut v, e, "plan", c.columns, c.plan, { t => .Components(.Plan(t)) }, { id => card_name(id) }, { mut v, e, id => plan_card(mut v, e, id) })
+            board.columns(mut v, e, "plan", c.columns, c.plan, { t => .Components(.Plan(t)) }, { id => card_name(id) }, { mut v, e, id => plan_card(mut v, e, id) })
         }
         _ => {
             sui.pagination(mut v, e, "pages", c.page, 20, { i => .Components(.Page(i)) })
@@ -104,12 +104,12 @@ fn tile_state(c: Catalog, n: u64) -> sui.TileState {
     if n == 1 { .Going(0.4) } else if n == 2 && !c.retried { .Failed } else if n == 2 { .Going(0.1) } else { .Done }
 }
 
-fn crew() -> Vec<sui.Mention> {
+fn crew() -> Vec<chat.Mention> {
     [
-        sui.Mention { name: "Ann Lee", detail: "Design" }
-        sui.Mention { name: "Bo Cruz", detail: "Engineering" }
-        sui.Mention { name: "Cam Diaz", detail: "Support" }
-        sui.Mention { name: "Dee Kim", detail: "Engineering" }
+        chat.Mention { name: "Ann Lee", detail: "Design" }
+        chat.Mention { name: "Bo Cruz", detail: "Engineering" }
+        chat.Mention { name: "Cam Diaz", detail: "Support" }
+        chat.Mention { name: "Dee Kim", detail: "Engineering" }
     ]
 }
 
@@ -151,11 +151,11 @@ fn tip(mut v: ui.View<Msg>, e: sui.Env, i: u64) {
     }
 }
 
-fn first_board() -> Vec<sui.BoardColumn> {
+fn first_board() -> Vec<board.Column> {
     [
-        sui.BoardColumn { id: 1u64, title: "To do", cards: [1u64, 2u64] }
-        sui.BoardColumn { id: 2u64, title: "Doing", cards: [3u64] }
-        sui.BoardColumn { id: 3u64, title: "Done", cards: [4u64] }
+        board.Column { id: 1u64, title: "To do", cards: [1u64, 2u64] }
+        board.Column { id: 2u64, title: "Doing", cards: [3u64] }
+        board.Column { id: 3u64, title: "Done", cards: [4u64] }
     ]
 }
 
@@ -167,11 +167,11 @@ fn card_name(id: u64) -> str {
 fn plan_card(mut v: ui.View<Msg>, e: sui.Env, id: u64) { sui.text(mut v, e, "words", card_name(id), .Subheadline, .Primary) }
 
 /// The key at the end of the writing box: it listens while held, or from one press to the next, and once there are
-/// words it keeps them.
+/// words it keeps them. It has a `msg` only then: without one, a press starts what a hold does and the next ends it.
 priv fn keep_key(mut v: ui.View<Msg>, e: sui.Env, written: bool, listening: bool) {
-    let words = if written { "Keep" } else if listening { "Done" } else { "Talk" }
+    let words = if written { "Keep" } else { "Talk" }
     let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
-    let press: Msg = if written { .Components(.NoteKept) } else { .Components(.Listen(!listening)) }
+    let press: Option<Msg> = if written { .Some(.Components(.NoteKept)) } else { .None }
     let starts: Option<Msg> = if written { .None } else { .Some(.Components(.Listen(true))) }
-    sui.hold_button(mut v, e, "go", words, sign, .Some(move press), written || listening, starts, .Some(.Components(.Listen(false))), ["mic", "arrow.up", "checkmark"])
+    sui.hold_button(mut v, e, "go", words, sign, press, written || listening, starts, .Some(.Components(.Listen(false))), ["mic", "arrow.up", "checkmark"])
 }

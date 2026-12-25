@@ -190,6 +190,16 @@ The shorter-interval check for exact powers of two and register layout conventio
   (both texts below).
 - Source: <https://github.com/jk-jeon/dragonbox>
 
+## ZXing — Apache License 2.0
+
+The `barcodes` package of Vein puts `com.google.zxing:core` 3.6.0 into an Android app that has it, unchanged. A browser
+that cannot read codes by itself fetches ZXing-C++ built as WebAssembly from the app's own server:
+`pkg/modules/camera/web/zxing/LICENSE.txt` has its notices.
+
+- Copyright (c) ZXing authors
+- Licensed under the Apache License, Version 2.0 (text below)
+- Source: <https://github.com/zxing/zxing>
+
 ## 1BRC — Apache License 2.0
 
 The 413 weather station names and mean temperatures in `bench/1brc/gen_1brc.c` are taken from

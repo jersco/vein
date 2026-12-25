@@ -3,13 +3,17 @@ import { Failure } from 'blood'
 // The sensors by their own names, where a browser has them: Chrome on Android has the first two.
 const kinds = { accelerometer: 'Accelerometer', gyroscope: 'Gyroscope', magnetometer: 'Magnetometer', barometer: null, light: 'AmbientLightSensor' }
 const has = (name) => !!(name && globalThis[name]) && matchMedia('(pointer: coarse)').matches
+// iPhones ask first.
+const allowed = async (events) => {
+    if (!events || !matchMedia('(pointer: coarse)').matches) throw new Failure('unavailable', 'This device has no motion sensors.')
+    if (events.requestPermission && await events.requestPermission() !== 'granted') throw new Failure('denied', 'The app may not use the motion sensors.')
+}
 const no = () => { throw new Failure('unavailable', 'A browser does not count steps.') }
 
 export default {
     async watch({ timesPerSecond }, answers) {
         const every = 1000 / Math.min(Math.max(1, timesPerSecond), 100)
-        if (!globalThis.DeviceMotionEvent || !matchMedia('(pointer: coarse)').matches) throw new Failure('unavailable', 'This device has no motion sensors.')
-        if (DeviceMotionEvent.requestPermission && await DeviceMotionEvent.requestPermission() !== 'granted') throw new Failure('denied', 'The app may not use the motion sensors.')
+        await allowed(globalThis.DeviceMotionEvent)
         // Android measures with the opposite sign.
         const sign = /iPhone|iPad|Mac/.test(navigator.userAgent) ? 1 / 9.80665 : -1 / 9.80665
         let last = 0
@@ -23,7 +27,23 @@ export default {
         addEventListener('devicemotion', hear)
         answers.onStop(() => removeEventListener('devicemotion', hear))
     },
-    here: () => ({ here: { ...Object.fromEntries(Object.entries(kinds).map(([kind, name]) => [kind, has(name)])), steps: false, history: false } }),
+    async attitude({ timesPerSecond }, answers) {
+        const every = 1000 / Math.min(Math.max(1, timesPerSecond), 100), rad = Math.PI / 180
+        await allowed(globalThis.DeviceOrientationEvent)
+        let last = 0, began = null
+        const hear = ({ alpha, beta, gamma, timeStamp }) => {
+            if (beta === null || gamma === null || timeStamp - last < every * 0.9) return
+            last = timeStamp
+            const a = (alpha ?? 0) * rad, b = beta * rad, g = gamma * rad
+            // A browser's angles turn in the same order, but it is `pitch` that it lets go all the way round, not `roll`.
+            const yaw = Math.atan2(Math.sin(a) * Math.cos(b), Math.cos(a) * Math.cos(b))
+            began ??= yaw
+            answers.send({ attitude: { pitch: Math.asin(Math.sin(b)), roll: Math.atan2(Math.cos(b) * Math.sin(g), Math.cos(b) * Math.cos(g)), yaw: Math.atan2(Math.sin(yaw - began), Math.cos(yaw - began)) } })
+        }
+        addEventListener('deviceorientation', hear)
+        answers.onStop(() => removeEventListener('deviceorientation', hear))
+    },
+    here: () => ({ here: { ...Object.fromEntries(Object.entries(kinds).map(([kind, name]) => [kind, has(name)])), steps: false, history: false, angles: !!globalThis.DeviceOrientationEvent && matchMedia('(pointer: coarse)').matches } }),
     sense({ sensor: kind, timesPerSecond }, answers) {
         const name = kinds[kind]
         if (!has(name)) throw new Failure('unavailable', 'This browser does not have that sensor.')

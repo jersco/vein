@@ -161,7 +161,7 @@ pub fn ask<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|) {
     if w.wake_in() is .Some(secs) { call(0, "@clock.wake", native.Args.new().num(secs).packed()) }
 }
 
-/// Draws what there is to draw, brings the focused field above the keyboard, keeps the scroll in range and shows the
+/// Draws what there is to draw, brings what is typed in above the keyboard, keeps the scroll in range and shows the
 /// frame. `event` does this; on its own it is for a change no event told of.
 pub fn draw<A, Msg: std.Storable>(
     mut app: A,
@@ -181,6 +181,8 @@ pub fn draw<A, Msg: std.Storable>(
     }
     // The first round finds the rows on screen, the others correct for rows of another height than guessed.
     for _ in 0..3 { if w.settle_lazy() { let _ = step(mut w, app, mut shell) } else { break } }
+    // Something came into view or went: the app hears of it at the next tick.
+    if w.look_watched() { w.repaint() }
     put_up(mut w, mut shell, mut kept)
     w.settle_address()
 }
@@ -199,19 +201,39 @@ priv fn clamp_scroll<Msg>(mut w: ui.Scene<Msg>) -> bool {
     moved
 }
 
-/// Scrolls the focused field into view once when it takes the focus or the surface changes height,
-/// as it does when the keyboard opens. After that the user can scroll freely.
+/// How far down a field is kept after a turn: more than the clock and a navigation bar take.
+priv const UNDER_BAR: f32 = 120.0
+
+/// Scrolls what is typed in into view once when it takes the keyboard or the surface changes height, as when the
+/// keyboard opens or the phone is turned: a field of Blood's own, or the view of the phone's that said it has the
+/// keyboard. After that the user can scroll freely, and what was scrolled out of view is left there.
+///
+/// A turn keeps the scroll, which can leave the field under a bar at the top: then it is also kept `UNDER_BAR` points
+/// down, where there is room for that.
 priv fn reveal<Msg>(mut w: ui.Scene<Msg>, mut kept: ui.ios.Kept) -> bool {
-    let id = w.eph.focus
+    // A field of Blood's takes the keyboard from a view of the phone's. A button or row with the focus is not typed in: a
+    // press gives it the focus while the finger is still down, and the page must not move under it.
+    let own = ui.engine.current_field(w, w.eph.focus) is .Some(_)
+    if own { w.eph.typed_native = 0 }
+    let id = if own { w.eph.focus } else { ui.Id { bits: w.eph.typed_native } }
     let height = if w.slab.laid.target.len() > 0 { w.slab.laid.target[0].h } else { 0.0 }
-    if kept.revealed == id && kept.revealed_h == height { return false }
+    let taken = kept.revealed != id
+    let width = if w.slab.laid.target.len() > 0 { w.slab.laid.target[0].w } else { 0.0 }
+    let resized = kept.revealed_h != height
+    let turned = kept.revealed_w != width
+    let was = kept.typed_seen
     kept.revealed = id
     kept.revealed_h = height
-    if ui.engine.current_field(w, id) is .None { return false }
+    kept.revealed_w = width
+    kept.typed_seen = false
+    if id.is_none() { return false }
     let .Some(node) = w.slab.v.decl.find(id) else { return false }
     let field = w.slab.laid.target[node.to_u64()]
+    let wanted = taken || ((resized || turned) && was)
     let y = field.y
     let moved = false
+    let seen = true
+    let innermost = true
     // Hits are in paint order, so the innermost scroll container comes last.
     let n = w.slab.out.hits.len()
     for k in 0..n {
@@ -225,9 +247,16 @@ priv fn reveal<Msg>(mut w: ui.Scene<Msg>, mut kept: ui.ios.Kept) -> bool {
         let at = w.eph.scroll_of(h.id)
         let top = y - view.y - 8.0
         let bottom = y - view.y + field.h + 8.0
-        let to = if top < at || bottom - top > view_h { top } else if bottom > at + view_h { bottom - view_h } else { at }
-        if to != at && w.eph.scroll_by(h.id, to - at, limit, w.now_ns) { moved = true }
+        if innermost {
+            let mid = (top + bottom) * 0.5 - at
+            seen = mid >= 0.0 && mid <= view_h
+            innermost = false
+        }
+        let head = if turned { std.num.max<f32>(0.0, std.num.min<f32>(UNDER_BAR - 8.0, view_h - (bottom - top))) } else { 0.0 }
+        let to = if top - head < at || bottom - top > view_h { top - head } else if bottom > at + view_h { bottom - view_h } else { at }
+        if wanted && to != at && w.eph.scroll_by(h.id, to - at, limit, w.now_ns) { moved = true }
         y = y - w.eph.scroll_of(h.id)
     }
+    kept.typed_seen = wanted || seen
     moved
 }

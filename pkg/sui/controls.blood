@@ -120,7 +120,7 @@ priv fn bar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, h: f32, track: 
             piece(mut v, e, "done", ui.Box { h: .Fixed(h) }, fill, fill_part, ui.Style { bg: .Some(e.accent()), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }, Doing { on: at })
             v.decorative()
         }
-        v.spacer("left", .Fill, .Fixed(1.0))
+        v.spacer("left", .Fill, .Fixed(0.0))
     }
 }
 
@@ -235,12 +235,14 @@ priv fn step_half<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol
             if go { v.feel(.Tick) }
         }
         if held { v.keep_drawing() }
-        let p = e.touch(mut v, v.scope_id().child("action"), held && on)
+        let p = e.pressing(mut v, v.scope_id().child("action"), held && on)
         let full = e.of(e.theme.colors.fill_pressed)
         let hovered = e.hovered(mut v, v.scope_id().child("action"))
-        let bg = v.style(ui.Style { bg: .Some(e.under_mouse(full.with_alpha(full.a * p), hovered)), transition: .Snap, pad: ui.Insets.zero() })
+        let rest = e.under_mouse(full.with_alpha(0.0), hovered)
+        let bg = v.style(ui.Style { bg: .Some(rest), transition: .Snap, pad: ui.Insets.zero() })
         v.rect("down", ui.Box { h: .Fill, style: bg })
         v.decorative()
+        v.follow_last(p, [ui.Stop { at: 0.0, fill: .Some(rest) }, ui.Stop { at: 1.0, fill: .Some(e.under_mouse(full, hovered)) }])
         if go { v.answer(move msg) }
         else if on { v.button_box("action", words, .Fill, .Fill, v.style(unseen()), move msg) }
         else {
@@ -250,9 +252,15 @@ priv fn step_half<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol
         }
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            v.zoom(1.0 - 0.14 * p)
-            let dim = v.spring("on", if on { 1.0 } else { 0.0 }, e.theme.motion.settle)
-            v.system_symbol("icon", symbol, 20.0, 16.0, ui.FACE_MEDIUM, .Color { color: mix(e.color(.Tertiary), e.color(.Primary), dim) })
+            v.follow(p, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.86 }])
+            let dim = v.live("on", if on { 1.0 } else { 0.0 }, e.theme.motion.settle)
+            // The sign that can be pressed comes up over the grey one.
+            v.stack("sign", ui.Box.fixed(20.0, 20.0)) { mut v =>
+                v.system_symbol("off", symbol, 20.0, 16.0, ui.FACE_MEDIUM, .Color { color: e.color(.Tertiary) })
+                v.follow_last(dim, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0 }])
+                v.system_symbol("icon", symbol, 20.0, 16.0, ui.FACE_MEDIUM, .Color { color: e.color(.Primary) })
+                v.follow_last(dim, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            }
         }
     }
 }
@@ -270,7 +278,6 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
     let h = e.tall(height)
     let groove = e.theme.colors.segment_groove ?? e.theme.colors.groove
     let edge = e.theme.colors.segment_edge
-    let unpicked = e.theme.colors.segment_rest
     let row = e
     cell(mut v, row, key, 0.0, 8.0) { mut v =>
         let track = e.outlined(ui.Style { bg: .Some(e.of(groove)), pad: ui.Insets.xy(0.0, e.space(.Lines)) }, e.theme.shape.control)
@@ -279,38 +286,60 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
         let st = v.style(ui.Style { opacity: e.faint(), ..base })
         v.stack("segments", ui.Box { h: .Fixed(h), style: st }) { mut v =>
             v.painted(e.told(painter, .Groove, base, Doing {}))
-            let wide = v.room(ui.Size { w: v.width() - 64.0, h }).w
-            let w = ui.nonneg_f32(wide) / choices.len().to_f32()
-            let pressed = false
-            for i in 0..choices.len() { if e.held == v.scope_id().child("choices").index(i).child("choice") { pressed = true } }
-            let p = plate(mut v, e, choices.len(), chosen, pressed, false)
-            if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
-            let r = inside(e.theme.shape.control, 2.0)
-            let under = e.theme.shadows.plate
-            let rest = ui.Style { bg: .Some(e.picked(e.theme.colors.segment_chosen, e.picked(e.theme.colors.chosen, e.of(e.theme.colors.plate)))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha }
-            let own = e.theme.parts.segment
-            draw_plate(mut v, e, p, w, h - 4.0, -2.5, r, rest, own, .Segment)
-            // In a look whose targets reach past what shows, a choice takes the whole height of the track.
-            let whole = e.theme.size.touch > 0.0
-            v.row("choices", ui.Box { h: if whole { .Fixed(h) } else { .Fill } }) { mut v =>
-                if whole { v.shift(0.0, -2.0) }
-                for i in 0..choices.len() {
-                    v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-                        let face = if i == p.lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
-                        let ink = if i == p.lit { e.picked(e.theme.colors.on_chosen, e.color(.Primary)) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
-                        let item = v.style(ui.Style {
-                            font: e.control_font(e.pt(text), face), color: .Some(ink), corners: .Capsule, pad: centered(0.0, h - 4.0, e.pt(text) * e.theme.text.scale)
-                            bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
-                        })
-                        if e.is_disabled() {
-                            v.text_box("choice", choices[i], .Fill, .Fill, item)
-                            v.describe_disabled()
-                        } else {
-                            v.button_box("choice", choices[i], .Fill, .Fill, item, send(i))
-                        }
-                        v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                    }
+            let wide = ui.nonneg_f32(v.room(ui.Size { w: v.width() - 64.0, h }).w)
+            let count = choices.len().to_f32()
+            // Words that do not fit their share even at their smallest keep their size, and the choices scroll sideways.
+            let font = e.control_font(e.pt(text), ui.FACE_SEMIBOLD)
+            let widest: f32 = 0.0
+            for choice in choices { widest = std.num.max<f32>(widest, v.measure_text(choice, font)) }
+            let scrolls = widest * font.least() + e.theme.space.tight * 2.0 > wide / count
+            if !scrolls {
+                segments(mut v, e, choices, chosen, wide / count, h, text, true, send)
+                return
+            }
+            let w = widest + e.theme.space.item * 2.0
+            v.stack("window", ui.Box { h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                known_row(mut v, "along", h, 0.0, w * count, (chosen.to_f32() + 0.5) * w - wide * 0.5) { mut v =>
+                    v.stack("all", ui.Box { w: .Fixed(w * count), h: .Fixed(h) }) { mut v => segments(mut v, e, choices, chosen, w, h, text, false, send) }
                 }
+            }
+        }
+    }
+}
+
+/// The plate and the choices of a segmented control, `w` points for each, in the container that is open. All the words
+/// are set at one size. Without `drags` a finger that slides scrolls what is around them instead of moving the plate.
+priv fn segments<Msg>(mut v: ui.View<Msg>, e: Env, choices: [str], chosen: u64, w: f32, h: f32, text: f32, drags: bool, send: |u64| -> Msg) {
+    let unpicked = e.theme.colors.segment_rest
+    let pressed = false
+    for i in 0..choices.len() { if e.held == v.scope_id().child("choices").index(i).child("choice") { pressed = true } }
+    let p = plate(mut v, e, choices.len(), chosen, pressed, false, drags)
+    if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
+    let r = inside(e.theme.shape.control, 2.0)
+    let under = e.theme.shadows.plate
+    let rest = ui.Style { bg: .Some(e.picked(e.theme.colors.segment_chosen, e.picked(e.theme.colors.chosen, e.of(e.theme.colors.plate)))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha }
+    let own = e.theme.parts.segment
+    draw_plate(mut v, e, p, w, h - 4.0, -2.5, r, rest, own, .Segment)
+    // In a look whose targets reach past what shows, a choice takes the whole height of the track.
+    let whole = e.theme.size.touch > 0.0
+    v.row("choices", ui.Box { h: if whole { .Fixed(h) } else { .Fill } }) { mut v =>
+        v.one_size()
+        if whole { v.shift(0.0, -2.0) }
+        for i in 0..choices.len() {
+            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                let face = if i == p.lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+                let ink = if i == p.lit { e.picked(e.theme.colors.on_chosen, e.color(.Primary)) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
+                let item = v.style(ui.Style {
+                    font: e.control_font(e.pt(text), face), color: .Some(ink), corners: .Capsule, pad: centered(e.theme.space.tight, h - 4.0, e.pt(text) * e.theme.text.scale)
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+                })
+                if e.is_disabled() {
+                    v.text_box("choice", choices[i], .Fill, .Fill, item)
+                    v.describe_disabled()
+                } else {
+                    v.button_box("choice", choices[i], .Fill, .Fill, item, send(i))
+                }
+                v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
             }
         }
     }
@@ -339,57 +368,6 @@ pub fn picker_inline<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [
             spacer(mut v)
             pop_symbol(mut v, e, "check", i == chosen, "checkmark", e.pt(22.0), e.pt(17.0), ui.FACE_SEMIBOLD, e.color(.Tint))
         }
-    }
-}
-
-/// `ColorPicker`, as a row of swatches to tap or slide over. Colors are `0xRRGGBB`; `names` are for VoiceOver.
-pub fn color_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, colors: [u32], names: [str], chosen: u64, send: |u64| -> Msg) {
-    let e = around.tuned(.Swatches)
-    let row = e
-    cell(mut v, row, key, 0.0, 9.0) { mut v =>
-        span(mut v, e, "label", words, .Body, .Primary)
-        spacer(mut v)
-        let dim = faded(mut v, e)
-        v.row("swatches", ui.Box { w: .Hug, gap: e.space(.Lines), align: .Center, style: dim }) { mut v =>
-            if !e.is_disabled() && slid_over(mut v, colors.len(), chosen) is .Some(i) { v.answer(send(i)) }
-            for i in 0..colors.len() {
-                v.stack_ix(i, ui.Box.fixed(e.theme.size.swatch, e.theme.size.swatch)) { mut v =>
-                    let name = if i < names.len() { names[i].clone() } else { e.say("Color") }
-                    swatch_dot(mut v, e, colors[i], name, i == chosen, send(i))
-                }
-            }
-        }
-    }
-}
-
-/// A round sample of a color to press, with a ring while it is the one. Fills the container it is in.
-fn swatch_dot<Msg>(mut v: ui.View<Msg>, e: Env, rgb: u32, name: str, on: bool, move msg: Msg) {
-    let c = ui.Color.from_rgb(rgb, 1.0)
-    let st = v.style(unseen())
-    if e.is_disabled() {
-        let _ = move msg
-        v.text_box("action", name, .Fill, .Fill, st)
-        v.describe_disabled()
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-    } else {
-        v.button_box("action", name, .Fill, .Fill, st, move msg)
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-    }
-    let p = v.spring("on", if on { 1.0 } else { 0.0 }, e.theme.motion.mark)
-    if p > 0.01 {
-        let ring = v.style(ui.Style { corners: .Circle, border_w: 2.5, border: .Some(c), opacity: ui.clamp01(p * 1.5), transition: .Snap, pad: ui.Insets.zero() })
-        v.col("ring", ui.Box { h: .Fill }) { mut v => v.zoom(0.6 + 0.4 * p); v.rect("line", ui.Box { h: .Fill, style: ring }) }
-        v.decorative()
-    }
-    let down = e.touch(mut v, v.scope_id().child("action"), false)
-    let ring_room = ui.Insets.all(5.0)
-    v.col("dot", ui.Box { h: .Fill, pad: ring_room }) { mut v => v.zoom(1.0 - 0.12 * down); shape(mut v, "ink", .Fill, .Fill, c, .Circle, 0.0) }
-    // Black on a dark ground and white on a light one would be lost without a line round them.
-    let bright = c.r * 0.3 + c.g * 0.6 + c.b * 0.1
-    if bright < 0.15 || bright > 0.9 {
-        let line = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(e.of(e.theme.colors.outline)), pad: ui.Insets.zero() })
-        v.col("edge", ui.Box { h: .Fill, pad: ring_room }) { mut v => v.zoom(1.0 - 0.12 * down); v.rect("line", ui.Box { h: .Fill, style: line }) }
-        v.decorative()
     }
 }
 
@@ -511,7 +489,7 @@ priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions,
 }
 
 /// The box of a field that stands alone: a soft fill, and in it a line that comes with the keyboard.
-fn Env.field_box(e: Env, typed_in: bool, wrong: bool) -> ui.Style {
+pub fn Env.field_box(e: Env, typed_in: bool, wrong: bool) -> ui.Style {
     let c = e.theme.colors
     let r = e.theme.shape.inner
     let at = typed_in && !e.is_disabled()
@@ -604,7 +582,7 @@ priv fn typed<Msg>(mut v: ui.View<Msg>, e: Env, key: str, kind: str, hint: str, 
     v.col(key, ui.Box { style: place }) { mut v =>
         if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
         if e.is_disabled() {
-            let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tertiary)), pad: ui.Insets.xy(side, 10.0), opacity: e.theme.state.disabled })
+            let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tertiary)), pad: ui.Insets.xy(side, e.theme.space.item), opacity: e.theme.state.disabled })
             let held = if value.len() == 0 { "" } else if kind == "text.secure" { "••••••" } else { value }
             v.text_box("field", if value.len() == 0 { hint } else { held }, .Fill, .Fixed(h), st)
             v.describe_disabled_field(hint, held)
@@ -695,10 +673,11 @@ pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
     }
 }
 
-/// `ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length.
-pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str) {
+/// `ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length. `size` is its side in points,
+/// or the theme's with 0.
+pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str, size: f32 = 0.0) {
     let e = around.tuned(.Activity)
-    waiting(mut v, key, e.color(.Tint), e.theme.size.activity)
+    waiting(mut v, key, e.color(.Tint), if size > 0.0 { size } else { e.theme.size.activity })
 }
 
 /// A row with a round box to tick, as in Reminders.
@@ -712,6 +691,10 @@ pub fn check<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bo
 }
 
 /// How wide a box that is ticked stands.
+/// What lies under a mark that fades in: there until the mark has arrived, then gone, so that its edge does not show
+/// round the soft pixels of the one over it.
+const UNDER: [ui.Stop; 3] = [ui.Stop { at: 0.0 }, ui.Stop { at: 0.98 }, ui.Stop { at: 1.0, opacity: 0.0 }]
+
 priv fn ticked_side(e: Env) -> f32 { e.pt(e.theme.size.check) * 1.1 }
 
 /// The box of a `check` and of a table's rows: empty, ticked, or with a dash where only some of what it stands for is.
@@ -721,9 +704,19 @@ priv fn ticked_box<Msg>(mut v: ui.View<Msg>, e: Env, key: str, on: bool, some: b
     let mark = e.pt(e.theme.size.check * 0.6)
     let square = e.theme.shape.check
     v.stack(key, ui.Box.fixed(side, side)) { mut v =>
-        let p = ui.clamp01(v.spring("ticked", if on || some { 1.0 } else { 0.0 }, e.theme.motion.mark))
-        let edge = v.style(ui.Style { bg: .Some(e.accent().with_alpha(p)), corners: e.corners(square), radius: square, border_w: line, border: .Some(mix(e.color(.Secondary), e.accent(), p)), pad: ui.Insets.zero(), transition: .Snap })
-        v.col("square", ui.Box { h: .Fill, pad: ui.Insets.all(side * 0.09) }) { mut v => v.rect("edge", ui.Box { h: .Fill, style: edge }) }
+        let ticked = v.live("ticked", if on || some { 1.0 } else { 0.0 }, e.theme.motion.mark)
+        let edge = ui.Style { bg: .Some(ui.Color.clear()), corners: e.corners(square), radius: square, border_w: line, border: .Some(e.color(.Secondary)), pad: ui.Insets.zero(), transition: .Snap }
+        let empty = v.style(edge)
+        let full = v.style(ui.Style { bg: .Some(e.accent()), border: .Some(e.accent()), ..edge })
+        v.col("square", ui.Box { h: .Fill, pad: ui.Insets.all(side * 0.09) }) { mut v =>
+            v.follow(ticked, UNDER)
+            v.rect("edge", ui.Box { h: .Fill, style: empty })
+        }
+        v.decorative()
+        v.col("full", ui.Box { h: .Fill, pad: ui.Insets.all(side * 0.09) }) { mut v =>
+            v.follow(ticked, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            v.rect("edge", ui.Box { h: .Fill, style: full })
+        }
         v.decorative()
         pop_symbol(mut v, e, "mark", on, "checkmark", side, mark, ui.FACE_BOLD, e.color(.OnTint))
         if some && !on { pop_symbol(mut v, e, "some", true, "minus", side, mark, ui.FACE_BOLD, e.color(.OnTint)) }

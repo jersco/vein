@@ -182,10 +182,38 @@ pub fn Device.start_android(d: Device, apk: str, bundle: str, args: Vec<str>) ne
     if !r.ok && r.words().contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") { fail Stop { words: "${d.name} has $bundle from another machine, and Android does not replace that. Remove it there first, which also removes its data: ${d.signer} -s ${d.id} uninstall $bundle" } }
     let _ = or_stop(r)?
     let _ = d.adb(["shell", "am", "force-stop", bundle.clone()])
-    let open: Vec<str> = ["shell", "am", "start", "-n", "$bundle/blood.BloodActivity"]
-    // Where `vein dev` listens and for whom, as the other places get it at their start.
-    for i in 1..args.len() { if args[i - 1] == "-BLOOD_HOT" { open.push("--es"); open.push("BLOOD_HOT"); open.push(args[i].clone()) } }
-    let _ = or_stop(d.adb(open))?
+    for step in android_start(bundle, args) { let _ = or_stop(d.adb(step.clone()))? }
+}
+
+/// What of app.json goes into the Android app. `dev` comes from how it is built, never from the file: it opens a door
+/// for `vein` in the app. What a module says is for practice, such as products to buy, is for development only.
+pub fn android_app_json(json: Data, dev: bool, practice: Vec<str> = []) -> Data {
+    let kept: Vec<Field> = []
+    for f in json.fields() {
+        let for_vein = f.key == "android" || f.key == "plist" || f.key == "widgets" || f.key == "symbols" || f.key == "manifest" || f.key == "fonts" || f.key == "dev"
+        if !for_vein && (dev || !has(practice, f.key)) { kept.push(Field { key: f.key.clone(), value: f.value.clone() }) }
+    }
+    let out = Data.Dict(kept)
+    if dev { out.set("dev", .Flag(true)) }
+    out
+}
+
+/// The adb commands that open the app. A `vein dev` run's token (`-BLOOD_HOT port:token`) is written first, into the
+/// app's own folder: `run-as` reaches it for a debug build, and no other app can. It does not go with the start
+/// itself, since every app on the phone may start the launcher activity, with a token of its own choosing.
+pub fn android_start(bundle: str, args: Vec<str>) -> Vec<Vec<str>> {
+    let steps: Vec<Vec<str>> = []
+    for i in 1..args.len() {
+        if args[i - 1] != "-BLOOD_HOT" { continue }
+        let parts = args[i].split(":")
+        let token = if parts.len() == 2 { parts[1].clone() } else { "" }
+        // It stands in a shell's line on the phone: letters and digits only.
+        let plain = token != ""
+        for k in 0..token.len() { if !std.text.is_ascii_alnum(token.byte(k)) { plain = false } }
+        if plain { steps.push(["shell", "run-as", bundle.clone(), "sh", "-c", "'mkdir -p files && printf %s $token > files/vein.token'"]) }
+    }
+    steps.push(["shell", "am", "start", "-n", "$bundle/blood.BloodActivity"])
+    steps
 }
 
 // The app
@@ -259,7 +287,7 @@ fn Kit.kotlinc(k: Kit, jars: Vec<str>, into: str, files: Vec<str>, more: Vec<str
 /// `framework_jar` then leaves out.
 fn Project.framework_kotlin(p: Project, k: Kit, out: str, files: Vec<str>, libs: Vec<str>, java: [(str, str)]) -> Option<(std.sys.Command, str)> needs { Mac } fails { Stop } {
     let none = "$out/NoPlugins.kt"
-    write(none, "package blood\n\nobject Made : PluginList {\n    override fun make(name: String): Plugin? = null\n    override fun bind(p: Plugin) {}\n}\n")?
+    write(none, "package blood\n\nobject Made : PluginList {\n    override val early = emptyList<String>()\n    override fun make(name: String): Plugin? = null\n    override fun bind(p: Plugin) {}\n}\n")?
     let all = files.clone()
     all.push(none.clone())
     let inputs = all.clone()
@@ -281,6 +309,12 @@ fn Project.framework_jar(p: Project, k: Kit, out: str, compiled: Ran, mark: str)
     p.made(jar, mark, run(["${k.java}/bin/jar", "cf", jar.clone(), "-C", classes, "."]))?
 }
 
+/// What Android asks for so that a recording goes on while the app is left: see Sound.kt.
+fn record_service(words: str) -> Data fails { Stop } {
+    let service = "<service android:name=\"blood.RecordService\" android:foregroundServiceType=\"microphone\" android:exported=\"false\"><meta-data android:name=\"blood.words\" android:value=\"${attr(words)}\"/></service>"
+    parse("{\"permissions\": [\"FOREGROUND_SERVICE\", \"FOREGROUND_SERVICE_MICROPHONE\", \"POST_NOTIFICATIONS\"], \"application\": ${quoted(service)}}", "what a recording needs")?
+}
+
 fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>, dev: bool) -> str needs { std.sys.Fs } fails { Stop } {
     let mine = a.config.at("android")
     let permits: Vec<str> = ["INTERNET"]
@@ -289,6 +323,7 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
     let not = mine.words("without")
     let all: Vec<Data> = mods.map { m => m.info.at("android") }
     all.push(mine.clone())
+    if recording_away(a.config, mods) is .Some(words) { all.push(record_service(words)?) }
     for m in all {
         for x in m.words("permissions") { if !has(not, permission_name(x)) { permit(mut permits, x) } }
         for x in m.words("features") { if !has(features, x) { features.push(x.clone()) } }
@@ -384,6 +419,7 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     if packed && (std.sys.Env.var("VEIN_KEYSTORE_PASSWORD") ?? "") == "" { fail Stop { words: "To sign the bundle, put the key's password in the environment as VEIN_KEYSTORE_PASSWORD." } }
     let out = p.work("android/${a.name}")
     let kind = if dev { "dev" } else { "release" }
+    p.check_settings(a)?
     let mods = p.modules(a.name)?
     let lib = "$out/lib/arm64-v8a"
     make_dir(lib)?
@@ -464,11 +500,8 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     for folder in libs.assets { for f in walk(folder) { write("$assets/$f", read("$folder/$f")?)? } }
     for f in walk(p.path(a.path("assets"))) { if !f.starts_with("symbols/") && !f.starts_with("icons/") { write("$assets/assets/$f", read(p.path(a.path("assets/$f")))?)? } }
     write("$assets/symbols.json", p.symbols(a, "android")?)?
-    let config = a.config.clone()
-    for key in ["android", "plist", "widgets", "symbols", "manifest", "fonts"] { config = Data.Dict(config.fields().filter { f => f.key != key }.map { f => Field { key: f.key.clone(), value: f.value.clone() } }) }
+    let config = android_app_json(a.config, dev, keys_in(mods, "practice"))
     config.set("name", text(a.title()))
-    // The products to practice buying with and the practice voice are for development only.
-    if dev { config.set("dev", .Flag(true)) } else { config = Data.Dict(config.fields().filter { f => f.key != "store" && f.key != "speech" }.map { f => Field { key: f.key.clone(), value: f.value.clone() } }) }
     let (families, faces) = p.face_table(a)?
     config.set("families", families)
     config.set("faces", faces)
@@ -570,7 +603,7 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     let even = "$out/even.apk"
     let _ = or_stop(run(["${k.tools}/zipalign", "-f", "-P", "16", "4", base, even.clone()]))?
 
-    let apk = if dev { "$out/${a.name}.apk" } else { p.build("android/${a.title()}.apk") }
+    let apk = if dev { "$out/${a.name}.apk" } else { p.build("android/${p.file_name(a)}.apk") }
     make_dir(folder_of(apk))?
     let key = a.config.at("android").word("keystore", "")
     let secret = std.sys.Env.var("VEIN_KEYSTORE_PASSWORD") ?? ""
@@ -610,7 +643,7 @@ fn Project.pack_bundle(p: Project, a: App, k: Kit, out: str, base: str, pack: st
     let pass = std.sys.Env.var("VEIN_KEYSTORE_PASSWORD") ?? ""
     let name = a.config.at("android").word("alias", "")
     if name == "" { name = first_key(k, store, pass)? }
-    let aab = p.build("android/${a.title()}.aab")
+    let aab = p.build("android/${p.file_name(a)}.aab")
     make_dir(folder_of(aab))?
     // A bundle is signed the way a .jar is: apksigner is for .apk files only.
     let sign = command(["${k.java}/bin/jarsigner", "-keystore", store, "-storepass:env", "VEIN_PASS", "-sigalg", "SHA256withRSA", "-digestalg", "SHA-256", "-signedjar", aab.clone(), unsigned, name], "", [("VEIN_PASS", pass)])

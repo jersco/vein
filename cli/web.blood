@@ -8,6 +8,16 @@ pub fn Project.web(p: Project, file: str) -> str { p.path("${p.pkg}/ui/web/$file
 
 // The page
 
+/// Where a module's file is served, under the folder of the code.
+fn served(m: Module, f: str) -> str { "modules/${m.name}/$f" }
+
+/// What the service worker fetches as it is installed, of the files of a build: not those kept for when they are asked for.
+pub fn precached(files: Vec<str>, later: Vec<str>) -> Vec<str> {
+    let names: Vec<str> = ["./"]
+    for f in files { if f != "index.html" && !has(later, f) { names.push(f.clone()) } }
+    names
+}
+
 /// The page's own code: where each file is served, and where it is.
 pub fn Project.scripts(p: Project, a: App) -> Vec<(str, str)> needs { Mac } fails { Stop } {
     let files: Vec<(str, str)> = []
@@ -15,8 +25,8 @@ pub fn Project.scripts(p: Project, a: App) -> Vec<(str, str)> needs { Mac } fail
     for m in p.modules(a.name)? {
         let js = m.info.word("js", "")
         if js == "" { continue }
-        files.push(("modules/${m.name}/$js", p.path(join(m.folder, js))))
-        for f in m.info.words("web") { files.push(("modules/${m.name}/$f", p.path(join(m.folder, f)))) }
+        files.push((served(m, js), p.path(join(m.folder, js))))
+        for f in web_files(m.info) { files.push((served(m, f), p.path(join(m.folder, f)))) }
     }
     let t = p.declared(a)?
     p.all_answered(a, t, "js")?
@@ -27,11 +37,18 @@ pub fn Project.scripts(p: Project, a: App) -> Vec<(str, str)> needs { Mac } fail
 
 /// The list of modules, as a script.
 pub fn Project.module_list(p: Project, a: App) -> str needs { Mac } fails { Stop } {
-    let used = p.modules(a.name)?.filter { m => m.info.has("js") }
+    module_script(p.modules(a.name)?.filter { m => m.info.has("js") })
+}
+
+pub fn module_script(used: Vec<Module>) -> str {
     let out = "import { bound } from './ui/native.js'\nimport { declared } from './declared.js'\n"
     for i in 0..used.len() { out.push("import { default as m$i } from './modules/${used[i].name}/${used[i].info.word("js", "")}'\n") }
     let names: Vec<str> = []
-    for i in 0..used.len() { names.push("${quoted(used[i].name)}: bound(m$i, declared[${quoted(used[i].name)}])") }
+    for i in 0..used.len() {
+        let made = "bound(m$i, declared[${quoted(used[i].name)}])"
+        // One with "early" is made when the app starts, not at its first call.
+        names.push("${quoted(used[i].name)}: ${if used[i].info.flag("early") { "Object.assign($made, { early: true })" } else { made }}")
+    }
     out.push("export const modules = { ${std.text.join(names, ", ")} }\n")
     out
 }
@@ -99,6 +116,7 @@ pub fn App.web_base(a: App) -> str {
 
 /// Writes everything but the code: index.html, the manifest, icons and assets.
 pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { Mac } fails { Stop } {
+    p.check_settings(a)?
     make_dir(out)?
     let assets = p.path(a.path("assets"))
     if is_dir(assets) && !dev {
@@ -108,14 +126,17 @@ pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { 
     let fonts = p.web_fonts(a)?
     let picture = p.picture(a, out)?
     let config = make([("name", text(a.title())), ("bundle", text(a.bundle())), ("version", text(a.config.word("version", "1.0"))), ("build", .Number(a.config.word("build", "1"))), ("icon", text(picture.0.items()[0].word("src", "")))])
-    for key in ["font", "tiles", "push"] { if a.config.has(key) { config.set(key, a.config.at(key)) } }
+    let used = p.modules(a.name)?
+    let shown = keys_in(used, "config")
+    for k in ["font", "launch_hold"] { shown.push(k.clone()) }
+    for key in shown { if a.config.has(key) { config.set(key, a.config.at(key)) } }
     if fonts.families.len() > 0 { config.set("families", texts(fonts.families.clone())) }
     let spoken = p.languages(a)
     if spoken.len() > 0 { config.set("languages", texts(spoken)) }
     let head = "${picture.1}${fonts.preload}${p.web_launch(a, out)?}"
     if dev {
         config.set("dev", .Flag(true))
-        for key in ["store", "speech"] { if a.config.has(key) { config.set(key, a.config.at(key)) } }
+        for key in keys_in(used, "practice") { if a.config.has(key) { config.set(key, a.config.at(key)) } }
     } else {
         for f in list("$out/$code/ui") { if kind_of(f.name) == ".js" && f.name != "dev.js" { head.push("\n<link rel=\"modulepreload\" href=\"$code/ui/${f.name}\">") } }
         head.push("\n<link rel=\"preload\" href=\"$code/app.wasm\" as=\"fetch\" crossorigin>")
@@ -129,6 +150,9 @@ pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { 
     write("$out/licenses.txt", "Blood, https://blood-lang.org\n\n${read_text(p.path("${p.pkg}/BLOOD-LICENSE"))?}${p.asset_licences(a, false)?}")?
     for name in ["index.html", "back.html"] { write("$out/$name", fill(read_text(p.web(name))?, given))? }
     let manifest = make([("id", text(a.bundle())), ("name", text(a.title())), ("short_name", text(a.title())), ("start_url", text("./")), ("scope", text("./")), ("display", text("standalone")), ("background_color", text("#ffffff")), ("icons", picture.0.clone())])
+    // Puts an installed app in the share sheet, where the browser has such a thing. The service worker takes what comes.
+    let kinds = receives(a.config)?
+    if kinds.len() > 0 && !dev { manifest.set("share_target", share_target(kinds)) }
     manifest.merge(a.config.at("manifest"))
     write("$out/app.webmanifest", manifest.pretty())?
 }
@@ -157,9 +181,16 @@ pub fn Project.build_web(p: Project, a: App) needs { Mac } fails { Stop } {
     let files = walk(out)
     let whole = std.bytes.Bytes.new()
     for f in files { whole.push_bytes(read("$out/$f")?) }
-    let names: Vec<str> = ["./"]
-    for f in files { if f != "index.html" { names.push(f.clone()) } }
-    write("$out/sw.js", fill(read_text(p.web("sw.js"))?, [("hash", sha256(whole)[0..12].clone()), ("files", texts(names).json())]))?
+    // What a module needs only sometimes is kept when it is first asked for, not fetched by everyone beforehand.
+    let later: Vec<str> = []
+    for m in p.modules(a.name)? { for f in m.info.words("web_later") { later.push("$code/${served(m, f)}") } }
+    let worker = fill(read_text(p.web("sw.js"))?, [("hash", sha256(whole)[0..12].clone()), ("files", texts(precached(files, later)).json()), ("later", texts(later).json())])
+    // What a module does while no page is open, each in a block of its own.
+    for m in p.modules(a.name)? {
+        let more = m.info.word("web_worker", "")
+        if more != "" { worker.push("// ${m.name}\n{\n${read_text(p.path(join(m.folder, more)))?}}\n") }
+    }
+    write("$out/sw.js", worker)?
     // Every path is the app's. Netlify reads _redirects. Cloudflare Pages answers any path with index.html by itself, as
     // long as there is no 404.html, which only GitHub Pages wants (it then answers with that status).
     if p.addressed(a)? {
@@ -168,7 +199,7 @@ pub fn Project.build_web(p: Project, a: App) needs { Mac } fails { Stop } {
     }
     // For Netlify and Cloudflare Pages. Other hosts work without it.
     let headers = "/$code/*\n  Cache-Control: public, max-age=31536000, immutable\n"
-    let agreed = site_files(a.config, a.web_base(), p.modules(a.name)?.any({ m => m.name == "passkeys" }))?
+    let agreed = site_files(a.config, a.web_base(), p.modules(a.name)?.any({ m => m.info.flag("web_credentials") }))?
     for f in agreed { write("$out/.well-known/${f.0}", f.1.clone())? }
     if agreed.len() > 0 {
         // Apple's has no extension, and is read as JSON only when the server says it is.

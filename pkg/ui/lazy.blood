@@ -47,6 +47,8 @@ pub struct LazyBook {
     anchors: Vec<ui.engine.Anchor> = []
     shapes: Vec<ui.engine.PictureShape> = []
     lists: Vec<ui.engine.ListState> = []
+    /// What `View.wall_plan` keeps of each masonry.
+    walls: ui.WallBook = ui.WallBook {}
     /// What `View.left_out` answers.
     cut: Vec<ui.engine.Cut> = []
     /// What lists still have to tell the app, and the one a draw is telling it now.
@@ -284,7 +286,8 @@ pub fn Scene.settle_lazy<Msg>(mut w: ui.Scene<Msg>) -> bool {
     let looked = ui.engine.look(mut w) || nudged || revealed || anchored || cut
     let rows = w.slab.v.lazies.items.len() > 0 && ui.engine.settle(mut w)
     let lists = w.slab.v.lazies.lists.len() > 0 && ui.engine.settle_lists(mut w)
-    if !looked && !rows && !lists { return false }
+    let walls = w.slab.v.lazies.walls.list.len() > 0 && ui.settle_walls(mut w)
+    if !looked && !rows && !lists && !walls { return false }
     if looked || rows { w.invalidate() } else {
         // Only which rows are declared changes, which is no change to the data: nothing should fade out or slide.
         w.staged = false
@@ -467,11 +470,16 @@ pub fn View.autoscroll<Msg>(mut v: ui.View<Msg>, speed: f32) -> f32 {
     if speed != 0.0 && std.f32.is_finite(speed) {
         v.keep_drawing()
         let now = v.now_ns
+        // A slide is forgotten when a `draw` stops asking for it. Asked again after that, or after a rest, this starts
+        // from now: the time between is not made up.
+        let i = v.springs.slide(id.child("autoscroll"), 0.0)
+        let going = v.springs.slides[i].read(now).x > 0.0
+        v.springs.slides[i].track.snap(1.0)
         let known = false
         for n in mut v.lazies.nudges {
             if n.id != id { continue }
-            // No more than a thirtieth of a second's worth at once, after a pause.
-            n.by += speed * std.num.min<f32>(((now - n.at).to_f64() / 1_000_000_000.0).to_f32(), 1.0 / 30.0)
+            // A slow frame goes all the way it missed. More than a second is a pause, and is not made up.
+            if going { n.by += speed * std.num.min<f32>(((now - n.at).to_f64() / 1_000_000_000.0).to_f32(), 1.0) }
             n.at = now
             known = true
         }

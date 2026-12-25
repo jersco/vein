@@ -67,6 +67,12 @@ export function pages() {
   const parser = under(join(root, 'pkg/markdown')).filter(f => !f.endsWith('_tests.blood')).flatMap(offered)
   out.set('markdown.md', head('The Markdown parser', 'What `markdown` offers without anything to draw. [Components](../components.md) shows `sui.markdown`, which draws it.')
     + '\n' + parser.map(o => entry('markdown', o)).join('\n'))
+  // Components that are added with `vein add`, each with a page of its own.
+  for (const [name, what, at] of [['chart', 'Every chart', '#charts'], ['chat', 'A conversation', ''], ['board', 'Cards a person rearranges', '']]) {
+    const all = under(join(root, 'pkg', name)).filter(f => !f.endsWith('_tests.blood')).flatMap(offered)
+    out.set(`${name}.md`, head(what, `What \`${name}\` offers, added with \`vein add ${name}\`. [Components](../components.md${at}) shows how it is used.`)
+      + '\n' + index([[what, all]]) + `\n## ${what}\n\n` + all.map(o => entry(name, o)).join('\n'))
+  }
   return out
 }
 

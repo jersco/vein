@@ -76,7 +76,7 @@ export const bound = (plugin, declared) => (m) => {
         if (name === 'failed' && !declared?.events.failed) return ['failed', null, failure(event.failed)]
         const known = declared?.events[name]
         if (!known) throw new Failure('failed', `${m.name}.${name} is not an event of this plugin`)
-        return [known.name, (w) => known.write(w, event[name])]
+        return [known.name, (w) => known.write(w, event[name]), undefined, known.newest]
     }
     // The plugin's own object, with what every plugin can do.
     const self = Object.assign(Object.create(plugin), {
@@ -153,6 +153,14 @@ class Module {
     sheet(label) { return this.native.sheet(label) }
 }
 
+/** A page is opened with `#link=myapp://…` where a phone would open the link itself. Reads it from an address, and takes
+ * it out of the address bar. */
+function takeLink(url = location.href) {
+    const link = new URLSearchParams(new URL(url).hash.slice(1)).get('link')
+    if (link && location.hash) history.replaceState(history.state, '', location.pathname + location.search)
+    return link
+}
+
 export class Native {
     constructor(host, modules) {
         this.host = host
@@ -165,6 +173,8 @@ export class Native {
         this.views = new Views(this)
         this.pictures = new Map()
         this.live = new Map()
+        // Read now: the app may write an address of its own, without this, before `start`.
+        this.link = takeLink()
     }
     module(name) {
         let made = this.modules.get(name)
@@ -176,11 +186,20 @@ export class Native {
         this.running.clear()
         this.waiting = []
         clearTimeout(this.clock)
-        // A timer of a page put away can run late: the clock is looked at when the page is seen again.
-        this.seen ??= (document.addEventListener('visibilitychange', () => { if (!document.hidden) this.woke() }), true)
         this.stopPictures()
-        for (const name of ['phone', 'notify', 'home']) this.module(name)
-        this.deliver(0n, 'phone', 'started')
+        for (const [name, make] of Object.entries(this.sources)) if (make.early) this.module(name)
+        this.deliver(0n, '@app', 'started')
+        this.seen ??= (this.listen(), true)
+        if (this.link) this.opened(this.link)
+        this.link = null
+    }
+    opened(link) { this.deliver(0n, '@app', 'opened', (w) => w.text(link)) }
+    /** What the page hears of for as long as it lives. */
+    listen() {
+        // A timer of a page put away can run late: the clock is looked at when the page is seen again.
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) this.woke() })
+        // From the event's own address: the app may have written another one since.
+        addEventListener('hashchange', (e) => { const link = takeLink(e.newURL); if (link) this.opened(link) })
     }
     woke() { this.deliver(0n, '@clock', 'woke') }
     /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
@@ -206,11 +225,15 @@ export class Native {
             await f(call)
         } catch (e) { call.fail(e) }
     }
-    deliver(id, module, event, fill, failed) {
+    deliver(id, module, event, fill, failed, newest) {
         const w = new Writer().text(module).text(event).flag(!failed)
         if (failed) w.text(failed.code).text(failed.message)
         else fill?.(w)
-        this.waiting.push([id, w.bytes])
+        // One of which only the newest counts takes the place of the one still waiting.
+        const only = newest ? `${module}.${event}` : null
+        const old = only && !this.flushing ? this.waiting.findLastIndex((x) => x[0] === id && x[2] === only) : -1
+        if (old >= 0) this.waiting[old] = [id, w.bytes, only]
+        else this.waiting.push([id, w.bytes, only])
         this.flush()
     }
     flush() {
@@ -473,6 +496,7 @@ function textModule(m) {
     }
     const wire = (e, say, echo) => {
         e.addEventListener('focus', () => say('focus'))
+        e.addEventListener('blur', () => say('blur'))
         e.addEventListener('input', () => { echo.say(e.value); say('text', (w) => w.text(e.value)) })
     }
     const put = (e, text, echo) => { if (echo.isNew(text) && text !== e.value) e.value = text }

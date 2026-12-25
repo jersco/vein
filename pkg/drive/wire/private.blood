@@ -5,22 +5,83 @@ namespace drive.wire
 /// What stands in the place of a secret.
 pub const HIDDEN: str = "hidden"
 
-/// Parts of a name that say what it holds is secret. A plugin or an app marks a field of its own by naming it so.
-const MARKS: [str; 11] = ["password", "passwd", "passphrase", "secret", "token", "authorization", "cookie", "apikey", "api_key", "api-key", "credential"]
+/// What says a name holds a secret wherever it stands in it, the name written together: "aws_access_key" has
+/// "accesskey". A plugin or an app marks a field of its own by naming it so.
+const MARKS: [str; 24] = ["password", "passwd", "passphrase", "passcode", "passwort", "kennwort", "contrase", "motdepasse", "secret", "token", "authorization", "cookie", "apikey", "accesskey", "privatekey", "sessionid", "credential", "creditcard", "cardnumber", "securitycode", "verificationcode", "onetimecode", "recoverycode", "pincode"]
 
-/// Whether what goes by this name is to be hidden.
-pub fn secret_name(name: str) -> bool {
-    let low = std.text.ascii_lower_str(name)
-    for mark in MARKS { if low.contains(mark) { return true } }
-    for whole in ["auth", "pwd", "pin", "otp", "cvc", "cvv", "sid", "session", "sessionid", "session_id", "signature", "sig", "code", "private_key", "privatekey", "key"] {
-        if low == whole { return true }
+/// Words that say so when the name has one of them for its own: `DB_PASS`, `X-Auth-Key`, "2FA code".
+const PARTS: [str; 9] = ["pass", "pwd", "auth", "bearer", "otp", "cvc", "cvv", "2fa", "signature"]
+
+/// Words that are often something else: an error's code, the key that was pressed. In a line they count only where
+/// what follows looks like a secret, or in a query. A field called by one of them is always secret.
+const WEAK: [str; 6] = ["code", "key", "session", "sid", "sig", "pin"]
+
+/// Names of two and three words, written together, that are known by their last word only when all are read.
+const SPACED: [str; 16] = ["apikey", "accesskey", "privatekey", "secretkey", "authkey", "sessionid", "creditcard", "cardnumber", "securitycode", "verificationcode", "onetimecode", "recoverycode", "pincode", "cvccode", "2facode", "motdepasse"]
+
+/// "API key", "api_key" and "apiKey" are one name.
+fn joined(name: str) -> str { std.text.ascii_lower_str(name).replace(" ", "").replace("_", "").replace("-", "") }
+
+/// The words a name is made of, in small letters: parted at `_`, `-`, `.`, a space and a change of case, so that
+/// `sshPrivateKey`, `DB_PASS` and "PIN code" each have their own.
+fn parts(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = 0u64
+    for i in 0..name.len() + 1 {
+        let parted = i == name.len() || name.byte(i) == '_' || name.byte(i) == '-' || name.byte(i) == '.' || name.byte(i) == ' '
+        // `apiKey` at the K, `APIKey` too.
+        let turns = !parted && i > from && std.text.is_ascii_upper(name.byte(i)) && (std.text.is_ascii_lower(name.byte(i - 1)) || (i + 1 < name.len() && std.text.is_ascii_lower(name.byte(i + 1)) && std.text.is_ascii_upper(name.byte(i - 1))))
+        if !parted && !turns { continue }
+        if i > from { out.push(std.text.ascii_lower_str(name[from..i].clone())) }
+        from = if parted { i + 1 } else { i }
     }
+    out
+}
+
+fn is_weak(word: str) -> bool {
+    for weak in WEAK { if word == weak { return true } }
     false
+}
+
+fn strong_name(name: str) -> bool {
+    let together = joined(name.clone())
+    for mark in MARKS { if together.contains(mark) { return true } }
+    for part in parts(name) { for had in PARTS { if part == had { return true } } }
+    false
+}
+
+/// Whether what goes by this name, in JSON or in a header, is to be hidden.
+pub fn secret_name(name: str) -> bool { strong_name(name.clone()) || is_weak(std.text.ascii_lower_str(name)) }
+
+/// Whether what a field holds is not to be kept: by the field's kind first, whatever the language of its label, then
+/// by what it is called and by what it holds. A field that shows one dot a letter is secret too. Asking once too often
+/// for a value costs a test nothing, so any word of its name counts.
+pub fn private_field(words: str, value: str, secure: bool) -> bool {
+    if secure || secret_name(words.clone()) || secret_value(value.clone()) { return true }
+    for part in parts(words) { if is_weak(part) { return true } }
+    if value == "" { return false }
+    if hide_line(value.clone()) != value { return true }
+    for c in value.chars() { if c != 8226 { return false } }
+    true
+}
+
+/// Whether what follows "Bearer" or "Basic" is a token and not the next word of a sentence.
+fn token_like(s: str) -> bool {
+    if s.len() < 6 { return false }
+    let (digit, upper, lower) = (false, false, false)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_digit(b) || b == '=' { digit = true }
+        if i > 0 && std.text.is_ascii_upper(b) { upper = true }
+        if i > 0 && std.text.is_ascii_lower(b) { lower = true }
+    }
+    digit || (upper && lower) || s.len() >= 16
 }
 
 /// Whether a text is a secret whatever it is called: a bearer or a signed token, or a key of the usual shapes.
 pub fn secret_value(s: str) -> bool {
-    for start in ["Bearer ", "Basic ", "sk-", "sk_live_", "sk_test_", "rk_live_", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "AKIA"] {
+    for start in ["Bearer ", "Basic "] { if s.starts_with(start) && token_like(s[start.len()..].clone()) { return true } }
+    for start in ["sk-", "sk_live_", "sk_test_", "rk_live_", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "AKIA"] {
         if s.starts_with(start) && s.len() > start.len() + 6 { return true }
     }
     // A signed token: three parts, the first a JSON object in base64.
@@ -33,11 +94,9 @@ fn put_value(v: std.json.Value, mut out: str) {
         .Bool(x) => out.push(if x { "true" } else { "false" }),
         .Number(_) => out.push(v.encode()),
         .Str(s) => {
-            // A text can be JSON itself.
-            let inside: Option<str> = if s.starts_with("{") || s.starts_with("[") { hide_json(s.clone()) } else { .None }
-            if inside is .Some(j) { out.push(std.json.Value.Str { value: j }.encode()) }
-            else if secret_value(s.clone()) { out.push("\"$HIDDEN\"") }
-            else { out.push(v.encode()) }
+            // A text can be JSON itself, or a line of a log.
+            let clean = if secret_value(s.clone()) { HIDDEN.clone() } else { hide_line(s.clone()) }
+            if clean == s { out.push(v.encode()) } else { out.push(std.json.Value.Str { value: clean }.encode()) }
         },
         .List { .. } => {
             out.push("[")
@@ -71,96 +130,9 @@ pub fn hide_json(json: str) -> Option<str> {
     } catch { std.json.Bad { .. } => .None }
 }
 
-/// Where the quoted text that begins at `from` ends, after its closing quote. `.None` when it was cut before that.
-fn quoted_end(s: str, from: u64) -> Option<u64> {
-    let i = from + 1
-    while i < s.len() {
-        if s.byte(i) == '\\' { i += 2; continue }
-        if s.byte(i) == '"' { return .Some(i + 1) }
-        i += 1
-    }
-    .None
-}
-
-fn past_spaces(s: str, from: u64) -> u64 {
-    let i = from
-    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\n' || s.byte(i) == '\r' || s.byte(i) == '\t') { i += 1 }
-    i
-}
-
-/// Where the value that begins at `from` ends. What holds more than one thing counts to the end of the text: that hides
-/// too much rather than too little.
-fn value_end(s: str, from: u64) -> u64 {
-    if from >= s.len() || s.byte(from) == '{' || s.byte(from) == '[' { return s.len() }
-    if s.byte(from) == '"' { return quoted_end(s, from) ?? s.len() }
-    let i = from
-    while i < s.len() && s.byte(i) != ',' && s.byte(i) != '}' && s.byte(i) != ']' && s.byte(i) != '\n' { i += 1 }
-    i
-}
-
-/// Text that has JSON in it without being JSON, with its secrets replaced: cut short, several in a row, or after other words.
-fn hide_loose(s: str) -> str {
-    let out = ""
-    // Up to `told` it is said already.
-    let (i, told) = (0u64, 0u64)
-    while i < s.len() {
-        if s.byte(i) != '"' { i += 1; continue }
-        // A text cut in its middle may be the start of a secret.
-        let .Some(end) = quoted_end(s, i) else { out.push(s[told..i]); out.push("\"$HIDDEN\""); return out }
-        let words = s[i + 1..end - 1].clone()
-        let colon = past_spaces(s, end)
-        if colon < s.len() && s.byte(colon) == ':' && secret_name(words.clone()) {
-            let value = past_spaces(s, colon + 1)
-            out.push(s[told..value])
-            out.push("\"$HIDDEN\"")
-            i = value_end(s, value)
-            told = i
-        } else if secret_value(words) {
-            out.push(s[told..i])
-            out.push("\"$HIDDEN\"")
-            i = end
-            told = i
-        } else { i = end }
-    }
-    out.push(s[told..])
-    out
-}
-
-/// `a=1&token=x` with the secret values replaced.
-fn hide_pairs(pairs: str) -> str {
-    let out: Vec<str> = []
-    for pair in pairs.split("&") {
-        let parts = pair.split("=")
-        if parts.len() < 2 { out.push(pair.clone()); continue }
-        let name = parts[0].clone()
-        let value = pair[name.len() + 1..].clone()
-        out.push(if secret_name(name.clone()) || secret_value(value) { "$name=$HIDDEN" } else { pair.clone() })
-    }
-    std.text.join(out, "&")
-}
-
-/// An address without the secrets in it: a password before the host, and values in its query or after `#`.
-pub fn hide_url(url: str) -> str {
-    let marked = url.split("#")
-    let asked = marked[0].split("?")
-    let base = asked[0].clone()
-    let parts = base.split("://")
-    if parts.len() > 1 && parts[1].split("/")[0].contains("@") {
-        let rest = parts[1].clone()
-        let host = rest.split("/")[0].clone()
-        let after = rest[host.len()..].clone()
-        let who = host.split("@")
-        base = "${parts[0]}://$HIDDEN@${who[who.len() - 1]}$after"
-    }
-    let out = base
-    if asked.len() > 1 { out.push("?"); out.push(hide_pairs(marked[0][asked[0].len() + 1..].clone())) }
-    if marked.len() > 1 { out.push("#"); out.push(hide_pairs(url[marked[0].len() + 1..].clone())) }
-    out
-}
-
-/// A header's value, hidden when its name or its shape says so.
+/// A header's value: all of it under a secret's name, else read as a line, so that an address in it loses its own.
 pub fn hide_header(name: str, value: str) -> str {
-    if secret_name(name) || secret_value(value.clone()) { HIDDEN.clone() } else { value.clone() }
+    if secret_name(name) { HIDDEN.clone() } else if secret_value(value.clone()) { HIDDEN.clone() } else { hide_line(value) }
 }
 
 /// What was sent or came back, as text with its secrets hidden: JSON, also cut or in pieces, a form, or plain words. Bytes that are no text are
@@ -169,14 +141,7 @@ pub fn hide_body(body: [u8], form: bool) -> str {
     if body.len() == 0 { return "" }
     let .Some(words) = (try std.text.from_utf8_slice(body)).ok() else { return "(${body.len()} bytes that are not text)" }
     if hide_json(words.clone()) is .Some(j) { return j }
-    if form || (words.contains("=") && !words.contains(" ") && !words.contains("<")) { return hide_pairs(words) }
-    let lines: Vec<str> = []
-    for l in hide_loose(words).split("\n") {
-        let out: Vec<str> = []
-        for word in l.split(" ") { out.push(if secret_value(word.clone()) { HIDDEN.clone() } else { word.clone() }) }
-        lines.push(std.text.join(out, " "))
-    }
-    std.text.join(lines, "\n")
+    if form { hide_query(words) } else { hide_line(words) }
 }
 
 /// The most of a state or of a body that is said in one answer: about 1,500 tokens.

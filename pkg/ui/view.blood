@@ -84,6 +84,9 @@ pub struct View<Msg> {
     now_ns: u64
     /// Control `Id` hovered when this `View` began drawing (`ui.Id.none()` when none).
     priv hovered: ui.Id = ui.Id.none()
+    /// Where the mouse was when this `View` began drawing.
+    priv pointer_x: f32 = -1.0
+    priv pointer_y: f32 = -1.0
     /// Set when `draw` read the viewport, so a resize rebuilds instead of relaying out.
     reads_viewport: bool
     /// Set when `draw` queried hover state, so hover changes rebuild instead of painting in place.
@@ -172,6 +175,8 @@ pub fn View.new<Msg>(cap: u64, vw: f32, vh: f32) -> ui.View<Msg> {
         vh: ui.nonneg_f32(vh)
         now_ns: 0u64
         hovered: ui.Id.none()
+        pointer_x: -1.0
+        pointer_y: -1.0
         reads_viewport: false
         reads_hover: false
         group_gen: next_group_gen()
@@ -271,6 +276,10 @@ pub fn View.hovered<Msg>(mut v: ui.View<Msg>) -> ui.Id {
     v.hovered
 }
 
+/// Where the mouse was when this draw began, to tell whether it has moved since another draw: what changes under a mouse
+/// that rests was not asked for. Moving alone runs no `draw`.
+pub fn View.pointer_at<Msg>(v: ui.View<Msg>) -> (f32, f32) { (v.pointer_x, v.pointer_y) }
+
 /// Whether `id` is the exact control currently under the pointer (`false` for `ui.Id.none()`);
 /// marks the frame hover-dependent so hover changes rebuild `draw`.
 @budget(max_heap_allocs: 0)
@@ -319,8 +328,10 @@ priv fn fill_hover_trail(d: ui.engine.Decl, hover: ui.Id, mut trail: Vec<ui.Id>)
 }
 
 /// Internal to `pkg/ui`: seeds hover state and strict ancestor trail from `prior` after `v.begin()`.
-fn View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, hover: ui.Id) {
+fn View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, hover: ui.Id, x: f32, y: f32) {
     v.hovered = hover
+    v.pointer_x = x
+    v.pointer_y = y
     fill_hover_trail(prior, hover, mut v.hover_trail)
 }
 
@@ -372,11 +383,13 @@ fn View.probe_done<Msg>(v: ui.View<Msg>) -> bool {
 
 /// Internal to `pkg/ui`: captures `hover`'s strict ancestor trail from `v.decl`, calls `v.begin()`,
 /// and retains the seeded hover state without reallocating the trail buffer on warm frames.
-fn View.begin_with_hover<Msg>(mut v: ui.View<Msg>, hover: ui.Id) {
+fn View.begin_with_hover<Msg>(mut v: ui.View<Msg>, hover: ui.Id, x: f32, y: f32) {
     let trail = std.mem.replace(mut v.hover_trail, [])
     fill_hover_trail(v.decl, hover, mut trail)
     v.begin()
     v.hovered = hover
+    v.pointer_x = x
+    v.pointer_y = y
     v.hover_trail = move trail
 }
 
@@ -1047,6 +1060,7 @@ priv fn clear_scope_routes(
     if d.sprung.len() > start_sprung { d.sprung.truncate(start_sprung) }
     ui.engine.drop_poses(mut d, start_nodes)
     d.follows.retain { s => s.node.to_u64() < start_nodes }
+    d.watches.retain { s => s.node.to_u64() < start_nodes }
 }
 
 priv fn shift_scope_msgs(mut d: ui.engine.Decl, start_nodes: u64, start_keys: u64, base: u32) {
@@ -1058,6 +1072,7 @@ priv fn shift_scope_msgs(mut d: ui.engine.Decl, start_nodes: u64, start_keys: u6
     for i in start_keys..d.keys.len() {
         d.keys[i].msg = d.keys[i].msg + base
     }
+    ui.shift_watches(mut d, start_nodes, base)
 }
 
 @budget(max_heap_allocs: 0)
@@ -1495,6 +1510,22 @@ pub fn View.label_styled<Msg>(mut v: ui.View<Msg>, text: str, style: ui.StyleId)
     let _ = put_id_styled(mut v, id, ui.engine.Kind.Text, ui.Sizing.Hug, ui.Sizing.Hug, 0.0, Option<u32>.None, text, font, slot)
 }
 
+/// Texts in the box being declared that may shrink (`ui.Font.shrinks`) all take the size of the smallest, as the
+/// words of parts that stand side by side as equals do: segments, tabs.
+///
+/// ```blood
+/// v.row("tabs", ui.Box {}) { mut v =>
+///     v.one_size()
+///     tabs(mut v)
+/// }
+/// ```
+@budget(max_heap_allocs: 0)
+pub fn View.one_size<Msg>(mut v: ui.View<Msg>) {
+    if v.open.len() == 0 { return }
+    let node = v.open[v.open.len() - 1].to_u64()
+    if node < v.decl.len() { v.decl.font[node].one_size = true }
+}
+
 /// Text in a box of the size you give. With `lines` it takes no more than that many, or than fit a height given with `h`:
 /// the last ends in "…". A screen reader still has all of it, and `View.cut_off` says whether it was cut.
 pub fn View.text_box<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId, lines: u64 = 0) {
@@ -1924,41 +1955,6 @@ pub fn take_drag_event<Msg>(mut v: ui.View<Msg>) -> Option<ui.DragEvent> {
     v.drag_request = .None
     v.request_consumed = true
     .Some(req.event)
-}
-
-/// Marks the last closed node in `v` as an input handler if eligible; returns `false` before
-/// any node is closed in the current scope, on `Scroll` containers, and on nodes without an id.
-pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
-    if v.last_closed == ui.NO_NODE { return false }
-    let node = v.last_closed
-    let ix = node.to_u64()
-    if ix < v.msg_floor || ix >= v.decl.len() { return false }
-    if v.decl.kind[ix] is ui.engine.Kind.Scroll || v.decl.id[ix].is_none() { return false }
-    let n = v.decl.marks.len()
-    let pos = mark_lower_bound(v.decl, node)
-    let already = false
-    loop {
-        if pos >= n || v.decl.marks[pos].node != node { break () }
-        if v.decl.marks[pos].input_handler {
-            already = true
-            break ()
-        }
-        pos = pos + 1u64
-    }
-    if !already {
-        let fresh = ui.engine.Mark { node, input_handler: true, flags: 0u8, value_at: 0u32, value_len: 0u32 }
-        v.decl.marks.push(fresh)
-        let k = n
-        loop {
-            if k <= pos { break () }
-            v.decl.marks[k] = v.decl.marks[k - 1u64]
-            k = k - 1u64
-        }
-        v.decl.marks[pos] = fresh
-    }
-    v.decl.has_routes = true
-    v.memo_edit(ix)
-    true
 }
 
 /// Internal hook called by `@inline` container helpers during a probe draw (`v.is_probe`).

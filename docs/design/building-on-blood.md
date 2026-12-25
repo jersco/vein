@@ -9,9 +9,36 @@ In the files that still follow theirs (the ones [`pkg/ui/BASE`](../../pkg/ui/BAS
 `diff`, both sides counted: about 4,700 are code we took out, 1,400 are code we added and 1,700 are code we changed. What
 we took out conflicts with nothing that needs a person, but no dependency can leave it out.
 
-One rule differs on purpose. In theirs, `on_click`, `describe` and their like, called after a box's block, act on the
-box. In ours they act on the last node inside it, and our components are written for that. Taking their rule means
-reading every call that follows a block; the rule itself is one function, `last_scoped_node` in `view.blood`.
+### One rule we keep different, on purpose
+
+`on_click`, `describe` and their like, called after a box's block, act in theirs on the box. In ours they act on the
+node declared last, which is the last thing inside it. Right after a `rect`, `text` or `icon` both act on that node,
+and before a box's first child both act on the box. The rule is one function, `last_scoped_node` in `view.blood`.
+
+We do not switch now. A probe in the engine ran over the Gallery, a large app, the templates and the packages' tests, and
+at 68 call sites the two rules chose different nodes. 49 are in `sui`, 17 in the app, 2 in tests, none in the Gallery's own
+code, and none is an `on_click`. Calls that no test runs are not counted.
+
+| Call | Sites | With their rule |
+| --- | --- | --- |
+| `decorative` | 44 | Hides the whole box, not only the last thing in it |
+| `describe`, `describe_heading`, `announce` | 18 | The words move to another node |
+| `name_field` | 4 | **The name is dropped, and nothing says so**: it writes only on a field's own node |
+| `zoom_last` | 1 | Zooms something else |
+| `on_key` | 1 | The key has another scope |
+
+A switch needs a check first, in two steps, because a call that says nothing about the rule must never change meaning:
+
+1. `vein check` refuses one of these calls unless it directly follows a `rect`, `text`, `icon` or `field`, or stands
+   first in a box's block. This reads the code, so it names every place, also those that no test runs. Each is
+   rewritten.
+2. Later, a call after a block is allowed again, with their meaning.
+
+Code that passed the first step does not change meaning at the second. The check is not built.
+
+Text is broken into lines by their code (`HostText.wrap` in `host/text.blood`). Ours adds three things to it: letter
+spacing, points between lines, and the rule that no short word stands alone on a second line. The file follows theirs
+again. Their code that splits wrapped runs for a painter came with it and is not used: our hosts break what they draw.
 
 ## Hooks that would let us use `ui` as it is
 

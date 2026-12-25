@@ -1,0 +1,68 @@
+/// `chat.entry_box` and `sui.hold_button`.
+namespace chat.entry_tests
+
+@derive(Eq, Show)
+pub enum Msg { Write(str), Keep, Listen, Done }
+
+pub struct App { system: sui.System, words: str = "", listening: bool = false, got: Vec<Msg> = [] }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Write(words) => s.words = words.clone()
+            .Listen => s.listening = true
+            .Done => s.listening = false
+            .Keep => {}
+        }
+        s.got.push(msg.clone())
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    let written = s.words.trim() != ""
+    v.col("page", ui.Box { justify: .End, pad: ui.Insets.all(16.0) }) { mut v =>
+        chat.entry_box(mut v, e, "box", chat.EntryBox { words: s.words.clone(), hint: "Note" }, { move w => .Write(move w) },
+            { mut _v => },
+            { mut _v => },
+            { mut v, _wide => if s.listening { sui.text(mut v, e, "listens", "Listening", .Body, .Secondary) } },
+            { mut v => end_key(mut v, e, written, s.listening) })
+    }
+}
+
+/// Words keep with a press. Without them the key has no message of its own: it is held, or pressed to start and again
+/// to stop.
+fn end_key(mut v: ui.View<Msg>, e: sui.Env, written: bool, listening: bool) {
+    let words = if written { "Keep" } else { "Talk" }
+    let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
+    let press: Option<Msg> = if written { .Some(.Keep) } else { .None }
+    let starts: Option<Msg> = if written { .None } else { .Some(.Listen) }
+    sui.hold_button(mut v, e, "go", words, sign, press, written || listening, starts, .Some(.Done), ["mic", "arrow.up", "checkmark"])
+}
+
+fn open(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    app
+}
+
+test "what stands in the middle takes the field's place, and gives it back" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.sees("Note") && p.gone("Listening")
+    let field = p.rect("Note")
+    app.listening = true
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.sees("Listening") && p.gone("Note")
+    // What is shorter than the field stands in the middle of the line the field had.
+    let said = p.rect("Listening")
+    let off = said.y + said.h * 0.5 - (field.y + field.h * 0.5)
+    assert p.check(off > -1.0 && off < 1.0, "off the field's middle by $off")
+    app.listening = false
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.sees("Note") && p.gone("Listening")
+}

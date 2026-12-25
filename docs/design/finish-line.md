@@ -12,41 +12,52 @@ is missing that could be there.
 
 | # | What | iPhone | Android | Web |
 |---|---|---|---|---|
-| 1 | `camera`: QR and bar codes | ✓ | **build** | **build** for Safari and Firefox. Chromium has it |
-| 2 | `video`: goes on in a small window | ✓ | **build** | ✓ |
-| 3 | `audio`: recording while the app is away | **build** | **build** | – |
+| 1 | `camera`: QR and bar codes | ✓ | QR ✓ with `barcodes`, bar codes **build** | ✓ |
+| 2 | `video`: goes on in a small window | ✓ | ✓ | ✓ |
+| 3 | `audio`: recording while the app is away | ✓ | ✓ | – |
 | 4 | `media-library`: delete, mark as favorite, put into albums | **build** | **build** | – |
-| 5 | `storereview`: ask inside the app | ✓ | **build** | – |
+| 5 | `storereview`: ask inside the app | ✓ | ✓ | – |
 | 6 | `splash-screen`: hold it until the app is ready | **build** | **build** | **build** |
 | 7 | `devicemotion`: the phone's attitude as angles | **build** | **build** | **build** |
 | 8 | `sharing`: receive what other apps share | ✓ | ✓ | **build** for an installed app in Chromium |
-| 9 | `filesystem`: watch a folder | **build** | **build** | – |
-| 10 | `age-range`: the person's age group, where a law asks for it | **build** | **build** | – |
-| 11 | `intent-launcher`: any Android action | – | **build** | – |
-| 12 | `network`: airplane mode | – | **build** | – |
-| 13 | `hinge`: how far a folding phone is open | – | **build** | **build** where the browser tells |
 
-Not from that list: `updates` (new code without the store) and `stripe` (a company's own kit), before 1.0. `blur-view` and
-`glass-effect`: Vein's look has neither.
+Never tried on a real phone, so item 1 of [the testing](#3-then-features-stop) has to:
+
+- **Codes (1).** Android was seen reading a QR code on the emulator, from a still picture, and not yet a bar code.
+  iPhone's simulator has no camera.
+- **Small window (2).** Android was seen on the emulator: a playing video shrinks and plays on. Never on iPhone here.
+- **Recording (3).** Android was seen on the emulator, with the screen off, the app put away and the app taken out of the
+  recent apps.
+  iPhone has only been compiled.
+- **Review (5).** Neither store's box.
+
+Left for after 1.0, because few apps ask for them ([packages.md](packages.md)): watching a folder, the age range, any
+Android action, airplane mode, how far a folding phone is open, `updates` (new code without the store) and `stripe` (a
+company's own kit). `blur-view` and `glass-effect`: Vein's look has neither.
 
 ## 2. What else helps
 
 | # | What | iPhone | Android | Web |
 |---|---|---|---|---|
-| 14 | Text that stops after some lines with "…" | **build** | **build** | **build** |
-| 15 | Files, pictures and words dropped into the app | **build** | **build** | **build** |
-| 16 | The device's own language model | ✓ | **build** | **build** where the browser has one |
-| 17 | The app's things in the phone's search | ✓ | **build** | – |
+| 14 | Text that stops after some lines with "…" | ✓ | ✓ | ✓ |
+| 15 | Files, pictures and words dropped into the app | ✓ | ✓ | ✓ |
+| 16 | The device's own language model | ✓ | ✓ (never run on a phone that has one) | **build** where the browser has one |
+| 17 | The app's things in the phone's search | ✓ | ✓ | – |
 | 18 | Reading the words in a picture | **build** | **build** | – |
 | 19 | Crash reports that name the line of Blood, without anyone's service | **build** | **build** | **build** |
-| 20 | Apple's privacy file, which the App Store asks for | **build** | – | – |
+| 20 | Apple's privacy file, which the App Store asks for | ✓ | – | – |
 
-Waiting for a decision: layout for Arabic and Hebrew ([right-to-left.md](right-to-left.md)). It touches every part, so it
-comes before the testing or after 1.0, not between.
+## What most apps need
+
+These come before what is left above. [packages.md](packages.md) says what each is: forms, and errors and events in one
+place. The packages are also put in order there, because names and calls may not change after 1.0.
+
+After 1.0: layout for Arabic and Hebrew ([right-to-left.md](right-to-left.md)). It touches every part. Decided on
+24 December 2026.
 
 ## 3. Then features stop
 
-When both tables are done, that is 0.3.0. A new idea goes on a list for after 1.0. From 0.3.0 to 1.0 only faults are
+When all of this is done, that is 0.3.0. A new idea goes on a list for after 1.0. From 0.3.0 to 1.0 only faults are
 fixed, and this is tried:
 
 1. **Every feature on an iPhone, an Android phone and in a browser**, from the Gallery. One that never ran on a real phone

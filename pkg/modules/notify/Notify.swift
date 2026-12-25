@@ -5,7 +5,22 @@ final class NotifyPlugin: Plugin, NotifyCalls, UNUserNotificationCenterDelegate 
 
     override func setup() { center.delegate = self }
 
-    func ask() async throws -> NotifyEvent { .allowed(try await center.requestAuthorization(options: [.alert, .sound, .badge])) }
+    func here() async throws -> NotifyEvent { .here(.yes) }
+    func access() async throws -> NotifyEvent {
+        let may: NativeAccess = switch await center.notificationSettings().authorizationStatus {
+        case .notDetermined: .canAsk
+        case .authorized: .allowed
+        case .denied: .settingsOnly
+        // What is left: they come in quietly, or only for a while.
+        default: .partly
+        }
+        return .access(may)
+    }
+    func ask() async throws -> NotifyEvent {
+        // It throws where notes were refused before, which `access` says better.
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        return try await access()
+    }
 
     func after(note: NotifyNote, seconds: Double) async throws -> NotifyEvent {
         try await add(note, UNTimeIntervalNotificationTrigger(timeInterval: max(0.1, seconds), repeats: false))

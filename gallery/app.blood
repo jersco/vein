@@ -6,7 +6,7 @@ pub enum Msg {
     Wifi(bool), Bluetooth(bool), Volume(f32), Guests(i64), Span(u64), Size(u64), Plan(u64), Name(str), Search(str)
     Advanced, Date(sui.DateTap), Tapped
     Sheet, SheetTap(sui.SheetTap), Tip(bool), Alert, AlertTap(u64)
-    Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64)
+    Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64), Wall(u64)
     Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap), Words(WordsTap), Fit(FitTap), Tint(bool)
     ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), ShowCommands, PickCommand(sui.Picked<Msg>), Confirm, PickConfirm(Option<u64>)
     ShowSettings, Settings(SettingsMsg)
@@ -14,7 +14,7 @@ pub enum Msg {
     Under(bool), OpenUnder
     Clock(ClockTap), Chat(ChatTap), Read(ReadTap), Language(str), Cards(CardsMsg), Questions(QuestionsMsg)
     Tables(TablesTap)
-    Palette(sui.PaletteTap<Msg>), Browser(web.BrowserTap), Visit(str, web.Shown), EditAddress(bool), PickProject, MovedTo(str)
+    Palette(sui.PaletteTap<Msg>), Browser(webview.BrowserTap), Visit(str, webview.Shown), EditAddress(bool), PickProject, MovedTo(str)
 }
 
 pub struct App {
@@ -53,6 +53,8 @@ pub struct App {
     name: str = ""
     search: str = ""
     taps: u64 = 0
+    /// Which wall the page "A wall" shows.
+    wall: u64 = 0
     advanced: bool = true
     date: std.time.Date = std.time.civil_from_days(20_810)
     month: sui.Month = sui.Month { year: 2026, month: 12u8 }
@@ -74,7 +76,7 @@ pub struct App {
     components: bool = false
     catalog: Catalog = Catalog {}
     palette: sui.Palette<Msg> = sui.Palette<Msg> {}
-    browser: web.Browser = web.Browser {}
+    browser: webview.Browser = webview.Browser {}
 }
 
 /// What the Style tab changes. The theme itself is made in `draw`, so an edit to this file shows at once.
@@ -205,7 +207,7 @@ priv fn App.controls(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             sui.toggle(mut v, e, "under", e.say("Something under way"), s.under) { on => .Under(on) }
             sui.row(mut v, e, "round") { mut v =>
                 sui.activity(mut v, e, "wait")
-                sui.gauge(mut v, e, "cpu", e.say("CPU"), "${(s.volume * 100.0 + 0.5).to_u64()}", s.volume)
+                chart.gauge(mut v, e, "cpu", chart.Gauge { words: e.say("CPU"), shown: "${(s.volume * 100.0 + 0.5).to_u64()}", value: s.volume })
             }
         }
     }
@@ -234,6 +236,7 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             if title == "Live camera" { s.lens_screen(mut v, e); return }
             if s.native_screen(mut v, e, title) { return }
             if title == "100,000 rows" { s.long_list(mut v, e); return }
+            if title == "A wall" { s.wall_page(mut v, e); return }
             sui.section(mut v, e, "body", "", "") { mut v =>
                 sui.text(mut v, e, "words", "This is the ${title} screen.", .Body, .Primary)
                 sui.navigation_link(mut v, e, "deeper", "Go deeper", "", "", .Open("Deeper"))
@@ -256,6 +259,7 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
         sui.section(mut v, e, "nav", "Navigation", "") { mut v =>
             sui.navigation_link(mut v, e, "pictures", "Pictures", "photo", "", .Open("Pictures"))
             sui.navigation_link(mut v, e, "long", "100,000 rows", "list.number", "", .Open("100,000 rows"))
+            sui.navigation_link(mut v, e, "wall", "A wall", "rectangle.grid.2x2", "", .Open("A wall"))
             sui.navigation_link(mut v, e, "general", "General", "gear", "", .Open("General"))
             sui.navigation_link(mut v, e, "privacy", "Privacy", "hand.raised", "3", .Open("Privacy"))
             sui.row(mut v, e, "inbox") { mut v =>
@@ -269,8 +273,8 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             for (name, symbol) in MOVES { sui.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
             sui.navigation_link(mut v, e, "turning", "Turning", "arrow.triangle.2.circlepath", "", .Open("Turning"))
             sui.navigation_link(mut v, e, "words", "Text", "square.and.pencil", "", .Open("Text"))
-            sui.navigation_link(mut v, e, "fit", "What fits", "square.grid.2x2", "", .Open("What fits"))
-            sui.navigation_link(mut v, e, "cards", "Cards", "square.grid.2x2", "", .Open("Cards"))
+            sui.navigation_link(mut v, e, "fit", "What fits", "rectangle.grid.2x2", "", .Open("What fits"))
+            sui.navigation_link(mut v, e, "cards", "Cards", "rectangle.grid.2x2", "", .Open("Cards"))
             sui.navigation_link(mut v, e, "questions", "Questions", "checkmark.circle", "", .Open("Questions"))
         }
         sui.section(mut v, e, "native", "Native views", "") { mut v =>
@@ -292,8 +296,8 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: sui.Env) {
             for (name, symbol) in LISTS { sui.navigation_link(mut v, e, name, name, symbol, "", .Open(name.clone())) }
         }
         sui.section(mut v, e, "looks", "", "") { mut v =>
-            sui.navigation_link(mut v, e, "components", "Components", "square.grid.2x2", "", .ShowComponents)
-            sui.navigation_link(mut v, e, "layout", "Layout", "square.grid.2x2", "", .Open("Layout"))
+            sui.navigation_link(mut v, e, "components", "Components", "rectangle.grid.2x2", "", .ShowComponents)
+            sui.navigation_link(mut v, e, "layout", "Layout", "rectangle.grid.2x2", "", .Open("Layout"))
             sui.navigation_link(mut v, e, "type", "Fonts and icons", "textformat", "", .Open("Fonts and icons"))
             sui.navigation_link(mut v, e, "window", "Settings window", "gear", "", .ShowSettings)
             sui.navigation_link(mut v, e, "clocks", "Clocks", "clock", "", .Open("Clocks"))
@@ -431,7 +435,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
         }
         s.moves.over(mut v, e)
         sui.palette(mut v, e, "palette", s.palette, s.commands(), { move t => .Palette(t) })
-        web.browser(mut v, e, s.browser) { move t => .Browser(t) }
+        webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
         photos.cropper(mut v, e, s.device.more.crop) { move t => .Act(.Media(.Cut(t))) }
         let fonts = [sui.Action { words: x.clone() } for x in FONTS]
         sui.menu(mut v, e, "fonts", s.fonts, fonts, .Some(s.style.font)) { i => .Font(i ?? s.style.font) }
@@ -483,6 +487,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Volume(x) => s.volume = x
         .Guests(n) => s.guests = n
         .Span(i) => s.span = i
+        .Wall(i) => s.wall = i
         .Size(i) => { s.size = i; s.sizes = .None }
         .Accent(i) => s.style.accent = i
         .Corners(x) => s.style.corners = x

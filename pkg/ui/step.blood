@@ -275,13 +275,13 @@ pub struct Scene<Msg> {
     priv probe_view: Option<View<Msg>> = .None
     priv has_staged_backup: bool = false
     priv staged_measure_dropped: bool = false
+    seeing: ui.Watching<Msg> = ui.Watching<Msg> {}
     priv drag_cleared_leave_target: Option<ui.engine.InputTarget> = .None
     work_done: ui.Work = ui.Work {}
     work_bits: u64 = 0u64
 }
 
-/// A window of `vw` by `vh` with room for `cap` live nodes (and `cap` simultaneous ghosts);
-/// its first frame rebuilds.
+/// A window of `vw` by `vh` with room for `cap` live nodes and as many ghosts; its first frame rebuilds.
 pub fn Scene.open<Msg>(cap: u64, vw: f32, vh: f32) -> ui.Scene<Msg> {
     Scene.open_in<Msg>(1, cap, vw, vh)
 }
@@ -672,7 +672,7 @@ priv fn prepare_build_view<Msg>(mut w: Scene<Msg>) -> bool {
         w.slab.v.advance_measure_frame()
         w.slab.v.clear_simple_field_rollback()
         w.slab.v.purge_retired_simple_fields(w.authority, w.routing.window)
-        w.slab.v.begin_with_hover(w.eph.hover)
+        w.slab.v.begin_with_hover(w.eph.hover, w.eph.pointer_x, w.eph.pointer_y)
         w.slab.v.window = w.routing.window
         w.slab.v.now_ns = w.now_ns
         true
@@ -733,7 +733,7 @@ fn begin_draft<Msg>(mut w: Scene<Msg>) {
     w.draft.advance_measure_frame()
     w.draft.purge_retired_simple_fields(w.authority, w.routing.window)
     w.draft.begin_after(w.slab.v)
-    w.draft.seed_hover(w.slab.v.decl, w.eph.hover)
+    w.draft.seed_hover(w.slab.v.decl, w.eph.hover, w.eph.pointer_x, w.eph.pointer_y)
     w.draft.window = w.routing.window
     w.draft.vw = w.slab.v.vw
     w.draft.vh = w.slab.v.vh
@@ -823,7 +823,7 @@ priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>, target: ui.Id, include_self: bo
     w.draft.springs.probing = true
     w.draft.begin_after(w.slab.v)
     w.draft.is_probe = true
-    w.draft.seed_hover(w.slab.v.decl, w.eph.hover)
+    w.draft.seed_hover(w.slab.v.decl, w.eph.hover, w.eph.pointer_x, w.eph.pointer_y)
     let can_prune = !target.is_none()
     if w.has_staged_backup {
         let backed = move w.probe_view
@@ -1347,9 +1347,9 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
     let layout = build || kind is ui.engine.FrameKind.Relayout
     let paint = !(kind is ui.engine.FrameKind.Idle)
     if layout {
+        w.slab.laid.moving = w.motion.sizing || w.slab.v.springs.moving
         if !build || w.motion.sizing || !w.slab.v.place_regions_with(text, mut w.slab.laid) {
-            ui.engine.place_frame_with(w.slab.v.decl, w.slab.v.vw, w.slab.v.vh, text,
-                w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
+            ui.engine.place_frame_with(w.slab.v.decl, w.slab.v.vw, w.slab.v.vh, text, w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
         }
         if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
         if ui.paint_boxes(mut w.slab.v, w.slab.laid, painter) && w.painter_note == 0u8 { w.painter_note = 1u8 }
@@ -3584,7 +3584,7 @@ fn take_pick_msg<Msg: std.Clone>(mut w: Scene<Msg>, p: ui.authority.Pick) -> Opt
         if action.key == t.owner.key { break Option<u32>.Some(action.msg) }
     } else { Option<u32>.None }
     let .Some(i) = slot else { return .None }
-    let _ = w.eph.press_to(ui.Id.none())
+    w.released(t.owner.key)
     .Some(w.bindings[b].msgs[i.to_u64()].clone())
 }
 

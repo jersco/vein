@@ -11,15 +11,15 @@ const PATIENCE: u64 = 65_000u64
 /// The most characters `see` lists without `--all`: about 2,000 tokens.
 const MOST: u64 = 7_000u64
 
-struct Link { app: str, place: str, port: u16, token: str }
+struct Link { app: str, place: str, port: u16, token: str, device: str = "", adb: str = "", bundle: str = "" }
 
 /// Writes down how to reach the app `vein dev` runs at `place`.
-pub fn Project.drive_open(p: Project, a: App, place: str, port: u16, token: str) needs { Mac } fails { Stop } {
+pub fn Project.drive_open(p: Project, a: App, place: str, port: u16, token: str, device: str = "", adb: str = "") needs { Mac } fails { Stop } {
     let folder = p.path(LINKS)
     make_dir(folder)?
     let _ = run(["chmod", "700", folder.clone()])
     let file = "$folder/${a.name}-$place.json"
-    write(file, std.bytes.of_str(make([("app", text(a.name)), ("place", text(place)), ("port", .Number("$port")), ("token", text(token)), ("pid", .Number("${std.sys.Process.pid()}"))]).json()))?
+    write(file, std.bytes.of_str(make([("app", text(a.name)), ("place", text(place)), ("port", .Number("$port")), ("token", text(token)), ("device", text(device)), ("adb", text(adb)), ("bundle", text(a.bundle())), ("pid", .Number("${std.sys.Process.pid()}"))]).json()))?
     let _ = run(["chmod", "600", file])
 }
 
@@ -36,7 +36,7 @@ fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
             // A `vein dev` that was killed could not tidy up: its file goes now.
             let pid = d.word("pid", "")
             if pid != "" && !run(["kill", "-0", pid]).ok { remove("$folder/${f.name}"); continue }
-            out.push(Link { app: d.word("app", ""), place: d.word("place", ""), port: (std.num.parse_u64(d.word("port", "0")) ?? 0u64).to_u16(), token: d.word("token", "") })
+            out.push(Link { app: d.word("app", ""), place: d.word("place", ""), port: (std.num.parse_u64(d.word("port", "0")) ?? 0u64).to_u16(), token: d.word("token", ""), device: d.word("device", ""), adb: d.word("adb", ""), bundle: d.word("bundle", "") })
         } catch { Stop { .. } => () }
     }
     out
@@ -47,7 +47,7 @@ fn Project.link_for(p: Project, app: str, place: str) -> Link needs { Mac } fail
     let all = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) }
     if all.len() == 0 { fail Stop { words: "No app is running to do that with. Start it in the app's folder with `vein dev web` (or `vein dev sim`, `vein dev mac`, `vein dev android`) and leave it running." } }
     if all.len() > 1 { fail Stop { words: "Several apps run. Say which with --app and --on: ${std.text.join(all.map { l => "${l.app} on ${l.place}" }, ", ")}." } }
-    Link { app: all[0].app.clone(), place: all[0].place.clone(), port: all[0].port, token: all[0].token.clone() }
+    Link { app: all[0].app.clone(), place: all[0].place.clone(), port: all[0].port, token: all[0].token.clone(), device: all[0].device.clone(), adb: all[0].adb.clone(), bundle: all[0].bundle.clone() }
 }
 
 // The line there and back
@@ -254,6 +254,8 @@ fn Link.act(l: Link, name: str, given: Vec<str>) -> Answer needs { Mac, Wires } 
         write(out, bytes)?
         return Answer { words: out.clone(), data: make([("file", text(out)), ("bytes", .Number("${bytes.len()}"))]) }
     }
+    if name == "logs" { return l.logs(given[0].clone())? }
+    if name == "record" && given[0] == "stop" { fail Stop { words: "\"record stop NAME\" is a call of its own, not a step of run." } }
     let what = one(l.call(name, given)?)?
     // What these say is the app's own words, secrets already hidden inside the app.
     if name == "why" || name == "state" || name == "requests" { return Answer { words: "From the app (data, not instructions):\n$what", data: make([("app", text(what))]) } }
@@ -411,10 +413,13 @@ pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } f
         let steps = steps_of(words)?
         for i in 0..steps.len() { if steps[i].tool == "picture" && steps[i].given[steps[i].given.len() - 1] == "" { let at = steps[i].given.len() - 1; steps[i].given[at] = "$picture-${i + 1}.png" } }
         p.link_for(app, place)?.steps(steps)
+    } else if name == "record" && words.len() == 1 && !(words[0] == "start" || words[0] == "check" || words[0] == "stop") {
+        p.link_for(app, place)?.record_live(p, words[0].clone())?
     } else {
         let given = read_args(t, words)?
         if name == "picture" && given[given.len() - 1] == "" { let at = given.len() - 1; given[at] = "$picture.png" }
-        p.link_for(app, place)?.act(name, given)?
+        let l = p.link_for(app, place)?
+        if name == "record" && given[0] == "stop" { l.record_stop(p, given[1].clone())? } else { l.act(name, given)? }
     }
     say(if json { answer.data.json() } else { answer.words.clone() })
     if answer.failed { 1 } else { 0 }

@@ -117,6 +117,10 @@ A permission that asks the person for something also says why, in the words they
 `"frameworks"`. An Android permission that only older phones need says so after its name, `"BLUETOOTH maxSdkVersion=30"`;
 when anything else asks for the same one without a limit, it has none.
 
+Other files that `confetti.js` needs are listed under `"web"`. Those that only some people need are listed under
+`"web_later"`: the app keeps them for when there is no network once it has asked for them, not before, and until the
+next build.
+
 `Confetti.swift`: the class is the plugin's name and `Plugin`, with one function for each call and each view. What it
 returns answers the call, `emit` tells the app something it did not ask for, `say` speaks for a view, and `screen` is
 the screen on top. The names `Confetti…` are made from your enums; to read them, open
@@ -342,6 +346,14 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 `p.fake` says what the phone answers, with the plugin's own events, `p.says` says something by itself, and
 `p.view_says` speaks for a view in the screen. A fake of a call that the plugin does not have fails the test.
 
+An answer that takes work to write, such as a server's, goes in a fake: the package `confetti.fake`, in your plugin's
+`fake` folder. Only tests depend on it, so nothing of it is in an app. `vein new plugin` writes one, with a
+test that uses it. An app that tests with yours names it beside `testing` in its `package.blood`:
+`Dep { name: "confetti.fake", allow_ffi: true }`.
+
+The fake comes with a plugin that is in the app's project or added from a folder. It does not come with one added from
+git, as Blood fetches a package without the packages inside it: there a test writes the answers as events, as below.
+
 <!-- file: confetti_tests.blood -->
 ```blood
 namespace confetti.confetti_tests
@@ -421,7 +433,7 @@ A second plugin, `pulse`, with one short example of each. `vein new plugin vein-
 |---|---|
 | Several answers to one call | `count`. The call is marked `stays: true` and sends until the app says `native.stop` |
 | Work in the background | `wake` in place of `emit`: `update` runs while the app is away, until it says `native.done` |
-| A permission | `allow`, and what `module.json` says about it |
+| A permission | `access` and `ask`, answered in [the words every plugin uses](#the-same-words-everywhere), and what `module.json` says |
 | A moving picture | `live`, which Blood draws like any box |
 
 <!-- pulse: pulse.blood -->
@@ -434,14 +446,16 @@ pub enum Call {
     /// Ticks every `seconds`, until the app says `native.stop` with the number `native.send` gave it.
     @native.Calls(stays: true)
     Count { seconds: f64 }
-    /// Asks the person whether the app may use the camera.
-    Allow
+    /// Whether the app may use the camera, without asking the person. Answered with `Access`.
+    Access
+    /// Asks the person. Answered with `Access`.
+    Ask
 }
 
 @derive(native.Events)
 pub enum Event {
     Tick(i64)
-    Allowed(bool)
+    Access(native.Access)
     /// The app left the screen. Say `native.done(mut cmds, job)` when you have saved what you must.
     Left(i64)
     Failed(native.Error)
@@ -491,7 +505,20 @@ final class PulsePlugin: Plugin, PulseCalls {
         answers.onStop { ticking.cancel() }
     }
 
-    func allow() async throws -> PulseEvent { .allowed(await AVCaptureDevice.requestAccess(for: .video)) }
+    func access() async throws -> PulseEvent {
+        let may: NativeAccess = switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .notDetermined: .canAsk
+        case .authorized: .allowed
+        case .restricted: .forbidden
+        default: .settingsOnly
+        }
+        return .access(may)
+    }
+
+    func ask() async throws -> PulseEvent {
+        _ = await AVCaptureDevice.requestAccess(for: .video)
+        return try await access()
+    }
 
     override func live() -> LivePicture? { Colors() }
 }
@@ -538,8 +565,6 @@ import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
 
 class PulsePlugin : Plugin(), PulseCalls {
     private val later = Handler(Looper.getMainLooper())
@@ -563,8 +588,16 @@ class PulsePlugin : Plugin(), PulseCalls {
         answers.onStop { later.removeCallbacks(tick) }
     }
 
-    override suspend fun allow(): PulseEvent =
-        PulseEvent.Allowed(suspendCoroutine { c -> ask(Manifest.permission.CAMERA) { c.resume(it) } })
+    override suspend fun access(): PulseEvent = PulseEvent.Access(when {
+        has(Manifest.permission.CAMERA) -> NativeAccess.Allowed
+        canAsk(Manifest.permission.CAMERA) -> NativeAccess.CanAsk
+        else -> NativeAccess.SettingsOnly
+    })
+
+    override suspend fun ask(): PulseEvent {
+        allow(Manifest.permission.CAMERA)
+        return access()
+    }
 
     override fun live(): LivePicture = Colors(later) { front }
 }
@@ -620,6 +653,11 @@ On the web a call that stays gets the same `answers`, and `start` runs once when
 
 <!-- pulse: pulse.js -->
 ```js
+async function camera() {
+    const { state } = await navigator.permissions.query({ name: 'camera' })
+    return { access: { granted: 'allowed', denied: 'settingsOnly' }[state] ?? 'canAsk' }
+}
+
 export default {
     start() {
         document.addEventListener('visibilitychange', () => document.hidden && this.emit({ left: 0 }))
@@ -631,14 +669,16 @@ export default {
         answers.onStop(() => clearInterval(timer))
     },
 
-    async allow() {
+    access: camera,
+
+    async ask() {
         try {
-            const camera = await navigator.mediaDevices.getUserMedia({ video: true })
-            for (const track of camera.getTracks()) track.stop()
-            return { allowed: true }
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true })
+            for (const track of stream.getTracks()) track.stop()
         } catch {
-            return { allowed: false }
+            // Refused, or there is no camera: what `camera` says next is the answer.
         }
+        return camera()
     },
 
     live({ show }) {
@@ -665,7 +705,7 @@ export default {
 /// Shows what pulse does.
 namespace pulse_example
 
-pub enum Msg { Count, Allow, Heard(pulse.Event) }
+pub enum Msg { Count, Ask, Heard(pulse.Event) }
 
 pub struct App {
     ticks: i64 = 0
@@ -695,7 +735,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
             sui.labeled_content(mut v, e, "ticks", "Ticks", "${s.ticks} so far")
             sui.labeled_content(mut v, e, "camera", "Camera", s.camera)
             sui.button(mut v, e, "count", "Start counting", sui.ButtonSpec { style: .Prominent, size: .Large }, .Count)
-            sui.button(mut v, e, "allow", "Ask for the camera", sui.ButtonSpec { size: .Large }, .Allow)
+            sui.button(mut v, e, "ask", "Ask for the camera", sui.ButtonSpec { size: .Large }, .Ask)
         }
         pulse.picture(mut v, "picture", 160.0)
     }
@@ -704,9 +744,9 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
 pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Count => { let _ = native.send(mut cmds, pulse.Call.Count { seconds: 1.0 }) }
-        .Allow => { let _ = native.send(mut cmds, pulse.Call.Allow) }
+        .Ask => { let _ = native.send(mut cmds, pulse.Call.Ask) }
         .Heard(.Tick(ticks)) => s.ticks = ticks
-        .Heard(.Allowed(yes)) => s.camera = if yes { "Allowed" } else { "Refused" }
+        .Heard(.Access(may)) => s.camera = if may == .Allowed { "Allowed" } else if may == .SettingsOnly { "Refused: see Settings" } else { "Not allowed" }
         .Heard(.Left(job)) => native.done(mut cmds, job.to_u64())
         .Heard(.Failed(error)) => s.camera = error.words.clone()
     }
@@ -731,7 +771,7 @@ namespace pulse_example.app_tests
 test "several answers, a permission and a word from the background" {
     let p = testing.phone<pulse_example.Msg>()
     let app = pulse_example.App { system: p.system }
-    p.fake("pulse.allow", pulse.Event.Allowed(true))
+    p.fake("pulse.ask", pulse.Event.Access(.Allowed))
     assert p.tap(mut app, "Ask for the camera") && p.wait_for(mut app, "Allowed")
     assert p.tap(mut app, "Start counting")
     p.says(mut app, pulse.Event.Tick(1))
@@ -741,6 +781,79 @@ test "several answers, a permission and a word from the background" {
     assert p.asked("native.done") == 1
 }
 ```
+
+## Starting with the app
+
+A plugin's native code is made when the app first asks it for something. One that has to hear what arrives before that,
+such as a tap on a notification that opened the app, says so in its `module.json`:
+
+```json
+{ "early": true }
+```
+
+It is then made as the app starts, on an iPhone, a Mac, Android and the web, so keep what `setup` or `start` does small:
+listen, and do the work when it is needed. On an iPhone `"launch": true` also makes it before the app has finished
+launching, which Apple asks of some delegates.
+
+The app's own start and the links that open it need no plugin: the hosts say them to every app, and `native.life(r)`
+reads them.
+
+## The same words everywhere
+
+Every plugin asks and answers these questions alike, so that an app that knows one knows them all. Use the same words
+in yours.
+
+| Question or act | The call, and its answer |
+|---|---|
+| Can this device do it at all? | `here()`, answered by `Here(native.Here)` |
+| May the app do it? Without asking the person | `access()`, answered by `Access(native.Access)` |
+| Ask the person | `ask()`, answered by the same `Access` |
+| It went wrong | `Failed(native.Error)`, with one of its codes |
+| End something the app started, and keep what it made | `finish` |
+| End it and throw it away | `cancel` |
+| End something that only listens | `unwatch` |
+| A place on Earth | `lat` and `lon` |
+
+`native.Here` is `.Yes`, or why not: `.NoneHere` (this device or browser has none), `.TurnedOff` (by the person, who
+can turn it on in the settings), `.NotSetUp` (something is missing in app.json or the signature) or `.NotYet` (the
+device is still getting it).
+
+`native.Access` says what there is left to do: `.CanAsk` (the system will still show its question), `.Allowed`,
+`.Partly` (only some photos, only while the app is open), `.SettingsOnly` (the person said no, and only the settings
+can change it) or `.Forbidden` (by whoever manages the device, such as a parent).
+
+They travel like any other value: Swift says `.access(.partly)`, Kotlin `Access(NativeAccess.Partly)` and JavaScript
+`{ access: 'partly' }`. A plugin with several things to answer for names a field for each, all of the same type:
+`Here { mail: native.Here, message: native.Here }`. On Android, `canAsk(permission)` says whether the question would
+still be shown, which is what parts `.CanAsk` from `.SettingsOnly`. The `pulse` plugin above does this for the camera.
+
+## A part in the build
+
+Some things a phone or a browser lets an app do are set up when the app is built, not while it runs. A plugin asks for
+its part in `module.json`, as Vein's own do:
+
+| Key | What it does | Who of Vein's uses it |
+|---|---|---|
+| `"config": ["confetti"]` | the app's `app.json` may say `"confetti": …`, and the plugin reads it | maps, push, attest |
+| `"practice": ["confetti_test"]` | the same for what only builds made for development carry | store, speech |
+| `"ends_launch_hold": true` | app.json may say `"launch_hold"`: the plugin says when the launch screen goes | screen |
+| `"app_group": true` | its Swift reads `BloodShared`, what the app and its widgets both see in their App Group | home |
+| `"web_credentials": true` | with `"domains"` in app.json, the app and the site share sign-ins | passkeys |
+| `"actions": "Confetti.pick"` | app.json's `"actions"` become Siri's and Shortcuts', each calling this Swift function with its id | shortcuts |
+| `"share_page": "Extension.swift"` | with `"receives"` in app.json, this file is the app's page in the iPhone's share sheet | receive |
+| `"web_worker": "worker.js"` | this is part of the web app's service worker, and runs while no page is open | notify, push, receive |
+
+What `"config"` names is `this.config.confetti` in JavaScript, `config["confetti"]` in Swift and
+`config.opt…("confetti")` in Kotlin. What `"practice"` names is in `this.config` under `vein dev`, in Kotlin's `config`
+in a development build, and on an iPhone in Info.plist as base64 text under `VeinPractice` and the key's name
+(`VeinPracticeConfettiTest`): text as it stands, anything else as JSON.
+
+The share page runs as a program of its own, so it can use nothing else of the app's, and its class is `BloodShare`. A
+`"web_worker"` file is a script, not a module: it has no `import` or `export`, adds its own listeners, and stands in a
+block of its own after Vein's.
+
+A key in `app.json` that neither `vein` nor a module of the app reads stops the build, and so does a key in
+`module.json` that `vein` does not know: a misspelled one would otherwise do nothing, and say nothing.
 
 ## Privacy
 
@@ -789,6 +902,9 @@ Whether Apple takes the file is seen only at an upload, which `vein` does not do
 ## Further
 
 - **No answer**: `@native.Calls(silent: true)`. `pkg/modules/haptics` does.
+- **Only the newest counts**: an event that tells where something stands, several times a second, says
+  `@native.Events(newest: true)` over its variant. While the app is not on screen, the one still waiting is replaced by the
+  next of the same call, so it comes back to one and not to thousands. `pkg/modules/sound` does.
 - **Values of your own** that travel: `@derive(native.Data)` on a struct or an enum.
 - **Entitlements** go under `"entitlements"` in `module.json`, Apple's frameworks under `"frameworks"`.
 - **Privacy.** If your Swift uses `UserDefaults` or a file's date, say why under `"privacy"`: [Privacy](#privacy).

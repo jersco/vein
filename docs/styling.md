@@ -167,7 +167,7 @@ between two colors takes the same way through them as SwiftUI's. `shadow_blur` i
 the `radius` of SwiftUI's `.shadow`: `.shadow(color: .black.opacity(0.08), radius: 10, y: 4)` is `shadow_blur: 20.0,
 shadow_dy: 4.0, shadow_alpha: 0.08`.
 
-`pkg/sui/theme.blood` lists every field, and `pkg/sui/tokens/` holds the values of the look.
+`pkg/sui/foundation/theme.blood` lists every field, and `pkg/sui/tokens/` holds the values of the look.
 
 ## Your own drawing of a part
 
@@ -228,6 +228,14 @@ A theme holds no functions, only numbers: see [blood-bugs.md](blood-bugs.md) for
 
 - `leading` is the room between lines: 1 is what Apple's text styles have, 0 the font's own height.
 - `settled` keeps one short word from standing alone on the last line, as in Apple's apps.
+
+A line that does not fit can be set smaller before it wraps or is cut: `font.shrinks(0.7)`, as SwiftUI's
+`minimumScaleFactor`. The layout picks the largest size that fits, and while something moves it does not grow back, so
+a size never goes down and up. `v.one_size()` on a container gives all such texts in it the size of the smallest.
+
+Vein's own parts do this by two fields of `theme.text`: `figure_least` (0.7) for numbers, and `label_least` (0.85) for the
+words of buttons, segments, tabs and the bars of sheets. Titles and running text never shrink. A segmented control whose
+words do not fit even then keeps their size and scrolls sideways.
 
 ## States
 
@@ -343,8 +351,8 @@ content that changes: the old leaves as the new comes. A `Pose` says where the t
 A control smaller than 44 points answers to 44, where nothing else is under the finger. Nothing looks larger, a
 neighbor never loses a touch, and a panel over a control still shields it.
 
-In a `list`, `r.pressed` says how far a row is under a finger and `r.touch_x`, `r.touch_y` where, for a ripple of your
-own.
+In a `list` with `ripple: true`, `r.pressed` says how far a row is under a finger and `r.touch_x`, `r.touch_y` where,
+for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never runs `draw`.
 
 ## What each component lets you change
 
@@ -379,8 +387,8 @@ own.
 | `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
 | `disclosure_group`, `navigation_link` | — | `primary`, `tertiary` | `reflow` | your own body |
 | `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
-| `card_grid` | `size.card_*`, `space.group`, `shape.card`, `shape.badge`, `shadows.float` | `card`, `tertiary` (marks), `tint` (the card in the hand, its place), `plate` | `lift`, `tick` | — |
-| charts | your size, `size.chart_reading`, `pulse` (the strokes of bars) | each series' `Ink`, `line`, `tick`, `secondary`, `tertiary` | `grow`, `reflow` | — |
+| `board.grid` | `size.card_*`, `space.group`, `shape.card`, `shape.badge`, `shadows.float` | `card`, `tertiary` (marks), `tint` (the card in the hand, its place), `plate` | `lift`, `tick` | — |
+| charts | your size; a gauge `size.gauge` and `pulse` (its ticks) | each series' `Ink`, `line`, `tick`, `secondary`, `tertiary` | `grow`, `reflow` | — |
 
 What stays fixed: the padding and gaps inside sheets, alerts, menus and bars, which were measured from iOS 27, and the
 size of the text in a gauge.

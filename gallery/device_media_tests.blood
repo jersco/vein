@@ -7,14 +7,23 @@ test "the screen rows show only what the phone can do, and ask the phone for it"
     assert p.asked("screen.here") == 1u64 && p.asked("compose.here") == 1u64
     assert p.tap(mut app, "Device")
     assert !p.sees("Turn it sideways")
-    assert p.answer(mut app, "screen.here", testing.screen_can())
+    assert p.answer(mut app, "screen.here", screen.fake.can())
     assert p.scroll_to(mut app, "Turn it sideways") && p.tap(mut app, "Turn it sideways") && p.asked("screen.lock") == 1u64
     assert p.scroll_to(mut app, "No screenshots") && p.tap(mut app, "No screenshots") && p.asked("screen.protect") == 1u64
-    p.fake("screen.brightness", testing.brightness(0.3))
+    p.fake("screen.brightness", screen.fake.brightness(0.3))
     assert p.scroll_to(mut app, "Dim") && p.tap(mut app, "Dim") && p.wait_for(mut app, "Undim") && p.value("Undim") == "30%"
     assert p.scroll_to(mut app, "Watch for screenshots") && p.tap(mut app, "Watch for screenshots")
-    assert p.answer(mut app, "screen.capture", testing.screenshot())
+    assert p.answer(mut app, "screen.capture", screen.fake.screenshot())
     assert p.value("Watch for screenshots") == "You took a screenshot"
+}
+
+test "the launch screen is let go of as the app starts" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    // app.json's "launch_hold" keeps it up until the app says it is ready.
+    assert p.asked("screen.ready") == 0u64
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.asked("screen.ready") == 1u64
 }
 
 test "a PDF is made and said so, and what cannot send mail has no button" {
@@ -37,12 +46,16 @@ test "a sensor the device has can be read, and a second tap stops it" {
     assert p.asked("motion.here") == 1u64
     assert p.tap(mut app, "Device")
     assert !p.sees("Gyroscope")
-    assert p.answer(mut app, "motion.here", testing.motion_here())
+    assert p.answer(mut app, "motion.here", motion.fake.here())
     assert p.scroll_to(mut app, "Gyroscope") && p.tap(mut app, "Gyroscope") && p.asked("motion.sense") == 1u64
-    assert p.answer(mut app, "motion.sense", testing.reading(1, 0.25, -1.04, 0.0))
+    assert p.answer(mut app, "motion.sense", motion.fake.reading(.Gyroscope, 0.25, -1.04, 0.0))
     assert p.value("Gyroscope") == "0.3 -1.0 0.0"
     // Stopped, it is no longer asked for.
     assert p.tap(mut app, "Gyroscope") && p.asked("motion.sense") == 0u64 && p.value("Gyroscope") == ""
+    assert p.scroll_to(mut app, "Pitch, roll, yaw") && p.tap(mut app, "Pitch, roll, yaw") && p.asked("motion.attitude") == 1u64
+    assert p.answer(mut app, "motion.attitude", motion.fake.attitude(1.5708, -0.5236, 0.0))
+    assert p.value("Pitch, roll, yaw") == "90° -30° 0°"
+    assert p.tap(mut app, "Pitch, roll, yaw") && p.asked("motion.attitude") == 0u64
 }
 
 test "the voices are counted, and reading slowly asks for it" {
@@ -51,7 +64,7 @@ test "the voices are counted, and reading slowly asks for it" {
     p.says(mut app, testing.answer("phone", "started", native.Args.new()))
     assert p.tap(mut app, "Device")
     assert p.scroll_to(mut app, "Read it slowly") && p.tap(mut app, "Read it slowly") && p.asked("sound.speak") == 1u64
-    p.fake("sound.voices", testing.voices(["Ava", "Daniel"]))
+    p.fake("sound.voices", sound.fake.voices(["Ava", "Daniel"]))
     assert p.scroll_to(mut app, "Voices") && p.tap(mut app, "Voices")
     p.wait(mut app, 0.5)
     assert p.value("Voices") == "2 voices"
@@ -62,8 +75,8 @@ test "the phone says where its person is and what it is" {
     let app = App {}
     p.says(mut app, testing.answer("phone", "started", native.Args.new()))
     assert p.tap(mut app, "Device")
-    p.fake("phone.locale", testing.locale())
-    p.fake("phone.device", testing.device(true))
+    p.fake("phone.locale", phone.fake.locale())
+    p.fake("phone.device", phone.fake.device(true))
     assert p.scroll_to(mut app, "Language and place") && p.tap(mut app, "Language and place")
     p.wait(mut app, 0.5)
     assert p.value("Language and place") == "fr-FR; EUR 24h"
@@ -77,7 +90,7 @@ test "a tune is played, paused and stopped, and says where it is" {
     let app = App {}
     p.says(mut app, testing.answer("phone", "started", native.Args.new()))
     assert p.tap(mut app, "Device")
-    p.fake("player.play", testing.track_at(65.0, 180.0))
+    p.fake("player.play", player.fake.at(65.0, 180.0))
     assert p.scroll_to(mut app, "Play a tune") && p.tap(mut app, "Play a tune")
     p.wait(mut app, 0.5)
     assert p.value("Stop the tune") == "1:05 of 3:00"
@@ -92,8 +105,8 @@ test "a device with a scanner gets a row for it, and says how many pages came ba
     p.says(mut app, testing.answer("phone", "started", native.Args.new()))
     assert p.tap(mut app, "Device")
     assert !p.sees("Scan a document")
-    assert p.answer(mut app, "scanner.here", testing.scanner_here())
-    p.fake("scanner.scan", testing.scanned(["tmp:1.jpg", "tmp:2.jpg"]))
+    assert p.answer(mut app, "scanner.here", scanner.fake.here())
+    p.fake("scanner.scan", scanner.fake.pages(["tmp:1.jpg", "tmp:2.jpg"]))
     assert p.scroll_to(mut app, "Scan a document") && p.tap(mut app, "Scan a document")
     p.wait(mut app, 0.5)
     assert p.value("Scan a document") == "2 pages"
@@ -104,8 +117,8 @@ test "a Live Photo is picked where there are Live Photos, and shown" {
     let app = App {}
     p.says(mut app, testing.answer("phone", "started", native.Args.new()))
     assert p.tap(mut app, "Device")
-    assert p.answer(mut app, "livephoto.here", testing.livephoto_here())
-    p.fake("livephoto.pick", testing.live_picked())
+    assert p.answer(mut app, "livephoto.here", livephoto.fake.here())
+    p.fake("livephoto.pick", livephoto.fake.picked())
     assert p.scroll_to(mut app, "Pick a Live Photo") && p.tap(mut app, "Pick a Live Photo")
     p.wait(mut app, 0.5)
     assert p.value("Pick a Live Photo") == "Press it"
@@ -116,7 +129,7 @@ test "the picked photo is cut on the crop screen: pinched, dragged by a corner, 
     let app = App {}
     p.says(mut app, testing.answer("phone", "started", native.Args.new()))
     assert p.tap(mut app, "Device")
-    p.fake("photos.pick", testing.picked(["tmp:photos/a.jpg"]))
+    p.fake("photos.pick", photos.fake.picked(["tmp:photos/a.jpg"]))
     assert p.scroll_to(mut app, "Pick a photo") && p.tap(mut app, "Pick a photo")
     assert p.scroll_to(mut app, "Crop the photo") && p.tap(mut app, "Crop the photo")
     p.wait(mut app, 0.6)

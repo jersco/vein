@@ -4,7 +4,7 @@ namespace testing.testing_tests
 pub enum Msg {
     Tap, Twice, Delete(u64), Swiped(u64), Slide(f32), Load, Cancel, Heard(Reply), Later, Gone, Sheet, SheetTap(sui.SheetTap), Menu, Picked(Option<u64>), Notify, Locate, Escape, Open, Back, Text(str), None
 }
-pub enum Reply { Body(i64, str), Failed(str), Allowed(bool), At(f64) }
+pub enum Reply { Body(i64, str), Failed(str), MayNotify(native.Access), At(f64) }
 
 pub struct App {
     system: sui.System = sui.System {}
@@ -37,7 +37,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
         for _ in 0..r.count() { let _ = r.text(); let _ = r.text() }
         return .Some(.Heard(.Body(status, std.text.from_utf8(r.data()) ?? "")))
     }
-    if r.module == "notify" { return .Some(.Heard(.Allowed(r.flag()))) }
+    if r.module == "notify" { return .Some(.Heard(.MayNotify(native.Data.get(mut r)))) }
     if r.module == "location" { return .Some(.Heard(.At(r.num()))) }
     .None
 }
@@ -56,7 +56,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             match r {
                 .Body(status, body) => s.answer = "${status}: ${body}"
                 .Failed(why) => s.answer = why.clone()
-                .Allowed(yes) => s.answer = if yes { "allowed" } else { "not allowed" }
+                .MayNotify(a) => s.answer = if a == .Allowed { "allowed" } else { "not allowed" }
                 .At(x) => s.answer = "at ${x.to_i64()}"
             }
         }
@@ -239,11 +239,14 @@ test "a movement with a jump or an overshoot is told apart" {
     assert !jumps.smooth() && !over.smooth() && over.smooth(10.0) && over.overshoot() == 6.0 && fine.smooth() && fine.distance() == 22.0
 }
 
+/// What `http.send` answers, in its raw form: the test phone has no module of its own to take it from.
+fn server(status: i64, body: str) -> native.Answer { testing.answer("http", "got", native.Args.new().int(status).int(0).data(std.bytes.of_str(body))) }
+
 test "a fake server answers, fails, is slow, or waits to be told" {
     let (p, app) = start()
-    p.fake("http.send", testing.http(200, "milk"))
+    p.fake("http.send", server(200, "milk"))
     assert p.tap(mut app, "Load") && p.wait_for(mut app, "200: milk") && p.asked("http.send", "example.com") == 1
-    p.fake("http.send", testing.offline().slowly(2.0))
+    p.fake("http.send", testing.failure("http", "failed", "The Internet connection appears to be offline.").slowly(2.0))
     assert p.tap(mut app, "Load") && app.loading && p.sees("Loading")
     p.wait(mut app, 1.0)
     assert app.loading
@@ -251,16 +254,16 @@ test "a fake server answers, fails, is slow, or waits to be told" {
     // A fake for another address leaves this one alone.
     let q = testing.phone<Msg>()
     let other = App { system: q.system }
-    q.fake("http.send", testing.http(200, "no"), "elsewhere.org")
+    q.fake("http.send", server(200, "no"), "elsewhere.org")
     assert q.tap(mut other, "Load") && other.loading
-    assert q.answer(mut other, "http.send", testing.http(500, "broken")) && other.answer == "500: broken"
+    assert q.answer(mut other, "http.send", server(500, "broken")) && other.answer == "500: broken"
     assert !q.answer(mut other, "camera.shoot", testing.answer("camera", "photo", native.Args.new().text("x.jpg")))
 }
 
 test "location and notifications are answered too" {
     let (p, app) = start()
-    p.fake("location.once", testing.place(59.3, 18.1))
-    p.fake("notify.ask", testing.notifications(false))
+    p.fake("location.once", testing.answer("location", "at", native.Args.new().num(59.3).num(18.1).num(5.0).num(0.0).num(-1.0).num(-1.0).num(0.0)))
+    p.fake("notify.ask", testing.answer("notify", "access", native.Data.put(native.Access.SettingsOnly, native.Args.new())))
     assert p.tap(mut app, "Where am I?") && app.answer == "at 59"
     assert p.tap(mut app, "Notify me") && app.answer == "not allowed"
 }

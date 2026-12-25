@@ -4,49 +4,51 @@
 
 What each plugin offers. Every one also has `heard`, which turns a reply into its `Event`. [The phone](../device.md) shows how they are used, and [Plugins](../plugins.md) how to write one.
 
-- [appleid](#appleid): `Ask`, `Person`, `State`, `Event`, `here`, `sign_in`, `check`
+- [appleid](#appleid): `Ask`, `Person`, `State`, `Event`, `here`, `sign_in`, `check`, `signed_in`
 - [attest](#attest): `Event`, `here`, `new_key`, `prove`, `sign`, `check`
-- [background](#background): `Schedule`, `Transfer`, `Event`, `here`, `schedule`, `unschedule`, `hold`, `release`, `download`, `upload`, `cancel`, `transfers`
+- [background](#background): `Schedule`, `Transfer`, `Event`, `here`, `schedule`, `unschedule`, `hold`, `release`, `download`, `upload`, `cancel`, `transfers`, `due`, `finished`, `transfer_failed`
 - [biometrics](#biometrics): `Event`, `ask`, `kind`
 - [ble](#ble): `Device`, `Characteristic`, `Event`, `here`, `scan`, `connect`, `disconnect`, `read`, `write`, `watch`, `uuid`
 - [camera](#camera): `Spec`, `Event`, `View`, `Live`, `live`, `shoot`, `record`, `finish`, `preview`, `said`
 - [clipboard](#clipboard): `Event`, `copy`, `paste`, `copy_picture`, `paste_picture`
 - [compose](#compose): `Mail`, `Message`, `Can`, `Outcome`, `Event`, `here`, `mail`, `message`
 - [files](#files): `Entry`, `Event`, `read`, `write`, `remove`, `list`, `pick`
-- [geofence](#geofence): `Fence`, `Follow`, `Event`, `here`, `ask`, `add`, `remove`, `list`, `follow`, `unfollow`
+- [geofence](#geofence): `crossed`, `moved`, `Fence`, `Follow`, `Event`, `here`, `ask`, `add`, `remove`, `list`, `follow`, `unfollow`
 - [haptics](#haptics): `Weight`, `Outcome`, `tap`, `tick`, `outcome`
 - [health](#health): `Kind`, `Kind.unit`, `Value`, `Sleep`, `Entry`, `Workout`, `Reach`, `Event`, `here`, `ask`, `today`, `daily`, `entries`, `latest`, `sleep`, `workouts`, `save`, `watch`, `shared`
 - [home](#home): `Event`, `publish`, `load`, `share_picture`, `Activity`, `show_activity`, `start_tokens`, `content_state`, `end_activity`
-- [http](#http): `Header`, `Request`, `Response`, `Response.ok`, `Response.text`, `Response.header`, `Event`, `send`, `get`, `post_json`, `cancel`, `socket`, `socket_with`, `say`
-- [library](#library): `Access`, `Item`, `Album`, `Event`, `save`, `ask`, `choose`, `albums`, `page`, `copy`, `picture`
-- [livephoto](#livephoto): `Event`, `View`, `here`, `pick`, `photo`
-- [location](#location): `Place`, `Address`, `Spot`, `Event`, `once`, `watch`, `compass`, `address_of`, `find`, `Place.distance`
+- [http](#http): `got`, `offline`, `Header`, `Request`, `Response`, `Response.ok`, `Response.text`, `Response.header`, `Event`, `send`, `get`, `post_json`, `cancel`, `socket`, `socket_with`, `say`
+- [library](#library): `saved`, `Access`, `Item`, `Album`, `Event`, `save`, `ask`, `choose`, `albums`, `page`, `copy`, `picture`
+- [livephoto](#livephoto): `here`, `picked`, `Event`, `View`, `here`, `pick`, `photo`
+- [location](#location): `at`, `Place`, `Address`, `Spot`, `Event`, `once`, `watch`, `compass`, `address_of`, `find`, `Place.distance`
 - [maps](#maps): `Region`, `Pin`, `Style`, `Spec`, `Event`, `View`, `map`, `said`
 - [model](#model): `Availability`, `Event`, `here`, `ask`, `fill`, `read`, `filled`
-- [motion](#motion): `Sensor`, `Here`, `Event`, `watch`, `watch_steps`, `sense`, `steps_between`, `here`
-- [nfc](#nfc): `Kind`, `Record`, `Tag`, `Event`, `here`, `read`, `write`, `text`, `link`, `data`
-- [notify](#notify): `Note`, `Importance`, `Channel`, `Button`, `Event`, `ask`, `after`, `daily`, `at`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`
-- [passkeys](#passkeys): `Event`, `here`, `create`, `sign_in`
+- [motion](#motion): `here`, `reading`, `attitude`, `Sensor`, `Here`, `Event`, `watch`, `watch_attitude`, `watch_steps`, `sense`, `steps_between`, `here`
+- [nfc](#nfc): `Kind`, `Record`, `Tag`, `Event`, `here`, `read`, `write`, `cancel`, `text`, `link`, `data`
+- [notify](#notify): `access`, `Note`, `Importance`, `Channel`, `Button`, `Event`, `here`, `access`, `ask`, `after`, `daily`, `at`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`
+- [passkeys](#passkeys): `made`, `signed_in`, `Event`, `here`, `create`, `sign_in`
 - [people](#people): `Contact`, `Appointment`, `Reminder`, `Event`, `here`, `pick`, `all`, `add`, `agenda`, `remind`, `reminders`, `finish`
-- [phone](#phone): `Info`, `Locale`, `Device`, `Cellular`, `Event`, `Clock`, `Shift`, `Clock.ahead`, `Clock.day`, `Clock.minute`, `Clock.at`, `about`, `locale`, `device`, `cellular`, `address`, `watch_battery`, `watch_network`, `watch_clock`, `now`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`, `ask_review`
-- [photos](#photos): `Shape`, `Cropper`, `CropTap`, `Cropper.open`, `Cropper.cut`, `Cropper.failed`, `Cropper.area`, `Cropper.change`, `Cropper.follow`, `cropper`, `Photo`, `Event`, `pick`, `take`, `record`, `jpeg`, `pick_videos`, `frame`, `Crop`, `Edit`, `edit`
-- [player](#player): `Track`, `Event`, `play`, `pause`, `go_on`, `seek`, `set_speed`
+- [phone](#phone): `locale`, `device`, `cellular`, `address`, `Info`, `Locale`, `Device`, `Cellular`, `Event`, `Clock`, `Shift`, `Clock.ahead`, `Clock.day`, `Clock.minute`, `Clock.at`, `about`, `locale`, `device`, `cellular`, `address`, `watch_battery`, `watch_network`, `watch_clock`, `now`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`
+- [photos](#photos): `Shape`, `Cropper`, `CropTap`, `Cropper.open`, `Cropper.cut`, `Cropper.failed`, `Cropper.area`, `Cropper.change`, `Cropper.follow`, `cropper`, `picked`, `Photo`, `Event`, `pick`, `take`, `record`, `jpeg`, `pick_videos`, `frame`, `Crop`, `Edit`, `edit`
+- [player](#player): `at`, `finished`, `next`, `previous`, `Track`, `Event`, `play`, `pause`, `go_on`, `seek`, `set_speed`
 - [printing](#printing): `Paper`, `Paper.letter`, `Event`, `page`, `file`, `pdf`, `pdf_of_pictures`
-- [push](#push): `Event`, `here`, `register`, `unregister`
+- [push](#push): `token`, `message`, `Event`, `here`, `register`, `unregister`
 - [receive](#receive): `Shared`, `Event`
-- [scanner](#scanner): `Event`, `here`, `scan`
-- [screen](#screen): `Turn`, `Ink`, `Can`, `Event`, `here`, `lock`, `brightness`, `set_brightness`, `restore_brightness`, `protect`, `watch_capture`, `status_bar`, `bottom_bar`
+- [review](#review): `ask`
+- [scanner](#scanner): `here`, `pages`, `Event`, `here`, `scan`
+- [screen](#screen): `can`, `screenshot`, `recording`, `brightness`, `Turn`, `Ink`, `Can`, `Event`, `ready`, `here`, `lock`, `brightness`, `set_brightness`, `restore_brightness`, `protect`, `watch_capture`, `status_bar`, `bottom_bar`
 - [search](#search): `Item`, `Event`, `item`, `here`, `add`, `remove`, `clear`
 - [secure](#secure): `Event`, `put`, `get`, `remove`, `seed`, `Dice`, `Dice.new`, `Dice.unset`, `Dice.ready`, `Dice.roll`, `Dice.secret`, `Dice.uuid`, `challenge`
 - [share](#share): `Event`, `text`, `link`, `file`, `files`
 - [shortcuts](#shortcuts): `Action`, `Event`, `here`, `set`
-- [sound](#sound): `Event`, `Speaker`, `Voice`, `play`, `say`, `speak`, `voices`, `record`
-- [speech](#speech): `Permission`, `Event`, `listen`, `finish`
+- [sound](#sound): `voices`, `Event`, `Speaker`, `Voice`, `play`, `say`, `speak`, `voices`, `record`
+- [speech](#speech): `level`, `words`, `ended`, `Permission`, `Event`, `listen`, `finish`
 - [sqlite](#sqlite): `Value`, `Rows`, `Event`, `run`, `Value.text`, `Value.int`, `Value.num`
 - [store](#store): `Product`, `Trial`, `Trial.words`, `Event`, `products`, `buy`, `owned`, `restore`
 - [tracking](#tracking): `Event`, `here`, `state`, `ask`
 - [video](#video): `Spec`, `Event`, `View`, `player`, `said`
-- [web](#web): `Shown`, `Browser`, `BrowserTap`, `Browser.open`, `address`, `Browser.address_now`, `Browser.name`, `Browser.follow`, `browser`, `Cause`, `Trouble`, `Page`, `Rules`, `Verdict`, `judge`, `scheme_of`, `host_of`, `host_name`, `Do`, `Event`, `View`, `open`, `sign_in`, `outside`, `tell`, `page`
+- [web](#web): `Event`, `open`, `sign_in`, `outside`
+- [webview](#webview): `Shown`, `Browser`, `BrowserTap`, `Browser.open`, `address`, `Browser.address_now`, `Browser.name`, `Browser.follow`, `browser`, `Cause`, `Trouble`, `Page`, `Rules`, `Verdict`, `judge`, `scheme_of`, `host_of`, `host_name`, `Do`, `Event`, `View`, `tell`, `page`
 
 ## appleid
 
@@ -122,6 +124,14 @@ Whether someone who signed in before still lets you: worth asking when the app s
 
 ```blood
 pub fn check<Msg>(mut c: ui.Cmds<Msg>, user: str) -> u64
+```
+
+### appleid.signed_in
+
+Who `appleid.sign_in` brings back. Apple gives the name and email only the first time: pass "" for later ones.
+
+```blood
+pub fn signed_in(user: str = "001.test", name: str = "Ada Lovelace", email: str = "ada@example.com") -> appleid.Event
 ```
 
 ## attest
@@ -317,6 +327,30 @@ The names of the downloads and uploads still under way, answered with `Transfers
 pub fn transfers<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ```
 
+### background.due
+
+The time `background.schedule` asked for has come, for `Phone.says`.
+
+```blood
+pub fn due(job: u64 = 1) -> background.Event
+```
+
+### background.finished
+
+A background download or upload called `name` is done, with what the server answered.
+
+```blood
+pub fn finished(name: str, status: i64 = 200, body: str = "", job: u64 = 0) -> background.Event
+```
+
+### background.transfer_failed
+
+It did not work out: `code` is "unavailable", "failed" or "cancelled".
+
+```blood
+pub fn transfer_failed(name: str, code: str = "unavailable", job: u64 = 0) -> background.Event
+```
+
 ## biometrics
 
 ### Event
@@ -481,7 +515,9 @@ pub fn uuid(s: str) -> str
 pub struct Spec {
     pub front: bool = false
     pub torch: bool = false
-    /// Looks for QR and bar codes.
+    /// Looks for QR and bar codes: QR, EAN-8 and EAN-13 (a UPC-A is read as the EAN-13 with a 0 in front), UPC-E,
+    /// Code 39, Code 128, PDF417, Aztec and Data Matrix. Android needs the `barcodes` package beside `camera`, and only QR
+    /// codes have been seen read there so far.
     pub codes: bool = false
     /// Add 1 to take a photo.
     pub shots: i64 = 0
@@ -519,7 +555,7 @@ pub enum View {
 pub struct Live {
     pub front: bool = false
     pub torch: bool = false
-    /// Looks for QR and bar codes.
+    /// Looks for QR and bar codes, as `Spec.codes` says.
     pub codes: bool = false
     pub fit: ui.Fit = .Fill
 }
@@ -771,6 +807,22 @@ pub fn pick<Msg>(mut c: ui.Cmds<Msg>, kinds: [str], many: bool) -> u64
 ```
 
 ## geofence
+
+### geofence.crossed
+
+The phone went into the `geofence` called `id`, or out of it.
+
+```blood
+pub fn crossed(id: str, inside: bool = true, job: u64 = 1) -> geofence.Event
+```
+
+### geofence.moved
+
+Where the phone is after `geofence.follow`.
+
+```blood
+pub fn moved(latitude: f64, longitude: f64, job: u64 = 1) -> geofence.Event
+```
 
 ### Fence
 
@@ -1189,6 +1241,22 @@ pub fn end_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, seconds: f64)
 
 ## http
 
+### http.got
+
+A server's answer to `http.send`.
+
+```blood
+pub fn got(status: i64, body: str) -> http.Event
+```
+
+### http.offline
+
+No answer from a server: no network.
+
+```blood
+pub fn offline() -> http.Event
+```
+
 ### Header
 
 ```blood
@@ -1310,6 +1378,14 @@ pub fn say<Msg>(mut c: ui.Cmds<Msg>, socket: u64, words: str)
 
 ## library
 
+### library.saved
+
+What `library.save` says when it worked.
+
+```blood
+pub fn saved(path: str) -> library.Event
+```
+
 ### Access
 
 How much of the library the app may see: all of it, only what the person chose, or nothing.
@@ -1430,6 +1506,22 @@ pub fn picture(id: str) -> str
 
 ## livephoto
 
+### livephoto.here
+
+What `livephoto.here` answers.
+
+```blood
+pub fn here(yes: bool = true) -> livephoto.Event
+```
+
+### livephoto.picked
+
+The two files of the one `livephoto.pick` brought back.
+
+```blood
+pub fn picked(still: str = "tmp:live.heic", video: str = "tmp:live.mov") -> livephoto.Event
+```
+
 ### Event
 
 ```blood
@@ -1474,6 +1566,14 @@ pub fn photo<Msg>(mut v: ui.View<Msg>, key: str, still: str, video: str, w: ui.S
 ```
 
 ## location
+
+### location.at
+
+Where `location.once` or `location.watch` finds the phone.
+
+```blood
+pub fn at(latitude: f64, longitude: f64) -> location.Event
+```
 
 ### Place
 
@@ -1722,6 +1822,30 @@ pub fn filled<T: native.Data>(value: T) -> Event
 
 ## motion
 
+### motion.here
+
+What `motion.here` answers: a phone with every sensor, or none.
+
+```blood
+pub fn here(all: bool = true) -> motion.Event
+```
+
+### motion.reading
+
+A reading of one of `motion.sense`'s sensors.
+
+```blood
+pub fn reading(sensor: motion.Sensor, x: f64, y: f64, z: f64) -> motion.Event
+```
+
+### motion.attitude
+
+The angles from `motion.watch_attitude`, in radians.
+
+```blood
+pub fn attitude(pitch: f64, roll: f64, yaw: f64) -> motion.Event
+```
+
 ### Sensor
 
 ```blood
@@ -1750,6 +1874,8 @@ pub struct Here {
     pub steps: bool
     /// `steps_between` works.
     pub history: bool
+    /// `watch_attitude` works.
+    pub angles: bool
 }
 ```
 
@@ -1759,6 +1885,10 @@ pub struct Here {
 pub enum Event {
     /// `x`, `y`, `z` point where gravity pulls, 1.0 long. `push` is the movement without gravity, in g.
     Tilt { x: f64, y: f64, z: f64, push_x: f64, push_y: f64, push_z: f64 }
+    /// From `watch_attitude`: how the phone is held, in radians. `pitch` is how far its top is tipped up: 0 flat on a
+    /// table, half of π upright. `roll` is how far its right side is tipped down, up to π with its face down. `yaw` is
+    /// how far it has been turned since you began, counterclockwise seen from above.
+    Attitude { pitch: f64, roll: f64, yaw: f64 }
     /// Steps and meters since you started to watch.
     Steps { steps: i64, meters: f64 }
     /// From `sense`. `x` is to the right of the screen, `y` up it and `z` out of it.
@@ -1781,6 +1911,16 @@ Sends `Tilt` that many times a second, until `native.stop`.
 
 ```blood
 pub fn watch<Msg>(mut c: ui.Cmds<Msg>, times_per_second: f64) -> u64
+```
+
+### motion.watch_attitude
+
+Sends `Attitude` that many times a second, until `native.stop`: the phone's angles, for a level or a view that
+turns with it. Held near upright, `yaw` and `roll` turn about nearly the same line and can jump by half a turn; there,
+`watch` and its gravity say more.
+
+```blood
+pub fn watch_attitude<Msg>(mut c: ui.Cmds<Msg>, times_per_second: f64) -> u64
 ```
 
 ### motion.watch_steps
@@ -1864,7 +2004,7 @@ What the phone says.
 ```blood
 pub enum Event {
     /// From `here`: whether this device can reach tags.
-    Here(bool)
+    Here(native.Here)
     /// From `read`.
     Read(Tag)
     /// From `write`.
@@ -1884,7 +2024,7 @@ pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ### nfc.read
 
 Waits for a tag to be held to the phone and answers `Read`, once. An iPhone shows its own sheet with `message` on it;
-elsewhere say on your screen that the app is waiting. `native.stop` of the number this returns stops waiting.
+elsewhere say on your screen that the app is waiting. `cancel` with the number this returns stops waiting.
 
 ```blood
 pub fn read<Msg>(mut c: ui.Cmds<Msg>, message: str = "Hold your phone near the tag.") -> u64
@@ -1896,6 +2036,14 @@ Waits for a tag like `read`, puts `records` in place of what it held, and answer
 
 ```blood
 pub fn write<Msg>(mut c: ui.Cmds<Msg>, records: Vec<Record>, message: str = "Hold your phone near the tag.") -> u64
+```
+
+### nfc.cancel
+
+Stops waiting for a tag: `id` is what `read` or `write` returned. Nothing more is heard of it.
+
+```blood
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64)
 ```
 
 ### nfc.text
@@ -1923,6 +2071,15 @@ pub fn data(mime: str, bytes: [u8]) -> Record
 ```
 
 ## notify
+
+### notify.access
+
+Whether the app may show notes: what `notify.access` and `notify.ask` answer. `notify.fake.access(.SettingsOnly)` is a
+person who said no.
+
+```blood
+pub fn access(may: native.Access = .Allowed) -> notify.Event
+```
 
 ### Note
 
@@ -1971,7 +2128,10 @@ pub struct Button { pub id: str, pub words: str, pub destructive: bool = false }
 
 ```blood
 pub enum Event {
-    Allowed(bool)
+    /// From `here`: whether this device can show notes. Some browsers cannot.
+    Here(native.Here)
+    /// From `access` and `ask`: whether the app may. An iPhone says `Partly` when notes only come in quietly.
+    Access(native.Access)
     /// The person tapped the note, or the button `button`.
     Tapped { id: str, button: str, data: str }
     /// It came while the app was open. It is shown anyway.
@@ -1983,9 +2143,25 @@ pub enum Event {
 }
 ```
 
+### notify.here
+
+Whether this device can show notes, answered with `Here`.
+
+```blood
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### notify.access
+
+Whether the app may, without asking the person. Answered with `Access`.
+
+```blood
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
 ### notify.ask
 
-Asks for permission the first time. Later it answers right away.
+Asks for permission where the system still asks (`CanAsk`), and answers `Access` either way.
 
 ```blood
 pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
@@ -2065,6 +2241,22 @@ pub fn channel<Msg>(mut c: ui.Cmds<Msg>, ch: Channel)
 ```
 
 ## passkeys
+
+### passkeys.made
+
+What `passkeys.create` brings back, to send to a server.
+
+```blood
+pub fn made(json: str = "{\"id\":\"test\"}") -> passkeys.Event
+```
+
+### passkeys.signed_in
+
+What `passkeys.sign_in` brings back.
+
+```blood
+pub fn signed_in(json: str = "{\"id\":\"test\"}") -> passkeys.Event
+```
 
 ### Event
 
@@ -2209,6 +2401,38 @@ pub fn finish<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64
 ```
 
 ## phone
+
+### phone.locale
+
+What `phone.locale` answers: someone in France, or with `right_to_left` in Egypt.
+
+```blood
+pub fn locale(right_to_left: bool = false) -> phone.Event
+```
+
+### phone.device
+
+What `phone.device` answers: a phone or a tablet with 8 GB.
+
+```blood
+pub fn device(tablet: bool = false, source: str = "store") -> phone.Event
+```
+
+### phone.cellular
+
+What `phone.cellular` answers.
+
+```blood
+pub fn cellular(generation: str = "5G", carrier: str = "") -> phone.Event
+```
+
+### phone.address
+
+What `phone.address` answers.
+
+```blood
+pub fn address(at: str = "192.168.1.20") -> phone.Event
+```
 
 ### Info
 
@@ -2488,14 +2712,6 @@ Keeps the screen from turning off.
 pub fn stay_awake<Msg>(mut c: ui.Cmds<Msg>, on: bool)
 ```
 
-### phone.ask_review
-
-Asks for an App Store review. iOS decides whether to show it.
-
-```blood
-pub fn ask_review<Msg>(mut c: ui.Cmds<Msg>)
-```
-
 ## photos
 
 ### Shape
@@ -2618,6 +2834,14 @@ The crop screen over the whole window, while `c.open`. `send` wraps what it says
 pub fn cropper<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: sui.Env, c: Cropper, send: |move CropTap| -> Msg)
 ```
 
+### photos.picked
+
+What the person picks in `photos.pick` or `photos.take`.
+
+```blood
+pub fn picked(paths: Vec<str>) -> photos.Event
+```
+
 ### Photo
 
 A copy the app may keep using until iOS cleans up. `path` works with `files` and `sui.image`.
@@ -2734,6 +2958,38 @@ pub fn edit<Msg>(mut c: ui.Cmds<Msg>, path: str, e: Edit) -> u64
 
 ## player
 
+### player.at
+
+Where the track `player.play` started is, and whether it is playing.
+
+```blood
+pub fn at(seconds: f64, length: f64 = 180.0, playing: bool = true) -> player.Event
+```
+
+### player.finished
+
+The track ends.
+
+```blood
+pub fn finished() -> player.Event
+```
+
+### player.next
+
+The person asks for the next track on the lock screen or their headphones.
+
+```blood
+pub fn next() -> player.Event
+```
+
+### player.previous
+
+The person asks for the track before.
+
+```blood
+pub fn previous() -> player.Event
+```
+
 ### Track
 
 What to play. Say only what you want changed: `player.Track { source: "asset:talk.mp3", title: "A talk" }`.
@@ -2761,6 +3017,7 @@ pub struct Track {
 ```blood
 pub enum Event {
     /// Where it is, twice a second and at once when it pauses or goes on, however that came about.
+    @native.Events(newest: true)
     At { seconds: f64, length: f64, playing: bool }
     /// It played to the end. `play` another to go on.
     Finished
@@ -2880,6 +3137,23 @@ pub fn pdf_of_pictures<Msg>(mut c: ui.Cmds<Msg>, pictures: [str], path: str, pap
 
 ## push
 
+### push.token
+
+The address a server would send to, after `push.register`.
+
+```blood
+pub fn token(token: str, service: str = "apns") -> push.Event
+```
+
+### push.message
+
+A message from a server with something for the app, for `Phone.says`. One that comes while the app is not on screen
+has a `job` to finish with `native.done`.
+
+```blood
+pub fn message(data: str, front: bool = true, job: u64 = 0) -> push.Event
+```
+
 ### Event
 
 ```blood
@@ -2945,7 +3219,33 @@ pub enum Event {
 }
 ```
 
+## review
+
+### review.ask
+
+Asks for a review, if the system finds this a good moment.
+
+```blood
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>)
+```
+
 ## scanner
+
+### scanner.here
+
+What `scanner.here` answers.
+
+```blood
+pub fn here(yes: bool = true) -> scanner.Event
+```
+
+### scanner.pages
+
+The pages `scanner.scan` brought back.
+
+```blood
+pub fn pages(paths: Vec<str>) -> scanner.Event
+```
 
 ### Event
 
@@ -2976,6 +3276,38 @@ pub fn scan<Msg>(mut c: ui.Cmds<Msg>, most: i64) -> u64
 ```
 
 ## screen
+
+### screen.can
+
+What `screen.here` answers: a phone that can do everything, or nothing.
+
+```blood
+pub fn can(all: bool = true) -> screen.Event
+```
+
+### screen.screenshot
+
+The person takes a screenshot while `screen.watch_capture` runs.
+
+```blood
+pub fn screenshot() -> screen.Event
+```
+
+### screen.recording
+
+The screen starts or stops being recorded, while `screen.watch_capture` runs.
+
+```blood
+pub fn recording(on: bool) -> screen.Event
+```
+
+### screen.brightness
+
+What `screen.brightness` finds.
+
+```blood
+pub fn brightness(level: f64) -> screen.Event
+```
 
 ### Turn
 
@@ -3030,6 +3362,15 @@ pub enum Event {
     Recording(bool)
     Failed(native.Error)
 }
+```
+
+### screen.ready
+
+Takes the launch screen away, once what your app shows first is there. It stays until then only if `app.json` has
+`"launch_hold"`, the most seconds it waits; without this call it goes when that time is up.
+
+```blood
+pub fn ready<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ```
 
 ### screen.here
@@ -3146,7 +3487,8 @@ pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 ### search.add
 
-Puts these in the phone's search, beside what the app put there before.
+Puts these in the phone's search, beside what the app put there before. An Android launcher holds only the 11 newest
+and searches only their titles.
 
 ```blood
 pub fn add<Msg>(mut c: ui.Cmds<Msg>, items: [Item]) -> u64
@@ -3364,6 +3706,14 @@ pub fn set<Msg>(mut c: ui.Cmds<Msg>, actions: [Action]) -> u64
 
 ## sound
 
+### sound.voices
+
+What `sound.voices` answers: a voice for each name, all of them speaking English.
+
+```blood
+pub fn voices(names: Vec<str>) -> sound.Event
+```
+
 ### Event
 
 ```blood
@@ -3371,6 +3721,7 @@ pub enum Event {
     /// It played or spoke to the end.
     Finished
     /// Where a playing sound or a recording is, in seconds. `level` is how loud it is, 0 to 1.
+    @native.Events(newest: true)
     At { seconds: f64, length: f64, level: f64 }
     Recorded(str)
     /// What `voices` asked for.
@@ -3442,11 +3793,42 @@ pub fn voices<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 Records the microphone to an .m4a file. `native.stop` ends it, and `Recorded` follows.
 
+When the app is left, iPhone ends the recording (`Recorded` follows) and Android goes on but hears only silence,
+unless app.json says `"background_recording": true` (or the words Android's notification should say, in place of
+"Recording"). Then it goes on hearing: iPhone shows its orange dot, Android its own and a notification that leads back.
+Ask for that only where people mean to keep recording: the stores ask why. A phone call ends a recording on iPhone;
+on Android it goes on, silent for as long as the call. Swiping the app out of the recent apps ends it, and `Recorded`
+may then never arrive: at the next start, look for the file with `files.list`.
+
 ```blood
 pub fn record<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64
 ```
 
 ## speech
+
+### speech.level
+
+How loud it is while `speech.listen` listens, in decibels. The first one means that the microphone is on.
+
+```blood
+pub fn level(decibels: f64) -> speech.Event
+```
+
+### speech.words
+
+Everything the person said so far: what stays, and what the recognizer may still change.
+
+```blood
+pub fn words(settled: str, unsure: str = "") -> speech.Event
+```
+
+### speech.ended
+
+The last words are in, after `speech.finish`.
+
+```blood
+pub fn ended() -> speech.Event
+```
 
 ### Permission
 
@@ -3711,6 +4093,47 @@ pub fn said(mut r: native.Reply) -> Option<Event>
 
 ## web
 
+### Event
+
+What the web tells the app.
+
+```blood
+pub enum Event {
+    /// The person closed the page of `open`.
+    Closed
+    /// The sign-in page sent them back to this link.
+    Back(str)
+    Failed(native.Error)
+}
+```
+
+### web.open
+
+Opens a page in the system's browser over the app: Safari's sheet, or a Custom Tab.
+
+```blood
+pub fn open<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64
+```
+
+### web.sign_in
+
+Opens a sign-in page and waits for it to return to `scheme://…`. Shares cookies with Safari unless `private`.
+
+```blood
+pub fn sign_in<Msg>(mut c: ui.Cmds<Msg>, url: str, scheme: str, private: bool) -> u64
+```
+
+### web.outside
+
+Opens a link in the system's own browser, outside the app. One that could run code or read a file of the app's
+(`native.never_opened`) is not opened.
+
+```blood
+pub fn outside<Msg>(mut c: ui.Cmds<Msg>, url: str)
+```
+
+## webview
+
 ### Shown
 
 How a browser comes up: over the whole window from below, as a sheet, or as a page from the side.
@@ -3771,7 +4194,7 @@ pub enum BrowserTap {
 }
 ```
 
-### web.Browser.open
+### webview.Browser.open
 
 Opens the browser at `url`. "example.com" is taken as "https://example.com".
 
@@ -3779,7 +4202,7 @@ Opens the browser at `url`. "example.com" is taken as "https://example.com".
 pub fn Browser.open(mut b: Browser, url: str)
 ```
 
-### web.address
+### webview.address
 
 What someone typed, as an address.
 
@@ -3787,7 +4210,7 @@ What someone typed, as an address.
 pub fn address(words: str) -> str
 ```
 
-### web.Browser.address_now
+### webview.Browser.address_now
 
 Where the browser is: the page's address once one is there, else the one asked for.
 
@@ -3795,7 +4218,7 @@ Where the browser is: the page's address once one is there, else the one asked f
 pub fn Browser.address_now(b: Browser) -> str
 ```
 
-### web.Browser.name
+### webview.Browser.name
 
 The name the page inside is told things by.
 
@@ -3803,7 +4226,7 @@ The name the page inside is told things by.
 pub fn Browser.name(b: Browser) -> str
 ```
 
-### web.Browser.follow
+### webview.Browser.follow
 
 Does what was tapped, and takes in what the page tells.
 
@@ -3815,12 +4238,12 @@ Does what was tapped, and takes in what the page tells.
 pub fn Browser.follow<Msg>(mut b: Browser, t: BrowserTap, mut cmds: ui.Cmds<Msg>)
 ```
 
-### web.browser
+### webview.browser
 
 Draws the browser over the app. Call it once, in the screen; where does not matter.
 
 ```blood
-web.browser(mut v, e, s.browser) { move t => .Browser(t) }
+webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
 ```
 
 ```blood
@@ -3894,7 +4317,7 @@ What to do with a link.
 pub enum Verdict { Here, Out, Refused }
 ```
 
-### web.judge
+### webview.judge
 
 What happens to a link under `rules`. A web address is shown `Here`, unless `rules.hosts` leaves it out. A link of
 another kind, such as `tel:`, `mailto:` or an app's own, goes `Out` to the system. An address that could run code or
@@ -3906,7 +4329,7 @@ The page's own links, redirects, forms and new windows are held to the same rule
 pub fn judge(rules: Rules, url: str) -> Verdict
 ```
 
-### web.scheme_of
+### webview.scheme_of
 
 "https" of "HTTPS://Example.com/a", or "" when the address starts with no scheme.
 
@@ -3914,7 +4337,7 @@ pub fn judge(rules: Rules, url: str) -> Verdict
 pub fn scheme_of(url: str) -> str
 ```
 
-### web.host_of
+### webview.host_of
 
 Who a web address is from: "evil.com" of "https://bank.com:pw@Evil.com.:8080/a?b". In small letters, without a port or
 a closing dot, and in other scripts in its "xn--" form, so that no letter passes for another. This, and never a
@@ -3924,7 +4347,7 @@ page's own title, is who a page is from. "" for an address with no host.
 pub fn host_of(url: str) -> str
 ```
 
-### web.host_name
+### webview.host_name
 
 A host as it is shown and compared: small letters, no closing dot, "xn--" for a part in another script.
 
@@ -3946,20 +4369,17 @@ pub enum Do {
     /// Shows the next place the words stand.
     Find(str)
     Unfind
+    /// Opens a web address, such as where the page is, in the system's own browser. Any other kind is left alone.
+    Outside(str)
 }
 ```
 
 ### Event
 
-What the web tells the app.
+What a page tells the app.
 
 ```blood
 pub enum Event {
-    /// The person closed the page of `open`.
-    Closed
-    /// The sign-in page sent them back to this link.
-    Back(str)
-    Failed(native.Error)
     /// A page inside a screen: where it is now.
     Changed(Page)
     /// It could not be shown.
@@ -3983,35 +4403,12 @@ What an app can put in a screen.
 ```blood
 pub enum View {
     /// Until the page has drawn, what is behind it shows.
-    Page { name: str, url: str, rules: Rules }
+    /// `refused` is `native.never_opened_schemes()`, for the host to hold the page's own links to.
+    Page { name: str, url: str, rules: Rules, refused: Vec<str> }
 }
 ```
 
-### web.open
-
-Opens a page in the system's browser over the app: Safari's sheet, or a Custom Tab.
-
-```blood
-pub fn open<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64
-```
-
-### web.sign_in
-
-Opens a sign-in page and waits for it to return to `scheme://…`. Shares cookies with Safari unless `private`.
-
-```blood
-pub fn sign_in<Msg>(mut c: ui.Cmds<Msg>, url: str, scheme: str, private: bool) -> u64
-```
-
-### web.outside
-
-Opens a link in the system's own browser, outside the app.
-
-```blood
-pub fn outside<Msg>(mut c: ui.Cmds<Msg>, url: str)
-```
-
-### web.tell
+### webview.tell
 
 Tells the page `name` to go back, reload, find words.
 
@@ -4019,7 +4416,7 @@ Tells the page `name` to go back, reload, find words.
 pub fn tell<Msg>(mut c: ui.Cmds<Msg>, name: str, what: Do)
 ```
 
-### web.page
+### webview.page
 
 A web page inside a screen, without bars. `source` is an address, or HTML when it starts with "<". `key` is also the
 name `tell` knows it by.

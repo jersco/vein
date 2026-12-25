@@ -34,10 +34,11 @@ private const val Drive = 280
  * Takes what `vein` sends while an app is made: newer code, a compile error to show, a question about what is on screen,
  * or a request of `vein do`. It also plays fingers, for `scripts/android-touch.mjs`.
  * Only in debug builds, and only from adb. A message is "number kind size\n" and that many bytes. Each gets one line back.
- * `vein do` also has to say `token`, which `vein dev` started the app with: what `adb forward` opens on the computer,
- * any program there can reach.
+ * `vein do` also has to say the run's token, which `vein dev` writes into the app's folder with `run-as`: what
+ * `adb forward` opens on the computer, any program there can reach. It is read from that file alone, never from the
+ * intent that starts the app, which any app on the phone may send.
  */
-internal class Dev(private val view: BloodView, private val token: String?) {
+internal class Dev(private val view: BloodView) {
     private val door = try { LocalServerSocket("vein.${view.activity.packageName}") } catch (e: IOException) { Log.w("Blood", "No door for vein: ${e.message}"); null }
     private val folder = File(view.activity.codeCacheDir, "hot").apply { deleteRecursively(); mkdirs() }
     private var number = 0L
@@ -67,7 +68,8 @@ internal class Dev(private val view: BloodView, private val token: String?) {
         val from = DataInputStream(who.inputStream.buffered())
         fun answer(words: String) { who.outputStream.write((words.replace('\n', ' ') + "\n").toByteArray()); who.outputStream.flush() }
         val first = from.readLine() ?: return
-        val known = token != null && first == token
+        val token = try { File(view.activity.filesDir, "vein.token").readText() } catch (e: IOException) { "" }
+        val known = token.length >= 16 && first == token
         answer("$number")
         while (true) {
             val (n, kind, size) = (from.readLine() ?: return).split(' ').takeIf { it.size == 3 } ?: return

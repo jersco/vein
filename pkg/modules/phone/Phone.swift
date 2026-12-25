@@ -3,7 +3,6 @@ import CoreTelephony
 import MarketplaceKit
 #endif
 import Network
-import StoreKit
 import UIKit
 #if targetEnvironment(macCatalyst)
 import IOKit.ps
@@ -15,15 +14,6 @@ final class PhonePlugin: Plugin, PhoneCalls {
         center.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(inactive), name: UIApplication.willResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(keyboardMoves), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-        center.addObserver(self, selector: #selector(opened), name: Notification.Name("BloodOpenURL"), object: nil)
-
-        // After "started".
-        DispatchQueue.main.async { [self] in
-            guard let url = BloodLaunchURL else { return }
-            BloodLaunchURL = nil
-            emit(PhoneEvent.opened(url.absoluteString ?? ""))
-        }
-
     }
 
     func about() async throws -> PhoneEvent {
@@ -156,10 +146,6 @@ final class PhonePlugin: Plugin, PhoneCalls {
         if on { screen?.view.window?.addGestureRecognizer(drag) }
     }
     func awake(on: Bool) async throws { UIApplication.shared.isIdleTimerDisabled = on }
-    func review() async throws {
-        if let scene = screen?.view.window?.windowScene { AppStore.requestReview(in: scene) }
-    }
-
     /// The IPv4 address on Wi-Fi or a cable, else on the mobile network.
     private static var myAddress: String {
         var first: UnsafeMutablePointer<ifaddrs>?
@@ -232,7 +218,6 @@ final class PhonePlugin: Plugin, PhoneCalls {
 
     @objc private func active() { emit(PhoneEvent.active) }
     @objc private func inactive() { emit(PhoneEvent.inactive) }
-    @objc private func opened(_ note: Notification) { if let url = note.object as? URL { emit(PhoneEvent.opened(url.absoluteString)) } }
 }
 
 extension PhonePlugin: UIGestureRecognizerDelegate {

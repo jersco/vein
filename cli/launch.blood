@@ -4,11 +4,35 @@ namespace vein
 
 pub struct Launch { pub light: str, pub dark: str, pub picture: bool, pub night: bool }
 
-/// `launch` in app.json and launch.png beside it, or nothing when the app has neither.
+/// The most seconds the launch screen waits for `screen.ready`, from `launch_hold` in app.json, or 0 when it does not
+/// wait at all.
+pub fn App.launch_hold(a: App) -> u64 fails { Stop } {
+    let said = a.config.at("launch_hold")
+    if said is .Null { return 0 }
+    launch_seconds(said) ?? { fail Stop { words: "\"launch_hold\" in ${a.path("app.json")} is how many seconds at most the launch screen waits for screen.ready: a whole number from 1 to 10." } }
+}
+
+pub fn launch_seconds(d: Data) -> Option<u64> {
+    let .Number(n) = d else { return .None }
+    for k in 1..11u64 { if n == "$k" { return .Some(k) } }
+    .None
+}
+
+/// What is wrong with a `launch_hold` of `hold` seconds in an app whose modules have these module.json: nothing, or that
+/// none of them can end the wait, so that every start would take the whole of it.
+pub fn hold_fault(hold: u64, modules: Vec<Data>, file: str) -> str {
+    if hold == 0 || modules.any({ m => m.flag("ends_launch_hold") }) { return "" }
+    "$file has \"launch_hold\", which waits for screen.ready: add the screen module (vein add screen) and call it, or take \"launch_hold\" out."
+}
+
+/// `launch` in app.json and launch.png beside it, or nothing when the app has neither and does not hold one.
 pub fn Project.launch(p: Project, a: App) -> Option<Launch> needs { Mac } fails { Stop } {
     let picture = exists(p.path(a.path("launch.png")))
     let (light, dark) = launch_colors(a.config.at("launch")) ?? { fail Stop { words: "\"launch\" in ${a.path("app.json")} is a color such as \"#F2F2F7\", or two: [\"#F2F2F7\", \"#000000\"], the second for dark." } }
-    if !picture && !a.config.has("launch") { return .None }
+    let hold = a.launch_hold()?
+    let fault = hold_fault(hold, [m.info.clone() for m in p.modules(a.name)?], a.path("app.json"))
+    if fault != "" { fail Stop { words: fault } }
+    if !picture && !a.config.has("launch") && hold == 0 { return .None }
     .Some(Launch { light, dark, picture, night: picture && exists(p.path(a.path("launch-dark.png"))) })
 }
 
@@ -95,5 +119,5 @@ fn Project.web_launch(p: Project, a: App, out: str) -> str needs { Mac } fails {
     let l = p.launch(a)? ?? { return "" }
     if l.picture { write("$out/launch.png", read(p.path(a.path("launch.png")))?)? }
     if l.night { write("$out/launch-dark.png", read(p.path(a.path("launch-dark.png")))?)? }
-    "\n<style>#app { background: #${l.light}${web_picture(l, "launch")}; } @media (prefers-color-scheme: dark) { #app { background: #${l.dark}${web_picture(l, if l.night { "launch-dark" } else { "launch" })}; } }</style>"
+    "\n<style>#app, #hold { background: #${l.light}${web_picture(l, "launch")}; } @media (prefers-color-scheme: dark) { #app, #hold { background: #${l.dark}${web_picture(l, if l.night { "launch-dark" } else { "launch" })}; } }</style>"
 }

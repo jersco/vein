@@ -46,6 +46,13 @@ priv fn slides(decl: ui.engine.Decl, at: [ui.Rect], st: ui.Style, p: u32) -> boo
     false
 }
 
+/// Whether a finger can drag `node` sideways. What lies in a strip wider than it, as in `sui.scroll_row`, is out of
+/// sight until the strip is dragged, and so out of nobody's place.
+priv fn panned<Msg>(w: ui.Scene<Msg>, node: u32) -> bool {
+    for p in w.slab.v.pans { if p.node == node && p.how is .Sideways { return true } }
+    false
+}
+
 /// A box whose ground hides what is under it, or at least shows where it ends.
 priv fn is_card(st: ui.Style, at_least: f32) -> bool {
     (st.bg is .Some(c) && c.a >= at_least) || st.gradient is .Some(_)
@@ -93,14 +100,15 @@ pub fn faults<Msg>(w: ui.Scene<Msg>, wide: f32) -> Vec<Fault> {
         }
         if moved(decl, i) || shown.style[i].overlay { continue }
         // The card it is in, unless what it is in scrolls or floats.
-        let (card, floats) = loop (p: u32 = decl.parent[i]) {
+        let (card, floats) = loop (p: u32 = decl.parent[i], under: u64 = i) {
             if p == ui.NO_NODE { break (ui.NO_NODE, false) }
             let k = p.to_u64()
+            if shown.presented[under].w > shown.presented[k].w + 1.0 && panned(w, p) { break (ui.NO_NODE, true) }
             if decl.kind[k] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } { break (ui.NO_NODE, false) }
             if slides(decl, shown.presented, shown.style[k], p) { break (ui.NO_NODE, true) }
             if is_card(shown.style[k], 0.02) { break (p, false) }
             if shown.style[k].overlay { break (ui.NO_NODE, true) }
-            continue(decl.parent[k])
+            continue(decl.parent[k], k)
         }
         if floats { continue }
         if card != ui.NO_NODE {

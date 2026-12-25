@@ -18,7 +18,7 @@ details of the Mac and the web.
 | `navigation-bar` | `screen.bottom_bar` | | ✓ | – | | |
 | `system-ui` | The theme's ground colors the window and bars | ✓ | ✓ | ✓ | ✓ | |
 | `safe-area-context` | `safe` in layout | ✓ | ✓ | ✓ | ✓ | |
-| `splash-screen` | A launch picture | ◐ | ◐ | ◐ | | Later: holding it. An app's first frame is quick |
+| `splash-screen` | A launch picture, `screen.ready` | ✓ | ✓ | ✓ | | [Held](platforms.md#the-launch-screen) until the app is ready, ten seconds at most |
 | `hinge` | | – | – | – | | Later: few phones fold |
 
 ## Pictures and video
@@ -28,7 +28,7 @@ details of the Mac and the web.
 | `image` | `sui.image`, `sui.picture` | ✓ | ✓ | ✓ | ✓ | |
 | `imagemanipulator` | `photos.edit` | ✓ | ✓ | ✓ | ✓ | |
 | `imagepicker` | `photos.pick`, `pick_videos`, `take`, `record` | ◐ | ◐ | ◐ | ◐ | Filming was not tried on an iPhone, whose simulator has no camera. `photos.cropper` is a crop screen |
-| `camera` | `camera`, with `record` and `finish` for video | ◐ | ◐ | ◐ | ◐ | QR and bar codes are read on iPhone and Mac and in Chromium browsers, not on Android yet. Recording was not tried on an iPhone or a Mac |
+| `camera` | `camera`, with `record` and `finish` for video | ◐ | ◐ | ◐ | ◐ | QR and bar codes are read on iPhone, Mac and in every browser; on Android QR codes so far, with the `barcodes` package. Recording was not tried on an iPhone or a Mac |
 | `media-library` | `library`: albums, pictures newest first, `copy`, `save` | ◐ | ◐ | ◐ | ◐ | A browser only saves. Reading was not tried on a Mac. Later: deleting and changing what is there |
 | `video-thumbnails` | `photos.frame` | ✓ | ✓ | ✓ | ✓ | |
 | `live-photo` | `livephoto` | ✓ | | ◐ | ✓ | A browser shows one but cannot pick it |
@@ -51,7 +51,7 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `accelerometer`, `gyroscope`, `magnetometer` | `motion.sense` | ✓ | ✓ | ◐ | – | Few browsers hand these out |
 | `barometer` | `motion.sense` | ✓ | ✓ | – | – | |
 | `light-sensor` | `motion.sense` | | ✓ | ◐ | | iPhones tell apps nothing about the room's light |
-| `devicemotion` | `motion.watch` and `motion.sense` | ◐ | ◐ | ◐ | | Later: the phone's attitude as angles of its own |
+| `devicemotion` | `motion.watch`, `motion.watch_attitude` and `motion.sense` | ✓ | ✓ | ✓ | | Phones and tablets. Safari on an iPhone asks first, after a tap. How fast it turns is `gyroscope`, above |
 | `pedometer` | `motion.watch_steps`, `motion.steps_between` | ✓ | ◐ | – | | Android keeps no history of steps |
 
 ## Going out to other apps
@@ -61,12 +61,12 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `mail-composer` | `compose.mail` | ✓ | ✓ | ◐ | ✓ | A browser opens the mail app, without files |
 | `sms` | `compose.message` | ✓ | ✓ | ◐ | ✓ | The same |
 | `print` | `printing` | ✓ | ✓ | ◐ | ✓ | A browser makes a PDF only of pictures |
-| `sharing` | `share`, and `receive` for what other apps share into yours | ✓ | ✓ | ◐ | ◐ | A web page cannot be shared into. Receiving on a real iPhone and the Mac is not tried |
+| `sharing` | `share`, and `receive` for what other apps share into yours | ✓ | ✓ | ◐ | ◐ | The web receives only [as an installed app](device.md#what-others-share-into-the-app) in Chrome and Edge. Receiving on a real iPhone and the Mac is not tried |
 | `linking` | `phone.open`, `phone.can_open`, `phone.Event.Opened`, and `"domains"` for your site's links | ◐ | ◐ | ◐ | ◐ | A browser only knows web, mail and telephone links |
 | `intent-launcher` | Links, and `phone.open_settings` | | ◐ | | | Later: any Android action |
 | `webbrowser` | `web.open`, `web.sign_in` | ✓ | ✓ | ✓ | ✓ | |
-| `webview` | `web.page`, `web.browser` | ✓ | ✓ | ◐ | ✓ | On the web, `web.browser` opens other sites in a tab |
-| `storereview` | `phone.ask_review` | ✓ | ◐ | | ✓ | Android opens the app's page in the store |
+| `webview` | `webview.page`, `webview.browser` | ✓ | ✓ | ◐ | ✓ | On the web, `webview.browser` opens other sites in a tab |
+| `storereview` | `review.ask` | ✓ | ◐ | | ✓ | Play shows its box only to apps installed from Play: elsewhere nothing happens |
 
 ## The device
 
@@ -126,7 +126,7 @@ Apps often want these, which Expo leaves to others.
 | In-app purchases | `store`: the App Store and Google Play. No real purchase has been tried |
 | Home Screen quick actions | `shortcuts`, on iPhone and Android |
 | The phone's language model | `model`: Apple's on-device model, and Gemini Nano through ML Kit on the Android phones that have it, streamed or as a struct. Run on a Mac's model and in an iPhone simulator, never on a real iPhone; the Android side has never met a model. ML Kit brings Google's terms and sends Google metrics |
-| Spotlight | `search`: a hit opens the app at its address. iPhone and Mac only; on a Mac not yet tried |
+| Spotlight, app search | `search`: a hit opens the app at its address. On Android the launcher lists only the 11 newest, by title; seen on a Pixel emulator only. On a Mac not yet tried |
 | Bluetooth Low Energy | `ble`: finding, connecting, reading, writing, notifications. Not yet run against a device: it needs a real phone |
 | NFC | `nfc`: reading and writing NDEF tags. Not yet run against a tag: it needs a real phone. An iPhone also needs a paid team |
 

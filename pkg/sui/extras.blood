@@ -36,13 +36,13 @@ pub fn toast<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, ke
     let at = v.slide(key, 0.0)
     // Someone using a screen reader puts away a toast with an action themselves: it does not leave under them.
     let waits: f32 = if held { 0.0 } else if seconds > 0.0 { seconds } else if action is .Some(_) { 8.0 } else { 0.0 }
-    if toast_due(mut v, key, open && !at.held, words, waits) { if copied(closed) is .Some(msg) { v.answer(move msg) } }
+    if toast_due(mut v, key, open && !at.held, words, waits) { if ui.copied(closed) is .Some(msg) { v.answer(move msg) } }
     if !open && !(at.x > 0.004) && !at.held { v.slide_to(at, 0.0, e.theme.motion.toast); let _ = move closed; return }
     let inside = e
     // Over the window, so that it rises from the foot of the screen wherever the app calls it. It takes no touches but its
     // own, and no screen reader is kept in it.
     let _ = v.present(key, ui.Layer { open: true, holds: .Nothing, kept: true }) { mut v, move _at =>
-        if copied(closed) is .Some(msg) { snackbar(mut v, inside, key, open, at, words, symbol, role, action, held, move msg) }
+        if ui.copied(closed) is .Some(msg) { snackbar(mut v, inside, key, open, at, words, symbol, role, action, held, move msg) }
     }
     let _ = move closed
 }
@@ -77,7 +77,7 @@ priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: margin + e.look.safe.left, top: 0.0, right: margin + e.look.safe.right, bottom: under }, style: layer }) { mut v =>
         // A screen reader has no push down to put it away with.
-        if held && open { if copied(closed) is .Some(msg) { v.way_out(.Dismiss); v.spoken_action(e.say("Dismiss"), move msg) } }
+        if held && open { if ui.copied(closed) is .Some(msg) { v.way_out(.Dismiss); v.spoken_action(e.say("Dismiss"), move msg) } }
         v.row("line", ui.Box { h: .Fixed(tall), justify: .Center }) { mut v =>
             v.shift(0.0, (1.0 - at.x) * (tall + under))
             if v.pan(.Vertical) is .Some(ev) {
@@ -106,7 +106,7 @@ priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key
                 v.text_box("words", words, .Fill, .Hug, v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() }))
                 let kind = if role is .Warning { e.say("warning") } else if role is .Destructive { e.say("error") } else { "" }
                 if kind != "" { v.describe(0u8, kind) }
-                if action is .Some(a) { if copied(a.msg) is .Some(msg) { button(mut v, e, "action", a.words, ButtonSpec { style: .Plain }, move msg) } }
+                if action is .Some(a) { if ui.copied(a.msg) is .Some(msg) { button(mut v, e, "action", a.words, ButtonSpec { style: .Plain }, move msg) } }
                 // Nothing else tells whoever cannot see it that it came up.
                 if open { v.announce(if kind == "" { words.clone() } else { "$words, $kind" }, role is .Destructive) }
             }
@@ -168,13 +168,17 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
     let e = around.tuned(.Chip)
     let s = e.theme.size
     let h = e.pt(s.chip_h)
-    let lit = ui.clamp01(v.spring("${key}.on", if on { 1.0 } else { 0.0 }, e.theme.motion.settle))
     let off = e.is_disabled()
     let painter = e.theme.parts.chip
+    // A theme's own drawing is told how far along the chip is, in `draw`. Every other chip only follows.
+    let gives = painter == 0u32 && !off
+    let chosen: f32 = if on { 1.0 } else { 0.0 }
+    let lit = if painter == 0u32 { chosen } else { ui.clamp01(v.spring("${key}.on", chosen, e.theme.motion.settle)) }
     // Heard as more than it shows: the button says that and draws nothing, and the words lie over it.
     let apart = said != "" && said != words
     let id = if painter == 0u32 && !apart { v.scope_id().child(key) } else { v.scope_id().child(key).child("face") }
-    let p = if off { 0.0 } else { e.touch(mut v, id, false) }
+    let p = if off || gives { 0.0 } else { e.touch(mut v, id, false) }
+    let held: Option<ui.Slide> = if gives { .Some(e.pressing(mut v, id, false)) } else { .None }
     let hovered = e.hovered(mut v, id)
     let c = e.theme.colors
     let edge = c.chip_edge
@@ -182,6 +186,8 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
     let keyed = edge is .None && lip.alpha > 0.0
     // How far down it is: all the way while chosen, and under a finger.
     let down = ui.clamp01(std.num.max<f32>(lit, p))
+    let sunk: Option<ui.Slide> = if gives { .Some(v.live("${key}.down", if on || e.held == id { 1.0 } else { 0.0 }, e.theme.motion.touch)) } else { .None }
+    let turned: Option<ui.Slide> = if gives { .Some(v.live("${key}.on", chosen, e.theme.motion.settle)) } else { .None }
     // One with an edge has nothing behind it until it is chosen.
     let rest = if edge is .Some(_) { e.of(c.fill).with_alpha(0.0) } else { e.of(c.fill) }
     let own = mix(rest, e.picked(c.chosen, e.accent()), lit)
@@ -195,10 +201,21 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
     let lifted = if keyed && !off { ui.Style { shadow_blur: lip.blur, shadow_dy: lip.dy, shadow_alpha: lip.alpha * (1.0 - down), ..face } } else { face }
     let base = e.ringed(if keyed && down < 0.5 { e.keyed(lifted, r, h) } else { e.outlined(lifted, r) })
     if edge is .Some(line) { base = ui.Style { border_w: 1.0, border: .Some(e.of(line).with_alpha(e.of(line).a * (1.0 - lit))), ..base } }
-    let look = ui.Style { opacity: e.faint(), ..base }
+    // The two ends of what follows: not chosen and chosen, up and all the way down.
+    let filled = [ui.Stop { at: 0.0 }; 2]
+    let inked = [ui.Stop { at: 0.0 }; 2]
+    let lips = [ui.Stop { at: 0.0 }; 2]
+    filled[0] = ui.Stop { at: 0.0, fill: .Some(e.under_mouse(rest, hovered)), ink: .Some(e.color(.Primary)) }
+    filled[1] = ui.Stop { at: 1.0, fill: .Some(e.under_mouse(e.picked(c.chosen, e.accent()), hovered)), ink: .Some(e.picked(c.on_chosen, e.color(.OnTint))) }
+    inked[0] = ui.Stop { at: 0.0, ink: filled[0].ink }
+    inked[1] = ui.Stop { at: 1.0, ink: filled[1].ink }
+    lips[0] = ui.Stop { at: 0.0, shadow: .Some(lip.alpha) }
+    lips[1] = ui.Stop { at: 1.0, shadow: .Some(0.0) }
+    if gives { base = ui.Style { pressed_bg: .Some(ui.Color.over_srgb(bg, e.color(.Primary), e.theme.state.press_tint)), ..base } }
     // A key goes down onto its lip. Anything else gives way a little.
-    let sink = if keyed { lip.dy * down } else { 0.0 }
+    let sink = if keyed && !gives { lip.dy * down } else { 0.0 }
     let shrink = if off || keyed { 1.0 } else { 1.0 - e.theme.state.chip_shrink * p }
+    let look = ui.Style { opacity: e.faint(), ..base }
     let traits = if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
     let reach = e.reach(h)
     let tall = reach > h
@@ -216,11 +233,17 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
             v.describe(traits, "")
             v.zoom_last(shrink)
         }
+        if turned is .Some(t) { v.follow_last(t, [filled[0], filled[1]]) }
+        if held is .Some(h) { v.follow_last(h, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - e.theme.state.chip_shrink }]) }
         return
     }
     let told = e.told(painter, .Chip, base, Doing { on: lit, press: p, hovered })
     v.stack(key, ui.Box { w, h: .Fixed(reach) }) { mut v =>
-        v.shift(0.0, sink)
+        // A chosen key is laid out down on its lip, as words are placed, and follows from there.
+        let rests: f32 = if on && keyed && gives { lip.dy } else { 0.0 }
+        v.shift(0.0, sink + rests)
+        if held is .Some(h) && !keyed { v.follow(h, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - e.theme.state.chip_shrink }]) }
+        if sunk is .Some(d) && keyed { v.follow(d, [ui.Stop { at: 0.0, y: 0.0 - rests }, ui.Stop { at: 1.0, y: lip.dy - rests }]) }
         if tall {
             v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
                 v.stack("cut", ui.Box { h: .Fixed(h) }) { mut v =>
@@ -228,6 +251,8 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
                     else {
                         let ground = v.style(ui.Style { pad: ui.Insets.zero(), ..look })
                         v.rect("ground", ui.Box { h: .Fill, style: ground })
+                        if turned is .Some(t) { v.follow_last(t, [filled[0], filled[1]]) }
+                        if sunk is .Some(d) && keyed { v.follow_last(d, [lips[0], lips[1]]) }
                     }
                 }
             }
@@ -245,11 +270,17 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: boo
             v.button_box("face", named, wide, .Fixed(reach), front, move msg)
         }
         v.describe(traits, "")
+        // A face over its ground follows only with its words.
+        if turned is .Some(t) && !apart {
+            if tall { v.follow_last(t, [inked[0], inked[1]]) } else { v.follow_last(t, [filled[0], filled[1]]) }
+        }
+        if sunk is .Some(d) && keyed && !tall && !apart { v.follow_last(d, [lips[0], lips[1]]) }
         if apart {
             let shown = v.style(ui.Style { font: base.font, color: .Some(ink), opacity: e.faint(), pad: ui.Insets.zero() })
             v.row("shown", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
                 v.text("words", words, shown)
+                if turned is .Some(t) { v.follow_last(t, [inked[0], inked[1]]) }
             }
         }
         v.zoom(shrink)
@@ -277,15 +308,18 @@ pub fn skeleton<Msg>(mut v: ui.View<Msg>, around: Env, key: str, lines: u64) {
     let row = e
     cell(mut v, row, key, 0.0, 15.0) { mut v =>
         let c = e.of(e.theme.colors.track)
-        v.col("lines", ui.Box { gap: e.space(.Near) }) { mut v =>
-            if breath(mut v, "breath") is .Some(at) { v.follow(at, BREATHING) }
-            for i in 0..lines {
-                let st = v.style(ui.Style { bg: .Some(c), corners: e.corners(e.theme.shape.skeleton), radius: e.theme.shape.skeleton, transition: .Snap, pad: ui.Insets.zero() })
-                // The last line of a text is rarely full.
-                v.row_ix(i, ui.Box { h: .Fixed(e.pt(13.0)), pad: ui.Insets { left: 0.0, top: 0.0, right: if i + 1 == lines { 110.0 } else { 0.0 }, bottom: 0.0 } }) { mut v => v.rect("ink", ui.Box { h: .Fill, style: st }) }
+        // A grey line has no words: what is heard is a text laid over them.
+        v.stack("shape", ui.Box { w: .Fill }) { mut v =>
+            v.col("lines", ui.Box { gap: e.space(.Near) }) { mut v =>
+                if breath(mut v, "breath") is .Some(at) { v.follow(at, BREATHING) }
+                for i in 0..lines {
+                    let st = v.style(ui.Style { bg: .Some(c), corners: e.corners(e.theme.shape.skeleton), radius: e.theme.shape.skeleton, transition: .Snap, pad: ui.Insets.zero() })
+                    // The last line of a text is rarely full.
+                    v.row_ix(i, ui.Box { h: .Fixed(e.pt(13.0)), pad: ui.Insets { left: 0.0, top: 0.0, right: if i + 1 == lines { 110.0 } else { 0.0 }, bottom: 0.0 } }) { mut v => v.rect("ink", ui.Box { h: .Fill, style: st }) }
+                }
             }
+            loading_said(mut v, e)
         }
-        v.describe(0u8, around.say("Loading"))
     }
 }
 

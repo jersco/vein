@@ -9,7 +9,7 @@
 ///       .vein/           the framework, put there by `vein`. Not yours to edit, and not for git
 namespace vein
 
-pub const VERSION: str = "0.2.3"
+pub const VERSION: str = "0.2.4"
 /// The compiler that goes with it.
 pub const BLOOD: str = "0.0.22"
 
@@ -19,6 +19,8 @@ pub struct App {
     /// Its folder in the project, "" when that is the project's own.
     folder: str
     config: Data
+    /// The Xcode target's name where the title's is taken. It is not in `config`, which commands write back to app.json.
+    apart: str = ""
 }
 
 /// A Blood package the project knows: one of its own folders, one of the framework's, one fetched from `url`, or a copy of
@@ -43,6 +45,15 @@ pub struct Project {
 /// Files the tool writes for Xcode.
 pub const MADE: str = ".vein/made"
 
+/// `"background_recording"` in app.json, for an app that uses `sound`: a recording goes on while the app is left. The
+/// words are what Android's notification says, `true` for "Recording". None when the app does not ask.
+pub fn recording_away(config: Data, mods: Vec<Module>) -> Option<str> {
+    if !mods.any({ m => m.name == "sound" }) { return .None }
+    if config.flag("background_recording") { return .Some("Recording") }
+    let words = config.word("background_recording", "")
+    if words == "" { .None } else { .Some(words) }
+}
+
 /// What people see under the icon.
 pub fn App.title(a: App) -> str { a.config.word("name", a.name) }
 pub fn App.bundle(a: App) -> str { a.config.word("bundle", "") }
@@ -51,8 +62,38 @@ pub fn App.path(a: App, file: str) -> str { join(a.folder, file) }
 
 /// The name of the Xcode target.
 pub fn App.target(a: App) -> str {
+    if a.apart != "" { return a.apart.clone() }
     if a.config.at("target") is .Text(t) { return t.clone() }
     word_of(a.title())
+}
+
+/// Two apps whose titles make one name would be one Xcode target: the second would take the first's place, and a build of
+/// one would make the other. Each of those gets its package's name too. Case tells nothing apart, as on the Mac's disks.
+/// The programs an app carries, `<name>Widgets` and `<name>Share`, take names as well.
+fn Project.tell_apart(mut p: Project) fails { Stop } {
+    let bases = p.apps.map { a => std.text.lower(a.target()) }
+    for i in 0..p.apps.len() {
+        if p.apps[i].config.has("target") { continue }
+        let taken = false
+        for j in 0..bases.len() { if j != i && (bases[i] == bases[j] || bases[i] == "${bases[j]}widgets" || bases[i] == "${bases[j]}share") { taken = true } }
+        if taken {
+            p.apps[i].apart = "${p.apps[i].target()}_${p.apps[i].name}"
+        }
+    }
+    for i in 0..p.apps.len() {
+        for j in 0..i {
+            if std.text.lower(p.apps[i].target()) == std.text.lower(p.apps[j].target()) {
+                fail Stop { words: "${p.apps[j].name} and ${p.apps[i].name} both have the Xcode target \"${p.apps[i].target()}\". Give one of them another \"target\" in its app.json." }
+            }
+        }
+    }
+}
+
+/// The name of what `vein build` makes: the app's title, and its package's name too where another app of the project has
+/// that title, so that one build never takes the place of another's.
+pub fn Project.file_name(p: Project, a: App) -> str {
+    let title = std.text.lower(a.title())
+    if p.apps.any({ x => x.name != a.name && std.text.lower(x.title()) == title }) { "${a.title()} (${a.name})" } else { a.title() }
 }
 
 /// Only letters, digits and _.
@@ -132,6 +173,8 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
         p.packs.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone() })
     }
     for k in p.copies()? { p.packs.push(k.clone()) }
+    p.add_fakes()
+    p.tell_apart()?
     // Blood has to be told which folders are packages.
     let members: Vec<str> = []
     for k in p.packs { if !k.folder.starts_with(p.pkg) { members.push(if k.folder == "" { "." } else { k.folder.clone() }) } }
@@ -170,6 +213,21 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
     for f in list(p.path(BRIDGES)) { if p.pack(f.name) is .None { remove(p.path("$BRIDGES/${f.name}")) } }
     for a in p.apps { p.bridge(a)? }
     p.write_words("")?
+}
+
+/// A plugin added from a folder brings its fake with it: the package in its folder "fake", for the app's tests. Blood
+/// leaves packages inside a fetched one behind, so one from git brings none.
+fn Project.add_fakes(mut p: Project) needs { std.sys.Fs } {
+    let found: Vec<Pack> = []
+    for k in p.packs {
+        if k.source == "" { continue }
+        let folder = join(k.folder, "fake")
+        if !exists(p.path(join(folder, "package.blood"))) { continue }
+        let text = std.sys.Fs.read(p.path(join(folder, "package.blood"))) ?? []
+        let pack = read_pack(std.text.from_utf8_lossy(text), folder)
+        found.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone(), source: k.source.clone() })
+    }
+    for k in found { p.packs.push(k.clone()) }
 }
 
 /// The name and the packages it uses, from the text of a package.blood.

@@ -28,10 +28,20 @@ final class SoundPlugin: Plugin, SoundCalls, AVSpeechSynthesizerDelegate {
         let recorder = try AVAudioRecorder(url: BloodFiles.url(path), settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1])
         recorder.isMeteringEnabled = true
         guard recorder.record() else { throw Failure(.failed, "The microphone did not start.") }
+        // An app that plays in the background would go on recording there too: it does only when app.json says so.
+        let asked = Bundle.main.object(forInfoDictionaryKey: "BloodBackgroundRecording") as? Bool == true
+        // One that goes on ends when the app is swiped away, so that the file is whole.
+        let ends = asked ? UIApplication.willTerminateNotification : UIApplication.didEnterBackgroundNotification
+        let left = NotificationCenter.default.addObserver(forName: ends, object: nil, queue: .main) { _ in recorder.stop() }
         follow(answers, stop: { recorder.stop() }) {
             recorder.updateMeters()
             return recorder.isRecording ? (recorder.currentTime, 0, recorder.averagePower(forChannel: 0)) : nil
-        } finished: { answers.send(.recorded(path)) }
+        } finished: {
+            // A call or another app can take the microphone: the file is finished then too.
+            recorder.stop()
+            NotificationCenter.default.removeObserver(left)
+            answers.send(.recorded(path))
+        }
     }
 
     func say(words: String, language: String, answers: Answers<SoundEvent>) async throws {

@@ -39,6 +39,8 @@ abstract class Plugin {
     val activity: Activity get() = native.view.activity
     val context: Context get() = native.context
     val files get() = native.files
+    /** app.json, with what this plugin's module.json lists in "config". */
+    val config: JSONObject get() = native.config
     /** Pixels to the point. */
     val scale get() = native.view.scale
 
@@ -63,7 +65,7 @@ abstract class Plugin {
     /** Answers every call the plugin declares. `vein` writes it. */
     fun calls(answer: suspend (Call) -> Unit) { declared = answer }
     /** Tells the app about something it did not ask for. */
-    fun emit(event: PluginEvent) = event.eventFailure.let { native.deliver(0, event.eventPlugin, event.eventName, it) { event.write(this) } }
+    fun emit(event: PluginEvent) = event.eventFailure.let { native.deliver(0, event.eventPlugin, event.eventName, it, event.eventNewest) { event.write(this) } }
     fun emit(event: String, fill: Writes.() -> Unit = {}) = native.deliver(0, name, event, null, fill)
     /** The same for what may come while the app is not on screen. `event` gets the job's number. */
     fun wake(within: Long = 25_000, done: (Boolean) -> Unit = {}, event: (Int) -> PluginEvent) = native.wake(within, done, event)
@@ -78,6 +80,9 @@ abstract class Plugin {
     /** Asks for permissions that are missing, then says whether the app has them all. */
     fun ask(vararg names: String, then: (Boolean) -> Unit) = native.ask(arrayOf(*names), then)
     fun has(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    /** Whether Android would still show its question for one of these that the app does not have. When it would not,
+     * only the settings can change it: the difference between `CanAsk` and `SettingsOnly` of `native.Access`. */
+    fun canAsk(vararg names: String): Boolean = native.canAsk(names)
     /** Opens another app's screen. Null in `then` means the person left it. */
     fun visit(intent: Intent, then: (Intent?) -> Unit) = native.visit(intent, then)
     /** The same, waiting until the person is back. */
@@ -100,11 +105,15 @@ interface PluginEvent {
     val eventPlugin: String
     val eventName: String
     val eventFailure: Failure?
+    /** Only the newest counts: one still waiting for the app is replaced by the next of the same call. */
+    val eventNewest: Boolean get() = false
     fun write(w: Writes)
 }
 
 /** The app's plugins, as `vein` lists them. */
 interface PluginList {
+    /** Those that have `"early"` in their module.json: made when the app starts, not at the first call. */
+    val early: List<String>
     fun make(name: String): Plugin?
     fun bind(p: Plugin)
 }
@@ -160,7 +169,7 @@ class Call internal constructor(private val native: Native, val id: Long, privat
     })
     fun reply(event: PluginEvent) {
         val failure = event.eventFailure
-        if (failure != null) fail(failure) else reply(event.eventName) { event.write(this) }
+        if (failure != null) fail(failure) else native.deliver(id, module, event.eventName, null, event.eventNewest) { event.write(this) }
     }
     fun reply(event: String, fill: Writes.() -> Unit = {}) = native.deliver(id, module, event, null, fill)
     fun fail(code: String, words: String) = native.deliver(id, module, "failed", Failure(code, words)) {}
@@ -185,7 +194,7 @@ class Native internal constructor(internal val context: Context) {
     internal val running = HashMap<Long, Call>()
     private val modules = HashMap<String, Plugin>()
     private val missing = HashSet<String>()
-    private class Answered(val id: Long, val packet: ByteArray, val job: Int)
+    private class Answered(val id: Long, val packet: ByteArray, val job: Int, val newest: String? = null)
     /** Answers that wait for the app to be on screen again. */
     private val waiting = ArrayDeque<Answered>()
     /** What the app has not finished: what each one runs when it has. */
@@ -230,8 +239,8 @@ class Native internal constructor(internal val context: Context) {
         }
         pictures.stop()
         views.place(Reads(ByteArray(0)))
-        for (name in arrayOf("phone", "notify", "home", "push", "shortcuts", "receive")) module(name)
-        deliver(0, "phone", "started", null) {}
+        for (name in Made.early) module(name)
+        deliver(0, "@app", "started", null) {}
         opened?.let { opened = null; open(it) }
         view.activity.intent?.let(::intent)
     }
@@ -245,7 +254,7 @@ class Native internal constructor(internal val context: Context) {
         pictures.stop()
         workers.shutdown()
     }
-    internal fun open(link: String) = deliver(0, "phone", "opened", null) { text(link) }
+    internal fun open(link: String) = deliver(0, "@app", "opened", null) { text(link) }
     internal fun active(on: Boolean) {
         // The wake asked for counts only the time the phone was awake, so it is late by what it slept.
         if (on) woke.run()
@@ -270,11 +279,18 @@ class Native internal constructor(internal val context: Context) {
         } catch (e: Exception) { call.fail(e) }
     }
 
-    internal fun deliver(id: Long, module: String, event: String, failure: Failure?, fill: Writes.() -> Unit) = deliver(id, module, event, failure, 0, fill)
-    private fun deliver(id: Long, module: String, event: String, failure: Failure?, job: Int, fill: Writes.() -> Unit) {
+    internal fun deliver(id: Long, module: String, event: String, failure: Failure?, fill: Writes.() -> Unit) = deliver(id, module, event, failure, 0, false, fill)
+    internal fun deliver(id: Long, module: String, event: String, failure: Failure?, newest: Boolean, fill: Writes.() -> Unit) = deliver(id, module, event, failure, 0, newest, fill)
+    private fun deliver(id: Long, module: String, event: String, failure: Failure?, job: Int, newest: Boolean, fill: Writes.() -> Unit) {
         val w = Writes().text(module).text(event).flag(failure == null)
         if (failure != null) w.text(failure.code).text(failure.message ?: "") else w.fill()
-        val add = Runnable { waiting.addLast(Answered(id, w.bytes, job)); flush() }
+        val only = if (newest && job == 0) "$module.$event" else null
+        val add = Runnable {
+            // While answers are being given, the list is being read: nothing in it is changed.
+            val old = if (only == null || flushing) -1 else waiting.indexOfLast { it.id == id && it.newest == only }
+            if (old >= 0) waiting[old] = Answered(id, w.bytes, job, only) else waiting.addLast(Answered(id, w.bytes, job, only))
+            flush()
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) add.run() else main.post(add)
     }
     internal fun wake(module: String, event: String, within: Long, done: (Boolean) -> Unit, fill: Writes.(Int) -> Unit) {
@@ -283,7 +299,7 @@ class Native internal constructor(internal val context: Context) {
             jobs[n] = done
             if (screen == null && !Headless.open(context)) { finish(n, false); return@post }
             main.postDelayed({ finish(n, false) }, within)
-            deliver(0, module, event, null, n) { fill(n) }
+            deliver(0, module, event, null, n, false) { fill(n) }
         }
     }
     internal fun wake(within: Long, done: (Boolean) -> Unit, make: (Int) -> PluginEvent) {
@@ -293,7 +309,7 @@ class Native internal constructor(internal val context: Context) {
             if (screen == null && !Headless.open(context)) { finish(n, false); return@post }
             main.postDelayed({ finish(n, false) }, within)
             val event = make(n)
-            deliver(0, event.eventPlugin, event.eventName, event.eventFailure, n) { event.write(this) }
+            deliver(0, event.eventPlugin, event.eventName, event.eventFailure, n, false) { event.write(this) }
         }
     }
     internal fun hold(): Int { jobs[++job] = {}; return job }
@@ -331,7 +347,25 @@ class Native internal constructor(internal val context: Context) {
         asking[n] = names to then
         view.activity.requestPermissions(left.toTypedArray(), n)
     }
-    internal fun permitted(code: Int) { val (names, then) = asking.remove(code) ?: return; then(names.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) }
+    internal fun permitted(code: Int) {
+        val (names, then) = asking.remove(code) ?: return
+        note(names)
+        then(names.all { granted(it) })
+    }
+    private fun granted(name: String) = context.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
+    /** Android does not say that it will not ask again, so it is written down: 1 after a first no, 2 after the next,
+     * when its question no longer comes. A question closed without an answer changes nothing. */
+    private val refusals by lazy { context.getSharedPreferences("blood.refused", Context.MODE_PRIVATE) }
+    private fun note(names: Array<String>) {
+        val edit = refusals.edit()
+        for (name in names) when {
+            granted(name) -> edit.remove(name)
+            view.activity.shouldShowRequestPermissionRationale(name) -> edit.putInt(name, 1)
+            refusals.getInt(name, 0) > 0 -> edit.putInt(name, 2)
+        }
+        edit.apply()
+    }
+    internal fun canAsk(names: Array<out String>) = names.any { !granted(it) && refusals.getInt(it, 0) < 2 }
     internal fun visit(intent: Intent, then: (Intent?) -> Unit) {
         val n = number++
         visits[n] = then

@@ -8,6 +8,10 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 
 class MotionPlugin : Plugin(), MotionCalls {
     private val sensors by lazy { activity.getSystemService(SensorManager::class.java) }
@@ -33,9 +37,26 @@ class MotionPlugin : Plugin(), MotionCalls {
         answers.onStop { one(); two(); main.removeCallbacks(tell) }
     }
 
+    override suspend fun attitude(timesPerSecond: Double, answers: Answers<MotionEvent>) {
+        // Without the compass, so that a magnet nearby turns nothing.
+        val turn = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: throw Failure("unavailable", "This device has no motion sensors.")
+        val main = Handler(Looper.getMainLooper()); var newest: FloatArray? = null; var began: Double? = null
+        val m = FloatArray(9)
+        val tell = Runnable {
+            val v = newest ?: return@Runnable; newest = null
+            SensorManager.getRotationMatrixFromVector(m, v)
+            // The turn about up, then about the phone's width, then about its length, as on an iPhone.
+            val yaw = atan2(-m[1].toDouble(), m[4].toDouble())
+            val from = began ?: yaw.also { began = it }
+            answers.send(MotionEvent.Attitude(asin(m[7].toDouble().coerceIn(-1.0, 1.0)), atan2(-m[6].toDouble(), m[8].toDouble()), atan2(sin(yaw - from), cos(yaw - from))))
+        }
+        val stop = listen(turn, every(timesPerSecond)) { if (newest == null) main.post(tell); newest = it.clone() }
+        answers.onStop { stop(); main.removeCallbacks(tell) }
+    }
+
     override suspend fun here(): MotionEvent {
         fun has(type: Int) = sensors.getDefaultSensor(type) != null
-        return MotionEvent.Here(MotionHere(has(Sensor.TYPE_ACCELEROMETER), has(Sensor.TYPE_GYROSCOPE), has(Sensor.TYPE_MAGNETIC_FIELD), has(Sensor.TYPE_PRESSURE), has(Sensor.TYPE_LIGHT), has(Sensor.TYPE_STEP_COUNTER), false))
+        return MotionEvent.Here(MotionHere(has(Sensor.TYPE_ACCELEROMETER), has(Sensor.TYPE_GYROSCOPE), has(Sensor.TYPE_MAGNETIC_FIELD), has(Sensor.TYPE_PRESSURE), has(Sensor.TYPE_LIGHT), has(Sensor.TYPE_STEP_COUNTER), false, has(Sensor.TYPE_GAME_ROTATION_VECTOR)))
     }
 
     override suspend fun sense(sensor: MotionSensor, timesPerSecond: Double, answers: Answers<MotionEvent>) {

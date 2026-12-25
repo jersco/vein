@@ -24,6 +24,9 @@ priv fn month_at(i: f32) -> Month {
 /// How many empty cells come before the 1st when weeks start on Sunday.
 pub fn Month.blanks(m: Month) -> u64 { weekday_after(m.first(), 0u64) }
 
+/// How many days into the user's week a day is, counted from 1970: the column it stands in, in a calendar.
+pub fn Env.weekday_column(e: Env, day: i64) -> u64 { weekday_after(day, e.first_weekday()) }
+
 /// How many days into its week a day is, when weeks start on `start` (0 is Sunday). 1 January 1970 was a Thursday.
 fn weekday_after(day: i64, start: u64) -> u64 { (((day + 4 - start.to_i64()) % 7 + 7) % 7).to_u64() }
 
@@ -74,7 +77,7 @@ pub fn date_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.
     cell(mut v, e, key, 0.0, 15.0) { mut v =>
         v.col("month", ui.Box { gap: e.space(.Near) }) { mut v =>
             v.row("head", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
-                v.spacer("lead", .Fixed(12.0), .Fixed(1.0))
+                v.spacer("lead", .Fixed(e.theme.space.item), .Fixed(0.0))
                 span(mut v, e, "title", e.date(std.time.civil_from_days(shown.first()), .Month), .Headline, .Primary)
                 spacer(mut v)
                 arrow(mut v, e, "previous", e.say("Previous month"), "chevron.backward", !back, send(.Show(shown.previous())))
@@ -209,6 +212,86 @@ fn run_fill(e: Env) -> ui.Color {
     c.with_alpha(c.a * 0.2)
 }
 
+/// A plate under a day, the middle of its key.
+priv fn day_plate<Msg>(mut v: ui.View<Msg>, e: Env, key: str, size: ui.Size, kw: f32, kh: f32, r: f32, bg: ui.Color) {
+    v.row(key, ui.Box { h: .Fixed(size.h), align: .Center, justify: .Center }) { mut v =>
+        let st = v.style(e.keyed(ui.Style { bg: .Some(bg), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }, r, kh))
+        v.rect("plate", ui.Box { w: .Fixed(kw), h: .Fixed(kh), style: st })
+    }
+}
+
+/// What is written and drawn on a day's key, as it is when chosen (`p` is 1) or not (0).
+priv fn day_face<Msg>(mut v: ui.View<Msg>, e: Env, d: DayFace, marks: [DayMark], size: ui.Size, figure: f32, letter: str, share: f32, p: f32) {
+    let side = e.theme.size.day
+    let tall = letter.len() > 0
+    let kw = if tall { std.num.min<f32>(size.w - 4.0, side * 1.15) } else { std.num.min<f32>(side, size.w) }
+    let kh = if tall { std.num.max<f32>(size.h - 6.0, side) } else { kw }
+    let (kx, ky) = ((size.w - kw) * 0.5, (size.h - kh) * 0.5)
+    let r = std.num.min<f32>(e.theme.shape.control, kw * 0.5)
+    let paper = e.color(.OnTint)
+    let rest = if d.off { e.color(.Tertiary) } else if d.today { e.color(.Tint) } else { e.color(.Primary) }
+    let ink = mix(rest, paper, p)
+    let number = if tall { ky + kh * (if d.raised { 0.56 } else { 0.66 }) } else { ky + kh * (if d.raised { 0.4 } else { 0.5 }) }
+    // The words of the button say it all.
+    v.decorative()
+    if d.today && p < 0.99 {
+        let edge = e.color(.Tint)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(kx, ky, kw, kh), fill: ui.Color.clear(), radius: r, border_w: e.theme.pulse.width * 0.75, border_color: edge.with_alpha(edge.a * (1.0 - p)) })
+    }
+    if tall {
+        let quiet = if d.off { e.color(.Tertiary) } else if d.today { e.color(.Tint) } else { e.color(.Secondary) }
+        let _ = v.paint_text(letter, ui.PaintText { at: ui.Rect.new(0.0, ky + side * 0.12, size.w, side * 0.4), color: mix(quiet, paper, p), font: e.type_at(e.theme.text.caption, ui.FACE_MEDIUM, .Center) })
+    }
+    // Figures of one width, so that the columns of a month stand straight.
+    let font = e.type_at(day_size(e), if d.chosen || d.today { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
+    let line = day_size(e) * 1.4
+    let places: u64 = if d.n < 10 { 1 } else { 2 }
+    let place = figure_place(figure)
+    let from = size.w * 0.5 - (place * (places - 1).to_f32() + figure) * 0.5
+    for k in 0..places {
+        let figures: str = "${if places == 2 && k == 0 { d.n / 10 } else { d.n % 10 }}"
+        let _ = v.paint_text(figures, ui.PaintText { at: ui.Rect.new(from + k.to_f32() * place, number - line * 0.5, figure, line), color: ink, font })
+    }
+    if d.mark is .Some(i) && i < marks.len() {
+        // What the day got grows to where it is now.
+        let full = e.fill_ink(marks[i].ink)
+        let lit = mix(if d.off { full.with_alpha(full.a * 0.5) } else { full }, paper, p)
+        let unlit = mix(e.of(e.theme.colors.tick), paper.with_alpha(paper.a * 0.35), p)
+        let w = e.theme.pulse.width
+        if d.look == .Ring {
+            let around = std.num.min<f32>(side, size.w)
+            v.row("ring", ui.Box { pad: ui.Insets { left: (size.w - around) * 0.5, top: ui.nonneg_f32(number - around * 0.5), right: 0.0, bottom: 0.0 } }) { mut v =>
+                let pulse = e.theme.pulse
+                v.canvas_static("dial", ui.Size { w: around, h: around }) { mut g =>
+                    let mid = ui.canvas.Pt.new(around * 0.5, around * 0.5)
+                    let long = around * 0.1
+                    let step = ui.motion.TAU / 24.0
+                    let top: f32 = -0.25 * ui.motion.TAU
+                    let to = std.f32.floor(share * 24.0 + 0.5).to_u64()
+                    pulse.ticks(mut g, mid, around * 0.5 - long, long, top, step, to, 24, unlit)
+                    pulse.ticks(mut g, mid, around * 0.5 - long, long, top, step, 0, to, lit)
+                }
+            }
+        } else {
+            let y = if tall { ky + kh - side * 0.22 } else { ky + kh * 0.76 }
+            if d.look == .Line {
+                let (long, high) = (side * 0.4, w * 1.5)
+                let x = std.f32.round((size.w - long) * 0.5)
+                if share < 1.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - high * 0.5, long, high), fill: unlit, radius: high * 0.5 }) }
+                if share > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - high * 0.5, std.num.max<f32>(long * share, high), high), fill: lit, radius: high * 0.5 }) }
+            } else {
+                let high = side * 0.18
+                let x = std.f32.round(size.w * 0.5 - w * 4.5)
+                // Anything at all shows one.
+                let on = if share > 0.0 { std.num.max<f32>(std.f32.floor(share * 5.0 + 0.5), 1.0) } else { 0.0 }
+                for k in 0..5u64 {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + k.to_f32() * w * 2.0, y - high * 0.5, w, high), fill: if k.to_f32() < on { lit } else { unlit }, radius: w * 0.5 })
+                }
+            }
+        }
+    }
+}
+
 /// One day as a key in a place `size` across: the plate of the chosen one, the socket of today, its number and its mark.
 /// `letter` names the weekday over the number, as a week strip has it; `label` is what a screen reader calls the day.
 fn day_key<Msg>(mut v: ui.View<Msg>, e: Env, d: DayFace, marks: [DayMark], size: ui.Size, figure: f32, letter: str, label: str, move msg: Msg) {
@@ -219,81 +302,30 @@ fn day_key<Msg>(mut v: ui.View<Msg>, e: Env, d: DayFace, marks: [DayMark], size:
         let kh = if tall { std.num.max<f32>(size.h - 6.0, side) } else { kw }
         let (kx, ky) = ((size.w - kw) * 0.5, (size.h - kh) * 0.5)
         let r = std.num.min<f32>(e.theme.shape.control, kw * 0.5)
-        let p = v.spring("on", if d.chosen { 1.0 } else { 0.0 }, e.theme.motion.mark)
-        let down = e.touch(mut v, v.scope_id().child("day"), false)
-        if p > 0.01 || down > 0.01 {
-            let pressed = e.of(e.theme.colors.fill_pressed)
-            let bg = mix(pressed.with_alpha(pressed.a * down), e.accent(), p)
-            v.row("back", ui.Box { h: .Fixed(size.h), align: .Center, justify: .Center }) { mut v =>
-                v.zoom(0.5 + 0.5 * std.num.max<f32>(p, down))
-                let st = v.style(e.keyed(ui.Style { bg: .Some(bg), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }, r, kh))
-                v.rect("plate", ui.Box { w: .Fixed(kw), h: .Fixed(kh), style: st })
-            }
+        // A press and a pick change nothing in `draw`: plates grow and the two faces give way to each other.
+        let picked = v.live("on", if d.chosen { 1.0 } else { 0.0 }, e.theme.motion.mark)
+        let id = v.scope_id().child("day")
+        let held = e.pressing(mut v, id, false)
+        let grows = [ui.Stop { at: 0.0, scale: 0.5, opacity: 0.0 }, ui.Stop { at: 1.0 }]
+        let plated = d.chosen || picked.x > 0.01
+        if e.held == id || held.x > 0.01 {
+            day_plate(mut v, e, "pressed", size, kw, kh, r, e.of(e.theme.colors.fill_pressed))
+            v.follow_last(held, [grows[0], grows[1]])
         }
-        let paper = e.color(.OnTint)
-        let rest = if d.off { e.color(.Tertiary) } else if d.today { e.color(.Tint) } else { e.color(.Primary) }
-        let ink = mix(rest, paper, p)
-        let ringed = d.look == .Ring && marks.len() > 0
-        let number = if tall { ky + kh * (if d.raised { 0.56 } else { 0.66 }) } else { ky + kh * (if d.raised { 0.4 } else { 0.5 }) }
+        if plated {
+            day_plate(mut v, e, "back", size, kw, kh, r, e.accent())
+            v.follow_last(picked, [grows[0], grows[1]])
+        }
+        let share: f32 = 0.0
+        if d.mark is .Some(i) && i < marks.len() { share = ui.clamp01(v.spring("share", ui.clamp01(marks[i].share), e.theme.motion.grow)) }
         v.stack("face", ui.Box.fixed(size.w, size.h)) { mut v =>
-            // The words of the button say it all.
-            v.decorative()
-            if d.today && p < 0.99 {
-                let edge = e.color(.Tint)
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(kx, ky, kw, kh), fill: ui.Color.clear(), radius: r, border_w: e.theme.pulse.width * 0.75, border_color: edge.with_alpha(edge.a * (1.0 - p)) })
-            }
-            if tall {
-                let quiet = if d.off { e.color(.Tertiary) } else if d.today { e.color(.Tint) } else { e.color(.Secondary) }
-                let _ = v.paint_text(letter, ui.PaintText { at: ui.Rect.new(0.0, ky + side * 0.12, size.w, side * 0.4), color: mix(quiet, paper, p), font: e.type_at(e.theme.text.caption, ui.FACE_MEDIUM, .Center) })
-            }
-            // Figures of one width, so that the columns of a month stand straight.
-            let font = e.type_at(day_size(e), if d.chosen || d.today { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
-            let line = day_size(e) * 1.4
-            let places: u64 = if d.n < 10 { 1 } else { 2 }
-            let place = figure_place(figure)
-            let from = size.w * 0.5 - (place * (places - 1).to_f32() + figure) * 0.5
-            for k in 0..places {
-                let figures: str = "${if places == 2 && k == 0 { d.n / 10 } else { d.n % 10 }}"
-                let _ = v.paint_text(figures, ui.PaintText { at: ui.Rect.new(from + k.to_f32() * place, number - line * 0.5, figure, line), color: ink, font })
-            }
-            if d.mark is .Some(i) && i < marks.len() {
-                // What the day got grows to where it is now.
-                let share = ui.clamp01(v.spring("share", ui.clamp01(marks[i].share), e.theme.motion.grow))
-                let full = e.fill_ink(marks[i].ink)
-                let lit = mix(if d.off { full.with_alpha(full.a * 0.5) } else { full }, paper, p)
-                let unlit = mix(e.of(e.theme.colors.tick), paper.with_alpha(paper.a * 0.35), p)
-                let w = e.theme.pulse.width
-                if d.look == .Ring {
-                    let around = std.num.min<f32>(side, size.w)
-                    v.row("ring", ui.Box { pad: ui.Insets { left: (size.w - around) * 0.5, top: ui.nonneg_f32(number - around * 0.5), right: 0.0, bottom: 0.0 } }) { mut v =>
-                        let pulse = e.theme.pulse
-                        v.canvas_static("dial", ui.Size { w: around, h: around }) { mut g =>
-                            let mid = ui.canvas.Pt.new(around * 0.5, around * 0.5)
-                            let long = around * 0.1
-                            let step = ui.motion.TAU / 24.0
-                            let top: f32 = -0.25 * ui.motion.TAU
-                            let to = std.f32.floor(share * 24.0 + 0.5).to_u64()
-                            pulse.ticks(mut g, mid, around * 0.5 - long, long, top, step, to, 24, unlit)
-                            pulse.ticks(mut g, mid, around * 0.5 - long, long, top, step, 0, to, lit)
-                        }
-                    }
-                } else {
-                    let y = if tall { ky + kh - side * 0.22 } else { ky + kh * 0.76 }
-                    if d.look == .Line {
-                        let (long, high) = (side * 0.4, w * 1.5)
-                        let x = std.f32.round((size.w - long) * 0.5)
-                        if share < 1.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - high * 0.5, long, high), fill: unlit, radius: high * 0.5 }) }
-                        if share > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - high * 0.5, std.num.max<f32>(long * share, high), high), fill: lit, radius: high * 0.5 }) }
-                    } else {
-                        let high = side * 0.18
-                        let x = std.f32.round(size.w * 0.5 - w * 4.5)
-                        // Anything at all shows one.
-                        let on = if share > 0.0 { std.num.max<f32>(std.f32.floor(share * 5.0 + 0.5), 1.0) } else { 0.0 }
-                        for k in 0..5u64 {
-                            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + k.to_f32() * w * 2.0, y - high * 0.5, w, high), fill: if k.to_f32() < on { lit } else { unlit }, radius: w * 0.5 })
-                        }
-                    }
-                }
+            v.follow(picked, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0 }])
+            day_face(mut v, e, d, marks, size, figure, letter, share, 0.0)
+        }
+        if plated {
+            v.stack("lit", ui.Box.fixed(size.w, size.h)) { mut v =>
+                v.follow(picked, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                day_face(mut v, e, d, marks, size, figure, letter, share, 1.0)
             }
         }
         let value: str = ""
@@ -328,8 +360,8 @@ fn initial(e: Env, day: u64) -> str {
 priv fn arrow<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str, off: bool, move msg: Msg) {
     v.stack(key, ui.Box.fixed(44.0, 44.0)) { mut v =>
         let full = e.of(e.theme.colors.fill_pressed)
-        let p = e.touch(mut v, v.scope_id().child("action"), false)
-        let bg = full.with_alpha(full.a * p)
+        let p = e.pressing(mut v, v.scope_id().child("action"), false)
+        let bg = full.with_alpha(0.0)
         let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, pad: ui.Insets.zero() })
         if off {
             let _ = move msg
@@ -338,6 +370,7 @@ priv fn arrow<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: st
         } else {
             v.button_box("action", words, .Fill, .Fill, st, move msg)
         }
+        v.follow_last(p, [ui.Stop { at: 0.0, fill: .Some(bg) }, ui.Stop { at: 1.0, fill: .Some(full) }])
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.system_symbol("icon", symbol, 24.0, 19.0, ui.FACE_SEMIBOLD, .Color { color: e.color(if off { .Tertiary } else { .Tint }) })

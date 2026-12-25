@@ -5,8 +5,9 @@ namespace vein
 const EVENTS: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
 
 /// One browser connection: what it asked so far, and what it still has to get.
-/// `waits` is the number of a `vein do` request whose answer has not come from the page yet.
-struct Visit { asked: std.bytes.Bytes, answer: std.bytes.Bytes, sent: u64 = 0, stream: bool = false, waits: u64 = 0 }
+/// `waits` is the number of a `vein do` request whose answer has not come from the page yet. A stream that is `trusted`
+/// came with the run's token, so `vein do` may speak to it.
+struct Visit { asked: std.bytes.Bytes, answer: std.bytes.Bytes, sent: u64 = 0, stream: bool = false, trusted: bool = false, waits: u64 = 0 }
 
 struct Page {
     p: Project
@@ -34,7 +35,7 @@ struct Page {
     token: str = ""
     /// Whether lines have to say that they are about the browser.
     several: bool = false
-    /// The number of the last request of `vein do`, and the page it goes to: the one opened last.
+    /// The number of the last request of `vein do`, and the page it goes to: the trusted one opened last.
     asked: u64 = 0
     newest: i32 = -1
 }
@@ -145,6 +146,45 @@ fn Page.make(mut s: Page) needs { Mac } fails { Stop } {
     s.languages = std.text.join(s.p.languages(s.a), " ")
 }
 
+/// Whether a request under `/blood/` may go on. What controls the app asks for the run's token, which only the page
+/// `vein` opened and `vein do` have: a request on its way in, and a page's answer on its way back. The rest is open to
+/// this server's own pages, opened by hand too, and shut to a page of another site: `x-vein` is a header it cannot send
+/// here, and an `EventSource`, which sends none of ours, has the browser's word for where it is from.
+pub fn may_pass(token: str, path: str, lines: Vec<str>, query: str) -> bool {
+    match path {
+        "/blood/do" | "/blood/done" => has_token(token, lines, query),
+        "/blood/link" | "/blood/said" => header_of(lines, "x-vein") is .Some(_),
+        "/blood/events" => (header_of(lines, "sec-fetch-site") ?? "same-origin") == "same-origin",
+        _ => true,
+    }
+}
+
+/// Whether the request carries the run's token. A page sends it as a header; an `EventSource` cannot, so it says `?t=`.
+/// With `--lan` there is none, and nobody has it.
+pub fn has_token(token: str, lines: Vec<str>, query: str) -> bool {
+    if token == "" { return false }
+    if header_of(lines, "x-vein-token") is .Some(given) { return given == token }
+    for part in query.split("&") { if part.starts_with("t=") { return part[2..] == token } }
+    false
+}
+
+priv fn header_of(lines: Vec<str>, name: str) -> Option<str> {
+    for l in lines { if std.text.ascii_lower_str(l).starts_with("$name:") { return .Some(l[name.len() + 1..].trim().clone()) } }
+    .None
+}
+
+/// The page `vein do` speaks to, of the open ones with whether each may be told: the one opened `last`, else another
+/// that may, and -1 when none may. The number of a page that has gone can be another connection's by now.
+pub fn page_to_use(last: i32, pages: Vec<(i32, bool)>) -> i32 {
+    let to: i32 = -1
+    for p in pages { if p.1 && (to < 0 || to != last) { to = p.0 } }
+    to
+}
+
+/// The address that lets a page in: the run's token after the `#`, which no server and no log is told. The page keeps it
+/// and takes it out of the address bar.
+pub fn page_address(address: str, token: str) -> str { if token == "" { address.clone() } else { "$address#vein=$token" } }
+
 /// Answers one request.
 fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } fails { Stop } {
     let lines = head.split("\r\n")
@@ -154,7 +194,8 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
     if first.len() < 2 || !has(s.names, host) { v.refuse("403 Forbidden"); return }
     let query = try { first[1].split_once("?")?.after } catch { NotFound {} => "" }
     let path = plain(before(first[1], "?"))
-    if first[0] == "POST" && !s.done && (path == "/blood/do" || path == "/blood/done") { s.relay(mut v, lines, path, query, body); return }
+    if !may_pass(s.token, path, lines, query) { v.refuse("403 Forbidden"); return }
+    if first[0] == "POST" && !s.done && (path == "/blood/do" || path == "/blood/done") { s.relay(mut v, path, query, body); return }
     if first[0] == "POST" {
         if s.done || path != "/blood/said" { v.refuse("403 Forbidden"); return }
         v.answer.push_str("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
@@ -170,6 +211,7 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
     if !s.done {
         if path == "/blood/events" {
             v.stream = true
+            v.trusted = has_token(s.token, lines, query)
             v.answer.push_str(EVENTS)
             v.tell("run", .List([text(s.run), .Number("${s.number}")]))
             if s.wrong != "" { v.tell("error", text(s.wrong)) }
@@ -214,18 +256,9 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
     }
 }
 
-/// A request of `vein do` on its way to the page, and the page's answer on its way back. Only who has the token of this
-/// run may ask. A page of another site cannot send either of these: the headers make a browser ask first, and it is told no.
-fn Page.relay(mut s: Page, mut v: Visit, lines: Vec<str>, path: str, query: str, body: [u8]) {
-    let token = ""
-    let ours = false
-    for l in lines {
-        let low = std.text.ascii_lower_str(l)
-        if low.starts_with("x-vein-token:") { token = l[13..].trim() }
-        if low.starts_with("x-vein:") { ours = true }
-    }
+/// A request of `vein do` on its way to the page, and the page's answer on its way back. Both have passed `may_pass`.
+fn Page.relay(mut s: Page, mut v: Visit, path: str, query: str, body: [u8]) {
     if path == "/blood/done" {
-        if !ours { v.refuse("403 Forbidden"); return }
         v.answer.push_str("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
         let number = asked_for(query, "id")
         for fd in s.visits.keys() {
@@ -235,21 +268,25 @@ fn Page.relay(mut s: Page, mut v: Visit, lines: Vec<str>, path: str, query: str,
         }
         return
     }
-    if s.token == "" || token != s.token { v.refuse("403 Forbidden"); return }
     s.asked += 1
     let number = s.asked
-    // The page opened last, if it is still there.
-    if !s.visits.contains(s.newest) {
-        for fd in s.visits.keys() {
-            let .Some(w) = s.visits.remove(fd) else { continue }
-            if w.stream { s.newest = fd }
-            s.visits.insert(fd, w)
-        }
+    let pages: Vec<(i32, bool)> = []
+    for fd in s.visits.keys() {
+        let .Some(w) = s.visits.remove(fd) else { continue }
+        if w.stream { pages.push((fd, w.trusted)) }
+        s.visits.insert(fd, w)
     }
-    if !s.visits.contains(s.newest) { v.give(std.bytes.of_str(drive.wire.no("No page is open. Open ${s.names[0]} in a browser.")), "text/plain; charset=utf-8", ""); return }
-    let .Some(page) = s.visits.remove(s.newest) else { return }
+    let to = page_to_use(s.newest, pages.clone())
+    if to < 0 {
+        let how = "Press o in the terminal of `vein dev`, or open http://${s.names[0]}/#vein=TOKEN with the token from .vein/drive/${s.a.name}-web.json."
+        let why = if pages.len() == 0 { "No page is open. $how" } else { "The open pages may not be used: `vein do` reaches only a page that `vein dev` opened. $how" }
+        v.give(std.bytes.of_str(drive.wire.no(why)), "text/plain; charset=utf-8", "")
+        return
+    }
+    s.newest = to
+    let .Some(page) = s.visits.remove(to) else { return }
     page.tell("do", .List([.Number("$number"), text(std.text.from_utf8_lossy(body))]))
-    s.visits.insert(s.newest, page)
+    s.visits.insert(to, page)
     v.waits = number
 }
 
@@ -305,7 +342,7 @@ fn Page.hear(mut s: Page, mut w: Watch, listener: i32) needs { Mac, Wires } {
                     if v.asked.len() >= end + 4 + long {
                         let body = v.asked.view_of()[end + 4..].to_vec()
                         try { s.answer(mut v, head, body)? } catch { Stop { words } => { say(red(words)); v.answer.clear(); v.refuse("500 Internal Server Error") } }
-                        if v.stream { s.newest = fd }
+                        if v.stream && v.trusted { s.newest = fd }
                     }
                 }
             }
@@ -341,7 +378,7 @@ fn Project.web_place(p: Project, a: App, lan: bool, quiet: bool, mut w: Watch) -
     let address = s.greet(d.1, lan)?
     // `vein do` reaches the page through this server, from this computer only.
     if !lan { s.token = secret(16)?; p.drive_open(a, "web", d.1, s.token)? } else { p.drive_close(a, "web") }
-    if !quiet { let _ = run(["open", address.clone()]) }
+    if !quiet { let _ = run(["open", page_address(address, s.token)]) }
     Web { page: s, listener: d.0, address, beat: std.sys.Clock.now() }
 }
 
@@ -372,7 +409,7 @@ fn Web.again(mut b: Web, mut w: Watch) needs { Mac, Wires } fails { Stop } {
     b.page.tell(mut w, "page", .Null)
 }
 
-fn Web.open(b: Web) needs { Mac } { let _ = run(["open", b.address.clone()]) }
+fn Web.open(b: Web) needs { Mac } { let _ = run(["open", page_address(b.address, b.page.token)]) }
 
 fn Web.close(b: Web) needs { Mac } { b.page.p.drive_close(b.page.a, "web") }
 

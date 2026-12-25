@@ -127,6 +127,29 @@ test "colors for the launch screen are one or two, and mistakes are said" {
     assert vein.picture_size([1u8, 2u8]) is .None
 }
 
+test "the launch screen is held for whole seconds, ten at most" {
+    assert vein.launch_seconds(vein.parse("1", "it")?) == .Some(1u64) && vein.launch_seconds(vein.parse("10", "it")?) == .Some(10u64)
+    for bad in ["0", "11", "2.5", "-1", "\"5\"", "true"] { assert vein.launch_seconds(vein.parse(bad, "it")?) is .None }
+}
+
+test "an app that receives is in the manifest's share target, with the files it takes" {
+    assert vein.share_target(["text", "link"]).json() == "{\"action\":\"./share-target\",\"method\":\"POST\",\"enctype\":\"multipart/form-data\",\"params\":{\"text\":\"text\",\"url\":\"url\"}}"
+    assert vein.share_target(["image", "video"]).json().contains("\"accept\":[\"image/*\",\"video/*\"]")
+    assert vein.share_target(["image", "file"]).json().contains("\"accept\":[\"*/*\"]")
+}
+
+test "what a module keeps for later is not fetched as the service worker is installed" {
+    let later: Vec<str> = ["code/modules/camera/web/codes.js"]
+    assert vein.precached(["index.html", "code/app.wasm", "code/modules/camera/web/codes.js"], later) == ["./", "code/app.wasm"]
+    assert vein.web_files(vein.parse("{\"web\": [\"a.js\"], \"web_later\": [\"b.wasm\"]}", "it")?) == ["a.js", "b.wasm"]
+}
+
+test "a launch screen that nothing can end is refused" {
+    assert vein.hold_fault(6, [vein.parse("{}", "it")?], "app.json").contains("vein add screen")
+    assert vein.hold_fault(6, [vein.parse("{}", "it")?, vein.parse("{\"ends_launch_hold\": true}", "it")?], "app.json") == ""
+    assert vein.hold_fault(0, [], "app.json") == ""
+}
+
 test "a save of many files is told in a few words" {
     assert vein.names_of(["/a/b.blood", "/a/a.blood"]) == "a.blood, b.blood"
     let many = ["/p/$i.png" for i in 0..20]
@@ -135,9 +158,9 @@ test "a save of many files is told in a few words" {
 }
 
 test "what Siri runs is written from app.json, and a domain is a name" {
-    let code = vein.action_code(vein.parse("[{\"id\": \"add\", \"title\": \"Add \\\"one\\\"\"}]", "it")?)?
+    let code = vein.action_code(vein.parse("[{\"id\": \"add\", \"title\": \"Add \\\"one\\\"\"}]", "it"), "Shortcuts.pick")?
     assert code.contains("Shortcuts.pick(\"add\")") && code.contains("phrases: [\"Add \\\"one\\\" in \\(.applicationName)\"]")
-    assert (try vein.action_code(vein.parse("[{\"id\": \"add\"}]", "it")?)).ok() is .None
+    assert (try vein.action_code(vein.parse("[{\"id\": \"add\"}]", "it")?, "Shortcuts.pick")).ok() is .None
     let ok = vein.web_domains(vein.parse("{\"domains\": [\"example.com\"]}", "it")?)?
     assert ok.len() == 1u64
     assert (try vein.web_domains(vein.parse("{\"domains\": [\"https://example.com/x\"]}", "it")?)).ok() is .None
@@ -151,6 +174,17 @@ test "what can be shared into the app becomes Android's filters, and only words 
     assert words.contains("text/plain") && !words.contains("SEND_MULTIPLE")
     assert vein.share_filters([]) == ""
     assert (try vein.receives(vein.parse("{\"receives\": [\"pdf\"]}", "it")?)).ok() is .None
+}
+
+test "a recording goes on in the background only for an app with sound that asks" {
+    let sound: Vec<vein.Module> = []
+    sound.push(vein.Module { name: "sound", folder: "", info: vein.parse("{}", "it")? })
+    let asks = vein.parse("{\"background_recording\": true}", "it")?
+    assert vein.recording_away(asks, sound) == .Some("Recording")
+    assert vein.recording_away(vein.parse("{\"background_recording\": \"Your walk\"}", "it")?, sound) == .Some("Your walk")
+    assert vein.recording_away(vein.parse("{}", "it")?, sound) == .None
+    let none: Vec<vein.Module> = []
+    assert vein.recording_away(asks, none) == .None
 }
 
 test "a save that the device runs nothing of builds nothing" {
@@ -253,8 +287,59 @@ test "the parts of a test run hold every file once, and only a big package is cu
     for bad in ["", "2", "0/3", "4/3", "a/b"] { assert (try { vein.part_from(bad.clone())? }).ok() is .None }
 }
 
+test "an android start never hands the run's token to the launcher activity" {
+    let steps = vein.android_start("com.example.tasks", ["-BLOOD_HOT", "5000:0123456789abcdef0123456789abcdef"])
+    assert steps.len() == 2
+    assert steps[0].contains("run-as") && std.text.join(steps[0], " ").contains("0123456789abcdef0123456789abcdef > files/vein.token")
+    let start = std.text.join(steps[1], " ")
+    assert start == "shell am start -n com.example.tasks/blood.BloodActivity"
+    // A token that is more than letters and digits would be read by the phone's shell: it is not written.
+    assert vein.android_start("com.example.tasks", ["-BLOOD_HOT", "5000:a; reboot"]).len() == 1
+    // Measuring a start passes nothing.
+    assert vein.android_start("com.example.tasks", []).len() == 1
+}
+
 test "a simulator is an iPhone by what it is, whatever it is called" {
     assert vein.is_iphone("My test phone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro")
     assert vein.is_iphone("iPhone 17 Pro", "")
     assert !vein.is_iphone("iPad Air", "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4")
+}
+
+test "Android starts the plugins that are early, and no list of names of its own" {
+    assert vein.made_kotlin(vein.Typed {}, [], ["shared", "taps"]).contains("override val early = listOf<String>(\"shared\", \"taps\")\n")
+    assert vein.made_kotlin(vein.Typed {}, [], []).contains("override val early = listOf<String>()\n")
+}
+
+test "a module with \"early\" is made as the app starts, on Android and the web" {
+    let modules: Vec<vein.Module> = [
+        vein.Module { name: "shared".clone(), folder: "a".clone(), info: vein.parse("{\"js\": \"a.js\", \"kotlin\": \"A.kt\", \"early\": true}", "it")? },
+        vein.Module { name: "taps".clone(), folder: "b".clone(), info: vein.parse("{\"js\": \"b.js\", \"kotlin\": \"B.kt\"}", "it")? },
+        vein.Module { name: "page".clone(), folder: "c".clone(), info: vein.parse("{\"js\": \"c.js\", \"early\": true}", "it")? },
+    ]
+    assert vein.early_kotlin(modules.clone()) == ["shared"]
+    let script = vein.module_script(modules)
+    assert script.contains("\"shared\": Object.assign(bound(m0, declared[\"shared\"]), { early: true })")
+    assert script.contains("\"taps\": bound(m1, declared[\"taps\"]),")
+}
+
+test "an event of which only the newest counts says so to all three hosts" {
+    let at = vein.Variant { name: "At", wire: "at", doc: "", positional: false, silent: false, stays: false, newest: true, fields: [] }
+    let done = vein.Variant { name: "Done", wire: "done", doc: "", positional: false, silent: false, stays: false, newest: false, fields: [] }
+    let events = vein.Listing { kind: "events", path: "torch.Event", doc: "", cases: [at, done] }
+    let t = vein.Typed { plugins: [vein.Declared { name: "torch", folder: "torch", events: [events] }] }
+    assert vein.made_swift(t, []).contains("var newest: Bool {\n        switch self {\n        case .at: true\n        default: false")
+    assert vein.made_kotlin(t, [], []).contains("override val eventNewest: Boolean get() = this is At\n")
+    assert vein.made_js(t).contains("at: { name: 'at', newest: true, write:")
+    assert vein.made_js(t).contains("done: { name: 'done', write:")
+}
+
+test "an app.json that says dev opens no door in an Android app for people" {
+    let written = vein.Data.Dict([])
+    written.set("dev", .Flag(true))
+    written.set("name", vein.text("X"))
+    assert !vein.android_app_json(written.clone(), false).has("dev") && vein.android_app_json(written.clone(), false).has("name")
+    assert vein.android_app_json(written.clone(), true).has("dev")
+    // What a module says is for practice is not in a release.
+    written.set("store", vein.Data.Dict([]))
+    assert !vein.android_app_json(written.clone(), false, ["store"]).has("store") && vein.android_app_json(written, true, ["store"]).has("store")
 }
