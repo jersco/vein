@@ -1,0 +1,89 @@
+/// The keyboard's ring on what is not one of the theme's controls: a box that only takes keys, a bare field, and the
+/// cell of a table.
+namespace testing.ring_tests
+
+priv enum Msg { Table(vein.TableTap), Typed(str) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    table: vein.Table = vein.Table {}
+    data: Data = Data {}
+    name: str = ""
+}
+
+priv struct Data { rows: u64 = 3 }
+
+impl vein.TableRows for Data {
+    fn row_count(d: Self) -> u64 { d.rows }
+    fn row_key(d: Self, row: u64) -> u64 { 100 + row }
+    fn row_cell(d: Self, row: u64, col: u64) -> vein.TableCell { if col == 0 { .Words("Elm $row") } else { .Number(row.to_f64()) } }
+}
+
+priv fn App.spec(s: App) -> vein.TableSpec { vein.TableSpec { columns: [vein.Column { head: "Client" }, vein.Column { head: "Amount", number: true }] } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
+            v.col("reading", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) }) { mut v =>
+                let _ = v.take_keys()
+                v.text("words", "A reading", v.style(ui.Style {}))
+            }
+            v.field("name", "Name", s.name, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Typed(x) }
+            vein.table(mut v, e, "t", s.spec(), s.table, s.data) { move t => .Table(move t) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Typed(x) => s.name = x.clone()
+            .Table(t) => {
+                let spec = s.spec()
+                let _ = s.table.follow(t, spec, s.data)
+            }
+        }
+    }
+}
+
+/// The widths of the rings on screen: lines two points wide in the theme's ring color.
+priv fn rings(p: testing.Phone<Msg>) -> Vec<f32> {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(p.w.slab.v.decl, p.w.slab.shown)
+    ui.engine.encode_gpu(p.w.slab.v.decl, p.w.slab.shown, ui.tokens.Theme.Light, mut fb)
+    let ink = p.system.env(vein.Theme {}).color(.Of(vein.Tone { light: 0x7698fdu32, dark: 0xa2bcffu32 }))
+    let like = ui.engine.quad(ui.Rect.zero(), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 2.0, ui.Color.clear(), ink, 0.0, 0.0, 0.0, 1.0)
+    let want = std.simd.f16x4.to_array(like.second_ink)
+    let widths: Vec<f32> = []
+    for q in fb.quads {
+        let got = std.simd.f16x4.to_array(q.second_ink)
+        if std.simd.f16x4.to_array(q.border)[0u64] == 2.0f32.to_f16() && got[0u64] == want[0u64] && got[1u64] == want[1u64] && got[2u64] == want[2u64] {
+            widths.push(std.simd.f32x4.to_array(q.rect)[2u64])
+        }
+    }
+    widths
+}
+
+test "a box that takes keys, a bare field and a table's cell each wear one ring" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.check(rings(p).len() == 0, "none before a key")
+    assert p.key(mut app, "tab")
+    p.wait(mut app, 1.0)
+    let box = rings(p)
+    assert p.check(box.len() == 1 && box[0] == 207.0, "round the box: ${box.len()}")
+    assert p.key(mut app, "tab")
+    p.wait(mut app, 1.0)
+    assert p.check(rings(p).len() == 1, "round the field: ${rings(p).len()}")
+    assert p.tap(mut app, "Client: Elm 1, Amount: 1")
+    p.wait(mut app, 1.0)
+    assert p.check(rings(p).len() == 0, "none after a click: ${rings(p).len()}")
+    assert p.key(mut app, "down")
+    p.wait(mut app, 1.0)
+    let row = rings(p)
+    assert p.check(row.len() == 1, "round the row: ${row.len()}")
+    assert p.key(mut app, "right")
+    p.wait(mut app, 1.0)
+    let cell = rings(p)
+    assert p.check(cell.len() == 1 && cell[0] < row[0], "round the cell alone: ${cell.len()}")
+}

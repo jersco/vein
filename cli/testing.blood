@@ -1,0 +1,400 @@
+/// `vein test`: runs the tests of each package, says what failed and how long it took, and writes what CI and people
+/// ask for. Blood keeps each test's verdict until something it depends on changes, so a second run does only what a
+/// change can affect.
+namespace tool
+
+/// What `vein test` was asked to do.
+pub struct Wanted {
+    /// Only tests with these words in their name.
+    only: str = ""
+    slow: bool = false
+    pictures: bool = false
+    update: bool = false
+    /// Write .vein/report/index.html, with the steps of each failed test as pictures.
+    report: bool = false
+    /// Write the results here as JUnit XML.
+    junit: str = ""
+    /// Play the tests that allow it on a real target: "web", "sim", "mac" or "android". The others are left out.
+    on: str = ""
+    /// The simulator or Android device meant, with `on`.
+    device: str = ""
+    /// With `on`: how often a test that failed is run again, or how often every test is run.
+    retry: u64 = 0
+    repeat: u64 = 1
+    /// Only the second of three parts: 2 and 3. A CI gives each machine one.
+    part: u64 = 1
+    parts: u64 = 1
+}
+
+/// Reads "2/3".
+pub fn part_from(words: str) -> (u64, u64) fails { Stop } {
+    let two = words.split("/")
+    if two.len() == 2 {
+        let part = std.num.parse_u64(two[0]) ?? 0u64
+        let parts = std.num.parse_u64(two[1]) ?? 0u64
+        if part >= 1u64 && part <= parts { return (part, parts) }
+    }
+    fail Stop { words: "--part takes which part of how many, such as --part 2/3" }
+}
+
+/// A file of tests, the package it is in, and how many it has.
+pub struct TestFile { folder: str, file: str, tests: u64 }
+
+fn Project.test_file(p: Project, folder: str, file: str) -> TestFile needs { std.sys.Fs } fails { Stop } {
+    TestFile { folder: folder.clone(), file: file.clone(), tests: read_text(p.path(file))?.split("\ntest \"").len() - 1u64 }
+}
+
+/// Puts things of these weights in `piles` piles of about the same weight. Says for each which pile it is in, from 0.
+fn spread(weights: Vec<u64>, piles: u64) -> Vec<u64> {
+    let full: Vec<u64> = []
+    for _i in 0..piles { full.push(0u64) }
+    // The heaviest that is left goes on the lightest pile.
+    let out: Vec<u64> = weights.map { _w => piles }
+    for _i in 0..weights.len() {
+        let next: Option<u64> = .None
+        for k in 0..weights.len() { if out[k] == piles && (next is .None || weights[k] > weights[next ?? 0u64]) { next = .Some(k) } }
+        let k = next ?? break
+        let to = 0u64
+        for n in 1..piles { if full[n] < full[to] { to = n } }
+        out[k] = to
+        full[to] += weights[k]
+    }
+    out
+}
+
+/// The number after `--retry` or `--repeat`, `or` when the option was not given.
+pub fn count_of(said: str, option: str, or: u64) -> u64 fails { Stop } {
+    if said == "" { return or }
+    let n = std.num.parse_u64(said) ?? 1000u64
+    if n > 999u64 { fail Stop { words: "$option takes a number up to 999, not \"$said\".", code: 2 } }
+    n
+}
+
+/// One of `parts` parts of a run: every file in exactly one, and the same on every machine. Each machine that has a file
+/// of a package compiles that package, so a package stays whole unless it alone has more than a part should.
+pub fn part_of(files: Vec<TestFile>, part: u64, parts: u64) -> Vec<str> {
+    let total = 0u64
+    let folders: Vec<str> = []
+    for f in files { total += f.tests; if !has(folders, f.folder) { folders.push(f.folder.clone()) } }
+    let fair = std.num.max<u64>(total / parts, 1)
+    let pieces: Vec<Vec<str>> = []
+    let weights: Vec<u64> = []
+    for folder in folders {
+        let own = files.filter { f => f.folder == folder }
+        let tests = 0u64
+        for f in own { tests += f.tests }
+        let cuts = std.num.min<u64>(std.num.max<u64>((tests + fair - 1u64) / fair, 1), parts)
+        let cut = spread(own.map { f => f.tests }, cuts)
+        for n in 0..cuts {
+            let piece: Vec<str> = []
+            // To compile a small package takes as long as a few tests.
+            let weight = 8u64
+            for i in 0..own.len() { if cut[i] == n { piece.push(own[i].file.clone()); weight += own[i].tests } }
+            pieces.push(piece)
+            weights.push(weight)
+        }
+    }
+    let mine: Vec<str> = []
+    let piles = spread(weights, parts)
+    for i in 0..pieces.len() { if piles[i] + 1u64 == part { for f in pieces[i] { mine.push(f.clone()) } } }
+    mine
+}
+
+/// `folder` is what a failure on a real target left behind: see `cli/on.blood`.
+pub struct Case { name: str, ms: u64, failed: bool, unchanged: bool, detail: str, does: Vec<str> = [], folder: str = "", flaky: str = "" }
+
+/// The tests of one package.
+pub struct Suite {
+    name: str
+    folder: str
+    cases: Vec<Case> = []
+    /// Why nothing ran, such as a mistake in the code.
+    problem: str = ""
+    ms: u64 = 0
+}
+
+/// A line of a test's output as a person wants it: without where it was printed from, and without the pictures.
+pub fn told_line(line: str) -> Option<str> {
+    if line.contains("VEINPIC ") || line.contains("VEINSTEP ") || line.contains("VEINDO ") || line.starts_with("backtrace:") || line.starts_with("  #") { return .None }
+    for mark in [": step: ", ": ✗ ", ": walk: "] {
+        let at = line.find(mark) ?? continue
+        return .Some(line[at + 2..].clone())
+    }
+    .Some(line.clone())
+}
+
+fn said_by_test(detail: str) -> str {
+    let out: Vec<str> = []
+    for l in detail.lines() { if told_line(l) is .Some(t) { if t != "" { out.push(t) } } }
+    std.text.join(out, "\n")
+}
+
+/// The name without the file's namespace in front, as `-k` takes it.
+pub fn plain_name(name: str) -> str {
+    let end = 0u64
+    while end < name.len() && name.byte(end) != ' ' { end += 1 }
+    let dot = end
+    while dot > 0u64 && name.byte(dot - 1u64) != '.' { dot -= 1 }
+    name[dot..].clone()
+}
+
+fn seconds(ms: u64) -> str { if ms < 1000u64 { "$ms ms" } else { "${ms / 1000u64}.${ms % 1000u64 / 100u64} s" } }
+
+/// Whether `file`, in the folder of a package, is that package's and not one of a package inside it: a plugin's example
+/// runs its own tests.
+pub fn Project.own_file(p: Project, folder: str, file: str) -> bool {
+    // A plugin's own folder is the project's: what is under it starts with nothing.
+    let under = if folder == "" || folder == "." { "" } else { "$folder/" }
+    !p.packs.any({ k => k.folder != folder && k.folder.starts_with(under) && join(folder, file).starts_with("${k.folder}/") })
+}
+
+/// The test files of a package, relative to its folder. A package may keep a part's tests beside the part, in a folder of
+/// its own, so those count too, as long as that folder is not a package itself. An app's folder is not searched: it
+/// holds what builds leave behind.
+fn Project.test_files(p: Project, folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let deep = p.packs.any({ k => k.folder == folder }) && !p.apps.any({ a => a.folder == folder })
+    let all: Vec<str> = if deep { walk(p.path(folder)) } else { list(p.path(folder)).map({ f => f.name.clone() }) }
+    for x in all { if x.ends_with("_tests.blood") && p.own_file(folder, x) { found.push(x.clone()) } }
+    found
+}
+
+/// Why there are no results. Never empty: tests that did not run must not look like tests that passed. A program that is
+/// stopped for want of memory says nothing at all.
+pub fn no_report(r: Ran) -> str {
+    let said = if r.out.trim().starts_with("{") { r.err.trim() } else { r.words() }
+    let why = "Blood ended without saying how the tests went. If the computer ran out of memory, run fewer at a time."
+    if said == "" { why } else { "$said\n$why" }
+}
+
+/// How many tests Blood gets at once, on a computer with this much memory free. It checks the whole app again for every
+/// run, which is most of the work, so one large run is fastest. But it keeps in memory what it compiles: 227 tests of the
+/// Gallery took 8 GB, which is as much as a run gets on any computer.
+pub fn tests_at_once(free_mb: u64) -> u64 {
+    let room = free_mb / 4u64 * 3u64
+    std.num.min<u64>(std.num.max<u64>(if room > 2000u64 { (room - 2000u64) / 28u64 } else { 0 }, 40), 240)
+}
+
+/// The memory that is free, in MB. A Mac only says how much it has, and keeps about 2 GB for itself: on one with 7 GB, the
+/// Gallery's tests took 15 minutes in runs as large as 7 GB allows, and 6 in runs for 5.5.
+fn free_memory() -> u64 needs { Mac } {
+    let known = std.num.parse_u64(std.sys.Env.var("VEIN_TEST_MEMORY") ?? "") ?? 0u64
+    if known > 0u64 { return known }
+    if std.os.target() is .MacOs { return std.num.max<u64>((std.num.parse_u64(run(["sysctl", "-n", "hw.memsize"]).out.trim()) ?? 0u64) / 1_048_576u64, 2000u64) - 2000u64 }
+    // "MemAvailable:   15234567 kB"
+    let told = run(["cat", "/proc/meminfo"]).out
+    let from = told.find("MemAvailable:") ?? return 0
+    let words = told[from + 13..].trim().split(" ")
+    (std.num.parse_u64(words[0]) ?? 0u64) / 1024u64
+}
+
+/// Files in runs of at most `most` tests, in their order. A file is never cut.
+pub fn in_runs(files: Vec<TestFile>, most: u64) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let full = most
+    for f in files {
+        if out.len() == 0 || full + f.tests > most { out.push([]); full = 0 }
+        out[out.len() - 1u64].push(f.file.clone())
+        full += f.tests
+    }
+    out
+}
+
+/// Adds what Blood reports of some files' tests, or why there is no report.
+fn Suite.take_report(mut suite: Suite, r: Ran, how: Wanted, mut frames: Vec<str>) {
+    let found = dict()
+    try { found = parse(r.out.trim(), "Blood's report")? } catch { Stop { .. } => { suite.problem = no_report(r); return } }
+    let times: Map<str, u64> = Map.new()
+    for t in found.at("slowest").items() { times.insert(t.word("name", ""), std.num.parse_u64(t.word("elapsed_ms", "0")) ?? 0u64) }
+    let ran: u64 = 0
+    let wrong = false
+    for t in found.at("choices").items() {
+        let full = t.word("name", "")
+        let seen = t.at("observation")
+        let refused = t.word("refusal", "")
+        let does: Vec<str> = []
+        for l in seen.word("stderr", "").lines() { if l.contains("VEINPIC ") { frames.push(l.clone()) } else if l.contains("VEINDO ") { does.push(l.clone()) } }
+        let stop = seen.word("stop", "")
+        let failed = refused != "" || stop != "Complete"
+        let detail = if refused != "" { refused } else { seen.word("detail", "") }
+        if failed && detail == "" { detail = "It did not finish: $stop." }
+        ran += 1
+        if failed { wrong = true }
+        suite.cases.push(Case { name: plain_name(full), ms: times.lookup(full) ?? 0u64, failed, unchanged: t.flag("cached"), detail, does })
+    }
+    if (ran == 0u64 && (how.only == "" || !r.ok)) || (!r.ok && !wrong) { suite.problem = no_report(r) }
+}
+
+/// The files of a package's tests that `how` asks for.
+fn Project.wanted_files(p: Project, folder: str, how: Wanted) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    // By file: a standalone app's folder has the framework in it, with tests of its own.
+    let files: Vec<str> = []
+    for x in p.test_files(folder) {
+        // `_slow_tests.blood` is for what takes long or fails on a busy computer.
+        if x.ends_with("_slow_tests.blood") && !how.slow { continue }
+        let file = join(folder, x)
+        if how.on != "" && !read_text(p.path(file))?.contains(".replayable()") { continue }
+        files.push(file)
+    }
+    files
+}
+
+/// Runs the tests in `files` of one package. `.None` when `-k` matches none of them.
+fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
+    let named = if folder.starts_with("$BRIDGES/") { "${name_of(folder)}: its controls" } else { folder.clone() }
+    let suite = Suite { name: if folder == "" { name_of(p.root) } else { named }, folder: folder.clone() }
+    let began = std.sys.Clock.now()
+    p.write_words()?
+    let frames: Vec<str> = []
+    let counted: Vec<TestFile> = []
+    for x in files { counted.push(p.test_file(folder, x)?) }
+    for some in in_runs(counted, tests_at_once(free_memory())) {
+        let args: Vec<str> = [p.blood(), "--json", "test"]
+        for x in some { args.push(x.clone()) }
+        args.push("--slowest")
+        args.push("100000")
+        if how.only != "" { args.push("-k"); args.push(how.only.clone()) }
+        // The frames of pictures are in what a test prints, which is otherwise only kept for a failed one.
+        if how.pictures || how.on != "" { args.push("--show-output") }
+        let r = run_blood(command(args, p.root, p.env(false)))
+        // Every test says a mistake in the code again. The check says each once.
+        if r.out.contains("\"refusals\":[{") {
+            let looked: Vec<str> = [p.blood(), "check"]
+            for x in files { looked.push(x.clone()) }
+            let c = run_command(command(looked, p.root, p.env(false)))
+            if !c.ok { suite.problem = c.words(); return .Some((suite, "")) }
+        }
+        if how.only == "" || !r.words().contains("no matching tests") { suite.take_report(r, how, mut frames) }
+        if suite.problem != "" { break }
+    }
+    suite.ms = (std.sys.Clock.now() - began) / 1_000_000u64
+    if suite.cases.len() == 0 && suite.problem == "" { return .None }
+    .Some((suite, std.text.join(frames, "\n")))
+}
+
+fn Project.say_suite(p: Project, s: Suite, how: Wanted) needs { Mac } {
+    if s.problem != "" { say("${red("✗")} ${s.name}\n${p.short(s.problem)}"); return }
+    let failed: u64 = 0
+    let unchanged: u64 = 0
+    for c in s.cases { if c.failed { failed += 1 }; if c.unchanged { unchanged += 1 } }
+    let count = s.cases.len()
+    let kept = if unchanged > 0u64 { ", $unchanged unchanged" } else { "" }
+    if failed == 0u64 { say("${green("✓")} ${s.name}  $count passed$kept  ${dim(seconds(s.ms))}") }
+    else { say("${red("✗")} ${s.name}  $failed of $count failed$kept  ${dim(seconds(s.ms))}") }
+    for c in s.cases {
+        if c.failed {
+            say("\n  ${red("✗")} ${c.name}  ${dim(seconds(c.ms))}")
+            for l in p.short(said_by_test(c.detail)).lines() { say("    $l") }
+            say(dim("    again: vein test ${if s.folder == "" { "" } else { "${s.folder} " }}-k ${quoted(c.name)}"))
+        } else if c.ms >= 3000u64 && !c.unchanged { say(dim("    slow: ${c.name}  ${seconds(c.ms)}")) }
+    }
+    if failed > 0u64 {
+        if p.words_hint(s.folder) is .Some(hint) { say(dim("\n  $hint")) }
+        say("")
+    }
+}
+
+/// Runs the tests of `folders` and writes what was asked for. True when all is well.
+pub fn Project.test(p: Project, folders: Vec<str>, how: Wanted) -> bool needs { Mac, Wires } fails { Stop } {
+    if how.on != "" && !has(["web", "sim", "mac", "android"], how.on) { fail Stop { words: "vein test --on takes web, sim, mac or android so far, not \"${how.on}\".", code: 2 } }
+    let fine = true
+    let suites: Vec<Suite> = []
+    let all: Vec<TestFile> = []
+    for f in folders {
+        let files = p.wanted_files(f, how)?
+        if files.len() == 0 && how.on == "" { say(yellow("No tests in ${if f == "" { "the app's folder" } else { f }}.")) }
+        for x in files { all.push(p.test_file(f, x)?) }
+    }
+    let mine = part_of(all, how.part, how.parts)
+    if how.on != "" && all.len() == 0 { say(dim("Nothing to play ${on_words(how.on)}. A test that starts from the launched app says: p.replayable()")) }
+    for f in folders {
+        let files = p.wanted_files(f, how)?.filter { x => has(mine, x) }
+        if files.len() == 0 { continue }
+        let ran = p.run_suite(f, files, how)?
+        let (suite, frames) = ran ?? continue
+        p.say_suite(suite, how)
+        if how.on != "" && suite.problem == "" {
+            p.on_target(mut suite, how)?
+            // The last word of a run must not read as if all had passed at once.
+            let again: u64 = 0
+            for c in suite.cases { if !c.failed && c.flaky != "" { again += 1 } }
+            if again > 0u64 { say("${yellow("⚠")} ${suite.name}  $again passed only on another attempt ${on_words(how.on)}") }
+        }
+        let ok = suite.problem == "" && !suite.cases.any({ c => c.failed })
+        if !ok { fine = false }
+        // A test that failed may have stopped before its pictures.
+        if how.pictures && suite.problem == "" && !p.pictures(f, suite.name, frames, how.update && ok, how.only == "" && ok)? { fine = false }
+        suites.push(suite)
+    }
+    // Words that fit no test must not look like tests that passed either.
+    if how.only != "" && suites.len() == 0 { say("${red("✗")} No test has \"${how.only}\" in its name."); fine = false }
+    if how.junit != "" { write(p.given(how.junit), junit(suites))? }
+    if how.report {
+        let at = p.report(suites)?
+        say("Report: ${p.short(at)}")
+    }
+    fine
+}
+
+/// Runs them again after every change, until stopped.
+pub fn Project.watch_tests(p: Project, folders: Vec<str>, how: Wanted) needs { Mac, Wires } fails { Stop } {
+    let going = true
+    let places: Vec<str> = [p.path(p.pkg)]
+    for f in folders { places.push(p.path(f)) }
+    while going {
+        let was = saved_state(places)
+        let _ = p.test(folders, how)?
+        say(dim("Watching for changes. Ctrl-C stops."))
+        while saved_state(places) == was { std.sys.Clock.sleep(std.time.millis(300)) }
+        say("")
+    }
+}
+
+/// Changes when a file of code is saved, added or removed.
+fn saved_state(places: Vec<str>) -> str needs { std.sys.Fs } {
+    let last: i64 = 0
+    let count: u64 = 0
+    for place in places {
+        for f in walk(place) {
+            if !f.ends_with(".blood") && !f.ends_with(".json") || f.starts_with(".") || f.contains("/.") { continue }
+            let at = try { std.sys.Fs.stat("$place/$f")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+            if at > last { last = at }
+            count += 1
+        }
+    }
+    "$count $last"
+}
+
+fn xml(s: str) -> str {
+    let out = ""
+    // XML has no way to write most control characters, such as the colors of a terminal.
+    for c in s.chars() { if c >= 32u32 || c == 10u32 || c == 9u32 { out.push_char(c) } }
+    escaped(out).replace("\"", "&quot;")
+}
+
+fn in_seconds(ms: u64) -> str { "${ms / 1000u64}.${ms % 1000u64 / 100u64}${ms % 100u64 / 10u64}${ms % 10u64}" }
+
+fn junit(suites: Vec<Suite>) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n"
+    for s in suites {
+        let failed: u64 = 0
+        for c in s.cases { if c.failed { failed += 1 } }
+        let errors: u64 = if s.problem == "" { 0 } else { 1 }
+        out.push("<testsuite name=\"${xml(s.name)}\" tests=\"${s.cases.len() + errors}\" failures=\"$failed\" errors=\"$errors\" time=\"${in_seconds(s.ms)}\">\n")
+        if errors > 0u64 { out.push("<testcase classname=\"${xml(s.name)}\" name=\"build\"><error message=\"the tests did not run\">${xml(s.problem)}</error></testcase>\n") }
+        for c in s.cases {
+            out.push("<testcase classname=\"${xml(s.name)}\" name=\"${xml(c.name)}\" time=\"${in_seconds(c.ms)}\"")
+            if !c.failed {
+                out.push(if c.flaky == "" { "/>\n" } else { "><system-out>${xml("${c.flaky}\n${said_by_test(c.detail)}")}</system-out></testcase>\n" })
+                continue
+            }
+            let words = said_by_test(c.detail)
+            let first = ""
+            for l in words.lines() { if l.starts_with("✗") || l.starts_with("blood ") { first = l.clone(); break } }
+            out.push("><failure message=\"${xml(first)}\">${xml(words)}</failure></testcase>\n")
+        }
+        out.push("</testsuite>\n")
+    }
+    out.push("</testsuites>\n")
+    out
+}

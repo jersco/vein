@@ -1,0 +1,808 @@
+# What changed
+
+The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
+
+## Unreleased
+
+- Five tabs on a very narrow phone with large words are each as wide as a finger needs; they were 41 points.
+
+- On the web `webview`'s `.Find` and `.Unfind` work in a page given as HTML: they did nothing there.
+- In a project with several apps, `vein test` of one app could compile its test phones with another app's words when a
+  second command ran beside it. The generated words are now the same for every command. **To change:** with words in more
+  than one app, a test says whose its phone speaks: `p.words_of("notes")`.
+- `vein logs` shows what the running app says, its own lines first: a word narrows it, `--all` adds the system's,
+  `--follow` goes on. `vein ps` says what runs under `vein dev`, where, and how to stop it.
+- While `vein dev` runs, `t` runs the tests and `l` shows what the app has said.
+- `vein doctor --fix` mends what it can by itself and says each thing it did: a compiler that does not start is
+  fetched again, the linker for web apps is set up, `vein` is linked into a `bin` of your own.
+- `vein setup android --emulator` failed on a machine with no Android SDK ("Valid system image paths are: null").
+  A machine that cannot run an emulator is told why, and `vein dev android` starts one without a window where there
+  is no screen.
+- On Linux without clang 16, where Vein links with Zig, `vein new` stopped at "unsupported linker arg", and a cloned
+  Vein did not compile.
+- A flick that is over before the app has drawn a frame for it moves a list by all of it, and turns a page or closes a
+  sheet. A list did not follow the finger of one that waited while the app was busy, or of one shorter than a twentieth
+  of a second, and only glided. A swipe of which a slow app was told no more than its two ends did nothing.
+
+**One name for each control and overlay**
+
+- What a control is about, what it is now, what happens, then its options, last and with defaults. There is one `sheet`,
+  one `menu`, one `picker`, one `stepper`: what had a function of its own is an option or a part said in the body.
+- `vein.head`, `vein.leading`, `vein.trailing` and `vein.foot` work in a sheet, a screen, a cover and a tab view. Pressing
+  a `check` says what the box is to be, as a `toggle` does.
+
+**Speed**
+
+- A finger that comes down is drawn at the next frame, together with what it did until then: on a slow phone a flick
+  that waited behind a slow frame costs one frame less.
+- The first start of an iPhone or iPad app after an install or an update is quicker: a release build carries the
+  shaders compiled, as the Mac does, and no longer compiles them when it first starts. On an iOS simulator the first
+  frame came about a second sooner; a phone has not been timed. It needs Xcode's Metal compiler: where that is missing
+  the build says so and the app compiles them as before. A `vein dev` build is made as before.
+- A long `section` is far quicker: every row counted all the rows before it, so ten times the rows took a hundred times
+  as long.
+- A screen with thousands of rows opens several times faster: each new animation was looked for among all of them.
+- Large text no longer makes a long list crawl where its rows stand their buttons one over the other: the order a screen
+  is read in went through the whole list once for every such row.
+
+**Battery**
+
+- A pulsing symbol and a skeleton that are scrolled out of sight, under a cover or behind a sheet's dimming no longer
+  keep the screen drawing. They go on where they are seen again.
+- A pulsing symbol that appears on a page which nothing draws again now pulses. It stood still there, so such a page now
+  draws while the symbol is seen.
+
+**The web opens on a weak network**
+
+- A built web app no longer shows nothing while its server takes the request and says nothing. When the page has not come
+  after three seconds, the kept copy opens.
+- A first visit, and the first one after you deploy, download about half as much: the offline copy is made from what the
+  browser just fetched.
+- A tab that stays open while you deploy goes on getting its own build's files.
+- An app whose server sends the browser elsewhere, because it has moved or wants a sign-in first, is no longer hidden by
+  its kept copy.
+- A sign-in comes back to the app on hosts that send `back.html` to `back`, such as Cloudflare Pages. It did not once the
+  offline copy was there.
+
+**Keyboard**
+
+- The keyboard shows where it is. Every stop of Tab wears a ring in the theme's ring color, following its corners:
+  buttons, rows, switches, a table's cell, and a box that takes keys (`v.take_keys`). It comes with the keyboard and
+  goes with a press: a tap or a click never draws it, and a focused button no longer looks pressed. A text field's own
+  border stays its ring. A control of your own that shows the focus itself gives `focus_ink` a clear color.
+  `Style.focus_for` and `Style.with_focus_for` are gone: nothing set them.
+
+**Tests in the real app**
+
+- `p.holds(field, words)` checks what a field holds, without a screen and in the real app. `p.insert` and `p.enter` now
+  reach the real app too, and `p.write` replaces all a system field holds there, as it does without a screen.
+- `vein test --junit /a/whole/path.xml` writes that file. It wrote one under the project's folder.
+
+**Plugins**
+
+- `vein go sim` or `vein go phone` puts Vein Go there, an app that runs your project's code as you save without
+  building your app, and serves the project to it. `vein dev` shows the code it scans with `e` or `--lan`.
+  See [Vein Go](docs/platforms.md#vein-go).
+
+**Fixed**
+
+- A row that comes to the top of its card, because the ones before it go, keeps what it has going: a tick on its way
+  jumped to its end.
+
+**To change**
+
+- in your app, if it has a `vein.lazy_section`: it takes the words over and under the card and each row's key now.
+  `lazy_section(v, e, key, count, guess) { }` becomes `lazy_section(v, e, key, count, guess, "", "", { i => i }) { }`,
+  which behaves as before; give the row's own key in place of `i`, such as a task's id, and a tick or a swipe stays with
+  its row when rows before it go. Right under a `heading` the card now sits as a `section` does.
+- in your app, the calls of controls and overlays. `vein check` says the new name of one it no longer knows.
+
+  | Old | New |
+  |---|---|
+  | `button(key, words, spec, msg, symbol)`, `split_button` | `button(key, words, msg, spec, symbol)`; `spec` can be left out where there is no symbol |
+  | `menu(key, from, actions, checked, send)`, `button_menu`, `menu_on`, `menu_beside` | `menu(key, actions, from, send, MenuSpec { place, checked })` |
+  | `picker_segmented`, `picker_segmented_sized`, `picker_inline` | `picker(key, choices, chosen, send, PickerSpec { look, height, text })` |
+  | `picker_menu(key, words, choice, msg)` | `row(key, Row { title: words, value: choice, tap: .Some(msg), ends: .Menu })` |
+  | `stepper(key, words, value, min, max, send)`, `stepper_with` | `stepper(key, words, value, send, StepSpec { min, max, by, name })` |
+  | `slider(key, words, value, range, send)` | `slider(key, words, value, send, range)` |
+  | `icon_button_sized(key, words, symbol, points, color, msg)` | `icon_button(key, words, symbol, msg, IconSpec { points: .Some(points), color: .Some(color) })` |
+  | `action_button(…, msg, labelled, open)`, `floating_button` | `action_button(…, msg, ActionSpec { labelled, open, floats })` |
+  | `copy_words_button` | `copy_button(…, CopySpec { words: true })` |
+  | `check(key, words, on, msg)` | `check(key, words, on, { _on => msg })` |
+  | `hold_button(key, words, sign, msg, loud, starts, ends, signs)` | `hold_button(key, words, msg, HoldSpec { sign, signs, loud, starts, ends })` |
+  | `prompt(…, hint, value, actions, write, send)`, `prompt_field` | `prompt(…, value, actions, write, send, FieldOptions { hint })` |
+  | `footed_sheet`, `sheet_with`, `layered_sheet`, `sheet_foot` | `sheet`, with its parts said in the body |
+  | the `over` of a `layered_sheet` | a `vein.foot` of a sheet with `floats` |
+  | a sheet's `foot` with margins of its own | `vein.foot`, with `SheetBar { own_foot: true }` |
+  | `cover_with`, `navigation_with`, `screen_with`, `tab_view_with` | `cover`, `navigation`, `screen`, `tab_view`, with `vein.leading` and `vein.trailing`; inside them use your own `Env` |
+  | `card_with`, `card_foot` | `card` with `CardSpec {}` and `card_head(spec) { actions }` first in it; `vein.foot` |
+  | `description_list_with` | rows: `row_with` |
+
+## 0.2.6
+
+- A long `vein.list` (some hundreds of rows) no longer scrolls on past its last row: a fast flick or a hard wheel spin
+  could leave it thousands of points past the end, on an empty screen.
+- On Android a `trip.watch` started while the phone's location is switched off reports once it is switched on: it
+  showed its notification and said nothing, ever.
+
+**Speed**
+
+- Shift choosing many rows of a `vein.table` (a shift-click, or shift with the arrows, Page Down or End) is quick however
+  many it takes. At 10,000 rows it could hold the app for a third of a second, at 100,000 for half a minute.
+- A closed `vein.combobox` no longer looks at its options, and an open one looks through them once in each drawing and
+  copies only the ones it shows. With 100,000 options a typed letter took some 65 ms and takes under 7.
+- A `vein.table` no longer stops the app when shift and an arrow are pressed after rows have gone from it.
+- What comes by itself (an answer of the database or the network, a sensor, `cmds.at`, timers of `cmds.after` due
+  together) no longer draws the screen each time. `update` runs as each one comes, and the view is drawn once, at the
+  next frame, for all of them. An app that gets many answers in a row, with a long list on screen, is many times quicker
+  through them. A hidden tab is no longer drawn for what arrives. `draw` no longer sees what stood between two answers
+  of one frame.
+- A kanban board or a grid with hundreds of cards scrolls many times faster: `board.columns` and `board.grid` are drawn
+  again for a scroll only while a card is carried. A grid of more than about a thousand cards no longer redraws without
+  end while nothing happens. `v.where_is` and `v.autoscroll` take `false` last where you make nothing of what moved,
+  and then a scroll that moves it costs no draw.
+
+**Parts**
+
+- Rows are two functions. `vein.row` is the row of a list: a title, and if you like a caption, details, a picture and a
+  value; `vein.row_with` adds a control of your own at its end. `vein.cell` is the place a row stands, for content of your
+  own. Both take a tap, an arrow and `actions`. An `unfold` among a section's rows draws rows of that card, and a
+  `section` inside a section sets its rows a step in: docs/components.md, "Rows".
+- `vein.heading_with(key, words) { }` is a heading with your own buttons at its end, such as "See all" or "Edit".
+- A `pager` takes `arrows: false` and `said`, what a screen reader says for the page shown. `week_strip` is built on it:
+  a screen reader steps through the weeks as through pages, with no "Previous week" and "Next week" buttons of their
+  own, and what is under the strip stands a point higher.
+
+**Text that fits**
+
+- The keys of pie and radar charts, the stages of a funnel and the names beside bars lying down grow with the text,
+  set in the caption size like the names under a chart (13 points, not 12). Where a name has no room beside its numbers
+  or its bar, they stand under each other.
+
+**Typing into the system's own fields**
+
+- `vein do` and `vein test --on` tap and type into long, growing and secure fields, on every system. What goes into a
+  secure field is not said back and not written into a report or a recorded test.
+
+**Tests in the real app**
+
+- `vein test --on sim`, `--on mac` and `--on android` play the tests marked `.replayable()` on a simulator, as a Mac app
+  and on a phone or emulator, as `--on web` does in a browser. They run a copy of the app named with `.veintest`, so the
+  app you use stays as it is. [In the real app](docs/testing.md#in-the-real-app).
+- A test that fails there stands on the page of `vein test --report`, with what each step did and a picture of it.
+- `--repeat 20` runs every test twenty times there and says how often each failed. `--retry 2` runs a failed one again
+  and marks a test that needed it with ⚠ and the attempt that passed, never ✓.
+
+**Plugins**
+
+- A plugin with no file for a platform answers `here()` there with `.NoneHere` by itself: `livephoto.here` on Android
+  is an answer now, not a `missing` failure.
+- `icon-dark.png` and `icon-tinted.png` beside `icon.png` are what an iPhone shows with dark and tinted icons.
+- A plugin has `end()`, on the web `gone()`: called once when the app it belongs to goes while the process goes on, as
+  when a project is closed in Vein Go. See [plugins](docs/plugins.md#ending-with-the-app).
+- A plugin whose work the system goes on with after the app is gone says `"lingers": true` in plugin.json, so that
+  Vein Go can end it for a project that is closed.
+- A finger on a toggle, a checkbox, a choice, a slider, a stepper, a row, a menu or a button no longer closes the
+  keyboard of the field you are typing in, and the caret stays where it was. A tap beside everything closes it, as do a
+  sheet or an alert that comes over the field, and `application.hide_keyboard` where a button should. A click with a
+  mouse moves the focus to what it clicks, as before. A menu of your own, drawn over the page, says
+  `v.keeps_keyboard()` to leave the field its keyboard.
+
+**Keyboard**
+
+- On Android, going from a field to a native text view such as `vein.growing_field` took two taps: the keyboard closed
+  on the first.
+- On iPhone `application.drag_hides_keyboard` closes the keyboard of a Blood field too: it came straight back before.
+
+**A mouse and the keys, for a component of your own**
+
+- `v.hover()` says where a mouse or a pen is over a box, and can move a `View.follow` with it without running `draw`.
+- `v.take_keys()` makes a box a stop of the Tab key and returns Left, Right, Home, End and Escape; `v.has_keys()` says
+  whether it has the keyboard. Neither needs a message of your app's.
+- In a test, `p.mouse()`, dark mode and other settings changed after the first draw reach the app before the next
+  action, not after it.
+
+**The tool**
+
+- A changed word, size or colour in a view is on the screen before the compile is done, in a few hundredths of a second
+  on a Mac; the compile follows as before. `vein dev` compiles a copy of your app for this
+  ([how](docs/design/literal-reload.md)); `--exact` turns it off. Each save's line says where its time went.
+- `vein plugins`, and `vein add` without a name, list the parts for the screen (`chart`, `markdown`) as well as the
+  features of the device; `--json` gives both.
+
+**The device**
+
+- Each `library.Item` says whether it is a `favorite`, so that a grid can draw a heart.
+- A plugin may name attributes of Android's `<application>`, under `"android": { "application_attributes": … }`. Two
+  that give one of them different values stop the build.
+
+**Parts said inside the body**
+
+- `vein.foot`, `vein.leading` and `vein.trailing` say a part of the component around: what stays under what scrolls, and
+  what stands in its bar. A sheet and a screen keep all three, a card its foot, a tab view what stands beside its bar.
+  With no `foot` no room is kept for one.
+
+**Look**
+
+- A disabled button keeps a quiet ground, in light and dark: a large one showed only its words.
+- The colour a colour panel shows is as high as the field beside it.
+- The boxes of a code field are theme sizes (`code_w`, `code_h`, `code_text`). On a desk, the arrows of a date picker
+  and the − and + of a stepper follow the sizes for a mouse.
+
+**Menus**
+
+- A menu lies over everything wherever it is declared, as an alert and a sheet do: you no longer have to draw it at the
+  root of your screen.
+
+**Keeping data**
+
+- What `App.save` gives is written the same way everywhere: at once, at most once a second while the app is busy, and at
+  once when it is left ([when it is written](docs/start.md#when-it-is-written)). An Android app that changed all the time
+  saved nothing while it was open. The web keeps it in IndexedDB: a page is no longer held up after every change, and a
+  state of more than 3 MB is kept. What was kept before is moved over on the first start.
+
+**Charts**
+
+- A mouse over a chart shows the value under it as a finger does, and Tab reaches a chart: Left, Right, Home and End
+  step through its values and Escape lets go. A screen reader says the step the arrows come to.
+
+**Markdown**
+
+- `vein.markdown_editor` writes Markdown as it is: marks fade beside the words they style, Return goes on with a list, an
+  address pasted over words links them, buttons stand over the phone's keyboard, and a wide window can show the result
+  beside. Keep a `vein.MarkdownDraft` and give it what the editor says with `take`.
+- Its parts serve other things: `vein.styled_editor` is the system's editor with looks you give the words (code in color,
+  say), with `vein.markdown_styles` and `vein.markdown_edit`.
+- Tried in Chromium and an iPhone simulator. The Android app builds and was not run. An older browser without
+  `contenteditable="plaintext-only"` shows a plain text box, where the buttons and Command+B do nothing.
+
+**Fixed**
+
+- A picture pinched larger and dragged shows the part that comes into view, in `vein.viewer` and in any box of a
+  `vein.zoomable` that cuts what is in it. On an iPhone or a Mac, part of the screen stayed blank.
+- An app with `webview` did not start on iOS 18's simulators, which lack a library of Apple's that finding words in a page
+  asked for.
+- `vein measure` on a simulator says so, with what the app said last, when a start ends without a first frame. It said
+  nothing before.
+- A flick that reaches the app in only a few steps, as a testing tool's swipe does, moves a list by all of it, and turns
+  a page or closes a sheet. Fingers were not affected.
+- After the app's logic has stopped on an error, `application.stay_awake` no longer holds the screen on, on iPhone and Android.
+- `library.delete` on Android 10 answered `Deleted` for a picture the app had not saved, and the file stayed on the
+  phone. It deletes it now, and `Deleted` names only what is really gone, on every version.
+- `vein.styled_editor` and `vein.markdown_editor`: words your app changes (capitals, a limit, a filter) reach the editor.
+  An edit or words of yours that arrive after more was typed, or while a keyboard composes, go in around what was
+  typed. A picture pasted on the web no longer takes the selected words away.
+- A caret you place after words changed, as behind a mention chosen with the keyboard, is no longer lost.
+- `vein.styled_editor` on iPhone and Android: words pasted over others that start the same keep their looks.
+
+**To change**
+
+- in your plugin, if it has something of its own called `end()` or `scope`: rename it. A plugin's `end()` is what the
+  host calls when the app it belongs to goes, and `scope` is what stands in front of the names it keeps things under.
+- in your app: `.Here(yes)` of `search` and `shortcuts` is `.Here(here)`, as the others: `yes` was `here == .Yes`.
+- in your app: the row functions are now `vein.row`, `vein.row_with` and `vein.cell`. A `Row` keeps its words, so pass a
+  variable as `name.clone()`, and a generic part of your own that draws a row needs `Msg: std.Clone + std.Storable`.
+  | Old | New |
+  |---|---|
+  | `row(key) { }` | `cell(key, vein.Cell {}) { }` |
+  | `row_button(key, RowButton { said, hint, actions, ends_in_button: true }, msg) { }` | `cell(key, vein.Cell { tap: .Some(msg), said, hint, actions, ends: .Button }) { }` |
+  | `setting_block(key) { }` | `cell(key, vein.Cell {}) { }`; put a `v.col` in it for more than one thing |
+  | `navigation_link(key, words, symbol, detail, msg)` | `row(key, vein.Row { title: words, picture: .Symbol(symbol), value: detail, tap: .Some(msg), ends: .Arrow })` |
+  | `labeled_content(key, name, value)` | `row(key, vein.Row { title: name, value })` |
+  | `setting(key, title, SettingSpec { symbol, caption, command, flash }) { }` | `row_with(key, vein.Row { title, picture: .Symbol(symbol), caption, detail: [.Code(command)], flash }) { }` |
+  | `setting_link(key, title, spec, value, choose, msg)` | `row(key, vein.Row { title, value, tap: .Some(msg), ends: .Menu })`, or `ends: .Arrow` |
+  | `value_button(key, words, value, choose, msg)` | the whole row: `row` with `value`, `tap` and `ends` |
+  | `item_row(key, Item { .. })` | `row(key, vein.Row { .. })`: `lead` is a `.Words` detail, `unit` goes into `value`, `button` is drawn by `row_with` with `ends: .Button`, `tap` is `.Some(msg)`; `said` and `hint` are gone |
+  | `item_row_with` and `ItemPicture.Own` | a `cell` of your own |
+  | `disclosure_group(key, words, open, msg) { }` | `row(key, vein.Row { title: words, tap: .Some(msg), ends: .Open(open) })`, then `unfold("${key}.inside", open)` with a `section` in it |
+  | `folding(key, words, open, msg) { }` | a `cell` with `ends: .Open(open)` and a `heading` in it, then `unfold` |
+  | `section_heading(key, words) { }` | `heading_with(key, words) { }` |
+  | `group_box(key, title) { }` | `card`, or a `section` of its own |
+  A theme still tunes rows that lead on as `.Link` and rows that open as `.Disclosure`.
+- in your app, only if it has a table: what `TableRows.row_cell` answers is now `vein.TableCell`, not `vein.Cell`.
+- In looks: a row's symbol is centered, gray and as big as the body text asks, its title is in the body weight, the
+  value is gray, and the lines between settings rows stop at `theme.space.line_inset` like every other row's. Where the
+  words, the value and what stands at a row's end do not fit side by side, the value and the end stand under the words;
+  at twice the text and more the picture may stand over them too. A heading that opens has its arrow at the far end.
+- `application.open("example.com")`, an address with no scheme, still opens nothing, and a development build now says
+  so in its log, with the address to write: `https://example.com`.
+- in an app with `library`: on Android 10 it now asks for the older kind of access to the storage
+  (`requestLegacyExternalStorage`, and `WRITE_EXTERNAL_STORAGE` up to Android 10), and the person is not asked about
+  each picture there.
+- in your app, if you use `v.keeps_focus()`: it now covers every button and text field inside the container, however
+  deep, not only those directly in it. Where a button deeper inside should take the keyboard away, move it out of the
+  container.
+
+## 0.2.5
+
+**Speed**
+
+- Long screens scroll, and are typed in, many times faster: a long chat, a long answer or code block, a list of
+  thousands of rows that are all there. What a screen reader is told was looked up with a search through everything on
+  the screen for each thing on it, in every frame.
+- A long text scrolls smoothly in a browser and on Android, and shows to its end: only the lines on screen are drawn. Past
+  some 300 lines on a phone, every frame was made twice over, and in a browser most lines could be blank. On iPhone and Mac a
+  long text costs less in each frame too.
+- A screen full of lines with emoji stays drawn from one frame to the next, in a browser and on Android.
+
+**Parts**
+
+- `vein.bottom_accessory` is a bar of your own over the tabs, for what is playing or under way. `vein.progress_parts`
+  takes `next:`, which makes the step to do now stand out.
+
+**Text that fits**
+
+- A label of up to three words is no longer broken inside a word: it keeps one line, cut with "…".
+- A line that shrank no longer stays small after its box grew by an animation: one more frame lays it out standing.
+- Section headings, the labels of stats and the column titles of tables are set smaller before they are cut.
+- Gaps grow with the text up to 1.35 times and no further (`theme.space.grows_to`), so that at the largest sizes the
+  room goes to the words.
+- A choice card stands its symbol, words and mark under each other where they do not fit side by side.
+- The names under a chart go on to the next line at large text instead of being cut.
+- Emphasis in `vein.markdown` and `vein.rich` leans again with a theme's own font (it stood upright), and `e.type_at`
+  takes `ui.FACE_ITALIC`. Alert titles, list numbers, footnote marks and `vein.rich` are set in the theme's font, not
+  the system's.
+
+**One line for the eye**
+
+- A small title with nothing before it starts where the page's cards do, not 4 points past them.
+- A field that stands alone starts its words as far in as a row does: `theme.size.field_pad` is 16 points, 12 with a
+  mouse (they were 14 and 10).
+
+**The device**
+
+- `camera`, `photos`, `sound` and the new `recorder` each ask only for what their own job needs. An app that only lets
+  one choose or save a picture carries no camera, microphone or read-all-photos permission on either phone.
+- `camera.take` and `camera.take_video` open the phone's camera app; `camera` has `here`, `access` and `ask`.
+- `photos.save` adds a picture or a video to the person's photos, asking only to add.
+- `library` changes what is there: `delete`, `favorite` and `add_to` an album, each asking only the system's own
+  questions. `library.access` says how much the app may see.
+- `recorder` records the microphone: `start`, `finish`, `cancel`, and `here`, `access` and `ask`.
+- A plugin of yours can use what another one brings, without naming it: `"provides"` and `"wants"` under `"android"` in
+  plugin.json. [One package using another](docs/plugins.md#one-package-using-another).
+- A build for Android says so when the app reads codes with `camera` and nothing in it reads them there.
+- Every `here` answers with a `native.Here`, so an app can say why not: `.NotSetUp` without a Firebase project, `.TurnedOff`
+  with Bluetooth off.
+- `location`, `geofence`, `trip`, `ble`, `motion` and `dictation` have `access` and `ask`, as `notify` has.
+- A place is `lat` and `lon` everywhere.
+- No word means two things: `ask` asks the person for leave, `finish` ends what you opened.
+- What a call began ends with the same words everywhere: `unwatch` for what listens (`location`, `motion`, `health`,
+  `ble`, `screen`, `device`, `application`), `cancel` for what is at work (`player`, `ai`, `dictation`, `sound`), `finish` for what you opened
+  (`http.finish` for a socket). `native.stop` still ends any call.
+
+**Events, errors and crashes**
+
+- `report`, a new package: `report.event` and `report.error` go into a small queue on the phone that survives restarts and
+  no network; `report.heard` gives them back in batches for your app to send where it likes, and `report.sent` forgets
+  them. When your Blood code stops, that is in the queue too, without a call.
+- A plugin of your own can hear that the app's Blood code stopped, while it opens or saves too (docs/plugins.md).
+- An iPhone and a Mac now say "Something went wrong." with a button "Start again" when your Blood code stops, as Android
+  and the web do. They kept the last picture before, or stayed blank. A screen reader is now told at once on all four.
+
+**Fixed on a Mac**
+
+- An app could stop taking clicks and keys for good once the system had shown its list of suggestions over a text field.
+
+**For agents**
+
+- A line of a log or of `vein do requests` hides more: what follows `--password` and `<password>`, a header or a JSON
+  field named for a key, a code or a PIN, JSON written into an address, a signed link that names a button. `type` and
+  `why` no longer repeat what went into a password field. A secret in the middle of a plain sentence is not found.
+- A step with a value that cannot be read, such as `--seconds 3s`, is refused and says what the option takes.
+
+**What a screen reader hears**
+
+- A funnel, a heat map or lying bars with nothing to show still say what they are of.
+
+**Keyboard**
+
+- With only a keyboard: Shift+F10, the Menu key or ⌘ Return opens what can be done with the row that has the focus, in a
+  `list`, a `swipe_row`, a `context_menu` and anything with `on_hold`. A row with actions is one stop for the Tab key,
+  and after "Delete" the focus is on the next row. A menu opened like this starts on its first line that takes nothing
+  away.
+- A held Return or Space presses once: it no longer goes on into the menu, dialog or row that the press opened.
+- A tap near the left edge of a swipe row could press "Delete", which is only there for a screen reader. It no longer
+  can.
+- The F keys reach the app in browsers, on Android and on iPhone and iPad: F2 renames in a tree there now too.
+
+**To change**
+
+`sui` is `vein` now. In the app's folder, with its files committed first:
+
+```sh
+git ls-files -z '*.blood' | xargs -0 perl -pi -e 's/\bsui\b/vein/g'
+```
+
+A plugin whose name changed changes in package.blood too.
+
+| Before | Now |
+|---|---|
+| `sui`, in code and in `package.blood` | `vein` |
+| `vein modules`; `module` in a `Reply` or `Answer` | `vein plugins`; `plugin` (`r.plugin == "health"`) |
+| In a plugin of your own: `module.json`, and `module` in Swift, Kotlin and JavaScript | `plugin.json`, and `plugin` on a view, a call and what is delivered (`plugin.activity`, `native.plugin("notify")`) |
+| `home`, the plugin, and `home.` in code | `widgets`. `widget`, which a widget is drawn with, keeps its name |
+| `speech`, the plugin: `speech.` in code, `speech.fake`, and `"speech"` in app.json | `dictation`, `dictation.`, `dictation.fake`, `"dictation"` |
+| `model`, the plugin: `model.` in code, `model.Answer` | `ai`, `ai.`, `ai.Answer` |
+| `sound.say(words, language)` | `sound.speak(words, sound.Voice { language })`; without the voice it reads as the phone does |
+| `people.pick`, `people.all`, `people.Contact` | the same names under `contacts`: `vein add contacts` |
+| `people.add`, `agenda`, `remind`, `reminders`, `people.Appointment`, `people.Reminder` | the same names under `calendar`: `vein add calendar` |
+| `people.finish`, `.Finished(id)` | `calendar.complete`, `.Completed(id)` |
+| `people.here`, `.Here { contacts, reminders }` | `contacts.here`, `.Here(here)`: `contacts` was `here == .Yes`. `calendar.here`, `.Here(here)`: `reminders` was `here.reminders == .Yes` |
+| `background.download`, `upload`, `cancel`, `background.Transfer` | the same names under `transfers`: `vein add transfers` |
+| `background.transfers`, `.Transfers(names)` | `transfers.list`, `.Names(names)` |
+| `.Progress`, `.Transferred`, `.TransferFailed` of `background.Event` | of `transfers.Event` |
+| In a test, `background.fake.transferred`, `.transfer_failed` | `transfers.fake.transferred`, `.transfer_failed` |
+| `review.ask` | `review.request`: `ask` is what asks for a permission |
+| `web.outside` | `application.open`: `vein add application` |
+| `geofence.watch`, `unwatch`, `geofence.Watch`, `geofence.Event.Moved` | `trip.watch`, `trip.unwatch`, `trip.Watch`, `trip.Event.Moved`: `vein add trip`, and ask with `trip.ask`. A trip needs the location only while the app is in use; after a restart of the phone it goes on by itself only where `geofence.ask` got it at all times |
+| `motion.watch_steps` on Android, nothing said in app.json | `"android": { "permissions": ["ACTIVITY_RECOGNITION"] }` in app.json: an app that only reads tilt no longer declares it |
+| `phone`, one package | `application`, `device` and `cellular`: an app carries only what it uses. Android's permission for the phone's basic state now comes only with `cellular`. While the app is away, only the newest time, battery and network wait for it |
+| `phone.watch_clock`, `now`, `locale`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`, `Clock` | the same names under `application`, as `application.open` |
+| `phone`'s `.Active`, `.Inactive` | `application.Event` |
+| `phone`'s `.Started`, `.Opened(link)` | `native.life(r)`, which needs no package |
+| `phone.watch_battery`, `watch_network` | `device.watch_battery`, `device.watch_network` |
+| `phone.address`, `.Address` | `device.network_address`, `.NetworkAddress` |
+| `phone.cellular`, `.Cellular` | `cellular.about`, `cellular.Event.About` |
+| `phone.about`, `phone.device`, `.About`, `.Device` | `application.about` (name, id, version, build, installed, source) and `device.about` (maker, model, system, tablet, simulator, memory, cores). Language and country are in `application.locale`, the time zone in the clock's `place` |
+| In a test, `phone.fake.locale`, `.device`, `.cellular`, `.address` | `application.fake.locale`, `device.fake.about`, `cellular.fake.about`, `device.fake.network_address` |
+| `testing.Way` | `drive.wire.Way`. `.Left` and the others read as before |
+| `vein.Now`, `vein.now_bar`, `vein.now_bar_with` | gone: draw what is under way on a `vein.bottom_accessory` (docs/components.md, "A bar of your own over the tabs") |
+| `photos.take`, answered `photos.Event.Picked` | `camera.take`, answered `camera.Event.Photo`: `vein add camera` |
+| `photos.record`, answered `photos.Event.Picked` | `camera.take_video`, answered `camera.Event.Video(path)` |
+| `camera.Event.Photo(path)` | `.Photo { path, width, height }` |
+| In a test, for what `camera.take` or `shoot` answers | `Dep { name: "camera.fake", allow_ffi: true }` and `camera.fake.photo(path)` |
+| A `match` on `camera.Event` or `photos.Event` without `_` | `camera.Event` has `Here` and `Access` too, `photos.Event` has `Saved` |
+| `sound.record`, `sound.Event.At`, `sound.Event.Recorded` | `recorder.start`, `recorder.Event.At`, `recorder.Event.Recorded`: `vein add recorder`, and `recorder.finish` ends it. An app that only plays or reads aloud no longer carries the microphone permission |
+| `camera` on an iPhone, without a word about the microphone | a live video asks for it, with "Records sound with your videos.". Your own words: `"plist": { "NSMicrophoneUsageDescription": "…" }` in app.json |
+| `library.save(path)` without an album | `photos.save(path)`, answered `photos.Event.Saved`. `library.save(path, album)` takes the album's name, always |
+| `library.Access`: `.All`, `.Chosen`, `.Nothing` | `library.Event.Access` carries a `native.Access`: `.Allowed`, `.Partly`, and `.CanAsk`, `.SettingsOnly` or `.Forbidden` |
+| A `match` on `library.Event` without `_` | it has `Deleted` and `Changed` too |
+| `.Here(yes)` of `appleid`, `attest`, `background`, `ble`, `geofence`, `health`, `livephoto`, `passkeys`, `push`, `scanner`, `tracking`, `nfc`, `search`, `shortcuts` | `.Here(here)`: `yes` was `here == .Yes` |
+| a `match` over every event of `biometrics`, `location`, `dictation`, `library` or `trip` | one arm more, `.Here(here)`: all of them, and `haptics`, now answer `here` |
+| `screen.Event.Can`, `compose.Event.Can` | `.Here(h)`, and the flags there and in `motion.Here` are `native.Here`: `h.turn == .Yes` |
+| `model.Availability`: `.Ready`, `.NeedsDownload`, `.NotThisPhone` | `native.Here`: `.Yes`, `.NotYet`, `.NoneHere` |
+| In a test: `scanner.fake.here`, `livephoto.fake.here`, `screen.fake.can`, `background.fake.finished`, `player.fake.finished` | the first two take a `native.Here`; `screen.fake.here`, `transfers.fake.transferred`, `player.fake.ended` |
+| `geofence.Event.Allowed { while_open, always }` | `.Access(may)`: `always` was `may == .Allowed`, and `.Partly` is only while the app is open |
+| `notify.Event.Allowed(yes)` | `.Access(may)`: `yes` was `may == .Allowed \|\| may == .Partly` |
+| `testing.notifications(false)` | `notify.fake.access(.SettingsOnly)` |
+| `tracking.state` | `tracking.access`, answered `.Access(may)`; the advertising id is `tracking.advertising_id`, answered `.Id(id)` |
+| `speech.Event.Denied` | `.Failed` with the code `denied` |
+| `video.Event.Failed(words)` | `.Failed(error)`: the words are `error.words` |
+| `geofence.follow`, `unfollow`, `geofence.Follow` | `trip.watch`, `trip.unwatch`, `trip.Watch`: see `geofence.watch` |
+| `background.release`, `home.end_activity` | `background.finish`, `widgets.finish_activity` |
+| `player.Event.Finished`, `background.Event.Finished`, `http.say`, `video.player`, `biometrics.ask`, `model.ask`, `appleid.Ask` | `player.Event.Ended`, `transfers.Event.Transferred`, `http.write`, `video.view`, `biometrics.confirm`, `ai.write`, `appleid.Wanted` |
+| `latitude`, `longitude` in `location.Place`, `location.Spot`, `geofence.Fence` | `lat`, `lon` |
+| Conversation parts in `sui`: `composer`, `Composer`, `Composing`, `working`, `heard_line`, `entry_box`, `EntryBox`, `Mention`, `mentioned`, `MentionField`, `mention_field` | `chat.` and the same name: `vein add chat` |
+| Card grids and columns: `sui.card_grid`, `CardGrid`, `Card`, `CardEvent`, `CardAt`, `board`, `BoardColumn`, `Board`, `BoardTap`, `BoardSpec` | `board.grid`, `Grid`, `Card`, `Event`, `CardAt`, `columns`, `Column`, `Board`, `Tap`, `Spec`: `vein add board`. `vein.card`, the plain box, stays |
+| `web.` for a page inside the app: `Browser`, `BrowserTap`, `Shown`, `browser`, `page`, `tell`, `Do`, `Page`, `Rules`, `Trouble`, `judge`, `host_of`, `host_name`, `scheme_of`, and its events (`Changed`, `Broke`, `Said`, `Scrolled`, `Left`, `Elsewhere`) | `webview.` and the same name, in `webview.Event`: `vein add webview`. In a test the view is `"webview.page"`. `web.open`, `web.sign_in` stay |
+| A `match` on `web.Event` with `_` after `Closed`, `Back`, `Failed` | take the `_` out |
+| A `match` on `motion.Event` without `_`, or a `motion.Here` you write yourself | it takes a branch for `Attitude`, and names `angles` too |
+| `v.spoken_action` for something the keyboard reached only by Tab | it is no Tab stop any more: give the keyboard a press or `v.key` of its own, or a part that opens its actions by key |
+
+## 0.2.4
+
+**Fixed**: on Android 10 to 13 the first touch closed the app, in every version of Vein until now: it asked the phone for a
+time only Android 14 can give. An app built for Android with an earlier Vein should be built again.
+
+**Fixed**: while `vein dev web` ran, another program on your computer could listen to what was asked of the app and
+answer for it. Now only the page Vein opens can be used by `vein do`; a page you open by hand still gets new code.
+
+**To change**: `phone.ask_review` is now `review.ask`, in the module `review`. Add `review` to your app's `deps` in
+package.blood; only apps that have it carry Google's review library.
+
+**What a screen reader hears**
+
+- `chart.funnel`, `chart.heat` and `chart.pie` say each thing once. A pie with a hole and no `middle` says "Total: …".
+- A chart says its `words` first, not as part of its last step. `sui.skeleton` says "Loading": it said nothing.
+- Headings of Markdown are headings.
+
+**For agents**
+
+- `vein do record` writes what is done to a running app, by a finger, a mouse or an agent, as a test in the app's own
+  words, and runs it once without a screen. What a secret field holds is never written, also when the app shows the
+  password meanwhile: the test says where to put your own.
+- `vein do logs` gives the app's last lines and `vein do timings` how long the last action took to come to rest.
+  In a line, what follows the name of a password, a token or a cookie is hidden, also in a query and in JSON in the
+  middle of it, in an address and in a header. A value on the line after its name is not seen.
+- A recording writes a link that was opened, such as one that sets a new password, without what is secret in it.
+- Android: the token of a `vein dev` run goes into the app's own folder. Another app on the phone could have set it
+  through the launcher. A `"dev": true` written into app.json no longer reaches an app built for people.
+
+**Text that fits**
+
+- A line can be set smaller before it wraps or is cut: `ui.Font.shrinks(0.7)`, and `v.one_size()` for parts that stand
+  side by side as equals.
+- Numbers (readings, a row's value, table cells) shrink to 0.7 before they are cut, and a number is never broken in two.
+  The words of buttons, segments, tabs and sheet bars shrink to 0.85. Titles and running text keep their size.
+- A segmented control whose words do not fit scrolls sideways, and a tab bar shows all its names a size smaller before
+  it shows only the open one's.
+- `sui.span` takes `least:`, how small its words may be set.
+
+**Charts**
+
+- Charts are a package of their own, `chart`. The core no longer holds them.
+- To change: run `vein add chart`, then write `chart.` where a chart had `sui.`. `sui.chart` is `chart.plot`,
+  `sui.chart_with` is `chart.plot_with` and `sui.Chart` is `chart.Plot`. `chart.gauge` takes a
+  `chart.Gauge { words, shown, value }`. `sui.trend` and `sui.bars` are gone: write the `.Line` or `.Bars` mark.
+  `sui.heat_with` is gone: give `chart.Heat` a `tells` slide.
+- A screen reader hears each series of a radar as one row, its name with its value.
+- `Component.Chart` and `size.chart_reading` are gone: neither changed anything.
+
+**To change**
+
+- `ListRow.pressed` is now only 0 or 1: the row follows the finger without running `draw`. A row that reads the value on
+  its way passes `ripple: true` in its `ListSpec`.
+
+**Motion**
+
+- Presses, picks and changes in `sui` controls move without running `draw`: it runs for the change, not for the way there.
+- Motion takes its real time however slowly frames come. A browser that draws a few a second no longer plays a glide in
+  slow motion.
+
+**Lists**
+
+- `v.on_visible(seen: msg, after: 1.0, gone: .Some(other), of: key)` tells the app what has come into view and what has
+  gone, for paging, impressions and videos. An app that does not use it pays nothing.
+- `sui.masonry`: columns of unequal height, as lazy as `sui.list`.
+
+**The palette**
+
+- A list that changes or scrolls under a resting mouse no longer takes the choice from the keyboard. `v.pointer_at()`
+  tells a draw where the mouse was.
+
+**The app's start and links**
+
+- They reach every app, with or without the `phone` module: `native.life(r)` in `App.heard` answers `Started` and
+  `Opened(link)`. `phone.heard` goes on giving `.Started` and `.Opened`, so nothing changes for an app that uses it.
+- A plugin of your own that must run from the start says `"early": true` in its `module.json`, on every platform. Until
+  now only an iPhone read it; Android and the web started a list of Vein's own plugins and none of yours.
+
+**Your plugin can do what Vein's can**
+
+- `module.json` takes `"config"`, `"practice"`, `"web_credentials"`, `"actions"`, `"share_page"`, `"web_worker"` and
+  `"app_group"`: the parts of a build that only Vein's own plugins had, by name. Swift and Kotlin plugins have `config`,
+  what app.json says. See [plugins](docs/plugins.md#a-part-in-the-build).
+- A key that nothing reads, in `app.json` or in `module.json`, now stops the build and names the one nearest to it: take
+  it out or spell it right.
+
+**Fakes are each module's own**
+
+- A test's ready answers moved out of `testing` into a package of the module they are for, which a plugin of yours can
+  have too. In your app: name the fake's module beside `testing` in `package.blood`, as in
+  `Dep { name: "http.fake", allow_ffi: true }`, and write the new name. `node scripts/use-fakes.mjs FOLDER` does both.
+- In your app: `testing.http` -> `http.fake.got`, `offline` -> `http.fake.offline`, `place` -> `location.fake.at`,
+  `notifications` -> `notify.fake.access`, `push_token` and `push_message` -> `push.fake.token` and `.message`,
+  `due`, `transferred` and `transfer_failed` -> `background.fake.due`, `.finished` and `.transfer_failed`, `crossed`
+  and `moved` -> `geofence.fake.crossed` and `.moved`, `apple_person` -> `appleid.fake.signed_in`, `passkey_made` and
+  `passkey_used` -> `passkeys.fake.made` and `.signed_in`, `loud`, `spoken` and `silent` -> `speech.fake.level`,
+  `.words` and `.ended`, `picked` -> `photos.fake.picked`, `screen_can`, `screenshot`, `recording` and `brightness` ->
+  `screen.fake.can` and the same names, `saved` -> `library.fake.saved`, `motion_here`, `reading(0, …)` and `attitude`
+  -> `motion.fake.here`, `.reading(.Accelerometer, …)` and `.attitude`, `voices` -> `sound.fake.voices`, `locale`,
+  `device`, `cellular` and `address` -> the same names in `phone.fake`, `track_at`, `track_finished`, `next_track` and
+  `previous_track` -> `player.fake.at`, `.finished`, `.next` and `.previous`, `scanner_here` and `scanned` ->
+  `scanner.fake.here` and `.pages`, `livephoto_here` and `live_picked` -> `livephoto.fake.here` and `.picked`.
+- What a fake answers is now the module's own event. In your app: `.slowly(2.0)` after one -> a fourth argument to
+  `p.fake`, as in `p.fake("http.send", http.fake.got(200, ""), "", 2.0)`.
+
+**Where there is little room**
+
+- `sui.item_row`: a title takes two lines, three with large text, and then ends in "…"; the value moves under the words when
+  both do not fit. `sui.labeled_content`: a long value stays whole and goes under its name.
+
+**The phone**
+
+- `web` is two packages. `web` opens a page in the system's browser and signs in; `webview` shows pages inside the app,
+  with `webview.Browser` and `webview.page`. An app that only signs in carries no page view, browser, Share or clipboard.
+- `search` works on Android, in the launcher's search: it finds titles only, among the app's 11 newest things, and was
+  seen on a Pixel emulator only.
+- What is typed in stays above the keyboard on a phone on its side and after a turn, in the phone's own fields too. What
+  you scrolled away from stays where it is when the keyboard comes or goes.
+- `screen.ready` and `"launch_hold"` in app.json: the launch screen stays until the app has something to show, ten
+  seconds at most, on iPhone, Android and the web.
+- `motion.watch_attitude`: pitch, roll and yaw, the same on all three.
+- `receive` in an installed web app, in Chrome and Edge: it is offered in the share sheet.
+- QR and bar codes are read in Safari, Firefox and every other browser without a reader of its own. The reader, about
+  400 KB compressed, is fetched when a camera reads codes, never with the app. It works in a worker of its own.
+- "Can this device?" and "may the app?" are answered in the same words: `native.Here` (`.Yes`, or why not) and
+  `native.Access` (`.CanAsk`, `.Allowed`, `.Partly`, `.SettingsOnly`, `.Forbidden`). `notify` has `here` and `access`
+  beside `ask`, and `nfc` has `cancel`.
+
+**Building blocks**
+
+- `sui.hold_button` without a `msg` can be used by somebody who cannot hold: one press sends `starts`, the next `ends`,
+  and a screen reader says whether it is on.
+- `chat.bubble`: one message of a conversation, at the sender's side.
+- The parts of a conversation are a package of their own, `chat`, and the card grid and the columns of cards are
+  another, `board`. An app that does not use them no longer carries them.
+- What stands in a `chat.entry_box` in the field's place, such as a line of words, keeps the field's height.
+
+**The device**
+
+- `camera` reads QR codes on Android too, in an app that adds the new `barcodes` package:
+  [ZXing](https://github.com/zxing/zxing), about 0.2 MB. An app that only takes pictures carries none of it. Bar codes
+  are not yet shown to work there.
+- Picture in picture on Android, for a video with `background: true`, as on iPhone.
+- `review.ask` shows the App Store's or Google Play's review box, and does nothing where it cannot be shown.
+- A recording goes on while the app is away, on both phones, when app.json has `"background_recording"`.
+  Swiping the app away ends it. [What the stores ask of such an app](docs/device.md#while-the-app-is-away).
+- While the app is not on screen, only the newest `At` of a recording or of `player` waits for it, not ten for every
+  second away. A plugin of your own marks such an event with `@native.Events(newest: true)`.
+
+**Fixed**
+
+- `vein add home` in an app with no widget builds for the iPhone again.
+- Two apps with the same name in one project are two apps to Xcode: each takes its package's name too, and so do the files
+  `vein build` makes. Before, asking for one could build the other.
+- A built web app did not start in Firefox.
+- `webview.Browser` on the web: "Open it", after an address typed for another site, opened the one before.
+- `webview.Browser` offers "Open in…" for web addresses only: for any other the phones did nothing.
+
+**To change**
+
+- in your app: one that uses a conversation's parts runs `vein add chat`, and `sui.composer`, `sui.Composer`, `sui.Composing`,
+  `sui.working`, `sui.heard_line`, `sui.entry_box`, `sui.EntryBox`, `sui.Mention`, `sui.mentioned`, `sui.MentionField` and
+  `sui.mention_field` are now `chat.` and the same name.
+- in your app: one that rearranges cards runs `vein add board`: `sui.card_grid` is `board.grid`, `sui.CardGrid` `board.Grid`,
+  `sui.Card` `board.Card`, `sui.CardEvent` `board.Event`, `sui.CardAt` `board.CardAt`, `sui.board` `board.columns`,
+  `sui.BoardColumn` `board.Column`, `sui.Board` `board.Board`, `sui.BoardTap` `board.Tap` and `sui.BoardSpec`
+  `board.Spec`. `sui.card`, the plain box, stays.
+- in your app, only if it shows pages inside itself: `vein add webview`, and write `webview.` for `web.` in `Browser`,
+  `BrowserTap`, `Shown`, `browser`, `page`, `tell`, `Do`, `Page`, `Rules`, `Trouble`, `judge`, `host_of`, `host_name` and
+  `scheme_of`, and for the events of a page (`webview.Event`: `Changed`, `Broke`, `Said`, `Scrolled`, `Left`,
+  `Elsewhere`). `web.open`, `web.sign_in`, `web.outside` and their `web.Event` stay. In a test the view is
+  `"webview.page"`.
+- in your app, only if a `match` on `web.Event` has `_` after `Closed`, `Back` and `Failed`: take it out.
+- in your app: `notify.Event.Allowed(yes)` is now `.Access(may)`: `yes` was `may == .Allowed || may == .Partly`.
+- in your app: `nfc.Event.Here(yes)` is now `.Here(here)`: `yes` was `here == .Yes`.
+- in your app: `testing.notifications(false)` is now `notify.fake.access(.SettingsOnly)`.
+- in your app, only if your code does one of these: a `match` on `motion.Event` without `_` takes a branch for
+  `Attitude`, and a `motion.Here` you write yourself, as in a test, names `angles` too.
+
+## 0.2.3
+
+**Building blocks**
+
+- Text can stop after a number of lines, the last argument of `sui.text` and `v.text_box`: it ends in "…" at a word, and
+  `v.cut_off(key)` says whether to show "More".
+- `sui.state_tile` and `sui.viewer`: a tile for one thing with a state (ready, on its way, failed), and anything full screen,
+  with a pinch and a pull to leave.
+- `sui.entry_box` and `sui.hold_button`: the composer's box and its key, for a box of your own.
+- Two recipes in docs/components.md, from public parts alone: a track with two thumbs, and things carried between
+  boxes.
+- On Android 13 and later, Back closes an open "@" list before the keyboard, and the list follows its field when the screen
+  turns.
+- `sui.drop_area` lights up while something is held over it: before, it only did when something else drew the screen.
+  Dragging was tried with real files in Chromium.
+- A finger that comes down on a text field and scrolls no longer brings up the keyboard. A tap still does.
+- `sui.unfold`, what `disclosure_group` and `accordion` are made of, and `v.spoken_action`: what a gesture does, offered to a
+  screen reader by name.
+
+**The device**
+
+- `model` works on Android too, on the few phones that have Gemini Nano, through Google's ML Kit. Google's terms bind you: not
+  for an app that people under 18 are likely to use, nor for medical advice, and ML Kit sends Google metrics about its use.
+  [Read this first](docs/device.md). It has never answered on a real phone yet. An app without `model` carries none of it.
+
+**The painter**
+
+- What Blood 0.0.22 fixed in its own `ui` is in ours, and `scripts/update-blood.sh ui VERSION` brings the next release's.
+
+**The tool**
+
+- `vein dev web sim mac` runs several places at once: a save is compiled once for each kind of machine and goes to all of
+  them. While it runs, `i`, `a`, `w`, `m` and `p` open more places, and `?` lists the keys.
+- New commands: `vein devices`, `vein open FILE|ADDRESS`, `vein run WHERE` and `vein config`, the first and last with `--json`.
+  A mistyped word gets the nearest right one, and a command ends with 0, 1, 2 or 3 by what went wrong.
+- `vein test` is much faster for a package with many tests: it compiles them in one run, as large as the computer's free
+  memory allows, and no longer checks the code twice.
+- From a checkout, `./vein` compiles itself again only when its code is different, not when git gave the files a new time.
+- `vein test --part 2/6` runs one share of the tests, for several machines at once. `--on web` runs only
+  the files with tests that start from the launched app, no longer all others first.
+- `vein do` and `vein mcp` have the rest of a hand (`hold`, `swipe`, `drag`, `pinch`, `scroll`, `key`, `back`) and say what an
+  app did: `why`, `state` and `requests`, with passwords and tokens hidden inside the app. They work on Android too.
+- `vein mcp --install` shows what it changes in a file, and changes nothing else in it. `--dry-run` only shows it.
+- A control that is switched off is still what it is to a screen reader, and says that it is unavailable.
+- `vein measure APP android|web|phone|sim` says how long a cold start takes, step by step.
+- The first Android build is shorter: Blood and Kotlin compile at the same time.
+
+## 0.2.2
+
+**To change**, only if you wrote a plugin before 0.2.0: calls are declared in the plugin's `enum Call`, and that is the one way
+now. Gone are `native.call` with a name as a string, `on("name")` in Kotlin and `on(waiting:)` in Swift, classes that end in
+`Module`, and a `.js` file that exports a function. [docs/plugins.md](docs/plugins.md) shows a whole plugin.
+
+**Building blocks**
+
+- `sui.drop_area` and `v.on_drop`: files, words and links dragged in from outside, in browsers, on an iPad, a Mac and Android.
+  A press opens the picker where there is nothing to drag. Tested with a pretended drag, not yet with a real one.
+
+**The phone**
+
+- Everything here was tried in simulators and an emulator, not yet on a phone in the hand.
+- `model`: the language model that is on the iPhone or Mac itself. Ask it, or have it fill in a struct of yours. Nothing leaves
+  the device.
+- `search`: things of your app in Spotlight.
+- iPhone: a tap on a notification reaches the app also when the app was closed. Before, the tap was lost, or it ended the app.
+- `vein build` writes Apple's privacy manifest from what each plugin and `app.json` say, and names what gives no reason. See
+  [docs/plugins.md](docs/plugins.md#privacy).
+- Android: a video with `background: true` goes on in a small window when the app is left.
+- Android, TalkBack: a scroll that moves nothing is not offered again.
+
+**Better**
+
+- Vein is built with Blood 0.0.22.
+- Every part takes its space from one scale, `theme.space`: 12 typed gaps are left of 121. With large text the space between
+  things grows, and the room inside a card stays even.
+- A short label keeps its line beside a word that is too long for its row.
+- A test that counts a call no plugin has fails, as one that fakes it does.
+- `module.json` is only for what the files cannot say. Most plugins need none.
+
+## 0.2.1
+
+**Building blocks**
+
+- A list at the caret: `v.list_at_caret` keeps a list by the words being typed and lends it the arrow keys, Return and Escape.
+  `sui.mention_field` and the names in `sui.composer` are made with it.
+- Charts: ranges from low to high, points sized or grouped with a trend line, and lines in steps.
+- `sui.color_panel`, `sui.editable_tree` (rename a line, carry it into a folder), and panes one above the other.
+- Markdown: code stands on its line's baseline, a wide table wraps before it scrolls, and a long reply costs the same per word
+  as a short one.
+
+**The phone**
+
+- `photos.cropper`: a crop screen, drawn in Blood, that gives back the cut picture.
+- Android: a Live Activity is a notification that stays, and a Live Update on Android 16. Controls are Quick Settings tiles there
+  and Control Center controls on iPhone, from one declaration. Tried on an Android 15 emulator.
+- Links: `vein build` writes the files your site must serve, from `apple_team` and `android.sha256` in `app.json`. See
+  [docs/links.md](docs/links.md).
+
+**For builders of plugins**
+
+- A plugin in five minutes: [docs/plugins.md](docs/plugins.md). `vein add` prints the lines to paste, and an error in a plugin
+  names its own folder.
+- `vein build APP sim` makes the iPhone app for a simulator, without an Apple team.
+
+**Better**
+
+- A heading of its own (`sui.heading`, `sui.section_heading`) stands by the card it heads. In 0.2.0 it stood by the card before.
+- `vein test --on web` waits until a page truly rests, also on a slow computer.
+
+## 0.2.0
+
+**For agents and scripts.** `vein do` sees and uses a running app: it reads the screen as words, taps, types, waits and takes
+pictures. `vein mcp` offers the same to Claude Code, Cursor and Codex. It exists only while `vein dev` runs, only on your
+computer. It was tried in a browser and in the iPhone simulator. See [docs/agents.md](docs/agents.md).
+
+**New parts**
+
+- Markdown: all of CommonMark and GitHub's extras, for whole documents and for replies that stream in.
+- Charts from marks that go together: lines, bars, areas, candlesticks, a second axis; radar and funnel. Nothing leaves its box.
+- Table, tree, panes, split button, combobox, command menu, steps and choices, cards, accordion, callout, description list,
+  breadcrumb, pages, skeletons, toasts with Undo, avatar group, time and date range, code field, carousel, board.
+- Layout parts and one spacing scale (`e.space`), so that gaps agree everywhere. See [docs/components.md](docs/components.md).
+- Text motion: numbers roll, words fade or push, letters come one by one, icons change into each other.
+- Addresses: a link opens its page, on the web with Back and Forward, and on iPhone and Android.
+
+**The phone**
+
+- Home Screen widgets on Android, from the code that makes the iPhone's.
+- The photo library, video recording, Bluetooth and NFC. Bluetooth and NFC were never tried with a real device or tag.
+- App bundles for Google Play: `vein build APP android --bundle`.
+- The browser inside the app follows its page and goes back within it.
+
+**Better**
+
+- A tap on a tab bar or a floating button counts while the page under it still glides.
+- Scrolling lights up nothing under the finger.
+- Text wraps or shrinks before it leaves its container.
+
+**To change**
+
+- There is one look now. `glass`, `frosted`, `GlassKnobs` and what belonged to them are gone: use `card`, or a box with a ground
+  of the theme's.
+- `bar_chart`, `line_chart`, `series_chart`, `track_chart` and the `sparkline_…` ones became `sui.chart` with marks, and
+  `ring_chart` became `sui.pie`.
+
+## 0.1.0
+
+The first one: apps in Blood for iPhone, Mac, Android and the web, `vein` on Mac and Linux, 39 plugins for what phones can do.

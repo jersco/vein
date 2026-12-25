@@ -1,0 +1,194 @@
+/// Accessibility, checked on the screen as it is: what every app should get right.
+namespace testing
+
+/// Something a person could not use, or not read.
+pub struct Problem {
+    /// "no name", "too small", "cut off", "broken", "sticks out", "on top of each other", "hard to read" or "too full".
+    pub kind: str
+    /// What it is: its words, or where it is.
+    pub words: str
+    pub why: str
+}
+
+/// How far apart two colours are in light, from 1 (the same) to 21 (black on white).
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (a.light(), b.light())
+    (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
+}
+
+priv fn tenth(x: f32) -> f32 { std.f32.floor(x * 10.0 + 0.5) / 10.0 }
+
+priv fn bytes_of(words: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let all = std.bytes.of_str(words)
+    for x in all.view_of() { out.push(x) }
+    out
+}
+
+/// The widest stretch a line may not be broken in (a word, or a number with its unit), and how many there are.
+priv fn widest_word(measure: testing.Letters, font: ui.Font, words: str) -> (f32, u64) {
+    let bytes = bytes_of(words)
+    let to = bytes.len()
+    let widest: f32 = 0.0
+    let count: u64 = 0
+    loop (from: u64 = 0) {
+        let end = ui.engine.unit_end(bytes, from, to)
+        if end > from {
+            widest = std.num.max<f32>(widest, ui.engine.TextSystem.line(measure, font, bytes, from.to_u32(), (end - from).to_u32()).w)
+            count = count + 1
+        }
+        if end >= to { break () }
+        continue(end + 1)
+    }
+    (widest, count)
+}
+
+/// What is wrong with how words stand in the box they got, as this phone measures and breaks them: "broken" when a
+/// word or a number is split over two lines, "cut off" when not all of it shows. A sentence may break a word that
+/// is wider than the whole line; a few words may not.
+priv fn ill_set(measure: testing.Letters, t: ui.ios.Lettering) -> Option<(str, str)> {
+    let r = t.rect
+    if r.w <= 0.0 { return .None }
+    let one = bytes_of(t.words)
+    let len = one.len().to_u32()
+    let line = ui.engine.TextSystem.line(measure, t.font, one, 0u32, len)
+    let lines = r.h >= line.h * 1.9
+    let (word, words) = widest_word(measure, t.font, t.words)
+    if lines && words <= 3 && word > r.w + 0.01 { return .Some(("broken", "a word of ${tenth(word)} points breaks in two in ${tenth(r.w)}")) }
+    // Half a point is rounding.
+    if line.w <= r.w + 0.5 && !t.words.contains("\n") { return .None }
+    let need = ui.engine.TextSystem.wrap(measure, t.font, one, 0u32, len, r.w + 0.5)
+    // Text that is cut at its `lines` on purpose needs no more height than those.
+    let most = t.font.max_lines.to_f32()
+    let asked = if most > 0.0 { std.num.min<f32>(need.h, line.h * most + t.font.leading * (most - 1.0)) } else { need.h }
+    if asked <= r.h + line.h * 0.25 { return .None }
+    .Some(("cut off", if !lines { "${tenth(line.w)} points of words in ${tenth(r.w)}" } else { "it needs ${tenth(need.h)} points of height and has ${tenth(r.h)}" }))
+}
+
+/// The smallest side a target may have before it is called too small. Apple asks for 44 and lets its own small
+/// controls go down to 28.
+pub fn Phone.smallest_target<Msg>(mut p: Phone<Msg>, points: f32) { p.smallest = points }
+
+/// The contrast under which text is called hard to read.
+pub fn Phone.least_contrast<Msg>(mut p: Phone<Msg>, ratio: f32) { p.faintest = ratio }
+
+/// What is wrong with the screen for someone who taps with a thumb, listens to it or reads it in the sun:
+///
+/// - something that can be tapped and has no name for VoiceOver,
+/// - a target under 44 points wide or high (`p.smallest_target`), except a link in a sentence,
+/// - text that does not fit: it ends in "…" or is cut away, or has a word or a number broken in two (not what was typed
+///   into a field, which scrolls),
+/// - something painted outside its card or off the side of the screen, and words that lie on other words,
+/// - a canvas that was asked for more shapes than it holds and leaves some out,
+/// - text under 3 in contrast with what is behind it (`p.least_contrast`; 4.5 is what WCAG asks of small text).
+///
+/// Only what is on the screen now is looked at, so scroll and look again for the rest. What is still moving gets half a
+/// second to come to rest first.
+pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> Vec<testing.Problem> {
+    p.ready(mut app)
+    // A button that was just tapped is still a little smaller, and lit.
+    for _ in 0..60 { if p.kept.touch.glowing() || p.moving() { p.frame(mut app) } else { break } }
+    let out: Vec<testing.Problem> = []
+    let spoken = ui.ios.spoken(p.w)
+    let (wide, high) = (p.wide.to_f32(), p.down().to_f32())
+    let touchables = ui.ios.touchables(p.w, wide, high)
+    let targets: Vec<ui.Rect> = []
+    for t in touchables { targets.push(t.rect) }
+    let letterings = ui.ios.letterings(p.w)
+    for t in touchables {
+        // One point of a row is a control for a screen reader alone, which no finger is meant to find.
+        if !t.reachable || (t.whole.w <= 1.5 && t.whole.h <= 1.5) { continue }
+        let name = ""
+        let found = false
+        let disabled = false
+        for k in 0..spoken.len() { if spoken[k].id == t.id { name = spoken[k].words.clone(); found = true; disabled = (spoken[k].flags & ui.DISABLED) != 0u8 } }
+        // Not told to VoiceOver at all: a backdrop or a cover that only takes the touch.
+        if !found || disabled { continue }
+        let place = "the button at ${t.rect.x.to_i32()}, ${t.rect.y.to_i32()}"
+        if name == "" { out.push(testing.Problem { kind: "no name", words: place.clone(), why: "it can be tapped, and VoiceOver has nothing to say for it" }) }
+        let small = p.smallest - 0.5
+        if (t.whole.w < small || t.whole.h < small) && !in_a_sentence(t.rect, letterings, targets) { out.push(testing.Problem { kind: "too small", words: if name == "" { place.clone() } else { name.clone() }, why: "${tenth(t.whole.w)} by ${tenth(t.whole.h)} points; a finger needs ${p.smallest} by ${p.smallest}" }) }
+    }
+    p.drawn_wrong(mut out)
+    for t in letterings {
+        let r = t.rect
+        // Words of no size are there for a screen reader alone.
+        if t.points < 1.0 || r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > wide || r.y > high { continue }
+        // What cannot be used, and the hint of an empty field, may be faint: the phone's own are.
+        let off = false
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        for k in 0..spoken.len() {
+            let s = spoken[k].rect
+            if !s.contains(cx, cy) { continue }
+            if (spoken[k].flags & ui.DISABLED) != 0u8 || (spoken[k].role is .TextField && spoken[k].words == t.words) { off = true }
+        }
+        if !off && t.ink is .Some(ink) && t.behind is .Some(behind) {
+            let c = contrast(ink, behind)
+            if c < p.faintest { out.push(testing.Problem { kind: "hard to read", words: t.words.clone(), why: "its contrast is ${tenth(c)}; it should be ${tenth(p.faintest)} or more" }) }
+        }
+    }
+    out
+}
+
+/// Whether the target at `r` is a link in a sentence: nothing but words, a line high, with words that cannot be tapped
+/// beside them in their line, or inside a paragraph that a screen reader is told as one and that says more than they
+/// do. WCAG asks no more of such a link than its words take.
+priv fn in_a_sentence(r: ui.Rect, letterings: Vec<ui.ios.Lettering>, targets: Vec<ui.Rect>) -> bool {
+    let size: f32 = 0.0
+    let own = ""
+    for t in letterings {
+        if t.points >= 1.0 && r.contains(t.rect.x + t.rect.w * 0.5, t.rect.y + t.rect.h * 0.5) && t.rect.w >= r.w - 10.0 { size = t.points; own = t.words.clone() }
+    }
+    if size == 0.0 || r.h > size * 1.9 { return false }
+    for t in letterings {
+        let n = t.rect
+        // A paragraph's words for a screen reader, of no size, lie over all its lines.
+        if t.points < 1.0 {
+            if n.contains(r.x + r.w * 0.5, r.y + r.h * 0.5) && t.words.len() > own.len() && t.words.contains(own) { return true }
+            continue
+        }
+        if std.f32.abs(t.points - size) > 2.5 { continue }
+        let tapped = false
+        for o in targets { if o.contains(n.x + n.w * 0.5, n.y + n.h * 0.5) { tapped = true } }
+        let beside = std.num.min<f32>(n.y + n.h, r.y + r.h) - std.num.max<f32>(n.y, r.y)
+        let apart = std.num.max<f32>(n.x - (r.x + r.w), r.x - (n.x + n.w))
+        if !tapped && beside >= r.h * 0.5 && apart >= -0.5 && apart <= 12.0 { return true }
+    }
+    false
+}
+
+/// What is out of its place on the screen: cut off, broken, sticking out, on top of something else, or left out.
+fn Phone.drawn_wrong<Msg>(p: Phone<Msg>, mut out: Vec<testing.Problem>) {
+    for (r, n) in ui.ios.overfull(p.w) {
+        out.push(testing.Problem { kind: "too full", words: "the canvas at ${r.x.to_i32()}, ${r.y.to_i32()}", why: "it leaves out $n shapes; draw them in a second canvas" })
+    }
+    let (wide, high) = (p.wide.to_f32(), p.down().to_f32())
+    for f in ui.ios.faults(p.w, wide) { out.push(testing.Problem { kind: f.kind.clone(), words: f.words.clone(), why: f.why.clone() }) }
+    let measure = testing.Letters { families: p.system.families }
+    let spoken = ui.ios.spoken(p.w)
+    for t in ui.ios.letterings(p.w) {
+        let r = t.rect
+        // Words of no size are there for a screen reader alone.
+        if t.points < 1.0 || r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > wide || r.y > high { continue }
+        // What was typed into a field runs on past its end and scrolls, as in the phone's own; a hint that does not fit
+        // is still a fault.
+        let typed = spoken.any { s => s.role is .TextField && s.words != t.words && s.rect.contains(r.x + r.w * 0.5, r.y + r.h * 0.5) }
+        if ill_set(measure, t) is .Some((kind, why)) && !(typed && kind == "cut off") { out.push(testing.Problem { kind, words: t.words.clone(), why }) }
+    }
+}
+
+/// Whether nothing on the screen is wrong in the ways `problems` looks for. Says every one when something is. Words in
+/// `but` excuse the problems of what has them.
+///
+/// ```blood
+/// assert p.accessible(mut app)
+/// assert p.accessible(mut app, ["Terms of use"])
+/// ```
+pub fn Phone.accessible<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, but: Vec<str> = []) -> bool {
+    let found = p.problems(mut app).filter { x => !but.contains(x.words.clone()) }
+    if found.len() == 0 { return true }
+    let out = "accessibility:"
+    for x in found { out.push("\n  ${x.kind}: \"${x.words}\": ${x.why}") }
+    p.note(out)
+    false
+}

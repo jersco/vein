@@ -1,0 +1,341 @@
+/// `vein test --on web|sim|mac|android`: the tests that say `replayable()` also tap and check in the built app: in a
+/// real browser, on a simulator or an Android device, or as a Mac app. The app's own player does each step
+/// (`pkg/drive`), so a step means the same as when an agent asks for it. Here is the run of them, and the folder a
+/// failure leaves. A browser needs a door to the app: `pkg/testing/replay.mjs`. A native app has its own, the one
+/// `vein dev` and `vein do` use.
+namespace tool
+
+/// The copy of the app the tests play in on a simulator or a Mac: beside the app itself, so that what someone has in it
+/// stays. Only this copy is ever wiped.
+const COPY: str = ".veintest"
+
+/// How long a launched app has to answer.
+const UP_MS: u64 = 30_000u64
+
+/// How long to wait for the browser to open its door.
+const DOOR_MS: u64 = 60_000u64
+
+/// One step of a test as it went on the real target, with the screen in words and as a picture after it.
+struct Stepped { words: str, said: str, ok: bool, ms: u64, screen: str, picture: str }
+
+/// Where the tests play and how to reach it. `d` is the simulator or this Mac, `.None` for a browser.
+struct Stage { link: Link, d: Option<Device> = .None, app: str = "", bundle: str = "", wire: Option<Wire> = .None, look: str = "" }
+
+/// How a person would say where `place` is.
+fn on_words(place: str) -> str { match place { "sim" => "on the simulator", "mac" => "on the Mac", "android" => "on Android", _ => "on the web" } }
+
+/// Plays the tests of `s` that allow it on `how.on`, and adds what failed there to the suite, and what needed another
+/// attempt.
+pub fn Project.on_target(p: Project, mut s: Suite, how: Wanted) needs { Mac, Wires } fails { Stop } {
+    let place = how.on.clone()
+    let app: Option<App> = .None
+    for a in p.apps { if a.folder == s.folder || p.apps.len() == 1 { app = .Some(a.clone()) } }
+    // A package of code has no app to open.
+    let a = app ?? return
+    // A test that fails already would only say the same again.
+    let tests = s.cases.filter { c => !c.failed && c.does.len() > 0 }
+    if tests.len() == 0 { say(dim("  Nothing to play ${on_words(place)}. A test that starts from the launched app says: p.replayable()")); return }
+    let folder = p.path(".vein/${place}-tests/${a.name}")
+    make_dir(folder)?
+    let stage = if place == "web" { p.web_stage(a, folder)? } else { p.native_stage(a, place, how.device)? }
+    let more: Vec<Case> = []
+    let told = ""
+    let tries = if how.repeat > 1u64 { how.repeat } else { how.retry + 1 }
+    for c in tests {
+        // Of the last attempt that failed: what it said, its steps and what it left.
+        let why = ""
+        let wrong: Vec<Stepped> = []
+        let left = ""
+        let fails: u64 = 0
+        let ran: u64 = 0
+        let ms: u64 = 0
+        let passed = false
+        let last: Vec<Stepped> = []
+        for _ in 0..tries {
+            let steps: Vec<Stepped> = []
+            let said = stage.attempt(c, mut steps, mut told)
+            ran += 1
+            for x in steps { ms += x.ms }
+            passed = said == ""
+            if passed {
+                last = steps
+                // Only `--repeat` goes on after a yes.
+                if how.repeat <= 1u64 { break }
+                continue
+            }
+            fails += 1
+            why = said
+            // Now, while the app is as the failure left it.
+            left = try { stage.link.leave(p, a, c.name, steps, place)? } catch { Stop { words, .. } => { say(yellow(words)); "" } }
+            wrong = steps
+        }
+        let (failed, note) = verdict(how.repeat, ran, fails, passed)
+        let name = "${c.name} ($place)"
+        if fails == 0u64 {
+            let checks: u64 = 0
+            let actions: u64 = 0
+            for x in last { if x.words.starts_with("sees ") || x.words.starts_with("gone ") || x.words.starts_with("holds ") { checks += 1 } else if x.words != "start" { actions += 1 } }
+            say("  ${green("✓")} ${on_words(place)}: ${c.name}  ${dim("$actions actions, $checks checks${if note == "" { "" } else { ", $note" }}")}")
+            continue
+        }
+        let detail = "✗ $why"
+        for x in wrong { detail.push("\n${if x.ok { "  " } else { "✗ " }}${x.words}") }
+        if left != "" { detail.push("\nWhat was on the screen at each step: ${p.short(left)}") }
+        if failed { say("  ${red("✗")} ${on_words(place)}: ${c.name}${if note == "" { "" } else { "  $note" }}\n${indented(detail)}") }
+        else { say("  ${yellow("⚠")} ${on_words(place)}: ${c.name}  ${yellow(note)}\n${indented(detail)}") }
+        more.push(Case { name, ms, failed, unchanged: false, detail, folder: left, flaky: note })
+    }
+    stage.close()
+    for c in more { s.cases.push(c.clone()) }
+}
+
+/// Runs one test on the target once, from an empty app. Gives what was wrong, "" when it passed.
+fn Stage.attempt(s: Stage, c: Case, mut steps: Vec<Stepped>, mut told: str) -> str needs { Mac, Wires } {
+    let broke = try {
+        s.fresh(dark_of(c.does))?
+        let other = s.link.play(c.does, mut steps)?
+        // Where the two differ, it is said: that is a finding.
+        if other != "" && other != told { say(dim("  $other")); told = other }
+        ""
+    } catch { Stop { words, .. } => words }
+    if broke != "" { return broke }
+    if steps.len() > 0 && !steps[steps.len() - 1].ok { return if steps[steps.len() - 1].said == "" { "It failed, and the app did not say why." } else { steps[steps.len() - 1].said.clone() } }
+    ""
+}
+
+/// What the attempts at one test come to: whether it counts as failed, and what is said of how it went. With `repeat`
+/// above 1 any failure counts. Without it the last attempt decides, and one that needed more than one is named.
+pub fn verdict(repeat: u64, ran: u64, fails: u64, passed: bool) -> (bool, str) {
+    if fails == 0u64 { return (false, if repeat > 1u64 { "passed $ran of $ran times" } else { "" }) }
+    if repeat > 1u64 { return (true, "failed $fails of $ran times") }
+    if passed { return (false, "passed only on attempt $ran") }
+    (true, if ran > 1u64 { "failed all $ran attempts" } else { "" })
+}
+
+fn Project.web_stage(p: Project, a: App, folder: str) -> Stage needs { Mac, Wires } fails { Stop } {
+    let site = "$folder/site"
+    p.build_driven(a, site)?
+    Stage { link: p.web_door(a, site, folder)? }
+}
+
+/// Builds the tests' own copy of the app, with the player in it.
+fn Project.native_stage(p: Project, a: App, place: str, name: str) -> Stage needs { Mac, Wires } fails { Stop } {
+    if place == "android" { return p.android_stage(a, name)? }
+    let d = device(place, name)?
+    p.generate()?
+    let settings = p.destination(a, d, false)?
+    // Xcode hands this on to its build step, which writes the bridge with the player.
+    settings.push("VEIN_DRIVE=1")
+    settings.push("VEIN_COPY=$COPY")
+    say(dim("  Building a copy of ${a.title()} for the tests, for ${d.name}..."))
+    let app = p.xcode(a, d, false, p.work("xcode/veintest"), settings)?
+    let wire = Wire.new(a.bundle())?
+    // The simulator's own setting, put back at the end.
+    let look = ""
+    if d.kind == .Simulator { d.boot(); look = run(["xcrun", "simctl", "ui", d.id.clone(), "appearance"]).out.trim().clone() }
+    let link = Link { app: a.name.clone(), place: place.clone(), port: wire.port, token: wire.token.clone() }
+    Stage { link, d: .Some(d), app, bundle: "${a.bundle()}$COPY", wire: .Some(wire), look }
+}
+
+/// The same on Android: a package of its own beside the app's, with the player in it.
+fn Project.android_stage(p: Project, a: App, name: str) -> Stage needs { Mac, Wires } fails { Stop } {
+    let d = device("android", name)?
+    let copy = a.clone()
+    copy.config.set("bundle", text("${a.bundle()}$COPY"))
+    let driven = p.clone()
+    driven.drive = true
+    say(dim("  Building a copy of ${a.title()} for the tests, for ${d.name}..."))
+    let app = ""
+    let broke = try { driven.bridge(a)?; app = driven.android(copy, true, false)?; "" } catch { Stop { words, .. } => words }
+    // What `vein dev` builds next has no player unless it asks for one.
+    p.bridge(a)?
+    if broke != "" { fail Stop { words: broke } }
+    let wire = Wire.new(copy.bundle())?
+    // The device's own setting, put back at the end.
+    let look = if d.adb(["shell", "cmd", "uimode", "night"]).out.contains("yes") { "yes" } else { "no" }
+    let link = Link { app: a.name.clone(), place: "android", port: wire.port, token: wire.token.clone() }
+    Stage { link, d: .Some(d), app, bundle: copy.bundle(), wire: .Some(wire), look }
+}
+
+/// The app with nothing in it, open and answering. A browser gets a new page from the test's first line instead.
+fn Stage.fresh(s: Stage, dark: bool) needs { Mac, Wires } fails { Stop } {
+    let .Some(d) = s.d.clone() else { return }
+    let .Some(wire) = s.wire.clone() else { return }
+    s.wipe()
+    s.appearance(d, if d.kind == .Android { if dark { "yes" } else { "no" } } else if dark { "dark" } else { "light" })
+    d.start(s.app.clone(), s.bundle.clone(), wire.args())?
+    if wire.open(d, UP_MS) is .None { fail Stop { words: "The app did not answer in ${UP_MS / 1000} s after it was opened." } }
+    wire.close()
+}
+
+/// Stops the tests' copy and takes away what it kept. Nothing of the app itself is touched.
+fn Stage.wipe(s: Stage) needs { Mac } {
+    let .Some(d) = s.d.clone() else { return }
+    if d.kind == .Android {
+        let _ = d.adb(["uninstall", s.bundle.clone()])
+    } else if d.kind == .Simulator {
+        let _ = run(["xcrun", "simctl", "uninstall", d.id.clone(), s.bundle.clone()])
+    } else {
+        let _ = run(["pkill", "-f", "${s.app}/Contents/MacOS/"])
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home != "" { remove("$home/Library/Application Support/${s.bundle}") }
+        // `defaults delete` leaves an empty file behind.
+        let _ = run(["defaults", "delete", s.bundle.clone()])
+        if home != "" { remove("$home/Library/Preferences/${s.bundle}.plist") }
+    }
+}
+
+fn Stage.close(s: Stage) needs { Mac, Wires } {
+    if s.d is .None { let _ = try { s.link.ask("browser|quit")? } catch { Stop { .. } => "" }; return }
+    s.wipe()
+    if s.d is .Some(d) && s.look != "" { s.appearance(d, s.look.clone()) }
+}
+
+/// Sets a simulator or an Android device light or dark, in its own words. A Mac keeps the person's.
+fn Stage.appearance(s: Stage, d: Device, look: str) needs { Mac } {
+    if d.kind == .Simulator { let _ = run(["xcrun", "simctl", "ui", d.id.clone(), "appearance", look.clone()]) }
+    if d.kind == .Android { let _ = d.adb(["shell", "cmd", "uimode", "night", look.clone()]) }
+}
+
+/// Whether the test starts in the dark, as its first line says.
+fn dark_of(lines: Vec<str>) -> bool { lines.any { l => l.contains("VEINDO start|") && l.ends_with("|1|") } }
+
+fn indented(words: str) -> str { std.text.join(words.lines().map { l => "      $l" }, "\n") }
+
+/// The app as built for the web, with the player in it, in a folder of its own: what `vein build web` makes stays as it is.
+fn Project.build_driven(p: Project, a: App, site: str) needs { Mac } fails { Stop } {
+    let driven = p.clone()
+    driven.drive = true
+    driven.bridge(a)?
+    let broke = try { driven.build_web(a, site)?; "" } catch { Stop { words, .. } => words }
+    p.bridge(a)?
+    if broke != "" { fail Stop { words: broke } }
+}
+
+/// Starts the browser that carries the lines to the app and back. It ends by itself when nobody asks it anything.
+fn Project.web_door(p: Project, a: App, site: str, folder: str) -> Link needs { Mac, Wires } fails { Stop } {
+    let token = secret(16)?
+    let (job, door, log) = ("$folder/job.json", "$folder/door", "$folder/door.log")
+    remove(door)
+    remove(log)
+    write(job, make([("site", text(site)), ("token", text(token)), ("door", text(door))]).json())?
+    let _ = run(["chmod", "600", job.clone()])
+    let _ = run(["sh", "-c", "nohup node \"$$1\" \"$$2\" >\"$$3\" 2>&1 &", "sh", p.path("${p.pkg}/testing/replay.mjs"), job.clone(), log.clone()])
+    let start = std.sys.Clock.now()
+    while ms_since(start) < DOOR_MS {
+        let port: Option<u64> = if exists(door) { (try std.num.parse_u64(read_text(door)?.trim())).ok() } else { .None }
+        if port is .Some(port) { return Link { app: a.name.clone(), place: "web", port: port.to_u16(), token } }
+        // What cannot be done is said at once, not after a minute.
+        let said = if exists(log) { read_text(log)? } else { "" }
+        if said.contains("playwright") || said.contains("not found") || said.contains("Error") { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let said = if exists(log) { read_text(log)?.trim().clone() } else { "" }
+    fail Stop { words: if said == "" { "The browser to play the tests in did not start. It needs Node and Playwright." } else { said.clone() } }
+}
+
+/// What one recorded line is: what a report calls it, and the line that does it, which is the app's action, or in a
+/// `web` page a word to the browser for what only it can do.
+pub fn sent_for(f: Vec<str>, web: bool) -> (str, Result<str, str>) {
+    if web {
+        match f[0] {
+            "start" => return ("start", .Ok(drive.wire.pack(["browser", "open", f[1].clone(), f[2].clone(), f[3].clone()]))),
+            // An address is loaded afresh, and Back is the browser's own.
+            "open" => return ("open \"${f[1]}\"", .Ok(drive.wire.pack(["browser", "goto", f[1].clone()]))),
+            "browser_back" => return ("back", .Ok("browser|back")),
+            _ => {},
+        }
+    }
+    if f[0] == "browser_back" { return ("back", .Err("Only a browser has a Back button of its own: this step plays on the web alone.")) }
+    match drive.wire.replayed(f) { .Ok(a) => (a.told(), .Ok(drive.wire.request(a.clone()))), .Err(why) => (f[0].clone(), .Err(why.clone())) }
+}
+
+/// Whether an answer is a yes, and what it says.
+priv fn outcome(a: Option<drive.wire.Answer>) -> (bool, str) {
+    match a {
+        .Some(.Done { said }) => (true, said.clone()),
+        .Some(.No { why }) => (false, why.clone()),
+        _ => (false, "The app said something this vein cannot read."),
+    }
+}
+
+/// Plays the lines of one test, the first of which says the size of the screen. It stops at the step that fails. Gives
+/// what to say when the screen here is another size than the test's.
+fn Link.play(l: Link, lines: Vec<str>, mut steps: Vec<Stepped>) -> str needs { Mac, Wires } fails { Stop } {
+    let other = ""
+    let web = l.place == "web"
+    for line in lines {
+        let .Some(at) = (try line.find("VEINDO ")).ok() else { continue }
+        let f = drive.wire.unpack(line[at + 7..line.len()].clone())
+        if f.len() == 0 { continue }
+        // A native app is open already, at the size its screen is.
+        if f[0] == "start" && !web {
+            let screen = l.see()?.screen
+            if f.len() > 2 && ("${screen.wide}" != f[1] || "${screen.high}" != f[2]) { other = "The screen here is ${screen.wide}x${screen.high}, the test's is ${f[1]}x${f[2]}." }
+            continue
+        }
+        let start = std.sys.Clock.now()
+        let (words, line) = sent_for(f, web)
+        let (ok, why) = match line { .Ok(sent) => outcome(drive.wire.Answer.read(l.ask(sent.clone())?)), .Err(why) => (false, why.clone()) }
+        let step = Stepped { words: drive.wire.safe_words(words), said: why, ok, ms: ms_since(start), screen: "", picture: "" }
+        // A screen that cannot be read any more does not take the failure's place.
+        step.screen = try { seen_words(l.see()?, false) } catch { Stop { words, .. } => words }
+        let picture = if web { "browser|picture" } else { drive.wire.request(.Picture { at: .None, out: "" }) }
+        step.picture = try {
+            match drive.wire.Answer.read(l.ask(picture)?) { .Some(.Png { base64 }) => base64.clone(), _ => "" }
+        } catch { Stop { .. } => "" }
+        steps.push(move step)
+        if !ok { break }
+    }
+    other
+}
+
+/// Writes down a failure: `.vein/report/on-TARGET/APP/TEST/` with `steps.json` (each step, what was said of it, how long it
+/// took, the screen in words before and after it, and the name of its picture), `log.txt` and `requests.txt`. It is inside
+/// the report's folder, so what takes that along takes this along. Gives the folder.
+fn Link.leave(l: Link, p: Project, a: App, name: str, steps: Vec<Stepped>, target: str) -> str needs { Mac, Wires } fails { Stop } {
+    let folder = p.path(".vein/report/on-$target/${a.name}/${folder_name(name)}")
+    remove(folder)
+    make_dir(folder)?
+    let all: Vec<Data> = []
+    let before = ""
+    for i in 0..steps.len() {
+        let picture = ""
+        let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(steps[i].picture), .Standard)? } catch { std.Malformed { .. } => [] }
+        if bytes.len() > 0 { picture = "${if i < 9 { "0" } else { "" }}${i + 1}.png"; write("$folder/$picture", bytes)? }
+        all.push(make([("step", text(steps[i].words)), ("ok", .Flag(steps[i].ok)), ("said", text(steps[i].said)), ("ms", .Number("${steps[i].ms}")), ("before", text(before)), ("after", text(steps[i].screen)), ("picture", text(picture))]))
+        before = steps[i].screen.clone()
+    }
+    write("$folder/steps.json", make([("test", text(name)), ("app", text(a.name)), ("target", text(target)), ("steps", .List(all))]).json())?
+    for x in [("log.txt", "logs|500"), ("requests.txt", drive.wire.request(.Requests { n: .None, matching: "", failed: false }))] {
+        let words = try {
+            match l.answered(x.1.clone())? { .App { words } => words.clone(), _ => "" }
+        } catch { Stop { words } => words }
+        write("$folder/${x.0}", std.text.join(words.lines().map { w => drive.wire.hide_line(w.clone()) }, "\n"))?
+    }
+    folder
+}
+
+/// A test's name as the name of a folder.
+pub fn folder_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() { if c == 47 || c == 92 || c == 58 || c == 124 || c == 34 || c == 42 || c == 63 || c == 60 || c == 62 || c < 32 || (out == "" && c == 46) { out.push("-") } else { out.push_scalar(c) } }
+    out
+}
+
+/// The steps of a test that failed on a real target, from its folder's `steps.json`, as the report's page shows them.
+/// `at` is that folder as the page names it.
+pub fn target_steps(at: str, kept: Data) -> str {
+    let link = escaped(at.replace("%", "%25").replace("#", "%23"))
+    let out = "<ol class=\"steps real\">\n"
+    for s in kept.at("steps").items() {
+        let ok = s.flag("ok")
+        let ms = match s.at("ms") { .Number(n) => n.clone(), _ => "" }
+        out.push("<li><b>${if ok { "" } else { "✗ " }}${escaped(s.word("step", ""))}</b> <small>$ms ms</small>")
+        let picture = s.word("picture", "")
+        if picture != "" { out.push("<div class=screen><img src=\"$link/${escaped(picture)}\" alt=\"\"></div>") }
+        out.push("<p>${escaped(s.word("said", ""))}</p><details${if ok { "" } else { " open" }}><summary>screen after</summary><pre>${escaped(s.word("after", ""))}</pre></details></li>\n")
+    }
+    out.push("</ol>\n<p><a href=\"$link/log.txt\">log</a> · <a href=\"$link/requests.txt\">requests</a> · <a href=\"$link/steps.json\">steps.json</a></p>\n")
+    out
+}

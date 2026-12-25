@@ -1,0 +1,133 @@
+/// `vein measure`: a scripted finger scrolls, drags and taps in a Release build, and every frame is timed.
+/// The other side is `BloodBench.inc`.
+namespace tool
+
+const DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fn base64(b: [u8]) -> str {
+    let out = ""
+    let i = 0
+    while i < b.len() {
+        let left = b.len() - i
+        let n = b[i].to_u64() << 16u64 | (if left > 1 { b[i + 1].to_u64() << 8u64 } else { 0u64 }) | (if left > 2 { b[i + 2].to_u64() } else { 0u64 })
+        for k in 0..4 { out.push(if k > left { "=" } else { let d = (n >> (18 - 6 * k)) & 63u64; DIGITS[d..d + 1] }) }
+        i += 3
+    }
+    out
+}
+
+/// 8.34 -> "  8.3", at least `wide` letters.
+pub fn tenths(x: f64, wide: u64) -> str {
+    let n = (x * 10.0 + 0.5).to_u64()
+    let out = "${n / 10}.${n % 10}"
+    while out.len() < wide { out = " $out" }
+    out
+}
+
+fn number_at(d: Data, key: str) -> f64 { try { std.num.parse_f64(d.word(key, "0"))? } catch { std.Malformed { .. } => 0.0 } }
+
+fn three(d: Data) -> str {
+    if d.fields().len() == 0 { return "                  -" }
+    "${tenths(number_at(d, "mid"), 5)} /${tenths(number_at(d, "p95"), 5)} /${tenths(number_at(d, "max"), 5)}"
+}
+
+fn padded(s: str, wide: u64) -> str {
+    let out = s.clone()
+    while out.len() < wide { out.push(" ") }
+    out
+}
+
+/// What one slow frame was.
+fn slow_frame(f: Data) -> str {
+    let after = number_at(f, "after")
+    let when = if after < 0.0 { "with the finger down" } else { "${after.to_u64()} ms after the finger left, picture ${whole(f, "picture")}" }
+    let kind = whole(f, "event")
+    let event = if kind == 1 { "a refresh" } else if kind == 2 { "a resize" } else if kind == 3 { "a move" } else if kind == 4 { "a touch" } else if kind == 5 { "a release" } else if kind == 6 { "a scroll" } else if kind == 260 { "a pan" } else if kind == 270 { "the app woken" } else { "event $kind" }
+    let did = whole(f, "did")
+    let ran: Vec<str> = []
+    if did & 256 != 0 { ran.push("draw for the app") }
+    if did & 512 != 0 { ran.push("draw to move") }
+    if did & 1024 != 0 { ran.push("draw for a finger") }
+    if did & 2048 != 0 { ran.push("layout") }
+    if did == 0 { ran.push("no picture") } else if did & 2048 == 0 { ran.push("painting") }
+    let what = ""
+    for r in ran { what.push(if what == "" { "" } else { ", " }); what.push(r) }
+    "${tenths(number_at(f, "ms"), 1)} ms, $when, on $event: $what; ${tenths(number_at(f, "chip"), 1)} ms of it encoding for the chip"
+}
+
+/// In how many pictures the app's `draw` ran, and why.
+fn drew(x: Data) -> str {
+    "${whole(x, "drew")} of ${whole(x, "pictures")} (a ${whole(x, "changes")}, m ${whole(x, "motions")}, f ${whole(x, "fingers")})"
+}
+
+fn whole(d: Data, key: str) -> u64 { number_at(d, key).to_u64() }
+
+/// `plan` is a file, or "" for the app's own measure.json. `into` also gets the numbers, as JSON.
+pub fn Project.measure(p: Project, a: App, d: Device, plan: str, into: str) needs { Mac } fails { Stop } {
+    let file = if plan == "" { p.path(a.path("measure.json")) } else { plan.clone() }
+    if !exists(file) && plan != "" { fail Stop { words: "There is no $plan." } }
+    // Without a plan only the start is timed.
+    let planned = exists(file)
+    let steps = if planned { parse(read_text(file)?, file)?.json() } else { "[]" }
+    p.generate()?
+    say("Building ${a.title()} for ${d.name}, optimized...")
+    let settings = p.destination(a, d, false)?
+    // A copy beside the app: measuring must not touch what someone has in it. A profile made for the app does not fit the copy.
+    settings.push("VEIN_COPY=.measure")
+    if d.kind == .Phone { settings.push("CODE_SIGN_ENTITLEMENTS=${p.no_entitlements()?}") }
+    settings.push("GCC_PREPROCESSOR_DEFINITIONS=$$(inherited) BLOOD_BENCH=1")
+    let app = p.xcode(a, d, true, p.work("xcode/measure"), settings)?
+    let args: Vec<str> = ["${a.bundle()}.measure","-BLOOD_BENCH", base64(std.bytes.of_str(steps))]
+    let open: Vec<str> = if d.kind == .Phone { ["xcrun", "devicectl", "device", "process", "launch", "--terminate-existing", "--console", "--device", d.id.clone()] }
+        else { ["xcrun", "simctl", "launch", "--console", "--terminate-running-process", d.id.clone()] }
+    for x in args { open.push(x.clone()) }
+    if d.kind == .Phone { let _ = or_stop(run(["xcrun", "devicectl", "device", "install", "app", "--device", d.id.clone(), app]))? }
+    else { d.boot(); let _ = or_stop(run(["xcrun", "simctl", "install", d.id.clone(), app]))? }
+    say("The app now opens and uses itself. Leave ${d.name} alone until it is done, about a minute.")
+    // First with nothing to do: each launch is a cold start.
+    let again = open.clone()
+    again[again.len() - 1] = base64(std.bytes.of_str("[[\"\",[\"wait 100\"]]]"))
+    p.start_apple(d, again, into)?
+    if !planned { say("${a.title()} has no measure.json, so only the start was timed. See: vein help measure"); return }
+    let parts: Vec<Data> = []
+    let told = false
+    let tries: u64 = 0
+    loop {
+        let r = run(open)
+        let done = false
+        for l in r.words().lines() {
+            let at = l.find("BLOOD_BENCH") ?? continue
+            let said = l[at + 11..].trim().clone()
+            if said == "done" { done = true } else if said.starts_with("{") { parts.push(parse(said, "What the app says")?) } else { fail Stop { words: said } }
+        }
+        if done { break }
+        let words = r.words()
+        let locked = words.contains("Locked")
+        // The connection to a phone that sleeps comes and goes.
+        tries = if locked { 0 } else { tries + 1 }
+        if parts.len() > 0 || tries > 15 || d.kind != .Phone {
+            fail Stop { words: if words == "" { "The app stopped before the end." } else { last_said(words) } }
+        }
+        if locked && !told { say("Unlock your iPhone to start..."); told = true }
+        std.sys.Clock.sleep(std.time.seconds(if locked { 2 } else { 4 }))
+    }
+    if parts.len() == 0 { fail Stop { words: "The app measured nothing. Name the steps to time in its plan: vein help measure" } }
+    if into != "" { write(into, Data.List(parts.clone()).pretty())? }
+    let heat = 0.0
+    for x in parts { heat = std.num.max(heat, number_at(x, "heat")) }
+    let saver = parts.any { x => x.flag("saver") }
+    say("\n${d.name}, ${(1000.0 / number_at(parts[0], "refresh") + 0.5).to_u64()} Hz${if saver { ", LOW POWER MODE" } else { "" }}, heat ${heat.to_u64()} of 3. Milliseconds: middle / 95% / most.\n")
+    say(bold("${padded("", 30)}                app                  gpu                 held   late         draw ran"))
+    for x in parts {
+        let frames = number_at(x, "frames").to_u64()
+        let late = number_at(x, "late").to_u64()
+        let lost = if frames > 0 { "$late of ${frames + late}" } else { "-" }
+        say("${padded(x.word("name", ""), 30)}${three(x.at("cpu"))}  ${three(x.at("gpu"))}  ${three(x.at("held"))}   ${padded(lost, 13)}${drew(x)}")
+        // The frames that could not keep up, by name.
+        let often = number_at(x.at("cpu"), "mid")
+        for f in x.at("slow").items() {
+            if number_at(f, "ms") >= std.num.max(8.0, often * 2.0) { say("    ${slow_frame(f)}") }
+        }
+    }
+    say("\n\"draw ran\": in how many of the pictures, and why: the app changed (a), something moved (m), a finger (f). A screen that only animates should not run it.")
+}

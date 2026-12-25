@@ -1,0 +1,343 @@
+/// The bar an app's places are chosen from. It floats over the foot of the screen, and the chosen place opens in it to
+/// show its name.
+namespace vein
+
+@derive(Eq)
+pub struct Tab {
+    pub words: str
+    /// While the tab is chosen its filled drawing shows, as `house.fill` for `house`, with `shape.tab_fill`.
+    pub symbol: str
+    pub badge: str = ""
+}
+
+/// How far the bar floats over the bottom of the screen: closer to the home indicator than the page ends.
+priv fn Env.tab_foot(e: Env) -> f32 { std.num.max<f32>(e.theme.size.tab_bottom, e.look.safe.bottom - 12.0) }
+
+/// The same `Env` with room left at the bottom for a tab bar. Give it to the screens inside a `tab_view`. Room that
+/// is already larger stays, such as what `bottom_accessory` leaves.
+pub fn Env.above_tabs(e: Env) -> Env {
+    // The keyboard covers the tab bar.
+    if e.look.keyboard { return e }
+    e.with_foot(std.num.max<f32>(e.look.safe.bottom, e.tab_foot() + e.theme.size.tab_h))
+}
+
+/// The same `Env` for a page that wants the whole screen, such as a chat, though it is pushed inside a tab: the tab
+/// bar and a `bottom_accessory` sink out of its way as it comes in, with the finger too, and rise again on the way back.
+///
+/// ```blood
+/// vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v => s.chats(mut v, e) }) { mut v, _level => s.chat(mut v, e.over_tabs()) }
+/// ```
+///
+/// Where no page should show the bar, put the `tab_view` in the root of the stack instead: pages then cover it.
+pub fn Env.over_tabs(e: Env) -> Env {
+    if e.plain_foot < 0.0 { return Env { alone: true, ..e } }
+    Env { alone: true, look: ui.ios.Look { safe: ui.Insets { bottom: e.plain_foot, ..e.look.safe }, ..e.look }, ..e }
+}
+
+/// Leaves `foot` points at the bottom of the screen for something that floats there.
+fn Env.with_foot(e: Env, foot: f32) -> Env {
+    let safe = e.look.safe
+    Env { plain_foot: if e.plain_foot < 0.0 { safe.bottom } else { e.plain_foot }, look: ui.ios.Look { safe: ui.Insets { bottom: foot, ..safe }, ..e.look }, ..e }
+}
+
+/// Says that the page being declared wants the foot of the screen. What floats there asks `sinks` after it.
+priv fn stand_alone<Msg>(mut v: ui.View<Msg>, e: Env) {
+    // A sheet lies over the bar anyway.
+    if e.alone && v.on_sheet < 0.0 { v.hand_on(ui.Handed { of: ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }, at: 0.0, low: 1.0, high: 1.0 }) }
+}
+
+/// How what floats at the foot makes room for the pages declared before it: 1 is out of their way, 0 in its place.
+/// `.None` for nothing to do.
+priv fn sinks<Msg>(v: ui.View<Msg>) -> Option<ui.Handed> {
+    let n = v.springs.handed.len()
+    if n == 0 { .None } else { .Some(v.springs.handed[n - 1]) }
+}
+
+/// Binds the innermost open container, which floats at the foot, to that: it goes `far` points down.
+priv fn sink<Msg>(mut v: ui.View<Msg>, by: ui.Handed, far: f32) {
+    if by.low != by.high { v.follow(by.of, [ui.Stop { at: by.at, y: by.low * far }, ui.Stop { at: by.at + 1.0, y: by.high * far }]) }
+}
+
+/// Draws the chosen tab's screen, `body`, under a floating tab bar. Inside it, pass `e.above_tabs()`.
+/// Tap a tab, or slide along the bar and let go on one.
+///
+/// A `leading` said in the body stands before the bar and a `trailing` after it, and the bar takes the room they leave.
+/// An `action_button` goes with it:
+///
+/// ```blood
+/// vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+///     vein.trailing(mut v) { mut v => vein.action_button(mut v, e, "add", "Add", "plus", .Add) }
+///     s.page(mut v, e.above_tabs())
+/// }
+/// ```
+@inline
+pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], chosen: u64, send: |u64| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let e = around.tuned(.TabBar)
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        v.host_parts([.Leading, .Trailing], true)
+        v.stack("screen", ui.Box { h: .Fill }) { mut v => body(mut v) }
+        // What was said for a bar that is not shown is dropped.
+        if e.look.keyboard { v.parts_done(); return }
+        let by = sinks(v) ?? ui.Handed { of: ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }, at: 0.0, low: 0.0, high: 0.0 }
+        if by.low == 1.0 && by.high == 1.0 { v.parts_done(); return }
+        let foot = e.tab_foot()
+        // The page fades out behind the bar and is gone below it, so that the two never run into each other.
+        let page = e.of(e.theme.colors.background)
+        let bar_h = e.theme.size.tab_h
+        let tail = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page.with_alpha(0.0), to: page, vertical: true }), pad: ui.Insets.zero() })
+        let solid = v.style(ui.Style { bg: .Some(page), corners: .Sharp, pad: ui.Insets.zero() })
+        let far = foot + bar_h * 1.7 + 24.0
+        v.col("bottom", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            sink(mut v, by, far)
+            v.rect("fade", ui.Box { h: .Fixed(bar_h * 0.7 + 24.0), style: tail })
+            v.rect("solid", ui.Box { h: .Fixed(foot + bar_h * 0.3), style: solid })
+        }
+        v.decorative()
+        let side = e.theme.size.tab_side
+        let safe = e.look.safe
+        v.col("tabs", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: std.num.max<f32>(side, safe.left), top: 0.0, right: std.num.max<f32>(side, safe.right), bottom: foot } }) { mut v =>
+            sink(mut v, by, far)
+            // In a wide window the bar is no longer than its names ask for, and stands with its buttons in the middle.
+            let most = if v.width() > SPREAD { tabs_width(mut v, e, tabs) } else { 0.0 }
+            v.row("line", ui.Box { h: .Fixed(e.theme.size.tab_h), gap: e.theme.size.tab_gap, align: .Center, justify: .Center }) { mut v =>
+                v.place_part(.Leading)
+                tab_bar(mut v, e, tabs, chosen, most) { i => send(i) }
+                v.place_part(.Trailing)
+            }
+        }
+        v.parts_done()
+    }
+}
+
+/// Where the places of a bar are. The chosen one is `full` points wide and the others `rest`; both are the same where
+/// all names have room (`spread`).
+@derive(Copy)
+struct TabRoom { all: f32, rest: f32, full: f32, spread: bool, named: bool }
+
+/// `need` is what an open place takes, `least` that with the names as small as they may be, and `count` how many places
+/// there are, in `slot` points.
+fn tab_room(slot: f32, air: f32, count: f32, need: f32, least: f32) -> TabRoom {
+    let inner = slot - air * 2.0
+    let each = inner / count
+    if need <= each {
+        // In a wide window the bar is no longer than its names ask for.
+        let w = if slot > SPREAD { std.num.min<f32>(each, need + AIR) } else { each }
+        return TabRoom { all: w * count + air * 2.0, rest: w, full: w, spread: true, named: true }
+    }
+    // Smaller names that are all there are better than the open one's alone.
+    if least <= each { return TabRoom { all: slot, rest: each, full: each, spread: true, named: true } }
+    let rest = (count - 1.0) * TAB_LEAST
+    if count > 1.0 && least + rest <= inner {
+        let full = std.num.min<f32>(need, inner - rest)
+        return TabRoom { all: slot, rest: (inner - full) / (count - 1.0), full, spread: false, named: true }
+    }
+    TabRoom { all: slot, rest: each, full: each, spread: false, named: false }
+}
+/// Above this a bar need not fill its room: each of its places has `AIR` more than it needs.
+priv const SPREAD: f32 = 480.0
+priv const AIR: f32 = 16.0
+
+priv fn name_font(e: Env) -> ui.Font { e.type_at(e.theme.size.tab_text, ui.FACE_SEMIBOLD, .Left).shrinks(e.theme.text.label_least) }
+
+/// The share of their size the names are set at, all of them alike, so that each fits a place `wide` points wide.
+priv fn names_fit<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], wide: f32) -> f32 {
+    let s = e.theme.size
+    let font = name_font(e)
+    let by: f32 = 1.0
+    for t in tabs {
+        let words = v.measure_text(t.words, font)
+        if words > 0.0 { by = std.num.min<f32>(by, (wide - s.tab_pad * 2.0 - s.tab_icon - name_after(mut v, e, t)) / words) }
+    }
+    std.num.max<f32>(by, font.least())
+}
+
+/// What the open one of `tabs` takes: its icon, the longest name and the space at its sides, with names set at `by`
+/// times their size.
+priv fn tab_need<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], by: f32 = 1.0) -> f32 {
+    let s = e.theme.size
+    let font = name_font(e).sized_by(by)
+    let widest: f32 = 0.0
+    for t in tabs { widest = std.num.max<f32>(widest, name_after(mut v, e, t) + v.measure_text(t.words, font)) }
+    s.tab_pad * 2.0 + s.tab_icon + widest
+}
+
+/// How wide the bar of `tabs` is where it need not fill its room.
+priv fn tabs_width<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab]) -> f32 {
+    let count = std.num.max<f32>(tabs.len().to_f32(), 1.0)
+    count * (tab_need(mut v, e, tabs) + AIR) + e.theme.size.tab_air * 2.0
+}
+
+/// A finger needs this much of a place, so where they would get less, the name goes instead.
+priv const TAB_LEAST: f32 = 44.0
+
+/// The place at `x` points from the bar's first one, while the one at `lit` is open.
+fn tab_at(x: f32, room: TabRoom, lit: u64, count: u64) -> u64 {
+    let left: f32 = 0.0
+    for i in 0..count {
+        left += if i == lit { room.full } else { room.rest }
+        if x < left { return i }
+    }
+    if count > 0 { count - 1 } else { 0 }
+}
+
+/// Farther than a finger goes.
+priv const ALL: f32 = 100000.0
+
+/// Only the painter runs while the bar moves: `draw` says where things go, and they follow live numbers.
+priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, most: f32, send: |u64| -> Msg) {
+    let s = e.theme.size
+    let c = e.theme.colors
+    let m = e.theme.motion
+    let (high, air) = (s.tab_h, s.tab_air)
+    let need = tab_need(mut v, e, tabs)
+    let least = tab_need(mut v, e, tabs, name_font(e).least())
+    let count = tabs.len()
+    v.col("slot", ui.Box { w: .Fill, h: .Fixed(high), max_w: most, align: .Center }) { mut v =>
+        let room = tab_room(v.room(ui.Size { w: v.width() - s.tab_side * 2.0, h: high }).w, air, std.num.max<f32>(count.to_f32(), 1.0), need, least)
+        let font = name_font(e).sized_by(names_fit(mut v, e, tabs, room.full))
+        let r = e.theme.shape.bar
+        let under = e.theme.shadows.float
+        let pane = e.pane(.Bar, r)
+        let base = ui.Style { overlay: true, blocks_input: true, bg: .Some(e.picked(c.tab_bar, pane.bg ?? e.of(c.panel))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, ..pane }
+        let w = v.style(base)
+        v.stack("bar", ui.Box { w: .Fixed(room.all), h: .Fixed(high), pad: ui.Insets.all(air), style: w }) { mut v =>
+            v.painted(e.told(e.theme.parts.tab_bar, .TabBar, base, Doing {}))
+            v.stack("places", ui.Box { h: .Fill }) { mut v =>
+                // A finger that slides along the bar opens what it is over, and chooses where it lets go.
+                let over = v.slide("over", -1.0)
+                let lit = if over.x >= 0.0 { over.x.to_u64() } else { chosen }
+                if !e.is_disabled() && v.pan(.Sideways) is .Some(ev) {
+                    let now = tab_at(ev.x - ev.rect.x, room, lit, count)
+                    if now != lit { v.feel(.Tick) }
+                    if ev.kind is .End | .Cancel {
+                        v.slide_set(over, -1.0)
+                        lit = if ev.kind is .End { now } else { chosen }
+                        if lit != chosen { v.answer(send(lit)) }
+                    } else {
+                        v.slide_set(over, now.to_f32())
+                        lit = now
+                        // Nothing more to say until the finger is over another tab.
+                        let left = ev.rect.x + now.to_f32() * room.rest
+                        let from = if now == 0 { left - ALL } else { left }
+                        let to = if now + 1 == count { left + ALL } else { left + room.full }
+                        v.quiet_within(ui.Rect { x: from, y: ev.y - ALL, w: to - from, h: ALL * 2.0 })
+                    }
+                }
+                let more = room.full - room.rest
+                let plate = v.live("plate", lit.to_f32(), m.slide)
+                let own = e.theme.parts.tab_highlight
+                let ground = ui.Style { bg: .Some(e.picked(c.tab_plate, e.of(c.panel_fill))), corners: e.corners(inside(r, air)), radius: inside(r, air), transition: .Snap, pad: ui.Insets.zero() }
+                let rest = e.keyed(ground, inside(r, air), high - air * 2.0)
+                v.row("under", ui.Box { w: .Fixed(room.full), h: .Fill }) { mut v =>
+                    piece(mut v, e, "plate", ui.Box { h: .Fill }, own, .TabHighlight, rest, Doing { on: 1.0, index: lit })
+                    v.follow(plate, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: room.rest }])
+                    v.decorative()
+                }
+                v.row("tabs", ui.Box { h: .Fill }) { mut v =>
+                    for i in 0..count {
+                        v.stack_ix(i, ui.Box { w: .Fixed(if i == lit { room.full } else { room.rest }), h: .Fill }) { mut v =>
+                            // Under the mouse it has the plate of a menu's line.
+                            let over = e.hovered(mut v, v.scope_id().child("action")) && i != lit
+                            let shown = v.live("over", if over { 1.0 } else { 0.0 }, m.touch)
+                            v.col("hover", ui.Box { h: .Fill }) { mut v =>
+                                v.decorative()
+                                shape(mut v, "fill", .Fill, .Fill, e.of(c.panel_fill), rest.corners, rest.radius)
+                                v.follow_last(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                            }
+                            v.button_box("action", tabs[i].words, .Fill, .Fill, v.style(ui.Style { corners: rest.corners, radius: rest.radius, ..e.ringed(unseen()) }), send(i))
+                            v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, tabs[i].badge)
+                        }
+                    }
+                }
+                v.stack("faces", ui.Box { h: .Fill }) { mut v =>
+                    v.decorative()
+                    let hits = v.scope_id()
+                    for i in 0..count {
+                        let held = e.held == hits.child("tabs").index(i).child("action")
+                        v.stack_ix(i, ui.Box { w: .Fixed(room.rest), h: .Fill }) { mut v =>
+                            v.shift(room.rest * i.to_f32(), 0.0)
+                            // Those after the open one stand further on.
+                            let past = v.live("past", if lit < i { 1.0 } else { 0.0 }, m.slide)
+                            if more > 0.0 { v.follow(past, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: more }]) }
+                            tab_face(mut v, e, tabs[i], room, font, i == lit, held)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Between the icon of a tab and its name. The badge starts at the middle of the icon and stands beside the name,
+/// so the name keeps clear of it.
+priv fn name_after<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab) -> f32 {
+    let s = e.theme.size
+    if tab.badge == "" { return s.tab_label_gap }
+    let font = e.type_at(e.pt(s.badge_text), ui.FACE_MEDIUM, .Center)
+    let side = e.pt(s.badge)
+    let wide = std.num.max<f32>(side, v.measure_text(tab.badge, font) + if side < 18.0 { 8.0 } else { 14.0 })
+    std.num.max<f32>(s.tab_label_gap, wide - s.tab_icon * 0.5 + BADGE_CLEAR)
+}
+/// Between the end of a badge and the name.
+priv const BADGE_CLEAR: f32 = 3.0
+/// How far the badge stands above the box of its icon.
+priv const BADGE_UP: f32 = 7.0
+
+/// The filled one of `symbol`, for each platform it names. A set's own icon stays as it is.
+priv fn filled_symbol(symbol: str) -> str {
+    let parts: Vec<str> = []
+    for p in symbol.split("|") { parts.push(if p == "" || p.contains(":") || p.ends_with(".fill") { p.clone() } else { "$p.fill" }) }
+    std.text.join(parts, "|")
+}
+
+/// The icon and the name of a tab. As it opens the icon makes room, and the name comes out from behind it.
+priv fn tab_face<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab, room: TabRoom, font: ui.Font, lit: bool, held: bool) {
+    let s = e.theme.size
+    let c = e.theme.colors
+    let on = v.live("lit", if lit { 1.0 } else { 0.0 }, e.theme.motion.slide)
+    let (quiet, ink) = (e.picked(c.tab_rest, e.color(.Secondary)), e.picked(c.tab_chosen, e.color(.Tint)))
+    let words_w = v.measure_text(tab.words, font)
+    let after = name_after(mut v, e, tab)
+    let start = (room.full - s.tab_icon - after - words_w) * 0.5
+    let alone = (room.rest - s.tab_icon) * 0.5
+    let leaves = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0 }]
+    let comes = [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]
+    let box = s.tab_icon + 8.0
+    let first = if room.spread { start } else { alone }
+    v.col("mark", ui.Box { w: .Fixed(box), h: .Fill, justify: .Center }) { mut v =>
+        v.shift(first - 4.0, 0.0)
+        if room.named && !room.spread { v.follow(on, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: start - alone }]) }
+        v.stack("icon", ui.Box.fixed(box, box)) { mut v =>
+            // It gives way under a finger, and springs back.
+            let down = v.live("down", if held { 1.0 } else { 0.0 }, if held { e.theme.motion.touch } else { e.theme.motion.press })
+            v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.86 }])
+            v.system_symbol("rest", tab.symbol, box, s.tab_icon, ui.FACE_MEDIUM, .Color { color: quiet })
+            v.follow_last(on, leaves)
+            v.system_symbol("chosen", if e.theme.shape.tab_fill { filled_symbol(tab.symbol) } else { tab.symbol.clone() }, box, s.tab_icon, ui.FACE_SEMIBOLD, .Color { color: e.picked(c.tab_mark, ink) })
+            v.follow_last(on, comes)
+            if tab.badge != "" {
+                v.row("count", ui.Box { w: .Hug }) { mut v =>
+                    v.shift(box * 0.5, 0.0 - BADGE_UP)
+                    badge(mut v, e, "badge", tab.badge)
+                }
+            }
+        }
+    }
+    if !room.named { return }
+    let line = s.tab_text * e.theme.text.scale * 1.3
+    v.col("name", ui.Box { w: .Fixed(words_w + 1.0), h: .Fill, justify: .Center }) { mut v =>
+        v.shift(start + s.tab_icon + after, 0.0)
+        if room.spread {
+            v.stack("both", ui.Box { h: .Fixed(line) }) { mut v =>
+                v.text_box("rest", tab.words, .Fill, .Fixed(line), v.style(ui.Style { font, color: .Some(quiet), pad: ui.Insets.zero() }))
+                v.follow_last(on, leaves)
+                v.text_box("chosen", tab.words, .Fill, .Fixed(line), v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() }))
+                v.follow_last(on, comes)
+            }
+            return
+        }
+        v.text_box("chosen", tab.words, .Fill, .Fixed(line), v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() }))
+        // It goes before its room does, and comes once that is there: it never runs into the next icon.
+        v.follow_last(on, [ui.Stop { at: 0.0, opacity: 0.0, x: -10.0, scale: 0.9 }, ui.Stop { at: 0.65, opacity: 0.0, x: -4.0, scale: 0.96 }, ui.Stop { at: 1.0 }], 0.0, 0.5)
+    }
+}

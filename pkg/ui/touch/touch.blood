@@ -1,0 +1,643 @@
+/// The finger rules, once: raw touches in; a press, a scroll, a drag, a hold and a fling out. A host says only that a
+/// finger or a mouse went down, moved, went up, was taken away, hovered or turned a wheel, where and when. What comes
+/// out are the events the engine knows. Every host and the test phone go through here, so a test of a gesture tests
+/// what ships.
+namespace ui.touch
+
+/// A finger or a mouse. `mods` is the phase, the flags below and, from bit 8, which finger. `a` and `b` are where, in
+/// sixteenths of a point; `t_ns` is the finger's own time.
+pub const EV_TOUCH: u32 = 264u32
+pub const DOWN: u32 = 0u32
+pub const MOVE: u32 = 1u32
+pub const UP: u32 = 2u32
+/// The system took the touch away, as when a call comes in.
+pub const CANCEL: u32 = 3u32
+/// A mouse moving with nothing held. -1, -1 is one that left.
+pub const HOVER: u32 = 4u32
+pub const MOUSE: u32 = 8u32
+/// A finger that was busy elsewhere, as on a native view that lets a drag through: it presses nothing.
+pub const TAKEN: u32 = 16u32
+/// A mouse's right button, or ctrl and the click on a Mac: what `ui.Pan.Hold` hears, without the wait.
+pub const OTHER_BUTTON: u32 = 32u32
+
+/// A wheel or two fingers on a trackpad. `mods` is `flags << 28 | x << 14 | y`, where in whole points; `a` and `b` are
+/// how far the content is to move, in sixteenths.
+pub const EV_WHEEL: u32 = 265u32
+/// A wheel that clicks from step to step: each step is a push the page slides on from.
+pub const NOTCHED: u32 = 1u32
+/// The system says when this scroll begins and ends.
+pub const PHASED: u32 = 2u32
+pub const BEGINS: u32 = 4u32
+pub const ENDS: u32 = 8u32
+
+/// Whether what a finger presses shows it. A finger that comes down on a page may be about to scroll it, so the look
+/// waits until it has rested `LIGHT`, and a quicker tap shows it for `GLOW` once the finger has left. `mods` is one of
+/// the three below. The look never makes the press wait. With `LIGHT_WAITS`, `a` and `b` are the place, as `EV_DOWN`
+/// says it, for the reply to tell what is there.
+pub const EV_LIGHT: u32 = 268u32
+/// Said before the press: on a page, its look comes later.
+pub const LIGHT_WAITS: u32 = 0u32
+pub const LIGHT_ON: u32 = 1u32
+pub const LIGHT_OFF: u32 = 2u32
+/// Asked when a finger comes down while a page glides: is it on that page? `mods` is where the page was flicked, as
+/// `EV_SCROLL` has it, `a` and `b` are the finger's place. `Seen.elsewhere` is the answer.
+pub const EV_CATCH: u32 = 269u32
+priv const LIGHT: u64 = 120_000_000
+priv const GLOW: u64 = 100_000_000
+/// How far a finger may wander and still be a tap.
+priv const PLAY: f32 = 7.0
+priv const HOLD: u64 = 420_000_000
+/// UIScrollView's normal deceleration rate, a millisecond.
+priv const DECELERATION: f32 = 0.998
+/// The steps a glide is worked out in, in milliseconds: a frame of a 120 Hz screen.
+priv const GLIDE_STEP: f32 = 8.333333
+/// What a glide keeps of its speed over one step once it is past the end.
+priv const PAST_END: f32 = 0.6
+/// A gap longer than this is a pause, not a slow frame: no more of it than this is made up.
+priv const LONGEST_GAP: f32 = 1000.0
+/// A scroll with no news for this long began anew, and a swipe by it has ended.
+/// A finger slower than this, in points a second, flicks nothing.
+priv const SLOWEST: f32 = 100.0
+/// A frame this long after the one before it, or after the finger came down, is a slow one.
+priv const SLOW_FRAME: u64 = 50_000_000
+priv const WHEEL_REST: u64 = 140_000_000
+priv const SWIPE_OVER: u64 = 90_000_000
+
+/// What the finger that is down has turned out to be.
+@derive(Copy, Eq)
+pub enum Finger {
+    Up
+    /// Down, and so far a tap.
+    Pressed
+    /// It moves the list.
+    Dragging
+    /// It moves the control it came down on.
+    Sliding
+    /// A container that asked for it has it: see `View.pan`.
+    Panning
+    /// With a second finger, a container that asked for two has both.
+    Pinching
+    /// One of the two has gone: what is left does nothing until it lifts.
+    Spent
+}
+
+/// Two fingers going sideways on a trackpad.
+@derive(Copy, Eq)
+pub enum Swipe { None, Pans, Nothing }
+
+/// What the engine says after an event, and before the first one.
+@derive(Copy)
+pub struct Seen {
+    /// The press went to a control that is dragged.
+    pub grabbed: bool = false
+    pub panning: bool = false
+    /// The pan moves a sideways list.
+    pub sideways: bool = false
+    /// The pan that just ended left an up or down list to the finger, which glides on if it was flicked.
+    pub glides: bool = false
+    /// Two fingers pinch something.
+    pub pinching: bool = false
+    pub past_end: bool = false
+    /// A text field has the keyboard.
+    pub typing: bool = false
+    /// After `LIGHT_WAITS`: the finger came down on a text field.
+    pub on_field: bool = false
+    /// After `EV_CATCH`: the finger is on a control that the gliding page does not hold, such as a tab bar over it.
+    pub elsewhere: bool = false
+}
+
+/// What is remembered of one finger while it is down.
+pub struct Contact {
+    finger: ui.touch.Finger = ui.touch.Finger.Up
+    /// What it pans is a sideways list.
+    sideways: bool = false
+    /// The host's number for it.
+    id: u32 = 0
+    mouse: bool = false
+    /// It came down on a page that was gliding: it only stops it.
+    caught: bool = false
+    /// While typing a press waits: outside the field it would take the focus and close the keyboard.
+    held: bool = false
+    /// What it presses does not show it yet.
+    dark: bool = false
+    /// Whether it had its long press, or went too far for one.
+    rested: bool = false
+    /// It moved since the last frame.
+    moved: bool = false
+    /// What is shown is ahead of its newest place.
+    ahead: bool = false
+    /// It has been more than a tap.
+    far: bool = false
+    /// Where it came down, where it is, and where the last frame had it.
+    x0: f32 = 0.0
+    y0: f32 = 0.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    last_x: f32 = 0.0
+    last_y: f32 = 0.0
+    since_ns: u64 = 0
+    trail: ui.touch.Trail = ui.touch.Trail {}
+}
+
+/// The fingers, and what goes on without them. The first finger down is `one`; a second counts only for something that
+/// takes two, and a third not at all.
+pub struct Touch {
+    one: ui.touch.Contact = ui.touch.Contact {}
+    two: ui.touch.Contact = ui.touch.Contact {}
+    /// How far apart the two came down, the angle of the line between them, and how far they have turned it.
+    apart: f32 = 1.0
+    angle: f32 = 0.0
+    turned: f32 = 0.0
+    /// The speed of a flicked list, down, or across when it runs sideways.
+    coast: f32 = 0.0
+    across: bool = false
+    coasted_ns: u64 = 0
+    /// When the last frame was shown.
+    frame_ns: u64 = 0
+    /// What is left of a scroll after whole sixteenths.
+    spare: f32 = 0.0
+    hovering: bool = false
+    hover_x: f32 = 0.0
+    hover_y: f32 = 0.0
+    swipe: ui.touch.Swipe = ui.touch.Swipe.None
+    swiped: f32 = 0.0
+    wheeled_ns: u64 = 0
+    wheeled: f32 = 0.0
+    /// A wheel moved a list under the pointer, which has not been told what it is over now.
+    rolled: bool = false
+    over: bool = false
+    pushed: f32 = 0.0
+    /// When what a quick tap pressed stops showing it, 0 when nothing does.
+    glows_ns: u64 = 0
+    /// The long press took: the phone knocks.
+    knock: bool = false
+    seen: ui.touch.Seen = ui.touch.Seen {}
+}
+
+priv fn sixteenths(v: f32) -> i32 { std.f32.floor(v * 16.0 + 0.5).to_i32() }
+priv fn whole(v: f32, most: f32) -> u32 { std.num.min<f32>(std.num.max<f32>(v, 0.0), most).to_u32() }
+
+/// Whether the next frame has something to do here.
+pub fn Touch.wants_frame(t: ui.touch.Touch) -> bool {
+    t.one.moved || t.one.ahead || t.glows_ns != 0 || t.two.moved || t.hovering || t.rolled || t.coast != 0.0 || !(t.swipe is .None) || (t.one.finger is .Pressed && !t.one.caught && !t.one.rested)
+}
+
+pub fn Touch.down(t: ui.touch.Touch) -> bool { !(t.one.finger is .Up) }
+/// Whether a flicked page is still going.
+pub fn Touch.coasting(t: ui.touch.Touch) -> bool { t.coast != 0.0 }
+/// Whether a quick tap still shows, after the finger has left.
+pub fn Touch.glowing(t: ui.touch.Touch) -> bool { t.glows_ns != 0 }
+/// Whether the last finger did more than tap.
+pub fn Touch.went_far(t: ui.touch.Touch) -> bool { t.one.far }
+pub fn Touch.knocks(t: ui.touch.Touch) -> bool { t.knock }
+/// A page that barely glides stops, so that the next touch presses.
+pub fn Touch.still(mut t: ui.touch.Touch) { if std.f32.abs(t.coast) < 10.0 { t.coast = 0.0 } }
+
+/// A raw touch or a wheel. `say` gives the engine an event and tells what it made of it: kind, mods, a and b.
+pub fn Touch.hear(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, seen: ui.touch.Seen, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    t.seen = seen
+    t.knock = false
+    if ev.kind == EV_WHEEL {
+        let flags = ev.mods >> 28
+        t.wheel(ev.t_ns, ((ev.mods >> 14) & 0x3FFF).to_f32(), (ev.mods & 0x3FFF).to_f32(), ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, flags, say)
+        return
+    }
+    let phase = ev.mods & 7u32
+    let id = ev.mods >> 8
+    let x = ev.a.to_f32() / 16.0
+    let y = ev.b.to_f32() / 16.0
+    if !(t.two.finger is .Up) && id == t.two.id {
+        if phase == MOVE {
+            t.two.x = x
+            t.two.y = y
+            t.two.trail.add(ev.t_ns, x, y)
+            t.two.moved = true
+            return
+        }
+        if phase == UP || phase == CANCEL {
+            if t.one.finger is .Pinching { t.unpinch(if phase == UP { ui.PAN_END } else { ui.PAN_CANCEL }, say) }
+            t.two.finger = .Up
+            return
+        }
+    }
+    if phase == DOWN {
+        if !(t.one.finger is .Up) {
+            if id != t.one.id { t.second(ev.t_ns, id, x, y, say); return }
+            // The same one coming down again means that its lifting got lost.
+            t.cancelled(say)
+        }
+        t.one.id = id
+        if (ev.mods & OTHER_BUTTON) != 0 { t.asked(ev.t_ns, x, y, say) } else { t.began(ev.t_ns, x, y, (ev.mods & MOUSE) != 0, (ev.mods & TAKEN) != 0, say) }
+    } else if phase == HOVER {
+        if !(t.one.finger is .Up) || !(t.swipe is .None) { return }
+        t.one.mouse = true
+        t.hovering = true
+        t.hover_x = x
+        t.hover_y = y
+    } else if phase == CANCEL {
+        if t.one.finger is .Up { t.coast = 0.0 } else if id == t.one.id { t.cancelled(say) }
+    } else if !(t.one.finger is .Up) && id == t.one.id {
+        if phase == MOVE {
+            t.one.x = x
+            t.one.y = y
+            t.one.trail.add(ev.t_ns, x, y)
+            t.one.moved = true
+        } else {
+            t.ended(ev.t_ns, x, y, say)
+        }
+    }
+}
+
+/// A frame is about to be drawn, to be shown at `shown_ns`: what moves by itself moves, and a finger's latest place is
+/// taken up.
+pub fn Touch.frame(mut t: ui.touch.Touch, shown_ns: u64, seen: ui.touch.Seen, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    t.seen = seen
+    t.knock = false
+    if !(t.swipe is .None) && shown_ns >= t.wheeled_ns + SWIPE_OVER { t.swipe_over(shown_ns, say) }
+    if t.one.finger is .Pinching {
+        if t.one.moved || t.two.moved || t.one.ahead { t.pinched(shown_ns, say) }
+    } else if t.one.finger is .Spent {
+        t.one.moved = false
+    } else if !(t.one.finger is .Up) {
+        if t.one.moved {
+            t.follow(shown_ns, say)
+        } else if t.one.ahead {
+            // Nothing came since: the finger rests where it was last.
+            t.one.ahead = false
+            t.track(t.one.x, t.one.y, say)
+        }
+        if t.one.finger is .Pressed && t.one.dark && !t.one.held && shown_ns >= t.one.since_ns + LIGHT { t.one.dark = false; t.light(LIGHT_ON, say) }
+        if t.one.finger is .Pressed && !t.one.caught && !t.one.rested && shown_ns >= t.one.since_ns + HOLD {
+            t.one.rested = true
+            if t.pan(ui.PAN_HOLD, t.one.x, t.one.y, say) {
+                t.one.finger = .Panning
+                t.one.far = true
+                t.knock = !t.one.mouse
+            }
+        }
+    } else if t.hovering {
+        t.hovering = false
+        t.point(ui.engine.EV_MOVE, t.hover_x, t.hover_y, say)
+        if t.hover_x >= 0.0 { t.one.last_x = t.hover_x; t.one.last_y = t.hover_y }
+    } else if t.coast != 0.0 {
+        // A glide takes the time it takes whatever the frame rate: a slow frame goes all the way it missed.
+        let left = std.num.min<f32>(if shown_ns > t.coasted_ns { (shown_ns - t.coasted_ns).to_f32() / 1_000_000.0 } else { 0.0 }, LONGEST_GAP)
+        t.coasted_ns = shown_ns
+        let by: f32 = 0.0
+        while left > 0.01 && std.f32.abs(t.coast) >= 10.0 {
+            let ms = std.num.min<f32>(left, GLIDE_STEP)
+            left -= ms
+            t.coast = t.coast * std.f32.pow(DECELERATION, ms)
+            if t.seen.past_end { t.coast = t.coast * std.f32.pow(PAST_END, ms / GLIDE_STEP) }
+            by += t.coast * ms / 1000.0
+        }
+        t.scroll(by, t.across, say)
+        if std.f32.abs(t.coast) < 10.0 { t.coast = 0.0; t.leave(say) }
+    }
+    if t.glows_ns != 0 && shown_ns >= t.glows_ns { t.glows_ns = 0; t.light(LIGHT_OFF, say) }
+    // The wheel rests: what the pointer is over now lights up.
+    if t.rolled && t.one.finger is .Up && t.coast == 0.0 && shown_ns >= t.wheeled_ns + WHEEL_REST {
+        t.rolled = false
+        t.point(ui.engine.EV_MOVE, t.hover_x, t.hover_y, say)
+    }
+    t.frame_ns = shown_ns
+}
+
+/// The first finger is down and only stopped a page that was gliding: it presses nothing.
+pub fn Touch.only_stopped(t: ui.touch.Touch) -> bool { t.one.finger is .Pressed && t.one.caught }
+
+priv fn Touch.began(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, mouse: bool, taken: bool, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if !(t.swipe is .None) { t.swipe_over(now, say) }
+    // A finger on a gliding page stops it, and does not press what is under it. A click means what it points at, and
+    // so does a finger on what is not part of that page.
+    let catches = !mouse && t.coast != 0.0
+    if catches && !taken {
+        t.seen = say(EV_CATCH, (whole(t.one.x0, 65535.0) << 16) | whole(t.one.y0, 65535.0), sixteenths(x), sixteenths(y))
+        catches = !t.seen.elsewhere
+    }
+    t.one.finger = .Pressed
+    t.one.mouse = mouse
+    t.one.x0 = x
+    t.one.y0 = y
+    t.one.x = x
+    t.one.y = y
+    t.one.last_x = x
+    t.one.last_y = y
+    t.spare = 0.0
+    t.one.trail.clear()
+    t.one.trail.add(now, x, y)
+    t.one.since_ns = now
+    t.one.rested = false
+    t.one.moved = false
+    t.one.ahead = false
+    t.one.far = false
+    t.one.sideways = false
+    t.hovering = false
+    t.one.caught = taken || catches
+    t.coast = 0.0
+    if t.glows_ns != 0 { t.glows_ns = 0; t.light(LIGHT_OFF, say) }
+    t.one.dark = !mouse && !t.one.caught
+    if t.one.caught { return }
+    if t.one.dark { t.seen = say(EV_LIGHT, LIGHT_WAITS, sixteenths(x), sixteenths(y)) }
+    t.point(ui.engine.EV_DOWN, x, y, say)
+    // What is dragged is no page: it shows the finger at once.
+    if t.one.dark && t.seen.grabbed { t.one.dark = false; t.light(LIGHT_ON, say) }
+}
+
+/// The other button came down: it presses nothing, and whatever would open when held opens now.
+priv fn Touch.asked(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    t.began(now, x, y, true, true, say)
+    t.one.rested = true
+    t.one.far = true
+    t.one.finger = if t.pan(ui.PAN_MENU, x, y, say) { .Panning } else { .Spent }
+}
+
+/// Takes up the newest place for a frame shown at `shown_ns`. What is dragged is put where the finger will be then; a
+/// scrolled page takes the finger's own places, as guessing there shows. `lifted` says that the finger has left since:
+/// no later frame will move anything, so this one takes all the way it went.
+priv fn Touch.follow(mut t: ui.touch.Touch, shown_ns: u64, say: |u32, u32, i32, i32| -> ui.touch.Seen, lifted: bool = false) {
+    t.one.moved = false
+    let (x, y) = (t.one.x, t.one.y)
+    if t.one.finger is .Sliding || t.one.finger is .Panning {
+        let (ax, ay) = t.one.trail.shown(shown_ns)
+        t.one.ahead = ax != x || ay != y
+        x = ax
+        y = ay
+    }
+    // Sideways is not a scroll: a press that waited goes to what the finger came down on.
+    if t.one.held && std.f32.abs(x - t.one.x0) > std.num.max<f32>(PLAY, std.f32.abs(y - t.one.y0)) { t.point(ui.engine.EV_MOVE, t.one.x0, t.one.y0, say) }
+    t.track(x, y, say, lifted || shown_ns > std.num.max<u64>(t.frame_ns, t.one.since_ns) + SLOW_FRAME)
+}
+
+/// `late` is for places that come after slow frames, or after the finger has gone: the way there counts.
+priv fn Touch.track(mut t: ui.touch.Touch, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen, late: bool = false) {
+    let (dx, dy) = (x - t.one.x0, y - t.one.y0)
+    if t.one.finger is .Panning { t.one.last_x = x; t.one.last_y = y; let _ = t.pan(ui.PAN_MOVE, x, y, say); return }
+    if t.one.finger is .Sliding { t.point(ui.engine.EV_MOVE, x, y, say); return }
+    if t.one.finger is .Pressed && dx * dx + dy * dy > PLAY * PLAY {
+        t.one.far = true
+        t.one.dark = false
+        // A sideways drag belongs to the control under the finger, an up or down drag to the list.
+        if t.seen.grabbed && std.f32.abs(dx) > std.f32.abs(dy) { t.one.finger = .Sliding; t.point(ui.engine.EV_MOVE, x, y, say); return }
+        t.one.rested = true
+        // A pan counts from where it began. After slow frames that is put where the play ends, and then moved on.
+        let part = if late { PLAY / std.f32.sqrt(dx * dx + dy * dy) } else { 1.0 }
+        if t.pan(ui.PAN_BEGIN, t.one.x0 + dx * part, t.one.y0 + dy * part, say) {
+            t.one.finger = .Panning
+            t.one.sideways = t.seen.sideways
+            if late { t.one.last_x = x; t.one.last_y = y; let _ = t.pan(ui.PAN_MOVE, x, y, say) }
+            return
+        }
+        // A mouse has a wheel to scroll with. Held down, it only presses.
+        if t.one.mouse { t.one.finger = .Sliding; t.point(ui.engine.EV_MOVE, x, y, say); return }
+        t.one.finger = .Dragging
+        t.one.last_x = x
+        t.one.last_y = y
+        if !t.one.caught { t.point(ui.engine.EV_BLUR, t.one.x0, t.one.y0, say) }
+        // After slow frames the finger may be far by now, or gone: what it went beyond the play is not dropped.
+        if late && std.f32.abs(dy) > PLAY { t.scroll(if dy > 0.0 { dy - PLAY } else { dy + PLAY }, false, say) }
+    } else if t.one.finger is .Dragging {
+        let by = y - t.one.last_y
+        t.one.last_x = x
+        t.one.last_y = y
+        if by != 0.0 { t.scroll(by, false, say) }
+    }
+}
+
+priv fn Touch.ended(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if t.one.finger is .Pinching { t.unpinch(ui.PAN_END, say) }
+    t.two.finger = .Up
+    t.two.moved = false
+    if t.one.finger is .Spent {
+        t.one.finger = .Up
+        t.one.moved = false
+        t.leave(say)
+        return
+    }
+    // A move that no frame has taken yet is drawn first: with slow frames it is the newest there is. A flick may be over
+    // before any frame saw it move, and its moves may be older than the last frame, which was drawn while they waited.
+    if t.one.moved { t.follow(t.one.trail.back(0).t_ns, say, true) }
+    t.one.ahead = false
+    // Where the finger is lifted does not count.
+    let (_, speed) = t.one.trail.speed(now)
+    // With no move at all, where it lifts is all there is to say how far it went.
+    if !(t.one.finger is .Panning) && (!(t.one.finger is .Dragging) || y != t.one.last_y) { t.track(x, y, say, true) }
+    if t.one.finger is .Panning {
+        // How fast it let go is told from its own samples: the places it panned to were one a frame.
+        let (vx, vy) = t.one.trail.speed(now)
+        let _ = t.pan(ui.PAN_SPEED, vx, vy, say)
+        let _ = t.pan(ui.PAN_END, x, y, say)
+        t.one.finger = .Up
+        t.one.last_x = x
+        t.one.last_y = y
+        if t.one.sideways && std.f32.abs(vx) > SLOWEST { t.glide(vx, true, now) }
+        else if t.seen.glides && std.f32.abs(vy) > SLOWEST { t.glide(vy, false, now) }
+        else { t.leave(say) }
+        return
+    }
+    let dragged = t.one.finger is .Dragging
+    if !dragged && !t.one.caught { t.point(ui.engine.EV_UP, x, y, say) }
+    if t.one.dark { t.one.dark = false; t.glows_ns = now + GLOW; t.light(LIGHT_ON, say) }
+    t.one.finger = .Up
+    if t.one.mouse { t.one.last_x = x; t.one.last_y = y }
+    if dragged && std.f32.abs(speed) > SLOWEST { t.glide(speed, false, now) } else { t.leave(say) }
+}
+
+priv fn Touch.cancelled(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if t.one.finger is .Pinching { t.unpinch(ui.PAN_CANCEL, say) }
+    let pinched = t.one.finger is .Spent
+    t.two.finger = .Up
+    t.two.moved = false
+    t.one.moved = false
+    t.one.ahead = false
+    t.one.dark = false
+    if t.one.finger is .Panning { let _ = t.pan(ui.PAN_CANCEL, t.one.last_x, t.one.last_y, say) }
+    t.one.finger = .Up
+    if !t.one.caught && !pinched { t.point(ui.engine.EV_BLUR, t.one.x0, t.one.y0, say) }
+    t.leave(say)
+}
+
+/// A second finger. It counts only while the first can still become something else: not once it scrolls a list or
+/// drags a control, and not for a mouse.
+priv fn Touch.second(mut t: ui.touch.Touch, now: u64, id: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if !(t.two.finger is .Up) || t.one.mouse || !(t.one.finger is .Pressed | .Panning) { return }
+    t.two.id = id
+    t.two.finger = .Pressed
+    t.two.x = x
+    t.two.y = y
+    t.two.trail.clear()
+    t.two.trail.add(now, x, y)
+    t.two.moved = false
+    let (dx, dy) = (x - t.one.x, y - t.one.y)
+    t.apart = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 1.0)
+    t.angle = std.f32.atan2(dy, dx) * 57.29578
+    t.turned = 0.0
+    if t.pinch(ui.PAN_BEGIN, t.one.x, t.one.y, x, y, say) {
+        t.one.finger = .Pinching
+        t.one.far = true
+        t.one.rested = true
+        t.one.dark = false
+        t.one.held = false
+        t.one.moved = false
+        t.one.ahead = false
+    }
+}
+
+/// Takes up where both are for a frame shown at `shown_ns`.
+priv fn Touch.pinched(mut t: ui.touch.Touch, shown_ns: u64, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    t.one.moved = false
+    t.two.moved = false
+    let (ax, ay) = t.one.trail.shown(shown_ns)
+    let (bx, by) = t.two.trail.shown(shown_ns)
+    t.one.ahead = ax != t.one.x || ay != t.one.y || bx != t.two.x || by != t.two.y
+    let _ = t.pinch(ui.PAN_MOVE, ax, ay, bx, by, say)
+}
+
+/// The pinch is over, with both where they last were. The finger that stays does nothing more.
+priv fn Touch.unpinch(mut t: ui.touch.Touch, phase: u32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    let _ = t.pinch(phase, t.one.x, t.one.y, t.two.x, t.two.y, say)
+    t.one.finger = .Spent
+    t.one.moved = false
+    t.one.ahead = false
+}
+
+/// Tells the engine where two fingers are: their middle, how many times as far apart as at first, and how far the line
+/// between them has turned. True while something takes it.
+priv fn Touch.pinch(mut t: ui.touch.Touch, phase: u32, ax: f32, ay: f32, bx: f32, by: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
+    let (dx, dy) = (bx - ax, by - ay)
+    let angle = std.f32.atan2(dy, dx) * 57.29578
+    let step = angle - t.angle
+    if step > 180.0 { step -= 360.0 } else if step < -180.0 { step += 360.0 }
+    t.angle = angle
+    t.turned += step
+    let scale = std.num.min<f32>(std.f32.sqrt(dx * dx + dy * dy) / t.apart, 60000.0)
+    let middle = (whole((ax + bx) * 8.0, 32767.0) << 16) | whole((ay + by) * 8.0, 32767.0)
+    t.seen = say(ui.EV_PINCH, (phase << 28) | (scale * 4096.0).to_u32(), (t.turned * 4096.0).to_i32(), middle.to_i32())
+    t.seen.pinching
+}
+
+priv fn Touch.glide(mut t: ui.touch.Touch, speed: f32, across: bool, now: u64) {
+    t.across = across
+    t.coast = std.num.max<f32>(-12000.0, std.num.min<f32>(speed, 12000.0))
+    // From the frame that showed the finger last, so that the first step is as long as the rest.
+    t.coasted_ns = if t.frame_ns + 40_000_000 > now { t.frame_ns } else { now }
+}
+
+/// A finger leaves nothing highlighted. A mouse stays where it is.
+priv fn Touch.leave(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if t.one.mouse { t.point(ui.engine.EV_MOVE, t.one.last_x, t.one.last_y, say) } else { t.point(ui.engine.EV_MOVE, -1.0, -1.0, say) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Touch.by(t: ui.touch.Touch) -> u32 { if t.one.mouse { MOUSE } else { 0u32 } }
+
+priv fn Touch.point(mut t: ui.touch.Touch, kind: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if kind == ui.engine.EV_DOWN {
+        // A press that would move the keyboard, or bring it up, may be the start of a scroll: it waits.
+        t.one.held = t.seen.typing || t.seen.on_field
+        if t.one.held { return }
+    } else if t.one.held {
+        t.one.held = false
+        // A scroll goes to what is under the finger, so it needs the place without the press.
+        if !(t.one.finger is .Up) {
+            t.seen = if kind == ui.engine.EV_BLUR { say(ui.engine.EV_MOVE, 0u32, sixteenths(t.one.x0), sixteenths(t.one.y0)) }
+            else { say(ui.engine.EV_DOWN, t.by(), sixteenths(t.one.x0), sixteenths(t.one.y0)) }
+        }
+    }
+    // A press says whether a mouse made it: a finger leaves the keyboard with the field that has it.
+    t.seen = say(kind, if kind == ui.engine.EV_DOWN { t.by() } else { 0u32 }, sixteenths(x), sixteenths(y))
+}
+
+priv fn Touch.light(mut t: ui.touch.Touch, how: u32, say: |u32, u32, i32, i32| -> ui.touch.Seen) { t.seen = say(EV_LIGHT, how, 0, 0) }
+
+/// Tells the engine that the finger may be panning. It says whether something under it wants that.
+priv fn Touch.pan(mut t: ui.touch.Touch, phase: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
+    t.seen = say(ui.EV_PAN, (phase << 28) | (whole(t.one.x0, 16383.0) << 14) | whole(t.one.y0, 16383.0), sixteenths(x), sixteenths(y))
+    let pans = if phase == ui.PAN_BEGIN || phase == ui.PAN_HOLD || phase == ui.PAN_MENU { t.seen.panning } else { t.one.finger is .Panning }
+    if pans { t.one.held = false }
+    pans
+}
+
+/// Moves what scrolls where the finger came down `by` points down, or to the right when `across`.
+priv fn Touch.scroll(mut t: ui.touch.Touch, by: f32, across: bool, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    let all = by + t.spare
+    let n = sixteenths(all)
+    t.spare = all - n.to_f32() / 16.0
+    t.seen = say(ui.engine.EV_SCROLL, (whole(t.one.x0, 65535.0) << 16) | whole(t.one.y0, 65535.0), if across { n } else { 0 }, if across { 0 } else { n })
+}
+
+/// Wheels jump and trackpads glide by themselves. Sideways, two fingers move what one would: a swiped row, the page to
+/// go back.
+priv fn Touch.wheel(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, dx: f32, dy: f32, flags: u32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if !(t.one.finger is .Up) { return }
+    let phased = (flags & PHASED) != 0
+    let fresh = if phased { (flags & BEGINS) != 0 } else { now > t.wheeled_ns + WHEEL_REST }
+    t.wheeled_ns = now
+    if fresh {
+        if !(t.swipe is .None) { t.swipe_over(now, say) }
+        t.over = false
+        t.pushed = 0.0
+        t.wheeled = 0.0
+        t.one.trail.clear()
+        t.spare = 0.0
+    }
+    if !(t.swipe is .None) || (fresh && std.f32.abs(dx) > std.f32.abs(dy)) {
+        if t.swipe is .None {
+            t.coast = 0.0
+            t.one.x0 = x
+            t.one.y0 = y
+            t.swiped = dx
+            let way: f32 = if dx < 0.0 { -1.0 } else { 1.0 }
+            let to = way * std.num.max<f32>(8.0, std.f32.abs(dx))
+            let taken = t.pan(ui.PAN_BEGIN, t.one.x0 + to, y, say)
+            // Going back starts at the screen's edge for a finger, and anywhere for two on a trackpad.
+            if !taken && dx > 0.0 { t.one.x0 = 1.0; taken = t.pan(ui.PAN_BEGIN, t.one.x0 + to, y, say) }
+            t.swipe = if taken { .Pans } else { .Nothing }
+            t.one.trail.add(now, t.swiped, 0.0)
+        } else {
+            t.swiped += dx
+            t.one.trail.add(now, t.swiped, 0.0)
+            if t.swipe is .Pans { let _ = t.pan(ui.PAN_MOVE, t.one.x0 + t.swiped, t.one.y0, say) }
+        }
+        if phased && (flags & ENDS) != 0 {
+            t.swipe_over(now, say)
+            t.point(ui.engine.EV_MOVE, x, y, say)
+        }
+        return
+    }
+    if phased { t.wheeled += dy; t.one.trail.add(now, 0.0, t.wheeled) }
+    if dy != 0.0 {
+        t.one.x0 = x
+        t.one.y0 = y
+        t.rolled = true
+        t.hover_x = x
+        t.hover_y = y
+        if (flags & NOTCHED) != 0 {
+            // A push of v slides v / 2 far.
+            t.glide(if !t.across && t.coast * dy > 0.0 { t.coast + dy * 2.0 } else { dy * 2.0 }, false, now)
+            return
+        }
+        t.coast = 0.0
+        // Past the end, what is left of a flick would hold the page there. Only a new push moves it again.
+        if t.over {
+            if std.f32.abs(dy) <= std.f32.abs(t.pushed) * 1.3 + 1.0 && dy * t.pushed >= 0.0 { t.pushed = dy; return }
+            t.over = false
+        }
+        t.pushed = dy
+        t.scroll(dy, false, say)
+        if !phased && t.seen.past_end { t.over = true }
+    }
+    if phased && (flags & ENDS) != 0 {
+        let (_, speed) = t.one.trail.speed(now)
+        if std.f32.abs(speed) > 60.0 { t.glide(speed, false, now) }
+    }
+}
+
+priv fn Touch.swipe_over(mut t: ui.touch.Touch, now: u64, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if t.swipe is .Pans {
+        let (vx, _) = t.one.trail.speed(now)
+        let _ = t.pan(ui.PAN_SPEED, vx, 0.0, say)
+        t.seen = say(ui.EV_PAN, (ui.PAN_END << 28) | (whole(t.one.x0, 16383.0) << 14) | whole(t.one.y0, 16383.0), sixteenths(t.one.x0 + t.swiped), sixteenths(t.one.y0))
+    }
+    t.swipe = .None
+}

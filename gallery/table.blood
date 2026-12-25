@@ -1,0 +1,109 @@
+/// The table: a year of invoices, sorted, chosen and summed.
+namespace gallery
+
+pub struct Invoices {
+    pub count: u64 = 2400
+    /// What was typed over what they came with: the row, the column and the cell.
+    edited: Vec<(u64, u64, vein.TableCell)> = []
+}
+
+priv const CLIENTS: [str; 8] = ["Northwind Traders", "Kestrel Labs", "Juniper & Sons", "Halcyon Press", "Meridian Cafe", "Ostrom Freight", "Vela Studio", "Fable Ceramics"]
+priv const PEOPLE: [str; 8] = ["Ines Barroso", "Tomas Lind", "Ada Okafor", "Ravi Menon", "Juno Weiss", "Pia Halvorsen", "Omar Haddad", "Mei Tanaka"]
+priv const STATES: [str; 3] = ["Paid", "Sent", "Late"]
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// A number that looks like chance and is the same every time.
+priv fn invoice_mix(row: u64, salt: u64) -> u64 { ((row + 1) * 2654435761u64 + salt * 40503u64) / 65536u64 }
+
+impl vein.TableRows for Invoices {
+    fn row_count(rows: Self) -> u64 { rows.count }
+    fn row_key(rows: Self, row: u64) -> u64 { 4001 + row }
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell {
+        // The last one typed counts.
+        let found = rows.edited.len()
+        for i in 0..rows.edited.len() { if rows.edited[i].0 == row && rows.edited[i].1 == col { found = i } }
+        if found < rows.edited.len() { return rows.edited[found].2.clone() }
+        invoice_cell(row, col)
+    }
+}
+
+priv fn invoice_cell(row: u64, col: u64) -> vein.TableCell {
+    let day = invoice_mix(row, 3) % 360
+    match col {
+        0 => .Words(CLIENTS[invoice_mix(row, 1) % 8].clone())
+        1 => .Number((invoice_mix(row, 2) % 480000).to_f64() / 100.0 + 120.0)
+        2 => .Value("${MONTHS[day / 30]} ${day % 30 + 1}", day.to_f64())
+        3 => { let state = invoice_mix(row, 4) % 3; .Value(STATES[state].clone(), state.to_f64()) }
+        4 => .Words(PEOPLE[invoice_mix(row, 5) % 8].clone())
+        _ => .Words("INV-${4001 + row}")
+    }
+}
+
+pub fn table_spec(narrow: vein.TableNarrow) -> vein.TableSpec {
+    vein.TableSpec {
+        columns: [
+            vein.Column { head: "Client", rank: 1, edits: true }, vein.Column { head: "Amount", number: true, places: 2, sum: true, rank: 2, edits: true }
+            vein.Column { head: "Due", rank: 3 }, vein.Column { head: "State", rank: 4, own: true }, vein.Column { head: "Contact" }, vein.Column { head: "Number" }
+        ]
+        select: .Many, narrow
+        actions: [vein.Action { words: "Share", symbol: "square.and.arrow.up" }, vein.Action { words: "Copy", symbol: "doc.on.doc" }, vein.Action { words: "Delete", symbol: "trash", role: .Destructive }]
+    }
+}
+
+/// The colour of an invoice's state.
+pub fn state_ink(words: str) -> vein.Ink { if words == "Paid" { .Green } else if words == "Late" { .Red } else { .Tertiary } }
+
+/// The table's page: 100,000 invoices to sort, choose, sum and hold.
+pub struct Tables {
+    table: vein.Table = vein.Table {}
+    invoices: Invoices = Invoices { count: 100000 }
+    narrow: u64 = 0
+    /// What was done last.
+    said: str = "Tap a row to open it. Hold or right click it for its menu."
+}
+
+pub enum TablesTap { Table(vein.TableTap), Narrow(u64) }
+
+fn Tables.spec(t: Tables) -> vein.TableSpec { table_spec(if t.narrow == 0 { .Scroll } else { .Rows }) }
+
+/// The table is told of its rows as its page opens, so that no frame adds them up.
+fn Tables.open(mut t: Tables, title: str) { if title == "Table" { t.table.changed(t.spec(), t.invoices) } }
+
+fn Tables.on(mut t: Tables, tap: TablesTap) {
+    match tap {
+        .Narrow(i) => t.narrow = i
+        .Table(x) => {
+            let spec = t.spec()
+            if t.table.follow(x, spec, t.invoices) is .Some(did) {
+                let count = t.table.chosen.count(t.invoices.count)
+                match did {
+                    .Open(row) => t.said = "Open INV-${4001 + row}"
+                    .Copy(words) => t.said = "${words.split("\n").len() - 1} rows as text, for you to put where you like"
+                    .Act(action, _) => t.said = "${spec.actions[action].words} ${count} chosen"
+                    .Chose => t.said = "${count} chosen"
+                    .Sorted => {}
+                    .Retry => {}
+                    .Edit(row, col, cell) => {
+                        t.invoices.edited.push((row, col, cell.clone()))
+                        t.table.changed(spec, t.invoices)
+                        t.said = "Changed INV-${4001 + row}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn App.table_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let t = s.tables
+    vein.navigation(mut v, e, "table-page", vein.Bar { title: "Table", large: false, back: true }, { _t => .Back }) { mut v =>
+        vein.picker(mut v, e, "narrow", ["Sideways", "List"], t.narrow) { i => .Tables(.Narrow(i)) }
+        let spec = t.spec()
+        // The page's bar, the picker above and the words below take the rest.
+        spec.h = std.num.max<f32>(360.0, v.height() - e.look.safe.top - e.look.safe.bottom - 220.0)
+        vein.table_with(mut v, e, "invoices", spec, t.table, t.invoices, { move x => .Tables(.Table(move x)) }) { mut v, at =>
+            if t.invoices.row_cell(at.row, at.col) is .Value(words, _) { vein.status(mut v, e, "state", words, state_ink(words), if at.small { .Footnote } else { .Body }) }
+        }
+        vein.text(mut v, e, "said", t.said.clone(), .Footnote, .Secondary)
+    }
+}

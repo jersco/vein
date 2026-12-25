@@ -1,0 +1,165 @@
+/// `vein.ticking` and `cmds.at` on the test phone, which wakes the app as a real one does.
+namespace testing.ticking_tests
+
+pub enum Msg { Start, Over, Hide, Down, Late }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    ends: f64 = 1_798_027_200.0
+    started: f64 = 1_798_027_200.0
+    sent: f64 = 1_798_027_200.0
+    rang: u64 = 0
+    shown: bool = true
+    low: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Start => {
+                s.ends = cmds.now() + 90.0
+                s.started = cmds.now()
+                cmds.at(s.ends, .Over)
+            }
+            .Over => if cmds.now() >= s.ends { s.rang += 1 }
+            .Hide => s.shown = false
+            .Down => s.low = true
+            .Late => cmds.at(cmds.now() - 10.0, .Over)
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Start, pad: ui.Insets.all(16.0) }) { mut v =>
+        if s.low { v.spacer("room", .Fill, .Fixed(2000.0)) }
+        if s.shown {
+            v.row("rest", ui.Box { gap: 8.0 }) { mut v =>
+                vein.ticking(mut v, e, "left", .Down(s.ends), .Title, .Primary)
+                vein.span(mut v, e, "beside", "of the rest", .Body, .Secondary)
+            }
+            v.row("run", ui.Box { gap: 8.0 }) { mut v =>
+                vein.ticking(mut v, e, "for", .Up(s.started), .Body, .Primary)
+                vein.span(mut v, e, "beside", "so far", .Body, .Secondary)
+            }
+            vein.ticking(mut v, e, "sent", .Ago(s.sent), .Footnote, .Secondary)
+        }
+        vein.button(mut v, e, "start", "Start", .Start)
+        vein.button(mut v, e, "hide", "Hide", .Hide)
+        vein.button(mut v, e, "down", "Move down", .Down)
+        vein.button(mut v, e, "late", "Late", .Late)
+    }
+}
+
+/// How many styles `draw` has set down so far. It grows with every `draw` and with nothing else.
+priv fn drawn(p: testing.Phone<Msg>) -> u64 { p.w.slab.v.decl.palette_gen + p.w.draft.decl.palette_gen }
+
+test "a countdown, a stopwatch and how long ago count without draw" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Start") && p.sees("1:30") && p.sees("0:00") && p.sees("now")
+    let before = drawn(p)
+    p.wait(mut app, 60.0)
+    assert p.check(p.sees("0:30") && p.sees("1:00") && p.sees("1 min ago"), "the words moved on")
+    assert p.check(drawn(p) == before, "and draw did not run for them")
+    p.wait(mut app, 30.0)
+    assert p.check(app.rang == 1 && p.sees("0:00") && p.sees("1:30"), "the countdown ends and says so once")
+    p.wait(mut app, 120.0)
+    assert p.sees("3:30") && p.sees("3 min ago")
+}
+
+test "after the background they are right at once, and what came due is sent" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Start")
+    p.away(mut app, 3600.0)
+    assert p.check(app.rang == 1, "the rest ran out meanwhile")
+    assert p.sees("0:00") && p.sees("1:00:00") && p.sees("1 hr ago")
+}
+
+test "a phone whose time is set back or forward is followed" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Start")
+    p.set_time(mut app, p.time() - 3600.0)
+    assert p.check(p.sees("1:01:30") && p.sees("0:00"), "an hour more is left, and nothing has passed")
+    p.set_time(mut app, p.time() + 176_400.0)
+    assert p.sees("0:00") && p.sees("48:00:00") && p.sees("2 days ago")
+}
+
+test "words that grow do not move what is beside them" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Start")
+    p.wait(mut app, 599.0)
+    assert p.sees("9:59")
+    let at = p.rect("so far")
+    p.wait(mut app, 1.0)
+    assert p.sees("10:00")
+    assert p.check(p.rect("so far").x == at.x, "9:59 to 10:00 moves nothing")
+}
+
+test "only words that can be seen wake the app" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Start")
+    assert p.check(p.wake is .Some(_), "a countdown on screen asks to be woken")
+    p.wait(mut app, 100.0)
+    assert p.tap(mut app, "Move down")
+    // The wake already asked for comes once more, and asks for no other.
+    p.wait(mut app, 2.0)
+    assert p.check(p.wake is .None, "pushed off the screen, it does not: ${p.wake ?? 0.0}")
+}
+
+test "a moment already past is sent at once" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, shown: false }
+    p.show(mut app)
+    assert p.check(p.wake is .None, "nothing is waiting")
+    assert p.tap(mut app, "Late")
+    p.wait(mut app, 0.1)
+    assert p.check(app.rang == 1, "it came")
+}
+
+// The example of docs/components.md, "Clocks and time".
+
+pub struct Rest { system: vein.System = vein.System {}, sent: f64 = 0.0, ends: f64 = 0.0, over: bool = false }
+pub enum RestMsg { Start, Over }
+
+impl ui.App<RestMsg> for Rest {
+    fn draw(s: Self, mut v: ui.View<RestMsg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v => rest_draw(s, mut v, e) }
+    }
+    fn on(mut s: Self, msg: RestMsg, mut cmds: ui.Cmds<RestMsg>) { rest_on(mut s, msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<RestMsg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn rest_draw(s: Rest, mut v: ui.View<RestMsg>, e: vein.Env) {
+    vein.ticking(mut v, e, "left", .Down(s.ends), .LargeTitle, .Primary)
+    vein.ticking(mut v, e, "sent", .Ago(s.sent), .Footnote, .Secondary)
+    vein.button(mut v, e, "go", "Rest", .Start)
+}
+
+fn rest_on(mut s: Rest, msg: RestMsg, mut cmds: ui.Cmds<RestMsg>) {
+    match msg {
+        .Start => { s.sent = cmds.now(); s.ends = cmds.now() + 90.0; s.over = false; cmds.at(s.ends, .Over) }
+        .Over => if cmds.now() >= s.ends { s.over = true }
+    }
+}
+
+test "the example in the docs does what it says" {
+    let p = testing.phone<RestMsg>()
+    let app = Rest { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Rest") && p.sees("1:30") && p.sees("now")
+    p.wait(mut app, 90.0)
+    assert p.check(app.over, "the rest is over") && p.sees("0:00") && p.sees("1 min ago")
+}

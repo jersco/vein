@@ -1,0 +1,115 @@
+/// How Vein Go looks.
+namespace go
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "go", vein.Bar { title: "Vein Go" }, { _t => .None }) { mut v =>
+        if s.problem != "" {
+            vein.section(mut v, e, "problem", "", "") { mut v =>
+                vein.text(mut v, e, "words", s.problem, .Body, .Red)
+                v.announce(s.problem, true)
+            }
+        }
+        match s.stage {
+            .Connecting => s.connecting(mut v, e),
+            .Refused(r) => s.refused(mut v, e, r),
+            .Home | .Running => s.home(mut v, e),
+        }
+    }
+    s.sheets(mut v, e)
+    s.questions(mut v, e)
+}
+
+fn App.connecting(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let name = if s.at is .Some(c) { c.name.clone() } else { "" }
+    vein.section(mut v, e, "connecting", "", "") { mut v =>
+        vein.progress_view(mut v, e, "wait", "Opening from $name…", -1.0)
+        vein.button(mut v, e, "cancel", "Cancel", .Cancel, vein.ButtonSpec { fill: true })
+    }
+}
+
+fn App.refused(_s: App, mut v: ui.View<Msg>, e: vein.Env, r: Refusal) {
+    vein.section(mut v, e, "why", "Cannot run here", "") { mut v => vein.text(mut v, e, "why", r.why, .Body, .Primary) }
+    if r.things.len() > 0 {
+        vein.section(mut v, e, "things", "What it needs", "") { mut v =>
+            for i in 0..r.things.len() {
+                let t = r.things[i]
+                vein.row(mut v, e, "$i", vein.Row { title: t.name.clone(), caption: t.words.clone() })
+            }
+        }
+    }
+    vein.section(mut v, e, "done", "", "") { mut v => vein.button(mut v, e, "done", "Done", .Cancel, vein.ButtonSpec { fill: true }) }
+}
+
+/// What a trusted entry is called: the computer's name, and its project where another entry, with a key of its own, has
+/// the same name.
+fn App.called(s: App, i: u64) -> str {
+    let c = s.kept.computers[i]
+    if c.project != "" && s.kept.computers.any({ k => k.id != c.id && k.name == c.name }) { "${c.name}, ${c.project}" } else { c.name.clone() }
+}
+
+fn App.home(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "open", "Open a project", "Run vein dev on your computer and scan the code it shows. Phone and computer have to be on the same network.") { mut v =>
+        vein.row(mut v, e, "scan", vein.Row { title: "Scan a code", picture: .Symbol("qrcode.viewfinder"), tap: .Some(.Scan), ends: .Arrow })
+        vein.row(mut v, e, "type", vein.Row { title: "Enter an address", picture: .Symbol("keyboard"), tap: .Some(.Type), ends: .Arrow })
+    }
+    if s.kept.computers.len() == 0 { return }
+    vein.section(mut v, e, "recent", "Recent", "") { mut v =>
+        for i in 0..s.kept.computers.len() {
+            let c = s.kept.computers[i]
+            let words = if c.project == "" { c.name.clone() } else { c.project.clone() }
+            let detail = if c.project == "" { "" } else { c.name.clone() }
+            vein.row(mut v, e, c.id, vein.Row { title: words, picture: .Symbol("desktopcomputer"), caption: detail, tap: .Some(.Pick(i)), ends: .Arrow })
+        }
+    }
+    vein.section(mut v, e, "trusted", "Trusted computers", "A project from a trusted computer can read and send everything Vein Go can.") { mut v =>
+        for i in 0..s.kept.computers.len() {
+            let c = s.kept.computers[i]
+            vein.button(mut v, e, c.id, "Forget ${s.called(i)}", .Forget(i), vein.ButtonSpec { role: .Destructive })
+        }
+    }
+}
+
+fn App.sheets(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.sheet(mut v, e, "scan", s.scanning, vein.SheetBar { title: "Scan a code", cancel: "Cancel" }, { _t => .Close }) { mut v =>
+        if s.scanning {
+            camera.preview(mut v, "camera", camera.Spec { codes: true }, .Fill, .Fixed(320.0), 16.0) { x =>
+                match x {
+                    .Code(words) => .Some(.Scanned(words.clone())),
+                    _ => .None,
+                }
+            }
+        }
+        vein.text(mut v, e, "hint", "Point the camera at the code vein dev shows.", .Subheadline, .Secondary)
+    }
+    vein.sheet(mut v, e, "address", s.typing, vein.SheetBar { cancel: "Cancel", done: "Open" }, { t => if t is .Done { .Submit } else { .Close } }) { mut v =>
+        vein.section(mut v, e, "field", "Address", "The address is under the code vein dev shows.") { mut v =>
+            vein.text_field(mut v, e, "address", "veingo://…", s.draft) { move x => .Draft(move x) }
+            v.takes_focus()
+        }
+        v.key(.Enter, ui.Mods {}, .Submit)
+    }
+}
+
+fn App.questions(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let title = "Trust this computer?"
+    let message = ""
+    let yes = "Trust"
+    if s.asking is .Some(c) {
+        if s.moved {
+            let known = c.name.clone()
+            for k in s.kept.computers { if k.id == c.id { known = k.name.clone() } }
+            title = "A new address?"
+            yes = "Connect"
+            message = "“$known” is now said to be at ${c.hosts[0]}, port ${c.port}. Connect only if your computer is there."
+        } else {
+            // The code first: it comes from the key, so no link can choose what your computer shows.
+            let mark = drive.door.door_mark(key_bytes(s.key).view_of())
+            message = "Check that your computer shows the code $mark.\n\nIt calls itself “${c.name}”. A project from it runs as part of Vein Go: it can read and send everything Vein Go can, other projects' files too. Trust only a computer you control."
+        }
+    }
+    vein.alert(mut v, e, "trust", s.asking is .Some(_), title, message, [vein.Action { words: "Cancel", role: .Cancel }, vein.Action { words: yes }]) { i => .Trust(i) }
+    let name = ""
+    if s.forgetting is .Some(i) && i < s.kept.computers.len() { name = s.called(i) }
+    vein.alert(mut v, e, "forget", s.forgetting is .Some(_), "Forget $name?", "Vein Go asks again before it runs anything from it. What its projects saved on this phone is deleted.", [vein.Action { words: "Cancel", role: .Cancel }, vein.Action { words: "Forget", role: .Destructive }]) { i => .Forgotten(i) }
+}

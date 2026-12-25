@@ -1,0 +1,523 @@
+/// The rows of a `markdown`: their quote bars and list marks, and what each kind of block looks like.
+namespace vein
+
+/// The width of one step of a list, and of an inner quote's bar and the room after it.
+priv const STEP: f32 = 26.0
+priv const BAR: f32 = 14.0
+
+/// What an alert shows beside its name. Written as `symbol:` so that `vein` finds the drawings the web and Android need.
+priv struct MdAlertMark { symbol: str }
+
+/// One row, or the rows of a quote on their ground: a card's, or a callout's for an alert.
+priv fn md_group<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, span: (u64, u64), set: MdSet, spec: MarkdownSpec, sel: MdSelection, slides: Vec<(u64, ui.Slide)>, send: |move MarkdownEvent| -> Msg, asks: bool, own: |mut ui.View<Msg>, move markdown.Block| -> bool) {
+    let (from, to) = span
+    let first = d.rows[from].clone()
+    // Where the whole page is built, a long block's first row draws all of it.
+    if !spec.lazy && first.from > 0 { return }
+    if spec.streaming && md_half_table(d, first) { return }
+    if first.quote == 0 {
+        v.col_ix(from, ui.Box {}) { mut v => md_row(mut v, e, d, first, from, md_above(e, first), 0.0, set, spec, sel, slides, send, asks, own) }
+        return
+    }
+    let above = md_above(e, first)
+    if above > 0.0 { v.spacer("above", .Hug, .Fixed(above)) }
+    let sort = first.bars[0]
+    let ground = if sort == 0 { e.card_ground(v) } else { e.tinted_ground(v, e.color(md_alert_ink(sort))) }
+    let inset = e.space(.Group)
+    let st = v.style(ground)
+    v.col("quote", ui.Box { pad: ui.Insets.xy(inset, e.space(.Item)), style: st }) { mut v =>
+        for i in from..to {
+            let row = d.rows[i].clone()
+            if !spec.lazy && row.from > 0 { continue }
+            let gap: f32 = if i == from { 0.0 } else { md_above(e, row) }
+            v.col_ix(i, ui.Box {}) { mut v => md_row(mut v, e, d, row, i, gap, inset, set, spec, sel, slides, send, asks, own) }
+        }
+    }
+}
+
+priv fn md_above(e: Env, row: markdown.PageRow) -> f32 {
+    let gap: Gap = match row.space { .None => .None, .Tight => .Tight, .Item => .Item, .Group => .Group, .Part => .Part }
+    e.space(gap)
+}
+
+/// `above` is the room over it, and `inset` what its ground takes from each side.
+priv fn md_row<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, row: markdown.PageRow, i: u64, above: f32, inset: f32, set: MdSet, spec: MarkdownSpec, sel: MdSelection, slides: Vec<(u64, ui.Slide)>, send: |move MarkdownEvent| -> Msg, asks: bool, own: |mut ui.View<Msg>, move markdown.Block| -> bool) {
+    let b = d.block(row.path)
+    let step = e.pt(STEP)
+    // The outermost quote is its ground; the ones inside it are bars.
+    let bars: u64 = if row.quote == 0 { 0 } else { row.bars.len() - 1 }
+    let room = std.num.max<f32>(set.wide - inset * 2.0 - BAR * bars.to_f64().to_f32() - step * row.deep.to_f64().to_f32(), 40.0)
+    v.row("row", ui.Box { align: .Start }) { mut v =>
+        for k in 0..bars {
+            let color = if row.bars[k + 1] == 0 { e.of(e.theme.colors.line) } else { e.color(md_alert_ink(row.bars[k + 1])) }
+            v.row_ix(k, ui.Box { w: .Fixed(BAR), h: .Fill, align: .Start }) { mut v =>
+                v.col("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(color), pad: ui.Insets.zero() }) }) { mut v => v.decorative() }
+            }
+        }
+        if row.deep > 0 {
+            let before = step * (row.deep - 1).to_f64().to_f32()
+            if before > 0.0 { v.spacer("deep", .Fixed(before), .Hug) }
+            v.col("mark", ui.Box { w: .Fixed(step) }) { mut v =>
+                v.spacer("gap", .Hug, .Fixed(above))
+                md_mark(mut v, e, row, b, set, spec, send)
+            }
+        }
+        let washed = if md_within(sel, i) && row.shows != .Text { e.accent().with_alpha(0.14) } else { ui.Color.clear() }
+        let st = v.style(ui.Style { bg: .Some(washed), pad: ui.Insets.zero() })
+        v.col("content", ui.Box { w: .Fixed(room), style: st }) { mut v =>
+            if above > 0.0 { v.spacer("gap", .Hug, .Fixed(above)) }
+            if asks && row.from == 0 && row.shows != .Title { if own(mut v, b.to_owned()) { return } }
+            match row.shows {
+                .Text => md_text(mut v, e, d, row, b, i, room, set, spec, sel, send)
+                .Code => md_code(mut v, e, row, b, room, set, spec, slides, send)
+                .Table => md_table(mut v, e, d, row, b, room, set, spec, slides, send)
+                .Rule => {
+                    let color = e.of(e.theme.colors.line)
+                    v.col("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(color), pad: ui.Insets.zero() }) }) { mut v => v.decorative() }
+                }
+                .Picture => if b.picture() is .Some(p) { md_picture(mut v, e, p.0, p.1, room, set, spec) }
+                .Html => {
+                    let st = v.style(ui.Style { font: ui.Font.sized(set.size * 0.82, ui.FACE_MONO), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                    v.text_box("html", b.text, .Fill, .Hug, st)
+                }
+                .Title => md_title(mut v, e, row.bars[row.bars.len() - 1], set)
+                .Empty => v.spacer("empty", .Hug, .Fixed(wrap_line_height(set.size)))
+            }
+        }
+    }
+}
+
+priv fn md_alert_ink(sort: u64) -> Ink {
+    if sort == 1 { .Blue } else if sort == 2 { .Green } else if sort == 3 { .Purple } else if sort == 4 { .Orange } else { .Red }
+}
+
+priv fn md_title<Msg>(mut v: ui.View<Msg>, e: Env, sort: u64, set: MdSet) {
+    let words: str = if sort == 1 { e.say("Note") } else if sort == 2 { e.say("Tip") } else if sort == 3 { e.say("Important") } else if sort == 4 { e.say("Warning") } else { e.say("Caution") }
+    let own = if sort == 1 { MdAlertMark { symbol: "info.circle" } } else if sort == 2 { MdAlertMark { symbol: "checkmark.circle" } }
+        else if sort == 4 { MdAlertMark { symbol: "exclamationmark.triangle" } } else { MdAlertMark { symbol: "exclamationmark.circle" } }
+    v.row("title", ui.Box { h: .Fixed(wrap_line_height(set.size)), align: .Center, gap: e.space(.Near) }) { mut v =>
+        v.system_symbol("symbol", own.symbol.clone(), set.size, set.size * 0.9, ui.FACE_MEDIUM, .Color { color: e.color(md_alert_ink(sort)) })
+        v.decorative()
+        let st = v.style(ui.Style { font: e.type_at(set.size * 0.92, ui.FACE_SEMIBOLD, .Left), color: .Some(e.color(md_alert_ink(sort))), pad: ui.Insets.zero() })
+        v.text("words", words, st)
+    }
+}
+
+priv fn md_mark<Msg>(mut v: ui.View<Msg>, e: Env, row: markdown.PageRow, b: markdown.Block, set: MdSet, spec: MarkdownSpec, send: |move MarkdownEvent| -> Msg) {
+    if row.mark == .None { return }
+    let high = wrap_line_height(set.size)
+    let wide = e.pt(STEP)
+    let ink: Option<ui.Color> = .Some(e.color(.Secondary))
+    if row.mark is .Task { done, at } {
+        let side = set.size * 1.05
+        let what = if done { e.say("Done") } else { e.say("Not done") }
+        v.stack("box", ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+            if spec.tick {
+                v.button_box("tick", what, .Fill, .Fill, v.style(unseen()), send(.Tick { at, done: !done }))
+                v.describe_switch(done)
+            } else { v.text_box("said", what, .Fill, .Fill, v.style(ui.Style { font: silent(), pad: ui.Insets.zero() })) }
+            v.col("over", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                v.decorative()
+                let fill = if done { e.accent() } else { ui.Color.clear() }
+                let line = if done { e.accent() } else { e.color(.Tertiary) }
+                let st = v.style(ui.Style { bg: .Some(fill), border: .Some(line), border_w: 1.5, radius: side * 0.25, pad: ui.Insets.zero() })
+                v.stack("square", ui.Box { w: .Fixed(side), h: .Fixed(side), style: st }) { mut v =>
+                    if done { v.system_symbol("check", "checkmark", side * 0.8, side * 0.66, ui.FACE_BOLD, .Color { color: e.color(.OnTint) }) }
+                }
+            }
+        }
+        return
+    }
+    let dot = row.mark == .Dot
+    let words: str = match row.mark { .Number(n) | .Note(n) => "$n.", _ => if row.deep <= 1 { "•" } else if row.deep == 2 { "◦" } else { "▪" } }
+    let own = e.type_at(set.size, ui.FACE_REGULAR, .Left)
+    let st = v.style(ui.Style { font: if dot { own } else { own.tabular() }, color: ink, pad: ui.Insets.zero() })
+    v.row("words", ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, justify: .Start }) { mut v =>
+        v.text("w", words, st)
+    }
+}
+
+/// How the words of one block are drawn before its spans say otherwise.
+priv struct MdLook {
+    face: u8
+    size: f32
+    color: ui.Color
+    struck: bool = false
+    underline: bool = false
+    plate: Option<ui.Color> = .None
+    link: Option<u64> = .None
+}
+
+/// The bits of a block's spans, and the addresses its links go to.
+priv struct MdBits {
+    bits: Vec<Bit> = []
+    links: Vec<str> = []
+}
+
+priv fn md_base(e: Env, b: markdown.Block, set: MdSet) -> MdLook {
+    if b.kind is .Heading { level, .. } {
+        let t = e.theme.text
+        let size = if level == 1 { t.title1 } else if level == 2 { t.title2 } else if level == 3 { t.title3 } else { t.body }
+        let color = if level >= 5 { e.color(.Secondary) } else { e.color(.Primary) }
+        return MdLook { face: ui.FACE_SEMIBOLD, size: set.size * size / t.body, color }
+    }
+    MdLook { face: ui.FACE_REGULAR, size: set.size, color: e.color(.Primary) }
+}
+
+priv fn md_bits(mut out: MdBits, e: Env, spans: Vec<markdown.Span>, look: MdLook, set: MdSet, spec: MarkdownSpec) {
+    for s in spans {
+        match s.kind {
+            .Text(t) => md_bit(mut out, e, t, look)
+            .Soft => md_bit(mut out, e, " ", look)
+            .Hard => md_bit(mut out, e, "\n", look)
+            .Code(t) => md_bit(mut out, e, t, MdLook { face: ui.FACE_MONO, size: look.size * 0.88, plate: .Some(e.of(e.theme.colors.field)), ..look })
+            .Html(t) => md_bit(mut out, e, t, MdLook { face: ui.FACE_MONO, size: look.size * 0.88, color: e.color(.Secondary), ..look })
+            .Emphasis => md_bits(mut out, e, s.kids, MdLook { face: if look.face == ui.FACE_MONO { look.face } else { look.face % ui.FACE_ITALIC + ui.FACE_ITALIC }, ..look }, set, spec)
+            .Strong => md_bits(mut out, e, s.kids, MdLook { face: if look.face >= ui.FACE_ITALIC { ui.FACE_BOLD + ui.FACE_ITALIC } else if look.face == ui.FACE_MONO { look.face } else { ui.FACE_BOLD }, ..look }, set, spec)
+            .Strike => md_bits(mut out, e, s.kids, MdLook { struck: true, color: e.color(.Secondary), ..look }, set, spec)
+            .Link { to, .. } => {
+                // What may not be opened is words.
+                if !markdown.safe_link(to, spec.schemes) { md_bits(mut out, e, s.kids, look, set, spec); continue }
+                let n = out.links.len()
+                out.links.push(to.clone())
+                let mine = md_own_scheme(to, spec.schemes)
+                let tint = e.color(.Tint)
+                let plate: Option<ui.Color> = if mine { .Some(tint.with_alpha(0.12)) } else { look.plate }
+                md_bits(mut out, e, s.kids, MdLook { color: tint, underline: !mine, plate, link: .Some(n), ..look }, set, spec)
+            }
+            .Image { .. } => md_bits(mut out, e, s.kids, MdLook { color: e.color(.Secondary), ..look }, set, spec)
+            .FootnoteRef(label) => {
+                let n: u64 = 0
+                for i in 0..set.notes.len() { if set.notes[i] == label { n = i + 1 } }
+                if n > 0 {
+                    let small = look.size * 0.7
+                    out.bits.push(Bit { words: "$n", font: e.type_at(small, ui.FACE_SEMIBOLD, .Left), color: e.color(.Tint), raised: look.size * 0.3 })
+                }
+            }
+        }
+    }
+}
+
+priv fn md_own_scheme(to: str, schemes: Vec<str>) -> bool {
+    for s in schemes { if to.len() > s.len() && to.starts_with(s) && to.byte(s.len()) == ':' { return true } }
+    false
+}
+
+priv fn md_bit(mut out: MdBits, e: Env, words: str, look: MdLook) {
+    out.bits.push(Bit { words: words.clone(), font: e.run_font(look.size, look.face), color: look.color, underline: look.underline, struck: look.struck, plate: look.plate, link: look.link })
+}
+
+/// The bits of a text row's block, and its spans as they read while the text is still coming in.
+priv fn md_of_block(e: Env, d: markdown.Document, row: markdown.PageRow, b: markdown.Block, set: MdSet, spec: MarkdownSpec) -> MdBits {
+    let out = MdBits {}
+    let look = md_base(e, b, set)
+    if spec.streaming && row.path[0] + 1 == d.blocks.len() {
+        if markdown.healed(d, b) is .Some(spans) { md_bits(mut out, e, spans, look, set, spec); return out }
+    }
+    md_bits(mut out, e, b.spans, look, set, spec)
+    out
+}
+
+priv fn md_words(bits: Vec<Bit>) -> str {
+    let out = ""
+    for b in bits { out.push(b.words) }
+    out
+}
+
+priv fn md_text<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, row: markdown.PageRow, b: markdown.Block, i: u64, room: f32, set: MdSet, spec: MarkdownSpec, sel: MdSelection, send: |move MarkdownEvent| -> Msg) {
+    let made = md_of_block(e, d, row, b, set, spec)
+    let look = md_base(e, b, set)
+    let lines = wrap_bits(mut v, made.bits, room)
+    let high = wrap_line_height(look.size)
+    let gap = look.size * 0.22
+    let said = md_words(made.bits)
+    let of = v.scope_id().child("text")
+    let marks = md_marks(mut v, e, sel, i, of, lines, made.bits, high, gap, said)
+    let links = made.links.clone()
+    let top = if b.kind is .Heading { level, .. } { level <= 3 } else { false }
+    wrap_draw(mut v, e, "text", lines, made.bits, high, gap, said.clone(), { to => .Some(send(.Open(links[to].clone()))) }, marks, .Some(e.accent().with_alpha(0.28)), .Start, spec.streaming && row.path[0] + 1 == d.blocks.len(), top)
+    md_copy_pill(mut v, e, d, set, spec, sel, i, of, send)
+}
+
+/// One line of code in the colors of its language.
+priv fn md_code_line<Msg>(mut v: ui.View<Msg>, e: Env, key: u64, line: str, lexemes: Vec<markdown.Lexeme>, font: ui.Font, high: f32) {
+    v.row_ix(key, ui.Box { w: .Hug, h: .Fixed(high), align: .Center }) { mut v =>
+        let done: u64 = 0
+        let k: u64 = 0
+        for l in lexemes {
+            if l.from > done { md_code_words(mut v, k, md_spaced(line, done, l.from), e.color(.Primary), font); k += 1 }
+            md_code_words(mut v, k, md_spaced(line, l.from, l.to), md_token_color(e, l.kind), font)
+            k += 1
+            done = l.to
+        }
+        if done < line.len() { md_code_words(mut v, k, md_spaced(line, done, line.len()), e.color(.Primary), font) }
+    }
+}
+
+/// A stretch of a line with its tabs as four spaces.
+priv fn md_spaced(line: str, from: u64, to: u64) -> str {
+    let out = ""
+    let at = from
+    for i in from..to { if line.byte(i) == '\t' { out.push(line[at..i]); out.push("    "); at = i + 1 } }
+    out.push(line[at..to])
+    out
+}
+
+priv fn md_code_words<Msg>(mut v: ui.View<Msg>, k: u64, words: str, color: ui.Color, font: ui.Font) {
+    let w = v.measure_text(words.clone(), font)
+    let st = v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() })
+    v.text_box("t$k", words, .Fixed(w), .Hug, st)
+}
+
+priv fn md_token_color(e: Env, t: markdown.Token) -> ui.Color {
+    match t {
+        .Plain => e.color(.Primary)
+        .Keyword => e.color(.Purple)
+        .String | .Added => e.color(.Green)
+        .Comment => e.color(.Secondary)
+        .Number => e.color(.Orange)
+        .Type | .Call | .Tag => e.color(.Blue)
+        .Removed => e.color(.Red)
+    }
+}
+
+priv fn md_code<Msg>(mut v: ui.View<Msg>, e: Env, row: markdown.PageRow, b: markdown.Block, room: f32, set: MdSet, spec: MarkdownSpec, slides: Vec<(u64, ui.Slide)>, send: |move MarkdownEvent| -> Msg) {
+    let info: str = if b.kind is .Code { info, .. } { info.clone() } else { "" }
+    let lang = markdown.language(info)
+    let font = ui.Font.sized(set.size * 0.82, ui.FACE_MONO)
+    let high = font.size_pt * 1.45
+    let pad = e.space(.Item)
+    let first = row.from == 0
+    let count_shown = b.shown_lines(if spec.streaming { set.end } else { 0 })
+    // Built a part at a time, a row has its lines; else the first row has them all.
+    let until = if spec.lazy { std.num.min<u64>(row.to, count_shown) } else { count_shown }
+    let last = until >= count_shown
+    let r: f32 = if first && last { e.theme.shape.inner } else { 0.0 }
+    let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.field)), radius: r, clip_children: true, pad: ui.Insets.zero() })
+    v.col("code", ui.Box { style: st }) { mut v =>
+        if first {
+            let key = "md.code.${b.from}"
+            let name = md_first_word(info)
+            v.row("head", ui.Box { h: .Fixed(e.pt(36.0)), align: .Center, pad: ui.Insets { left: pad, top: 0.0, right: e.space(.Tight), bottom: 0.0 } }) { mut v =>
+                let st = v.style(ui.Style { font: e.font(.Caption), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.text("lang", name, st)
+                v.spacer("push", .Fill, .Hug)
+                let words = md_without_end(b.text)
+                copy_button(mut v, e, "copy", e.say("Copy"), spec.copied.at(key), send(.Copy { words, key: key.clone() }))
+            }
+        }
+        // The state at the first line this part shows.
+        let at: u64 = 0
+        let state = markdown.Carried.Nothing
+        for _ in 0..row.from {
+            let end = md_line_end(b.text, at)
+            let (_, next) = markdown.highlight(b.text[at..end].clone(), lang, state)
+            state = next
+            at = end + 1
+        }
+        let longest = md_longest(b.text)
+        let need = v.measure_text(md_spaced(b.text, longest.0, longest.1), font) + pad * 2.0
+        let count = until - row.from
+        let tall = high * count.to_f64().to_f32() + (if last { pad } else { 0.0 })
+        let wide = std.num.max<f32>(need, room)
+        let slide = md_slide(slides, row.key / 64)
+        // The strip is handed `e`, so what is in it takes it by a second name.
+        let inside = e
+        side_scroll(mut v, e, "lines", wide, tall, { mut v =>
+            v.col("col", ui.Box { w: .Fixed(wide), h: .Fixed(tall), pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
+                let at = at
+                let state = state
+                for n in 0..count {
+                    let end = md_line_end(b.text, at)
+                    let line: str = b.text[at..end].clone()
+                    let (lexemes, next) = markdown.highlight(line, lang, state)
+                    md_code_line(mut v, inside, n, line, lexemes, font, high)
+                    state = next
+                    at = end + 1
+                }
+            }
+        }, room, 0.0, 0.0, slide, .Some(md_blend(md_ground(v, e, row, spec), e.of(e.theme.colors.field))))
+    }
+}
+
+/// The colour a row stands on: the page's, its quote's, or what the app said.
+priv fn md_ground<Msg>(v: ui.View<Msg>, e: Env, row: markdown.PageRow, spec: MarkdownSpec) -> ui.Color {
+    if row.quote == 0 { return spec.ground ?? e.of(e.theme.colors.background) }
+    let sort = row.bars[0]
+    if sort == 0 { e.card(v) } else { ui.Color.over_srgb(e.card(v), e.color(md_alert_ink(sort)), 0.09) }
+}
+
+/// `fill`, which may be seen through, laid on `ground`.
+priv fn md_blend(ground: ui.Color, fill: ui.Color) -> ui.Color { ui.Color.over_srgb(ground, fill.with_alpha(1.0), fill.a) }
+
+priv fn md_first_word(info: str) -> str {
+    let end: u64 = 0
+    while end < info.len() && info.byte(end) != ' ' && info.byte(end) != '{' { end += 1 }
+    info[..end].clone()
+}
+
+priv fn md_without_end(text: str) -> str {
+    let n = text.len()
+    if n > 0 && text.byte(n - 1) == '\n' { n -= 1 }
+    text[..n].clone()
+}
+
+priv fn md_line_end(text: str, at: u64) -> u64 {
+    let i = std.num.min<u64>(at, text.len())
+    while i < text.len() && text.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// The line with the most bytes, which in a font of one width is the widest.
+priv fn md_longest(text: str) -> (u64, u64) {
+    let best: u64 = 0
+    let size: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = md_line_end(text, at)
+        if end - at > size { size = end - at; best = at }
+        at = end + 1
+    }
+    (best, best + size)
+}
+
+priv fn md_slide(slides: Vec<(u64, ui.Slide)>, key: u64) -> Option<ui.Slide> {
+    for s in slides { if s.0 == key { return .Some(s.1) } }
+    .None
+}
+
+/// No column is wider than this before its words wrap, and rows past these few do not size the columns.
+priv const COLUMN_MOST: f32 = 260.0
+/// A column of text wraps no narrower than this.
+priv const COLUMN_LEAST: f32 = 96.0
+priv const SIZED_BY: u64 = 60
+
+priv fn md_cell_bits(e: Env, cell: markdown.Block, header: bool, set: MdSet, spec: MarkdownSpec) -> MdBits {
+    let out = MdBits {}
+    let look = MdLook { face: if header { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, size: set.size * 0.92, color: e.color(.Primary) }
+    md_bits(mut out, e, cell.spans, look, set, spec)
+    out
+}
+
+/// How wide each column is: as its words need, and filling the room when they need less. When they need more, the
+/// widest columns of text wrap first, down to a few words a line, and only what still does not fit is scrolled to.
+priv fn md_columns<Msg>(mut v: ui.View<Msg>, e: Env, table: markdown.Block, room: f32, set: MdSet, spec: MarkdownSpec) -> Vec<f32> {
+    let pad = e.space(.Item)
+    let wides: Vec<f32> = []
+    let words: Vec<f32> = []
+    for r in 0..std.num.min<u64>(table.kids.len(), SIZED_BY) {
+        for c in 0..table.kids[r].kids.len() {
+            let made = md_cell_bits(e, table.kids[r].kids[c], r == 0, set, spec)
+            let need: f32 = 0.0
+            let longest: f32 = 0.0
+            for bit in made.bits {
+                let around = plate_pad(bit.plate) * 2.0
+                need += v.measure_text(bit.words.clone(), bit.font) + around
+                let from: u64 = 0
+                for i in 0..bit.words.len() + 1 {
+                    if i < bit.words.len() && bit.words.byte(i) != ' ' { continue }
+                    if i > from { longest = std.num.max<f32>(longest, v.measure_text(bit.words[from..i].clone(), bit.font) + around) }
+                    from = i + 1
+                }
+            }
+            let w = std.num.clamp<f32>(need + pad * 2.0 + 1.0, 44.0, std.num.min<f32>(COLUMN_MOST, std.num.max<f32>(room * 0.8, 120.0)))
+            let word = longest + pad * 2.0 + 1.0
+            if c >= wides.len() { wides.push(w); words.push(word) } else {
+                wides[c] = std.num.max<f32>(wides[c], w)
+                words[c] = std.num.max<f32>(words[c], word)
+            }
+        }
+    }
+    let total: f32 = 0.0
+    for w in wides { total += w }
+    if total <= room {
+        if total > 0.0 { for i in 0..wides.len() { wides[i] = wides[i] * room / total } }
+        return wides
+    }
+    // No column of text is made narrower than a few words, nor than its longest word.
+    let least: Vec<f32> = []
+    let floor: f32 = 0.0
+    for i in 0..wides.len() {
+        least.push(std.num.min<f32>(wides[i], std.num.max<f32>(words[i], e.pt(COLUMN_LEAST))))
+        floor += least[i]
+    }
+    if floor >= room { return least }
+    // The widest give first: all are cut to one width, found by halving.
+    let low: f32 = 0.0
+    let high: f32 = COLUMN_MOST
+    for _ in 0..16 {
+        let cut = (low + high) * 0.5
+        let sum: f32 = 0.0
+        for i in 0..wides.len() { sum += std.num.clamp<f32>(cut, least[i], wides[i]) }
+        if sum > room { high = cut } else { low = cut }
+    }
+    for i in 0..wides.len() { wides[i] = std.num.clamp<f32>(low, least[i], wides[i]) }
+    wides
+}
+
+priv fn md_table<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, row: markdown.PageRow, table: markdown.Block, room: f32, set: MdSet, spec: MarkdownSpec, slides: Vec<(u64, ui.Slide)>, send: |move MarkdownEvent| -> Msg) {
+    let (cx, cy) = (e.space(.Item), e.space(.Near))
+    let columns = md_columns(mut v, e, table, room, set, spec)
+    let until = if spec.lazy { row.to } else { table.kids.len() }
+    let total: f32 = 0.0
+    for w in columns { total += w }
+    let high = wrap_line_height(set.size * 0.92)
+    let gap = set.size * 0.2
+    // Each row is as high as its highest cell.
+    let heights: Vec<f32> = []
+    for r in row.from..until {
+        let most: f32 = high
+        for c in 0..std.num.min<u64>(table.kids[r].kids.len(), columns.len()) {
+            let made = md_cell_bits(e, table.kids[r].kids[c], r == 0, set, spec)
+            let lines = wrap_bits(mut v, made.bits, columns[c] - cx * 2.0)
+            most = std.num.max<f32>(most, wrap_height(lines, high, gap))
+        }
+        heights.push(most + cy * 2.0)
+    }
+    let tall: f32 = 0.0
+    for h in heights { tall += h + 1.0 }
+    let wide = std.num.max<f32>(total, 1.0)
+    let slide = md_slide(slides, row.key / 64)
+    let line = e.of(e.theme.colors.line)
+    let inside_e = e
+    side_scroll(mut v, e, "table", wide, tall, { mut v =>
+        v.col("rows", ui.Box { w: .Fixed(wide), h: .Fixed(tall) }) { mut v =>
+            for r in row.from..until {
+                let header = r == 0
+                let h = heights[r - row.from]
+                let st = v.style(ui.Style { bg: .Some(if header { inside_e.of(inside_e.theme.colors.field) } else { ui.Color.clear() }), pad: ui.Insets.zero() })
+                v.row_ix(r * 2, ui.Box { h: .Fixed(h), style: st, align: .Start }) { mut v =>
+                    for c in 0..std.num.min<u64>(table.kids[r].kids.len(), columns.len()) {
+                        let made = md_cell_bits(inside_e, table.kids[r].kids[c], header, set, spec)
+                        let inside = columns[c] - cx * 2.0
+                        let how: ui.Align = if table.kind is .Table { aligns } { match aligns[c] { .Center => .Center, .Right => .End, _ => .Start } } else { .Start }
+                        v.col_ix(c, ui.Box { w: .Fixed(columns[c]), h: .Fixed(h), align: how, pad: ui.Insets.xy(cx, cy) }) { mut v =>
+                            let lines = wrap_bits(mut v, made.bits, inside)
+                            let links = made.links.clone()
+                            v.col("in", ui.Box { w: .Fixed(inside) }) { mut v =>
+                                wrap_draw(mut v, inside_e, "cell", lines, made.bits, high, gap, md_words(made.bits), { to => .Some(send(.Open(links[to].clone()))) }, [], .None, how, false)
+                            }
+                        }
+                    }
+                }
+                v.row_ix(r * 2 + 1, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(line), pad: ui.Insets.zero() }) }) { mut v => v.decorative() }
+            }
+        }
+    }, room, 0.0, 0.0, slide, .Some(md_ground(v, e, row, spec)))
+}
+
+priv fn md_picture<Msg>(mut v: ui.View<Msg>, e: Env, to: str, words: str, room: f32, set: MdSet, spec: MarkdownSpec) {
+    let ours: Vec<str> = []
+    for s in spec.schemes { ours.push(s.clone()) }
+    // From the web, or of the app's own: never a path into the phone's files.
+    let shown = spec.pictures && (to.starts_with("asset:") || (markdown.safe_link(to, ours) && !to.starts_with("mailto:")))
+    if !shown {
+        let st = v.style(ui.Style { font: e.type_at(set.size, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+        v.text_box("alt", words, .Fill, .Hug, st)
+        return
+    }
+    let w = std.num.min<f32>(room, 560.0)
+    // The box keeps its size whether the picture is there yet or not, so nothing moves when it comes.
+    let h = std.num.min<f32>(w * 0.625, 360.0)
+    picture(mut v, e, "picture", to, words, w, h, PictureSpec { fit: .Contain })
+}

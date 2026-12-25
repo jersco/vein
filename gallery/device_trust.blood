@@ -1,0 +1,53 @@
+/// The Device tab's rows for proving the app and asking to track. `device.blood` calls them.
+namespace gallery
+
+pub enum TrustAct { Attest, Track }
+pub enum TrustHeard { Proof(attest.Event), Tracking(tracking.Event) }
+
+pub struct TrustRows { attests: bool = false, asks: bool = false, proof: str = "", track: str = "" }
+
+pub fn trust_heard(mut r: native.Reply) -> Option<TrustHeard> {
+    if attest.heard(mut r) is .Some(e) { return .Some(.Proof(e)) }
+    if tracking.heard(mut r) is .Some(e) { return .Some(.Tracking(e)) }
+    .None
+}
+
+pub fn trust_start(mut c: ui.Cmds<Msg>) {
+    let _ = attest.here(mut c)
+    let _ = tracking.here(mut c)
+}
+
+pub fn TrustRows.act(mut _m: TrustRows, a: TrustAct, mut c: ui.Cmds<Msg>) {
+    match a {
+        // Android would answer to `attest.check`, once app.json names a Google Cloud project.
+        .Attest => { let _ = attest.new_key(mut c) }
+        .Track => { let _ = tracking.ask(mut c) }
+    }
+}
+
+pub fn TrustRows.hear(mut m: TrustRows, h: TrustHeard) {
+    match h {
+        .Proof(e) => match e {
+            .Here(here) => m.attests = here == .Yes
+            .Key(_) => m.proof = "Made"
+            .Proof(_) | .Signed(_) | .Checked(_) => ()
+            .Failed(e) => m.proof = e.words.clone()
+        }
+        .Tracking(e) => match e {
+            .Here(here) => m.asks = here == .Yes
+            .Access(may) => m.track = gallery.access_words(may)
+            .Id(_) => ()
+            .Failed(e) => m.track = e.words.clone()
+        }
+    }
+}
+
+/// The rows. Those for what this device lacks are left out.
+pub fn App.trust_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let m = s.device.trust
+    if !m.attests && !m.asks { return }
+    vein.section(mut v, e, "trust", "Trust", "") { mut v =>
+        if m.attests { ask(mut v, e, "Make an attest key", m.proof, .Trust(.Attest)) }
+        if m.asks { ask(mut v, e, "Ask to track", m.track, .Trust(.Track)) }
+    }
+}

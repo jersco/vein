@@ -1,0 +1,172 @@
+/// A table's columns as the person arranges them: moved, hidden, pinned at the start and made wider, from the menu of a
+/// head (held, or the mouse's right button) and by its edge.
+namespace vein
+
+/// What the menu of a head can do.
+@derive(Copy, Eq)
+enum HeadDo {
+    Up
+    Down
+    Pin
+    Unpin
+    Left
+    Right
+    Size
+    Hide
+    Show(u64)
+    Reset
+}
+
+/// Every column of a table of `n`, hidden ones too, in the person's order.
+fn Table.order_of(t: Table, n: u64) -> Vec<u64> {
+    if t.arranged.len() == n { return t.arranged.clone() }
+    let all: Vec<u64> = []
+    for c in 0..n { all.push(c) }
+    all
+}
+
+/// The columns on screen, those at the start first.
+fn Table.shown(t: Table, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in t.order_of(n) { if !t.hidden.contains(c) { out.push(c) } }
+    out
+}
+
+/// What the menu of the head of column `col` offers.
+fn head_choices(t: Table, n: u64, col: u64) -> Vec<HeadDo> {
+    let shown = t.shown(n)
+    let at = shown.len()
+    for i in 0..shown.len() { if shown[i] == col { at = i } }
+    let out: Vec<HeadDo> = [.Up, .Down]
+    if at == shown.len() { return out }
+    let pinned = std.num.min<u64>(t.pinned, shown.len())
+    out.push(if at < pinned { .Unpin } else { .Pin })
+    // A column moves among its own: those at the start, or the others.
+    if at > 0 && at != pinned { out.push(.Left) }
+    if at + 1 < shown.len() && at + 1 != pinned { out.push(.Right) }
+    out.push(.Size)
+    if shown.len() > 1 { out.push(.Hide) }
+    for c in t.order_of(n) { if t.hidden.contains(c) { out.push(.Show(c)) } }
+    if t.arranged.len() > 0 || t.hidden.len() > 0 || t.pinned > 0 || t.widths.len() > 0 { out.push(.Reset) }
+    out
+}
+
+/// The words of those, in the same order.
+fn head_actions(e: Env, spec: TableSpec, state: Table, col: u64) -> Vec<Action> {
+    let out: Vec<Action> = []
+    let showing = false
+    for what in head_choices(state, spec.columns.len(), col) {
+        let sorted = state.sort.len() > 0 && state.sort[0].col == col
+        match what {
+            .Up => out.push(Action { words: e.say("Sort ascending"), tick: .Some(sorted && !state.sort[0].down) })
+            .Down => out.push(Action { words: e.say("Sort descending"), tick: .Some(sorted && state.sort[0].down) })
+            .Pin => out.push(Action { words: e.say("Pin to the start"), divider: true })
+            .Unpin => out.push(Action { words: e.say("Unpin"), divider: true })
+            .Left => out.push(Action { words: e.say("Move left") })
+            .Right => out.push(Action { words: e.say("Move right") })
+            .Size => out.push(Action { words: e.say("Resize") })
+            .Hide => out.push(Action { words: e.say("Hide column") })
+            .Show(c) => {
+                out.push(Action { words: e.fill("Show {name}", [("name", spec.columns[c].head.clone())]), divider: !showing })
+                showing = true
+            }
+            .Reset => out.push(Action { words: e.say("Reset columns"), divider: true })
+        }
+    }
+    out
+}
+
+/// Puts column `col` at place `to` of the full order, counted without it.
+priv fn moved(order: Vec<u64>, col: u64, to: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in order { if c != col { if out.len() == to { out.push(col) }; out.push(c) } }
+    if !out.contains(col) { out.push(col) }
+    out
+}
+
+/// The place in the full order, without `col`, just after the first `pinned` columns that show.
+priv fn Table.after_pinned(t: Table, order: Vec<u64>, col: u64, pinned: u64) -> u64 {
+    let place = 0u64
+    let seen = 0u64
+    for c in order {
+        if c == col { continue }
+        if seen == pinned { return place }
+        if !t.hidden.contains(c) { seen += 1 }
+        place += 1
+    }
+    place
+}
+
+/// Does what was picked in the menu of column `col`'s head. True when it sorted, which the caller does.
+fn Table.arrange(mut t: Table, n: u64, col: u64, picked: u64) {
+    let choices = head_choices(t, n, col)
+    if picked >= choices.len() { return }
+    let order = t.order_of(n)
+    let shown = t.shown(n)
+    let at = 0u64
+    for i in 0..shown.len() { if shown[i] == col { at = i } }
+    let pinned = std.num.min<u64>(t.pinned, shown.len())
+    match choices[picked] {
+        .Pin => {
+            t.arranged = moved(order.clone(), col, t.after_pinned(order, col, pinned))
+            t.pinned = pinned + 1
+        }
+        .Unpin => {
+            t.pinned = pinned - 1
+            t.arranged = moved(order.clone(), col, t.after_pinned(order, col, t.pinned))
+        }
+        .Left | .Right => {
+            let other = shown[if choices[picked] is .Left { at - 1 } else { at + 1 }]
+            let out = order.clone()
+            for i in 0..out.len() { if order[i] == col { out[i] = other } else if order[i] == other { out[i] = col } }
+            t.arranged = out
+        }
+        .Size => { t.sizing = .Some(col) }
+        .Hide => {
+            t.arranged = order
+            t.hidden.push(col)
+            if at < pinned { t.pinned = pinned - 1 }
+        }
+        .Show(c) => {
+            let without: Vec<u64> = []
+            for h in t.hidden { if h != c { without.push(h) } }
+            t.hidden = without
+            // It comes back where it stood, unless that is now among those at the start, which would push one out.
+            let now = t.shown(n)
+            for i in 0..now.len() { if now[i] == c && i < pinned { t.arranged = moved(order.clone(), c, t.after_pinned(order, c, pinned)) } }
+        }
+        .Reset => {
+            t.arranged.clear()
+            t.hidden.clear()
+            t.pinned = 0
+            t.widths.clear()
+        }
+        _ => {}
+    }
+}
+
+/// The edge of column `col` is dragged `dx` points from where it was, `w` wide.
+fn Table.size(mut t: Table, n: u64, col: u64, start: bool, w: f32, dx: f32) {
+    if start { t.size_from = w }
+    while t.widths.len() < n { t.widths.push(0.0) }
+    t.widths[col] = std.num.min<f32>(std.num.max<f32>(t.size_from + dx, 48.0), 640.0)
+}
+
+/// The edge of a head, to make its column wider: under a mouse always, under a finger once "Resize" asked for it.
+fn head_edge<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, w: f32, state: Table, send: |move TableTap| -> Msg from {}) {
+    let asked = state.sizing == .Some(c)
+    if !e.look.mouse && !asked { return }
+    let grip = if e.look.mouse && !asked { 10.0 } else { 44.0 }
+    v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.row("grip", ui.Box { w: .Fixed(grip), h: .Fill, align: .Center, justify: .End }) { mut v =>
+            v.decorative()
+            let id = v.scope_id()
+            let over = v.hover_within(id)
+            if v.pan(.Sideways) is .Some(ev) { v.answer(send(.Size(c, ev.kind is .Start, w, ev.dx))) }
+            if asked || over {
+                let ink = if asked { e.accent() } else { e.of(e.theme.colors.line) }
+                v.rect("mark", ui.Box { w: .Fixed(if asked { 4.0 } else { 2.0 }), h: .Fixed(e.pt(20.0)), style: v.style(ui.Style { bg: .Some(ink), radius: 2.0, pad: ui.Insets.zero() }) })
+            }
+        }
+    }
+}

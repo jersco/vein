@@ -1,0 +1,235 @@
+/// Addresses, titles and labels: of links, of the definitions they point to, and which may be opened.
+namespace markdown
+
+/// A copy of its own, also of a view.
+fn owned(s: str) -> str {
+    let out = ""
+    out.push(s)
+    out
+}
+
+/// Whether `c` is one of the bytes of `set`.
+fn any_of(set: str, c: u8) -> bool {
+    for i in 0..set.len() { if set.byte(i) == c { return true } }
+    false
+}
+
+fn is_punct_ascii(c: u8) -> bool { (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126) }
+
+fn is_punct(c: u32) -> bool {
+    if c < 128 { return is_punct_ascii(c.to_u8()) }
+    let lo: u64 = 0
+    let hi = PUNCT_RANGES.len() / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c < PUNCT_RANGES[mid * 2] { hi = mid } else if c > PUNCT_RANGES[mid * 2 + 1] { lo = mid + 1 } else { return true }
+    }
+    false
+}
+
+fn is_space_char(c: u32) -> bool {
+    c == 32 || (c >= 9 && c <= 13) || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+/// The reference at `at`, which holds `&`: what it stands for and its length in bytes, or an empty word and 0.
+fn entity(s: str, at: u64) -> (str, u64) {
+    let i = at + 1
+    let n = s.len()
+    if i >= n { return ("", 0) }
+    if s.byte(i) == '#' {
+        i += 1
+        let hex = i < n && (s.byte(i) == 'x' || s.byte(i) == 'X')
+        if hex { i += 1 }
+        let start = i
+        let most: u64 = if hex { 6 } else { 7 }
+        let v: u32 = 0
+        while i < n && i - start < most {
+            let c = s.byte(i)
+            let digit: u8 = if std.text.is_ascii_digit(c) { c - '0' }
+                else if hex && c >= 'a' && c <= 'f' { c - 'a' + 10 }
+                else if hex && c >= 'A' && c <= 'F' { c - 'A' + 10 }
+                else { break }
+            v = v * (if hex { 16u32 } else { 10u32 }) + digit.to_u32()
+            i += 1
+        }
+        if i == start || i >= n || s.byte(i) != ';' { return ("", 0) }
+        let out = ""
+        out.push_scalar(if v == 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) { 0xFFFD } else { v })
+        return (out, i + 1 - at)
+    }
+    let start = i
+    while i < n && i - start < 40 && std.text.is_ascii_alnum(s.byte(i)) { i += 1 }
+    if i == start || i >= n || s.byte(i) != ';' { return ("", 0) }
+    let name: view str = s[start..i]
+    let lo: u64 = 0
+    let hi = ENTITY_NAMES.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match name.cmp(ENTITY_NAMES[mid]) {
+            .Less => hi = mid
+            .Greater => lo = mid + 1
+            .Equal => {
+                let out = ""
+                let v = ENTITY_VALUES[mid]
+                out.push_scalar((v & 0xFFFFFFFF).to_u32())
+                if v > 0xFFFFFFFF { out.push_scalar((v >> 32).to_u32()) }
+                return (out, i + 1 - at)
+            }
+        }
+    }
+    ("", 0)
+}
+
+/// Turns `\*` and `&amp;` back into what they stand for.
+fn unescaped(s: str) -> str {
+    if !s.contains("\\") && !s.contains("&") { return owned(s) }
+    let out = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i)
+        if c == '\\' && i + 1 < n && is_punct_ascii(s.byte(i + 1)) {
+            out.push(s[done..i])
+            done = i + 1
+            i += 2
+        } else if c == '&' {
+            let (words, len) = entity(s, i)
+            if len > 0 {
+                out.push(s[done..i])
+                out.push(words)
+                i += len
+                done = i
+            } else { i += 1 }
+        } else { i += 1 }
+    }
+    out.push(s[done..])
+    out
+}
+
+/// What two labels are compared by: case folded, with every run of space one space.
+fn folded(label: str) -> str {
+    let out = ""
+    let space = false
+    for c in label.chars() {
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { space = out.len() > 0; continue }
+        if space { out.push(" "); space = false }
+        if c == 0xDF || c == 0x1E9E { out.push("ss") } else { out.push_char(std.text.fold_char(std.text.upper_char(c))) }
+    }
+    out
+}
+
+/// The bytes of a `[label]` at `at`, both brackets counted, or 0.
+fn label_length(s: str, at: u64) -> u64 {
+    let n = s.len()
+    if at >= n || s.byte(at) != '[' { return 0 }
+    let i = at + 1
+    while i < n && i - at <= 1000 {
+        let c = s.byte(i)
+        if c == ']' { return i + 1 - at }
+        if c == '[' { return 0 }
+        if c == '\\' { i += 1 }
+        i += 1
+    }
+    0
+}
+
+/// Skips spaces and at most one line end.
+fn skip_space(s: str, at: u64) -> u64 {
+    let i = at
+    let lines: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\n' { lines += 1; if lines > 1 { break } } else if c != ' ' && c != '\t' && c != '\r' { break }
+        i += 1
+    }
+    i
+}
+
+/// The address at `at`: whether there is one, the byte after it, and the address as written.
+fn destination(s: str, at: u64) -> (bool, u64, str) {
+    let n = s.len()
+    if at >= n { return (false, at, "") }
+    if s.byte(at) == '<' {
+        let i = at + 1
+        while i < n && i - at < 10_000 {
+            let c = s.byte(i)
+            if c == '\n' || c == '<' { break }
+            if c == '>' { return (true, i + 1, unescaped(s[at + 1..i])) }
+            if c == '\\' { i += 1 }
+            i += 1
+        }
+        return (false, at, "")
+    }
+    let i = at
+    let deep: u64 = 0
+    while i < n && i - at < 10_000 {
+        let c = s.byte(i)
+        if c == '\\' && i + 1 < n && is_punct_ascii(s.byte(i + 1)) { i += 2; continue }
+        if c <= 32 { break }
+        if c == '(' { deep += 1; if deep > 32 { return (false, at, "") } }
+        if c == ')' { if deep == 0 { break }; deep -= 1 }
+        i += 1
+    }
+    if deep != 0 { return (false, at, "") }
+    (i > at || (i < n && s.byte(i) == ')'), i, unescaped(s[at..i]))
+}
+
+/// The `"title"`, `'title'` or `(title)` at `at`.
+fn title_at(s: str, at: u64) -> (bool, u64, str) {
+    let n = s.len()
+    if at >= n { return (false, at, "") }
+    let open = s.byte(at)
+    let close: u8 = if open == '"' { '"' } else if open == '\'' { '\'' } else if open == '(' { ')' } else { return (false, at, "") }
+    let i = at + 1
+    while i < n && i - at < 10_000 {
+        let c = s.byte(i)
+        if c == close { return (true, i + 1, unescaped(s[at + 1..i])) }
+        if open == '(' && c == '(' { break }
+        if c == '\\' { i += 1 }
+        i += 1
+    }
+    (false, at, "")
+}
+
+/// Whether only spaces are left on the line at `at`, and where the next begins.
+fn line_ends(s: str, at: u64) -> (bool, u64) {
+    let i = at
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\r') { i += 1 }
+    if i >= s.len() { return (true, i) }
+    if s.byte(i) == '\n' { return (true, i + 1) }
+    (false, at)
+}
+
+/// The definition `[label]: address "title"` that `s` begins with: the bytes it takes, its label, address and title.
+fn read_reference(s: str) -> Option<(u64, str, str, str)> {
+    let len = label_length(s, 0)
+    if len == 0 || len >= s.len() || s.byte(len) != ':' { return .None }
+    let label = folded(s[1..len - 1])
+    if label == "" || label.starts_with("^") { return .None }
+    let (found, after, to) = destination(s, skip_space(s, len + 1))
+    if !found { return .None }
+    let at = skip_space(s, after)
+    if at > after {
+        let (titled, past, title) = title_at(s, at)
+        if titled {
+            let (ends, next) = line_ends(s, past)
+            if ends { return .Some((next, label, to, title)) }
+        }
+    }
+    let (ends, next) = line_ends(s, after)
+    if ends { return .Some((next, label, to, "")) }
+    .None
+}
+
+/// Whether a link may be opened: the web, mail, or one of the app's own `schemes`. Anything else stays words.
+pub fn safe_link(to: str, schemes: [str]) -> bool {
+    let colon: u64 = 0
+    while colon < to.len() && to.byte(colon) != ':' { colon += 1 }
+    if colon >= to.len() || colon == 0 { return false }
+    for i in 0..to.len() { if to.byte(i) <= 32 || to.byte(i) == 127 { return false } }
+    let scheme = lower_ascii(to[..colon])
+    if scheme == "http" || scheme == "https" || scheme == "mailto" { return true }
+    for s in schemes { if s == scheme { return true } }
+    false
+}

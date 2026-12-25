@@ -1,0 +1,89 @@
+/// A key that can be pressed and held: a microphone, a camera's shutter, the send key of an entry line.
+namespace vein
+
+/// What a `hold_button` shows and does besides its press.
+pub struct HoldSpec<Msg> {
+    pub sign: str = ""
+    /// All the signs it changes among, for one that changes its own.
+    pub signs: Vec<str> = []
+    /// On a plate of the accent.
+    pub loud: bool = false
+    pub starts: Option<Msg> = .None
+    pub ends: Option<Msg> = .None
+}
+
+/// A key with one symbol that can be pressed and held. `words` is what a screen reader calls it.
+///
+/// A press sends `msg`. Held, it sends `starts`, and on letting go `ends`, as a microphone does. Without `msg`, a press
+/// does what a hold does, for whoever cannot hold: one sends `starts` and the next `ends`, and a screen reader says
+/// whether it is on. The key remembers that itself, so if something else can end what it started, give it a `msg` and
+/// let your app decide. A `loud` key stands on a plate of the accent. To change its symbol in place, give `signs` all it
+/// changes among: the new one grows out of the old, and `""` is none, with nothing to press.
+///
+/// ```blood
+/// vein.hold_button(mut v, e, "talk", "Talk", .None, vein.HoldSpec { sign: "mic", starts: .Some(.Talk), ends: .Some(.Done) })
+/// ```
+pub fn hold_button<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, words: str, msg: Option<Msg>, spec: HoldSpec<Msg>) {
+    let HoldSpec { sign, signs, loud, starts, ends } = spec
+    let side = e.theme.size.icon_button
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        // The keyboard stays up under a finger on a key.
+        v.keeps_focus()
+        let held = v.slide("held", 0.0)
+        // Without `msg`, a press turns it on and the next turns it off. It is on then, or while it is held.
+        let turns = msg is .None && starts is .Some(_) && ends is .Some(_)
+        let turned = v.slide("on", 0.0)
+        if !turns { v.slide_set(turned, 0.0) }
+        let on_now = turns && turned.x > 0.5
+        if v.pan(.Hold) is .Some(ev) {
+            match ev.kind {
+                .Start => if starts is .Some(m) {
+                    v.slide_set(held, 1.0); v.feel(.Tick)
+                    // Held while a press has it on, it has started already: letting go ends it.
+                    if !on_now { if ui.copied(m) is .Some(one) { v.answer(move one) } }
+                }
+                .Move => {}
+                _ => if held.x > 0.5 {
+                    v.slide_set(held, 0.0)
+                    v.slide_set(turned, 0.0)
+                    if ends is .Some(m) { if ui.copied(m) is .Some(one) { v.answer(move one) } }
+                }
+            }
+        }
+        let down = e.held == v.scope_id().child("go") || held.x > 0.5
+        if sign != "" {
+            let pressed = if msg is .Some(_) { msg } else if on_now { ends } else { starts }
+            if pressed is .Some(m) {
+                if ui.copied(m) is .Some(one) {
+                    v.button_box("go", words, .Fill, .Fill, v.style(unseen()), move one)
+                    if turns {
+                        v.describe_switch(on_now || held.x > 0.5)
+                        v.flips_on_press(turned, "go")
+                    }
+                }
+            }
+        }
+        let press = v.spring("down", if down { 1.0 } else { 0.0 }, ui.motion.SNAP)
+        let on = ui.clamp01(v.spring("loud", if loud { 1.0 } else { 0.0 }, e.theme.motion.mark))
+        let (fill, ink) = e.prominent()
+        if on > 0.01 {
+            v.col("under", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.zoom(0.6 + 0.4 * on - 0.06 * press)
+                // Parallel to the box's corners, 4 points in.
+                let r = std.num.max<f32>(e.theme.shape.bar - 4.0, 0.0)
+                let plate = v.style(e.keyed(ui.Style { bg: .Some(fill.with_alpha(fill.a * on)), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }, r, 2.0))
+                v.col("plate", ui.Box { w: .Fixed(side - 8.0), h: .Fixed(side - 8.0), style: plate }) { mut _v => }
+            }
+        }
+        v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.zoom(1.0 - 0.1 * press)
+            v.stack("signs", ui.Box.fixed(24.0, 24.0)) { mut v =>
+                let color = if loud { ink } else { e.color(.Secondary) }
+                if signs.len() == 0 && sign != "" { pop_symbol(mut v, e, sign, true, sign, 24.0, 18.0, ui.FACE_SEMIBOLD, color) }
+                for s in signs { pop_symbol(mut v, e, s, s == sign, s, 24.0, 18.0, ui.FACE_SEMIBOLD, color) }
+            }
+        }
+    }
+}

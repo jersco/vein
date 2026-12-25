@@ -1,0 +1,252 @@
+/// `vein.cell`, the place of a row, and `vein.row` and `vein.row_with`, the row of a list.
+namespace testing.row_tests
+
+@derive(Eq, Show)
+pub enum Msg { Wifi, Sounds, Flip, Meal, Again, Cell, Keep, Move, Delete, Back }
+
+pub struct App { system: vein.System, got: Vec<Msg> = [], on: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        if msg == .Flip { s.on = !s.on }
+        s.got.push(msg.clone())
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn moves() -> Vec<vein.RowAction<Msg>> {
+    [
+        vein.RowAction { words: "Keep", symbol: "pin", msg: .Keep }
+        vein.RowAction { words: "Move", symbol: "folder", msg: .Move }
+        vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete }
+    ]
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "page", vein.Bar { title: "Rows" }, { _t => .Back }) { mut v =>
+        let inside = e
+        vein.section(mut v, e, "rows", "Rows", "") { mut v =>
+            vein.row(mut v, inside, "wifi", vein.Row { title: "Wi-Fi", value: "Home" })
+            vein.row_with(mut v, inside, "sounds", vein.Row { title: "Sounds", caption: "A click for each word", picture: .Symbol("speaker.wave.2"), tap: .Some(.Sounds), ends: .Arrow }) { mut v =>
+                vein.toggle(mut v, inside, "on", "Play sounds", s.on, { _on => .Flip }, true)
+            }
+            vein.row_with(mut v, inside, "meal", vein.Row { title: "Porridge", detail: [.Mark("P", inside.theme.colors.tint, "14 g"), .Words("320 g")], picture: .Letters("PB"), value: "410 kcal", tap: .Some(.Meal), ends: .Button, actions: moves() }) { mut v =>
+                vein.icon_button(mut v, inside, "again", "Log again", "plus", .Again)
+            }
+            vein.row(mut v, inside, "tool", vein.Row { title: "Install the tool", detail: [.Code("quill history --since 7d")] })
+            vein.cell(mut v, inside, "own", vein.Cell { tap: .Some(.Cell), actions: moves() }) { mut v =>
+                vein.span(mut v, inside, "words", "A row of my own", .Body, .Primary)
+            }
+        }
+    }
+}
+
+priv fn open(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    app
+}
+
+const MEAL: str = "Porridge, P 14 g, 320 g, 410 kcal"
+
+test "a row shows what it was given, and only a row with a tap is a button" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.sees("Wi-Fi") && p.sees("Home") && p.sees(testing.containing("A click for each word")) && p.sees("quill history --since 7d")
+    assert p.sees(testing.button("Sounds, A click for each word")) && p.sees(testing.button(MEAL))
+    assert p.gone(testing.button("Wi-Fi"))
+    p.picture(mut app, "rows-light")
+    p.dark()
+    p.show(mut app)
+    p.settle(mut app)
+    p.picture(mut app, "rows-dark")
+    p.text_size(1.35)
+    p.resize(mut app, 320, 700)
+    p.settle(mut app)
+    p.picture(mut app, "rows-narrow-large")
+}
+
+test "a row that is pressed and has a switch stays two things to a finger, a screen reader and the keyboard" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Play sounds") && app.on && app.got.len() == 1
+    assert p.tap(mut app, testing.containing("A click for each word")) && app.got.len() == 2 && app.got[1] == .Sounds
+    assert p.activate(mut app, "Play sounds") && p.settle(mut app) && !app.on && app.got.len() == 3
+    assert p.activate(mut app, testing.button("Sounds, A click for each word")) && p.settle(mut app)
+    assert app.got.len() == 4 && app.got[3] == .Sounds
+}
+
+test "the keyboard stops on a pressed row and on its switch, one after the other" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.key(mut app, "tab") && p.key(mut app, "enter") && p.settle(mut app)
+    assert p.check(app.got.len() == 1 && app.got[0] == .Sounds, "the first stop is the row: ${app.got}")
+    assert p.key(mut app, "tab") && p.key(mut app, "space") && p.settle(mut app)
+    assert p.check(app.got.len() == 2 && app.got[1] == .Flip, "the second is its switch: ${app.got}")
+}
+
+test "three actions are the same on a cell and on a row: held, and swiped" {
+    for thing in ["A row of my own", "Porridge"] {
+        let p = testing.phone<Msg>()
+        let app = open(mut p)
+        for choice in ["Keep", "Move", "Delete"] {
+            assert p.hold(mut app, testing.containing(thing)) && p.settle(mut app)
+            assert p.tap(mut app, testing.button(choice)) && p.settle(mut app)
+        }
+        assert p.check(app.got.len() == 3 && app.got[0] == .Keep && app.got[1] == .Move && app.got[2] == .Delete, "$thing: ${app.got}")
+        assert p.swipe_across(mut app, testing.containing(thing), .Left) && p.settle(mut app)
+        assert p.check(app.got.len() == 4, "a swipe all the way sends the first: ${app.got}")
+    }
+}
+
+test "by keyboard, Shift+F10 opens the same actions on a row and on a cell" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    // The pressed row, its switch, then the meal's row.
+    for _ in 0..3 { assert p.key(mut app, "tab") }
+    assert p.key(mut app, "shift+f10") && p.settle(mut app)
+    assert p.sees("Keep") && p.sees("Move") && p.sees("Delete")
+    assert p.key(mut app, "enter") && p.settle(mut app)
+    assert p.check(app.got.len() == 1 && app.got[0] == .Keep, "${app.got}")
+    // Its button, then the cell.
+    for _ in 0..2 { assert p.key(mut app, "tab") }
+    assert p.key(mut app, "shift+f10") && p.settle(mut app)
+    assert p.key(mut app, "down") && p.key(mut app, "enter") && p.settle(mut app)
+    assert p.check(app.got.len() == 2 && app.got[1] == .Move, "${app.got}")
+}
+
+test "a row that ends in a button leaves 10 after it, so that what is drawn in it lines up with the words" {
+    let p = testing.phone<Msg>()
+    let _ = open(mut p)
+    let (row, button) = (p.rect(testing.containing("Porridge")), p.rect("Log again"))
+    // Measured from the card's edge: what is heard of the row ends inside the card's line, which is 1 wide.
+    assert ((row.x + row.w + 1.0) - (button.x + button.w) - 10.0).abs() < 0.6
+    assert p.words().contains("A row of my own")
+}
+
+test "the button at a row's end is its own, and the rest of the row opens it" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Log again") && app.got.len() == 1 && app.got[0] == .Again
+    assert p.tap(mut app, testing.containing("Porridge")) && app.got.len() == 2 && app.got[1] == .Meal
+}
+
+priv struct Big { system: vein.System, on: bool = false }
+
+impl ui.App<Msg> for Big {
+    fn draw(s: Self, mut v: ui.View<Msg>) { Big.screen(s, mut v) }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn Big.screen(s: Big, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.form(mut v, e, "page") { mut v =>
+        let inside = e
+        vein.section(mut v, e, "rows", "", "") { mut v =>
+            vein.row_with(mut v, inside, "meal", vein.Row { title: "Porridge with berries", detail: [.Mark("P", inside.theme.colors.tint, "14 g"), .Words("320 g")], picture: .Symbol("fork.knife"), value: "410 kcal", ends: .Button }) { mut v =>
+                vein.icon_button(mut v, inside, "again", "Log again", "plus", .Again)
+            }
+            vein.row(mut v, inside, "model", vein.Row { title: "Speech model", picture: .Letters("SM"), value: "Small", tap: .Some(.Wifi), ends: .Arrow })
+            vein.row_with(mut v, inside, "sounds", vein.Row { title: "Sounds", caption: "A click for each word", picture: .Symbol("speaker.wave.2") }) { mut v =>
+                vein.toggle(mut v, inside, "on", "Play sounds", s.on, { _on => .Flip }, true)
+            }
+            vein.row(mut v, inside, "total", vein.Row { title: "Total energy expenditure", value: "12,345 kcal" })
+        }
+    }
+}
+
+test "at two and three times the text no title or number is cut: what does not fit beside them stands under them" {
+    let widths: [i32; 2] = [320, 402]
+    for width in widths {
+        for scale in [1.0f32, 2.0f32, 3.0f32] {
+            let p = testing.phone_of<Msg>(width, 2600)
+            p.text_size(scale)
+            let app = Big { system: p.system }
+            p.show(mut app)
+            p.settle(mut app)
+            p.picture(mut app, "rows-big-$width-${scale.to_u64()}")
+            for x in p.problems(mut app) { assert p.check(x.kind != "broken" && x.kind != "cut off", "$width at $scale: ${x.kind}: ${x.words}: ${x.why}") }
+            let (name, kcal) = (p.rect(testing.By { part: "Porridge with" }), p.rect("410 kcal"))
+            if scale >= 2.0 {
+                assert p.check(kcal.y >= name.y + name.h, "$width at $scale: the value stands under the title")
+                assert p.check(name.w > width.to_f32() * 0.55, "$width at $scale: and only the picture takes from the title: ${name.w}")
+            }
+        }
+    }
+}
+
+priv struct Folds { system: vein.System, open: bool = false }
+
+impl ui.App<Msg> for Folds {
+    fn draw(s: Self, mut v: ui.View<Msg>) { Folds.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg == .Flip { s.open = !s.open } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn Folds.screen(s: Folds, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.form(mut v, e, "page") { mut v =>
+        let inside = e
+        vein.heading_with(mut v, inside, "head", "Control with an agent that has a long name of its own") { mut v =>
+            vein.button(mut v, inside, "install", "Install", .Again, vein.ButtonSpec { style: .Bordered, size: .Small })
+        }
+        vein.section(mut v, e, "rows", "", "") { mut v =>
+            vein.row(mut v, inside, "advanced", vein.Row { title: "Advanced", tap: .Some(.Flip), ends: .Open(s.open) })
+            vein.unfold(mut v, inside, "advanced.inside", s.open) { mut v =>
+                vein.section(mut v, inside, "rows", "", "") { mut v =>
+                    vein.row(mut v, inside, "model", vein.Row { title: "Model", value: "Small" })
+                    vein.row(mut v, inside, "language", vein.Row { title: "Language", value: "Auto" })
+                }
+            }
+            vein.row(mut v, inside, "last", vein.Row { title: "Last" })
+        }
+    }
+}
+
+test "what a row opens are rows of its card, set in a step" {
+    let p = testing.phone<Msg>()
+    let app = Folds { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.gone("Model")
+    assert p.tap(mut app, testing.containing("Advanced")) && p.settle(mut app) && app.open
+    let (head, inside, last) = (p.rect("Advanced"), p.rect("Model"), p.rect("Last"))
+    assert p.check(inside.x == last.x + 16.0, "set in: ${inside.x} ${last.x}")
+    assert p.check(inside.y - head.y >= 44.0 && last.y - p.rect("Language").y >= 44.0, "each a row of its own")
+    let value = p.rect("Small")
+    assert p.check(value.x + value.w <= 402.0 - 32.0, "with the card's margin at the end: ${value.x + value.w}")
+    p.picture(mut app, "rows-open")
+}
+
+test "a heading with a button wraps beside it, and the card stands close under the two" {
+    let p = testing.phone<Msg>()
+    let app = Folds { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    let (words, button, card) = (p.rect("Control with an agent that has a long name of its own"), p.rect("Install"), p.rect("Advanced"))
+    assert p.check(words.x + words.w <= button.x, "the words leave the button room")
+    assert p.check(words.h > 24.0, "and wrap there")
+    assert p.check(card.y - (words.y + words.h) < 40.0, "no section's room between: ${card.y} ${words.y} ${words.h}")
+    p.picture(mut app, "rows-heading")
+}
+
+test "at large text the end of a heading goes under it, and neither is cut" {
+    let sizes: [(f32, i32); 2] = [(2.0f32, 402), (3.0f32, 320)]
+    for (scale, wide) in sizes {
+        let p = testing.phone_of<Msg>(wide, 874)
+        p.text_size(scale)
+        let app = Folds { system: p.system }
+        p.show(mut app)
+        p.settle(mut app)
+        let (words, button) = (p.rect("Control with an agent that has a long name of its own"), p.rect("Install"))
+        assert p.check(button.y >= words.y + words.h, "under the words at ${scale}x: ${button.y} ${words.y} ${words.h}")
+        assert p.check(words.w > wide.to_f32() * 0.55, "which have the line to themselves: ${words.w}")
+        assert p.check(p.rect("Advanced").y >= button.y + button.h, "and the card under both")
+        // The rows under it are tested below.
+        for x in p.problems(mut app) { assert p.check(!(x.words.contains("Control") || x.words.contains("Install")), "at ${scale}x: ${x.words}: ${x.why}") }
+    }
+}

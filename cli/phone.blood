@@ -1,0 +1,273 @@
+/// A phone running Vein Go, as a place of a `vein dev` session: what it is told, what it says, and the code and files it
+/// is sent. It came in by the door (`door.blood`).
+namespace tool
+
+/// How many phones one session keeps.
+const PHONES: u64 = 8
+
+struct Phone {
+    fd: i32
+    link: drive.door.Link
+    /// How its code is built. It connects to nothing.
+    build: Dev
+    /// The files of the last `welcome`, as path and bytes, until the phone says which it wants.
+    listed: Vec<(str, Vec<u8>)> = []
+    asked: bool = false
+    /// A file that is not code changed: the next code goes after a new list of them.
+    stale: bool = false
+    /// The build it was last sent, what was saved for it and when, until it says that it is on screen.
+    sent: Option<(str, str, u64)> = .None
+    gone: bool = false
+}
+
+/// Source that only a build of the app takes up. Vein Go has its own.
+fn is_native_source(file: str) -> bool { has([".swift", ".m", ".h", ".c", ".inc"], kind_of(file)) }
+
+/// The body of `no`: why, and a line for each thing that stands in the way, packed as what, name and words. "" when the
+/// project can run there. `needs_` are the plugins with native code it uses, and whether each is one of Vein's own.
+pub fn go_refusal(hello: drive.door.Hello, needs_: Vec<(str, bool)>) -> str {
+    let why = ""
+    let things: Vec<str> = []
+    if hello.version != VERSION {
+        why = "This computer has Vein $VERSION and Vein Go is ${hello.version}. Put Vein Go on the phone again with vein go."
+        things.push(drive.wire.pack(["version", VERSION.clone(), why.clone()]))
+    } else if !(hello.target == "ios-sim-arm64" || hello.target == "ios-arm64") {
+        why = "Vein Go for ${hello.target} is not made yet."
+        things.push(drive.wire.pack(["version", hello.target.clone(), why.clone()]))
+    } else {
+        let carried = hello.plugins.map { m => m.name.clone() }
+        for n in needs_ {
+            if n.1 && has(carried, n.0) { continue }
+            let words = if n.1 { "Vein Go was built without the ${n.0} plugin." } else { "${n.0} is native code of this project's own. vein dev phone builds it." }
+            things.push(drive.wire.pack(["plugin", n.0.clone(), words]))
+        }
+        if things.len() > 0 { why = "Vein Go cannot run this project: it needs native code Go does not have." }
+    }
+    if why == "" { "" } else { "$why\n${std.text.join(things, "\n")}" }
+}
+
+/// What a project's plugins ask of the app they run in: each with native code, and whether Vein brought it.
+fn Project.go_needs(p: Project, a: App) -> Vec<(str, bool)> needs { Mac } fails { Stop } {
+    let out: Vec<(str, bool)> = []
+    for m in p.plugins(a.name)? {
+        if m.info.has("swift") { out.push((m.name.clone(), m.folder.starts_with(p.pkg))) }
+    }
+    out
+}
+
+/// Every file a project needs besides its code, as the path the phone keeps it under.
+fn Project.go_files(p: Project, a: App) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } {
+    let folder = p.path(a.path("assets"))
+    let out: Vec<(str, Vec<u8>)> = []
+    let names = walk(folder)
+    names.sort()
+    for f in names {
+        let path = "assets/$f"
+        if !drive.wire.safe_path(path) { continue }
+        let bytes = std.sys.Fs.read("$folder/$f") ?? []
+        if bytes.len() < drive.door.DOOR_CODE { out.push((path, bytes)) }
+    }
+    out
+}
+
+/// What will run but differ, one sentence each.
+fn go_notes(a: App) -> Vec<str> {
+    let notes: Vec<str> = []
+    if a.config.has("widgets") { notes.push("Widgets are not in Vein Go.") }
+    notes.push("The icon, the name and what permission questions say are Vein Go's own.")
+    notes
+}
+
+fn Phone.say(mut ph: Phone, kind: str, body: [u8]) needs { Mac, Wires } {
+    if ph.gone { return }
+    let .Some(frame) = ph.link.say(kind, body) else { return }
+    if !send_within(ph.fd, frame.view_of()) { ph.gone = true }
+}
+
+/// The device a phone's code is built for. An iPhone's is signed as Vein Go was.
+fn phone_device(hello: drive.door.Hello) -> Device needs { Mac } fails { Stop } {
+    let name = drive.door.door_name(hello.device)
+    if hello.target == "ios-sim-arm64" { return Device { kind: .Simulator, id: "", name } }
+    let who = signer_of(hello.team) ?? fail Stop {
+        words: "Vein Go on $name was signed by team ${hello.team}, and this Mac has no certificate of that team. Put Vein Go there again from this Mac: vein go phone",
+    }
+    Device { kind: .Phone, id: "", name, signer: who }
+}
+
+/// The certificate of a team that this Mac can sign with.
+fn signer_of(team_id: str) -> Option<str> needs { Mac } {
+    if team_id.len() != 10 { return .None }
+    for i in 0..team_id.len() { if !std.text.is_ascii_alnum(team_id.byte(i)) { return .None } }
+    for line in run(["security", "find-identity", "-v", "-p", "codesigning"]).out.lines() {
+        let parts = line.split("\"")
+        if parts.len() < 2 || !parts[1].starts_with("Apple Development") { continue }
+        let who = run(["sh", "-c", "security find-certificate -c \"$$1\" -p | openssl x509 -noout -subject", "sh", parts[1].clone()]).out
+        if who.replace(" ", "").contains("OU=$team_id") { return .Some(parts[1].clone()) }
+    }
+    .None
+}
+
+fn Session.phone_dev(mut s: Session, hello: drive.door.Hello) -> Dev needs { Mac, Wires } fails { Stop } {
+    let d = phone_device(hello)?
+    let out = s.p.work("dev/${d.platform()}")
+    make_dir(out)?
+    let wire = Wire { app: s.a.bundle(), port: 0, token: "", heard: std.bytes.Bytes.new() }
+    let dev = Dev { p: s.p.clone(), a: s.a.clone(), d: d.clone(), wire, slot: 0, out, settings: [], languages: std.text.join(s.p.languages(s.a), " ") }
+    dev.clang = run(["xcrun", "-f", "clang"]).out.trim()
+    dev.sdk = run(["xcrun", "--sdk", d.sdk(), "--show-sdk-path"]).out.trim()
+    dev
+}
+
+/// A caller has shown the key and said what it is: it is told no, by name, or becomes a place.
+fn Session.join(mut s: Session, move c: Caller, hello: drive.door.Hello) needs { Mac, Wires } fails { Stop } {
+    let name = drive.door.door_name(hello.device)
+    let no = go_refusal(hello, s.p.go_needs(s.a)?)
+    let dev: Option<Dev> = .None
+    if no == "" {
+        try { dev = .Some(s.phone_dev(hello)?) } catch { Stop { words } => no = "$words\n${drive.wire.pack(["version", "signing", words.clone()])}" }
+    }
+    if no == "" && s.phones.len() >= PHONES { no = "This session has as many phones as it takes." }
+    let link = c.link
+    let fd = c.fd
+    if dev is .Some(build) && no == "" {
+        s.watch.also(native_kinds())
+        s.phones.push(Phone { fd, link, build: build.clone() })
+        s.several()
+        say(green("$name is here, on ${hello.system}."))
+        s.welcome(s.phones.len() - 1)
+        return
+    }
+    say(yellow("$name: ${no.split("\n")[0]}"))
+    if link.say("no", std.bytes.of_str(no)) is .Some(frame) { let _ = send_within(fd, frame.view_of()) }
+    s.watch.drop(fd)
+    shut(fd)
+}
+
+/// Says what is about to run and which files it needs.
+fn Session.welcome(mut s: Session, i: u64) needs { Mac, Wires } {
+    let files = s.p.go_files(s.a)
+    let listed: Vec<drive.door.Listed> = []
+    for f in files {
+        let hex = ""
+        std.enc.push_hex(mut hex, std.crypto.sha256(f.1.view_of()), 32)
+        listed.push(drive.door.Listed { path: f.0.clone(), sha: hex, size: f.1.len() })
+    }
+    let w = drive.door.Welcome { name: s.a.name.clone(), bundle: s.a.bundle(), title: s.a.title(), version: VERSION.clone(), files: listed, notes: go_notes(s.a) }
+    s.phones[i].listed = files
+    s.phones[i].stale = false
+    s.phones[i].asked = true
+    s.phones[i].say("welcome", std.bytes.of_str(w.write()))
+}
+
+/// Of the files a phone was told of, those it says it lacks, a path to a line. Nothing it was not told of is ever sent,
+/// whatever it asks for.
+pub fn lacking(listed: Vec<(str, Vec<u8>)>, words: str) -> Vec<(str, Vec<u8>)> {
+    let wanted = words.split("\n")
+    listed.filter { f => wanted.any({ w => w == f.0 }) }
+}
+
+/// Sends the files the phone lacks, then the code.
+fn Session.wanted(mut s: Session, i: u64, words: str) needs { Mac, Wires } fails { Stop } {
+    if !s.phones[i].asked { return }
+    s.phones[i].asked = false
+    let files = lacking(s.phones[i].listed.clone(), words)
+    s.phones[i].listed = []
+    for f in files { s.phones[i].say("file", drive.door.door_body(f.0, f.1.view_of()).view_of()) }
+    if s.phones[i].build.latest is .None { s.phone_build(i)? } else { s.phone_code(i) }
+}
+
+/// Builds what is written now and sends it.
+fn Session.phone_build(mut s: Session, i: u64) needs { Mac, Wires } fails { Stop } {
+    s.ready()?
+    let from = s.snapshot()
+    s.number += 1
+    let number = s.number
+    let made = s.compile(.Phone(i), number, true)?
+    s.check()
+    match made {
+        .Code(file) => { s.phones[i].build.latest = .Some(Sent { file: file.clone(), number, from }); s.phone_code(i) },
+        .Wrong(words) => { say(red(words)); s.phones[i].say("txt", std.bytes.of_str(words)) },
+        _ => (),
+    }
+}
+
+/// Sends the newest code there is for it.
+fn Session.phone_code(mut s: Session, i: u64) needs { Mac, Wires } {
+    let file = ""
+    let number = 0u64
+    if s.phones[i].build.latest is .Some(l) { file = l.file.clone(); number = l.number } else { return }
+    let data = std.sys.Fs.read(file) ?? []
+    if data.len() == 0 { return }
+    s.phones[i].say("code", drive.door.door_body("$number", data.view_of()).view_of())
+}
+
+/// New code from a save.
+fn Session.phone_show(mut s: Session, i: u64, move made: Sent, names: str, start: u64) needs { Mac, Wires } {
+    let number = "${made.number}"
+    s.phones[i].build.latest = .Some(made)
+    s.phones[i].build.rough = std.sys.Clock.now() + pause() * 1_000_000
+    s.phones[i].sent = .Some((number, names.clone(), start))
+    if s.phones[i].stale { s.welcome(i) } else if !s.phones[i].asked { s.phone_code(i) }
+}
+
+/// What a save asks of it: new code, after a new list of files when something else changed.
+fn Session.phone_plan(mut s: Session, i: u64, files: Vec<str>) -> Option<Plan> needs { Mac } fails { Stop } {
+    let .Some(plan) = s.phones[i].build.plan(files)? else { return .None }
+    let native = files.filter { f => is_native_source(f) }
+    if native.len() > 0 { say(yellow("${names_of(native)}: native code, which Vein Go has its own of. vein dev phone builds it.")) }
+    if files.any({ f => has(native_kinds(), kind_of(f)) && !is_native_source(f) && !swaps(s.p, f) }) { s.phones[i].stale = true }
+    .Some(Plan { names: plan.names.clone(), build: false })
+}
+
+fn Session.phone_said(mut s: Session, i: u64, kind: str, body: str) needs { Mac, Wires } fails { Stop } {
+    let name = s.phones[i].build.d.name.clone()
+    if kind == "want" { s.wanted(i, body)? }
+    else if kind == "again" && body == "reload" {
+        say(dim("$name asks for it again."))
+        s.phone_build(i)?
+    } else if kind == "ran" {
+        let lines = body.split("\n")
+        let problem = if lines.len() > 1 { drive.door.door_name(lines[1]) } else { "" }
+        if problem != "" { say(red("$name: ${body[lines[0].len() + 1..]}")); return }
+        if s.phones[i].sent.take() is .Some(x) {
+            if x.0 == lines[0] { let ms = ms_since(x.2); say("${green(x.1)}  on screen in $ms ms, $name") }
+        }
+    } else if kind == "log" { for line in body.lines() { say("${dim(name)}  $line") } }
+}
+
+/// Hears what one phone says.
+fn Session.phone_turn(mut s: Session, i: u64) needs { Mac, Wires } fails { Stop } {
+    let fd = s.phones[i].fd
+    if s.phones[i].gone || !s.watch.has(CALLERS + fd.to_u64()) { return }
+    let .Some(bytes) = arrived(fd) else { s.phones[i].gone = true; return }
+    for heard in s.phones[i].link.take(bytes.view_of()) {
+        match heard {
+            .Frame { kind, body } => s.phone_said(i, kind, std.text.from_utf8_lossy(body.view_of()))?,
+            .Broken(why) => { say(red(why)); s.phones[i].gone = true },
+            .Greeted(_) => (),
+        }
+    }
+}
+
+/// Lets go of the phones that have gone. Only between two turns: a place is named by where it is kept.
+fn Session.sweep(mut s: Session) needs { Mac, Wires } {
+    let i = 0u64
+    let went = false
+    while i < s.phones.len() {
+        if !s.phones[i].gone { i += 1; continue }
+        if (try s.phones.remove(i)).ok() is .Some(ph) {
+            say(dim("${ph.build.d.name} has left."))
+            s.watch.drop(ph.fd)
+            shut(ph.fd)
+            went = true
+        }
+    }
+    if went { s.several() }
+}
+
+fn Session.phone_bye(mut s: Session, i: u64) needs { Mac, Wires } {
+    s.phones[i].say("bye", [])
+    s.watch.drop(s.phones[i].fd)
+    shut(s.phones[i].fd)
+    s.phones[i].gone = true
+}

@@ -1,0 +1,126 @@
+/// The screen the system itself shows while an app opens: a color, light and dark, and the app's picture in the middle.
+/// No code of the app runs yet, so what the app draws first can take over from it without a jump.
+namespace tool
+
+pub struct Launch { pub light: str, pub dark: str, pub picture: bool, pub night: bool }
+
+/// The most seconds the launch screen waits for `screen.ready`, from `launch_hold` in app.json, or 0 when it does not
+/// wait at all.
+pub fn App.launch_hold(a: App) -> u64 fails { Stop } {
+    let said = a.config.at("launch_hold")
+    if said is .Null { return 0 }
+    launch_seconds(said) ?? { fail Stop { words: "\"launch_hold\" in ${a.path("app.json")} is how many seconds at most the launch screen waits for screen.ready: a whole number from 1 to 10." } }
+}
+
+pub fn launch_seconds(d: Data) -> Option<u64> {
+    let .Number(n) = d else { return .None }
+    for k in 1..11u64 { if n == "$k" { return .Some(k) } }
+    .None
+}
+
+/// What is wrong with a `launch_hold` of `hold` seconds in an app whose plugins have these plugin.json: nothing, or that
+/// none of them can end the wait, so that every start would take the whole of it.
+pub fn hold_fault(hold: u64, plugins: Vec<Data>, file: str) -> str {
+    if hold == 0 || plugins.any({ m => m.flag("ends_launch_hold") }) { return "" }
+    "$file has \"launch_hold\", which waits for screen.ready: add the screen plugin (vein add screen) and call it, or take \"launch_hold\" out."
+}
+
+/// `launch` in app.json and launch.png beside it, or nothing when the app has neither and does not hold one.
+pub fn Project.launch(p: Project, a: App) -> Option<Launch> needs { Mac } fails { Stop } {
+    let picture = exists(p.path(a.path("launch.png")))
+    let (light, dark) = launch_colors(a.config.at("launch")) ?? { fail Stop { words: "\"launch\" in ${a.path("app.json")} is a color such as \"#F2F2F7\", or two: [\"#F2F2F7\", \"#000000\"], the second for dark." } }
+    let hold = a.launch_hold()?
+    let fault = hold_fault(hold, [m.info.clone() for m in p.plugins(a.name)?], a.path("app.json"))
+    if fault != "" { fail Stop { words: fault } }
+    if !picture && !a.config.has("launch") && hold == 0 { return .None }
+    .Some(Launch { light, dark, picture, night: picture && exists(p.path(a.path("launch-dark.png"))) })
+}
+
+/// The colors someone wrote, as RRGGBB, or nothing when they are none. One color is for light and dark.
+pub fn launch_colors(d: Data) -> Option<(str, str)> {
+    match d {
+        .Null => .Some(("FFFFFF", "000000"))
+        .Text(x) => { let c = hex_color(x)?; .Some((c.clone(), c)) }
+        .List(l) => { if l.len() != 2 { return .None }; .Some((hex_color(l[0].str_or(""))?, hex_color(l[1].str_or(""))?)) }
+        _ => .None
+    }
+}
+
+fn hex_color(s: str) -> Option<str> {
+    if s.len() != 7 || s.byte(0) != '#' { return .None }
+    for i in 1..7 { let c = s.byte(i); if !(std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return .None } }
+    .Some(std.text.upper(s[1..]))
+}
+
+fn apple_color(c: str) -> str { "{\"color-space\":\"srgb\",\"components\":{\"alpha\":\"1.000\",\"red\":\"0x${c[0..2]}\",\"green\":\"0x${c[2..4]}\",\"blue\":\"0x${c[4..6]}\"}}" }
+
+/// Apple's part, in the asset catalog. Returns what Info.plist says about it.
+fn Project.apple_launch(p: Project, a: App, l: Launch, catalog: str) -> Data needs { Mac } fails { Stop } {
+    write("$catalog/LaunchGround.colorset/Contents.json", "{\"colors\":[{\"idiom\":\"universal\",\"color\":${apple_color(l.light)}},{\"idiom\":\"universal\",\"appearances\":[{\"appearance\":\"luminosity\",\"value\":\"dark\"}],\"color\":${apple_color(l.dark)}}],\"info\":{\"author\":\"xcode\",\"version\":1}}")?
+    let says = make([("UIColorName", text("LaunchGround"))])
+    if !l.picture { return says }
+    let set = "$catalog/LaunchPicture.imageset"
+    write("$set/launch.png", read(p.path(a.path("launch.png")))?)?
+    let dark = ""
+    if l.night {
+        write("$set/launch-dark.png", read(p.path(a.path("launch-dark.png")))?)?
+        dark = ",{\"filename\":\"launch-dark.png\",\"idiom\":\"universal\",\"scale\":\"3x\",\"appearances\":[{\"appearance\":\"luminosity\",\"value\":\"dark\"}]}"
+    }
+    write("$set/Contents.json", "{\"images\":[{\"filename\":\"launch.png\",\"idiom\":\"universal\",\"scale\":\"3x\"}$dark],\"info\":{\"author\":\"xcode\",\"version\":1}}")?
+    says.set("UIImageName", text("LaunchPicture"))
+    // In the middle of the whole screen, where an app finds it again.
+    says.set("UIImageRespectsSafeAreaInsets", .Flag(false))
+    says
+}
+
+/// Android's part. From Android 12 on the system draws it, and before that it is the window's background; both stand
+/// the picture in the middle of the screen at its own size.
+fn Project.android_launch(p: Project, a: App, l: Launch, res: str) needs { Mac } fails { Stop } {
+    let head = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    let space = "xmlns:android=\"http://schemas.android.com/apk/res/android\""
+    // The splash screen's two words are Android 12's. An older one passes over them, which `tools:targetApi` says.
+    for (folder, color, parent) in [("values", l.light.clone(), "Theme.DeviceDefault.Light.NoActionBar"), ("values-night", l.dark.clone(), "Theme.DeviceDefault.NoActionBar")] {
+        let icon = if l.picture { "\n        <item name=\"android:windowSplashScreenAnimatedIcon\" tools:targetApi=\"31\">@drawable/launch_icon</item>" } else { "" }
+        write("$res/$folder/app.xml", "$head<resources xmlns:tools=\"http://schemas.android.com/tools\">\n    <color name=\"launch_ground\">#$color</color>\n    <style name=\"Blood\" parent=\"android:$parent\">\n        <item name=\"android:windowBackground\">@drawable/launch</item>\n        <item name=\"android:windowSplashScreenBackground\" tools:targetApi=\"31\">@color/launch_ground</item>$icon\n    </style>\n</resources>\n")?
+    }
+    let picture = ""
+    if l.picture {
+        let file = read(p.path(a.path("launch.png")))?
+        write("$res/drawable-xxhdpi/launch_picture.png", file)?
+        if l.night { write("$res/drawable-night-xxhdpi/launch_picture.png", read(p.path(a.path("launch-dark.png")))?)? }
+        picture = "<item android:gravity=\"center\"><bitmap android:gravity=\"center\" android:src=\"@drawable/launch_picture\"/></item>"
+        // The system stretches an icon over 288dp, by way of a smaller picture, so sizes in dp do not hold in it but parts
+        // of the whole do. It shows the circle in the middle, 192dp across.
+        let (w, h) = picture_size(file) ?? { fail Stop { words: "${a.path("launch.png")} is not a PNG file." } }
+        write("$res/drawable/launch_icon.xml", "$head<inset $space android:drawable=\"@drawable/launch_picture\" android:insetLeft=\"${beside(w)}\" android:insetRight=\"${beside(w)}\" android:insetTop=\"${beside(h)}\" android:insetBottom=\"${beside(h)}\"/>\n")?
+    }
+    write("$res/drawable/launch.xml", "$head<layer-list $space><item android:drawable=\"@color/launch_ground\"/>$picture</layer-list>\n")?
+}
+
+/// The room on each side of a picture `px` pixels long in Android's 288dp, as a part of them.
+pub fn beside(px: u64) -> str {
+    let room = 864 - std.num.min<u64>(px, 864)
+    let hundredths = room * 5000 / 864
+    let rest = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest%"
+}
+
+fn long_at(b: [u8], i: u64) -> u64 { (b[i].to_u64() << 24) | (b[i + 1].to_u64() << 16) | (b[i + 2].to_u64() << 8) | b[i + 3].to_u64() }
+
+/// How wide and high a PNG file is, in pixels.
+pub fn picture_size(png: [u8]) -> Option<(u64, u64)> {
+    if png.len() < 24 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G' { return .None }
+    .Some((long_at(png, 16), long_at(png, 20)))
+}
+
+fn web_picture(l: Launch, name: str, query: str) -> str { if l.picture { " image-set(url($name.png$query) 3x) center / auto no-repeat" } else { "" } }
+
+/// The web's part: the page itself looks so until the app has drawn.
+fn Project.web_launch(p: Project, a: App, out: str, stamped: bool) -> str needs { Mac } fails { Stop } {
+    let l = p.launch(a)? ?? { return "" }
+    if l.picture { write("$out/launch.png", read(p.path(a.path("launch.png")))?)? }
+    if l.night { write("$out/launch-dark.png", read(p.path(a.path("launch-dark.png")))?)? }
+    let day = if stamped && l.picture { stamp("$out/launch.png")? } else { "" }
+    let night = if stamped && l.night { stamp("$out/launch-dark.png")? } else { day.clone() }
+    "\n<style>#app, #hold { background: #${l.light}${web_picture(l, "launch", day)}; } @media (prefers-color-scheme: dark) { #app, #hold { background: #${l.dark}${web_picture(l, if l.night { "launch-dark" } else { "launch" }, night)}; } }</style>"
+}

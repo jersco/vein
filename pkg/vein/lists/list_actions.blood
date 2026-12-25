@@ -1,0 +1,54 @@
+/// What a row of a `vein.list` can do, said once: for a screen reader by name, and for the keyboard as a menu that
+/// Shift+F10, the Menu key or Control-Return open, and Return where the row has no press of its own.
+namespace vein
+
+/// One thing a row can do: how a screen reader names it, and how a menu does, where the row is in sight.
+struct RowSaid { said: str, words: str, symbol: str, role: Role }
+
+/// The actions of a row that is shut, adding what each reports to `events`, in the same order, and to `spare` three
+/// times over: for the menu inside the row, the row's own menu and its stop. A message is good for one use.
+priv fn list_offers(e: Env, spec: ListSpec, leading: [RowAction<u64>], trailing: [RowAction<u64>], rs: RowSpec, shape: ui.ListShape, item: ui.ListItem, key: u64, shut: bool, mut events: Vec<ListEvent>, mut spare: Vec<ListEvent>) -> Vec<RowSaid> {
+    let said: Vec<RowSaid> = []
+    if !shut { return said }
+    let name = if rs.label == "" { "" } else { " ${rs.label}" }
+    for i in 0..leading.len() {
+        said.push(RowSaid { said: "${leading[i].words}$name", words: leading[i].words.clone(), symbol: leading[i].symbol.clone(), role: leading[i].role })
+        events.push(action_event(leading[i].msg, item.row, key))
+        for _ in 0..3 { spare.push(action_event(leading[i].msg, item.row, key)) }
+    }
+    for i in 0..trailing.len() {
+        said.push(RowSaid { said: "${trailing[i].words}$name", words: trailing[i].words.clone(), symbol: trailing[i].symbol.clone(), role: trailing[i].role })
+        events.push(action_event(trailing[i].msg, item.row, key))
+        for _ in 0..3 { spare.push(action_event(trailing[i].msg, item.row, key)) }
+    }
+    if spec.reorder != .Off && rs.movable {
+        for down in [false, true] {
+            if !down && item.row == 0 { continue }
+            let .Some(m) = step_move(shape, key, item.at, down) else { continue }
+            let words = if down { e.say("Move down") } else { e.say("Move up") }
+            let named = if rs.label == "" { words.clone() } else { e.fill(if down { "Move down {name}" } else { "Move up {name}" }, [("name", rs.label.clone())]) }
+            said.push(RowSaid { said: named, words, symbol: if down { "arrow.down" } else { "arrow.up" }, role: .Normal })
+            events.push(.Move(m))
+            for _ in 0..3 { spare.push(.Move(m)) }
+        }
+    }
+    said
+}
+
+/// Declares them in the row's stack, under its content: `msgs` are theirs from `next`, and `spare` as `list_offers`
+/// lays them out. The row is a stop of the keyboard when it holds no other, and its menu opens where it is.
+priv fn list_said<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, said: Vec<RowSaid>, mut msgs: Vec<Option<Msg>>, next: u64, mut spare: Vec<Option<Msg>>) {
+    if said.len() == 0 { return }
+    let asked = v.actions_asked()
+    if pick(mut spare, 2) is .Some(msg) { v.actions_stop(move msg, e.of(ring_of(e.theme.colors)), e.theme.shape.control) }
+    let lines: Vec<Action> = []
+    let sends: Vec<Option<Msg>> = []
+    for i in 0..said.len() {
+        if pick(mut msgs, next + i) is .Some(msg) { v.spoken_action(said[i].said.clone(), move msg, 8.0) }
+        if pick(mut spare, i * 3) is .Some(msg) { v.offer(said[i].words.clone(), said[i].symbol.clone(), said[i].role is .Destructive, move msg) }
+        lines.push(Action { words: said[i].words.clone(), symbol: said[i].symbol.clone(), role: if said[i].role is .Destructive { .Destructive } else { .Normal } })
+        sends.push(pick(mut spare, i * 3 + 1))
+    }
+    let row = v.scope_id()
+    actions_menu(mut v, e, "acts", asked, row, lines, move sends)
+}

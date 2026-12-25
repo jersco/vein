@@ -1,0 +1,243 @@
+/// A phone without a screen, for tests that use an app the way a person does: they find things by their words, tap,
+/// swipe, drag and type, and move the clock. No simulator is needed, and a test takes milliseconds.
+///
+/// ```blood
+/// test "a new task shows up in the list" {
+///     let p = testing.phone<Msg>()
+///     let app = App { system: p.system }
+///     assert p.tap(mut app, "New task")
+///     p.write(mut app, "Buy milk")
+///     assert p.tap(mut app, "Add") && p.sees("Buy milk") && app.tasks.len() == 1
+/// }
+/// ```
+///
+/// Everything is found by the words VoiceOver would say, so a test that passes also says that the app can be used with it.
+/// An action that cannot be done answers `false` and says why in the test's output. See docs/testing.md.
+namespace testing
+
+pub struct Phone<Msg> {
+    /// Give it to the app: `App { system: p.system }`.
+    pub system: vein.System
+    /// Which of several phones this is, such as "small, large text". Empty for a test with one.
+    pub name: str = ""
+    /// Set where a test wants to see a mistake of `draw`'s with `mistake`, instead of failing on it.
+    pub forgiving: bool = false
+    /// What a window keeps between frames, the same as on a real host.
+    w: ui.Scene<Msg>
+    sh: ui.Window
+    kept: ui.ios.Kept = ui.ios.Kept {}
+    wide: i32
+    high: i32
+    /// The safe area: the status bar and the home indicator, in points.
+    top: u32 = 62
+    bottom: u32 = 34
+    night: bool = false
+    calm: bool = false
+    spoken: bool = false
+    pointer: bool = false
+    /// The text size, in thousandths of the normal one.
+    letters: i32 = 1000
+    keys_up: bool = false
+    shown: bool = false
+    /// The phone's clock when the test began, in seconds since 1970: 23 December 2026, 12:00 UTC.
+    epoch: f64 = 1_798_027_200.0
+    /// The moment the app asked to be woken at, in seconds since 1970.
+    wake: Option<f64> = .None
+    /// The app has not heard of the settings yet.
+    untold: bool = true
+    /// What `region` was told, to tell the app too.
+    spoken_locale: str = ""
+    spoken_language: str = ""
+    /// The text view of Apple's that was tapped last, 0 for none.
+    typing: u64 = 0
+    /// The editors for many lines that are on the screen, as they are on a phone.
+    editors: Vec<testing.Editor> = []
+    /// Whether animations run. Without them everything ends at once.
+    lively: bool = false
+    /// Whether a frame is drawn only when a phone would draw one. See `exactly`.
+    exact: bool = false
+    hand: testing.Hand = testing.Hand {}
+    calls: Vec<testing.Asked> = []
+    /// The picture files the screen has asked for.
+    files: Vec<testing.PictureFile> = []
+    fakes: Vec<testing.Fake> = []
+    steps: Vec<testing.Step> = []
+    /// Whether what is done is written down for a real target.
+    real: bool = false
+    /// What the phone can put on top of Blood's drawing, as `native.Phone.over` says it.
+    over: u32 = 1
+    /// What the accessibility check asks: the smallest target and the faintest text.
+    smallest: f32 = 44.0
+    faintest: f32 = 3.0
+    /// The film being taken, see `roll`.
+    reel: Vec<testing.Shots> = []
+    rolling: bool = false
+    touched_at: Option<u64> = .None
+    reel_from: ui.Work = ui.Work {}
+}
+
+/// Where a test phone has Inter, the look's own font: the last place, which no app.json comes to.
+const INTER_PLACE: u32 = 11
+
+/// An iPhone 17 Pro, in light mode and with the normal text size. It has Inter, so the look's text takes the room it
+/// takes on a phone: see `Phone.fonts` for an app with other fonts.
+pub fn phone<Msg>() -> Phone<Msg> { phone_of(402, 874) }
+
+/// A screen or window of another size, in points.
+pub fn phone_of<Msg>(wide: i32, high: i32) -> Phone<Msg> {
+    let p = Phone<Msg> { system: vein.System {}, w: ui.Scene.open<Msg>(512, wide.to_f32(), high.to_f32()), sh: ui.Window.headless(.Light), wide, high }
+    if wide > high { p.top = 0; p.bottom = 0 }
+    p.w.set_words(ui.words_tested())
+    p.w.keeps_history()
+    // Animations end at once, until `animations` is asked for.
+    p.w.prefer(.Instant)
+    p.system.follow(mut p.w, p.family(INTER_PLACE, ui.engine.INTER_KEY))
+    p.system.follow(mut p.w, p.traits())
+    p.system.now = p.epoch
+    p.w.set_wall(p.epoch)
+    p
+}
+
+/// The same phone with the fonts of app.json, all of its families in its order, for an app with more than Inter. Say it
+/// before the app is made: `p.fonts(["Space Grotesk", "Inter"])`. Only Inter is measured as itself; other families
+/// take the room of the system font, and are drawn in pictures as they are.
+pub fn Phone.fonts<Msg>(mut p: Phone<Msg>, families: [str]) {
+    p.system.families = ui.ios.Families {}
+    let k = 0u32
+    for name in families {
+        p.system.follow(mut p.w, p.family(k, ui.ios.family_key(std.bytes.of_str(name).view_of())))
+        k += 1u32
+    }
+    p.untold = true
+}
+
+/// What a host says of one family, before the settings.
+fn Phone.family<Msg>(p: Phone<Msg>, place: u32, key: u32) -> ui.engine.HostEvent { p.event(ui.ios.EV_FAMILY, place | ui.ios.LATER, key.to_i32(), 0) }
+
+/// The same phone in dark mode.
+pub fn Phone.dark<Msg>(mut p: Phone<Msg>) { p.night = true; p.settings() }
+
+/// The same phone with larger or smaller text: 1.0 is the normal size, 1.35 the largest of the usual ones.
+pub fn Phone.text_size<Msg>(mut p: Phone<Msg>, scale: f32) { p.letters = (scale * 1000.0).to_i32(); p.settings() }
+
+/// The same phone set to reduce motion, which an app reads in `system.look.calm`.
+pub fn Phone.less_motion<Msg>(mut p: Phone<Msg>) { p.calm = true; p.settings() }
+
+/// The same screen with a mouse, as a Mac or a desktop browser is. An app reads it in `system.look.mouse`.
+pub fn Phone.mouse<Msg>(mut p: Phone<Msg>) { p.pointer = true; p.settings() }
+
+/// The same phone with a screen reader on, which an app reads in `system.look.screen_reader`.
+pub fn Phone.screen_reader<Msg>(mut p: Phone<Msg>) { p.spoken = true; p.settings() }
+
+/// The room the status bar and the home indicator take, in points: 0 and 0 for a browser.
+pub fn Phone.safe_area<Msg>(mut p: Phone<Msg>, top: u32, bottom: u32) { p.top = top; p.bottom = bottom; p.settings() }
+
+fn Phone.settings<Msg>(mut p: Phone<Msg>) {
+    p.system.follow(mut p.w, p.traits())
+    p.untold = true
+}
+
+fn Phone.traits<Msg>(p: Phone<Msg>) -> ui.engine.HostEvent {
+    let mods = (if p.night { 1u32 } else { 0u32 }) | (if p.keys_up { 2u32 } else { 0u32 }) | (if p.calm { 8u32 } else { 0u32 }) | (if p.pointer { 16u32 } else { 0u32 }) | (if p.spoken { 32u32 } else { 0u32 })
+    // The keyboard covers the home indicator.
+    let bottom = if p.keys_up { 0u32 } else { p.bottom }
+    p.event(ui.ios.EV_TRAITS, mods, p.letters, ((bottom << 16) | p.top).to_i32())
+}
+
+fn Phone.event<Msg>(p: Phone<Msg>, kind: u32, mods: u32, a: i32, b: i32) -> ui.engine.HostEvent { ui.engine.HostEvent { kind, mods, a, b, t_ns: p.w.now_ns } }
+
+fn Phone.send<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, kind: u32, mods: u32, a: i32, b: i32) {
+    p.ready(mut app)
+    if p.rolling && p.touched_at is .None { p.touched_at = .Some(if p.reel.len() > 0 { p.reel.len() - 1 } else { 0 }) }
+    let _ = p.happen(mut app, p.event(kind, mods, a, b), [])
+    if !(p.exact && p.lively) { p.show(mut app) }
+}
+
+/// From now on a frame is drawn only when a phone would draw one, for counting what `draw` does with `work`. Without
+/// it every action of a test draws once more, so that what the test itself changed in the app is seen. With
+/// `animations`.
+pub fn Phone.exactly<Msg>(mut p: Phone<Msg>) { p.exact = true }
+
+/// What the last `draw` asked for that cannot be done, such as `View.follow` with one stop; "" for nothing.
+pub fn Phone.mistake<Msg>(p: Phone<Msg>) -> str { p.w.slab.v.decl.mistake.clone() }
+
+/// Whether a text field has the keyboard, which on a phone then covers the lower part of the screen. A test sees the
+/// screen without it until `keyboard` says it is up.
+pub fn Phone.typing<Msg>(p: Phone<Msg>) -> bool { ui.engine.current_field(p.w, p.w.eph.focus) is .Some(_) }
+
+/// How often `draw`, layout and painting have run, see `ui.Work`.
+pub fn Phone.work<Msg>(p: Phone<Msg>) -> ui.Work { p.w.work() }
+
+/// The screen as the app and the phone's settings are now, before something is done with it.
+fn Phone.ready<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) { if !p.shown || p.untold { p.show(mut app) } }
+
+/// Draws what there is to draw. Every action does this by itself; call it after changing the app in a test.
+pub fn Phone.show<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    p.shown = true
+    if p.untold {
+        p.untold = false
+        for k in 0u32..ui.FONT_FAMILIES.to_u32() {
+            let key = p.system.families.keys[k.to_u64()]
+            if key != 0u32 { let _ = p.happen(mut app, p.family(k, key), []) }
+        }
+        if p.spoken_locale.len() > 0 || p.spoken_language.len() > 0 { let _ = p.happen(mut app, p.tell_locale(), std.bytes.of_str(p.locale_words())) }
+        let _ = p.happen(mut app, p.traits(), [])
+    }
+    p.refresh(mut app)
+    p.w.invalidate()
+    p.draw(mut app)
+    p.after_frame(mut app)
+}
+
+/// What time brings after a frame: nothing is drawn unless something asks for it.
+fn Phone.after_frame<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    // With animations on, time only passes when the test says so.
+    if !p.lively {
+        for _ in 0..4 { p.tick(mut app, 8_000_000) }
+        p.answer_due(mut app)
+        p.timer_due(mut app)
+    }
+    p.say_carets(mut app)
+}
+
+/// The clock moves and the app hears of it, as from the screen's refresh.
+fn Phone.tick<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, ns: u64) {
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: p.wide * 16, b: p.down() * 16, t_ns: p.w.now_ns + ns }
+    let _ = p.happen(mut app, ev, [])
+}
+
+/// Turns the phone on its side, or back.
+pub fn Phone.turn<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    let (wide, high) = (p.high, p.wide)
+    p.wide = wide
+    p.high = high
+    p.top = if wide > high { 0 } else { 62 }
+    p.bottom = if wide > high { 0 } else { 34 }
+    p.settings()
+    p.send(mut app, ui.engine.EV_RESIZE, 0u32, wide * 16, p.down() * 16)
+}
+
+/// The window gets another size: it is dragged wider, the screen is shared with another app, or a foldable opens.
+pub fn Phone.resize<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, wide: i32, high: i32) {
+    p.wide = wide
+    p.high = high
+    p.settings()
+    p.send(mut app, ui.engine.EV_RESIZE, 0u32, wide * 16, p.down() * 16)
+}
+
+/// The on-screen keyboard comes up or goes away. The page ends at its top, as on a phone.
+pub fn Phone.keyboard<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, up: bool) {
+    p.ready(mut app)
+    if p.keys_up == up { return }
+    p.keys_up = up
+    // The settings, marked as not to be drawn yet, and then the new size: as a phone tells it.
+    let traits = p.traits()
+    let _ = p.happen(mut app, ui.engine.HostEvent { mods: traits.mods | 4u32, ..traits }, [])
+    p.send(mut app, ui.engine.EV_RESIZE, 0u32, p.wide * 16, p.down() * 16)
+}
+
+/// How high the page is: what the keyboard does not cover. An iPhone's keyboard is 336 points high, and 209 on its side.
+fn Phone.down<Msg>(p: Phone<Msg>) -> i32 {
+    if !p.keys_up { return p.high }
+    p.high - std.num.min<i32>(if p.wide > p.high { 209 } else { 336 }, p.high / 2)
+}

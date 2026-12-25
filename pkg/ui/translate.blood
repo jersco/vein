@@ -1,0 +1,110 @@
+/// The words of an app in its languages. English is what the code says; `words/<lang>.json` translates it.
+/// `vein.Env` hands these out: `e.say("Save")`.
+namespace ui
+
+/// `lang` of the made-up language tests look for cut and forgotten words with: see `stretched`.
+pub const LONG_WORDS: u32 = 4294967295u32
+/// What `words_made.number` answers for a language the app does not have.
+pub const NO_LANGUAGE: u32 = 4294967294u32
+
+/// Which table of translations an app has, and which of its languages is in use. `words_made`, the package `vein`
+/// writes from the `words/<lang>.json` files, holds the tables themselves.
+@derive(Copy)
+pub struct Words {
+    /// What `words_of` gave. `NO_LANGUAGE` for an app that has no translations.
+    pub set: u32 = 4294967294u32
+    /// 0 is English, which needs no table. Else what `words_made` numbered it, or `LONG_WORDS`.
+    pub lang: u32 = 0u32
+}
+
+/// The words of the app of this name. The program `vein` writes around an app says it, so an app says nothing.
+pub fn words_of(app: str) -> ui.Words { Words { set: words_made.set_of(app) } }
+
+/// The words a test phone starts with: those of the only app of the project that has words, or else the framework's
+/// alone. With words in several apps, a test says which: `p.words_of("notes")`.
+pub fn words_tested() -> ui.Words { Words { set: words_made.tested() } }
+
+/// `key` in the language in use: "Save" is "Speichern". What follows a `|` tells two meanings of one English word
+/// apart and is never shown: "Book|verb".
+pub fn Words.say(w: Words, key: str) -> str {
+    if w.lang == 0u32 { return english(key) }
+    if w.lang == LONG_WORDS { return stretched(english(key)) }
+    let said = words_made.look(w.lang, OTHER, key)
+    if said == "" { english(key) } else { said }
+}
+
+/// `one` for a single thing and `other` for any other number, in the forms the language has. `other` is the key in the
+/// files. The number itself is a gap like any: `{n}`.
+pub fn Words.count(w: Words, one: str, other: str, n: u64) -> str {
+    if w.lang != 0u32 && w.lang != LONG_WORDS {
+        let said = w.look_up(n, other)
+        if said != "" { return said }
+    }
+    let plain = english(if n == 1u64 { one } else { other })
+    if w.lang == LONG_WORDS { stretched(plain) } else { plain }
+}
+
+fn Words.look_up(w: Words, n: u64, key: str) -> str {
+    words_made.look(w.lang, plural_form(words_made.tag_of(w.lang), n), key)
+}
+
+/// The same words in the language `tag` names, or in English if the app has no such language.
+pub fn Words.chosen(w: Words, tag: str) -> Words {
+    let lang = if tag == "long" { LONG_WORDS } else if tag != "" { words_made.number(w.set, tag) } else { 0u32 }
+    Words { lang: if lang == NO_LANGUAGE { 0u32 } else { lang }, ..w }
+}
+
+/// The language a host's words about its owner ask for (`Locale.read`): a line `=de-AT`, or "" without one.
+pub fn language_asked(text: [u8]) -> str {
+    for line in (std.text.from_utf8_slice(text) ?? "").lines() {
+        if line.starts_with("=") { return line[1..].clone() }
+    }
+    ""
+}
+
+/// The sentence as the code has it, without what tells meanings apart.
+pub fn english(key: str) -> str {
+    let end = key.find("|") ?? key.len()
+    if end == key.len() { key.clone() } else { key[0..end].clone() }
+}
+
+/// `said` with each `{name}` replaced by its words.
+pub fn fill_gaps(move said: str, gaps: [(str, str)]) -> str {
+    let out = move said
+    for g in gaps { out = out.replace("{${g.0}}", g.1) }
+    out
+}
+
+/// About 40% longer, with accents, between brackets: "Save" is "[Šåvé ~~]". Words that are cut off show by the
+/// missing bracket, and words that no translation can reach show by having none. Gaps stay as they are.
+pub fn stretched(said: str) -> str {
+    let out: str = "["
+    let gap = false
+    let letters: u64 = 0
+    for c in said.chars() {
+        if c == 123u32 { gap = true }
+        if gap {
+            out.push_char(c)
+        } else {
+            out.push(accented(c))
+            letters += 1
+        }
+        if c == 125u32 { gap = false }
+    }
+    let more = (letters * 2u64 + 4u64) / 5u64
+    if more > 0u64 {
+        out.push(" ")
+        for _ in 1..std.num.max<u64>(more, 2u64) { out.push("~") }
+    }
+    out.push("]")
+    out
+}
+
+priv fn accented(c: std.text.Char) -> str {
+    let plain = c.to_u64()
+    match plain {
+        65 => "Å", 67 => "Ç", 69 => "É", 73 => "Î", 78 => "Ñ", 79 => "Ö", 83 => "Š", 85 => "Û", 89 => "Ý", 90 => "Ž",
+        97 => "å", 99 => "ç", 101 => "é", 105 => "î", 110 => "ñ", 111 => "ö", 115 => "š", 117 => "û", 121 => "ý", 122 => "ž",
+        _ => { let same: str = ""; same.push_char(c); same }
+    }
+}

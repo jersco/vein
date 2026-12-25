@@ -1,0 +1,82 @@
+/// `vein doctor`: whether this Mac has all that apps need, and what to do when it does not. With `--fix` it mends what it
+/// can by itself: only what is in Vein's own folder, and a link of the person's own that nothing stood at.
+namespace tool
+
+fn good(words: str) needs { std.sys.Stdio } { say("${green("✓")} $words") }
+fn missing(words: str) needs { std.sys.Stdio } { say("${red("✗")} $words") }
+fn note(words: str) needs { std.sys.Stdio } { say("${yellow("·")} $words") }
+
+/// Xcode, simulators, phones and signing. Returns whether apps can be built.
+priv fn apples() -> bool needs { Mac } {
+    let fine = true
+    let xcode = run(["xcodebuild", "-version"])
+    if xcode.ok {
+        let version = xcode.out.lines()[0].replace("Xcode ", "")
+        if (std.num.parse_u64(before(version, ".")) ?? 0) >= 26 { good("Xcode $version") } else { missing("Xcode $version is too old. Get version 26 or later from the App Store."); fine = false }
+    } else { missing("Xcode is missing. Get it from the App Store, open it once, then run: sudo xcode-select -s /Applications/Xcode.app"); fine = false }
+    let sims = simulators()
+    if sims.len() > 0 { good("${sims.len()} iPhone simulator${if sims.len() == 1 { "" } else { "s" }}, such as ${sims[0].name}") } else { note("No iPhone simulator. Get iOS in Xcode > Settings > Components.") }
+    let connected = phones()
+    if connected.len() > 0 { good("${std.text.join(connected.map { d => d.name.clone() }, ", ")} can be reached") } else { note("No iPhone. To use yours, connect it with a cable once and turn on Developer Mode in its Settings > Privacy & Security.") }
+    if team() is .Some(t) { good("Signing for your phone, as team $t") } else { note("No certificate for running apps on a phone. Add your Apple account in Xcode > Settings > Accounts. The simulator, the Mac and the web work without one.") }
+    fine
+}
+
+/// `bin` or `.local/bin` of the person's own folder, when programs are looked for there.
+pub fn own_bin(path: str, user: str) -> Option<str> {
+    if user == "" { return .None }
+    let looked: Vec<str> = [p.clone() for p in path.split(":")]
+    for dir in ["$user/.local/bin", "$user/bin"] { if has(looked, dir) { return .Some(dir.clone()) } }
+    .None
+}
+
+/// Links `vein` into `dir`, unless something of that name is there already, a link that leads nowhere too.
+pub fn link_vein(home: str, dir: str) -> bool needs { Mac } {
+    let at = "$dir/vein"
+    !run(["ls", "-d", at.clone()]).ok && run(["mkdir", "-p", dir.clone()]).ok && run(["ln", "-s", "$home/vein", at.clone()]).ok
+}
+
+/// What `--fix` does, saying each thing once it is done. Nothing that asks for a password, a licence or a large download.
+fn mend(home: str) needs { Mac } fails { Stop } {
+    let done: u64 = 0
+    if !run([compiler(home), "--version"]).ok {
+        // Downloaded and checked by `./vein`, which fetches it again when it is not there.
+        let broken = folder_of(compiler(home))
+        let _ = run(["rm", "-rf", broken.clone()])
+        say("Removed the Blood compiler in $broken, which did not start.")
+        done += 1u64
+        let _ = run(["$home/vein", "help"])
+        if run([compiler(home), "--version"]).ok { say("Downloaded Blood $BLOOD again.") }
+    }
+    if !run(["$home/.toolchain/web/link", "--version"]).ok {
+        web_linker(home)?
+        say("Set up the linker for web apps in $home/.toolchain/web.")
+        done += 1u64
+    }
+    let found = run(["sh", "-c", "command -v vein"]).ok || (std.sys.Env.var("VEIN_BY") ?? "") != "" || installed(home)
+    if !found && own_bin(std.sys.Env.var("PATH") ?? "", std.sys.Env.var("HOME") ?? "") is .Some(dir) && link_vein(home, dir.clone()) {
+        say("Linked $dir/vein to $home/vein, so that `vein` works from every folder.")
+        done += 1u64
+    }
+    if done == 0u64 { say("Nothing to mend by itself.") }
+    say("")
+}
+
+/// Returns whether apps can be built. With `fix` it first mends what it can.
+pub fn doctor(fix: bool = false) -> bool needs { Mac } fails { Stop } {
+    let home = home()?
+    if fix { mend(home)? }
+    let fine = true
+    // Elsewhere there are Android and web apps, and nothing of Apple's to look for.
+    if std.os.target() is .MacOs { fine = apples() }
+    if run([compiler(home), "--version"]).ok { good("Blood $BLOOD") } else { missing("Blood's compiler does not start. Remove $home/.toolchain and try again."); fine = false }
+    if run(["$home/.toolchain/web/link", "--version"]).ok { good("The linker for web apps") } else { note("The linker for web apps comes with the first web build, or now with vein doctor --fix.") }
+    let there = (try std.sys.Fs.resolve(run(["sh", "-c", "command -v vein"]).out.trim())).ok() ?? ""
+    if there == "$home/vein" || (std.sys.Env.var("VEIN_BY") ?? "") != "" { good("`vein` works from every folder") } else { note(if installed(home) { "To use `vein` from every folder, put ${folder_of(folder_of(home))}/bin on your PATH." } else { "To use `vein` from every folder: sudo ln -sf '$home/vein' /usr/local/bin/vein" }) }
+    try {
+        let p = open_project()?
+        good("${std.text.join(p.apps.map { a => "${a.title()} (${a.bundle()})" }, ", ")} in ${p.root}")
+        for a in p.apps { if a.bundle().starts_with("com.example.") && !p.own() { note("${a.title()} still has the bundle identifier ${a.bundle()}. Choose your own in app.json before giving it to people.") } }
+    } catch { Stop { words } => note(words) }
+    fine
+}

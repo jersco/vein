@@ -1,0 +1,97 @@
+/// `board.columns`.
+namespace board.columns_tests
+
+priv enum Msg { Plan(board.Tap) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    columns: Vec<board.Column> = []
+    plan: board.Board = board.Board {}
+    opened: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            // The example of docs/components.md.
+            board.columns(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => title(id) }, { mut v, e, id => card(mut v, e, id) })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { s.opened = id } }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn title(id: u64) -> str { "Card $id" }
+priv fn card(mut v: ui.View<Msg>, e: vein.Env, id: u64) { vein.text(mut v, e, "words", title(id), .Body, .Primary) }
+
+priv fn started(mut p: testing.Phone<Msg>) -> App {
+    let columns: Vec<board.Column> = [
+        board.Column { id: 1u64, title: "To do", cards: [1u64, 2u64] }
+        board.Column { id: 2u64, title: "Doing", cards: [3u64] }
+        board.Column { id: 3u64, title: "Done", cards: [4u64] }
+    ]
+    let app = App { system: p.system, columns }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+priv fn cards(app: App, column: u64) -> str {
+    let out: str = ""
+    for c in app.columns[column].cards { out.push("$c ") }
+    out
+}
+
+test "a card is carried to another column, or moved with the keyboard and a screen reader" {
+    let p = testing.phone_of<Msg>(900, 600)
+    p.mouse()
+    let app = started(mut p)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Card 1") && app.opened == 1
+    assert p.hold_and_drag(mut app, "Card 1", "Card 3")
+    assert p.settle(mut app)
+    assert cards(app, 0) == "2 "
+    assert cards(app, 1) == "1 3 "
+    // Below the last card of a column.
+    assert p.hold_and_drag(mut app, "Card 2", "Card 4")
+    assert p.settle(mut app)
+    assert cards(app, 0) == "" && cards(app, 2) == "2 4 " || cards(app, 2) == "4 2 "
+    assert p.tap(mut app, "Card 3")
+    assert p.key(mut app, "opt+right")
+    assert p.settle(mut app)
+    assert cards(app, 1) == "1 "
+    let q = testing.phone_of<Msg>(320, 640)
+    q.text_size(1.35)
+    let small = started(mut q)
+    assert q.accessible(mut small)
+    // One column fills a phone, and the next one peeks in.
+    assert q.rect("Doing").x > 200.0 && q.rect("Doing").x < 320.0
+    assert q.activate(mut small, testing.By { exact: "Move to Doing", spoken: true, place: .Some(0) })
+    assert q.settle(mut small)
+    assert cards(small, 1) == "1 3 " || cards(small, 1) == "3 1 "
+}
+
+test "a long column scrolls under a card held near its foot" {
+    let p = testing.phone_of<Msg>(320, 640)
+    let app = started(mut p)
+    let many: Vec<u64> = [i + 1 for i in 0..24u64]
+    app.columns[0].cards = many
+    p.show(mut app)
+    assert p.settle(mut app)
+    let first = p.rect("Card 1")
+    let before = p.rect("Card 24").y
+    assert before > 640.0
+    p.finger_down(mut app, first.x + first.w * 0.5, first.y + first.h * 0.5)
+    p.wait(mut app, 0.7)
+    p.move_to(mut app, first.x + first.w * 0.5, 615.0, 0.3)
+    p.wait(mut app, 2.0)
+    assert p.check(p.rect("Card 24").y < 640.0, "the column went along")
+    p.lift(mut app)
+    assert p.settle(mut app)
+    let at: u64 = 0
+    for i in 0..app.columns[0].cards.len() { if app.columns[0].cards[i] == 1u64 { at = i } }
+    assert at > 18u64
+}

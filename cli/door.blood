@@ -1,0 +1,208 @@
+/// The phone's door of a `vein dev` session (`drive.door`): what Vein Go comes in by. It is opened only when asked
+/// (`e`, `vein go`, `--lan`), and what comes through it becomes a place of the session (`phone.blood`).
+namespace tool
+
+/// The first port tried. It stays the same from run to run, so that a phone that remembers this computer finds it.
+const PHONE_PORT: u16 = 8600
+/// The watch's token for the door itself; a caller's and a phone's is `CALLERS` and its number.
+pub const PHONE_DOOR: u64 = 5
+pub const CALLERS: u64 = 100_000
+/// How many may stand at the door without having shown the key, and for how long.
+const WAITING: u64 = 8
+const GREET_MS: u64 = 5000
+/// The longest a link in a QR code may be (`qr.blood`).
+const LINK: u64 = 106
+
+/// Somebody at the door who has not said what they are yet.
+struct Caller { fd: i32, link: drive.door.Link, since: u64, greeted: bool = false }
+
+/// The door while it is open.
+struct Door { listener: i32, port: u16, key: Vec<u8>, hosts: Vec<str>, name: str, callers: Vec<Caller> = [] }
+
+/// The key a phone shows: 16 random bytes, one for each project on each computer, kept so that a remembered computer is
+/// let in again. `fresh` forgets every phone.
+pub fn Project.phone_key(p: Project, fresh: bool) -> Vec<u8> needs { Mac, Wires } fails { Stop } {
+    let file = p.work("phone.key")
+    if !fresh && exists(file) { if key_of(read_text(file)?) is .Some(k) { return k.clone() } }
+    let hex = secret(16)?
+    make_dir(p.work(""))?
+    // Written first: writing puts a new file there, with the usual permissions.
+    write(file, std.bytes.of_str("$hex\n"))?
+    let _ = or_stop(run(["chmod", "600", file.clone()]))?
+    key_of(hex) ?? fail Stop { words: "This computer gave no random numbers." }
+}
+
+/// The 16 bytes of 32 hex digits, or nothing.
+pub fn key_of(text: str) -> Option<Vec<u8>> {
+    let words = text.trim()
+    if words.len() != 32 { return .None }
+    let out: Vec<u8> = []
+    for i in 0..16 {
+        let high = hex_value(words.byte(2 * i))?
+        out.push(high * 16 + hex_value(words.byte(2 * i + 1))?)
+    }
+    .Some(out)
+}
+
+fn hex_value(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    .None
+}
+
+/// Of this computer's addresses, those a phone on the same network could reach it at, the likeliest first.
+pub fn reachable(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for start in ["192.168.", "10.", "172.", ""] {
+        for a in all {
+            // Loopback and self-given addresses lead nowhere from another device.
+            if a.starts_with(start) && !a.contains(":") && !a.starts_with("127.") && !a.starts_with("169.254.") && drive.door.private_host(a) && !has(out, a) { out.push(a.clone()) }
+        }
+    }
+    out
+}
+
+/// The link of the QR code: as many of the addresses as fit in it, then as much of the name.
+pub fn go_link(hosts: Vec<str>, port: u64, key: str, name: str) -> str {
+    let tried = hosts.clone()
+    let named = drive.door.door_name(name)
+    loop {
+        let link = drive.door.door_address(drive.door.Invite { hosts: tried.clone(), port, key: key.clone(), name: named.clone() })
+        if link.len() <= LINK { return link }
+        if tried.len() > 1 { tried = [tried[i].clone() for i in 0..tried.len() - 1]; continue }
+        if named == "" { return link }
+        let many = 0u64
+        for _ in named.chars() { many += 1 }
+        let fewer = ""
+        let kept = 0u64
+        for c in named.chars() { kept += 1; if kept < many { fewer.push_scalar(c) } }
+        named = fewer
+    }
+}
+
+fn computer_name() -> str needs { Mac } {
+    let said = if on_mac() { run(["scutil", "--get", "ComputerName"]).out.trim().clone() } else { "" }
+    if said != "" { said } else { run(["hostname"]).out.trim().clone() }
+}
+
+fn key_words(key: Vec<u8>) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, key.view_of(), 16)
+    hex
+}
+
+/// Opens the door, if it is not open.
+fn Session.open_door(mut s: Session) needs { Mac, Wires } fails { Stop } {
+    if s.door.len() > 0 { return }
+    let key = s.p.phone_key(s.new_key)?
+    s.new_key = false
+    for port in PHONE_PORT..PHONE_PORT + 100 {
+        let fd = try {
+            let l = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), std.sys.ListenOptions {})?
+            std.sys.Net.set_nonblocking(l, true) ?? ()
+            std.os.into_raw(move l)
+        } catch { std.sys.IoError { .. } => -1 }
+        if fd < 0 { continue }
+        let all = std.sys.Net.local_addrs() ?? []
+        s.watch.add(fd, PHONE_DOOR)
+        s.door.push(Door { listener: fd, port, key, hosts: reachable(all.map { a => a.text() }), name: computer_name() })
+        return
+    }
+    fail Stop { words: "Ports $PHONE_PORT to ${PHONE_PORT + 99} are all in use." }
+}
+
+/// `e`: the code Vein Go scans, opening the door first when it is shut.
+pub fn Session.show_code(mut s: Session) needs { Mac, Wires } fails { Stop } {
+    s.open_door()?
+    let port = s.door[0].port.to_u64()
+    let key = s.door[0].key.clone()
+    let hosts = s.door[0].hosts.clone()
+    let mark = drive.door.door_mark(key.view_of())
+    if hosts.len() == 0 {
+        say(yellow("This computer is on no network a phone could reach. Join the Wi-Fi the phone is on, then run this again."))
+    } else {
+        let link = go_link(hosts, port, key_words(key), s.door[0].name)
+        say(if std.sys.Stdio.is_tty(1) { qr_lines(link) } else { "" })
+        say("Scan with Vein Go, or type this into it: $link")
+    }
+    say("Before it first trusts this computer the phone shows six digits. These: ${green(mark)}")
+    say(dim("Signed, not secret: others on this network can read what is sent. vein go sim or vein go phone puts Vein Go there."))
+}
+
+/// The link that opens this session in Vein Go on a simulator of this Mac.
+fn Session.near_link(mut s: Session) -> str needs { Mac, Wires } fails { Stop } {
+    s.open_door()?
+    go_link(["127.0.0.1"], s.door[0].port.to_u64(), key_words(s.door[0].key), s.door[0].name)
+}
+
+/// What has arrived on a connection. Nothing when the other end is gone.
+fn arrived(fd: i32) -> Option<std.bytes.Bytes> needs { Wires } {
+    let got = std.bytes.Bytes.new()
+    let c = std.os.from_raw(fd)
+    let gone = try { std.sys.Net.recv_upto(c, mut got, 262_144)? == 0 } catch { std.sys.IoError { kind, .. } => !(kind is .WouldBlock) }
+    let _ = std.os.into_raw(move c)
+    if gone { .None } else { .Some(got) }
+}
+
+/// Lets callers in, hears their greeting, and makes a place of each that then says what it is.
+fn Session.door_turn(mut s: Session) needs { Mac, Wires } fails { Stop } {
+    if s.door.len() == 0 { return }
+    if s.watch.has(PHONE_DOOR) { s.answer_door() }
+    let i = 0u64
+    while i < s.door[0].callers.len() {
+        let fd = s.door[0].callers[i].fd
+        if !s.watch.has(CALLERS + fd.to_u64()) {
+            if !s.door[0].callers[i].greeted && ms_since(s.door[0].callers[i].since) > GREET_MS { s.send_away(i) } else { i += 1 }
+            continue
+        }
+        let .Some(bytes) = arrived(fd) else { s.send_away(i); continue }
+        let hello: Option<drive.door.Hello> = .None
+        let broken = false
+        for heard in s.door[0].callers[i].link.take(bytes.view_of()) {
+            match heard {
+                .Greeted(answer) => {
+                    s.door[0].callers[i].greeted = true
+                    if !send_within(fd, answer.view_of()) { broken = true }
+                },
+                .Frame { kind, body } => { if kind == "hello" { hello = drive.door.Hello.read(std.text.from_utf8_lossy(body.view_of())) } },
+                .Broken(_) => { broken = true },
+            }
+        }
+        if broken { s.send_away(i); continue }
+        if hello is .Some(h) {
+            if (try s.door[0].callers.remove(i)).ok() is .Some(c) { s.join(move c, h.clone())? }
+            continue
+        }
+        i += 1
+    }
+}
+
+fn Session.answer_door(mut s: Session) needs { Mac, Wires } {
+    loop {
+        let l = std.os.from_raw(s.door[0].listener)
+        let fd = try {
+            let c = std.sys.Net.accept_nonblocking(l)?
+            std.os.into_raw(move c)
+        } catch { std.sys.IoError { .. } => -1 }
+        let _ = std.os.into_raw(move l)
+        if fd < 0 { return }
+        let nonce = try { std.sys.Random.bytes(16)? } catch { std.os.Errno { .. } => { shut(fd); return } }
+        if s.door[0].callers.len() >= WAITING { shut(fd); continue }
+        s.watch.add(fd, CALLERS + fd.to_u64())
+        let link = drive.door.door_link(s.door[0].key.view_of(), .Computer, drive.door.door_nonce(nonce.view_of()))
+        s.door[0].callers.push(Caller { fd, link, since: std.sys.Clock.now() })
+    }
+}
+
+/// Without a word: an unknown sender gets no answer.
+fn Session.send_away(mut s: Session, i: u64) needs { Mac, Wires } {
+    if (try s.door[0].callers.remove(i)).ok() is .Some(c) { s.watch.drop(c.fd); shut(c.fd) }
+}
+
+fn Session.close_door(mut s: Session) needs { Mac, Wires } {
+    if s.door.len() == 0 { return }
+    while s.door[0].callers.len() > 0 { s.send_away(0) }
+    s.watch.drop(s.door[0].listener)
+    shut(s.door[0].listener)
+    s.door = []
+}

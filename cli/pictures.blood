@@ -1,0 +1,110 @@
+/// `vein test --pictures`: draws the screens the tests sent with `Phone.picture` and compares them with the saved ones.
+/// The drawing is pkg/testing/draw.mjs, the web renderer in a headless browser.
+namespace tool
+
+/// What draw.mjs needs to draw the screens of the tests in `folder`, with its files in `into`.
+fn Project.drawing(p: Project, folder: str, into: str) -> Data needs { Mac } fails { Stop } {
+    // The app whose icons and fonts the screens are drawn with.
+    let app: Option<App> = .None
+    for a in p.apps { if a.folder == folder || p.apps.len() == 1 { app = .Some(a.clone()) } }
+    let job = make([("ui", text(p.path("${p.pkg}/ui/web"))), ("frames", text("$into/frames")), ("symbols", text("$into/symbols.json"))])
+    let symbols = "{}"
+    let css = ""
+    let assets = p.path(folder)
+    if app is .Some(a) {
+        symbols = p.symbols(a, "web")?
+        let fonts = p.web_fonts(a, false)?
+        css = fonts.rules.clone()
+        job.set("families", texts(fonts.families.clone()))
+        if a.config.has("font") { job.set("font", a.config.at("font").clone()) }
+        assets = p.path(a.folder)
+    }
+    job.set("css", text(css))
+    job.set("assets", text(assets))
+    write("$into/symbols.json", symbols)?
+    job
+}
+
+/// Draws and compares the pictures of the tests in `folder`, saved in its `pictures` folder. `all` says that every
+/// test ran, so a saved picture that was not drawn is no longer used.
+pub fn Project.pictures(p: Project, folder: str, name: str, frames: str, update: bool, all: bool) -> bool needs { Mac } fails { Stop } {
+    let fresh = p.path(".vein/pictures/$name")
+    let saved = p.path(join(folder, "pictures"))
+    if frames == "" { return true }
+    make_dir(fresh)?
+    write("$fresh/frames", "$frames\n")?
+    let job = p.drawing(folder, fresh)?
+    job.set("saved", text(saved.clone()))
+    job.set("fresh", text(fresh.clone()))
+    job.set("update", .Flag(update))
+    write("$fresh/job.json", job.json())?
+    let r = run_command(command(["node", p.path("${p.pkg}/testing/draw.mjs"), "$fresh/job.json"], p.root, []))
+    let same: u64 = 0
+    let kept: u64 = 0
+    let fine = r.ok
+    let drawn: Set<str> = Set.new()
+    let told = false
+    for l in r.out.lines() {
+        let part = l.split("\t")
+        if part.len() != 3 { say(l); told = true; continue }
+        told = true
+        let (kind, title, note) = (part[0].clone(), part[1].clone(), part[2].clone())
+        let _ = drawn.insert(title.clone())
+        if kind == "same" { same += 1 }
+        else if kind == "saved" { kept += 1; say("  saved  $title  ${p.short(note)}") }
+        else if kind == "new" { say("  ${red("✗")} $title has no saved picture yet. Look at ${p.short(note)}, then: vein test --pictures --update") }
+        else if kind == "changed" { say("  ${red("✗")} $title changed: ${p.short(note)}") }
+        else { say("  ${red("✗")} $title: $note") }
+    }
+    if !fine && !told { say("${red("✗")} Pictures need Node to be drawn.\n${p.short(r.words())}") }
+    if all && fine {
+        for f in list(saved) {
+            if f.name.ends_with(".png") && !drawn.contains(f.name[0..f.name.len() - 4].clone()) { say(yellow("  No test draws ${p.short("$saved/${f.name}")} any more.")) }
+        }
+    }
+    let changes = if kept > 0 { "$kept saved, " } else { "" }
+    if fine { say("${green("✓")} $name  $changes$same ${if same == 1 { "picture matches" } else { "pictures match" }}") }
+    fine
+}
+
+/// How the report marks a test. One that passed only on another attempt is never marked as passed.
+pub fn report_mark(c: Case) -> str { if c.failed { "✗" } else if c.flaky != "" { "⚠" } else { "✓" } }
+
+/// The page of `vein test --report`: every test with its time, and for a failed one what it said and, as pictures, the
+/// screens before each of its last actions.
+pub fn Project.report(p: Project, suites: Vec<Suite>) -> str needs { Mac } fails { Stop } {
+    let folder = p.path(".vein/report")
+    make_dir(folder)?
+    let body = ""
+    for s in suites {
+        body.push("<h2>${escaped(s.name)}</h2>\n")
+        if s.problem != "" { body.push("<pre>${escaped(p.short(s.problem))}</pre>\n"); continue }
+        for c in s.cases {
+            // A test that needed another attempt is shown too: what went wrong the first time is a finding.
+            if !c.failed && c.flaky == "" { continue }
+            body.push("<section${if c.failed { "" } else { " class=flaky" }}><h3>${report_mark(c)} ${escaped(c.name)}${if c.flaky == "" { "" } else { ", ${escaped(c.flaky)}" }} <small>${seconds(c.ms)}</small></h3>\n<pre>${escaped(p.short(said_by_test(c.detail)))}</pre>\n")
+            let frames: Vec<str> = []
+            for l in c.detail.lines() { if l.contains("VEINSTEP ") { frames.push(l.clone()) } }
+            if frames.len() > 0 {
+                write("$folder/frames", std.text.join(frames, "\n"))?
+                let job = p.drawing(s.folder, folder)?
+                job.set("steps", text("$folder/steps.html"))
+                write("$folder/job.json", job.json())?
+                let r = run_command(command(["node", p.path("${p.pkg}/testing/draw.mjs"), "$folder/job.json"], p.root, []))
+                if r.ok { body.push(read_text("$folder/steps.html")?) }
+                else { say(yellow("The report has no pictures: ${if r.out.trim() == "" { "Node is needed to draw them." } else { r.out.trim().clone() }}")) }
+            }
+            // Played on a real target: what it left there.
+            if c.folder.starts_with("$folder/") {
+                body.push(target_steps(c.folder[folder.len() + 1..].clone(), parse(read_text("${c.folder}/steps.json")?, "steps.json")?))
+            }
+            body.push("</section>\n")
+        }
+        body.push("<details><summary>${s.cases.len()} tests</summary><table>\n")
+        for c in s.cases { body.push("<tr><td>${report_mark(c)}</td><td>${escaped(c.name)}${if c.flaky == "" { "" } else { " <b>${escaped(c.flaky)}</b>" }}</td><td>${seconds(c.ms)}</td></tr>\n") }
+        body.push("</table></details>\n")
+    }
+    let style = "body{font:15px/1.5 system-ui,sans-serif;margin:2em;max-width:1400px}pre{background:#8881;padding:1em;border-radius:8px;white-space:pre-wrap}h3{color:#c22}.flaky h3{color:#a60}small,td:last-child{color:#888;font-weight:400}td{padding:0 .6em}.steps{display:flex;gap:16px;overflow-x:auto;padding:0;list-style:none;align-items:flex-start}.steps li{flex:none;width:240px}.screen{position:relative;border:1px solid #8884;border-radius:16px;overflow:hidden}.screen img{width:100%;display:block}.real{flex-wrap:wrap}.steps pre{font-size:11px;padding:.6em}.tap{position:absolute;width:32px;height:32px;margin:-18px;border:2px solid #f0d;border-radius:50%;background:#f0d3}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}}"
+    write("$folder/index.html", "<!doctype html>\n<meta charset=utf-8>\n<title>Test report</title>\n<style>$style</style>\n<h1>Test report</h1>\n$body")?
+    "$folder/index.html"
+}

@@ -1,0 +1,118 @@
+/// A table where its columns have no room and `narrow` is `.Rows`: each row is a row of a list, showing the columns
+/// their `rank` picks.
+namespace vein
+
+/// The column that takes place `rank` of a row, 1 to 4: by the columns' ranks, or with none by their order.
+priv fn ranked(columns: Vec<Column>, shown: [u64], rank: u64) -> Option<u64> {
+    let any = false
+    for c in shown {
+        if columns[c].rank == rank { return .Some(c) }
+        if columns[c].rank > 0 { any = true }
+    }
+    if !any && rank <= shown.len() { return .Some(shown[rank - 1]) }
+    .None
+}
+
+/// The head of such a list: the box for all, and what the rows are sorted by, which opens a menu of the columns.
+priv fn rows_head<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, rows: u64, spec: TableSpec, state: Table, check: f32, send: |move TableTap| -> Msg from {}) {
+    let count = state.chosen.count(rows)
+    let high = e.pt(e.theme.size.table_row)
+    let left = if spec.select == .Many { 0.0 } else { e.pt(e.theme.size.table_pad) }
+    let sorted = state.sort.len() > 0 && state.sort[0].col < spec.columns.len()
+    let down = sorted && state.sort[0].down
+    let words = if sorted { e.fill("Sorted by {name}", [("name", spec.columns[state.sort[0].col].head.clone())]) } else { e.say("Sort by") }
+    let label = if sorted { "$words, ${e.say(if down { "Sorted descending" } else { "Sorted ascending" })}" } else { words.clone() }
+    v.row("head", ui.Box { h: .Fixed(high), align: .Center }) { mut v =>
+        if spec.select == .Many { all_box(mut v, e, check, rows, count, send(.All)) }
+        v.stack("by", ui.Box { h: .Fill }) { mut v =>
+            v.button_box("sort", label, .Fill, .Fill, v.style(unseen()), send(.Pick))
+            v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: e.space(.Tight), pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.text("words", words, v.style(ui.Style { font: table_head_font(e), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+                v.system_symbol("arrow", if !sorted { "chevron.down" } else if down { "arrow.down" } else { "arrow.up" }, e.pt(11.0), e.pt(11.0), ui.FACE_SEMIBOLD, .Color { color: e.accent() })
+            }
+        }
+    }
+}
+
+/// The columns to sort a list by, in a menu from the head that says which it is.
+priv fn sort_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, send: |move TableTap| -> Msg from {}) {
+    let actions: Vec<Action> = []
+    let shown = state.shown(spec.columns.len())
+    for c in shown.view_of() { actions.push(Action { words: spec.columns[c].head.clone(), tick: .Some(state.sort.len() > 0 && state.sort[0].col == c) }) }
+    menu(mut v, e, "sort-by", actions.view_of(), .Some(e.pressed)) { i => send(.Picked(if i is .Some(at) && at < shown.len() { .Some(shown[at]) } else { .None })) }
+}
+
+/// What the summed columns add up to, for the foot of a list: the number, or each after its head where several are.
+priv fn sums_said(spec: TableSpec, f: TableFit) -> str from {} {
+    let several = 0u64
+    for col in spec.columns { if col.sum { several += 1 } }
+    let out = ""
+    for c in f.cols.view_of() {
+        if !spec.columns[c].sum { continue }
+        if out != "" { out.push(", ") }
+        if several > 1 { out.push("${spec.columns[c].head} ") }
+        out.push("${f.sums[c]}")
+    }
+    out
+}
+
+priv fn table_rows<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, f: TableFit, data: R, send: |move TableTap| -> Msg from {}, cell: |mut ui.View<Msg>, CellAt| -> ()) {
+    let rows = data.row_count()
+    let row_h = e.pt(e.theme.size.table_row * 1.4)
+    let pad = e.pt(e.theme.size.table_pad)
+    rows_head(mut v, e, rows, spec, state, f.check, { move t => send(move t) })
+    table_line(mut v, e, "under-head")
+    if table_none(mut v, e, spec, rows, row_h, { move t => send(move t) }) { return }
+    let shown = f.cols.view_of()
+    let places: [Option<u64>; 4] = [ranked(spec.columns, shown, 1), ranked(spec.columns, shown, 2), ranked(spec.columns, shown, 3), ranked(spec.columns, shown, 4)]
+    let any = state.chosen.count(rows) > 0
+    // A box before the words gives them their room on the left.
+    let left = if spec.select == .Many { 0.0 } else { pad }
+    v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+        v.lazy("rows", rows, row_h) { mut v, p =>
+            let row = state.row(p, rows)
+            let on = spec.select != .None && state.chosen.has(data.row_key(row))
+            v.stack("row", ui.Box { h: .Fixed(row_h) }) { mut v =>
+                if state.moves > 0 && p == state.cursor { v.reveal(state.moves, .Nearest) }
+                row_hit(mut v, e, spec, state, p, row, on, { move t => send(move t) }, data)
+                let boxes = box_wanted(mut v, e, state, p)
+                v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    v.decorative()
+                    if spec.select == .Many { table_box(mut v, e, f.check, on, false, on || any || boxes) }
+                    v.col("lines", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: e.space(.Lines), pad: ui.Insets { left, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
+                        for line in 0..2u64 {
+                            v.row_ix(line, ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+                                let font = e.font(if line == 0 { .Body } else { .Footnote }).tabular()
+                                for side in 0..2u64 {
+                                    if places[line * 2 + side] is .Some(c) {
+                                        if spec.columns[c].own {
+                                            let room: ui.Group = v.open_row("c$c", own_box(if side == 0 { .Fill } else { .Hug }, line_room(font), side == 1, 0.0))
+                                            cell(mut v, CellAt { row, col: c, small: line == 1 })
+                                            v.end(move room)
+                                            continue
+                                        }
+                                        let words = table_words(e, spec.columns[c], data.row_cell(row, c))
+                                        let ink: Ink = if line == 0 { .Primary } else { .Secondary }
+                                        let st = v.style(ui.Style { font, color: .Some(e.color(ink)), pad: ui.Insets.zero() })
+                                        let high = line_room(font)
+                                        if side == 0 { v.text_box("first", words, .Fill, .Fixed(high), st) } else { v.text_box("second", words, .Hug, .Fixed(high), st) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                row_rule(mut v, e)
+                row_menu(mut v, e, spec, state, p, send)
+                if spec.select == .Many { row_tick(mut v, e, spec, p, row, f.check, on, { move t => send(move t) }, data) }
+            }
+        }
+    }
+    table_line(mut v, e, "over-foot")
+    v.row("foot", ui.Box { h: .Fixed(e.pt(e.theme.size.table_head)), align: .Center, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
+        v.text("count", rows_words(e, rows, state), v.style(ui.Style { font: table_head_font(e), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
+        v.spacer("between", .Fill, .Fill)
+        v.text("sums", sums_said(spec, f), v.style(ui.Style { font: table_head_font(e), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+    }
+}

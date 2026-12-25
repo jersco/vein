@@ -1,0 +1,175 @@
+/// A radar: one value on each of several axes round a middle, joined into a shape, to set a few things against each
+/// other. A finger on it reads an axis.
+namespace chart
+
+/// One thing measured on every axis.
+pub struct Series {
+    pub name: str = ""
+    /// A value for each axis. Nothing is below the middle.
+    pub values: Vec<f32> = []
+    /// Series of one ink are told apart by their shade.
+    pub ink: vein.Ink = .Primary
+}
+
+pub struct Radar {
+    /// What it is, for a screen reader.
+    pub words: str = ""
+    /// What each axis is called, clockwise from the top. 24 of them at most are drawn.
+    pub axes: Vec<str> = []
+    pub series: Vec<chart.Series> = []
+    /// The value at the outer ring. 0 takes the largest there is.
+    pub top: f32 = 0.0
+    /// How high the whole may be, names and all.
+    pub size: f32 = 260.0
+    /// An axis to read as if a finger were on it.
+    pub mark: Option<u64> = .None
+}
+
+const AXES_MOST: u64 = 24
+
+/// A shape for each series over axes from the middle.
+///
+/// ```blood
+/// chart.radar(mut v, e, "skills", chart.Radar { axes: ["Speed", "Range", "Comfort"], series: [chart.Series { name: "Now", values: [7.0, 4.0, 9.0] }] })
+/// ```
+pub fn radar<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, r: chart.Radar) {
+    let n = std.num.min<u64>(r.axes.len(), AXES_MOST)
+    let top = r.top
+    if !(top > 0.0) {
+        for s in r.series { for i in 0..std.num.min<u64>(s.values.len(), n) { top = std.num.max<f32>(top, s.values[i]) } }
+    }
+    if !(top > 0.0) { top = 1.0 }
+    let colors = shades(e, e.card(v), [s.ink for s in r.series])
+    let (box, side) = in_card(v, e)
+    v.col(key, ui.Box { gap: e.space(.Item), ..box }) { mut v =>
+        let all = ui.nonneg_f32(v.room(ui.Size { w: v.width() - 32.0, h: 0.0 }).w - side * 2.0)
+        let line = std.f32.ceil(FITTED_TEXT * e.theme.text.scale * 1.3)
+        // Room for the names at the sides, and over and under: two lines of each.
+        let name_w = std.num.max<f32>(std.num.min<f32>(all * 0.24, 110.0), 40.0)
+        let reach = std.num.max<f32>(std.num.min<f32>(r.size * 0.5 - line * 2.0 - 8.0, all * 0.5 - name_w - 8.0), 20.0)
+        let high = (reach + line * 2.0 + 8.0) * 2.0
+        let (at, keyed) = axis_at(mut v, n, all, high)
+        let shown: Option<u64> = if at is .Some(_) { at } else { r.mark }
+        v.stack("web", ui.Box { w: .Fixed(all), h: .Fixed(high) }) { mut v =>
+            web(mut v, e, r, n, top, colors, shown, all, high, reach)
+            axis_names(mut v, e, r, n, shown, all, high, reach, name_w)
+            // The whole at once, for a screen reader.
+            let told = r.words.clone()
+            for s in r.series {
+                told = "${told}${if told != "" { ". " } else { "" }}${s.name}${if s.name != "" { ": " } else { "" }}"
+                for i in 0..n { told = "${told}${if i > 0 { ", " } else { "" }}${r.axes[i]} ${radar_amount(e, s.values, i)}" }
+            }
+            vein.aloud(mut v, "told", told)
+        }
+        let names: Vec<str> = [if s.name != "" { s.name.clone() } else { r.words.clone() } for s in r.series]
+        let values: Vec<str> = [if shown is .Some(i) && i < n { radar_amount(e, s.values, i) } else { "" } for s in r.series]
+        let widest: Vec<str> = []
+        for s in r.series { for i in 0..n { widest.push(radar_amount(e, s.values, i)) } }
+        // One series with no name has nothing to say until an axis is read.
+        if names.len() > 1 || (names.len() == 1 && (names[0] != "" || values[0] != "")) { key_rows(mut v, e, colors, names, values, [], widest, .None, all) }
+        // What the arrows come to is said: the axis and each series' value on it.
+        if keyed && at is .Some(i) && i < n {
+            let said = ""
+            for s in r.series { said = "${said}${if said != "" { ", " } else { "" }}${s.name}${if s.name != "" { " " } else { "" }}${radar_amount(e, s.values, i)}" }
+            v.announce("${r.axes[i]}: ${said}")
+        }
+    }
+}
+
+priv fn radar_amount(e: vein.Env, values: [f32], i: u64) -> str {
+    plain(e, if i < values.len() { values[i] } else { 0.0 })
+}
+
+/// The axis being read: the one nearest a finger or a mouse over the web, or the one the arrows have come to.
+priv fn axis_at<Msg>(mut v: ui.View<Msg>, n: u64, wide: f32, high: f32) -> (Option<u64>, bool) {
+    // Where the web stood at the last draw.
+    let web_is = v.where_is(v.scope_id().child("web"), ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    read_step(mut v, .Sideways, 0, n) { x, y, rect =>
+        let drawn = web_is.w > 0.0
+        let cx = if drawn { web_is.x + web_is.w * 0.5 - rect.x } else { rect.w * 0.5 }
+        let cy = if drawn { web_is.y + web_is.h * 0.5 - rect.y } else { high * 0.5 }
+        let turn = std.f32.atan2(x - cx, 0.0 - (y - cy)) / ui.motion.TAU
+        let part = if turn < 0.0 { turn + 1.0 } else { turn }
+        .Some(chart.Under { step: std.f32.round(part * n.to_f32()).to_u64() % n, on: std.f32.abs(y - cy) <= high * 0.5 && std.f32.abs(x - cx) <= wide * 0.5 })
+    }
+}
+
+/// The place `far` out from the middle along axis `i` of `n`.
+priv fn spoke(middle: ui.canvas.Pt, i: u64, n: u64, far: f32) -> ui.canvas.Pt {
+    let a = ui.motion.TAU * (i.to_f32() / n.to_f32() - 0.25)
+    ui.canvas.Pt.new(middle.x + std.f32.cos(a) * far, middle.y + std.f32.sin(a) * far)
+}
+
+/// The rings and spokes, and each series' shape on a canvas of its own.
+priv fn web<Msg>(mut v: ui.View<Msg>, e: vein.Env, r: chart.Radar, n: u64, top: f32, colors: [ui.Color], shown: Option<u64>, wide: f32, high: f32, reach: f32) {
+    let middle = ui.canvas.Pt.new(wide * 0.5, high * 0.5)
+    let size = ui.Size { w: wide, h: high }
+    let grid = e.of(e.theme.colors.line)
+    let strong = e.color(.Secondary)
+    v.canvas_static("grid", size) { mut g =>
+        let thin = ui.canvas.StrokeStyle { width: 0.75, ink: grid }
+        for ring in 1..4u64 {
+            let far = reach * ring.to_f32() / 3.0
+            if n < 3 { g.arc(middle, far, 0.0, ui.motion.TAU, thin); continue }
+            for i in 0..n { g.line(spoke(middle, i, n, far), spoke(middle, (i + 1) % n, n, far), thin) }
+        }
+        for i in 0..n {
+            let ink = if shown == .Some(i) { strong } else { grid }
+            g.line(middle, spoke(middle, i, n, reach), ui.canvas.StrokeStyle { width: if shown == .Some(i) { 1.25 } else { 0.75 }, ink })
+        }
+    }
+    v.decorative()
+    if n == 0 { return }
+    for k in 0..r.series.len() {
+        // Each value goes to its new place.
+        let parts: Vec<f32> = []
+        for i in 0..n {
+            let x = if i < r.series[k].values.len() { r.series[k].values[i] } else { 0.0 }
+            let to = std.num.max<f32>(std.num.min<f32>(x / top, 1.0), 0.0)
+            parts.push(vein.glide(mut v, "s${k}.${i}", to, to, e.theme.motion.reflow))
+        }
+        let color = colors[k]
+        v.col_ix(k, ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+            v.canvas_static("shape", size) { mut g =>
+                let pale = color.with_alpha(0.16)
+                for i in 0..n {
+                    let a = spoke(middle, i, n, reach * parts[i])
+                    let b = spoke(middle, (i + 1) % n, n, reach * parts[(i + 1) % n])
+                    if n > 2 { g.tri_solid(middle, a, b, pale, 0u32) }
+                    g.line(a, b, ui.canvas.StrokeStyle { width: 2.0, ink: color, caps: ui.CAP_ROUND })
+                    g.circle(a, if shown == .Some(i) { 4.5 } else { 2.5 }, color)
+                }
+            }
+            v.decorative()
+        }
+    }
+}
+
+/// The name of each axis beyond the end of its spoke. Where two would meet, the later is left out.
+priv fn axis_names<Msg>(mut v: ui.View<Msg>, e: vein.Env, r: chart.Radar, n: u64, shown: Option<u64>, wide: f32, high: f32, reach: f32, name_w: f32) {
+    let middle = ui.canvas.Pt.new(wide * 0.5, high * 0.5)
+    let line = std.f32.ceil(FITTED_TEXT * e.theme.text.scale * 1.3)
+    let taken: Vec<ui.Rect> = []
+    // The one being read goes first, so that it is always there.
+    let order: Vec<u64> = []
+    if shown is .Some(i) && i < n { order.push(i) }
+    for i in 0..n { if shown != .Some(i) { order.push(i) } }
+    for i in order {
+        let p = spoke(middle, i, n, reach + 8.0)
+        let across_of = (p.x - middle.x) / (reach + 8.0)
+        let down = (p.y - middle.y) / (reach + 8.0)
+        let align: ui.TextAlign = if across_of > 0.3 { .Left } else if across_of < -0.3 { .Right } else { .Center }
+        let font = e.type_at(FITTED_TEXT, if shown == .Some(i) { ui.FACE_BOLD } else { ui.FACE_REGULAR }, align)
+        let room = if across_of > 0.3 { wide - p.x } else if across_of < -0.3 { p.x } else { name_w * 1.5 }
+        let w = std.num.min<f32>(std.f32.ceil(v.measure_text(r.axes[i], font)) + 2.0, std.num.max<f32>(std.num.min<f32>(room, name_w * 1.5), 1.0))
+        let h = if std.f32.ceil(v.measure_text(r.axes[i], font)) + 2.0 > w { line * 2.0 } else { line }
+        let left = std.num.max<f32>(std.num.min<f32>(if across_of > 0.3 { p.x } else if across_of < -0.3 { p.x - w } else { p.x - w * 0.5 }, wide - w), 0.0)
+        let above = std.num.max<f32>(std.num.min<f32>(if down < -0.5 { p.y - h } else if down > 0.5 { p.y } else { p.y - h * 0.5 }, high - h), 0.0)
+        let met = for t in taken { if left < t.x + t.w + 2.0 && t.x < left + w + 2.0 && above < t.y + t.h && t.y < above + h { break true } } else { false }
+        if met { continue }
+        taken.push(ui.Rect { x: left, y: above, w, h })
+        let st = v.style(ui.Style { font, color: .Some(e.color(if shown == .Some(i) { .Primary } else { .Secondary })), pad: ui.Insets.zero() })
+        v.col_ix(100 + i, ui.Box { w: .Fixed(w) }) { mut v => v.shift(left, above); v.text_box("n", r.axes[i], .Fill, .Hug, st) }
+        v.decorative()
+    }
+}

@@ -1,0 +1,107 @@
+/// Choosing many rows of a `vein.table` at once comes to the same as choosing them one by one.
+namespace vein.table_tests
+
+priv struct Rows { keys: Vec<u64> }
+
+impl vein.TableRows for Rows {
+    fn row_count(rows: Self) -> u64 { rows.keys.len() }
+    fn row_key(rows: Self, row: u64) -> u64 { rows.keys[row] }
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell { .Number((rows.keys[row] * 7 % 13).to_f64()) }
+}
+
+priv fn spec() -> vein.TableSpec { vein.TableSpec { columns: [vein.Column { head: "Amount", number: true, sum: true }], select: .Many } }
+
+priv fn tap(mut t: vein.Table, data: Rows, what: vein.TableTap) { let _ = t.follow(what, spec(), data) }
+
+/// What `set` does for each row from one place to another: what a range has to come to.
+priv fn one_by_one(mut t: vein.Table, data: Rows, a: u64, b: u64) {
+    for p in std.num.min<u64>(a, b)..std.num.max<u64>(a, b) + 1 { t.chosen.set(data.row_key(t.row(p, data.row_count())), true) }
+}
+
+priv fn same(a: vein.Chosen, b: vein.Chosen) -> bool {
+    if a.all != b.all || a.version != b.version || a.keys.len() != b.keys.len() { return false }
+    for i in 0..a.keys.len() { if a.keys[i] != b.keys[i] { return false } }
+    true
+}
+
+/// A table with "all" on or off, sorted or not, and rows here and there already chosen.
+priv fn begun(data: Rows, all: bool, sorted: bool) -> vein.Table {
+    let t = vein.Table {}
+    t.changed(spec(), data)
+    if sorted { tap(mut t, data, .Sort(0, false)) }
+    if all { tap(mut t, data, .All) }
+    for at in [3u64, 4, 11, 24, 38] { tap(mut t, data, .Press(at, .Also)) }
+    t
+}
+
+test "table: shift chooses a range as its rows one by one would, in any order, with all on or off" {
+    // Keys that fall, that rise, that come in no order, and one that two rows share.
+    let shared: Vec<u64> = [(i * 17) % 41 for i in 0..40u64]
+    shared[9] = shared[30]
+    for keys in [[100 - i for i in 0..40u64], [i + 1 for i in 0..40u64], shared] {
+        let data = Rows { keys: [k for k in keys] }
+        for all in [false, true] {
+            for sorted in [false, true] {
+                let t = begun(data, all, sorted)
+                let r = begun(data, all, sorted)
+                for (a, b) in [(5u64, 20u64), (30, 2), (0, 39), (12, 12)] {
+                    tap(mut t, data, .Press(a, .Also))
+                    tap(mut r, data, .Press(a, .Also))
+                    tap(mut t, data, .Press(b, .Range))
+                    one_by_one(mut r, data, a, b)
+                    std.test.assert_msg(same(t.chosen, r.chosen), "a shift-click from $a to $b, all $all, sorted $sorted")
+                    // The anchor stays: the next range starts where this one did.
+                    assert t.anchor == a
+                    // With shift, seven rows up or down from there.
+                    let next = if b < 20 { b + 7 } else { b - 7 }
+                    tap(mut t, data, .Move(if b < 20 { 7 } else { -7 }, true))
+                    one_by_one(mut r, data, b, next)
+                    std.test.assert_msg(same(t.chosen, r.chosen), "shift and arrows from $b to $next, all $all, sorted $sorted")
+                    assert t.cursor == next && t.anchor == a
+                }
+            }
+        }
+    }
+}
+
+test "table: with all on, a range takes out what was left out, and the rest stays left out" {
+    let data = Rows { keys: [50 - i for i in 0..40u64] }
+    let t = vein.Table {}
+    t.changed(spec(), data)
+    tap(mut t, data, .All)
+    for at in [2u64, 10, 15, 30] { tap(mut t, data, .Press(at, .Also)) }
+    assert t.chosen.all && t.chosen.count(40) == 36
+    tap(mut t, data, .Press(8, .Also))
+    tap(mut t, data, .Press(20, .Range))
+    // `keys` holds the others: the two inside the range have gone, the two outside have not.
+    assert t.chosen.all && t.chosen.count(40) == 38
+    assert !t.chosen.has(data.row_key(2)) && !t.chosen.has(data.row_key(30)) && t.chosen.has(data.row_key(10)) && t.chosen.has(data.row_key(15))
+}
+
+test "table: shift and an arrow after rows have gone chooses what is left" {
+    let data = Rows { keys: [i + 1 for i in 0..40u64] }
+    let t = vein.Table {}
+    t.changed(spec(), data)
+    tap(mut t, data, .Press(30, .Only))
+    let fewer = Rows { keys: [i + 1 for i in 0..10u64] }
+    tap(mut t, fewer, .Move(-1, true))
+    assert t.cursor == 9 && t.chosen.has(10)
+}
+
+/// The budget counts every step taken, those of moving a list along too: there is room for a look or three at each
+/// row, and none for moving the chosen keys once for each.
+@budget(max_steps: 30000000)
+priv fn counted(mut t: vein.Table, data: Rows, what: vein.TableTap) { tap(mut t, data, what) }
+
+test "table: choosing ten thousand rows at once does not move the chosen along for each" {
+    // Keys that fall as the rows go down: each one by one would go in before all those chosen already.
+    let data = Rows { keys: [10000 - i for i in 0..10000u64] }
+    let t = vein.Table {}
+    t.changed(spec(), data)
+    tap(mut t, data, .Press(0, .Only))
+    counted(mut t, data, .Press(9999, .Range))
+    assert t.chosen.count(10000) == 10000
+    tap(mut t, data, .Press(0, .Only))
+    counted(mut t, data, .Move(10000, true))
+    assert t.chosen.count(10000) == 10000
+}

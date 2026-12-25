@@ -1,0 +1,56 @@
+/// The state behind one `BloodViewController`, kept in two boxes so that code can be swapped under it.
+/// A hot reload that adds a message or a view keeps your data, and most reloads keep the scroll position too.
+namespace ui.ios
+
+@derive(Copy)
+priv struct Session { app: u64, surface: u64 }
+
+priv fn session(handle: u64) -> Option<Session> {
+    let .Some(at) = std.hot.try_box_take<Session>(handle) else { return .None }
+    std.hot.box_put<Session>(handle, at)
+    .Some(at)
+}
+
+pub fn open<A: std.Storable, Msg: std.Storable>(move app: A) -> u64 {
+    let app = std.hot.box_new<A>(move app)
+    std.hot.box_new<Session>(Session { app, surface: std.hot.box_new<Surface<Msg>>(Surface.new<Msg>(512, .Light)) })
+}
+
+pub fn close<A: std.Storable, Msg: std.Storable>(handle: u64) {
+    let .Some(at) = session(handle) else { return }
+    let _ = std.hot.try_box_drop<A>(at.app)
+    let _ = std.hot.try_box_drop<Surface<Msg>>(at.surface)
+    let _ = std.hot.try_box_drop<Session>(handle)
+}
+
+/// Lends out the app and its surface, then puts them back. `none` is the answer for a stale handle.
+@inline
+pub fn with<A: std.Storable, Msg: std.Storable, R>(handle: u64, move none: R, body: |mut A, mut Surface<Msg>| -> R) -> R {
+    let .Some(at) = session(handle) else { return none }
+    let .Some(app) = std.hot.try_box_take<A>(at.app) else { return none }
+    defer { std.hot.box_put<A>(at.app, move app) }
+    let .Some(surface) = std.hot.try_box_take<Surface<Msg>>(at.surface) else { return none }
+    defer { std.hot.box_put<Surface<Msg>>(at.surface, move surface) }
+    body(mut app, mut surface)
+}
+
+/// Takes over a session that older code opened. 2: everything was kept. 1: the messages changed, so scroll
+/// positions and focus start over. 0: the app's own fields changed, so the caller has to open it again.
+pub fn adopt<A: std.Storable, Msg: std.Storable>(handle: u64) -> u32 {
+    let .Some(at) = session(handle) else { return 0 }
+    let .Some(app) = std.hot.try_box_take<A>(at.app) else { return 0 }
+    std.hot.box_put<A>(at.app, move app)
+    if std.hot.try_box_take<Surface<Msg>>(at.surface) is .Some(s) {
+        // The messages are the same, so what was to happen later still does: a clock goes on ticking.
+        let later: Vec<ui.engine.Later<Msg>> = []
+        std.mem.swap(mut later, mut s.window.later)
+        s.window.reset_motion()
+        s.window.resume_morph([])
+        std.mem.swap(mut later, mut s.window.later)
+        std.hot.box_put<Surface<Msg>>(at.surface, move s)
+        return 2
+    }
+    let _ = std.hot.try_box_take<Session>(handle)
+    std.hot.box_put<Session>(handle, Session { app: at.app, surface: std.hot.box_new<Surface<Msg>>(Surface.new<Msg>(512, .Light)) })
+    1
+}

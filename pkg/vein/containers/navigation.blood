@@ -1,0 +1,153 @@
+/// NavigationStack, NavigationLink and DisclosureGroup.
+namespace vein
+
+/// The `chevron` of what opens: right while shut, and down while open.
+fn turning_chevron<Msg>(mut v: ui.View<Msg>, e: Env, key: str, size: f32, open: bool, ink: ui.Color) {
+    let turn = v.live("turn", if open { 1.0 } else { 0.0 }, e.theme.motion.reflow)
+    chevron(mut v, key, size, 0.0, ink)
+    v.follow_last(turn, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, turn: 90.0 }])
+}
+
+/// A chevron that points right, and down once `turn` is 1. Drawn, because a symbol cannot turn.
+priv fn chevron<Msg>(mut v: ui.View<Msg>, key: str, size: f32, turn: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut g =>
+        let (c, s) = (std.f32.cos(turn * ui.motion.TAU * 0.25), std.f32.sin(turn * ui.motion.TAU * 0.25))
+        let (mid, a) = (size * 0.5, size * 0.155)
+        let line = ui.canvas.StrokeStyle { width: size * 0.09, ink, caps: ui.CAP_ROUND }
+        let tip = ui.canvas.Pt.new(mid + a * c, mid + a * s)
+        for y in [a * -2.0, a * 2.0] { g.line(ui.canvas.Pt.new(mid - a * c - y * s, mid - a * s + y * c), tip, line) }
+    }
+    v.decorative()
+}
+
+/// The screens pushed on a `navigation_stack`, newest last. `T` is whatever tells your screens apart. A popped one
+/// stays in `left`, so that it can still be drawn while it slides away.
+pub struct Path<T> { pub items: Vec<T> = [], pub left: Vec<T> = [] }
+
+pub fn Path.push<T>(mut p: Path<T>, move screen: T) { p.items.push(move screen); p.left.clear() }
+pub fn Path.pop<T>(mut p: Path<T>) {
+    p.left.clear()
+    let _ = try { p.left.push(p.items.pop()?) } catch { NotFound {} => () }
+}
+/// Back to the first screen.
+pub fn Path.clear<T>(mut p: Path<T>) { p.pop(); p.items.clear() }
+/// The screen `level` pushes deep, or the one that just left. Your `screen` closure asks this for what to draw.
+pub fn Path.at<T: std.Clone>(p: Path<T>, level: u64) -> Option<T> {
+    if level > 0 && level <= p.items.len() { return .Some(p.items[level - 1].clone()) }
+    if p.left.len() > 0 { .Some(p.left[0].clone()) } else { .None }
+}
+pub fn Path.len<T>(p: Path<T>) -> u64 { p.items.len() }
+
+/// `NavigationStack`: a new screen slides in from the right over the last one, and a finger from the left edge pulls
+/// it back out. `root` draws the first screen and `screen` the one that `path.at` gives for a level, each with its own
+/// `navigation`. Answer `back` with `path.pop()`.
+@inline
+pub fn navigation_stack<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, path: Path<T>, move back: Msg, root: |mut ui.View<Msg>| -> (), screen: |mut ui.View<Msg>, u64| -> ()) {
+    let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { h: .Fill, style: clip }) { mut v =>
+        let count = path.items.len()
+        let top = count.to_f32()
+        let w = v.room(ui.Size { w: v.width(), h: v.height() }).w
+        let (at, gone) = stack_pan(mut v, e, count, w)
+        if gone { v.answer(move back) } else { let _ = move back }
+        // While it is between two screens both are there, and follow `at` without `draw`. It runs once more when
+        // they have arrived, to leave out the one that is gone.
+        let moving = at.held || std.f32.abs(at.x - top) > 0.0005
+        if moving { v.draw_when_there(at) }
+        let x = std.num.max<f32>(at.x, 0.0)
+        let low = if at.held && count > 0 { count - 1 } else if moving { std.f32.floor(std.num.min<f32>(x, top)).to_u64() } else { count }
+        let high = if at.held { count } else if moving { std.f32.ceil(std.num.max<f32>(x, top)).to_u64() } else { count }
+        // The upper screen covers all of the one underneath, also what floats there, such as a tab bar.
+        let over = false
+        let before = v.springs.handed.len()
+        let alone: [f32; 2] = [0.0, 0.0]
+        for level in low..(high + 1) {
+            v.stack_ix(level, ui.Box { h: .Fill, style: if over { v.style(ui.Style { overlay: true, transition: .Snap, pad: ui.Insets.zero() }) } else { ui.StyleId.none() } }) { mut v =>
+                let l = level.to_f32()
+                // For the page's bar: see `pushed`.
+                let mark = if !moving { 0.0 } else if level == high { l + 1.0 } else { 0.0 - (l + 1.0) }
+                v.slide_set(v.live(PUSHED, mark, e.theme.motion.push), mark)
+                if moving { v.follow(at, [ui.Stop { at: l - 1.0, x: w }, ui.Stop { at: l }, ui.Stop { at: l + 1.0, x: 0.0 - w * BEHIND }]) }
+                if moving && level > low {
+                    // It lies on paper of its own, also where it draws none, as beside the box of a chat.
+                    let round = e.screen_corners()
+                    let paper = v.style(ui.Style { overlay: over, bg: .Some(e.of(e.theme.colors.background)), corners: e.corners(round), radius: round, transition: .Snap, pad: ui.Insets.zero() })
+                    v.rect("ground", ui.Box { h: .Fill, style: paper })
+                }
+                let from = v.decl.len()
+                if level == 0 { root(mut v) } else {
+                    screen(mut v, level)
+                }
+                if moving && level < high {
+                    over = floats_since(v, from)
+                    let dim = v.style(ui.Style { overlay: over, bg: .Some(e.of(e.theme.colors.pushed_dim)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+                    v.rect("dim", ui.Box { h: .Fill, style: dim })
+                    v.follow_last(at, [ui.Stop { at: l, opacity: 0.0 }, ui.Stop { at: l + 1.0 }])
+                }
+            }
+            // What the page says about the foot of the screen holds while it is the one on top.
+            if v.springs.handed.len() > before {
+                alone[std.num.min<u64>(level - low, 1)] = 1.0
+                v.springs.handed.truncate(before)
+            }
+        }
+        if low == high { alone[1] = alone[0] }
+        if alone[0] + alone[1] > 0.0 { v.hand_on(ui.Handed { of: at, at: low.to_f32(), low: alone[0], high: alone[1] }) }
+    }
+}
+
+/// The corners of a page that moves over the whole screen: those of the screen, where it has any.
+fn Env.screen_corners(e: Env) -> f32 { if e.look.safe.bottom > 0.0 { 58.0 } else { 0.0 } }
+
+/// Whether anything declared since node `from` floats over what comes after it.
+priv fn floats_since<Msg>(v: ui.View<Msg>, from: u64) -> bool {
+    for node in from..v.decl.len() { if v.decl.styles[v.decl.style[node].to_u64()].overlay { return true } }
+    false
+}
+
+/// The number of screens the stack shows, on its way there as a live number, and whether a swipe just went back.
+priv fn stack_pan<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, w: f32) -> (ui.Slide, bool) {
+    let top = count.to_f32()
+    let at = v.live("at", top, e.theme.motion.push)
+    // Several screens at once move as one.
+    if !at.held && std.f32.abs(at.x - top) > 1.0 {
+        v.slide_set(at, if at.x > top { top + 1.0 } else { top - 1.0 })
+        at = v.live("at", top, e.theme.motion.push)
+    }
+    let gone = false
+    // No faster than it can stop without going past.
+    let news: Option<ui.DragNews> = if count > 0 { v.drag(at, .Edge, 0.0 - w, [top - 1.0, top], e.theme.motion.push, 0.0, 0.2, true) } else { .None }
+    match news {
+        // The screen underneath is not there yet.
+        .Some(.Began) => v.keep_drawing()
+        .Some(.LetGo { rest }) => gone = rest < top - 0.5
+        _ => {}
+    }
+    (at, gone)
+}
+/// The screen underneath moves by this share of its width.
+priv const BEHIND: f32 = 0.3
+
+/// Set on each screen of a stack while it is between two: its level and one more, negative for the one underneath.
+priv const PUSHED: str = "vein.pushed"
+
+/// The screen this is in, when it is on its way in or out: its level, whether it is the upper of the two, and the
+/// number of screens the stack shows, which it follows.
+@derive(Copy)
+priv struct Pushed { level: f32, upper: bool, at: ui.Slide }
+
+priv fn pushed<Msg>(v: ui.View<Msg>) -> Option<Pushed> {
+    let k = v.open.len()
+    while k > 1 {
+        k -= 1
+        let id = v.decl.id[v.open[k].to_u64()].child(PUSHED)
+        for mark in v.springs.slides {
+            if mark.id != id { continue }
+            let m = v.slide_now(ui.Slide { id, x: 0.0, v: 0.0, to: 0.0, held: false }).x
+            if m == 0.0 { return .None }
+            let of = v.decl.id[v.open[k - 1].to_u64()].child("at")
+            return .Some(Pushed { level: std.f32.abs(m) - 1.0, upper: m > 0.0, at: v.slide_now(ui.Slide { id: of, x: 0.0, v: 0.0, to: 0.0, held: false }) })
+        }
+    }
+    .None
+}
