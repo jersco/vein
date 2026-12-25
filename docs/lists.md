@@ -1,0 +1,336 @@
+# Lists
+
+`sui.list` is one list that can do all of this together, on 100,000 rows: rows that move to their places when the data
+changes, swipe actions, reordering, selection, sections with titles that stay, loading more, and your own animations.
+Only the rows near the screen are drawn. Put it in a `navigation`, `form` or `sheet`, or any view that scrolls.
+
+To see it, open Lists in the Gallery and go to "Lists that move".
+
+## Ten rows with delete
+
+```blood
+pub struct Fruit { pub id: u64, pub name: str }
+pub enum FruitMsg { Fruit(sui.ListEvent) }
+
+pub fn fruit_list(mut v: ui.View<FruitMsg>, e: sui.Env, fruit: [Fruit]) {
+    sui.list(mut v, e, "fruit", sui.ListSpec { count: fruit.len(), delete: true, empty: "No Fruit" }, { i => fruit[i].id }, { x => .Fruit(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "name", fruit[r.row].name, .Body, .Primary) } }
+    }
+}
+
+pub fn fruit_on(mut fruit: Vec<Fruit>, msg: FruitMsg) {
+    match msg {
+        .Fruit(x) => if x is .Delete { key, .. } { fruit.retain { f => f.id != key } }
+    }
+}
+```
+
+The three closures:
+
+- **The key** of the row at a place. It stays the same when rows are added, removed or moved. That is how a row knows
+  where to slide to. Do not give the place itself as the key, unless rows never move.
+- **What to send** when something happens: a `sui.ListEvent`, wrapped in your message.
+- **The row.** It is called for rows, and for whatever else you say you draw yourself (`r.part`).
+
+## Events
+
+| `ListEvent` | When |
+|---|---|
+| `Delete { row, key }` | The delete button, or a long pull |
+| `Action { row, key, id }` | One of your buttons, by the number in its `msg` |
+| `Move(m)` | A row was dropped somewhere else |
+| `Select { row, key }` | A tap in edit mode |
+| `Tap { row, key }` | A tap, with `tap: true` |
+| `More` | `more` rows or fewer are left below the screen |
+| `Away(far)` | the end went more than `away` points below the screen, or came back |
+| `Gone { key }` | A leaving row has finished leaving |
+| `Stage { key, what, stage }` | With `stages: true`: a swipe or drag started, crossed, was released, settled |
+
+To do a `Move`, take the row out of your data at `m.from` and put it in at `m.to`:
+
+```blood
+pub fn move_row(mut names: Vec<str>, m: ui.ListMove) {
+    let order: Vec<u64> = [i for i in 0..names.len() if i != m.from]
+    let next: Vec<str> = [names[if i == m.to { m.from } else { order[if i > m.to { i - 1 } else { i }] }].clone() for i in 0..names.len()]
+    names = move next
+}
+```
+
+With sections, `m.from_group`, `m.to_group` and `m.to_index` say which group it left and where in the other it went.
+
+## A row that leaves
+
+Taking a row out of your data closes the others up. To have it shrink away first, say it is leaving, and take it out
+when the list reports that it is gone:
+
+```blood
+pub struct Task { pub id: u64, pub leaving: bool = false }
+pub enum TaskMsg { Tasks(sui.ListEvent) }
+
+pub fn task_list(mut v: ui.View<TaskMsg>, e: sui.Env, tasks: [Task]) {
+    let spec = sui.ListSpec { count: tasks.len(), delete: true }
+    sui.list_rows(mut v, e, "tasks", spec, { i => tasks[i].id }, { i => sui.RowSpec { leaving: tasks[i].leaving } }, { x => .Tasks(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "name", "Task ${tasks[r.row].id}", .Body, .Primary) } }
+    }
+}
+
+pub fn task_on(mut tasks: Vec<Task>, msg: TaskMsg) {
+    match msg {
+        .Tasks(x) => match x {
+            .Delete { key, .. } => for t in mut tasks { if t.id == key { t.leaving = true } }
+            .Gone { key } => tasks.retain { t => t.id != key }
+            .Action { .. } | .Move(_) | .Select { .. } | .Tap { .. } | .More | .Stage { .. } => ()
+        }
+    }
+}
+```
+
+`list_rows` is `list` with one more closure: a `sui.RowSpec` for each row. It says whether the row is `selected` or
+`leaving`, can be moved (`movable`) or chosen (`selectable`), what a screen reader calls it (`label`), and gives it its
+own buttons or look. Write the row closure where you call the list: Blood does not let you keep it in a variable.
+
+## Swipe actions
+
+```blood
+pub enum MailMsg { Mail(sui.ListEvent) }
+
+pub fn mail_list(mut v: ui.View<MailMsg>, e: sui.Env, subjects: [str]) {
+    let spec = sui.ListSpec {
+        count: subjects.len()
+        leading: [sui.RowAction { words: "Read", symbol: "envelope.open", color: .Some(e.theme.colors.tint), swipe: .Leading, msg: 1u64 }]
+        trailing: [sui.delete_action(), sui.RowAction { words: "Flag", symbol: "flag", color: .Some(sui.same(0xff9230u32)), face: .Over, width: 80.0, msg: 2u64 }]
+        swipe: sui.SwipeSpec { give: 0.5, far: 0.6 }
+    }
+    sui.list(mut v, e, "mail", spec, { i => i }, { x => .Mail(x) }) { mut v, r =>
+        match r.part {
+            .Row => sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "subject", subjects[r.row], .Body, .Primary) }
+            .Header(_) | .Footer(_) | .Action(_, _, _) | .Empty => ()
+        }
+    }
+}
+```
+
+Each button is a `sui.RowAction`: its words, symbol, `role` and `color`, and `msg`, which in a list is the number
+reported as `.Action`. The first button of a side is the one at the edge of the screen, and the one a long pull chooses. One row is open at a
+time, and scrolling closes it. `face` is `.Icon`, `.Words`, `.Over` (icon above words), `.Beside`, or `.Own`: then the
+row closure draws the button, as part `.Action(side, place, shown)`, where `shown` goes from 0 to 1 as it comes out.
+
+`SwipeSpec` sets the width of a button (`slot`), whether a long pull chooses (`full`) and how far it has to go (`far`),
+how far a row has to be pulled to stay open (`open`), the resistance past the last button (`give`) and how much a flick
+counts (`fling`).
+
+## A row of its own
+
+`sui.swipe_row` gives the same buttons to any row, one in a `sui.section` for instance. There one list holds both sides,
+each action says which (`swipe: .Leading`, `.Trailing`, or `.Off` for one a screen reader has but no button shows), and
+`msg` is your own message.
+
+```blood
+pub enum NoteMsg { Pin(u64), Delete(u64) }
+
+pub fn note_row(mut v: ui.View<NoteMsg>, e: sui.Env, id: u64, words: str) {
+    let actions: Vec<sui.RowAction<NoteMsg>> = [
+        sui.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .Pin(id) }
+        sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }
+    ]
+    sui.swipe_row(mut v, e, "note.${id}", actions) { mut v =>
+        sui.row(mut v, e, "row") { mut v => sui.text(mut v, e, "words", words, .Body, .Primary) }
+    }
+}
+```
+
+## Rows that are one button
+
+`sui.item_row` is the row most lists are made of: a picture, a title with a line of detail under it, a value and a
+button, any of which can be left out. You give it what to show and the messages to send. `tap` is for the row, the
+button has its own `msg`, and `actions` are swiped to, or chosen with a screen reader, which hears the row as one
+button with those words. A test finds it by some of them: `testing.containing("Porridge")`.
+
+```blood
+pub enum Meal { Open(u64), Again(u64), Delete(u64), Undo, Kept }
+
+pub fn meal_row(mut v: ui.View<Meal>, e: sui.Env, id: u64, name: str, at: str) {
+    sui.item_row(mut v, e, "meal.${id}", sui.Item {
+        lead: at.clone(), title: name.clone(), picture: .Symbol("fork.knife")
+        detail: [.Mark("P", e.theme.colors.tint, "14 g"), .Words("320 g")], value: "410", unit: "kcal"
+        button: .Some(sui.ItemButton { symbol: "plus", words: "Log again", msg: .Again(id) })
+        hint: "Opens the meal", tap: .Open(id)
+        actions: [sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]
+    })
+}
+```
+
+The title takes 2 lines at most, 3 from a text size of 1.2, and ends in "…" where there is more. Where the value does
+not fit beside the words, as on a narrow phone with large text, it stands under them, and the detail goes on to more
+lines. No number breaks.
+
+`picture` is `.None`, `.Symbol(name)`, `.Image(source)`, `.Letters(words)`, or `.Own` with `sui.item_row_with`, whose
+block draws it. Give `said` when the row should be read in other words than the ones it shows.
+
+For content of your own, `sui.row_button` makes the whole row one button. It reads the words in it, unless you give it
+`said`, and a button inside it still works by itself.
+
+```blood
+pub fn weight_row(mut v: ui.View<Meal>, e: sui.Env, kilos: str) {
+    let inside = e
+    sui.row_button(mut v, e, "weight", sui.RowButton { hint: "Opens the trend" }, .Open(0)) { mut v =>
+        sui.span(mut v, inside, "name", "Weight", .Body, .Primary)
+        sui.spacer(mut v)
+        sui.span(mut v, inside, "value", kilos, .Body, .Secondary)
+    }
+}
+```
+
+## A menu where it is held
+
+`sui.item_row` and `sui.row_button` also open their `actions` as a menu when the row is held. `sui.context_menu` does
+the same around anything else you draw. It keeps itself open and closes itself, so there is nothing to keep in your app:
+the line chosen sends its `msg`.
+
+```blood
+pub fn held_note(mut v: ui.View<Meal>, e: sui.Env, id: u64, words: str) {
+    let inside = e
+    sui.context_menu(mut v, e, "note.${id}", [sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]) { mut v =>
+        sui.text(mut v, inside, "words", words.clone(), .Body, .Primary)
+    }
+}
+```
+
+For something of your own that opens at a held place, `sui.on_hold` sends you where it is.
+
+## Toasts that undo
+
+A toast can undo what a row did. With an `action` it sends `closed` by itself after 8 seconds (`seconds` to choose),
+so there is nothing to time yourself. While a screen reader is on it stays, with a button that dismisses it, which only
+the screen reader reads.
+
+```blood
+pub fn meal_gone(mut v: ui.View<Meal>, e: sui.Env, gone: bool) {
+    sui.toast(mut v, e, "gone", gone, "Meal deleted", "trash", .Kept, .Some(sui.ToastSpec { action: .Some(sui.ToastAction { words: "Undo", msg: .Undo }) }))
+}
+```
+
+## Reordering and edit mode
+
+`reorder: .Hold` lifts a row that is held. `.Handle` puts a handle at its end. The page scrolls when a dragged row is
+near the top or bottom. `editing: true` shows circles to choose rows with, and handles when rows can be reordered;
+swiping is off meanwhile. You keep what is chosen, and say so in `RowSpec.selected`.
+
+To keep rows out of places: `RowSpec.movable: false` for a row that stays put, and on a `Section`, `keeps: true` for
+rows that may not leave it and `closed: true` for a group that takes none in.
+
+## Sections
+
+Give `sections` instead of `count`. The rows are numbered through all of them.
+
+```blood
+pub enum BoardMsg { Board(sui.ListEvent) }
+
+pub fn board(mut v: ui.View<BoardMsg>, e: sui.Env) {
+    let groups: Vec<sui.Section> = [sui.Section { count: 3, title: "To do" }, sui.Section { count: 2, title: "Done", footer: "Kept for a week.", closed: true }]
+    sui.list(mut v, e, "board", sui.ListSpec { sections: move groups, reorder: .Handle }, { i => i }, { x => .Board(x) }) { mut v, r =>
+        if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "name", "Card ${r.row} in group ${r.section}", .Body, .Primary) } }
+    }
+}
+```
+
+Titles and footers stay on screen while their rows are in view (`sticky: false` turns that off). `own_header` and
+`own_footer` have the row closure draw them, as parts `.Header(group)` and `.Footer(group)`.
+
+## Loading, refreshing, scrolling
+
+- **More rows:** `more: 5` sends `.More` when five rows or fewer are left below the screen, once for each count of
+  rows.
+- **Pull to refresh** belongs to the screen: `refresh` in the `sui.Bar` of `navigation`.
+  A line of strokes lights from the middle as far as the page is pulled, and a wave runs through it while it loads.
+- **Empty:** `empty`, `empty_symbol` and `empty_hint`, or `own_empty: true` to draw part `.Empty` yourself.
+- **To a row:** `scroll_to: .Some(sui.ScrollTo { row: 500, turn: s.turn })`. Raise `turn` to ask again. A page that is
+  still growing may not reach that far yet: it goes on there for a second more, unless a finger moves it. `row: sui.END`
+  is the end of the list.
+- **Far from the end:** `away: 240.0` sends `.Away(true)` once the end is more than 240 points below the screen and
+  `.Away(false)` once it is back, for a button that goes there with `row: sui.END`.
+- **A chat:** `stays_at_end: true` opens at the last row and stays there as rows arrive, unless the person has scrolled
+  up. Older rows added above do not move what is on screen.
+  Where something floats over the foot of the page (a box over a `layered_sheet`), `under` is the points of the
+  page below the list that it covers, so that the last row stays above it.
+
+## Rows that come into view
+
+`v.on_visible(seen: msg)`, after a node, sends `seen` once it has been seen, `gone` when it no longer is: for
+impressions, a video that plays only while it can be seen, or loading what a row shows.
+
+```blood
+v.text_box("title", post.title, .Fill, .Hug, st)
+v.on_visible(seen: .Seen(post.id), after: 1.0, gone: .Some(.Left(post.id)))
+```
+
+- `share: 0.5` is how much of the node, or of the page if it is larger than that, has to show; 0.0 is any of it.
+- `after` is how many seconds it has to have shown.
+- It is gone when it is scrolled out, under a sheet or another page, no longer drawn, or the app leaves the screen, and
+  seen again it sends `seen` again.
+- A node is told apart by its identity, so give rows keys (`sui.list` does). Where one place shows one thing after
+  another, `of: post.id` says which: the old one is gone and the new one has yet to be seen.
+- `draw` does not run to watch, and an app that watches nothing pays nothing.
+
+For paging use `more` (above), which does not wait for a row to be seen.
+
+## Columns of unequal height
+
+`sui.masonry` puts pictures or cards of unequal height in columns, each in the column that is shortest when its turn
+comes, and draws only those near the screen.
+
+```blood
+let spec = sui.Masonry { count: s.photos.len(), least_width: 150.0, more: 6 }
+sui.masonry_sized(mut v, e, "wall", spec, { i => s.photos[i].id }, { i, width => width / s.photos[i].ratio }, { _ => .LoadMore }) { mut v, i =>
+    photo(mut v, e, s.photos[i])
+}
+```
+
+- `columns: 2` is how many; with `least_width`, as many as fit at least that wide, and never fewer than `columns`.
+- `masonry_sized` is told each height for a width, so every place is exact from the start. `masonry` finds heights out
+  by drawing, and `guess` is about how high an item is.
+- `more` is as for `list`: `.More` when that many items or fewer are left below the screen, once for each count.
+- New items at the end move nothing. A change further up places everything from there on again, and a new width places
+  all again, both around the item at the top of the screen.
+- A screen reader and the Tab key take the items by number, not column by column.
+
+## Looks
+
+`Theme.rows` is a `sui.RowLook` for every list in the app, `ListSpec.look` for one list and `RowSpec.look` for one row.
+Each replaces the one before **as a whole**, so give all you want to differ. It has the background and pressed color,
+corner, inset, the gap between rows (with one, every row is a card), least height, the separator line and its insets,
+and the scale, corner and shadow of a lifted row. A row is painted with `bg`; `filled: false` paints nothing behind it, for rows of cards whose soft shadows would otherwise be painted over by the row after. A row is cut off at its edges; `clips: false` lets what it draws
+reach past them, such as the shadow of a card inside a plain row.
+
+```blood
+pub fn cards() -> sui.RowLook {
+    sui.RowLook { corner: .Some(16.0), inset: 16.0, gap: 8.0, line: false, lift_scale: 1.06, lift_shadow: 0.3 }
+}
+```
+
+`plain: true` draws rows across the whole width instead of in a card. When every row has the same height, `row_height`
+makes a long list a little faster, and `scroll_to` exact.
+
+## Hooks into the movement
+
+`ListSpec.motion` is a `sui.ListMotion`: a spring each for rows making room, appearing, leaving, a swiped row, edit
+mode and scrolling to a row.
+
+```blood
+pub fn bouncy() -> sui.ListMotion {
+    sui.ListMotion { make_room: ui.motion.SETTLE, leave: ui.motion.SETTLE }
+}
+```
+
+The row closure gets a `sui.ListRow` that says how far along each animation is, so a row can draw itself from it:
+`came` (0 to 1, appearing), `gone` (leaving), `swiped` (points aside), `lifted` (0 to 1), `editing` (0 to 1),
+`pressed` (0 to 1) and `selected`. With `stages: true` you also hear when each gesture starts and ends.
+
+## Screen readers
+
+Rows offer their buttons as actions, and "Move up" and "Move down" when they can be reordered. A row is named by
+`RowSpec.label` in them, so give one.
+
+## Other components
+
+`lazy_section` and `lazy_grid` are for long lists that are only looked at. `reorder` lets a few rows change places.

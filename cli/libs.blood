@@ -1,0 +1,195 @@
+/// Android: the libraries a plugin names in `android.libraries`, as "group:name:version", for which vein works out the
+/// rest (maven.blood), or written out in full as "group:name:version:aar:sha256" (or "jar"), which is then all that is
+/// taken. They come from Google's repository and Maven Central, each is checked against its hash, and an app without the
+/// plugin gets none of them.
+namespace vein
+
+/// What the build takes from them.
+pub struct Libs {
+    jars: Vec<str> = []
+    /// Compiled resources, and the packages whose code looks them up.
+    res: Vec<str> = []
+    packages: Vec<str> = []
+    /// What shrinking has to keep.
+    rules: Vec<str> = []
+    /// What their licences ask an app to carry, for licenses.txt.
+    notice: str = ""
+    /// Those whose own AndroidManifest.xml goes into the app's: the name and the file.
+    manifests: Vec<(str, str)> = []
+    /// Machine code of their own, and files they read as they run.
+    natives: Vec<str> = []
+    assets: Vec<str> = []
+}
+
+struct Lib { group: str, name: str, version: str, kind: str, sha: str }
+
+/// A licence's words, and everything that is under them: most are the same ones.
+struct Licence { text: str, names: Vec<str> }
+
+/// Google's own libraries are not open source: its SDK licence covers them. The others here are Apache 2.0.
+fn googles(l: Lib) -> bool { l.group == "com.google.android.gms" || l.group == "com.android.billingclient" || l.name == "firebase-iid-interop" || l.name == "firebase-measurement-connector" }
+/// The Play libraries have terms of their own, as ML Kit does.
+fn play(l: Lib) -> bool { l.group == "com.google.android.play" }
+/// ML Kit has terms of its own.
+fn ml_kit(l: Lib) -> bool { l.group == "com.google.mlkit" || l.name.starts_with("play-services-mlkit") }
+
+fn under(mut licences: Vec<Licence>, name: str, words: str) {
+    for x in licences { if has(x.names, name) { return } }
+    for x in mut licences { if x.text == words { x.names.push(name.clone()); return } }
+    licences.push(Licence { text: words.clone(), names: [name.clone()] })
+}
+
+/// What a library says it has inside it from others: names, and where each one's words are in a second file.
+fn carried(mut licences: Vec<Licence>, folder: str) needs { std.sys.Fs } fails { Stop } {
+    if !exists("$folder/third_party_licenses.json") || !exists("$folder/third_party_licenses.txt") { return }
+    let words = read_text("$folder/third_party_licenses.txt")?
+    for f in parse(read_text("$folder/third_party_licenses.json")?, "$folder/third_party_licenses.json")?.fields() {
+        let from = std.num.parse_u64(f.value.at("start").str_or("0")) ?? 0u64
+        let to = from + (std.num.parse_u64(f.value.at("length").str_or("0")) ?? 0u64)
+        if to > from && to <= words.len() { under(mut licences, f.key, words[from..to].trim()) }
+    }
+}
+
+/// The numbers of a version, and the word after them, such as "alpha01".
+fn version_parts(v: str) -> (Vec<str>, str) {
+    let dash = found_at(v, "-", 0)
+    let numbers = if dash is .Some(i) { v[0..i].clone() } else { v.clone() }
+    let word = if dash is .Some(i) { v[i + 1..].clone() } else { "" }
+    (numbers.split(".").map { x => x.clone() }, word)
+}
+
+/// Whether version `a` comes after `b`. "1.0.0" comes after "1.0.0-rc01", which comes after "1.0.0-alpha02".
+pub fn newer(a: str, b: str) -> bool {
+    let (x, one) = version_parts(a)
+    let (y, two) = version_parts(b)
+    let n = if x.len() > y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        let p = if i < x.len() { std.num.parse_u64(x[i]) ?? 0 } else { 0u64 }
+        let q = if i < y.len() { std.num.parse_u64(y[i]) ?? 0 } else { 0u64 }
+        if p != q { return p > q }
+    }
+    if one == "" || two == "" { return one == "" && two != "" }
+    one.cmp(two) is .Greater
+}
+
+/// One of each library: where two modules ask for it, the newer.
+fn wanted(lines: Vec<str>) -> Vec<Lib> fails { Stop } {
+    let all: Vec<Lib> = []
+    for line in lines {
+        let p = line.split(":")
+        if p.len() != 5 || (p[3] != "aar" && p[3] != "jar") || p[4].len() != 64 { fail Stop { words: "\"$line\" in module.json is not group:name:version:aar:sha256." } }
+        let new = Lib { group: p[0].clone(), name: p[1].clone(), version: p[2].clone(), kind: p[3].clone(), sha: p[4].clone() }
+        let found = false
+        for had in mut all {
+            if had.group != new.group || had.name != new.name { continue }
+            found = true
+            if newer(new.version, had.version) { had.version = new.version.clone(); had.kind = new.kind.clone(); had.sha = new.sha.clone() }
+        }
+        if !found { all.push(new) }
+    }
+    all
+}
+
+/// A library's file, downloaded the first time.
+pub fn Project.library_file(p: Project, group: str, name: str, version: str, kind: str) -> str needs { Mac } fails { Stop } {
+    let path = library_path(group, name, version, kind)
+    let file = "${p.home}/.toolchain/android/files/$path"
+    if exists(file) { return file }
+    say("Downloading $group:$name $version...")
+    make_dir(folder_of(file))?
+    let part = "$file.part"
+    for server in servers(group) {
+        if took("$server/$path", part) {
+            let _ = or_stop(run(["mv", part, file.clone()]))?
+            return file
+        }
+    }
+    remove(part)
+    fail Stop { words: "Could not download $group:$name $version from Google or Maven Central." }
+}
+
+pub fn file_sha256(file: str) -> str needs { std.sys.Process, std.sys.Env } fails { Stop } {
+    before(or_stop(run(if std.os.target() is .MacOs { ["shasum", "-a", "256", file.clone()] } else { ["sha256sum", file.clone()] }))?.out, " ")
+}
+
+/// Downloads a library the first time, and says where it is unpacked.
+fn Project.library(p: Project, k: Kit, l: Lib) -> str needs { Mac } fails { Stop } {
+    let folder = "${p.home}/.toolchain/android/libs/${l.group}/${l.name}/${l.version}"
+    // What was unpacked before is taken when it came from the file that is expected now.
+    if exists("$folder/done") {
+        let had = read_text("$folder/done")?
+        if had == "" || had == l.sha { return folder }
+    }
+    let file = p.library_file(l.group, l.name, l.version, l.kind)?
+    if file_sha256(file)? != l.sha {
+        remove(file)
+        fail Stop { words: "${l.group}:${l.name} ${l.version} is not the file that was expected: its checksum is another. Nothing was built." }
+    }
+    let fresh = "$folder.new"
+    defer remove(fresh)
+    remove(fresh)
+    remove(folder)
+    make_dir(fresh)?
+    // Java's own tool opens an AAR: not every Linux has unzip.
+    let unpack = if l.kind == "aar" { command(["${k.java}/bin/jar", "xf", file.clone()], fresh, []) } else { command(["cp", file.clone(), "$fresh/classes.jar"], "", []) }
+    let _ = or_stop(run_command(unpack))?
+    if exists("$fresh/res") { let _ = or_stop(run(["${k.tools}/aapt2", "compile", "--dir", "$fresh/res", "-o", "$fresh/res.zip"]))? }
+    write("$fresh/done", l.sha)?
+    let _ = or_stop(run(["mv", fresh.clone(), folder.clone()]))?
+    folder
+}
+
+/// The word in a library's rules for R8 that would have it read or write a file of its choosing, or "" when none does.
+pub fn rules_fault(rules: str) -> str {
+    for line in rules.lines() {
+        for word in line.split("#")[0].replace("\t", " ").split(" ") {
+            if has(["-include", "-basedirectory", "-injars", "-outjars", "-libraryjars", "-applymapping", "-obfuscationdictionary", "-classobfuscationdictionary", "-packageobfuscationdictionary"], word) || word.starts_with("-print") || word.starts_with("-dump") { return word.clone() }
+        }
+        if line.trim().starts_with("@") && line.trim().ends_with(".pro") { return line.trim().clone() }
+    }
+    ""
+}
+
+/// The libraries the app's plugins ask for, unpacked.
+pub fn Project.libraries(p: Project, k: Kit, a: App, mods: Vec<Module>) -> Libs needs { Mac } fails { Stop } {
+    let (lines, worked_out) = p.android_lines(a, mods, false)?
+    let out = Libs {}
+    let google: Vec<str> = []
+    let kit: Vec<str> = []
+    let cores: Vec<str> = []
+    let open: Vec<str> = []
+    let libs = wanted(lines)?
+    let apache = if libs.len() > 0 { read_text(p.path("${p.pkg}/native/android/APACHE-2.0.txt"))?.trim() } else { "" }
+    let licences: Vec<Licence> = [Licence { text: apache, names: [] }]
+    for l in libs {
+        let folder = p.library(k, l)?
+        let said = "${l.group}:${l.name} ${l.version}"
+        if ml_kit(l) { kit.push(said.clone()) } else if play(l) { cores.push(said.clone()) } else if googles(l) { google.push(said.clone()) } else { open.push(said.clone()) }
+        carried(mut licences, folder)?
+        if has(worked_out, "${l.group}:${l.name}") && exists("$folder/AndroidManifest.xml") { out.manifests.push((said.clone(), "$folder/AndroidManifest.xml")) }
+        if exists("$folder/jni/arm64-v8a") { for f in list("$folder/jni/arm64-v8a") { if kind_of(f.name) == ".so" { out.natives.push("$folder/jni/arm64-v8a/${f.name}") } } }
+        if exists("$folder/assets") { out.assets.push("$folder/assets") }
+        if exists("$folder/classes.jar") { out.jars.push("$folder/classes.jar") }
+        for f in list("$folder/libs") { if kind_of(f.name) == ".jar" { out.jars.push("$folder/libs/${f.name}") } }
+        if exists("$folder/proguard.txt") {
+            let bad = rules_fault(read_text("$folder/proguard.txt")?)
+            if bad != "" { fail Stop { words: "$said: its rules for R8 use $bad, which reads or writes files on this computer. vein does not let a library do that." } }
+            out.rules.push("$folder/proguard.txt")
+        }
+        if exists("$folder/res.zip") {
+            out.res.push("$folder/res.zip")
+            let manifest = read_text("$folder/AndroidManifest.xml")?
+            let package = manifest.split("package=\"")
+            if package.len() > 1 { out.packages.push(package[1].split("\"")[0].clone()) }
+        }
+    }
+    if kit.len() > 0 { out.notice.push("\n\nFrom Google, under the ML Kit Terms of Service, https://developers.google.com/ml-kit/terms\n${std.text.join(kit, "\n")}") }
+    if cores.len() > 0 { out.notice.push("\n\nFrom Google, under the Play Core SDK Terms of Service, https://developer.android.com/guide/playcore/license, and for integrity the Play Integrity API's, https://developer.android.com/google/play/integrity/overview#tos\n${std.text.join(cores, "\n")}") }
+    if google.len() > 0 { out.notice.push("\n\nFrom Google, under the Android Software Development Kit License, https://developer.android.com/studio/terms\n${std.text.join(google, "\n")}") }
+    for i in 0..licences.len() {
+        let names = if i == 0 { open.clone() } else { [] }
+        for n in licences[i].names { names.push(n.clone()) }
+        if names.len() > 0 { out.notice.push("\n\n${std.text.join(names, "\n")}\n\n${licences[i].text}") }
+    }
+    out
+}

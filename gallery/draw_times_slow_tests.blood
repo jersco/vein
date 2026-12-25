@@ -1,0 +1,45 @@
+/// How long drawing a page takes. Timing is only fair on a quiet computer, so `vein test` leaves it out;
+/// `vein test gallery --slow -k "draw time"` runs it. It fails, with every number, when a page takes too long; set the
+/// limit to 0 to see the numbers.
+namespace gallery.components_tests
+
+/// The middle of the times, in microseconds.
+priv fn middle(all: Vec<u64>) -> u64 {
+    let ns: Vec<u64> = [x for x in all]
+    ns.sort()
+    ns[ns.len() / 2] / 1000
+}
+
+test "draw time of a page" {
+    let report = ""
+    let worst: u64 = 0
+    for page in [0u64, 2u64] {
+        let redraw = Vec<u64>.new()
+        let coast = Vec<u64>.new()
+        for _round in 0..6 {
+            let p = testing.phone<Msg>()
+            p.animations()
+            let app = App { system: p.system, page }
+            p.show(mut app)
+            p.wait(mut app, 2.0)
+            for _ in 0..40 {
+                let t = std.perf.now_ns()
+                p.show(mut app)
+                redraw.push(std.perf.now_ns() - t)
+            }
+            for way in [testing.Way.Up, testing.Way.Down] {
+                p.fling(mut app, way, 300.0)
+                for _ in 0..30 {
+                    let t = std.perf.now_ns()
+                    p.frame(mut app)
+                    coast.push(std.perf.now_ns() - t)
+                }
+            }
+        }
+        let (whole, moving) = (middle([x for x in redraw]), middle([x for x in coast]))
+        worst = std.num.max<u64>(worst, std.num.max<u64>(whole, moving))
+        report.push("\n${PAGES[page]}: redraw $whole us, scrolling $moving us")
+    }
+    // A frame has 8.3 ms at 120 a second, and the GPU wants its share. The numbers are printed when one is over.
+    assert testing.phone<Msg>().equals(if worst < 6000 { "" } else { report }, "", "times")
+}

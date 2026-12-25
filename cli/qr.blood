@@ -1,0 +1,141 @@
+/// A QR code in the terminal, so that a phone can open the address `vein dev web --lan` gives.
+namespace vein
+
+/// The kinds of codes with up to 106 letters and the least repair: how many bytes of data, and of repair.
+const ROOM: [(u64, u64); 5] = [(19, 7), (34, 10), (55, 15), (80, 20), (108, 26)]
+
+/// Multiplies in the field of 256 numbers that QR codes count in.
+fn times(a: u64, b: u64) -> u64 {
+    let out = 0u64
+    let x = a
+    let y = b
+    while y > 0 {
+        if y & 1u64 == 1u64 { out = out ^ x }
+        x = x << 1u64
+        if x > 255 { x = x ^ 0x11du64 }
+        y = y >> 1u64
+    }
+    out
+}
+
+/// The bytes that repair `data` when a part cannot be read.
+pub fn repair(data: Vec<u64>, count: u64) -> Vec<u64> {
+    let by: Vec<u64> = [1u64]
+    let root = 1u64
+    for _i in 0..count {
+        let next: Vec<u64> = []
+        for k in 0..by.len() + 1 { next.push((if k < by.len() { by[k] } else { 0u64 }) ^ (if k > 0 { times(by[k - 1], root) } else { 0u64 })) }
+        by = next
+        root = times(root, 2)
+    }
+    let left: Vec<u64> = []
+    for _i in 0..count { left.push(0) }
+    for d in data {
+        let f = d ^ left[0]
+        for i in 0..count { left[i] = (if i + 1 < count { left[i + 1] } else { 0u64 }) ^ times(by[i + 1], f) }
+    }
+    left
+}
+
+struct Code {
+    size: u64
+    /// 0 for a square nobody has set, 1 for a light and 2 for a dark one.
+    at: Vec<u64>
+}
+
+fn Code.set(mut c: Code, x: u64, y: u64, dark: bool) { c.at[y * c.size + x] = if dark { 2 } else { 1 } }
+
+/// One of the three big squares in the corners, with its middle at `x`, `y`.
+fn Code.corner(mut c: Code, x: i64, y: i64) {
+    for j in 0..9 { for i in 0..9 {
+        let dx = i.to_i64() - 4
+        let dy = j.to_i64() - 4
+        let px = x + dx
+        let py = y + dy
+        let n = c.size.to_i64()
+        if px < 0 || py < 0 || px >= n || py >= n { continue }
+        let far = std.num.max(if dx < 0 { 0 - dx } else { dx }, if dy < 0 { 0 - dy } else { dy })
+        c.set(px.to_u64(), py.to_u64(), far != 2 && far != 4)
+    } }
+}
+
+/// The code for `words`, row by row, true where it is dark. None when they are too long.
+pub fn qr(words: str) -> Option<Vec<Vec<bool>>> {
+    let kind: u64 = 0
+    while kind < 5 && words.len() + 2 > ROOM[kind].0 { kind += 1 }
+    if kind == 5 { return .None }
+    let size = 21 + kind * 4
+    // What it says: 4 bits for "bytes", 8 for how many, the bytes, and filling.
+    let bytes: Vec<u64> = [0x40u64 | words.len() >> 4u64]
+    let last = words.len() & 15u64
+    for i in 0..words.len() { let b = words.byte(i).to_u64(); bytes.push(last << 4u64 | b >> 4u64); last = b & 15u64 }
+    bytes.push(last << 4u64)
+    let fill = 0xecu64
+    while bytes.len() < ROOM[kind].0 { bytes.push(fill); fill = fill ^ (0xecu64 ^ 0x11u64) }
+    for r in repair(bytes, ROOM[kind].1) { bytes.push(r) }
+
+    let c = Code { size, at: [] }
+    for _i in 0..size * size { c.at.push(0) }
+    for i in 0..size { c.set(6, i, i % 2 == 0); c.set(i, 6, i % 2 == 0) }
+    let end = size.to_i64() - 4
+    c.corner(3, 3)
+    c.corner(end, 3)
+    c.corner(3, end)
+    if kind > 0 {
+        let m = size - 7
+        for y in 0..5 { for x in 0..5 { c.set(m + x - 2, m + y - 2, x == 0 || x == 4 || y == 0 || y == 4 || x == 2 && y == 2) } }
+    }
+    // Which repair and which pattern it has: the least, and a chessboard.
+    let about = 8u64 << 10u64
+    let rest = about
+    for i in 0..5 { if rest >> (14 - i) & 1u64 == 1u64 { rest = rest ^ 0x537u64 << (4 - i) } }
+    let says = (about | rest) ^ 0x5412u64
+    for i in 0..15 {
+        let on = says >> i & 1u64 == 1u64
+        if i < 6 { c.set(8, i, on) } else if i == 6 { c.set(8, 7, on) } else if i == 7 { c.set(8, 8, on) } else if i == 8 { c.set(7, 8, on) } else { c.set(14 - i, 8, on) }
+        if i < 8 { c.set(size - 1 - i, 8, on) } else { c.set(8, size + i - 15, on) }
+    }
+    c.set(8, size - 8, true)
+    // The bits go up and down in columns of two, from the right.
+    let bit: u64 = 0
+    let right = size - 1
+    let up = true
+    loop {
+        for k in 0..size {
+            let y = if up { size - 1 - k } else { k }
+            for x in [right, right - 1] {
+                if c.at[y * size + x] != 0 { continue }
+                let on = bit < bytes.len() * 8 && bytes[bit / 8] >> (7 - bit % 8) & 1u64 == 1u64
+                bit += 1
+                c.set(x, y, on != ((x + y) % 2 == 0))
+            }
+        }
+        if right == 1 { break }
+        right -= 2
+        if right == 6 { right = 5 }
+        up = !up
+    }
+    let rows: Vec<Vec<bool>> = []
+    for y in 0..size { let row: Vec<bool> = []; for x in 0..size { row.push(c.at[y * size + x] == 2) }; rows.push(row) }
+    .Some(rows)
+}
+
+fn dark(rows: Vec<Vec<bool>>, x: i64, y: i64) -> bool {
+    let n = rows.len().to_i64()
+    x >= 0 && y >= 0 && x < n && y < n && rows[y.to_u64()][x.to_u64()]
+}
+
+/// Black on white in any terminal, two rows of squares to a line.
+pub fn qr_lines(words: str) -> str {
+    let .Some(rows) = qr(words) else { return "" }
+    let n = rows.len().to_i64()
+    let out = ""
+    let y: i64 = -2
+    while y < n + 2 {
+        out.push("  \x1b[38;5;16;48;5;231m")
+        for x in -2..n + 2 { out.push(if dark(rows, x, y) { if dark(rows, x, y + 1) { "█" } else { "▀" } } else if dark(rows, x, y + 1) { "▄" } else { " " }) }
+        out.push("\x1b[0m\n")
+        y += 2
+    }
+    out
+}

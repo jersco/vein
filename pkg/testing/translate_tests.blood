@@ -1,0 +1,74 @@
+/// Words in other languages: `ui.Words`.
+namespace testing.translate_tests
+
+test "English is the key itself, without what tells meanings apart" {
+    let w = ui.Words {}
+    assert w.say("Save") == "Save" && w.say("Book|verb") == "Book"
+    assert w.count("{n} set", "{n} sets", 1u64) == "{n} set" && w.count("{n} set", "{n} sets", 0u64) == "{n} sets"
+}
+
+test "a language has its own words, and English where it has none" {
+    let w = ui.words_of("").chosen("de-AT")
+    assert w.say("Cancel") == "Abbrechen" && w.say("Nothing anybody translated|x") == "Nothing anybody translated"
+    assert w.count("{n} day ago", "{n} days ago", 1u64) == "vor {n} Tag" && w.count("{n} day ago", "{n} days ago", 3u64) == "vor {n} Tagen"
+    assert w.count("{n} rep", "{n} reps", 1u64) == "{n} rep"
+    // English for a language there is no file of, and for an app without translations.
+    assert ui.words_of("").chosen("xx").say("Cancel") == "Cancel" && ui.Words {}.chosen("de").say("Cancel") == "Cancel"
+}
+
+test "the made up language is longer, has accents and keeps the gaps" {
+    let w = ui.Words {}.chosen(testing.LONG)
+    assert w.say("Save") == "[Šåvé ~]"
+    let said = ui.fill_gaps(w.say("Hello, {name}"), [("name", "Ada")])
+    assert said.contains("Ada") && said.starts_with("[Héllö, ") && said.ends_with("]")
+}
+
+test "each language has its own forms for a number" {
+    assert ui.plural_form("de", 1u64) == ui.ONE && ui.plural_form("de", 0u64) == ui.OTHER && ui.plural_form("de-AT", 1u64) == ui.ONE
+    assert ui.plural_form("fr", 0u64) == ui.ONE && ui.plural_form("ja", 1u64) == ui.OTHER
+    assert ui.plural_form("pl", 2u64) == ui.FEW && ui.plural_form("pl", 5u64) == ui.MANY && ui.plural_form("pl", 22u64) == ui.FEW && ui.plural_form("pl", 1u64) == ui.ONE
+    assert ui.plural_form("ru", 21u64) == ui.ONE && ui.plural_form("ru", 11u64) == ui.MANY
+    assert ui.plural_form("ar", 0u64) == ui.ZERO && ui.plural_form("ar", 2u64) == ui.TWO && ui.plural_form("ar", 103u64) == ui.FEW
+}
+
+pub enum Msg { None }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    sets: u64 = 1
+    told: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .None => s.told = s.system.say("Cancel") } }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        sui.span(mut v, e, "cancel", e.say("Cancel"), .Body, .Primary)
+        sui.span(mut v, e, "days", e.count("{n} day ago", "{n} days ago", s.sets), .Body, .Primary)
+    }
+}
+
+test "the app shows the language its owner has it in, where it has one" {
+    let p: testing.Phone<Msg> = testing.phone()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.sees("Cancel") && p.sees("1 day ago")
+    p.language("de-AT")
+    p.show(mut app)
+    assert p.check(p.sees("Abbrechen") && p.sees("vor 1 Tag"), "German")
+    app.sets = 1200
+    p.locale(testing.germany())
+    p.show(mut app)
+    assert p.check(p.sees("vor 1.200 Tagen"), "the number as the owner writes it")
+    p.language("fr")
+    p.show(mut app)
+    assert p.check(p.sees("Cancel"), "English for a language the app lacks")
+    p.language(testing.LONG)
+    p.show(mut app)
+    assert p.check(p.sees("[Çåñçél ~~]"), "the made up language")
+}

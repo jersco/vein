@@ -1,0 +1,63 @@
+/// The last line of text that wraps. Apple's text does not leave one short word alone on the second of two lines: it brings
+/// the word before it down too. The rule was read off TextKit's lines for thousands of random texts. The hosts that break
+/// lines themselves (`settled` in metal_mac.m, text.js and render.cpp) follow the same one.
+namespace ui.engine
+
+/// Whether the word before the last one comes down to it. `first` is how wide the first line is without that word, `last`
+/// the last word, `both` the two with a `space` between them, and `letters` how many the last word has.
+@budget(max_heap_allocs: 0)
+pub fn moves_down(first: f32, space: f32, last: f32, both: f32, letters: u64, room: f32) -> bool {
+    letters <= 10u64 && both <= room && first + space >= last && first + space >= both * 0.6
+}
+
+/// What a line breaker remembers of the text since the last line end. `from` is the number of lines by then and `widest`
+/// the widest of them.
+@derive(Copy)
+struct Paragraph {
+    from: u64 = 1u64
+    widest: f32 = 0.0
+    words: u64 = 0u64
+    /// How wide the line is before its last word, and that word.
+    before: f32 = 0.0
+    last: f32 = 0.0
+    first_words: u64 = 0u64
+    first_before: f32 = 0.0
+    first_last: f32 = 0.0
+    at: u64 = 0u64
+    to: u64 = 0u64
+    /// A word was too long for a line.
+    broken: bool = false
+}
+
+/// The word in bytes `at` to `to`, `wide`, was put on line `lines`. The line the breaker was on was `over` wide and the
+/// `was`th.
+@budget(max_heap_allocs: 0)
+fn Paragraph.add(mut p: Paragraph, at: u64, to: u64, was: u64, lines: u64, over: f32, wide: f32, room: f32) {
+    if to <= at { return }
+    if wide > room { p.broken = true }
+    p.at = at
+    p.to = to
+    if lines == was {
+        p.words += 1u64
+        p.before = over
+    } else {
+        p.first_words = p.words
+        p.first_before = p.before
+        p.first_last = p.last
+        p.words = 1u64
+        p.before = 0.0
+    }
+    p.last = wide
+}
+
+/// Brings a word down to the last line if it should, at the end of a paragraph whose last line is the `lines`th.
+@budget(max_heap_allocs: 0)
+fn Paragraph.settle(p: Paragraph, bytes: Vec<u8>, lines: u64, space: f32, room: f32, mut cur: f32, mut widest: f32) {
+    if lines != p.from + 1u64 || p.broken || p.words != 1u64 || p.first_words < 2u64 { return }
+    let letters: u64 = 0u64
+    for i in p.at..p.to { if ui.utf8_is_lead(bytes[i]) { letters += 1u64 } }
+    let both = p.first_last + space + p.last
+    if !moves_down(p.first_before, space, p.last, both, letters, room) { return }
+    widest = std.num.max<f32>(p.widest, p.first_before)
+    cur = both
+}

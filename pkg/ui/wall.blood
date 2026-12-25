@@ -1,0 +1,349 @@
+/// Columns of items of unequal height, as lazy as `View.lazy`: `sui.masonry` draws with this. Each item goes to the
+/// column that is shortest when its turn comes, and only those near the screen are declared, in the order of their
+/// numbers: a screen reader and the Tab key take them in that order, whatever column they stand in.
+namespace ui
+
+/// How many walls are remembered.
+const KEPT_WALLS: u64 = 16
+const NO_KEY_YET: u64 = 0xffffffffffffffffu64
+
+/// What a wall is like.
+pub struct WallQuery {
+    pub count: u64
+    pub columns: u64
+    /// The width of all columns and the gaps between them.
+    pub width: f32
+    pub gap: f32
+    /// About how high an item is, until layout has measured it.
+    pub guess: f32
+    /// The notice `View.list_notice` gives when this many items or fewer are left below the screen. 0 is never.
+    pub more: u64 = 0
+    pub more_code: u64 = 0
+}
+
+/// The items to declare, and how high the wall is.
+@derive(Copy)
+pub struct WallPlan {
+    pub first: u64
+    pub end: u64
+    /// The width of one column.
+    pub wide: f32
+    pub total: f32
+}
+
+/// Where the item `i` stands, from the left and top of the wall.
+@derive(Copy)
+pub struct WallSpot { pub x: f32, pub y: f32 }
+
+struct WallState {
+    id: ui.Id
+    seen: u64
+    columns: u64 = 0
+    wide: f32 = 0.0
+    gap: f32 = 0.0
+    guess: f32 = 0.0
+    /// Of each item: its column, its top, its height, and its key once it has been declared.
+    col: Vec<u8> = []
+    top: Vec<f32> = []
+    high: Vec<f32> = []
+    keys: Vec<u64> = []
+    /// The lowest bottom of the items up to each, and the highest top of those from it on: both only grow, so the
+    /// items on screen are found by halving.
+    reach: Vec<f32> = []
+    least: Vec<f32> = []
+    /// Items before this one have been shown, and stay in their columns.
+    fixed: u64 = 0
+    total: f32 = 0.0
+    /// What is declared now.
+    first: u64 = 0
+    end: u64 = 0
+    declared: Vec<ui.WallItem> = []
+    /// Where the screen is, from the top of the wall, and how much of it shows.
+    from: f32 = 0.0
+    tall: f32 = 0.0
+    /// The item at the top of the screen and where its top was, to keep it there when places change.
+    hold: Option<ui.WallHold> = .None
+    /// The count the app was last asked for more at, and `WallQuery.more` and its code.
+    asked: u64 = 0
+    count: u64 = 0
+    more: u64 = 0
+    more_code: u64 = 0
+    /// Heights are what the app says, not what layout finds.
+    told: bool = false
+}
+
+@derive(Copy)
+struct WallItem { at: u64, id: ui.Id }
+
+@derive(Copy)
+struct WallHold { key: u64, top: f32 }
+
+pub struct WallBook {
+    list: Vec<ui.WallState> = []
+    /// The heights layout found, by wall and key, so an item keeps its height wherever it goes.
+    heights: std.Map<u64, f32> = std.Map.new<u64, f32>()
+    draw: u64 = 0
+}
+
+priv fn height_key(id: ui.Id, key: u64) -> u64 { id.bits ^ key.wrapping_mul(11400714819323198485u64) }
+
+fn WallBook.find(b: ui.WallBook, id: ui.Id) -> Option<u64> {
+    for i in 0..b.list.len() { if b.list[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn WallBook.open(mut b: ui.WallBook, id: ui.Id) -> u64 {
+    b.draw += 1
+    if b.find(id) is .Some(i) { b.list[i].seen = b.draw; return i }
+    if b.list.len() >= KEPT_WALLS {
+        let old: u64 = 0
+        for k in 1..b.list.len() { if b.list[k].seen < b.list[old].seen { old = k } }
+        let gone = b.list[old].id
+        b.list.retain { x => x.id != gone }
+    }
+    b.list.push(ui.WallState { id, seen: b.draw })
+    b.list.len() - 1
+}
+
+/// Puts every item in its column, those already shown where they are.
+fn WallState.place(mut s: ui.WallState) {
+    let n = s.col.len()
+    let bottom: Vec<f32> = Vec.filled(std.num.max<u64>(s.columns, 1u64), 0.0)
+    let lowest: f32 = 0.0
+    for i in 0..n {
+        let c = s.col[i].to_u64()
+        if i >= s.fixed || c >= bottom.len() {
+            c = 0
+            for k in 1..bottom.len() { if bottom[k] < bottom[c] - 0.01 { c = k } }
+            s.col[i] = (c & 0xFFu64).to_u8()
+        }
+        s.top[i] = bottom[c]
+        bottom[c] += s.high[i] + s.gap
+        lowest = std.num.max<f32>(lowest, s.top[i] + s.high[i])
+        s.reach[i] = lowest
+    }
+    let above = std.f32.MAX
+    let i = n
+    while i > 0 {
+        i -= 1
+        above = std.num.min<f32>(above, s.top[i])
+        s.least[i] = above
+    }
+    s.total = lowest
+}
+
+/// The first item whose `of` is past `y`.
+priv fn past(of: Vec<f32>, y: f32) -> u64 {
+    let (low, high) = (0u64, of.len())
+    while low < high {
+        let mid = (low + high) / 2u64
+        if of[mid] <= y { low = mid + 1u64 } else { high = mid }
+    }
+    low
+}
+
+/// The items within `spare` points of what shows.
+fn WallState.window(s: ui.WallState, spare: f32) -> (u64, u64) {
+    let first = past(s.reach, s.from - spare)
+    let end = past(s.least, s.from + s.tall + spare)
+    (std.num.min<u64>(first, end), end)
+}
+
+/// Keeps the item at the top of the screen to find again once places have changed.
+fn WallState.hold_top(mut s: ui.WallState) {
+    if s.hold is .Some(_) || !(s.from > 0.0) { return }
+    let i = past(s.reach, s.from)
+    if i < s.keys.len() && s.keys[i] != NO_KEY_YET { s.hold = .Some(ui.WallHold { key: s.keys[i], top: s.top[i] }) }
+}
+
+/// Declares a wall: what of it to draw, after `wall_key` has been told what each of those stands for. `key` says which
+/// thing item `i` is. With `told`, `tall` says how high it is at a width: the app knows that without drawing it.
+pub fn View.wall_plan<Msg>(mut v: ui.View<Msg>, id: ui.Id, q: ui.WallQuery, key: |u64| -> u64, tall: |u64, f32| -> f32, told: bool) -> ui.WallPlan {
+    // A memo would hold the items still.
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let screen = v.height()
+    let k = v.lazies.walls.open(id)
+    let columns = std.num.max<u64>(std.num.min<u64>(q.columns, 64u64), 1u64)
+    let wide = ui.nonneg_f32((q.width - q.gap * (columns - 1u64).to_f32()) / columns.to_f32())
+    // Set once: a new width or count of columns places everything again, around the item at the top.
+    let again = v.lazies.walls.list[k].columns != columns || std.f32.abs(v.lazies.walls.list[k].wide - wide) > 0.5 || v.lazies.walls.list[k].gap != q.gap || v.lazies.walls.list[k].told != told
+    // The items that were declared say whether the data moved under us.
+    let changed: Option<u64> = .None
+    let was = v.lazies.walls.list[k].count
+    if q.count < was { changed = .Some(0u64) }
+    else {
+        for n in 0..v.lazies.walls.list[k].declared.len() {
+            let at = v.lazies.walls.list[k].declared[n].at
+            if at < q.count && v.lazies.walls.list[k].keys[at] != key(at) { changed = .Some(at); break }
+        }
+    }
+    if again || changed is .Some(_) { v.lazies.walls.list[k].hold_top() }
+    if changed is .Some(_) {
+        // From the first item that is another now. Only what was shown before can have been looked at.
+        let seen = std.num.min<u64>(std.num.min<u64>(v.lazies.walls.list[k].fixed, q.count), was)
+        let from: u64 = 0
+        while from < seen && v.lazies.walls.list[k].keys[from] == key(from) { from += 1u64 }
+        v.lazies.walls.list[k].fixed = from
+        v.lazies.walls.list[k].col.truncate(from)
+        v.lazies.walls.list[k].top.truncate(from)
+        v.lazies.walls.list[k].high.truncate(from)
+        v.lazies.walls.list[k].keys.truncate(from)
+        v.lazies.walls.list[k].reach.truncate(from)
+        v.lazies.walls.list[k].least.truncate(from)
+    }
+    // The item at the top of the screen may stand under another number now.
+    if changed is .Some(_) && v.lazies.walls.list[k].hold is .Some(hold) {
+        let far = std.num.min<u64>(q.count, v.lazies.walls.list[k].end + (if q.count > was { q.count - was } else { 0u64 }))
+        for i in v.lazies.walls.list[k].col.len()..far {
+            if key(i) != hold.key { continue }
+            for j in v.lazies.walls.list[k].col.len()..i + 1u64 {
+                v.lazies.walls.list[k].col.push(0u8)
+                v.lazies.walls.list[k].top.push(0.0)
+                let h = if told { tall(j, wide) } else { v.lazies.walls.heights.get_cloned(height_key(id, key(j))) ?? q.guess }
+                v.lazies.walls.list[k].high.push(h)
+                v.lazies.walls.list[k].keys.push(if j == i { hold.key } else { NO_KEY_YET })
+                v.lazies.walls.list[k].reach.push(0.0)
+                v.lazies.walls.list[k].least.push(0.0)
+            }
+            break
+        }
+    }
+    let grew = v.lazies.walls.list[k].col.len() != q.count || changed is .Some(_)
+    v.lazies.walls.list[k].columns = columns
+    v.lazies.walls.list[k].wide = wide
+    v.lazies.walls.list[k].gap = q.gap
+    v.lazies.walls.list[k].guess = q.guess
+    v.lazies.walls.list[k].told = told
+    v.lazies.walls.list[k].count = q.count
+    v.lazies.walls.list[k].more = q.more
+    v.lazies.walls.list[k].more_code = q.more_code
+    if again {
+        v.lazies.walls.list[k].fixed = 0
+        for i in 0..std.num.min<u64>(v.lazies.walls.list[k].high.len(), q.count) {
+            let h = if told { tall(i, wide) } else { q.guess }
+            v.lazies.walls.list[k].high[i] = h
+        }
+    }
+    while v.lazies.walls.list[k].col.len() < q.count {
+        let i = v.lazies.walls.list[k].col.len()
+        let h = if told { tall(i, wide) } else {
+            // One that was shown before keeps its height.
+            v.lazies.walls.heights.get_cloned(height_key(id, key(i))) ?? q.guess
+        }
+        v.lazies.walls.list[k].col.push(0u8)
+        v.lazies.walls.list[k].top.push(0.0)
+        v.lazies.walls.list[k].high.push(h)
+        v.lazies.walls.list[k].keys.push(NO_KEY_YET)
+        v.lazies.walls.list[k].reach.push(0.0)
+        v.lazies.walls.list[k].least.push(0.0)
+    }
+    if again || grew { v.lazies.walls.list[k].place() }
+    if !(v.lazies.walls.list[k].tall > 0.0) { v.lazies.walls.list[k].tall = screen }
+    let (first, end) = v.lazies.walls.list[k].window(v.lazies.walls.list[k].tall * 0.5)
+    // A told height can change under the same key: what is about to show is asked again.
+    if told {
+        let resized = false
+        for i in first..end {
+            let h = tall(i, wide)
+            if std.f32.abs(v.lazies.walls.list[k].high[i] - h) < 0.1 { continue }
+            if !resized { v.lazies.walls.list[k].hold_top() }
+            v.lazies.walls.list[k].high[i] = h
+            resized = true
+        }
+        if resized {
+            v.lazies.walls.list[k].place()
+            let (from, to) = v.lazies.walls.list[k].window(v.lazies.walls.list[k].tall * 0.5)
+            first = from
+            end = to
+        }
+    }
+    v.lazies.walls.list[k].first = first
+    v.lazies.walls.list[k].end = end
+    v.lazies.walls.list[k].declared.clear()
+    ui.WallPlan { first, end, wide, total: v.lazies.walls.list[k].total }
+}
+
+/// Where item `i` of the wall `id` stands. Say it inside the box that holds the item, which is how its height is read
+/// back, and `key` for what it is.
+pub fn View.wall_item<Msg>(mut v: ui.View<Msg>, id: ui.Id, i: u64, key: u64) -> ui.WallSpot {
+    let .Some(k) = v.lazies.walls.find(id) else { return ui.WallSpot { x: 0.0, y: 0.0 } }
+    if i >= v.lazies.walls.list[k].col.len() { return ui.WallSpot { x: 0.0, y: 0.0 } }
+    let here = v.scope_id()
+    v.lazies.walls.list[k].keys[i] = key
+    v.lazies.walls.list[k].declared.push(ui.WallItem { at: i, id: here })
+    let x = v.lazies.walls.list[k].col[i].to_f32() * (v.lazies.walls.list[k].wide + v.lazies.walls.list[k].gap)
+    ui.WallSpot { x, y: v.lazies.walls.list[k].top[i] }
+}
+
+/// Reads what the last layout gave the items and where the screen is, and says whether the draw has to run again.
+fn settle_walls<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let again = false
+    for k in 0..w.slab.v.lazies.walls.list.len() {
+        let id = w.slab.v.lazies.walls.list[k].id
+        let .Some(node) = w.slab.v.decl.find(id) else { continue }
+        let owner: Option<(ui.Id, u64)> = .None
+        for h in w.slab.out.hits { if h.kind is .Scroll && h.node < node && node < w.slab.v.decl.end[h.node.to_u64()] { owner = .Some((h.id, h.node.to_u64())) } }
+        let .Some((scroll, o)) = owner else { continue }
+        let wall = w.slab.laid.target[node.to_u64()]
+        let view = w.slab.laid.target[o]
+        let tall = ui.engine.scroll_viewport_h(w.slab.v.decl, o, view)
+        if !(tall > 0.0) { continue }
+        let from = w.eph.scroll_of(scroll) - (wall.y - view.y)
+        // What the items turned out to be.
+        let off = false
+        if !w.slab.v.lazies.walls.list[k].told {
+            for n in 0..w.slab.v.lazies.walls.list[k].declared.len() {
+                let item = w.slab.v.lazies.walls.list[k].declared[n]
+                let .Some(at) = w.slab.v.decl.find(item.id) else { continue }
+                let h = w.slab.laid.target[at.to_u64()].h
+                if item.at >= w.slab.v.lazies.walls.list[k].high.len() || std.f32.abs(w.slab.v.lazies.walls.list[k].high[item.at] - h) < 0.1 { continue }
+                w.slab.v.lazies.walls.list[k].from = from
+                w.slab.v.lazies.walls.list[k].hold_top()
+                w.slab.v.lazies.walls.list[k].high[item.at] = h
+                w.slab.v.lazies.walls.heights.insert(height_key(id, w.slab.v.lazies.walls.list[k].keys[item.at]), h)
+                off = true
+            }
+        }
+        w.slab.v.lazies.walls.list[k].from = from
+        w.slab.v.lazies.walls.list[k].tall = tall
+        if off { w.slab.v.lazies.walls.list[k].place() }
+        // The item that was at the top stays there.
+        if w.slab.v.lazies.walls.list[k].hold is .Some(hold) {
+            let count = w.slab.v.lazies.walls.list[k].keys.len()
+            for i in 0..count {
+                if w.slab.v.lazies.walls.list[k].keys[i] != hold.key { continue }
+                let by = w.slab.v.lazies.walls.list[k].top[i] - hold.top
+                if std.f32.abs(by) > 0.1 {
+                    let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, o, w.slab.laid.target) - tall)
+                    let before = w.eph.scroll_of(scroll)
+                    let _ = w.eph.scroll_by(scroll, by, std.num.max<f32>(limit, limit + by), w.now_ns)
+                    w.slab.v.lazies.walls.list[k].from += w.eph.scroll_of(scroll) - before
+                    w.pending = w.pending.join(.Paint)
+                }
+                break
+            }
+            w.slab.v.lazies.walls.list[k].hold = .None
+        }
+        if off { again = true }
+        // Near the end: the app is asked once for each count, as a list asks.
+        let count = w.slab.v.lazies.walls.list[k].count
+        let left = w.slab.v.lazies.walls.list[k].more
+        if left > 0 && count > 0 && w.slab.v.lazies.walls.list[k].asked != count && !off {
+            let below = past(w.slab.v.lazies.walls.list[k].least, w.slab.v.lazies.walls.list[k].from + tall)
+            if count - std.num.min<u64>(below, count) <= left {
+                w.slab.v.lazies.walls.list[k].asked = count
+                w.slab.v.lazies.notices.push(ui.engine.ListNotice { list: id, code: w.slab.v.lazies.walls.list[k].more_code, key: 0 })
+                again = true
+            }
+        }
+        // Items that have come onto the screen and are not declared.
+        let (first, end) = w.slab.v.lazies.walls.list[k].window(0.0)
+        if first < w.slab.v.lazies.walls.list[k].first || end > w.slab.v.lazies.walls.list[k].end { again = true }
+        if !off {
+            // Nothing moved under what shows: these stay in their columns from now on.
+            if w.slab.v.lazies.walls.list[k].end > w.slab.v.lazies.walls.list[k].fixed { w.slab.v.lazies.walls.list[k].fixed = w.slab.v.lazies.walls.list[k].end }
+        }
+    }
+    again
+}

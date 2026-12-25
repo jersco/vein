@@ -1,0 +1,77 @@
+/// What only waits draws nothing while it does: `View.draw_in` and `sui.waited`.
+namespace testing.wait_tests
+
+pub enum Msg { Show, Hide, Full }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    on: bool = false
+    full: u64 = 0
+    /// How many times the bar said that it is full.
+    told: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        if msg is .Full { s.told += 1 } else { s.on = msg is .Show; if s.on { s.full = 1 } }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        sui.button(mut v, e, "show", "Show", sui.ButtonSpec {}, .Show)
+        sui.button(mut v, e, "hide", "Hide", sui.ButtonSpec {}, .Hide)
+        if sui.waited(mut v, "wait", s.on, 4.0) { sui.text(mut v, e, "done", "Time is up", .Body, .Primary) }
+        let a = sui.animate(mut v, "fill", s.full.to_f32(), e.theme.motion.settle)
+        if a.arrived { v.answer(.Full) }
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    (p, app)
+}
+
+test "a wait draws nothing until it is over" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Show") && p.settle(mut app)
+    assert p.w.next_deadline_ns() is .Some(_)
+    let then = p.work()
+    p.wait(mut app, 3.0)
+    assert p.gone("Time is up") && p.work().since(then).draws() == 0
+    p.wait(mut app, 1.5)
+    assert p.sees("Time is up") && p.work().since(then).draws() <= 2
+    assert p.w.next_deadline_ns() is .None
+}
+
+test "a draw that no longer asks drops the wait" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Show") && p.settle(mut app)
+    assert p.tap(mut app, "Hide") && p.settle(mut app)
+    assert p.w.next_deadline_ns() is .None
+}
+
+test "under Reduce Motion a wait is as long" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, "Show")
+    p.wait(mut app, 3.0)
+    assert p.gone("Time is up")
+    p.wait(mut app, 1.5)
+    assert p.sees("Time is up")
+}
+
+test "what a draw says once is sent once" {
+    let (p, app) = start()
+    assert p.settle(mut app) && app.told == 0
+    assert p.tap(mut app, "Show") && app.told == 0
+    p.wait(mut app, 1.0)
+    assert app.told == 1
+    p.wait(mut app, 5.0)
+    assert app.told == 1 && p.w.next_deadline_ns() is .None && !p.w.wants_frame()
+}

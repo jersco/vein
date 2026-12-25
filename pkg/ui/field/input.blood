@@ -1,0 +1,67 @@
+/// Navigation, pointer selection and change application for a single-line TextField. Caret
+/// steps, word runs and the shortcut table live in the shared `pkg/ui/text/edit_core.blood`.
+namespace ui
+
+/// `TextField`'s caret step over its whole value, through the shared `ui.edit_step` core.
+@budget(max_heap_allocs: 0)
+priv fn field_step(s: str, from: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    ui.edit_step(s, 0, s.len, from, right, unit)
+}
+
+priv fn field_delete(mut f: TextField, right: bool, unit: ui.CaretUnit, ns: u64) -> FieldAction {
+    let range = f.selection
+    if !range.empty() { return f.cut() }
+    let to = field_step(f.value, range.caret, right, unit)
+    let kind = if !(unit is .Grapheme) { FieldEdit.Separate } else if right { FieldEdit.Delete } else { FieldEdit.Backspace }
+    let span = FieldSelection { anchor: range.caret, caret: to }
+    field_edit(mut f, span.start(), span.end(), "", kind, ns)
+}
+
+@derive(Copy)
+struct FieldPointer {
+    down: bool = false
+    time: u64 = 0
+    x: f32 = 0.0
+    clicks: u32 = 0
+    origin: FieldSelection = FieldSelection {}
+}
+
+/// Positions are UTF-8 bytes in the last committed value. The platform owns
+/// transient composition. A committed replacement is one undoable edit.
+@derive(Copy)
+pub enum FieldOperation { Select, Type, Commit, Paste, Backspace, ForwardDelete, Cut, Undo, Redo }
+
+pub struct FieldChange {
+    operation: FieldOperation
+    selection: FieldSelection
+    text: str = ""
+    time_ns: u64 = 0
+    /// Set for offsets derived from a specific text snapshot. An unstamped
+    /// continuation after a write must use the editor's live selection.
+    basis: Option<u64> = .None
+}
+
+@budget(max_heap_allocs: 0)
+pub fn TextField.accepts(f: TextField, displayed_rev: u64, change: FieldChange) -> bool {
+    if change.basis is .Some(rev) { return rev == f.rev }
+    displayed_rev == f.rev || (change.selection.anchor == f.selection.anchor && change.selection.caret == f.selection.caret)
+}
+
+pub fn TextField.apply_change(mut f: TextField, change: FieldChange) -> FieldAction {
+    if change.basis is .Some(rev) && rev != f.rev { return .Pass }
+    let s = change.selection
+    if s.anchor != f.selection.anchor || s.caret != f.selection.caret {
+        f.select(s.anchor, s.caret)
+    }
+    match change.operation {
+        FieldOperation.Select => .Handled
+        FieldOperation.Type => f.commit(change.text, change.time_ns)
+        FieldOperation.Commit => f.commit_ime(change.text, change.time_ns)
+        FieldOperation.Paste => f.paste(change.text)
+        FieldOperation.Backspace => field_delete(mut f, false, .Grapheme, change.time_ns)
+        FieldOperation.ForwardDelete => field_delete(mut f, true, .Grapheme, change.time_ns)
+        FieldOperation.Cut => f.cut()
+        FieldOperation.Undo => field_history(mut f, false)
+        FieldOperation.Redo => field_history(mut f, true)
+    }
+}

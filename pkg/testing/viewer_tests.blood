@@ -1,0 +1,85 @@
+/// `sui.state_tile` and `sui.viewer`.
+namespace testing.viewer_tests
+
+pub enum Msg { Tiled(u64, sui.TileEvent), Look(Option<u64>) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    looking: Option<u64> = .None
+    heard: Vec<(u64, sui.TileEvent)> = []
+}
+
+fn state_of(i: u64) -> sui.TileState { if i == 1 { .Going(0.4) } else if i == 2 { .Failed } else { .Done } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.row("strip", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..3u64 {
+                    v.col_ix(i, ui.Box {}) { mut v =>
+                        let what = sui.StateTile { words: "Thing ${i + 1}", state: state_of(i), removable: true, from: "thing.$i" }
+                        sui.state_tile(mut v, e, "tile", what, { x => .Tiled(i, x) }) { mut v, side => sui.text(mut v, e, "face", "face $i", .Body, .Primary) }
+                    }
+                }
+            }
+            let what = sui.Viewer { open: s.looking, count: 3, from: ["thing.0", "thing.1", "thing.2"], shapes: [ui.Size { w: 3.0, h: 2.0 }] }
+            sui.viewer(mut v, e, "look", what, { at => .Look(at) }) { mut v, i, w, h =>
+                v.col("large", ui.Box.fixed(w, h)) { mut v => sui.text(mut v, e, "words", "large $i", .Title, .Primary) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tiled(i, x) => { s.heard.push((i, x)); if x == .Open { s.looking = .Some(i) } }
+            .Look(at) => s.looking = at
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+priv fn open() -> (testing.Phone<Msg>, App) {
+    let (p, app) = start()
+    assert p.tap(mut app, "Thing 1") && p.sees("large 0") && p.sees("1 of 3")
+    (p, app)
+}
+
+test "a tile says how far its thing got, and its keys remove and try again" {
+    let (p, app) = start()
+    assert p.sees("Thing 1") && p.sees("Thing 2, 40 percent") && p.sees("Thing 3, failed")
+    assert p.tap(mut app, "Remove Thing 2") && p.tap(mut app, "Try Thing 3 again")
+    assert p.check(app.heard.len() == 2 && app.heard[0].0 == 1 && app.heard[0].1 == .Remove && app.heard[1].0 == 2 && app.heard[1].1 == .Retry, "what the keys said")
+}
+
+test "a tap opens it full screen, and Close leaves" {
+    let (p, app) = open()
+    assert p.tap(mut app, "Close")
+    assert p.check(app.looking is .None, "closed") && p.gone("large 0")
+}
+
+test "a swipe goes to the next one" {
+    let (p, app) = open()
+    assert p.swipe_across(mut app, "large 0", .Left)
+    assert p.check(app.looking == .Some(1), "the app hears which") && p.sees("2 of 3")
+}
+
+test "a pull down leaves, and a short one does not" {
+    let (p, app) = open()
+    assert p.swipe(mut app, "large 0", .Down, 60.0)
+    p.wait(mut app, 1.0)
+    assert p.check(app.looking == .Some(0), "still open")
+    assert p.swipe(mut app, "large 0", .Down, 600.0)
+    assert p.check(app.looking is .None, "closed")
+}
+
+test "Escape leaves the viewer" {
+    let (p, app) = open()
+    assert p.key(mut app, "escape") && p.check(app.looking is .None, "closed")
+}

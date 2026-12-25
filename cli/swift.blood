@@ -1,0 +1,162 @@
+/// Swift packages a plugin names under "packages":
+///
+///     { "url": "https://github.com/airbnb/lottie-spm", "from": "4.5.0", "products": ["Lottie"] }
+///
+/// with "from", "exact", "revision" or "branch" for the version. They go into the Xcode project, and Xcode's list of
+/// what it took (Package.resolved) is kept in vein.lock, so that every build takes the same.
+namespace vein
+
+pub struct Package {
+    url: str
+    /// "from", "exact", "revision" or "branch".
+    kind: str
+    value: str
+    products: Vec<str>
+    /// The plugin that asks.
+    by: str = ""
+}
+
+const KINDS: [str; 4] = ["from", "exact", "revision", "branch"]
+
+/// What is wrong with a plugin's "packages", or "".
+pub fn packages_fault(list_: Data) -> str {
+    if list_ is .Null { return "" }
+    if !(list_ is .List(_)) { return "\"packages\" is not a list" }
+    for x in list_.items() {
+        if !(x is .Dict(_)) { return "\"packages\" has something that is not an object" }
+        for f in x.fields() { if f.key != "url" && f.key != "products" && f.key != "from" && f.key != "exact" && f.key != "revision" && f.key != "branch" { return "a Swift package has \"${f.key}\", which is not something it has: url, products, and one of from, exact, revision, branch" } }
+        let url = x.word("url", "")
+        if !(url.starts_with("https://") || url.starts_with("ssh://") || url.starts_with("git@")) || !letters(url, "._~:/@+-") { return "\"$url\" is not a Swift package's address: it starts with https://, ssh:// or git@" }
+        let versions: u64 = 0
+        for i in 0..KINDS.len() {
+            if !x.has(KINDS[i]) { continue }
+            versions += 1
+            if !letters(x.word(KINDS[i], ""), "._+/-") { return "$url: \"${KINDS[i]}\" is not a version, commit or branch" }
+        }
+        if versions != 1 { return "$url needs one of \"from\", \"exact\", \"revision\" or \"branch\"" }
+        if x.words("products").len() == 0 { return "$url needs \"products\": the names to link, from its Package.swift" }
+        for n in x.words("products") { if !letters(n, "_-") { return "$url: \"$n\" is not a product's name" } }
+    }
+    ""
+}
+
+fn letters(s: str, more: str) -> bool {
+    if s == "" || s.starts_with("-") { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_alnum(s.byte(i)) && !more.contains(s[i..i + 1]) { return false } }
+    true
+}
+
+pub fn packages_of(m: Module) -> Vec<Package> {
+    let out: Vec<Package> = []
+    for x in m.info.at("packages").items() {
+        for i in 0..KINDS.len() {
+            if x.has(KINDS[i]) { out.push(Package { url: x.word("url", ""), kind: KINDS[i].clone(), value: x.word(KINDS[i], ""), products: x.words("products"), by: m.name.clone() }); break }
+        }
+    }
+    out
+}
+
+/// What Xcode calls a package: the last part of its address.
+pub fn identity(url: str) -> str {
+    let last = name_of(url.replace(":", "/"))
+    if last.ends_with(".git") { last = last[0..last.len() - 4].clone() }
+    std.text.lower(last)
+}
+
+/// Whether version `v` is one that `p` allows.
+pub fn allows(p: Package, v: str) -> bool {
+    if p.kind == "exact" { return v == p.value }
+    if p.kind != "from" { return false }
+    let first = before(v, ".")
+    first == before(p.value, ".") && !newer(p.value, v)
+}
+
+/// One entry for each package, where several plugins ask for one. Refuses what cannot all be true.
+pub fn merged_packages(all: Vec<Package>) -> Vec<Package> fails { Stop } {
+    let out: Vec<Package> = []
+    for p in all {
+        let found = false
+        for i in 0..out.len() {
+            if identity(out[i].url) != identity(p.url) { continue }
+            found = true
+            let had = out[i].clone()
+            let both = "${had.by} and ${p.by} ask for the Swift package ${identity(p.url)}"
+            if had.url != p.url { fail Stop { words: "$both from two places: ${had.url} and ${p.url}." } }
+            if had.kind == p.kind && had.value == p.value {}
+            else if had.kind == "from" && p.kind == "from" && before(had.value, ".") == before(p.value, ".") { if newer(p.value, had.value) { out[i].value = p.value.clone() } }
+            else if had.kind == "from" && p.kind == "exact" && allows(had, p.value) { out[i].kind = "exact"; out[i].value = p.value.clone() }
+            else if had.kind == "exact" && p.kind == "from" && allows(p, had.value) {}
+            else { fail Stop { words: "$both in versions that do not fit together: ${had.kind} ${had.value} and ${p.kind} ${p.value}. One of the two has to change." } }
+            for n in p.products { if !has(out[i].products, n) { out[i].products.push(n.clone()) } }
+        }
+        if !found { out.push(p.clone()) }
+    }
+    out.sort_by { a, b => a.url.cmp(b.url) }
+    out
+}
+
+/// The first package the resolved list has no fitting version of, or none.
+pub fn uncovered(resolved: Data, packages: Vec<Package>) -> Option<Package> {
+    for p in packages {
+        let fits = false
+        for pin in resolved.at("pins").items() {
+            if pin.word("identity", "") != identity(p.url) { continue }
+            let state = pin.at("state")
+            fits = if p.kind == "revision" { state.word("revision", "") == p.value }
+                else if p.kind == "branch" { state.word("branch", "") == p.value }
+                else { allows(p, state.word("version", "")) }
+        }
+        if !fits { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// Every Swift package of every app in the project: they share one Xcode project.
+pub fn Project.swift_packages(p: Project) -> Vec<Package> needs { std.sys.Fs } fails { Stop } {
+    let all: Vec<Package> = []
+    for a in p.apps { for m in p.modules(a.name)? { for x in packages_of(m) { all.push(x.clone()) } } }
+    merged_packages(all)?
+}
+
+fn Project.resolved_file(p: Project) -> str { p.path("${p.xcodeproj()}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved") }
+
+/// Puts the versions vein.lock has where Xcode looks for them.
+pub fn Project.put_resolved(p: Project) needs { std.sys.Fs } fails { Stop } {
+    let locked = p.vein_lock()?.at("swift")
+    if locked is .Dict(_) { write(p.resolved_file(), "${locked.pretty()}\n")? }
+    else { remove(p.resolved_file()) }
+}
+
+/// Takes what Xcode resolved into vein.lock.
+pub fn Project.keep_resolved(p: Project) needs { std.sys.Fs } fails { Stop } {
+    let all = p.vein_lock()?
+    let now: Data = if exists(p.resolved_file()) && p.swift_packages()?.len() > 0 { parse(read_text(p.resolved_file())?, "Package.resolved")? } else { .Null }
+    if now is .Null { all.drop("swift") } else { all.set("swift", now) }
+    if all.json() == p.vein_lock()?.json() { return }
+    if all.fields().len() == 0 { remove(p.path(VEIN_LOCK)) } else { write(p.path(VEIN_LOCK), "${all.pretty()}\n")? }
+}
+
+/// What every call of xcodebuild is given. Refuses a build of a fetched plugin whose package the lock does not have.
+pub fn Project.package_args(p: Project) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let packages = p.swift_packages()?
+    if packages.len() == 0 { return [] }
+    // Checked out once for all builds, which also then work offline.
+    let args: Vec<str> = ["-clonedSourcePackagesDirPath", "${p.home}/.toolchain/swiftpm"]
+    let missing = uncovered(p.vein_lock()?.at("swift"), packages)
+    if missing is .Some(x) {
+        if p.pack(x.by) is .Some(k) && k.url != "" { fail Stop { words: "$VEIN_LOCK does not have the Swift package ${x.url} that ${x.by} asks for.\nTake the $VEIN_LOCK that goes with this code, or write it anew with: vein update" } }
+    } else { args.push("-onlyUsePackageVersionsFromResolvedFile") }
+    args
+}
+
+/// For `vein add` and `vein update`: has Xcode choose the versions, and keeps them.
+pub fn Project.resolve_swift(p: Project, a: App) needs { Mac } fails { Stop } {
+    let packages = p.swift_packages()?
+    if packages.len() == 0 { p.keep_resolved()?; return }
+    if uncovered(p.vein_lock()?.at("swift"), packages) is .None { return }
+    if !(std.os.target() is .MacOs) { say(yellow("The Swift packages' versions are chosen at the next build on a Mac.")); return }
+    say("Fetching the Swift packages...")
+    let r = run(["xcodebuild", "-resolvePackageDependencies", "-project", p.path(p.xcodeproj()), "-scheme", a.target(), "-clonedSourcePackagesDirPath", "${p.home}/.toolchain/swiftpm"])
+    if !r.ok { fail Stop { words: "Xcode could not fetch the Swift packages:\n${p.short(r.words())}" } }
+    p.keep_resolved()?
+}

@@ -1,0 +1,103 @@
+import UserNotifications
+
+final class NotifyPlugin: Plugin, NotifyCalls, UNUserNotificationCenterDelegate {
+    private let center = UNUserNotificationCenter.current()
+
+    override func setup() { center.delegate = self }
+
+    func here() async throws -> NotifyEvent { .here(.yes) }
+    func access() async throws -> NotifyEvent {
+        let may: NativeAccess = switch await center.notificationSettings().authorizationStatus {
+        case .notDetermined: .canAsk
+        case .authorized: .allowed
+        case .denied: .settingsOnly
+        // What is left: they come in quietly, or only for a while.
+        default: .partly
+        }
+        return .access(may)
+    }
+    func ask() async throws -> NotifyEvent {
+        // It throws where notes were refused before, which `access` says better.
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        return try await access()
+    }
+
+    func after(note: NotifyNote, seconds: Double) async throws -> NotifyEvent {
+        try await add(note, UNTimeIntervalNotificationTrigger(timeInterval: max(0.1, seconds), repeats: false))
+    }
+    func at(note: NotifyNote, time: Double) async throws -> NotifyEvent {
+        let when = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: time))
+        return try await add(note, UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
+    }
+    func daily(note: NotifyNote, hour: Int, minute: Int) async throws -> NotifyEvent {
+        try await add(note, UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: hour, minute: minute), repeats: true))
+    }
+    func cancel(id: String) async throws {
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+    func cancelAll() async throws {
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+    }
+    func waiting() async throws -> NotifyEvent { .waiting(await center.pendingNotificationRequests().map(\.identifier)) }
+    func badge(count: Int) async throws { try await center.setBadgeCount(count) }
+    func category(id: String, buttons: [NotifyButton]) async throws {
+        let others = await center.notificationCategories().filter { $0.identifier != id }
+        center.setNotificationCategories(others.union([UNNotificationCategory(identifier: id, actions: buttons.map(Self.action), intentIdentifiers: [])]))
+    }
+    // Android sorts notifications into channels the person can turn off. Apple devices have no such thing.
+    func channel(channel: NotifyChannel) async throws {}
+
+    private static func action(_ b: NotifyButton) -> UNNotificationAction {
+        UNNotificationAction(identifier: b.id, title: b.words, options: b.destructive ? [.destructive, .foreground] : .foreground)
+    }
+
+    private func add(_ note: NotifyNote, _ trigger: UNNotificationTrigger) async throws -> NotifyEvent {
+        guard [.authorized, .provisional, .ephemeral].contains(await center.notificationSettings().authorizationStatus) else {
+            throw Failure(.denied, "Notifications are not allowed. Call notify.ask first.")
+        }
+        let content = UNMutableNotificationContent()
+        content.title = note.title
+        content.body = note.body
+        content.userInfo = ["data": note.data]
+        content.sound = note.sound ? .default : nil
+        if note.badge >= 0 { content.badge = note.badge as NSNumber }
+        let actions = note.buttons.map(Self.action)
+        if !actions.isEmpty {
+            content.categoryIdentifier = actions.map { "\($0.identifier):\($0.title)" }.joined(separator: "|")
+            // iOS keeps one set of categories for the whole app.
+            let category = UNNotificationCategory(identifier: content.categoryIdentifier, actions: actions, intentIdentifiers: [])
+            center.setNotificationCategories(await center.notificationCategories().union([category]))
+        }
+        try await center.add(UNNotificationRequest(identifier: note.id, content: content, trigger: trigger))
+        return .scheduled(note.id)
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent note: UNNotification) async -> UNNotificationPresentationOptions {
+        let id = note.request.identifier
+        await MainActor.run {
+            emit(NotifyEvent.arrived(id))
+            // A message from a server may carry something for the app. The `push` module passes it on.
+            if note.request.trigger is UNPushNotificationTrigger { NotificationCenter.default.post(name: Notification.Name("BloodRemoteShown"), object: note.request.content.userInfo) }
+        }
+        return [.banner, .list, .sound, .badge]
+    }
+    // Not `async`: what iOS does once it is told we are done has to happen on the main thread, or it ends the app.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive answer: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        let request = answer.notification.request, button = answer.actionIdentifier == UNNotificationDefaultActionIdentifier ? "" : answer.actionIdentifier
+        let id = request.identifier, data = Self.data(request.content.userInfo)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { self.emit(NotifyEvent.tapped(id: id, button: button, data: data)) }
+            done()
+        }
+    }
+    /// What `Note.data` was, or what a server put under "data".
+    nonisolated private static func data(_ info: [AnyHashable: Any]) -> String {
+        if let text = info["data"] as? String { return text }
+        var rest: Any = info.filter { $0.key as? String != "aps" }
+        if let data = info["data"] { rest = data }
+        guard JSONSerialization.isValidJSONObject(rest), let json = try? JSONSerialization.data(withJSONObject: rest, options: .sortedKeys) else { return "" }
+        return (rest as? [AnyHashable: Any])?.isEmpty == true ? "" : String(decoding: json, as: UTF8.self)
+    }
+}

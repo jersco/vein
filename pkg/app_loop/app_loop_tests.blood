@@ -1,0 +1,198 @@
+/// What the app loop does with an event, seen by a host of the test's own: a window without a screen.
+namespace app_loop.app_loop_tests
+
+pub enum Msg { Draft(str), Load, Heard, Flip, LetGo(f32) }
+
+pub struct App {
+    draft: str = ""
+    flipped: bool = false
+    heard: bool = false
+    /// How fast the pan on the grip was let go.
+    let_go: f32 = 0.0
+    /// What happened, in the order it happened.
+    log: Vec<str> = []
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Draft(x) => s.draft = x.clone()
+        .Load => { s.log.push("load"); let _ = cmds.native("http.send", native.Args.new().text("https://example.com").packed()) }
+        .Heard => s.heard = true
+        .Flip => { s.log.push("flip"); s.flipped = !s.flipped }
+        .LetGo(speed) => s.let_go = speed
+    }
+}
+
+/// A page a phone shows in full, with the field near the bottom: with the keyboard up it has to scroll.
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    v.scroll("page", ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { h: .Fixed(640.0) }) { mut v =>
+            v.button("load", "Load", .Load)
+            v.button("flip", "Flip", .Flip)
+            // Something that takes a while to get where it is going.
+            let at = v.slide("at", 0.0)
+            v.slide_to(at, if s.flipped { 100.0 } else { 0.0 }, ui.motion.Token { enter: ui.motion.Spring { duration: 0.3, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.3, bounce: 0.0 } })
+            v.col("knob", ui.Box { w: .Fixed(10.0 + v.slide_now(at).x), h: .Fixed(10.0) }) { mut _v => }
+            v.col("grip", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }) { mut v =>
+                if v.pan(.Down) is .Some(p) && p.kind is .End { v.answer(.LetGo(p.vy)) }
+            }
+        }
+        v.field("say", "Reply", s.draft, ui.FieldSpec {}) { move x => .Draft(move x) }
+        v.col("below", ui.Box { h: .Fixed(40.0) }) { mut _v => }
+    }
+}
+
+struct Wiring {}
+
+impl app_loop.Wiring<App, Msg> for app_loop.app_loop_tests.Wiring {
+    fn follow(mut _s: app_loop.app_loop_tests.Wiring, mut app: App, mut _w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> ui.tokens.Theme {
+        if ev.kind == ui.engine.EV_UP { app.log.push("finger up") }
+        .Dark
+    }
+    fn heard(mut _s: app_loop.app_loop_tests.Wiring, mut _app: App, mut r: native.Reply, _bytes: [u8]) -> Option<Msg> {
+        if r.module == "push" { .Some(.Load) } else { .Some(.Heard) }
+    }
+}
+
+struct Window {
+    w: ui.Scene<Msg>
+    sh: ui.Window
+    kept: ui.ios.Kept = ui.ios.Kept {}
+    motion: ui.MotionPref = .Instant
+    now: u64 = 1_000_000
+    /// How many frames were put up, and the calls made of the phone.
+    frames: u64 = 0
+    calls: Vec<str> = []
+}
+
+priv fn opened(mut app: App) -> Window {
+    let s = Window { w: ui.Scene.open<Msg>(256, 402.0, 874.0), sh: ui.Window.headless(.Light) }
+    let _ = s.send(mut app, ui.engine.EV_RESIZE, 402 * 16, 874 * 16)
+    s
+}
+
+/// One event through the loop, and what it asks of the host.
+priv fn Window.send(mut s: Window, mut app: App, kind: u32, a: i32, b: i32, text: Vec<u8> = []) -> u32 {
+    s.now += 8_333_333
+    s.event(mut app, ui.engine.HostEvent { kind, mods: 0u32, a, b, t_ns: s.now }, text.clone())
+}
+
+/// A raw touch, with the finger's own time.
+priv fn Window.finger(mut s: Window, mut app: App, phase: u32, x: f32, y: f32, t_ns: u64) {
+    let _ = s.event(mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns }, [])
+}
+
+priv fn Window.event(mut s: Window, mut app: App, ev: ui.engine.HostEvent, text: Vec<u8>) -> u32 {
+    let frames = 0u64
+    let calls: Vec<str> = []
+    let motion = s.motion
+    let out = app_loop.event(mut app, mut s.w, mut s.sh, mut s.kept, ev, text.view_of(), motion, mut app_loop.app_loop_tests.Wiring {},
+        { mut w, app, mut shell => w.step(app, mut shell, ui.OutlineText {}) },
+        { mut _w, mut _shell, mut _kept => frames += 1 },
+        { => 1u32 },
+        { _id, name, _args => calls.push(name.clone()) })
+    s.frames += frames
+    for c in calls { s.calls.push(c.clone()) }
+    out
+}
+
+priv fn Window.find(s: Window, words: str) -> ui.Rect {
+    for x in ui.ios.spoken(s.w) { if x.words == words { return x.rect } }
+    ui.Rect.zero()
+}
+
+priv fn Window.tap(mut s: Window, mut app: App, words: str) {
+    let r = s.find(words)
+    let (x, y) = (((r.x + r.w / 2.0) * 16.0).to_i32(), ((r.y + r.h / 2.0) * 16.0).to_i32())
+    let _ = s.send(mut app, ui.engine.EV_DOWN, x, y)
+    let _ = s.send(mut app, ui.engine.EV_UP, x, y)
+}
+
+priv fn Window.refresh(mut s: Window, mut app: App) -> u32 { s.send(mut app, ui.engine.EV_TICK, 402 * 16, 874 * 16) }
+
+test "a field low on the page scrolls above the keyboard" {
+    let app = App {}
+    let s = opened(mut app)
+    let shown = 874.0 - 336.0
+    let before = s.find("Reply")
+    s.tap(mut app, "Reply")
+    assert before.bottom() > shown && s.find("Reply").y == before.y
+    // The keyboard comes up: the view ends at its top.
+    let _ = s.send(mut app, ui.engine.EV_RESIZE, 402 * 16, (874 - 336) * 16)
+    assert s.find("Reply").bottom() <= shown && s.find("Reply").y > 0.0
+    // Without it the page is short enough not to scroll, so it goes back.
+    let _ = s.send(mut app, ui.engine.EV_RESIZE, 402 * 16, 874 * 16)
+    assert s.find("Reply").y == before.y
+}
+
+test "an answer that arrives while text is being written does not disturb it" {
+    let app = App {}
+    let s = opened(mut app)
+    s.tap(mut app, "Reply")
+    let field = s.w.focused()
+    // Marked text, such as half a word of Japanese: the answer comes before it is finished.
+    let _ = s.send(mut app, ui.engine.EV_PREEDIT, 0, 0, std.bytes.of_str("Hel"))
+    let _ = s.send(mut app, native.EV_NATIVE, 0, 0, native.Args.new().text("http").text("got").flag(true).packed())
+    assert app.heard && app.draft == "Hel" && field != ui.Id.none() && s.w.focused() == field
+    let _ = s.send(mut app, ui.engine.EV_COMMIT, 0, 0, std.bytes.of_str("Hello"))
+    assert app.draft == "Hello" && s.w.focused() == field
+}
+
+test "a frame is asked for only when something moves" {
+    let app = App {}
+    let s = opened(mut app)
+    s.motion = .Full
+    assert (s.refresh(mut app) & 1u32) == 0u32
+    s.tap(mut app, "Flip")
+    assert app.flipped && (s.refresh(mut app) & 1u32) != 0u32
+    for _ in 0..240 { let _ = s.refresh(mut app) }
+    assert (s.refresh(mut app) & 1u32) == 0u32
+}
+
+test "the settings are followed before the finger does anything, and before the frame" {
+    let app = App {}
+    let s = opened(mut app)
+    s.tap(mut app, "Load")
+    assert app.log.len() == 2 && app.log[0] == "finger up" && app.log[1] == "load"
+    assert s.sh.core.theme is .Dark && s.calls.len() == 1 && s.calls[0] == "http.send"
+}
+
+test "what comes while the app is away is heard without a frame, and what it asks for is made" {
+    let app = App {}
+    let s = opened(mut app)
+    let frames = s.frames
+    let out = s.send(mut app, native.EV_WAKE, 0, 0, native.Args.new().text("push").text("message").flag(true).packed())
+    assert out == app_loop.WOKE_AND_ASKED && s.frames == frames && app.log.len() == 1 && s.calls.len() == 1 && s.calls[0] == "http.send"
+}
+
+test "a pan's speed is the finger's, however far ahead the screen is" {
+    let app = App {}
+    let s = opened(mut app)
+    let y = s.find("Flip").bottom() + 60.0
+    // A refresh 40 ms after what the finger will say, as after a frame that took long.
+    let from = s.now
+    s.now += 40_000_000
+    let _ = s.refresh(mut app)
+    s.finger(mut app, ui.touch.DOWN, 100.0, y, from)
+    // Ten points every 8 ms, several samples before the next refresh: 1250 points a second.
+    for i in 1..=5 { s.finger(mut app, ui.touch.MOVE, 100.0, y + 10.0 * i.to_f32(), from + i * 8_000_000) }
+    s.finger(mut app, ui.touch.UP, 100.0, y + 50.0, from + 41_000_000)
+    assert app.let_go > 1100.0 && app.let_go < 1400.0
+}
+
+// Android makes what scrolls out of this, so that TalkBack can ask for more of it.
+test "a phone's screen reader is told what scrolls around each thing it reads" {
+    let app = App {}
+    let s = opened(mut app)
+    let nodes: Vec<ui.engine.A11yNode> = []
+    ui.ios.visible(s.w, mut nodes)
+    let page = 0u64
+    for x in ui.ios.spoken(s.w) { if x.role is .ScrollView { page = x.id.bits } }
+    assert page != 0 && nodes.len() > 0
+    for n in nodes { assert n.parent == page }
+}

@@ -1,0 +1,101 @@
+/// `sui.context_menu`, and the same menu on a row: held, chosen from, left.
+namespace testing.held_menu_tests
+
+@derive(Eq, Show)
+pub enum Msg { Copy, Delete, Open, Back }
+
+pub struct App { system: sui.System, got: Vec<Msg> = [] }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.got.push(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "page", sui.Bar { title: "Held" }, { _t => .Back }) { mut v =>
+        sui.section(mut v, e, "notes", "Notes", "") { mut v =>
+            sui.item_row(mut v, e, "meal", sui.Item {
+                title: "Porridge", tap: .Open
+                actions: [sui.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete }]
+            })
+            let inside = e
+            sui.context_menu(mut v, e, "note", [sui.RowAction { words: "Copy", symbol: "doc.on.doc", msg: .Copy }]) { mut v =>
+                sui.row(mut v, inside, "row") { mut v => sui.span(mut v, inside, "words", "A note", .Body, .Primary) }
+            }
+        }
+    }
+}
+
+fn open(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    app
+}
+
+test "held, it opens a menu; the line chosen sends its message and closes it" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.gone("Copy")
+    assert p.hold(mut app, "A note") && p.settle(mut app)
+    assert p.sees(testing.button("Copy"))
+    assert p.tap(mut app, "Copy") && p.settle(mut app)
+    assert app.got.len() == 1 && app.got[0] == .Copy
+    assert p.gone("Copy")
+}
+
+test "the mouse's right button opens it at once, and presses nothing" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = open(mut p)
+    assert p.right_click(mut app, "A note") && p.settle(mut app)
+    assert p.sees(testing.button("Copy")) && app.got.len() == 0
+    assert p.tap(mut app, "Copy") && p.settle(mut app)
+    assert app.got.len() == 1 && app.got[0] == .Copy
+    // On a row that opens when pressed, too: it shows the row's menu and does not open it.
+    assert p.right_click(mut app, "Porridge") && p.settle(mut app)
+    assert p.sees(testing.button("Delete")) && app.got.len() == 1
+}
+
+test "a tap beside it closes it and sends nothing" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.hold(mut app, "A note") && p.settle(mut app)
+    assert p.tap(mut app, testing.words("Held")) && p.settle(mut app)
+    assert p.gone("Copy") && app.got.len() == 0
+}
+
+test "a screen reader chooses a line, and the menu closes" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.hold(mut app, "A note") && p.settle(mut app)
+    assert p.activate(mut app, "Copy") && p.settle(mut app)
+    assert app.got.len() == 1 && app.got[0] == .Copy
+    assert p.gone("Copy")
+}
+
+test "a row's actions are its held menu, and it opens again" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    for turn in 0..2 {
+        assert p.hold(mut app, testing.containing("Porridge")) && p.settle(mut app)
+        assert p.tap(mut app, testing.button("Delete")) && p.settle(mut app)
+        assert app.got.len() == turn + 1 && app.got[turn] == .Delete
+    }
+}
+
+test "the finger that held slides on to a line and lets go there" {
+    for thing in ["A note", "Porridge"] {
+        let p = testing.phone<Msg>()
+        let app = open(mut p)
+        assert p.touch(mut app, testing.containing(thing))
+        p.rest(mut app, 0.7)
+        let line = p.rect(if thing == "A note" { "Copy" } else { "Delete" })
+        p.move_to(mut app, line.x + line.w * 0.5, line.y + line.h * 0.5, 0.3)
+        p.lift(mut app)
+        p.settle(mut app)
+        assert p.check(app.got.len() == 1 && app.got[0] == (if thing == "A note" { Msg.Copy } else { Msg.Delete }), "the line under the finger, once: $thing")
+        assert p.gone("Copy") && p.gone("Delete")
+    }
+}

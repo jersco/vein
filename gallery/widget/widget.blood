@@ -1,0 +1,91 @@
+/// Two widgets: steps for the week, sent by the app, and a glass-of-water counter that works without it. The counter is a
+/// control as well, and "lamp" is a control alone, a switch.
+namespace gallery.widget
+
+priv const RED: widget.Ink = .Pair { light: 0xdc2626u32, dark: 0xff5a52u32 }
+priv const BLUE: widget.Ink = .Pair { light: 0x0088ffu32, dark: 0x3da5ffu32 }
+
+pub fn draw(mut v: widget.View, c: widget.Context) {
+    // In Control Center and Quick Settings: a button that drinks, and a switch.
+    if c.size == .Control {
+        if c.kind == "lamp" { v.control("turn", "power", if c.data == "on" { "On" } else { "Off" }, .Some(c.data == "on")) }
+        else { v.control("drink", "drop.fill", "${count(c.data)} glasses") }
+        return
+    }
+    if c.kind == "water" { water(mut v, c) } else { steps(mut v, c) }
+}
+
+/// What a button does: takes the widget's data and returns the new.
+pub fn tap(c: widget.Context, action: str) -> str {
+    if action == "turn" { return if c.data == "on" { "off" } else { "on" } }
+    let n = count(c.data)
+    if action == "drink" { "${n + 1}" } else { "0" }
+}
+
+priv fn count(data: str) -> i64 { try { std.num.parse_i64(data)? } catch { _ => 0 } }
+
+/// The app sends the last seven days as "1200,3400,…".
+priv fn days(c: widget.Context) -> Vec<f64> {
+    if c.data == "" { return if c.preview { [4200.0, 6100.0, 5300.0, 8800.0, 7400.0, 3900.0, 6543.0] } else { [0.0] } }
+    [try { std.num.parse_f64(x)? } catch { _ => 0.0 } for x in c.data.split(",")]
+}
+
+/// 6543 -> "6,543"
+priv fn grouped(n: i64) -> str {
+    if n < 1000 { return "${n}" }
+    let rest = "${1000 + n % 1000}"
+    "${grouped(n / 1000)},${rest[1..4]}"
+}
+
+priv fn steps(mut v: widget.View, c: widget.Context) {
+    let week = days(c)
+    let today = week[week.len() - 1]
+    let words = grouped((today + 0.5).to_i64())
+    let goal = today / 8000.0
+    v.opens("bloodgallery://steps")
+    match c.size {
+        .Inline => v.text("${words} steps", widget.Font {})
+        .Circular => v.ring(goal, 5.0, .Primary) { mut v =>
+            v.column(widget.Stack { gap: 0.0, align: .Center }) { mut v =>
+                v.symbol("figure.walk", 14.0, .Primary)
+                v.text(words, widget.Font { size: 11.0, weight: .Semibold })
+            }
+        }
+        .Rectangular => v.column(widget.Stack { gap: 3.0, fill: true }) { mut v =>
+            v.text("${words} steps", widget.Font { size: 16.0, weight: .Semibold })
+            v.bar(goal, 6.0, .Primary)
+            v.text("of 8,000", widget.Font { size: 12.0, ink: .Secondary })
+        }
+        _ => {
+            v.background(.Pair { light: 0xffffffu32, dark: 0x2a1214u32 }, .Pair { light: 0xffecebu32, dark: 0x140a0bu32 })
+            v.column(widget.Stack { gap: 4.0, fill: true }) { mut v =>
+                v.row(widget.Stack { gap: 5.0, align: .Center }) { mut v =>
+                    v.symbol("figure.walk", 15.0, RED)
+                    v.text("Steps", widget.Font { size: 14.0, weight: .Semibold, ink: RED })
+                    v.spacer()
+                }
+                v.text(words, widget.Font { size: 32.0, weight: .Bold, design: .Rounded })
+                v.spacer()
+                v.chart(week, RED)
+            }
+        }
+    }
+}
+
+priv fn water(mut v: widget.View, c: widget.Context) {
+    let n = if c.preview && c.data == "" { 5 } else { count(c.data) }
+    v.background(.Pair { light: 0xffffffu32, dark: 0x0d1b2au32 }, .Pair { light: 0xdff0ffu32, dark: 0x08111bu32 })
+    v.column(widget.Stack { gap: 8.0, align: .Center, fill: true }) { mut v =>
+        v.row(widget.Stack { align: .Center }) { mut v =>
+            v.ring(n.to_f64() / 8.0, 9.0, BLUE) { mut v => v.text("${n}", widget.Font { size: 26.0, weight: .Bold, design: .Rounded }) }
+        }
+        v.row(widget.Stack { gap: 8.0, align: .Center }) { mut v =>
+            v.button("drink") { mut v =>
+                v.row(widget.Stack { gap: 4.0, align: .Center, pad: 7.0, bg: BLUE, radius: 14.0, fill: true }) { mut v =>
+                    v.symbol("drop.fill", 13.0, .White)
+                    v.text("Drink", widget.Font { size: 14.0, weight: .Semibold, ink: .White })
+                }
+            }
+        }
+    }
+}

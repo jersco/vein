@@ -1,0 +1,132 @@
+/// The calendar and the week strip: what they mark, what can be picked, and how a finger turns them.
+namespace testing.calendar_tests
+
+pub enum Msg { Cal(sui.DateTap), Day(std.time.Date) }
+pub struct App {
+    system: sui.System = sui.System {}
+    strip: bool = false
+    /// Days since 1970: 20808 is Monday 21 December 2026. A test's today is Wednesday the 23rd, 20810.
+    day: i64 = 20808
+    month: sui.Month = sui.Month { year: 2026, month: 12u8 }
+    /// The last day that can be picked, or 0.
+    last: i64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        let chosen = std.time.civil_from_days(s.day)
+        let last: Option<std.time.Date> = if s.last == 0 { .None } else { .Some(std.time.civil_from_days(s.last)) }
+        let marks: Vec<sui.DayMark> = [sui.DayMark { day: std.time.civil_from_days(20809), share: 0.6, words: "900 calories" }]
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            if s.strip {
+                sui.week_strip(mut v, e, "week", chosen, { d => .Day(d) }, sui.WeekSpec { marks, last })
+            } else {
+                sui.date_picker(mut v, e, "cal", chosen, s.month, { t => .Cal(t) }, sui.DateSpec { marks, last })
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Cal(.Pick(d)) => s.day = std.time.days_from_civil(d)
+            .Cal(.Show(m)) => s.month = m
+            .Day(d) => s.day = std.time.days_from_civil(d)
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn made(strip: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, strip }
+    p.show(mut app)
+    p.settle(mut app)
+    (p, app)
+}
+
+test "the calendar marks today apart from the chosen day, and says a day's mark" {
+    let (p, app) = made(false)
+    assert p.chosen("21") && !p.chosen("23")
+    assert p.check(p.value("23") == "Today", "23 says ${p.value("23")}")
+    assert p.check(p.value("22") == "900 calories", "22 says ${p.value("22")}")
+    assert p.tap(mut app, "24")
+    assert p.check(app.day == 20811, "picked ${app.day}") && p.chosen("24") && !p.chosen("21")
+}
+
+test "a month turns with the finger, and draws only when the finger comes and goes" {
+    let (p, app) = made(false)
+    let r = p.rect("15")
+    p.finger_down(mut app, r.x + 200.0, r.y + 10.0)
+    p.move_to(mut app, r.x + 180.0, r.y + 10.0)
+    let before = p.work()
+    p.move_to(mut app, r.x + 20.0, r.y + 10.0, 0.3)
+    let held = p.work().since(before)
+    assert p.check(held.draws() == 0, "${held.draws()} draws while the finger moved")
+    // The month that comes is there under the finger.
+    assert p.sees("31")
+    p.move_to(mut app, r.x - 60.0, r.y + 10.0)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.sees("January 2027") && app.month == sui.Month { year: 2027, month: 1u8 }
+    assert p.tap(mut app, "Previous month") && p.sees("December 2026")
+}
+
+test "days past the last one are dim, read but not picked, and the month after them cannot be turned to" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, last: 20810 }
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.disabled("24") && !p.disabled("23") && p.disabled("Next month")
+    let r = p.rect("15")
+    p.finger_down(mut app, r.x + 250.0, r.y + 10.0)
+    p.move_to(mut app, r.x + 20.0, r.y + 10.0, 0.4)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert app.month.month == 12u8 && app.month.year == 2026
+}
+
+test "the week strip turns a week with the finger and keeps the weekday" {
+    let (p, app) = made(true)
+    assert p.chosen("Monday, December 21, 2026")
+    let r = p.rect("Wednesday, December 23, 2026")
+    p.finger_down(mut app, r.x + 100.0, r.y + 30.0)
+    p.move_to(mut app, r.x + 80.0, r.y + 30.0)
+    let before = p.work()
+    p.move_to(mut app, r.x - 60.0, r.y + 30.0, 0.3)
+    assert p.check(p.work().since(before).draws() == 0, "draws while the finger moved")
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.day == 20815, "chose ${app.day}") && p.chosen("Monday, December 28, 2026")
+    // Today is a tap away from another week.
+    assert p.tap(mut app, "Today") && app.day == 20810 && p.chosen("Wednesday, December 23, 2026")
+}
+
+test "a screen reader turns the week too" {
+    let (p, app) = made(true)
+    assert p.activate(mut app, "Next week") && app.day == 20815
+    assert p.activate(mut app, "Previous week") && app.day == 20808
+}
+
+test "the week strip stops at the last day" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, strip: true, day: 20802, last: 20808 }
+    p.show(mut app)
+    p.settle(mut app)
+    // Tuesday the 15th: the week after ends at Monday the 21st.
+    let r = p.rect("Wednesday, December 16, 2026")
+    p.finger_down(mut app, r.x + 200.0, r.y + 30.0)
+    p.move_to(mut app, r.x + 20.0, r.y + 30.0, 0.3)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.day == 20808, "chose ${app.day}") && p.disabled("Tuesday, December 22, 2026")
+}
+
+test "weeks start where the owner's do" {
+    let p = testing.phone<Msg>()
+    p.locale(testing.germany())
+    let app = App { system: p.system, strip: true }
+    p.show(mut app)
+    p.settle(mut app)
+    // Monday first: the 21st is at the left and Sunday the 27th at the right.
+    assert p.rect("Monday, 21 December 2026").x < p.rect("Sunday, 27 December 2026").x
+}
