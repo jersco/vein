@@ -2,16 +2,23 @@ package blood
 
 import android.Manifest
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.Geofence
+import com.google.android.gms.location.GeofenceStatusCodes
 import com.google.android.gms.location.GeofencingEvent
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
@@ -19,6 +26,8 @@ import org.json.JSONObject
 
 /** Google's geofencing for the fences, or the system's proximity alerts without it. */
 class GeofencePlugin : Plugin(), GeofenceCalls {
+    // As the app starts, so that what was lost while it was closed is watched again, and what stands in the way is said.
+    override fun setup() = Fences.restore(context, lost = false) { emit(GeofenceEvent.Failed(it)) }
     override suspend fun here(): GeofenceEvent = GeofenceEvent.Here(NativeHere.Yes)
     override suspend fun access(): GeofenceEvent = GeofenceEvent.Access(when {
         has(Manifest.permission.ACCESS_FINE_LOCATION) && Fences.may(context, always = true) -> NativeAccess.Allowed
@@ -74,27 +83,75 @@ internal object Fences {
         remove(c, id)
         val f = JSONObject().put("latitude", latitude).put("longitude", longitude).put("radius", radius)
         kept(c).edit().putString(id, f.toString()).commit()
-        watch(c, id, f) { why -> kept(c).edit().remove(id).commit(); failed(why) }
+        await(c)
+        watch(c, id, f) { why -> forget(c, id); failed(why) }
     }
     fun remove(c: Context, id: String) {
         if (!kept(c).contains(id)) return
         places(c).removeProximityAlert(alert(c, id))
         if (google(c)) LocationServices.getGeofencingClient(c).removeGeofences(listOf(id))
+        forget(c, id)
+    }
+    private fun forget(c: Context, id: String) {
         kept(c).edit().remove(id).commit()
+        if (kept(c).all.isEmpty()) jobs(c).cancel(JOB)
     }
-    /** A restart of the phone forgets them. */
-    fun restore(c: Context) {
-        if (may(c, always = true)) for ((id, f) in all(c)) try { watch(c, id, f) {} } catch (_: SecurityException) {}
+    private fun state(c: Context) = c.getSharedPreferences("blood.geofence.state", Context.MODE_PRIVATE)
+    /** Remembers that the fences may be gone, until they have been registered again. */
+    fun lose(c: Context, lost: Boolean = true) = state(c).edit().putBoolean("lost", lost).apply()
+    /** Has the fences watched again where they are gone: a restart of the phone forgets them, a forced stop of the app
+     * takes them, and so does Google's service when location is switched off. `failed` is told what stands in the way. */
+    fun restore(c: Context, lost: Boolean, failed: (Failure) -> Unit) {
+        if (all(c).isEmpty()) return
+        // The job that waits for the location setting does not outlive a restart or a forced stop either. A start that
+        // lost nothing registers nothing, so that Google keeps what it knows of each fence.
+        val gone = lost || jobs(c).getPendingJob(JOB) == null || state(c).getBoolean("lost", false)
+        await(c)
+        if (!may(c, always = true)) { lose(c); return failed(Failure("denied", "The fences are not watched: the app may not use the location at all times.")) }
+        if (!places(c).isLocationEnabled) { lose(c); return failed(Failure("unavailable", "Location is switched off. The fences are watched again when it is on.")) }
+        if (!gone) return
+        lose(c, false)
+        for ((id, f) in all(c)) try { watch(c, id, f) { lose(c); failed(Failure("unavailable", it)) } } catch (_: SecurityException) { lose(c) }
     }
+
+    private const val JOB = 0x564E10
+    private fun jobs(c: Context) = c.getSystemService(JobScheduler::class.java)
+    /** Has the system run `GeofenceJobs` when location is switched off or on, also with the app closed. Such a job does
+     * not outlive a restart of the phone: `restore` asks for it again after one. */
+    fun await(c: Context) {
+        @Suppress("DEPRECATION") val mode = Settings.Secure.getUriFor(Settings.Secure.LOCATION_MODE)
+        jobs(c).schedule(JobInfo.Builder(JOB, ComponentName(c, GeofenceJobs::class.java))
+            .addTriggerContentUri(JobInfo.TriggerContentUri(mode, 0)).setTriggerContentMaxDelay(5_000).build())
+    }
+    fun off(c: Context) = !places(c).isLocationEnabled
+
+    /** Says what went wrong to an app that is running. One that is closed finds it again as it opens. */
+    fun say(why: Failure) {
+        Headless.current()?.plugin("geofence")?.emit(GeofenceEvent.Failed(why))
+    }
+}
+
+class GeofenceJobs : JobService() {
+    override fun onStartJob(job: JobParameters): Boolean {
+        Fences.restore(applicationContext, lost = true, Fences::say)
+        return false
+    }
+    override fun onStopJob(job: JobParameters) = false
 }
 
 class GeofenceAlerts : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) return Fences.restore(c)
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) return Fences.restore(c, lost = true, Fences::say)
         val crossed: List<String>; val inside: Boolean
         if (intent.action == GOOGLE) {
             val event = GeofencingEvent.fromIntent(intent) ?: return
-            if (event.hasError()) return
+            if (event.hasError()) {
+                // Location switched off is said by `GeofenceJobs`, which also has them watched again.
+                val gone = event.errorCode == GeofenceStatusCodes.GEOFENCE_NOT_AVAILABLE
+                if (gone) Fences.lose(c)
+                if (!gone || !Fences.off(c)) Fences.say(Failure("unavailable", if (gone) "The fences are not watched. Is Google's location accuracy on?" else GeofenceStatusCodes.getStatusCodeString(event.errorCode)))
+                return
+            }
             crossed = event.triggeringGeofences.orEmpty().map { it.requestId }
             inside = event.geofenceTransition == Geofence.GEOFENCE_TRANSITION_ENTER
         } else {

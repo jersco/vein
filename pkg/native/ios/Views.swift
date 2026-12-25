@@ -89,6 +89,17 @@ private final class Clip: UIView {
     /// `vein do`, and a test played here, do to a text view what a person would: see pkg/drive.
     func drive(_ r: PacketReader) {
         let key = UInt64(bitPattern: Int64(r.int())), what = r.text(), words = r.text()
+        // `turn` is of the screen itself, not of a view. A Mac's window does not turn, and the player says so.
+        if what == "turn" {
+            #if !targetEnvironment(macCatalyst)
+            guard let window = blood_native_surface()?.window, let scene = window.windowScene else { return }
+            window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: words == "landscape" ? .landscapeRight : .portrait)) { why in
+                NSLog("Blood: the screen did not turn: %@", why.localizedDescription)
+            }
+            #endif
+            return
+        }
         entries[key]?.view.drive(what, words)
     }
 

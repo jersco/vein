@@ -24,6 +24,10 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
     /** Whether it goes on while the app is away. */
     private var behind = false
     private var source = ""; private var loops = false; private var playing = false; private var mute = false; private var fills = false; private var shows = false
+    /** Held from when it is first heard until it ends or goes, as `player` holds its track. */
+    private var sound: AudioHold? = null
+    /** Paused by what the phone or the app's own microphone did, to go on when that is over. */
+    private var waiting = false
     private val clock = object : Runnable {
         override fun run() {
             float()
@@ -34,10 +38,35 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
     }
     /** A video that may go on behind, and plays, goes along in a small window when the app is left. */
     private fun float() {
+        // The screen stays on while a video plays, and no longer: an iPhone does that by itself.
+        keepScreenOn = ready && player?.isPlaying == true
         val p = player
         floats = if (behind && ready && p != null && p.isPlaying && p.videoHeight > 0) p.videoWidth.toFloat() / p.videoHeight else 0f
     }
-    override fun closed() { player?.pause(); paused = false; float() }
+    override fun closed() { player?.pause(); paused = false; quiet(); float() }
+
+    /** Starts it, and takes the sound first where it can be heard. */
+    private fun play() {
+        if (!mute) {
+            val held = sound ?: BloodAudio.hold(context, AudioNeed.media) { hear(it) }.also { sound = it }
+            if (held.paused) held.again()
+            if (held.paused) { waiting = true; return }
+        }
+        player?.start()
+    }
+    private fun quiet() { sound?.release(); sound = null; waiting = false }
+    private fun hear(word: AudioWord) {
+        val p = player ?: return
+        when (word) {
+            AudioWord.pause -> if (ready && p.isPlaying) { waiting = true; p.pause() }
+            AudioWord.stop -> { waiting = false; if (ready && p.isPlaying) p.pause() }
+            AudioWord.goOn -> if (waiting) { waiting = false; p.start() }
+            AudioWord.quieter -> p.setVolume(0.25f, 0.25f)
+            AudioWord.louder -> volume()
+            AudioWord.end -> {}
+        }
+        float()
+    }
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -55,23 +84,28 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
         if (next != this.source) {
             this.source = next
             this.playing = false
+            quiet()
             player?.release()
             ready = false
             player = MediaPlayer().also { p ->
-                p.setOnPreparedListener { ready = true; fit(); volume(); say(VideoEvent.Ready(max(0, p.duration) / 1000.0)); if (this.playing) p.start() else p.seekTo(1); float() }
+                p.setOnPreparedListener { ready = true; fit(); volume(); say(VideoEvent.Ready(max(0, p.duration) / 1000.0)); if (this.playing) play() else p.seekTo(1); float() }
                 p.setOnVideoSizeChangedListener { _, _, _ -> fit() }
                 p.setOnErrorListener { _, _, _ -> ready = false; say(VideoEvent.Failed(Failure("failed", "The video did not open."))); true }
-                p.setOnCompletionListener { p.seekTo(0); if (this.loops) p.start() else { this.playing = false; say(VideoEvent.Ended) } }
+                p.setOnCompletionListener { p.seekTo(0); if (this.loops) p.start() else { quiet(); this.playing = false; say(VideoEvent.Ended) } }
                 screen.surfaceTexture?.let { p.setSurface(Surface(it)) }
                 try { if (next.startsWith("http")) p.setDataSource(context, Uri.parse(next)) else p.setDataSource(plugin.files.at(next).path); p.prepareAsync() } catch (_: Exception) { say(VideoEvent.Failed(Failure("missing", "There is no video $next."))) }
             }
         }
         fit(); volume()
         // Only a change of the app's mind: the person may have used the buttons since.
-        if (play != this.playing) { this.playing = play; if (ready) if (play) player?.start() else player?.pause() }
+        if (play != this.playing) { this.playing = play; if (!play) waiting = false; if (ready) if (play) play() else player?.pause() }
         float()
     }
-    private fun volume() { val v = if (mute) 0f else 1f; player?.setVolume(v, v) }
+    private fun volume() {
+        val v = if (mute) 0f else 1f
+        player?.setVolume(v, v)
+        if (mute) quiet() else if (sound == null && ready && player?.isPlaying == true) play()
+    }
     private fun fit() {
         val p = player ?: return; val w = width.toFloat(); val h = height.toFloat()
         if (!ready || p.videoWidth == 0 || w == 0f || h == 0f) return
@@ -83,18 +117,18 @@ class VideoView(plugin: Plugin) : VideoPlayerView(plugin), TextureView.SurfaceTe
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE && !behind) { if (ready && player?.isPlaying == true) { player?.pause(); paused = true } }
-        else if (visibility == VISIBLE && paused) { paused = false; player?.start() }
+        else if (visibility == VISIBLE && paused) { paused = false; play() }
     }
     private var paused = false
-    override fun gone() { floats = 0f; removeCallbacks(clock); buttons.hide(); player?.release(); player = null }
+    override fun gone() { floats = 0f; removeCallbacks(clock); buttons.hide(); quiet(); player?.release(); player = null }
 
     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { player?.setSurface(Surface(t)); fit() }
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = fit()
     override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { player?.setSurface(null); return true }
     override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
 
-    override fun start() { player?.start(); float() }
-    override fun pause() { player?.pause(); float() }
+    override fun start() { play(); float() }
+    override fun pause() { waiting = false; player?.pause(); float() }
     override fun getDuration() = if (ready) player?.duration ?: 0 else 0
     override fun getCurrentPosition() = if (ready) player?.currentPosition ?: 0 else 0
     override fun seekTo(ms: Int) { player?.seekTo(ms) }

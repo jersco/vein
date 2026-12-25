@@ -4,7 +4,8 @@
 
 A framework for apps written in [Blood](https://blood-lang.org): screens, gestures, widgets, the phone's own features
 and one tool to make, run, test and build them. No Swift, no JavaScript, no other UI library. One app runs on iPhone and
-iPad (iOS 17 or later), on Android 10 or later, as a Mac app, and in the browser, from where Windows and Linux can install it.
+iPad (iOS 17 or later; the oldest one we start apps on is 18.5), on Android 10 or later (the oldest one we start apps on is
+11), as a Mac app, and in the browser, from where Windows and Linux can install it.
 
 ```sh
 curl -fsSL https://github.com/jersco/vein/releases/latest/download/install.sh | sh
@@ -33,7 +34,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | [Widgets and Live Activities](docs/widgets.md) | |
 | [Every component](docs/api/components.md) and [every plugin](docs/api/plugins.md) | Each function and type, written from the code |
 | [iPhone, Android, Mac, Windows, Linux and the web](docs/platforms.md) | Building for each, and what works where |
-| [How Vein is built](docs/architecture.md) and [its words](GLOSSARY.md) | The parts, what each may know about, and the rules |
+| [How Vein is built](docs/design/architecture.md) and [its words](GLOSSARY.md) | The parts, what each may know about, and the rules |
 | [Next to Flutter and Expo](docs/compared.md) | What is better, what is missing |
 | [Package by package of Expo](docs/native-features.md) | Each one, what to use in Vein, and on which platforms |
 
@@ -47,6 +48,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 |---|---|
 | `vein new NAME` | A new app, from `--template tasks`, `tabs` or `blank`. `--widget` gives it a widget |
 | `vein dev [phone, sim, android, mac, web]` | Runs it with hot reload, in one place or several at once. `web --lan` shows a code that a phone can scan |
+| `vein go [phone, sim]` | Puts Vein Go there and runs your project in it, without building your app |
 | `vein run WHERE` | The finished app, there |
 | `vein open FILE\|ADDRESS` | Hands an address, `.app`, `.apk` or `.ipa` to a simulator, a phone, Android or the Mac |
 | `vein devices`, `vein config` | What can run an app here, and what vein reads of the project. `--json` for scripts |
@@ -54,7 +56,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | `vein build [mac, web, ios, android]` | What to give to people |
 | `vein plugins`, `add`, `remove` | What there is to add, and what the app uses |
 | `vein measure` | [Times every frame](docs/components.md#speed) |
-| `vein doctor` | What is missing on this Mac |
+| `vein doctor [--fix]` | What is missing on this Mac, and mends what it can by itself |
 
 A command ends with 0, with 1 when it failed, with 2 when `vein` did not understand it, and with 3 when something it needs
 is missing. A word it does not know gets the nearest one it does.

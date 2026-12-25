@@ -3,7 +3,8 @@ namespace testing
 
 /// Something a person could not use, or not read.
 pub struct Problem {
-    /// "no name", "too small", "cut off", "broken", "sticks out", "on top of each other", "hard to read" or "too full".
+    /// "no name", "too small", "cut off", "broken", "sticks out", "on top of each other", "hard to read", "too full"
+    /// or "never sends".
     pub kind: str
     /// What it is: its words, or where it is.
     pub words: str
@@ -76,9 +77,11 @@ pub fn Phone.least_contrast<Msg>(mut p: Phone<Msg>, ratio: f32) { p.faintest = r
 ///
 /// - something that can be tapped and has no name for VoiceOver,
 /// - a target under 44 points wide or high (`p.smallest_target`), except a link in a sentence,
-/// - text that does not fit: it ends in "…" or is cut away, or has a word or a number broken in two,
+/// - text that does not fit: it ends in "…" or is cut away, or has a word or a number broken in two (not what was typed
+///   into a field, which scrolls),
 /// - something painted outside its card or off the side of the screen, and words that lie on other words,
 /// - a canvas that was asked for more shapes than it holds and leaves some out,
+/// - a button that sends a form and that no field leads to (`vein.ButtonSpec.sends`),
 /// - text under 3 in contrast with what is behind it (`p.least_contrast`; 4.5 is what WCAG asks of small text).
 ///
 /// Only what is on the screen now is looked at, so scroll and look again for the rest. What is still moving gets half a
@@ -107,6 +110,11 @@ pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phon
         if name == "" { out.push(testing.Problem { kind: "no name", words: place.clone(), why: "it can be tapped, and VoiceOver has nothing to say for it" }) }
         let small = p.smallest - 0.5
         if (t.whole.w < small || t.whole.h < small) && !in_a_sentence(t.rect, letterings, targets) { out.push(testing.Problem { kind: "too small", words: if name == "" { place.clone() } else { name.clone() }, why: "${tenth(t.whole.w)} by ${tenth(t.whole.h)} points; a finger needs ${p.smallest} by ${p.smallest}" }) }
+    }
+    for id in ui.engine.idle_senders(p.w) {
+        for k in 0..spoken.len() {
+            if spoken[k].id == id { out.push(testing.Problem { kind: "never sends", words: spoken[k].words.clone(), why: "it sends a form, but no field leads to it: put it after the fields it sends, before any other button that sends" }) }
+        }
     }
     p.drawn_wrong(mut out)
     for t in letterings {
@@ -164,11 +172,15 @@ fn Phone.drawn_wrong<Msg>(p: Phone<Msg>, mut out: Vec<testing.Problem>) {
     let (wide, high) = (p.wide.to_f32(), p.down().to_f32())
     for f in ui.ios.faults(p.w, wide) { out.push(testing.Problem { kind: f.kind.clone(), words: f.words.clone(), why: f.why.clone() }) }
     let measure = testing.Letters { families: p.system.families }
+    let spoken = ui.ios.spoken(p.w)
     for t in ui.ios.letterings(p.w) {
         let r = t.rect
         // Words of no size are there for a screen reader alone.
         if t.points < 1.0 || r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > wide || r.y > high { continue }
-        if ill_set(measure, t) is .Some((kind, why)) { out.push(testing.Problem { kind, words: t.words.clone(), why }) }
+        // What was typed into a field runs on past its end and scrolls, as in the phone's own; a hint that does not fit
+        // is still a fault.
+        let typed = spoken.any { s => s.role is .TextField && s.words != t.words && s.rect.contains(r.x + r.w * 0.5, r.y + r.h * 0.5) }
+        if ill_set(measure, t) is .Some((kind, why)) && !(typed && kind == "cut off") { out.push(testing.Problem { kind, words: t.words.clone(), why }) }
     }
 }
 

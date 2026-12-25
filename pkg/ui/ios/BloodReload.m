@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netinet/tcp.h>
+#include <os/log.h>
 #include <sys/socket.h>
 #include "BloodState.c"  // The same file is compiled into every reload.
 
@@ -11,6 +12,31 @@ void BloodExchange(BloodCode a, BloodCode b) { blood_exchange(a.state, b.state);
 // Vein Go swaps whole libraries itself (BloodGuest.inc). It takes none from `tmp`, where a project can write, and listens
 // to nobody.
 #if !BLOOD_GUEST
+// What `dbg()` writes goes to descriptor 2, which no log keeps for an app that was only started. Read from there into the
+// system's log, as the app's own, and written on to where it went, such as Xcode's console.
+static void hear_stderr(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        int ends[2], was = dup(STDERR_FILENO);
+        if (was < 0 || pipe(ends)) return;
+        // Opened before descriptor 2 moves: with nobody reading the pipe, the app would wait for good once it is full.
+        FILE *in = fdopen(ends[0], "r");
+        if (!in) { close(ends[0]); close(ends[1]); close(was); return; }
+        dup2(ends[1], STDERR_FILENO);
+        close(ends[1]);
+        dispatch_async(dispatch_queue_create("blood.stderr", DISPATCH_QUEUE_SERIAL), ^{
+            char line[2048];
+            while (fgets(line, sizeof line, in)) {
+                write(was, line, strlen(line));
+                // Under a debugger the system writes its log here too: that must not go round again.
+                if (strstr(line, "Blood: ")) continue;
+                line[strcspn(line, "\n")] = 0;
+                os_log(OS_LOG_DEFAULT, "Blood: %{public}s", line);
+            }
+        });
+    });
+}
+
 @implementation BloodReload {
     __weak UIView *_view;
     NSString *(^_swap)(BloodCode);
@@ -28,6 +54,7 @@ void BloodExchange(BloodCode a, BloodCode b) { blood_exchange(a.state, b.state);
 
 - (instancetype)initWithView:(UIView *)view swap:(NSString *(^)(BloodCode))swap {
     if (!(self = [super init])) return nil;
+    hear_stderr();
     _view = view;
     _swap = swap;
     _dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"hot"];

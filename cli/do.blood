@@ -11,7 +11,9 @@ const PATIENCE: u64 = 65_000u64
 /// The most characters `see` lists without `--all`: about 2,000 tokens.
 const MOST: u64 = 7_000u64
 
-struct Link { app: str, place: str, port: u16, token: str, device: str = "", adb: str = "", bundle: str = "" }
+struct Link { app: str, place: str, port: u16, token: str, device: str = "", adb: str = "", bundle: str = "", process: str = "", pid: str = "" }
+
+fn Link.duplicate(l: Link) -> Link { Link { app: l.app.clone(), place: l.place.clone(), port: l.port, token: l.token.clone(), device: l.device.clone(), adb: l.adb.clone(), bundle: l.bundle.clone(), process: l.process.clone(), pid: l.pid.clone() } }
 
 /// Writes down how to reach the app `vein dev` runs at `place`.
 pub fn Project.drive_open(p: Project, a: App, place: str, port: u16, token: str, device: str = "", adb: str = "") needs { Mac } fails { Stop } {
@@ -19,12 +21,35 @@ pub fn Project.drive_open(p: Project, a: App, place: str, port: u16, token: str,
     make_dir(folder)?
     let _ = run(["chmod", "700", folder.clone()])
     let file = "$folder/${a.name}-$place.json"
-    write(file, std.bytes.of_str(make([("app", text(a.name)), ("place", text(place)), ("port", .Number("$port")), ("token", text(token)), ("device", text(device)), ("adb", text(adb)), ("bundle", text(a.bundle())), ("pid", .Number("${std.sys.Process.pid()}"))]).json()))?
+    write(file, std.bytes.of_str(make([("app", text(a.name)), ("place", text(place)), ("port", .Number("$port")), ("token", text(token)), ("device", text(device)), ("adb", text(adb)), ("bundle", text(a.bundle())), ("process", text(a.target())), ("pid", .Number("${std.sys.Process.pid()}"))]).json()))?
     let _ = run(["chmod", "600", file])
 }
 
 /// Forgets how to reach it, when `vein dev` ends.
 pub fn Project.drive_close(p: Project, a: App, place: str) needs { Mac } { remove(p.path("$LINKS/${a.name}-$place.json")) }
+
+/// Asks the Mac app that a `vein dev` opened to quit, as ⌘Q does. It is found by the run's own words on its command
+/// line, so no other copy of the app is touched.
+pub fn quit_mac(port: u16, token: str) needs { Mac } {
+    let ask = "ObjC.import('AppKit'); function run(a) { const x = $$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(a[0])); if (!x.isNil()) x.terminate }"
+    for pid in run(["pgrep", "-f", "--", "-BLOOD_HOT $port:$token"]).out.lines() { let _ = run(["osascript", "-l", "JavaScript", "-e", ask.clone(), pid.trim().clone()]) }
+}
+
+/// For a `vein dev` that ended without tidying up, as by Ctrl-C: the Mac app it opened is asked to quit. `pid` is its.
+pub fn Project.quit_left(p: Project, pid: str) needs { Mac } {
+    let folder = p.path(LINKS)
+    for f in list(folder) {
+        if !f.name.ends_with("-mac.json") { continue }
+        let file = "$folder/${f.name}"
+        try {
+            let d = parse(read_text(file.clone())?, f.name)?
+            if d.word("pid", "") == pid {
+                quit_mac((std.num.parse_u64(d.word("port", "0")) ?? 0u64).to_u16(), d.word("token", ""))
+                remove(file)
+            }
+        } catch { Stop { .. } => () }
+    }
+}
 
 fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
     let out: Vec<Link> = []
@@ -35,8 +60,8 @@ fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
             let d = parse(read_text("$folder/${f.name}")?, f.name)?
             // A `vein dev` that was killed could not tidy up: its file goes now.
             let pid = d.word("pid", "")
-            if pid != "" && !run(["kill", "-0", pid]).ok { remove("$folder/${f.name}"); continue }
-            out.push(Link { app: d.word("app", ""), place: d.word("place", ""), port: (std.num.parse_u64(d.word("port", "0")) ?? 0u64).to_u16(), token: d.word("token", ""), device: d.word("device", ""), adb: d.word("adb", ""), bundle: d.word("bundle", "") })
+            if pid != "" && !run(["kill", "-0", pid.clone()]).ok { remove("$folder/${f.name}"); continue }
+            out.push(Link { app: d.word("app", ""), place: d.word("place", ""), port: (std.num.parse_u64(d.word("port", "0")) ?? 0u64).to_u16(), token: d.word("token", ""), device: d.word("device", ""), adb: d.word("adb", ""), bundle: d.word("bundle", ""), process: d.word("process", ""), pid })
         } catch { Stop { .. } => () }
     }
     out
@@ -47,7 +72,7 @@ fn Project.link_for(p: Project, app: str, place: str) -> Link needs { Mac } fail
     let all = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) }
     if all.len() == 0 { fail Stop { words: "No app is running to do that with. Start it in the app's folder with `vein dev web` (or `vein dev sim`, `vein dev mac`, `vein dev android`) and leave it running." } }
     if all.len() > 1 { fail Stop { words: "Several apps run. Say which with --app and --on: ${std.text.join(all.map { l => "${l.app} on ${l.place}" }, ", ")}." } }
-    Link { app: all[0].app.clone(), place: all[0].place.clone(), port: all[0].port, token: all[0].token.clone(), device: all[0].device.clone(), adb: all[0].adb.clone(), bundle: all[0].bundle.clone() }
+    all[0].duplicate()
 }
 
 // The line there and back
@@ -372,52 +397,96 @@ fn steps_of(lines: Vec<str>) -> Vec<DoStep> fails { Stop } {
     for line in lines {
         let words = split_words(line)?
         if words.len() == 0 { fail Stop { words: "One of the steps is empty." } }
-        let t = step_tool(words[0])?
-        out.push(step(t.clone(), read_args(t, [words[i].clone() for i in 1..words.len()])?)?)
+        if words[0] == "run" { fail Stop { words: "A step cannot be \"run\" itself." } }
+        let (t, given) = called(words[0].clone(), [words[i].clone() for i in 1..words.len()])?
+        out.push(step(t.clone(), given)?)
     }
     out
 }
 
 /// `vein help do`, from the table.
 pub fn drive_help() -> str {
-    let out = "vein do TOOL [TARGET] [--name value]\n\nSees and uses the app that `vein dev` runs. Say which app and where with --app and --on web|sim|mac|android when\nseveral run. --json answers in JSON.\n"
+    let out = "vein do TOOL [TARGET] [--name value]\nvein do            in a terminal: a prompt that lists the screen with numbers\n\nSees and uses the app that `vein dev` runs. Say which app and where with --app and --on web|sim|mac|android when\nseveral run. --json answers in JSON.\n"
     for t in drive.wire.tools() {
         out.push("\n  ${t.name}  ${t.about}")
         for a in t.args {
-            let how = if a.takes == .Steps { "'tool ...'..." } else if a.bare { a.name.clone() } else if a.takes == .Flag { "--${a.name}" } else { "--${a.name} ${a.name}" }
+            let how = if a.takes == .Steps { "'tool ...'..." } else if a.bare { if a.needed { a.name.clone() } else { "[${a.name}]" } } else if a.takes == .Flag { "--${a.name}" } else { "--${a.name} ${a.name}" }
             out.push("\n      ${padded(how, 20)}${a.about}")
         }
     }
     out
 }
 
-/// Reads the words after `vein do TOOL` by the tool's table. Gives the request's arguments, in the table's order.
-fn read_args(t: drive.wire.Tool, words: Vec<str>) -> Vec<str> fails { Stop } {
-    let given: Vec<str> = t.args.map { _ => "" }
-    // An argument can be given as "", which is not the same as not at all.
-    let filled: Vec<bool> = t.args.map { _ => false }
+/// Says what to write now, for a call written the way a tool was asked before its words became the test phone's.
+/// Nothing is done with such a call.
+fn refuse_old(name: str, bare: Vec<str>, named: Vec<(str, str)>) fails { Stop } {
+    if drive.wire.moved(name, bare, named) is .Some(now) {
+        let was = name.clone()
+        for w in bare { was.push(" $w") }
+        for x in named { was.push(" --${x.0}") }
+        fail Stop { words: "`$was` is now `$now`: a tool takes the words a test does. Nothing was done.", code: 2 }
+    }
+}
+
+/// The tool a command line names and what it gives it, in the table's order.
+fn called(name: str, words: Vec<str>) -> (drive.wire.Tool, Vec<str>) fails { Stop } {
+    let flags: Vec<str> = ["gone", "all"]
+    if drive.wire.tool(name) is .Some(t) { for a in t.args { if a.takes == .Flag { flags.push(a.name.clone()) } } }
+    let bare: Vec<str> = []
+    let named: Vec<(str, str)> = []
     let i: u64 = 0
     while i < words.len() {
         let w = words[i].clone()
         i += 1
+        if !w.starts_with("--") { bare.push(w) }
+        else if flags.contains(w[2..]) { named.push((w[2..].clone(), "1")) }
+        else if i < words.len() { named.push((w[2..].clone(), words[i].clone())); i += 1 }
+        else { named.push((w[2..].clone(), "")) }
+    }
+    refuse_old(name, bare, named)?
+    let t = tool_named(name)?
+    let given = read_args(t, words)?
+    (t, given)
+}
+
+/// Reads the words after `vein do TOOL` by the tool's table. Gives the request's arguments, in the table's order.
+/// Words given without a name fill the arguments that need none, in order; where there are too few for all of them,
+/// those that can be left out are, so that `swipe left` swipes the screen and `swipe Inbox left` that row.
+fn read_args(t: drive.wire.Tool, words: Vec<str>) -> Vec<str> fails { Stop } {
+    let given: Vec<str> = t.args.map { _ => "" }
+    // An argument can be given as "", which is not the same as not at all.
+    let filled: Vec<bool> = t.args.map { _ => false }
+    let loose: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let w = words[i].clone()
+        i += 1
+        if !w.starts_with("--") { loose.push(w); continue }
+        let name = w[2..].clone()
         let at: Option<u64> = .None
-        let value = ""
-        if w.starts_with("--") {
-            let name = w[2..].clone()
-            for k in 0..t.args.len() { if t.args[k].name == name { at = .Some(k) } }
-            if at is .Some(k) {
-                if t.args[k].takes == .Flag { value = "1" }
-                else if i < words.len() { value = words[i].clone(); i += 1 }
-                else { fail Stop { words: "What should $w be?" } }
-            }
-        } else {
-            for k in 0..t.args.len() { if t.args[k].bare && given[k] == "" && !filled[k] { at = .Some(k); break } }
-            value = w.clone()
-        }
+        for k in 0..t.args.len() { if t.args[k].name == name { at = .Some(k) } }
         let .Some(k) = at else { fail Stop { words: "${t.name} takes no \"$w\". See: vein help do" } }
-        given[k] = value
+        if t.args[k].takes == .Flag { given[k] = "1" }
+        else if i < words.len() { given[k] = words[i].clone(); i += 1 }
+        else { fail Stop { words: "What should $w be?" } }
         filled[k] = true
     }
+    let needed: u64 = 0
+    for k in 0..t.args.len() { if t.args[k].bare && t.args[k].needed && !filled[k] { needed += 1u64 } }
+    let spare: u64 = if loose.len() > needed { loose.len() - needed } else { 0u64 }
+    let next: u64 = 0
+    for k in 0..t.args.len() {
+        if next >= loose.len() { break }
+        if !t.args[k].bare || filled[k] { continue }
+        if !t.args[k].needed {
+            if spare == 0u64 { continue }
+            spare -= 1u64
+        }
+        given[k] = loose[next].clone()
+        filled[k] = true
+        next += 1u64
+    }
+    if next < loose.len() { fail Stop { words: "${t.name} takes no \"${loose[next]}\". Words with spaces go in quotes. See: vein help do" } }
     for k in 0..t.args.len() { if t.args[k].needed && given[k] == "" && !(filled[k] && t.args[k].name == "text") { fail Stop { words: "${t.name} needs ${t.args[k].name}: ${t.args[k].about}." } } }
     given
 }
@@ -436,9 +505,10 @@ pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } f
         else if (a == "--app" || a == "--on") && i < args.len() { if a == "--app" { app = args[i].clone() } else { place = args[i].clone() }; i += 1 }
         else { rest.push(a) }
     }
+    // Alone, a person gets a prompt, and anything else the list of tools.
+    if rest.len() == 0 && !json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { return p.drive_prompt(app, place)? }
     if rest.len() == 0 { say(drive_help()); return 0 }
     let name = rest[0].clone()
-    let t = tool_named(name)?
     let words: Vec<str> = [rest[i].clone() for i in 1..rest.len()]
     // On the command line a picture is always a file.
     let picture = p.path("$LINKS/picture")
@@ -449,7 +519,8 @@ pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } f
     } else if name == "record" && words.len() == 1 && !(words[0] == "start" || words[0] == "check" || words[0] == "stop") {
         p.link_for(app, place)?.record_live(p, words[0].clone())?
     } else {
-        let action = to_file(action_for(t.clone(), read_args(t, words)?)?, "$picture.png")
+        let (t, given) = called(name, words)?
+        let action = to_file(action_for(t.clone(), given)?, "$picture.png")
         p.link_for(app, place)?.act(p, action)?
     }
     say(if json { answer.data.json() } else { answer.words.clone() })

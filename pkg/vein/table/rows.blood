@@ -25,7 +25,7 @@ priv fn rows_head<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, ro
     v.row("head", ui.Box { h: .Fixed(high), align: .Center }) { mut v =>
         if spec.select == .Many { all_box(mut v, e, check, rows, count, send(.All)) }
         v.stack("by", ui.Box { h: .Fill }) { mut v =>
-            v.button_box("sort", label, .Fill, .Fill, v.style(unseen()), send(.Pick))
+            v.button_box("sort", label, .Fill, .Fill, v.style(e.unseen()), send(.Pick))
             v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: e.space(.Tight), pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.decorative()
                 v.text("words", words, v.style(ui.Style { font: table_head_font(e), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
@@ -40,7 +40,7 @@ priv fn sort_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, sp
     let actions: Vec<Action> = []
     let shown = state.shown(spec.columns.len())
     for c in shown.view_of() { actions.push(Action { words: spec.columns[c].head.clone(), tick: .Some(state.sort.len() > 0 && state.sort[0].col == c) }) }
-    menu(mut v, e, "sort-by", .Some(e.pressed), actions.view_of(), .None) { i => send(.Picked(if i is .Some(at) && at < shown.len() { .Some(shown[at]) } else { .None })) }
+    menu(mut v, e, "sort-by", actions.view_of(), .Some(e.pressed)) { i => send(.Picked(if i is .Some(at) && at < shown.len() { .Some(shown[at]) } else { .None })) }
 }
 
 /// What the summed columns add up to, for the foot of a list: the number, or each after its head where several are.
@@ -57,18 +57,80 @@ priv fn sums_said(spec: TableSpec, f: TableFit) -> str from {} {
     out
 }
 
+/// The room a name keeps beside a number, at the text size of the phone: enough to read a word of it.
+priv const NAME_LEAST: f32 = 80.0
+
+/// The widest words of column `c` in the rows a table is sized from.
+priv fn widest_words<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, data: R, c: Option<u64>, font: ui.Font) -> f32 {
+    let wide: f32 = 0.0
+    if c is .Some(c) && !spec.columns[c].own {
+        for r in 0..std.num.min<u64>(data.row_count(), 30) { wide = std.num.max<f32>(wide, v.measure_text(table_words(e, spec.columns[c], data.row_cell(r, c)), font)) }
+    }
+    wide
+}
+
+/// How one line of a list's rows stands, the same in every row.
+@derive(Copy)
+priv struct LineFit {
+    /// The number at its end has a line of its own under what stands before it.
+    under: bool = false
+    /// What stands before it takes two lines.
+    two: bool = false
+    /// The width the number is held to and set smaller in, or 0 where it has all it needs.
+    held: f32 = 0.0
+}
+
+/// A number is never cut. Beside words that keep their room it is set smaller, and where that is not enough it goes
+/// under them. Words take two lines before they are cut.
+priv fn line_fit<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, data: R, first: Option<u64>, second: Option<u64>, font: ui.Font, wide: f32) -> LineFit {
+    let before = widest_words(mut v, e, spec, data, first, font)
+    let after = widest_words(mut v, e, spec, data, second, font)
+    let gap = e.space(.Near)
+    let room = wide - gap - e.pt(NAME_LEAST)
+    let number = second is .Some(c) && spec.columns[c].number
+    let under = number && after * e.theme.text.figure_least > room
+    let held = if number && !under && after > room { room } else { 0.0 }
+    let left = if under { wide } else { wide - gap - (if held > 0.0 { held } else { after }) }
+    let two = first is .Some(c) && !spec.columns[c].number && before > left
+    LineFit { under, two, held }
+}
+
+/// One cell of a line of a list's row, `side` 0 at its start and 1 at its end. A number has `side` 0 where it stands
+/// under its words.
+priv fn list_cell<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, col: Column, data: R, row: u64, c: u64, line: u64, side: u64, fit: LineFit) {
+    let font = e.font(if line == 0 { .Body } else { .Footnote }).tabular()
+    let words = table_words(e, col, data.row_cell(row, c))
+    let ink: Ink = if line == 0 { .Primary } else { .Secondary }
+    let shown = if col.number { font.shrinks(e.theme.text.figure_least) } else { font }
+    let end = side == 1 && fit.held > 0.0
+    let st = v.style(ui.Style { font: ui.Font { align: if end { .Right } else { .Left }, ..shown }, color: .Some(e.color(ink)), pad: ui.Insets.zero() })
+    let high = line_room(font)
+    if side == 0 {
+        v.text_box("first", words, .Fill, if fit.two { .Hug } else { .Fixed(high) }, st, if fit.two { 2 } else { 0 })
+    } else {
+        v.text_box("second", words, if end { .Fixed(fit.held) } else { .Hug }, .Fixed(high), st)
+    }
+}
+
 priv fn table_rows<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, f: TableFit, data: R, send: |move TableTap| -> Msg from {}, cell: |mut ui.View<Msg>, CellAt| -> ()) {
     let rows = data.row_count()
-    let row_h = e.pt(e.theme.size.table_row * 1.4)
     let pad = e.pt(e.theme.size.table_pad)
+    // A box before the words gives them their room on the left.
+    let left = if spec.select == .Many { 0.0 } else { pad }
+    let shown = f.cols.view_of()
+    let places: [Option<u64>; 4] = [ranked(spec.columns, shown, 1), ranked(spec.columns, shown, 2), ranked(spec.columns, shown, 3), ranked(spec.columns, shown, 4)]
+    let wide = f.room - pad - (if spec.select == .Many { f.check } else { left })
+    let (body, foot) = (e.font(.Body).tabular(), e.font(.Footnote).tabular())
+    let fits: [LineFit; 2] = [line_fit(mut v, e, spec, data, places[0], places[1], body, wide), line_fit(mut v, e, spec, data, places[2], places[3], foot, wide)]
+    let row_h = e.pt(e.theme.size.table_row * 1.4)
+    for line in 0..2u64 {
+        let more = (if fits[line].under { 1.0 } else { 0.0 }) + (if fits[line].two { 1.0 } else { 0.0 })
+        row_h += more * line_room(if line == 0 { body } else { foot })
+    }
     rows_head(mut v, e, rows, spec, state, f.check, { move t => send(move t) })
     table_line(mut v, e, "under-head")
     if table_none(mut v, e, spec, rows, row_h, { move t => send(move t) }) { return }
-    let shown = f.cols.view_of()
-    let places: [Option<u64>; 4] = [ranked(spec.columns, shown, 1), ranked(spec.columns, shown, 2), ranked(spec.columns, shown, 3), ranked(spec.columns, shown, 4)]
     let any = state.chosen.count(rows) > 0
-    // A box before the words gives them their room on the left.
-    let left = if spec.select == .Many { 0.0 } else { pad }
     v.scroll("body", ui.Box { h: .Fill }) { mut v =>
         v.lazy("rows", rows, row_h) { mut v, p =>
             let row = state.row(p, rows)
@@ -82,23 +144,23 @@ priv fn table_rows<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.V
                     if spec.select == .Many { table_box(mut v, e, f.check, on, false, on || any || boxes) }
                     v.col("lines", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: e.space(.Lines), pad: ui.Insets { left, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
                         for line in 0..2u64 {
-                            v.row_ix(line, ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
-                                let font = e.font(if line == 0 { .Body } else { .Footnote }).tabular()
-                                for side in 0..2u64 {
+                            let fit = fits[line]
+                            v.row_ix(line * 2, ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+                                for side in 0..(if fit.under { 1u64 } else { 2u64 }) {
                                     if places[line * 2 + side] is .Some(c) {
                                         if spec.columns[c].own {
+                                            let font = e.font(if line == 0 { .Body } else { .Footnote })
                                             let room: ui.Group = v.open_row("c$c", own_box(if side == 0 { .Fill } else { .Hug }, line_room(font), side == 1, 0.0))
                                             cell(mut v, CellAt { row, col: c, small: line == 1 })
                                             v.end(move room)
                                             continue
                                         }
-                                        let words = table_words(e, spec.columns[c], data.row_cell(row, c))
-                                        let ink: Ink = if line == 0 { .Primary } else { .Secondary }
-                                        let st = v.style(ui.Style { font, color: .Some(e.color(ink)), pad: ui.Insets.zero() })
-                                        let high = line_room(font)
-                                        if side == 0 { v.text_box("first", words, .Fill, .Fixed(high), st) } else { v.text_box("second", words, .Hug, .Fixed(high), st) }
+                                        list_cell(mut v, e, spec.columns[c], data, row, c, line, side, fit)
                                     }
                                 }
+                            }
+                            if fit.under && places[line * 2 + 1] is .Some(c) {
+                                v.row_ix(line * 2 + 1, ui.Box { w: .Fill }) { mut v => list_cell(mut v, e, spec.columns[c], data, row, c, line, 0, fit) }
                             }
                         }
                     }
@@ -110,9 +172,20 @@ priv fn table_rows<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.V
         }
     }
     table_line(mut v, e, "over-foot")
-    v.row("foot", ui.Box { h: .Fixed(e.pt(e.theme.size.table_head)), align: .Center, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
-        v.text("count", rows_words(e, rows, state), v.style(ui.Style { font: table_head_font(e), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
-        v.spacer("between", .Fill, .Fill)
-        v.text("sums", sums_said(spec, f), v.style(ui.Style { font: table_head_font(e), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+    let font = table_head_font(e)
+    let count = rows_words(e, rows, state)
+    let sums = sums_said(spec, f)
+    // The total is never cut: it is set smaller beside the count, and then goes under it.
+    let under = sums != "" && v.measure_text(count, font) + e.space(.Near) + v.measure_text(sums, font) * e.theme.text.figure_least > f.room - 2.0 * pad
+    let high = e.pt(e.theme.size.table_head) + (if under { line_room(font) } else { 0.0 })
+    v.col("foot", ui.Box { h: .Fixed(high), justify: .Center, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
+        v.row("words", ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+            v.text("count", count, v.style(ui.Style { font, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
+            if !under {
+                let end = v.style(ui.Style { font: ui.Font { align: .Right, ..font.shrinks(e.theme.text.figure_least) }, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+                v.text_box("sums", sums, .Fill, .Hug, end)
+            }
+        }
+        if under { v.text_box("total", sums, .Fill, .Hug, v.style(ui.Style { font: font.shrinks(e.theme.text.figure_least), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })) }
     }
 }

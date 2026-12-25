@@ -242,16 +242,38 @@ test "shortcuts that cannot work are found, and commands that share keys only wi
 test "tests that never ran do not look like tests that passed" {
     // What is left of a program that the system stopped.
     assert tool.no_report(tool.Ran { ok: false, out: "", err: "" }).contains("out of memory")
+    let oom = tool.no_report(tool.ran(std.sys.Output { status: .Signal { number: 9u8 }, stdout: "", stderr: "" }))
+    assert oom.contains("probably ran out of memory") && oom.contains("--part 1/4")
     assert tool.no_report(tool.Ran { ok: false, out: "", err: "no such file" }).starts_with("no such file")
     // Its report is for the tool, not for a person.
     assert !tool.no_report(tool.Ran { ok: false, out: "{\"choices\":[]}", err: "" }).contains("choices")
+    // But why Blood refused is for a person.
+    let refused = "{\"choices\":[],\"refusals\":[{\"name\":\"request\",\"why\":\"disk full\"}]}"
+    assert tool.no_report(tool.Ran { ok: false, out: refused, err: "" }).starts_with("disk full")
+}
+
+test "Blood is asked again when another one was in its way" {
+    let lost = "{\"choices\":[],\"refusals\":[{\"name\":\"request\",\"why\":\".blood/store-main/k2-test.lock: No such file or directory (ENOENT, errno 2)\"}]}"
+    assert tool.Ran { ok: false, out: lost, err: "" }.superseded()
+    assert tool.Ran { ok: false, out: "", err: "superseded by a newer owner" }.superseded()
+    assert !tool.Ran { ok: false, out: "", err: "app.blood: No such file or directory" }.superseded()
 }
 
 test "how long Android says a start took" {
     assert tool.android_time("Fully drawn com.x/blood.BloodActivity: +2s30ms") == 2030
     assert tool.android_time("Displayed com.x/blood.BloodActivity for user 0: +987ms") == 987
     assert tool.android_time("nothing") == 0
+    assert tool.android_memory("           TOTAL PSS:    90112            TOTAL RSS:   180000\n") == 88 && tool.android_memory("No process found") == 0
     assert tool.middle([5u64, 1u64, 9u64]) == 5
+}
+
+test "what a frame took is read from the app's log, Blood's part beside the painting's" {
+    let log = "--------- beginning of main\n90 frames, own ms: mid 9.10 p95 12.00\n90 frames, whole ms: mid 0.80 p95 1.20\n90 frames, processor ms: mid 0.50 p95 0.90\n120 frames, own ms: mid 3.10 p95 5.00\n120 frames, whole ms: mid 9.00 p95 12.00\n120 frames, processor ms: mid 4.00 p95 6.00\n"
+    let rows = tool.frame_rows([log, "nothing"])
+    assert rows.len() == 3
+    assert rows[0].starts_with("Blood's part of a frame, ms") && rows[0].contains("mid 3.10 p95 5.00") && rows[0].ends_with("-")
+    assert rows[1].starts_with("Processor time of a frame, ms") && rows[1].contains("mid 4.00 p95 6.00")
+    assert rows[2].starts_with("Until a frame is handed over, ms") && rows[2].contains("mid 9.00 p95 12.00")
 }
 
 test "a start without a first frame is said, with what the app said last" {
@@ -283,6 +305,12 @@ test "a plugin's example runs its own tests, and the plugin around it does not r
         assert p.own_file(root, "confetti_tests.blood") && p.own_file(root, "parts/a_tests.blood")
         assert !p.own_file(root, "example/app_tests.blood") && p.own_file("example", "app_tests.blood")
     }
+}
+
+test "the tool's tests are looked for in its folders too, all but those of `live` beside them" {
+    let p = tool.Project { home: "/w", root: "/w", pkg: "x", apps: [], packs: [] }
+    assert p.searched("cli") && p.own_file("cli", "plugins/add_tests.blood") && !p.own_file("cli", "live/reader_tests.blood")
+    assert !p.searched("docs")
 }
 
 test "a test run is as large as the computer's memory allows, and never cuts a file" {
@@ -380,12 +408,30 @@ test "a plugin with no file for a platform has its `here` answered there: this d
     assert !tool.made_js(t, ["lamp"]).contains("lamp: { here:")
 }
 
+/// Whether the build says no to app.json asking for `word`.
+fn painter_refused(word: str) -> bool {
+    let android = tool.Data.Dict([])
+    android.set("painter", tool.text(word))
+    let json = tool.Data.Dict([])
+    json.set("android", android)
+    try { tool.android_painter_known(json.clone())?; false } catch { tool.Stop { words, .. } => words.contains("\"opengl\" or \"auto\"") }
+}
+
 test "an app.json that says dev opens no door in an Android app for people" {
     let written = tool.Data.Dict([])
     written.set("dev", .Flag(true))
     written.set("name", tool.text("X"))
     assert !tool.android_app_json(written.clone(), false).has("dev") && tool.android_app_json(written.clone(), false).has("name")
     assert tool.android_app_json(written.clone(), true).has("dev")
+    // Only a painter that app.json asks for goes into the app: the rest of "android" stays behind.
+    let android = tool.Data.Dict([])
+    android.set("painter", tool.text("opengl"))
+    let json = tool.Data.Dict([])
+    json.set("android", android)
+    let asked = tool.android_app_json(json, false)
+    assert asked.word("painter", "") == "opengl" && !asked.has("android") && !tool.android_app_json(written.clone(), false).has("painter")
+    // Forcing Vulkan is a developer's property, so the build says no to it.
+    assert !painter_refused("auto") && !painter_refused("opengl") && painter_refused("vulkan")
     // What a plugin says is for practice is not in a release.
     written.set("store", tool.Data.Dict([]))
     assert !tool.android_app_json(written.clone(), false, ["store"]).has("store") && tool.android_app_json(written, true, ["store"]).has("store")
@@ -404,9 +450,16 @@ test "a name we changed is said, and only when the compiler does not know it" {
     // A call that went to another plugin says which to add.
     assert tool.moved("rejected unbound_name: web.outside (app.blood)")[0].contains("vein add application")
     assert !tool.moved("rejected unbound_name: sound.say (app.blood)")[0].contains("vein add")
+    assert tool.moved("rejected unbound_name: vein.unseen is not bound (app.blood)")[0] == "`vein.unseen` is now `e.unseen`."
     assert tool.moved("rejected unbound_name: homes is not bound (app.blood) .Home(e) => home").len() == 0u64
     let .Some(now) = tool.now_called("home") else { assert false }
     assert now == "widgets" && tool.now_called("camera") is .None
     assert tool.moved("rejected unbound_name: background.download (app.blood)")[0].contains("vein add transfers")
     assert tool.moved("error: package.blood: dependency 'people' is not a workspace member")[0].contains("contacts or calendar")
+}
+
+test "a JUnit file asked for by a whole path is written there, not under the project" {
+    let p = tool.Project { home: "/h", root: "/w/app", pkg: "x", apps: [], packs: [] }
+    assert p.given("/tmp/report.xml") == "/tmp/report.xml"
+    assert p.given("out/report.xml") == "/w/app/out/report.xml"
 }

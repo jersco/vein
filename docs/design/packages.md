@@ -31,7 +31,7 @@ start: few packages that make sense to somebody who never saw Vein, and first wh
 | A place on Earth | `lat` and `lon` |
 
 `native.Here` and `native.Access` are there once, in `pkg/native`. A package adds an answer of its own only for something
-no other package has. `node scripts/words.mjs` checks what each package declares against this table.
+no other package has. `node scripts/check/words.mjs` checks what each package declares against this table.
 
 ## Device packages: what changes
 
@@ -66,11 +66,16 @@ An app gets the core. The rest is one `vein add` away, and each has a name of it
 | core | **foundation** (text, pictures, pressing, motion, theme, layout), **rows** (rows, sections, settings), **controls** (buttons, fields, switches, sliders, choices, dates), **overlays** (sheet, alert, menu, popover, toast, cover), **lists** (list, swipe, reorder, refresh, grid), **shell** (pages, headers, tab bar, sidebar, split) |
 | `chart` | all charts |
 | `table` | the table |
-| `markdown` | reading, showing and writing Markdown |
+| `markdown` | reading Markdown into blocks and spans, whole or as it streams in; code colors and HTML from it |
 | `chat` | bubbles, the entry line, mentions |
 | `board` | boards and grids of cards that are rearranged |
 
 Each says in its package file how it is added, as `vein add chart`, and `vein plugins` lists those that do.
+
+Drawing and editing Markdown stay in the core, as `vein.markdown` and `vein.markdown_editor`, and `markdown` draws
+nothing. Moving them into the package was weighed and turned down: eight insides of `vein` (word wrapping, card grounds
+and the like) would have become public for that one caller, and the parser would have lost having no dependencies, all
+for a different prefix.
 
 Within the core: one way to make a row, a heading, a sheet and a menu that a newcomer sees first; others are options of
 it. Arguments stand in one order: what it is about, what it is now, what happens, then a struct of options. A control that
@@ -81,9 +86,7 @@ use it. Each part keeps its pure `step` beside it instead.
 
 In this order, before anything rarer:
 
-1. **Forms**: Return goes to the next field or sends, the keyboard shows the right key, the system fills in email, names,
-   passwords and codes on both phones and the web, faults show beside the field and the first one is gone to.
-2. **Errors and events** in one place an app can send to any service.
+1. **Errors and events** in one place an app can send to any service.
 
 ## Not before 1.0
 

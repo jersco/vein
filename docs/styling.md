@@ -87,7 +87,7 @@ The rules:
 - **Nested corners** are the outer corner less the padding.
 - **Nothing left over**: no box keeps height for what it does not show.
 
-`sh scripts/spacing.sh` fails when a component in `pkg/vein` types a new gap or padding as a number.
+`sh scripts/check/spacing.sh` fails when a component in `pkg/vein` types a new gap or padding as a number.
 
 ## Lay out a page
 
@@ -138,7 +138,7 @@ let theme = vein.Theme {}.only(.Button, vein.Only { radius: .Some(6.0) }).only(.
 
 // One place: one line, around the one control.
 let red = e.with { t => t.colors.tint = vein.same(0xdc2626u32) }
-vein.button(mut v, red, "delete", "Delete", vein.ButtonSpec { style: .Prominent }, .Delete)
+vein.button(mut v, red, "delete", "Delete", .Delete, vein.ButtonSpec { style: .Prominent })
 ```
 
 What `only` sets has the last word inside that kind of component, over `with` too. To beat it in one place, narrow
@@ -221,7 +221,7 @@ bordered button, with your painting behind the words.
 Painters are called in apps on phones and the web, and in `vein test`. The desktop loops `ui.run`, `run_app` and
 `step_with` do not call them, so there every part has its ordinary look.
 
-A theme holds no functions, only numbers: see [blood-bugs.md](blood-bugs.md) for why.
+A theme holds no functions, only numbers: see [blood-bugs.md](design/blood-bugs.md) for why.
 
 ## Text
 
@@ -371,14 +371,14 @@ for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never run
 |---|---|---|---|---|
 | `button`, `button_row` | `size.button*` (height, padding, text), `shape.control`, `shape.outline` | `tint`, `fill`, `on_tint`, `danger`, `key_light` | `press`, `touch` | `parts.button`, `.Own(n)` |
 | `icon_button` | `size.icon_button`, `size.icon_button_symbol`, `shape.bar` | `primary` | `press` | `parts.icon_button` |
-| `action_button`, `floating_button` | `size.fab`, `size.fab_symbol`, `shape.fab`, `shadows.float` | `fab`, `on_fab` | `touch`, `press` | — |
+| `action_button` | `size.fab`, `size.fab_symbol`, `shape.fab`, `shadows.float` | `fab`, `on_fab` | `touch`, `press` | — |
 | `pressable` | your `ui.Box`, `state.press_shrink` | your box, `pressed` | `touch` | your own body |
 | `toggle` | `size.switch_*`, `shape.control` | `switch_on`, `switch_off`, `knob` | `slide`, `travel` | `parts.toggle_track`, `parts.toggle_knob` |
 | `slider` | `pulse`, `size.slider_h` | `tint`, `tick`, `primary` | `follow`, `lift` | `parts.slider_track`, `parts.slider_fill`, `parts.slider_thumb` |
 | `stepper` | `size.stepper_*`, `shape.control` | `groove`, `fill_pressed` | `settle`, `touch` | `parts.groove` |
-| `picker_segmented` | `size.segmented_*`, `shape.control`, `shadows.plate` | `groove`, `plate` | `slide`, `snap` | `parts.groove`, `parts.segment` |
+| `picker` | `size.segmented_*`, `shape.control`, `shadows.plate` | `groove`, `plate` | `slide`, `snap` | `parts.groove`, `parts.segment` |
 | `picker`, `swatches` | `size.swatch`, `size.check` | `tint` | `mark` | — |
-| `text_field`, `field`, `secure_field`, `text_editor` | `size.field_h`, `size.field_pad`, `shape.inner` | `field`, `field_edge`, `field_focus`, `danger` | — | `parts.field` (`text_field` only) |
+| `text_field`, `field`, `text_editor` | `size.field_h`, `size.field_pad`, `shape.inner` | `field`, `field_edge`, `field_focus`, `danger` | — | `parts.field` (`text_field` only) |
 | `search_field` | `size.search_h`, `shape.control` | `field`, `secondary` | `mark` | `parts.field` |
 | `progress_view`, `activity`, `gauge` | `pulse`, `size.activity`, `size.gauge` | `tint`, `tick`, a gauge's words `primary` and `secondary` | `reflow` | `parts.progress_track`, `parts.progress_fill` |
 | `chip` | `size.chip_*`, `shape.control`, `state.chip_shrink` | `fill`, `tint`, `on_tint` | `settle`, `touch` | `parts.chip` |

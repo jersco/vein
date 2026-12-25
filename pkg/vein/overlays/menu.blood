@@ -1,8 +1,13 @@
 /// Menus: a list of things to do or to choose from, which grows out of the button it belongs to.
 namespace vein
 
-/// Where a menu goes: at a button that was tapped, over one that was held, or beside a row that stays in sight.
-priv enum MenuPlace { At, On, Beside }
+/// Where a menu opens: `At` what opened it, as SwiftUI's `Menu` does. `On` it, for a button that was held (`on_hold`)
+/// and is smaller than the menu: its top is just above the button, as on iOS. `Beside` it, for something held that
+/// should stay in sight.
+pub enum MenuPlace { At, On, Beside }
+
+/// `checked` puts a checkmark on one choice.
+pub struct MenuSpec { pub place: MenuPlace = .At, pub checked: Option<u64> = .None }
 
 /// Between a button and its menu.
 priv const MENU_APART: f32 = 8.0
@@ -59,29 +64,16 @@ priv fn slid_down<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> (Opti
     (if on < 0.0 { .None } else { .Some(on.to_u64()) }, .None)
 }
 
-/// A menu at `from`. `checked` puts a checkmark on one choice, for `picker_menu`.
-/// `.None` for `from` hides it, and while it is open it goes where the control at `from` goes. `send` gets the index, or
-/// `.None` for a tap outside. A finger can also slide over the choices and let go on one, even the finger whose holding
+/// A menu at `from`, what opened it, such as the button that was tapped. `.None` for `from` hides it, and while it is
+/// open it goes where the control at `from` goes. `send` gets the index, or `.None` for a tap outside: keep it open after
+/// a choice to tick several. A finger can also slide over the choices and let go on one, even the finger whose holding
 /// opened the menu.
-pub fn menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, send: |Option<u64>| -> Msg) {
-    menu_choices(mut v, e, key, from, actions, checked, .At, true) { i => send(i) }
-}
-
-/// The same for a button that was held (`on_hold`), one smaller than the menu: the menu opens on the button, its top
-/// just above it, as iOS does. `from` is what the button draws.
-pub fn menu_on<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
-    menu_choices(mut v, e, key, from, actions, .None, .On, true) { i => send(i) }
-}
-
-/// SwiftUI's `Menu`: the choices open at the button that was tapped, `from`. Keep it open after a choice to tick
-/// several.
-pub fn button_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
-    menu_choices(mut v, e, key, from, actions, .None, .At, true) { i => send(i) }
-}
-
-/// The same next to `from`, for something held (`on_hold`) that should stay in sight.
-pub fn menu_beside<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, actions: [Action], send: |Option<u64>| -> Msg) {
-    menu_choices(mut v, e, key, from, actions, .None, .Beside, true) { i => send(i) }
+///
+/// ```blood
+/// vein.menu(mut v, e, "sort", [vein.Action { words: "Name" }, vein.Action { words: "Date" }], s.from, { i => .Sort(i) })
+/// ```
+pub fn menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, actions: [Action], from: Option<ui.Rect>, send: |Option<u64>| -> Msg, spec: MenuSpec = MenuSpec {}) {
+    menu_choices(mut v, e, key, from, actions, spec.checked, spec.place, true) { i => send(i) }
 }
 
 /// What a `command_menu` was closed with: the chosen command's own message, if one was chosen.
@@ -172,7 +164,7 @@ priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
     }
     let first = kept(mut v, "${key}.first", if was.x > 0.5 { .None } else { .Some(r) })
     let near = v.anchored(key, first)
-    // The row of a `picker_menu` has its choice at the end, and the menu belongs to that.
+    // A row with `ends: .Menu` has its choice at the end, and the menu belongs to that.
     if checked is .Some(_) && near.w > 250.0 { near = ui.Rect { x: near.x + near.w - e.theme.space.group - 90.0, w: 90.0, ..near } }
     let sends: Vec<Msg> = []
     for i in 0..actions.len() { sends.push(send(.Some(i))) }
@@ -208,7 +200,7 @@ priv fn menu_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, a
     // closes.
     v.way_out_above(top - 4.0)
     v.stack("menu", ui.Box { h: .Fill }) { mut v =>
-        v.rect("beside", ui.Box { h: .Fill, style: v.style(unseen()) })
+        v.rect("beside", ui.Box { h: .Fill, style: v.style(e.unseen()) })
         if leave is .Some(m) { v.on_click(move m) }
         v.decorative()
         if place is .Beside && near.h > 0.0 {
@@ -312,7 +304,7 @@ priv fn menu_line<Msg>(mut v: ui.View<Msg>, e: Env, a: Action, on: bool, lit: bo
     } }
     if a.role is .Destructive { v.destroys() }
     v.col("hit", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
-        press_box(mut v, "action", a.words, .Fill, .Fill, v.style(if a.disabled { ui.Style { font: silent() } } else { e.ringed(unseen()) }), a.disabled, move msg)
+        press_box(mut v, "action", a.words, .Fill, .Fill, v.style(if a.disabled { ui.Style { font: silent() } } else { e.unseen() }), a.disabled, move msg)
         if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") } else if a.tick is .Some(_) || lines.ticks { v.describe(ui.SELECTABLE, "") }
     }
 }

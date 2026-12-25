@@ -7,6 +7,10 @@ pub struct App {
     system: vein.System = vein.System {}
     shown: bool = false
     chosen: u64 = 40
+    /// The rows are a list's, which puts each where it goes.
+    list: bool = false
+    /// The chosen row is one a search found: see `Row.flash`.
+    found: u64 = 0
 }
 
 impl ui.App<Msg> for App {
@@ -24,8 +28,16 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
     if !s.shown { return }
     v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        if s.list {
+            vein.list(mut v, e, "rows", vein.ListSpec { count: 100, plain: true, row_height: 40.0 }, { i => i }, { _x => .Show(true) }) { mut v, r =>
+                if r.row == s.chosen && s.found == 0 { v.reveal(0, .Center) }
+                vein.row(mut v, e, "n", vein.Row { title: "Line ${r.row}", flash: if r.row == s.chosen { s.found } else { 0 } })
+            }
+            return
+        }
         for i in 0..60u64 {
             v.col_ix(i, ui.Box { h: .Fixed(40.0) }) { mut v =>
+                if s.found > 0 { vein.row(mut v, e, "n", vein.Row { title: "Line $i", flash: if i == s.chosen { s.found } else { 0 } }); return }
                 if i == s.chosen { v.reveal() }
                 vein.text(mut v, e, "n", "Line $i", .Body, .Primary)
             }
@@ -64,4 +76,43 @@ test "a row near the start stays at the page's top" {
     app.shown = true
     p.show(mut app)
     assert p.check(std.f32.abs(p.rect("Line 2").y - top) < 1.0, "nothing to scroll past the start")
+}
+
+test "a row of a list that asks to be seen is brought into view where the list put it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, chosen: 25, list: true }
+    p.show(mut app)
+    app.shown = true
+    p.show(mut app)
+    assert p.settle(mut app)
+    let middle = p.rect("Line 25").y
+    assert p.check(middle > 300.0 && middle < 550.0, "the row is in the middle of the page: ${middle}")
+}
+
+test "a found row of a list is scrolled to from where the list put it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, chosen: 25, list: true, found: 1 }
+    p.show(mut app)
+    app.shown = true
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let y = p.rect("Line 25").y
+    assert p.check(y > 40.0 && y < 250.0, "the row is near the head of the page: ${y}")
+}
+
+test "after a found row was shown, the page scrolls without being drawn again" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, chosen: 25, found: 1, shown: true }
+    p.show(mut app)
+    p.wait(mut app, 3.0)
+    assert p.settle(mut app)
+    let y = p.rect("Line 25").y
+    assert p.check(y > 40.0 && y < 250.0, "it was brought near the head of the page: ${y}")
+    let drawn = p.work()
+    p.wheel(mut app, 200.0, 400.0, 100.0)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("Line 25").y - (y - 100.0)) < 1.0, "the page moved")
+    p.wheel(mut app, 200.0, 400.0, -100.0)
+    assert p.settle(mut app)
+    assert p.check(p.work().since(drawn).draws() == 0, "${p.work().since(drawn).draws()} draws")
 }

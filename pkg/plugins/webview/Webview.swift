@@ -28,6 +28,32 @@ private func verdict(_ url: URL, _ hosts: [String], _ refused: [String]) -> Verd
 
 private func sameOrigin(_ a: URL, _ b: URL) -> Bool { a.scheme == b.scheme && a.host == b.host && a.port == b.port }
 
+// Brings what a search selected into view and marks it: in a page without the keyboard WebKit does neither. The mark is
+// the CSS Custom Highlight API's (Safari 17.2), which touches nothing in the page, and its style is a sheet made in
+// script, which no content policy of a page refuses.
+private let showFound = """
+(() => {
+    const at = getSelection().getRangeAt(0)
+    at.startContainer.parentElement.scrollIntoView({ block: 'center', inline: 'nearest' })
+    const box = at.getBoundingClientRect()
+    if (box.top < 0 || box.bottom > innerHeight) scrollBy(0, box.top - innerHeight / 2)
+    if (!globalThis.Highlight) return
+    let mark = CSS.highlights.get('vein-find')
+    if (!mark) {
+        CSS.highlights.set('vein-find', mark = new Highlight())
+        const sheet = new CSSStyleSheet()
+        sheet.replaceSync('::highlight(vein-find) { background-color: #ff9632; color: #000 }')
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+    }
+    mark.clear()
+    mark.add(at.cloneRange())
+    // Only our mark stays: the system's selection would show its handles, and leave them behind after `.Unfind`. The
+    // next search goes on from where this one ended.
+    getSelection().collapseToEnd()
+})()
+"""
+private let clearFound = "globalThis.CSS?.highlights?.get('vein-find')?.clear(); getSelection().removeAllRanges()"
+
 /// The content controller holds its handlers, so the view is held by one that does not.
 private final class Relay: NSObject, WKScriptMessageHandler {
     weak var view: PageView?
@@ -136,9 +162,12 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
         case .go(let url): load(url)
         // `__find`, the call as Objective-C has it: Swift's own lies in a library that iOS 18's simulators do not have, and
         // an app that names it does not start there (WebKit bug 293831).
-        case .find(let words): web.__find(words, with: WKFindConfiguration()) { _ in }
+        case .find(let words):
+            web.__find(words, with: WKFindConfiguration()) { found in
+                web.__evaluateJavaScript(found.matchFound ? showFound : clearFound, inFrame: nil, in: .defaultClient, completionHandler: nil)
+            }
         // WebKit takes its mark off when a search finds nothing, here for a character no page has.
-        case .unfind: web.__find("\u{E000}", with: WKFindConfiguration()) { _ in web.evaluateJavaScript("window.getSelection().removeAllRanges()", completionHandler: nil) }
+        case .unfind: web.__find("\u{E000}", with: WKFindConfiguration()) { _ in web.__evaluateJavaScript(clearFound, inFrame: nil, in: .defaultClient, completionHandler: nil) }
         }
     }
 

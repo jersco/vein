@@ -28,7 +28,7 @@ details of the Mac and the web.
 | `image` | `vein.image`, `vein.picture` | ✓ | ✓ | ✓ | ✓ | |
 | `imagemanipulator` | `photos.edit` | ✓ | ✓ | ✓ | ✓ | |
 | `imagepicker` | `photos.pick`, `pick_videos`; `camera.take`, `take_video` for the camera app | ◐ | ◐ | ◐ | ◐ | Filming was not tried on an iPhone, whose simulator has no camera. `photos.cropper` is a crop screen |
-| `camera` | `camera`, with `record` and `finish` for video | ◐ | ◐ | ◐ | ◐ | QR and bar codes are read on iPhone, Mac and in every browser; on Android QR codes so far, with the `barcodes` package. Recording was not tried on an iPhone or a Mac |
+| `camera` | `camera`, with `record` and `finish` for video | ◐ | ◐ | ◐ | ◐ | QR and bar codes are read on iPhone, Mac, Android (with the `barcodes` package, which is ML Kit) and in every browser. Recording was not tried on an iPhone or a Mac |
 | `media-library` | `library`: albums, pictures newest first, `copy`, `save` into an album, `delete`, `favorite`, `add_to`; `photos.save` adds one without looking | ◐ | ◐ | ◐ | ◐ | A browser only saves. Neither reading nor changing was tried on a Mac |
 | `video-thumbnails` | `photos.frame` | ✓ | ✓ | ✓ | ✓ | |
 | `live-photo` | `livephoto` | ✓ | | ◐ | ✓ | A browser shows one but cannot pick it |

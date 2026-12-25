@@ -559,7 +559,7 @@ priv fn scope_id<Msg>(v: ui.View<Msg>) -> ui.Id {
 /// (`v.scope_id().child(name).index(ix)`) without allocating. Matches the `Id` emitted by
 /// [[View.row_at]], [[View.col_at]], [[View.stack_at]], [[View.open_row_at]],
 /// [[View.open_col_at]], and [[View.open_stack_at]] in the same scope, so callers can query
-/// `v.is_hovered(v.id_at("row", i))` or bind `focus_for` without building scratch strings.
+/// `v.is_hovered(v.id_at("row", i))` without building scratch strings.
 /// `v.is_hovered(v.id_at("row", i))` applies when the container itself is interactive (e.g. via
 /// `v.on_click`); plain containers wrapping child controls use `v.hover_within(...)`.
 @inline
@@ -1509,6 +1509,10 @@ pub fn View.end<Msg>(mut v: ui.View<Msg>, move g: ui.Group) {
     }
 }
 
+/// Gives up the handle of a box that a later call closes with `View.end_to`. For a component that opens boxes in one
+/// function and closes them in another, so that it can call its caller's closure from one place in between.
+pub fn View.keep_open<Msg>(mut v: ui.View<Msg>, move g: ui.Group) { let _ = ui.Group.into_node(move g) }
+
 /// Text styled by `style` (reading `font` from the interned `ui.Style`), as wide as the container
 /// lets it be: narrower than one line, it wraps. Pass `ui.StyleId.none()` for plain body text.
 pub fn View.text<Msg>(mut v: ui.View<Msg>, key: str, text: str, style: ui.StyleId) {
@@ -1834,23 +1838,6 @@ pub fn View.toggle_on_styled<Msg>(mut v: ui.View<Msg>, key: str, label: str, che
 
 namespace ui.engine
 
-/// node is a local paint index for this declaration only (e.g. browser text runs).
-/// Input is addressed by id and the displayed incarnation, never by node.
-@derive(Copy)
-pub struct FieldBinding {
-    node: u32
-    id: ui.Id
-    selection: ui.FieldSelection
-    text_rev: u64
-    first_stop: u32
-    stop_count: u32
-    kind: ui.authority.FieldKind
-    value_len: u32 = 0
-    read_only: bool = false
-    editor: Option<EditorTarget> = .None
-    keyboard: ui.Keyboard = .Text
-}
-
 pub struct FieldRequest {
     route: ui.authority.FieldRoute
     change: ui.FieldChange
@@ -2051,6 +2038,9 @@ pub struct SimpleFieldEntry {
     seen: u64 = 0u64
     seen_order: u64 = 0u64
     owner_gen: u64 = 0u64
+    /// The person has typed in it since it came.
+    typed: bool = false
+    kept: ui.FieldState = ui.FieldState {}
 }
 
 /// Engine-held store of `TextField` state for `View.field*`, preserving caret, selection,
@@ -2367,6 +2357,12 @@ fn View.purge_retired_simple_fields<Msg>(mut v: View<Msg>, a: ui.authority.Contr
     v.simple_fields.purge_retired(a, window)
 }
 
+/// A button that sends no message: what it does, the engine does.
+fn View.silent_button<Msg>(mut v: View<Msg>, key: str, label: str, style: ui.StyleId) {
+    v.decl.has_routes = true
+    let _ = put_styled(mut v, key, .Button, .Fill, .Fill, 0.0, .None, label, style)
+}
+
 /// Binds newly mounted `View.field*` entries to their live authority owner generation and drops
 /// any entry whose incarnation changed during `Membership.sync`.
 @budget(max_heap_allocs: 0)
@@ -2375,15 +2371,17 @@ fn View.sync_simple_field_owners<Msg>(mut v: View<Msg>, a: ui.authority.ControlR
 }
 
 priv fn declare_field_styled<Msg>(mut v: View<Msg>, key: str, label: str, w: Sizing, h: Sizing, font: Font, style_slot: u32, text: str,
-    selection: ui.FieldSelection, rev: u64, kind: ui.authority.FieldKind, read_only: bool) {
+    selection: ui.FieldSelection, rev: u64, kind: ui.authority.FieldKind, read_only: bool, hidden: bool = false) {
     v.decl.has_routes = true
     let id = scope_id(v).child(key)
+    let dots = if hidden { ui.engine.dots(text) } else { "" }
+    let drawn: str = if hidden { dots.clone() } else { text.clone() }
     // An empty editable field displays its label as placeholder text; read-only empties stay blank.
     // Branch directly around `put_id_styled` so a >23-byte heap `str` is borrowed instead of copied into a local.
     let node = if text.len == 0 && !read_only {
         put_id_styled(mut v, id, .Button, w, h, 0.0, .None, label, font.lines(0.0, false), style_slot)
     } else {
-        put_id_styled(mut v, id, .Button, w, h, 0.0, .None, text, font.lines(0.0, false), style_slot)
+        put_id_styled(mut v, id, .Button, w, h, 0.0, .None, drawn, font.lines(0.0, false), style_slot)
     }
     let at = v.decl.bytes.len().to_u32()
     std.buf.push_str(mut v.decl.bytes.items, label)
@@ -2391,10 +2389,15 @@ priv fn declare_field_styled<Msg>(mut v: View<Msg>, key: str, label: str, w: Siz
     v.decl.marks.push(ui.engine.Mark {
         node, multiline_field: kind is .MultiLine, field_label: .Some((at, label.len().to_u32()))
         flags: if read_only { READ_ONLY } else { 0u8 }
-        value_at: v.decl.text_at[node.to_u64()], value_len
+        value_at: v.decl.text_at[node.to_u64()], value_len: if hidden { dots.len().to_u32() } else { value_len }
     })
+    let value_at = if hidden && value_len > 0 { v.decl.bytes.len().to_u32() } else { v.decl.text_at[node.to_u64()] }
+    if hidden && value_len > 0 {
+        std.buf.push_str(mut v.decl.bytes.items, text)
+        v.decl.marks.push(ui.engine.Mark { node, part: .Some(.Hidden { at: value_at, len: value_len }), flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    }
     let first_stop = v.field_stops.len().to_u32()
-    v.fields.push(ui.engine.FieldBinding { node, id, selection, text_rev: rev, kind, value_len, read_only, first_stop, stop_count: 0 })
+    v.fields.push(ui.engine.FieldBinding { node, id, selection, text_rev: rev, kind, value_at, value_len, read_only, first_stop, stop_count: 0 })
 }
 
 /// `View.painted` for the box just declared, such as a button or a text field.
@@ -2417,14 +2420,6 @@ pub fn View.name_field<Msg>(mut v: ui.View<Msg>, name: str) {
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
 }
 
-/// Which keyboard a field asks for.
-@derive(Copy, Eq)
-pub enum Keyboard {
-    Text, Number, Decimal, Email, Url, Phone
-    /// Digits, for a code sent by message: the phone offers the one that just came.
-    OneTimeCode
-}
-
 /// Flat `Copy` layout and styling descriptor passed to [[View.field]] and [[View.text_field]].
 ///
 /// Defaults match single-line field defaults (`Fill` x `Fixed(34.0)`, `StyleId.none()`,
@@ -2436,8 +2431,8 @@ pub struct FieldSpec {
     /// Explicit font override; `.None` uses `style`'s font (or `ui.Font.body()` when unset).
     font: Option<ui.Font> = Option.None
     style: ui.StyleId = ui.StyleId.none()
-    /// Which keyboard a phone shows, on iPhone, Android and the web.
-    keyboard: ui.Keyboard = .Text
+    /// What it holds, which picks the keyboard and what the system fills in, on iPhone, Android and the web.
+    holds: ui.Content = .Text
 }
 
 @budget(max_heap_allocs: 0)
@@ -2462,7 +2457,7 @@ pub fn View.platform_field<Msg>(mut v: View<Msg>, key: str, label: str, value: s
 priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec) -> Option<ui.FieldChange> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
     declare_field_styled(mut v, key, label, spec.w, spec.h, font, slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
-    v.fields[v.fields.len() - 1].keyboard = spec.keyboard
+    v.fields[v.fields.len() - 1].holds = spec.holds
     if v.request is .Some(_) {
         return take_field_change(mut v, f)
     }
@@ -2506,6 +2501,7 @@ priv fn simple_field_declare_in<Msg>(
     font: Font,
     style_slot: u32,
     value: str,
+    holds: ui.Content,
 ) -> Option<str> {
     let id = scope_id(v).child(key)
     let is_probe = v.request is .Some(_) || v.drag_request is .Some(_) || v.request_consumed || v.reply is .Some(_) || v.input_request is .Some(_) || v.is_probe
@@ -2526,14 +2522,20 @@ priv fn simple_field_declare_in<Msg>(
             f.set(clean)
         }
     }
-    declare_field_styled(mut v, key, label, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
+    declare_field_styled(mut v, key, label, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only, holds.hidden() && !book.entries[idx].kept.shown)
+    v.fields[v.fields.len() - 1].holds = holds
     let emitted: Option<str> = if v.request is .Some(_) {
         let change = take_field_change(mut v, f)
         if change is .Some(item) {
             if existed { book.record_rollback(idx, f) }
             v.request_consumed = true
             let action = f.apply_change(item)
-            if action is .Changed { .Some(f.value.clone()) } else { .None }
+            if action is .Changed {
+                // Whoever is correcting it is not told again while they do.
+                book.entries[idx].typed = true
+                book.entries[idx].kept.tells = false
+                .Some(f.value.clone())
+            } else { .None }
         } else {
             .None
         }
@@ -2557,17 +2559,16 @@ priv fn simple_field_declare<Msg>(
     font: Font,
     style_slot: u32,
     value: str,
+    holds: ui.Content = .Text,
 ) -> Option<str> {
     let book = std.mem.replace(mut v.simple_fields, ui.engine.SimpleFieldBook {})
     defer { v.simple_fields = move book }
-    simple_field_declare_in(mut v, mut book, key, label, w, h, font, style_slot, value)
+    simple_field_declare_in(mut v, mut book, key, label, w, h, font, style_slot, value, holds)
 }
 
 priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec) -> Option<str> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
-    let emitted = simple_field_declare(mut v, key, label, spec.w, spec.h, font, slot, value)
-    v.fields[v.fields.len() - 1].keyboard = spec.keyboard
-    emitted
+    simple_field_declare(mut v, key, label, spec.w, spec.h, font, slot, value, spec.holds)
 }
 
 /// Declares a single-line text field backed by a plain `str` with engine-held `TextField` state
@@ -2953,15 +2954,8 @@ pub fn View.system_symbol_styled<Msg>(mut v: ui.View<Msg>, key: str, symbol: str
 /// backdrop, while window-wide modal key isolation (including enclosing ancestor
 /// scopes and unscoped `View.key` bindings) requires a full-viewport modal backdrop.
 pub fn View.key<Msg>(mut v: ui.View<Msg>, key: ui.KeyIn, mods: ui.Mods, move msg: Msg) {
-    let at = v.msgs.len().to_u32()
-    v.msgs.push(move msg)
-    v.decl.has_routes = true
-    let depth = v.open.len()
-    let scope = if depth == 0 { ui.Id.none() } else { v.decl.id[v.open[depth - 1].to_u64()] }
-    let id_base = if depth == 0 && v.scopes.len() == 0 { ui.Id.none() } else { scope_id(v) }
-    let id = id_base.child("key").index(key.hash()).index(mods.hash())
-    v.decl.keys.push(ui.engine.KeyBind { key, mods, msg: at, id, scope })
-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    let at = v.hold_msg(move msg)
+    v.key_held(key, mods, at)
 }
 
 /// Attaches a focus-owned key binding to the last declared node in the current scope (for a

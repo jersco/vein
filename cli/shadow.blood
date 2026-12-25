@@ -1,4 +1,4 @@
-/// The copy of a project that `vein dev` compiles, in `.vein/live`: the same files, with the literals of the app's
+/// The copy of a project that `vein dev` compiles, in `.vein/live/<app>`: the same files, with the literals of the app's
 /// drawing code read by number (`live/`), so that a changed one can be told to a running app ahead of the compile. What
 /// is written is never touched, and nothing else compiles the copy.
 namespace tool
@@ -15,6 +15,8 @@ pub struct Shadow {
     /// The drawing files as the copy has them, unwrapped, in the order their numbers are given in.
     files: Vec<(str, str)> = []
     reader: tool.live.Reader
+    /// Each file the tool wrote into the project, as it was when the copy last had it (`as_it_is`).
+    seen: Map<str, str> = Map.new()
 }
 
 fn lies_in(file: str, folder: str) -> bool { folder == "" || file == folder || file.starts_with("$folder/") }
@@ -31,14 +33,32 @@ fn Shadow.holds(s: Shadow, file: str) -> bool {
     file == "workspace.blood" || !file.starts_with("build/") && !file.starts_with(".vein/live/") && s.members.any({ m => lies_in(file, m) && (m != "" || !file.starts_with(".vein/")) })
 }
 
-/// The files that are compiled beside the members, which the tool writes before a build.
-fn Shadow.made(s: Shadow) needs { std.sys.Fs } fails { Stop } {
-    for m in s.members {
+/// Which file this is and when it was written. An upgraded framework is other files, whatever their times say, and an
+/// edited one has another time. "" for one that cannot be asked about.
+fn as_it_is(path: str) -> str needs { std.sys.Fs } {
+    try { let at = std.sys.Fs.stat(path)?; "${at.inode}:${at.modified.ns}:${at.len}" } catch { std.sys.IoError { .. } => "" }
+}
+
+/// The files that are compiled beside the members, which the tool writes before a build: among them the framework of an
+/// app's own project, some 13 MB. Only what differs is written, and what is gone there goes here.
+fn Shadow.made(mut s: Shadow) needs { std.sys.Fs } fails { Stop } {
+    copy_made(s.root.clone(), s.dir.clone(), s.members.clone(), mut s.seen)?
+}
+
+/// Brings `dir` up to date with the hidden members of `root`. `seen` has what each file was when it was last written.
+pub fn copy_made(root: str, dir: str, members: Vec<str>, mut seen: Map<str, str>) needs { std.sys.Fs } fails { Stop } {
+    for m in members {
         if !m.starts_with(".vein/") { continue }
-        for f in walk("${s.root}/$m") {
-            make_dir(folder_of("${s.dir}/$m/$f"))?
-            write("${s.dir}/$m/$f", read("${s.root}/$m/$f")?)?
+        for f in walk("$root/$m") {
+            let from = "$root/$m/$f"
+            let to = "$dir/$m/$f"
+            let now = as_it_is(from)
+            if now != "" && (seen.lookup(to) ?? "") == now { continue }
+            // `write` leaves a file with these bytes alone: most of what an earlier session wrote is still right.
+            write(to, read(from)?)?
+            seen.insert(to, now)
         }
+        drop_stale(root.clone(), dir.clone(), [m.clone()])
     }
 }
 
@@ -88,7 +108,9 @@ fn Project.copy_fault(p: Project, words: str) needs { std.sys.Fs } {
 
 /// Makes the copy, or brings the one of an earlier session up to date.
 fn shadow_open(p: Project, a: App) -> Shadow needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop } {
-    let dir = p.work("live")
+    p.drop_old_copy()
+    // A folder of its own for each app: each wraps only its own app's code.
+    let dir = p.work("live/${a.name}")
     make_dir(dir)?
     let mine: Vec<str> = [a.folder.clone()]
     for pack in p.packs { if pack.url == "" && pack.source == "" && !pack.folder.starts_with(".vein/") { mine.push(pack.folder.clone()) } }
@@ -111,6 +133,12 @@ fn shadow_open(p: Project, a: App) -> Shadow needs { std.sys.Fs, std.sys.Process
     s.take(all)?
     drop_stale(p.root.clone(), dir.clone(), s.members.clone())
     s
+}
+
+/// Vein 0.2.6 had the copy itself in `.vein/live`, some 50 MB that nothing reads any more, and in the place where the
+/// folders for each app now are. A `workspace.blood` directly in there says it is one of those.
+pub fn Project.drop_old_copy(p: Project) needs { std.sys.Fs } {
+    if exists(p.work("live/workspace.blood")) { remove(p.work("live")) }
 }
 
 /// The drawing files as the copy has them.

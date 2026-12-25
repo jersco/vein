@@ -9,7 +9,7 @@
 ///       .vein/           the framework, put there by `vein`. Not yours to edit, and not for git
 namespace tool
 
-pub const VERSION: str = "0.2.6"
+pub const VERSION: str = "0.2.7"
 /// The compiler that goes with it.
 pub const BLOOD: str = "0.0.22"
 /// What a phone, a Mac and a browser say when Blood has stopped, and what the button there says. Each build writes
@@ -117,6 +117,8 @@ fn word_of(s: str) -> str {
 }
 
 pub fn Project.path(p: Project, file: str) -> str { join(p.root, file) }
+/// Where a path someone typed leads: as it stands when it starts at the top of the disk, else from the project.
+pub fn Project.given(p: Project, file: str) -> str { if file.starts_with("/") { file.clone() } else { p.path(file) } }
 pub fn Project.blood(p: Project) -> str { compiler(p.home) }
 pub fn compiler(home: str) -> str { "$home/.toolchain/blood-$BLOOD/blood" }
 pub fn Project.own(p: Project) -> bool { p.home == p.root }
@@ -146,7 +148,9 @@ fn Project.members(p: Project) -> Vec<str> needs { std.sys.Fs } {
 pub fn Project.cwd(p: Project) -> str { if p.build_in == "" { p.root.clone() } else { p.build_in.clone() } }
 
 pub fn Project.short(p: Project, words: str) -> str {
-    let out = words.replace("/.vein/live/", "/").replace("${p.root}/", "")
+    let out = words.clone()
+    for a in p.apps { out = out.replace("/.vein/live/${a.name}/", "/") }
+    out = out.replace("${p.root}/", "")
     // Xcode says /tmp for /private/tmp.
     if p.root.starts_with("/private/") { out = out.replace("${p.root[8..]}/", "") }
     for k in p.packs { if k.source != "" { out = out.replace("${k.folder}/", "${k.source}/") } }
@@ -230,9 +234,10 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
         }
     }
     // Those of apps and widgets that are gone would not compile.
-    for f in list(p.path(BRIDGES)) { if p.pack(f.name) is .None { remove(p.path("$BRIDGES/${f.name}")) } }
+    for f in list(p.path(BRIDGES)) { if p.pack(f.name.replace(".driven", "")) is .None { remove(p.path("$BRIDGES/${f.name}")) } }
     for a in p.apps { p.bridge(a)? }
-    p.write_words("")?
+    p.write_words()?
+    p.drop_old_copy()
 }
 
 /// A plugin added from a folder brings its fake with it: the package in its folder "fake", for the app's tests. Blood
@@ -331,11 +336,25 @@ pub fn Project.app(p: Project, name: str) -> App needs { std.sys.Fs } fails { St
 
 /// Puts this version of the framework into the project. The Mac copies files without using more room on the disk.
 pub fn Project.bring(p: Project) needs { Mac } fails { Stop } {
-    let mark = p.path(".vein/version")
     let now = "$VERSION ${newest(join(p.home, "pkg"))}"
-    let had = if exists(mark) { read_text(mark)? } else { "" }
-    if had == now { return }
+    if p.brought()? == now { return }
     make_dir(p.path(".vein"))?
+    // Two commands can start at once in a new project. One brings it, and the other finds it there.
+    let turn = lock(p.path(".vein/bring.lock"))?
+    let done = try { p.bring_now(now)?; "" } catch { Stop { words, .. } => words }
+    unlock(turn)
+    if done != "" { fail Stop { words: done } }
+}
+
+/// The version of the framework that the project has, "" for none.
+fn Project.brought(p: Project) -> str needs { std.sys.Fs } fails { Stop } {
+    let mark = p.path(".vein/version")
+    if exists(mark) { read_text(mark)? } else { "" }
+}
+
+fn Project.bring_now(p: Project, now: str) needs { Mac } fails { Stop } {
+    let had = p.brought()?
+    if had == now { return }
     let next = p.path(".vein/pkg.new")
     remove(next)
     or_stop(run(["cp", if std.os.target() is .MacOs { "-Rc" } else { "-R" }, join(p.home, "pkg"), next.clone()]))?
@@ -343,7 +362,7 @@ pub fn Project.bring(p: Project) needs { Mac } fails { Stop } {
     or_stop(run(["mv", next, p.path(p.pkg)]))?
     // Blood reads its packages from here, and git should not.
     write(p.path(".vein/.gitignore"), "*\n")?
-    write(mark, now)?
+    write(p.path(".vein/version"), now)?
     if had != "" { say(dim("Brought the framework in .vein up to date.")) }
 }
 

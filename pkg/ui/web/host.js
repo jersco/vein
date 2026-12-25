@@ -5,6 +5,7 @@ import { Native } from './native.js'
 import { AddressBar } from './address.js'
 import { Saved } from './saved.js'
 import { localeLines } from './locale.js'
+import { Fields } from './fields.js'
 
 const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh does
 const Tick = 1, Resize = 2, Key = 7, Mods = 14, Preedit = 15, Commit = 16, Action = 17, KeyUp = 18
@@ -14,7 +15,11 @@ const Pinch = 263, Touch = 264, Wheel = 265
 // ui.EV_CARRY and what happened.
 const Carry = 271, CarryOver = 0, CarryAway = 1, CarryDrop = 2
 const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, OtherButton = 32, Notched = 1
-const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128, HasAddress = 1 << 25, TakesDrop = 1 << 26
+const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128, HasAddress = 1 << 25, TakesDrop = 1 << 26, FormSent = 1 << 28
+// In `mods` of Return: the keyboard was put away. Of `Commit`: the browser filled the field `a` and `b` name.
+const PutAway = 64, Fill = 1
+// `way` of a node that is an input and not of the tree.
+const Editor = 0xFFFFFFFF
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D, ContextMenu: 0xF70D }
 // F1 to F12, numbered as on a Mac. The Menu key is sent as Shift+F10, which asks for the same.
 for (let n = 1; n <= 12; n += 1) keys['F' + n] = 0xF703 + n
@@ -64,10 +69,8 @@ export class BloodView {
         this.touch.tabIndex = 0
         this.touch.setAttribute('aria-hidden', 'true')
         this.insets = element('div', 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);', box)
-        // The browser's input session. Blood paints the entire field, this one is never seen. 16 px keeps phones from zooming in.
-        this.input = element('input', 'position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;margin:0;font-size:16px;pointer-events:none;', box)
-        Object.assign(this.input, { type: 'text', autocomplete: 'off', spellcheck: false, tabIndex: -1, enterKeyHint: 'done' })
-        this.input.setAttribute('autocorrect', 'off')
+        // The browser's input session: see `fields.js`.
+        this.fields = new Fields(box, { key: (e) => this.key(e), edited: (composing) => this.edited(composing), left: () => this.left(), fill: (id, text) => this.fill(id, text), touched: (id) => this.touchedField(id) })
 
         this.fonts = new Fonts(config.font, config.families)
         this.native = new Native(this, plugins)
@@ -155,9 +158,9 @@ export class BloodView {
         this.adopt(instance.exports)
         this.open(await this.restored)
         this.listen()
-        this.measure()
         // An app that is only a part of a page leaves the page's address alone.
-        if (this.whole) { this.bar = new AddressBar(this); this.bar.start() }
+        if (this.whole) this.bar = new AddressBar(this)
+        this.measure()
         this.native.start()
         // After the app and its modules listen, so that what they do as the page is left is in what is written then.
         this.store.watch()
@@ -195,7 +198,7 @@ export class BloodView {
     }
 
     listen() {
-        const { touch, input } = this, on = (e, name, f, o) => e.addEventListener(name, f, o)
+        const { touch } = this, on = (e, name, f, o) => e.addEventListener(name, f, o)
         on(touch, 'pointerdown', (e) => this.began(e))
         on(touch, 'pointermove', (e) => this.went(e))
         on(touch, 'pointerup', (e) => this.ended(e))
@@ -209,7 +212,6 @@ export class BloodView {
         // Safari's own words for two fingers on a trackpad. A phone's fingers are heard as touches.
         for (const [phase, name] of ['gesturestart', 'gesturechange', 'gestureend'].entries()) on(this.box, name, (e) => this.gesture(phase, e))
         on(touch, 'keydown', (e) => this.key(e))
-        on(input, 'keydown', (e) => this.key(e))
         on(window, 'keyup', (e) => this.released(e))
         // Files, links and words dragged in from outside. Beside the app, where it is the page, is the app's too.
         const page = this.whole ? window : this.box
@@ -219,10 +221,7 @@ export class BloodView {
         on(page, 'drop', (e) => this.dropped(e))
         // Another window has the keyboard now, and will hear the keys come up instead.
         on(window, 'blur', () => { this.send(Mods, 0, 0, 0); this.send(KeyUp, 0, 0, 0) })
-        on(input, 'input', (e) => this.edited(e.isComposing))
-        on(input, 'compositionend', () => this.edited(false))
-        on(input, 'blur', () => this.left())
-        on(document, 'selectionchange', () => { if (document.activeElement === input) this.selected() })
+        on(document, 'selectionchange', () => { if (document.activeElement === this.input) this.selected() })
         new ResizeObserver(() => this.measure()).observe(this.box)
         on(window.visualViewport ?? window, 'resize', () => this.measure())
         on(window.visualViewport ?? window, 'scroll', () => this.measure())
@@ -234,7 +233,7 @@ export class BloodView {
             // What was in view is gone for `View.on_visible`, while the app still hears of it.
             if (document.hidden) { this.send(Away, 1, 0, 0); this.letGo() }
             this.suspended = document.hidden
-            if (!document.hidden) { this.send(Away, 0, 0, 0); this.redraw() }
+            if (!document.hidden) { this.send(Away, LATER, 0, 0); this.redraw() }
         })
         document.fonts?.addEventListener?.('loadingdone', () => { this.fonts.metrics.clear(); this.fonts.widths.clear(); this.renderer.bitmaps.clear(); this.renderer.wrapped.clear(); this.redraw() })
     }
@@ -303,6 +302,8 @@ export class BloodView {
         this.canvas.style.height = `${full}px`
         this.renderer.resize(width, full, scale)
         this.sendTraits(4)
+        // The address before the size, so that the first picture is of the page it names.
+        this.bar?.start()
         this.send(Resize, 0, fixed(width), fixed(this.height))
         // Moved out of view by the browser to show the invisible input. Blood scrolls to the field itself.
         if (covered && this.whole) scrollTo(0, 0)
@@ -344,6 +345,7 @@ export class BloodView {
         let wants = 0, wait = 0
         this.field = 0n
         this.fieldText = null
+        this.editing = null
         this.drawing = 0
         try {
             const answer = this.code.blood_ios_event(this.handle, kind, mods, a, b, BigInt(Math.round(now * 1e6)), matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0, p, n)
@@ -369,8 +371,14 @@ export class BloodView {
         if (wants & HasAddress) this.bar?.take()
         this.room = wants >>> 8 & 0xFFFF
         this.pans = (wants & Pans) !== 0
-        if (wants & WantsKeyboard) this.type(kind === Commit || kind === Preedit)
-        else if (document.activeElement === this.input) { this.input.value = ''; this.mirrored = 0n; this.touch.focus({ preventScroll: true }) }
+        if (wants & FormSent) this.fields.sent()
+        if (wants & WantsKeyboard) this.type((kind === Commit && !(mods & Fill)) || kind === Preedit)
+        // The inputs go whether or not the focus is still in one: a keyboard that was put away has left them already.
+        else if (this.fields.all.size) {
+            this.mirrored = 0n
+            if (this.fields.owns(document.activeElement)) this.touch.focus({ preventScroll: true })
+            this.fields.clear()
+        }
         this.native.flush()
         return true
     }
@@ -464,8 +472,9 @@ export class BloodView {
         // The input keeps the focus, and with it the keyboard, until Blood says otherwise. So does a native text field
         // while the press is on something to press.
         e.preventDefault()
-        const p = this.place(e), writing = document.activeElement !== this.input && (/^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName) || !!document.activeElement?.isContentEditable)
-        if (document.activeElement !== this.input && !(writing && this.pressable(p))) this.touch.focus({ preventScroll: true })
+        const ours = this.fields.owns(document.activeElement)
+        const p = this.place(e), writing = !ours && (/^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName) || !!document.activeElement?.isContentEditable)
+        if (!ours && !(writing && this.pressable(p))) this.touch.focus({ preventScroll: true })
         this.touch.setPointerCapture?.(e.pointerId)
         const mouse = e.pointerType === 'mouse', number = this.fingers.size ? this.counted = this.counted % 255 + 1 : (this.counted = 0)
         this.fingers.set(e.pointerId, { number, mouse, ...p })
@@ -551,7 +560,7 @@ export class BloodView {
     key(e) {
         if (e.isComposing || e.keyCode === 229) return
         if (modifiers.includes(e.key)) { if (!e.repeat) this.send(Mods, held(e), 0, 0); return }
-        const typing = e.target === this.input, command = apple ? e.metaKey : e.ctrlKey
+        const typing = this.fields.owns(e.target), command = apple ? e.metaKey : e.ctrlKey
         let code = codeOf(e)
         // While typing, letters belong to the text, and so do arrows and backspace: plain up, down and backspace unless
         // the app has bound them. With a modifier they move and delete by words and lines, which stays.
@@ -574,27 +583,26 @@ export class BloodView {
     }
     /** Blood's field is the truth, except for the selection right after the browser made an edit. */
     type(edited) {
-        const { input } = this, text = this.fieldText
+        const text = this.fieldText
         if (text === null) return
         this.mirroring = true
         const switched = this.mirrored !== this.field
-        // Which keys a phone shows, in the order of `ui.Keyboard`.
-        const shows = ['text', 'numeric', 'decimal', 'email', 'url', 'tel', 'numeric'][this.fieldKeyboard] ?? 'text'
-        // A browser on a phone offers the code that just came by message.
-        const fills = this.fieldKeyboard === 6 ? 'one-time-code' : 'off'
-        if (input.autocomplete !== fills) input.autocomplete = fills
-        if (this.input.inputMode !== shows) { this.input.inputMode = shows; this.input.autocapitalize = shows === 'email' || shows === 'url' ? 'none' : 'sentences' }
+        if (switched && this.composing) {
+            // A word still being put together is the other field's. It goes there, read before that input is written.
+            const left = this.mirrored, word = this.input.value
+            if (left) queueMicrotask(() => this.fill(left, word))
+            this.composing = false
+        }
+        const input = this.fields.show(this.editing, this.height)
         let [start, end] = this.selection ?? [text.length, text.length]
         if (edited && !switched) {
             const tail = input.value.length - input.selectionEnd
             ;[start, end] = input.value === text ? [input.selectionStart, input.selectionEnd] : [Math.max(0, text.length - tail), Math.max(0, text.length - tail)]
         }
-        if ((switched || input.value !== text) && !(this.composing && !switched)) input.value = text
+        if ((switched || input.value !== text) && !this.composing) input.value = text
         this.mirrored = this.field
-        const box = this.nodes.find((n) => n.id === this.field)
-        if (box) Object.assign(input.style, { left: `${box.x}px`, top: `${Math.min(box.y, this.height - 24)}px`, width: `${Math.max(1, box.w)}px`, height: `${Math.max(1, box.h)}px` })
-        if (box?.label) input.setAttribute('aria-label', box.label)
-        if (document.activeElement !== input) input.focus({ preventScroll: true })
+        this.mirroredText = text
+        this.fields.focus()
         if (!this.composing && (input.selectionStart !== start || input.selectionEnd !== end)) input.setSelectionRange(Math.min(start, end), Math.max(start, end))
         this.mirroring = false
     }
@@ -605,16 +613,21 @@ export class BloodView {
         this.send(composing ? Preedit : Commit, 0, 0, 0, data)
         this.selected()
     }
+    get input() { return this.fields.active }
+    fill(id, text) { this.send(Commit, Fill, Number(BigInt.asIntN(32, id)), Number(BigInt.asIntN(32, id >> 32n)), this.encoder.encode(text)) }
+    touchedField(id) { this.send(Action, 2, Number(BigInt.asIntN(32, id)), Number(BigInt.asIntN(32, id >> 32n))) }
     selected() {
         const { input } = this
-        if (this.mirroring || this.busy || this.composing || this.mirrored !== this.field || input.value !== this.fieldText) return
+        // By what was last mirrored: a tick that drew nothing told nothing of the field.
+        if (this.mirroring || this.busy || this.composing || !this.mirrored || input.value !== this.mirroredText) return
         const { selectionStart: a, selectionEnd: b } = input
         if (a !== this.selection?.[0] || b !== this.selection?.[1]) this.send(Select, 0, a, b)
     }
     /** Something else took the focus, or a phone's keyboard was put away. */
     left() {
-        if (this.busy || this.mirroring || document.hidden || this.fieldText === null) return
-        setTimeout(() => { if (document.activeElement !== this.input && document.activeElement !== this.touch && this.mirrored) { this.mirrored = 0n; this.send(Key, 0, keys.Enter, 0); this.send(KeyUp, 0, keys.Enter, 0) } }, 0)
+        // Not by what the last event told of the field: a tick that drew nothing told nothing.
+        if (this.busy || this.mirroring || document.hidden || !this.mirrored) return
+        setTimeout(() => { if (!this.fields.owns(document.activeElement) && document.activeElement !== this.touch && this.mirrored) { this.mirrored = 0n; this.send(Key, PutAway, keys.Enter, 0); this.send(KeyUp, 0, keys.Enter, 0) } }, 0)
     }
 
     // MARK: Screen readers
@@ -623,10 +636,15 @@ export class BloodView {
         const view = new DataView(this.memory.buffer), text = (p, n) => n ? this.decoder.decode(new Uint8Array(this.memory.buffer, bytes + p, n)) : ''
         const read = (i) => {
             const p = at + i * 64, u = (o) => view.getUint32(p + o, true), f = (o) => view.getFloat32(p + o, true)
-            return { id: view.getBigUint64(p, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57) }
+            return { id: view.getBigUint64(p, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57), keys: view.getUint16(p + 58, true), opens: view.getUint16(p + 58, true) & 3, way: u(60) }
         }
-        // The focused field comes last and alone, without a size.
-        if (count === 1) { const n = read(0); if (n.role === 8 && !n.w && !n.h) { this.field = n.id; this.fieldText = n.value; this.fieldKeyboard = view.getUint16(at + 58, true); return } }
+        // After the tree come the inputs: the focused field's and its form's.
+        if (count && view.getUint32(at + 60, true) === Editor) {
+            this.editing = Array.from({ length: count }, (_, i) => { const n = read(i); return { ...n, content: n.keys & 31, returns: n.keys >> 5 & 7, focused: (n.keys & 32768) !== 0 } })
+            const n = this.editing.find((n) => n.focused)
+            if (n) { this.field = n.id; this.fieldText = n.value }
+            return
+        }
         this.nodes = Array.from({ length: count }, (_, i) => read(i))
         clearTimeout(this.telling)
         this.telling = setTimeout(() => this.mirrorTree(), this.shown.size ? 80 : 0)
@@ -650,7 +668,7 @@ export class BloodView {
             }
             if ((last ? last.nextSibling : this.tree.firstChild) !== e) this.tree.insertBefore(e, last ? last.nextSibling : this.tree.firstChild)
             last = e
-            const key = JSON.stringify([n.x, n.y, n.w, n.h, n.label, n.value, n.role, n.flags])
+            const key = JSON.stringify([n.x, n.y, n.w, n.h, n.label, n.value, n.role, n.flags, n.opens])
             if (e.key === key) continue
             e.key = key
             e.style.transform = `translate(${n.x}px,${n.y}px)`
@@ -667,7 +685,7 @@ export class BloodView {
             set('aria-checked', n.role === 9 || n.role >= 12 ? String(!!(n.flags & 1)) : null)
             set('aria-pressed', n.role === 7 && n.flags & 16 ? String(!!(n.flags & 4)) : null)
             set('aria-disabled', n.flags & 8 ? 'true' : null)
-            set('aria-expanded', n.flags & 2 ? 'true' : null)
+            set('aria-expanded', n.opens ? String(n.opens === 2) : null)
         }
         for (const [id, e] of this.shown) if (!seen.has(id)) { e.remove(); this.shown.delete(id) }
     }

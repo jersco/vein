@@ -52,11 +52,18 @@ final class AiPlugin: Plugin, AiCalls {
             let session = instructions.isEmpty ? LanguageModelSession() : LanguageModelSession(instructions: instructions)
             do { try await body(session) } catch {
                 if Task.isCancelled { return }
-                if let said = Self.said(error) { answers.send(said) } else { answers.fail(error) }
+                if let said = Self.said(error) { answers.send(said) } else { answers.fail(Self.plain(error)) }
             }
             answers.end()
         }
         answers.onStop { task.cancel() }
+    }
+
+    /// What else goes wrong comes in Apple's words for its own people, such as a domain and a number: those go to the log.
+    private static func plain(_ error: Error) -> Failure {
+        if let ours = error as? Failure { return ours }
+        NSLog("Blood: ai: the model could not answer: %@", "\(error)")
+        return Failure(.failed, "The phone's model could not answer this.")
     }
 
     /// The errors that have a case of their own.

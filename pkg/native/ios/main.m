@@ -105,6 +105,30 @@ static void BloodTaken(UIMenuElement *element, NSMutableSet<NSString *> *into) {
     }
 }
 
+// "BloodLeft" and "BloodBack": the app is left, and is back. The view, what writes the app's state and the plugins all
+// hear it from here, once each time, so none of them has to know which of the system's notifications says it where.
+// Left: something else is in front, on a Mac another app's window too.
+static void BloodSayLeaving(void) {
+    NSArray<NSNotificationName> *leaves = @[UIApplicationWillResignActiveNotification];
+    NSArray<NSNotificationName> *returns = @[UIApplicationDidBecomeActiveNotification];
+#if TARGET_OS_MACCATALYST
+    // To UIKit a Mac app stays active while another is in front. AppKit says so, under names UIKit does not have.
+    leaves = [leaves arrayByAddingObject:@"NSApplicationWillResignActiveNotification"];
+    returns = [returns arrayByAddingObject:@"NSApplicationDidBecomeActiveNotification"];
+#endif
+    static BOOL left, said;
+    void (^say)(BOOL) = ^(BOOL now) {
+        if (said && left == now) return;
+        said = YES;
+        left = now;
+        [NSNotificationCenter.defaultCenter postNotificationName:now ? @"BloodLeft" : @"BloodBack" object:nil];
+    };
+    for (NSNotificationName name in leaves)
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) { say(YES); }];
+    for (NSNotificationName name in returns)
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) { say(NO); }];
+}
+
 @implementation AppDelegate
 // The app's commands: a menu for each group, before Window, and those without a group at the start of File. Edit,
 // Window and the other standard menus are the system's own, in its words.
@@ -144,6 +168,7 @@ static void BloodTaken(UIMenuElement *element, NSMutableSet<NSString *> *into) {
 }
 
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    BloodSayLeaving();
     blood_native_launched();
     return YES;
 }

@@ -9,7 +9,8 @@ Read [README.md](README.md) for the phases and where things are, and [`GLOSSARY.
 - **Text that moves** is laid out where it comes to rest and shifted by what is left. Laid out anew each frame, it steps by
   whole pixels.
 - **Shaders exist twice,** in `mac/shaders.metal.inc` and `web/shaders.js`. Change both, then run
-  `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
+  `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`, which needs the NDK's `glslc` for
+  Android's Vulkan backend.
 - **What the hosts and Blood share** is in `ui_host_abi.h`, `ui_types.h` and `ui_host_abi_gen.h`, derived from `host/abi.blood`
   and `gpu/abi.blood`. `host/headers_tests.blood` fails, and says which line, when a file is not the newest.
 - **No dead code.** `.toolchain/blood-*/blood lint --dead pkg/ui` lists what nothing reaches.

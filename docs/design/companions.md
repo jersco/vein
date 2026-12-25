@@ -40,10 +40,11 @@ terminal, `vein do`, `vein mcp` and Vein Desktop use it. One line asks, `token` 
 put in place. A line without the token gets no answer, and one that looks like HTTP closes at once: a web page can
 send bytes to a port of this computer.
 
-**The phone's door**: opened only when asked (`e` or `p`, `vein go`, `--lan`), on the network, and closed with the
+**The phone's door**: opened only when asked (`e`, `vein go`, `--lan`), on the network, and closed with the
 session. The phone connects; the computer never reaches out. The code is `veingo://HOST:PORT?k=KEY&n=NAME&h=HOST2`: KEY is
 16 random bytes, one per project and computer, kept in `.vein/phone.key` (0600) so that Go finds a remembered computer
-again; delete the file, or `vein dev --new-key`, and every phone is forgotten. HOST and each `h` are private addresses
+again; delete the file, or `vein dev --new-key`, and every phone is forgotten. `vein go sim` hands the link, key and
+all, to the simulator in a command line that other accounts on the same Mac could see: we accept that. HOST and each `h` are private addresses
 (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, 127/8, fc00::/7, fe80::/10) and Go takes no others: any web page can
 write such a link, so a link never connects without asking. While the door is open, and only then, the session announces
 itself as `_vein._tcp` with its name and the first 8 bytes of SHA-256(KEY), never the key; everybody on the network can
@@ -149,8 +150,14 @@ The other way, Go with the web build in the App Store, is weighed in [go-store.m
   and hears the computer. The menu over a project is a button that can be dragged to any edge, a shake or three fingers
   held: reload, start again, what went wrong, and back.
 
-Not built yet: the computer's side (`cli/phone.blood`), `vein go`, the list of computers near by, `tell` for changed
-words, a project's own fonts and symbols, and Go on Android.
+- **The computer's side** is `cli/door.blood` (the door, the key, the code), `cli/phone.blood` (each phone as one more
+  place of the session: a save is built once for it and a simulator, and a changed asset goes with a new list of files)
+  and `cli/go.blood`. `vein go` builds Vein Go in `~/.vein/go`, apart from the framework and from the project, signed for
+  an iPhone with your own certificate. It sends only files it listed, and reads at most a greeting's length from a
+  caller that has not shown the key, of whom at most eight may wait, five seconds each.
+
+Not built yet: the list of computers near by (the session does not announce itself), `tell` for changed words, a
+project's own fonts and symbols, and Go on Android. Not tried on a real iPhone: see [real-phones.md](real-phones.md).
 
 ### Who Go trusts
 
@@ -185,7 +192,12 @@ can read a project's code and files on their way.
 
 **Taking it back.** "Forget" on the phone deletes the key from the Keychain, and the computer's projects with what they
 wrote and kept secret. A computer makes a new key when `.vein/phone.key` is deleted (or `vein dev --new-key`), and every
-phone has to be asked again. The computer's side of this is not built yet.
+phone has to be asked again.
+
+**At the door.** A caller has five seconds to say a `hello` signed for this very connection; a greeting alone proves
+nothing, since the line of a real phone can be read and said again. Until then it may be pushed out: no more than 8 wait
+from one address and 32 in all, and a newcomer takes the place of the one that has waited longest. Of the project's files
+a phone is sent only what stays in `assets`, and a build refuses a link there that leads out of the project.
 
 **What a yes gives away.** A project is native code inside Go's own process, so **it can do whatever Go can**. The
 question says so. Only trust a computer whose code you would install. It can open any file of Go's, read any item of its
@@ -195,9 +207,10 @@ What the phone allowed Go (camera, location, and so on) every project has withou
 **Apart by accident, not by a wall.** A project that uses Vein's plugins, as written, gets its own of each: `files`
 (documents and `tmp:`), `sqlite` and other support files, `secure`, `report`'s queue, and a web view's cookies and
 storage. `http` and pictures keep no answers on disk. "Forget" removes all of it: web storage a few seconds after the
-rest, as WebKit lets go of it, and what it would not give up is logged and tried again when Go next starts. Shared,
-because the phone has one for all of Go: the photo library, contacts, health, what Safari knows in a sign-in that is not
-private, and what native code of a project keeps in places of its own.
+rest, as WebKit lets go of it, and what it would not give up is logged and tried again when Go next starts. A project
+trusted and opened again before then is struck off that list, so that no later try takes away what it keeps now
+(`scripts/test/go-stores-test.sh`). Shared, because the phone has one for all of Go: the photo library, contacts, health,
+what Safari knows in a sign-in that is not private, and what native code of a project keeps in places of its own.
 
 **What ends with a project.** Back on Go's own screen: what was running, the screen kept awake, fences and location in
 the background, scheduled runs and transfers, Spotlight entries and the icon's quick actions. The same again when Go

@@ -16,8 +16,12 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
         guard allowed == .authorized || allowed == .limited else { throw Failure(.denied, "The app may not add to your photos.") }
         let movie = UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true
         do {
+            // A photo goes in as its bytes: a picked one is "….img", and by that name the library refuses the file.
+            let bytes = movie ? nil : try Data(contentsOf: url, options: .mappedIfSafe)
             try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAsset().addResource(with: movie ? .video : .photo, fileURL: url, options: nil)
+                let asset = PHAssetCreationRequest.forAsset()
+                if let bytes { asset.addResource(with: .photo, data: bytes, options: nil) }
+                else { asset.addResource(with: .video, fileURL: url, options: nil) }
             }
         } catch { throw Failure(.failed, "The library did not take \(path): \(error.localizedDescription)") }
         return .saved(path)

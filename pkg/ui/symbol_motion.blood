@@ -18,7 +18,8 @@ pub enum SymbolEffect {
 /// v.symbol(.Bounce(s.added))
 /// ```
 ///
-/// With Reduce Motion on, nothing bounces or pulses.
+/// With Reduce Motion on, nothing bounces or pulses. A pulse goes on only while its icon can be seen: scrolled out
+/// of sight or under a full cover it asks the screen for nothing.
 pub fn View.symbol<Msg>(mut v: ui.View<Msg>, effect: ui.SymbolEffect) {
     let n = v.decl.icons.len()
     if n == 0 || v.decl.icons[n - 1].node.to_u64() + 1 != v.decl.len() { return }
@@ -41,8 +42,9 @@ struct IconMove { id: ui.Id, name: Vec<u8>, old: Vec<u8>, trigger: u64, swapped_
 @derive(Copy)
 pub struct IconPose { icon: u32, s: f32, a: f32, old_at: u32, old_len: u32, old_s: f32, old_a: f32 }
 
-/// Works out where each icon that moves is at `now_ns`, after `place_letters`.
-fn place_icons(mut decl: ui.engine.Decl, mut book: ui.engine.SpringBook, now_ns: u64) {
+/// Works out where each icon that moves is at `now_ns`, after `place_letters`. `s` is what `decl` has just put on a
+/// screen `w` by `h`.
+fn place_icons(mut decl: ui.engine.Decl, mut book: ui.engine.SpringBook, now_ns: u64, s: ui.engine.Shown, w: f32, h: f32) {
     decl.icon_poses.clear()
     book.icons_until = 0
     book.pulsing = false
@@ -64,11 +66,12 @@ fn place_icons(mut decl: ui.engine.Decl, mut book: ui.engine.SpringBook, now_ns:
             let k = (cursor + step) % count
             if book.icons[k].id == id { found = .Some(k); break }
         }
-        let .Some(k) = found else {
+        // A new one goes on from here too: a pulse on a page that is not drawn again starts with its first frame.
+        if found is .None {
             let name: Vec<u8> = [decl.bytes[j] for j in at..at + len]
             book.icons.push(IconMove { id, name, old: [], trigger: ic.trigger, seen: book.icon_pass })
-            continue
         }
+        let k = found ?? book.icons.len() - 1
         cursor = k + 1
         book.icons[k].seen = book.icon_pass
         let same = book.icons[k].name.len() == len && for j in 0..len { if book.icons[k].name[j] != decl.bytes[at + j] { break false } } else { true }
@@ -104,7 +107,8 @@ fn place_icons(mut decl: ui.engine.Decl, mut book: ui.engine.SpringBook, now_ns:
             book.icons_until = std.num.max<u64>(book.icons_until, bounced + BOUNCE_NS)
             moving = true
         }
-        if !calm && ic.fx == 2u8 {
+        // It goes on for ever, so only while it can be seen: the rule of a drifting stroke.
+        if !calm && ic.fx == 2u8 && decl.seen(s, node, w, h) {
             let p = ((now_ns % PULSE_NS).to_f64() / PULSE_NS.to_f64()).to_f32()
             pose.a *= 0.7 + 0.3 * std.f32.cos(p * ui.motion.TAU)
             book.pulsing = true

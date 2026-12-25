@@ -245,3 +245,68 @@ pub fn whole_chars(s: str, most: u64) -> u64 {
 pub fn state_reply(json: str, path: str) -> str {
     match state_at(json, path) { .Ok(said) => Answer.App { words: said }.line(), .Err(why) => no(why) }
 }
+
+/// One way a private value may stand in what is said, and the fewest bytes of its start that count.
+struct Sought { text: str, least: u64 }
+
+/// `words` with what private fields have held replaced by dots: what a password or a card's number held is not read
+/// back by a tool, also not where the app's state or a request holds it, whatever it is called there. `private` is what
+/// `ui.engine.private_values` says. A value under three bytes is left, since it would be found in half of what is said.
+pub fn struck(words: str, private: str) -> str {
+    let all: Vec<Sought> = []
+    for line in private.split("\n") {
+        let space: u64 = 0
+        while space < line.len() && line.byte(space) != ' ' { space += 1 }
+        if space + 1 >= line.len() { continue }
+        let value = line[space + 1..line.len()].clone()
+        if value.len() < 3 { continue }
+        let least = std.num.min<u64>(std.num.max<u64>(std.num.parse_u64(line[0..space].clone()) ?? 3u64, 3u64), value.len())
+        let texts = written(value.clone())
+        let starts = written(value[0..least].clone())
+        for i in 0..texts.len() { all.push(Sought { text: texts[i].clone(), least: starts[i].len() }) }
+    }
+    // Every place where one stands, in one pass: two that lie over each other are covered together, so that none
+    // leaves the end of another to be read.
+    let out = ""
+    let dotted = false
+    let until: u64 = 0
+    for at in 0..words.len() {
+        let n = longest(words, at, all)
+        if n == 0 { continue }
+        if !dotted || at > until {
+            out.push(words[until..at].clone())
+            out.push("••••")
+            dotted = true
+        }
+        until = std.num.max<u64>(until, at + n)
+    }
+    if !dotted { return words.clone() }
+    out.push(words[until..words.len()].clone())
+    out
+}
+
+/// `value` as it may stand in what is said: as it is, as JSON writes it, and as `pack` writes either of the two.
+fn written(value: str) -> Vec<str> {
+    let quoted = value.replace("\\", "\\\\").replace("\"", "\\\"")
+    let out: Vec<str> = []
+    for plain in [value.clone(), move quoted] {
+        let packed = ""
+        escape(plain.clone(), mut packed)
+        out.push(packed)
+        out.push(plain.clone())
+    }
+    out
+}
+
+/// How many bytes from `at` on are the start of one of `all`, the most of any, or 0.
+fn longest(words: str, at: u64, all: Vec<Sought>) -> u64 {
+    let most: u64 = 0
+    for i in 0..all.len() {
+        let n: u64 = 0
+        while n < all[i].text.len() && at + n < words.len() && words.byte(at + n) == all[i].text.byte(n) { n += 1 }
+        // Not in the middle of a letter.
+        while n > 0 && at + n < words.len() && (words.byte(at + n) & 0xC0u8) == 0x80u8 { n -= 1 }
+        if n >= all[i].least && n > most { most = n }
+    }
+    most
+}

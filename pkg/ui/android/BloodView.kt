@@ -61,12 +61,12 @@ private const val MouseBit = 8; private const val Taken = 16; private const val 
 // `Moved`: the finger did more than tap.
 private const val WantsFrame = 1; private const val WantsKeyboard = 2; private const val Snapshot = 4; private const val Moved = 8
 private const val Panning = 32; private const val FeelsTick = 64; private const val FeelsKnock = 128
-private const val HasBack = 1 shl 24; private const val BackKey = 63488; private const val TakesDrop = 1 shl 26; private const val HasList = 1 shl 27
+private const val HasBack = 1 shl 24; private const val BackKey = 63488; private const val TakesDrop = 1 shl 26; private const val HasList = 1 shl 27; private const val FormGone = 1 shl 29
 private const val Enter = 13
 
 internal class At(val x: Float, val y: Float)
 /** What a screen reader hears about one place on screen. */
-internal class Node(val id: Long, val within: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int, val way: Int) {
+internal class Node(val id: Long, val within: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int, val opens: Int, val way: Int, val password: Boolean) {
     fun has(p: At) = p.x >= x && p.x < x + w && p.y >= y && p.y < y + h
 }
 
@@ -86,8 +86,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     /** The text field being typed in, and its text. 0 for none. */
     private var field = 0L
     private var fieldText: String? = null
-    /** Which keyboard it asks for, in the order of `ui.Keyboard`. */
-    private var fieldKeyboard = 0
+    /** The focused field as the input nodes tell of it: its keyboard and its Return key. */
+    private var fieldAsks: Asked? = null
+    private val fill = Fill(this, { scale }) { id, text -> send(Commit, 1 /* ui.ios.FILL */, id.toInt(), (id shr 32).toInt(), text.toByteArray()) }
     var selection: Pair<Int, Int>? = null
 
     private var handle = 0L
@@ -115,6 +116,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private var ground = -1
 
     init {
+        // What a note about the phone's Vulkan is true of: this version of the app on this version of its system.
+        val app = activity.packageManager.getPackageInfo(activity.packageName, 0)
+        Host.prepare(config.optString("painter"), activity.codeCacheDir.path, "${app.versionName} ${app.longVersionCode} ${Build.FINGERPRINT}")
         setOnDragListener { _, e -> dragged(e) }
         addView(views, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(input, LayoutParams(1, 1))
@@ -133,6 +137,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         isFocusable = true
         isFocusableInTouchMode = true
         defaultFocusHighlightEnabled = false
+        importantForAutofill = IMPORTANT_FOR_AUTOFILL_YES
         setOnApplyWindowInsetsListener { _, insets -> took(insets, null); insets }
         if (Build.VERSION.SDK_INT >= 30) setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_STOP) {
             override fun onPrepare(animation: WindowInsetsAnimation) { if (animation.typeMask and WindowInsets.Type.ime() != 0) sliding = true }
@@ -143,6 +148,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             override fun onEnd(animation: WindowInsetsAnimation) { if (animation.typeMask and WindowInsets.Type.ime() != 0) { sliding = false; rootWindowInsets?.let { took(it, null) } } }
         })
     }
+
+    override fun onProvideAutofillVirtualStructure(structure: android.view.ViewStructure, flags: Int) = fill.provide(structure)
+    override fun autofill(values: android.util.SparseArray<android.view.autofill.AutofillValue>) = fill.filled(values)
 
     // MARK: Starting
 
@@ -197,8 +205,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             handle = open(saved)
         }
         if (kept != 2) native.start()
-        letGo()
-        sendTraits(0)
+        // One picture, the last: what is said before it only says that there is more.
+        letGo(Later)
+        sendTraits(4)
         redraw()
         return if (kept == 2) "state kept" else if (kept == 1) "data kept, view state reset" else "restarted from saved data"
     }
@@ -280,7 +289,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         down = full - covered
         sendTraits(4)
         // Coming back, `onResume` runs before there is a surface to hear it on: what is in view is seen again from here.
-        if (!suspended) send(Away, 0, 0, 0)
+        // `Later`: the frame after it says so is the one that draws.
+        if (!suspended) send(Away, Later, 0, 0)
         redraw()
         Start.drawn(activity)
         letGo()
@@ -387,10 +397,12 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         }
         if (wants and Snapshot != 0) Saved.changed(activity, copy)
         room = wants ushr 8 and 0xFFFF
+        fill.settle(gone = wants and FormGone != 0)
         if (wants and WantsKeyboard != 0) type(kind, tapped = kind == RawTouch && mods and 7 == UpPhase && wants and Moved == 0) else if (mirrored != 0L) quiet()
         if (Host.presented()) {
             val color = Host.ground()
             if (color != ground) { ground = color; barsOver(color) }
+            if (Host.lost()) later.post { native.pictures.reload(); native.views.reload(); redraw() }
         }
         native.flush()
         return true
@@ -466,7 +478,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private fun place(e: MotionEvent, i: Int) = At(e.getX(i) / scale, e.getY(i) / scale)
     private fun touched(phase: Int, number: Int, p: At, at: Long) { send(RawTouch, phase or (if (mouse) MouseBit else 0) or (number shl 8), fixed(p.x), fixed(p.y), null, at) }
     /** Takes the finger away, and stops a page that is still gliding. */
-    private fun letGo() { touched(CancelPhase, 0, previous, System.nanoTime()); finger = false }
+    private fun letGo(more: Int = 0) { touched(CancelPhase or more, 0, previous, System.nanoTime()); finger = false }
 
     /** A native view scrolls the page: a reader, or a field that must be seen. */
     fun scrollAt(p: At, by: Float) { send(Scroll, max(0, p.x.toInt()) shl 16 or (max(0, p.y.toInt()) and 0xFFFF), 0, fixed(by)) }
@@ -629,22 +641,13 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private var mirroring = false
     private val keyboard = activity.getSystemService(InputMethodManager::class.java)
 
-    private fun keys(kind: Int) = when (kind) {
-        1, 6 -> InputType.TYPE_CLASS_NUMBER
-        2 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        3 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-        4 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        5 -> InputType.TYPE_CLASS_PHONE
-        else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
-    }
-
     /** Android's input session. Blood paints the entire field, this one is never seen. */
     private inner class Input : EditText(activity), TextWatcher {
         init {
             alpha = 0f
             background = null
             setPadding(0, 0, 0, 0)
-            inputType = keys(0)
+            inputType = InputType.TYPE_CLASS_TEXT
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             isFocusable = false
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -673,8 +676,11 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             if (now == text) { start = input.selectionStart; end = input.selectionEnd } else { start = max(0, text.length - tail); end = start }
         }
         if (switched || now != text) { input.setText(text); if (!switched) keyboard.restartInput(input) }
-        // Raw: the ordinary way would also drop what doesn't fit the keyboard from Blood's text.
-        if (input.inputType != keys(fieldKeyboard)) { input.setRawInputType(keys(fieldKeyboard)); if (input.isFocused) keyboard.restartInput(input) }
+        fieldAsks?.let { asks ->
+            // Raw: the ordinary way would also drop what doesn't fit the keyboard from Blood's text.
+            val options = asks.action or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or (if (asks.secret || asks.content == 17) EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else 0)
+            if (input.inputType != asks.input || input.imeOptions != options) { input.setRawInputType(asks.input); input.imeOptions = options; if (input.isFocused) keyboard.restartInput(input) }
+        }
         mirrored = field
         nodes.find { it.id == field }?.let { n -> input.x = n.x * scale; input.y = min(n.y, down - 24) * scale; input.hint = n.label }
         if (!input.isFocused) { input.isFocusable = true; input.isFocusableInTouchMode = true; input.requestFocus(); keyboard.restartInput(input) }
@@ -685,6 +691,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (switched || (tapped && covered == 0f)) later.post { if (mirrored != 0L) keyboard.showSoftInput(input, 0) }
     }
     private fun quiet() {
+        fill.left()
         mirrored = 0
         mirroring = true
         input.text.clear()
@@ -716,11 +723,16 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         fun words(at: Int, size: Int): String { if (size <= 0) return ""; val b = ByteArray(size); text.position(at); text.get(b); return String(b) }
         fun read(i: Int): Node {
             val p = i * 64
-            return Node(nodes.getLong(p), nodes.getLong(p + 8), nodes.getFloat(p + 16), nodes.getFloat(p + 20), nodes.getFloat(p + 24), nodes.getFloat(p + 28), words(nodes.getInt(p + 32), nodes.getInt(p + 36)), words(nodes.getInt(p + 40), nodes.getInt(p + 44)), nodes.get(p + 56).toInt(), nodes.get(p + 57).toInt() and 255, nodes.getInt(p + 60))
+            return Node(nodes.getLong(p), nodes.getLong(p + 8), nodes.getFloat(p + 16), nodes.getFloat(p + 20), nodes.getFloat(p + 24), nodes.getFloat(p + 28), words(nodes.getInt(p + 32), nodes.getInt(p + 36)), words(nodes.getInt(p + 40), nodes.getInt(p + 44)), nodes.get(p + 56).toInt(), nodes.get(p + 57).toInt() and 255, nodes.getShort(p + 58).toInt() and 3, nodes.getInt(p + 60), nodes.getShort(p + 58).toInt() and 4 != 0)
         }
         val count = nodes.capacity() / 64
-        // The focused field comes last and alone, without a size.
-        if (count == 1) { val n = read(0); if (n.role == 8 && n.w == 0f && n.h == 0f) { field = n.id; fieldText = n.value; fieldKeyboard = nodes.getShort(58).toInt(); return } }
+        // After the tree come the inputs: the focused field's and its form's.
+        if (count > 0 && nodes.getInt(60) == -1 /* ui.ios.EDITOR */) {
+            val asked = List(count) { val n = read(it); Asked(n.id, n.x, n.y, n.w, n.h, n.label, n.value, nodes.getShort(it * 64 + 58).toInt() and 0xFFFF) }
+            asked.firstOrNull { it.focused }?.let { field = it.id; fieldText = it.value; fieldAsks = it }
+            fill.tell(asked)
+            return
+        }
         // Something that keeps moving, such as a spinner, sends the same list with every frame.
         nodes.rewind(); text.rewind()
         if (nodes == lastNodes && text == lastText) return

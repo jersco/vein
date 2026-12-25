@@ -150,6 +150,17 @@ pub fn Phone.lose_touch<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Ph
     p.show(mut app)
 }
 
+/// Puts `text` into the field `on`, replacing what it holds: a tap on it, then `write`. False when there is no such
+/// field on the screen.
+pub fn Phone.type<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, text: str) -> bool {
+    let by = T.by(on)
+    // The words over a field can be a heading too: the field is meant.
+    if by.kind is .None { by.kind = .Some(.TextField) }
+    if !p.tap(mut app, by) { return false }
+    p.write(mut app, text)
+    true
+}
+
 /// Taps the thing with these words. False when it is not on the screen.
 pub fn Phone.tap<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
     let .Some(f) = p.locate(mut app, "tap", T.by(on)) else { return false }
@@ -343,8 +354,10 @@ fn Phone.words_at<Msg>(p: Phone<Msg>) -> str {
 /// Replaces the text of the field that was tapped last.
 pub fn Phone.write<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, words: str) {
     p.ready(mut app)
-    p.step("write \"$words\"")
-    p.record("write", [words.clone()])
+    // What a password or a card's number holds is in no step and no recording.
+    let said = if ui.engine.current_field(p.w, p.w.eph.focus) is .Some(f) && f.holds.private() { "••••" } else { words.clone() }
+    p.step("write \"$said\"")
+    p.record("write", [move said])
     // The field's whole text, from the keyboard, or from the phone's own view what it holds.
     if p.typing == 0 { let _ = p.happen(mut app, p.event(ui.engine.EV_COMMIT, 0u32, 0, 0), std.bytes.of_str(words)) }
     else {
@@ -359,8 +372,28 @@ pub fn Phone.write<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
     p.say_carets(mut app)
 }
 
+/// Fills a field in as the phone does from what it keeps for a person: a saved password, a code from a message,
+/// their address. The field need not have the keyboard.
+///
+/// ```blood
+/// assert p.autofill(mut app, "Email", "anna@example.com")
+/// assert p.autofill(mut app, "Password", "correct horse")
+/// p.enter(mut app)
+/// ```
+pub fn Phone.autofill<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, words: str) -> bool {
+    let by = T.by(on)
+    by.kind = .Some(.TextField)
+    by.spoken = true
+    let .Some(f) = p.locate(mut app, "autofill", by) else { return false }
+    p.step("autofill \"${f.words}\"", f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    let ev = p.event(ui.engine.EV_COMMIT, ui.ios.FILL, half(f.id.bits), half(f.id.bits >> 32u64))
+    let _ = p.happen(mut app, ev, std.bytes.of_str(words))
+    p.show(mut app)
+    true
+}
+
 /// The Return key.
-pub fn Phone.enter<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) { p.tapped_key(mut app, 0u32, ui.tokens.KEY_ENTER.to_i32()) }
+pub fn Phone.enter<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) { let _ = p.key(mut app, "enter") }
 
 /// A key down and, when it is one that presses, up again: the engine takes it for held until it is. An event more draws
 /// once more, which no other key needs.

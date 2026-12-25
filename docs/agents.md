@@ -4,13 +4,29 @@
 vein dev web            # or: vein dev sim, vein dev mac
 vein do see             # what is on the screen
 vein do tap "Save"      # and what that changed
-vein do run 'tap "Save"' 'wait "Saved"'   # several steps in one call
+vein do run 'tap "Save"' 'sees "Saved"'   # several steps in one call
 vein do picture "Save"  # a picture, only when words are not enough
 vein mcp --install      # the same tools for Claude Code, Codex and Cursor
 ```
 
 A Vein app draws itself and runs one app loop everywhere, so it answers from inside: each thing with its kind, words
 and state, when it is still, and why a tap would miss. Nobody guesses coordinates from a screenshot.
+
+## By hand
+
+`vein do` alone in a terminal is a prompt. It lists the screen with a number for each thing, and takes one tool to a
+line without `vein do` in front:
+
+```
+    1  "Lists"
+    2  button "Add"
+> tap 2
+```
+
+`tap 2` taps what the list numbered 2, and `tap Add` works too; `tap "2"` means the words 2. Tab finishes a tool or words
+on the screen. An empty line lists the screen again, `record NAME` begins a test (`record stop` writes it), `why` says
+what the last tap did, `?` lists everything and `quit` leaves. Without a terminal, as when a program runs it, `vein do`
+alone prints the tools.
 
 ## Today and next
 
@@ -20,12 +36,15 @@ and state, when it is still, and why a tap would miss. Nobody guesses coordinate
 | `see [--all]` | the screen as lines: handle, kind, words, value, disabled, covered | yes |
 | `tap TARGET` | scrolls to it, waits for rest, puts a finger on it, says what changed | yes |
 | `type TARGET TEXT [--enter]` | taps the field, puts the text in it as the keyboard does, says what changed; fails if the field did not take it | yes |
-| `wait [TARGET] [--gone]` | until it is there, gone, or the screen is still | yes |
+| `sees TARGET`, `gone TARGET`, `contains TARGET WORDS` | until it is there, until it is gone, until a field has the words in it; `--seconds` to give up after, 5 without | yes |
+| `wait [SECONDS]` | until the screen is still, or lets that long pass | yes |
 | `picture [TARGET] [--out FILE]` | the screen or one thing, one pixel to a point; `vein dev` does not count the file as a save, unless it lands in `assets/` | yes |
 | `find TARGET` | only what has these words, on the screen or not | yes |
-| `hold TARGET` `swipe WAY [TARGET]` `drag TARGET TO` `pinch SCALE` `turn DEGREES` | the rest of a hand, as real touches; `drag --by x,y`, `drag --hold` to lift first | yes |
-| `scroll TARGET`, `scroll --way down` | brings it into view, or moves the page on | yes |
-| `back`, `key KEYS`, `open URL` | what closes the top or goes back; a shortcut such as `cmd+n`; a deep link | yes |
+| `hold TARGET` `swipe [TARGET] WAY` `drag TARGET TO` `pinch [TARGET] SCALE` | the rest of a hand, as real touches; `swipe --far`, `drag --by x,y`, `drag --hold` to lift first, `pinch --turn DEGREES` to turn the two fingers | yes |
+| `activate TARGET` | presses it as a screen reader does | yes |
+| `turn` | turns the phone on its side, or back | yes (simulator and Android emulator) |
+| `scroll_to TARGET`, `scroll down` | brings it into view, or moves the page on; `scroll` also takes points | yes |
+| `back`, `key KEYS`, `open_link URL`, `open_address /PATH` | what closes the top or goes back; a shortcut such as `cmd+n`; a deep link; an address, as in a browser | yes |
 | `why` | what the last action did: the `Msg`s sent, what changed in the state, how often the view was drawn, requests made | yes |
 | `state [PATH]` | what the app holds, or a part of it such as `kept.tasks.0` | yes |
 | `requests [N]`, `wait --request PART` | the requests made and their answers, headers and bodies of one | yes |
@@ -34,6 +53,10 @@ and state, when it is still, and why a tap would miss. Nobody guesses coordinate
 | `record NAME` | what is then done becomes a test in `app_tests.blood`: see below | yes |
 | `compare`, `vein test --on ios\|android\|mac\|web` | pictures compared by what moved and changed; tests played in the real app | later (`--on web`, `sim`, `mac` and `android` run today) |
 | boot, install, permissions, buttons, rotate, appearance, text size, push, links, location, network, video, system logs | what an app cannot reach: `simctl` and `adb` behind one interface | later |
+
+A tool with the name of a test phone's call, such as `tap`, `sees`, `swipe` or `pinch`, takes the same words in the
+same order: `vein do swipe Inbox left` is `p.swipe(mut app, "Inbox", .Left)`. A name or an order from before says what to
+write now, and nothing is done.
 
 A TARGET is words on the screen (exact, else a part of them) or a handle from `see`, narrowed by `--role`, `--near`,
 `--inside` and `--nth`: the same finder `vein test` uses. `--json` gives the same as data. `--app` and `--on` choose
@@ -103,7 +126,7 @@ for an image:
 | `picture` (one pixel to a point) | about 470 tokens | about 470 tokens |
 | a phone's own screenshot (1206×2622, scaled to 721×1568) | about 1,500 tokens | about 1,500 tokens |
 
-The list of tools an MCP client reads once is under 1,750 tokens, and a test holds it there. And `see` says where things are by name, so a tap needs
+The list of tools an MCP client reads once is under 2,150 tokens, and a test holds it there. And `see` says where things are by name, so a tap needs
 no second guess at coordinates.
 
 ## How it works
@@ -149,8 +172,9 @@ vein mcp ┴─ web:      http, to the server of `vein dev` ── event stream 
 
 | | web | iPhone simulator | Mac | Android emulator | real iPhone |
 |---|---|---|---|---|---|
-| see, tap, wait, run and the rest of the table | yes | yes | built, not yet tried | yes | later |
+| see, tap, sees, run and the rest of the table but `turn` | yes | yes | built, not yet tried | yes | later |
 | picture | what Blood draws: not video, maps or the browser's own dialogs | the app's window with native views; not system dialogs | as the simulator | what Blood draws over Android's own views; not maps, video or system dialogs | later |
+| turn | no: a window does not turn | yes | no | yes | later |
 | system tools | a browser's own settings only | `simctl`: most; no real biometrics or push tokens | few: no rotate, location by hand | `adb`: most | what `devicectl` allows: no taps outside the app |
 
 A page in a tab nobody looks at gets no screen refreshes. Requests still finish, more slowly.

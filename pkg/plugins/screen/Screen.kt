@@ -31,7 +31,9 @@ class ScreenPlugin : Plugin(), ScreenCalls {
     override suspend fun here(): ScreenEvent {
         val yes = NativeHere.Yes
         fun since(version: Int) = if (Build.VERSION.SDK_INT >= version) yes else NativeHere.NoneHere
-        return ScreenEvent.Here(ScreenHere(yes, yes, yes, since(34), since(35), yes, yes))
+        // From Android 16 a large screen, a tablet or an unfolded phone, is turned as it is held whatever an app asks.
+        val large = Build.VERSION.SDK_INT >= 36 && activity.resources.configuration.smallestScreenWidthDp >= 600
+        return ScreenEvent.Here(ScreenHere(if (large) NativeHere.NoneHere else yes, yes, yes, since(34), since(35), yes, yes))
     }
     override suspend fun lock(turn: ScreenTurn) {
         activity.requestedOrientation = when (turn) {

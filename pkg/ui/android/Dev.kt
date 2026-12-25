@@ -32,7 +32,7 @@ private const val Drive = 280
 
 /**
  * Takes what `vein` sends while an app is made: newer code, a compile error to show, a question about what is on screen,
- * or a request of `vein do`. It also plays fingers, for `scripts/android-touch.mjs`.
+ * or a request of `vein do`. It also plays fingers, for `scripts/test/android-touch.mjs`.
  * Only in debug builds, and only from adb. A message is "number kind size\n" and that many bytes. Each gets one line back.
  * `vein do` also has to say the run's token, which `vein dev` writes into the app's folder with `run-as`: what
  * `adb forward` opens on the computer, any program there can reach. It is read from that file alone, never from the
@@ -49,6 +49,7 @@ internal class Dev(private val view: BloodView) {
     private var requests = 0
 
     fun start() {
+        Host.hear()
         // What the app says back to `vein do` comes as a call of its own.
         view.native.drive = ::driven
         listen()

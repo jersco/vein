@@ -3,17 +3,18 @@
 /// against the live host between draw passes before presentation.
 namespace ui.engine
 
-/// Maximum distinct `(size_pt, face, text)` entries retained in a `TextMeasureCache`.
-const MAX_MEASURE_ENTRIES: u64 = 1024u64
-/// Maximum total UTF-8 bytes stored across all retained `TextMeasureCache` entries.
-const MAX_MEASURE_BYTES: u64 = 65536u64
+/// How many widths are kept once no frame asks for them any more: past this, those the frame in hand does not use go.
+const KEPT_MEASURE_ENTRIES: u64 = 4096u64
+/// The same for the bytes of their strings.
+const KEPT_MEASURE_BYTES: u64 = 262144u64
+/// The most entries held, or queued, at all. A frame gets the host's width for everything it asks up to here: a guessed
+/// width breaks a line that fits, so this only guards against a text made to fill the memory.
+const MAX_MEASURE_ENTRIES: u64 = 262144u64
+/// The same for the bytes of their strings.
+const MAX_MEASURE_BYTES: u64 = 16777216u64
 /// Maximum byte length of a single string admitted into `TextMeasureCache` (longer strings
 /// bypass the cache and return the deterministic fallback width without queuing a host lookup).
 const MAX_MEASURE_SINGLE_STR: u64 = 4096u64
-/// Maximum unique cache misses queued for host resolution during a single `draw` pass.
-const MAX_MEASURE_PENDING: u64 = 256u64
-/// Maximum total UTF-8 bytes queued in `pending_bytes` during a single `draw` pass.
-const MAX_MEASURE_PENDING_BYTES: u64 = 65536u64
 /// Maximum total `draw` passes per frame (1 initial draw plus up to 3 resolve-and-redraw passes).
 const MAX_MEASURE_PASSES: u8 = 4u8
 /// Sentinel stored in open-addressed hash buckets for an empty slot.
@@ -315,8 +316,8 @@ fn TextMeasureCache.lookup_or_queue(
         return (c.entries[i].width, false)
     }
     let fb = letters_width_with(text, size_pt, face, c.inter)
-    if c.pending.len() < MAX_MEASURE_PENDING
-        && c.pending_bytes.len() + n <= MAX_MEASURE_PENDING_BYTES
+    if c.pending.len() < MAX_MEASURE_ENTRIES
+        && c.pending_bytes.len() + n <= MAX_MEASURE_BYTES
         && !has_pending_key(c.pending, c.pending_buckets, c.pending_bytes, hash, size_bits, face, text) {
         let slot = c.pending.len()
         ensure_pending_buckets(mut c.pending_buckets, c.pending, slot + 1u64)
@@ -377,15 +378,13 @@ fn TextMeasureCache.resolve_pending(mut c: TextMeasureCache) -> u64 needs { Meas
     for i in 0u64..pn {
         let p = c.pending[i]
         let plen = p.len.to_u64()
+        if !compacted && (c.entries.len() >= KEPT_MEASURE_ENTRIES || c.bytes.len() + plen > KEPT_MEASURE_BYTES) {
+            compact_stale_entries(mut c)
+            compacted = true
+        }
         if c.entries.len() >= MAX_MEASURE_ENTRIES || c.bytes.len() + plen > MAX_MEASURE_BYTES {
-            if !compacted {
-                compact_stale_entries(mut c)
-                compacted = true
-            }
-            if c.entries.len() >= MAX_MEASURE_ENTRIES || c.bytes.len() + plen > MAX_MEASURE_BYTES {
-                skipped = true
-                continue
-            }
+            skipped = true
+            continue
         }
         let lo = p.off.to_u64()
         let hi = lo + plen

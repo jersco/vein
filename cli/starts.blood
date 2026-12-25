@@ -32,6 +32,27 @@ fn said_line(log: str, words: str) -> str {
     found
 }
 
+/// What follows `words` in the last line of a log that has them, or "".
+fn said_after(log: str, words: str) -> str {
+    let line = said_line(log, words)
+    let at = line.find(words) ?? { return "" }
+    line[at + words.len()..].trim().clone()
+}
+
+/// What a frame took, as the app says it in its log: a row's name, and the words before its numbers.
+const FRAMES: [(str, str); 3] = [("Blood's part of a frame, ms", "frames, own ms: "), ("Processor time of a frame, ms", "frames, processor ms: "), ("Until a frame is handed over, ms", "frames, whole ms: ")]
+/// The one the app says after the others.
+const LAST_SAID: str = "frames, processor ms: "
+
+/// The table's lines about frames, from what each backend's app said.
+pub fn frame_rows(logs: Vec<str>) -> Vec<str> {
+    let rows: Vec<str> = []
+    for (name, words) in FRAMES { rows.push(table_row(name, logs.map { log => or_dash(said_after(log, words)) })) }
+    rows
+}
+
+fn or_dash(s: str) -> str { if s == "" { "-".clone() } else { s } }
+
 /// The end of what a program said.
 pub fn last_said(words: str) -> str { if words.len() > 1500 { words[words.floor_char_boundary(words.len() - 1500)..].clone() } else { words.clone() } }
 
@@ -45,32 +66,120 @@ fn saved_numbers(into: str, times: Vec<u64>) needs { Mac } fails { Stop } {
     if into != "" { write(into, make([("start", Data.List(times.map { n => text("$n") }))]).pretty())? }
 }
 
-pub fn Project.start_android(p: Project, a: App, d: Device, into: str) needs { Mac } fails { Stop } {
-    let apk = p.android(a, false, false)?
-    d.start_android(apk, a.bundle(), [])?
-    // The first start after installing is Android's own work, and is left out.
-    std.sys.Clock.sleep(std.time.seconds(8))
-    say("${d.name} opens the app $STARTS times...")
+/// Android has two backends, and what each costs on this phone is measured in turn.
+const BACKENDS: [(str, str); 2] = [("opengl", "OpenGL ES"), ("vulkan", "Vulkan")]
+
+/// What the app did with one of them.
+priv struct Painted { title: str, ran: str, starts: Vec<u64>, steps: str, said: str, memory: u64 }
+
+/// The kilobytes `dumpsys meminfo` calls the app's share of memory, in megabytes. 0 when it does not say.
+pub fn android_memory(said: str) -> u64 {
+    for line in said.lines() {
+        let l = line.trim()
+        if !l.starts_with("TOTAL PSS:") { continue }
+        let rest = l[10..].trim()
+        let end = rest.find(" ") ?? rest.len()
+        return (std.num.parse_u64(rest[0..end]) ?? 0u64) / 1024
+    }
+    0
+}
+
+/// The words after `words` in the last line of the log that has them.
+fn Device.heard(d: Device, tag: str, words: str) -> str needs { Mac } {
+    said_after(d.adb(["logcat", "-d", "-v", "raw", "-s", "$tag:I"]).out, words)
+}
+
+/// Cold starts, then a finger that scrolls while the app takes the time of every frame. `split` "0" paints large
+/// rectangles whole.
+fn Device.painted(d: Device, bundle: str, backend: str, split: str, title: str) -> Painted needs { Mac } fails { Stop } {
+    let _ = or_stop(d.adb(["shell", "setprop", "debug.vein.painter", backend.clone()]))?
+    let _ = or_stop(d.adb(["shell", "setprop", "debug.vein.inside", split.clone()]))?
+    say("${d.name} opens the app $STARTS times with $title...")
     let times: Vec<u64> = []
-    let steps = ""
     for _i in 0..STARTS {
-        let _ = d.adb(["shell", "am", "force-stop", a.bundle()])
+        let _ = d.adb(["shell", "am", "force-stop", bundle.clone()])
         std.sys.Clock.sleep(std.time.seconds(2))
         let _ = d.adb(["logcat", "-c"])
-        let _ = or_stop(d.adb(["shell", "am", "start", "-W", "-n", "${a.bundle()}/blood.BloodActivity"]))?
+        let _ = or_stop(d.adb(["shell", "am", "start", "-W", "-n", "$bundle/blood.BloodActivity"]))?
         let drawn = ""
         for _t in 0..60 {
-            drawn = said_line(d.adb(["logcat", "-d", "-v", "raw", "-s", "ActivityTaskManager:I"]).out, "Fully drawn ${a.bundle()}/")
+            drawn = said_line(d.adb(["logcat", "-d", "-v", "raw", "-s", "ActivityTaskManager:I"]).out, "Fully drawn $bundle/")
             if drawn != "" { break }
             std.sys.Clock.sleep(std.time.millis(500))
         }
         if drawn == "" { fail Stop { words: "The app did not say that it has drawn. Is it on ${d.name}'s screen, with the screen unlocked?" } }
         times.push(android_time(drawn))
-        steps = said_line(d.adb(["logcat", "-d", "-v", "raw", "-s", "BloodStart:I"]).out, "frame ")
     }
-    saved_numbers(into, times.clone())?
-    say("\nFrom the tap on its icon to the app's first frame: ${bold("${middle(times.clone())} ms")} (${listed(times)})")
-    say("The last start, in ms since its process began: $steps")
+    let steps = d.heard("BloodStart", "window ")
+    let ran = d.heard("Blood", "Painting with ")
+    // "Physical size: 1080x2400": the finger goes up and down the middle of it.
+    let size = d.adb(["shell", "wm", "size"]).out.trim().clone()
+    let at = size.find(": ") ?? { fail Stop { words: "${d.name} does not say how large its screen is." } }
+    let by = size[at + 2..].find("x") ?? { fail Stop { words: "${d.name} does not say how large its screen is." } }
+    let wide = std.num.parse_u64(size[at + 2..at + 2 + by]) ?? 1080u64
+    let high = std.num.parse_u64(size[at + 3 + by..].trim()) ?? 1920u64
+    say("Scrolling...")
+    for i in 0..16 {
+        let (from, to) = if i % 8 < 4 { (high * 3 / 4, high / 4) } else { (high / 4, high * 3 / 4) }
+        let _ = or_stop(d.adb(["shell", "input", "swipe", "${wide / 2}", "$from", "${wide / 2}", "$to", "200"]))?
+        std.sys.Clock.sleep(std.time.millis(800))
+    }
+    let memory = android_memory(d.adb(["shell", "dumpsys", "meminfo", bundle.clone()]).out)
+    // The app says what its frames took when it leaves the screen.
+    let _ = d.adb(["shell", "input", "keyevent", "HOME"])
+    let said = ""
+    // A slow one is still drawing what the finger did when the key is pressed.
+    for _t in 0..40 {
+        std.sys.Clock.sleep(std.time.millis(500))
+        said = d.adb(["logcat", "-d", "-v", "raw", "-s", "BloodFrames:I"]).out.clone()
+        if said_after(said.clone(), LAST_SAID) != "" { break }
+    }
+    Painted { title: title.clone(), ran, starts: times, steps, said, memory }
+}
+
+/// A line of the table: what was measured, and a cell for each backend.
+fn table_row(name: str, cells: Vec<str>) -> str {
+    let line = padded(name, 34)
+    for c in cells { line.push(padded(c, 26)) }
+    line.trim_end().clone()
+}
+
+pub fn Project.start_android(p: Project, a: App, d: Device, into: str, asked: str) needs { Mac } fails { Stop } {
+    if asked != "" && asked != "opengl" && asked != "vulkan" { fail Stop { words: "--painter is opengl or vulkan.", code: 2 } }
+    // VEIN_INSIDE=compare also measures each backend with large rectangles painted whole.
+    let compare = std.sys.Env.var("VEIN_INSIDE") ?? ""
+    if compare != "" && compare != "compare" { fail Stop { words: "VEIN_INSIDE is compare.", code: 2 } }
+    let ways: Vec<(str, str)> = [("1", "")]
+    if compare != "" { ways.push(("0", ", whole")) }
+    let apk = p.android(a, false, false)?
+    d.start_android(apk, a.bundle(), [])?
+    // The first start after installing is Android's own work, and is left out.
+    std.sys.Clock.sleep(std.time.seconds(8))
+    // The phone is left saying what it said, however this ends.
+    let before = d.adb(["shell", "getprop", "debug.vein.painter"]).out.trim().clone()
+    let back = if before == "" { "app".clone() } else { before }
+    defer {
+        let _ = d.adb(["shell", "setprop", "debug.vein.painter", back.clone()])
+        let _ = d.adb(["shell", "setprop", "debug.vein.inside", "1"])
+    }
+    let all: Vec<Painted> = []
+    for (backend, title) in BACKENDS {
+        if asked != "" && asked != backend { continue }
+        for (split, more) in ways.clone() { all.push(d.painted(a.bundle(), backend, split, "$title$more")?) }
+    }
+    if into != "" {
+        let out: Vec<(str, Data)> = []
+        for x in all { out.push((x.title.clone(), make([("start", Data.List(x.starts.map { n => text("$n") })), ("blood", text(said_after(x.said.clone(), FRAMES[0].1))), ("frames", text(said_after(x.said.clone(), FRAMES[1].1))), ("whole", text(said_after(x.said.clone(), FRAMES[2].1))), ("memory", text("${x.memory}"))]))) }
+        write(into, make(out).pretty())?
+    }
+    say("\n${table_row("", all.map { x => x.title.clone() })}")
+    say(table_row("From tap to first frame, ms", all.map { x => "${middle(x.starts.clone())}" }))
+    for row in frame_rows(all.map { x => x.said.clone() }) { say(row) }
+    say(table_row("Memory, MB", all.map { x => "${x.memory}" }))
+    say("
+What painted, and the last start in ms since its process began:")
+    for x in all { say("  ${x.title}: ${x.ran}; the starts ${listed(x.starts.clone())}; window ${x.steps}") }
+    say("The app is ${tenths(read(apk)?.len().to_f64() / 1048576.0, 1)} MB, and holds both backends.")
 }
 
 /// What an iPhone or a simulator says when it has drawn: `BloodStart: window 90 open 95 gpu 130 frame 160`.

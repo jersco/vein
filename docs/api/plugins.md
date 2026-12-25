@@ -1,6 +1,6 @@
 # Every plugin
 
-<!-- Written by scripts/api.mjs from the comments in the code. Change those, not this page. -->
+<!-- Written by scripts/check/api.mjs from the comments in the code. Change those, not this page. -->
 
 What each plugin offers. Every one also has `heard`, which turns a reply into its `Event`. [The phone](../device.md) shows how they are used, and [Plugins](../plugins.md) how to write one.
 
@@ -38,7 +38,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [push](#push): `token`, `message`, `Event`, `here`, `register`, `unregister`
 - [receive](#receive): `Shared`, `Event`
 - [recorder](#recorder): `Event`, `start`, `finish`, `cancel`, `here`, `access`, `ask`
-- [report](#report): `batch`, `Kind`, `Field`, `Entry`, `Event`, `field`, `event`, `error`, `sent`, `allow`
+- [report](#report): `batch`, `Kind`, `Field`, `Entry`, `Event`, `field`, `event`, `error`, `sent`, `allow`, `allowed`
 - [review](#review): `request`
 - [scanner](#scanner): `here`, `pages`, `Event`, `here`, `scan`
 - [screen](#screen): `here`, `screenshot`, `recording`, `brightness`, `Turn`, `Ink`, `Here`, `Event`, `ready`, `here`, `lock`, `brightness`, `set_brightness`, `restore_brightness`, `protect`, `watch_capture`, `status_bar`, `bottom_bar`, `unwatch`
@@ -48,7 +48,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [shortcuts](#shortcuts): `Action`, `Event`, `here`, `set`
 - [sound](#sound): `voices`, `Event`, `Speaker`, `Voice`, `play`, `speak`, `cancel`, `voices`
 - [sqlite](#sqlite): `Value`, `Rows`, `Event`, `run`, `Value.text`, `Value.int`, `Value.num`
-- [store](#store): `Product`, `Trial`, `Trial.words`, `Event`, `products`, `buy`, `owned`, `restore`
+- [store](#store): `Product`, `Trial`, `Trial.words`, `Purchase`, `Event`, `products`, `buy`, `owned`, `restore`, `consumables`, `finish`
 - [tracking](#tracking): `Event`, `here`, `access`, `ask`, `advertising_id`
 - [transfers](#transfers): `transferred`, `transfer_failed`, `Transfer`, `Event`, `download`, `upload`, `cancel`, `list`
 - [trip](#trip): `moved`, `Watch`, `Event`, `here`, `access`, `ask`, `watch`, `unwatch`
@@ -78,6 +78,7 @@ pub enum Event {
     TooLong
     /// Asked too often, mostly by an app that is not on screen. Ask again later.
     RateLimited
+    /// The words are for the person. What Apple or Google said instead is in the log, `vein logs`.
     Failed(native.Error)
 }
 ```
@@ -923,8 +924,7 @@ pub struct Spec {
     pub front: bool = false
     pub torch: bool = false
     /// Looks for QR and bar codes: QR, EAN-8 and EAN-13 (a UPC-A is read as the EAN-13 with a 0 in front), UPC-E,
-    /// Code 39, Code 128, PDF417, Aztec and Data Matrix. Android needs the `barcodes` package beside `camera`, and only QR
-    /// codes have been seen read there so far.
+    /// Code 39, Code 128, PDF417, Aztec and Data Matrix. Android needs the `barcodes` package beside `camera`.
     pub codes: bool = false
     /// Add 1 to take a photo.
     pub shots: i64 = 0
@@ -1003,6 +1003,7 @@ Starts a video with the live camera on screen. `Recording` says it has begun, an
 browser ask for the microphone when recording starts, and record without sound when the person says no. On Android
 it has sound only in an app that declares the microphone itself, so that one which only takes photos does not: in
 app.json, `"android": { "permissions": ["RECORD_AUDIO"] }`. An app with the `recorder` plugin has that.
+While it records with sound, what plays in the app pauses, and a phone call ends the video.
 
 ```blood
 pub fn record<Msg>(mut c: ui.Cmds<Msg>)
@@ -1028,7 +1029,8 @@ pub fn take<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ### camera.take_video
 
 Opens the camera app for one video, at most `seconds` long, or as long as they like for 0. It arrives as `Video`.
-An iPhone's simulator has no camera. A computer's browser records in a panel on the page.
+Where the camera cannot record, as on an iPhone's simulator, it answers `Failed`. A computer's browser records in a
+panel on the page.
 
 ```blood
 pub fn take_video<Msg>(mut c: ui.Cmds<Msg>, seconds: i64 = 0) -> u64
@@ -1293,8 +1295,11 @@ pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 ### contacts.pick
 
-Lets the person pick one contact. On an iPhone this needs no permission: the app gets only that one. Android asks
-for the permission first, to read its numbers.
+Lets the person pick one contact, answered with `Picked`. It asks for no permission: the app gets what was picked and
+nothing about anybody else. That is the name, every number and every address on an iPhone and on Android 17 and
+newer, whose picker shows only people who have a number or an address. **An older Android lends one number:** the
+name and the number tapped come, `emails` is empty, and people without a number are not listed. An app that was let
+read contacts (`ask`) gets everything there too.
 
 ```blood
 pub fn pick<Msg>(mut c: ui.Cmds<Msg>) -> u64
@@ -1453,6 +1458,7 @@ pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ### dictation.listen
 
 Starts to listen. `language` is a code such as "en-US", or "" for the phone's own. Asks for permission the first time.
+What plays in the app pauses meanwhile; a phone call ends it, keeping the words. Not while `recorder` records.
 
 ```blood
 pub fn listen<Msg>(mut c: ui.Cmds<Msg>, language: str) -> u64
@@ -1621,8 +1627,8 @@ pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 ### geofence.add
 
-Watches a fence, also after the app is closed and the phone restarted. One with the same `id` is replaced. An iPhone
-watches 20 at most.
+Watches a fence, also after the app is closed and the phone restarted, and on Android again after location was switched
+off and on. One with the same `id` is replaced. An iPhone watches 20 at most.
 
 ```blood
 pub fn add<Msg>(mut c: ui.Cmds<Msg>, f: Fence) -> u64
@@ -2337,7 +2343,7 @@ pub enum Event {
     Named(Address)
     /// The places `find` knows by those words, the likeliest first. Empty where it knows none.
     Found(Vec<Spot>)
-    /// Where the top of the phone points, in degrees from north.
+    /// Where the top of the phone points, in degrees clockwise from north. See `compass`.
     Heading(f64)
     /// Whether this device knows where it is: `.TurnedOff` where the phone's location is switched off.
     Here(native.Here)
@@ -2363,8 +2369,8 @@ pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 ### location.ask
 
-Asks for permission where the system still asks, and answers `Access` either way. `once`, `watch` and `compass` ask
-by themselves: call this to ask at a moment of your own choosing.
+Asks for permission where the system still asks, and answers `Access` either way. `once` and `watch` ask by
+themselves: call this to ask at a moment of your own choosing.
 
 ```blood
 pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
@@ -2388,7 +2394,9 @@ pub fn watch<Msg>(mut c: ui.Cmds<Msg>, meters: f64) -> u64
 
 ### location.compass
 
-Sends `Heading`, until `unwatch`.
+Sends `Heading`, until `unwatch`. From true north on a phone whose app may already know where it is (`ask` first);
+from magnetic north otherwise, and in a browser. The heading is that of the top of the screen, so it follows the app
+as it turns.
 
 ```blood
 pub fn compass<Msg>(mut c: ui.Cmds<Msg>) -> u64
@@ -2580,7 +2588,8 @@ pub enum Event {
     Here(Here)
     /// From `access` and `ask`: whether the app may count steps, and in Safari read the sensors. Most sensors need no
     /// permission, so an Android app that does not name the one for steps is answered `.Allowed` too, for those
-    /// sensors: that it can count no steps is `here`'s to say, with `.NotSetUp`, and `watch_steps` fails saying why.
+    /// sensors: that it can count no steps is `here`'s to say, with `.NotSetUp`, and `watch_steps` fails saying why. A device that
+    /// counts no steps answers `.Allowed` as well, since there is no question to ask on it.
     Access(native.Access)
     Failed(native.Error)
 }
@@ -3537,13 +3546,14 @@ pub enum Event {
 ### recorder.start
 
 Starts recording into the file at `path`, and asks for the microphone the first time. `At` follows until `finish`,
-`cancel` or `native.stop`, which keeps the file as `finish` does. One recording at a time.
+`cancel` or `native.stop`, which keeps the file as `finish` does. One recording at a time, and not while
+`dictation` listens. What plays in the app pauses meanwhile, and other apps' sound stops and comes back after.
 
 When the app is left, iPhone ends the recording (`Recorded` follows) and Android goes on but hears only silence,
 unless app.json says `"background_recording": true` (or the words Android's notification should say, in place of
 "Recording"). Then it goes on hearing: iPhone shows its orange dot, Android its own and a notification that leads back.
-Ask for that only where people mean to keep recording: the stores ask why. A phone call ends a recording on iPhone;
-on Android it goes on, silent for as long as the call. Swiping the app out of the recent apps ends it, and `Recorded`
+Ask for that only where people mean to keep recording: the stores ask why. A phone call or an alarm ends a
+recording, and `Recorded` follows with what came before. Swiping the app out of the recent apps ends it, and `Recorded`
 may then never arrive: at the next start, look for the file with `files.list`.
 
 ```blood
@@ -3651,6 +3661,8 @@ pub struct Entry {
 pub enum Event {
     /// Up to 20 entries for the app to send, crashes first, then the oldest.
     Batch(Vec<report.Entry>)
+    /// Whether reports are kept, from `allowed`: what `allow` was last told, `true` where it never was.
+    Allowed(bool)
     Failed(native.Error)
 }
 ```
@@ -3696,6 +3708,14 @@ The phone remembers the answer. An app that never says keeps reports.
 
 ```blood
 pub fn allow<Msg>(mut c: ui.Cmds<Msg>, yes: bool) -> u64
+```
+
+### report.allowed
+
+Asks what the phone remembers of `allow`, answered with `Allowed`: for the switch that shows the person's answer.
+
+```blood
+pub fn allowed<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ```
 
 ## review
@@ -3863,7 +3883,7 @@ pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ### screen.lock
 
 Lets the screen turn only this way, turning it if it is held otherwise. A tablet, or a window that can be resized,
-may not obey.
+may not obey, and from Android 16 no large screen does, where `here` says `.NoneHere` for `turn`.
 
 ```blood
 pub fn lock<Msg>(mut c: ui.Cmds<Msg>, turn: Turn) -> u64
@@ -4355,6 +4375,22 @@ pub struct Trial { pub count: i64, pub unit: str }
 pub fn Trial.words(t: Trial) -> str
 ```
 
+### Purchase
+
+One payment for something that is used up.
+
+```blood
+pub struct Purchase {
+    pub product: str
+    /// The same each time this payment is told. Keep it with what you gave, and give it to `finish`.
+    pub payment: str
+    /// What a server checks the payment with: the App Store's signed words, or Play's purchase token.
+    pub proof: str
+    /// How many were paid for at once.
+    pub count: i64 = 1
+}
+```
+
 ### Event
 
 ```blood
@@ -4365,6 +4401,10 @@ pub enum Event {
     Pending(str)
     /// Everything the person has now. Also sent when it changes outside the app.
     Owned(Vec<str>)
+    /// Paid for and not used up. Told again at each `consumables` until it is finished.
+    Paid(Purchase)
+    /// `finish` is done with this payment.
+    Finished(str)
     Failed(native.Error)
 }
 ```
@@ -4379,7 +4419,8 @@ pub fn products<Msg>(mut c: ui.Cmds<Msg>, ids: [str]) -> u64
 
 ### store.buy
 
-Shows the store's payment sheet. Answered with `Bought`, `Pending` or `Failed`.
+Shows the store's payment sheet. Answered with `Bought`, `Pending` or `Failed`, and with `Paid` in place of `Bought`
+for what is used up.
 
 ```blood
 pub fn buy<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64
@@ -4399,6 +4440,24 @@ For a "Restore Purchases" button. May ask for the App Store password.
 
 ```blood
 pub fn restore<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### store.consumables
+
+Names every product that is used up, at start and before any `buy` of one. Answered with `Owned`, which never lists
+these, and with `Paid` for each payment that is not finished.
+
+```blood
+pub fn consumables<Msg>(mut c: ui.Cmds<Msg>, ids: [str]) -> u64
+```
+
+### store.finish
+
+Uses up a payment, once what it paid for is given and saved. Answered with `Finished`, also for a payment that was
+finished before, or with `Failed` and nothing changed.
+
+```blood
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>, payment: str) -> u64
 ```
 
 ## tracking
@@ -4511,7 +4570,8 @@ pub fn download<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64
 
 ### transfers.upload
 
-The same for an upload. The file must stay until the answer is in.
+The same for an upload. The file must stay until the answer is in. On Android 14 and newer one of 20 MB or more,
+asked for while the app is on screen, is not cut off after ten minutes, and the phone shows it to the person.
 
 ```blood
 pub fn upload<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64

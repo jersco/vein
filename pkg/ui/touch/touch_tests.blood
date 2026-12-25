@@ -1,5 +1,5 @@
 /// The finger rules against what hosts did before there was one set of them. `traces/` holds raw touches with their
-/// times, and what each touch made a host tell Blood: `scripts/touch-record.mjs` wrote them from the hosts as they
+/// times, and what each touch made a host tell Blood: `scripts/data/touch-record.mjs` wrote them from the hosts as they
 /// were. The same raw touches go into `ui.touch`, frame by frame, and the same presses and scrolls must come out.
 namespace ui.touch_tests
 
@@ -24,6 +24,9 @@ priv fn marked(all: Vec<Out>) -> Vec<Out> {
     for o in all { if marks(o) { out.push(o) } }
     out
 }
+
+/// `ui.touch`'s play, 7 points, in sixteenths.
+priv const PLAY: i64 = 112
 
 /// How far the page was scrolled by touch `touch`, by the finger while it was down or by itself after, in sixteenths.
 priv fn scrolled(all: Vec<Out>, touch: u64, down: bool) -> i64 {
@@ -69,10 +72,11 @@ priv fn replay(name: str, first: u32, lines: Vec<str>) -> str needs { std.sys.St
     let down = false
     let frame: u64 = 0
     let lifted: u64 = 0
+    let downs: Vec<(i64, i64)> = []
     for line in lines {
         let p = line.split(" ")
         if p[0] == "in" {
-            if p[1] == "down" && p[6] == "0" { touch += 1; down = true }
+            if p[1] == "down" && p[6] == "0" { touch += 1; down = true; downs.push((int(p[3]), int(p[4]))) }
             if (p[1] == "up" || p[1] == "cancel") && p[6] == "0" { down = false; lifted = frame }
         } else if p[0] == "frame" {
             frame += 1
@@ -86,6 +90,9 @@ priv fn replay(name: str, first: u32, lines: Vec<str>) -> str needs { std.sys.St
     // What a real finger may be shown ahead of its newest place: half its last step.
     let lead: i64 = 0
     let (last_x, last_y): (i64, i64) = (0, 0)
+    // What a scroll drags beyond the play at the frame that first finds the finger past it. The old hosts dropped it.
+    let over: Vec<i64> = []
+    let past = false
     down = false
     lifted = 0
     for line in lines {
@@ -93,9 +100,19 @@ priv fn replay(name: str, first: u32, lines: Vec<str>) -> str needs { std.sys.St
         if p[0] == "out" { continue }
         r.down = down || (r.touch > 0 && r.frame == lifted)
         let before = r.now
+        if p[0] == "frame" || (p[0] == "in" && p[1] == "up" && p[6] == "0") {
+            let (x, y) = if p[0] == "in" { (int(p[3]), int(p[4])) } else { (last_x, last_y) }
+            if !past && over.len() > 0 {
+                let (dx, dy) = (x - downs[over.len() - 1].0, y - downs[over.len() - 1].1)
+                if dx * dx + dy * dy > PLAY * PLAY {
+                    past = true
+                    if apart(dy, 0) > PLAY { over[over.len() - 1] = if dy > 0 { dy - PLAY } else { dy + PLAY } }
+                }
+            }
+        }
         if p[0] == "in" {
             let phase = match p[1] { "down" => ui.touch.DOWN, "move" => ui.touch.MOVE, "up" => ui.touch.UP, "cancel" => ui.touch.CANCEL, _ => ui.touch.HOVER }
-            if p[1] == "down" && p[6] == "0" { r.touch += 1; down = true; r.down = true }
+            if p[1] == "down" && p[6] == "0" { r.touch += 1; down = true; r.down = true; over.push(0); past = false }
             let (x, y) = (int(p[3]), int(p[4]))
             if p[6] == "0" {
                 if p[1] == "move" { lead = std.num.max<i64>(apart(x, last_x), apart(y, last_y)) / 2 }
@@ -120,8 +137,17 @@ priv fn replay(name: str, first: u32, lines: Vec<str>) -> str needs { std.sys.St
     }
     let got = r.got.clone()
     let touches = r.touch
-    // Every press, release and pan, in order and at the same place.
+    // Every press, release and pan, in order and at the same place, but for where a pan begins: where the play ends, on
+    // the way to where the old hosts began it.
     let (a, b) = (marked(expected), marked(got))
+    for o in mut a {
+        if o.kind != 260u32 || o.mods >> 28 != 0u32 || o.touch == 0 { continue }
+        let (x0, y0) = downs[o.touch - 1]
+        let (dx, dy) = ((o.a.to_i64() - x0).to_f64(), (o.b.to_i64() - y0).to_f64())
+        let part = PLAY.to_f64() / std.f64.sqrt(dx * dx + dy * dy)
+        o.a = (x0 + (dx * part).to_i64()).to_i32()
+        o.b = (y0 + (dy * part).to_i64()).to_i32()
+    }
     let same = a.len() == b.len()
     for i in 0..std.num.min<u64>(a.len(), b.len()) {
         if a[i].kind != b[i].kind || (a[i].kind == 260u32 && a[i].mods >> 28 != b[i].mods >> 28) || apart(a[i].a.to_i64(), b[i].a.to_i64()) > 8 || apart(a[i].b.to_i64(), b[i].b.to_i64()) > 8 { same = false }
@@ -141,6 +167,7 @@ priv fn replay(name: str, first: u32, lines: Vec<str>) -> str needs { std.sys.St
     }
     for k in 0..=touches {
         let (was, is) = (scrolled(expected, k, true), scrolled(got, k, true))
+        if was != 0 && k > 0 { was += over[k - 1] }
         if apart(was, is) > 8 { return "finger ${k} scrolled ${is} sixteenths, was ${was}" }
         let (slid, slides) = (scrolled(expected, k, false), scrolled(got, k, false))
         if slid != 0 || slides != 0 { std.sys.Stdio.eprintln("$name: after finger ${k} the page went on ${slides / 16} points, was ${slid / 16}") }
@@ -178,6 +205,9 @@ priv fn all(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
     wrong
 }
 
+/// One thing is not as the old host did, and is meant: a drag counts from where the play ends, not from the first place
+/// said past it, which on a busy phone is far off. So a pan begins there, and a scroll takes that way too. `replay`
+/// expects both of what was recorded.
 test "the browser's host gives Blood what it did" { provide { std.sys.Host } { assert all("pkg/ui/touch/traces/web.txt")? == 0 } }
 
 /// How fast `ui.touch.Trail` takes a finger to have gone when it lifts at 100 ms: 10 points down every 8 ms, then, from

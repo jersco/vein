@@ -115,6 +115,9 @@ extension PluginEvent { var newest: Bool { false } }
     func fail(_ error: Error) { call.fail(error) }
     /// Runs once, when the app calls `native.stop` or closes. At once, when it has already.
     func onStop(_ run: @escaping () -> Void) { call.whenStopped(run) }
+    /// Runs once when the call is over, however it ends: by `end`, stopped by the app, or never begun. For giving up
+    /// what was taken for it.
+    func whenOver(_ run: @escaping () -> Void) { call.whenOver(run) }
     /// No more answers will come.
     func end() { call.over() }
 }
@@ -135,17 +138,25 @@ struct Failure: Error {
     var onStop: (() -> Void)? {
         didSet { native.running[id] = onStop == nil ? nil : self }
     }
-    private var stopped = false, cleanup: (() -> Void)?
+    private var stopped = false, cleanup: (() -> Void)?, isOver = false, last: [() -> Void] = []
     /// A call that goes on is open from the start, so that a stop which comes before the plugin has begun is not lost.
     fileprivate func stays() {
         onStop = { [unowned self] in
             stopped = true
             cleanup?()
             cleanup = nil
+            done()
         }
     }
     /// Ended by itself: what would have stopped it is let go, or it may keep the call and all it holds alive.
-    fileprivate func over() { cleanup = nil; onStop = nil }
+    fileprivate func over() { cleanup = nil; onStop = nil; done() }
+    fileprivate func whenOver(_ run: @escaping () -> Void) { if isOver { run() } else { last.append(run) } }
+    private func done() {
+        isOver = true
+        let all = last
+        last = []
+        for run in all { run() }
+    }
     fileprivate func whenStopped(_ run: @escaping () -> Void) { if stopped { run() } else { cleanup = run } }
     /// Runs code that waits. What it throws is the answer.
     func run(_ body: @escaping @MainActor () async throws -> Void) {
@@ -253,7 +264,7 @@ private let corePlugins: [String: Plugin.Type] = ["text": TextPlugin.self]
                 BloodNative.shared.opened(link)
             }
         }
-        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: Notification.Name("BloodBack"), object: nil, queue: .main) { _ in
             // After the view's own observer, which wakes it.
             DispatchQueue.main.async { BloodNative.shared.flush() }
         }
@@ -516,6 +527,7 @@ public func bloodGuestTemporary() -> Unmanaged<NSURL> {
 }
 
 @MainActor func bloodGuestNote(_ words: String) { blood_guest_note(words) }
+@MainActor func bloodGuestAside(_ words: String) { blood_guest_tell(words) }
 @MainActor func bloodGuestMenu() { blood_guest_menu() }
 
 @MainActor func bloodGuestClose() {

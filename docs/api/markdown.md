@@ -1,6 +1,6 @@
 # The Markdown parser
 
-<!-- Written by scripts/api.mjs from the comments in the code. Change those, not this page. -->
+<!-- Written by scripts/check/api.mjs from the comments in the code. Change those, not this page. -->
 
 What `markdown` offers without anything to draw. [Components](../components.md) shows `vein.markdown`, which draws it.
 
@@ -266,10 +266,11 @@ pub fn language(info: str) -> Language
 
 ### markdown.highlight
 
-The lexemes of one line that begins inside `state`, and what the next line begins inside.
+The lexemes of one line that begins inside `state`, and what the next line begins inside. With `words_too` off it looks
+for strings and comments alone, which are all that carry on: enough to pass over lines that are not shown.
 
 ```blood
-pub fn highlight(line: str, l: Language, state: Carried) -> (Vec<Lexeme>, Carried)
+pub fn highlight(line: str, l: Language, state: Carried, words_too: bool = true) -> (Vec<Lexeme>, Carried)
 ```
 
 ### markdown.to_html

@@ -5,7 +5,7 @@ A word or a size changed in a view takes about a second to reach the screen, nea
 
 ## How it works
 
-- `vein dev` compiles a copy of the project, in `.vein/live`. There `"Today"` in code that draws reads
+- `vein dev` compiles a copy of the project, in `.vein/live/<app>`. There `"Today"` in code that draws reads
   `v.said(1, "Today")`, and `12.0` reads `v.num(2, 12.0)`. Both answer with what was told, else with the literal. No
   line moves. `num` is generic, so `12.0` keeps the type it had. What you wrote is never touched. The real numbers are
   long: each is made of the function the literal stands in and its place there, so that one literal more or less changes
@@ -73,11 +73,14 @@ app its state or failed.
 
 On a Mac, a changed literal is on the screen 22 to 42 ms after the save, against 1.1 to 1.5 s for a change that is
 compiled (the Notes template). In a browser it is 50 to 140 ms against 3 to 3.5 s (headless Chrome on a four-core
-Linux machine): the server hears its pages while it compiles. The Gallery's cold build with every literal wrapped took 7% longer and its code grew 1.6%
-(measured on the proof). The copy takes about 50 MB in `.vein/live`, and shares the compiler's memory files with the
+Linux machine): the server hears its pages while it compiles. On an Android emulator
+(x86_64 with no graphics chip, on a shared Linux server) it is 110 to 200 ms against 3 to 4 s, of which sending the code
+takes 0.4 s, and a mistake shows after 1.6 s; an app that was closed and opened again by hand gets what was saved
+meanwhile and keeps its state. The Gallery's cold build with every literal wrapped took 7% longer and its code grew 1.6%
+(measured on the proof). The copy takes about 50 MB in `.vein/live/<app>`, and shares the compiler's memory files with the
 project where the disk can.
 
-`node scripts/literals.mjs` also checks that the copy of every app in this repository compiles and passes that app's
+`node scripts/check/literals.mjs` also checks that the copy of every app in this repository compiles and passes that app's
 tests.
 
 ## Not yet

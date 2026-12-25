@@ -61,8 +61,9 @@ bool blood_guest_home_deliver(uint64_t host, uint64_t id, const uint8_t *packet,
     }
     self.handle = opened;
     self.snapshotURL = state;
-    [self startOver];
+    // Before the first frame: what it asks of the phone would be dropped, and a view's place is told only once.
     blood_native_start(opened);
+    [self startOver];
     return @"";
 }
 - (void)closeGuest {
@@ -89,8 +90,8 @@ bool blood_guest_home_deliver(uint64_t host, uint64_t id, const uint8_t *packet,
     uint64_t opened = guest.open(NULL, 0);
     if (!opened) return;
     self.handle = opened;
-    [self startOver];
     blood_native_start(opened);
+    [self startOver];
 }
 @end
 
@@ -176,7 +177,7 @@ static void guest_card(UIView *v) {
 @interface BloodGuestMenu : NSObject
 @property(nonatomic) BloodGuestOverlay *over;
 @property(nonatomic, copy) NSString *wrong;
-@property(nonatomic) UILabel *note;
+@property(nonatomic) UIView *note;
 + (instancetype)shared;
 @end
 
@@ -234,27 +235,36 @@ static void guest_card(UIView *v) {
     [under addSubview:_over];
     [under addGestureRecognizer:_three];
 }
-// A tap puts the words away; the menu brings them back.
-- (void)say {
+// What went wrong, in red, as code. A tap puts it away; the menu brings it back.
+- (void)say { [self say:_wrong wrong:YES]; }
+// Anything else is said in the look of the rest, and goes by itself.
+- (void)say:(NSString *)words wrong:(BOOL)wrong {
     [_note removeFromSuperview];
     _note = nil;
-    if (!_wrong.length || !_over.superview) return;
-    _note = [UILabel new];
-    _note.text = _wrong;
-    _note.numberOfLines = 0;
-    _note.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
-    _note.textColor = UIColor.whiteColor;
-    _note.backgroundColor = [UIColor colorWithRed:0.72 green:0.18 blue:0.21 alpha:0.96];
-    _note.translatesAutoresizingMaskIntoConstraints = NO;
-    _note.userInteractionEnabled = YES;
-    [_note addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:_note action:@selector(removeFromSuperview)]];
-    [_over insertSubview:_note atIndex:0];
+    if (!words.length || !_over.superview) return;
+    UILabel *label = [UILabel new];
+    label.text = words;
+    label.numberOfLines = 0;
+    label.font = wrong ? [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium] : [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    label.adjustsFontForContentSizeCategory = !wrong;
+    label.textColor = wrong ? UIColor.whiteColor : GUEST_WORDS;
+    UIView *card = _note = [UIView new];
+    guest_card(card);
+    if (wrong) { card.backgroundColor = [UIColor colorWithRed:0.72 green:0.18 blue:0.21 alpha:0.96]; card.layer.borderWidth = 0; }
+    card.translatesAutoresizingMaskIntoConstraints = label.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:card action:@selector(removeFromSuperview)]];
+    [card addSubview:label];
+    [_over insertSubview:card atIndex:0];
+    UILayoutGuide *safe = _over.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [_note.leadingAnchor constraintEqualToAnchor:_over.leadingAnchor], [_note.trailingAnchor constraintEqualToAnchor:_over.trailingAnchor],
-        [_note.bottomAnchor constraintEqualToAnchor:_over.safeAreaLayoutGuide.bottomAnchor],
-        [_note.heightAnchor constraintLessThanOrEqualToAnchor:_over.heightAnchor multiplier:0.6]
+        [card.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8], [card.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8],
+        [card.heightAnchor constraintLessThanOrEqualToAnchor:_over.heightAnchor multiplier:0.6],
+        [label.topAnchor constraintEqualToAnchor:card.topAnchor constant:12], [label.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+        [label.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12], [label.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12]
     ]];
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, _wrong);
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, words);
+    if (!wrong) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [card removeFromSuperview]; });
 }
 - (void)gone {
     _wrong = nil;
@@ -357,6 +367,10 @@ void blood_guest_note(NSString *words) {
     if (!home_handle) return;
     BloodGuestMenu.shared.wrong = words;
     [BloodGuestMenu.shared say];
+}
+
+void blood_guest_tell(NSString *words) {
+    if (home_handle) [BloodGuestMenu.shared say:words wrong:NO];
 }
 
 void blood_guest_menu(void) { if (home_handle) [BloodGuestMenu.shared open]; }

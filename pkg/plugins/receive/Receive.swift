@@ -4,7 +4,7 @@ import notify
 /// Takes what the share sheet's page, `Extension.swift`, left for the app.
 final class ReceivePlugin: Plugin {
     override func setup() {
-        NotificationCenter.default.addObserver(self, selector: #selector(look), name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(look), name: Notification.Name("BloodBack"), object: nil)
         // An app that stays in front meanwhile, as beside the other one on an iPad, is told by the share page.
         if let group = Bundle.main.object(forInfoDictionaryKey: "BloodAppGroup") as? String {
             var token: Int32 = 0

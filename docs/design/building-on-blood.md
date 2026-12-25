@@ -54,6 +54,8 @@ Their packages keep fields private, so each of these needs a public way in. None
 6. **Springs a package owns** in the spring book: aim, hold, let go.
 7. **Room in a text run** for a fade, line count and letter spacing, and a font face wider than 8 bits for the weight.
 8. **A screen reader's extras:** reading order, headings, a value that can be adjusted, announcements.
+9. **A box closed by a later call.** `keep_open` (`view.blood`), `end_to`, `draws_inside` and `key_held` (`by_call.blood`): `sidebar_view` and
+   `split_view` open boxes in one function and close them in another, so as to call the app's closure from one place.
 
 With 1 to 4, most of what we added could sit in a package of ours. Glass, frost, field layout and handoff, which we took
 out, would come back as weight in every build unless they can be left out.
@@ -68,6 +70,10 @@ Nothing has been sent. From our history, and missing from v0.0.22 by reading:
   the even split only when the `Fill` children are equally wide.
 - `Decl.find` answers from an index of the ids, filled when a draw ends (`slab/layout.blood`). Theirs searches all
   nodes, and `visible` asks once for each thing a screen reader is told, in every frame.
+- Springs and slides are found in a table once there are more than 128 (`motion/places.blood`). Ours searched all of
+  them for each new one, so a long screen cost the square of its rows. Not compared with v0.0.22.
+- The reading order of rows that stand finds each row's entries by their nodes (`slab/row.blood`). Ours went through the
+  whole list for each such row. Not compared with v0.0.22.
 
 ## Their other packages beside ours
 
@@ -96,8 +102,52 @@ so these say which is large, not how long exactly:
 The third is the same for a component with and without a body, so it is not how ours are written. Every new Blood is
 measured again.
 
+## Where their compiler stops a closure
+
+One function may expand at most 256 calls that take a block. The message speaks of recursion, though there is none. In
+`vein` a section is several such calls, and about 40 of them in one closure are too many. With `five() { }` written
+52 times in `main` this stops, and with 51 it passes:
+
+```blood
+namespace probe
+
+@inline
+fn part(body: || -> ()) { body() }
+@inline
+fn five(body: || -> ()) { part() { part() { part() { part() { body() } } } } }
+
+pub fn main() {
+    five() { }; five() { }; five() { }  // ... 52 in all
+}
+```
+
+The message: "[access] rejected block_expand: probe.part takes a block and reaches itself; a recursive block-taking
+function cannot be expanded".
+
+## A closure that captures, in a loop
+
+A function that makes a closure capturing something inside a loop and calls a closure it was given after that loop is
+refused with `UseUninit`, at the line of the call, though the loop is at fault. Move what the loop does with its closure
+into a function of its own, as `placed` in `board.columns` is.
+
+```blood
+namespace probe
+
+fn call(f: |u64| -> u64) -> u64 { f(0u64) }
+
+fn refused(send: |u64| -> u64) -> u64 {
+    for c in 0..1u64 { let _ = call({ i => i + c }) }  // captures c
+    send(1u64)  // UseUninit: reading from an uninitialized or already-moved slot
+}
+```
+
 ## Where a browser stopped
 
 On a phone Blood says the file and line of a stop (`trap: bounds_check in app:app.update at app.blood:42`). In a browser it
 says the kind alone, as a number: the wasm build records no text for a stop, so `report` has no `file` and no `line`
 there.
+
+## `dbg()` in a browser
+
+`std.rt.diag_write`, which `std.dbg` writes with, returns at once on wasm32, so nothing of it reaches the page, and a
+package cannot write in its place without an effect on every function that calls it.

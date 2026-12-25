@@ -70,11 +70,13 @@ import UIKit
         if source.isEmpty { _ = blood_native_picture(host, slot, 0, 0, nil); return }
         let scale = UIScreen.main.scale
         running[slot] = Task {
-            let pixels = await Task.detached(priority: .userInitiated) { () -> Pixels? in
+            // Off the main thread, and told when this task is cancelled, so that the download stops with it.
+            let work = Task.detached(priority: .userInitiated) { () -> Pixels? in
                 let size = CGSize(width: w * scale, height: h * scale)
-                guard let data = await bytes(source, covering: size) else { return nil }
+                guard let data = await bytes(source, covering: size), !Task.isCancelled else { return nil }
                 return Pixels(data, covering: size)
-            }.value
+            }
+            let pixels = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             if Task.isCancelled { return }
             let ok = pixels?.bytes.withUnsafeBufferPointer { blood_native_picture(host, slot, UInt32(pixels!.width), UInt32(pixels!.height), $0.baseAddress) } ?? false
             // An app in the background takes no events, so this waits until it is back.

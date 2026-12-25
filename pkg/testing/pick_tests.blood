@@ -1,13 +1,14 @@
 /// The time field, the date range, the code field and the pager, used as a person uses them.
 namespace testing.pick_tests
 
-priv enum Msg { Starts(vein.TimeTap), Stay(vein.RangeTap), Code(str), Slide(u64), Ink(vein.ColorTap), Split(vein.PaneTap), Files(vein.TreeEdit) }
+priv enum Msg { Starts(vein.TimeTap), Stay(vein.RangeTap), Code(str), Slide(u64), Ink(vein.ColorTap), Split(vein.PaneTap), Files(vein.TreeEdit), Born(std.time.Date), Lines(u64) }
 
 priv struct App {
     system: vein.System = vein.System {}
     /// Which of the parts is on the screen.
     part: u64 = 0
     starts: i64 = 870
+    edge: u64 = 1
     time: vein.TimeField = vein.TimeField {}
     stay: vein.DateRange = vein.DateRange {}
     whole: u64 = 0
@@ -32,6 +33,14 @@ impl ui.App<Msg> for App {
             if s.part == 6 {
                 vein.panes(mut v, e, "mail", vein.PanesSpec { below: true, start: 200.0, min: 120.0, other: 160.0 }, s.split, { t => .Split(t) }, { mut v, e => words(mut v, e, 1) }, { mut v, e => words(mut v, e, 2) })
             }
+            if s.part == 8 { vein.date_wheel(mut v, e, "born", day(1996, 2, 29), day(1900, 1, 1), day(2030, 12, 31), { d => .Born(d) }) }
+            if s.part == 10 {
+                vein.section(mut v, e, "few", "", "") { mut v =>
+                    vein.rating(mut v, e, "stars", "Rating", 3, 5) { n => .Slide(n) }
+                    vein.color_picker(mut v, e, "tint", "Color", [0xef4444u32, 0xf59e0bu32, 0x22c55eu32, 0x3b82f6u32, 0x8b5cf6u32, 0x14b8a6u32, 0xec4899u32, 0x111111u32], ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"], 0) { i => .Slide(i) }
+                }
+            }
+            if s.part == 9 { vein.picker(mut v, e, "edges", ["No outlines", "Thin lines", "Thick lines"], s.edge, { i => .Lines(i) }) }
             if s.part == 7 { vein.editable_tree(mut v, e, "files", s.lines, s.files, { move t => .Files(t) }) }
             if s.part == 5 {
                 v.scroll("tints", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
@@ -55,11 +64,65 @@ impl ui.App<Msg> for App {
             .Slide(i) => s.slide = i
             .Ink(t) => s.ink.follow(t)
             .Split(t) => s.split.follow(t)
+            .Born(_) => {}
+            .Lines(i) => s.edge = i
             .Files(t) => if s.files.edit(t, mut s.lines) is .Some(news) { if !(news is .Open(_)) { s.done += 1 } }
         }
     }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
 }
+
+priv fn day(y: i32, m: u8, d: u8) -> std.time.Date { std.time.Date { year: y, month: std.time.Month(m), day: std.time.Day(d) } }
+
+/// Whether `words` are painted, as the choices on a wheel are.
+priv fn painted(p: testing.Phone<Msg>, words: str) -> bool {
+    let decl = p.w.slab.v.decl
+    for i in 0..decl.paint_texts.len() {
+        let (from, len) = (decl.paint_texts[i].byte_off.to_u64(), decl.paint_texts[i].byte_len.to_u64())
+        let bytes: Vec<u8> = []
+        for k in from..from + len { bytes.push(decl.bytes[k]) }
+        if (std.text.from_utf8(bytes) ?? "") == words { return true }
+    }
+    false
+}
+
+/// How high the date wheel is on a screen `wide` across with text at `size`, and the phone it is on.
+priv fn wheeled(wide: i32, size: f32) -> testing.Phone<Msg> {
+    let p = testing.phone_of<Msg>(wide, 700)
+    p.text_size(size)
+    let _ = started(mut p, 8)
+    p
+}
+
+test "looks: a wheel's lines grow with its letters, which stop at 1.35, and a month with no room is said short" {
+    let p = wheeled(402, 1.0)
+    assert p.check(painted(p, "February") && !painted(p, "Feb"), "the month in full where it fits")
+    let tall = p.rect("month").h
+    let big = wheeled(320, 1.35)
+    let bigger = wheeled(320, 2.0)
+    assert bigger.check(std.f32.abs(big.rect("month").h - tall * 1.35) < 1.0, "a line is as high as its letters")
+    assert bigger.check(bigger.rect("month").h == big.rect("month").h, "the letters stop growing at 1.35")
+    assert bigger.check(painted(bigger, "Feb") && !painted(bigger, "February"), "the month is said short")
+    assert bigger.check(painted(bigger, "29") && painted(bigger, "1996"), "the day and the year in full")
+}
+
+test "looks: segments that do not fit keep the chosen one whole, with its neighbors in sight" {
+    let p = testing.phone_of<Msg>(320, 400)
+    p.text_size(1.6)
+    let app = started(mut p, 9)
+    // The control stands between 16 and 304.
+    let chosen = p.rect("Thin lines")
+    assert p.check(whole(chosen), "the chosen one from ${chosen.x}, ${chosen.w} wide")
+    let (before, after) = (p.rect("No outlines"), p.rect("Thick lines"))
+    assert p.check(before.x + before.w - 16.0 >= 36.0 && 304.0 - after.x >= 36.0, "the neighbors show")
+    p.tap_at(mut app, 290.0, chosen.y + chosen.h * 0.5)
+    assert p.settle(mut app)
+    let next = p.rect("Thick lines")
+    assert p.check(app.edge == 2 && whole(next), "a neighbor that is chosen comes into view: ${next.x}")
+}
+
+/// Whether `r` is all inside a page 320 wide with 16 at each side.
+priv fn whole(r: ui.Rect) -> bool { r.x >= 15.5 && r.x + r.w <= 304.5 }
 
 priv fn tip(mut v: ui.View<Msg>, e: vein.Env, i: u64) { vein.text(mut v, e, "words", "Tip $i", .Headline, .Primary) }
 priv fn words(mut v: ui.View<Msg>, e: vein.Env, id: u64) { vein.text(mut v, e, "words", "Card $id", .Body, .Primary) }
@@ -297,4 +360,16 @@ test "parts3: a line of a tree is carried into a folder, and renamed in place" {
     assert q.key(mut desk, "opt+right")
     assert q.settle(mut desk)
     assert q.check(outline(desk) == "Sources/0 App/1 Pictures/0 Notes/1 ", outline(desk))
+}
+
+test "looks: at 320 with large text stars stay on their card and colors go on to a second line" {
+    let p = testing.phone_of<Msg>(320, 800)
+    p.text_size(1.6)
+    let app = started(mut p, 10)
+    let star = p.rect("5 of 5 stars")
+    let (first, last) = (p.rect("c1"), p.rect("c8"))
+    assert p.check(whole(star) && whole(last), "outside the card: the star ${star.x + star.w}, the color ${last.x + last.w}")
+    assert last.y > first.y
+    // A star keeps a finger's width: the words stand over the stars.
+    assert p.check(star.w >= 44.0 && p.rect("Rating").y < star.y, "a star is ${star.w} wide")
 }

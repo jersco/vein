@@ -28,7 +28,7 @@ final class ReportPlugin: Plugin, ReportCalls {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appending(path: "blood-report-\(Bundle.main.bundleIdentifier ?? "app").\(kind)")
     }
-    private var allowed: Bool { !FileManager.default.fileExists(atPath: file("no").path) }
+    private var keeps: Bool { !FileManager.default.fileExists(atPath: file("no").path) }
     /// What waits, once the file could be read.
     private var entries: [Entry] = []
     private var loaded = false
@@ -77,8 +77,8 @@ final class ReportPlugin: Plugin, ReportCalls {
         // The host says it once, on the main thread, when Blood stops. Not in a `vein dev` build.
         let heard = [(Notification.Name("BloodStopped"), #selector(stopped)),
                      (Notification.Name("BloodStarted"), #selector(started)),
-                     (UIApplication.didBecomeActiveNotification, #selector(arrived)),
-                     (UIApplication.willResignActiveNotification, #selector(leaving)),
+                     (Notification.Name("BloodBack"), #selector(arrived)),
+                     (Notification.Name("BloodLeft"), #selector(leaving)),
                      (UIApplication.protectedDataDidBecomeAvailableNotification, #selector(unlocked))]
         for (name, selector) in heard { NotificationCenter.default.addObserver(self, selector: selector, name: name, object: nil) }
         // What an earlier run left goes out at once. Looked at now: the call that made this plugin has not added yet.
@@ -101,8 +101,10 @@ final class ReportPlugin: Plugin, ReportCalls {
         if entries.count >= 20 { give() } else if !entries.isEmpty { ring(after: 10) }
     }
 
+    func allowed() async throws -> ReportEvent { .allowed(keeps) }
+
     func allow(yes: Bool) async throws {
-        if yes == allowed { return }
+        if yes == keeps { return }
         // Forgotten either way, so that nothing from the time of a no is ever handed over.
         stopWriting()
         try? FileManager.default.removeItem(at: file("json"))
@@ -129,7 +131,7 @@ final class ReportPlugin: Plugin, ReportCalls {
     }
 
     private func note(_ kind: String, _ name: String, _ fields: [[String]]) {
-        guard allowed, load() else { return }
+        guard keeps, load() else { return }
         let steady = ProcessInfo.processInfo.systemUptime
         if kind != "crash", let i = entries.lastIndex(where: { $0.kind == kind && $0.name == name && $0.fields == fields && !out.contains($0.number) }),
            let last = seen[entries[i].number], steady - last < 1 {
@@ -169,7 +171,7 @@ final class ReportPlugin: Plugin, ReportCalls {
     /// Hands the app one batch, crashes first, unless one is already out.
     private func give() {
         stopTimer()
-        guard !over, allowed, load(), out.isEmpty, !entries.isEmpty else { return }
+        guard !over, keeps, load(), out.isEmpty, !entries.isEmpty else { return }
         let batch = (entries.filter { $0.kind == "crash" } + entries.filter { $0.kind != "crash" }).prefix(20)
         out = Set(batch.map(\.number))
         emit(ReportEvent.batch(batch.map { e in
@@ -235,7 +237,7 @@ final class ReportPlugin: Plugin, ReportCalls {
 
     private func write() {
         stopWriting()
-        guard loaded, allowed else { return }
+        guard loaded, keeps else { return }
         do {
             // In one step, so a crash leaves the old one. The file on the way has a name of ours, for a no to delete.
             try JSONEncoder().encode(entries).write(to: file("new"))

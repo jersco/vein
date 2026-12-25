@@ -5,15 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.session.MediaSession
@@ -30,24 +26,25 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         var ready = false
         /** What the person wants, which holds until the player is ready. */
         var playing = true
+        lateinit var sound: AudioHold
+        /** Paused by what the phone or the app's own microphone did, to go on when that is over. */
+        var stopped = false
         var speed = 1f
         var title = ""
         var artist = ""
     }
     private var track: Playing? = null
     internal var service: PlayerService? = null
-    private var focus: AudioFocusRequest? = null
-    private var unplugged: BroadcastReceiver? = null
     private val tick = object : Runnable { override fun run() { report(); native.later.postDelayed(this, 500) } }
 
     override fun setup() { current = this }
 
     override suspend fun play(track: PlayerTrack, answers: Answers<PlayerEvent>) = start(track, answers)
     override suspend fun pause(id: Long) { if (mine(id)) set(false) }
-    override suspend fun goOn(id: Long) { if (mine(id)) set(true) }
+    override suspend fun goOn(id: Long) { if (mine(id)) resume() }
     override suspend fun seek(id: Long, seconds: Double) { if (mine(id)) jump((seconds * 1000).toLong()) }
     override suspend fun setSpeed(id: Long, speed: Double) {
-        if (mine(id)) track?.let { it.speed = speed.toFloat().coerceIn(0.5f, 2f); set(it.playing) }
+        if (mine(id)) track?.let { it.speed = speed.toFloat().coerceIn(0.5f, 2f); set(it.playing || it.stopped) }
     }
 
     private fun mine(id: Long) = id == track?.answers?.id
@@ -71,7 +68,7 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         if (what.artwork.isNotEmpty()) BitmapFactory.decodeFile(files.at(what.artwork).path)?.let { about.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
         session.setMetadata(about.build())
         session.setCallback(object : MediaSession.Callback() {
-            override fun onPlay() = set(true)
+            override fun onPlay() = resume()
             override fun onPause() = set(false)
             override fun onSeekTo(pos: Long) = jump(pos)
             override fun onStop() = over()
@@ -84,7 +81,8 @@ class PlayerPlugin : Plugin(), PlayerCalls {
             t.ready = true
             session.setMetadata(about.putLong(MediaMetadata.METADATA_KEY_DURATION, player.duration.toLong()).build())
             if (from > 0) player.seekTo(from)
-            set(t.playing)
+            // One that waits for a call or a recording to be over goes on waiting.
+            set(t.playing || t.stopped)
         }
         player.setOnSeekCompleteListener { report() }
         player.setOnCompletionListener { if (track === t) finished() }
@@ -93,22 +91,37 @@ class PlayerPlugin : Plugin(), PlayerCalls {
             if (file != null) player.setDataSource(file.path) else player.setDataSource(context, Uri.parse(source))
             player.prepareAsync()
         } catch (_: Exception) { over(); throw Failure("failed", "$source cannot be played.") }
-        val manager = context.getSystemService(AudioManager::class.java)
-        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(sound)
-            // A phone call or another player: stop, and leave it to the person to go on.
-            .setOnAudioFocusChangeListener({ change -> if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) set(false) }, native.later)
-            .build().also { manager.requestAudioFocus(it) }
-        // Headphones pulled out: it should not go on aloud.
-        unplugged = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) = set(false) }
-            .also { context.registerReceiver(it, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)) }
+        t.sound = answers.hold(AudioNeed.media) { hear(it) }
+        // The person asks to hear it: it claims the sound, and the phone says whether a call is still on.
+        if (t.sound.paused) t.sound.again()
+        // Born while the app records: it waits.
+        if (t.sound.paused) { t.playing = false; t.stopped = true }
         context.startForegroundService(Intent(context, PlayerService::class.java))
         native.later.postDelayed(tick, 500)
         // Last, so that a stop which came already finds all of it.
         answers.onStop { over() }
     }
 
+    /** The person or the app says go on: the sound is taken again first, if a call or another app had it. */
+    private fun resume() { track?.sound?.again(); set(true) }
+    private fun hear(word: AudioWord) {
+        val t = track ?: return
+        when (word) {
+            AudioWord.pause -> if (t.playing) { set(false); t.stopped = true }
+            AudioWord.stop -> set(false)
+            AudioWord.goOn -> if (t.stopped) set(true)
+            AudioWord.quieter -> t.player.setVolume(0.25f, 0.25f)
+            AudioWord.louder -> t.player.setVolume(1f, 1f)
+            AudioWord.end -> {}
+        }
+    }
+
     private fun set(on: Boolean) {
         val t = track ?: return
+        // Asked to play while the microphone is open or a call is on: it begins when that is over.
+        val wait = on && t.sound.paused
+        t.stopped = wait
+        val on = on && !wait
         t.playing = on
         if (t.ready) {
             // Setting a speed starts a paused player too, but then Android does not hear that anything plays, and the
@@ -154,7 +167,7 @@ class PlayerPlugin : Plugin(), PlayerCalls {
     internal fun press(what: String) {
         when (what) {
             "pause" -> set(false)
-            "go" -> set(true)
+            "go" -> resume()
             "next" -> track?.answers?.send(PlayerEvent.Next)
             "previous" -> track?.answers?.send(PlayerEvent.Previous)
         }
@@ -185,10 +198,6 @@ class PlayerPlugin : Plugin(), PlayerCalls {
         t.player.release()
         t.session.isActive = false
         t.session.release()
-        focus?.let { context.getSystemService(AudioManager::class.java).abandonAudioFocusRequest(it) }
-        focus = null
-        unplugged?.let { context.unregisterReceiver(it) }
-        unplugged = null
     }
 
     private fun leave() {

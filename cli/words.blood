@@ -60,8 +60,22 @@ pub fn Project.languages(p: Project, a: App) -> Vec<str> needs { std.sys.Fs } {
     all
 }
 
-/// Writes `words_made`, with a table for every app that has words. Every command does this before anything compiles.
-pub fn Project.write_words(p: Project, tested: str) needs { Mac } fails { Stop } {
+/// What to say under a failed suite of an app with words, where other apps have words too and no test says whose.
+pub fn Project.words_hint(p: Project, folder: str) -> Option<str> needs { std.sys.Fs } {
+    let with = p.apps.filter({ a => p.has_words(a.folder) })
+    if with.len() < 2 || !with.any({ a => a.folder == folder }) { return .None }
+    for f in p.test_files(folder) {
+        let told = try { read_text(p.path(join(folder, f)))?.contains("words_of(") } catch { Stop { .. } => false }
+        if told { return .None }
+    }
+    let name = ""
+    for a in with { if a.folder == folder { name = a.name.clone() } }
+    .Some("More than one app here has words, so a test says whose its phone speaks: p.words_of(\"$name\")")
+}
+
+/// Writes `words_made`, with a table for every app that has words. Every command does this before anything compiles, and
+/// what is written hangs on the project alone: two commands side by side write the same file.
+pub fn Project.write_words(p: Project) needs { Mac } fails { Stop } {
     // What the packages say, by language.
     let shared: Vec<Table> = []
     for k in p.packs {
@@ -78,14 +92,10 @@ pub fn Project.write_words(p: Project, tested: str) needs { Mac } fails { Stop }
     for t in shared { everything.push(Table { lang: t.lang.clone(), entries: copied(t.entries) }) }
     put_set(0u64, "", everything, mut numbers, mut tags, mut looks, mut tables)
     let set = 0u64
-    // The app a test phone speaks for, see `ui.words_tested`.
-    let phone = 0u64
-    let only = p.apps.filter({ a => p.has_words(a.folder) }).len() == 1
     for a in p.apps {
         let own = p.words_in(a.folder)?
         if own.len() == 0 { continue }
         set += 1
-        if a.name == tested || tested == "" && only { phone = set }
         sets.push("        \"${a.name}\" => ${set}u32\n")
         // The app's languages, each with what the packages say in it and then its own, which wins.
         let all: Vec<Table> = []
@@ -97,6 +107,8 @@ pub fn Project.write_words(p: Project, tested: str) needs { Mac } fails { Stop }
         }
         put_set(set, a.name, all, mut numbers, mut tags, mut looks, mut tables)
     }
+    // The app a test phone speaks for, see `ui.words_tested`: the only one with words. Where there are more, a test says.
+    let phone = if set == 1u64 { 1u64 } else { 0u64 }
     write(p.path("$WORDS/package.blood"), "/// Made by vein from the words/<lang>.json files.\nPackage { name: \"words_made\" }\n")?
     write(p.path("$WORDS/words.blood"), """
         /// Made by vein from the words/<lang>.json files. Do not edit.

@@ -1,0 +1,33 @@
+namespace tool
+
+test "vein is linked only into a folder of one's own that programs are looked for in" {
+    assert tool.own_bin("/usr/bin:/home/a/.local/bin", "/home/a") is .Some(dir) && dir == "/home/a/.local/bin"
+    assert tool.own_bin("/usr/bin:/opt/tool/bin:/home/a/.cargo/bin", "/home/a") is .None
+    assert tool.own_bin("/usr/bin", "") is .None
+}
+
+test "the link is made where nothing is, and what is there is left alone" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-doctor-${std.sys.Process.pid()}"
+        assert tool.link_vein("/somewhere", at.clone())
+        assert tool.run(["readlink", "$at/vein"]).out.trim() == "/somewhere/vein"
+        assert !tool.link_vein("/elsewhere", at.clone())
+        assert tool.run(["readlink", "$at/vein"]).out.trim() == "/somewhere/vein"
+        let _ = tool.run(["rm", "-rf", at.clone()])
+    }
+}
+
+test "where no clang can build for the web, Zig compiles and links it, until one can" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+        let home = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-web-${std.sys.Process.pid()}"
+        let _ = tool.run(["mkdir", "-p", home.clone()])
+        // In place of `vein get-zig`, which downloads.
+        let _ = tool.run(["sh", "-c", "printf '#!/bin/sh\\necho /a/zig\\n' >'$home/vein' && chmod +x '$home/vein'"])
+        assert try { tool.set_web_tools(home, .Lacking)?; true } catch { tool.Stop { .. } => false }
+        assert tool.run(["cat", "$home/.toolchain/web/clang"]).out.contains("\"/a/zig\" clang")
+        assert tool.run(["cat", "$home/.toolchain/web/link"]).out.contains("\"/a/zig\" wasm-ld")
+        assert try { tool.set_web_tools(home, .Theirs)?; true } catch { tool.Stop { .. } => false }
+        assert !tool.exists("$home/.toolchain/web/clang")
+        tool.remove(home)
+    }
+}

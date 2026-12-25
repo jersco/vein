@@ -2,27 +2,51 @@
 //
 // All colors are sRGB numbers as the screen shows them, and are blended as such. Places are counted from the top of the
 // screen, which `flip` turns into the canvas's own count from the bottom.
+//
+// Android's Vulkan painter is compiled from the same source (pkg/ui/android/make-shaders.mjs), where the compiler defines VULKAN:
+// Vulkan counts from the top, and where the screen is turned the picture is drawn turned to match (`rotation`).
 import { turnFragment, turnVertex } from './turn.js'
 
 const common = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 `
 
 const vertex = common + `
 uniform sampler2D clips;  // two texels each: rect, radii
+#ifdef VULKAN
+void put(vec2 pt) {
+    vec2 p = pt / max(view, vec2(1.0)) * 2.0 - 1.0;
+    if (rotation == 1) p = vec2(-p.y, p.x); else if (rotation == 2) p = -p; else if (rotation == 3) p = vec2(p.y, -p.x);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+#else
 void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
-vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
+#endif
+vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 ` + turnVertex
 
 const fragment = common + `
 out vec4 ink;
+#ifdef VULKAN
+vec2 pixel() {
+    vec2 at = gl_FragCoord.xy;  // in the picture as it lies, which may be turned; upright is its size the right way up
+    return rotation == 1 ? vec2(at.y, upright.y - at.x) : rotation == 2 ? upright - at : rotation == 3 ? vec2(upright.x - at.y, at.x) : at;
+}
+#else
 vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
+#endif
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -204,6 +228,17 @@ void main() {
     if (c.a <= 0.0005) discard;
     ink = shaded && body.a < 1.0 ? dithered(c) : c;
 }`,
+}
+
+// For Android alone, where it spares a slow GPU most of `quad`: the inside of a large quad, away from its corners, its
+// border and whatever cuts it, where there is nothing to work out. The same vertex shader, so the color is the same to
+// the last bit.
+export const inside = {
+    android: true,
+    vertex: quad.vertex,
+    fragment: `#version 300 es
+precision highp float; flat in vec4 fill; out vec4 ink;
+void main() { ink = fill; }`,
 }
 
 const own_clip = `

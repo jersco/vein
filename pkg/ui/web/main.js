@@ -71,6 +71,8 @@ async function start() {
     globalThis.blood = view
     // Keeps the app for when there is no network, and lets the browser install it.
     if (!config.dev && 'serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Blood: no offline copy.', e))
+    // One that an earlier `vein serve` left on this port would answer with that build while `vein dev` is busy building.
+    if (config.dev) navigator.serviceWorker?.getRegistration().then((r) => r?.unregister())
 }
 start().catch((e) => {
     console.error(e)

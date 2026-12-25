@@ -32,8 +32,9 @@ A link is shown, never obeyed: anybody can write one and send it, so what it lea
 | `apple_team` | The ten letters and digits of your Apple team, under Membership details at developer.apple.com/account. |
 | `android.sha256` | The fingerprint of the key you sign with: `keytool -list -v -keystore my.keystore` prints it. With Google Play, add the one Play Console shows under App signing. |
 
-From `domains`, Vein builds the claim into the app: associated domains (`applinks:example.com`) on Apple's platforms,
-which takes the paid Apple Developer Program, and an intent filter that Android verifies.
+From `domains`, Vein builds the claim into the app: associated domains (`applinks:example.com` and
+`webcredentials:example.com`) on Apple's platforms, which takes the paid Apple Developer Program, and an intent filter
+that Android verifies.
 
 ## 3. Put the two files on the site
 
@@ -44,6 +45,10 @@ and `android.sha256`:
 .well-known/apple-app-site-association
 .well-known/assetlinks.json
 ```
+
+Both also say that the site and the app share sign-ins, so that a phone offers the site's saved passwords in the app and
+passkeys work: Apple's names the app under `webcredentials` as well as `applinks`, and Android's has the relation
+`delegate_permission/common.get_login_creds` beside `handle_all_urls`. A file you wrote yourself needs those too.
 
 Host the folder at `https://example.com`, or copy the two files to the site you have. Both must be answered from the
 root of the site with status 200 and no redirect, and Apple's as `application/json`, which the `_headers` file tells

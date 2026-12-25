@@ -130,50 +130,32 @@ final class GohostPlugin: Plugin, GohostCalls {
         if Self.lastShown.hasPrefix(folder + "/") { Self.forgetNotes() }
         let projects = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
         // Noted before anything goes, so that a crash or a kill in between leaves no web storage nobody knows of.
-        UserDefaults.standard.set(Array(Set(Self.owing + projects.compactMap { BloodFiles.webStore($0)?.uuidString })), forKey: Self.owed)
+        Self.stores.owe(projects.compactMap { BloodFiles.webStore($0) })
         for project in projects {
             Self.unkeep("project.\(project)/")
             try? FileManager.default.removeItem(at: BloodFiles.temporary(of: project))
         }
         try? FileManager.default.removeItem(at: url)
-        Self.takeAwayWebStores()
+        Self.stores.clear()
     }
 
-    override func setup() { Self.takeAwayWebStores() }
+    override func setup() { Self.stores.clear() }
 
-    /// The web data stores of forgotten projects that are not gone yet.
-    private static let owed = "blood.go.webstores"
-    private static var owing: [String] { UserDefaults.standard.stringArray(forKey: owed) ?? [] }
-    private static func gone(_ id: String) { UserDefaults.standard.set(owing.filter { $0 != id }, forKey: owed) }
-    private static var clearing: Task<Void, Never>?
-
-    /// Takes away what web views kept for forgotten projects, which only WebKit can do. It refuses a store for some seconds
-    /// after its view is gone, so it is asked a few times, and what is still there is tried again when Go next starts.
-    private static func takeAwayWebStores() {
-        guard #available(iOS 17.0, *), !owing.isEmpty else { return }
-        let before = clearing
-        clearing = Task { @MainActor in
-            await before?.value
+    /// What web views kept for forgotten projects, which only WebKit can take away.
+    private static let stores = OwedStores(
+        kept: { UserDefaults.standard.stringArray(forKey: "blood.go.webstores") ?? [] },
+        keep: { UserDefaults.standard.set($0, forKey: "blood.go.webstores") },
+        remove: { id in
+            guard #available(iOS 17.0, *) else { return }
             // WebKit crashes when asked before anything in this run of the app has started it.
             _ = WKWebsiteDataStore.default()
-            var why = ""
-            for wait in [0, 2, 5, 15] where !owing.isEmpty {
-                try? await Task.sleep(for: .seconds(wait))
-                for id in owing {
-                    guard let store = UUID(uuidString: id) else { gone(id); continue }
-                    do {
-                        try await WKWebsiteDataStore.remove(forIdentifier: store)
-                        gone(id)
-                    } catch {
-                        why = error.localizedDescription
-                        // A project that had no web view has nothing to remove.
-                        if !(await WKWebsiteDataStore.allDataStoreIdentifiers).contains(store) { gone(id) }
-                    }
-                }
-            }
-            if !owing.isEmpty { NSLog("Vein Go: web storage of %d forgotten projects is still on this phone (%@). It is tried again when Vein Go next starts.", owing.count, why) }
-        }
-    }
+            try await WKWebsiteDataStore.remove(forIdentifier: id)
+        },
+        there: {
+            guard #available(iOS 17.0, *) else { return [] }
+            return await WKWebsiteDataStore.allDataStoreIdentifiers
+        },
+        wait: { try? await Task.sleep(for: .seconds($0)) })
 
     /// What a project kept with `secure`, by the scope that stands in front of its names.
     private static func unkeep(_ scope: String) {
@@ -188,6 +170,7 @@ final class GohostPlugin: Plugin, GohostCalls {
 
     func show(library: String, folder: String, answers: Answers<GohostEvent>) async throws {
         try await writing?.value
+        await Self.stores.opening(BloodFiles.webStore((folder as NSString).lastPathComponent))
         shown = answers
         // What a project scheduled stays while it is closed, since one arriving then is what somebody is trying. Another
         // project's opening ends it, so only the last one's can be waiting.
@@ -213,5 +196,6 @@ final class GohostPlugin: Plugin, GohostCalls {
     }
 
     func note(words: String) async throws { bloodGuestNote(words) }
+    func aside(words: String) async throws { bloodGuestAside(words) }
     func menu() async throws { bloodGuestMenu() }
 }

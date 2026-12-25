@@ -173,7 +173,7 @@ test "at two and three times the text no title or number is cut: what does not f
             let (name, kcal) = (p.rect(testing.By { part: "Porridge with" }), p.rect("410 kcal"))
             if scale >= 2.0 {
                 assert p.check(kcal.y >= name.y + name.h, "$width at $scale: the value stands under the title")
-                assert p.check(name.w > width.to_f32() * 0.55, "$width at $scale: and only the picture takes from the title: ${name.w}")
+                assert p.check(name.w > width.to_f32() * 0.5, "$width at $scale: and only the picture and the small button take from the title: ${name.w}")
             }
         }
     }
@@ -192,7 +192,7 @@ priv fn Folds.screen(s: Folds, mut v: ui.View<Msg>) {
     vein.form(mut v, e, "page") { mut v =>
         let inside = e
         vein.heading_with(mut v, inside, "head", "Control with an agent that has a long name of its own") { mut v =>
-            vein.button(mut v, inside, "install", "Install", vein.ButtonSpec { style: .Bordered, size: .Small }, .Again)
+            vein.button(mut v, inside, "install", "Install", .Again, vein.ButtonSpec { style: .Bordered, size: .Small })
         }
         vein.section(mut v, e, "rows", "", "") { mut v =>
             vein.row(mut v, inside, "advanced", vein.Row { title: "Advanced", tap: .Some(.Flip), ends: .Open(s.open) })
@@ -207,13 +207,22 @@ priv fn Folds.screen(s: Folds, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn heard(p: testing.Phone<Msg>, name: str) -> str {
+    for n in ui.ios.spoken(p.w) { if n.words == name { return p.w.a11y.speak(n.id) } }
+    ""
+}
+
 test "what a row opens are rows of its card, set in a step" {
     let p = testing.phone<Msg>()
     let app = Folds { system: p.system }
     p.show(mut app)
     p.settle(mut app)
     assert p.gone("Model")
+    assert p.check(heard(p, "Advanced") == "Advanced, button, collapsed", heard(p, "Advanced"))
     assert p.tap(mut app, testing.containing("Advanced")) && p.settle(mut app) && app.open
+    assert p.check(heard(p, "Advanced") == "Advanced, button, expanded", heard(p, "Advanced"))
+    // A row that opens nothing says neither.
+    assert p.check(!heard(p, "Last").contains("collapsed") && !heard(p, "Last").contains("expanded"), heard(p, "Last"))
     let (head, inside, last) = (p.rect("Advanced"), p.rect("Model"), p.rect("Last"))
     assert p.check(inside.x == last.x + 16.0, "set in: ${inside.x} ${last.x}")
     assert p.check(inside.y - head.y >= 44.0 && last.y - p.rect("Language").y >= 44.0, "each a row of its own")
@@ -249,4 +258,59 @@ test "at large text the end of a heading goes under it, and neither is cut" {
         // The rows under it are tested below.
         for x in p.problems(mut app) { assert p.check(!(x.words.contains("Control") || x.words.contains("Install")), "at ${scale}x: ${x.words}: ${x.why}") }
     }
+}
+
+priv struct Long { system: vein.System }
+
+impl ui.App<Msg> for Long {
+    fn draw(s: Self, mut v: ui.View<Msg>) { Long.screen(s, mut v) }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn Long.screen(s: Long, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    // No row is pressed here, so that a test can ask where each of its words stands.
+    // As a settings screen of an app's own stands: a scroll with a margin, not a form.
+    let m = e.theme.space.margin
+    let st = v.style(ui.Style { pad: ui.Insets { left: m, top: m, right: m, bottom: m } })
+    v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st }) { mut v =>
+        vein.section(mut v, e, "rows", "", "") { mut v =>
+            // A command takes the lines it needs and stands whole beside the button.
+            vein.row_with(mut v, e, "misheard", vein.Row { title: "Find misheard words", picture: .Symbol("book"), detail: [.Code("quill history --since 7d · quill vocabulary add")], ends: .Button }) { mut v =>
+                vein.icon_button(mut v, e, "copy", "Copy", "doc.on.doc", .Flip)
+            }
+            vein.row(mut v, e, "mode", vein.Row { title: "Shortcut mode", picture: .Symbol("hand.raised"), value: "Hold or double-tap", ends: .Arrow })
+            vein.row(mut v, e, "model", vein.Row { title: "Speech model", picture: .Letters("SM"), value: "Small English only", ends: .Menu })
+            vein.row(mut v, e, "energy", vein.Row { title: "Total energy", picture: .Symbol("flame"), value: "1,234,567,890 kcal", ends: .Arrow })
+            vein.row(mut v, e, "steps", vein.Row { title: "Weekly steps", value: "1,234,567 of 2,000,000", ends: .Menu })
+            vein.row_with(mut v, e, "sounds", vein.Row { title: "Keyboard sounds", picture: .Symbol("speaker.wave.2"), value: "Only while typing" }) { mut v =>
+                vein.toggle(mut v, e, "on", "Switch", true, { _on => .Flip }, true)
+            }
+            vein.row_with(mut v, e, "goal", vein.Row { title: "Daily goal", picture: .Symbol("figure.walk"), value: "12,345,678 steps" }) { mut v =>
+                vein.toggle(mut v, e, "on", "Switch", false, { _on => .Flip }, true)
+            }
+        }
+    }
+}
+
+test "looks: a title of one or two words is never cut while its value could stand under it" {
+    let p = testing.phone_of<Msg>(320, 900)
+    let app = Long { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    for x in p.problems(mut app) { assert p.check(x.kind != "broken" && x.kind != "cut off", "${x.kind}: ${x.words}: ${x.why}") }
+    // Words take two lines beside their title. A number never does.
+    let pairs = [("Shortcut mode", "Hold or double-tap"), ("Speech model", "Small English only"), ("Keyboard sounds", "Only while typing")]
+    for i in 0..pairs.len() {
+        let (name, said) = pairs[i]
+        let title = p.rect(name)
+        let value = p.rect(said)
+        // A value on two lines stands beside its title: under it, it has the row's width, so one line, at the left.
+        if value.y >= title.y + title.h {
+            assert p.check(value.h < 30.0, "$said under $name is on ${value.h} points")
+            assert p.check(std.f32.abs(value.x - title.x) < 1.0, "$said starts where $name does: ${value.x} and ${title.x}")
+        }
+    }
+    p.picture(mut app, "rows-long-values")
 }

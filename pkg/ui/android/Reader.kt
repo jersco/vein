@@ -108,7 +108,7 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             if (n.within == 0L) out.setParent(this@Reader) else out.setParent(this@Reader, id(n.within))
             val adjusts = n.flags and 64 != 0
             out.className = if (adjusts) "android.widget.SeekBar" else when (n.role) { 7 -> "android.widget.Button"; 8 -> "android.widget.EditText"; 9 -> "android.widget.Switch"; 12 -> "android.widget.RadioButton"; 13 -> "android.widget.CheckBox"; 3 -> "android.widget.ListView"; else -> "android.widget.TextView" }
-            if (n.role == 8) { out.text = n.value.ifEmpty { n.label }; out.hintText = n.label; out.isEditable = true } else {
+            if (n.role == 8) { out.text = n.value.ifEmpty { n.label }; out.hintText = n.label; out.isEditable = true; out.isPassword = n.password } else {
                 out.contentDescription = if (n.value.isEmpty()) n.label else "${n.label}, ${n.value}"
                 out.text = n.label
             }
@@ -124,6 +124,8 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             out.isVisibleToUser = n.w > 0 && n.h > 0 && n.y < host.full && n.y + n.h > 0
             if (adjusts && out.isEnabled) { out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD); out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD) }
             else if (n.role in 7..9 && out.isEnabled) { out.isClickable = true; out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK) }
+            // TalkBack says "collapsed" or "expanded" from which of the two it is offered.
+            if (n.opens != 0 && out.isEnabled) out.addAction(if (n.opens == 2) AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE else AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND)
             out.isFocusable = true
             out.isAccessibilityFocused = focused == id
             out.addAction(if (focused == id) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS)
@@ -177,7 +179,7 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
                 return true
             }
             when (action) {
-                AccessibilityNodeInfo.ACTION_CLICK -> { host.act(n, if (n.role == 8) 2 else 1); say(id, AccessibilityEvent.TYPE_VIEW_CLICKED) }
+                AccessibilityNodeInfo.ACTION_CLICK, AccessibilityNodeInfo.ACTION_EXPAND, AccessibilityNodeInfo.ACTION_COLLAPSE -> { host.act(n, if (n.role == 8) 2 else 1); say(id, AccessibilityEvent.TYPE_VIEW_CLICKED) }
                 AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> { focused = id; say(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) }
                 AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS -> { if (focused == id) focused = -1; say(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED) }
                 AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> if (n.flags and 64 != 0) {

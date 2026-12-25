@@ -8,8 +8,8 @@ final class RecorderPlugin: Plugin, RecorderCalls {
     func start(path: String, answers: Answers<RecorderEvent>) async throws {
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure(.denied, "The app may not use the microphone.") }
         guard running == nil else { throw Failure(.unavailable, "It is recording already.") }
-        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, options: .defaultToSpeaker)
-        try AVAudioSession.sharedInstance().setActive(true)
+        // A call or an alarm ends it, with what there is.
+        try answers.hold(.microphone) { [weak self] word in if word == .end { self?.running?(true) } }
         let recorder = try AVAudioRecorder(url: BloodFiles.url(path), settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1])
         recorder.isMeteringEnabled = true
         guard recorder.record() else { throw Failure(.failed, "The microphone did not start.") }

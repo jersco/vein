@@ -90,15 +90,17 @@ class MotionPlugin : Plugin(), MotionCalls {
         answers.onStop { stop(); main.removeCallbacks(tell) }
     }
 
+    private fun counts() = sensors.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null
     override suspend fun access(): MotionEvent = MotionEvent.Access(when {
+        // A phone that counts no steps has nothing to ask for either.
         // An app that names no step permission has nothing to ask for. No `Access` word means "not set up", and an app
         // that tilts asks this for Safari's sake: any other answer would leave its sensors unwatched here.
-        Build.VERSION.SDK_INT < 29 || !named() || has(Manifest.permission.ACTIVITY_RECOGNITION) -> NativeAccess.Allowed
+        Build.VERSION.SDK_INT < 29 || !named() || !counts() || has(Manifest.permission.ACTIVITY_RECOGNITION) -> NativeAccess.Allowed
         canAsk(Manifest.permission.ACTIVITY_RECOGNITION) -> NativeAccess.CanAsk
         else -> NativeAccess.SettingsOnly
     })
     override suspend fun ask(): MotionEvent {
-        if (Build.VERSION.SDK_INT >= 29) allow(Manifest.permission.ACTIVITY_RECOGNITION)
+        if (Build.VERSION.SDK_INT >= 29 && counts()) allow(Manifest.permission.ACTIVITY_RECOGNITION)
         return access()
     }
     override suspend fun history(from: Long, to: Long): MotionEvent = throw Failure("unavailable", "Android keeps no history of steps for apps.")

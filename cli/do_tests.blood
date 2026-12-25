@@ -51,6 +51,14 @@ test "a test's line becomes what the place it plays on can do" {
     assert dark_of(["VEINDO start|402|874|1|"]) && !dark_of(["VEINDO start|402|874|0|"])
 }
 
+test "a test that turns the phone is skipped where no window turns, and says why" {
+    let turned: Vec<str> = ["VEINDO start|402|874|0|", "VEINDO turn|"]
+    assert why_skipped("web", turned.clone()).contains("browser") && why_skipped("mac", turned.clone()).contains("Mac")
+    assert why_skipped("sim", turned.clone()) == "" && why_skipped("android", turned) == ""
+    // Words that only say so are words.
+    assert why_skipped("web", ["VEINDO tap|turn|0|"]) == ""
+}
+
 test "what controls the app asks for the run's token, the rest for a page of this server" {
     for path in ["/blood/do", "/blood/done"] {
         std.test.assert_msg(!may_pass("s3cret", path, ["x-vein: 1"], ""), path.clone())
@@ -117,4 +125,124 @@ test "the JUnit file says which attempt a retried test needed" {
     let c = Case { name: "a (web)", ms: 1, failed: false, unchanged: false, detail: "✗ not there", flaky: "passed only on attempt 2" }
     let out = junit([Suite { name: "app", folder: "", cases: [c] }])
     assert out.contains("<system-out>passed only on attempt 2\n") && out.contains("failures=\"0\"")
+}
+
+fn typed_into(mut t: Typing, keys: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(keys).view_of() {
+        match t.pressed(b) { .Line { line } => { out = "line:$line" }, .Quit => { out = "quit" }, .Tab => { out = "tab" }, .Typing => () }
+    }
+    out
+}
+
+test "the prompt's keys make a line, and arrows are not typing" {
+    let t = Typing {}
+    assert typed_into(mut t, "tap \x1b[A\x1b[1;5CSaé\x7f") == "" && t.line() == "tap Sa"
+    assert typed_into(mut t, "ve\n") == "line:tap Save" && t.line() == ""
+    // Ctrl-C empties a line first, and leaves an empty one.
+    assert typed_into(mut t, "tap\x03") == "" && t.line() == ""
+    assert typed_into(mut t, "\x03") == "quit" && typed_into(mut t, "\x04") == "quit"
+}
+
+test "Tab finishes a tool and then words on the screen" {
+    let screen: Vec<str> = ["Save", "Save draft", "Sent", "Cancel"]
+    assert completed("ta", screen).0 == "tap "
+    assert completed("t", screen).1.len() > 1
+    assert completed("tap Ca", screen).0 == "tap Cancel "
+    assert completed("tap ca", screen).0 == "tap Cancel "
+    let (line, choices) = completed("tap S", screen)
+    assert line == "tap S" && choices.len() == 3
+    assert completed("tap Sav", screen).0 == "tap Save"
+    // Words with a space are kept together by quotes, which stay open while there is more to choose.
+    assert completed("tap \"save d", screen).0 == "tap \"Save draft\" "
+    assert completed("tap Save d", screen).0 == "tap Save d"
+    assert completed("tap Save --n", screen).0 == "tap Save --n"
+    assert completed("tap Save --nt", screen).0 == "tap Save --nth "
+    assert completed("tap Zz", screen).0 == "tap Zz"
+}
+
+test "a number in the prompt is the thing the list gave it, and in quotes the words" {
+    let handles: Vec<str> = ["@one", "@two", "@three"]
+    let .Some(tap) = drive.wire.tool("tap") else { assert false; return }
+    let .Some(write) = drive.wire.tool("type") else { assert false; return }
+    try {
+        assert by_number(tap, read_args(tap, ["2"])?, "tap 2", handles)[0] == "@two"
+        assert by_number(tap, read_args(tap, ["2"])?, "tap \"2\"", handles)[0] == "2"
+        assert by_number(tap, read_args(tap, ["2025"])?, "tap 2025", handles)[0] == "2025"
+        // What is typed into a field stays what it is.
+        let given = by_number(write, read_args(write, ["1", "3"])?, "type 1 3", handles)
+        assert given[0] == "@one" && given.contains("3")
+    } catch { Stop { .. } => assert false }
+}
+
+test "the app's words cannot move the terminal's cursor" {
+    assert printable("a\x1b[2Jb\x07\nc") == "a[2Jb\nc"
+}
+
+test "watching on a target plays what uses a saved file and what has not passed there" {
+    assert played_again("removes", "gallery", ["removes"], [])
+    assert !played_again("adds", "gallery", ["removes"], [])
+    assert played_again("adds", "gallery", [], ["gallery|adds"])
+    assert !played_again("adds", "gallery", [], ["notes|adds"])
+}
+
+test "the report of a part of the tests has a page of its own" {
+    assert report_named(1, 1).0 == "index.html"
+    assert report_named(2, 6).0 == "part-2-of-6.html" && report_named(2, 6).1.contains("part 2 of 6")
+    assert report_named(1, 6).0 != report_named(2, 6).0
+}
+
+test "which files were saved, and when that cannot say what to play" {
+    let was: Vec<(str, i64)> = [("a.blood", 1), ("b.blood", 1), ("app.json", 1)]
+    assert changed_files(was, was) is .Some(none) && none.len() == 0
+    assert changed_files(was, [("a.blood", 2), ("b.blood", 1), ("app.json", 1), ("c.blood", 2)]) is .Some(files) && files.len() == 2 && files[0] == "a.blood" && files[1] == "c.blood"
+    assert changed_files(was, [("a.blood", 1), ("b.blood", 1), ("app.json", 2)]) is .None
+    assert changed_files(was, [("a.blood", 1), ("app.json", 1)]) is .None
+    assert listed_tests("{\"ok\":true,\"choices\":[{\"name\":\"gallery.app_tests.adds\"}]}") is .Some(names) && names.len() == 1
+    assert listed_tests("{\"ok\":false,\"choices\":[],\"refusals\":[{\"why\":\"no matching tests\"}]}") is .Some(empty) && empty.len() == 0
+    assert listed_tests("{\"ok\":false,\"choices\":[],\"refusals\":[{\"why\":\"[check] rejected\"}]}") is .None && listed_tests("Blood stopped") is .None
+}
+
+/// What a parameter of a test phone's call is called on a tool.
+fn on_a_tool(param: str) -> str {
+    match param { "on" | "from" => "target", "secs" => "seconds", "dy" => "way", "points" => "far", other => other.clone() }
+}
+
+test "a tool takes its words in the order the test phone's call of that name does" {
+    let calls: Vec<str> = []
+    provide { std.sys.Host } {
+        for entry in list("pkg/testing") {
+            if !entry.name.ends_with(".blood") || entry.name.ends_with("_tests.blood") { continue }
+            let words = std.sys.Fs.read_text("pkg/testing/${entry.name}") ?? ""
+            for line in words.lines() { if line.starts_with("pub fn Phone.") { calls.push(line.clone()) } }
+        }
+    }
+    let held: u64 = 0
+    for t in drive.wire.tools() {
+        // `p.picture(name)` draws the screen under a name. The tool's picture is of a thing, and `--out` names the file.
+        if t.name == "picture" { continue }
+        for line in calls {
+            if !line.starts_with("pub fn Phone.${t.name}<") { continue }
+            let open = (try line.find("(")).ok() ?? 0u64
+            let close = (try line.rfind(") ")).ok() ?? (try line.rfind(")")).ok() ?? line.len()
+            let needed: Vec<str> = []
+            let params = line[open + 1u64..close].clone()
+            for part in params.split(", ") {
+                let named = part.split(":")[0].trim().replace("mut ", "")
+                // The phone and the app are whoever is asked; the sites and schemes of a link are the app's own claim.
+                if named == "p" || named == "app" || named == "sites" || named == "schemes" { continue }
+                let arg = on_a_tool(named)
+                if part.contains("=") {
+                    // What a test may leave out, a tool may too.
+                    std.test.assert_msg(t.args.any({ a => a.name == arg && !(a.needed) }), "${t.name} has no option $arg, which p.${t.name} has")
+                } else { needed.push(arg) }
+            }
+            let bare: Vec<str> = []
+            for a in t.args { if a.bare { bare.push(a.name.clone()) } }
+            std.test.assert_msg(std.text.join(bare, " ") == std.text.join(needed, " "), "${t.name} takes ${std.text.join(bare, " ")}, p.${t.name} takes ${std.text.join(needed, " ")}")
+            held += 1u64
+        }
+    }
+    // Not a test that passes because it found nothing to hold.
+    std.test.assert_msg(held >= 14u64, "found $held calls")
 }

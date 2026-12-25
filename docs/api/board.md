@@ -1,6 +1,6 @@
 # Cards a person rearranges
 
-<!-- Written by scripts/api.mjs from the comments in the code. Change those, not this page. -->
+<!-- Written by scripts/check/api.mjs from the comments in the code. Change those, not this page. -->
 
 What `board` offers, added with `vein add board`. [Components](../components.md) shows how it is used.
 
@@ -63,7 +63,8 @@ pub struct Spec {
 ### board.columns
 
 `columns` side by side, each scrolling its own cards, in all the room there is. `card` draws what is on a card and
-`name` says what it is called, for a screen reader. Hold a card and carry it to where it belongs; near the side of a
+`name` says what it is called, for a screen reader. Only the cards near the screen are made, as in `vein.list`, so a
+board of thousands costs what a screenful does. Hold a card and carry it to where it belongs; near the side of a
 narrow screen the next column comes. With the keyboard on a card, Option and an arrow move it; a screen reader has
 the same as actions.
 

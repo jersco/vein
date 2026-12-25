@@ -25,16 +25,47 @@ fn Env.card_ground<Msg>(e: Env, v: ui.View<Msg>) -> ui.Style {
 /// ```
 @inline
 pub fn card<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: CardSpec, body: |mut ui.View<Msg>| -> ()) {
-    card_with(mut v, e, key, spec, { mut _v => () }) { mut v => body(mut v) }
-}
-
-/// The same with `actions` at the end of its head, such as a button for more. A `card_foot` at the end of `body` puts
-/// its own at the foot.
-@inline
-pub fn card_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: CardSpec, actions: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
     let ground = v.style(e.card_ground(v))
     v.col(key, ui.Box { w: .Fill, style: ground }) { mut v =>
-        card_inside(mut v, e, spec, { mut v => actions(mut v) }) { mut v => body(mut v) }
+        card_inside(mut v, e, spec) { mut v => body(mut v) }
+    }
+}
+
+/// The head of a card with `actions` at its end, such as a button for more: call it first in a `card` whose spec is
+/// `CardSpec {}`. A card whose spec has a title, a detail or a symbol already has its head, which stays the only one:
+/// this then draws its `actions` alone.
+///
+/// ```blood
+/// vein.card(mut v, e, "plan", vein.CardSpec {}) { mut v =>
+///     vein.card_head(mut v, e, vein.CardSpec { title: "This week" }) { mut v => vein.icon_button(mut v, e, "more", "More", "ellipsis", .More) }
+///     vein.text(mut v, e, "about", "Three runs and a long ride.", .Body, .Secondary)
+/// }
+/// ```
+@inline
+pub fn card_head<Msg>(mut v: ui.View<Msg>, e: Env, spec: CardSpec, actions: |mut ui.View<Msg>| -> ()) {
+    let second = v.springs.hosting & HEADED != 0u32
+    let lift = if second || (spec.title == "" && spec.detail == "") { 0.0 } else { e.over_caps(if spec.title != "" { .Headline } else { .Footnote }) }
+    v.row("card_head", ui.Box { align: .Center, gap: e.space(.Near) }) { mut v =>
+        // As high as a head from the spec stands, whose card has that much less room over it.
+        v.shift(0.0, 0.0 - lift)
+        if second { spacer(mut v) } else { card_words(mut v, e, spec) }
+        actions(mut v)
+    }
+}
+
+/// The card around has its head from its spec. It shares `hosting` with the parts, which lie in the low bits.
+priv const HEADED: u32 = 0x100u32
+
+priv fn card_words<Msg>(mut v: ui.View<Msg>, e: Env, spec: CardSpec) {
+    if spec.symbol != "" {
+        v.system_symbol("symbol", spec.symbol, e.pt(20.0), e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+        v.decorative()
+    }
+    v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+        if spec.title != "" {
+            v.text_box("title", spec.title, .Fill, .Hug, v.style(ui.Style { font: e.font(.Headline), color: .Some(e.color(.Primary)) }))
+        }
+        if spec.detail != "" { v.text_box("detail", spec.detail, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)) })) }
     }
 }
 
@@ -44,51 +75,39 @@ pub fn card_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: CardSpec, act
 /// ```blood
 /// vein.card_link(mut v, e, "run", "Open the morning run", vein.CardSpec { title: "Morning run" }, .Open) { mut v => ... }
 /// ```
+@inline
 pub fn card_link<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, spec: CardSpec, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
     let ground = v.style(e.card_ground(v))
+    let inside = e
     pressable(mut v, e, key, words, ui.Box { w: .Fill, style: ground }, move msg) { mut v, _down =>
-        card_inside(mut v, e, spec, { mut _v => () }) { mut v => body(mut v) }
+        card_inside(mut v, inside, spec) { mut v => body(mut v) }
     }
 }
 
-priv fn card_inside<Msg>(mut v: ui.View<Msg>, e: Env, spec: CardSpec, actions: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+// Drawn in place, so that a card can hold a part with closures of its own.
+@inline
+priv fn card_inside<Msg>(mut v: ui.View<Msg>, e: Env, spec: CardSpec, body: |mut ui.View<Msg>| -> ()) {
     let inset = e.theme.space.group
     let headed = spec.title != "" || spec.symbol != "" || spec.detail != ""
     let pad = ui.Insets.all(inset)
     if spec.title != "" || spec.detail != "" { pad.top = inset - e.over_caps(if spec.title != "" { .Headline } else { .Footnote }) }
     v.col("card", ui.Box { w: .Fill, gap: e.space(.Item), pad }) { mut v =>
         if headed {
-            v.row("head", ui.Box { align: .Center, gap: e.space(.Near) }) { mut v =>
-                if spec.symbol != "" {
-                    v.system_symbol("symbol", spec.symbol, e.pt(20.0), e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
-                    v.decorative()
-                }
-                v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
-                    if spec.title != "" {
-                        v.text_box("title", spec.title, .Fill, .Hug, v.style(ui.Style { font: e.font(.Headline), color: .Some(e.color(.Primary)) }))
-                    }
-                    if spec.detail != "" { v.text_box("detail", spec.detail, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)) })) }
-                }
-                actions(mut v)
-            }
+            v.row("head", ui.Box { align: .Center, gap: e.space(.Near) }) { mut v => card_words(mut v, e, spec) }
         }
-        v.host_parts([.Foot], false)
+        v.host_parts([.Foot], false, 0.0, e.space(.Near), true)
+        v.springs.hosting = (v.springs.hosting & (HEADED ^ 0xffffffffu32)) | if headed { HEADED } else { 0u32 }
         body(mut v)
         if v.has_part(.Foot) { card_foot(mut v, e, "said_foot") { mut v => v.place_part(.Foot) } }
         v.parts_done()
     }
 }
 
-/// The foot of a card: a hairline and, under it, what `body` draws side by side, at the end. Call it last in the card.
-/// A `foot` said anywhere in the card is drawn the same way.
-///
-/// ```blood
-/// vein.card_foot(mut v, e, "foot") { mut v => vein.button(mut v, e, "go", "Start", vein.ButtonSpec { style: .Prominent }, .Start) }
-/// ```
-pub fn card_foot<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
+/// The foot of a card: a hairline and, under it, what was said, side by side, at the end.
+priv fn card_foot<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { w: .Fill, gap: e.space(.Item) }) { mut v =>
         shape(mut v, "line", .Fill, .Fixed(e.theme.shape.line), e.of(e.theme.colors.line), .Sharp, 0.0)
-        v.row("parts", ui.Box { align: .Center, justify: .End, gap: e.space(.Near), stacks: true }) { mut v => body(mut v) }
+        v.col("parts", ui.Box { gap: e.space(.Near) }) { mut v => body(mut v) }
     }
 }
 
@@ -118,6 +137,7 @@ pub struct Stat {
 ///     chart.plot(mut v, e, "week", chart.sparkline([4.0, 6.0, 5.0, 8.0], wide, 32.0))
 /// }
 /// ```
+@inline
 pub fn stat<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Stat, body: |mut ui.View<Msg>, f32| -> ()) {
     let ground = v.style(e.card_ground(v))
     v.col(key, ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
@@ -126,14 +146,18 @@ pub fn stat<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Stat, body: |mut u
 }
 
 /// A `stat` that is one button, such as the number that opens its history.
+@inline
 pub fn stat_link<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Stat, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
     let ground = v.style(e.card_ground(v))
     let words = if spec.unit == "" { "${spec.name}, ${spec.value}" } else { "${spec.name}, ${spec.value} ${spec.unit}" }
-    pressable(mut v, e, key, words, ui.Box { w: .Fill, h: .Fill, style: ground }, move msg) { mut v, _down =>
-        stat_inside(mut v, e, spec) { mut v, wide => body(mut v, wide) }
+    let tile = ui.Box { w: .Fill, h: .Fill, style: ground }
+    let within = e
+    pressable(mut v, e, key, words, tile, move msg) { mut v, _down =>
+        stat_inside(mut v, within, spec) { mut v, wide => body(mut v, wide) }
     }
 }
 
+@inline
 priv fn stat_inside<Msg>(mut v: ui.View<Msg>, e: Env, spec: Stat, body: |mut ui.View<Msg>, f32| -> ()) {
     let inset = e.theme.space.group
     let pad = ui.Insets { top: inset - e.over_caps(.Footnote), ..ui.Insets.all(inset) }
@@ -171,6 +195,7 @@ priv fn stat_inside<Msg>(mut v: ui.View<Msg>, e: Env, spec: Stat, body: |mut ui.
 /// ```blood
 /// vein.tiles(mut v, e, "today", 4, 150.0) { mut v, i => vein.stat(mut v, e, "stat", stats[i].clone()) { mut _v, _w => () } }
 /// ```
+@inline
 pub fn tiles<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, narrowest: f32, body: |mut ui.View<Msg>, u64| -> ()) {
     if count == 0 { return }
     let gap = e.space(.Item)

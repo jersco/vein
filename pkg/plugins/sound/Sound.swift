@@ -5,17 +5,13 @@ final class SoundPlugin: Plugin, SoundCalls, AVSpeechSynthesizerDelegate {
     private var speaking: [ObjectIdentifier: Answers<SoundEvent>] = [:]
 
     override func setup() { synthesizer.delegate = self }
-    // The audio session is the process's: what it was set to would stay.
-    override func end() {
-        synthesizer.stopSpeaking(at: .immediate)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        try? AVAudioSession.sharedInstance().setCategory(.soloAmbient)
-    }
+    // What it holds of the phone's sound goes with its calls, which are stopped before this.
+    override func end() { synthesizer.stopSpeaking(at: .immediate) }
 
     func play(path: String, volume: Double, repeats: Bool, answers: Answers<SoundEvent>) async throws {
         let url = BloodFiles.url(path)
         guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file \(path).") }
-        try AVAudioSession.sharedInstance().setCategory(.playback, options: .mixWithOthers)
+        try answers.hold(.effect)
         let player = try AVAudioPlayer(contentsOf: url)
         player.volume = Float(volume)
         player.numberOfLoops = repeats ? -1 : 0
@@ -46,7 +42,7 @@ final class SoundPlugin: Plugin, SoundCalls, AVSpeechSynthesizerDelegate {
     }
 
     private func read(_ speech: AVSpeechUtterance, _ answers: Answers<SoundEvent>) throws {
-        try AVAudioSession.sharedInstance().setCategory(.playback, options: .duckOthers)
+        try answers.hold(.speech)
         speaking[ObjectIdentifier(speech)] = answers
         answers.onStop { [unowned self] in synthesizer.stopSpeaking(at: .immediate) }
         synthesizer.speak(speech)

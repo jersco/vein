@@ -75,7 +75,7 @@ class BloodActivity : Activity() {
     @Suppress("DEPRECATION") @Deprecated("Android 13 has another way.")
     override fun onBackPressed() { if (view.takesBack() || view.way() != null) view.backEnded(true) else super.onBackPressed() }
 
-    override fun onResume() { super.onResume(); closing = false; view.suspended = false; view.send(Away, 0, 0, 0); view.native.active(true); view.redraw() }
+    override fun onResume() { super.onResume(); closing = false; view.suspended = false; view.send(Away, Later, 0, 0); view.native.active(true); view.redraw() }
     // After the app has heard that it is left, so that what it changes then is written too.
     override fun onPause() { view.native.active(false); Saved.leave(); super.onPause() }
     override fun onStart() { super.onStart(); stopped = false }
@@ -86,6 +86,7 @@ class BloodActivity : Activity() {
         view.send(Away, 1, 0, 0)
         view.suspended = true
         Saved.flush()
+        Host.left()
         super.onStop()
     }
     override fun onUserLeaveHint() { super.onUserLeaveHint(); view.native.views.leave() }

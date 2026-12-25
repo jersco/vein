@@ -459,9 +459,6 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
         shown.alpha.push(alpha)
         shown.fit.push(laid.fit[i])
         shown.state.push(node_state)
-        if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
-            shown.focus_anchor = i.to_u32()
-        }
         if next_fade && is_ghostable_kind(decl.kind[i]) {
             shown.fade_exit_count = shown.fade_exit_count + 1u64
             snapshot_fade_content(decl, i, mut fade_icon_ix, mut fade_slide_ix, mut shown)
@@ -490,9 +487,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             shown.bounds_settled = true
         }
     }
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    shown.focus_anchor = ring_node(decl, eph, shown)
 }
 
 @budget(max_heap_allocs: 0)
@@ -635,7 +630,7 @@ fn is_container(k: ui.engine.Kind) -> bool {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn is_clickable(decl: ui.engine.Decl, i: u64, k: ui.engine.Kind) -> bool {
+fn is_clickable(decl: ui.engine.Decl, i: u64, k: ui.engine.Kind) -> bool {
     !(k is ui.engine.Kind.Scroll) && (k is ui.engine.Kind.Button
         || (decl.has_routes && (decl.msg[i] is .Some(_) || is_draggable_node(decl, i) || is_input_handler_node(decl, i))))
 }
@@ -824,9 +819,8 @@ fn focus_zero_alpha_node(d: Decl, s: Shown, focus: ui.Id) -> Option<u64> {
     .Some(i)
 }
 
-/// True when `eph.focus` should display visible focus chrome (outset ring and focused
-/// fill): always for keyboard/programmatic focus, and for pointer focus only on enabled
-/// editable fields.
+/// True when `eph.focus` should show as focused (a field's caret, what appears on hover): always for
+/// keyboard/programmatic focus, and for pointer focus only on enabled editable fields.
 @budget(max_heap_allocs: 0)
 fn focus_is_visible(decl: Decl, eph: Ephemera) -> bool {
     if eph.focus.is_none() { return false }
@@ -839,7 +833,18 @@ fn focus_is_visible(decl: Decl, eph: Ephemera) -> bool {
     field_flags(decl, i).1
 }
 
-/// Updates `shown.state` focus bits, `focus_visible`, `focus_anchor` (via `ring_visible`),
+/// The node the ring goes round, once the keyboard has been used: the box that asks for the focused stop's ring, or
+/// else the stop.
+@budget(max_heap_allocs: 0)
+fn ring_node(decl: Decl, eph: Ephemera, s: Shown) -> u32 {
+    if !eph.by_keys || !ring_visible(decl, s, eph.focus) { return ui.NO_NODE }
+    for i in 0..std.num.min<u64>(decl.len(), s.style.len()) {
+        if s.style[i].focus_for == eph.focus && s.alpha[i] > 0.0 { return i.to_u32() }
+    }
+    match decl.find(eph.focus) { .Some(node) => node.to_u64().to_u32(), .None => ui.NO_NODE }
+}
+
+/// Updates `shown.state` focus bits, `focus_visible`, `focus_anchor` (via `ring_node`),
 /// and `cancel_ime` together after post-commit focus resolution or occlusion release,
 /// before field chrome, accessibility, and encoding read `shown`.
 @budget(max_heap_allocs: 0)
@@ -860,14 +865,8 @@ fn sync_focus_shown(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: ui
     for i in 0..shown.state.len() {
         let is_focus = i < live_end && !eph.focus.is_none() && shown.id[i] == eph.focus
         shown.state[i] = (shown.state[i] & keep_bits) | (if is_focus { ui.engine.FOCUS } else { 0u8 })
-        if i < live_end && show_focus
-            && shown.style[i].focus_for == eph.focus && shown.alpha[i] > 0.0 {
-            shown.focus_anchor = i.to_u32()
-        }
     }
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    shown.focus_anchor = ring_node(decl, eph, shown)
     shown.cancel_ime = shown.cancel_ime || eph.cancel_ime
 }
 
@@ -891,13 +890,8 @@ fn sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: 
         let (node_state, alpha, _) = resolve_hover_node(decl, eph, shown.style[i], i, limit, shown.style[i].opacity, p_alpha, show_focus, mut hover_ix, mut press_ix)
         shown.state[i] = node_state
         shown.alpha[i] = alpha
-        if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
-            shown.focus_anchor = i.to_u32()
-        }
     }
-    if shown.focus_anchor != ui.NO_NODE && !ring_visible(decl, shown, eph.focus) {
-        shown.focus_anchor = ui.NO_NODE
-    }
+    shown.focus_anchor = ring_node(decl, eph, shown)
 }
 
 /// Internal to pkg/ui (bare Vis.Public only because priv is file-scoped in Blood; do not call outside pkg/ui).

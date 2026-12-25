@@ -12,6 +12,8 @@ struct LazyList {
     end: u64 = 0
     /// The last draw that declared it.
     seen: u64 = 0
+    /// The last draw asked for every row.
+    whole: bool = false
 }
 
 /// How big layout made a container, for `View.room`.
@@ -21,11 +23,11 @@ struct Room { id: ui.Id, size: ui.Size, draw: u64 }
 struct Short { id: ui.Id, yes: bool = false, draw: u64 }
 
 /// Whether a scroll view is past `y`, for `View.scrolled`.
-/// Here and in `Anchor`, `quiet`: a change draws nothing again. `loud` is the last draw that wanted it to, 0 for none.
+/// Here, in `Spot` and in `Anchor`, `quiet`: a change draws nothing again. `loud` is the last draw that wanted it to, 0 for none.
 struct Passed { id: ui.Id, y: f32, past: bool, draw: u64, follow: bool = false, at: f32 = 0.0, quiet: bool = false, loud: u64 = 0 }
 
 /// Where a container is in its scroll view, for `View.top_in_scroll`.
-struct Spot { id: ui.Id, scroll: ui.Id, y: f32, draw: u64 }
+struct Spot { id: ui.Id, scroll: ui.Id, y: f32, draw: u64, quiet: bool = false, loud: u64 = 0 }
 
 /// A control something opened from, for `View.anchored`: its place then, which control that was (none when no control
 /// was there), and its place now.
@@ -98,8 +100,12 @@ fn look<Msg>(mut w: ui.Scene<Msg>) -> bool {
         let spot = w.slab.v.lazies.spots[k]
         let .Some(node) = w.slab.v.decl.find(spot.id) else { continue }
         let .Some(scroll) = w.slab.v.decl.find(spot.scroll) else { continue }
-        let y = w.slab.laid.target[node.to_u64()].y - w.slab.laid.target[scroll.to_u64()].y - w.eph.scroll_of(spot.scroll)
-        if std.f32.abs(y - spot.y) > 0.5 { w.slab.v.lazies.spots[k].y = y; again = true }
+        let put = ui.engine.put_down(w.slab.v.decl, scroll.to_u64(), node.to_u64())
+        let y = w.slab.laid.target[node.to_u64()].y + put - w.slab.laid.target[scroll.to_u64()].y - w.eph.scroll_of(spot.scroll)
+        if std.f32.abs(y - spot.y) > 0.5 {
+            w.slab.v.lazies.spots[k].y = y
+            if !spot.quiet { again = true }
+        }
     }
     for k in 0..w.slab.v.lazies.anchors.len() {
         if !w.slab.v.lazies.anchors[k].sought {
@@ -131,6 +137,17 @@ fn look<Msg>(mut w: ui.Scene<Msg>) -> bool {
 fn round(from: u64, k: u64, n: u64) -> u64 {
     let i = std.num.min<u64>(from, n) + k
     if i < n { i } else { i - n }
+}
+
+/// How far down `View.place` puts `node`, or what holds it, inside the box `within`: a list places its rows, and the
+/// layout knows nothing of it.
+fn put_down(d: ui.engine.Decl, within: u64, node: u64) -> f32 {
+    let down: f32 = 0.0
+    for s in d.shifts {
+        let at = s.node.to_u64()
+        if s.placed && at > within && at <= node && node < d.end[at].to_u64() { down += s.dy }
+    }
+    down
 }
 
 fn apart(a: ui.Rect, b: ui.Rect) -> f32 { std.f32.abs(a.x - b.x) + std.f32.abs(a.y - b.y) + std.f32.abs(a.w - b.w) + std.f32.abs(a.h - b.h) }
@@ -172,7 +189,7 @@ fn reveal<Msg>(mut w: ui.Scene<Msg>) -> bool {
         let tall = ui.engine.scroll_viewport_h(w.slab.v.decl, o, view)
         if !(tall > 0.0) { continue }
         let it = w.slab.laid.target[node.to_u64()]
-        let top = it.y - view.y
+        let top = it.y + ui.engine.put_down(w.slab.v.decl, o, node.to_u64()) - view.y
         let at = w.eph.scroll_of(scroll)
         let to = match ask.align {
             .Start => top
@@ -208,7 +225,7 @@ fn LazyBook.at(mut b: ui.engine.LazyBook, id: ui.Id, count: u64, guess: f32, vie
     if fresh {
         let all: Vec<i64> = Vec.filled(count, height)
         let rows = ui.engine.Fenwick.from(count + count / 2 + 16, 0, all)
-        let end = (view * 1.5 / std.num.max<f32>(guess, 1.0)).to_u64() + 2
+        let end = first_rows(view, guess)
         if i == b.items.len() {
             if i >= KEEP {
                 let old: u64 = 0
@@ -233,6 +250,9 @@ fn LazyBook.at(mut b: ui.engine.LazyBook, id: ui.Id, count: u64, guess: f32, vie
     b.items[i].seen = b.draw
     i
 }
+
+/// How many rows a list begins with, before any has been measured.
+fn first_rows(view: f32, guess: f32) -> u64 { (view * 1.5 / std.num.max<f32>(guess, 1.0)).to_u64() + 2 }
 
 /// Learns the heights the last layout gave the rows, and picks the rows to declare from what is on screen. True
 /// when some are missing: draw again before showing the frame.
@@ -261,8 +281,9 @@ fn settle<Msg>(mut w: ui.Scene<Msg>) -> bool {
             let h = ui.engine.height_units(w.slab.laid.target[child].h)
             let was = w.slab.v.lazies.items[k].rows.height(row)
             if h != was {
-                // Rows above the screen that turn out taller would push the rest down.
-                if ui.engine.points(w.slab.v.lazies.items[k].rows.top(row)) + ui.engine.points(was) <= from { shift += ui.engine.points(h - was) }
+                // Rows above the screen that turn out taller would push the rest down. A top has the rows before it in it,
+                // so where the screen begins has moved down by as much.
+                if ui.engine.points(w.slab.v.lazies.items[k].rows.top(row)) + ui.engine.points(was) <= from + shift { shift += ui.engine.points(h - was) }
                 let _ = w.slab.v.lazies.items[k].rows.set(row, h)
             }
             child = w.slab.v.decl.end[child].to_u64()
@@ -535,8 +556,9 @@ pub fn View.autoscroll<Msg>(mut v: ui.View<Msg>, speed: f32, follow: bool = true
 
 /// How many points under the top of its scroll view the open container begins, below 0 when it has been scrolled past,
 /// or `guess` before its first layout and outside a scroll view. With `autoscroll` this brings something into view.
-/// `draw` runs again in every frame it moves, so ask only while you need it.
-pub fn View.top_in_scroll<Msg>(mut v: ui.View<Msg>, guess: f32) -> f32 {
+/// `draw` runs again in every frame it moves, also once you have stopped asking; pass `false` for `follow` where
+/// nothing has to be drawn by that, as where you draw in every frame anyway, and its moving costs no draw.
+pub fn View.top_in_scroll<Msg>(mut v: ui.View<Msg>, guess: f32, follow: bool = true) -> f32 {
     v.memo.recording = .None
     v.memo_poisoned = true
     let k = v.open.len()
@@ -546,9 +568,16 @@ pub fn View.top_in_scroll<Msg>(mut v: ui.View<Msg>, guess: f32) -> f32 {
     let id = v.scope_id()
     v.lazies.draw += 1
     let draw = v.lazies.draw
-    for p in mut v.lazies.spots { if p.id == id { p.draw = draw; return p.y } }
+    let this = v.springs.draw
+    for p in mut v.lazies.spots {
+        if p.id != id { continue }
+        p.draw = draw
+        if follow { p.loud = this }
+        p.quiet = !follow && p.loud != this
+        return p.y
+    }
     if v.lazies.spots.len() >= 16 { v.lazies.spots.retain { p => p.draw + 1024 > draw } }
-    v.lazies.spots.push(ui.engine.Spot { id, scroll, y: guess, draw })
+    v.lazies.spots.push(ui.engine.Spot { id, scroll, y: guess, draw, quiet: !follow, loud: if follow { this } else { 0u64 } })
     guess
 }
 
@@ -564,11 +593,25 @@ pub fn View.lazy<Msg>(mut v: ui.View<Msg>, key: str, count: u64, guess: f32, bod
     }
 }
 
-pub fn View.lazy_open<Msg>(mut v: ui.View<Msg>, key: str, count: u64, guess: f32) -> (u64, u64, f32, f32) {
+/// `lazy` for rows you declare yourself: the first and the one past the last to make, and how high the spacers above
+/// and below them are. With `whole` every row is to be made. A list that left rows out before goes on learning their
+/// heights then, so that they do not push what is being read; no list is made for rows that were never left out.
+pub fn View.lazy_open<Msg>(mut v: ui.View<Msg>, key: str, count: u64, guess: f32, whole: bool = false) -> (u64, u64, f32, f32) {
+    let id = v.scope_id().child(key)
+    if whole && v.lazies.find(id) is .None { return (0, count, 0.0, 0.0) }
     // A memo would hold the rows still.
     v.memo.recording = .None
     v.memo_poisoned = true
-    let i = v.lazies.at(v.scope_id().child(key), count, guess, v.height())
+    let i = v.lazies.at(id, count, guess, v.height())
+    if whole {
+        v.lazies.items[i].first = 0
+        v.lazies.items[i].end = count
+    } else if v.lazies.items[i].whole {
+        // Back to what is near the screen: the next settling finds which rows those are.
+        v.lazies.items[i].first = 0
+        v.lazies.items[i].end = std.num.min<u64>(ui.engine.first_rows(v.height(), guess), count)
+    }
+    v.lazies.items[i].whole = whole
     let (first, end) = (v.lazies.items[i].first, v.lazies.items[i].end)
     let above = ui.engine.points(v.lazies.items[i].rows.top(first))
     (first, end, above, ui.nonneg_f32(ui.engine.points(v.lazies.items[i].rows.total() - v.lazies.items[i].rows.top(end))))

@@ -4,8 +4,8 @@
 /// what ships.
 namespace ui.touch
 
-/// A finger or a mouse. `mods` is the phase, the flags below and, from bit 8, which finger. `a` and `b` are where, in
-/// sixteenths of a point; `t_ns` is the finger's own time.
+/// A finger or a mouse. `mods` is the phase, the flags below and, in bits 8 to 15, which finger. `a` and `b` are where,
+/// in sixteenths of a point; `t_ns` is the finger's own time. A `CANCEL` may carry `ui.ios.LATER`.
 pub const EV_TOUCH: u32 = 264u32
 pub const DOWN: u32 = 0u32
 pub const MOVE: u32 = 1u32
@@ -58,8 +58,6 @@ priv const LONGEST_GAP: f32 = 1000.0
 /// A scroll with no news for this long began anew, and a swipe by it has ended.
 /// A finger slower than this, in points a second, flicks nothing.
 priv const SLOWEST: f32 = 100.0
-/// A frame this long after the one before it, or after the finger came down, is a slow one.
-priv const SLOW_FRAME: u64 = 50_000_000
 priv const WHEEL_REST: u64 = 140_000_000
 priv const SWIPE_OVER: u64 = 90_000_000
 
@@ -203,7 +201,7 @@ pub fn Touch.hear(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, seen: ui.touch
         return
     }
     let phase = ev.mods & 7u32
-    let id = ev.mods >> 8
+    let id = (ev.mods >> 8) & 0xFF
     let x = ev.a.to_f32() / 16.0
     let y = ev.b.to_f32() / 16.0
     if !(t.two.finger is .Up) && id == t.two.id {
@@ -365,10 +363,10 @@ priv fn Touch.follow(mut t: ui.touch.Touch, shown_ns: u64, say: |u32, u32, i32, 
     }
     // Sideways is not a scroll: a press that waited goes to what the finger came down on.
     if t.one.held && std.f32.abs(x - t.one.x0) > std.num.max<f32>(PLAY, std.f32.abs(y - t.one.y0)) { t.point(ui.engine.EV_MOVE, t.one.x0, t.one.y0, say) }
-    t.track(x, y, say, shown_ns > std.num.max<u64>(t.frame_ns, t.one.since_ns) + SLOW_FRAME)
+    t.track(x, y, say)
 }
 
-priv fn Touch.track(mut t: ui.touch.Touch, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen, late: bool = false) {
+priv fn Touch.track(mut t: ui.touch.Touch, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
     let (dx, dy) = (x - t.one.x0, y - t.one.y0)
     if t.one.finger is .Panning { t.one.last_x = x; t.one.last_y = y; let _ = t.pan(ui.PAN_MOVE, x, y, say); return }
     if t.one.finger is .Sliding { t.point(ui.engine.EV_MOVE, x, y, say); return }
@@ -378,12 +376,15 @@ priv fn Touch.track(mut t: ui.touch.Touch, x: f32, y: f32, say: |u32, u32, i32, 
         // A sideways drag belongs to the control under the finger, an up or down drag to the list.
         if t.seen.grabbed && std.f32.abs(dx) > std.f32.abs(dy) { t.one.finger = .Sliding; t.point(ui.engine.EV_MOVE, x, y, say); return }
         t.one.rested = true
-        // A pan counts from where it began. After slow frames that is put where the play ends, and then moved on.
-        let part = if late { PLAY / std.f32.sqrt(dx * dx + dy * dy) } else { 1.0 }
+        // A drag counts from where the play ends, not from the first place said past it, which may be far: a busy
+        // phone says few. A pan begins there and is moved on at once.
+        let part = PLAY / std.f32.sqrt(dx * dx + dy * dy)
         if t.pan(ui.PAN_BEGIN, t.one.x0 + dx * part, t.one.y0 + dy * part, say) {
             t.one.finger = .Panning
             t.one.sideways = t.seen.sideways
-            if late { t.one.last_x = x; t.one.last_y = y; let _ = t.pan(ui.PAN_MOVE, x, y, say) }
+            t.one.last_x = x
+            t.one.last_y = y
+            let _ = t.pan(ui.PAN_MOVE, x, y, say)
             return
         }
         // A mouse has a wheel to scroll with. Held down, it only presses.
@@ -392,8 +393,7 @@ priv fn Touch.track(mut t: ui.touch.Touch, x: f32, y: f32, say: |u32, u32, i32, 
         t.one.last_x = x
         t.one.last_y = y
         if !t.one.caught { t.point(ui.engine.EV_BLUR, t.one.x0, t.one.y0, say) }
-        // After slow frames the finger may be far by now, or gone: what it went beyond the play is not dropped.
-        if late && std.f32.abs(dy) > PLAY { t.scroll(if dy > 0.0 { dy - PLAY } else { dy + PLAY }, false, say) }
+        if std.f32.abs(dy) > PLAY { t.scroll(if dy > 0.0 { dy - PLAY } else { dy + PLAY }, false, say) }
     } else if t.one.finger is .Dragging {
         let by = y - t.one.last_y
         t.one.last_x = x
@@ -412,11 +412,13 @@ priv fn Touch.ended(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, say: |u32, 
         t.leave(say)
         return
     }
-    // A move that no frame has taken yet is drawn first: with slow frames it is the newest there is.
+    // A move that no frame has taken yet is drawn first: with slow frames it is the newest there is. A flick may be over
+    // before any frame saw it move, and its moves may be older than the last frame, which was drawn while they waited.
     if t.one.moved { t.follow(t.one.trail.back(0).t_ns, say) }
     t.one.ahead = false
     // Where the finger is lifted does not count.
     let (_, speed) = t.one.trail.speed(now)
+    // With no move at all, where it lifts is all there is to say how far it went.
     if !(t.one.finger is .Panning) && (!(t.one.finger is .Dragging) || y != t.one.last_y) { t.track(x, y, say) }
     if t.one.finger is .Panning {
         // How fast it let go is told from its own samples: the places it panned to were one a frame.

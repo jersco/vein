@@ -1,22 +1,38 @@
 /// `List`: long lists and short ones, with rows that move to their places, swipe actions, reordering, selection,
 /// sections with headers that stay, and hooks into all of it. Only the rows near the screen are drawn, so a list of a
-/// hundred thousand costs what a screenful does. `lazy_section` and `lazy_grid` are for rows that only need to be seen.
+/// hundred thousand costs what a screenful does. `lazy_section` is a long `section`, and `lazy_grid` a long grid of cells.
 namespace vein
 
-/// `count` rows as one card, inside a `form`, `navigation` or sheet. `guess` is about how high a row is, 52 for one
-/// line of text. `body` draws one row with `row`, `text` and so on.
+/// A `section` of `count` rows, of which only those near the screen are drawn: for long ones. It goes inside a `form`,
+/// `navigation` or sheet. `header` and `footer` are the words over and under the card, or "". `guess` is about how
+/// high a row is, 52 for one line of text. `body` draws one row with `row`, `text` and so on.
+///
+/// `id` gives the key of the row at a place, as in `list`: a tick, a swipe and whatever else a row has going stay with
+/// it when rows before it are added or removed.
+///
+/// ```blood
+/// vein.lazy_section(mut v, e, "tasks", s.tasks.len(), 52.0, "Tasks", "", { i => s.tasks[i].id }) { mut v, i =>
+///     vein.check(mut v, e, "done", s.tasks[i].text, s.tasks[i].done, { _on => .Toggle(s.tasks[i].id) })
+/// }
+/// ```
 @inline
-pub fn lazy_section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, guess: f32, body: |mut ui.View<Msg>, u64| -> ()) {
+pub fn lazy_section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, guess: f32, header: str, footer: str, id: |u64| -> u64, body: |mut ui.View<Msg>, u64| -> ()) {
     let t = e.theme.shape
     let st = v.style(e.boxed(ui.Style { bg: .Some(e.card(v)), clip_children: true, pad: ui.Insets.zero(), shadow_blur: t.shadow_blur, shadow_dy: t.shadow_dy, shadow_alpha: t.shadow }, t.card))
-    let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: apart(v, e), right: 0.0, bottom: 0.0 } })
+    let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: apart(v, e, header == ""), right: 0.0, bottom: 0.0 } })
     v.col(key, ui.Box { style: place }) { mut v =>
+        if header != "" { section_words(mut v, e, "header", header, true, 0.0) }
         v.col("card", ui.Box { style: st }) { mut v =>
-            v.lazy("rows", count, e.pt(guess * e.theme.space.density)) { mut v, i =>
-                // `row_place` draws a line above every row but the first.
-                v.col(if i == 0 { ROWS } else { MORE }, ui.Box {}) { mut v => body(mut v, i) }
+            // The rows are what `View.lazy` makes, keyed by `id` where it keys them by place. No row is wrapped unlike
+            // the others: one that comes to the top keeps what it has going.
+            let (first, end, above, below) = v.lazy_open(ROWS, count, e.pt(guess * e.theme.space.density))
+            v.col(ROWS, ui.Box {}) { mut v =>
+                v.spacer("above", .Fill, .Fixed(above))
+                for i in first..end { v.col_ix(id(i), ui.Box {}) { mut v => body(mut v, i) } }
+                v.spacer("below", .Fill, .Fixed(below))
             }
         }
+        if footer != "" { section_words(mut v, e, "footer", footer, false, e.space(.Near)) }
     }
 }
 
@@ -429,7 +445,7 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
 
             v.offered_drop(offered)
             if choose {
-                let st = v.style(unseen())
+                let st = v.style(e.unseen())
                 let right = if handle { e.pt(48.0) } else { 0.0 }
                 if pick(mut msgs, next) is .Some(msg) {
                     v.col("select", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right, bottom: 0.0 } }) { mut v =>
@@ -481,12 +497,27 @@ priv struct ListFrame {
 priv fn list_frame<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, look: RowLook, shape: ui.ListShape, list: ui.Id, rows_id: ui.Id) -> ListFrame {
     let row_h = if spec.row_height > 0.0 { e.pt(spec.row_height) + look.gap } else { (look.min_height ?? e.row_h()) + look.gap }
     let window = v.list_window(list)
-    // A page that starts at the top of the screen goes under the clock and a navigation bar.
-    let above = spec.pin_top ?? (if window is .Some(w) && w.y < 1.0 { e.look.safe.top + 54.0 } else { 0.0 })
-    let below = spec.pin_bottom ?? (if window is .Some(w) && w.y + w.h > v.height() - 1.0 { e.look.safe.bottom } else { 0.0 })
+    let (above, below) = list_covered(mut v, e, spec, window)
     let edit = v.spring("edit", if spec.editing { 1.0 } else { 0.0 }, spec.motion.edit)
     let open = v.slide("open", 0.0)
     ListFrame { row_h, header_h: e.pt(spec.header_height), footer_h: e.pt(spec.footer_height), above, below, titles: spec.sections.len() > 0 && spec.sticky, edit, open: open.x > 0.0, open_at: open }
+}
+
+/// What bars cover of the window a list is seen through, at its top and its foot.
+priv fn list_covered<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, window: Option<ui.Rect>) -> (f32, f32) {
+    // A page that starts at the top of the screen goes under the clock and a navigation bar.
+    let above = spec.pin_top ?? (if window is .Some(w) && w.y < 1.0 { e.look.safe.top + 54.0 } else { 0.0 })
+    let below = spec.pin_bottom ?? (if window is .Some(w) && w.y + w.h > v.height() - 1.0 { e.look.safe.bottom } else { 0.0 })
+    (above, below)
+}
+
+/// Where on the screen the rows of the list `id` can be seen, or `.None` before its first layout and outside a scroll
+/// view: for what is carried over them and takes the page along at an edge.
+fn list_sight<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, id: ui.Id) -> Option<ui.Rect> {
+    let window = v.list_window(id)
+    let .Some(w) = window else { return .None }
+    let (above, below) = list_covered(mut v, e, spec, window)
+    .Some(ui.Rect { x: w.x, y: w.y + above, w: w.w, h: ui.nonneg_f32(w.h - above - below) })
 }
 
 priv fn list_query(spec: ListSpec, shape: ui.ListShape, f: ListFrame) -> ui.ListQuery {
@@ -621,7 +652,7 @@ priv fn list_front<Msg>(mut v: ui.View<Msg>, e: Env, face: ListFace, f: ListFram
 priv fn list_press<Msg>(mut v: ui.View<Msg>, e: Env, look: RowLook, held: Option<ui.Slide>, name: str, move msg: Msg) {
     let full = e.of(look.pressed ?? e.theme.colors.pressed)
     let bg = full.with_alpha(0.0)
-    let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() })
+    let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() }))
     v.col("press", ui.Box { h: .Fill }) { mut v =>
         v.button_box("tap", name, .Fill, .Fill, st, move msg)
         if held is .Some(h) { v.follow_last(h, [ui.Stop { at: 0.0, fill: .Some(bg) }, ui.Stop { at: 1.0, fill: .Some(full) }]) }

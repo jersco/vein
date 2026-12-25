@@ -245,26 +245,8 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
     let from = v.lazies.lists[k].from
     let shift: f32 = v.lazies.lists[k].moved
     if changed && !probe && ready && from > 0.5 {
-        let anchored: Option<f32> = .None
-        for s in v.lazies.lists[k].live {
-            if anchored is .Some(_) { break }
-            if s.top + s.h <= from || (s.key & (LIST_HEADER | LIST_FOOTER)) != 0u64 { continue }
-            // Look near where it was first: that is where a change usually leaves it.
-            let found: Option<u64> = .None
-            let d: u64 = 0
-            while d < 2000 && found is .None {
-                for way in [false, true] {
-                    if found is .Some(_) { continue }
-                    let at = if way { s.at + d } else if s.at >= d { s.at - d } else { continue }
-                    if at >= q.shape.items { continue }
-                    let item = q.shape.item(at)
-                    if item.kind is .Row && key(item.row) == s.key { found = .Some(at) }
-                }
-                d += 1
-            }
-            if found is .Some(at) { anchored = .Some(ui.engine.points(v.lazies.lists[k].rows.top(at)) - s.top) }
-        }
-        if anchored is .Some(by) && by != 0.0 {
+        let by = kept_still(v.lazies.lists[k].live, v.lazies.lists[k].rows, q.shape, from, key)
+        if by != 0.0 {
             v.lazies.lists[k].due += by
             from += by
             shift += by
@@ -355,6 +337,7 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
         if old is .Some(i) {
             let was = v.lazies.lists[k].live[i]
             slot.born = was.born
+            slot.measured = was.measured
             slot.off = was.off
             slot.came = was.came
             slot.lift = was.lift
@@ -540,8 +523,9 @@ struct ListSlot {
     /// Where layout puts it, in the list's points, and how high it is.
     top: f32
     h: f32
-    /// The draw that first placed it.
+    /// The draw that first placed it, and whether layout has said how high it is since.
     born: u64
+    measured: bool = false
     /// How far it is drawn from there.
     off: ui.motion.Track
     came: ui.motion.Track
@@ -797,20 +781,24 @@ fn settle_lists<Msg>(mut w: ui.Scene<Msg>) -> bool {
         let shift: f32 = 0.0
         let off = false
         if !fixed {
+            let anchor: Option<u64> = if w.slab.v.lazies.lists[k].jumping { .None } else { first_seen(w.slab.v.lazies.lists[k].live, w.slab.v.lazies.lists[k].rows, from, tall) }
+            let stood: f32 = if anchor is .Some(a) { ui.engine.points(w.slab.v.lazies.lists[k].rows.top(a)) } else { 0.0 }
             for s in 0..w.slab.v.lazies.lists[k].live.len() {
                 let slot = w.slab.v.lazies.lists[k].live[s]
                 let .Some(n) = w.slab.v.decl.find(rows_id.index(slot.key)) else { continue }
                 let h = ui.engine.height_units(w.slab.laid.target[n.to_u64()].h)
                 if slot.at >= w.slab.v.lazies.lists[k].rows.len() { continue }
                 let was = w.slab.v.lazies.lists[k].rows.height(slot.at)
+                w.slab.v.lazies.lists[k].live[s].measured = true
                 if h == was { continue }
                 // A row is first laid out in the room guessed for the list, so a tall one is found out in a few draws.
                 if w.slab.v.lazies.lists[k].draws <= slot.born + SETTLING_DRAWS { w.slab.v.lazies.lists[k].learned = true }
                 // Rows above the screen that turn out higher would push the rest down.
-                if ui.engine.points(w.slab.v.lazies.lists[k].rows.top(slot.at) + was) <= from { shift += ui.engine.points(h - was) }
+                if anchor is .None && ui.engine.points(w.slab.v.lazies.lists[k].rows.top(slot.at) + was) <= from + shift { shift += ui.engine.points(h - was) }
                 let _ = w.slab.v.lazies.lists[k].rows.set(slot.at, h)
                 off = true
             }
+            if anchor is .Some(a) { shift = ui.engine.points(w.slab.v.lazies.lists[k].rows.top(a)) - stood }
         }
         if shift != 0.0 {
             let _ = w.eph.scroll_by(scroll, shift, std.num.max<f32>(limit, limit + shift), w.now_ns)

@@ -192,13 +192,12 @@ The shorter-interval check for exact powers of two and register layout conventio
 
 ## ZXing — Apache License 2.0
 
-The `barcodes` package of Vein puts `com.google.zxing:core` 3.6.0 into an Android app that has it, unchanged. A browser
-that cannot read codes by itself fetches ZXing-C++ built as WebAssembly from the app's own server:
+A browser that cannot read codes by itself fetches ZXing-C++ built as WebAssembly from the app's own server:
 `pkg/plugins/camera/web/zxing/LICENSE.txt` has its notices.
 
 - Copyright (c) ZXing authors
 - Licensed under the Apache License, Version 2.0 (text below)
-- Source: <https://github.com/zxing/zxing>
+- Source: <https://github.com/zxing-cpp/zxing-cpp>
 
 ## 1BRC — Apache License 2.0
 
@@ -547,6 +546,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   and [GenAI terms](https://developers.google.com/ml-kit/genai-terms), and Guava (Google) and
   [kotlinx-coroutines](https://github.com/Kotlin/kotlinx.coroutines), core and guava (JetBrains), under the Apache License
   2.0 (`native/android/APACHE-2.0.txt`). Downloaded when an app with `ai` is built, and in no other app.
+- What `barcodes` takes on Android: ML Kit's barcode reader with its model, under the [ML Kit Terms of
+  Service](https://developers.google.com/ml-kit/terms), and what it needs of Google's and AndroidX's libraries. Downloaded
+  when an app with `barcodes` is built, and in no other app.
 
 ## Hex — MIT License
 

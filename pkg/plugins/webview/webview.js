@@ -14,6 +14,9 @@ const verdict = (link, hosts, refused) => {
     return !hosts.length || hosts.some((h) => host === h || host.endsWith(`.${h}`)) ? 'here' : 'out'
 }
 
+/** Selects the next place `words` stand in `win` and scrolls to it, or with no words takes the selection off. */
+const mark = (win, words) => words ? win.find?.(words, false, false, true) : win.getSelection().removeAllRanges()
+
 /** The pages on screen, by the name the app tells them things by. */
 const pages = new Map()
 
@@ -44,7 +47,8 @@ function view({ say }) {
             // Without allow-same-origin a page given as HTML cannot touch the app around it.
             frame.sandbox = 'allow-scripts allow-forms allow-popups allow-modals'
             // What pages say on a phone: webkit.messageHandlers.app.postMessage("…").
-            frame.srcdoc = `<script>window.webkit={messageHandlers:{app:{postMessage:(words)=>parent.postMessage({blood:'said',words},'*')}}}</script>${link}`
+            // Nothing outside can reach into it either, so it is asked by a message to find in itself.
+            frame.srcdoc = `<script>window.webkit={messageHandlers:{app:{postMessage:(words)=>parent.postMessage({blood:'said',words},'*')}}};addEventListener('message',(e)=>{if(e.source===parent&&e.data?.blood==='mark')(${mark})(window,e.data.words)})</script>${link}`
             return
         }
         const what = verdict(link, rules.hosts, refused)
@@ -115,15 +119,19 @@ function view({ say }) {
     const hear = (e) => { if (e.source === frame.contentWindow && html && e.data?.blood === 'said') say({ said: typeof e.data.words === 'string' ? e.data.words : JSON.stringify(e.data.words) }) }
     addEventListener('message', hear)
 
+    const find = (words) => {
+        if (html) frame.contentWindow?.postMessage({ blood: 'mark', words }, '*')
+        else if (own()) mark(frame.contentWindow, words)
+    }
     const told = (what) => {
         if (what?.outside !== undefined) { if (isWeb(what.outside)) tab(what.outside) }
         else if (what === 'back' && at > 0) load(trail[at - 1])
         else if (what === 'forward' && at < trail.length - 1) load(trail[at + 1])
         else if (what === 'reload') load(shown || source)
         else if (what === 'stop') { clearTimeout(slow); if (own()) frame.contentWindow.stop(); changed({}) }
-        else if (what === 'unfind') { if (own()) frame.contentWindow.getSelection().removeAllRanges() }
+        else if (what === 'unfind') find('')
         else if (what?.go !== undefined) load(what.go)
-        else if (what?.find !== undefined && own()) frame.contentWindow.find?.(what.find, false, false, true)
+        else if (what?.find !== undefined) find(what.find)
     }
     const it = {
         element: frame,

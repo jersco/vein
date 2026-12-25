@@ -53,59 +53,65 @@ zigversion=0.17.1
 zigat=$VEIN_HOME/.toolchain/zig-$zig-$zigversion
 get_zig() {
   [ ! -x "$zigat/zig" ] || return 0
-  command -v xz >/dev/null || { echo "vein needs xz to unpack a download: sudo apt install xz-utils, or as your Linux has it." >&2; exit 1; }
-  echo "Downloading a linker (Zig $zigversion, about 55 MB)..." >&2
+  # A Mac's tar unpacks it by itself.
+  [ "$system" = macos-arm64 ] || command -v xz >/dev/null || { echo "vein needs xz to unpack a download: sudo apt install xz-utils, or as your Linux has it." >&2; exit 1; }
+  echo "Downloading Zig $zigversion, a compiler and linker (about 55 MB)..." >&2
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   bring "https://ziglang.org/download/$zigversion/zig-$zig-$zigversion.tar.xz" "$zigsha" "$tmp/zig.tar.xz"
   tar xJf "$tmp/zig.tar.xz" -C "$tmp"
   [ -x "$zigat/zig" ] || mv "$tmp/zig-$zig-$zigversion" "$zigat"
   rm -rf "$tmp"; trap - EXIT
 }
-# For the tool itself, when it needs a linker for web apps.
+# For the tool itself, when web apps need a compiler or a linker.
 if [ "${1:-}" = get-zig ]; then get_zig; echo "$zigat/zig"; exit; fi
 
 # Blood hands its work to clang 16 or later. Xcode has one. A Linux without gets Zig in its place, which also makes programs
-# that run on a Linux as old as 2020. VEIN_ZIG=1 takes Zig in any case.
-case $system in linux-*)
-  if [ -z "${BLOOD_CC:-}" ]; then
-    # Blood looks at the name.
-    cc=$VEIN_HOME/.toolchain/zig-cc/clang
-    if [ -z "${VEIN_ZIG:-}" ] && [ ! -x "$cc" ]; then
-      has=$(clang -dumpversion 2>/dev/null || true); has=${has%%.*}
-      case $has in ''|*[!0-9]*) has=0 ;; esac
-    fi
-    if [ "${has:-0}" -lt 16 ]; then
-      get_zig
-      if [ ! -x "$cc" ]; then
-        mkdir -p "${cc%/*}"
-        cat >"$cc.$$" <<'CC'
+# that run on a Linux as old as 2020, and so does a Mac that has none of Apple's tools, where web apps can still be made.
+# VEIN_ZIG=1 takes Zig in any case on Linux.
+if [ -z "${BLOOD_CC:-}" ]; then
+  # Blood looks at the name.
+  cc=$VEIN_HOME/.toolchain/zig-cc/clang
+  case $system in
+    linux-*)
+      has=0
+      if [ -z "${VEIN_ZIG:-}" ] && [ ! -x "$cc" ]; then
+        has=$(clang -dumpversion 2>/dev/null || true); has=${has%%.*}
+        case $has in ''|*[!0-9]*) has=0 ;; esac
+      fi ;;
+    # Asking `clang` itself would open a window that offers to install them.
+    macos-*) has=16; tools=$(xcode-select -p 2>/dev/null) && [ -d "$tools" ] || has=0 ;;
+  esac
+  if [ "$has" -lt 16 ]; then
+    get_zig
+    mkdir -p "${cc%/*}"
+    cat >"$cc.$$" <<'CC'
 #!/bin/sh
 # Blood calls this as clang. Zig knows other names for a few things, and does what it is told here without the rest.
-zig=$(ls "$(dirname "$0")"/../zig-*-linux-*/zig | tail -1)
+zig=$(ls "$(dirname "$0")"/../zig-*-*-[0-9]*/zig | tail -1)
 case "$*" in *.ll) exec "$zig" clang "$@" ;; esac
 left=$#
 while [ $left -gt 0 ]; do
   one=$1; shift; left=$((left - 1))
   case $one in
-    --|--target=*|-march=*|-Wl,--push-state|-Wl,--pop-state|-Wl,-z,*pack-relative-relocs) ;;
+    --|--target=*|-march=*|-mcpu=apple-*|-Wl,-no_deduplicate|-Wl,--push-state|-Wl,--pop-state|-Wl,--no-dependent-libraries|-Wl,--icf=*|-Wl,-z,*pack-relative-relocs) ;;
     *) set -- "$@" "$one" ;;
   esac
 done
-exec "$zig" cc -target "$(uname -m)-linux-gnu.2.31" "$@"
+case $(uname -s) in Darwin) for=aarch64-macos ;; *) for="$(uname -m)-linux-gnu.2.31" ;; esac
+exec "$zig" cc -target "$for" "$@"
 CC
-        chmod +x "$cc.$$"; mv "$cc.$$" "$cc"
-      fi
-      export BLOOD_CC="$cc"
-    fi
-  fi ;;
-esac
+    # Also in place of one an older `vein` wrote, which may let a flag through that Zig refuses.
+    if [ "$(cat "$cc" 2>/dev/null)" = "$(cat "$cc.$$")" ]; then rm "$cc.$$"; else chmod +x "$cc.$$"; mv "$cc.$$" "$cc"; fi
+    export BLOOD_CC="$cc"
+  fi
+fi
 
 # What the tool is made of, as one number: git gives a file a new time when it brings back the same one.
-source_sum() { (cd "$VEIN_HOME" && cat vein $(ls cli/*.blood cli/live/*.blood pkg/drive/wire/*.blood | grep -v '_tests\.blood$')) | { if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi; } | cut -c1-64; }
+source_sum() { (cd "$VEIN_HOME" && cat vein $(ls cli/*.blood cli/android/*.blood cli/plugins/*.blood cli/live/*.blood pkg/drive/wire/*.blood pkg/drive/door/*.blood | grep -v '_tests\.blood$')) | { if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi; } | cut -c1-64; }
 stale() {
   [ -d "$VEIN_HOME/cli" ] || return 1
   [ -x "$tool" ] || return 0
-  [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/pkg/drive/wire" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ] || return 1
+  [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/pkg/drive/wire" "$VEIN_HOME/pkg/drive/door" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ] || return 1
   [ "$(cat "$tool.of" 2>/dev/null || true)" = "$(source_sum)" ] || return 0
   touch "$tool"; return 1
 }
@@ -128,12 +134,15 @@ if stale; then
   # The tool shares `pkg/drive/wire` with the apps. It is built from a workspace of its own packages and that one: the
   # framework's own lists packages that the tool itself writes.
   from=$VEIN_HOME/.toolchain/tool-src
-  rm -rf "$from"; mkdir -p "$from/cli" "$from/live" "$from/wire"
+  rm -rf "$from"; mkdir -p "$from/cli/android" "$from/cli/plugins" "$from/live" "$from/wire" "$from/door"
   sum=$(source_sum)
   cp "$VEIN_HOME"/cli/*.blood "$from/cli/"
+  cp "$VEIN_HOME"/cli/android/*.blood "$from/cli/android/"
+  cp "$VEIN_HOME"/cli/plugins/*.blood "$from/cli/plugins/"
   cp "$VEIN_HOME"/cli/live/*.blood "$from/live/"
   cp "$VEIN_HOME"/pkg/drive/wire/*.blood "$from/wire/"
-  printf 'Workspace { members: ["cli", "live", "wire"] }\n' >"$from/workspace.blood"
+  cp "$VEIN_HOME"/pkg/drive/door/*.blood "$from/door/"
+  printf 'Workspace { members: ["cli", "live", "wire", "door"] }\n' >"$from/workspace.blood"
   # Xcode's settings, when it runs this, would confuse Blood's compiler.
   (cd "$from" && env -u SDKROOT -u LIBRARY_PATH -u CPATH BLOOD_CACHE_DIR="$VEIN_HOME/.toolchain/cache" \
     "$blood/blood" build tool.main -o "$tool.new" >"$tool.log" 2>&1) || { cat "$tool.log" >&2; exit 1; }

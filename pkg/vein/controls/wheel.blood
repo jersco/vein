@@ -7,7 +7,7 @@ namespace vein
 /// `row`. `words` is what VoiceOver calls it.
 @inline
 pub fn wheel<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, count: u64, chosen: u64, text: |u64| -> str, send: |u64| -> Msg) {
-    drum(mut v, around.tuned(.Wheel), key, words, Drum { count, chosen, usable: count, big: 1.2 }, { i => text(i) }) { i => send(i) }
+    drum(mut v, around.on_wheel(), key, words, Drum { count, chosen, usable: count, big: 1.2 }, { i => text(i) }) { i => send(i) }
 }
 
 /// One wheel. In a row of them that share a band only the row draws it.
@@ -26,6 +26,17 @@ struct Drum {
     align: ui.TextAlign = .Center
     left: f32 = 0.0
     right: f32 = 0.0
+}
+
+/// What a wheel is drawn with: a line is as high as its letters need, and as many lines show as at the usual size. The
+/// letters stop growing at 1.35: past it three columns of them no longer stand side by side.
+fn Env.on_wheel(around: Env) -> Env {
+    let e = around.tuned(.Wheel).letters_to(GROWN_MOST)
+    let by = std.num.max<f32>(e.look.text_scale * e.theme.text.scale, 1.0)
+    e.with { t => {
+        t.size.wheel_line = t.size.wheel_line * by
+        t.size.wheel_h = t.size.wheel_h * by
+    } }
 }
 
 /// The room at the two ends of Apple's date wheel, which is 320 wide.
@@ -76,7 +87,7 @@ fn drum<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, d: Drum, text: |
         for (k, to) in picks {
             let msg = send(to)
             if k == 2 { v.answer(move msg) } else if k == 5 {
-                v.button_box("choice", words, .Fill, .Fill, v.style(unseen()), move msg)
+                v.button_box("choice", words, .Fill, .Fill, v.style(e.unseen()), move msg)
                 v.describe(0u8, said)
             } else if k < 2 { taps.push(move msg) } else { steps.push(move msg) }
         }
@@ -85,7 +96,7 @@ fn drum<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, d: Drum, text: |
             let first = true
             for msg in move taps {
                 if !first { v.spacer("gap", .Fill, .Fixed(line)) }
-                v.button_box(if first { "less" } else { "more" }, "", .Fill, .Fill, v.style(unseen()), move msg)
+                v.button_box(if first { "less" } else { "more" }, "", .Fill, .Fill, v.style(e.unseen()), move msg)
                 v.decorative()
                 first = false
             }
@@ -172,7 +183,7 @@ pub fn time_picker<Msg>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, who
     let hour = minutes / 60 % 24
     let minute = minutes % 60
     let pm = hour >= 12
-    let e = e.tuned(.Wheel)
+    let e = e.on_wheel()
     v.row(key, ui.Box { pad: ui.Insets.xy(e.theme.space.near, 0.0) }) { mut v =>
         band(mut v, e, v.room(ui.Size { w: v.width(), h: e.theme.size.wheel_h }).w)
         // One wheel after another, so that `send` is called in a single place.
@@ -201,7 +212,7 @@ pub fn time_picker<Msg>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, who
 pub fn date_wheel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, chosen: std.time.Date, first: std.time.Date, last: std.time.Date, send: |std.time.Date| -> Msg) {
     let m = Month.of(chosen)
     // As wide as Apple's, with bigger numbers further apart than a lone wheel has.
-    let e = e.tuned(.Wheel).with { t => t.size.wheel_line = t.size.wheel_line * 1.0625 }
+    let e = e.on_wheel().with { t => t.size.wheel_line = t.size.wheel_line * 1.0625 }
     v.row(key, ui.Box { justify: .Center }) { mut v =>
         let wide = std.num.min<f32>(v.room(ui.Size { w: v.width(), h: e.theme.size.wheel_h }).w, 320.0 * e.pt(1.0))
         let k = wide / 320.0
@@ -213,14 +224,24 @@ pub fn date_wheel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, chosen: std.time.D
                 .DayMonthYear => [1u64, 0, 2]
                 .YearMonthDay => [2u64, 0, 1]
             }
+            // Days and years are never cut: what they need comes out of the month's column, and where its longest name
+            // no longer fits what is left, the months are said short.
+            let font = e.type_at(e.pt(21.0), ui.FACE_MEDIUM, .Left)
+            let day_w = std.num.max<f32>(51.0 * k, v.measure_text("00", font) + 11.0 * k + 1.0)
+            let year_w = std.num.max<f32>(109.0 * k, v.measure_text("0000", font) + 1.0)
+            let month_w = (320.0 - 2.0 * ENDS) * k - day_w - year_w
+            let short = [i for i in 1..13u64 if v.measure_text(e.month_name(i, false), font) >= month_w].len() > 0
+            let longest: f32 = 0.0
+            for i in 1..13u64 { longest = std.num.max<f32>(longest, v.measure_text(e.month_name(i, short), font)) }
+            let indent = std.num.max<f32>(0.0, std.num.min<f32>(25.5 * k, month_w - longest - 1.0))
             for place in 0..3u64 {
                 let part = order[place]
                 let count: u64 = match part { 0 => 12, 1 => 31, _ => (last.year - first.year + 1).to_u64() }
                 let at: u64 = match part { 0 => m.month.to_u64() - 1, 1 => chosen.day.to_u64() - 1, _ => std.num.max<i32>(chosen.year - first.year, 0).to_u64() }
                 let name = match part { 0 => e.say("month"), 1 => e.say("day"), _ => e.say("year") }
-                let d = Drum { count, chosen: at, usable: if part == 1 { m.days() } else { count }, round: part < 2, band: false, size: 21.0, big: 1.12, align: match part { 0 => .Left, 1 => .Right, _ => .Center }, left: if part == 0 { 25.5 * k } else { 0.0 }, right: if part == 1 { 11.0 * k } else { 0.0 } }
-                v.col_ix(part, ui.Box { w: .Fixed(k * (match part { 0 => 142.0, 1 => 51.0, _ => 109.0 })) }) { mut v =>
-                    drum(mut v, e, "wheel", name, d, { i => match part { 0 => e.month_name(i + 1, false), 1 => "${i + 1}", _ => "${first.year + i.to_i32()}" } }) { i =>
+                let d = Drum { count, chosen: at, usable: if part == 1 { m.days() } else { count }, round: part < 2, band: false, size: 21.0, big: 1.12, align: match part { 0 => .Left, 1 => .Right, _ => .Center }, left: if part == 0 { indent } else { 0.0 }, right: if part == 1 { 11.0 * k } else { 0.0 } }
+                v.col_ix(part, ui.Box { w: .Fixed(match part { 0 => month_w, 1 => day_w, _ => year_w }) }) { mut v =>
+                    drum(mut v, e, "wheel", name, d, { i => match part { 0 => e.month_name(i + 1, short), 1 => "${i + 1}", _ => "${first.year + i.to_i32()}" } }) { i =>
                         let to = match part { 0 => Month { year: m.year, month: i.to_u8() + 1u8 }, 1 => m, _ => Month { year: first.year + i.to_i32(), month: m.month } }
                         let day = std.num.min<u64>(if part == 1 { i + 1 } else { chosen.day.to_u64() }, to.days())
                         send(date_within(std.time.Date { year: to.year, month: std.time.Month(to.month), day: std.time.Day(day.to_u8()) }, first, last))
@@ -240,7 +261,7 @@ fn date_within(d: std.time.Date, first: std.time.Date, last: std.time.Date) -> s
 /// A length of time up to a day, in minutes.
 @inline
 pub fn duration_picker<Msg>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, send: |i64| -> Msg) {
-    let e = e.tuned(.Wheel)
+    let e = e.on_wheel()
     v.row(key, ui.Box { pad: ui.Insets.xy(e.theme.space.near, 0.0) }) { mut v =>
         band(mut v, e, v.room(ui.Size { w: v.width(), h: e.theme.size.wheel_h }).w)
         for part in 0..2u64 {

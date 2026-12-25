@@ -1,6 +1,6 @@
 # A conversation
 
-<!-- Written by scripts/api.mjs from the comments in the code. Change those, not this page. -->
+<!-- Written by scripts/check/api.mjs from the comments in the code. Change those, not this page. -->
 
 What `chat` offers, added with `vein add chat`. [Components](../components.md) shows how it is used.
 
@@ -138,7 +138,7 @@ as a row of keys, draws them in a function of yours that the block calls: Blood 
 
 ```blood
 chat.entry_box(mut v, e, "note", chat.EntryBox { words: s.note, hint: "Note" }, { move w => .Note(move w) }, { mut _v => }, { mut _v => }, { mut _v, _wide => }, { mut v =>
-    vein.hold_button(mut v, e, "save", "Save", "checkmark", .Some(.Save), true, .None, .None, [])
+    vein.hold_button(mut v, e, "save", "Save", .Some(.Save), vein.HoldSpec { sign: "checkmark", loud: true, starts: .None, ends: .None, signs: [] })
 })
 ```
 

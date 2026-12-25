@@ -31,8 +31,8 @@ class AiPlugin : Plugin(), AiCalls {
 
     override suspend fun write(prompt: String, instructions: String, longest: Long, answers: Answers<AiEvent>) {
         ready()
-        val request = request(prompt, instructions, longest)
         begin(answers) {
+            val request = request(prompt, instructions, longest)
             val said = StringBuilder()
             var end: Int? = null
             // Each part holds only what is new.
@@ -51,8 +51,8 @@ class AiPlugin : Plugin(), AiCalls {
     override suspend fun fill(prompt: String, instructions: String, shape: String, answers: Answers<AiEvent>) {
         val form = form(shape)
         ready()
-        val request = request("$prompt\n\nAnswer with JSON of exactly this form, and nothing else:\n$form", instructions, 0)
         begin(answers) {
+            val request = request("$prompt\n\nAnswer with JSON of exactly this form, and nothing else:\n$form", instructions, 0)
             val c = model.generateContent(request).candidates.firstOrNull()
             if (c?.finishReason == Candidate.FinishReason.MAX_TOKENS) answers.send(AiEvent.TooLong)
             else answers.send("written") { text(shape).text(c?.text ?: "") }
@@ -94,7 +94,13 @@ class AiPlugin : Plugin(), AiCalls {
         val job = scope.launch {
             try { body() } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 val said = said(e)
-                if (said != null) answers.send(said) else answers.fail(e)
+                if (said != null) answers.send(said)
+                else if (e is Failure) answers.fail(e)
+                else {
+                    // ML Kit's words are for its own people: those go to the log.
+                    Log.w("Blood", "ai: the model could not answer", e)
+                    answers.fail(Failure("failed", "The phone's model could not answer this."))
+                }
             }
             answers.end()
         }

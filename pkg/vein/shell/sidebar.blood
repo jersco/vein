@@ -82,6 +82,17 @@ pub enum SidebarPart {
     Page(u64)
 }
 
+/// Whether, in a window `wide` across, there is no room beside the page and the sidebar is a drawer over it. Where
+/// that starts grows with the text, as the sidebar does.
+///
+/// ```blood
+/// let narrow = spec.drawer(e, v.width())
+/// ```
+pub fn SidebarSpec.drawer(spec: SidebarSpec, e: Env, wide: f32) -> bool { wide < spec.narrow * e.side_grows() }
+
+/// How much wider than written a sidebar is: with the text, up to 1.35.
+priv fn Env.side_grows(e: Env) -> f32 { std.num.max<f32>(1.0, std.num.min<f32>(e.look.text_scale, GROWN_MOST)) }
+
 pub struct SidebarSpec {
     /// How wide the sidebar starts, and how far a drag on its edge takes it. Drag it well past `min` to close it.
     pub width: f32 = 220.0
@@ -115,82 +126,219 @@ priv fn side_key(words: str) -> Option<(ui.KeyIn, ui.Mods)> {
 ///     if part is .Page(i) { page(mut v, e, i) }
 /// }
 /// ```
-pub fn sidebar_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, items: Vec<SidebarItem>, side: Sidebar, spec: SidebarSpec, send: |SidebarTap| -> Msg, body: |mut ui.View<Msg>, move SidebarPart| -> ()) {
+@inline
+pub fn sidebar_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, items: Vec<SidebarItem>, side: Sidebar, move spec: SidebarSpec, send: |SidebarTap| -> Msg, body: |mut ui.View<Msg>, move SidebarPart| -> ()) {
+    let by = around.side_grows()
+    let spec = SidebarSpec { width: spec.width * by, min: spec.min * by, max: spec.max * by, ..spec }
+    let s = side_ready(mut v, around, key, items, side, spec)
+    // `send` and `body` are each called from this one loop, so that `body` may hold closures of its own: `side_next`
+    // draws everything between the parts.
+    loop {
+        for t in std.mem.replace(mut s.asks, []) { side_asked(mut v, mut s, send(t)) }
+        if s.done { break }
+        if side_next(mut v, mut s, items, side, spec) is .Some(part) && v.draws_inside() { body(mut v, move part) }
+    }
+}
+
+/// What a draw of a `sidebar_view` comes to next.
+@derive(Copy, Eq)
+priv enum SideStep {
+    /// The sidebar beside the page: what is over its places, what is under them, its end.
+    Beside
+    BesideList
+    BesideEnd
+    /// The panel: its header before and after the room in the middle, then the page or the two that fade.
+    Header
+    Actions
+    Rule
+    Pages
+    /// The sidebar over the page of a narrow window.
+    Drawer
+    DrawerList
+    DrawerEnd
+}
+
+/// How far a draw of a `sidebar_view` has come.
+struct Siding {
+    e: Env
+    around: Env
+    narrow: bool
+    chosen: u64
+    /// The room of the whole, the width of the sidebar and how much of it shows.
+    room: f32
+    sw: f32
+    p: f32
+    wide: f32
+    drag: ui.Slide
+    top: f32
+    /// What `send` is to be asked for. The first `holds` are kept for what is drawn: one for each place, then those of
+    /// `toggle` and `dismiss` where they do something, then the press beside the drawer. The rest are answered.
+    asks: Vec<SidebarTap>
+    held: Vec<u32>
+    holds: u64
+    toggle: bool
+    dismiss: bool
+    step: SideStep
+    /// How many boxes were open before the whole, and before the sidebar or the panel that is open.
+    outside: u64
+    under: u64
+    /// The pages: how many boxes were open over them, the one that left and how far the new one has come.
+    pages: u64
+    old: u64
+    turn: f32
+    page: u64
+    done: bool
+}
+
+priv fn side_ready<Msg>(mut v: ui.View<Msg>, around: Env, key: str, items: Vec<SidebarItem>, side: Sidebar, spec: SidebarSpec) -> Siding {
     let e = around.tuned(.Link)
-    let back = v.style(ui.Style { bg: .Some(e.side_ground()), corners: .Sharp, clip_children: true, pad: ui.Insets.zero() })
-    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
-        let room = v.room(ui.Size { w: v.width(), h: v.height() })
-        let narrow = room.w < spec.narrow
-        let chosen = std.num.min<u64>(side.chosen, if items.len() > 0 { items.len() - 1 } else { 0 })
-        for i in 0..items.len() {
-            if side_key(items[i].keys) is .Some((k, mods)) { v.key(k, mods, send(.Chosen(i))) }
+    let back = v.style(e.ringed(ui.Style { bg: .Some(e.side_ground()), corners: .Sharp, clip_children: true, pad: ui.Insets.zero() }))
+    let outside = v.open.len()
+    let g = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: back })
+    v.keep_open(move g)
+    let room = v.room(ui.Size { w: v.width(), h: v.height() })
+    let narrow = spec.drawer(e, room.w)
+    let chosen = std.num.min<u64>(side.chosen, if items.len() > 0 { items.len() - 1 } else { 0 })
+    let asks: Vec<SidebarTap> = []
+    for i in 0..items.len() { asks.push(.Chosen(i)) }
+    let toggle = sidebar_step(side, narrow, spec.min, .Toggle)
+    if toggle is .Some(t) { asks.push(t) }
+    let dismiss = sidebar_step(side, narrow, spec.min, .Dismiss)
+    if dismiss is .Some(t) { asks.push(t) }
+    asks.push(.Out(false))
+    let holds = asks.len()
+
+    // How wide it is: a finger on its edge holds it, past the ends only a little.
+    // Begun again when the size of the text changes what it starts at. Beside the page it never takes over half.
+    let w = v.slide("width ${spec.width.to_i32()}", spec.width)
+    let wide = std.num.min<f32>(rubber_by(w.x, spec.min, spec.max, 0.25), room.w * 0.5)
+    let sw = if narrow { std.num.min<f32>(spec.width, room.w - 56.0) } else { wide }
+
+    // How much of it is there: 0 is none, 1 is all.
+    let showing = if narrow { side.out } else { side.open }
+    let name = if narrow { "out" } else { "open" }
+    let at = v.slide(name, if showing { 1.0 } else { 0.0 })
+    // A drag from the window's left edge brings it back, and in a narrow window a drag to the left puts it away.
+    // Which drag it is goes by where the app has it, which does not change until the finger lifts.
+    let how: Option<ui.Pan> = if !showing { .Some(ui.Pan.Edge) } else if narrow { .Some(ui.Pan.Left) } else { .None }
+    if how is .Some(how) && v.pan(how) is .Some(ev) {
+        let x = std.num.max<f32>(0.0, std.num.min<f32>(at.x + ev.mx / std.num.max<f32>(sw, 1.0), 1.0))
+        v.slide_hold(at, x, ev.vx / std.num.max<f32>(sw, 1.0))
+        if ev.kind is .End | .Cancel {
+            let dragged = sidebar_step(side, narrow, spec.min, .Released { shown: x, speed: ev.vx / std.num.max<f32>(sw, 1.0), cancelled: ev.kind is .Cancel })
+            let to = if dragged.is_some() { !showing } else { showing }
+            v.slide_to(at, if to { 1.0 } else { 0.0 }, e.theme.motion.sheet)
+            if dragged is .Some(t) { asks.push(t) }
         }
-        if sidebar_step(side, narrow, spec.min, .Toggle) is .Some(t) { v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods { cmd: true }, send(t)) }
-        if sidebar_step(side, narrow, spec.min, .Dismiss) is .Some(t) { v.key(.Escape, ui.Mods {}, send(t)) }
+    } else if !at.held { v.slide_to(at, if showing { 1.0 } else { 0.0 }, e.theme.motion.sheet) }
+    let p = ui.nonneg_f32(v.slide_now(at).x)
+    let top = std.num.max<f32>(e.look.safe.top, e.window_buttons(spec).h)
+    let step: SideStep = if !narrow && p > 0.001 { .Beside } else { .Header }
+    Siding { e, around, narrow, chosen, room: room.w, sw, p, wide, drag: w, top, asks, held: [], holds, toggle: toggle.is_some(), dismiss: dismiss.is_some(), step, outside, under: 0, pages: 0, old: 0, turn: 1.0, page: 0, done: false }
+}
 
-        // How wide it is: a finger on its edge holds it, past the ends only a little.
-        let w = v.slide("width", spec.width)
-        let wide = rubber_by(w.x, spec.min, spec.max, 0.25)
-        let sw = if narrow { std.num.min<f32>(spec.width, room.w - 56.0) } else { wide }
+priv fn side_asked<Msg>(mut v: ui.View<Msg>, mut s: Siding, move msg: Msg) {
+    if s.held.len() < s.holds { s.held.push(v.hold_msg(move msg)) } else { v.answer(move msg) }
+}
 
-        // How much of it is there: 0 is none, 1 is all.
-        let showing = if narrow { side.out } else { side.open }
-        let name = if narrow { "out" } else { "open" }
-        let at = v.slide(name, if showing { 1.0 } else { 0.0 })
-        let dragged: Option<SidebarTap> = .None
-        // A drag from the window's left edge brings it back, and in a narrow window a drag to the left puts it away.
-        // Which drag it is goes by where the app has it, which does not change until the finger lifts.
-        let how: Option<ui.Pan> = if !showing { .Some(ui.Pan.Edge) } else if narrow { .Some(ui.Pan.Left) } else { .None }
-        if how is .Some(how) && v.pan(how) is .Some(ev) {
-            let x = std.num.max<f32>(0.0, std.num.min<f32>(at.x + ev.mx / std.num.max<f32>(sw, 1.0), 1.0))
-            v.slide_hold(at, x, ev.vx / std.num.max<f32>(sw, 1.0))
-            if ev.kind is .End | .Cancel {
-                dragged = sidebar_step(side, narrow, spec.min, .Released { shown: x, speed: ev.vx / std.num.max<f32>(sw, 1.0), cancelled: ev.kind is .Cancel })
-                let to = if dragged.is_some() { !showing } else { showing }
-                v.slide_to(at, if to { 1.0 } else { 0.0 }, e.theme.motion.sheet)
-            }
-        } else if !at.held { v.slide_to(at, if showing { 1.0 } else { 0.0 }, e.theme.motion.sheet) }
-        let p = ui.nonneg_f32(v.slide_now(at).x)
-        if dragged is .Some(t) { v.answer(send(t)) }
-
-        let buttons = e.window_buttons(spec)
-        let top = std.num.max<f32>(e.look.safe.top, buttons.h)
+/// Draws on until a part is to be drawn, or something is to be asked, or all is there. `.Some` gives the part, whose box
+/// is open.
+priv fn side_next<Msg>(mut v: ui.View<Msg>, mut s: Siding, items: Vec<SidebarItem>, side: Sidebar, spec: SidebarSpec) -> Option<SidebarPart> {
+    let e = s.e
+    match s.step {
         // The sidebar lies under the panel, or in a narrow window over it, and comes in from the left.
-        if !narrow && p > 0.001 {
-            v.col("side", ui.Box { w: .Fixed(sw), h: .Fill }) { mut v =>
-                v.shift((std.num.min<f32>(p, 1.0) - 1.0) * sw * 0.6, 0.0)
-                side_column(mut v, e, items, chosen, spec, top, sw, send, body)
+        .Beside => {
+            side_keys(mut v, s, items)
+            s.under = v.open.len()
+            let g = v.open_col("side", ui.Box { w: .Fixed(s.sw), h: .Fill })
+            v.keep_open(move g)
+            v.shift((std.num.min<f32>(s.p, 1.0) - 1.0) * s.sw * 0.6, 0.0)
+            side_head(mut v, e, s.top)
+            s.step = .BesideList
+            .Some(.Top)
+        }
+        .BesideList => {
+            v.end_to(s.under + 1)
+            s.step = .BesideEnd
+            side_places(mut v, e, items, s.chosen, spec, s.held)
+            if side_foot(mut v, e, spec) { .Some(.Foot) } else { .None }
+        }
+        .BesideEnd => {
+            v.end_to(s.under)
+            s.step = .Header
+            .None
+        }
+        .Header => {
+            if s.narrow || s.p <= 0.001 { side_keys(mut v, s, items) }
+            side_header(mut v, mut s, items, side, spec)
+            s.step = .Actions
+            .Some(.Bar)
+        }
+        .Actions => {
+            v.spacer("push", .Fill, .Fixed(0.0))
+            s.step = .Rule
+            .Some(.Actions)
+        }
+        .Rule => {
+            // Out of the header, and under it the line and the pages.
+            v.end_to(v.open.len() - 1)
+            v.row("rule", ui.Box { h: .Fixed(e.theme.shape.line) }) { mut v => shape(mut v, "ink", .Fill, .Fill, e.of(e.theme.colors.outline), .Sharp, 0.0) }
+            side_turn(mut v, mut s)
+            s.step = .Pages
+            .None
+        }
+        .Pages => {
+            let both = s.old != s.chosen && s.turn < 0.999
+            if s.page > 0 { v.end_to(s.pages) }
+            if s.page == (if both { 2u64 } else { 1u64 }) {
+                v.end_to(s.under)
+                if !s.narrow && s.p > 0.999 { side_edge(mut v, mut s, side, spec) }
+                s.step = if s.narrow && s.p > 0.001 { .Drawer } else { .DrawerEnd }
+                return .None
             }
+            let which = side_page(mut v, e, s.old, s.chosen, s.turn, both && s.page == 0, both)
+            s.page += 1
+            .Some(.Page(which))
         }
-        let past = if narrow { 0.0 } else { sw * p }
-        v.row("main", ui.Box { h: .Fill }) { mut v =>
-            v.spacer("beside", .Fixed(past), .Fill)
-            side_panel(mut v, e, chosen, items, spec, narrow, p, side, room.w - past, send, body)
-        }
-        if !narrow && p > 0.999 {
-            // The strip on its edge that a drag resizes it by.
-            v.row("edge", ui.Box { h: .Fill }) { mut v =>
-                v.spacer("before", .Fixed(sw - 4.0), .Fill)
-                if edge_grip(mut v, e, w, wide, spec.min, spec.max, false) is .Some((raw, cancelled)) {
-                    if sidebar_step(side, narrow, spec.min, .Sized { width: raw, cancelled }) is .Some(t) { v.answer(send(t)) }
-                }
-            }
-        }
-        if narrow && p > 0.001 {
+        .Drawer => {
             let dim = e.of(e.theme.colors.dim)
-            let st = v.style(ui.Style { bg: .Some(dim.with_alpha(dim.a * ui.clamp01(p))), corners: .Sharp, transition: .Snap, font: silent(), pad: ui.Insets.zero() })
-            v.button_box("dim", around.say("Close sidebar"), .Fill, .Fill, st, send(.Out(false)))
-            v.row("drawer", ui.Box { h: .Fill }) { mut v =>
-                v.shift((p - 1.0) * sw, 0.0)
-                let float = e.theme.shadows.panel
-                let st = v.style(ui.Style { bg: .Some(e.side_ground()), corners: .Sharp, shadow_blur: float.blur, shadow_alpha: float.alpha * ui.clamp01(p), pad: ui.Insets.zero(), transition: .Snap })
-                v.col("side", ui.Box { w: .Fixed(sw), h: .Fill, style: st }) { mut v =>
-                    v.describe_dialog()
-                    side_column(mut v, e, items, chosen, spec, top, sw, send, body)
-                }
-            }
+            let st = v.style(e.ringed(ui.Style { bg: .Some(dim.with_alpha(dim.a * ui.clamp01(s.p))), corners: .Sharp, transition: .Snap, font: silent(), pad: ui.Insets.zero() }))
+            v.button_held("dim", s.around.say("Close sidebar"), .Fill, .Fill, st, s.held[s.holds - 1])
+            s.under = v.open.len()
+            let g = v.open_row("drawer", ui.Box { h: .Fill })
+            v.keep_open(move g)
+            v.shift((s.p - 1.0) * s.sw, 0.0)
+            let float = e.theme.shadows.panel
+            let st = v.style(e.ringed(ui.Style { bg: .Some(e.side_ground()), corners: .Sharp, shadow_blur: float.blur, shadow_alpha: float.alpha * ui.clamp01(s.p), pad: ui.Insets.zero(), transition: .Snap }))
+            let g = v.open_col("side", ui.Box { w: .Fixed(s.sw), h: .Fill, style: st })
+            v.keep_open(move g)
+            v.describe_dialog()
+            side_head(mut v, e, s.top)
+            s.step = .DrawerList
+            .Some(.Top)
+        }
+        .DrawerList => {
+            v.end_to(s.under + 2)
+            s.step = .DrawerEnd
+            side_places(mut v, e, items, s.chosen, spec, s.held)
+            if side_foot(mut v, e, spec) { .Some(.Foot) } else { .None }
+        }
+        .DrawerEnd => {
+            v.end_to(s.outside)
+            s.done = true
+            .None
         }
     }
+}
+
+/// The shortcuts: a place's own, cmd+B and escape.
+priv fn side_keys<Msg>(mut v: ui.View<Msg>, s: Siding, items: Vec<SidebarItem>) {
+    for i in 0..items.len() {
+        if side_key(items[i].keys) is .Some((k, mods)) { v.key_held(k, mods, s.held[i]) }
+    }
+    let n = items.len()
+    if s.toggle { v.key_held(ui.KeyIn.Char { ch: 98u32 }, ui.Mods { cmd: true }, s.held[n]) }
+    if s.dismiss { v.key_held(.Escape, ui.Mods {}, s.held[if s.toggle { n + 1 } else { n }]) }
 }
 
 /// The ground of a sidebar: what lies deeper than the page, where the look has that.
@@ -225,10 +373,17 @@ fn wash<Msg>(mut v: ui.View<Msg>, e: Env, id: ui.Id, size: f32, much: f32) {
 /// Half the room at the sides of a list is what a sidebar keeps free.
 priv fn Env.side_pad(e: Env) -> f32 { e.theme.space.group * 0.5 }
 
-priv fn side_column<Msg>(mut v: ui.View<Msg>, e: Env, items: Vec<SidebarItem>, chosen: u64, spec: SidebarSpec, top: f32, width: f32, send: |SidebarTap| -> Msg, body: |mut ui.View<Msg>, move SidebarPart| -> ()) {
+/// The box over the places of a sidebar, left open for what the app puts there.
+priv fn side_head<Msg>(mut v: ui.View<Msg>, e: Env, top: f32) {
     let pad = e.side_pad()
     let head = v.style(ui.Style { pad: ui.Insets { left: pad + e.look.safe.left, top, right: pad, bottom: 0.0 } })
-    v.col("top", ui.Box { h: .Hug, gap: pad, style: head }) { mut v => body(mut v, .Top) }
+    let g = v.open_col("top", ui.Box { h: .Hug, gap: pad, style: head })
+    v.keep_open(move g)
+}
+
+/// The places of a sidebar. `held` has each one's message first.
+priv fn side_places<Msg>(mut v: ui.View<Msg>, e: Env, items: Vec<SidebarItem>, chosen: u64, spec: SidebarSpec, held: Vec<u32>) {
+    let pad = e.side_pad()
     let list = v.style(ui.Style { pad: ui.Insets { left: pad + e.look.safe.left, top: pad + e.theme.shape.line, right: pad, bottom: pad } })
     v.scroll("places", ui.Box { w: .Fill, h: .Fill, style: list }) { mut v =>
         let h = e.pt(e.theme.size.place_row * e.theme.space.density)
@@ -246,20 +401,27 @@ priv fn side_column<Msg>(mut v: ui.View<Msg>, e: Env, items: Vec<SidebarItem>, c
                 }
             }
             v.col("items", ui.Box { gap }) { mut v =>
-                for n in 0..items.len() { side_row(mut v, e, n, items[n], n == chosen, h, send(.Chosen(n))) }
+                for n in 0..items.len() { side_row(mut v, e, n, items[n], n == chosen, h, held[n]) }
             }
         }
     }
-    if spec.footer {
-        v.row("rule", ui.Box { h: .Fixed(e.theme.shape.line) }) { mut v => shape(mut v, "ink", .Fill, .Fill, e.of(e.theme.colors.outline), .Sharp, 0.0) }
-        let foot = v.style(ui.Style { pad: ui.Insets { left: pad + e.look.safe.left, top: pad, right: pad, bottom: std.num.max<f32>(pad, e.look.safe.bottom) } })
-        v.col("foot", ui.Box { h: .Hug, style: foot }) { mut v => body(mut v, .Foot) }
-    } else {
-        v.spacer("floor", .Fill, .Fixed(e.look.safe.bottom))
-    }
 }
 
-priv fn side_row<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, item: SidebarItem, on: bool, h: f32, move msg: Msg) {
+/// What is under the places: with `spec.footer` a line and a box left open for what the app puts there, and `true`.
+priv fn side_foot<Msg>(mut v: ui.View<Msg>, e: Env, spec: SidebarSpec) -> bool {
+    let pad = e.side_pad()
+    if !spec.footer {
+        v.spacer("floor", .Fill, .Fixed(e.look.safe.bottom))
+        return false
+    }
+    v.row("rule", ui.Box { h: .Fixed(e.theme.shape.line) }) { mut v => shape(mut v, "ink", .Fill, .Fill, e.of(e.theme.colors.outline), .Sharp, 0.0) }
+    let foot = v.style(ui.Style { pad: ui.Insets { left: pad + e.look.safe.left, top: pad, right: pad, bottom: std.num.max<f32>(pad, e.look.safe.bottom) } })
+    let g = v.open_col("foot", ui.Box { h: .Hug, style: foot })
+    v.keep_open(move g)
+    true
+}
+
+priv fn side_row<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, item: SidebarItem, on: bool, h: f32, at: u32) {
     v.stack_ix(ix, ui.Box { h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("go")
         let held = e.pressing(mut v, id, false)
@@ -270,7 +432,7 @@ priv fn side_row<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, item: SidebarItem, o
         let wash: f32 = if !on && over { 0.5 } else { 0.0 }
         let bg = ink.with_alpha(ink.a * wash)
         let st = v.style(e.ringed(e.flat_button(bg, r)))
-        v.button_box("go", item.words, .Fill, .Fill, st, move msg)
+        v.button_held("go", item.words, .Fill, .Fill, st, at)
         if !on { v.follow_last(held, [ui.Stop { at: 0.0, fill: .Some(bg) }, ui.Stop { at: 1.0, fill: .Some(ink) }]) }
         v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, item.detail)
         let body = e.theme.text.body
@@ -291,89 +453,104 @@ priv fn side_row<Msg>(mut v: ui.View<Msg>, e: Env, ix: u64, item: SidebarItem, o
     }
 }
 
-priv fn side_panel<Msg>(mut v: ui.View<Msg>, e: Env, chosen: u64, items: Vec<SidebarItem>, spec: SidebarSpec, narrow: bool, p: f32, side: Sidebar, width: f32, send: |SidebarTap| -> Msg, body: |mut ui.View<Msg>, move SidebarPart| -> ()) {
-    let shown = ui.clamp01(p)
+/// The panel beside the sidebar, down to the header's middle: its boxes are left open.
+priv fn side_header<Msg>(mut v: ui.View<Msg>, mut s: Siding, items: Vec<SidebarItem>, side: Sidebar, spec: SidebarSpec) {
+    let e = s.e
     let c = e.theme.colors
     let line = e.theme.shape.line
+    let shown = ui.clamp01(s.p)
+    let past = if s.narrow { 0.0 } else { s.sw * s.p }
+    s.under = v.open.len()
+    let g = v.open_row("main", ui.Box { h: .Fill })
+    v.keep_open(move g)
+    v.spacer("beside", .Fixed(past), .Fill)
     // Its corners and margin beside a sidebar; with none it is the whole window.
-    let beside = if narrow { 0.0 } else { shown }
+    let beside = if s.narrow { 0.0 } else { shown }
     let r = e.theme.shape.panel * beside
-    let floor = std.num.max<f32>(e.side_pad() * beside, if narrow { 0.0 } else { e.look.safe.bottom })
+    let floor = std.num.max<f32>(e.side_pad() * beside, if s.narrow { 0.0 } else { e.look.safe.bottom })
     let outer = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: floor } })
-    v.col("panel", ui.Box { w: .Fill, h: .Fill, style: outer }) { mut v =>
-        let edge = if beside > 0.001 { line } else { 0.0 }
-        let st = v.style(ui.Style { bg: .Some(e.of(c.background)), radii: .Some(ui.CornerRadii.new(r, 0.0, 0.0, r)), border_w: edge, border: if edge > 0.0 { .Some(e.of(c.outline)) } else { .None }, clip_children: true, pad: ui.Insets.xy(edge, edge), transition: .Snap })
-        v.col("face", ui.Box { h: .Fill, style: st }) { mut v =>
-            let buttons = e.window_buttons(spec)
-            // Beside a sidebar that has the window's buttons, the header need not keep under them.
-            let above = if buttons.h > 0.0 && !narrow { 0.0 } else { e.look.safe.top }
-            // With no sidebar under them, the window's buttons are over the header.
-            let after = if narrow { buttons.w } else { buttons.w * (1.0 - shown) }
-            let away = if narrow { 1.0 } else if spec.button { 1.0 } else { 1.0 - shown }
-            let pad = e.theme.space.group
-            let bar = v.style(ui.Style { pad: ui.Insets { left: std.num.max<f32>(pad + e.look.safe.left * (1.0 - beside), after), top: above, right: std.num.max<f32>(e.side_pad(), e.look.safe.right), bottom: 0.0 } })
-            v.row("bar", ui.Box { h: .Fixed(e.theme.size.nav_bar + above - line), align: .Center, gap: e.side_pad(), style: bar }) { mut v =>
-                if away > 0.001 {
-                    let size = e.theme.size.button_small
-                    let clip = v.style(ui.Style { clip_children: away < 0.999, opacity: ui.clamp01(away), transition: .Snap, pad: ui.Insets.zero() })
-                    let reach = e.reach(size)
-                    v.row("toggle", ui.Box { w: .Fixed(reach * std.num.min<f32>(away, 1.0)), h: .Fixed(reach), align: .Center, style: clip }) { mut v =>
-                        if sidebar_step(side, narrow, spec.min, .Toggle) is .Some(t) { side_button(mut v, e, spec.button_symbol, size, send(t)) }
-                    }
-                }
-                let title = if chosen < items.len() { items[chosen].words.clone() } else { "" }
-                let font = e.type_at(e.pt(e.theme.text.pane_title), e.theme.text.bar_title, .Left).tracked(e.theme.text.title_tracking * 0.5)
-                let words = v.style(ui.Style { font, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
-                v.text_box("title", title, .Hug, .Hug, words)
-                v.describe_heading()
-                body(mut v, .Bar)
-                v.spacer("push", .Fill, .Fixed(0.0))
-                body(mut v, .Actions)
-            }
-            v.row("rule", ui.Box { h: .Fixed(line) }) { mut v => shape(mut v, "ink", .Fill, .Fill, e.of(c.outline), .Sharp, 0.0) }
-            side_pages(mut v, e, chosen, body)
+    let g = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: outer })
+    v.keep_open(move g)
+    let edge = if beside > 0.001 { line } else { 0.0 }
+    let st = v.style(ui.Style { bg: .Some(e.of(c.background)), radii: .Some(ui.CornerRadii.new(r, 0.0, 0.0, r)), border_w: edge, border: if edge > 0.0 { .Some(e.of(c.outline)) } else { .None }, clip_children: true, pad: ui.Insets.xy(edge, edge), transition: .Snap })
+    let g = v.open_col("face", ui.Box { h: .Fill, style: st })
+    v.keep_open(move g)
+    let buttons = e.window_buttons(spec)
+    // Beside a sidebar that has the window's buttons, the header need not keep under them.
+    let above = if buttons.h > 0.0 && !s.narrow { 0.0 } else { e.look.safe.top }
+    // With no sidebar under them, the window's buttons are over the header.
+    let after = if s.narrow { buttons.w } else { buttons.w * (1.0 - shown) }
+    let away = if s.narrow { 1.0 } else if spec.button { 1.0 } else { 1.0 - shown }
+    let pad = e.theme.space.group
+    let bar = v.style(ui.Style { pad: ui.Insets { left: std.num.max<f32>(pad + e.look.safe.left * (1.0 - beside), after), top: above, right: std.num.max<f32>(e.side_pad(), e.look.safe.right), bottom: 0.0 } })
+    let g = v.open_row("bar", ui.Box { h: .Fixed(e.theme.size.nav_bar + above - line), align: .Center, gap: e.side_pad(), style: bar })
+    v.keep_open(move g)
+    if away > 0.001 {
+        let size = e.theme.size.button_small
+        let clip = v.style(ui.Style { clip_children: away < 0.999, opacity: ui.clamp01(away), transition: .Snap, pad: ui.Insets.zero() })
+        let reach = e.reach(size)
+        v.row("toggle", ui.Box { w: .Fixed(reach * std.num.min<f32>(away, 1.0)), h: .Fixed(reach), align: .Center, style: clip }) { mut v =>
+            if s.toggle { side_button(mut v, e, spec.button_symbol, size, s.held[items.len()]) }
         }
     }
+    let title = if s.chosen < items.len() { items[s.chosen].words.clone() } else { "" }
+    let font = e.type_at(e.pt(e.theme.text.pane_title), e.theme.text.bar_title, .Left).tracked(e.theme.text.title_tracking * 0.5)
+    let words = v.style(ui.Style { font, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+    v.text_box("title", title, .Hug, .Hug, words)
+    v.describe_heading()
 }
 
-/// The page of the chosen place. When that changes the new one comes up into the old one, which fades. `swap` does the
-/// same for content that is only as tall as it needs, and a page fills.
-@inline
-priv fn side_pages<Msg>(mut v: ui.View<Msg>, e: Env, chosen: u64, body: |mut ui.View<Msg>, move SidebarPart| -> ()) {
-    let now = v.slide("page.now", chosen.to_f32())
-    let was = v.slide("page.was", chosen.to_f32())
+/// When the chosen place changes the new page comes up into the old one, which fades. `swap` does the same for content
+/// that is only as tall as it needs, and a page fills.
+priv fn side_turn<Msg>(mut v: ui.View<Msg>, mut s: Siding) {
+    let now = v.slide("page.now", s.chosen.to_f32())
+    let was = v.slide("page.was", s.chosen.to_f32())
     let at = v.slide("page.turn", 1.0)
     let old = was.x.to_u64()
-    if now.x.to_u64() != chosen {
+    if now.x.to_u64() != s.chosen {
         old = now.x.to_u64()
         v.slide_set(was, now.x)
-        v.slide_set(now, chosen.to_f32())
+        v.slide_set(now, s.chosen.to_f32())
         v.slide_set(at, 0.0)
     }
-    let p = ui.clamp01(glide(mut v, "page.turn", 1.0, 1.0, e.theme.motion.snap))
-    v.stack("pages", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let both = old != chosen && p < 0.999
-        for n in 0..(if both { 2u64 } else { 1u64 }) {
-            let leaving = both && n == 0
-            let which = if leaving { old } else { chosen }
-            // What leaves is gone before what comes is seen: two pages of words over each other read as neither.
-            let there = if leaving { 1.0 - p * 3.0 } else if both { (p - 0.34) * 1.52 } else { 1.0 }
-            let st = v.style(ui.Style { opacity: ui.clamp01(there), transition: .Snap, pad: ui.Insets.zero() })
-            v.col_ix(which, ui.Box { h: .Fill, style: st }) { mut v =>
-                // What is leaving is only a picture.
-                if leaving { v.decorative() } else { v.shift(0.0, (1.0 - p) * 8.0) }
-                body(mut v, .Page(which))
-            }
+    s.old = old
+    s.turn = ui.clamp01(glide(mut v, "page.turn", 1.0, 1.0, s.e.theme.motion.snap))
+    let g = v.open_stack("pages", ui.Box { w: .Fill, h: .Fill })
+    v.keep_open(move g)
+    s.pages = v.open.len()
+}
+
+/// Opens the box of one page, and gives which place's it is.
+priv fn side_page<Msg>(mut v: ui.View<Msg>, e: Env, old: u64, chosen: u64, p: f32, leaving: bool, both: bool) -> u64 {
+    let which = if leaving { old } else { chosen }
+    // What leaves is gone before what comes is seen: two pages of words over each other read as neither.
+    let there = if leaving { 1.0 - p * 3.0 } else if both { (p - 0.34) * 1.52 } else { 1.0 }
+    let st = v.style(ui.Style { opacity: ui.clamp01(there), transition: .Snap, pad: ui.Insets.zero() })
+    let g = v.open_col_ix(which, ui.Box { h: .Fill, style: st })
+    v.keep_open(move g)
+    // What is leaving is only a picture.
+    if leaving { v.decorative() } else { v.shift(0.0, (1.0 - p) * 8.0) }
+    which
+}
+
+/// The strip on the sidebar's edge that a drag resizes it by.
+priv fn side_edge<Msg>(mut v: ui.View<Msg>, mut s: Siding, side: Sidebar, spec: SidebarSpec) {
+    let e = s.e
+    let (sw, wide, drag, narrow) = (s.sw, s.wide, s.drag, s.narrow)
+    v.row("edge", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("before", .Fixed(sw - 4.0), .Fill)
+        if edge_grip(mut v, e, drag, wide, spec.min, spec.max, false) is .Some((raw, cancelled)) {
+            if sidebar_step(side, narrow, spec.min, .Sized { width: raw, cancelled }) is .Some(t) { s.asks.push(t) }
         }
     }
 }
 
-priv fn side_button<Msg>(mut v: ui.View<Msg>, e: Env, symbol: str, size: f32, move msg: Msg) {
+priv fn side_button<Msg>(mut v: ui.View<Msg>, e: Env, symbol: str, size: f32, held: u32) {
     v.stack("button", ui.Box.fixed(e.reach(size), e.reach(size))) { mut v =>
         let id = v.scope_id().child("go")
         wash(mut v, e, id, size, 0.6)
         let st = v.style(e.ringed(e.flat_button(ui.Color.clear(), e.theme.shape.inner)))
-        v.button_box("go", e.say("Show or hide the sidebar"), .Fill, .Fill, st, move msg)
+        v.button_held("go", e.say("Show or hide the sidebar"), .Fill, .Fill, st, held)
         v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.system_symbol("icon", symbol, e.pt(18.0), e.pt(15.0), ui.FACE_REGULAR, .Color { color: e.color(.Secondary) })

@@ -324,7 +324,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     vein.navigation(mut v, e, "home", vein.Bar { title: "Confetti" }, { _t => .Throw }) { mut v =>
         vein.section(mut v, e, "start", "", "Tap the button, or the box below.") { mut v =>
             vein.row(mut v, e, "said", vein.Row { title: "Last", value: s.said.clone() })
-            vein.button(mut v, e, "throw", "Throw confetti", vein.ButtonSpec { style: .Prominent, size: .Large }, .Throw)
+            vein.button(mut v, e, "throw", "Throw confetti", .Throw, vein.ButtonSpec { style: .Prominent, size: .Large })
         }
         native.show(mut v, "cannon", confetti.View.Cannon { label: "Tap me" }, .Fill, .Fixed(160.0), 12.0) { x => .Some(.Heard(x)) }
     }
@@ -565,6 +565,10 @@ private final class Colors: LivePicture {
 }
 ```
 
+To hear that the app is left or is back, observe the notifications `BloodLeft` and `BloodBack`. The host posts them on an
+iPhone, an iPad and a Mac, where UIKit's own say nothing of another app's window coming in front. In Kotlin that is
+`active`, as below.
+
 On Android a moving picture is a texture that you draw into, here with a canvas.
 
 <!-- pulse: Pulse.kt -->
@@ -746,8 +750,8 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
         vein.section(mut v, e, "start", "", "") { mut v =>
             vein.row(mut v, e, "ticks", vein.Row { title: "Ticks", value: "${s.ticks} so far" })
             vein.row(mut v, e, "camera", vein.Row { title: "Camera", value: s.camera.clone() })
-            vein.button(mut v, e, "count", "Start counting", vein.ButtonSpec { style: .Prominent, size: .Large }, .Count)
-            vein.button(mut v, e, "ask", "Ask for the camera", vein.ButtonSpec { size: .Large }, .Ask)
+            vein.button(mut v, e, "count", "Start counting", .Count, vein.ButtonSpec { style: .Prominent, size: .Large })
+            vein.button(mut v, e, "ask", "Ask for the camera", .Ask, vein.ButtonSpec { size: .Large })
         }
         pulse.picture(mut v, "picture", 160.0)
     }
@@ -886,9 +890,30 @@ still be shown, which is what parts `.CanAsk` from `.SettingsOnly`. Android does
 refusals are counted: after two, the answer is `.SettingsOnly`, also for a person who twice closed the question without
 answering. The `pulse` plugin above does this for the camera.
 
+## Sound and the microphone
+
+An iPhone has one audio session for an app and Android one audio focus, and Vein alone sets them, so that one plugin
+does not silence another. Never set the category, activate the session or ask for focus yourself: hold what you need
+while you need it. `effect` is a short sound over whatever plays, `speech` is words read aloud over others turned down,
+`media` is what the person listens to, and `microphone` is listening or recording.
+
+```swift
+try answers.hold(.media) { word in ... }   // given up when the call ends or is stopped
+```
+
+```kotlin
+answers.hold(AudioNeed.media) { word -> ... }
+```
+
+The word says what to do: `pause` and `goOn` around a call or a recording, `quieter` and `louder` around words read
+over it, `end` when a call takes the microphone. After `stop`, when another app has taken the sound for good or the
+headphones are pulled, stay silent until the person says play, and call `again()` on the hold then. A second holder of
+the microphone is refused. A view, which answers no call, makes an `AudioHold` of its own (on Android
+`BloodAudio.hold(context, need)`), keeps it and says `release`.
+
 ## One package using another
 
-A plugin need not carry everything it can use. Vein's `camera` reads QR codes on Android only in an app that also has a
+A plugin need not carry everything it can use. Vein's `camera` reads QR and bar codes on Android only in an app that also has a
 package which reads them, such as `barcodes`, and names no package to find it. The one that has the thing says so in its
 `plugin.json`, with a Kotlin class of its own that has no parameters:
 
@@ -897,10 +922,10 @@ package which reads them, such as `barcodes`, and names no package to find it. T
 ```
 
 and the one that uses it asks for it by that name, in Kotlin, and takes what comes as the type both agreed on. A type of
-Kotlin's own, such as a function, needs no file that both share:
+Kotlin's or Android's own, such as a function, needs no file that both share:
 
 ```kotlin
-val reader = provided("codes") as? ((ByteArray, Int, Int, Int) -> String?)
+val reader = provided("codes") as? ((android.media.Image, Int, (String?) -> Unit) -> Unit)
 ```
 
 It is null in an app where nothing provides it. Two packages that provide the same name stop the build. The one that
@@ -919,12 +944,11 @@ its part in `plugin.json`, as Vein's own do:
 
 | Key | What it does | Who of Vein's uses it |
 |---|---|---|
-| `"config": ["confetti"]` | the app's `app.json` may say `"confetti": …`, and the plugin reads it | maps, push, attest |
+| `"config": ["confetti"]` | the app's `app.json` may say `"confetti": …`, and the plugin reads it | maps, push, attest, health |
 | `"practice": ["confetti_test"]` | the same for what only builds made for development carry | store, dictation |
 | `"ends_launch_hold": true` | app.json may say `"launch_hold"`: the plugin says when the launch screen goes | screen |
 | `"app_group": true` | its Swift reads `BloodShared`, what the app and its widgets both see in their App Group | widgets |
 | `"lingers": true` | the system goes on with what it began after the app is gone: Vein Go calls its `end()` also as it starts | background, geofence, search, shortcuts, transfers, trip |
-| `"web_credentials": true` | with `"domains"` in app.json, the app and the site share sign-ins | passkeys |
 | `"actions": "Confetti.pick"` | app.json's `"actions"` become Siri's and Shortcuts', each calling this Swift function with its id | shortcuts |
 | `"share_page": "Extension.swift"` | with `"receives"` in app.json, this file is the app's page in the iPhone's share sheet | receive |
 | `"web_worker": "worker.js"` | this is part of the web app's service worker, and runs while no page is open | notify, push, receive |

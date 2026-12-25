@@ -1,6 +1,9 @@
 package blood
 
 import android.app.DownloadManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -10,14 +13,19 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /** Downloads are the system's, uploads a job of ours. */
@@ -29,8 +37,12 @@ class TransfersPlugin : Plugin(), TransfersCalls {
     override suspend fun download(transfer: TransfersTransfer) = start(transfer, up = false)
     override suspend fun upload(transfer: TransfersTransfer) = start(transfer, up = true)
     override suspend fun cancel(name: String) = Transfers.cancel(context, name)
-    override suspend fun list(): TransfersEvent = TransfersEvent.Names(Transfers.names(context))
+    override suspend fun list(): TransfersEvent {
+        Transfers.dropStopped(context)
+        return TransfersEvent.Names(Transfers.names(context))
+    }
     override fun active(on: Boolean) { front = on; if (on) watch() }
+    fun sent(name: String, part: Double) { if (front) emit(TransfersEvent.Progress(name, part)) }
 
     private fun start(t: TransfersTransfer, up: Boolean) {
         val name = t.name; val url = t.url; val path = t.file
@@ -65,18 +77,37 @@ class TransfersPlugin : Plugin(), TransfersCalls {
 
 /** An upload is a job: Android runs it when there is a network, also after a restart. */
 class TransferJobs : JobService() {
+    /** What tells each running upload to stop, by job. */
+    private val running = HashMap<Int, AtomicBoolean>()
     private val main = Handler(Looper.getMainLooper())
 
     override fun onStartJob(p: JobParameters): Boolean {
-        thread { Transfers.send(applicationContext, p.extras) { again -> main.post { jobFinished(p, again) } } }
+        // What the person asked for says so in a notification, at once and then as it goes.
+        val shown: (Double) -> Unit = { part -> if (Build.VERSION.SDK_INT >= 34 && p.isUserInitiatedJob) show(p, part) }
+        shown(0.0)
+        val stopped = AtomicBoolean()
+        running[p.jobId] = stopped
+        thread { Transfers.send(applicationContext, p.extras, stopped, shown) { again -> main.post { running.remove(p.jobId, stopped); jobFinished(p, again) } } }
         return true
     }
-    /** Android wants the time back. True runs the job again later. */
-    override fun onStopJob(p: JobParameters): Boolean = true
+    private fun show(p: JobParameters, part: Double) {
+        if (Build.VERSION.SDK_INT < 34) return
+        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("blood.uploads", "Uploads", NotificationManager.IMPORTANCE_LOW))
+        val note = Notification.Builder(this, "blood.uploads").setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle(p.extras.getString("file")!!.substringAfterLast('/').removePrefix("tmp:")).setProgress(100, (part * 100).toInt(), false).setOnlyAlertOnce(true).setOngoing(true).build()
+        setNotification(p, p.jobId, note, JOB_END_NOTIFICATION_POLICY_REMOVE)
+    }
+    /** Android wants the time back, or the upload was cancelled. What sends now stops; true runs the job again later. */
+    override fun onStopJob(p: JobParameters): Boolean {
+        running.remove(p.jobId)?.set(true)
+        return true
+    }
 }
 
 /** What is under way, by the app's name for it. On disk, as the app may be gone when an answer comes. */
 internal object Transfers {
+    /** From this size an upload is one the person asked for, which Android 14 lets run past a job's few minutes. */
+    private const val LARGE = 20L * 1024 * 1024
     private fun kept(c: Context) = c.getSharedPreferences("blood.transfers", Context.MODE_PRIVATE)
     private fun downloads(c: Context) = c.getSystemService(DownloadManager::class.java)
     private fun jobs(c: Context) = c.getSystemService(JobScheduler::class.java)
@@ -146,30 +177,54 @@ internal object Transfers {
         }
         val job = JobInfo.Builder(id, ComponentName(c, TransferJobs::class.java)).setExtras(extras).setPersisted(true)
             .setRequiredNetworkType(if (wifi) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
-        kept(c).edit().putString(name, JSONObject().put("job", id).put("file", path).put("tries", 0).toString()).commit()
-        if (jobs(c).schedule(job.build()) != JobScheduler.RESULT_SUCCESS) throw Failure("unavailable", "Android did not take the upload.")
+        kept(c).edit().putString(name, JSONObject().put("job", id).put("file", path).put("tries", 0).put("asked", System.nanoTime()).toString()).commit()
+        val length = if (path.startsWith("asset:")) 0L else Files(c).at(path).length()
+        if (Build.VERSION.SDK_INT >= 34 && length >= LARGE) {
+            // Android takes one only from an app that is on screen, or nearly: otherwise it is a job like any other.
+            job.setUserInitiated(true).setEstimatedNetworkBytes(JobInfo.NETWORK_BYTES_UNKNOWN.toLong(), length)
+            if (jobs(c).schedule(job.build()) == JobScheduler.RESULT_SUCCESS) return
+            job.setUserInitiated(false)
+        }
+        if (jobs(c).schedule(job.build()) == JobScheduler.RESULT_SUCCESS) return
+        kept(c).edit().remove(name).commit()
+        throw Failure("unavailable", "Android did not take the upload.")
     }
 
-    /** Runs on a thread of its own. `done(true)` asks to be run again later. */
-    fun send(c: Context, extras: PersistableBundle, done: (Boolean) -> Unit) {
+    /** An upload the person stopped, among the running apps or by stopping the app by force, is gone without a word. */
+    fun dropStopped(c: Context) {
+        for (name in names(c)) {
+            val id = entry(c, name)?.takeIf { it.has("job") }?.getInt("job") ?: continue
+            if (jobs(c).getPendingJob(id) != null) continue
+            kept(c).edit().remove(name).commit()
+            tell(c, {}) { job -> TransfersEvent.TransferFailed(name, Failure("cancelled", "The upload was stopped."), job) }
+        }
+    }
+
+    /** Runs on a thread of its own. `shown` hears how far it is, `done(true)` asks to be run again later. */
+    fun send(c: Context, extras: PersistableBundle, stopped: AtomicBoolean, shown: (Double) -> Unit, done: (Boolean) -> Unit) {
         val name = extras.getString("name")!!
         val e = entry(c, name) ?: return done(false) // cancelled
         var answer: Pair<Int, ByteArray>? = null
         var words = ""
+        var open: HttpURLConnection? = null
         try {
             val link = URL(extras.getString("url")).openConnection() as HttpURLConnection
+            open = link
             link.requestMethod = extras.getString("method")
             val headers = JSONArray(extras.getString("headers"))
             for (i in 0 until headers.length()) headers.getJSONArray(i).let { link.setRequestProperty(it.getString(0), it.getString(1)) }
             link.connectTimeout = 30_000; link.readTimeout = 60_000
             link.doOutput = true
             val path = extras.getString("file")!!
-            if (!path.startsWith("asset:")) link.setFixedLengthStreamingMode(Files(c).at(path).length()) else link.setChunkedStreamingMode(0)
-            Files(c).open(path).use { from -> link.outputStream.use { from.copyTo(it) } }
+            val length = if (path.startsWith("asset:")) 0L else Files(c).at(path).length()
+            if (!path.startsWith("asset:")) link.setFixedLengthStreamingMode(length) else link.setChunkedStreamingMode(0)
+            Files(c).open(path).use { from -> link.outputStream.use { to -> copy(c, name, from, to, length, stopped, shown) } }
             val status = link.responseCode
             answer = status to ((if (status < 400) link.inputStream else link.errorStream)?.use { it.readBytes() } ?: ByteArray(0))
         } catch (error: Exception) {
             words = error.message ?: error.toString()
+            // Broken off, an upload leaves its connection open, with the server waiting on it.
+            open?.disconnect()
         }
         // Cancelled, or asked for again under this name, while it ran.
         if (entry(c, name)?.toString() != e.toString()) return done(false)
@@ -183,6 +238,24 @@ internal object Transfers {
         // Told before the job ends, so the process is still there for it.
         if (got != null) tell(c, { done(false) }) { job -> TransfersEvent.Transferred(name, got.first.toLong(), got.second, job) }
         else tell(c, { done(false) }) { job -> TransfersEvent.TransferFailed(name, Failure("unavailable", words), job) }
+    }
+
+    /** Copies, telling how far it is twice a second to the notification and to an app that is running. */
+    private fun copy(c: Context, name: String, from: InputStream, to: OutputStream, length: Long, stopped: AtomicBoolean, shown: (Double) -> Unit) {
+        val part = ByteArray(65_536); var sent = 0L; var told = 0L
+        while (true) {
+            val n = from.read(part)
+            if (n < 0) return
+            if (stopped.get()) throw IOException("Android stopped the upload before it was through.")
+            to.write(part, 0, n); sent += n
+            val now = System.nanoTime()
+            if (length > 0 && now - told >= 500_000_000) {
+                told = now
+                val at = minOf(1.0, sent.toDouble() / length)
+                shown(at)
+                Handler(Looper.getMainLooper()).post { (Headless.current()?.plugin("transfers") as? TransfersPlugin)?.sent(name, at) }
+            }
+        }
     }
 
     private fun tell(c: Context, done: () -> Unit, event: (Long) -> TransfersEvent) {

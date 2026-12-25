@@ -25,18 +25,27 @@ pub struct ButtonSpec {
     pub fill: bool = false
     /// Only the symbol shows; the words are what a screen reader says.
     pub bare: bool = false
+    /// Not `.No`: it sends the fields before it, its form. The keyboard's Return key on the last of them says this word
+    /// and presses it, and while one is wrong no press sends.
+    pub sends: ui.Sends = .No
 }
 
 /// In a section a plain button is the whole row, as in SwiftUI. `symbol` is an SF Symbol before the words.
-pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: ButtonSpec, move msg: Msg, symbol: str = "") {
+///
+/// ```blood
+/// vein.button(mut v, e, "save", "Save", .Save)
+/// vein.button(mut v, e, "new", "New plant", .New, vein.ButtonSpec { style: .Prominent }, "plus")
+/// ```
+pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, move msg: Msg, spec: ButtonSpec = ButtonSpec {}, symbol: str = "") {
     let e = around.tuned(.Button)
     let ink: Ink = if spec.role is .Destructive { .Red } else { .Tint }
     let spec = ButtonSpec { disabled: spec.disabled || e.off, ..spec }
     if spec.role is .Destructive { v.destroys() }
     let (rows, _) = row_place(v)
+    v.sends(spec.sends)
     if rows && spec.style is .Plain {
         let off = spec.disabled || e.busy
-        tap_cell(mut v, e, key, words, 0.0, if off { .Disabled } else { .Button }, move msg) { mut v =>
+        tap_cell(mut v, e, key, words, 0.0, .Grows(off), move msg) { mut v =>
             if symbol != "" { v.system_symbol("symbol", symbol, e.pt(24.0), e.pt(e.theme.text.body), ui.FACE_REGULAR, .Color { color: e.color(if off { .Tertiary } else { ink }) }); v.decorative() }
             span(mut v, e, "label", words, .Body, if off { .Tertiary } else { ink })
             v.transition(e.theme.text_motion.words)
@@ -55,12 +64,13 @@ pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words:
 ///
 /// ```blood
 /// vein.buttons(mut v, e, "ask") { mut v =>
-///     vein.button(mut v, e, "later", "Not now", vein.ButtonSpec { style: .Bordered, fill: true }, .Later)
-///     vein.button(mut v, e, "go", "Allow notifications", vein.ButtonSpec { style: .Prominent, fill: true }, .Allow)
+///     vein.button(mut v, e, "later", "Not now", .Later, vein.ButtonSpec { style: .Bordered, fill: true })
+///     vein.button(mut v, e, "go", "Allow notifications", .Allow, vein.ButtonSpec { style: .Prominent, fill: true })
 /// }
 /// ```
+@inline
 pub fn buttons<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
-    v.row(key, ui.Box { gap: e.space(.Near), justify: .Center, stacks: true }, body)
+    v.row(key, ui.Box { gap: e.space(.Near), justify: .Center, stacks: true }) { mut v => body(mut v) }
 }
 
 /// A row that does something, with a word about it on the right.
@@ -258,20 +268,15 @@ pub fn pressable<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, b:
     }
 }
 
+/// The symbol of an `icon_button` at a size and in a color of its own, for one that stands for a picture, such as the
+/// person in a profile button. Without them it has the theme's size and the text's color.
+pub struct IconSpec { pub points: Option<f32> = .None, pub color: Option<ui.Color> = .None }
+
 /// A button that is one symbol with nothing behind it, like the ones in a navigation bar. `words` is what VoiceOver says.
-pub fn icon_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg) {
-    icon_button_with(mut v, around, key, words, symbol, around.tuned(.IconButton).theme.size.icon_button_symbol, .None, move msg)
-}
-
-/// `icon_button` with its symbol at `points` and in a color of its own, for one that stands for a picture,
-/// such as the person in a profile button.
-pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, points: f32, color: ui.Color, move msg: Msg) {
-    icon_button_with(mut v, around, key, words, symbol, points, .Some(color), move msg)
-}
-
-/// Without a color it is the text's.
-priv fn icon_button_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, points: f32, own: Option<ui.Color>, move msg: Msg) {
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg, spec: IconSpec = IconSpec {}) {
     let around = around.tuned(.IconButton)
+    let points = spec.points ?? around.theme.size.icon_button_symbol
+    let own = spec.color
     if around.barred || v.springs.barred { lone_button(mut v, around, key, words, symbol, own, move msg); return }
     let side = around.theme.size.icon_button
     v.stack(key, ui.Box.fixed(side, side)) { mut v =>
@@ -343,7 +348,7 @@ priv fn held_back<Msg>(mut v: ui.View<Msg>, around: Env, words: str, at: u32) {
         let id = v.scope_id().child("action")
         let down = e.pressing(mut v, id, false)
         bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
-        v.button_held("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.ringed(unseen()) }), at)
+        v.button_held("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.unseen() }), at)
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let points = e.theme.size.bar_symbol
@@ -365,7 +370,7 @@ priv fn hover_plate<Msg>(mut v: ui.View<Msg>, e: Env, key: str, over: bool, inse
 
 /// The button of a bar and its symbol, with nothing under them.
 priv fn bar_face<Msg>(mut v: ui.View<Msg>, e: Env, words: str, symbol: str, own: Option<ui.Color>, move msg: Msg) {
-    let st = v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.ringed(unseen()) })
+    let st = v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.unseen() })
     press_box(mut v, "action", words, .Fill, .Fill, st, e.is_disabled(), move msg)
     let points = e.theme.size.bar_symbol
     v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -390,7 +395,7 @@ pub fn bar_group<Msg>(mut v: ui.View<Msg>, around: Env, key: str, count: u64, bo
     let e = around.tuned(.IconButton)
     let side = e.theme.size.icon_button
     v.stack(key, ui.Box.fixed(count.to_f32() * side, side)) { mut v =>
-        if e.barred { bar_ground(mut v, e, .None, false) }
+        if e.barred || v.springs.barred { bar_ground(mut v, e, .None, false) }
         v.row("in", ui.Box { h: .Fill }) { mut v => body(mut v, move e) }
     }
 }
@@ -434,7 +439,7 @@ pub fn bar_chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, mov
         let id = v.scope_id().child("action")
         let down = e.pressing(mut v, id, false)
         bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
-        v.button_box("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.ringed(unseen()) }), move msg)
+        v.button_box("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.unseen() }), move msg)
         // What is drawn sets the width.
         v.row("in", ui.Box { w: .Hug, min_w: side, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Tight), pad: ui.Insets.xy(e.theme.space.item, 0.0) }) { mut v => v.decorative(); body(mut v, Env { barred: false, ..e }) }
         v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.95 }])
@@ -454,10 +459,31 @@ fn Env.control_font(e: Env, size: f32, weight: u8) -> ui.Font {
     e.type_of(t.control_design ?? t.design, size, weight, .Center).tracked(t.control_tracking).shrinks(t.label_least)
 }
 
-/// The button for the one thing a screen is for: beside the tab bar (`tab_view_with`), as high as it, or anywhere else.
-/// `words` is what VoiceOver says, and with `labelled` the button says it too, beside its icon. While what it opened is
-/// `open`, its icon is a cross.
-pub fn action_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg, labelled: bool = false, open: bool = false) {
+/// A `labelled` button says its words beside its icon. While what it opened is `open`, its icon is a cross. One that
+/// `floats` stands over the page at the bottom end of the `stack` it is declared in: declare it after the page, and give
+/// it the `Env` with room for a tab bar (`above_tabs`) when there is one.
+pub struct ActionSpec { pub labelled: bool = false, pub open: bool = false, pub floats: bool = false }
+
+/// The button for the one thing a screen is for: beside the tab bar (a `trailing` of the `tab_view`), as high as it, or
+/// anywhere else. `words` is what VoiceOver says.
+///
+/// ```blood
+/// v.stack("screen", ui.Box { h: .Fill }) { mut v =>
+///     page(mut v, e)
+///     vein.action_button(mut v, e, "add", "Add bed", "plus", .Add, vein.ActionSpec { floats: true })
+/// }
+/// ```
+pub fn action_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg, spec: ActionSpec = ActionSpec {}) {
+    if !spec.floats { action_disc(mut v, around, key, words, symbol, move msg, spec); return }
+    let safe = around.look.safe
+    let margin = around.theme.space.margin
+    v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: margin, top: 0.0, right: margin + safe.right, bottom: margin + safe.bottom } }) { mut v =>
+        v.row("line", ui.Box { justify: .End }) { mut v => action_disc(mut v, around, "button", words, symbol, move msg, spec) }
+    }
+}
+
+priv fn action_disc<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg, spec: ActionSpec) {
+    let (labelled, open) = (spec.labelled, spec.open)
     let e = around.tuned(.Button)
     let c = e.theme.colors
     let high = e.theme.size.fab
@@ -497,21 +523,5 @@ pub fn action_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str
         let held = !off && e.held == id
         let down = v.live("down", if held { 1.0 } else { 0.0 }, if held { e.theme.motion.touch } else { e.theme.motion.press })
         v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
-    }
-}
-
-/// An `action_button` that floats over the page at the bottom end of the `stack` it is declared in. Declare it after
-/// the page, and give it the `Env` with room for a tab bar (`above_tabs`) when there is one.
-///
-/// ```blood
-/// v.stack("screen", ui.Box { h: .Fill }) { mut v =>
-///     page(mut v, e)
-///     vein.floating_button(mut v, e, "add", "Add bed", "plus", .Add)
-/// }
-/// ```
-pub fn floating_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str, move msg: Msg, labelled: bool = false, open: bool = false) {
-    let safe = e.look.safe
-    v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: e.theme.space.margin, top: 0.0, right: e.theme.space.margin + safe.right, bottom: e.theme.space.margin + safe.bottom } }) { mut v =>
-        v.row("line", ui.Box { justify: .End }) { mut v => action_button(mut v, e, "button", words, symbol, move msg, labelled, open) }
     }
 }

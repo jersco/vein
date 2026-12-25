@@ -6,7 +6,7 @@ import ActivityKit
 
 final class WidgetsPlugin: Plugin, WidgetsCalls {
     override func setup() {
-        NotificationCenter.default.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(active), name: Notification.Name("BloodBack"), object: nil)
         DispatchQueue.main.async { [self] in active() }
     }
     @objc private func active() { for kind in BloodShared.takeNews() { emit(WidgetsEvent.data(kind: kind, data: BloodShared.data(kind))) } }

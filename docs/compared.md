@@ -13,8 +13,56 @@ An honest list, written December 2026. Vein is a young framework on a pre-alpha 
 | Setup of permissions and entitlements | Comes with the plugin | By hand in Xcode | Comes with the plugin |
 | App size | 1.7 MB for the starter app, not compressed | | |
 
-An empty cell was not checked. **Speed has not been compared side by side.** The numbers for this framework are in
-[components.md](components.md#speed).
+An empty cell was not checked.
+
+## Measured
+
+One small app (1,000 rows with pictures, a pushed page, a text field, an animation) written in Vein, Flutter, Expo and
+Kotlin with Compose, December 2026. Medians. [bench/](../bench/README.md) has the source and the commands, and
+[bench/results.md](../bench/results.md) the ranges, the versions and the machine behind each number. Vein was 0.2.3, and
+0.2.5 in the rows marked ⁵. Android builds and tests ran on GitHub's Linux machines; no phone was used.
+The numbers from a translated emulator (x86_64, running arm64 code) are Vein's hot reload on an Android emulator and,
+for Vein and Flutter, the whole last table; no other number here is.
+
+**What you meet all day.** The two hot reload rows are a change the app has to be compiled for. One word was changed,
+but Vein 0.2.3 compiled after every save, so it is what a change to code cost. Since 0.2.6 a changed word or number that
+is drawn [does not wait for the compiler](design/literal-reload.md); that case is not in this table and has not been
+measured next to the others.
+
+| Seconds | Vein | Flutter | Expo | Compose |
+|---|---|---|---|---|
+| Hot reload of a compiled change, on an Android emulator | 3.8 | **0.66** | 0.96 ¹ | 6.7 ¹ (no hot reload: build and start) |
+| Hot reload of a compiled change, in a browser | 2.6 | **0.28** | **0.28** ¹ | |
+| A second release build | **3.5** | 20 | 26 | 1.4 ¹ |
+
+**Vein is the slow one when a change has to be compiled**, about six times Flutter on the emulator.
+
+**The rest.** Release APKs are for one CPU type, arm64. The first line of each pair is shrunk with R8, which Vein and
+Flutter do as they come; the second is what each starter does.
+
+| | Vein | Flutter | Expo | Compose |
+|---|---|---|---|---|
+| APK with R8, MB | 2.45 | 16.3 | | **1.30** |
+| APK as the starter is, MB | 2.45 | 16.3 | 34.6 | 8.0 |
+| First web load, brotli | 620 KB | 2.23 MB | **273 KB** | |
+| Clean release build, seconds | 46 | 29 | 395 | **7.2** ¹ |
+| New app to running, nothing cached, seconds | 147 | 194 | **28** ² | 158 |
+
+**On an x86_64 emulator with graphics in software, where Vein's arm64 code is translated.** These are not a phone's
+numbers; only the relation says something. Flutter is given as arm64, translated like Vein.
+
+| | Vein ⁵ | Flutter | Expo (x86_64) | Compose (not translated) |
+|---|---|---|---|---|
+| Cold start, seconds | 3.2 | 1.9 | **1.1** | 1.4 |
+| Memory with the list open, MB | 70 | 161 | 113 | **49** |
+| While the list scrolls, ms from a frame to the next | 250 | 46 | 26 | **25** |
+
+**Vein loses the start and the scrolling there, the scrolling by five times.** Why has not been found, and Vein's
+scrolling on an Android phone has not been measured. On an iPhone, see [Behind](#behind).
+
+¹ On another of GitHub's machines. ² Expo runs in Expo Go and builds nothing.
+
+SwiftUI was not measured: it needs a Mac and a test iPhone ([what it would take](../bench/README.md#swift-and-swiftui-not-measured)).
 
 ## Behind
 

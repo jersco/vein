@@ -10,7 +10,7 @@ pub struct Wanted {
     slow: bool = false
     pictures: bool = false
     update: bool = false
-    /// Write .vein/report/index.html, with the steps of each failed test as pictures.
+    /// Write .vein/report/index.html (part-2-of-6.html for a part), with the steps of each failed test as pictures.
     report: bool = false
     /// Write the results here as JUnit XML.
     junit: str = ""
@@ -21,6 +21,9 @@ pub struct Wanted {
     /// With `on`: how often a test that failed is run again, or how often every test is run.
     retry: u64 = 0
     repeat: u64 = 1
+    /// With `on`, while watching: the files saved since the last run that played. Only the tests that reach them play,
+    /// and those still owed a pass. `.None` plays all.
+    changed: Option<Vec<str>> = .None
     /// Only the second of three parts: 2 and 3. A CI gives each machine one.
     part: u64 = 1
     parts: u64 = 1
@@ -141,20 +144,25 @@ pub fn plain_name(name: str) -> str {
 fn seconds(ms: u64) -> str { if ms < 1000u64 { "$ms ms" } else { "${ms / 1000u64}.${ms % 1000u64 / 100u64} s" } }
 
 /// Whether `file`, in the folder of a package, is that package's and not one of a package inside it: a plugin's example
-/// runs its own tests.
+/// runs its own tests, and so does `live` in the tool's folder.
 pub fn Project.own_file(p: Project, folder: str, file: str) -> bool {
+    if p.own() && folder == "cli" && file.starts_with("live/") { return false }
     // A plugin's own folder is the project's: what is under it starts with nothing.
     let under = if folder == "" || folder == "." { "" } else { "$folder/" }
     !p.packs.any({ k => k.folder != folder && k.folder.starts_with(under) && join(folder, file).starts_with("${k.folder}/") })
 }
 
-/// The test files of a package, relative to its folder. A package may keep a part's tests beside the part, in a folder of
-/// its own, so those count too, as long as that folder is not a package itself. An app's folder is not searched: it
-/// holds what builds leave behind.
+/// Whether the tests of `folder` are also in folders inside it. A package may keep a part's tests beside the part, and so
+/// may the tool, which is not among `packs`. An app's folder is not searched: it holds what builds leave behind.
+pub fn Project.searched(p: Project, folder: str) -> bool {
+    (p.own() && folder == "cli" || p.packs.any({ k => k.folder == folder })) && !p.apps.any({ a => a.folder == folder })
+}
+
+/// The test files of a package, relative to its folder. Those in a folder inside count too, as long as that folder is
+/// not a package itself.
 fn Project.test_files(p: Project, folder: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
-    let deep = p.packs.any({ k => k.folder == folder }) && !p.apps.any({ a => a.folder == folder })
-    let all: Vec<str> = if deep { walk(p.path(folder)) } else { list(p.path(folder)).map({ f => f.name.clone() }) }
+    let all: Vec<str> = if p.searched(folder) { walk(p.path(folder)) } else { list(p.path(folder)).map({ f => f.name.clone() }) }
     for x in all { if x.ends_with("_tests.blood") && p.own_file(folder, x) { found.push(x.clone()) } }
     found
 }
@@ -162,9 +170,18 @@ fn Project.test_files(p: Project, folder: str) -> Vec<str> needs { std.sys.Fs } 
 /// Why there are no results. Never empty: tests that did not run must not look like tests that passed. A program that is
 /// stopped for want of memory says nothing at all.
 pub fn no_report(r: Ran) -> str {
-    let said = if r.out.trim().starts_with("{") { r.err.trim() } else { r.words() }
-    let why = "Blood ended without saying how the tests went. If the computer ran out of memory, run fewer at a time."
+    let said = if r.out.trim().starts_with("{") { "${refusals(r.out)}${r.err}".trim() } else { r.words() }
+    // Signal 9 is how a computer that has run out of memory stops a program.
+    let why = if r.killed == 9u8 { "Blood was killed (signal 9) before it could say how the tests went: the computer probably ran out of memory. `--part 1/4` runs a quarter at a time, then 2/4 to 4/4." }
+        else { "Blood ended without saying how the tests went. If the computer ran out of memory, run fewer at a time, or one part with `--part 1/4`." }
     if said == "" { why } else { "$said\n$why" }
+}
+
+/// Why Blood refused to run anything, from its report: a line for each reason.
+fn refusals(report: str) -> str {
+    let found = dict()
+    try { found = parse(report.trim(), "Blood's report")? } catch { Stop { .. } => return "" }
+    std.text.join(found.at("refusals").items().map { r => "${r.word("why", "")}\n" }, "")
 }
 
 /// How many tests Blood gets at once, on a computer with this much memory free. It checks the whole app again for every
@@ -225,6 +242,24 @@ fn Suite.take_report(mut suite: Suite, r: Ran, how: Wanted, mut frames: Vec<str>
     if (ran == 0u64 && (how.only == "" || !r.ok)) || (!r.ok && !wrong) { suite.problem = no_report(r) }
 }
 
+/// The names in what `blood test FILES --list` says: the tests that reach something in those files. `.None` when it
+/// cannot say, and every test has to count.
+pub fn listed_tests(report: str) -> Option<Vec<str>> {
+    let found = dict()
+    try { found = parse(report.trim(), "Blood's list")? } catch { Stop { .. } => return .None }
+    // For files that no test reaches, Blood refuses with these words. That is an answer: none.
+    let none = found.at("refusals").items()
+    if !found.flag("ok") && !(none.len() == 1u64 && none[0].word("why", "") == "no matching tests") { return .None }
+    .Some(found.at("choices").items().map { t => plain_name(t.word("name", "")) })
+}
+
+fn Project.reaching(p: Project, files: Vec<str>) -> Option<Vec<str>> needs { Mac } {
+    let args: Vec<str> = [p.blood(), "--json", "test"]
+    for f in files { args.push(f.clone()) }
+    args.push("--list")
+    listed_tests(run_blood(command(args, p.root, p.env(false))).out)
+}
+
 /// The files of a package's tests that `how` asks for.
 fn Project.wanted_files(p: Project, folder: str, how: Wanted) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
     // By file: a standalone app's folder has the framework in it, with tests of its own.
@@ -244,10 +279,7 @@ fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> O
     let named = if folder.starts_with("$BRIDGES/") { "${name_of(folder)}: its controls" } else { folder.clone() }
     let suite = Suite { name: if folder == "" { name_of(p.root) } else { named }, folder: folder.clone() }
     let began = std.sys.Clock.now()
-    // Its test phones speak for the app under test.
-    let tested = ""
-    for a in p.apps { if a.folder == folder { tested = a.name.clone() } }
-    p.write_words(tested)?
+    p.write_words()?
     let frames: Vec<str> = []
     let counted: Vec<TestFile> = []
     for x in files { counted.push(p.test_file(folder, x)?) }
@@ -291,13 +323,25 @@ fn Project.say_suite(p: Project, s: Suite, how: Wanted) needs { Mac } {
             say(dim("    again: vein test ${if s.folder == "" { "" } else { "${s.folder} " }}-k ${quoted(c.name)}"))
         } else if c.ms >= 3000u64 && !c.unchanged { say(dim("    slow: ${c.name}  ${seconds(c.ms)}")) }
     }
-    if failed > 0u64 { say("") }
+    if failed > 0u64 {
+        if p.words_hint(s.folder) is .Some(hint) { say(dim("\n  $hint")) }
+        say("")
+    }
 }
 
 /// Runs the tests of `folders` and writes what was asked for. True when all is well.
 pub fn Project.test(p: Project, folders: Vec<str>, how: Wanted) -> bool needs { Mac, Wires } fails { Stop } {
+    let owed: Vec<str> = []
+    p.test_owing(folders, how, mut owed)?.0
+}
+
+/// As `test`. `owed` holds the tests that have yet to pass on the target, as "folder|name": those of each package
+/// played here are written anew. Also says whether every package got as far as its tests running.
+fn Project.test_owing(p: Project, folders: Vec<str>, how: Wanted, mut owed: Vec<str>) -> (bool, bool) needs { Mac, Wires } fails { Stop } {
     if how.on != "" && !has(["web", "sim", "mac", "android"], how.on) { fail Stop { words: "vein test --on takes web, sim, mac or android so far, not \"${how.on}\".", code: 2 } }
     let fine = true
+    let whole = true
+    let reached: Option<Vec<str>> = if how.changed is .Some(files) { p.reaching(files) } else { .None }
     let suites: Vec<Suite> = []
     let all: Vec<TestFile> = []
     for f in folders {
@@ -313,8 +357,12 @@ pub fn Project.test(p: Project, folders: Vec<str>, how: Wanted) -> bool needs { 
         let ran = p.run_suite(f, files, how)?
         let (suite, frames) = ran ?? continue
         p.say_suite(suite, how)
+        if suite.problem != "" { whole = false }
         if how.on != "" && suite.problem == "" {
-            p.on_target(mut suite, how)?
+            p.on_target(mut suite, how, reached.clone(), owed.clone())?
+            let kept = owed.filter { x => !x.starts_with("$f|") }
+            for c in suite.cases { if c.failed && c.name.ends_with(" (${how.on})") { kept.push("$f|${c.name[0..c.name.len() - how.on.len() - 3u64]}") } }
+            owed = kept
             // The last word of a run must not read as if all had passed at once.
             let again: u64 = 0
             for c in suite.cases { if !c.failed && c.flaky != "" { again += 1 } }
@@ -328,41 +376,73 @@ pub fn Project.test(p: Project, folders: Vec<str>, how: Wanted) -> bool needs { 
     }
     // Words that fit no test must not look like tests that passed either.
     if how.only != "" && suites.len() == 0 { say("${red("✗")} No test has \"${how.only}\" in its name."); fine = false }
-    if how.junit != "" { write(p.path(how.junit), junit(suites))? }
+    if how.junit != "" { write(p.given(how.junit), junit(suites))? }
     if how.report {
-        let at = p.report(suites)?
+        let at = p.report(suites, how.part, how.parts)?
         say("Report: ${p.short(at)}")
     }
-    fine
+    (fine, whole)
 }
 
-/// Runs them again after every change, until stopped.
+/// Runs them again after every change, until stopped. On a target, the first run plays every test, and those after it
+/// only the tests that use something in a file that was saved, and those that have not passed there yet.
 pub fn Project.watch_tests(p: Project, folders: Vec<str>, how: Wanted) needs { Mac, Wires } fails { Stop } {
     let going = true
     let places: Vec<str> = [p.path(p.pkg)]
     for f in folders { places.push(p.path(f)) }
+    let owed: Vec<str> = []
+    let next = how.clone()
     while going {
-        let was = saved_state(places)
-        let _ = p.test(folders, how)?
+        let was = saved_files(places)
+        let (_, whole) = p.test_owing(folders, next, mut owed)?
         say(dim("Watching for changes. Ctrl-C stops."))
-        while saved_state(places) == was { std.sys.Clock.sleep(std.time.millis(300)) }
+        let now = saved_files(places)
+        while changed_files(was, now) is .Some(x) && x.len() == 0u64 {
+            std.sys.Clock.sleep(std.time.millis(300))
+            now = saved_files(places)
+        }
         say("")
+        if how.on == "" { continue }
+        // After a run that did not compile nothing has been played: what it was to play still is.
+        let files = changed_files(was, now)
+        if whole { next.changed = files }
+        else if next.changed is .Some(before) && files is .Some(more) {
+            let all = before.clone()
+            for f in more { all.push(f.clone()) }
+            next.changed = .Some(all)
+        } else { next.changed = .None }
     }
 }
 
-/// Changes when a file of code is saved, added or removed.
-fn saved_state(places: Vec<str>) -> str needs { std.sys.Fs } {
-    let last: i64 = 0
-    let count: u64 = 0
+/// The files of code and when each was saved.
+fn saved_files(places: Vec<str>) -> Vec<(str, i64)> needs { std.sys.Fs } {
+    let out: Vec<(str, i64)> = []
     for place in places {
         for f in walk(place) {
             if !f.ends_with(".blood") && !f.ends_with(".json") || f.starts_with(".") || f.contains("/.") { continue }
             let at = try { std.sys.Fs.stat("$place/$f")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
-            if at > last { last = at }
-            count += 1
+            out.push(("$place/$f", at))
         }
     }
-    "$count $last"
+    out
+}
+
+/// The files saved or added between two looks. `.None` when Blood cannot be asked by files of code which tests that
+/// touches: a file is gone, or one that is not code changed.
+pub fn changed_files(was: Vec<(str, i64)>, now: Vec<(str, i64)>) -> Option<Vec<str>> {
+    let before: Map<str, i64> = Map.new()
+    for x in was { before.insert(x.0.clone(), x.1) }
+    let out: Vec<str> = []
+    let kept: u64 = 0
+    for x in now {
+        let old = before.lookup(x.0)
+        if old is .Some(_) { kept += 1u64 }
+        if old is .Some(at) && at == x.1 { continue }
+        if !x.0.ends_with(".blood") { return .None }
+        out.push(x.0.clone())
+    }
+    if kept < was.len() { return .None }
+    .Some(out)
 }
 
 fn xml(s: str) -> str {

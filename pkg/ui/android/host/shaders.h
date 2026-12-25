@@ -4,15 +4,29 @@ struct ShaderSource { const char *name, *vertex, *fragment; };
 static const ShaderSource SHADERS[] = {
 { "glyph", R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
+#ifdef VULKAN
+void put(vec2 pt) {
+    vec2 p = pt / max(view, vec2(1.0)) * 2.0 - 1.0;
+    if (rotation == 1) p = vec2(-p.y, p.x); else if (rotation == 2) p = -p; else if (rotation == 3) p = vec2(p.y, -p.x);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+#else
 void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
-vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
+#endif
+vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
 flat out uint turn_slot;
@@ -40,14 +54,27 @@ void main() {
 })glsl",
 R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
+#ifdef VULKAN
+vec2 pixel() {
+    vec2 at = gl_FragCoord.xy;  // in the picture as it lies, which may be turned; upright is its size the right way up
+    return rotation == 1 ? vec2(at.y, upright.y - at.x) : rotation == 2 ? upright - at : rotation == 3 ? vec2(upright.x - at.y, at.x) : at;
+}
+#else
 vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
+#endif
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -132,15 +159,29 @@ void main() {
 })glsl" },
 { "image", R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
+#ifdef VULKAN
+void put(vec2 pt) {
+    vec2 p = pt / max(view, vec2(1.0)) * 2.0 - 1.0;
+    if (rotation == 1) p = vec2(-p.y, p.x); else if (rotation == 2) p = -p; else if (rotation == 3) p = vec2(p.y, -p.x);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+#else
 void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
-vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
+#endif
+vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
 flat out uint turn_slot;
@@ -175,14 +216,27 @@ void main() {
 })glsl",
 R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
+#ifdef VULKAN
+vec2 pixel() {
+    vec2 at = gl_FragCoord.xy;  // in the picture as it lies, which may be turned; upright is its size the right way up
+    return rotation == 1 ? vec2(at.y, upright.y - at.x) : rotation == 2 ? upright - at : rotation == 3 ? vec2(upright.x - at.y, at.x) : at;
+}
+#else
 vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
+#endif
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -250,17 +304,81 @@ void main() {
     ink = vec4(c.rgb * c.a, c.a) * tint * cover;
     if (ink.a <= 0.0005) discard;
 })glsl" },
-{ "quad", R"glsl(#version 300 es
+{ "inside", R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
+#ifdef VULKAN
+void put(vec2 pt) {
+    vec2 p = pt / max(view, vec2(1.0)) * 2.0 - 1.0;
+    if (rotation == 1) p = vec2(-p.y, p.x); else if (rotation == 2) p = -p; else if (rotation == 3) p = vec2(p.y, -p.x);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+#else
 void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
-vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
+#endif
+vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
+vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
+
+flat out uint turn_slot;
+void turn_by(uint slot) { turn_slot = slot < 16383u && clip_part(slot, 1).x < 0.0 ? slot : 0xFFFFFFFFu; }
+vec2 turned(vec2 p) {
+    if (turn_slot == 0xFFFFFFFFu) return p;
+    vec4 t = clip_part(turn_slot + 1u, 0);
+    return vec2(t.x * p.x - t.y * p.y + t.z, t.y * p.x + t.x * p.y + t.w);
+}
+
+layout(location=0) in vec4 i_rect; layout(location=1) in vec4 i_clip; layout(location=2) in uvec2 i_kind;
+layout(location=3) in vec4 i_radii; layout(location=4) in vec4 i_border; layout(location=5) in vec4 i_fill;
+layout(location=6) in vec4 i_second; layout(location=7) in vec4 i_shadow;
+flat out vec4 rect, clip, round, radii, border, fill, second, shadow; flat out uvec2 kind;
+void main() {
+    rect = i_rect; radii = i_radii; border = i_border; fill = i_fill; second = i_second; shadow = i_shadow;
+    kind = uvec2(i_kind.x & 255u, i_kind.y);
+    round = vec4(0.0); clip = min(i_clip, vec4(9e8)); turn_slot = 0xFFFFFFFFu;
+    if ((i_kind.y & 32u) != 0u) { clip = clip_part(i_kind.y >> 16u, 0); round = clip_part(i_kind.y >> 16u, 1); turn_by(i_kind.y >> 16u); }
+    float pad = kind.x == 0u && shadow.x > 0.01 && shadow.w > 0.001 ? shadow.x * 0.5 * clamp(sqrt(2.0 * log(max(250.0 * shadow.w, 1.0))), 1.0, 3.6) + abs(shadow.y) + 2.0 : 1.5;
+    put(turned(rect.xy - pad + corner() * (rect.zw + 2.0 * pad)));
+})glsl",
+R"glsl(#version 300 es
+precision highp float; flat in vec4 fill; out vec4 ink;
+void main() { ink = fill; })glsl" },
+{ "quad", R"glsl(#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
+uniform vec2 view;    // in points
+uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
+#define sat(x) clamp(x, 0.0, 1.0)
+#define half_px (0.5 / max(scale, 1.0))
+
+uniform sampler2D clips;  // two texels each: rect, radii
+#ifdef VULKAN
+void put(vec2 pt) {
+    vec2 p = pt / max(view, vec2(1.0)) * 2.0 - 1.0;
+    if (rotation == 1) p = vec2(-p.y, p.x); else if (rotation == 2) p = -p; else if (rotation == 3) p = vec2(p.y, -p.x);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+#else
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
+#endif
+vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
 flat out uint turn_slot;
@@ -285,14 +403,27 @@ void main() {
 })glsl",
 R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
+#ifdef VULKAN
+vec2 pixel() {
+    vec2 at = gl_FragCoord.xy;  // in the picture as it lies, which may be turned; upright is its size the right way up
+    return rotation == 1 ? vec2(at.y, upright.y - at.x) : rotation == 2 ? upright - at : rotation == 3 ? vec2(upright.x - at.y, at.x) : at;
+}
+#else
 vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
+#endif
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -493,15 +624,29 @@ void main() {
 })glsl" },
 { "stroke", R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
+#ifdef VULKAN
+void put(vec2 pt) {
+    vec2 p = pt / max(view, vec2(1.0)) * 2.0 - 1.0;
+    if (rotation == 1) p = vec2(-p.y, p.x); else if (rotation == 2) p = -p; else if (rotation == 3) p = vec2(p.y, -p.x);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+#else
 void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
-vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
+#endif
+vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
 flat out uint turn_slot;
@@ -543,14 +688,27 @@ void main() {
 })glsl",
 R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
+#ifdef VULKAN
+vec2 pixel() {
+    vec2 at = gl_FragCoord.xy;  // in the picture as it lies, which may be turned; upright is its size the right way up
+    return rotation == 1 ? vec2(at.y, upright.y - at.x) : rotation == 2 ? upright - at : rotation == 3 ? vec2(upright.x - at.y, at.x) : at;
+}
+#else
 vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
+#endif
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
@@ -690,15 +848,29 @@ void main() {
 })glsl" },
 { "triangle", R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 uniform sampler2D clips;  // two texels each: rect, radii
+#ifdef VULKAN
+void put(vec2 pt) {
+    vec2 p = pt / max(view, vec2(1.0)) * 2.0 - 1.0;
+    if (rotation == 1) p = vec2(-p.y, p.x); else if (rotation == 2) p = -p; else if (rotation == 3) p = vec2(p.y, -p.x);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+#else
 void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
-vec2 corner() { int i = gl_VertexID; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
+#endif
+vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 
 flat out uint turn_slot;
@@ -725,14 +897,27 @@ void main() {
 })glsl",
 R"glsl(#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
 uniform vec2 view;    // in points
 uniform float scale;  // pixels in a point
 uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
 #define sat(x) clamp(x, 0.0, 1.0)
 #define half_px (0.5 / max(scale, 1.0))
 
 out vec4 ink;
+#ifdef VULKAN
+vec2 pixel() {
+    vec2 at = gl_FragCoord.xy;  // in the picture as it lies, which may be turned; upright is its size the right way up
+    return rotation == 1 ? vec2(at.y, upright.y - at.x) : rotation == 2 ? upright - at : rotation == 3 ? vec2(upright.x - at.y, at.x) : at;
+}
+#else
 vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
+#endif
 vec2 place() { return pixel() / max(scale, 1e-4); }
 
 float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {

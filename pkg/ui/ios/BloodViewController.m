@@ -13,7 +13,8 @@ enum { Tick = 1, Resize, Move, Down, Up, Scroll, Key };
 // `ui.engine.EV_MODS` and `EV_KEY_UP`: the modifiers held changed, and a key came up.
 enum { Mods = 14, KeyUp = 18 };
 // `Moved`: the finger did more than tap.
-enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, TookKey = 16, FeelsTick = 64, FeelsKnock = 128, HasBack = 1 << 24 };
+enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, TookKey = 16, FeelsTick = 64, FeelsKnock = 128, HasBack = 1 << 24, FormGone = 1 << 29 };
+@class BloodForm, BloodAsked, BloodField;
 // An EV_PAN of Blood's gesture.blood, and its phases.
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
 enum { Pinch = 263, RawTouch = 264, Wheel = 265, SecondFinger = 1 << 8 };
@@ -41,8 +42,9 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 // The focused Blood field after the last frame, and the field the input session mirrors.
 @property(nonatomic) uint64_t field, mirrored;
 @property(nonatomic) NSString *fieldText;
-// Which keyboard the focused field asks for, as ui.Keyboard counts them.
-@property(nonatomic) uint16_t fieldKeyboard;
+// The inputs the last frame told of: the focused field's and its form's.
+@property(nonatomic) NSArray<BloodAsked *> *fields;
+@property(nonatomic) BloodForm *form;
 @property(nonatomic, copy) void (^trapped)(NSString *);
 @property(nonatomic) NSRange fieldSelection;
 @property(nonatomic) BOOL mirroring;
@@ -53,13 +55,15 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @property(nonatomic) CADisplayLink *link;
 @property(nonatomic) BOOL together; // This frame goes on screen with what UIKit moves.
 @property(nonatomic) UITextField *input;
+- (void)focusField:(uint64_t)node;
+- (void)pressReturn:(BOOL)away;
 @property(nonatomic) NSUInteger editorBytes;
 @property(nonatomic) NSDictionary<NSNumber *, UIAccessibilityElement *> *elements;
 // A press that waits until the touch turns out not to be a scroll.
 @property(nonatomic) BOOL held;
 @property(nonatomic, weak) UITouch *finger;
 @property(nonatomic, weak) UITouch *other; // a second one beside it
-@property(nonatomic) BOOL suspended, retry, inFlight;
+@property(nonatomic) BOOL suspended, stops, retry, inFlight;
 @property(nonatomic) CGSize size;
 // Its top is the keyboard's top. `covered` is how much of the bottom the keyboard hides in this frame, or 0 when that is
 // no more than a tab bar, and `following` is until when the keyboard moves.
@@ -91,6 +95,7 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @property(nonatomic) UIView *screen;
 @end
 
+#include "BloodFill.inc"
 #include "BloodStopped.inc"
 #include "BloodSaved.inc"
 
@@ -213,12 +218,25 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
     BloodSurface *s = surface(h);
     // ui.ios.Surface.frame submits the full clipped visible() snapshot, so removed IDs are already absent from nodes.
     if (!s || count > UINT32_MAX || (count && !nodes) || (removedCount && !removed) || (n && !p)) return 0;
-    // The focused field for the input session: a lone text field without an area, after the tree.
-    BOOL editor = count == 1 && nodes[0].role == UI_A11Y_ROLE_TEXT_FIELD && !nodes[0].w && !nodes[0].h;
-    s.field = editor ? nodes[0].id : 0;
-    s.fieldText = editor ? (span(p, n, nodes[0].value_at, nodes[0].value_len) ?: @"") : nil;
-    s.fieldKeyboard = editor ? nodes[0].reserved : 0;
-    if (editor) return 1;
+    // After the tree come the inputs: the focused field's and its form's.
+    BOOL editor = count && nodes[0].way == UINT32_MAX;
+    s.field = 0;
+    s.fieldText = nil;
+    if (editor) {
+        NSMutableArray<BloodAsked *> *asked = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+        for (uint64_t i = 0; i < count; i++) {
+            BloodAsked *a = [BloodAsked new];
+            a.node = nodes[i].id;
+            a.frame = CGRectMake(nodes[i].x, nodes[i].y, nodes[i].w, nodes[i].h);
+            a.text = span(p, n, nodes[i].value_at, nodes[i].value_len) ?: @"";
+            a.label = span(p, n, nodes[i].label_at, nodes[i].label_len) ?: @"";
+            a.keys = nodes[i].extra;
+            [asked addObject:a];
+            if (a.keys & 32768) { s.field = a.node; s.fieldText = a.text; }
+        }
+        s.fields = asked;
+        return 1;
+    }
     NSArray *prevOrdered = s.accessibilityElements;
     BOOL layoutChanged = (prevOrdered == nil && count > 0) || (prevOrdered.count != count);
     NSMutableArray *ordered = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
@@ -236,11 +254,17 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         e.node = node->id;
         e.accessibilityLabel = span(p, n, node->label_at, node->label_len);
         e.accessibilityValue = span(p, n, node->value_at, node->value_len);
-        e.accessibilityTraits = a11yTraitsForNode(node, node->role == UI_A11Y_ROLE_TEXT_FIELD ? s.input.accessibilityTraits : 0);
+        // A field is to VoiceOver what its own input is, a secure one only if it is. One without is what the spare is.
+        e.accessibilityTraits = a11yTraitsForNode(node, node->role == UI_A11Y_ROLE_TEXT_FIELD ? ([s.form inputOf:node->id] ?: s.form.spare).accessibilityTraits : 0);
         e.field = node->role == UI_A11Y_ROLE_TEXT_FIELD;
         e.way = node->way;
         e.pressable = node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH || node->role == UI_A11Y_ROLE_TEXT_FIELD || node->role >= UI_A11Y_ROLE_RADIO;
         e.onTop = (node->flags & UI_A11Y_FLAG_ON_TOP) != 0;
+        // What can open says whether it is, from iOS 18 on.
+        if (@available(iOS 18.0, *)) {
+            e.accessibilityExpandedStatus = (node->extra & 3) == 2 ? UIAccessibilityExpandedStatusExpanded
+                : (node->extra & 3) == 1 ? UIAccessibilityExpandedStatusCollapsed : UIAccessibilityExpandedStatusUnsupported;
+        }
         e.accessibilityFrameInContainerSpace = frame;
         next[key] = e;
         [ordered addObject:e];
@@ -388,6 +412,9 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     NSMutableDictionary<NSNumber *, NSNumber *> *_grew; // and as it is now, where that differs
     uint32_t _fresh;           // a slot with a frame that is not on screen yet
     NSTimer *_due;             // wakes the screen's refreshes for the app's next timer
+#if TARGET_OS_MACCATALYST
+    BOOL _waited;              // the first picture has waited for what the window's buttons cover
+#endif
 }
 + (Class)layerClass { return CAMetalLayer.class; }
 - (BOOL)canBecomeFirstResponder { return YES; }
@@ -424,13 +451,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     self.contentMode = UIViewContentModeTopLeft;
     self.multipleTouchEnabled = YES;
     // Only the system input session lives here. Blood paints the entire field.
-    _input = [[UITextField alloc] initWithFrame:CGRectZero];
-    _input.autocorrectionType = UITextAutocorrectionTypeNo;
-    _input.isAccessibilityElement = NO;
-    _input.autocapitalizationType = UITextAutocapitalizationTypeSentences;
-    _input.returnKeyType = UIReturnKeyDone;
-    _input.delegate = self;
-    [self addSubview:_input];
+    _form = [[BloodForm alloc] initIn:self edited:@selector(edited:)];
+    _input = _form.spare;
     [self registerForTraitChanges:@[UITraitUserInterfaceStyle.class, UITraitPreferredContentSizeCategory.class]
                        withAction:@selector(sendTraits)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sendTraits) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
@@ -449,19 +471,22 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [self addGestureRecognizer:pinch];
     [self addInteraction:[[UIDropInteraction alloc] initWithDelegate:(id<UIDropInteractionDelegate>)self]];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-    [nc addObserver:self selector:@selector(edited:) name:UITextFieldTextDidChangeNotification object:_input];
     [nc addObserver:self selector:@selector(keyboardMoves:) name:UIKeyboardWillChangeFrameNotification object:nil];
     [nc addObserver:self selector:@selector(putAway:) name:@"BloodKeyboardPutAway" object:nil];
+    // Before all who tell the app that it is left, so that what it changes on hearing it is written at once.
+    watchSaved();
     // Before `suspend:`, which stops events: keys that come up while another app is in front are never said.
-    [nc addObserver:self selector:@selector(letKeysGo:) name:UIApplicationWillResignActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(letKeysGo:) name:@"BloodLeft" object:nil];
 #if TARGET_OS_MACCATALYST
     [mac_workspace() addObserver:self forKeyPath:@"voiceOverEnabled" options:0 context:NULL];
     // A Mac window stays in view, and goes on moving, while another app is in front.
     [nc addObserver:self selector:@selector(suspend:) name:UISceneDidEnterBackgroundNotification object:nil];
     [nc addObserver:self selector:@selector(resume:) name:UISceneWillEnterForegroundNotification object:nil];
 #else
-    [nc addObserver:self selector:@selector(suspend:) name:UIApplicationWillResignActiveNotification object:nil];
-    [nc addObserver:self selector:@selector(resume:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(suspend:) name:@"BloodLeft" object:nil];
+    // iOS ends an app that draws in the background.
+    [nc addObserver:self selector:@selector(halt) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [nc addObserver:self selector:@selector(resume:) name:@"BloodBack" object:nil];
 #endif
     return self;
 }
@@ -513,16 +538,38 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     // Takes the finger away and stops a page that is still gliding.
     [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
     _finger = _other = nil;
+    _link.paused = YES;
+#if !TARGET_OS_MACCATALYST
+    // Who tells the app that it is left, such as the `application` plugin, hears of it from the same notification, after
+    // this view. The app still hears them, and draws: it is in front until this turn is over, and its picture for the app
+    // switcher is taken later.
+    if ([notification.name isEqualToString:@"BloodLeft"]) {
+        _stops = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (self.stops) [self halt]; });
+        return;
+    }
+#endif
+    [self halt];
+}
+
+// Nothing more is sent or drawn until `resume:`.
+- (void)halt {
+    _stops = NO;
     _suspended = YES;
     _link.paused = YES;
 }
 
 - (void)resume:(NSNotification *)notification {
     if ([self isOfAnotherScene:notification]) return;
-    _suspended = NO;
-    [self send:Away mods:0 a:0 b:0 text:nil];
+    // An iPhone says it is active after the first picture too: nothing was taken away, so nothing is drawn again.
+    if (notification && _handle && !_suspended && !_stops) return;
+    _stops = _suspended = NO;
+    // `Later`: the layout that follows draws.
+    [self send:Away mods:Later a:0 b:0 text:nil];
     _size = CGSizeZero;
     [self setNeedsLayout];
+    // Now, on the way back, or the display link may tick in between and draw a second time.
+    if (_handle) [self layoutIfNeeded];
 }
 
 - (void)keyboardMoves:(NSNotification *)notification {
@@ -584,6 +631,17 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     } else {
         ui_metal_resize(_renderer, full.width, full.height, scale);
     }
+#if TARGET_OS_MACCATALYST
+    // A window says what its three buttons cover only after its first commit, a moment later, and lays out again then:
+    // the first picture waits for that, so that it is not drawn under them. One that says nothing (full screen) is drawn
+    // a little later.
+    if (!_waited && self.safeAreaInsets.top == 0) {
+        _waited = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self setNeedsLayout]; });
+        return;
+    }
+    _waited = YES;
+#endif
     _size = size;
     _scale = scale;
     [self sendTraits:4];
@@ -712,6 +770,10 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 
 - (void)safeAreaInsetsDidChange {
     [super safeAreaInsetsDidChange];
+#if TARGET_OS_MACCATALYST
+    // Before the first picture there is no size to draw at: the layout that follows says both.
+    if (CGSizeEqualToSize(_size, CGSizeZero)) return;
+#endif
     [self sendTraits];
 }
 
@@ -837,10 +899,12 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         [self mirror:kind == UI_EV_COMMIT || kind == UI_EV_PREEDIT];
         if (!_away && !_input.isFirstResponder && [_input becomeFirstResponder]) [self mirror:NO];
         _mirroring = NO;
-    } else if (_input.isFirstResponder || _input.hasText) {
+    } else {
         if (_input.isFirstResponder) { [_input resignFirstResponder]; [self performSelector:@selector(listen) withObject:nil afterDelay:0]; }
-        _input.text = @"";
         _mirrored = 0;
+        // The form went and nothing is typed in: without its inputs, iPhone offers to keep the password.
+        // One with the keyboard is another form's by now, which has already taken the old one's place.
+        if (requests & FormGone && !_input.isFirstResponder) { [_form clear]; _input = _form.spare; }
     }
     return YES;
 }
@@ -883,24 +947,17 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
                        (NSUInteger)[_input offsetFromPosition:r.start toPosition:r.end]);
 }
 
-- (void)keyboard {
-    static const UIKeyboardType kinds[] = { UIKeyboardTypeDefault, UIKeyboardTypeNumberPad, UIKeyboardTypeDecimalPad,
-        UIKeyboardTypeEmailAddress, UIKeyboardTypeURL, UIKeyboardTypePhonePad };
-    BOOL code = _fieldKeyboard == 6;
-    UIKeyboardType kind = _fieldKeyboard < 6 ? kinds[_fieldKeyboard] : code ? UIKeyboardTypeNumberPad : UIKeyboardTypeDefault;
-    UITextContentType content = code ? UITextContentTypeOneTimeCode : nil;
-    if (_input.keyboardType == kind && (_input.textContentType == content || [_input.textContentType isEqualToString:content])) return;
-    _input.keyboardType = kind;
-    _input.textContentType = content;
-    BOOL plain = kind == UIKeyboardTypeEmailAddress || kind == UIKeyboardTypeURL;
-    _input.autocapitalizationType = plain ? UITextAutocapitalizationTypeNone : UITextAutocapitalizationTypeSentences;
-    if (_input.isFirstResponder) [_input reloadInputViews];
-}
-
 // Blood's field is the truth, except for the selection right after UIKit made an edit.
 - (void)mirror:(BOOL)edited {
     if (!_fieldText) return;
     BOOL switched = _mirrored != _field;
+    BloodField *now = [_form show:_fields focus:_field];
+    if (now && now != _input) {
+        BOOL typing = _input.isFirstResponder;
+        _input = now;
+        // From one input to the next, so that the keys stay up.
+        if (typing) [_input becomeFirstResponder];
+    }
     NSRange at = _fieldSelection;
     if (edited && !switched) {
         // The app may have filtered the edit: keep the caret's distance from the end.
@@ -908,7 +965,6 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         NSUInteger tail = _input.text.length - NSMaxRange(at);
         if (![_input.text isEqualToString:_fieldText]) at = NSMakeRange(_fieldText.length > tail ? _fieldText.length - tail : 0, 0);
     }
-    [self keyboard];
     BOOL replaced = switched || ![_input.text isEqualToString:_fieldText];
     if (replaced) _input.text = _fieldText;
     _mirrored = _field;
@@ -921,7 +977,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 
 - (void)textFieldDidChangeSelection:(UITextField *)field {
     // The text differs while UIKit is in the middle of an edit; edited: follows.
-    if (_mirroring || _inFlight || _mirrored != _field || ![field.text isEqualToString:_fieldText]) return;
+    if (field != _input || _mirroring || _inFlight || _mirrored != _field || ![field.text isEqualToString:_fieldText]) return;
     NSRange r = [self selection];
     if (!NSEqualRanges(r, _fieldSelection)) [self send:Select mods:0 a:(int32_t)r.location b:(int32_t)NSMaxRange(r) text:nil];
 }
@@ -935,21 +991,36 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     UIAccessibilityPostNotification(UIAccessibilityPageScrolledNotification, nil);
     return YES;
 }
-- (void)edited:(NSNotification *)notification {
-    (void)notification;
-    NSData *text = [_input.text dataUsingEncoding:NSUTF8StringEncoding];
+- (void)edited:(BloodField *)field {
+    NSData *text = [field.text dataUsingEncoding:NSUTF8StringEncoding];
+    // One that does not have the keyboard changes when iPhone fills the form in.
+    if (field != _input) { [self send:UI_EV_COMMIT mods:1 /* ui.ios.FILL */ a:(int32_t)field.node b:(int32_t)(field.node >> 32) text:text]; return; }
     [self send:_input.markedTextRange ? UI_EV_PREEDIT : UI_EV_COMMIT mods:0 a:0 b:0 text:text];
     [self textFieldDidChangeSelection:_input];
+}
+- (void)focusField:(uint64_t)node { [self send:UI_EV_A11Y_ACTION mods:UI_A11Y_ACT_FOCUS a:(int32_t)node b:(int32_t)(node >> 32) text:nil]; }
+// A key of the screen's keyboard is never held, so it comes up at once.
+- (void)pressReturn:(BOOL)away {
+    [self send:Key mods:away ? 64 /* ui.ios.PUT_AWAY */ : 0 a:UI_KEY_ENTER b:0 text:nil];
+    [self send:KeyUp mods:0 a:UI_KEY_ENTER b:0 text:nil];
 }
 - (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)replacement {
     NSString *value = [field.text stringByReplacingCharactersInRange:range withString:replacement];
     NSUInteger bytes = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    return (bytes <= _editorBytes || bytes < [field.text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) &&
-           [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
+    BOOL fits = (bytes <= _editorBytes || bytes < [field.text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) &&
+                [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
+    // iPhone empties a password field that is typed in again. Blood's text stays, so what is typed is put in by hand.
+    if (fits && field.secureTextEntry && !range.length && replacement.length == 1 && field.text.length) {
+        field.text = value;
+        UITextPosition *at = [field positionFromPosition:field.beginningOfDocument offset:(NSInteger)(range.location + replacement.length)];
+        if (at) field.selectedTextRange = [field textRangeFromPosition:at toPosition:at];
+        [self edited:(BloodField *)field];
+        return NO;
+    }
+    return fits;
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)field {
-    // A key of the screen's keyboard is never held, so it comes up at once.
-    if (!field.markedTextRange) { [self send:Key mods:0 a:UI_KEY_ENTER b:0 text:nil]; [self send:KeyUp mods:0 a:UI_KEY_ENTER b:0 text:nil]; }
+    if (!field.markedTextRange) [self pressReturn:NO];
     return NO;
 }
 #include "BloodKeys.inc"
@@ -987,6 +1058,10 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.keyboardLayoutGuide.usesBottomSafeArea = NO;
+#if TARGET_OS_MACCATALYST
+    // A window is on screen a moment before its first picture: the launch screen's color or the system's, never black.
+    self.view.backgroundColor = [UIColor colorNamed:@"LaunchGround"] ?: UIColor.systemBackgroundColor;
+#endif
     [self addSurface];
     start_hold(self.view);
 #if BLOOD_GUEST

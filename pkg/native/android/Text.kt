@@ -16,9 +16,9 @@ import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 
-/** Text input that needs Android's own: many lines with selection and spelling, and passwords with autofill. */
+/** Text input that needs Android's own: many lines with selection and spelling. */
 class TextPlugin : Plugin() {
-    override fun view(kind: String) = when (kind) { "editor" -> TextInput(this, false); "secure" -> TextInput(this, true); else -> null }
+    override fun view(kind: String) = if (kind == "editor") TextInput(this) else null
 }
 
 /**
@@ -37,7 +37,7 @@ private class Echo {
 }
 
 @SuppressLint("ViewConstructor")
-class TextInput(plugin: Plugin, private val secret: Boolean) : NativeView(plugin), TextWatcher {
+class TextInput(plugin: Plugin) : NativeView(plugin), TextWatcher {
     private val input = Typed(context)
     private val echo = Echo()
     private var putting = false
@@ -55,29 +55,20 @@ class TextInput(plugin: Plugin, private val secret: Boolean) : NativeView(plugin
     init {
         input.background = null
         input.includeFontPadding = false
-        input.inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
-        input.gravity = if (secret) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.TOP or Gravity.START
-        input.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or (if (secret) EditorInfo.IME_ACTION_DONE else 0)
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+        input.gravity = Gravity.TOP or Gravity.START
+        input.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
         input.addTextChangedListener(this)
         input.setOnFocusChangeListener { _, on ->
             if (on) say("focus")
             // The keyboard goes when no other field takes over, however the focus was lost.
             else { say("blur"); plugin.native.view.later.post { if (plugin.native.view.activity.currentFocus?.onCheckIsTextEditor() != true) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(plugin.native.view.windowToken, 0) } }
         }
-        input.setOnEditorActionListener { _, action, _ ->
-            if (!secret || action != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
-            context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
-            plugin.native.view.requestFocus()
-            say("done")
-            true
-        }
         addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
     override fun drive(what: String, words: String) {
         if (!input.isFocused && input.requestFocus()) context.getSystemService(InputMethodManager::class.java).showSoftInput(input, 0)
         if (what == "focus") return
-        if (secret && what == "enter") { input.onEditorAction(EditorInfo.IME_ACTION_DONE); return }
         // One that only shows its words cannot have the keyboard.
         if (!input.isFocusable) return
         val typed = if (what == "enter") "\n" else words
@@ -101,16 +92,17 @@ class TextInput(plugin: Plugin, private val secret: Boolean) : NativeView(plugin
         input.textSelectHandleRight?.setTint(tint)
         val behind = r.color()
         setBackgroundColor(if (over) 0 else behind)
-        val side = (r.num() * scale).toInt(); val top = if (secret) 0 else (12 * scale).toInt()
+        val side = (r.num() * scale).toInt(); val top = (12 * scale).toInt()
         input.setPadding(side, top, side, top)
         val flag = r.flag()
-        if (secret) input.setAutofillHints(if (flag) "newPassword" else "password") else { input.isFocusable = !flag; input.isFocusableInTouchMode = !flag }
+        input.isFocusable = !flag
+        input.isFocusableInTouchMode = !flag
         val begin = r.flag()
         if (begin && !begins) post { if (isAttachedToWindow && input.requestFocus()) context.getSystemService(InputMethodManager::class.java).showSoftInput(input, 0) }
         begins = begin
         r.flag() // Android's keyboards show Return in a field of many lines, whatever it does.
         val asks = r.flag(); val claimed = r.flag(); val number = r.int(); val units = r.int()
-        val styled = if (secret) null else EditorLooks.read(r)
+        val styled = EditorLooks.read(r)
         // A new caret to set means the app chose these words, whatever was typed before.
         val chosen = number != 0 && number != serial
         // A styled editor counts instead: its app is sent the same words again whenever only their looks change.

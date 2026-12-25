@@ -2,6 +2,7 @@ package blood
 
 import android.Manifest
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -53,7 +54,7 @@ class DictationPlugin : Plugin(), DictationCalls {
 
     private fun hear(e: Ears) {
         // One microphone, one listener.
-        for (other in ears.values) other.stop()
+        for (other in ears.values) { other.stop(); other.answers.end() }
         ears.clear()
         val id = e.answers.id
         ears[id] = e
@@ -89,11 +90,20 @@ class DictationPlugin : Plugin(), DictationCalls {
         private var ready = false
         private var misses = 0
         private val enough = Runnable { keep(); end() }
+        private val sound = activity.getSystemService(AudioManager::class.java)
+        /** The recognizer takes focus over the app's own, so a call may come unheard: the phone's mode tells. */
+        private val calls = object : Runnable {
+            override fun run() { if (!over) if (sound.mode != AudioManager.MODE_NORMAL) finish() else later.postDelayed(this, 500) }
+        }
 
         override fun start() {
+            // The recognizer asks for focus itself, which looks the same as losing it: only a call ends this.
+            try { answers.hold(AudioNeed.microphone) { if (it == AudioWord.end && sound.mode != AudioManager.MODE_NORMAL) finish() } }
+            catch (e: Failure) { return end(e.code, e.message.orEmpty()) }
             here = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
             make()
             round()
+            later.postDelayed(calls, 500)
         }
         private fun make() {
             recognizer?.destroy()
@@ -119,6 +129,7 @@ class DictationPlugin : Plugin(), DictationCalls {
         override fun stop() {
             super.stop()
             later.removeCallbacks(enough)
+            later.removeCallbacks(calls)
             recognizer?.destroy()
             recognizer = null
         }

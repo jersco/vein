@@ -46,8 +46,10 @@ bool blood_native_pictured(uint64_t host, uint32_t slot, int32_t width, int32_t 
 // The library's path, where its state is kept, and who is told what its menu chose. Returns what went wrong, or "".
 NSString *_Nonnull blood_guest_show(NSString *_Nonnull library, NSString *_Nonnull state, void (^_Nonnull chose)(NSString *_Nonnull));
 void blood_guest_close(void);
-// Words shown over the project until the next call, "" for none, and the menu opened from outside.
+// What went wrong, shown over the project until the next call, "" for none. What only differs, said once and put away.
+// And the menu, opened from outside.
 void blood_guest_note(NSString *_Nonnull words);
+void blood_guest_tell(NSString *_Nonnull words);
 void blood_guest_menu(void);
 // Whether this app's own code is the one running, unseen, and the way an answer reaches it then.
 bool blood_guest_home_running(void);

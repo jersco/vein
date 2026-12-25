@@ -139,6 +139,11 @@ class Answers<E : PluginEvent>(private val call: Call) {
     fun fail(e: Throwable) = call.fail(e)
     /** Runs once, when the app calls `native.stop` or closes. At once, when it has already. Call it on the main thread. */
     fun onStop(run: () -> Unit) = call.whenStopped(run)
+    /** Runs once when the call is over, however it ends: by `end`, stopped by the app, or never begun. For giving up
+     * what was taken for it. Call it on the main thread. */
+    fun whenOver(run: () -> Unit) = call.whenOver(run)
+    /** Holds a need for sound for as long as this call lasts (`BloodAudio`). Call it on the main thread. */
+    fun hold(need: AudioNeed, hears: (AudioWord) -> Unit = {}): AudioHold = call.hold(need, hears)
     /** No more answers will come. */
     fun end() = call.end()
 }
@@ -167,9 +172,23 @@ class Call internal constructor(private val native: Native, val id: Long, privat
     private var cleanup: (() -> Unit)? = null
     /** Ended by itself, after the answers already sent. What would have stopped it is let go, with all that holds. */
     internal fun end() { if (Looper.myLooper() == Looper.getMainLooper()) over() else Handler(Looper.getMainLooper()).post { over() } }
-    private fun over() { cleanup = null; onStop = null }
+    private fun over() { cleanup = null; onStop = null; done() }
+    private var isOver = false
+    private val last = ArrayList<() -> Unit>()
+    internal fun whenOver(run: () -> Unit) { if (isOver) run() else last.add(run) }
+    internal fun hold(need: AudioNeed, hears: (AudioWord) -> Unit): AudioHold {
+        val held = BloodAudio.hold(native.context, need, hears)
+        whenOver { held.release() }
+        return held
+    }
+    private fun done() {
+        isOver = true
+        val all = last.toList()
+        last.clear()
+        for (run in all) run()
+    }
     /** A call that goes on is open from the start, so that a stop which comes before the plugin has begun is not lost. */
-    internal fun stays() { onStop = { stopped = true; cleanup?.invoke(); cleanup = null } }
+    internal fun stays() { onStop = { stopped = true; cleanup?.invoke(); cleanup = null; done() } }
     internal fun whenStopped(run: () -> Unit) { if (stopped) run() else cleanup = run }
     /** Runs code that may wait. What it throws is the answer. */
     // A call that stays open is over when it could not be begun.

@@ -1,6 +1,6 @@
 # Working on Vein
 
-[How Vein is built](docs/architecture.md) says which parts there are, what each may know about, and the rules they keep.
+[How Vein is built](docs/design/architecture.md) says which parts there are, what each may know about, and the rules they keep.
 Read it first: most of a review is about those rules.
 
 ```
@@ -13,26 +13,33 @@ git clone https://github.com/jersco/vein && cd vein
 
 Before you send a change:
 
+- Change how a component is called, or add or take an `@inline`? `./vein build gallery web` too: `vein check` passes
+  some things that do not build. A change that can be seen is also compared with `./vein test gallery --pictures`.
 - Add a test that fails without it. [Testing](docs/testing.md) shows how to tap, type and read what is there.
 - Change what a tap, typing, a view or the player in `pkg/drive` does? `./vein test gallery --on web` plays the
   Gallery's `replayable()` tests in a real browser. `./vein test` does not, so run both.
-- Change what a page does in the browser? `./vein build gallery web && node scripts/web-touch.mjs` drags it with a finger.
-- Change how codes are read, or `index.html`? `node scripts/web-test.mjs`.
+- Change what a page does in the browser? `./vein build gallery web && node scripts/test/web-touch.mjs` drags it with a finger.
+- Change how codes are read, or `index.html`? `node scripts/test/web-test.mjs`.
+- Change the web app's service worker, or what a web build writes? `node scripts/test/web-open.mjs` opens a built app on a
+  server that hangs, fails and changes under it.
 - Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/web/shaders.js`, then run
   `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
-- Change Kotlin? `./vein build gallery android && sh scripts/android-lint.sh`. A call newer than Android 10 that does not
+- Change Kotlin? `./vein build gallery android && sh scripts/check/android-lint.sh`. A call newer than Android 10 that does not
   ask for the version first builds fine and closes the app on an older phone; this fails on one. The checks also use the
-  Gallery on an Android 11 emulator, with `scripts/android-walk.sh` (which walks a phone of your own too), and fail when it
+  Gallery on an Android 11 emulator, with `scripts/test/android-walk.sh` (which walks a phone of your own too), and fail when it
   dies.
 - Write it down. A public function has a `///` comment that says what it does, and a page of `docs/` that shows when to use
-  it. `node scripts/docs.mjs` finds what is missing, and names in the docs that are no longer in the code.
-  `node scripts/api.mjs` writes the reference in `docs/api` from the comments.
-- `sh scripts/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
+  it. `node scripts/check/docs.mjs` finds what is missing, and names in the docs that are no longer in the code.
+  `node scripts/check/api.mjs` writes the reference in `docs/api` from the comments.
+- `sh scripts/check/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
-- `sh scripts/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
-- `node scripts/words.mjs`: a package of `pkg/plugins` uses the words every one does for whether the device can, may
-  the app, what went wrong, how to end it and where it is (docs/design/packages.md).
-- `node scripts/package-names.mjs`: no host, tool or test phone names a package of `pkg/plugins`. What one needs, it
+- `sh scripts/check/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
+- `node scripts/check/words.mjs`: a package of `pkg/plugins` uses the words every one does for whether the device can, may
+  the app, what went wrong, how to end it and where it is (docs/design/packages.md). None sets the phone's audio
+  session or asks for audio focus itself (docs/design/audio.md).
+- `sh scripts/test/audio-test.sh`: the one owner of the app's sound asks for what it should, on every Mac and wherever
+  there is Kotlin.
+- `node scripts/check/package-names.mjs`: no host, tool or test phone names a package of `pkg/plugins`. What one needs, it
   says in its `plugin.json`, as anybody's plugin does.
 - Look at it in light and dark, with a finger and with a mouse.
 
@@ -51,7 +58,8 @@ Besides the tests, somebody who did not write it reads each change before it is 
 A "no" is fixed before the merge, not written on a list.
 
 GitHub runs all of this for every pull request: the tests on Linux, the Gallery in a browser, and builds for Android,
-iPhone and Mac. The web and Android builds can be downloaded from the run. The tests are shared over
+iPhone and Mac. It starts the Gallery on the oldest iPhone simulator it has, which finds a library that only newer
+ones have (`sh scripts/test/start-test.sh` does the same on your Mac). The web and Android builds can be downloaded from the run. The tests are shared over
 several machines (`vein test --part 2/6` is one share), and one job, "Checked", says whether everything passed.
 
 With `VEIN_DOWNLOADS=FOLDER`, `./vein` keeps the compilers it downloads there for the next checkout, and checks their
@@ -60,7 +68,7 @@ stopped for want of memory, `VEIN_TEST_MEMORY=4000` tells it to use no more than
 
 ## A new Blood
 
-`scripts/update-blood.sh VERSION` moves the pin; [what to do with each release](docs/blood-releases.md) says the rest.
+`scripts/release/update-blood.sh VERSION` moves the pin; [what to do with each release](docs/design/blood-releases.md) says the rest.
 
 ## Releasing
 
@@ -70,8 +78,8 @@ stopped for want of memory, `VEIN_TEST_MEMORY=4000` tells it to use no more than
 
 The checks of a commit pack the tool on a Mac and on both kinds of Linux, install each and make an app with it.
 `.github/workflows/release.yml` takes those same files, so it builds nothing and waits for no Mac, and makes the release that
-`install.sh` reads. After that it installs it once more from the web. To try all of it on your own computer: `sh scripts/package.sh out && sh scripts/install-test.sh out`.
+`install.sh` reads. After that it installs it once more from the web. To try all of it on your own computer: `sh scripts/release/package.sh out && sh scripts/release/install-test.sh out`.
 
 The npm packages hold the same files. The workflow sends them once the repository's variable `NPM` is `true` and npm trusts
-`release.yml` for each of the four packages. The first time, somebody signed in to npm runs `sh scripts/publish-npm.sh` with
+`release.yml` for each of the four packages. The first time, somebody signed in to npm runs `sh scripts/release/publish-npm.sh` with
 the folder of a release's files.

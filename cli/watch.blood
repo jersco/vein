@@ -5,8 +5,14 @@ namespace tool
 @inline
 pub fn on_mac() -> bool { std.os.target() is .MacOs }
 
+/// Linux's notice of changes in folders (inotify). A Mac has no such calls, and never makes these.
+pub extern service Inotify {
+    fn start(flags: i32) -> i32 = "inotify_init1";
+    fn folder(queue: i32, path: std.ffi.CStr, mask: u32) -> i32 = "inotify_add_watch";
+}
+
 /// What `vein dev` may touch besides files and programs.
-pub bundle Wires = { std.os.Libc, std.os.KqueueSys, std.sys.Net, std.sys.Poll, std.sys.Random }
+pub bundle Wires = { std.os.Libc, std.os.KqueueSys, std.sys.Net, std.sys.Poll, std.sys.Random, Inotify }
 
 pub const FILES: u64 = 1
 pub const KEYS: u64 = 2
@@ -56,6 +62,8 @@ pub struct Watch {
     poll: std.sys.Poller
     seen: Map<str, Seen>
     ready: Vec<std.sys.PollEvent> = []
+    /// When the files were last looked at.
+    looked: u64 = 0
 }
 
 pub fn native_kinds() -> Vec<str> { [".blood", ".swift", ".kt", ".cpp", ".m", ".h", ".c", ".inc", ".json", ".png", ".jpg", ".svg", ".ttf", ".otf"] }
@@ -67,12 +75,10 @@ pub fn Project.watch(p: Project, kinds: Vec<str>) -> Watch needs { Mac, Wires } 
     let none = Stop { words: "This Mac would not say when files change." }
     try {
         let poll = std.sys.Poll.open()?
-        // Linux has no such queue. There, `wait` looks at the files a few times a second.
-        let queue: i32 = -1
-        if std.os.target() is .MacOs {
-            queue = std.os.KqueueSys.kqueue()?
-            std.sys.Poll.register(mut poll, queue, std.sys.Token { raw: FILES }, std.sys.Interest.of(.Readable))?
-        }
+        // Linux tells of folders, not to be waited on for long, and not at all when it has no room to: then `wait` looks
+        // at the files a few times a second.
+        let queue: i32 = if std.os.target() is .MacOs { std.os.KqueueSys.kqueue()? } else { Inotify.start(0x80800) }
+        if queue >= 0 { std.sys.Poll.register(mut poll, queue, std.sys.Token { raw: FILES }, std.sys.Interest.of(.Readable))? }
         let w = Watch { kinds: kinds.clone(), tops, queue, poll, seen: Map.new() }
         let _ = w.look()
         w
@@ -104,6 +110,7 @@ fn Watch.counts(w: Watch, path: str) -> bool {
 
 /// The files that changed since the last look.
 fn Watch.look(mut w: Watch) -> Vec<str> needs { Mac, Wires } {
+    w.looked = std.sys.Clock.now()
     let now: Map<str, i64> = Map.new()
     let todo = w.tops.clone()
     while todo.len() > 0 {
@@ -136,7 +143,25 @@ fn Watch.look(mut w: Watch) -> Vec<str> needs { Mac, Wires } {
         if at != 0 && !taken { changed.push(path.clone()) }
         w.seen.insert(path.clone(), Seen { fd: listen_to(w.queue, path), at, taken })
     }
+    // Every folder, every time: one that went and came again under its name has lost its watch, and asking twice costs
+    // nothing.
+    if !(std.os.target() is .MacOs) && w.queue >= 0 {
+        for path in now.keys() { if (now.lookup(path) ?? 0) == 0 && !watch_folder(w.queue, path) { w.forget_queue(); break } }
+    }
     changed
+}
+
+/// Asks Linux to tell of what is written, made, moved or removed in a folder. Not when it has no more room for that.
+fn watch_folder(queue: i32, path: str) -> bool needs { Wires } {
+    provide { std.mem.Arena } {
+        try { Inotify.folder(queue, std.ffi.CStr.from_str(path)?, 0x3cc) >= 0 } catch { std.Malformed { .. } => false }
+    }
+}
+
+fn Watch.forget_queue(mut w: Watch) needs { Wires } {
+    std.sys.Poll.deregister(mut w.poll, w.queue) ?? ()
+    shut(w.queue)
+    w.queue = -1
 }
 
 /// Asks to be told when a file or folder changes.
@@ -157,8 +182,13 @@ fn listen_to(queue: i32, path: str) -> i32 needs { Wires } {
 pub fn shut(fd: i32) needs { std.os.Libc } { if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) } }
 
 /// Whether the system said something about files. Takes all it has to say.
-fn Watch.told(w: Watch, ms: i64) -> bool needs { Wires } {
-    if !(std.os.target() is .MacOs) { return false }
+fn Watch.told(w: Watch, ms: i64) -> bool needs { Wires, std.sys.Clock } {
+    if !(std.os.target() is .MacOs) {
+        if w.queue < 0 { return false }
+        std.sys.Clock.sleep(std.time.millis(ms))
+        let b = [0u8; 4096]
+        return (std.sys.read_raw(w.queue, mut b) ?? 0) > 0
+    }
     let many = std.os.KeventBatch64 { items: [std.os.Kevent64.zero(); 64] }
     let n = std.os.KqueueSys.kevent64_64(w.queue, .None, 0, mut many, 64, 0, .Some(std.os.Timespec { sec: 0, nsec: ms * 1_000_000 })) ?? 0
     n > 0
@@ -169,7 +199,9 @@ fn Watch.told(w: Watch, ms: i64) -> bool needs { Wires } {
 pub fn Watch.wait(mut w: Watch, ms: u64) -> Vec<str> needs { Mac, Wires } {
     let ready: Vec<std.sys.PollEvent> = []
     let n = std.sys.Poll.wait(mut w.poll, mut ready, .Some((if w.queue < 0 { std.num.min(ms, 120) } else { ms }) * 1_000_000)) ?? 0
-    let files = n == 0
+    // At least once a second: some file systems tell of nothing (a folder shared into a virtual machine, NFS), and others
+    // who keep calling would keep the wait from ever running out.
+    let files = n == 0 || ms_since(w.looked) >= 1000
     for e in ready { if e.token.raw == FILES { files = true } }
     w.ready = ready
     if !files { return [] }

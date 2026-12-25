@@ -8,7 +8,7 @@ An app with no second language needs no file and nothing else.
 Write each sentence out where it is used, inside `e.say`:
 
 ```blood
-vein.button(mut v, e, "save", e.say("Save"), vein.ButtonSpec {}, .Save)
+vein.button(mut v, e, "save", e.say("Save"), .Save)
 ```
 
 `words/de.json` has the sentence as the code has it, and what it is in German:
@@ -93,6 +93,9 @@ are used for the languages the app has.
 let p: testing.Phone<Msg> = testing.phone()
 p.language("de")
 ```
+
+A test phone has the words of the app under test from the start. In a project where more than one app has words, a test
+says whose, once: `p.words_of("notes")`. Which command runs beside it, and for which app, makes no difference.
 
 `testing.LONG` is a made-up language that needs no file: every sentence that goes through `say` is about 40% longer,
 has accents and stands in brackets, as in `[Šåvé ~]`. Words without brackets on such a screen were forgotten, and

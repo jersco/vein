@@ -19,8 +19,9 @@ priv fn note(mut p: testing.Phone<testing.testing_tests.Msg>) {
     drive.note(mut p.kept, [], heard, p.w.now_ns)
 }
 
-/// Sends one action and runs frames until it is answered, as the bridge of a `vein dev` build does.
-priv fn answered(mut p: testing.Phone<testing.testing_tests.Msg>, mut app: testing.testing_tests.App, action: drive.wire.Action) -> drive.wire.Answer {
+/// Sends one action and runs frames until it is answered, as the bridge of a `vein dev` build does. A phone's host
+/// turns the screen when the player asks, unless `stays`.
+priv fn answered(mut p: testing.Phone<testing.testing_tests.Msg>, mut app: testing.testing_tests.App, action: drive.wire.Action, stays: bool = false) -> drive.wire.Answer {
     let line = std.bytes.of_str(drive.wire.request(action.clone()))
     let ev = ui.engine.HostEvent { kind: drive.wire.EV_DRIVE, mods: 0u32, a: 7, b: 0, t_ns: p.w.now_ns }
     let step = drive.step(p.w, mut p.kept, ev, line, [], { => state_of(app) })
@@ -29,6 +30,7 @@ priv fn answered(mut p: testing.Phone<testing.testing_tests.Msg>, mut app: testi
             drive.before(p.w, mut p.kept, e.0, std.bytes.of_str(e.1))
             let _ = p.happen(mut app, e.0, std.bytes.of_str(e.1))
         }
+        for f in step.fields { if f.2 == "turn" && !stays { p.turn(mut app) } }
         if step.replies.len() > 0 {
             assert step.replies[0].0 == 7u64
             let .Some(answer) = drive.wire.Answer.read(step.replies[0].1) else { return .No { why: "unreadable" } }
@@ -111,9 +113,9 @@ test "a no says what to do next, and wait knows when a thing comes and goes" {
     assert p.equals(r[0], "ok", "part of the words is enough")
     let no = ask(mut p, mut app, "tap", ["Delete everything", "", "", "", ""])
     assert no[0] == "no" && no[1].contains("Run `see`")
-    assert ask(mut p, mut app, "wait", ["Saved", "", "", "", "", "", "0.2"])[0] == "no"
+    assert ask(mut p, mut app, "sees", ["Saved", "", "", "", "", "0.2"])[0] == "no"
     assert ask(mut p, mut app, "tap", ["Toast", "", "", "", ""])[0] == "ok"
-    assert p.equals(ask(mut p, mut app, "wait", ["Saved", "", "", "", "", "", "5"]), ["ok", "\"Saved\" is there"], "wait")
+    assert p.equals(ask(mut p, mut app, "sees", ["Saved", "", "", "", "", "5"]), ["ok", "\"Saved\" is there"], "sees")
 }
 
 /// A request by the names of the tool's table.
@@ -163,7 +165,11 @@ test "scroll moves the page or brings a thing into view" {
     let before = p.rect("Tap me").y
     assert p.equals(does(mut p, mut app, "scroll", [("way", "down")]), "scrolled down", "reply")
     assert p.check(p.rect("Tap me").y < before - 100.0, "moved from ${before} to ${p.rect("Tap me").y}")
-    assert p.equals(does(mut p, mut app, "scroll", [("target", "Line 25")]), "text \"Line 25\" is in view", "reply")
+    assert p.equals(does(mut p, mut app, "scroll_to", [("target", "Line 25")]), "text \"Line 25\" is in view", "reply")
+    let up = p.rect("Line 25").y
+    assert p.equals(does(mut p, mut app, "scroll", [("way", "-120")]), "scrolled", "points")
+    assert p.check(p.rect("Line 25").y > up, "points below 0 go up the page")
+    assert does(mut p, mut app, "scroll", [("way", "sideways")]).contains("--way takes")
 }
 
 test "keys, back and a two finger gesture reach the app" {
@@ -177,7 +183,7 @@ test "keys, back and a two finger gesture reach the app" {
     assert does(mut p, mut app, "back", []).starts_with("went back")
     assert p.check(!app.deep, "still deep")
     assert p.equals(does(mut p, mut app, "pinch", [("scale", "2")]), "pinched the screen to 2 times", "reply")
-    assert p.equals(does(mut p, mut app, "turn", [("degrees", "90"), ("target", "Tap me")]), "turned button \"Tap me\" by 90 degrees", "reply")
+    assert p.equals(does(mut p, mut app, "pinch", [("scale", "1"), ("turn", "90"), ("target", "Tap me")]), "pinched button \"Tap me\" to 1 times, turned 90 degrees", "reply")
 }
 
 /// A request of the app's and its answer, as a bridge hears them.
@@ -269,3 +275,33 @@ test "a recorded line that cannot be done says which, and waits as long as a per
     assert p.equals(plays(mut p, mut app, "right_click|Tap me|0|"), "no: A running app cannot be made to do \"right_click\".", "right click")
     assert p.equals(app.taps, 0u64, "nothing was touched")
 }
+
+test "turn turns the phone on its side and back, and says so when it did not" {
+    let (p, app) = start()
+    assert p.equals(does(mut p, mut app, "turn", []), "turned the phone on its side", "turn")
+    assert p.check(p.wide > p.high, "${p.wide}x${p.high}")
+    assert p.equals(does(mut p, mut app, "turn", []), "turned the phone upright", "back")
+    let kept = plain(answered(mut p, mut app, .Turn, true))
+    assert p.check(kept[0] == "no" && kept[1].contains("The screen did not turn"), kept[1])
+}
+
+test "a turn asked for while recording is a step, and the test starts as the phone was" {
+    let (p, app) = start()
+    let _ = asked(mut p, mut app, "record", ["start", ""])
+    let _ = does(mut p, mut app, "turn", [])
+    assert asked(mut p, mut app, "record", ["stop", ""]) is .Steps { wide, high, steps, .. } && wide == 402u64 && high == 874u64 && steps.len() == 1u64 && steps[0] is .Did { action: .Turn }
+}
+
+test "activate, gone, holds and wait do what their names say in a test" {
+    let (p, app) = start()
+    assert p.equals(does(mut p, mut app, "activate", [("target", "Tap me")]), "pressed button \"Tap me\"", "activate")
+    assert p.equals(app.taps, 1u64, "taps")
+    assert p.equals(does(mut p, mut app, "gone", [("target", "Nothing such")]), "\"Nothing such\" is gone", "gone")
+    assert does(mut p, mut app, "gone", [("target", "Tap me"), ("seconds", "0.1")]).contains("is still there")
+    assert does(mut p, mut app, "type", [("target", "Name"), ("text", "Ada")]).starts_with("typed")
+    assert p.equals(does(mut p, mut app, "contains", [("target", "Name"), ("words", "Ad")]), "\"Name\" holds it", "holds")
+    assert does(mut p, mut app, "contains", [("target", "Name"), ("words", "Grace"), ("seconds", "0.1")]).contains("holds")
+    assert p.equals(does(mut p, mut app, "wait", []), "still", "until still")
+    assert p.equals(does(mut p, mut app, "wait", [("seconds", "0.3")]), "waited", "time passes")
+}
+

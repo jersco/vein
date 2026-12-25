@@ -1,32 +1,34 @@
-/// A place a `vein dev` session keeps up to date: an app on a device or this Mac, or the web server with its browsers.
+/// A place a `vein dev` session keeps up to date: an app on a device or this Mac, the web server with its browsers, or a
+/// phone running Vein Go.
 /// What differs between the two is here, in one `match` for each thing a session asks of a place.
 namespace tool
 
 /// One of them, by where the session keeps it.
-enum Place { Native(u64), Web }
+enum Place { Native(u64), Web, Phone(u64) }
 
 fn Session.places(s: Session) -> Vec<Place> {
     let all: Vec<Place> = []
     if s.web.len() > 0 { all.push(.Web) }
     for i in 0..s.natives.len() { all.push(.Native(i)) }
+    for i in 0..s.phones.len() { if !s.phones[i].gone { all.push(.Phone(i)) } }
     all
 }
 
 /// What its code is built for. Places with the same share a build.
-fn Session.target(s: Session, at: Place) -> str { match at { .Native(i) => s.natives[i].d.platform(), .Web => "web" } }
+fn Session.target(s: Session, at: Place) -> str { match at { .Native(i) => s.natives[i].d.platform(), .Web => "web", .Phone(i) => s.phones[i].build.d.platform() } }
 
 /// Has each of its lines say which place it is about, when there is more than one.
 fn Session.name_itself(mut s: Session, at: Place, several: bool) {
-    match at { .Native(i) => s.natives[i].several = several, .Web => s.web[0].page.several = several }
+    match at { .Native(i) => s.natives[i].several = several, .Web => s.web[0].page.several = several, .Phone(i) => s.phones[i].build.several = several }
 }
 
 /// The drawing files its code was built from.
 fn Session.base(s: Session, at: Place) -> Vec<(str, str)> {
-    match at { .Native(i) => s.natives[i].base.clone(), .Web => s.web[0].page.base.clone() }
+    match at { .Native(i) => s.natives[i].base.clone(), .Web => s.web[0].page.base.clone(), .Phone(i) => s.phones[i].build.base.clone() }
 }
 
 fn Session.has_now(mut s: Session, at: Place, files: Vec<(str, str)>) {
-    match at { .Native(i) => s.natives[i].base = files.clone(), .Web => s.web[0].page.base = files.clone() }
+    match at { .Native(i) => s.natives[i].base = files.clone(), .Web => s.web[0].page.base = files.clone(), .Phone(i) => s.phones[i].build.base = files.clone() }
 }
 
 /// Tells it what was saved since the code it has just been given was built.
@@ -34,16 +36,19 @@ fn Session.tell_again(mut s: Session, at: Place, words: str) needs { Mac, Wires 
     match at {
         .Native(i) => { let _ = s.natives[i].tell(mut s.watch, words) },
         .Web => if words != "" { s.web[0].page.tell_again(mut s.watch, words) },
+        // Vein Go is told nothing ahead: it gets the code.
+        .Phone(_) => (),
     }
 }
 
 /// The literals it was last told.
-fn Session.said(s: Session, at: Place) -> str { match at { .Native(i) => s.natives[i].said.clone(), .Web => s.web[0].page.said.clone() } }
+fn Session.said(s: Session, at: Place) -> str { match at { .Native(i) => s.natives[i].said.clone(), .Web => s.web[0].page.said.clone(), .Phone(i) => s.phones[i].build.said.clone() } }
 
 /// What a save asks of it. Nothing when none of it is for this place.
 fn Session.plan(mut s: Session, at: Place, files: Vec<str>) -> Option<Plan> needs { Mac } fails { Stop } {
     match at {
         .Native(i) => s.natives[i].plan(files)?,
+        .Phone(i) => s.phone_plan(i, files)?,
         .Web => {
             let shown = files.filter { f => has(page_kinds(), kind_of(f)) }
             if shown.len() == 0 { .None } else { .Some(Plan { names: names_of(shown), build: false }) }
@@ -52,15 +57,15 @@ fn Session.plan(mut s: Session, at: Place, files: Vec<str>) -> Option<Plan> need
 }
 
 /// The folder its code is compiled in: the copy of the project, or "" for the project itself.
-fn Session.built_in(s: Session, at: Place) -> str { match at { .Native(i) => s.natives[i].p.build_in.clone(), .Web => s.web[0].page.p.build_in.clone() } }
+fn Session.built_in(s: Session, at: Place) -> str { match at { .Native(i) => s.natives[i].p.build_in.clone(), .Web => s.web[0].page.p.build_in.clone(), .Phone(i) => s.phones[i].build.p.build_in.clone() } }
 
 fn Session.build_in(mut s: Session, at: Place, folder: str) {
-    match at { .Native(i) => s.natives[i].p.build_in = folder.clone(), .Web => s.web[0].page.p.build_in = folder.clone() }
+    match at { .Native(i) => s.natives[i].p.build_in = folder.clone(), .Web => s.web[0].page.p.build_in = folder.clone(), .Phone(i) => s.phones[i].build.p.build_in = folder.clone() }
 }
 
 /// The compile of the code it runs.
 fn Session.command(mut s: Session, at: Place, number: u64, fast: bool) -> std.sys.Command needs { Mac } fails { Stop } {
-    match at { .Native(i) => s.natives[i].command(number, fast)?, .Web => s.web[0].page.command()? }
+    match at { .Native(i) => s.natives[i].command(number, fast)?, .Web => s.web[0].page.command()?, .Phone(i) => s.phones[i].build.command(number, fast)? }
 }
 
 /// Makes what `command` compiled into what it can load. The pages' server does that when a page asks for it.
@@ -68,13 +73,14 @@ fn Session.linked(mut s: Session, at: Place, number: u64, r: Ran) -> Made needs 
     match at {
         .Native(i) => s.natives[i].linked(number, r)?,
         .Web => if s.web[0].page.compiled(r)? is .Some(words) { .Wrong(words) } else { .Code("") },
+        .Phone(i) => s.phones[i].build.linked(number, r)?,
     }
 }
 
 /// Makes what was saved, for those that share a build with it. The pages' server also sends it by itself.
 fn Session.build(mut s: Session, at: Place, number: u64, files: Vec<str>, seen: u64, quiet: bool) -> Made needs { Mac, Wires } fails { Stop } {
     match at {
-        .Native(_) => s.compile(at, number, true)?,
+        .Native(_) | .Phone(_) => s.compile(at, number, true)?,
         .Web => {
             s.web[0].page.seen = seen
             s.web[0].page.quiet = quiet
@@ -110,12 +116,18 @@ fn Session.tell(mut s: Session, at: Place, words: str, names: str, start: u64, s
             true
         },
         .Web => s.web[0].page.ahead(mut s.watch, words, names, start, seen),
+        .Phone(_) => false,
     }
 }
 
 /// `R`: the app starts new, with the newest code.
 fn Session.restart(mut s: Session, at: Place) needs { Mac, Wires } fails { Stop } {
-    match at { .Native(i) => s.natives[i].afresh(mut s.watch)?, .Web => s.web[0].reload(mut s.watch) }
+    match at {
+        .Native(i) => s.natives[i].afresh(mut s.watch)?,
+        .Web => s.web[0].reload(mut s.watch),
+        // It opens the code again, with what it had saved. Starting over is in the phone's own menu.
+        .Phone(i) => s.phone_code(i),
+    }
     if s.base(at).len() > 0 { s.retell(at) } else { s.prime(at)? }
 }
 
@@ -124,15 +136,16 @@ fn Session.rebuild(mut s: Session, at: Place) -> bool needs { Mac, Wires } fails
     match at {
         .Native(i) => { s.natives[i].rebuild(mut s.watch)?; s.prime(at)?; true },
         .Web => { s.web[0].again(mut s.watch)?; false },
+        .Phone(i) => { s.phone_build(i)?; true },
     }
 }
 
 /// Hears it: an app that has gone, or what browsers ask.
-fn Session.turn(mut s: Session, at: Place) needs { Mac, Wires } {
-    match at { .Native(i) => s.natives[i].lost(mut s.watch), .Web => s.web[0].turn(mut s.watch) }
+fn Session.turn(mut s: Session, at: Place) needs { Mac, Wires } fails { Stop } {
+    match at { .Native(i) => s.natives[i].lost(mut s.watch), .Web => s.web[0].turn(mut s.watch), .Phone(i) => s.phone_turn(i)? }
 }
 
 /// Ends what `vein do` is told about it.
-fn Session.stop(s: Session, at: Place) needs { Mac } {
-    match at { .Native(i) => s.natives[i].close(), .Web => s.web[0].close() }
+fn Session.stop(mut s: Session, at: Place) needs { Mac, Wires } {
+    match at { .Native(i) => s.natives[i].close(), .Web => s.web[0].close(), .Phone(i) => s.phone_bye(i) }
 }

@@ -59,6 +59,19 @@ pub fn remove(path: str) needs { std.sys.Fs } {
     if is_dir(path) { std.sys.Fs.remove_tree(path) ?? () } else { std.sys.Fs.remove(path) ?? () }
 }
 
+/// Waits until no other command holds the lock `path`, and holds it. The system gives it back when a command ends, however
+/// it ends, so the file may stay.
+pub fn lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Stop } {
+    try {
+        let file = std.sys.Fs.open(path, .ReadWriteCreate)?
+        // The file system may know no locks, as some on a network do. Then commands run as if there were none.
+        std.sys.Fs.lock(file, .Exclusive) ?? ()
+        file
+    } catch { std.sys.IoError { kind, .. } => fail Stop { words: "Could not write $path: ${kind.message()}." } }
+}
+
+pub fn unlock(move file: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close(file) ?? () }
+
 pub fn list(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(folder) ?? [] }
 
 /// The names of the Blood files in `folder`, sorted. Blood itself keeps a folder called `.blood`.
@@ -85,6 +98,42 @@ pub fn walk(folder: str) -> Vec<str> needs { std.sys.Fs } {
     found
 }
 
+/// Whether `path` is outside `top` once every link on the way is followed. What is not there leads nowhere.
+pub fn leads_out(path: str, top: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) ?? return false
+    let room = std.sys.Fs.resolve(top) ?? return true
+    real != room && !real.starts_with("$room/")
+}
+
+/// `path` in `folder`, if it is a file that stays in there.
+pub fn inside(folder: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let file = std.sys.Fs.resolve("$folder/$path") ?? return .None
+    if !leads_out(file, folder) && exists(file) && !is_dir(file) { .Some(file) } else { .None }
+}
+
+/// The first link at or under `folder` that leads out of `top`. Names that begin with a dot count: Xcode copies them.
+pub fn link_out(folder: str, top: str) -> Option<str> needs { std.sys.Fs } {
+    if leads_out(folder, top) { return .Some(folder.clone()) }
+    let todo: Vec<str> = [folder.clone()]
+    while todo.len() > 0 {
+        let at = todo.pop() ?? ""
+        for f in list(at) {
+            let path = "$at/${f.name}"
+            if f.kind is .Dir { todo.push(path) }
+            else if f.kind is .Symlink && leads_out(path, top) { return .Some(path) }
+        }
+    }
+    .None
+}
+
+/// `words` with nothing in them that steers a terminal: line ends are kept, every other control is left out. For what a
+/// page, a phone or an app says.
+pub fn printable(words: str) -> str {
+    let out = ""
+    for c in words.chars() { if c == 10 || c >= 32 && c != 127 && !(c >= 128 && c < 160) { out.push_scalar(c) } }
+    out
+}
+
 pub fn join(a: str, b: str) -> str {
     if a == "" || a == "." { b.clone() } else if b == "" || b == "." { a.clone() } else { "$a/$b" }
 }
@@ -100,7 +149,8 @@ pub fn kind_of(path: str) -> str {
 
 // Programs
 
-pub struct Ran { ok: bool, out: str, err: str }
+/// `killed`: the signal that stopped it, 0 when it ended by itself.
+pub struct Ran { ok: bool, out: str, err: str, killed: u8 = 0 }
 
 pub fn Ran.words(r: Ran) -> str { "${r.out}${r.err}".trim() }
 
@@ -121,7 +171,10 @@ pub fn command(args: Vec<str>, folder: str, more: Vec<(str, str)>) -> std.sys.Co
     c
 }
 
-pub fn ran(o: std.sys.Output) -> Ran { Ran { ok: o.status is .Code(0), out: o.stdout.clone(), err: o.stderr.clone() } }
+pub fn ran(o: std.sys.Output) -> Ran {
+    let killed: u8 = match o.status { .Signal { number } => number, _ => 0u8 }
+    Ran { ok: o.status is .Code(0), out: o.stdout.clone(), err: o.stderr.clone(), killed }
+}
 
 pub fn run_command(c: std.sys.Command) -> Ran needs { std.sys.Process } {
     try { ran(std.sys.Process.run_status(c)?) } catch { std.sys.IoError { kind, .. } => Ran { ok: false, out: "", err: "${c.program}: ${kind.message()}" } }
@@ -132,8 +185,12 @@ pub fn run_together(commands: Vec<std.sys.Command>) -> Vec<Ran> needs { std.sys.
     try { std.sys.run_batch(commands, commands.len())?.map { o => ran(o) } } catch { std.sys.IoError { .. } => commands.map { c => run_command(c) } }
 }
 
-/// Whether Blood's compiler gave up because another build of the same files started.
-pub fn Ran.superseded(r: Ran) -> bool { r.words().contains("superseded by a newer owner") }
+/// Whether Blood's compiler gave up because of another one at the same files: a newer build took them, or both made
+/// Blood's store in a new project at once, and one looked for its lock before it was there.
+pub fn Ran.superseded(r: Ran) -> bool {
+    let said = r.words()
+    said.contains("superseded by a newer owner") || said.lines().any({ l => l.contains(".blood/store-") && l.contains(".lock: No such file or directory") })
+}
 
 /// Runs Blood's compiler. It gives up when another build of the same files starts, as `vein dev` does at every save and
 /// `vein check` does beside a build. Then it is tried again.

@@ -6,6 +6,7 @@ const HELP: str = """
 
       vein new NAME          makes an app in a new folder (new plugin NAME: your own Swift, Kotlin, JavaScript)
       vein dev [WHERE...]    runs it, and changes it as you save: phone, sim, android, mac, web
+      vein go [WHERE]        puts Vein Go on a simulator or an iPhone, and runs this app in it
       vein run WHERE         runs the finished app there
       vein build [WHAT]      makes the app to give to people: mac, web, ios, sim or android
       vein test              runs the app's tests
@@ -13,6 +14,7 @@ const HELP: str = """
       vein open FILE|LINK    hands an .apk, an .app or an address to a place
       vein devices           what can run an app on this computer
       vein do TOOL           sees and uses the app `vein dev` runs (vein mcp: the same for agents)
+      vein logs, vein ps     what the running app says; what runs and how to stop it
 
       vein add PLUGIN        camera, maps, purchases... or anybody's (vein plugins lists ours; update, remove)
       vein config            what vein reads of the project
@@ -26,7 +28,7 @@ const HELP: str = """
     """
 
 /// The commands, to find the one somebody meant.
-const COMMANDS: [str; 24] = ["new", "dev", "run", "build", "test", "check", "open", "devices", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "xcode", "setup", "doctor", "upgrade", "help"]
+const COMMANDS: [str; 27] = ["new", "dev", "go", "run", "build", "test", "check", "open", "devices", "logs", "ps", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "xcode", "setup", "doctor", "upgrade", "help"]
 
 fn say_moved(words: str) needs { std.sys.Stdio } {
     for line in moved(words) { say(yellow(line.clone())) }
@@ -59,6 +61,19 @@ priv fn help_of(command: str) -> str {
                                  project's file, and writes it
               --dry-run          with --install: show the change and write nothing
             """,
+        "go" => """
+            vein go [APP] [phone | sim] [--device NAME] [--register] [--new-key]
+
+            Puts Vein Go on a simulator or a connected iPhone: an app that runs your project's Blood code, sent to it
+            as you save, without building your app. In a project it then serves it: it shows a code to scan, and on a
+            simulator opens it. Before Vein Go first trusts this computer it shows six digits, which have to be the ones
+            in this terminal. On a phone it is signed with your own certificate; nothing goes to Apple unless you say
+            --register. Android is not made yet.
+
+              --device NAME      one phone or simulator, by its name or identifier
+              --register         lets Xcode register Vein Go with your Apple team
+              --new-key          forgets every phone that has used this project
+            """,
         "dev" => """
             vein dev [APP] [phone | sim | android | mac | web ...]
 
@@ -71,13 +86,14 @@ priv fn help_of(command: str) -> str {
 
               --device NAME      one phone or simulator, by its name or identifier
               --register         lets Xcode register the app with your Apple team, which Health and widgets need on a phone
-              --lan              with web: other devices on your network can open it too
+              --lan              other devices on your network: the web app, and Vein Go by the code it shows
+              --new-key          forgets every phone that has used this project, and makes a new code
               --exact            compile just what is written: without it a changed word or number is on the screen
                                  before the compile is done
 
             Keys: i a w m p open the simulator, Android, the web, the Mac and the phone, or start the app again where it
-            is open; I A P let you choose which one. r builds again, R starts the app afresh, o opens the browser,
-            ? lists them, q quits.
+            is open; I A P let you choose which one. e shows the code Vein Go scans, r builds again, R starts the app
+            afresh, t runs `vein test`, l shows `vein logs`, o opens the browser, ? lists them, q quits.
             """,
         "build" => """
             vein build [APP] [mac | web | ios | sim | android]
@@ -107,7 +123,7 @@ priv fn help_of(command: str) -> str {
             tests tap, type and read what is there, in milliseconds.
 
               -k WORDS           only the tests with these words in their name
-              --watch            run again after every change: only what the change can affect
+              --watch            run again after every change: only what the change can affect (with --on too)
               --report           write .vein/report/index.html, with the steps of failed tests as pictures
               --junit FILE       also write the results as JUnit XML, for CI
               --slow             also run the files that end in _slow_tests.blood
@@ -169,7 +185,10 @@ priv fn help_of(command: str) -> str {
         "measure" => """
             vein measure [APP] [phone | sim | android | web]
 
-            Says how long the app takes from a cold start to its first frame. On Android and the web that is all it does.
+            Says how long the app takes from a cold start to its first frame. On the web that is all it does. On Android it
+            does it with each of the two backends, OpenGL ES and Vulkan, scrolls the first screen, and also says what a
+            frame took: Blood's part (your app's own work and the view), then the painting's, of the processor and until it
+            was handed to the screen. And how much memory the app held.
 
             On an iPhone or a simulator it first builds the app for release and lets a scripted finger use it, while every
             frame is timed. The plan is the app's measure.json, a list of [name, [step, ...]]. Steps under the name "" are
@@ -183,6 +202,7 @@ priv fn help_of(command: str) -> str {
               --device NAME      one phone or simulator
               --plan FILE        another plan
               --json FILE        also writes the numbers there
+              --painter NAME     on Android, only opengl or only vulkan
 
               app     the main thread's work for a frame: your draw, layout and the drawing commands
               gpu     what the graphics chip took for it. It slows itself down when it has little to do
@@ -255,7 +275,8 @@ priv fn help_of(command: str) -> str {
             Gets what Android apps are made with: Java, Kotlin and Google's Android SDK. What is on this computer already
             is used. It all goes into vein's own folder and changes nothing else.
 
-              --emulator                      also a phone in a window, for `vein dev android`
+              --emulator                      also a phone in a window, for `vein dev android`, which starts it. It needs
+                                              virtual machines: on Linux, KVM
               --agree-to-google-sdk-licence   you have read https://developer.android.com/studio/terms and agree
             """,
         "upgrade" => """
@@ -265,7 +286,30 @@ priv fn help_of(command: str) -> str {
             Your apps take the new framework with the next command in their folder. To go back, name the version before.
             A vein that you cloned with git is brought up to date with git pull.
             """,
-        "doctor" => "vein doctor\n\nLooks at Xcode, simulators, phones, signing and the compiler, and says how to fix what is missing.\n",
+        "logs" => """
+            vein logs [WORD] [--on PLACE] [--app APP] [--all] [--follow] [--json]
+
+            What the app that `vein dev` runs has said: the lines it and Vein wrote for you, and on Android a crash. With
+            a word, only the lines that have it. Secrets in a line are hidden. An iPhone's log is not read.
+
+              --all       the system's lines about the app too
+              --follow    goes on with new lines, until Ctrl-C
+              --on PLACE  sim, android, mac or web, when the app runs at several
+            """,
+        "ps" => """
+            vein ps [--json]
+
+            What of this project runs under `vein dev`: the app, where, and how to stop it.
+            """,
+        "doctor" => """
+            vein doctor [--fix]
+
+            Looks at Xcode, simulators, phones, signing and the compiler, and says how to fix what is missing.
+
+              --fix    mends what needs no password, no licence and no large download, and says each thing it did: a Blood
+                       compiler that does not start is fetched again, the linker for web apps is set up, and `vein` is
+                       linked into ~/.local/bin or ~/bin when one is on your PATH and nothing of that name is there
+            """,
         _ => "",
     }
 }
@@ -352,25 +396,46 @@ fn Project.tested(p: Project) -> Vec<str> needs { std.sys.Fs } {
     found
 }
 
+/// `vein go`: in a project it goes on to serve it, which needs the terminal as `vein dev` does.
+fn go_command(args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signals } fails { Stop } {
+    let q = ask(args, ["--register", "--new-key"], ["--device"])?
+    let place = q.one_of(place_words())
+    if place == "android" { fail Stop { words: "Vein Go for Android is not made yet.", code: 2 } }
+    if place == "web" || place == "mac" { fail Stop { words: "Vein Go is for an iPhone: vein go phone, or vein go sim.", code: 2 } }
+    let name = q.app()?
+    let found: Option<Project> = .None
+    try { found = .Some(open_project()?) } catch { Stop { words, code } => if code != 3 || name != "" { fail Stop { words, code } } }
+    if found is .Some(p) {
+        let one = try { let _ = p.app(name)?; true } catch { Stop { words } => { if name != "" { fail Stop { words, code: 2 } }; false } }
+        if one { return p.watched("go-work", args)? }
+    }
+    let _ = put_go(place, q.value("--device"), q.flag("--register"))?
+    say("In a project, vein go runs it there.")
+    0
+}
+
 /// Runs `vein dev` as a program of its own and cleans up after it, however it ends: the terminal reads whole lines again,
 /// and the compiler leaves the memory.
-fn Project.watched(p: Project, args: Vec<str>) -> u8 needs { Mac, std.sys.Signals } fails { Stop } {
+fn Project.watched(p: Project, work: str, args: Vec<str>) -> u8 needs { Mac, std.sys.Signals } fails { Stop } {
     let tty = std.sys.Stdio.is_tty(0)
     let before = if tty { run(["sh", "-c", "stty -g </dev/tty"]).out.trim() } else { "" }
     if tty { let _ = run(["sh", "-c", "stty -icanon -echo </dev/tty"]) }
     let code = try {
         let ends = std.sys.Signals.open([.Int, .Term, .Hup])?
-        let all: Vec<str> = [std.sys.Process.self_path() ?? "vein", "dev-work"]
+        let all: Vec<str> = [std.sys.Process.self_path() ?? "vein", work.clone()]
         for a in args { all.push(a.clone()) }
         let how = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
         let code = try {
             let job = std.sys.spawn_io(command(all, "", []), how)?
+            // Read now: a job that has ended says 0.
+            let pid = job.pid().to_u64()
             let exit: Option<std.sys.Exit> = .None
             while exit is .None {
                 // Ctrl-C reaches the other program by itself.
-                if (std.sys.Signals.wait(ends, .Some(100_000_000)) ?? .None) is .Some(s) { if !(s is .Int) { std.sys.Process.kill(job.pid().to_u64(), 15) ?? () } }
+                if (std.sys.Signals.wait(ends, .Some(100_000_000)) ?? .None) is .Some(s) { if !(s is .Int) { std.sys.Process.kill(pid, 15) ?? () } }
                 exit = job.try_wait() ?? .Some(.Unknown)
             }
+            p.quit_left("$pid")
             let _ = std.sys.IoChild.close(move job)?
             if exit is .Some(.Code(n)) { n } else { 0u8 }
         } catch { std.sys.IoError { .. } => 1u8 }
@@ -406,19 +471,27 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "dev" => {
             // Mistakes in the words are better told before anything starts.
-            let _ = ask(args, ["--register", "--lan", "--quiet", "--exact"], ["--device"])?
-            return open_project()?.watched(args)?
+            let _ = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key"], ["--device"])?
+            return open_project()?.watched("dev-work", args)?
+        },
+        "go" => return go_command(args)?,
+        "go-work" => {
+            let q = ask(args, ["--register", "--new-key"], ["--device"])?
+            let place = q.one_of(place_words())
+            let p = open_project()?
+            p.locked_or_stop()?
+            let a = p.app(q.app()?)?
+            p.serve_go(a, put_go(place, q.value("--device"), q.flag("--register"))?, q.flag("--new-key"))?
         },
         "dev-work" => {
-            let q = ask(args, ["--register", "--lan", "--quiet", "--exact"], ["--device"])?
+            let q = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key"], ["--device"])?
             let places = q.places()
             let p = open_project()?
             p.locked_or_stop()?
             p.drive = true
             let a = p.app_or_place(q.app()?)?
-            if q.flag("--lan") && !has(places, "web") { fail Stop { words: "--lan goes with web: vein dev web --lan", code: 2 } }
             if q.value("--device") != "" && places.filter({ x => x != "web" }).len() > 1 { fail Stop { words: "--device goes with one place. Add the others with their keys, or run `vein dev` for them again.", code: 2 } }
-            p.dev(a, places, q.value("--device"), q.flag("--register"), q.flag("--lan"), q.flag("--quiet"), q.flag("--exact"))?
+            p.dev(a, places, q.value("--device"), q.flag("--register"), q.flag("--lan"), q.flag("--quiet"), q.flag("--exact"), q.flag("--new-key"))?
         },
         "build" => {
             let q = ask(args, ["--register", "--bundle"], ["--notarize"])?
@@ -442,6 +515,18 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             p.serve(p.app(q.app()?)?, q.flag("--lan"), q.flag("--quiet"))?
         },
         "do" => return open_project()?.drive_do(args)?,
+        "logs" => {
+            let q = ask(args, ["--json", "--all", "--follow"], ["--app", "--on"])?
+            if q.words.len() > 1 { fail Stop { words: "vein logs takes one word to look for, such as: vein logs error", code: 2 } }
+            let word = if q.words.len() == 1 { q.words[0].clone() } else { "" }
+            open_project()?.show_logs(q.value("--app"), q.value("--on"), word, q.flag("--all"), q.flag("--follow"), q.flag("--json"))?
+        },
+        "ps" => {
+            let q = ask(args, ["--json"], [])?
+            if q.words.len() > 0 { fail Stop { words: "vein ps takes no \"${q.words[0]}\".", code: 2 } }
+            let all = open_project()?.running()
+            say(if q.flag("--json") { running_data(all).json() } else { running_words(all) })
+        },
         "mcp" => mcp_command(args)?,
         "test" => {
             let q = ask(args, ["--slow", "--pictures", "--update", "--report", "--watch"], ["-k", "--junit", "--on", "--device", "--part", "--retry", "--repeat"])?
@@ -545,12 +630,12 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             list_plugins(q.flag("--json"))?
         },
         "measure" => {
-            let q = ask(args, [], ["--device", "--plan", "--json"])?
+            let q = ask(args, [], ["--device", "--plan", "--json", "--painter"])?
             let place = q.one_of(["phone", "sim", "android", "web"])
             let p = open_project()?
             let a = p.app(q.app()?)?
             if place == "web" { p.start_web(a, q.value("--json"))? }
-            else if place == "android" { p.start_android(a, device(place, q.value("--device"))?, q.value("--json"))? }
+            else if place == "android" { p.start_android(a, device(place, q.value("--device"))?, q.value("--json"), q.value("--painter"))? }
             else { p.measure(a, device(place, q.value("--device"))?, q.value("--plan"), q.value("--json"))? }
         },
         "xcode" => {
@@ -564,14 +649,18 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             if q.words.len() != 1 || q.words[0] != "android" { fail Stop { words: "Set up what? For now there is: vein setup android", code: 2 } }
             setup_android(q.flag("--emulator"), q.flag("--agree-to-google-sdk-licence"))?
         },
-        "doctor" => if !doctor()? { return 1 },
+        "doctor" => {
+            let q = ask(args, ["--fix"], [])?
+            if q.words.len() > 0 { fail Stop { words: "vein doctor takes no \"${q.words[0]}\".", code: 2 } }
+            if !doctor(q.flag("--fix"))? { return 1 }
+        },
         "upgrade" => {
             let q = ask(args, [], [])?
             if q.words.len() > 1 { fail Stop { words: "One version, such as: vein upgrade 0.2.0" } }
             if !upgrade(home()?, if q.words.len() > 0 { q.words[0].clone() } else { "" })? { return 1 }
         },
         "for-xcode" => for_xcode()?,
-        // For `scripts/literals.mjs`: makes the copy `vein dev` would compile, and says where it is.
+        // For `scripts/check/literals.mjs`: makes the copy `vein dev` would compile, and says where it is.
         "live-copy" => {
             let q = ask(args, [], [])?
             let p = open_project()?
@@ -617,5 +706,5 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.St
     for i in 1..args.len() { rest.push(args[i].clone()) }
     // `vein dev --help` is `vein help dev`.
     if has(rest, "--help") || has(rest, "-h") { rest = [name]; name = "help" }
-    try { command_of(name, rest)? } catch { Stop { words, code } => { if words != "" { say(red(words)) }; code } }
+    provide { Inotify } { try { command_of(name, rest)? } catch { Stop { words, code } => { if words != "" { say(red(words)) }; code } } }
 }

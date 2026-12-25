@@ -1,6 +1,9 @@
 /// Pictures by name: `View.picture` shows a file, an asset or a web address, and the book here keeps the ones on
 /// screen in the renderer. `draw` stays pure: it only names the picture. A frame that shows one the book does not
-/// have asks the host to load it, and the picture appears in the frame after it arrives.
+/// have asks the host to load it, and the picture appears in the frame after it arrives. One still loading that has
+/// been off the screen for a moment is given up and asked for again if it is back, and those that only fly past are
+/// not asked for, so that after a fling past hundreds only those on screen are waited for. What has come is kept
+/// while there is room.
 namespace ui
 
 /// How a picture meets a box of another shape.
@@ -73,8 +76,9 @@ pub fn View.picture_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, so
 
 namespace ui.engine
 
+/// `Held` is on screen and not yet asked for, as the page flies.
 @derive(Copy, Eq)
-priv enum Loading { Asked, Ready, Failed }
+priv enum Loading { Held, Asked, Ready, Failed }
 
 /// What `View.picture_shape` answers for the picture named `name`.
 @derive(Copy)
@@ -92,8 +96,10 @@ struct Picture {
     want: f32
     /// The last frame that showed it.
     seen: u64
-    /// When it arrived, to fade it in.
+    /// When it arrived, to fade it in. Before it is asked for: when it came on screen.
     since: u64 = 0
+    /// When the screen was first without it while it was still loading.
+    left: Option<u64> = .None
 }
 
 /// The host loads `source` large enough to cover `w` by `h` points into `slot`, or frees `slot` when `source` is empty.
@@ -111,6 +117,9 @@ pub struct PictureBook {
     frame: u64 = 0
     /// The pixels the renderer holds.
     held: f32 = 0.0
+    /// The last frame's time in which one left the screen unloaded, and the last at which that was so twice in a moment.
+    lost: Option<u64> = .None
+    flew: Option<u64> = .None
     /// A test's: it has no size of a file, so a loaded picture keeps the whole of its box, with how it is to fit
     /// beside the slot, and does not fade in. The runner that draws the test's pictures fits it.
     pub unfitted: bool = false
@@ -119,6 +128,10 @@ pub struct PictureBook {
 /// About 128 MB of textures. Pictures on screen stay, however large they are.
 priv const HOLD: f32 = 32_000_000.0
 priv const FADE_NS: u64 = 180_000_000
+/// How long one still loading may be off the screen before the host is told to stop. Longer than a few frames, so
+/// that a picture hidden for a moment is not fetched twice. Two that leave unloaded within it mean that the page
+/// flies: a new one is then asked for only once it has stayed this long.
+priv const MOMENT_NS: u64 = 100_000_000
 
 /// Makes room for one more picture and returns its slot, or 0 when every slot is on screen.
 priv fn PictureBook.room(mut b: ui.engine.PictureBook) -> u32 {
@@ -144,11 +157,16 @@ priv fn PictureBook.room(mut b: ui.engine.PictureBook) -> u32 {
     0u32
 }
 
-/// Turns the pictures named in this frame into the renderer's, asks for the missing ones, and says whether one
-/// is still fading in.
+/// Turns the pictures named in this frame into the renderer's, asks for the missing ones and gives up those still
+/// loading that the screen no longer shows. True when another frame is needed: one is fading in, or waits to be
+/// asked for or given up.
 pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut images: Vec<ui.engine.ImageInst>, now_ns: u64) -> bool {
     b.frame += 1
-    let fading = false
+    let again = false
+    // Pictures on screen that found every slot taken.
+    let short = false
+    // A test's picture of the screen is a still, so it asks for all of them.
+    let flying = !b.unfitted && within_moment(b.flew, now_ns)
     for im in mut images {
         if (im.image & ui.IMAGE_EXTERNAL) != 0u32 || im.image == 0u32 { continue }
         if (im.image & ui.PICTURE) == 0u32 {
@@ -179,15 +197,26 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
         if at is .None {
             let .Some(source) = source_of(decl, asked) else { continue }
             let slot = b.room()
-            if slot == 0u32 { continue }
-            b.calls.push(ui.engine.PictureCall { slot, source: source.clone(), w: r[2], h: r[3] })
-            b.items.push(ui.engine.Picture { name, source, slot, want: size, seen: b.frame })
+            if slot == 0u32 { short = true; continue }
+            // The camera is not a thing to wait with.
+            let wait = flying && live_name(source) == ""
+            if wait { again = true } else { b.calls.push(ui.engine.PictureCall { slot, source: source.clone(), w: r[2], h: r[3] }) }
+            let state: ui.engine.Loading = if wait { .Held } else { .Asked }
+            b.items.push(ui.engine.Picture { name, source, state, slot, want: size, seen: b.frame, since: now_ns })
             continue
         }
         let i = at ?? 0
         let (state, slot, pw, ph, since) = (b.items[i].state, b.items[i].slot, b.items[i].w, b.items[i].h, b.items[i].since)
         let back = b.items[i].seen + 1 < b.frame
         b.items[i].seen = b.frame
+        b.items[i].left = .None
+        if state is .Held {
+            if flying && now_ns.saturating_sub(since) < MOMENT_NS { again = true; continue }
+            b.items[i].state = .Asked
+            b.items[i].want = size
+            b.calls.push(ui.engine.PictureCall { slot, source: b.items[i].source.clone(), w: r[2], h: r[3] })
+            continue
+        }
         // One that failed gets another try each time it comes back on screen.
         let sharper = !b.items[i].source.starts_with("live:")
         if !(state is .Asked) && ((sharper && size > b.items[i].want * 1.25) || (state is .Failed && back)) {
@@ -210,21 +239,41 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
         }
         let age = now_ns.saturating_sub(since)
         if age < FADE_NS {
-            fading = true
+            again = true
             let k = (age.to_f32() / FADE_NS.to_f32()).to_f16()
             let t = im.tint.to_array()
             im.tint = std.simd.f16x4.from_array([t[0] * k, t[1] * k, t[2] * k, t[3] * k])
         }
     }
-    // One that moves keeps the camera on, so it ends with the last place that shows it.
-    for p in b.items {
-        if p.seen >= b.frame || !p.source.starts_with("live:") { continue }
+    // One that moves keeps the camera on, so it ends with the last place that shows it. One still loading ends when
+    // it has been off the screen for a moment, or at once when its slot is wanted: it is asked for again if it is back.
+    let lost = false
+    for p in mut b.items {
+        if p.seen >= b.frame { continue }
+        if !p.source.starts_with("live:") {
+            // Never asked for, so there is nothing to tell the host.
+            if p.state is .Held { lost = true; p.slot = 0u32 }
+            if !(p.state is .Asked) { continue }
+            if p.left is .None { p.left = .Some(now_ns); lost = true }
+            if !short && within_moment(p.left, now_ns) { again = true; continue }
+        }
         b.held -= p.w * p.h
         b.calls.push(ui.engine.PictureCall { slot: p.slot, source: "", w: 0.0, h: 0.0 })
+        p.slot = 0u32
+        // The freed slot is used by the next frame, after the host has heard of this.
+        if short { again = true }
     }
-    let now = b.frame
-    b.items.retain { p => p.seen >= now || !p.source.starts_with("live:") }
-    fading
+    b.items.retain { p => p.slot != 0u32 }
+    if lost {
+        if within_moment(b.lost, now_ns) { b.flew = .Some(now_ns) }
+        b.lost = .Some(now_ns)
+    }
+    again
+}
+
+/// Whether `then` was less than `MOMENT_NS` before `now`.
+priv fn within_moment(then: Option<u64>, now: u64) -> bool {
+    match then { .Some(t) => now.saturating_sub(t) < MOMENT_NS, .None => false }
 }
 
 priv fn source_of(decl: ui.engine.Decl, image: u32) -> Option<str> {

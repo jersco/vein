@@ -19,7 +19,7 @@ vein add github.com/YOU/vein-myplugin
 if myplugin.heard(mut r) is .Some(e) { return .Some(.Myplugin(e)) }
 
 // In App.screen, inside a section. Your button sends .Greet, and under it is the plugin's own.
-vein.button(mut v, e, "greet", "Greet", vein.ButtonSpec {}, .Greet)
+vein.button(mut v, e, "greet", "Greet", .Greet)
 native.show(mut v, "myplugin", myplugin.View.Button { label: "Hello" }, .Fill, .Fixed(48.0), 10.0) { e => .Some(.Myplugin(e)) }
 ```
 

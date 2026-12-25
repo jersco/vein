@@ -147,6 +147,8 @@ pub struct Ephemera {
     /// and reattached key cannot inherit focus while it is offscreen.
     focus_owner: Option<ui.authority.Owner> = .None
     pointer_focus: bool = false
+    /// The keyboard has been used since the last press: the focused stop wears its ring.
+    by_keys: bool = false
     /// The last press was a finger's, not a mouse's: see `Scene.leaves_keyboard`.
     finger: bool = false
     /// The pressing key that has not come up, and whether the event at hand repeats it: see `held_keys.blood`.
@@ -228,6 +230,39 @@ fn Ephemera.follow_pointer(mut e: ui.engine.Ephemera, ev: ui.Input, serial: u64)
         _ => ()
     }
     false
+}
+
+/// `pointer_focus` and `by_keys` in one number, to tell whether either changed.
+@budget(max_heap_allocs: 0)
+fn Ephemera.focus_mode(e: ui.engine.Ephemera) -> u8 {
+    (if e.pointer_focus { 1u8 } else { 0u8 }) | (if e.by_keys { 2u8 } else { 0u8 })
+}
+
+/// A press moved the focus, or left it: no ring. `on` is whether the press has a control. True when what shows may change.
+@budget(max_heap_allocs: 0)
+fn Ephemera.pointed(mut e: ui.engine.Ephemera, on: bool) -> bool {
+    let changed = e.pointer_focus != on || e.by_keys
+    e.pointer_focus = on
+    e.by_keys = false
+    changed
+}
+
+/// A key of the keyboard. Tab always brings the ring out; the other keys that move or press do while no text is being
+/// typed, so that a phone's own keyboard never draws one round its field. True when what shows may change.
+@budget(max_heap_allocs: 0)
+fn Ephemera.key_used(mut e: ui.engine.Ephemera, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let steers = key is .Tab || (e.caret is .None && !(mods.cmd || mods.ctrl || mods.opt)
+        && key is .Up | .Down | .Left | .Right | .Home | .End | .PageUp | .PageDown | .Enter | .Space | .Escape)
+    let changed = e.pointer_focus || (steers && !e.by_keys)
+    e.pointer_focus = false
+    e.by_keys = e.by_keys || steers
+    changed
+}
+
+/// `key_used`, for a key a handler of the app's answered.
+@budget(max_heap_allocs: 0)
+fn Ephemera.stashed_key_used(mut e: ui.engine.Ephemera, held: Option<ui.Input>) -> bool {
+    if held is .Some(ui.Input.Key { key, mods }) { e.key_used(key, mods) } else { false }
 }
 
 /// The `Shown.state` bits of the node `id`.

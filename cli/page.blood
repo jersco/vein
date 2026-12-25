@@ -104,13 +104,6 @@ fn asked_for(query: str, name: str) -> u64 {
     0
 }
 
-/// `path` in `folder`, if it stays in there.
-fn inside(folder: str, path: str) -> Option<str> needs { std.sys.Fs } {
-    let top = std.sys.Fs.resolve(folder) ?? return .None
-    let file = std.sys.Fs.resolve("$folder/$path") ?? return .None
-    if file.starts_with("$top/") && exists(file) && !is_dir(file) { .Some(file) } else { .None }
-}
-
 fn Visit.give(mut v: Visit, body: [u8], kind: str, more: str) {
     v.answer.push_str("HTTP/1.1 200 OK\r\nContent-Type: $kind\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n$more\r\n")
     v.answer.push_bytes(body)
@@ -166,7 +159,7 @@ fn Page.compile(mut s: Page) -> Option<str> needs { Mac } fails { Stop } {
 fn Page.command(mut s: Page) -> std.sys.Command needs { Mac } fails { Stop } {
     // Without --opt 1, Blood 0.0.22 makes code that stops with `memory access out of bounds` as the page loads.
     s.p.bridge(s.a)?
-    s.p.compiler([s.a.entry(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev", "--opt", "1", "-o", "${s.home}/objects"], s.p.web_env(true, "dev"), false)?
+    s.p.compiler([s.p.entry(s.a), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev", "--opt", "1", "-o", "${s.home}/objects"], s.p.web_env(true, "dev"), false)?
 }
 
 /// What became of `command`: the compiler's words when it failed, else its code is what the pages are given.
@@ -238,9 +231,7 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
     if first[0] == "POST" {
         if s.done || path != "/blood/said" { v.refuse("403 Forbidden"); return }
         v.answer.push_str("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-        // What a page says is printed, so nothing in it may steer the terminal.
-        let words = ""
-        for c in std.text.from_utf8_lossy(body).chars() { if c == 10 || c >= 32 && c != 127 && !(c >= 128 && c < 160) { words.push_scalar(c) } }
+        let words = printable(std.text.from_utf8_lossy(body))
         let here = if s.several { ", the browser" } else { "" }
         if words == "told" {
             if s.telling is .Some(x) { let ms = ms_since(x.1); say("${green(x.0)}  on screen in ${x.2 + ms} ms (seen ${x.2}, sent $ms)$here") }
@@ -413,7 +404,7 @@ pub struct Web {
 /// `vein dev web`: builds the app for the web, starts the server and opens a browser. With `lan`, phones on the network
 /// can open the app too.
 fn Project.web_place(p: Project, a: App, lan: bool, quiet: bool, mut w: Watch) -> Web needs { Mac, Wires } fails { Stop } {
-    web_linker(p.home)?
+    web_tools(p.home)?
     let home = p.work("dev/web-${a.name}")
     make_dir(home)?
     let s = Page { p: p.clone(), a: a.clone(), home, done: false, run: secret(4)?, visits: Map.new() }
@@ -474,7 +465,7 @@ fn Page.prepare(mut s: Page, files: Vec<str>) -> Option<Update> needs { Mac } fa
     let start = std.sys.Clock.now()
     let names = names_of(files)
     let words = files.any { f => is_words(f) }
-    if words { s.p.write_words("")? }
+    if words { s.p.write_words()? }
     // The page is told which languages there are, so one more or less writes it again.
     let listed = words && std.text.join(s.p.languages(s.a), " ") != s.languages
     let code = words || files.any { f => swaps(s.p, f) || name_of(f) == "package.blood" }

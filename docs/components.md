@@ -8,10 +8,10 @@ library. To see them, run the Gallery.
 | Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` and `screen` ([a page's header](#headers-tabs-and-the-button-between-them)), `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
 | Groups | `section`, `heading`, `heading_with`, `row`, `row_with` and `cell` ([rows](#rows)), `form`, `card` ([cards](#cards-and-what-stands-on-a-page)), `accordion`, `spacer`, `divider` |
 | Long lists | `list` ([lists.md](lists.md)), `masonry` for columns of unequal height, `lazy_section`, `lazy_grid`. 100,000 rows are fine |
-| Buttons | `button`, `buttons` ([side by side](#buttons-side-by-side)), `button_row`, `icon_button`, `action_button`, `floating_button`, `chip` |
-| Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker_segmented`, `picker_menu`, `picker_inline`, `color_picker`, `color_panel` ([any color](#any-color)) |
+| Buttons | `button`, `buttons` ([side by side](#buttons-side-by-side)), `button_row`, `icon_button`, `action_button`, `chip` |
+| Choices | `toggle`, `check`, `slider`, `stepper`, `rating`, `picker`, `color_picker`, `color_panel` ([any color](#any-color)) |
 | Dates and times | `date_picker`, `week_strip`, `date_range` and `time_field` ([calendars](#calendar-and-week-strip)), `date_wheel`, `time_picker`, `duration_picker`, `wheel` for anything else |
-| Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `secure_field`, `search_field`, `code_field` ([fields](#fields)) |
+| Typing | `text_field`, `field` (a label, a note, a unit), `text_editor`, `growing_field`, `search_field`, `code_field` ([fields](#fields), [forms](#forms)) |
 | A chat | `chat.composer`, `chat.working`, `chat.bubble`, after `vein add chat` ([below](#a-chat)) |
 | Over the screen | `sheet` (drag it), `alert`, `confirmation_dialog`, `menu`, `context_menu`, `popover`, `cover`, `toast`, `webview.browser` ([a browser](device.md#a-browser-and-pages-in-a-screen)) |
 | Under a finger | `swipe_row`, `reorder`, `pager`, `carousel`, `scroll_row`, `board.grid` ([below](#cards-a-person-lays-out)) and `board.columns` ([carried between columns](#cards-carried-between-columns)), after `vein add board` |
@@ -36,11 +36,14 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
 - Inside a `section`, a control becomes a full-width row. Use a `cell` to put several in one row.
   In a loop, a plain `v.col_ix(i, ui.Box {})` around each keeps them rows. A column with a gap, padding, a size or a
   style is a layout of your own: what is in it is drawn as it is.
+- A `section` draws all of its rows each time `draw` runs: on a computer 200 ticked rows take under 2 ms and 1,000
+  about 8 ms, which is all a 120 Hz phone has for a frame, and a phone is slower. From a few hundred rows on, use `list`
+  or `lazy_section`, which draw only what is near the screen.
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
 - A `cover` takes the whole window, under the bar of a sheet, until it is left there. Its body fills the window and is
   told what to keep clear of: `v.col("page", ui.Box { h: .Fill, pad: clear })`. `kept` leaves only your own buttons.
 - Draw sheets, alerts and menus last, in a full-screen `stack`. A menu opens over `s.system.pressed`,
-  the control just tapped, so save that when you open it. `menu_beside` leaves the control in sight, for a menu
+  the control just tapped, so save that when you open it. `MenuSpec { place: .Beside }` leaves the control in sight, for a menu
   opened with `on_hold`. For what can be done with a row or a picture, `context_menu` keeps its own state: see
   [lists](lists.md).
   A mouse's right button (or ctrl and the click on a Mac) does what holding does, on rows, cards and anything with a
@@ -50,12 +53,14 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   row, a `swipe_row` and a `context_menu` are one stop for the Tab key and do this by themselves. Where the row has
   nothing to press, Return alone opens it too. A `context_menu` in a swipe row makes one menu: its own lines, then
   the row's actions that it does not already say.
-  `button_menu` is SwiftUI's `Menu`, opening at the button that was tapped, and `menu_on` opens on a button that was
-  held, its top just above it, as iOS does.
+  `vein.menu(mut v, e, key, actions, from, send)` is SwiftUI's `Menu`, opening at the button that was tapped, and
+  `MenuSpec { place: .On }` opens on a button that was held, its top just above it, as iOS does.
   A menu opens under its button, or above it where there is more room, and is as wide as its longest line.
   `Action { divider: true, ... }` draws a line above a choice, and `header: "Exercises"` titles the part it starts.
-- `icon_button_sized` is `icon_button` with its symbol at a size and in a color of its own, and
-  `picker_segmented_sized` is `picker_segmented` at a height and text size of its own: a small one beside a card's title.
+- **Options** come last, in a struct with defaults: what a control is about, what it is now, what happens, then how it
+  looks. `IconSpec` gives an `icon_button`'s symbol a size and a color of its own, and `PickerSpec` segments a height
+  and text size of their own (a small one beside a card's title), or `.Rows` for one row per choice.
+- **A choice from a menu** in a list is a row that ends so: `vein.row` with `value` and `ends: .Menu`, and a `menu`.
 - A `SheetBar` can put a sheet aside with a symbol (`cancel_symbol: "chevron.down"`), and have a filled confirm
   (`prominent: true`) that is faint and dead until it can be used (`disabled: true`).
 - A body that opens with a large title of its own gives the bar `collapses: 44.0`: the bar shows `title` only once
@@ -65,8 +70,7 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   again, or when the `turn` you give it changes. `align: ui.ScrollAlign.Nearest` moves only as far as it must.
 - A sheet over a sheet: give the one on top `stacked: true`, and the one under it `covered: true` while it is there.
   The top one stands a little lower with no grabber, and the one under draws back and darkens behind it.
-- **A head over the page**: `layered_sheet` puts `head` above a page that scrolls under it, a box over its foot and
-  menus in `over`. With `hangs: 98.0`, the points the head is high, it hangs over the page instead: the page starts
+- **A head over the page**: a `vein.head` said in a sheet's body stays over the page, which scrolls under it. With `hangs: 98.0`, the points the head is high, it hangs over the page instead: the page starts
   below it and passes under it and the grabber. A list in such a page gives the same height plus 10.5 as `pin_top`, so
   that `scroll_to` lands below the head. A screen reader still comes to the head first. For another part that is
   declared late only to be drawn on top, `v.reads_first()`, called first in its box, does the same.
@@ -74,30 +78,35 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   does not come up, so a welcome screen shows nothing of the app under it.
 - **A ground of its own**: a cover stands on `theme.colors.background`. Give it an `Env` with another one, such as black
   for photos: `let dark = e` and `dark.theme.colors.background = …`.
-- **A chat in a sheet**: the `foot` of a `layered_sheet` is a `vein.sheet_foot` with a `chat.composer` in it. What scrolls
-  fades out above the box, however far it grows, and `vein.sheet_foot_h(mut v, key, guess)` says how tall it turned out
-  where the page has to know. What floats over the end of the chat, such as a key back to the newest message, goes in
-  `over`: `vein.icon_button(mut v, e.in_bar(), …)` stands on a ground of its own there.
-- **Buttons and a title of your own in a sheet's bar**: `vein.sheet_with` takes what stands at the start of the bar and at
-  its end, before the confirm. A title of your own, such as a running clock that opens a menu, goes at the start, with
-  `title` left empty. `vein.cover_with` is the same for a cover. The last block is the foot, held under the scrolling body;
-  a sheet that only needs that is a `vein.footed_sheet`.
+- **Parts of a sheet** are said in its body, wherever it suits: `vein.head`, `vein.leading`, `vein.trailing` and
+  `vein.foot`. A title of your own, such as a running clock that opens a menu, is a `leading`, with `title` left empty.
+  A card keeps a `vein.foot` too, and lays its buttons side by side at its end. A sheet and a screen put what is said in
+  a foot one under the other: for two side by side, put `vein.buttons` in it.
+- **A chat in a sheet**: a `chat.composer` in `vein.foot`. What scrolls fades out above the box, however far it grows,
+  and `vein.sheet_foot_h(mut v, key, guess)` says how tall the foot turned out where the page has to know. A key back to
+  the newest message lies over the foot: a box of no height before the composer, shifted up with `v.shift`.
+- **A foot with margins of its own** says `SheetBar { own_foot: true }`. One that lies over the end of a body seen to go
+  on under it, such as a tray, gives its height as `floats`.
 
 ```blood
-vein.sheet_with(mut v, e, "run", s.open, vein.SheetBar { cancel: "Minimize", done: "Finish" }, { t => .Sheet(t) },
-    { mut v, move e => vein.span(mut v, e, "clock", "12:04", .Title2, .Primary) },
-    { mut v, move e => vein.icon_button(mut v, e, "more", "More", "ellipsis", .More) },
-    { mut v => summary(mut v) }, { mut _v => () })
+vein.sheet(mut v, e, "run", s.open, vein.SheetBar { cancel: "Minimize", done: "Finish" }, { t => .Sheet(t) }) { mut v =>
+    vein.leading(mut v) { mut v => vein.span(mut v, e, "clock", "12:04", .Title2, .Primary) }
+    vein.trailing(mut v) { mut v => vein.icon_button(mut v, e, "more", "More", "ellipsis", .More) }
+    summary(mut v) }
 ```
 - **Several buttons as one** in a page's or a sheet's bar: `vein.bar_group(mut v, e, "tools", 2) { mut v, move e => ... }`
   puts them on one ground, each a `vein.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)`.
-- **A head of your own in a sheet**, such as a search field over the list: the `head` of a `layered_sheet`. Leave its
+- **A head of your own in a sheet**, such as a search field over the list: `vein.head`. Leave its
   `SheetBar` empty and draw a `vein.sheet_bar` in the head where you want the bar.
 - **A bar of your own over a page**: `vein.scroll_edge` is the fade that Vein's own bars have over what scrolls under them.
-- A field's `keyboard: .Decimal` (or `.Number`, `.Email`, `.Url`, `.Phone`) picks the keyboard on iPhone, Android
-  and in a phone's browser. It doesn't limit what can be typed: check the text yourself.
+- A field's `holds: .Decimal` (or `.Number`, `.Email`, `.Url`, `.Phone`) picks the keyboard on iPhone, Android
+  and in a phone's browser. It doesn't limit what can be typed: check the text yourself. [Forms](#forms) has the rest.
 - A component of your own is a function that takes a `body` and draws it inside `vein`'s parts:
-  [A component of your own](#a-component-of-your-own).
+  [A component of your own](#a-component-of-your-own). Write `@inline` over it: a function without that cannot be
+  given a closure that holds another one, and `v.col(..) { mut v => .. }` is one ("closure is second-class").
+  One closure can also hold too much: a function may expand at most 256 calls that take a closure, and each component
+  is several, so about 40 sections written in one closure stop the build with "takes a block and reaches itself". Put
+  groups of them in functions of their own.
 
 A closure that keeps what it is given says so: `vein.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(x) }`.
 
@@ -107,8 +116,9 @@ A page's header is a title and whatever you put at its two ends. The large title
 under the bar the small one comes up in it.
 
 ```blood
-vein.screen_with(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" },
-    { mut v, move e => vein.icon_button(mut v, e, "me", "Profile", "person", .Profile) }, { mut v, move e =>
+vein.screen(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" }) { mut v =>
+    vein.leading(mut v) { mut v => vein.icon_button(mut v, e, "me", "Profile", "person", .Profile) }
+    vein.trailing(mut v) { mut v =>
         vein.bar_chip(mut v, e, "streak", "6 days in a row", .Streak) { mut v, move e =>
             vein.image(mut v, e, "flame", "flame", 18.0, .Orange)
             vein.span(mut v, e, "days", "6", .Headline, .Primary)
@@ -116,8 +126,8 @@ vein.screen_with(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday
         vein.bar_group(mut v, e, "tools", 2) { mut v, move e =>
             vein.bar_item(mut v, e, "calendar", "Calendar", "calendar", .Calendar)
             vein.bar_item(mut v, e, "more", "More", "ellipsis", .Menu(true))
-        }
-    }) { mut v => ... }
+        } }
+    ... }
 ```
 
 | In the bar | |
@@ -127,20 +137,19 @@ vein.screen_with(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday
 | `bar_chip` | A button around anything you draw |
 | `button`, small | A word, such as "Edit" |
 
-- `screen` is a page with only a title, `screen_with` has parts of your own, and `navigation` and `navigation_with` add
+- `screen` is a page with only a title, and `navigation` adds
   what `Bar` does by itself: `back`, `action`, and `refresh` for a page that is pulled down.
 - `large: false` keeps the title small, and `scrolls: false` gives the body the room under the bar, for a map or a chat.
 
 `tab_view` floats the tabs over the page. The chosen one opens to show its name; where all the names fit, all show. A
-finger can also slide along the bar. `tab_view_with` takes parts of your own beside it, such as the one thing the app is
-for:
+finger can also slide along the bar. A `vein.leading` or `vein.trailing` said in its body stands beside the bar, such as the one
+thing the app is for:
 
 ```blood
 let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Beds", symbol: "leaf", badge: "2" }]
-vein.tab_view_with(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }, { _v, move _e => () },
-    { mut v, move e => vein.action_button(mut v, e, "add", "Add", "plus", .Menu(!s.menu), false, s.menu) }) { mut v =>
-    s.page(mut v, e.above_tabs())
-}
+vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+    vein.trailing(mut v) { mut v => vein.action_button(mut v, e, "add", "Add", "plus", .Menu(!s.menu), vein.ActionSpec { labelled: false, open: s.menu }) }
+    s.page(mut v, e.above_tabs()) }
 ```
 
 Where the stack of pages stands decides what a pushed page does with the bar. All three follow the finger that swipes
@@ -153,7 +162,7 @@ back, and your app says nothing about the movement:
 | The same, and a page drawn with `e.over_tabs()` | sinks, with the `bottom_accessory`, as that page comes in, and rises on the way back |
 
 The last word of `action_button` says whether what it opens is open: the plus is a cross meanwhile. Without tabs,
-`floating_button` puts the same button in the corner.
+`ActionSpec { floats: true }` puts the same button in the corner.
 
 Android's Back gesture and VoiceOver's two-finger scrub press the way out of what is on the screen. The headers, sheets,
 menus and dialogs here mark their own. A back or close button that you draw says so itself, just before it, and is found
@@ -357,7 +366,7 @@ the heading, and the card still stands close under both.
 
 ```blood
 vein.heading_with(mut v, e, "agent", "Control with an agent") { mut v =>
-    vein.button(mut v, e, "install", "Install", vein.ButtonSpec { style: .Bordered, size: .Small }, .Install)
+    vein.button(mut v, e, "install", "Install", .Install, vein.ButtonSpec { style: .Bordered, size: .Small })
 }
 vein.section(mut v, e, "rows", "", "") { mut v => agent_rows(mut v, e) }
 ```
@@ -381,11 +390,11 @@ page shows them all, on a stage you can drag narrower.
 ```blood
 vein.card(mut v, e, "plan", vein.CardSpec { title: "This week", symbol: "calendar" }) { mut v =>
     vein.text(mut v, e, "about", "Three runs and a long ride.", .Body, .Secondary)
-    vein.card_foot(mut v, e, "foot") { mut v => vein.button(mut v, e, "go", "Start", vein.ButtonSpec { style: .Prominent }, .Start) }
+    vein.foot(mut v) { mut v => vein.button(mut v, e, "go", "Start", .Start, vein.ButtonSpec { style: .Prominent }) }
 }
 ```
 
-- `card_with` adds actions at the end of the head. `card_link` is a card that is one button: give it the words a screen
+- `card_head(e, spec) { actions }`, first in a card with `CardSpec {}`, is a head with actions at its end. `card_link` is a card that is one button: give it the words a screen
   reader says.
 - A `board.grid` with `bare` cards takes these as they are.
 
@@ -410,7 +419,7 @@ their own, use [rows that open](#rows).
 
 ```blood
 vein.unfold(mut v, e, "answers", s.replying) { mut v =>
-    vein.button(mut v, e, "yes", "Yes", vein.ButtonSpec {}, .Answer)
+    vein.button(mut v, e, "yes", "Yes", .Answer)
 }
 ```
 
@@ -420,7 +429,7 @@ open and `accordion` are made of it.
 
 ```blood
 vein.callout(mut v, e, "trial", "Your trial ends on Friday.", vein.CalloutSpec { kind: .Warning }) { mut v =>
-    vein.button(mut v, e, "keep", "Keep it", vein.ButtonSpec { style: .Bordered, size: .Small }, .Keep)
+    vein.button(mut v, e, "keep", "Keep it", .Keep, vein.ButtonSpec { style: .Bordered, size: .Small })
 }
 ```
 
@@ -432,7 +441,7 @@ vein.description_list(mut v, e, "order", [vein.Entry { name: "Order", value: "#4
 ```
 
 Names and values stand side by side from 440 points of width, and each value under its name below that.
-`description_list_with` draws what you like at the end of a line, such as a `copy_button`.
+A line with something at its end, such as a `copy_button`, is a row: `row_with`.
 
 `content_unavailable_with` is the empty state with something to do about it, and `small: true` for one inside a card.
 
@@ -485,7 +494,7 @@ vein.avatar_group(mut v, e, "team", [vein.Member { name: "Ann Lee" }, vein.Membe
 
 ```blood
 let others: Vec<vein.Action> = [vein.Action { words: "Save as…" }, vein.Action { words: "Save a copy" }]
-vein.split_button(mut v, e, "save", "Save", vein.ButtonSpec { style: .Prominent }, .Save, s.save, others, { move t => .SaveMenu(t) })
+vein.split_button(mut v, e, "save", "Save", .Save, s.save, others, { move t => .SaveMenu(t) }, vein.ButtonSpec { style: .Prominent })
 // in `on`:  .SaveMenu(t) => if s.save.follow(t, s.system.pressed) is .Some(i) { s.save_as(i) }
 ```
 
@@ -512,7 +521,7 @@ A `tree` takes its lines as a list of `TreeItem`, each folder followed by what i
 and closes a folder, and the arrow keys work as in Finder. `follow` hands back the id of a file that was pressed;
 `s.files.chosen` is the line the arrows are on, `set_open` opens a folder for you, and `opened_tree` is a tree
 that starts with folders open. It is a `list`, so only what
-is in sight is drawn.
+is near the screen is drawn, and it is as tall as its lines: put it in a `scroll`, `navigation`, `sheet` or `form`.
 
 ```blood
 vein.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) })
@@ -549,7 +558,8 @@ it and put it down in any column:
 `follow` moves it in your list, and hands back the id of a card that was only pressed. `opt` and the arrow keys move
 the card the keyboard is on, and a screen reader has "Move up", "Move down" and "Move to Doing" on each. Where not
 every column has `board.Spec.column` of room, one fills the screen, the next peeks in, and a card held at the side turns
-to it.
+to it. Only the cards near the screen are made, as in `vein.list`, so there may be thousands: draw a card from your
+state, and do not count on one far down being drawn.
 
 ## Cards a person lays out
 
@@ -651,16 +661,20 @@ A card of your own that is one of a set, or one of several to tick, says which a
 `v.describe_choice(on)` or `v.describe_choice(on, true)`. `v.arrow_keys()` in the column that holds them gives them the
 up and down keys.
 
+One that opens to show more says whether it is open with `v.describe_open(open)`; `vein`'s own rows and cells already
+do.
+
 ## Fields
 
 A field in a `section` is a row of it. One that stands alone has a box, a ring while it is written in, and what
 `FieldOptions` puts around it:
 
 ```blood
-vein.field(mut v, e, "weight", vein.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
+vein.field(mut v, e, "weight", vein.FieldOptions { label: "Weight", hint: "0", unit: "kg", holds: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
 ```
 
-`symbol` stands before the words, `note` under the box, and `wrong` takes the note's place and turns the box red.
+`symbol` stands before the words and `note` under the box. `wrong` takes the note's place and turns the box red once
+the person has left the field, or sent its form.
 
 ```blood
 vein.code_field(mut v, e, "code", s.code, { move x => .Code(x) })
@@ -670,6 +684,49 @@ vein.code_field(mut v, e, "code", s.code, { move x => .Code(x) })
 A `code_field` is for the code a message or an authenticator gives: one field that looks like boxes, `places` of them
 from 4 to 8. A paste fills them all, spaces and dashes left out, and a phone offers the code from the message above its
 keys. Give `CodeSpec.wrong` words and the boxes turn red and shake once; with reduced motion they only turn red.
+
+## Forms
+
+A sign-in, as an app writes it:
+
+```blood
+vein.section(mut v, e, "signin", "", "") { mut v =>
+    vein.field(mut v, e, "email", vein.FieldOptions { hint: "Email", holds: .Email, wrong: email_fault(s.email) }, s.email) { move x => .Email(move x) }
+    vein.field(mut v, e, "password", vein.FieldOptions { hint: "Password", holds: .Password }, s.password) { move x => .Password(move x) }
+    vein.button(mut v, e, "go", "Sign in", .SignIn, vein.ButtonSpec { sends: .Go })
+    if s.refused != "" { vein.text(mut v, e, "refused", s.refused, .Footnote, .Secondary) }
+}
+```
+
+There is no form to declare. A button that `sends` (`.Go`, `.Send` or `.Done`) takes the fields that come before it on
+its screen, sheet or dialog, back to the button that sends before it. Fields with no such button after them go to the
+last one before. `p.problems` in a test reports a button that no field leads to, since Return would never press it.
+
+- **Return** and the key in its place say "next" and go on to the next field. On the last field they say what the button
+  `sends` and press it. A `text_editor` or a `growing_field` after the last field keeps Return for its new lines. While
+  the button is `disabled` or loading, Return does nothing and the keyboard stays, so one send is one message.
+- **`holds`** says what a field is for: `.Name`, `.GivenName`, `.FamilyName`, `.Email`, `.Username`, `.Password`,
+  `.NewPassword`, `.Code`, `.Phone`, `.Street`, `.Street2`, `.City`, `.Region`, `.PostalCode`, `.Country`, `.CardName`,
+  `.CardNumber`, `.CardExpiry`, `.CardCode`, `.Number`, `.Decimal`, `.Url` or `.Search`. It picks the keyboard, the
+  capital letters and the spelling help, and tells the phone and the browser what to fill in: a saved sign-in, a strong
+  password for a new one, the code from a message, an address, a card.
+- **Passwords** (`.Password`, `.NewPassword`, `.CardCode`) show as dots, with an eye to show them.
+- **A fault** is your own words from your own data: `wrong` is "" while the value can be sent. It is shown beside the
+  field when the person leaves it after typing, or sends; it goes while they correct it. Sending with a fault sends
+  nothing: the first field at fault gets the keyboard and a screen reader says why. What a server refused belongs in the
+  section's text or a line of its own, never in `wrong`: nothing the person types could clear it, and they would be
+  stuck.
+- **No tool reads them back**: what a password, a card's number or code, or a one-time code holds is dots in `vein do
+  see`, `state`, `requests` and `why`, and in a test's steps.
+- **A test** types with `p.write`, presses Return with `p.enter`, and fills a field as the phone does with
+  `p.autofill(mut app, "Email", "a@b.se")`.
+
+**Saving a password.** A phone offers to keep it once the form that was sent has left the screen, so that one your
+server refused is never kept: when signing in succeeds, show something else where the form was. A browser is asked as
+the button that `sends` is pressed, so it may offer a password your server then refuses.
+
+iPhone and Android offer the passwords of your site in the app when app.json names it under `"domains"` and the site
+says so too ([links](links.md#3-put-the-two-files-on-the-site)). Safari's own fill-in has not been tried.
 
 ### A list at the caret
 
@@ -736,8 +793,8 @@ pub fn pressed(event: vein.MarkdownEvent, mut copied: vein.Copied, mut cmds: ui.
 ```
 
 Keep the `markdown.Document` in your app and `append` to it as a reply streams in: only its last block is read again.
-Set `streaming` meanwhile, so that half written marks do not show. `lazy` builds only what is seen, for long texts in a
-`scroll`. `markdown_with` hands your closure a copy of every block first (`{ mut v, move block => … }`), so a fenced
+Set `streaming` meanwhile, so that half written marks do not show; inside a `scroll` only what is near the screen is
+then built, however long the reply, and all of it once it ends. `lazy` keeps it so, for long texts that have ended. `markdown_with` hands your closure a copy of every block first (`{ mut v, move block => … }`), so a fenced
 ` ```chart ` can be your chart.
 
 Only `http`, `https`, `mailto` and your `schemes` are links; the rest are words, and HTML shows as text.
@@ -864,7 +921,7 @@ an open sheet or dialog nothing behind takes a drop. Before the drop only the ki
 
 `ui.Dropped` has `files`, `words` and `link`. Each file is a copy under `tmp:` with its own name last, ready for
 `files.read`; large ones are copied without holding up the screen, and the message comes when all of them are there.
-Folders are not taken. It works in browsers, on an iPhone, an iPad, a Mac and Android. A real drag is tried in Chromium (`scripts/web-drop.mjs`), not yet in Safari or Firefox, with a finger on an iPad, or in Android's split screen. On a phone there is mostly
+Folders are not taken. It works in browsers, on an iPhone, an iPad, a Mac and Android. A real drag is tried in Chromium (`scripts/test/web-drop.mjs`), not yet in Safari or Firefox, with a finger on an iPad, or in Android's split screen. On a phone there is mostly
 nothing to drag from (Android wants two apps side by side), so a press is the sure way there. In a test, `p.drop(mut app, "Choose files", ["photo.jpg"])` lets a file go on what has those words, and
 `p.hold_over` holds it there.
 
@@ -901,7 +958,7 @@ pub struct Photo { pub path: str = "", pub state: vein.TileState = .Done }
 pub enum Strip { Tile(u64, vein.TileEvent), Look(Option<u64>) }
 
 pub fn strip(mut v: ui.View<Strip>, e: vein.Env, shots: Vec<Photo>, open: Option<u64>) {
-    vein.scroll_row(mut v, "tray", 92.0, 8.0) { mut v =>
+    vein.scroll_row(mut v, e, "tray", 92.0, 8.0) { mut v =>
         for i in 0..shots.len() {
             v.col_ix(i, ui.Box {}) { mut v =>
                 let what = vein.StateTile { words: "Photo ${i + 1}", state: shots[i].state, removable: true, from: "photo:${shots[i].path}" }
@@ -1001,7 +1058,7 @@ priv fn note_key(mut v: ui.View<Noting>, e: vein.Env, written: bool, listening: 
     let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
     let press: Option<Noting> = if written { .Some(.Keep) } else { .None }
     let starts: Option<Noting> = if written { .None } else { .Some(.Listen) }
-    vein.hold_button(mut v, e, "go", words, sign, press, written || listening, starts, .Some(.Done), ["mic", "arrow.up", "checkmark"])
+    vein.hold_button(mut v, e, "go", words, press, vein.HoldSpec { sign: sign, loud: written || listening, starts: starts, ends: .Some(.Done), signs: ["mic", "arrow.up", "checkmark"] })
 }
 ```
 
@@ -1033,7 +1090,7 @@ A window with a sidebar of places, a panel for the page, and cards of settings, 
 | Settings | `section`, `heading`, `heading_with`, `row`, `row_with`, `cell` ([rows](#rows)) |
 | Finding one | `find_field`, `Find`, `found` |
 | Keys | `key_hint`, `keycap`, `chord_words` |
-| Small things | `copy_button`, `copy_words_button`, `tooltip` |
+| Small things | `copy_button`, `tooltip` |
 
 ### A sidebar
 
@@ -1096,7 +1153,8 @@ take the keyboard; cmd+K does that by itself.
   words. Android has no key releases yet: a cap goes down for a moment and comes back.
 - For keycaps of your own: `chord("cmd+k")` reads a shortcut as Vein writes it, `chord_signs` gives its signs one by
   one, and `hint_down` which of them are down.
-- `copy_button` shows a check mark for two seconds, and `copy_words_button` the word "Copied". Neither copies by itself:
+- `copy_button` shows a check mark for two seconds, and with `CopySpec { words: true }` the word "Copied". It does not copy
+  by itself:
   in `on`, copy with the [clipboard](device.md) and `s.copied.mark(key)` on a `copied: vein.Copied`.
 - A `tooltip` comes when the mouse rests on its control, at once if another was just up, and goes when it is pressed. A
   finger that holds the control shows it too. It does not come with keyboard focus, and it is drawn where its control is:
@@ -1185,7 +1243,7 @@ fn open_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key
 open_row(mut v, e, "trip", "Open the trip", .Open(trip.id)) { mut v => vein.text(mut v, e, "name", trip.name, .Body, .Primary) }
 ```
 
-Three rules make it compile. [blood-bugs.md](blood-bugs.md) says what goes wrong without them.
+Three rules make it compile. [blood-bugs.md](design/blood-bugs.md) says what goes wrong without them.
 
 1. **What you give a part, do not give again to a part inside it.** If the outer part gets `e` or `key`, an inner
    part that takes a block gets a copy (`let inside = e`, `key.clone()`) or a key of its own (`"open"`). One copy for
@@ -1392,7 +1450,7 @@ vein.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
   `const PROTEIN: vein.Ink = .Own(0)` and `vein.Colors { own: [vein.tone(0xe0245eu32, 0xff5c8au32); 8] }`. `.Of(tone)` is
   one that no theme changes.
 - **More from a control**: `vein.field` (a name apart from the hint, a keyboard, another height and size),
-  `vein.stepper_with` (steps of 5) and `chart.plot` with marks ([Charts](#charts)).
+  `vein.StepSpec` (steps of 5) and `chart.plot` with marks ([Charts](#charts)).
 
 ## Themes
 
@@ -1477,7 +1535,7 @@ nothing for it. With Reduce Motion on, values jump instead.
 | `toggle` | Drag the knob, or tap |
 | `slider` | Follows from where you grab it, stretches a little past its ends with a knock, ticks at each step |
 | `stepper` | Hold to repeat, faster after a while, until its limit; with no words, the minus and plus alone |
-| `picker_segmented`, `tab_view`, `color_picker`, `rating` | Slide along the choices |
+| `picker`, `tab_view`, `color_picker`, `rating` | Slide along the choices |
 | `menu` | Slide over the rows and let go, also with the finger that opened it (`on_hold` opens one) |
 | `context_menu` | Hold, then tap a line |
 | `date_picker` | The month turns with the finger |
@@ -1509,8 +1567,8 @@ Draw `alert`, `confirmation_dialog`, `menu` and `popover` in every draw and pass
 they cannot animate away.
 
 `vein.prompt` is an alert with a line to write in, such as a name for what is being kept:
-`vein.prompt(mut v, e, "name", s.naming, "Save as a meal", "", "Meal name", s.name, actions, { x => .Name(move x) }) { i => .Named(i) }`.
-`vein.prompt_field` takes `vein.FieldOptions` in place of the hint, for a line that asks for a number. The line has the
+`vein.prompt(mut v, e, "name", s.naming, "Save as a meal", "", s.name, actions, { x => .Name(move x) }, { i => .Named(i) }, vein.FieldOptions { hint: "Meal name" })`.
+A last `vein.FieldOptions` gives the line its hint, or a number keyboard. The line has the
 keyboard as soon as the alert is up.
 
 A sheet with `kept: true` in its bar is left only by its buttons: a tap outside does nothing and a pull springs back, as
@@ -1528,8 +1586,8 @@ goes ahead last: it is at the right end, or on top.
 
 ```blood
 vein.buttons(mut v, e, "ask") { mut v =>
-    vein.button(mut v, e, "later", "Not now", vein.ButtonSpec { style: .Bordered, fill: true }, .Later)
-    vein.button(mut v, e, "go", "Allow notifications", vein.ButtonSpec { style: .Prominent, fill: true }, .Allow)
+    vein.button(mut v, e, "later", "Not now", .Later, vein.ButtonSpec { style: .Bordered, fill: true })
+    vein.button(mut v, e, "go", "Allow notifications", .Allow, vein.ButtonSpec { style: .Prominent, fill: true })
 }
 ```
 
@@ -1630,7 +1688,8 @@ v.col("panel", ui.Box {}) { mut v =>
 `follow_last` binds a button, canvas or text. A new target on the way keeps the speed, and with Reduce Motion the box is
 there at once. `draw` does not run while the number moves, so never place or paint anything by `up.x`, and keep
 declaring what should be seen on its way out, and ask `v.draw_when_there(up)` to hear once that it has arrived, so
-that what is shut can be left out. Neighbours stay where they are: for a size that moves them, use `spring`.
+that what is shut can be left out. A number you send back each time it arrives, to go to and fro for as long as it is
+there, asks with `v.draw_when_there(at, true)`, and then moves only while what follows it can be seen. Neighbours stay where they are: for a size that moves them, use `spring`.
 
 A finger can take such a number with `v.drag`. It moves with the finger, gives like a rubber band past the first and
 last rest, and flies to a rest with the finger's speed. `draw` runs only to hear that it began, came nearer to another
@@ -1686,10 +1745,9 @@ fn thumb<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, value: u64, x: f32, 
     v.stack(words, ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
         v.shift(x, 0.0)
         v.col("dot", ui.Box { pad: ui.Insets.all(10.0) }) { mut v => vein.shape(mut v, "in", .Fixed(24.0), .Fixed(24.0), e.color(.Primary), .Circle, 12.0) }
-        let bare = ui.Color.clear()
-        // Its words are for a screen reader: at size 0 they are not painted.
-        let unseen = ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(bare), hover_bg: .Some(bare), pressed_bg: .Some(bare), focus_ink: .Some(e.color(.Tint)), corners: .Circle }
-        v.button_box("hit", words, .Fill, .Fill, v.style(unseen), move press)
+        // Its words are for a screen reader, and it shows nothing of its own but the keyboard's ring, round the dot.
+        let round = v.style(ui.Style { corners: .Circle, ..e.unseen() })
+        v.button_box("hit", words, .Fill, .Fill, round, move press)
         v.describe(0u8, "$value")
         v.adjusts(move less, move more)
     }
@@ -1757,7 +1815,7 @@ needs. A screen reader still has all of it.
 
 ```blood
 vein.text(mut v, e, "about", s.about.clone(), .Body, .Primary, if s.open { 0 } else { 3 })
-if v.cut_off("about") || s.open { vein.button(mut v, e, "more", if s.open { "Less" } else { "More" }, vein.ButtonSpec {}, .More) }
+if v.cut_off("about") || s.open { vein.button(mut v, e, "more", if s.open { "Less" } else { "More" }, .More) }
 ```
 
 `v.cut_off(key)` says whether the text `key`, or a text in the box `key`, was cut. The screen is laid out first, so a new
@@ -1829,6 +1887,10 @@ v.symbol(.Bounce(s.added))
 v.system_symbol("mic", "mic", 24.0, 17.0, ui.FACE_REGULAR, .StyleInk)
 v.symbol(.Pulse)
 ```
+
+What goes on for ever moves only while it can be seen: a pulsing icon, a skeleton, the pulse line of a wait. Scrolled
+away, under a cover or behind a sheet's dimming it holds still and asks the screen for nothing, so there is no need to
+stop it yourself.
 
 `draw` runs once for each change, and the painter moves the letters. With Reduce Motion on, everything is a plain fade
 and nothing bounces or pulses. A screen reader hears the new words once. A paragraph that Vein cannot cut into the same
@@ -1959,7 +2021,7 @@ enum Msg { Start, Over }
 fn draw(s: Rest, mut v: ui.View<Msg>, e: vein.Env) {
     vein.ticking(mut v, e, "left", .Down(s.ends), .LargeTitle, .Primary)    // 1:30, then 1:29, down to 0:00
     vein.ticking(mut v, e, "sent", .Ago(s.sent), .Footnote, .Secondary)     // now, then 3 min ago
-    vein.button(mut v, e, "go", "Rest", vein.ButtonSpec {}, .Start)
+    vein.button(mut v, e, "go", "Rest", .Start)
 }
 
 fn on(mut s: Rest, msg: Msg, mut cmds: ui.Cmds<Msg>) {

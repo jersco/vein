@@ -1,9 +1,13 @@
 import CoreLocation
+import UIKit
 
 final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var waiting: [CheckedContinuation<LocationEvent, Error>] = []
     private var watching: [UUID: Answers<LocationEvent>] = [:], compasses: [UUID: Answers<LocationEvent>] = [:]
+
+    /** Watches the screen being turned, while there is a compass. */
+    private var turning: NSKeyValueObservation?
 
     override func setup() { manager.delegate = self }
 
@@ -57,9 +61,36 @@ final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
         compasses[id] = answers
         answers.onStop { [unowned self] in
             compasses[id] = nil
-            if compasses.isEmpty { manager.stopUpdatingHeading() }
+            if compasses.isEmpty {
+                manager.stopUpdatingHeading()
+                turning = nil
+            }
         }
+        if turning == nil { followScreen() }
         manager.startUpdatingHeading()
+    }
+    // The heading is that of the top of the screen, as on Android and the web, not that of the top of the phone.
+    private func followScreen() {
+        guard let scene = blood_native_surface()?.window?.windowScene else { return }
+        turning = scene.observe(\.effectiveGeometry, options: [.initial]) { [weak self] scene, _ in
+            MainActor.assumeIsolated { self?.turned(scene.effectiveGeometry.interfaceOrientation) }
+        }
+    }
+    private func turned(_ screen: UIInterfaceOrientation) {
+        // A screen that is turned to the right is on a phone that is turned to the left.
+        let top: CLDeviceOrientation = switch screen {
+        case .landscapeRight: .landscapeLeft
+        case .landscapeLeft: .landscapeRight
+        case .portraitUpsideDown: .portraitUpsideDown
+        default: .portrait
+        }
+        if top == manager.headingOrientation { return }
+        manager.headingOrientation = top
+        // A phone that lies still says nothing new by itself.
+        if !compasses.isEmpty {
+            manager.stopUpdatingHeading()
+            manager.startUpdatingHeading()
+        }
     }
 
     func addressOf(lat: Double, lon: Double) async throws -> LocationEvent {

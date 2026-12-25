@@ -12,7 +12,7 @@ is missing that could be there.
 
 | # | What | iPhone | Android | Web |
 |---|---|---|---|---|
-| 1 | `camera`: QR and bar codes | ✓ | QR ✓ with `barcodes`, bar codes **build** | ✓ |
+| 1 | `camera`: QR and bar codes | ✓ | ✓ with `barcodes` | ✓ |
 | 2 | `video`: goes on in a small window | ✓ | ✓ | ✓ |
 | 3 | `audio`: recording while the app is away | ✓ | ✓ | – |
 | 4 | `media-library`: delete, mark as favorite, put into albums | **build** | **build** | – |
@@ -23,7 +23,7 @@ is missing that could be there.
 
 Never tried on a real phone, so item 1 of [the testing](#3-then-features-stop) has to:
 
-- **Codes (1).** Android was seen reading a QR code on the emulator, from a still picture, and not yet a bar code.
+- **Codes (1).** Android was seen reading every kind on the emulator, from still pictures, not from a real camera. Not every way: a large Aztec held straight and a large Data Matrix at one slant were not read (docs/device.md).
   iPhone's simulator has no camera.
 - **Small window (2).** Android was seen on the emulator: a playing video shrinks and plays on. Never on iPhone here.
 - **Recording (3).** Android was seen on the emulator, with the screen off, the app put away and the app taken out of the
@@ -72,3 +72,11 @@ fixed, and this is tried:
 7. **A real app** on all three, used for a week.
 
 1.0 is when all seven are done, no known crash is left, and someone who never saw Vein makes an app with only the docs.
+
+## What 1.0 removes
+
+The names that changed before 1.0 answer with the new one until then. 1.0 takes that away, since names may not change
+after it:
+
+- `cli/moved.blood`: the plugins and calls of an app that were renamed, said under the compiler's words.
+- `moved` in `pkg/drive/wire/tools.blood`, and its callers: a tool asked for by an old name or in an old order.

@@ -1,19 +1,30 @@
-// Between Blood's code, the renderer and Kotlin. Everything runs on Android's main thread.
-#include "render.h"
+// Between Blood's code, the painter and Kotlin. Everything runs on Android's main thread.
+#include "choose.h"
+#include "painter.h"
 #include "../../ios/BloodState.h"
-#include <EGL/egl.h>
 #include <android/bitmap.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <ctime>
 #include <dlfcn.h>
 #include <jni.h>
+#include <cstdarg>
+#include <cstdio>
+#include <thread>
+#include <unistd.h>
+#include <utility>
+
+void say(bool error, const char *format, ...) {
+    va_list a;
+    va_start(a, format);
+    __android_log_vprint(error ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, "Blood", format, a);
+    va_end(a);
+}
 
 namespace {
-#define FAIL(...) __android_log_print(ANDROID_LOG_ERROR, "Blood", __VA_ARGS__)
-
 /// The app's code, which `vein dev` can swap while it runs.
 struct Code {
     uint64_t (*open)(const uint8_t *, size_t);
@@ -99,40 +110,25 @@ struct Kotlin final : Letters {
     void done(const Drawn &) override { auto e = env(); AndroidBitmap_unlockPixels(e, bitmap); e->DeleteLocalRef(bitmap); bitmap = nullptr; }
 } letters;
 
-Renderer renderer(letters);
-EGLDisplay display = EGL_NO_DISPLAY;
-EGLContext context = EGL_NO_CONTEXT;
-EGLSurface surface = EGL_NO_SURFACE;
-EGLConfig config;
-ANativeWindow *window;
+Painter painter(letters, choose_backend);
 double drawing;   // milliseconds the event under way spent on drawing
 bool presented;
+bool lost;        // Everything the GPU held went while drawing: the pictures have to be loaded again.
 int ground = -1;  // what fills the screen, for the system's bars
 
-double now() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6; }
+double now(clockid_t clock = CLOCK_MONOTONIC) { timespec t; clock_gettime(clock, &t); return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6; }
 
-bool start() {
-    if (context != EGL_NO_CONTEXT) return true;
-    display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    eglInitialize(display, nullptr, nullptr);
-    const EGLint wants[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
-    EGLint n = 0;
-    if (!eglChooseConfig(display, wants, &config, 1, &n) || !n) { FAIL("no OpenGL ES 3 here"); return false; }
-    const EGLint version[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
-    context = eglCreateContext(display, config, EGL_NO_CONTEXT, version);
-    return context != EGL_NO_CONTEXT;
-}
-/// A new GPU context, after Android took the old one away.
-bool restart() {
-    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
-    eglDestroyContext(display, context);
-    context = EGL_NO_CONTEXT;
-    if (!start()) return false;
-    surface = eglCreateWindowSurface(display, config, window, nullptr);
-    if (!eglMakeCurrent(display, surface, surface, context)) return false;
-    renderer.setup();
-    return true;
+/// What each frame took since the last report, which `vein measure` reads: of the processor, and from Blood's call until
+/// the frame was handed to the screen, which also has the wait for a graphics chip that is behind. And what the event
+/// that drew it took beside that, which is Blood's own part.
+std::vector<float> costs, waits, own;
+void report() {
+    for (auto [all, what] : { std::pair{ &own, "own" }, { &waits, "whole" }, { &costs, "processor" } }) {  // `measure` waits for the last
+        if (all->empty()) continue;
+        std::sort(all->begin(), all->end());
+        __android_log_print(ANDROID_LOG_INFO, "BloodFrames", "%zu frames, %s ms: mid %.2f p95 %.2f", all->size(), what, (*all)[all->size() / 2], (*all)[all->size() * 95 / 100]);
+        all->clear();
+    }
 }
 }
 
@@ -150,13 +146,13 @@ SEEN uint64_t blood_ui_font_metrics(uint64_t, float size, uint64_t face, float *
 SEEN uint64_t blood_ui_toggle_fullscreen(uint64_t) { return 0; }
 SEEN uint64_t blood_ui_present_frame(uint64_t, const uint8_t *quads, uint64_t nq, const uint8_t *tris, uint64_t nt, const uint8_t *icons, uint64_t ni, const uint8_t *runs, uint64_t nr, const uint8_t *text, uint64_t nb,
                                      const uint8_t *strokes, uint64_t ns, const uint8_t *images, uint64_t nm, const uint8_t *clips, uint64_t nc, uint64_t, uint64_t) {
-    if (surface == EGL_NO_SURFACE) return 1;
+    if (!painter.ready()) return 1;
     const double began = now();
     if (nq) {
         float at[4]; uint16_t half[4];
         memcpy(at, quads, 16);
         memcpy(half, quads + 56, 8);
-        if (half[3] == 0x3C00 && at[2] >= renderer.width - 1 && at[3] >= renderer.height - 1) {
+        if (half[3] == 0x3C00 && at[2] >= painter.width - 1 && at[3] >= painter.height - 1) {
             ground = 0;
             for (int i = 0; i < 3; i++) {
                 const int e = half[i] >> 10 & 31, m = half[i] & 1023;
@@ -165,9 +161,11 @@ SEEN uint64_t blood_ui_present_frame(uint64_t, const uint8_t *quads, uint64_t nq
             }
         }
     }
-    renderer.present({ quads, nq, tris, nt, icons, ni, runs, nr, text, nb, strokes, ns, images, nm, clips, nc });
-    drawing += now() - began;
-    if (!eglSwapBuffers(display, surface) && eglGetError() == EGL_CONTEXT_LOST) restart();
+    const double used = now(CLOCK_THREAD_CPUTIME_ID);
+    if (painter.present({ quads, nq, tris, nt, icons, ni, runs, nr, text, nb, strokes, ns, images, nm, clips, nc })) lost = true;
+    const double processor = now(CLOCK_THREAD_CPUTIME_ID) - used, whole = now() - began;
+    if (costs.size() < 1 << 16) { costs.push_back((float)processor); waits.push_back((float)whole); }
+    drawing += whole;
     presented = true;
     return 1;
 }
@@ -210,6 +208,27 @@ extern "C" SEEN jint JNI_OnLoad(JavaVM *v, void *) {
     return JNI_VERSION_1_6;
 }
 
+// What `dbg()` writes goes to descriptor 2, which Android sends nowhere. Read from there into the log, as the app's own.
+static void read_stderr(FILE *in) {
+    char line[2048];
+    while (fgets(line, sizeof line, in)) {
+        line[strcspn(line, "\n")] = 0;
+        __android_log_print(ANDROID_LOG_DEBUG, "Blood", "%s", line);
+    }
+}
+JAVA(void, hear)(JNIEnv *, jclass) {
+    static bool heard;
+    int ends[2];
+    if (heard || pipe(ends)) return;
+    // Opened before descriptor 2 moves: with nobody reading the pipe, the app would wait for good once it is full.
+    FILE *in = fdopen(ends[0], "r");
+    if (!in) { close(ends[0]); close(ends[1]); return; }
+    heard = true;
+    dup2(ends[1], STDERR_FILENO);
+    close(ends[1]);
+    std::thread(read_stderr, in).detach();
+}
+
 /// Loads a library with the app's code, on any thread. 0 when that fails, and `trouble` says why.
 std::string trouble;
 JAVA(jlong, fetch)(JNIEnv *e, jclass, jstring path) {
@@ -250,7 +269,10 @@ JAVA(jlong, event)(JNIEnv *e, jclass, jlong handle, jint kind, jint mods, jint a
     const std::string s = words(e, data);
     drawing = 0;
     presented = false;
-    return (jlong)code.event((uint64_t)handle, (uint32_t)kind, (uint32_t)mods, a, b, (uint64_t)t, reduce, (const uint8_t *)s.data(), s.size());
+    const double began = now();
+    const jlong answer = (jlong)code.event((uint64_t)handle, (uint32_t)kind, (uint32_t)mods, a, b, (uint64_t)t, reduce, (const uint8_t *)s.data(), s.size());
+    if (presented && own.size() < 1 << 16) own.push_back((float)(now() - began - drawing));
+    return answer;
 }
 JAVA(jstring, trap)(JNIEnv *e, jclass) { return code.trap && code.trap() ? e->NewStringUTF(code.trapWords ? code.trapWords() : "unknown") : nullptr; }
 JAVA(jbyteArray, snapshot)(JNIEnv *e, jclass, jlong handle) {
@@ -266,38 +288,45 @@ JAVA(jbyteArray, snapshot)(JNIEnv *e, jclass, jlong handle) {
     return a;
 }
 
+/// Which backend is wanted and where its notes go. Said before the first surface, so that it is ready by then.
+JAVA(void, prepare)(JNIEnv *e, jclass, jstring asked, jstring folder, jstring build) {
+    const char *a = e->GetStringUTFChars(asked, nullptr), *f = e->GetStringUTFChars(folder, nullptr), *b = e->GetStringUTFChars(build, nullptr);
+    ready_backend(a, f, b);
+    painter.split = split_wanted();
+    e->ReleaseStringUTFChars(asked, a);
+    e->ReleaseStringUTFChars(folder, f);
+    e->ReleaseStringUTFChars(build, b);
+}
+JAVA(void, left)(JNIEnv *, jclass) { backend_left(); }
 /// The place to draw, or null when it goes. True when the pictures have to be loaded again.
 JAVA(jboolean, surface)(JNIEnv *e, jclass, jobject to) {
-    if (surface != EGL_NO_SURFACE) { eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); eglDestroySurface(display, surface); surface = EGL_NO_SURFACE; }
-    if (window) { ANativeWindow_release(window); window = nullptr; }
-    if (!to) return false;
-    const bool fresh = context == EGL_NO_CONTEXT;
-    if (!start()) return false;
-    window = ANativeWindow_fromSurface(e, to);
-    surface = eglCreateWindowSurface(display, config, window, nullptr);
-    if (!eglMakeCurrent(display, surface, surface, context)) { if (!restart()) FAIL("cannot draw: %x", eglGetError()); return true; }
-    if (fresh) renderer.setup();
+    ANativeWindow *window = to ? ANativeWindow_fromSurface(e, to) : nullptr;
+    const bool fresh = painter.window(window);
+    if (window) ANativeWindow_release(window);
+    else report();
     return fresh;
 }
-JAVA(void, resize)(JNIEnv *, jclass, jint w, jint h, jfloat scale) { renderer.resize(w, h, scale); }
-JAVA(void, forgetText)(JNIEnv *, jclass) { letters.forget(); if (surface != EGL_NO_SURFACE) renderer.clearText(); }
+JAVA(void, resize)(JNIEnv *, jclass, jint w, jint h, jfloat scale) { painter.resize(w, h, scale); }
+JAVA(void, forgetText)(JNIEnv *, jclass) { letters.forget(); painter.clearText(); }
 JAVA(jboolean, presented)(JNIEnv *, jclass) { return presented; }
+/// True once after everything the GPU held went while drawing.
+JAVA(jboolean, lost)(JNIEnv *, jclass) { return std::exchange(lost, false); }
 JAVA(jdouble, drawing)(JNIEnv *, jclass) { return drawing; }
 JAVA(jint, ground)(JNIEnv *, jclass) { return ground; }
 /// A bitmap with straight alpha, or null to empty the slot.
 JAVA(jboolean, picture)(JNIEnv *e, jclass, jint slot, jobject bitmap) {
-    if (surface == EGL_NO_SURFACE) return false;
-    if (!bitmap) { renderer.picture((uint32_t)slot, nullptr, 0, 0); return true; }
+    if (!painter.ready()) return false;
+    if (!bitmap) { painter.picture((uint32_t)slot, nullptr, 0, 0); return true; }
     AndroidBitmapInfo info;
     void *pixels = nullptr;
     if (AndroidBitmap_getInfo(e, bitmap, &info) || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || AndroidBitmap_lockPixels(e, bitmap, &pixels)) return false;
-    renderer.picture((uint32_t)slot, (const uint8_t *)pixels, (int)info.width, (int)info.height);
+    painter.picture((uint32_t)slot, (const uint8_t *)pixels, (int)info.width, (int)info.height);
     AndroidBitmap_unlockPixels(e, bitmap);
     return true;
 }
 /// What Android drew, whose colors are multiplied with its alpha.
 JAVA(jboolean, copy)(JNIEnv *e, jclass, jint slot, jobject bitmap) {
-    if (surface == EGL_NO_SURFACE) return false;
+    if (!painter.ready()) return false;
     AndroidBitmapInfo info;
     void *pixels = nullptr;
     if (AndroidBitmap_getInfo(e, bitmap, &info) || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || AndroidBitmap_lockPixels(e, bitmap, &pixels)) return false;
@@ -320,16 +349,16 @@ JAVA(jboolean, copy)(JNIEnv *e, jclass, jint slot, jobject bitmap) {
         }
     }
     AndroidBitmap_unlockPixels(e, bitmap);
-    renderer.picture((uint32_t)slot, plain.data(), (int)info.width, (int)info.height);
+    painter.picture((uint32_t)slot, plain.data(), (int)info.width, (int)info.height);
     return true;
 }
 /// A texture for a camera or a video decoder to fill.
-JAVA(jint, texture)(JNIEnv *, jclass) { if (surface == EGL_NO_SURFACE) return 0; GLuint t; glGenTextures(1, &t); return (jint)t; }
-JAVA(void, untexture)(JNIEnv *, jclass, jint t) { auto x = (GLuint)t; if (surface != EGL_NO_SURFACE) glDeleteTextures(1, &x); }
+JAVA(jint, texture)(JNIEnv *, jclass) { return (jint)painter.texture(); }
+JAVA(void, untexture)(JNIEnv *, jclass, jint t) { painter.untexture((uint32_t)t); }
 /// Its newest frame, turned upright by `matrix`, becomes the picture in the slot.
 JAVA(void, take)(JNIEnv *e, jclass, jint slot, jint texture, jfloatArray matrix, jint w, jint h) {
-    if (surface == EGL_NO_SURFACE) return;
+    if (!painter.ready()) return;
     float m[16];
     e->GetFloatArrayRegion(matrix, 0, 16, m);
-    renderer.take((uint32_t)slot, (GLuint)texture, m, w, h);
+    painter.take((uint32_t)slot, (uint32_t)texture, m, w, h);
 }

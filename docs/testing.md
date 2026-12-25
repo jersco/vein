@@ -28,6 +28,9 @@ The phone is 402 by 874 points. `testing.phone_of(375, 667)` makes another, `p.d
 being typed in scrolls above it, as on a phone. It does not come up by itself: `p.typing()` says that a field has taken it,
 such as after a scroll that should have left every field alone.
 
+`p.write` puts words in the field that was tapped last. `p.type(mut app, "Name", "Ada")` is the tap and the writing in one
+call, and false when there is no such field, as `vein do type` fails.
+
 The test phone runs the same app loop as a real phone (`pkg/app_loop`), so what happens between a tap and the frame is what
 ships. Only the window, the measuring of text and the phone's own functions are the test's.
 
@@ -52,12 +55,15 @@ have what they need.
 ```
 vein test                  every test of the app
 vein test -k "water"       only tests with these words in their name
-vein test --watch          again after every change, only what the change can affect
+vein test --watch          again after every change, only what the change can affect; see --on below
 vein test --junit out.xml  also as JUnit XML, for CI
 vein test --report         also a page, .vein/report/index.html
 vein test --on web         taps and checks in a real browser; also --on sim, mac and android
 vein test --part 2/3       the second of three equal parts, for several machines at once
 ```
+
+A part's `--report` page is `.vein/report/part-2-of-3.html`, so the pages of all parts, with the folders of what failed,
+can be put in one place. Give `--junit` a name per part too.
 
 A second run only repeats the tests that the change since the last one can affect; the others are counted as
 "unchanged". A test that failed always runs again.
@@ -199,7 +205,8 @@ test "everyone can use the first screen, on every phone" {
 
 - something that can be tapped and has no name for VoiceOver,
 - a target under 44 points wide or high,
-- words that do not fit: they end in "…", are cut away, or a word or a number is broken in two,
+- words that do not fit: they end in "…", are cut away, or a word or a number is broken in two (not what was typed into
+  a field, which scrolls),
 - something painted outside its card or off the side of the screen, and words that lie on other words,
 - a canvas that leaves shapes out because it is full,
 - words that are hard to read: under 3 in contrast with what is behind them.
@@ -260,11 +267,16 @@ The same computer draws the same pixels each time. Another system has other font
 the one your CI uses. Icons are the web's drawings, not Apple's. A picture from the app's own `assets` folder is in the
 picture, fitted as on a phone; one that the app downloads shows its placeholder.
 
+`p.autofill(mut app, "Email", "a@b.se")` fills a field as the phone does from what it keeps for a person, whether or not
+the field has the keyboard.
+
 ## In the real app
 
 The phone without a screen is fast because nothing on it is real. `vein test --on web` runs a test against the
 built web app in a browser without a window: the same taps, typing and swipes, sent as touches, and the same `p.sees`
-and `p.gone`. A test asks for it where its app is as it is when launched:
+and `p.gone`. `p.turn` turns a simulator or an Android phone too. A browser's window and a Mac's do not turn: a test that
+turns the phone is skipped there, and says why. `vein do record` writes `p.turn` for a `vein do turn`; a phone turned by
+hand while recording is not noticed. A test asks for it where its app is as it is when launched:
 
 ```
 test "a task can be added" {
@@ -278,7 +290,8 @@ test "a task can be added" {
 ```
 
 It finds things by what a screen reader hears, waits for them, waits for the page to stop moving, and scrolls to them.
-It taps and types into long, growing and secure fields too, which are the system's own views.
+It taps and types into long, growing and secure fields too, which are the system's own views. `p.contains("Write", "- milk")`
+checks what such a field, or any field, holds; a secure one is not read.
 A failure says what was on the screen and leaves a folder, `.vein/report/on-web/APP/TEST/`: `steps.json`, a picture of
 each step, `log.txt` and `requests.txt`, with secrets hidden. `steps.json` holds `test`, `app`, `target` and `steps`, and
 each step `step`, `ok`, `said` (what the app answered), `ms`, `before` and `after` (the screen as `vein do see` writes it)
@@ -293,10 +306,14 @@ On a Mac, what an app keeps in the Keychain or in your Documents stays between t
 two more times, for a CI: the run passes when an attempt does, and the test is marked ⚠ with the attempt it
 needed, never ✓, in `--junit` and `--report` too.
 `--on android` does the same on a connected phone or an emulator (`--device NAME` takes what `adb devices` calls it).
+`--watch --on web` plays every test once. After a save it builds the app again and plays only the tests that use
+something in a file you saved, and those that have not passed there yet. A saved `.json` file or a removed file plays
+all.
 
 The app starts from nothing, in the browser with no network. So a test that sets up state in code, or fakes what a server
-says, cannot be played there. Files without a `p.replayable()` are left out of such a run, so run `vein test` too. Of the checks, only `p.sees` and `p.gone` with words travel: `assert` on your own values
-stays on the test phone. `p.open_address` travels too. The browser needs Node and Playwright, like pictures.
+says, cannot be played there. Files without a `p.replayable()` are left out of such a run, so run `vein test` too. Of the checks, only `p.sees` and `p.gone` with words, and `p.holds`, travel: `assert` on your own values
+stays on the test phone. `p.open_address` travels too. `p.caret` and `p.select` cannot be done to a running app: a test
+that uses them fails there and says so. The browser needs Node and Playwright, like pictures.
 
 ## Time
 
@@ -360,7 +377,9 @@ The test clock is never late, so a film says nothing about how long a frame take
 
 `vein measure APP android`, `vein measure APP web` and `vein measure APP phone` (or `sim`) say how long it is from a cold
 start to the first frame with the app in it: the middle of five, with the steps of the last one. On the web it also says
-how much is loaded. Time it on a real phone: an emulator draws on the processor, where building the shaders at the first
+how much is loaded. On Android it also scrolls the first screen and says what a frame took. **Blood's part of a
+frame** is everything the event that drew it did beside painting: hearing the finger, your app's logic, building the view
+and laying it out, and measuring words. The two rows under it are the painting. Time it on a real phone: an emulator draws on the processor, where building the shaders at the first
 picture takes seconds, and a simulator loads the system's libraries in its own slow way.
 
 ## The phone's answers

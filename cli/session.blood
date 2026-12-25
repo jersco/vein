@@ -33,6 +33,13 @@ pub struct Session {
     shadow: Vec<Shadow> = []
     /// Which of these the next digit means, after Shift and a key.
     asking: Vec<Spot> = []
+    /// The door Vein Go comes in by, once asked for, and the phones that came (`door.blood`, `phone.blood`).
+    door: Vec<Door> = []
+    phones: Vec<Phone> = []
+    /// `--new-key`: the next opening of the door forgets every phone.
+    new_key: bool = false
+    /// Whether it was said that a browser shows nothing of `dbg()`.
+    told_dbg: bool = false
 }
 
 /// The key each place is opened with.
@@ -44,8 +51,17 @@ fn keys_help() -> str {
       i a w m p   open the simulator, Android, the web, the Mac, the phone; open again: start its app
       I A P       the same, choosing which one
       r           build again          R   start the app afresh
+      e           the code Vein Go scans
+      t           run the tests        l   what the app has said
       ?           this list            q   quit
     """
+}
+
+/// The words of the command a key stands for, empty when it stands for none: nothing is done a second way.
+pub fn key_command(key: u8, app: str, folder: str) -> Vec<str> {
+    if key == 'l' { return ["logs", "--app", app.clone()] }
+    if key == 't' { return if folder == "" { ["test"] } else { ["test", folder.clone()] } }
+    []
 }
 
 /// Watches the project for files with these endings, and the keys where there is a person to press them.
@@ -57,7 +73,7 @@ pub fn Project.session(p: Project, a: App, kinds: Vec<str>) -> Session needs { M
 
 /// `vein dev`: opens each of `places` and keeps them up to date until `q`. `name` is `--device`'s. `exact`: compile
 /// just what is written, and tell no literal ahead.
-pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bool, lan: bool, quiet: bool, exact: bool) needs { Mac, Wires } fails { Stop } {
+pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bool, lan: bool, quiet: bool, exact: bool, new_key: bool = false) needs { Mac, Wires } fails { Stop } {
     let wanted: Vec<str> = if places.len() == 0 { [""] } else { places.clone() }
     let kinds: Vec<str> = []
     for w in wanted { for k in if w == "web" { page_kinds() } else { native_kinds() } { if !has(kinds, k) { kinds.push(k.clone()) } } }
@@ -65,8 +81,10 @@ pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bo
     s.register = register
     s.lan = lan
     s.quiet = quiet
+    s.new_key = new_key
     if !exact { s.make_copy() }
     for w in wanted { s.open(w, if w == "web" { "" } else { name })? }
+    if lan { s.show_code()? }
     s.run()?
 }
 
@@ -124,11 +142,12 @@ fn Session.ready(mut s: Session) needs { Mac } fails { Stop } {
 
 /// Whether some place found that the copy does not compile what the project does. Then there is none from here on.
 fn Session.check(mut s: Session) needs { Mac } {
-    if s.shadow.len() == 0 || !(s.natives.any({ d => d.p.build_in == "" }) || s.web.any({ w => w.page.p.build_in == "" })) { return }
+    if s.shadow.len() == 0 || !(s.natives.any({ d => d.p.build_in == "" }) || s.web.any({ w => w.page.p.build_in == "" }) || s.phones.any({ ph => ph.build.p.build_in == "" })) { return }
     say(yellow("Literals are compiled like any other change from here on: the copy that tells them ahead did not compile. That is a fault in vein; .vein/live-fault.txt has what the compiler said."))
     s.shadow = []
     s.p.build_in = ""
     for i in 0..s.natives.len() { s.natives[i].p.build_in = "" }
+    for i in 0..s.phones.len() { s.phones[i].build.p.build_in = "" }
     for i in 0..s.web.len() { s.web[i].page.p.build_in = "" }
     for at in s.places() { s.has_now(at, []) }
 }
@@ -137,6 +156,17 @@ fn Session.check(mut s: Session) needs { Mac } {
 fn Session.relative(s: Session, files: Vec<str>) -> Vec<str> {
     let root = "${s.p.root}/"
     files.map { f => if f.starts_with(root) { f[root.len()..].clone() } else { f.clone() } }
+}
+
+/// Says once, at a save a browser gets whose code calls `dbg()`, that nothing of it will show there.
+fn Session.dbg_unseen(mut s: Session, files: Vec<str>) needs { Mac } {
+    if s.told_dbg || s.web.len() == 0 { return }
+    let calls = s.relative(files).any({ f => f.ends_with(".blood") && !f.ends_with("_tests.blood")
+        && (try { tool.live.calls_dbg(read_text(s.p.path(f))?) } catch { Stop { .. } => false }) })
+    if !calls { return }
+    s.told_dbg = true
+    let there = if std.os.target() is .MacOs { "mac" } else { "android" }
+    say(yellow("dbg() writes nothing in a browser yet. With vein dev $there, vein logs shows it."))
 }
 
 /// Brings the copy up to date with what was saved.
@@ -281,7 +311,9 @@ pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
         if s.pending.len() == 0 { let ms = s.patience(); s.pending = s.watch.wait(ms) }
         let key = s.watch.key()
         if (key == 'q' && s.asking.len() == 0) || key == 3 || key == 4 { s.close(); return }
-        for at in s.places() { s.turn(at) }
+        s.sweep()
+        for at in s.places() { s.turn(at)? }
+        s.door_turn()?
         s.watch.ready = []
         if key != 0 { if s.pressed(key)? { continue } }
         if s.pending.len() == 0 {
@@ -299,11 +331,17 @@ pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
 fn Session.patience(s: Session) -> u64 needs { std.sys.Clock } {
     let ms: u64 = 1000
     for d in s.natives { ms = std.num.min(ms, d.patience()) }
+    for ph in s.phones { ms = std.num.min(ms, ph.build.patience()) }
+    ms = std.num.min(ms, s.door_patience())
     ms
 }
 
 /// The kinds of the apps that are open: what matters to them interrupts a build.
-fn Session.kinds(s: Session) -> Vec<Kind> { s.natives.map { d => d.d.kind } }
+fn Session.kinds(s: Session) -> Vec<Kind> {
+    let all = s.natives.map { d => d.d.kind }
+    for ph in s.phones { all.push(ph.build.d.kind) }
+    all
+}
 
 /// Files were saved: each place gets the new code, or a new app.
 fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { Stop } {
@@ -312,6 +350,7 @@ fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { S
     let places = s.places()
     let told = s.ahead(places.clone(), files, start, seen)
     s.take(files)?
+    s.dbg_unseen(files)
     let plans: Vec<Option<Plan>> = []
     for at in places { plans.push(s.plan(at, files)?) }
     let targets: Vec<str> = []
@@ -344,15 +383,22 @@ fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { S
             .Stopped => { for f in files { if !has(s.pending, f) { s.pending.push(f.clone()) } }; return },
             .Wrong(words) => {
                 if words != wrong { say("${red(names)}\n$words"); wrong = words.clone() }
-                for i in those { if places[i] is .Native(n) { s.natives[n].wrong(words, number, mut s.watch)? } }
+                for i in those {
+                    if places[i] is .Native(n) { s.natives[n].wrong(words, number, mut s.watch)? }
+                    if places[i] is .Phone(n) { s.phones[n].say("txt", std.bytes.of_str(words)) }
+                }
             },
             .Code(file) => {
                 for i in those {
-                    let .Native(n) = places[i] else { continue }
                     let made = Sent { file: file.clone(), number, from: now.clone() }
-                    if s.natives[n].show(made, names, built, seen, start, told.any({ x => x == i }), mut s.watch)? { s.retell(places[i]) }
+                    match places[i] {
+                        .Native(n) => if s.natives[n].show(made, names, built, seen, start, told.any({ x => x == i }), mut s.watch)? { s.retell(places[i]) },
+                        .Phone(n) => s.phone_show(n, made, names, start),
+                        .Web => (),
+                    }
                 }
                 if first is .Native(n) { s.natives[n].tidy(file) }
+                if first is .Phone(n) { s.phones[n].build.tidy(file) }
             },
             .Shown => for i in those { s.has_now(places[i], now.clone()); s.retell(places[i]) },
             .Kept => (),
@@ -393,6 +439,24 @@ fn Session.optimize(mut s: Session) needs { Mac, Wires } fails { Stop } {
         if taken { s.number = number }
         s.check()
     }
+    // Phones whose code no app here shares.
+    for i in 0..s.phones.len() {
+        let due = s.phones[i].build.rough != 0 && now >= s.phones[i].build.rough
+        if !due || s.phones[i].gone { continue }
+        s.phones[i].build.rough = 0
+        s.ready()?
+        let from = s.snapshot()
+        let number = s.number + 1
+        let made = s.compile(.Phone(i), number, false)?
+        if made is .Code(file) {
+            if !s.pending.any({ f => matters(f, s.kinds(), false) }) {
+                s.number = number
+                s.phones[i].build.latest = .Some(Sent { file: file.clone(), number, from })
+                if !s.phones[i].asked { s.phone_code(i) }
+            }
+        }
+        s.check()
+    }
 }
 
 /// What a key does. True when the turn is over.
@@ -403,6 +467,16 @@ fn Session.pressed(mut s: Session, key: u8) -> bool needs { Mac, Wires } fails {
         if key == k.1 - 32 && k.0 != "web" && k.0 != "mac" { s.ask_which(k.0); return true }
     }
     if key == '?' { say(keys_help()); return true }
+    if key == 'e' { try { s.show_code()? } catch { Stop { words } => say(red(words)) }; return true }
+    let words = key_command(key, s.a.name, s.a.folder)
+    if words.len() > 0 {
+        let all: Vec<str> = [std.sys.Process.self_path() ?? "vein"]
+        for w in words { all.push(w.clone()) }
+        // A page's lines are asked of this session, which has to go on to answer. The tests have the terminal to
+        // themselves, and nothing is compiled beside them.
+        if key == 'l' { let beside: Vec<str> = ["sh", "-c", "\"$$@\" </dev/null &", "sh"]; for w in all { beside.push(w.clone()) }; let _ = show(beside) } else { let _ = show(all) }
+        return true
+    }
     if key == 'o' { for w in s.web { w.open() } }
     if key == 'R' {
         for at in s.places() { s.restart(at)? }
@@ -444,9 +518,10 @@ fn Session.answered(mut s: Session, key: u8) needs { Mac, Wires } fails { Stop }
     if n < all.len() { s.try_open(all[n].place, all[n].name) }
 }
 
-/// Ends what `vein do` is told about the places.
-fn Session.close(s: Session) needs { Mac } {
+/// Ends what `vein do` is told about the places, lets the phones go and shuts the door.
+fn Session.close(mut s: Session) needs { Mac, Wires } {
     for at in s.places() { s.stop(at) }
+    s.close_door()
 }
 
 /// Whether a saved file is part of what runs somewhere: it stops a build that is under way.

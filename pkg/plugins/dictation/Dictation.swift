@@ -39,7 +39,7 @@ final class DictationPlugin: Plugin, DictationCalls {
 
     private func hear(_ answers: Answers<DictationEvent>, _ e: Ears) {
         // One microphone, one listener.
-        for (id, other) in ears { other.stop(); ears[id] = nil }
+        for (id, other) in ears { other.stop(); other.dropped(); ears[id] = nil }
         let id = answers.id
         ears[id] = e
         var last = -1.0
@@ -59,6 +59,9 @@ final class DictationPlugin: Plugin, DictationCalls {
             self?.ears[id] = nil
             e.stop()
         }
+        e.dropped = { answers.end() }
+        // A call or an alarm: what was heard is kept.
+        e.claim = { [weak e] in try answers.hold(.microphone) { word in if word == .end { e?.finish() } } }
         e.start()
     }
 }
@@ -68,6 +71,10 @@ final class DictationPlugin: Plugin, DictationCalls {
     var onLevel: (Double) -> Void = { _ in }
     var onWords: (_ settled: String, _ unsure: String, _ language: String) -> Void = { _, _, _ in }
     var onEnd: (Error?) -> Void = { _ in }
+    /// Takes the microphone for as long as the call lasts. Throws where a recording has it.
+    var claim: () throws -> Void = {}
+    /// Another listener has taken this one's place: its call is over.
+    var dropped: () -> Void = {}
     fileprivate var ended = false
 
     func start() {}
@@ -90,9 +97,6 @@ private final class Microphone: @unchecked Sendable {
     let format: AVAudioFormat
 
     init() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement)
-        try session.setActive(true)
         format = engine.inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw Failure(.unavailable, "There is no microphone.") }
     }
@@ -106,9 +110,6 @@ private final class Microphone: @unchecked Sendable {
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
     }
-    /// Lets other apps' sound go on.
-    static func leave() { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
-
     private static func level(_ b: AVAudioPCMBuffer) -> Double {
         guard let s = b.floatChannelData?[0], b.frameLength > 0 else { return -120 }
         var sum: Float = 0
@@ -154,6 +155,7 @@ private final class Microphone: @unchecked Sendable {
         if let need = try await AssetInventory.assetInstallationRequest(supporting: [module]) { try await need.downloadAndInstall() }
         guard !ended else { return close() }
 
+        try claim()
         let microphone = try Microphone()
         self.microphone = microphone
         var best = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module], considering: microphone.format)
@@ -211,7 +213,6 @@ private final class Microphone: @unchecked Sendable {
     override func stop() { super.stop(); close() }
 
     private func close() {
-        let had = microphone != nil || analyzer != nil
         microphone?.stop()
         microphone = nil
         sound?.finish()
@@ -220,7 +221,6 @@ private final class Microphone: @unchecked Sendable {
         results = nil
         if let a = analyzer { Task { await a.cancelAndFinishNow() } }
         analyzer = nil
-        if had { Microphone.leave() }
     }
 
     /// The microphone's sound as the recognizer wants it. Used on the audio thread only.
@@ -270,6 +270,7 @@ private final class Microphone: @unchecked Sendable {
             guard let r = SFSpeechRecognizer(locale: locale) else { throw Failure(.missing, "Speech in this language cannot be recognized.") }
             guard r.isAvailable else { throw Failure(.unavailable, "Speech cannot be recognized now.") }
             recognizer = r
+            try claim()
             let m = try Microphone()
             microphone = m
             next()
@@ -333,7 +334,6 @@ private final class Microphone: @unchecked Sendable {
         task = nil
         microphone?.stop()
         microphone = nil
-        Microphone.leave()
     }
 }
 

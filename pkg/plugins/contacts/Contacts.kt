@@ -2,12 +2,11 @@ package blood
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Email
 import android.provider.ContactsContract.CommonDataKinds.Phone
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.suspendCoroutine
 
 class ContactsPlugin : Plugin(), ContactsCalls {
     override suspend fun here() = ContactsEvent.Here(NativeHere.Yes)
@@ -25,22 +24,44 @@ class ContactsPlugin : Plugin(), ContactsCalls {
         if (!allow(Manifest.permission.READ_CONTACTS)) throw Failure("denied", "The app may not see your contacts.")
     }
 
-    // Reading the numbers of a contact the person picked needs no permission. Reading all that is known about them does.
+    // One person needs no leave to read everybody: a picker lends the app what was picked.
     override suspend fun pick(): ContactsEvent {
-        may()
-        val who = suspendCoroutine { c ->
-            try {
-                visit(Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI)) { answer ->
-                    answer?.data?.let { c.resume(it) } ?: c.resumeWithException(Failure("cancelled", "Nobody was picked."))
-                }
-            } catch (e: Exception) { c.resumeWithException(e) }
+        val whole = has(Manifest.permission.READ_CONTACTS)
+        val picker = when {
+            // Android 17's picker: the person taps somebody, and the app may read their numbers and addresses.
+            Build.VERSION.SDK_INT >= 37 -> Intent("android.provider.action.PICK_CONTACTS")
+                .putStringArrayListExtra("android.provider.extra.PICK_CONTACTS_REQUESTED_DATA_FIELDS", arrayListOf(Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE))
+                .putExtra("android.provider.extra.PICK_CONTACTS_MATCH_ALL_DATA_FIELDS", false)
+            whole -> Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI)
+            // Without leave, what an older Android lends is the one number tapped.
+            else -> Intent(Intent.ACTION_PICK, Phone.CONTENT_URI)
         }
-        return aside {
-            val (id, name) = context.contentResolver.query(who, arrayOf("_id", "display_name"), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) to (it.getString(1) ?: "") else null }
-                ?: throw Failure("missing", "The contact is gone.")
-            val found = reached("contact_id = ?", arrayOf(id))[id]
-            ContactsEvent.Picked(ContactsContact(name, found?.first.orEmpty(), found?.second.orEmpty()))
+        val picked = visit(picker)?.data ?: throw Failure("cancelled", "Nobody was picked.")
+        return aside { ContactsEvent.Picked(if (Build.VERSION.SDK_INT < 37 && whole) everything(picked) else lent(picked)) }
+    }
+
+    /** The name, and the numbers and addresses among the rows a picker lent. */
+    private fun lent(what: Uri): ContactsContact {
+        var name: String? = null
+        val phones = ArrayList<String>()
+        val mails = ArrayList<String>()
+        context.contentResolver.query(what, arrayOf("display_name", "mimetype", "data1"), null, null, null)?.use {
+            while (it.moveToNext()) {
+                name = it.getString(0) ?: ""
+                val said = it.getString(2) ?: continue
+                val list = when (it.getString(1)) { Phone.CONTENT_ITEM_TYPE -> phones; Email.CONTENT_ITEM_TYPE -> mails; else -> continue }
+                if (said !in list) list.add(said)
+            }
         }
+        return ContactsContact(name ?: throw Failure("missing", "The contact is gone."), phones, mails)
+    }
+
+    /** All the numbers and addresses of the contact picked, for an app that may read contacts. */
+    private fun everything(who: Uri): ContactsContact {
+        val (id, name) = context.contentResolver.query(who, arrayOf("_id", "display_name"), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) to (it.getString(1) ?: "") else null }
+            ?: throw Failure("missing", "The contact is gone.")
+        val found = reached("contact_id = ?", arrayOf(id))[id]
+        return ContactsContact(name, found?.first.orEmpty(), found?.second.orEmpty())
     }
 
     /** Numbers and addresses by contact. */

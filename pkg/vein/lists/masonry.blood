@@ -54,24 +54,33 @@ pub fn masonry_sized<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, s
     walled(mut v, e, key, spec, { i => id(i) }, { i, wide => height(i, wide) }, true, { ev => send(ev) }) { mut v, i => body(mut v, i) }
 }
 
+@inline
 priv fn walled<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: Masonry, id: |u64| -> u64, height: |u64, f32| -> f32, told: bool, send: |MasonryEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ()) {
+    let wall = v.scope_id().child(key)
+    let (plan, keys) = planned(mut v, e, key, spec, { i => id(i) }, { i, wide => height(i, wide) }, told)
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(plan.total) }) { mut v =>
+        if v.list_notice(wall) is .Some((code, _)) && code == TOLD_WALL_MORE { v.answer(send(.More)) }
+        v.stack("items", ui.Box { h: .Fixed(plan.total + WALL_ROOM) }) { mut v =>
+            for i in plan.first..plan.end {
+                let k = keys[i - plan.first]
+                let item = v.open_col_ix(k, ui.Box { w: .Fixed(plan.wide), h: .Hug })
+                let spot = v.wall_item(wall, i, k)
+                v.shift(spot.x, spot.y)
+                if v.draws_inside() { body(mut v, i) }
+                v.end(move item)
+            }
+        }
+    }
+}
+
+/// Where the items stand, and the ids of those that are drawn.
+priv fn planned<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: Masonry, id: |u64| -> u64, height: |u64, f32| -> f32, told: bool) -> (ui.WallPlan, Vec<u64>) {
     let wall = v.scope_id().child(key)
     let width = v.room_in(key, ui.Size { w: v.width(), h: 0.0 }).w
     let gap = e.space(spec.gap)
     let columns = if spec.least_width > 0.0 { std.num.max<u64>(((width + gap) / (e.pt(spec.least_width) + gap)).to_u64(), spec.columns) } else { spec.columns }
     let q = ui.WallQuery { count: spec.count, columns, width, gap, guess: e.pt(spec.guess), more: spec.more, more_code: TOLD_WALL_MORE }
     let plan = v.wall_plan(wall, q, { i => id(i) }, { i, wide => height(i, wide) }, told)
-    v.col(key, ui.Box { w: .Fill, h: .Fixed(plan.total) }) { mut v =>
-        if v.list_notice(wall) is .Some((code, _)) && code == TOLD_WALL_MORE { v.answer(send(.More)) }
-        v.stack("items", ui.Box { h: .Fixed(plan.total + WALL_ROOM) }) { mut v =>
-            for i in plan.first..plan.end {
-                let k = id(i)
-                let item = v.open_col_ix(k, ui.Box { w: .Fixed(plan.wide), h: .Hug })
-                let spot = v.wall_item(wall, i, k)
-                v.shift(spot.x, spot.y)
-                body(mut v, i)
-                v.end(move item)
-            }
-        }
-    }
+    let keys = [id(i) for i in plan.first..plan.end]
+    (plan, keys)
 }

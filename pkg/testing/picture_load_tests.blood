@@ -1,0 +1,178 @@
+/// What the host is told to load and to give up as pictures come to the screen and leave it.
+namespace testing.picture_load_tests
+
+pub enum Msg { Never }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// The first picture on screen and how many follow it.
+    first: u64 = 0
+    count: u64 = 1
+    /// How many stand in a row, and how large each is, in points.
+    across: u64 = 3
+    side: f32 = 60.0
+    live: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box.fill()) { mut v =>
+        for r in 0u64..(s.count + s.across - 1u64) / s.across {
+            v.row_ix(r, ui.Box {}) { mut v =>
+                for c in 0u64..s.across {
+                    let n = r * s.across + c
+                    if n < s.count {
+                        let source = if s.live { "live:camera" } else { "https://pictures.test/${s.first + n}.jpg" }
+                        v.col_ix(c, ui.Box {}) { mut v => v.picture("p", ui.Size { w: s.side, h: s.side }, source, .Fill) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a phone does after it draws: the pictures of the frame, and what the host hears of them.
+priv fn present(mut p: testing.Phone<Msg>) -> Vec<str> {
+    let _ = ui.ios.frame_with_pictures(mut p.w, false)
+    let heard: Vec<str> = []
+    for c in p.w.pictures.calls { heard.push("${c.slot} ${c.source}") }
+    p.w.pictures.calls.clear()
+    heard
+}
+
+/// The same after `app` was changed by the test.
+priv fn after(mut p: testing.Phone<Msg>, mut app: App) -> Vec<str> {
+    p.show(mut app)
+    present(mut p)
+}
+
+priv fn started(count: u64 = 1) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, count }
+    p.animations()
+    p.show(mut app)
+    (p, app)
+}
+
+const ONE: str = "1 https://pictures.test/0.jpg"
+const GONE: str = "1 "
+
+test "one that leaves the screen while loading is given up after a moment, and asked for again when it is back" {
+    let (p, app) = started()
+    assert p.check(present(mut p) == [ONE], "asked for at once")
+    app.count = 0
+    assert p.check(after(mut p, mut app).len() == 0u64, "not for a frame without it")
+    assert p.check(p.w.wants_frame_now(), "another frame comes to look again")
+    p.wait(mut app, 0.2)
+    assert p.check(present(mut p) == [GONE], "given up")
+    p.wait(mut app, 0.2)
+    assert p.check(present(mut p).len() == 0u64, "once")
+    app.count = 1
+    assert p.check(after(mut p, mut app) == [ONE], "asked for again")
+}
+
+test "one hidden for a moment is not asked for twice" {
+    let (p, app) = started()
+    assert p.check(present(mut p) == [ONE], "asked for")
+    app.count = 0
+    assert p.check(after(mut p, mut app).len() == 0u64, "still loading")
+    p.wait(mut app, 0.05)
+    app.count = 1
+    assert p.check(after(mut p, mut app).len() == 0u64, "not asked again")
+    p.wait(mut app, 0.2)
+    assert p.check(present(mut p).len() == 0u64, "and it stays while it is on screen")
+    app.count = 0
+    p.show(mut app)
+    let _ = present(mut p)
+    p.wait(mut app, 0.05)
+    assert p.check(present(mut p).len() == 0u64, "the moment is counted afresh")
+}
+
+test "one that came is kept, and one that failed is tried again when it is back" {
+    let (p, app) = started()
+    let _ = present(mut p)
+    p.w.pictures.arrived(1, 60, 40, p.w.now_ns)
+    app.count = 0
+    p.show(mut app)
+    let _ = present(mut p)
+    p.wait(mut app, 1.0)
+    assert p.check(present(mut p).len() == 0u64, "what came is kept")
+    app.count = 1
+    assert p.check(after(mut p, mut app).len() == 0u64, "and is not fetched again")
+    app.first = 7
+    assert p.check(after(mut p, mut app) == ["2 https://pictures.test/7.jpg"], "another one")
+    p.w.pictures.arrived(2, 0, 0, p.w.now_ns)
+    app.count = 0
+    p.show(mut app)
+    let _ = present(mut p)
+    p.wait(mut app, 1.0)
+    assert p.check(present(mut p).len() == 0u64, "a failed one is not loading")
+    app.count = 1
+    assert p.check(after(mut p, mut app) == ["2 https://pictures.test/7.jpg"], "tried again")
+}
+
+test "one new on screen gets a slot when every slot waits for one that left" {
+    let (p, app) = started(1)
+    app.count = 300
+    app.across = 20
+    app.side = 16.0
+    let first = after(mut p, mut app).len()
+    assert p.check(first == 256u64, "as many as there are slots: $first")
+    app.first = 3000
+    app.count = 1
+    assert p.check(after(mut p, mut app).len() == 256u64, "no slot this frame: those that left are freed")
+    assert p.check(p.w.wants_frame_now(), "another frame comes")
+    let next = present(mut p)
+    assert p.check(next.len() == 1u64 && next[0].ends_with("/3000.jpg"), "and asks")
+}
+
+test "none is asked for while they fly past, and those the page stops on are" {
+    let (p, app) = started(12)
+    assert p.check(present(mut p).len() == 12u64, "a page at rest asks at once")
+    let asked: u64 = 0
+    for page in 1u64..30u64 {
+        app.first = page * 12u64
+        p.wait(mut app, 0.02)
+        for heard in after(mut p, mut app) { if !heard.ends_with(" ") { asked += 1u64 } }
+    }
+    assert p.check(asked <= 24u64, "$asked asked for of 348 that flew past")
+    p.wait(mut app, 0.2)
+    let heard: Vec<str> = []
+    for h in present(mut p) { if !h.ends_with(" ") { heard.push(h.clone()) } }
+    assert p.check(heard.len() == 12u64, "the twelve it stopped on: ${heard.len()}")
+}
+
+test "one that stays a moment is asked for while others still leave" {
+    let (p, app) = started(3)
+    let asked: u64 = 0
+    for step in 1u64..31u64 {
+        // Each of the three is on screen for three steps, and one leaves at every step.
+        app.first = step
+        p.wait(mut app, 0.05)
+        for heard in after(mut p, mut app) { if !heard.ends_with(" ") { asked += 1u64 } }
+    }
+    assert p.check(asked >= 26u64, "$asked of the 30 that came by")
+}
+
+test "one change of page asks at once" {
+    let (p, app) = started(12)
+    let _ = present(mut p)
+    app.first = 100
+    let heard = after(mut p, mut app)
+    assert p.check(heard.len() == 12u64, "the next page: ${heard.len()}")
+}
+
+test "one that moves ends with the frame that leaves it out, as it did" {
+    let (p, app) = started()
+    app.live = true
+    assert p.check(after(mut p, mut app) == ["1 live:camera"], "started")
+    p.wait(mut app, 1.0)
+    assert p.check(present(mut p).len() == 0u64, "kept while on screen")
+    app.count = 0
+    assert p.check(after(mut p, mut app) == [GONE], "ended at once")
+}

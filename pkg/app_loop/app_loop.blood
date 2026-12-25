@@ -68,7 +68,9 @@ pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
     if !raw { shell.core.theme = wiring.follow(mut app, mut w, ev) }
     app_loop.did(mut w, ev)
     w.waits = ui.ios.later(ev, native.EV_NATIVE)
-    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+    if ev.kind == ui.engine.EV_COMMIT && (ev.mods & ui.ios.FILL) != 0 {
+        ui.ios.fill(mut w, mut app, ev, std.text.from_utf8_slice(text) ?? "")
+    } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         ui.ios.type_text(mut w, mut app, std.text.from_utf8_slice(text) ?? "")
     } else if ev.kind == ui.EV_ADDRESS {
         if w.hear_address(ev.a, ev.b, text) { app_loop.way_back(mut app, mut w, ev.t_ns) }
@@ -77,9 +79,11 @@ pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
     } else if ev.kind == native.EV_NATIVE {
         native.deliver(mut w, mut app, native.id_of(ev.a, ev.b), text) { mut it, mut r => wiring.heard(mut it, mut r, text) }
     } else if raw {
-        // A finger that only moved is drawn at the next refresh, with whatever else came until then.
+        // A finger that came down or only moved is drawn at the next refresh, with whatever else came until then: a
+        // flick that queued behind a slow frame costs no frame more for having begun.
         let phase = ev.mods & 7u32
-        w.waits = ev.kind == ui.touch.EV_TOUCH && (phase == ui.touch.MOVE || phase == ui.touch.HOVER)
+        // `LATER` is a host taking a finger away with more to say before the picture, as it does when the code is changed.
+        w.waits = ev.kind == ui.touch.EV_TOUCH && (phase == ui.touch.DOWN || phase == ui.touch.MOVE || phase == ui.touch.HOVER || (ev.mods & ui.ios.LATER) != 0)
         let before = ui.ios.seen(w)
         kept.touch.hear(ev, before) { kind, mods, a, b =>
             app_loop.felt(mut app, mut w, mut shell, mut wiring, ui.engine.HostEvent { kind, mods, a, b, t_ns: std.num.max<u64>(w.now_ns, ev.t_ns) })
@@ -99,7 +103,7 @@ pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A
         { mut w, app, mut shell => step(mut w, app, mut shell) }, { mut w, mut shell, mut kept => put_up(mut w, mut shell, mut kept) })
     app_loop.ask(mut w, { => over() }) { id, name, args => call(id, name, args) }
     let dirty = wiring.dirty(mut app)
-    ui.ios.requests(w, kept.touch, dirty) | (if taken { ui.ios.TOOK_KEY } else { 0u32 })
+    ui.ios.requests(mut w, kept.touch, dirty) | (if taken { ui.ios.TOOK_KEY } else { 0u32 })
 }
 
 /// One thing the finger rules made of the raw touches: a press, a scroll, a pan. The app hears of it as a system event,

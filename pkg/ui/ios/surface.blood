@@ -175,6 +175,11 @@ priv fn past_end<Msg>(w: ui.Scene<Msg>) -> bool {
 }
 
 
+/// What the system filled into the field that `ev` names.
+pub fn fill<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, text: str) {
+    w.input(mut app, .Fill { id: ui.engine.a11y_event_id(ev), text: text.clone() })
+}
+
 /// A cancelled press must never turn into a release over the original button.
 pub fn cancel<Msg>(mut w: ui.Scene<Msg>) {
     if w.eph.press_to(ui.Id.none()) { w.pending = w.pending.join(.Paint) }
@@ -186,12 +191,14 @@ pub const LATER: u32 = 0x10000u32
 
 /// Whether this event leaves the drawing to the next one.
 pub fn later(ev: ui.engine.HostEvent, answer: u32) -> bool {
-    (ev.kind == EV_TRAITS && (ev.mods & 4) == 4) || ((ev.kind == EV_FAMILY || ev.kind == ui.EV_LOCALE) && (ev.mods & LATER) == LATER) || ((ev.kind == answer || ev.kind == EV_PICTURE) && (ev.mods & LATER) == LATER)
+    (ev.kind == EV_TRAITS && (ev.mods & 4) == 4) || ((ev.kind == EV_FAMILY || ev.kind == ui.EV_LOCALE || ev.kind == ui.EV_AWAY || ev.kind == ui.EV_ADDRESS) && (ev.mods & LATER) == LATER) || ((ev.kind == answer || ev.kind == EV_PICTURE) && (ev.mods & LATER) == LATER)
 }
 
 /// In `mods` of `EV_KEY`: the key belongs to the text unless the app has it bound, as a browser's arrows and backspace
 /// do while one types.
 pub const IF_BOUND: u32 = 32
+/// In `mods` of `EV_KEY` with Return: nobody pressed it, the keyboard was put away. A browser says so this way.
+pub const PUT_AWAY: u32 = 64
 /// In `requests`: the app had that key bound, so whoever else would take it does not.
 pub const TOOK_KEY: u32 = 16
 /// In `requests`: the way back is a step of the app's own (`View.on_back`), so a host sends it as the key `UI_KEY_BACK`.
@@ -202,6 +209,15 @@ pub const TAKES_DROP: u32 = 1 << 26
 pub const HAS_ADDRESS: u32 = 1 << 25
 /// A list is open at a caret: a way back closes it, and Android has to hear it before the keyboard does.
 pub const HAS_LIST: u32 = 1 << 27
+/// In `requests`, once: a form was sent. A browser offers to keep what was typed from this alone.
+pub const FORM_SENT: u32 = 1 << 28
+/// In `requests`, once: a form that was sent has left the screen, so the phone may offer to keep what was typed. Not
+/// before: while it stands there, what was sent may have been refused.
+pub const FORM_GONE: u32 = 1 << 29
+/// In `mods` of `EV_COMMIT`: the system filled the field whose id is `a` and `b`, low half first.
+pub const FILL: u32 = 1
+/// In `way` of an `A11yNode`: it is a field of the input session and not of the tree.
+pub const EDITOR: u32 = 0xFFFF_FFFF
 
 /// Whether the app has the key of `ev` bound at this moment. A browser loses only those of its own.
 pub fn takes_key<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
@@ -220,6 +236,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
         return
     }
     if ev.kind == EV_SELECT { select(mut w, ev.a, ev.b); return }
+    if ev.kind == ui.engine.EV_KEY && (ev.mods & PUT_AWAY) != 0 { w.done_typing(); return }
     if ev.kind == EV_TRAITS || ev.kind == ui.EV_LOCALE { w.invalidate(); return }
     if ev.kind == EV_FAMILY { if ev.a.to_u32() == ui.engine.INTER_KEY { w.inter_at(ev.mods & 0xFFFF) }; return }
     if ev.kind == ui.EV_AWAY { ui.watch_away(mut w, mut app, ev.mods == 1u32); ui.hover_tick(mut w, mut app); return }
@@ -250,9 +267,12 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
         if ev.kind == ui.engine.EV_DOWN { w.eph.finger = (ev.mods & ui.touch.MOUSE) == 0 }
         // A Return an open list takes does not end the typing.
         let listed = w.claims_keys(w.eph.focus)
+        let leads = ev.kind == ui.engine.EV_KEY && ui.engine.leads_on(w)
+        // Nor does one on a button, after which a form may give a field the keyboard to show its fault.
+        let typed = ev.kind == ui.engine.EV_KEY && editor(w) is .Some(_)
         w.input(mut app, input)
         if ev.kind == ui.engine.EV_MOVE { ui.hover_move(mut w, mut app, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) }
-        if ev.kind == ui.engine.EV_KEY && ev.a == ui.tokens.KEY_ENTER.to_i32() && !listed && editor(w) is .Some(_) { w.done_typing() }
+        if ev.kind == ui.engine.EV_KEY && ev.a == ui.tokens.KEY_ENTER.to_i32() && typed && !listed && !leads && editor(w) is .Some(_) { w.done_typing() }
         if ev.kind == ui.engine.EV_UP { w.end_claim() }
     }
 }
@@ -287,13 +307,10 @@ priv fn select<Msg>(mut w: ui.Scene<Msg>, anchor: i32, caret: i32) {
     if ui.engine.sync_field_eph(mut w, f.id, sel) { w.pending = w.pending.join(.Paint) }
 }
 
-/// The keyboard as the editor's node names it, in `reserved`: the order of `ui.Keyboard`.
-priv fn keyboard_kind(k: ui.Keyboard) -> u16 {
-    match k { .Text => 0, .Number => 1, .Decimal => 2, .Email => 3, .Url => 4, .Phone => 5, .OneTimeCode => 6 }
-}
-
-/// Hands UIKit the focused field's text and selection, also while it is scrolled out of view.
-/// The text is a lone node without an area, which is not an accessibility element.
+/// Hands the host the focused field's text and selection, also while it is scrolled out of view, and the other fields
+/// of its form, so that the system can fill them all. Their nodes are not of the tree, which `way` says. `extra` is
+/// what the field holds (`ui.Content.code`), the word on its Return key times 32, and 32768 on the one with the
+/// keyboard. A field that is not on screen has no area.
 priv fn push_editor<Msg>(w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } {
     let .Some((f, at, len)) = editor(w) else { return }
     let bytes: [u8] = w.slab.v.decl.bytes.view_of()
@@ -302,12 +319,20 @@ priv fn push_editor<Msg>(w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } 
     let hi = ui.edit_utf16(bytes, at.to_u64(), len.to_u64(), sel.caret)
     let cursor: [ui.ImeCursor; 1] = [ui.ImeCursor.at(ui.Rect.zero(), lo, hi)]
     let _ = ui.WindowHost.set_ime_cursor(handle, cursor)
-    let node: [ui.engine.A11yNode; 1] = [ui.engine.A11yNode {
-        id: f.id.bits, parent: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, label_at: 0, label_len: 0, value_at: at, value_len: len
-        pos_in_set: 0, set_size: 0, role: ui.engine.Role.TextField.raw(), flags: 0, reserved: keyboard_kind(f.keyboard), way: 0
-    }]
+    let nodes: Vec<ui.engine.A11yNode> = []
+    for g in ui.engine.form_of(w, f.id) {
+        let .Some((from, long)) = ui.engine.current_span(w, g.id) else { continue }
+        let i = g.node.to_u64()
+        let r = if w.slab.shown.alpha[i] > 0.0 { ui.engine.clip_to(w.slab.shown.clip[i], w.slab.shown.presented[i]) } else { ui.Rect.zero() }
+        let (label_at, label_len) = ui.engine.field_name(w.slab.v.decl, g.node)
+        let keys = g.holds.code() | (ui.engine.ahead(w, g.id).key() << 5) | (if g.id == f.id { 32768u16 } else { 0u16 })
+        nodes.push(ui.engine.A11yNode {
+            id: g.id.bits, parent: 0, x: r.x, y: r.y, w: r.w, h: r.h, label_at, label_len, value_at: from, value_len: long
+            pos_in_set: 0, set_size: 0, role: ui.engine.Role.TextField.raw(), flags: 0, extra: keys, way: EDITOR
+        })
+    }
     let removed: [u64; 0] = []
-    let _ = ui.WindowHost.a11y_update(handle, node, removed, bytes, f.id.bits, 0)
+    let _ = ui.WindowHost.a11y_update(handle, nodes.view_of(), removed, bytes, f.id.bits, 0)
 }
 
 /// The outermost thing that scrolls around `parent`, or none. A scroll area has no words of its own, so it is not among
@@ -336,7 +361,9 @@ pub fn visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>) {
             let r = ui.engine.clip_to(w.slab.shown.clip[i], w.slab.shown.presented[i])
             if r.w > 0.0 && r.h > 0.0 {
                 let wire = sem.to_abi(sem.label_at, sem.value_at)
-                nodes.push(ui.engine.A11yNode { parent: scroller(w, sem.parent).bits, x: r.x, y: r.y, w: r.w, h: r.h, ..wire })
+                // 4 in `extra`: a password that is drawn as dots, which Android says of its nodes as of its own fields.
+                let dots = sem.role is .TextField && ui.engine.current_field(w, sem.id) is .Some(f) && f.holds.hidden() && !w.slab.v.field_state(sem.id).shown
+                nodes.push(ui.engine.A11yNode { parent: scroller(w, sem.parent).bits, x: r.x, y: r.y, w: r.w, h: r.h, extra: wire.extra | (if dots { 4u16 } else { 0u16 }), ..wire })
             }
         }
     }
@@ -401,7 +428,7 @@ pub fn wait_ms<Msg>(w: ui.Scene<Msg>, now_ns: u64) -> u32 {
 /// the key was one the app has bound (`TOOK_KEY`, which `app_loop` adds), a pan has it, and what it should feel. The 16 bits
 /// above are the active editor's UTF-8 budget, where zero closes the input session, and above them
 /// `HAS_BACK`.
-pub fn requests<Msg>(w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u32 {
+pub fn requests<Msg>(mut w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u32 {
     // A timer that is nearly due keeps the screen's refreshes coming, so that it fires on time.
     let soon = match w.next_deadline_ns() { .Some(due) => due <= w.now_ns || due - w.now_ns <= SOON_NS, .None => false }
     let flags: u32 = if w.wants_frame_now() || touch.wants_frame() || soon { 1 } else { 0 }
@@ -414,6 +441,11 @@ pub fn requests<Msg>(w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u3
     if w.lists_open() { flags = flags | HAS_LIST }
     if w.history.has_news() { flags = flags | HAS_ADDRESS }
     if w.takes_held() { flags = flags | TAKES_DROP }
+    if w.forms.sent { flags = flags | FORM_SENT; w.forms.sent = false }
+    if !w.forms.going.is_none() && ui.engine.current_field(w, w.forms.going) is .None {
+        flags = flags | FORM_GONE
+        w.forms.going = ui.Id.none()
+    }
     match w.felt { .Some(.Tick) => flags = flags | 64, .Some(.Knock) => flags = flags | 128, .None => () }
     if touch.knocks() { flags = flags | 128 }
     flags

@@ -16,21 +16,12 @@ namespace vein
 /// }
 /// ```
 ///
+/// A `leading` or `trailing` said in the body goes into the bar, as into a sheet's.
+///
 /// Behind it, once it is all the way up, nothing is drawn. For someone who asked for less motion it fades.
 @inline
 pub fn cover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>, move ui.Insets| -> ()) {
     let bare = bar.kept && bar.title == "" && bar.cancel == "" && bar.done == "" && !bar.back
-    covering(mut v, around, key, open, bar, bare, { t => send(t) }, { mut _v, move _e => () }, { mut _v, move _e => () }, { mut v, move clear => body(mut v, move clear) })
-}
-
-/// A `cover` with buttons of your own in its bar, as `sheet_with` has.
-@inline
-pub fn cover_with<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, leading: |mut ui.View<Msg>, move Env| -> (), trailing: |mut ui.View<Msg>, move Env| -> (), body: |mut ui.View<Msg>, move ui.Insets| -> ()) {
-    covering(mut v, around, key, open, bar, false, { t => send(t) }, { mut v, move e => leading(mut v, e) }, { mut v, move e => trailing(mut v, e) }, { mut v, move clear => body(mut v, move clear) })
-}
-
-@inline
-priv fn covering<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, bare: bool, send: |SheetTap| -> Msg, leading: |mut ui.View<Msg>, move Env| -> (), trailing: |mut ui.View<Msg>, move Env| -> (), body: |mut ui.View<Msg>, move ui.Insets| -> ()) {
     let e = around.tuned(.Sheet)
     let calm = e.look.calm
     let layer = ui.Layer { open, motion: e.theme.motion.sheet, kept: bar.kept, here: true, fades: calm }
@@ -43,7 +34,7 @@ priv fn covering<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, ope
     // dimmed under it. All the way up none of that is left. For less motion it only fades.
     let r: f32 = if calm { 0.0 } else { e.theme.shape.sheet }
     let shadow = e.theme.shadows.panel
-    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ground), corners: e.corners(r), radius: r, clip_children: true, shadow_blur: shadow.blur, shadow_dy: shadow.dy, shadow_alpha: shadow.alpha, transition: .Snap, pad: ui.Insets.zero() })
+    let st = v.style(e.ringed(ui.Style { overlay: true, blocks_input: true, bg: .Some(ground), corners: e.corners(r), radius: r, clip_children: true, shadow_blur: shadow.blur, shadow_dy: shadow.dy, shadow_alpha: shadow.alpha, transition: .Snap, pad: ui.Insets.zero() }))
     let (round, square): (Option<f32>, Option<f32>) = (.Some(r), .Some(0.0))
     if !calm {
         let shade = v.style(ui.Style { bg: .Some(e.shade(1.0)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
@@ -57,12 +48,16 @@ priv fn covering<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, ope
         // All the way up, it is all there is to see.
         v.page_follows(at.shown, [ui.Stop { at: 0.0 }, ui.Stop { at: 0.999 }, ui.Stop { at: 1.0, opacity: 0.0 }])
         v.describe_dialog()
-        let high = e.theme.size.sheet_bar
-        let clear = ui.Insets { left: safe.left, top: safe.top + if bare { 0.0 } else { high }, right: safe.right, bottom: safe.bottom }
+        // How high the bar is, with a title under it or not. A bare one has a bar only for parts said in it, which is known
+        // once the body is drawn: it is as last found.
+        let high = if bare { 0.0 } else { e.sheet_bar_h() }
+        let top = v.room_at(v.scope_id().child("top"), ui.Size { w: 0.0, h: safe.top + high }).h
+        let clear = ui.Insets { left: safe.left, top: std.num.max<f32>(safe.top, top), right: safe.right, bottom: safe.bottom }
         let was = v.on_sheet
         v.on_sheet = -1.0
+        v.host_parts([.Leading, .Trailing], true, e.space(.Tight), 0.0)
         v.stack("main", ui.Box { h: .Fill }) { mut v => body(mut v, move clear) }
-        if !bare {
+        if !bare || v.has_part(.Leading) || v.has_part(.Trailing) {
             v.col("top", ui.Box {}) { mut v =>
                 // Over the body, and still what a screen reader comes to first.
                 v.reads_first()
@@ -70,11 +65,12 @@ priv fn covering<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, ope
                     // Words in the bar need a ground to be read on. A bar of buttons leaves the body to be seen.
                     if bar.title != "" { v.col("edge", ui.Box { h: .Fill }) { mut v => sheet_fade(mut v, e, true, .Some(ground)) } }
                     v.col("things", ui.Box { pad: ui.Insets { left: 0.0, top: safe.top, right: 0.0, bottom: 0.0 } }) { mut v =>
-                        sheet_bar(mut v, e, bar, { t => taps[if t is .Done { 1u64 } else { 0u64 }].clone() }, { mut v, move e => leading(mut v, e) }, { mut v, move e => trailing(mut v, e) })
+                        sheet_bar(mut v, e, bar, { t => taps[if t is .Done { 1u64 } else { 0u64 }].clone() }, { mut v, move _e => v.place_part(.Leading) }, { mut v, move _e => v.place_part(.Trailing) })
                     }
                 }
             }
         }
+        v.parts_done()
         v.on_sheet = was
         // The hairline edge, over all that is in it, which is gone by the time the corners are square.
         if !calm && e.theme.shape.outline > 0.0 {

@@ -57,7 +57,13 @@ Between the app's own, the owner tells the holder, so that each event stays true
 - `microphone`: media pauses (its `At` says so) and goes on after.
 - One microphone at a time: the second is refused, "It is recording already."
 - A call or an alarm: media pauses and goes on if the phone says so; a recording and a dictation end and keep what
-  they heard. Headphones pulled: media pauses.
+  they heard. Only that word, or the person pressing play, ends a call: a click or words read during it change nothing
+  for media.
+- Another app takes the sound for good, or headphones are pulled: media stops until the person says play. Sound lost
+  to another app does not count meanwhile, so that a click does not take it back.
+
+All of this is decided in `AudioRules`, which knows nothing of the phone; `scripts/test/audio-test.sh` runs the same
+sequences of events on both platforms. What only a phone shows is listed in [real-phones.md](real-phones.md).
 
 No public call is added or changed. Each plugin loses its session and focus code.
 
@@ -72,3 +78,29 @@ No public call is added or changed. Each plugin loses its session and focus code
 The owner with `player` and `sound` (faults 1 and 3), then `recorder` and `dictation` (2, 4, 5, 6), then `video` and
 `camera`. A test can only check that it builds; the sound itself
 needs an iPhone and an Android phone, with music playing and a call coming in.
+
+## Bluetooth headphones while recording
+
+An iPhone's recording session (`.playAndRecord`) takes no Bluetooth device unless asked to. So the plan for the
+microphone, which `recorder`, `dictation` and filming share, asks for two things and leaves the third:
+
+| Option | Headphones play | Who records | Cost | Asked for |
+|---|---|---|---|---|
+| `.allowBluetoothA2DP` | yes, as always | the phone | none | yes |
+| `.bluetoothHighQualityRecording` (iOS 26) | yes, as always | AirPods that can; else ignored | a little delay | yes, not on a Mac, which has none |
+| `.allowBluetoothHFP` | **in phone-call quality** | any headset | all sound is poor while recording | **never** |
+
+The third would make the app's own music and the person's sound like a phone call for as long as a recording runs, which
+a meditation or a workout that listens would show at once. An app that needs another headset's microphone would ask for
+it by a word of its own on `recorder.record`, when one does. What headphones do by this is Apple's header's word
+(`AVAudioSessionTypes.h`): no phone has shown it yet ([real-phones.md](real-phones.md)).
+
+## Tried
+
+On an Android emulator, 25 December: a call pauses the track and it goes on after; a click during the call leaves it
+paused; a recording and a dictation end at a call and keep what there is, and neither starts during one. Google's
+recognizer holds the audio focus above the app's own, so a call is not heard there while it listens: `dictation` asks the
+phone's audio mode every half second instead.
+
+On an iPhone simulator: `player` and `recorder` only. Recording pauses the track, and it plays on after. No call,
+headphones, dictation, video or camera there.

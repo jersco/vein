@@ -77,6 +77,8 @@ final class MotionPlugin: Plugin, MotionCalls {
     }
 
     func access() async throws -> MotionEvent {
+        // A device that counts no steps has no question to ask, and `ask` would leave it open for ever.
+        guard CMPedometer.isStepCountingAvailable() else { return .access(.allowed) }
         let may: NativeAccess = switch CMPedometer.authorizationStatus() {
         case .notDetermined: .canAsk
         case .authorized: .allowed

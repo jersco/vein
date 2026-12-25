@@ -9,6 +9,7 @@ import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Environment
+import android.os.ext.SdkExtensions
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import java.util.UUID
@@ -106,7 +107,8 @@ class PhotosPlugin : Plugin(), PhotosCalls {
 
     private suspend fun choose(limit: Long, type: String): List<String> {
         val most = maxOf(1, limit.toInt())
-        val picker = if (Build.VERSION.SDK_INT >= 33) Intent(MediaStore.ACTION_PICK_IMAGES).setType(type).apply { if (most > 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, minOf(most, MediaStore.getPickImagesMaxLimit())) }
+        // The photo picker: from Android 13, and on 11 and 12 where an update of the system brought it.
+        val picker = if (Build.VERSION.SDK_INT >= 33 || (Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2)) Intent(MediaStore.ACTION_PICK_IMAGES).setType(type).apply { if (most > 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, minOf(most, MediaStore.getPickImagesMaxLimit())) }
             else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, most > 1)
         val answer = visit(picker)
         val from = (answer?.clipData?.let { c -> List(c.itemCount) { c.getItemAt(it).uri } } ?: listOfNotNull(answer?.data)).take(most)

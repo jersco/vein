@@ -25,8 +25,8 @@ final class ScreenPlugin: Plugin, ScreenCalls {
     }
 
     override func setup() {
-        NotificationCenter.default.addObserver(self, selector: #selector(leaving), name: UIApplication.willResignActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(back), name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(leaving), name: Notification.Name("BloodLeft"), object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(back), name: Notification.Name("BloodBack"), object: nil)
 
     }
 

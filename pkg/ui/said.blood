@@ -5,7 +5,7 @@
 namespace ui.engine
 
 /// What a component keeps of the parts said inside it, until `View.parts_done`.
-struct Host { from: u64, keeps: u32, was: u32 }
+struct Host { from: u64, keeps: u32, was: u32, bar_gap: f32, foot_gap: f32, foot_ends: bool }
 
 /// One part that was said and is not placed yet.
 struct Said { part: ui.Part, decl: Decl, fields: Vec<FieldBinding>, stops: Vec<ui.authority.GlyphStop>, pans: Vec<ui.PanAt>, painted: Vec<ui.PaintedAt> }
@@ -20,12 +20,23 @@ fn ui.Part.bit(p: ui.Part) -> u32 {
     match p { .Head => 1u32, .Leading => 2u32, .Trailing => 4u32, .Foot => 8u32 }
 }
 
+/// What saying a part sets aside until its body has run.
+priv linear struct Saying { n: u64, memos: Vec<ui.engine.OpenMemo>, aside: ui.LayerAside, barred: bool, root: ui.Group }
+
 /// Says `part` of the nearest component around that keeps such a part: `body` is drawn where that component keeps it, in
-/// a box as `b` says, a row for a bar's buttons and a column otherwise. With none around that keeps it, it is drawn here.
-fn View.say_part<Msg>(mut v: ui.View<Msg>, part: ui.Part, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
-    let bar = part == .Leading || part == .Trailing
+/// a box laid out as that component said (`View.host_parts`). With none around that keeps it, it is drawn here.
+/// The body is called from one place, so that it can hold closures of its own.
+@inline
+fn View.say_part<Msg>(mut v: ui.View<Msg>, part: ui.Part, body: |mut ui.View<Msg>| -> ()) {
     // `hosting` has a bit for each part that is kept, and four bits higher one for those that stand on their own ground.
-    if v.springs.hosting & part.bit() == 0u32 { body(mut v); return }
+    let saying: Option<Saying> = if v.springs.hosting & part.bit() == 0u32 { .None } else { .Some(v.begin_part(part)) }
+    body(mut v)
+    match move saying { .Some(s) => v.end_part(part, move s), .None => () }
+}
+
+priv fn View.begin_part<Msg>(mut v: ui.View<Msg>, part: ui.Part) -> Saying {
+    let bar = part == .Leading || part == .Trailing
+    let b = v.part_box(part)
     // A memo that replays does not run this again, and would lose the part: what says one is drawn every time.
     if v.memo.recording is .Some(r) {
         v.memo.entries[r.slot].ready = false
@@ -39,27 +50,47 @@ fn View.say_part<Msg>(mut v: ui.View<Msg>, part: ui.Part, b: ui.Box, body: |mut 
     let id = v.scope_id().child("part").index(n).index(if bar { 1u64 } else { 0u64 })
     // The memo groups around stay open over it: inside is a view of its own, which has to close with none.
     let memos = std.mem.replace(mut v.memo.stack, [])
-    let aside = v.layer_begin(std.mem.replace(mut v.springs.said[n].decl, ui.engine.decl_empty()))
+    // Asked before the view of its own begins, in which nothing hosts yet.
     let was = v.springs.barred
     v.springs.barred = v.springs.hosting & (part.bit() << 4u32) != 0u32
-    let kind = if bar { ui.engine.Kind.Row { align: b.align, full: b.row_full() } } else { ui.engine.Kind.Col { align: b.align } }
+    let aside = v.layer_begin(std.mem.replace(mut v.springs.said[n].decl, ui.engine.decl_empty()))
+    let kind = if bar || b.stacks { ui.engine.Kind.Row { align: b.align, full: b.row_full() } } else { ui.engine.Kind.Col { align: b.align } }
     let root = open_box_id(mut v, id, kind, b.gap, b)
-    body(mut v)
+    Saying { n, memos: move memos, aside: move aside, barred: was, root: move root }
+}
+
+priv fn View.end_part<Msg>(mut v: ui.View<Msg>, part: ui.Part, move saying: Saying) {
+    let Saying { n, memos, aside, barred, root } = move saying
     v.end(move root)
-    v.springs.barred = was
+    v.springs.barred = barred
     v.springs.said[n] = v.aside_end(move aside, part)
     v.memo.stack = move memos
 }
 
+/// How the nearest component around that keeps `part` lays out what is said of it.
+priv fn View.part_box<Msg>(v: ui.View<Msg>, part: ui.Part) -> ui.Box {
+    let k = v.springs.hosts.len()
+    loop {
+        k -= 1
+        if v.springs.hosts[k].keeps & part.bit() != 0u32 { break () }
+    }
+    if part == .Leading || part == .Trailing { return ui.Box { w: .Hug, align: .Center, gap: v.springs.hosts[k].bar_gap } }
+    if part == .Head { return ui.Box {} }
+    let gap = v.springs.hosts[k].foot_gap
+    if v.springs.hosts[k].foot_ends { ui.Box { align: .Center, justify: .End, gap, stacks: true } } else { ui.Box { gap } }
+}
+
 /// Says that the component being drawn keeps the parts `keeps`: what is said of them from here on is its own. With
-/// `grounded`, the buttons of its bar parts stand on a ground of their own.
-fn View.host_parts<Msg>(mut v: ui.View<Msg>, keeps: [ui.Part], grounded: bool) {
+/// `grounded`, the buttons of its bar parts stand on a ground of their own. What is said of a bar part stands side by
+/// side, `bar_gap` apart. What is said of the foot stands one under the other, `foot_gap` apart, or with `foot_ends`
+/// side by side at the end, and one over the other, the last on top, where that does not fit.
+fn View.host_parts<Msg>(mut v: ui.View<Msg>, keeps: [ui.Part], grounded: bool, bar_gap: f32, foot_gap: f32, foot_ends: bool = false) {
     let mask = 0u32
     for p in keeps { mask = mask | p.bit() }
     let was = v.springs.hosting
     let ground = if grounded { mask & (ui.Part.Leading.bit() | ui.Part.Trailing.bit()) } else { 0u32 }
     v.springs.hosting = (was & ((mask << 4u32) ^ 0xffu32)) | mask | (ground << 4u32)
-    v.springs.hosts.push(ui.engine.Host { from: v.springs.said_len, keeps: mask, was })
+    v.springs.hosts.push(ui.engine.Host { from: v.springs.said_len, keeps: mask, was, bar_gap, foot_gap, foot_ends })
 }
 
 /// Where the parts of the component being drawn begin, the last to call `View.host_parts`.

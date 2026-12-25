@@ -20,7 +20,7 @@
     X(arena_base, 8) X(arena_wm, 8) X(buffer_copies, 8) X(active_scope, 8) X(dead_head, 8) X(arena_drops, 8) \
     X(ctx_restore_head, 8) X(stack_cap_head, 8)
 // The rest of what the runtime can write stays behind: what a trap, an export or a copy is doing at that moment.
-// scripts/reload-state.mjs reads both lists and compares them with what the compiler builds.
+// scripts/check/reload-state.mjs reads both lists and compares them with what the compiler builds.
 #define LEFT(X) X(arena_attached, 1) X(buf_empty, 8) X(draining, 1) X(export_err, 1024) X(export_frame, 8) \
     X(export_jmp, 8) X(fail, 360) X(in_trap, 1) X(trap_code, 4) X(in_crash, 4) X(no_backtrace, 1) X(cloning, 1) \
     X(clone_cap, 8) X(clone_head, 8) X(clone_inline, 1024) X(clone_len, 8) X(dead_cap, 8) X(dead_inline, 2048) X(dead_len, 8)

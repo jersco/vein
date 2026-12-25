@@ -1,0 +1,118 @@
+/// A long section's rows are known by the keys the app gives, so what a row has going stays with it when rows before it
+/// go: the way of its tick, and its buttons swiped open.
+namespace testing.lazy_section_tests
+
+pub struct Task { id: u64, done: bool }
+
+pub enum Msg { Tick(u64), Delete }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    tasks: Vec<Task> = []
+    /// The tasks in a `section` with a `for`, not a `lazy_section`.
+    all_at_once: bool = false
+}
+
+/// A thousand tasks. Those `done` says so of are ticked.
+priv fn tasks(done: |u64| -> bool) -> Vec<Task> {
+    let out: Vec<Task> = []
+    for id in 0..1000u64 { out.push(Task { id, done: done(id) }) }
+    out
+}
+
+fn App.task(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64) {
+    vein.swipe_row(mut v, e, "swipe", [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete }]) { mut v =>
+        let id = s.tasks[i].id
+        // How far the row's own movement is, on the screen for the test to read.
+        let at = v.spring("on", if s.tasks[i].done { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+        let percent = std.f32.floor(ui.nonneg_f32(at) * 100.0 + 0.5).to_u64()
+        vein.check(mut v, e, "done", "Task $id at $percent", s.tasks[i].done, { _on => .Tick(id) })
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "page") { mut v =>
+            if s.all_at_once {
+                vein.section(mut v, e, "tasks", "Tasks", "All of them") { mut v =>
+                    for i in 0..std.num.min<u64>(s.tasks.len(), 20) { v.col_ix(s.tasks[i].id, ui.Box {}) { mut v => s.task(mut v, e, i) } }
+                }
+            } else {
+                vein.lazy_section(mut v, e, "tasks", s.tasks.len(), 52.0, "Tasks", "All of them", { i => s.tasks[i].id }) { mut v, i => s.task(mut v, e, i) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tick(id) => { for t in mut s.tasks { if t.id == id { t.done = !t.done } } }
+            .Delete => ()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a thousand tasks, the ticked ones cleared: no row takes over the tick of the one that stood there" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, tasks: tasks({ id => id % 2 == 0 }) }
+    p.animations()
+    p.show(mut app)
+    assert p.check(p.sees("Tasks") && p.sees("All of them"), "the words over and under the card")
+    assert p.sees("Task 0 at 100") && p.sees("Task 1 at 0")
+    let _ = app.tasks.retain { t => !t.done }
+    p.w.invalidate()
+    for _ in 0..6 {
+        p.frame(mut app)
+        // Keyed by place, rows 1, 3 and 5 would stand where ticked ones stood, and be seen unticking.
+        for id in [1u64, 3u64, 5u64, 7u64] { assert p.check(p.sees("Task $id at 0"), "task $id is not ticked and does not move: ${p.words()}") }
+    }
+    assert p.check(app.tasks.len() == 500 && !p.sees("Task 0 at 100"), "the ticked ones are gone")
+}
+
+test "a tick on its way goes on when its row comes to the top" {
+    for all_at_once in [false, true] { comes_to_the_top(all_at_once) }
+}
+
+priv fn comes_to_the_top(all_at_once: bool) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, tasks: tasks({ _id => false }), all_at_once }
+    p.animations()
+    p.show(mut app)
+    assert p.tap(mut app, "Task 1 at 0")
+    for _ in 0..4 { p.frame(mut app) }
+    let before = way_of(p, 1)
+    assert p.check(before > 0 && before < 100, "on its way: $before")
+    let _ = app.tasks.retain { t => t.id != 0 }
+    p.w.invalidate()
+    p.frame(mut app)
+    let after = way_of(p, 1)
+    assert p.check(after >= before && after < 100, "it went on from $before to $after")
+}
+
+test "a row that comes to the top keeps its open swipe" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, tasks: tasks({ _id => false }) }
+    p.animations()
+    p.show(mut app)
+    assert p.swipe(mut app, "Task 1 at 0", .Left) && p.settle(mut app)
+    let open = buttons_out(p)
+    assert p.check(open.len() == 1, "one row is swiped open: $open")
+    let _ = app.tasks.retain { t => t.id != 0 }
+    p.w.invalidate()
+    assert p.settle(mut app)
+    let top = buttons_out(p)
+    assert p.check(top.len() == 1 && app.tasks[0].id == 1, "it is still open: $top")
+    assert p.check(top[0] < open[0] - 40.0, "and it is the top row now: from ${open[0]} to ${top[0]}")
+}
+
+priv fn way_of(p: testing.Phone<Msg>, id: u64) -> u64 {
+    for percent in 0..=100u64 { if p.sees("Task $id at $percent") { return percent } }
+    999
+}
+
+/// How far down the buttons are that stand in sight, at the right. A closed row's are behind it, at the left.
+priv fn buttons_out(p: testing.Phone<Msg>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for found in p.find_all("Delete") { if found.rect.x > 200.0 { out.push(found.rect.y) } }
+    out
+}

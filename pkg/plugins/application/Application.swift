@@ -6,8 +6,8 @@ import UIKit
 final class ApplicationPlugin: Plugin, ApplicationCalls {
     override func setup() {
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
-        center.addObserver(self, selector: #selector(inactive), name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(active), name: Notification.Name("BloodBack"), object: nil)
+        center.addObserver(self, selector: #selector(inactive), name: Notification.Name("BloodLeft"), object: nil)
         center.addObserver(self, selector: #selector(keyboardMoves), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         center.addObserver(self, selector: #selector(appStopped), name: Notification.Name("BloodStopped"), object: nil)
     }
@@ -60,7 +60,7 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
         let minute = Timer(fire: Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60 + 60.02), interval: 60, repeats: true) { _ in MainActor.assumeIsolated(send) }
         minute.tolerance = 0.2
         RunLoop.main.add(minute, forMode: .common)
-        let watching = [UIApplication.didBecomeActiveNotification, .NSSystemTimeZoneDidChange, UIApplication.significantTimeChangeNotification]
+        let watching = [Notification.Name("BloodBack"), .NSSystemTimeZoneDidChange, UIApplication.significantTimeChangeNotification]
             .map { center.addObserver(forName: $0, object: nil, queue: .main) { _ in MainActor.assumeIsolated(send) } }
         answers.onStop { minute.invalidate(); watching.forEach(center.removeObserver) }
         send()

@@ -106,23 +106,25 @@ test "timings says how long the last action took to come to rest" {
     }
 }
 
-pub enum Sign { Entry(str), Notes(str), Key(str) }
-/// `shown` is what "show password" leaves in the secure field's place: 1 a text editor, 2 a text field.
-pub struct Form { system: vein.System = vein.System {}, entry: str = "", notes: str = "", key: str = "", shown: u64 = 0 }
+pub enum Sign { Entry(str), Notes(str), Key(str), Digits(str) }
+/// `shown` is what an app's own way of showing a password leaves in its field's place: 1 a text editor, 2 a text field.
+pub struct Form { system: vein.System = vein.System {}, entry: str = "", notes: str = "", key: str = "", digits: str = "", stuck: bool = false, shown: u64 = 0 }
 
 impl ui.App<Sign> for Form {
     fn draw(s: Self, mut v: ui.View<Sign>) {
         let e = s.system.env(vein.Theme {})
         v.col("form", ui.Box { h: .Fill }) { mut v =>
-            if s.shown == 0 { vein.secure_field(mut v, e, "entry", "Entry", s.entry, false) { move x => .Entry(move x) } }
+            if s.shown == 0 { vein.field(mut v, e, "entry", vein.FieldOptions { name: "Entry", hint: "Entry", holds: .Password }, s.entry) { move x => .Entry(move x) } }
             else if s.shown == 1 { vein.text_editor(mut v, e, "entry_shown", "Entry", s.entry, 1) { move x => .Entry(move x) } }
             else { vein.text_field(mut v, e, "entry_plain", "Entry", s.entry) { move x => .Entry(move x) } }
             vein.text_editor(mut v, e, "notes", "Notes", s.notes, 3) { move x => .Notes(move x) }
             vein.text_editor(mut v, e, "key", "API key", s.key, 1) { move x => .Key(move x) }
+            // Neither its name nor what it holds says that it is secret: what it `holds` does.
+            vein.field(mut v, e, "digits", vein.FieldOptions { name: "Digits", hint: "Digits", holds: .Code }, s.digits) { move x => .Digits(move x) }
         }
     }
     fn on(mut s: Self, msg: Sign, mut _cmds: ui.Cmds<Sign>) {
-        match msg { .Entry(x) => s.entry = x.clone(), .Notes(x) => s.notes = x.clone(), .Key(x) => s.key = x.clone() }
+        match msg { .Entry(x) => s.entry = x.clone(), .Notes(x) => s.notes = x.clone(), .Key(x) => s.key = x.clone(), .Digits(x) => if !s.stuck { s.digits = x.clone() } }
     }
     fn system_event(mut s: Self, mut w: ui.Scene<Sign>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
 }
@@ -149,15 +151,15 @@ test "what the phone's own fields hold is recorded, and a secret only as a value
     let app = Form { system: p.system }
     p.show(mut app)
     assert !refused(ask(mut p, mut app, "record", ["start", ""]))
-    spells(mut p, mut app, "Entry", "hunt")
-    spells(mut p, mut app, "Entry", "hunter2")
+    assert !refused(ask(mut p, mut app, "type", ["Entry", "", "", "", "", "hunter2", ""]))
+    assert !refused(ask(mut p, mut app, "type", ["Digits", "", "", "", "", "zq7", ""]))
     spells(mut p, mut app, "Notes", "buy milk")
     spells(mut p, mut app, "API key", "k-12345")
     assert app.entry == "hunter2" && app.notes == "buy milk"
     let r = ask(mut p, mut app, "record", ["stop", ""])
-    assert p.equals(steps(r), "tap Entry; secret Entry; tap Notes; write buy milk; tap API key; secret API key", "steps")
-    // The words of the two secret fields are in no step.
-    assert !steps(r).contains("hunter2") && !steps(r).contains("k-12345")
+    assert p.equals(steps(r), "tap Entry; secret Entry; tap Digits; secret Digits; tap Notes; write buy milk; tap API key; secret API key", "steps")
+    // The words of the secret fields are in no step.
+    assert !steps(r).contains("hunter2") && !steps(r).contains("zq7") && !steps(r).contains("k-12345")
 }
 
 test "a secure field that the app then shows is secret to the end of the recording" {
@@ -166,7 +168,7 @@ test "a secure field that the app then shows is secret to the end of the recordi
     p.show(mut app)
     // As a text editor, which says what it holds as the phone's fields do.
     assert !refused(ask(mut p, mut app, "record", ["start", ""]))
-    spells(mut p, mut app, "Entry", "hunter2")
+    assert !refused(ask(mut p, mut app, "type", ["Entry", "", "", "", "", "hunter2", ""]))
     app.shown = 1
     p.show(mut app)
     spells(mut p, mut app, "Entry", "hunter2Z")
@@ -194,7 +196,7 @@ impl ui.App<Gate> for Login {
         let e = s.system.env(vein.Theme {})
         v.col("login", ui.Box { h: .Fill }) { mut v =>
             vein.text_field(mut v, e, "password", "Password", s.typed) { move x => .Typed(move x) }
-            vein.button(mut v, e, "link", "https://x.co/reset?token=S3CRET", vein.ButtonSpec {}, .Go)
+            vein.button(mut v, e, "link", "https://x.co/reset?token=S3CRET", .Go)
         }
     }
     fn on(mut s: Self, msg: Gate, mut _cmds: ui.Cmds<Gate>) {
@@ -241,4 +243,31 @@ test "an opened link is recorded without what is secret in it" {
     let got = steps(r)
     assert !got.contains("S3CRET")
     assert got.contains("open myapp://magic?code=hidden") && got.contains("open /reset?token=hidden") && got.contains("had a secret in it")
+}
+
+test "a secret that a field does not take is not said back" {
+    let p = testing.phone<Sign>()
+    let app = Form { system: p.system, digits: "4417", stuck: true }
+    p.show(mut app)
+    match ask(mut p, mut app, "type", ["Digits", "", "", "", "", "9", ""]) {
+        .No { why } => assert why.contains("did not take it") && !why.contains("4417"),
+        _ => assert false,
+    }
+}
+
+test "what the system fills in is recorded, in a field that never had the keyboard as well" {
+    let p = testing.phone<testing.form_tests.Msg>()
+    let app = testing.form_tests.App { system: p.system }
+    p.show(mut app)
+    assert !refused(ask(mut p, mut app, "record", ["start", ""]))
+    for (name, words) in [("Email", "anna@example.com"), ("Password", "hunter22")] {
+        for f in drive.found(p.w) {
+            if f.words != name || !(f.role is .TextField) { continue }
+            let (lo, hi) = ((f.id.bits & 0xFFFFFFFFu64).to_u32().to_i32(), (f.id.bits >> 32u64).to_u32().to_i32())
+            happens(mut p, mut app, ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: ui.ios.FILL, a: lo, b: hi, t_ns: p.w.now_ns }, words)
+            p.frame(mut app)
+        }
+    }
+    let r = ask(mut p, mut app, "record", ["stop", ""])
+    assert p.equals(steps(r), "tap Email; write anna@example.com; tap Password; secret Password", "steps")
 }

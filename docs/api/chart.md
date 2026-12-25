@@ -1,6 +1,6 @@
 # Every chart
 
-<!-- Written by scripts/api.mjs from the comments in the code. Change those, not this page. -->
+<!-- Written by scripts/check/api.mjs from the comments in the code. Change those, not this page. -->
 
 What `chart` offers, added with `vein add chart`. [Components](../components.md#charts) shows how it is used.
 

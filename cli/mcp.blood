@@ -72,7 +72,7 @@ pub fn mcp_heard(line: str) -> Heard {
     if method == "tools/list" { return .Reply(reply(id, make([("tools", mcp_tools())]))) }
     if method == "tools/call" {
         let name = params.word("name", "")
-        if drive.wire.tool(name) is .None { return .Reply(refuse(id, "-32602", "There is no tool \"$name\".")) }
+        if drive.wire.tool(name) is .None && drive.wire.moved(name, [], named_in(params.at("arguments"))) is .None { return .Reply(refuse(id, "-32602", "There is no tool \"$name\".")) }
         return .Call { id, tool: name, args: params.at("arguments") }
     }
     .Reply(refuse(id, "-32601", "This server does not do \"$method\"."))
@@ -83,6 +83,16 @@ pub fn mcp_result(id: Data, a: Answer) -> str {
     let content: Vec<Data> = [make([("type", text("text")), ("text", text(a.words))])]
     for p in a.pictures { content.push(make([("type", text("image")), ("data", text(p)), ("mimeType", text("image/png"))])) }
     reply(id, make([("content", .List(content)), ("isError", .Flag(a.failed))]))
+}
+
+/// A client's arguments as `moved` reads them: each with its name, a yes as "1".
+fn named_in(args: Data) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for f in args.fields() {
+        if f.key == "tool" || f.key == "app" || f.key == "on" { continue }
+        out.push((f.key.clone(), if args.flag(f.key) { "1" } else { args.word(f.key, "") }))
+    }
+    out
 }
 
 /// The arguments a client gave by name, in the order of the tool's table.
@@ -105,11 +115,13 @@ pub fn given_from(t: drive.wire.Tool, args: Data) -> Vec<str> fails { Stop } {
 fn Project.drive_tool(p: Project, tool: str, args: Data) -> Answer needs { Mac, Wires } fails { Stop } {
     let app = args.word("app", "")
     let place = args.word("on", "")
+    refuse_old(tool, [], named_in(args))?
     let t = tool_named(tool)?
     if tool == "run" {
         let steps: Vec<DoStep> = []
         for x in args.at("steps").items() {
             let name = x.word("tool", "")
+            refuse_old(name, [], named_in(x))?
             let st = step_tool(name)?
             steps.push(step(st.clone(), given_from(st, x)?)?)
         }

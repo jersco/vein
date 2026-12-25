@@ -1,6 +1,8 @@
 #!/bin/sh
 # Build the macOS shader library. Only a shader edit needs the Metal toolchain.
 # --check compares both inputs and the shipped bytes, independently of Xcode version.
+# With `iphoneos|iphonesimulator MINIMUM FOLDER`, builds an iOS app's library and its header into FOLDER: a release
+# build does this. Where it fails, FOLDER has neither, and the app compiles the shaders as it starts.
 set -eu
 cd "$(dirname "$0")"
 lib=shaders.metallib
@@ -19,25 +21,46 @@ static const unsigned char ui_metallib[] = {
 EOF
 }
 
+# compile SDK METAL_VERSION MINIMUM_FLAG FOLDER [MORE]: the library and the header that embeds it.
+compile() {
+    msl > "$tmp/shaders.metal"
+    # MTLMathModeSafe retains the default fast math functions. -fno-fast-math
+    # also changes those functions, shifting rounded-edge coverage on live reload.
+    xcrun --sdk "$1" metal -std="$2" "$3" -fmetal-math-mode=safe -Wall ${5:-} -c "$tmp/shaders.metal" -o "$tmp/shaders.air"
+    xcrun --sdk "$1" metallib "$tmp/shaders.air" -o "$tmp/$lib"
+    [ "$1" != macosx ] || xcrun --sdk macosx metallib --app-store-validate "$tmp/$lib"
+    manifest "$tmp/$lib" > "$tmp/$header"
+    mv "$tmp/$lib" "$4/$lib"
+    mv "$tmp/$header" "$4/$header"
+}
+
+temporary() {
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ui-metal.XXXXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+}
+
 case "${1:-}" in
+    iphoneos | iphonesimulator)
+        os=ios
+        [ "$1" = iphoneos ] || os=ios-simulator
+        # Names of their own: the Mac's header stands in this folder, and an include looks here first.
+        lib=app_shaders.metallib
+        header=app_shaders_metallib.inc
+        mkdir -p "$3"
+        rm -f "$3/$lib" "$3/$header"
+        temporary
+        # Metal 3.1 is what iOS 17 reads. Warnings do not stop a person's build.
+        compile "$1" metal3.1 "-m$os-version-min=$2" "$3"
+        exit 0
+        ;;
     --check)
         if [ -s "$lib" ] && manifest "$lib" | cmp -s - "$header"; then exit 0; fi
         echo "Stale Metal library: run sh pkg/ui/mac/build-metallib.sh" >&2
         exit 1
         ;;
     "") ;;
-    *) echo "usage: $0 [--check]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--check | iphoneos|iphonesimulator MINIMUM FOLDER]" >&2; exit 2 ;;
 esac
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/ui-metal.XXXXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-msl > "$tmp/shaders.metal"
-# MTLMathModeSafe retains the default fast math functions. -fno-fast-math
-# also changes those functions, shifting rounded-edge coverage on live reload.
-xcrun --sdk macosx metal -std=metal3.2 -mmacosx-version-min=15.0 -fmetal-math-mode=safe \
-    -Wall -Werror -c "$tmp/shaders.metal" -o "$tmp/shaders.air"
-xcrun --sdk macosx metallib "$tmp/shaders.air" -o "$tmp/$lib"
-xcrun --sdk macosx metallib --app-store-validate "$tmp/$lib"
-manifest "$tmp/$lib" > "$tmp/$header"
-mv "$tmp/$lib" "$lib"
-mv "$tmp/$header" "$header"
+temporary
+compile macosx metal3.2 -mmacosx-version-min=15.0 . -Werror

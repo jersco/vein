@@ -62,6 +62,7 @@ pub fn Split.chosen<T: std.Clone>(s: Split<T>, column: u64) -> Option<T> {
     .Some(s.path[column - 1].clone())
 }
 
+@derive(Copy)
 pub struct SplitSpec {
     /// Two or three.
     pub columns: u64 = 2
@@ -130,57 +131,154 @@ pub fn split_columns(room: f32, spec: SplitSpec, kept: [f32; 2], depth: u64) -> 
 /// ```
 ///
 /// Choose with `s.mail.show(1, id)`, and light the chosen row with `e.chosen(s.mail.chosen(1) == .Some(id))`.
+@inline
 pub fn split_view<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, split: Split<T>, spec: SplitSpec, send: |SplitTap| -> Msg, column: |mut ui.View<Msg>, move Env, u64| -> ()) {
-    // The room of the box both forms draw in, which is laid out again when the window changes.
+    let s = split_ready(mut v, e, key, split, spec)
+    // `send` and `column` are each called from this one loop, so that `column` may hold closures of its own:
+    // `split_next` draws everything between them.
+    loop {
+        for t in std.mem.replace(mut s.asks, []) { split_asked(mut v, mut s, send(t)) }
+        if s.done { break }
+        if split_next(mut v, key, mut s) is .Some((env, i)) && v.draws_inside() { column(mut v, env, i) }
+    }
+}
+
+/// How far a draw of a `split_view` has come.
+struct Splitting {
+    e: Env
+    spec: SplitSpec
+    c: Columns
+    /// How deep the path is.
+    depth: u64
+    /// The room of the box both forms draw in, which is laid out again when the window changes.
+    room: f32
+    /// What `send` is to be asked for. What it gives goes to `split_asked`.
+    asks: Vec<SplitTap>
+    /// Escape still wants its message, and then the back button its own. What comes after is answered.
+    escape: bool
+    back_at: Option<u32>
+    /// The screens, when there is no room beside.
+    stack: Option<Stacking>
+    /// The columns side by side, as wide as they show now.
+    widths: [f32; 3]
+    x: f32
+    /// The column or screen to draw next, and whether one was drawn and its box is open.
+    next: u64
+    drawing: bool
+    open: bool
+    outside: u64
+    done: bool
+}
+
+fn split_ready<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, split: Split<T>, spec: SplitSpec) -> Splitting {
     let room = v.room_in(key, ui.Size { w: v.width(), h: v.height() }).w
     let c = split_columns(room, spec, split.widths, split.path.len())
-    if split.path.len() > 0 { v.key(.Escape, ui.Mods {}, send(if c.count == 1 { .Back } else { .Dismiss })) }
-    if c.count == 1 {
-        // The same ids as side by side, so that what a column holds is kept across a change of size.
-        let stack = Path<T> { items: split.path.clone(), left: split.left.clone() }
-        let at = v.hold_msg(send(.Back))
-        navigation_stack(mut v, e, key, stack, send(.Back), { mut v => column(mut v, e.in_column(false, false, 0u32, true, true), 0) }, { mut v, level => column(mut v, e.in_column(false, true, at, true, true), level) })
-        return
+    let depth = split.path.len()
+    let asks: Vec<SplitTap> = []
+    if depth > 0 { asks.push(if c.count == 1 { .Back } else { .Dismiss }) }
+    asks.push(.Back)
+    Splitting { e, spec, c, depth, room, asks, escape: depth > 0, back_at: .None, stack: .None, widths: c.widths, x: 0.0, next: 0, drawing: false, open: false, outside: 0, done: false }
+}
+
+fn split_asked<Msg>(mut v: ui.View<Msg>, mut s: Splitting, move msg: Msg) {
+    if s.escape {
+        s.escape = false
+        v.key(.Escape, ui.Mods {}, move msg)
+    } else if s.back_at is .None { s.back_at = .Some(v.hold_msg(move msg)) } else { v.answer(move msg) }
+}
+
+/// Draws on until a column is to be drawn, or something is to be asked, or all is there. `.Some` gives the `Env` and the
+/// number of the column, whose box is open.
+fn split_next<Msg>(mut v: ui.View<Msg>, key: str, mut s: Splitting) -> Option<(Env, u64)> {
+    let at = s.back_at ?? 0u32
+    if s.c.count == 1 { next_screen(mut v, key, mut s, at) } else { next_beside(mut v, key, mut s, at) }
+}
+
+/// The same ids as side by side, so that what a column holds is kept across a change of size.
+fn next_screen<Msg>(mut v: ui.View<Msg>, key: str, mut s: Splitting, at: u32) -> Option<(Env, u64)> {
+    let e = s.e
+    if s.stack is .None {
+        let pages = stack_open(mut v, e, key, s.depth)
+        if pages.gone { s.asks.push(.Back) }
+        s.next = pages.low
+        s.stack = .Some(move pages)
+        return .None
     }
-    let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
-    let at = v.hold_msg(send(.Back))
-    v.stack(key, ui.Box { h: .Fill, style: clip }) { mut v =>
-        let end = c.first + c.count
-        let widths = c.widths
+    let .Some(pages) = std.mem.replace(mut s.stack, .None) else { return .None }
+    if s.drawing { stack_page_done(mut v, e, mut pages, s.next - 1) }
+    if s.next > pages.high {
+        stack_close(mut v, move pages)
+        s.done = true
+        return .None
+    }
+    let level = s.next
+    stack_page(mut v, e, mut pages, level)
+    s.stack = .Some(move pages)
+    s.drawing = true
+    s.next += 1
+    let deep = level > 0
+    .Some((e.in_column(false, deep, if deep { at } else { 0u32 }, true, true), level))
+}
+
+fn next_beside<Msg>(mut v: ui.View<Msg>, key: str, mut s: Splitting, at: u32) -> Option<(Env, u64)> {
+    let (e, c, spec, room) = (s.e, s.c, s.spec, s.room)
+    let end = c.first + c.count
+    if !s.open {
+        s.open = true
+        s.outside = v.open.len()
+        let clip = v.style(e.ringed(ui.Style { clip_children: true, pad: ui.Insets.zero() }))
+        let g = v.open_stack(key, ui.Box { h: .Fill, style: clip })
+        v.keep_open(move g)
         // A column's edge follows the finger, a little past the ends too.
         let left = room
         for i in c.first..(end - 1) {
-            let at = v.slide("width.${i}", c.widths[i])
-            if !at.held && at.to != c.widths[i] { v.slide_set(at, c.widths[i]) }
+            let width = v.slide("width.${i}", c.widths[i])
+            if !width.held && width.to != c.widths[i] { v.slide_set(width, c.widths[i]) }
             let others: f32 = 0.0
             for j in (i + 1)..end { others += spec.least(j) }
-            widths[i] = rubber_by(v.slide_now(at).x, spec.least(i), left - others, 0.25)
-            left -= widths[i]
+            s.widths[i] = rubber_by(v.slide_now(width).x, spec.least(i), left - others, 0.25)
+            left -= s.widths[i]
         }
-        widths[end - 1] = left
-        let x: f32 = 0.0
-        for i in c.first..end {
-            let wide = widths[i]
-            let (back, leftmost, rightmost) = (i == c.first && c.first > 0, i == c.first, i + 1 == end)
-            v.stack_ix(i, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: 0.0, right: room - x - wide, bottom: 0.0 } }) { mut v =>
-                column(mut v, e.in_column(true, back, at, leftmost, rightmost), i)
-            }
-            x += wide
-        }
-        x = 0.0
-        left = room
-        for i in c.first..(end - 1) {
-            let at = v.slide("width.${i}", c.widths[i])
-            let others: f32 = 0.0
-            for j in (i + 1)..end { others += spec.least(j) }
-            x += widths[i]
-            let most = left - others
-            left -= widths[i]
-            v.row("edge.${i}", ui.Box { h: .Fill }) { mut v =>
-                v.spacer("before", .Fixed(x - 4.0), .Fill)
-                if edge_grip(mut v, e, at, widths[i], spec.least(i), most, true) is .Some((to, cancelled)) {
-                    if !cancelled { v.answer(send(.Width(i, std.num.max<f32>(spec.least(i), std.num.min<f32>(to, most))))) }
-                }
+        s.widths[end - 1] = left
+        s.next = c.first
+    }
+    if s.drawing {
+        v.end_to(s.outside + 1)
+        s.x += s.widths[s.next - 1]
+    }
+    let i = s.next
+    if i < end {
+        let wide = s.widths[i]
+        let (back, leftmost, rightmost) = (i == c.first && c.first > 0, i == c.first, i + 1 == end)
+        let g = v.open_stack_ix(i, ui.Box { h: .Fill, pad: ui.Insets { left: s.x, top: 0.0, right: room - s.x - wide, bottom: 0.0 } })
+        v.keep_open(move g)
+        s.drawing = true
+        s.next += 1
+        return .Some((e.in_column(true, back, at, leftmost, rightmost), i))
+    }
+    column_edges(mut v, mut s)
+    v.end_to(s.outside)
+    s.done = true
+    .None
+}
+
+/// The strips between the columns, over them.
+fn column_edges<Msg>(mut v: ui.View<Msg>, mut s: Splitting) {
+    let (e, c, spec, widths) = (s.e, s.c, s.spec, s.widths)
+    let end = c.first + c.count
+    let x: f32 = 0.0
+    let left = s.room
+    for i in c.first..(end - 1) {
+        let at = v.slide("width.${i}", c.widths[i])
+        let others: f32 = 0.0
+        for j in (i + 1)..end { others += spec.least(j) }
+        x += widths[i]
+        let most = left - others
+        left -= widths[i]
+        v.row("edge.${i}", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("before", .Fixed(x - 4.0), .Fill)
+            if edge_grip(mut v, e, at, widths[i], spec.least(i), most, true) is .Some((to, cancelled)) {
+                if !cancelled { s.asks.push(.Width(i, std.num.max<f32>(spec.least(i), std.num.min<f32>(to, most)))) }
             }
         }
     }

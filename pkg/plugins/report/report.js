@@ -199,6 +199,7 @@ export default {
         stopRing()
         wait()
     },
+    allowed: () => ({ allowed: allowed() }),
     allow({ yes }) {
         if (yes === allowed()) return
         // Forgotten either way, so that nothing from the time of a no is ever handed over.

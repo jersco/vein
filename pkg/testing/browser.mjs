@@ -8,7 +8,7 @@ import { join } from 'node:path'
 /** Says why nothing can be done on this computer, and ends with 3, which `vein` knows. */
 export const cannot = (why) => { console.log(why); process.exit(3) }
 
-function playwright() {
+export function playwright() {
     const require = createRequire(join(process.cwd(), 'x.js'))
     let global = ''
     try { global = execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch {}

@@ -49,61 +49,69 @@ pub struct PanesSpec {
 /// })
 /// // In on():  .Editor(t) => s.editor.follow(t)
 /// ```
+@inline
 pub fn panes<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: PanesSpec, state: Panes, send: |PaneTap| -> Msg, first: |mut ui.View<Msg>, Env| -> (), second: |mut ui.View<Msg>, Env| -> ()) {
     let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
     v.col(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let down = spec.below
         let space = v.room(ui.Size { w: v.width(), h: v.height() })
-        let room = if down { space.h } else { space.w }
+        let room = if spec.below { space.h } else { space.w }
         let gap = e.theme.shape.line
-        if room < spec.min + spec.other + gap {
-            v.col("first", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => first(mut v, e) }
-            v.rect("between", ui.Box { w: .Fill, h: .Fixed(gap), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), pad: ui.Insets.zero() }) })
-            v.col("second", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => second(mut v, e) }
-            return
-        }
+        // Too narrow for both: one over the other, and nothing to drag.
+        let narrow = room < spec.min + spec.other + gap
+        let down = spec.below || narrow
         let most = room - spec.other - gap
         let wanted = std.num.max<f32>(spec.min, std.num.min<f32>(if state.size > 0.0 { state.size } else { spec.start }, most))
         let at = v.slide("size", wanted)
-        if !at.held && at.to != wanted { v.slide_to(at, wanted, e.theme.motion.settle) }
+        if !narrow && !at.held && at.to != wanted { v.slide_to(at, wanted, e.theme.motion.settle) }
         let wide = rubber_by(v.slide_now(at).x, spec.min, most, 0.25)
-        // A second press on the divider within this long after a first puts it back.
-        let again = state.pressed > 0u64 && !waited(mut v, "twice.${state.pressed}", true, 0.4)
-        let press = send(if again { .Size(0.0) } else { .Press(state.pressed + 1u64) })
-        let back = send(if again { .Size(0.0) } else { .Press(state.pressed + 1u64) })
-        let done: Option<(f32, bool)> = .None
         v.stack("side", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            let side = std.num.max<f32>(e.theme.size.touch, 24.0)
             let whole = ui.Box { w: .Fill, h: .Fill }
             let line = if down { v.open_col("panes", whole) } else { v.open_row("panes", whole) }
-            v.col("first", ui.Box { w: if down { .Fill } else { .Fixed(wide) }, h: if down { .Fixed(wide) } else { .Fill }, style: clip }) { mut v => first(mut v, e) }
-            v.spacer("between", if down { .Fill } else { .Fixed(gap) }, if down { .Fixed(gap) } else { .Fill })
+            let one = if narrow { whole } else if down { ui.Box { w: .Fill, h: .Fixed(wide) } } else { ui.Box { w: .Fixed(wide), h: .Fill } }
+            v.col("first", ui.Box { style: clip, ..one }) { mut v => first(mut v, e) }
+            if narrow { v.rect("between", ui.Box { w: .Fill, h: .Fixed(gap), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), pad: ui.Insets.zero() }) }) }
+            else { v.spacer("between", if down { .Fill } else { .Fixed(gap) }, if down { .Fixed(gap) } else { .Fill }) }
             v.col("second", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => second(mut v, e) }
             v.end(line)
-            // The edge is for a mouse to drag anywhere along it; the handle is for a finger, the keyboard and a
-            // screen reader.
-            let grip = if down { v.open_col("edge", whole) } else { v.open_row("edge", whole) }
-            v.spacer("before", if down { .Fill } else { .Fixed(wide + gap * 0.5 - 4.0) }, if down { .Fixed(wide + gap * 0.5 - 4.0) } else { .Fill })
-            if edge_grip(mut v, e, at, wide, spec.min, most, true, .Some(move press), down) is .Some(drag) { done = .Some(drag) }
-            v.end(grip)
-            let held = if down { v.open_col("over", ui.Box { w: .Fill, h: .Fill, align: .Center }) } else { v.open_row("over", ui.Box { w: .Fill, h: .Fill, align: .Center }) }
-            v.spacer("before", .Fixed(if down { 0.0 } else { wide + gap * 0.5 - side * 0.5 }), .Fixed(if down { wide + gap * 0.5 - side * 0.5 } else { gap }))
-                v.stack("handle", ui.Box.fixed(side, side)) { mut v =>
-                    let lit = at.held || v.hover_within(v.scope_id())
-                    let face = v.style(e.ringed(unseen()))
-                    v.button_box("divider", e.say("Divider"), .Fill, .Fill, face, move back)
-                    v.describe(0u8, "${(wide / room * 100.0 + 0.5).to_u64()}%")
-                    // Flat, the up key takes the divider up.
-                    v.adjusts(send(.Size(std.num.max<f32>(wide - spec.step, spec.min))), send(.Size(std.num.min<f32>(wide + spec.step, most))), down)
-                    v.col("shown", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        let knob = v.style(ui.Style { bg: .Some(if lit { e.color(.Tint) } else { e.color(.Tertiary) }), radius: 3.0, pad: ui.Insets.zero() })
-                        v.rect("knob", ui.Box { w: .Fixed(if down { 36.0 } else { 6.0 }), h: .Fixed(if down { 6.0 } else { 36.0 }), style: knob })
-                    }
-                    if grip_drag(mut v, e, at, wide, spec.min, most, down) is .Some(drag) { done = .Some(drag) }
-                }
-            v.end(held)
+            if !narrow { pane_grips(mut v, e, spec, state, at, room, wide, most, { t => send(t) }) }
         }
-        if done is .Some((to, cancelled)) && !cancelled { v.answer(send(.Size(std.num.max<f32>(spec.min, std.num.min<f32>(to, most))))) }
     }
+}
+
+/// The divider between two panes: what drags it and what a screen reader and the keys move it by.
+priv fn pane_grips<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, spec: PanesSpec, state: Panes, at: ui.Slide, room: f32, wide: f32, most: f32, send: |PaneTap| -> Msg) {
+    let down = spec.below
+    let gap = e.theme.shape.line
+    // A second press on the divider within this long after a first puts it back.
+    let again = state.pressed > 0u64 && !waited(mut v, "twice.${state.pressed}", true, 0.4)
+    // One place calls `send` for each, as the compiler wants of a closure that is passed on.
+    let presses = [send(t) for t in [if again { PaneTap.Size(0.0) } else { PaneTap.Press(state.pressed + 1u64) }, PaneTap.Size(std.num.max<f32>(wide - spec.step, spec.min)), PaneTap.Size(std.num.min<f32>(wide + spec.step, most))]]
+    let (press, back) = (presses[0].clone(), presses[0].clone())
+    let done: Option<(f32, bool)> = .None
+    let side = std.num.max<f32>(e.theme.size.touch, 24.0)
+    let whole = ui.Box { w: .Fill, h: .Fill }
+    // The edge is for a mouse to drag anywhere along it; the handle is for a finger, the keyboard and a
+    // screen reader.
+    let grip = if down { v.open_col("edge", whole) } else { v.open_row("edge", whole) }
+    v.spacer("before", if down { .Fill } else { .Fixed(wide + gap * 0.5 - 4.0) }, if down { .Fixed(wide + gap * 0.5 - 4.0) } else { .Fill })
+    if edge_grip(mut v, e, at, wide, spec.min, most, true, .Some(move press), down) is .Some(drag) { done = .Some(drag) }
+    v.end(grip)
+    let held = if down { v.open_col("over", ui.Box { w: .Fill, h: .Fill, align: .Center }) } else { v.open_row("over", ui.Box { w: .Fill, h: .Fill, align: .Center }) }
+    v.spacer("before", .Fixed(if down { 0.0 } else { wide + gap * 0.5 - side * 0.5 }), .Fixed(if down { wide + gap * 0.5 - side * 0.5 } else { gap }))
+        v.stack("handle", ui.Box.fixed(side, side)) { mut v =>
+            let lit = at.held || v.hover_within(v.scope_id())
+            let face = v.style(e.unseen())
+            v.button_box("divider", e.say("Divider"), .Fill, .Fill, face, move back)
+            v.describe(0u8, "${(wide / room * 100.0 + 0.5).to_u64()}%")
+            // Flat, the up key takes the divider up.
+            v.adjusts(presses[1].clone(), presses[2].clone(), down)
+            v.col("shown", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                let knob = v.style(ui.Style { bg: .Some(if lit { e.color(.Tint) } else { e.color(.Tertiary) }), radius: 3.0, pad: ui.Insets.zero() })
+                v.rect("knob", ui.Box { w: .Fixed(if down { 36.0 } else { 6.0 }), h: .Fixed(if down { 6.0 } else { 36.0 }), style: knob })
+            }
+            if grip_drag(mut v, e, at, wide, spec.min, most, down) is .Some(drag) { done = .Some(drag) }
+        }
+    v.end(held)
+    if done is .Some((to, cancelled)) && !cancelled { v.answer(send(.Size(std.num.max<f32>(spec.min, std.num.min<f32>(to, most))))) }
 }

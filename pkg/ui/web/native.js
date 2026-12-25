@@ -317,7 +317,8 @@ export class Native {
         let bitmap = null
         try {
             const blob = /^https?:/.test(source) ? await fetch(source, { signal: stop.signal }).then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.blob() }) : await this.files.blob(source)
-            bitmap = await decode(blob, w * devicePixelRatio, h * devicePixelRatio)
+            const unpack = () => decode(blob, w * devicePixelRatio, h * devicePixelRatio)
+            bitmap = await (blob.size < LARGE ? unpack() : turn(stop.signal, unpack))
         } catch (e) { if (!stop.signal.aborted) console.warn(`Blood: the picture ${source} did not load.`, e) }
         if (stop.signal.aborted) { bitmap?.close(); return }
         const size = bitmap ? [bitmap.width, bitmap.height] : [0, 0]
@@ -334,6 +335,28 @@ export class Native {
         page.showModal()
         const done = new Promise((r) => page.addEventListener('close', () => { page.remove(); r() }))
         return { element: page, done, close: () => page.close() }
+    }
+}
+
+// A photo takes its whole size in memory while it is unpacked, so of the large files two are at a time and the rest
+// wait, in the order they were asked for. What has left the screen is given up by Blood, so those waiting are on it.
+// Small files go at once: waiting would only make them later.
+const LARGE = 500_000
+let unpacking = 0
+const waiting = []
+function turn(signal, work) {
+    return new Promise((done, fail) => { waiting.push({ signal, work, done, fail }); next() })
+}
+function next() {
+    while (unpacking < 2 && waiting.length) {
+        const { signal, work, done, fail } = waiting.shift()
+        if (signal.aborted) { done(null); continue }
+        unpacking++
+        let held = true
+        const leave = () => { if (held) { held = false; clearTimeout(late); unpacking--; next() } }
+        // One that never comes to an end holds the others back no longer than this.
+        const late = setTimeout(leave, 10000)
+        work().then(done, fail).finally(leave)
     }
 }
 
@@ -382,7 +405,9 @@ export class Files {
     async find(path) {
         if (path.startsWith('tmp:')) return this.#tmp.get(this.#clean(path.slice(4)))
         if (path.startsWith('asset:')) {
-            const r = await fetch(new URL(`assets/${path.slice(6).split('/').map(encodeURIComponent).join('/')}`, document.baseURI))
+            // The file's checksum in its address: a page is given the file its own build means (sw.js).
+            const name = path.slice(6), sum = this.config.sums?.[name]
+            const r = await fetch(new URL(`assets/${name.split('/').map(encodeURIComponent).join('/')}${sum ? `?blood=${sum}` : ''}`, document.baseURI))
             return r.ok ? r.blob() : undefined
         }
         return this.store('readonly', (s) => s.get(this.#clean(path)))
@@ -640,29 +665,6 @@ function textPlugin(m) {
             else put(e, text, echo)
             if (asks !== asked) { asked = asks; told = '' }
             tell()
-        } }
-    })
-    m.view('secure', ({ say }) => {
-        const e = field('input', ''), echo = new Echo()
-        e.type = 'password'
-        wire(e, say, echo)
-        const done = () => { e.blur(); say('done') }
-        e.addEventListener('keydown', (k) => { if (k.key === 'Enter') done() })
-        const drive = (what, words) => {
-            e.focus({ preventScroll: true })
-            if (what === 'focus') return
-            if (what === 'enter') return done()
-            e.value = what === 'type' ? words : e.value + words
-            e.dispatchEvent(new Event('input'))
-        }
-        return { element: e, drive, update(r) {
-            const text = r.text()
-            e.placeholder = r.text()
-            e.setAttribute('aria-label', e.placeholder)
-            look(e, r)
-            e.style.padding = `0 ${r.num()}px`
-            e.autocomplete = r.flag() ? 'new-password' : 'current-password'
-            put(e, text, echo)
         } }
     })
 }

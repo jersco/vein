@@ -56,7 +56,7 @@ internal class ReportQueue(private val folder: File, private val host: Around) {
     private val write = Runnable { write() }
     private val file = File(folder, "blood-report")
     private val no = File(folder, "blood-report.no")
-    private val allowed get() = !no.exists()
+    val allowed get() = !no.exists()
 
     /** False while the file cannot be read. Unreadable is not empty: then nothing is kept and nothing written. A file
      * that is read and makes no sense is empty. */

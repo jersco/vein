@@ -43,7 +43,10 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
     private var waiting: CheckedContinuation<CameraEvent, any Error>?
     func take() async throws -> CameraEvent { try await app { $0.cameraCaptureMode = .photo } }
     func takeVideo(seconds: Int) async throws -> CameraEvent {
-        try await app { camera in
+        // Asking a camera for a kind it does not have is not an error it returns: it ends the app. The simulator's has no video.
+        let movies = UIImagePickerController.availableMediaTypes(for: .camera)?.contains(UTType.movie.identifier) == true
+        guard !UIImagePickerController.isSourceTypeAvailable(.camera) || movies else { throw Failure(.unavailable, "This camera cannot record video.") }
+        return try await app { camera in
             camera.mediaTypes = [UTType.movie.identifier]
             camera.cameraCaptureMode = .video
             camera.videoQuality = .typeHigh
@@ -108,24 +111,60 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
     private let frames: AVCaptureVideoDataOutput?
     private let tell: (CameraEvent) -> Void
 
-    init(frames: AVCaptureVideoDataOutput? = nil, tell: @escaping (CameraEvent) -> Void) { self.frames = frames; self.tell = tell }
+    init(frames: AVCaptureVideoDataOutput? = nil, tell: @escaping (CameraEvent) -> Void) {
+        self.frames = frames
+        self.tell = tell
+        super.init()
+        // The app's sound has one owner: the camera is not to set it by itself.
+        session.automaticallyConfiguresApplicationAudioSession = false
+    }
 
     func set(front: Bool, torch: Bool, codes: Bool) {
         self.torch = torch
         self.codes = codes
         if self.front != front { self.front = front; start() } else if allowed { scan(); light() }
     }
-    func shoot() { if allowed, photo.connections.first?.isActive == true { photo.capturePhoto(with: AVCapturePhotoSettings(), delegate: self) } }
+    func shoot() {
+        guard allowed, let c = photo.connection(with: .video), c.isActive else { return }
+        level(c)
+        // HEVC where the phone makes it, else the JPEG that the usual settings give.
+        let settings = photo.availablePhotoCodecTypes.contains(.hevc) ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc]) : AVCapturePhotoSettings()
+        photo.capturePhoto(with: settings, delegate: self)
+    }
     func stop() { open = false; film?.stopRecording(); let s = session; queue.async { s.stopRunning() } }
 
+    /// Apple's view of the camera, where there is one: it is turned as the phone is held.
+    var shown: AVCaptureVideoPreviewLayer?
+    /// Which way up the camera in use is, by gravity: a phone held sideways takes a picture that is level, also where the
+    /// app itself never turns.
+    private var upright: AVCaptureDevice.RotationCoordinator?, watched: NSKeyValueObservation?
+    private func follow(_ camera: AVCaptureDevice) {
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: shown)
+        upright = coordinator
+        watched = shown == nil ? nil : coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self] found, _ in
+            // Apple says that these arrive on the main queue.
+            MainActor.assumeIsolated {
+                let angle = found.videoRotationAngleForHorizonLevelPreview
+                if let c = self?.shown?.connection, c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
+            }
+        }
+    }
+    /// Turns what goes into a file so that it is level.
+    private func level(_ c: AVCaptureConnection) {
+        let angle = upright?.videoRotationAngleForHorizonLevelCapture ?? held
+        if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
+    }
+
     /// Added to the camera for one video, with the microphone where the app declares it.
-    private var film: AVCaptureMovieFileOutput?, ear: AVCaptureDeviceInput?
+    private var film: AVCaptureMovieFileOutput?, ear: AVCaptureDeviceInput?, listening: AudioHold?
     func record() async throws {
         guard allowed else { throw Failure(.unavailable, "The camera is not ready.") }
         let declared = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil
         var sound = false
         if declared { sound = await AVCaptureDevice.requestAccess(for: .audio) }
         guard film == nil else { throw Failure(.unavailable, "It is recording already.") }
+        // A call or an alarm ends the video, with what there is.
+        if sound { listening = try AudioHold(.microphone) { [weak self] word in if word == .end { try? self?.finish() } } }
         let out = AVCaptureMovieFileOutput()
         session.beginConfiguration()
         // A photo's size is not one a video can have.
@@ -141,7 +180,7 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         }
         session.addOutput(out)
         film = out
-        if let c = out.connection(with: .video), c.isVideoRotationAngleSupported(held) { c.videoRotationAngle = held }
+        if let c = out.connection(with: .video) { level(c) }
         session.commitConfiguration()
         out.startRecording(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("camera-\(UUID().uuidString).mov"), recordingDelegate: self)
     }
@@ -153,6 +192,8 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         if session.outputs.contains(out) { session.removeOutput(out) }
         if let ear { session.removeInput(ear) }
         ear = nil
+        listening?.release()
+        listening = nil
         if frames != nil, session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
     }
     private func filmed(_ from: URL, _ words: String?) {
@@ -175,8 +216,10 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         DispatchQueue.main.async { self.filmed(at, words) }
     }
     func problem(_ code: Failure.Code, _ words: String) { tell(.failed(Failure(code, words))) }
-    func took(_ data: Data, as ending: String) {
-        let path = "tmp:camera-\(UUID().uuidString).\(ending)"
+    func took(_ data: Data) {
+        // The name says what is in the file.
+        let kind = CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceGetType($0) } as String?
+        let path = "tmp:camera-\(UUID().uuidString).\(kind == UTType.heic.identifier ? "heic" : "jpg")"
         do { try data.write(to: BloodFiles.url(path)); tell(CameraPlugin.photo(path)) } catch { problem(.failed, error.localizedDescription) }
     }
 
@@ -202,6 +245,7 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
             turned = nil
             turn()
             session.commitConfiguration()
+            follow(camera)
             allowed = true
             light()
             let s = session
@@ -250,7 +294,7 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         let data = photo.fileDataRepresentation(), words = error?.localizedDescription
         DispatchQueue.main.async {
             guard let data else { return self.problem(.failed, words ?? "The photo was not taken.") }
-            self.took(data, as: "heic")
+            self.took(data)
         }
     }
 }
@@ -267,6 +311,7 @@ private final class CameraView: NativeView, CameraPreviewView {
         let picture = layer as! AVCaptureVideoPreviewLayer
         picture.session = lens.session
         picture.videoGravity = .resizeAspectFill
+        lens.shown = picture
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -311,7 +356,7 @@ private final class LiveCamera: LivePicture, AVCaptureVideoDataOutputSampleBuffe
     }
     func shoot() {
         #if targetEnvironment(simulator)
-        if let data = card.photo() { lens.took(data, as: "jpg") }
+        if let data = card.photo() { lens.took(data) }
         #else
         lens.shoot()
         #endif

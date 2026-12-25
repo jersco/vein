@@ -106,7 +106,7 @@ priv fn swipe_open<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, k
     }
     let x = swipe_behind(mut v, e, actions, room)
     let bg = v.style(ui.Style { bg: if x != 0.0 { .Some(e.card(v)) } else { .None }, pad: ui.Insets.zero() })
-    let inner = v.open_col(if lined { MORE } else { ROWS }, ui.Box { style: bg })
+    let inner = open_inside(mut v, lined, ui.Box { style: bg })
     v.shift(x, 0.0)
     SwipeOpen { outer, rows: inner, room, x, asked, row, offered }
 }
@@ -231,7 +231,7 @@ priv fn swipe_back<Msg, A>(mut v: ui.View<Msg>, e: Env, s: RowAction<A>, part: S
     let ink = if s.color is .Some(t) { e.of(t) } else if s.role is .Destructive { e.fill_ink(.Red) } else { e.color(.Tertiary) }
     let back = if own { ui.Color.clear() } else { ink }
     let r = std.num.min<f32>(e.theme.shape.control, tall * 0.5)
-    let st = v.style(ui.Style { font: silent(), bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(if own { back } else { ui.Color.over_srgb(ink, e.color(.Primary), 0.16) }), corners: e.corners(r), radius: r, opacity: swipe_shown(part), transition: .Snap, pad: ui.Insets.zero() })
+    let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(if own { back } else { ui.Color.over_srgb(ink, e.color(.Primary), 0.16) }), corners: e.corners(r), radius: r, opacity: swipe_shown(part), transition: .Snap, pad: ui.Insets.zero() }))
     v.button_box("action", s.words, .Fill, .Fill, st, move msg)
 }
 
@@ -408,7 +408,7 @@ priv fn pager_keys<Msg>(mut v: ui.View<Msg>, e: Env, at: u64, count: u64, turned
         if turned { v.answer(move to) }
         if count > 1 {
             let words = if said != "" { said.clone() } else { e.fill("Page {n} of {all}", [("n", "${at + 1}"), ("all", "$count")]) }
-            v.button_box("turn", words, .Fill, .Fill, v.style(e.ringed(unseen())), move stay)
+            v.button_box("turn", words, .Fill, .Fill, v.style(e.unseen()), move stay)
             v.adjusts(move less, move more)
         }
     } catch { _ => {} }
@@ -450,22 +450,38 @@ pub fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32) {
     }
 }
 
-/// `ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high.
+/// `ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high. An end with more beyond
+/// it fades into what is under the strip: a section's card, or the page.
+///
+/// ```blood
+/// vein.scroll_row(mut v, e, "chips", 44.0, 8.0) { mut v =>
+///     for name in names { vein.chip(mut v, e, name, name, false, .Pick) }
+/// }
+/// ```
 @inline
-pub fn scroll_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
-    known_row(mut v, key, height, gap, 0.0, 0.0) { mut v => body(mut v) }
+pub fn scroll_row<Msg>(mut v: ui.View<Msg>, e: Env, key: str, height: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    let (rows, _) = row_place(v)
+    let ground = if rows { e.card(v) } else { e.lifted(v, e.of(e.theme.colors.background)) }
+    known_row(mut v, key, height, gap, 0.0, 0.0, { mut v => body(mut v) }, .Some(ground))
 }
 
 /// `scroll_row` for a caller that knows how wide its contents are, so nothing has to be measured first (`wide`, or 0 to
-/// measure), and where it stands when it is first shown (`start`).
+/// measure), and where it stands when it is first shown (`start`): when that changes, it goes there. With `fade`, the
+/// color under it, an end with more beyond it fades into that.
 @inline
-fn known_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, wide: f32, start: f32, body: |mut ui.View<Msg>| -> ()) {
+fn known_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, wide: f32, start: f32, body: |mut ui.View<Msg>| -> (), fade: Option<ui.Color> = .None) {
     v.stack(key, ui.Box { h: .Fixed(height) }) { mut v =>
         let view = v.room(ui.Size { w: v.width(), h: height }).w
         let known = v.slide("wide", view)
         let all = if wide > 0.0 { wide } else { known.x }
         let most = ui.nonneg_f32(all - view)
-        let at = v.slide("at", std.num.max<f32>(0.0, std.num.min<f32>(start, most)))
+        let stands = std.num.max<f32>(0.0, std.num.min<f32>(start, most))
+        let at = v.slide("at", stands)
+        let was = v.slide("was", start)
+        if was.x != start && !at.held {
+            v.slide_set(was, start)
+            v.slide_to(at, stands, TURN)
+        }
         if v.pan(.Sideways) is .Some(ev) {
             let x = at.x - ev.mx * (if at.x < 0.0 || at.x > most { 0.4 } else { 1.0 })
             v.slide_hold(at, x, 0.0 - ev.vx)
@@ -480,6 +496,7 @@ fn known_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, wide: f3
                 body(mut v)
             }
         }
+        if fade is .Some(ground) { cut_ends(mut v, ground, at.x, most, view, height) }
     }
 }
 priv const GLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.1, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.1, bounce: 0.0 } }

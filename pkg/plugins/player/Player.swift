@@ -10,6 +10,9 @@ final class PlayerPlugin: Plugin, PlayerCalls {
     private var speed = 1.0
     /// What the person wants, which the player may be a moment behind.
     private var playing = false
+    private var sound: AudioHold?
+    /// Paused by what the phone or the app's own microphone did, to go on when that is over.
+    private var stopped = false
     private var about: [String: Any] = [:]
     private var ticker: Any?
     private var watching: [NSObjectProtocol] = []
@@ -18,10 +21,10 @@ final class PlayerPlugin: Plugin, PlayerCalls {
 
     func play(track: PlayerTrack, answers: Answers<PlayerEvent>) async throws { try start(track, answers) }
     func pause(id: Int) async throws { if mine(id) { set(playing: false) } }
-    func goOn(id: Int) async throws { if mine(id) { set(playing: true) } }
+    func goOn(id: Int) async throws { if mine(id) { sound?.again(); set(playing: true) } }
     func seek(id: Int, seconds: Double) async throws { if mine(id) { jump(to: seconds) } }
     func setSpeed(id: Int, speed: Double) async throws {
-        if mine(id) { self.speed = max(0.5, min(2, speed)); set(playing: playing) }
+        if mine(id) { self.speed = max(0.5, min(2, speed)); set(playing: playing || stopped) }
     }
 
     private func mine(_ id: Int) -> Bool { id == answers?.id }
@@ -37,8 +40,9 @@ final class PlayerPlugin: Plugin, PlayerCalls {
             guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(.missing, "There is no file \(source).") }
         }
         over()
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try AVAudioSession.sharedInstance().setActive(true)
+        sound = try answers.hold(.media) { [weak self] word in self?.hear(word) }
+        // The person asks to hear it: it claims the sound, and the phone says whether a call is still on.
+        if sound?.paused == true { sound?.again() }
         let item = AVPlayerItem(url: url)
         item.audioTimePitchAlgorithm = .timeDomain
         let player = AVPlayer(playerItem: item)
@@ -60,17 +64,6 @@ final class PlayerPlugin: Plugin, PlayerCalls {
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.finished() }
             },
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-                let kind = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                let resume = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
-                // A phone call stops it, and it goes on after if iOS says it may.
-                MainActor.assumeIsolated { if kind == AVAudioSession.InterruptionType.began.rawValue { self?.set(playing: false) } else if resume { self?.set(playing: true) } }
-            },
-            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
-                // Headphones pulled out: it should not go on aloud.
-                let why = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-                if why == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { MainActor.assumeIsolated { self?.set(playing: false) } }
-            },
         ]
         state = item.observe(\.status) { [weak self] item, _ in
             let failed = item.status == .failed, ready = item.status == .readyToPlay
@@ -82,8 +75,23 @@ final class PlayerPlugin: Plugin, PlayerCalls {
         set(playing: true)
     }
 
+    private func hear(_ word: AudioWord) {
+        switch word {
+        case .pause: if playing { set(playing: false); stopped = true }
+        case .stop: set(playing: false)
+        case .goOn: if stopped { set(playing: true) }
+        case .quieter: player?.volume = 0.25
+        case .louder: player?.volume = 1
+        case .end: break
+        }
+    }
+
     private func set(playing: Bool) {
         guard let player else { return }
+        // Asked to play while the microphone is open or a call is on: it begins when that is over.
+        let wait = playing && sound?.paused == true
+        stopped = wait
+        let playing = playing && !wait
         self.playing = playing
         if playing { player.playImmediately(atRate: Float(speed)) } else { player.pause() }
         report()
@@ -149,7 +157,8 @@ final class PlayerPlugin: Plugin, PlayerCalls {
         answers = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        sound = nil
+        stopped = false
     }
 
     /// The buttons of the lock screen and of headphones, set up once and only if the app plays something.
@@ -166,9 +175,9 @@ final class PlayerPlugin: Plugin, PlayerCalls {
                 }
             }
         }
-        on(remote.playCommand) { me, _ in me.set(playing: true) }
+        on(remote.playCommand) { me, _ in me.sound?.again(); me.set(playing: true) }
         on(remote.pauseCommand) { me, _ in me.set(playing: false) }
-        on(remote.togglePlayPauseCommand) { me, _ in me.set(playing: !me.playing) }
+        on(remote.togglePlayPauseCommand) { me, _ in if !me.playing { me.sound?.again() }; me.set(playing: !me.playing) }
         on(remote.changePlaybackPositionCommand) { me, event in if let to = event as? MPChangePlaybackPositionCommandEvent { me.jump(to: to.positionTime) } }
         on(remote.nextTrackCommand) { me, _ in me.answers?.send(.next) }
         on(remote.previousTrackCommand) { me, _ in me.answers?.send(.previous) }

@@ -32,6 +32,7 @@ class SoundPlugin : Plugin(), SoundCalls {
         try { player.setDataSource(at.path); player.prepare() } catch (_: java.io.IOException) { player.release(); throw Failure("failed", "$path cannot be played.") }
         player.setVolume(volume.toFloat(), volume.toFloat())
         player.isLooping = repeats
+        answers.hold(AudioNeed.effect)
         player.start()
         // Android tells how loud it is only to an app that may use the microphone, so apps get none.
         follow(answers, { player.release() }, { answers.send(SoundEvent.Finished) }) { if (player.isPlaying) Triple(player.currentPosition / 1000.0, player.duration / 1000.0, 0.0) else null }
@@ -43,6 +44,7 @@ class SoundPlugin : Plugin(), SoundCalls {
     override suspend fun voices(): SoundEvent = if (ready) all() else suspendCoroutine { waiting.add(it); start() }
 
     private fun read(speech: Speech) {
+        speech.answers.hold(AudioNeed.speech)
         val id = "${speech.answers.id}"
         speaking[id] = speech
         if (ready) speak(id) else start()

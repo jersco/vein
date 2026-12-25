@@ -38,9 +38,17 @@
 
 // C23 embeds the guarded types followed by the shaders as one NUL-terminated MSL string.
 #include "shaders_msl.h"
+// The shaders compiled ahead. The Mac's library is in the repository; an iOS release build makes its own, where Xcode
+// has the Metal compiler (`build-metallib.sh`).
 #if TARGET_OS_OSX
-#import <CommonCrypto/CommonDigest.h>
 #include "shaders_metallib.inc"
+#define UI_METALLIB 1
+#elif !TARGET_OS_MACCATALYST && __has_include(<app_shaders_metallib.inc>)
+#include <app_shaders_metallib.inc>
+#define UI_METALLIB 1
+#endif
+#ifdef UI_METALLIB
+#import <CommonCrypto/CommonDigest.h>
 #endif
 
 #define RING_COUNT        3
@@ -5024,7 +5032,7 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
 // a device that rejects the offline library, takes the same MSL path as live reload.
 static bool open_ui_pipelines(UiMetal *m, char *diag, size_t cap) {
     UiMetalPipelines *p = &m->pipelines;
-#if TARGET_OS_OSX
+#ifdef UI_METALLIB
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     _Static_assert(sizeof(ui_metallib_source_hash) == sizeof(digest) + 1, "Metal source digest size");
     CC_SHA256(ui_shaders_msl, sizeof(ui_shaders_msl) - 1, digest);

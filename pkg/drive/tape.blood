@@ -44,6 +44,9 @@ pub struct Tape {
     /// The same for one of the phone's own fields, which say what they hold.
     system: Option<drive.Spelled> = .None
     scrolled: bool = false
+    /// The screen's width and height as recording began, which is how the test starts.
+    wide: f32 = 0.0
+    high: f32 = 0.0
     /// Every field that was secure at any time in this recording, and every field whose words a step holds.
     shy: Vec<drive.Field> = []
     filled: Vec<drive.Field> = []
@@ -93,21 +96,15 @@ fn place_of<Msg>(w: ui.Scene<Msg>, all: Vec<drive.Found>, at: u64) -> drive.wire
     .Front
 }
 
-/// Remembers the secure fields that are on the screen now.
+/// Remembers the fields on the screen now that hold what no file is to keep, such as a password or a card's number.
 fn drive.Tape.look<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>) {
-    let keys: Vec<u64> = []
-    for at in w.native_places() {
-        let n = w.slab.v.natives[at.view]
-        if n.kind == "text.secure" { keys.push(n.key) }
-    }
-    if keys.len() == 0 { return }
+    let private = ui.engine.private_fields(w)
+    if private.len() == 0 { return }
     for f in drive.found(w) {
-        for key in keys {
-            if f.text_view != key { continue }
-            let known = false
-            for had in t.shy { if had.words == f.words && had.rect.x == f.rect.x && had.rect.y == f.rect.y { known = true } }
-            if !known { t.shy.push(drive.Field { words: f.words.clone(), rect: f.rect }) }
-        }
+        if !private.contains(f.id) { continue }
+        let known = false
+        for had in t.shy { if had.words == f.words && had.rect.x == f.rect.x && had.rect.y == f.rect.y { known = true } }
+        if !known { t.shy.push(drive.Field { words: f.words.clone(), rect: f.rect }) }
     }
 }
 
@@ -138,7 +135,8 @@ fn drive.Tape.flush<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>) {
     for i in 0..all.len() {
         if all[i].id != t.typing || !(all[i].role is .TextField) { continue }
         let value = all[i].value.clone()
-        t.wrote(all[i].words.clone(), place_of(w, all, i), value.clone(), drive.wire.private_field(all[i].words.clone(), value, false), all[i].rect)
+        let secret = drive.wire.private_field(all[i].words.clone(), value.clone(), ui.engine.private_fields(w).contains(all[i].id))
+        t.wrote(all[i].words.clone(), place_of(w, all, i), value, secret, all[i].rect)
         break
     }
     t.typing = ui.Id.none()
@@ -152,7 +150,7 @@ fn drive.Tape.wrote(mut t: drive.Tape, words: str, nth: drive.wire.Nth, value: s
     t.steps.push(kept)
 }
 
-/// The phone's own fields (a secure field, a long or a growing one) take their keys themselves and tell the app what
+/// The phone's own fields (a long or a growing one) take their keys themselves and tell the app what
 /// they hold. The last they said is what is written down.
 fn drive.Tape.told<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, ev: ui.engine.HostEvent, bytes: [u8]) {
     let r = native.Reply.read(native.id_of(ev.a, ev.b), bytes)
@@ -162,14 +160,9 @@ fn drive.Tape.told<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, ev: ui.engine.HostE
         if all[i].text_view != r.id { continue }
         let other = t.system is .Some(f) && f.key != r.id
         if other || !t.typing.is_none() { t.flush(w) }
-        let secure = false
-        for at in w.native_places() {
-            let n = w.slab.v.natives[at.view]
-            if n.key == r.id && n.kind == "text.secure" { secure = true }
-        }
         let value = r.text()
         let words = all[i].words.clone()
-        let secret = drive.wire.private_field(words, value, secure)
+        let secret = drive.wire.private_field(words, value, false)
         t.system = .Some(drive.Spelled { key: r.id, words, nth: place_of(w, all, i), value: if secret { "" } else { value }, secret, rect: all[i].rect })
         return
     }
@@ -266,7 +259,13 @@ pub fn drive.Tape.hear<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, ev: ui.engine.H
     if ev.kind == ui.touch.EV_TOUCH { if (ev.mods & ui.touch.HOVER) == 0u32 { t.finger(w, ev) } }
     else if ev.kind == ui.touch.EV_WHEEL { t.scrolled = true }
     else if ev.kind == native.EV_NATIVE { t.told(w, ev, text) }
-    else if ev.kind == ui.engine.EV_COMMIT { if !w.focused().is_none() { t.typing = w.focused() } }
+    else if ev.kind == ui.engine.EV_COMMIT {
+        // What the system fills in names its field, which need not be the one with the keyboard.
+        let filled = (ev.mods & ui.ios.FILL) != 0u32
+        let to = if filled { ui.Id { bits: ev.a.to_u32().to_u64() | (ev.b.to_u32().to_u64() << 32u64) } } else { w.focused() }
+        if to != t.typing && !t.typing.is_none() { t.flush(w) }
+        if !to.is_none() { t.typing = to }
+    }
     else if ev.kind == ui.engine.EV_KEY {
         if ev.a == drive.KEY_BACK { t.flush(w); t.steps.push(did(.Back)) }
         else if key_name(ev.a, ev.mods) is .Some(name) { t.flush(w); t.steps.push(did(.Key { keys: name.clone() })) }
@@ -293,11 +292,19 @@ pub fn drive.Tape.hear<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, ev: ui.engine.H
     }
 }
 
+/// The player turned the phone: no finger did, so it is said. A turn by hand is not noticed.
+pub fn drive.Tape.turned<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>) {
+    if !t.on { return }
+    t.flush(w)
+    t.steps.push(did(.Turn))
+}
+
 /// What `record` asks for: to start, to check that words are on the screen, or to stop, which gives the screen's size
 /// and the steps.
 pub fn drive.Tape.ask<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, way: drive.wire.Recording, dark: bool) -> drive.wire.Answer {
     if way is .Start {
-        t = drive.Tape { on: true }
+        let (wide, high) = drive.screen_size(w)
+        t = drive.Tape { on: true, wide, high }
         t.look(w)
         return .Done { said: "recording" }
     }
@@ -315,7 +322,7 @@ pub fn drive.Tape.ask<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, way: drive.wire.
         return .Done { said: "noted: the test checks that \"$words\" is on the screen" }
     }
     t.cover()
-    let (wide, high) = drive.screen_size(w)
+    let (wide, high) = (t.wide, t.high)
     let steps = t.steps.clone()
     t = drive.Tape {}
     .Steps { wide: std.num.max<f32>(wide, 0.0).to_u64(), high: std.num.max<f32>(high, 0.0).to_u64(), dark, steps }

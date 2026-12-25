@@ -24,8 +24,9 @@ pub struct A11yNode {
     set_size: u32
     role: u8
     flags: u8
-    /// The keyboard of the focused field, in the record that reports it.
-    reserved: u16
+    /// In a node of the tree, `Sem.opens` in the two low bits, and 4 for a password drawn as dots. Of a field being
+    /// typed in, what its keyboard is to be.
+    extra: u16
     /// As `Sem.way`.
     way: u32
 }
@@ -70,6 +71,8 @@ pub struct Sem {
     flags: u8
     /// 1 for the button that closes what lies on top, 2 for a page's way back, else 0: see `View.way_out`.
     way: u8
+    /// 1 for what can open and is closed, 2 for open, else 0: see `View.describe_open`.
+    opens: u8
     pos_in_set: u64
     set_size: u64
     bounds: ui.Rect
@@ -77,7 +80,7 @@ pub struct Sem {
 
 @budget(max_heap_allocs: 0)
 priv fn same_sem(a: ui.engine.Sem, b: ui.engine.Sem) -> bool {
-    a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags
+    a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags && a.opens == b.opens
         && a.pos_in_set == b.pos_in_set && a.set_size == b.set_size && a.bounds == b.bounds
 }
 
@@ -866,6 +869,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let field_label = Option<(u32, u32)>.None
         let place = Option<(u32, u32)>.None
         let flags: u8 = 0u8
+        let opens: u8 = 0u8
         let vat: u32 = 0u32
         let vlen: u32 = 0u32
         m = loop (q: u64 = m) {
@@ -887,6 +891,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 if mk.field_label is .Some(_) { field_label = mk.field_label }
                 if mk.place is .Some(_) { place = mk.place }
                 flags = flags | mk.flags
+                opens = std.num.max<u8>(opens, mk.opens)
                 if mk.value_len > 0u32 && mk.live == 0u8 {
                     vat = mk.value_at
                     vlen = mk.value_len
@@ -955,8 +960,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         if i < disabled_until { flags |= ui.DISABLED }
         else if (flags & ui.DISABLED) != 0 { disabled_until = decl.end[i].to_u64() }
         let seat: Seat = if a.seat.len() == 0 { .Plain } else { a.seat[i] }
-        let clickable = !(k is ui.engine.Kind.Scroll) && decl.has_routes && (decl.msg[i] is .Some(_) || is_draggable)
-        let action_click = !(k is ui.engine.Kind.Scroll) && decl.has_routes && (decl.msg[i] is .Some(_))
+        let clickable = !(k is ui.engine.Kind.Scroll) && decl.has_routes && (decl.msg[i] is .Some(_) || is_draggable || (k is ui.engine.Kind.Button && ui.engine.shows_password(decl, i)))
+        let action_click = !(k is ui.engine.Kind.Scroll) && decl.has_routes && (decl.msg[i] is .Some(_) || (clickable && !is_draggable))
         let is_interactive = clickable
             || k is ui.engine.Kind.Button
             || field_label is .Some(_)
@@ -1036,6 +1041,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 value: if vcopied == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, vat, vcopied) }
                 flags
                 way
+                opens
                 pos_in_set: pos
                 set_size: of
                 bounds: ui.Rect { x: r.x - o.x, y: r.y - o.y, w: r.w, h: r.h }
@@ -1252,7 +1258,7 @@ pub fn Sem.to_abi(s: ui.engine.Sem, label_at: u32, value_at: u32) -> ui.engine.A
         set_size: clamp_u32(s.set_size)
         role: s.role.raw()
         flags: s.flags
-        reserved: 0u16
+        extra: s.opens.to_u16()
         way: s.way.to_u32()
     }
 }
@@ -1353,43 +1359,4 @@ pub fn Access.node(a: ui.engine.Access, id: ui.Id) -> Option<ui.engine.Sem> {
     let .Some(value) = a.curr.find(id) else { return Option<ui.engine.Sem>.None }
     if value >= a.curr.nodes.len() { return Option<ui.engine.Sem>.None }
     Option<ui.engine.Sem>.Some { value: a.curr.nodes[value] }
-}
-
-/// Appends `len` bytes of `bytes` from `at`, ASCII as is and any other byte as `?`.
-priv fn say_text(mut out: str, bytes: Vec<u8>, at: u32, len: u32) {
-    let from = at.to_u64()
-    let end = from + len.to_u64()
-    if end <= bytes.len() {
-        for i in from..end {
-            let b = bytes[i]
-            out.push_char(std.text.Char(if b < 128u8 { b.to_u32() } else { 63u32 }))
-        }
-    }
-}
-
-/// What a screen reader says on reaching `id`, for tests: "Flag, button, checked" or
-/// "row, list item, 3 of 19"; empty when the tree has no such node.
-pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
-    let out = ""
-    if a.node(id) is .Some(value) {
-        say_text(mut out, a.curr.bytes, value.label_at, value.label_len)
-        if value.label_len > 0u32 { out.push(", ") }
-        out.push(value.role.name())
-        if value.value_len > 0u32 {
-            out.push(", ")
-            say_text(mut out, a.curr.bytes, value.value_at, value.value_len)
-        }
-        if (value.flags & ui.CHECKED) != 0u8 { out.push(", checked") }
-        if (value.flags & ui.EXPANDED) != 0u8 { out.push(", expanded") }
-        if (value.flags & ui.SELECTED) != 0u8 { out.push(", selected") }
-        if (value.flags & ui.DISABLED) != 0u8 { out.push(", dimmed") }
-        if (value.flags & ui.READ_ONLY) != 0u8 { out.push(", read-only") }
-        if value.set_size > 0 {
-            out.push(", ")
-            out.push_u64(value.pos_in_set)
-            out.push(" of ")
-            out.push_u64(value.set_size)
-        }
-    }
-    out
 }

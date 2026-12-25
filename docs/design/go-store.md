@@ -65,3 +65,8 @@ waiting for Apple's approval.
 1. On the owner's iPhone: whether `typeof WebAssembly` in a `JSContext` is there, and the same timings.
 2. If it is there, the owner may ask Apple about 4.7.2 with a description of Go. Without that permission the speed does not
    matter. Nothing has been sent to Apple.
+
+## Google Play
+
+Vein Go names Health permissions, so `vein build` stops its Play bundle until `apps/go/app.json` names a
+`privacy_policy`. It gets the address when Go goes to a store: that is the owner's step.

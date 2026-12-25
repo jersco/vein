@@ -235,7 +235,8 @@ pub fn board(mut v: ui.View<BoardMsg>, e: vein.Env) {
 ```
 
 Titles and footers stay on screen while their rows are in view (`sticky: false` turns that off). `own_header` and
-`own_footer` have the row closure draw them, as parts `.Header(group)` and `.Footer(group)`.
+`own_footer` have the row closure draw them, as parts `.Header(group)` and `.Footer(group)`. The Tab key does not
+count a pinned title as a bar: going back up with Shift+Tab, the row it stops on can be partly under the title.
 
 ## Loading, refreshing, scrolling
 
@@ -251,7 +252,7 @@ Titles and footers stay on screen while their rows are in view (`sticky: false` 
   `.Away(false)` once it is back, for a button that goes there with `row: vein.END`.
 - **A chat:** `stays_at_end: true` opens at the last row and stays there as rows arrive, unless the person has scrolled
   up. Older rows added above do not move what is on screen.
-  Where something floats over the foot of the page (a box over a `layered_sheet`), `under` is the points of the
+  Where something floats over the foot of the page (a box over a sheet), `under` is the points of the
   page below the list that it covers, so that the last row stays above it.
 
 ## Rows that come into view
@@ -333,4 +334,6 @@ Rows offer their buttons as actions, and "Move up" and "Move down" when they can
 
 ## Other components
 
-`lazy_section` and `lazy_grid` are for long lists that are only looked at. `reorder` lets a few rows change places.
+`lazy_section` is a `section` for many rows, of which only those near the screen are drawn. It takes each row's key, as
+`list` does, so that a tick or a swipe stays with its row when others come or go. `lazy_grid` is for a long grid of cells
+that are only looked at. `reorder` lets a few rows change places.

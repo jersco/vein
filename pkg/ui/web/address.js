@@ -1,6 +1,6 @@
 // The browser's address bar, history and Back. What to do is decided in Blood (`pkg/ui/address_bar.blood`), which says it
 // a line at a time: this does it, and tells Blood where the person is.
-const Address = 267, Load = 1, Step = 2
+const Address = 267, Load = 1, Step = 2, LATER = 0x10000 // ui.ios.LATER
 
 export class AddressBar {
     constructor(view) {
@@ -22,6 +22,8 @@ export class AddressBar {
     entry() { const s = history.state; return Number.isInteger(s?.blood) ? s : { blood: 0, step: false, below: '' } }
 
     start() {
+        if (this.started) return
+        this.started = true
         history.scrollRestoration = 'manual'
         if (!Number.isInteger(history.state?.blood)) history.replaceState({ ...history.state, ...this.entry() }, '')
         this.tell(Load)
@@ -29,7 +31,8 @@ export class AddressBar {
     }
     tell(how) {
         const s = this.entry()
-        this.view.send(Address, 0, s.blood, how | (s.step ? Step : 0), this.view.encoder.encode(`${this.path()}\n${s.below}`))
+        // On a load the size is yet to be said, and its frame is the first.
+        this.view.send(Address, how & Load ? LATER : 0, s.blood, how | (s.step ? Step : 0), this.view.encoder.encode(`${this.path()}\n${s.below}`))
     }
     popped() {
         // Our own going back and forth says nothing new.

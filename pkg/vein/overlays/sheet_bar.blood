@@ -4,8 +4,27 @@ namespace vein
 /// As high as a finger's row of buttons, as in the header.
 priv const SHEET_ROW: f32 = 44.0
 
+/// The bar's letters grow no further than this, as those of an iPhone's navigation bar stop: any larger, and the two
+/// buttons of a narrow sheet could not stand side by side.
+priv const BAR_TEXT_MOST: f32 = 1.6
+
+/// The title stands under the buttons once less of it than this would show between them, set as small as it may be.
+priv const TITLE_SHOWN: f32 = 0.6
+
+/// A button's ground stands this far inside what a finger can touch of it, and so what lines up with it does too.
+priv const GROUND_IN: f32 = 2.0
+
+/// What a sheet's bar is drawn with.
+fn Env.in_sheet_bar(e: Env) -> Env { e.letters_to(BAR_TEXT_MOST) }
+
+/// How high the bar's row is: a finger's, or that of its buttons where large letters make them higher.
+fn Env.sheet_row(e: Env) -> f32 { std.num.max<f32>(SHEET_ROW, e.in_sheet_bar().tall(e.theme.size.button)) }
+
+/// How high the bar of a sheet or a cover is, with the air round its row.
+fn Env.sheet_bar_h(e: Env) -> f32 { e.theme.size.sheet_bar - SHEET_ROW + e.sheet_row() }
+
 /// The row at the top of a sheet: `back` or `cancel`, the title with its subtitle, and at the end `done`. A sheet with
-/// none of the three has a cross there, unless it is `kept`. `sheet` and its kin draw this themselves; draw it in a
+/// none of the three has a cross there, unless it is `kept`. A `sheet` draws this itself; draw it in a
 /// `head` of your own when the sheet's bar is part of one.
 ///
 /// `leading` comes after `back` or `cancel` and `trailing` before what ends the row. Draw them with the `Env` they get:
@@ -25,59 +44,68 @@ pub fn sheet_bar<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, bar: SheetBar
 /// `named` brings the title of a sheet that `collapses` into its bar.
 @inline
 priv fn bar_row<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, taps: Vec<Msg>, named: Option<ui.Slide>, leading: |mut ui.View<Msg>, move Env| -> (), trailing: |mut ui.View<Msg>, move Env| -> ()) {
-    let on = Env { barred: true, ..e }
+    let on = Env { barred: true, ..e.in_sheet_bar() }
+    let high = e.sheet_row()
     // A button's ground stands 2 points inside what a finger can touch of it, and so do the words of the two here.
     let edge = e.theme.space.margin - 2.0
     let safe = e.look.safe
     // The row stands at the foot of the bar, with its air under the handle.
     let air = ui.nonneg_f32(e.theme.size.sheet_bar - SHEET_ROW - 2.0)
-    v.stack("bar", ui.Box { h: .Fixed(e.theme.size.sheet_bar), pad: ui.Insets { left: edge + safe.left, top: air, right: edge + safe.right, bottom: 0.0 } }) { mut v =>
-        v.row("buttons", ui.Box { h: .Fixed(SHEET_ROW), align: .Center, gap: e.space(.Tight), style: v.style(ui.Style { transition: .Snap, pad: ui.Insets.zero() }) }) { mut v =>
+    v.col("bar", ui.Box { pad: ui.Insets { left: edge + safe.left, top: air, right: edge + safe.right, bottom: GROUND_IN } }) { mut v =>
+        let under = title_under(mut v, on, bar)
+        v.row("buttons", ui.Box { h: .Fixed(high), align: .Center, gap: e.space(.Tight), style: v.style(ui.Style { transition: .Snap, pad: ui.Insets.zero() }) }) { mut v =>
             if bar.back { v.way_out(.Back); icon_button(mut v, on, "back", on.say("Back"), "chevron.backward", taps[0].clone()) }
             else if bar.cancel != "" { word_button(mut v, on, "cancel", bar.cancel, .Bordered, taps[0].clone()) }
             leading(mut v, on)
-            bar_title(mut v, e, bar, named)
+            v.col("middle", ui.Box { w: .Fill, h: .Fixed(high), justify: .Center, pad: ui.Insets.xy(e.space(.Lines), 0.0) }) { mut v => if !under { bar_title(mut v, on, bar, named, false) } }
             trailing(mut v, on)
             if bar.done != "" { word_button(mut v, on.disabled(bar.disabled), "done", bar.done, .Prominent, taps[1].clone()) }
             else if bar.cancel == "" && !bar.back && !bar.kept { icon_button(mut v, on, "close", on.say("Close"), "xmark", taps[0].clone()) }
         }
+        if under { v.col("under", ui.Box { pad: ui.Insets { left: GROUND_IN, top: e.space(.Tight), right: GROUND_IN, bottom: 0.0 } }) { mut v => bar_title(mut v, on, bar, named, true) } }
     }
 }
 
 /// As high as the grounds of the buttons beside it.
 priv fn word_button<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: ButtonStyle, move msg: Msg) {
-    v.col("${key}_in", ui.Box { w: .Hug, pad: ui.Insets.xy(e.space(.Lines), 0.0) }) { mut v => button(mut v, e, key, words, ButtonSpec { style }, move msg) }
+    v.col("${key}_in", ui.Box { w: .Hug, pad: ui.Insets.xy(e.space(.Lines), 0.0) }) { mut v => button(mut v, e, key, words, move msg, ButtonSpec { style }) }
 }
 
-/// The small title of a page's header, one line each.
-priv fn bar_title<Msg>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, named: Option<ui.Slide>) {
+/// Whether the title has too little room between the buttons: it gives way to them, set smaller, then cut short, and
+/// where little of it would be left it stands under them.
+priv fn title_under<Msg>(mut v: ui.View<Msg>, e: Env, bar: SheetBar) -> bool {
+    if bar.title == "" { return false }
+    let wide = v.measure_text(bar.title, e.sheet_title_font(false)) * e.theme.text.label_least
+    let room = v.room_at(v.scope_id().child("buttons").child("middle"), ui.Size { w: wide, h: 0.0 }).w - e.space(.Lines) * 2.0
+    room < wide * TITLE_SHOWN
+}
+
+/// The font of the title, or of what stands under it, in a sheet's bar.
+priv fn Env.sheet_title_font(e: Env, subtitle: bool) -> ui.Font {
     let t = e.theme.text
-    v.col("middle", ui.Box { w: .Fill, h: .Fixed(SHEET_ROW), justify: .Center, pad: ui.Insets.xy(e.space(.Lines), 0.0) }) { mut v =>
-        if named is .Some(at) { v.follow(at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]) }
-        let line = t.scale * 1.3
-        if bar.title != "" {
-            let font = e.heading_at(e.pt(t.headline), t.bar_title, .Left).tracked(t.title_tracking * 0.5)
-            v.text_box("title", bar.title, .Fill, .Fixed(e.pt(t.headline) * line), v.style(ui.Style { font, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
-            v.describe_heading()
-        }
-        if bar.subtitle != "" {
-            v.text_box("subtitle", bar.subtitle, .Fill, .Fixed(e.pt(t.caption) * line), v.style(ui.Style { font: e.type_at(e.pt(t.caption), ui.FACE_REGULAR, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
-        }
+    let font = if subtitle { e.type_at(e.pt(t.caption), ui.FACE_REGULAR, .Left) } else { e.heading_at(e.pt(t.headline), t.bar_title, .Left).tracked(t.title_tracking * 0.5) }
+    font.shrinks(t.label_least)
+}
+
+/// The small title of a page's header: one line each between the buttons, and as many as it takes `below` them.
+priv fn bar_title<Msg>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, named: Option<ui.Slide>, below: bool) {
+    let t = e.theme.text
+    if named is .Some(at) { v.follow(at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]) }
+    let line = t.scale * 1.3
+    if bar.title != "" {
+        let h: ui.Sizing = if below { .Hug } else { .Fixed(e.pt(t.headline) * line) }
+        v.text_box("title", bar.title, .Fill, h, v.style(ui.Style { font: e.sheet_title_font(false), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+        v.describe_heading()
+    }
+    if bar.subtitle != "" {
+        let h: ui.Sizing = if below { .Hug } else { .Fixed(e.pt(t.caption) * line) }
+        v.text_box("subtitle", bar.subtitle, .Fill, h, v.style(ui.Style { font: e.sheet_title_font(true), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
     }
 }
 
-/// The foot of a sheet, for the one thing to do: give the `foot` of a `footed_sheet` this, with a button as wide as
-/// itself in it. It is held under what scrolls, which fades out above it, and above the keyboard when that is up.
-///
-/// ```blood
-/// vein.footed_sheet(mut v, e, "new", s.open, vein.SheetBar { title: "New bed" }, { t => .Sheet(t) }, { mut v => form(mut v, e) }, { mut v =>
-///     vein.sheet_foot(mut v, e) { mut v =>
-///         vein.button(mut v, e, "plant", "Plant it", vein.ButtonSpec { style: .Prominent, size: .Large, fill: true }, .Plant)
-///     }
-/// })
-/// ```
+/// The foot of a sheet, held under what scrolls.
 @inline
-pub fn sheet_foot<Msg>(mut v: ui.View<Msg>, e: Env, body: |mut ui.View<Msg>| -> ()) {
+priv fn sheet_foot<Msg>(mut v: ui.View<Msg>, e: Env, body: |mut ui.View<Msg>| -> ()) {
     held_foot(mut v, e, e.of(e.theme.colors.sheet), e.theme.space.margin, e.theme.space.margin) { mut v => body(mut v) }
 }
 
@@ -111,20 +139,31 @@ fn sheet_fade<Msg>(mut v: ui.View<Msg>, e: Env, top: bool, ground: Option<ui.Col
 /// ```blood
 /// vein.sheet(mut v, e, "new", s.open, bar, { t => .Sheet(t) }) { mut v =>
 ///     vein.text(mut v, e, "words", "A new list", .Body, .Primary)
-///     vein.foot(mut v) { mut v => vein.button(mut v, e, "make", "Make it", vein.ButtonSpec { fill: true }, .Make) }
+///     vein.foot(mut v) { mut v => vein.button(mut v, e, "make", "Make it", .Make, vein.ButtonSpec { fill: true }) }
 /// }
 /// ```
 ///
 /// Where the call stands in the body does not matter, and two show one under the other. With none, no room is kept.
+/// A sheet and a screen lay out what is said one under the other, as written: for two buttons side by side put
+/// `vein.buttons` in it. A card lays it out side by side at its end, and one over the other, the last on top, where
+/// that does not fit.
 /// The nearest component around that has a place for a part takes it: a sheet and a screen keep all three, a card its
 /// foot, a tab view `leading` and `trailing`. With none around that keeps it, a part is drawn where it stands. A `v.memo`
 /// that says one is not replayed: it is drawn every time, so keep what is costly in a memo of its own. All of this holds
 /// for `leading` and `trailing` too.
-pub fn foot<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.say_part(.Foot, ui.Box {}, { mut v => body(mut v) }) }
+@inline
+pub fn foot<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.say_part(.Foot, { mut v => body(mut v) }) }
 
 /// What stands at the start of the bar of the sheet or screen around, after its way back or "Cancel", or before the
 /// tab bar of a tab view.
-pub fn leading<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.say_part(.Leading, ui.Box { w: .Hug, align: .Center }, { mut v => body(mut v) }) }
+@inline
+pub fn leading<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.say_part(.Leading, { mut v => body(mut v) }) }
 
 /// What stands at the end of that bar, before "Done" or the cross, or after the tab bar.
-pub fn trailing<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.say_part(.Trailing, ui.Box { w: .Hug, align: .Center }, { mut v => body(mut v) }) }
+@inline
+pub fn trailing<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.say_part(.Trailing, { mut v => body(mut v) }) }
+
+/// What is held over what scrolls in the sheet around, under its bar, such as a search field with its buttons. See
+/// `sheet`.
+@inline
+pub fn head<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { v.say_part(.Head, { mut v => body(mut v) }) }

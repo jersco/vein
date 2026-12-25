@@ -103,10 +103,10 @@ widget_preview(mut v, e, "preview", .Small, data)
 ## 6. A plan cannot name a call that does not exist yet
 
 - **Wanted**: to write the proposed QR call into this file.
-- **Happened**: `node scripts/docs.mjs` failed: docs/design/dogfood.md:11 uses vein.qr, which does not exist. The script
+- **Happened**: `node scripts/check/docs.mjs` failed: docs/design/dogfood.md:11 uses vein.qr, which does not exist. The script
   already lets pages in `docs/design` name a `vein` command that is not there yet, but not a call.
 - **Would write**: the proposal without its package, as above.
-- **Natural**: in `scripts/docs.mjs`, the same exception for both:
+- **Natural**: in `scripts/check/docs.mjs`, the same exception for both:
 
 ```js
 if (!names || plan(page) || names.has(m[2]) /* … */) continue

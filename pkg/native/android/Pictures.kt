@@ -9,6 +9,10 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
 
@@ -35,19 +39,42 @@ abstract class LivePicture {
     protected fun drop(texture: Int) = Host.untexture(texture)
 }
 
+/** The bytes of files from the network held at once. */
+private const val ROOM = 16 shl 20
+
 /** Loads the pictures Blood names, no larger than the screen needs. */
 internal class Pictures(private val native: Native) {
-    private class Entry(val slot: Int, val source: String, val w: Double, val h: Double)
+    private class Entry(val slot: Int, val source: String, val w: Double, val h: Double) {
+        /** Given up: what has not begun stays undone, and a download is cut off. */
+        @Volatile var dropped = false
+        @Volatile var from: HttpURLConnection? = null
+    }
     private val still = HashMap<Int, Entry>()
     private val moving = HashMap<Int, LivePicture>()
+    // Pictures have threads of their own: over the network as many as a screen has pictures, and a few for what is on
+    // the phone, so that a slow server does not hold that up. A file from the network is held whole until it is
+    // unpacked, so of those only as many at once as fit in `room` bytes: every thumbnail, and few large photos.
+    private val far = threads(24)
+    private val near = threads(4)
+    private val room = Semaphore(ROOM, true)
+    private fun threads(n: Int) = ThreadPoolExecutor(n, n, 10, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>()).apply { allowCoreThreadTimeOut(true) }
 
     init { try { if (HttpResponseCache.getInstalled() == null) HttpResponseCache.install(File(native.view.activity.cacheDir, "http"), 64L shl 20) } catch (e: java.io.IOException) { Log.w("Blood", e) } }
 
-    fun stop() { still.clear(); for (slot in moving.keys.toList()) end(slot) }
+    fun stop() { for (slot in still.keys.toList()) drop(slot); for (slot in moving.keys.toList()) end(slot) }
+    private fun drop(slot: Int) {
+        val old = still.remove(slot) ?: return
+        old.dropped = true
+        // Away from the main thread, as whatever touches the network is.
+        old.from?.let { native.workers.execute { it.disconnect() } }
+    }
     /** The GPU forgot everything. */
     fun reload() {
-        for (e in still.values.toList()) load(e)
-        for ((slot, p) in moving.toMap()) { end(slot); begin(slot, p.name, p.options) }
+        for (e in still.values.toList()) load(Entry(e.slot, e.source, e.w, e.h))
+        // All end before any begins: an old texture's number may be a new one's.
+        val old = moving.toMap()
+        for (slot in old.keys) end(slot)
+        for ((slot, p) in old) begin(slot, p.name, p.options)
     }
     fun load(r: Reads) = load(Entry(r.int(), r.text(), r.num(), r.num()))
 
@@ -75,7 +102,7 @@ internal class Pictures(private val native: Native) {
     }
 
     private fun load(e: Entry) {
-        still -= e.slot
+        drop(e.slot)
         if (e.source.startsWith("live:")) {
             val words = e.source.drop(5)
             if (begin(e.slot, words.substringBefore('?'), words.substringAfter('?', "").split(',').filter { it.isNotEmpty() })) return
@@ -86,25 +113,39 @@ internal class Pictures(private val native: Native) {
         val scale = native.view.scale
         // Found here, on the main thread, as plugins are made there.
         val maker = if (e.source.startsWith("plugin:")) native.plugin(e.source.drop(7).substringBefore(':')) else null
-        native.workers.execute {
-            val made = try { decode(e.source, e.w * scale, e.h * scale, maker) } catch (x: Exception) { Log.w("Blood", "The picture ${e.source} did not load: ${x.message}"); null }
+        (if (e.source.startsWith("http://") || e.source.startsWith("https://")) far else near).execute {
+            if (e.dropped) return@execute
+            var held = 0
+            val made = try { decode(e, e.w * scale, e.h * scale, maker) { held = it; room.acquireUninterruptibly(it) } } catch (x: Exception) { if (!e.dropped) Log.w("Blood", "The picture ${e.source} did not load: ${x.message}"); null }
+            finally { room.release(held) }
             native.view.later.post { arrived(e, made) }
         }
     }
     private fun arrived(e: Entry, made: Bitmap?) {
-        if (still[e.slot] !== e) return
+        if (still[e.slot] !== e) { made?.recycle(); return }
         if (native.view.suspended) { native.view.later.postDelayed({ arrived(e, made) }, 200); return }
         if (made != null) Host.picture(e.slot, made)
         if (!native.view.send(PictureCame, e.slot, made?.width ?: 0, made?.height ?: 0)) { native.view.later.postDelayed({ arrived(e, made) }, 50); return }
         made?.recycle()
     }
-    private fun decode(source: String, w: Double, h: Double, maker: Plugin?): Bitmap {
+    /** `hold` waits until there is room for so many bytes of a file. */
+    private fun decode(e: Entry, w: Double, h: Double, maker: Plugin?, hold: (Int) -> Unit): Bitmap {
+        val source = e.source
         val bytes = if (source.startsWith("plugin:")) {
             maker?.picture(source.drop(7).substringAfter(':'), kotlin.math.ceil(w).toInt(), kotlin.math.ceil(h).toInt()) ?: throw java.io.IOException("there is nothing to show")
         } else if (source.startsWith("http://") || source.startsWith("https://")) {
             val c = URL(source).openConnection() as HttpURLConnection
             c.connectTimeout = 15_000; c.readTimeout = 30_000
-            try { if (c.responseCode !in 200..299) throw java.io.IOException("the server said ${c.responseCode}"); c.inputStream.use { it.readBytes() } } finally { c.disconnect() }
+            // Set before the look at `dropped`, so that one given up meanwhile is cut off either here or there.
+            e.from = c
+            try {
+                if (e.dropped) throw java.io.IOException("given up")
+                if (c.responseCode !in 200..299) throw java.io.IOException("the server said ${c.responseCode}")
+                // Waited for with the file still on its way. One whose length is not said counts as a large one.
+                hold(c.contentLength.let { if (it < 0) ROOM / 16 else min(it, ROOM) })
+                if (e.dropped) throw java.io.IOException("given up")
+                c.inputStream.use { it.readBytes() }
+            } finally { c.disconnect() }
         } else native.files.open(source).use { it.readBytes() }
         // Turned the way the camera was held: ImageDecoder sees to that.
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { d, info, _ ->

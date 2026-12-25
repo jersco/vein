@@ -8,11 +8,15 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -72,6 +76,8 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
     private var tucked = false
     private var anchor = 0
     private var looked = ""
+    /** When the page's renderer last went, to tell a page that ends it again and again. */
+    private var ended = -60_000L
     /** Known only to the page itself: what has it, speaks for the page and not for something in a frame of it. */
     private val word = UUID.randomUUID().toString()
     private val late = Runnable { if (loading && (page?.progress ?: 100) < 50) { slow = true; tellState() } }
@@ -268,6 +274,25 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
             broke(cause, words, request.url.toString())
         }
 
+        /**
+         * The system ended the page's renderer, to have its memory back or because it crashed. The app would close with
+         * it unless this says that it is dealt with. The dead view can do nothing more, so a new one takes its place and
+         * loads where it was; not twice in a row, which a page that ends it by itself would ask for.
+         */
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (view !== page) return true
+            val at = if (own()) source else committed.ifEmpty { source }
+            val again = SystemClock.elapsedRealtime() - ended < 30_000
+            ended = SystemClock.elapsedRealtime()
+            removeCallbacks(late)
+            drop()
+            make()
+            committed = ""; last = ""; loading = false; broken = again
+            if (again) broke(WebviewCause.Other, if (detail.didCrash()) "The page crashed." else "The system ended the page to free memory.", at)
+            else load(at)
+            return true
+        }
+
         /** A certificate that is wrong is never passed over. */
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
@@ -286,6 +311,30 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
             web.ask(*wanted.map { it.second }.toTypedArray()) { yes -> if (yes) request.grant(wanted.map { it.first }.toTypedArray()) else request.deny() }
         }
 
+        /** `<input type="file">`. The page waits until it hears something, files or none, so it always does. */
+        override fun onShowFileChooser(view: WebView, chosen: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+            val kinds = kinds(params.acceptTypes)
+            pick.type = kinds.singleOrNull() ?: "*/*"
+            if (kinds.size > 1) pick.putExtra(Intent.EXTRA_MIME_TYPES, kinds.toTypedArray())
+            if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            try {
+                web.visit(pick) { answer ->
+                    val many = answer?.clipData?.let { c -> List(c.itemCount) { c.getItemAt(it).uri } }
+                    val files = many ?: listOfNotNull(answer?.data)
+                    chosen.onReceiveValue(if (files.isEmpty()) null else files.toTypedArray())
+                }
+            } catch (_: Failure) { chosen.onReceiveValue(null) }
+            return true
+        }
+
+        /** What `accept` names, as the picker knows it: types stay, ".pdf" becomes its type, and what nothing knows means all. */
+        private fun kinds(accept: Array<String>): kotlin.collections.List<String> {
+            val named = accept.flatMap { it.split(',') }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val known = named.map { if ('/' in it) it else MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.removePrefix(".")) }
+            return if (known.any { it == null }) emptyList() else known.filterNotNull().distinct()
+        }
+
         override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
             if (!rules.location) return callback.invoke(origin, false, false)
             web.ask(Manifest.permission.ACCESS_FINE_LOCATION) { yes -> callback.invoke(origin, yes, false) }
@@ -294,8 +343,14 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
 
     override fun gone() {
         removeCallbacks(late)
-        if (page != null && rules.private && --web.hidden == 0) CookieManager.getInstance().setAcceptCookie(true)
-        page?.destroy()
+        drop()
+    }
+
+    private fun drop() {
+        val old = page ?: return
         page = null
+        if (rules.private && --web.hidden == 0) CookieManager.getInstance().setAcceptCookie(true)
+        removeView(old)
+        old.destroy()
     }
 }

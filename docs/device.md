@@ -15,7 +15,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `geofence` | Says when the phone enters or leaves a place, also while the app is closed |
 | `trip` | Where the phone goes while the app is away |
 | `photos` | [Choose pictures and videos](#sending-a-picture), crop, turn and resize them, take a still from a video, add one to the person's photos |
-| `camera` | [The phone's camera app](#sending-a-picture), or a [live camera](#the-camera-and-other-pictures-that-move) you can animate, with QR and barcodes (on Android, QR codes so far, with `barcodes`) |
+| `camera` | [The phone's camera app](#sending-a-picture), or a [live camera](#the-camera-and-other-pictures-that-move) you can animate, with QR and bar codes (on Android with `barcodes`) |
 | `library` | [The phone's photos](#the-photo-library): albums, the newest first, saving into them |
 | `screen` | How bright it is, which way it turns, keeping it out of screenshots, the system's bars |
 | `compose` | The phone's sheets for writing an email or a text message |
@@ -35,7 +35,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `recorder` | [The microphone into a file](#recording), also while the app is away |
 | `livephoto` | Pick a Live Photo and show it move |
 | `scanner` | Paper scanned into flat, straight pictures |
-| `barcodes` | QR codes in the live camera on [Android](#the-camera-and-other-pictures-that-move): add it beside `camera` |
+| `barcodes` | QR and bar codes in the live camera on [Android](#the-camera-and-other-pictures-that-move), read by Google's ML Kit: add it beside `camera` |
 | `player` | Music and podcasts that play on when the app is left, with lock screen controls |
 | `dictation` | Turns what someone says into words while they say it, with how loud it is |
 | `motion` | Tilt, the accelerometer, gyroscope, compass field, barometer and light sensor, steps |
@@ -94,8 +94,8 @@ and `ask` asks them. Both are answered with `.Access(native.Access)`:
 
 // in `draw`
 match s.may {
-    .CanAsk => vein.button(mut v, e, "ask", "Turn on reminders", vein.ButtonSpec {}, .Allow)
-    .SettingsOnly => vein.button(mut v, e, "settings", "Open Settings", vein.ButtonSpec {}, .Settings)
+    .CanAsk => vein.button(mut v, e, "ask", "Turn on reminders", .Allow)
+    .SettingsOnly => vein.button(mut v, e, "settings", "Open Settings", .Settings)
     .Allowed | .Partly | .Forbidden => ()
 }
 ```
@@ -142,7 +142,8 @@ an iPhone never says what was allowed, so `health.ask` answers `.Asked`, and you
 ## Sending a picture
 
 Two packages hand you a picture. `photos.pick` lets the person choose from what they have, and asks for no permission:
-it answers `Picked`. `camera.take` opens the phone's own camera app, and answers `camera.Event.Photo` with the
+it answers `Picked`. On Android that is the system's photo picker from Android 13, and on 11 and 12 where an update
+brought it; older phones show their file browser. `camera.take` opens the phone's own camera app, and answers `camera.Event.Photo` with the
 picture's `path`, `width` and `height`. Either way the picture is as it is, which can be large and, from an iPhone,
 HEIC. `photos.jpeg` makes an upright JPEG copy no longer than you say on its longer side, and answers `Picked` with it.
 In a test, `p.fake("photos.jpeg", photos.fake.picked(["tmp:photos/small.jpg"]))` and
@@ -161,6 +162,9 @@ To record with the live camera inside your own screen, call `camera.record` and 
 says `Recording` and then `Video(path)`. An iPhone and a browser ask for the microphone when that starts. On Android it
 has sound only in an app that may use the microphone: one with `recorder`, or with
 `"android": { "permissions": ["RECORD_AUDIO"] }` in `app.json`. An iPhone's simulator has no camera to record with.
+
+A photo from the live camera on an iPhone is HEIC where the phone makes that and JPEG where it does not, and its name
+ends `.heic` or `.jpg` to match. It and a video are level as the phone is held, also in an app that does not turn.
 
 `photos.edit` does more than shrink: it mirrors, turns, crops and resizes, in that order, and writes a new copy.
 `photos.pick_videos` picks videos, and `photos.frame` takes a still from one, for a thumbnail, say. They all answer
@@ -277,8 +281,9 @@ pub enum Msg { Start, Film, ShowCode, Screen(screen.Event) }
 ```
 
 `screen.watch_capture` tells you of screenshots and of recording until you `screen.unwatch` it. An iPad, or a window that
-can be resized, may not obey `lock`. The brightness goes back when the app goes away, and returns when it comes back.
-`screen.restore_brightness` gives it back before that.
+can be resized, may not obey `lock`, and from Android 16 no tablet or unfolded phone does: `screen.here` says so. The
+brightness goes back when the app goes away, and returns when it comes back. `screen.restore_brightness` gives it back
+before that.
 
 `screen.ready` takes away a launch screen that `app.json` holds, once what your app shows first is there:
 [The launch screen](platforms.md#the-launch-screen).
@@ -319,6 +324,17 @@ let _ = location.find(mut c, "Tower of London")        // .Found(Vec<location.Sp
 iPhone, Mac and Android ask Apple's or Google's maps, so it needs a connection and no permission, and they refuse an app
 that asks again and again. A browser has nothing to ask and fails with `unavailable`. In a test:
 `p.fake("location.find", location.Event.Found([location.Spot { lat: 51.5, lon: -0.1, address: location.Address { city: "London" } }]))`.
+
+## Which way it points
+
+```blood
+let id = location.compass(mut c)          // .Heading(degrees), clockwise from north, until
+location.unwatch(mut c, id)
+```
+
+A phone whose app may already know where it is (`location.ask`) says true north; without that, and in a browser, it is
+magnetic north, which is some degrees off and far more near the poles. The heading is that of the top of the screen, so
+it follows the app as it turns.
 
 ## Sensors
 
@@ -497,8 +513,9 @@ or, with the words Android's notification should say, `"background_recording": "
 shows its orange dot, and Android its own and a notification that leads back to the app. `native.stop` ends it as
 always. Start it while the app is on screen: Android does not let an app that is away take the microphone.
 
-A phone call ends a recording on iPhone, and `Recorded` follows with what came before it. On Android the recording goes
-on and is silent for as long as the call.
+A phone call or an alarm ends a recording, and `Recorded` follows with what came before it. While it records, what
+plays in the app pauses and other apps' sound stops; both go on afterwards. There is one microphone: `recorder.start`
+while `dictation` listens fails, and so does `dictation.listen` while a recording runs.
 
 Swiping the app out of the recent apps ends it, and the file is whole. `Recorded` may then never arrive, so do not keep
 the only note of a recording in memory: the path is the one you gave, and at the next start `files.list(mut cmds, "")`
@@ -530,7 +547,8 @@ they returned.
 That the app started, and the links that open it, every app hears without any package, with `native.life`.
 
 To be felt, `haptics.tap` is one tap, for something that snaps into place, `haptics.tick` the small one of a value
-passing by, and `haptics.outcome` says how something ended: `.Success`, `.Warning` or `.Error`.
+passing by, and `haptics.outcome` says how something ended: `.Success`, `.Warning` or `.Error`. A person who has turned touch
+feedback off in the phone's settings feels none of them.
 
 ```blood
 pub enum Msg { Start, App(application.Event), Device(device.Event) }
@@ -633,8 +651,9 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 
 ## Video that goes on
 
-`video.view` stops when the app is left. With `background: true` in its `video.Spec` it goes on, and the person keeps
-watching in a small window over other apps. Say so to iOS in app.json: `"plist": {"UIBackgroundModes": ["audio"]}`.
+While a video plays the screen stays on. `video.view` stops when the app is left. With `background: true` in its
+`video.Spec` it goes on, and the person keeps watching in a small window over other apps. Say so to
+iOS in app.json: `"plist": {"UIBackgroundModes": ["audio"]}`.
 Apple turns down an app that says it and does not use it.
 
 On Android the window comes when a video that plays is left, as with a swipe to the home screen. Closing the window
@@ -723,12 +742,38 @@ cancel, and no money moves. Products with these ids come from the list and not f
 only: a release build does not carry the list. Delete the app to own nothing again. In a test, answer `store.products`
 with `p.fake`.
 
+### What is used up and bought again
+
+Coins, a tip, a pack of hints: name each one at start with `store.consumables`, before any `buy` of it. A practice
+product says `"consumable": true` in `app.json`. Buying one answers `Paid` in place of `Bought`:
+
+```blood
+// at start
+let _ = store.consumables(mut cmds, ["app.coins"])
+
+// in `update`
+.Paid(p) => {
+    // Give and save the payment together. A payment that is saved already is finished without giving again.
+    if !s.given.contains(p.payment) { s.coins += 100 * p.count; s.given.push(p.payment.clone()) }
+    let _ = store.finish(mut cmds, p.payment.clone())
+}
+```
+
+- `payment` is the same each time one payment is told. `finish` takes it, and answers `Finished`, also for a payment that
+  was finished before. Where it answers `Failed`, nothing changed.
+- A payment that is not finished is told again at each `consumables`: after the app was closed, or with the network gone.
+  Google gives the money back after three days for one that is never finished.
+- `proof` is what a server of yours checks the payment with: the App Store's signed words, or Play's purchase token.
+- `Owned` never lists what is used up. A purchase that waits for somebody's yes is `Pending`, and `Paid` once it has it.
+- On Android the shop cannot say which products are used up: a product that is bought before it is named is taken for one
+  to keep, until the next `consumables`. On an iPhone, and with practice products, `buy` of an unnamed one fails before
+  the payment sheet and says so.
+
 On Android:
 
 - Play only answers an app that is in Play Console, installed on a phone with Google Play, by somebody signed in to it.
   Elsewhere the calls fail with `unavailable`, so read `.Failed` and say so on your page.
-- A one-time product stays owned: things that are used up and bought again are not supported there.
-- The shop confirms every purchase for you. Checking it on a server of yours is up to that server.
+- The plugin confirms every purchase of what is kept for you. Checking it on a server of yours is up to that server.
 - The first base plan of a subscription is sold, with its free trial if this person can still have one.
 - The plugin brings Google's Play Billing library and what that needs (`com.google.android.gms`, Google's data transport,
   Firebase's encoders and AndroidX). It adds about 0.8 MB to the app, under the licences named in its `licenses.txt`, and
@@ -754,6 +799,16 @@ It is `READ_` or `WRITE_` and then `STEPS`, `DISTANCE`, `FLOORS_CLIMBED`, `ACTIV
 `RESPIRATORY_RATE`, `WEIGHT`, `HEIGHT`, `BODY_FAT`, `BODY_TEMPERATURE`, `BLOOD_GLUCOSE`, `HYDRATION` (water), `NUTRITION`
 (food, calories and caffeine) or `SLEEP`. `ask` asks to write only where `WRITE_` is named. Workouts also show energy,
 distance and heart rate if you name those.
+
+Name your privacy policy's address too:
+
+```json
+"privacy_policy": "https://example.com/privacy"
+```
+
+Google Play takes an app that reads Health only with one, the same one as on its store page, and Health Connect's own
+permission screen has a link that must show it. That link opens this address inside your app. Without it, `vein build APP
+android --bundle` stops and says so, and other Android builds only warn.
 
 What differs from an iPhone:
 
@@ -1097,6 +1152,7 @@ Your server gets a list such as this:
   entry.
 - For a person who said no: `report.allow(mut cmds, false)` forgets what waits and keeps nothing more, crashes neither.
   `report.allow(mut cmds, true)` starts again. The phone remembers the answer, and an app that never says keeps reports.
+- For the switch that shows the answer: `report.allowed(mut cmds)`, answered with `.Allowed(yes)`.
 - In a browser the tabs of an app share what waits and the person's answer, and one tab at a time is given the batches.
 - An iPhone that was not unlocked since it was turned on cannot read the queue, and keeps nothing until it can.
 
@@ -1251,9 +1307,18 @@ pub enum Msg { Get, Back(transfers.Event) }
 
 `.Progress` comes while the app is on screen. `.Transferred` has the server's status; for a download the file is there.
 An upload sends the file as it is, as the body: your server reads it so. `cancel` stops one, and `list` answers with the
-names still under way. Android shows a download in its notifications, and tries an upload again a few times, about ten
-minutes each. An iPhone drops the transfers of an app the person swipes away, and says "cancelled" when it is opened
-again. In a browser a transfer lasts as long as the page is open.
+names still under way. An iPhone drops the transfers of an app the person swipes away, and says "cancelled" when it is
+opened again. Android does that to an upload the person stops among the running apps, or with the app by force, and says
+so at the next `list`. In a browser a transfer lasts as long as the page is open.
+
+Android shows a download in its notifications. An upload there is a job, which the system stops after about ten
+minutes: it is tried five times, from the first byte each time, and then it is `.TransferFailed`. **On Android 14 and
+newer an upload of 20 MB or more, asked for while the app is on screen, runs as long as it takes.** The phone shows it
+as a transfer the person started, with how far it is: in the notifications where the app may send them (`vein add
+notify`), and in any case in the list of running apps, where they can stop it. Asked for while the app is away, it is an
+upload like any other. Google Play [allows](https://support.google.com/googleplay/android-developer/answer/16559646)
+such a transfer only where the person started it, never one the app begins by itself. So start a large upload from
+something they tap, and start an automatic one, such as a backup, while the app is away.
 
 A test says `p.says(mut app, transfers.fake.transferred("map"))` or `transfers.fake.transfer_failed("map")`.
 
@@ -1286,6 +1351,10 @@ to one that already has `push`, and its licence notices are put in the app's `li
 `unavailable` when location, or Google's location accuracy, is switched off on the phone. A phone without Google Play
 services gets Android's own fences instead: Android looks at those only every half hour, so a crossing can be reported
 that much later.
+
+Android forgets Google's fences while location is switched off. They are watched again when it is back on, also with the
+app closed. Meanwhile, and when the app may no longer use the location at all times, a running app hears `Failed`, as it
+does each time it starts.
 
 `app.json` can say why in your words: `"plist": { "NSLocationAlwaysAndWhenInUseUsageDescription": "…" }`. In a browser
 `here` answers `.NoneHere` and `add` fails. A test says `p.says(mut app, geofence.fake.crossed("home"))`.
@@ -1383,6 +1452,17 @@ inside a screen, without bars. It tells `webview.Event`, and takes `webview.tell
 an address, it shows that. A page can call `window.webkit.messageHandlers.app.postMessage("…")`, which arrives as
 `.Said` from its main frame only. **Do not trust it:** any page shown can send anything.
 
+**To find words in such a page**, `webview.tell(cmds, "help", .Find("banana"))` goes to the next place they stand and
+scrolls there, and `.Unfind` takes the mark off. The browser's Find in page is this. An iPhone, a Mac and Android paint
+the words orange; iOS 17.0 and 17.1 have no way to mark them without changing the page, so there the page scrolls to
+them and only the system's selection, which may not show, is on them. On the web they show in gray, as selected text
+does in a page without the keyboard, which stays in the app's field, and only a page given as HTML or one of the app's
+own address can be searched.
+
+**Files and crashes.** `<input type="file">` in a page opens the phone's own picker, and a person who leaves it chooses
+nothing. A phone can end a page's process to have its memory back; the page is then loaded again, without its history, and
+if it ends again at once the screen hears `Broke`.
+
 **On the web** a browser lets an app neither read nor follow another site's page, and many sites refuse to be framed, so
 `webview.Browser` opens those in a new tab. Pages of the app's own address are shown in it, with history, titles and the
 rules.
@@ -1466,8 +1546,16 @@ let _ = calendar.reminders(mut c)   // those not done
 let _ = calendar.complete(mut c, id)
 ```
 
-Times are seconds since 1970. Both have `access` and `ask`. Picking a contact needs no permission on an iPhone; Android
-asks first. The calendar's two are about appointments: reminders ask for themselves when first read or written.
+Times are seconds since 1970. Both have `access` and `ask`. The calendar's two are about appointments: reminders ask
+for themselves when first read or written.
+
+`contacts.pick` asks for no permission. Below Android 17 it gives the name and the one number tapped, without
+addresses; `contacts.pick` says the rest. An app that never calls `all` or `ask` can leave the permission out of its
+Android build, which Google Play asks of an app that does not need everyone:
+
+```json
+"android": {"without": ["READ_CONTACTS"]}
+```
 
 Android keeps no list of reminders an app can reach, and a browser can only pick contacts (Chrome on Android) and hand
 out a calendar file. Ask `here` once, and leave out the button for what answers `.NoneHere`: `contacts.here` says whether
@@ -1501,10 +1589,28 @@ v.stack("me", ui.Box { w: .Fixed(160.0), h: .Fixed(160.0), style: round }) { mut
 With `codes: true` in `camera.Live` it reads QR and bar codes, of the kinds `camera.Spec` lists. What one says arrives
 as `.Code`, once until another is seen. iPhone and Mac read them themselves.
 
-On Android, add the `barcodes` package beside `camera`. It reads with [ZXing](https://github.com/zxing/zxing), on the
-phone and without Google Play, from up to ten frames a second, and adds about 0.2 MB to the app; an app that only takes
-pictures carries none of it. So far only QR codes have been seen read from Android's camera: do not count on bar codes
-there yet. Without the package, `codes` there answers with a problem that says to add it.
+> **On Android `barcodes` is Google's ML Kit, and its terms bind you, the app's owner** ([ML Kit
+> terms](https://developers.google.com/ml-kit/terms)). The camera's frames are read on the phone: neither they nor what
+> is read in them goes to Google. **ML Kit does send Google figures** about how it performs and is used in your app.
+> Telling your users is your job, and so is Google Play's Data safety form. [What ML Kit
+> collects](https://developers.google.com/ml-kit/android-data-disclosure): the phone's make, model and Android version,
+> your app's package name and version, an identifier for the installation, performance figures, the format and size of
+> the frames, and error codes, sent encrypted. For this an app with `barcodes` asks for the `INTERNET` and
+> `ACCESS_NETWORK_STATE` permissions. An app without it carries none of this.
+
+On Android, add the `barcodes` package beside `camera`. It reads with [ML Kit](https://developers.google.com/ml-kit/vision/barcode-scanning),
+with the model inside the app: nothing is downloaded first, and it reads without Google Play services and without a
+network. It reads one frame at a time, at most ten a second, and adds 4.6 MB to the APK (4.9 MB more once installed,
+where Android unpacks the reader); an app that only takes pictures carries none of it. Without the package, `codes` there answers with a problem that says to add it.
+
+Every kind was seen read on an Android emulator, from still pictures, by the back camera and the front one: straight, on
+its side, upside down and slanted. Two gaps showed. An Aztec code wider than about a third of the picture was not read
+within a few degrees of straight, and a Data Matrix half as wide as the picture was not read at one slant (37° for a long
+one, 45° for a square one); at a slightly different angle both read. Google also says that a Data Matrix code is read
+only when it covers the middle of the picture, so one at a time. No real phone's camera has been tried.
+
+**Test reading codes on an emulator of Android 14 or newer.** On an x86 machine older emulators run an app's ARM code
+through a translator that cannot run Google's reader, so the camera answers `Failed` there and says so. An ARM phone runs that code itself; none with Android 11 or 12 has been tried.
 
 `camera.shoot(mut cmds)` takes a photo. It arrives in `App.heard` through `camera.heard`, as do codes and problems. The
 camera runs while something on screen shows it, and stops by itself. The simulator has none, so there it is a moving test

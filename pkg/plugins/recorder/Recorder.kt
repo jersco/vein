@@ -39,6 +39,8 @@ class RecorderPlugin : Plugin(), RecorderCalls {
             r.setAudioSamplingRate(44100)
             r.setAudioEncodingBitRate(128_000)
             r.setOutputFile(at.path)
+            // A call or an alarm ends it, with what there is.
+            answers.hold(AudioNeed.microphone) { if (it == AudioWord.end) running?.invoke(true) }
             val away = goesOn()
             // Before the microphone starts, while the app is still in front.
             if (away) RecordService.hold(context)

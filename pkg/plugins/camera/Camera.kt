@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -20,12 +21,14 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.provider.MediaStore
+import android.media.Image
 import android.media.ImageReader
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.util.Log
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
@@ -97,7 +100,7 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
     private val scanning = HandlerThread("codes").apply { start() }
     private val looking = Handler(scanning.looper)
     @Volatile private var codes = false
-    private var grey: ImageReader? = null; private var frame = Size(1280, 960)
+    private var grey: Frames? = null; private var frame = Size(1280, 960)
     /** The surface of `grey` while the camera sends to it. */
     private var greyed: Surface? = null
     private var device: CameraDevice? = null; private var session: CameraCaptureSession? = null; private var photo: ImageReader? = null; private var surface: Surface? = null
@@ -115,7 +118,7 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         val other = this.codes != codes
         this.torch = torch
         this.codes = codes
-        if (codes && reader == null && !warned) { warned = true; problem("unavailable", "To read codes on Android, add a package that reads them, such as `barcodes`, to package.blood.") }
+        if (codes && reader == null && !warned) { warned = true; problem("unavailable", unread) }
         val still = photo
         if (this.front != front || target !== to) { this.front = front; target = to; start() }
         // While it records, the frames for codes come or go when the recording ends.
@@ -123,9 +126,18 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         else preview()
     }
     private var warned = false
-    /** What reads codes, from a package that provides "codes": it takes a grey picture, its width, height and bytes in a row. */
+    private var unread = "To read codes on Android, add a package that reads them, such as `barcodes`, to package.blood."
+    /**
+     * What reads codes, from a package that provides "codes". It gets a frame as the camera made it, how far to turn it
+     * clockwise to stand upright, and what to call once, on any thread, with what a code says or with null. Until then
+     * the frame is the reader's: it is closed after, and no other frame is given. A reader that is `Closeable` is closed
+     * with the camera. One that cannot work here throws a `Failure` when it is made, which the app is told.
+     */
     @Suppress("UNCHECKED_CAST")
-    private val reader by lazy { plugin.provided("codes") as? ((ByteArray, Int, Int, Int) -> String?) }
+    private val provider = lazy {
+        try { plugin.provided("codes") as? ((Image, Int, (String?) -> Unit) -> Unit) } catch (e: Failure) { unread = e.message.orEmpty(); null }
+    }
+    private val reader by provider
     private fun start() {
         close()
         val to = target ?: return; val mine = ++turn
@@ -143,8 +155,9 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         // The camera's own shape, large enough for a screen and no larger. A photo has all it can give.
         size = sizes.getOutputSizes(SurfaceTexture::class.java).filter { max(it.width, it.height) <= 1920 }.minByOrNull { abs(it.width * 3 - it.height * 4) * 4 + abs(it.width - 1440) } ?: size
         val still = sizes.getOutputSizes(ImageFormat.JPEG).maxByOrNull { it.width.toLong() * it.height }!!
-        // The live picture's shape, and no larger than a code needs.
-        frame = sizes.getOutputSizes(ImageFormat.YUV_420_888).filter { max(it.width, it.height) <= 1280 }.minByOrNull { abs(it.width * size.height - it.height * size.width) * 4 + abs(it.width - 1280) } ?: Size(640, 480)
+        // For codes: the live picture's shape, as fine as 1920 by 1080 allows, which is what a narrow bar code needs.
+        frame = sizes.getOutputSizes(ImageFormat.YUV_420_888).filter { it.width <= 1920 && it.height <= 1080 }
+            .minWithOrNull(compareBy<Size> { abs(it.width * size.height - it.height * size.width) }.thenByDescending { it.width * it.height }) ?: Size(640, 480)
         angle = about.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         mirrored = about.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
         to.setDefaultBufferSize(size.width, size.height)
@@ -175,34 +188,58 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         val more = if (codes) reader?.let(::frames) else null
         val wide = more?.let { setup(outputs + it, it) }?.takeIf { runCatching { d.isSessionConfigurationSupported(it) }.getOrDefault(recorder == null) }
         greyed = null
-        d.createCaptureSession(wide ?: setup(outputs, null))
+        // Another app, or another view of this one, can take the camera at any moment.
+        try { d.createCaptureSession(wide ?: setup(outputs, null)) }
+        catch (e: CameraAccessException) { problem("unavailable", "The camera stopped.") }
+        catch (e: IllegalStateException) { problem("unavailable", "The camera stopped.") }
     }
 
-    private fun frames(read: (ByteArray, Int, Int, Int) -> String?): Surface {
-        grey?.let { return it.surface }
-        val from = ImageReader.newInstance(frame.width, frame.height, ImageFormat.YUV_420_888, 2)
-        var pixels = ByteArray(0); var last = 0L
-        // On the codes thread. Only the newest frame is looked at, and no more than ten a second.
-        from.setOnImageAvailableListener({ r ->
-            r.acquireLatestImage()?.use { image ->
-                val now = SystemClock.elapsedRealtime()
-                if (!codes || now - last < 100) return@use
-                last = now
-                val light = image.planes[0]
-                if (pixels.size != light.rowStride * image.height) pixels = ByteArray(light.rowStride * image.height)
-                light.buffer.get(pixels, 0, min(light.buffer.remaining(), pixels.size))
-                val text = read(pixels, image.width, image.height, light.rowStride) ?: return@use
-                main.post { if (open && codes && text != told) { told = text; tell(CameraEvent.Code(text)) } }
+    private fun frames(read: (Image, Int, (String?) -> Unit) -> Unit): Surface {
+        grey?.let { return it.from.surface }
+        // Three, so that the newest can be taken while one is still being read.
+        val to = Frames(ImageReader.newInstance(frame.width, frame.height, ImageFormat.YUV_420_888, 3))
+        var last = 0L
+        // On the codes thread. No more than ten a second are read, and none while one is being read.
+        to.from.setOnImageAvailableListener({ r ->
+            val image = to.take(r) ?: return@setOnImageAvailableListener
+            val now = SystemClock.elapsedRealtime()
+            if (!codes || now - last < 100) return@setOnImageAvailableListener to.done(image)
+            last = now
+            val answer = { text: String? ->
+                to.done(image)
+                if (text != null) main.post { if (open && codes && text != told) { told = text; tell(CameraEvent.Code(text)) } }
+                Unit
             }
+            try { read(image, upright(), answer) } catch (e: Exception) { Log.w("Blood", "The code reader failed.", e); to.done(image) }
         }, looking)
-        grey = from
-        return from.surface
+        grey = to
+        return to.from.surface
+    }
+    /** The frames for codes. At most one is out to be read, and they are not let go of while it is. */
+    private class Frames(val from: ImageReader) {
+        private var out: Image? = null
+        private var gone = false
+        @Synchronized fun take(r: ImageReader): Image? {
+            if (gone) return null
+            val image = r.acquireLatestImage() ?: return null
+            if (out != null) { image.close(); return null }
+            out = image
+            return image
+        }
+        @Synchronized fun done(image: Image) {
+            if (out !== image) return
+            out = null
+            image.close()
+            if (gone) from.close()
+        }
+        @Synchronized fun drop() { gone = true; if (out == null) from.close() }
     }
     /** The code last said: the same one is not said twice running, as on the iPhone. */
     private var told = ""
 
     private var id = ""
     private var recorder: MediaRecorder? = null; private var film = ""; private var rolling = false
+    private var listening: AudioHold? = null
     fun record(sound: Boolean) {
         if (device == null || session == null) throw Failure("unavailable", "The camera is not ready.")
         if (recorder != null) throw Failure("unavailable", "It is recording already.")
@@ -211,6 +248,9 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         val fit = sizes.filter { max(it.width, it.height) <= 1920 }.minByOrNull { abs(it.width * size.height - it.height * size.width) * 4 + abs(it.width - size.width) } ?: size
         @Suppress("DEPRECATION") val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(plugin.context) else MediaRecorder()
         val path = "tmp:camera-${UUID.randomUUID()}.mp4"
+        // A call or an alarm ends the video, with what there is.
+        if (sound) try { listening = BloodAudio.hold(plugin.context, AudioNeed.microphone) { if (it == AudioWord.end && recorder != null) finish() } }
+        catch (e: Failure) { r.release(); throw e }
         try {
             val file = plugin.files.at(path).apply { parentFile?.mkdirs() }
             if (sound) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
@@ -224,13 +264,14 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
             if (sound) { r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC); r.setAudioEncodingBitRate(128_000); r.setAudioSamplingRate(44_100) }
             r.setOrientationHint(upright())
             r.prepare()
-        } catch (e: Exception) { r.release(); throw Failure("unavailable", "This phone did not start a recording: ${e.message}") }
+        } catch (e: Exception) { deaf(); r.release(); throw Failure("unavailable", "This phone did not start a recording: ${e.message}") }
         recorder = r
         film = path
         join(listOf(surface!!, r.surface), turn) {
             if (recorder === r) try { r.start(); rolling = true; tell(CameraEvent.Recording) } catch (e: RuntimeException) { finish(); problem("failed", "The recording did not start.") }
         }
     }
+    private fun deaf() { listening?.release(); listening = null }
     fun finish() {
         val r = recorder ?: throw Failure("unavailable", "Nothing is being recorded.")
         val path = film
@@ -238,6 +279,7 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         r.release()
         recorder = null
         rolling = false
+        deaf()
         if (kept) tell(CameraEvent.Video(path)) else { plugin.files.at(path).delete(); problem("failed", "Nothing was recorded.") }
         // Back to the pictures a photo needs.
         val out = surface; val still = photo
@@ -272,11 +314,13 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         if (recorder != null) finish()
         device?.close(); device = null; photo?.close(); photo = null; surface?.release(); surface = null
         greyed = null
-        // On its own thread, after any frame that is being read there.
-        grey?.let { looking.post(it::close) }
+        grey?.drop()
         grey = null
     }
-    fun stop() { open = false; close(); thread.quitSafely(); scanning.quitSafely() }
+    fun stop() {
+        open = false; close(); thread.quitSafely(); scanning.quitSafely()
+        if (provider.isInitialized()) (reader as? java.io.Closeable)?.close()
+    }
 }
 
 /** The camera as a picture that Blood draws itself. Frames stay on the graphics card all the way. */
@@ -296,13 +340,16 @@ internal class LiveCamera(private val plugin: CameraPlugin) : LivePicture() {
     private fun came() {
         val f = frames ?: return
         if (!open || plugin.native.view.suspended) return
-        f.updateTexImage()
+        // A frame that was on its way when painting fell back to the other backend: the GL context of its texture is gone, and
+        // the pictures are about to be asked for again.
+        try { f.updateTexImage() } catch (e: RuntimeException) { Log.w("Blood", "A camera frame came for a texture that is gone.", e); return }
         f.getTransformMatrix(from)
-        // The matrix already turns the picture for the phone's natural way up. What is left is how it is held.
+        // The matrix already turns the picture for the phone's natural way up. What is left is how it is held. This
+        // turns where the picture is read from, which turns what is seen the other way; a mirror undoes that.
         @Suppress("DEPRECATION") val held = plugin.activity.windowManager.defaultDisplay.rotation * 90
         android.opengl.Matrix.setIdentityM(turned, 0)
         android.opengl.Matrix.translateM(turned, 0, 0.5f, 0.5f, 0f)
-        android.opengl.Matrix.rotateM(turned, 0, held.toFloat(), 0f, 0f, 1f)
+        android.opengl.Matrix.rotateM(turned, 0, (if (lens.mirrored) held else -held).toFloat(), 0f, 0f, 1f)
         if (lens.mirrored) android.opengl.Matrix.scaleM(turned, 0, -1f, 1f, 1f)
         android.opengl.Matrix.translateM(turned, 0, -0.5f, -0.5f, 0f)
         val m = FloatArray(16)
@@ -325,8 +372,8 @@ internal class LiveCamera(private val plugin: CameraPlugin) : LivePicture() {
 
 /** Android's own view of the camera, behind Blood's drawing. */
 @SuppressLint("ViewConstructor")
-internal class CameraView(plugin: Plugin) : CameraPreviewView(plugin), TextureView.SurfaceTextureListener {
-    private val lens = Lens(plugin) { say(it) }
+internal class CameraView(private val owner: Plugin) : CameraPreviewView(owner), TextureView.SurfaceTextureListener {
+    private val lens = Lens(owner) { say(it) }
     private val screen = TextureView(context)
     private var shots: Long? = null; private var now = Triple(false, false, false)
     init {
@@ -343,15 +390,24 @@ internal class CameraView(plugin: Plugin) : CameraPreviewView(plugin), TextureVi
         this.shots = n
     }
     private fun set(t: SurfaceTexture) = lens.set(t, now.first, now.second, now.third)
+    /** The `Display.rotation` the picture was last fitted to. */
+    private var fitted = 0
+    @Suppress("DEPRECATION") private fun turned() = owner.activity.windowManager.defaultDisplay.rotation
     private fun fit() {
-        val w = width.toFloat(); val h = height.toFloat(); val sideways = lens.upright() % 180 != 0
+        val w = width.toFloat(); val h = height.toFloat()
         if (w == 0f || h == 0f) return
-        val pw = (if (sideways) lens.size.height else lens.size.width).toFloat(); val ph = (if (sideways) lens.size.width else lens.size.height).toFloat(); val s = max(w / pw, h / ph)
-        screen.setTransform(Matrix().apply { setScale(pw * s / w, ph * s / h, w / 2, h / 2) })
+        // The view gets the picture the way up of the phone held its natural way, stretched to the view's shape. So: give
+        // it its own shape back, large enough to cover the view, and turn it by as much as the screen is turned.
+        val upright = lens.angle % 180 != 0
+        val pw = (if (upright) lens.size.height else lens.size.width).toFloat(); val ph = (if (upright) lens.size.width else lens.size.height).toFloat()
+        fitted = turned()
+        val s = if (fitted % 2 == 0) max(w / pw, h / ph) else max(w / ph, h / pw)
+        screen.setTransform(Matrix().apply { setScale(pw * s / w, ph * s / h, w / 2, h / 2); postRotate(fitted * -90f, w / 2, h / 2) })
     }
     override fun gone() = lens.stop()
     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { set(t); fit() }
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = fit()
     override fun onSurfaceTextureDestroyed(t: SurfaceTexture) = true
-    override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+    // From one landscape to the other no size changes, so each picture looks.
+    override fun onSurfaceTextureUpdated(t: SurfaceTexture) { if (turned() != fitted) fit() }
 }

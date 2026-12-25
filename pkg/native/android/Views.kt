@@ -78,6 +78,11 @@ internal class Views(private val native: Native) {
     /** `vein do`, and a test played here, do to a text view what a person would: see pkg/drive. */
     fun drive(r: Reads) {
         val key = r.long(); val what = r.text(); val words = r.text()
+        // `turn` is of the screen itself, not of a view: the app asks to lie the other way.
+        if (what == "turn") {
+            native.view.activity.requestedOrientation = if (words == "landscape") android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            return
+        }
         entries[key]?.view?.drive(what, words)
     }
     private fun lay(e: Entry) {

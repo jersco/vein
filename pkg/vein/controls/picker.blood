@@ -1,14 +1,28 @@
 /// One of several: segments, a menu or a list in place.
 namespace vein
 
-/// `Picker` with `.segmented`: every choice side by side. `send` gets the index. Tap one, or slide the plate to it.
-pub fn picker_segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg) {
+/// Side by side (SwiftUI's `.segmented`), or one row per choice with a checkmark on the chosen one (`.inline`).
+@derive(Copy, Eq)
+pub enum PickerLook { Segments, Rows }
+
+/// `height` and `text` are the segments' own, 0 for the theme's: a small one beside a card's title is 26 with 15.
+pub struct PickerSpec { pub look: PickerLook = .Segments, pub height: f32 = 0.0, pub text: f32 = 0.0 }
+
+/// One of `choices`, of which `send` gets the index. Tap a segment, or slide the plate to it.
+///
+/// ```blood
+/// vein.picker(mut v, e, "pace", ["Easy", "Fast"], s.pace, { i => .Pace(i) })
+/// vein.picker(mut v, e, "plan", ["Free", "Plus"], s.plan, { i => .Plan(i) }, vein.PickerSpec { look: .Rows })
+/// ```
+pub fn picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg, spec: PickerSpec = PickerSpec {}) {
+    if spec.look is .Rows { picker_rows(mut v, around, key, choices, chosen, send); return }
     let size = around.tuned(.Segmented).theme.size
-    picker_segmented_sized(mut v, around, key, choices, chosen, size.segmented_h, size.segmented_text, send)
+    let height = if spec.height > 0.0 { spec.height } else { size.segmented_h }
+    let text = if spec.text > 0.0 { spec.text } else { size.segmented_text }
+    segmented(mut v, around, key, choices, chosen, height, text, send)
 }
 
-/// `picker_segmented` at a height and text size of its own: a small one beside a card's title is 26 with 15.
-pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, height: f32, text: f32, send: |u64| -> Msg) {
+priv fn segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, height: f32, text: f32, send: |u64| -> Msg) {
     if choices.len() == 0 { return }
     let e = around.tuned(.Segmented)
     let h = e.tall(height)
@@ -33,11 +47,14 @@ pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, c
                 segments(mut v, e, choices, chosen, wide / count, h, text, true, send)
                 return
             }
-            let w = widest + e.theme.space.item * 2.0
+            // Each takes what its words need at their smallest: the chosen one is whole and stands in the middle, and as
+            // much of its neighbors shows as can.
+            let w = widest * font.least() + e.theme.space.tight * 2.0
             v.stack("window", ui.Box { h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                known_row(mut v, "along", h, 0.0, w * count, (chosen.to_f32() + 0.5) * w - wide * 0.5) { mut v =>
+                let shows = v.room(ui.Size { w: v.width(), h }).w
+                known_row(mut v, "along", h, 0.0, w * count, (chosen.to_f32() + 0.5) * w - shows * 0.5, { mut v =>
                     v.stack("all", ui.Box { w: .Fixed(w * count), h: .Fixed(h) }) { mut v => segments(mut v, e, choices, chosen, w, h, text, false, send) }
-                }
+                }, .Some(e.of(groove)))
             }
         }
     }
@@ -65,10 +82,10 @@ priv fn segments<Msg>(mut v: ui.View<Msg>, e: Env, choices: [str], chosen: u64, 
             v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
                 let face = if i == p.lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
                 let ink = if i == p.lit { e.picked(e.theme.colors.on_chosen, e.color(.Primary)) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
-                let item = v.style(ui.Style {
+                let item = v.style(e.ringed(ui.Style {
                     font: e.control_font(e.pt(text), face), color: .Some(ink), corners: .Capsule, pad: centered(e.theme.space.tight, h - 4.0, e.pt(text) * e.theme.text.scale)
                     bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
-                })
+                }))
                 press_box(mut v, "choice", choices[i], .Fill, .Fill, item, e.is_disabled(), send(i))
                 v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
             }
@@ -76,22 +93,7 @@ priv fn segments<Msg>(mut v: ui.View<Msg>, e: Env, choices: [str], chosen: u64, 
     }
 }
 
-/// `Picker` with `.menu`: a row showing the choice. Open a `menu` of the choices on `msg`.
-pub fn picker_menu<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, choice: str, move msg: Msg) {
-    let e = around.tuned(.Picker)
-    let row = e
-    tap_cell(mut v, row, key, "${words}, ${choice}", 0.0, .Button, move msg) { mut v =>
-        span(mut v, e, "label", words, .Body, .Primary)
-        spacer(mut v)
-        v.row("value", ui.Box { w: .Hug, align: .Center, gap: e.space(.Tight) }) { mut v =>
-            span(mut v, e, "choice", choice, .Body, .Primary)
-            v.system_symbol("arrows", "chevron.up.chevron.down", e.pt(18.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Secondary) })
-        }
-    }
-}
-
-/// `Picker` with `.inline`: one row per choice, with a checkmark on the chosen one.
-pub fn picker_inline<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg) {
+priv fn picker_rows<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg) {
     let e = around.tuned(.Picker)
     for i in 0..choices.len() {
         tap_cell(mut v, e, "${key}.${i}", choices[i], 0.0, .Choice(i == chosen), send(i)) { mut v =>

@@ -90,45 +90,6 @@ pub enum ScrollPhase {
     Cancelled
 }
 
-/// One input from the shell, in the window's unit.
-pub enum Input {
-    Move { x: f32, y: f32 }
-    Down { x: f32, y: f32 }
-    Up { x: f32, y: f32 }
-    /// A wheel or trackpad scroll in viewport-offset points (`+dx` scrolls right, `+dy` scrolls
-    /// down toward `most`; `HostEvent.input` negates `EV_SCROLL`'s content-motion wire deltas).
-    /// `phase` reports the direct-touch gesture lifecycle, `momentum_phase`
-    /// reports post-release coasting, and `precise` is true for point-precise devices (such as
-    /// macOS trackpads) rather than discrete wheel detents.
-    Wheel {
-        x: f32
-        y: f32
-        dy: f32
-        dx: f32 = 0.0
-        phase: ui.ScrollPhase = ui.ScrollPhase.None
-        momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None
-        precise: bool = false
-    }
-    /// A trackpad scroll: precise, rubber-banded past the ends, springing back.
-    Pan { x: f32, y: f32, dx: f32, dy: f32 }
-    Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} }
-    /// Active IME preedit updated in the focused field; an empty `text` clears composition.
-    Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 }
-    /// Committed text for the focused field (`composed` is true when IME preedit preceded it).
-    Commit { text: str, composed: bool = false }
-    /// Drop pointer capture without committing a click (blur or pointer cancellation).
-    Cancel
-    /// Focus or activate an enabled control in the last presented frame by stable identity.
-    Focus { id: ui.Id }
-    Activate { id: ui.Id }
-    /// The VoiceOver cursor moved to `id`.
-    Voice { id: ui.Id }
-    /// A screen reader moves the value of `id` by one, which `View.adjusts` said how.
-    Adjust { id: ui.Id, more: bool }
-    Resize { width: f32, height: f32 }
-    Tick { now_ns: u64 }
-}
-
 namespace ui.engine
 
 /// A message `Cmds.after` asked for, due at `due_ns`.
@@ -223,6 +184,9 @@ pub struct Scene<Msg> {
     scroll_moved: bool = false
     /// At most one deferred `Effect.Focus` request waiting for a newly mounted route in this update.
     pending_focus: Option<ui.authority.Target> = .None
+    /// A step of Tab that waits for the rows it scrolled to: whether it goes back, and `drawn` when they were not yet there.
+    tab_again: Option<(bool, u64)> = .None
+    forms: ui.engine.Forms = ui.engine.Forms {}
     /// Fingerprint of `members` after the latest live `Membership.sync`.
     live_routes_hash: u64 = 0
     /// Tracked reserved capacities for lazily-allocated `Decl` and rotating `Shown` sidecars.
@@ -239,8 +203,8 @@ pub struct Scene<Msg> {
     priv last_commit_focus: ui.Id = ui.Id.none()
     /// `eph.press` recorded at the latest full commit.
     priv last_commit_press: ui.Id = ui.Id.none()
-    /// `eph.pointer_focus` recorded at the latest full commit.
-    priv last_commit_pointer_focus: bool = false
+    /// How the focus was last moved, as of the latest full commit: see `focus_mode`.
+    priv last_commit_focus_mode: u8 = 0
     /// `Backend.projects_paint()` recorded at the latest full projection into `slab.out`.
     priv last_projects_paint: bool = false
     /// `auto_confirm` recorded at the latest full commit.
@@ -488,6 +452,7 @@ fn target_live_admitted(a: ui.authority.ControlRegistry, t: ui.authority.Target)
 fn clear_pending_focus<Msg>(mut w: Scene<Msg>) {
     w.hover_only_paint = false
     w.pending_focus = .None
+    w.tab_again = .None
     w.routing.clear_provisional_focus()
 }
 
@@ -694,6 +659,7 @@ fn step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind) {
     w.drawn = w.drawn.wrapping_add(1u64)
     w.slab.v.finish_build()
     w.slab.v.prune_simple_fields()
+    ui.engine.note_private(mut w)
     ui.engine.keep_words(w.slab.v.decl, mut w.slab.v.springs)
     w.slab.v.springs.commit(w.slab.v.now_ns)
     w.layers_committed()
@@ -1065,6 +1031,12 @@ fn step_begin<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S) -> 
         kind = kind.join(ui.engine.FrameKind.Paint)
         hover_only = false
     }
+    // Once the screen has been drawn and asks for no more of it. A screen drawn at every frame is not waited for long.
+    if w.tab_again is .Some((reverse, then)) && w.drawn != then && !w.staged
+        && (!(kind is ui.engine.FrameKind.Rebuild { cause: _ }) || w.drawn.wrapping_sub(then) > 4u64) {
+        w.tab_again = .None
+        if tab_on(mut w, reverse) { kind = kind.join(ui.engine.FrameKind.Paint); hover_only = false }
+    }
     if w.eph.scroll_clock != w.last_commit_scroll_clock {
         kind = kind.join(ui.engine.FrameKind.Paint)
         hover_only = false
@@ -1297,15 +1269,15 @@ priv fn can_reuse_shown_pose<Msg>(
         && !live_busy(w, w.shown_ns)
         && !w.eph.scroll_busy(w.now_ns)
         && w.eph.scroll_clock == w.last_commit_scroll_clock
-        // Quiescent fields are safe: `focus`, `press`, `pointer_focus`, and `edit_gen` are
+        // Quiescent fields are safe: `focus`, `press`, `focus_mode`, and `edit_gen` are
         // unchanged and `caret`, `selection`, and `preedit` are all `.None`, leaving
         // `ensure_field_text` and `refresh_field_chrome_with` invariant across hover.
-        && w.pending_focus is .None
+        && w.pending_focus is .None && w.tab_again is .None
         && (w.auto_confirm || w.routing.staged.focus is .None)
         && w.auto_confirm == w.last_commit_auto_confirm
         && w.eph.focus == w.last_commit_focus
         && w.eph.press == w.last_commit_press
-        && w.eph.pointer_focus == w.last_commit_pointer_focus
+        && w.eph.focus_mode() == w.last_commit_focus_mode
         && (!w.slab.v.reads_hover || w.eph.hover == w.slab.v.hovered)
         && !w.eph.cancel_ime
         && w.eph.caret is .None
@@ -1409,9 +1381,9 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             else { ui.engine.place_follows(mut w.slab.v.decl, w.slab.v.springs, w.now_ns) }
             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
             if drafted { ui.engine.place_letters(mut w.slab.v.decl, w.slab.shown, mut w.draft.springs, w.now_ns)
-                ui.engine.place_icons(mut w.slab.v.decl, mut w.draft.springs, w.now_ns) }
+                ui.engine.place_icons(mut w.slab.v.decl, mut w.draft.springs, w.now_ns, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
             else { ui.engine.place_letters(mut w.slab.v.decl, w.slab.shown, mut w.slab.v.springs, w.now_ns)
-                ui.engine.place_icons(mut w.slab.v.decl, mut w.slab.v.springs, w.now_ns) }
+                ui.engine.place_icons(mut w.slab.v.decl, mut w.slab.v.springs, w.now_ns, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
             let live = live_busy(w, w.now_ns)
             if live { w.slab.shown.moving = true } // VoiceOver reads the places once the movement is over.
             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
@@ -1499,7 +1471,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             }
             w.last_commit_focus = w.eph.focus
             w.last_commit_press = w.eph.press
-            w.last_commit_pointer_focus = w.eph.pointer_focus
+            w.last_commit_focus_mode = w.eph.focus_mode()
             w.last_commit_auto_confirm = w.auto_confirm
             w.last_commit_scroll_clock = w.eph.scroll_clock
             w.last_commit_sidecars = w.sidecars
@@ -2018,26 +1990,6 @@ fn InputDriver.abort<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>) {
     }
     if was_drag_start { w.eph.drag = .None }
     ui.abort_dispatch_state(mut w, d.floor, (d.flags & DRV_SKIP) == 0u8, need.join(cancel_need))
-}
-
-priv fn clone_input(ev: ui.Input) -> ui.Input {
-    match ev {
-        ui.Input.Move { x, y } => ui.Input.Move { x, y }
-        ui.Input.Down { x, y } => ui.Input.Down { x, y }
-        ui.Input.Up { x, y } => ui.Input.Up { x, y }
-        ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise } => ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise }
-        ui.Input.Pan { x, y, dx, dy } => ui.Input.Pan { x, y, dx, dy }
-        ui.Input.Key { key, mods } => ui.Input.Key { key, mods }
-        ui.Input.Preedit { text, cursor_start, cursor_end } => ui.Input.Preedit { text: text.clone(), cursor_start, cursor_end }
-        ui.Input.Commit { text, composed } => ui.Input.Commit { text: text.clone(), composed }
-        ui.Input.Cancel => ui.Input.Cancel
-        ui.Input.Focus { id } => ui.Input.Focus { id }
-        ui.Input.Activate { id } => ui.Input.Activate { id }
-        ui.Input.Voice { id } => ui.Input.Voice { id }
-        ui.Input.Adjust { id, more } => ui.Input.Adjust { id, more }
-        ui.Input.Resize { width, height } => ui.Input.Resize { width, height }
-        ui.Input.Tick { now_ns } => ui.Input.Tick { now_ns }
-    }
 }
 
 priv fn local_pt(x: f32, y: f32, rect: ui.Rect) -> (f32, f32) {
@@ -2633,9 +2585,8 @@ priv fn accept_input_down<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, grip: I
     ui.clear_pending_focus(mut w)
     let gid = ui.Id { bits: grip.owner.key }
     let (foc, fm) = w.focus_pressed(gid, grip.owner)
-    let was_ptr = w.eph.pointer_focus
-    w.eph.pointer_focus = true
-    d.need = d.need.join(ui.paint_if(rel || foc || !was_ptr || fm))
+    let modal = w.eph.pointed(true)
+    d.need = d.need.join(ui.paint_if(rel || foc || modal || fm))
     let prev_x = w.eph.pointer_x
     let prev_y = w.eph.pointer_y
     w.eph.pointer_x = x
@@ -3311,9 +3262,8 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                 .Key => {
                     if handled {
                         w.key_handled = true
+                        let reveal = w.eph.stashed_key_used(w.input_stashed)
                         w.input_stashed = .None
-                        let reveal = w.eph.pointer_focus
-                        w.eph.pointer_focus = false
                         if reveal { d.need = d.need.join(ui.engine.FrameKind.Paint) }
                         if reply is .Some(msg) {
                             d.phase = .AfterDraw
@@ -3575,6 +3525,8 @@ fn take_pick_msg<Msg: std.Clone>(mut w: Scene<Msg>, p: ui.authority.Pick) -> Opt
     if !is_frozen && w.latch.routes().stamp != p.stamp { return .None }
     let .Some(t) = ui.authority.admit(w.authority, p) else { return .None }
     let .Some(b) = (if is_frozen { w.routing.pointer_frame.block } else { w.routing.displayed.block }) else { return .None }
+    // Before its message is looked for: the button that shows a password has none.
+    if !ui.engine.form_press(mut w, ui.Id { bits: t.owner.key }) { let _ = w.eph.press_to(ui.Id.none()); return .None }
     let slot = for action in w.bindings[b].actions {
         if action.key == t.owner.key { break Option<u32>.Some(action.msg) }
     } else { Option<u32>.None }
@@ -3712,10 +3664,6 @@ pub fn Scene.edit_field<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app:
     pump_input_app(mut w, mut app, mut drv, move pump)
     drv.edited()
 }
-
-/// Cycle confirmed, still-admitted controls, wrapping in either direction.
-@budget(max_heap_allocs: 0)
-fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id { tab_focus_from(w, w.eph.focus, reverse) }
 
 /// Initial pose for an `Effect.Animate` track that has no prior motion track yet: reads the
 /// node's current displayed value from `shown` so size/style springs leave from what is on screen.
@@ -3904,12 +3852,12 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
     match key {
         ui.KeyIn.Tab => {
             clear_pending_focus(mut w)
-            let target = tab_focus(w, mods.shift)
-            let moved = focus_button(mut w.eph, target)
-            let field_moved = ui.engine.place_field_focus(mut w, target)
-            (paint_if(moved || field_moved), .Done)
+            (paint_if(tab_on(mut w, mods.shift)), .Done)
         }
         ui.KeyIn.Enter | ui.KeyIn.Space => {
+            if key is ui.KeyIn.Enter && !mods.shift && ui.engine.press_return(mut w) is .Some(sent) {
+                return (.Paint, if sent is .Some(msg) { .Send { msg: move msg } } else { .Done })
+            }
             if key is ui.KeyIn.Space && ui.engine.focused_single_field(w) is .Some {
                 let field = w.eph.focus
                 return (.Idle, field_action(ui.engine.field_type(mut w, field, " ")))
@@ -4129,10 +4077,8 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             w.eph.grip = picked
             w.eph.grip_serial = serial
             let pressed = w.eph.press_to(id)
-            let was_ptr = w.eph.pointer_focus
             let focused = !w.leaves_keyboard(id) && focus_button(mut w.eph, id)
-            w.eph.pointer_focus = !id.is_none()
-            let modality = w.eph.pointer_focus != was_ptr
+            let modality = w.eph.pointed(!id.is_none())
             let placed = if id.is_none() { false } else { ui.engine.place_field_hit(mut w, id, x, keep) }
             let down_need = paint_if(pressed || focused || modality || placed)
             let next_grip: Option<ui.engine.DragGrip> = if picked is .Some(p)
@@ -4191,8 +4137,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
         ui.Input.Wheel { x, y, dy, dx, .. } => (on_wheel(mut w, x, y, dy, dx), .Done)
         ui.Input.Pan { x, y, dx, dy } => (on_pan(mut w, x, y, dx, dy), .Done)
         ui.Input.Key { key, mods } => {
-            let reveal = w.eph.pointer_focus
-            w.eph.pointer_focus = false
+            let reveal = w.eph.key_used(key, mods)
             // Escape that nothing has bound, and Enter or Space on the Dismiss button, leave the top layer.
             let out = w.layer_way_out()
             let leaving = !out.is_none() && (key is ui.KeyIn.Escape || (w.eph.focus == out && (key is ui.KeyIn.Enter || key is ui.KeyIn.Space)))
@@ -4214,6 +4159,12 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             match move prep.pending {
                 .Some(p) => (ui.engine.FrameKind.Idle, .Commit { pending: move p, had: prep.had })
                 .None => (paint_if(prep.had), .Done)
+            }
+        }
+        ui.Input.Fill { id, text } => {
+            match ui.engine.field_fill(mut w, id, text) {
+                .Some(p) => (ui.engine.FrameKind.Idle, .Commit { pending: move p, had: false })
+                .None => (ui.engine.FrameKind.Idle, .Done)
             }
         }
         ui.Input.Focus { id } => {
@@ -4275,6 +4226,7 @@ priv fn input_finish_commit<Msg>(mut w: Scene<Msg>, changed: bool, had: bool) ->
 }
 
 fn input_finish<Msg>(mut w: Scene<Msg>, need: ui.engine.FrameKind) {
+    defer { ui.engine.follow_form(mut w) }
     w.host_clip = .Local
     w.draft.input_request = .None
     w.draft.input_reply = ui.engine.INPUT_REPLY_NONE

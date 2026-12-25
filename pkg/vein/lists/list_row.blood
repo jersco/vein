@@ -75,18 +75,24 @@ pub fn row_with<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env,
         .Image(_) | .Letters(_) => e.pt(32.0) + e.space(.Item)
     }
     let what: Cell<Msg> = Cell { tap: move tap, ends, actions: move actions, said, flash }
+    let stacked = e.stacks(v.width())
     let open = cell_open(mut v, e, key, move what, lead, true)
-    // All that stands in the row is in one row that stacks: where it does not all fit beside the words, as with large
-    // text on a narrow phone, each stands under the other and nothing is cut.
-    // The picture stays beside the words; the value and the end go under them where they do not fit side by side. At
-    // the largest text the picture stands over them too, if a word of the title would be cut beside it.
+    // In a narrow row or with large text the value and the end go under the words, and the picture stays beside them.
+    // At the largest text the picture stands over them too, if a word of the title would be cut beside it. A button 44
+    // points wide never drops: it stays at the end.
     let over: ui.RowFull = if e.look.text_scale >= 2.0 { .Stack } else { .Give }
     let body = v.open_row("body", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item), full: over })
     row_picture(mut v, e, art)
-    let rest = v.open_row("rest", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item), full: .Stack })
-    row_words(mut v, e, title, caption, detail, value)
+    // Beside each other, the value still goes under the words where a word of theirs would be cut.
+    let rest: ui.Group = if stacked { v.open_col("rest", ui.Box { w: .Fill, gap: e.space(.Item) }) } else { v.open_row("rest", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item), full: .Stack }) }
+    // What the title and the value share: this room, less the gap between them and a switch of the end's. An arrow
+    // and a button stand outside it.
+    let across = v.room(ui.Size { w: v.width() - e.theme.space.group * 2.0 - lead, h: e.row_h() }).w
+    let tail = if ends is .None { e.theme.size.switch_w + e.space(.Item) } else { 0.0 }
+    row_words(mut v, e, title, caption, detail, value, if stacked { 0.0 } else { across - tail - e.space(.Item) })
+    let inside: Option<ui.Group> = if ends is .Button { v.end(move rest); .None } else { .Some(move rest) }
     end(mut v)
-    v.end(move rest)
+    match move inside { .Some(g) => v.end(move g), .None => () }
     v.end(move body)
     cell_close(mut v, e, key, move open)
 }
@@ -116,8 +122,24 @@ priv fn row_picture<Msg>(mut v: ui.View<Msg>, e: Env, what: RowPicture) {
 /// The square a row's symbol stands in: as the body text is big, so a row stays as low as its words on a desktop.
 priv fn Env.symbol_box(e: Env) -> f32 { e.pt(e.theme.text.body * 1.75) }
 
-/// The title and what is under it, then the value.
-priv fn row_words<Msg>(mut v: ui.View<Msg>, e: Env, title: str, caption: str, detail: Vec<Detail>, value: str) {
+/// Whether `words` stand on two lines of `most` points in the body's font, no word broken.
+priv fn two_lines<Msg>(mut v: ui.View<Msg>, e: Env, words: str, most: f32) -> bool {
+    let font = e.font(.Body)
+    let line = ""
+    let lines: u64 = 1
+    for word in std.text.split(words, " ") {
+        let longer = if line == "" { "$word" } else { "$line $word" }
+        if v.measure_text(longer, font) <= most { line = longer; continue }
+        if line != "" { lines += 1 }
+        if v.measure_text(word, font) > most { return false }
+        line = "$word"
+    }
+    lines <= 2
+}
+
+/// The title and what is under it, then the value. `shared` is what the two have beside each other, 0 where the value
+/// has a line to itself. Beside a title alone, a value of words takes two lines before the title gives up its one.
+priv fn row_words<Msg>(mut v: ui.View<Msg>, e: Env, title: str, caption: str, detail: Vec<Detail>, value: str, shared: f32) {
     v.col("words", ui.Box { gap: e.space(.Lines) }) { mut v =>
         let name = v.style(ui.Style { font: e.font(.Body).shrinks(e.theme.text.label_least), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
         // At the largest text a title takes the lines it needs, and a long word is set a little smaller.
@@ -134,18 +156,27 @@ priv fn row_words<Msg>(mut v: ui.View<Msg>, e: Env, title: str, caption: str, de
                 for i in 0..detail.len() { if !(detail[i] is .Code(_)) { item_detail(mut v, e, i, detail[i]) } }
             }
         }
-        // A command stands on lines of its own, however long.
+        // A command stands on lines of its own, however long. Nothing is put between its lines: the engine leaves that
+        // out when it measures code, and the last line would be cut.
         for i in 0..detail.len() {
             if detail[i] is .Code(command) && command != "" {
-                let st = v.style(ui.Style { font: e.type_of(.Mono, e.pt(e.theme.text.footnote), ui.FACE_REGULAR, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
-                v.col_ix(i, ui.Box {}) { mut v => v.text_box("code", command, .Fill, .Hug, st) }
+                let st = v.style(ui.Style { font: e.type_of(.Mono, e.pt(e.theme.text.footnote), ui.FACE_REGULAR, .Left).lines(0.0, false), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.col_ix(i, ui.Box { w: .Fill }) { mut v => v.text_box("code", command, .Fill, .Hug, st) }
             }
         }
     }
     if value != "" {
-        v.row("value", ui.Box { w: .Hug, align: .Center }) { mut v =>
-            span(mut v, e, "number", value, .Body, .Secondary, if has_digits(value) { e.theme.text.figure_least } else { 1.0 })
-            rolls(mut v, e, value)
+        let most = shared - v.measure_text(title, e.font(.Body)) - e.space(.Tight)
+        // Only where two lines hold it: else the engine puts it under the words, on one.
+        let long = shared > 0.0 && caption == "" && detail.len() == 0 && !has_digits(value) && v.measure_text(value, e.font(.Body)) > most && two_lines(mut v, e, value, most)
+        v.row("value", ui.Box { w: if long { .Fixed(most) } else { .Hug }, align: .Center }) { mut v =>
+            if long {
+                let st = v.style(ui.Style { font: ui.Font { align: .Right, ..e.font(.Body) }, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.text_box("number", value, .Fill, .Hug, st, 2)
+            } else {
+                span(mut v, e, "number", value, .Body, .Secondary, if has_digits(value) { e.theme.text.figure_least } else { 1.0 })
+                rolls(mut v, e, value)
+            }
         }
     }
 }

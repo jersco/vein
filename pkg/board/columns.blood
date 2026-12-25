@@ -59,8 +59,34 @@ pub struct Spec {
 @derive(Copy)
 priv struct Carry { from: u64, at: u64, column: u64, index: u64, id: u64, h: f32 }
 
+/// How many cards of a column the finger is past, the lifted one left out: all above those that are made, and the made
+/// ones whose middle is above it. `y` is the finger below the head of the cards, and `open` the gap on screen: before
+/// which card, and how high.
+priv fn cards_passed(plan: ui.ListPlan, y: f32, lifted: Option<u64>, open: Option<(u64, f32)>, under: f32, count: u64) -> u64 {
+    if plan.items.len() == 0 { return 0 }
+    let first = plan.items[0].item.row
+    let at = if lifted is .Some(l) && l < first { first - 1 } else { first }
+    let past = at
+    let top = plan.base
+    for p in plan.items {
+        if lifted == .Some(p.item.row) { top += p.h; continue }
+        if open is .Some((before, high)) && at == before { top += high }
+        if y > top + (p.h - (if p.item.row + 1 < count { under } else { 0.0 })) * 0.5 { past += 1 }
+        top += p.h
+        at += 1
+    }
+    past
+}
+
+/// The cards of one column that are near the screen. A function of its own: a closure that holds the cards, written where
+/// `send` is called, takes it away.
+priv fn placed<Msg>(mut v: ui.View<Msg>, list: ui.Id, query: ui.ListQuery, cards: [u64]) -> ui.ListPlan {
+    v.list_place(list, list.child("rows"), query, { k => cards[k] })
+}
+
 /// `columns` side by side, each scrolling its own cards, in all the room there is. `card` draws what is on a card and
-/// `name` says what it is called, for a screen reader. Hold a card and carry it to where it belongs; near the side of a
+/// `name` says what it is called, for a screen reader. Only the cards near the screen are made, as in `vein.list`, so a
+/// board of thousands costs what a screenful does. Hold a card and carry it to where it belongs; near the side of a
 /// narrow screen the next column comes. With the keyboard on a card, Option and an arrow move it; a screen reader has
 /// the same as actions.
 ///
@@ -105,19 +131,43 @@ pub fn columns<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, 
             // scrolls under them draws nothing again.
             let here = v.where_is(window, ui.Rect.zero(), carrying)
 
+            // Where the gap was in the draw before, so that the places worked out here are the places on screen.
+            let open_in = v.slide("open.column", -1.0)
+            let open_at = v.slide("open.at", 0.0)
+            // Which cards of each column are near the screen, found as a list finds its rows. A column that is paged out
+            // of sight makes none, but for the one a card was lifted from, which holds the finger.
+            let under = e.space(.Near)
+            let lists: Vec<ui.Id> = [window.index(c).child("column").child("cards").child("list") for c in 0..n]
+            let plans: Vec<Option<ui.ListPlan>> = []
+            let tops: Vec<f32> = []
+            for c in 0..n {
+                let left = c.to_f32() * stride - at * stride + lead
+                let shows = !one || (left < room.w + stride && left + wide > -stride) || (carrying && c == from.x.to_u64())
+                let query = ui.ListQuery {
+                    shape: ui.ListShape.new([ui.ListGroup { count: columns[c].cards.len() }])
+                    heights: ui.ListHeights { row: e.pt(44.0) + under }
+                    // The cards go to their places at once.
+                    springs: ui.ListSprings { make_room: ui.motion.INSTANT, appear: ui.motion.INSTANT, scroll: ui.motion.INSTANT }
+                }
+                plans.push(if shows { .Some(placed(mut v, lists[c], query, columns[c].cards)) } else { .None })
+                // Kept up to date all along, but only a card in the air is drawn by it.
+                tops.push(v.where_is(lists[c].child("rows"), ui.Rect.zero(), carrying && shows).y)
+            }
+
             // Where it would go: the column under the finger, and as many cards down it as the finger is past.
             let over: u64 = 0
             let index: u64 = 0
             if carrying {
                 let x = finger_x.x - here.x - lead + at * stride
                 over = std.num.min<u64>(ui.nonneg_f32(x / stride).to_u64(), n - 1)
-                for k in 0..columns[over].cards.len() {
-                    if over == from.x.to_u64() && k == place.x.to_u64() { continue }
-                    // The card's own box, by the path it is drawn under below.
-                    let r = v.where_is(window.index(over).child("column").child("cards").index(columns[over].cards[k]), ui.Rect.zero())
-                    if r.h > 0.0 && finger_y.x > r.y + r.h * 0.5 { index += 1 }
+                if plans[over] is .Some(plan) {
+                    let lifted: Option<u64> = if over == from.x.to_u64() { .Some(place.x.to_u64()) } else { .None }
+                    let open: Option<(u64, f32)> = if open_in.x == over.to_f32() { .Some((open_at.x.to_u64(), high.x + under)) } else { .None }
+                    index = cards_passed(plan, finger_y.x - tops[over], lifted, open, under, columns[over].cards.len())
                 }
+                v.slide_set(open_at, index.to_f32())
             }
+            v.slide_set(open_in, if carrying { over.to_f32() } else { -1.0 })
 
             // The card that was lifted, which its column may since have lost.
             let f = from.x.to_u64()
@@ -135,66 +185,103 @@ pub fn columns<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, 
                             v.text_box("title", columns[c].title, .Fill, .Hug, v.style(ui.Style { font: e.font(.Headline), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
                             v.text("count", "${columns[c].cards.len()}", v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
                         }
-                        v.scroll("cards", ui.Box { w: .Fill, h: .Fill, gap: e.space(.Near) }) { mut v =>
+                        v.scroll("cards", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                             // A card held near the head or the foot of a long column takes it along, as in a list.
                             let port = v.where_is(v.scope_id(), ui.Rect.zero(), carrying)
                             if carrying && c == over && port.h > 0.0 {
                                 let _ = v.autoscroll(vein.edge_speed(finger_y.x, port), false)
                             }
-                            let shown: u64 = 0
-                            for k in 0..columns[c].cards.len() {
-                                let id = columns[c].cards[k]
-                                let lifted = carrying && c == from.x.to_u64() && k == place.x.to_u64()
-                                if !lifted {
-                                    if carrying && c == over && shown == index { v.spacer("gap", .Fill, .Fixed(high.x)) }
-                                    shown += 1
+                            let near = plans[c]
+                            let .Some(plan) = near else { return }
+                            // Opened and ended, not closures' bodies: two more of those, and `send` is taken for itself.
+                            let list = v.open_col("list", ui.Box { w: .Fill })
+                            let held_rows = v.open_col("rows", ui.Box { w: .Fill })
+                                let rows = v.scope_id()
+                                let count = columns[c].cards.len()
+                                let first = if plan.items.len() > 0 { plan.items[0].item.row } else { 0u64 }
+                                let end = first + plan.items.len()
+                                let lift: Option<u64> = if carrying && c == from.x.to_u64() { .Some(place.x.to_u64()) } else { .None }
+                                // Out of sight and still made: the card the keyboard is on, and the one in the air,
+                                // which holds the finger.
+                                let kept: Vec<u64> = []
+                                if !e.focused.is_none() {
+                                    for k in 0..count { if rows.index(columns[c].cards[k]).child("card").child("press") == e.focused { kept.push(k) } }
                                 }
-                                let called = name(id)
-                                let press = send(.Press(id))
-                                // Everything a screen reader or the keyboard can do with this card.
-                                let above = send(.Move { card: id, column: columns[c].id, index: if k > 0 { k - 1 } else { 0u64 } })
-                                let below = send(.Move { card: id, column: columns[c].id, index: k + 1 })
-                                let back = send(.Move { card: id, column: columns[if c > 0 { c - 1 } else { 0u64 }].id, index: k })
-                                let on = send(.Move { card: id, column: columns[if c + 1 < n { c + 1 } else { c }].id, index: k })
-                                // Where a finger lets it go, if it is the one being carried.
-                                let landed = send(.Move { card: moving, column: columns[over].id, index })
-                                let slot = v.style(ui.Style { opacity: if lifted { 0.0 } else { 1.0 }, clip_children: lifted, transition: .Snap, pad: ui.Insets.zero() })
-                                v.col_ix(id, ui.Box { w: .Fill, h: if lifted { .Fixed(0.0) } else { .Hug }, style: slot }) { mut v =>
-                                    // Asked in every draw, so that it is known when a card is carried over.
-                                    let _ = v.where_is(v.scope_id(), ui.Rect.zero(), carrying)
-                                    let mark = v.declared()
-                                    let ground = v.style(e.outlined(ui.Style { bg: .Some(e.card(v)), pad: ui.Insets.zero() }, e.theme.shape.card))
-                                    vein.pressable(mut v, e, "card", called, ui.Box { w: .Fill, min_h: 44.0, justify: .Center, pad: ui.Insets.all(e.space(.Item)), style: ground }, move press) { mut v, _down => card(mut v, e, id) }
-                                    if v.has_since(mark, e.focused) {
-                                        v.key(.Up, ui.Mods { opt: true }, above.clone())
-                                        v.key(.Down, ui.Mods { opt: true }, below.clone())
-                                        v.key(.Left, ui.Mods { opt: true }, back.clone())
-                                        v.key(.Right, ui.Mods { opt: true }, on.clone())
+                                if lift is .Some(l) && l < count && !(kept.len() > 0 && kept[0] == l) { kept.push(l) }
+                                let made: Vec<(u64, bool)> = [(k, true) for k in kept if k < first]
+                                let head = made.len()
+                                for k in first..end { made.push((k, false)) }
+                                let tail = made.len()
+                                for k in kept { if k >= end { made.push((k, true)) } }
+                                let shown = if lift is .Some(l) && l < first { first - 1 } else { first }
+                                let below = plan.total - plan.base
+                                for p in plan.items { below -= p.h }
+                                for i in 0..made.len() + 1 {
+                                    if i == head { v.spacer("above", .Fill, .Fixed(plan.base)) }
+                                    if i == tail {
+                                        if carrying && c == over && shown == index { v.spacer("gap", .Fill, .Fixed(high.x + (if count > 0 { under } else { 0.0 }))) }
+                                        v.spacer("below", .Fill, .Fixed(ui.nonneg_f32(below)))
                                     }
-                                    if k > 0 { v.spoken_action(e.say("Move up"), move above) }
-                                    if k + 1 < columns[c].cards.len() { v.spoken_action(e.say("Move down"), move below) }
-                                    if c > 0 { v.spoken_action(e.fill("Move to {name}", [("name", columns[c - 1].title.clone())]), move back) }
-                                    if c + 1 < n { v.spoken_action(e.fill("Move to {name}", [("name", columns[c + 1].title.clone())]), move on) }
-                                    if v.pan(.Hold) is .Some(ev) {
-                                        if ev.kind is .Start {
-                                            v.feel(.Knock)
-                                            v.slide_set(up, 1.0)
-                                            v.slide_set(from, c.to_f32())
-                                            v.slide_set(place, k.to_f32())
-                                            v.slide_set(grab_x, ev.x - ev.rect.x)
-                                            v.slide_set(grab_y, ev.y - ev.rect.y)
-                                            v.slide_set(high, ev.rect.h)
+                                    if i == made.len() { continue }
+                                    let (k, spare) = made[i]
+                                    let id = columns[c].cards[k]
+                                    let lifted = lift == .Some(k)
+                                    if !lifted && !spare {
+                                        if carrying && c == over && shown == index { v.spacer("gap", .Fill, .Fixed(high.x + under)) }
+                                        shown += 1
+                                    }
+                                    let called = name(id)
+                                    let press = send(.Press(id))
+                                    // Everything a screen reader or the keyboard can do with this card.
+                                    let above = send(.Move { card: id, column: columns[c].id, index: if k > 0 { k - 1 } else { 0u64 } })
+                                    let below = send(.Move { card: id, column: columns[c].id, index: k + 1 })
+                                    let back = send(.Move { card: id, column: columns[if c > 0 { c - 1 } else { 0u64 }].id, index: k })
+                                    let on = send(.Move { card: id, column: columns[if c + 1 < n { c + 1 } else { c }].id, index: k })
+                                    // Where a finger lets it go, if it is the one being carried.
+                                    let landed = send(.Move { card: moving, column: columns[over].id, index })
+                                    // The gap under a card is part of it, so that the heights the list learns add up. A
+                                    // lifted card leaves only that, and one kept out of sight nothing.
+                                    let last = k + 1 == count
+                                    let tall: ui.Sizing = if lifted { .Fixed(if last || spare { 0.0 } else { under }) } else if spare { .Fixed(0.0) } else { .Hug }
+                                    let foot = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if last || lifted || spare { 0.0 } else { under } }
+                                    let slot = v.style(ui.Style { opacity: if lifted || spare { 0.0 } else { 1.0 }, clip_children: lifted || spare, transition: .Snap, pad: ui.Insets.zero() })
+                                    v.col_ix(id, ui.Box { w: .Fill, h: tall, pad: foot, style: slot }) { mut v =>
+                                        v.describe_place(k + 1, count)
+                                        let mark = v.declared()
+                                        let ground = v.style(e.outlined(ui.Style { bg: .Some(e.card(v)), pad: ui.Insets.zero() }, e.theme.shape.card))
+                                        vein.pressable(mut v, e, "card", called, ui.Box { w: .Fill, min_h: 44.0, justify: .Center, pad: ui.Insets.all(e.space(.Item)), style: ground }, move press) { mut v, _down => card(mut v, e, id) }
+                                        if v.has_since(mark, e.focused) {
+                                            v.key(.Up, ui.Mods { opt: true }, above.clone())
+                                            v.key(.Down, ui.Mods { opt: true }, below.clone())
+                                            v.key(.Left, ui.Mods { opt: true }, back.clone())
+                                            v.key(.Right, ui.Mods { opt: true }, on.clone())
                                         }
-                                        v.slide_set(finger_x, ev.x)
-                                        v.slide_set(finger_y, ev.y)
-                                        if ev.kind is .End | .Cancel {
-                                            v.slide_set(up, 0.0)
-                                            if ev.kind is .End && carrying { v.answer(move landed) } else { let _ = move landed }
+                                        if k > 0 { v.spoken_action(e.say("Move up"), move above) }
+                                        if k + 1 < columns[c].cards.len() { v.spoken_action(e.say("Move down"), move below) }
+                                        if c > 0 { v.spoken_action(e.fill("Move to {name}", [("name", columns[c - 1].title.clone())]), move back) }
+                                        if c + 1 < n { v.spoken_action(e.fill("Move to {name}", [("name", columns[c + 1].title.clone())]), move on) }
+                                        if v.pan(.Hold) is .Some(ev) {
+                                            if ev.kind is .Start {
+                                                v.feel(.Knock)
+                                                v.slide_set(up, 1.0)
+                                                v.slide_set(from, c.to_f32())
+                                                v.slide_set(place, k.to_f32())
+                                                v.slide_set(grab_x, ev.x - ev.rect.x)
+                                                v.slide_set(grab_y, ev.y - ev.rect.y)
+                                                // The card's own height, without the gap under it.
+                                                v.slide_set(high, ev.rect.h - (if last { 0.0 } else { under }))
+                                            }
+                                            v.slide_set(finger_x, ev.x)
+                                            v.slide_set(finger_y, ev.y)
+                                            if ev.kind is .End | .Cancel {
+                                                v.slide_set(up, 0.0)
+                                                if ev.kind is .End && carrying { v.answer(move landed) } else { let _ = move landed }
+                                            } else { let _ = move landed }
                                         } else { let _ = move landed }
-                                    } else { let _ = move landed }
+                                    }
                                 }
-                            }
-                            if carrying && c == over && shown == index { v.spacer("gap", .Fill, .Fixed(high.x)) }
+                            v.end(held_rows)
+                            v.end(list)
                         }
                     }
                 }

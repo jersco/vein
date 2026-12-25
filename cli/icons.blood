@@ -312,7 +312,9 @@ pub fn Project.icon_names(p: Project, a: App) -> Names needs { Mac } fails { Sto
 
 // Where drawings come from
 
-const MATERIAL_REPO: str = "https://raw.githubusercontent.com/google/material-design-icons"
+/// Google's repository, and a server that has the same files, for when the first is too busy.
+const MATERIAL_REPO: str = "https://raw.githubusercontent.com/google/material-design-icons/"
+const MATERIAL_MIRROR: str = "https://cdn.jsdelivr.net/gh/google/material-design-icons@"
 
 /// The framework's tables: which Material and Phosphor icon stands for an SF Symbol, our own marks, and the Material
 /// Symbols there are, each with a check of its files.
@@ -355,10 +357,36 @@ pub fn Tables.material_of(t: Tables, name: str, direct: bool) -> str {
 /// Where the Material drawings are kept after the first time.
 fn Project.icon_cache(p: Project) -> str { "${p.home}/.toolchain/icons" }
 
-fn download(url: str, to: str, what: str) needs { Mac } fails { Stop } {
+/// Whether what went wrong may be over a moment later: the server's trouble or too many asking, and a connection that
+/// could not be made or broke, which curl tells by its number.
+fn passing(code: u64, said: str) -> bool {
+    for n in ["(7)", "(18)", "(28)", "(35)", "(52)", "(55)", "(56)", "(92)"] { if said.contains("curl: $n") { return true } }
+    code == 408u64 || code == 429u64 || code >= 500u64
+}
+
+/// Downloads `url` to `to`, which is there only once all of it is. A passing fault is waited out over `pauses`, a 404
+/// fails at once with `gone`. Every second try asks `mirror`, where there is one, whose word on what is gone does not
+/// count. The pauses are in ms, about a minute in all; `proto` is what curl may speak, https everywhere but in a test.
+pub fn fetch_file(url: str, to: str, what: str, gone: str, mirror: str = "", pauses: Vec<u64> = [1000, 2000, 4000, 8000, 16000, 30000], proto: str = "=https") needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Stop } {
     make_dir(folder_of(to))?
-    let r = run(["curl", "-fsSL", "--retry", "3", "--proto", "=https", "-o", to.clone(), url.clone()])
-    if !r.ok { fail Stop { words: "Could not download $what. Check the connection and try again.\n${r.words()}" } }
+    let part = "$to.part"
+    for n in 0..pauses.len() + 1u64 {
+        let second = mirror != "" && n % 2u64 == 1u64
+        let from = if second { mirror.clone() } else { url.clone() }
+        let r = run(["curl", "-sSL", "--proto", proto.clone(), "--connect-timeout", "20", "-w", "%{http_code}", "-o", part.clone(), from])
+        let code = std.num.parse_u64(r.out.trim()) ?? 0u64
+        if r.ok && code >= 200u64 && code < 300u64 {
+            try { std.sys.Fs.rename(part, to)? } catch { std.sys.IoError { kind, .. } => fail Stop { words: "Could not write $to: ${kind.message()}." } }
+            return
+        }
+        remove(part.clone())
+        if !second && (code == 404u64 || code == 410u64) { fail Stop { words: gone.clone() } }
+        let fault = if code >= 400u64 { "the server answered $code" } else { r.err.trim().clone() }
+        if !second && !passing(code, r.err) { fail Stop { words: "Could not download $what: $fault. Check the connection and try again." } }
+        if n == pauses.len() { fail Stop { words: "Could not download $what: $fault, at every try for about a minute. Try again later." } }
+        say(dim("Downloading $what: $fault. Trying again in ${pauses[n] / 1000u64} s."))
+        std.sys.Clock.sleep(std.time.millis(pauses[n].to_i64()))
+    }
 }
 
 /// What git calls a file's content.
@@ -382,7 +410,11 @@ pub fn Project.material(p: Project, t: Tables, name: str) -> Vec<str> needs { Ma
     let ids = ""
     for i in 0..MATERIAL_FILES.len() {
         let file = "${p.icon_cache()}/material/${name}_${MATERIAL_FILES[i]}.svg"
-        if !exists(file) { download("$MATERIAL_REPO/${t.commit}/symbols/web/$name/materialsymbolsoutlined/${name}_${MATERIAL_FILES[i]}.svg", file, "the Material Symbol $name")? }
+        if !exists(file) {
+            let at = "${t.commit}/symbols/web/$name/materialsymbolsoutlined/${name}_${MATERIAL_FILES[i]}.svg"
+            fetch_file("$MATERIAL_REPO$at", file, "the Material Symbol $name",
+                "There is no Material Symbol \"$name\" to download. See https://fonts.google.com/icons", "$MATERIAL_MIRROR$at")?
+        }
         let bytes = read(file)?
         ids.push(blob_id(bytes))
         files.push(std.text.from_utf8_lossy(bytes))
@@ -571,7 +603,7 @@ fn Project.package_of(p: Project, set: IconSet) -> str needs { Mac } fails { Sto
     let fine = exists(file) && base64(std.crypto.sha512(read(file)?.view_of())) == set.hash
     if !fine {
         say("Downloading ${before(set.licence, ",")}...")
-        download(set.package, file, set.licence)?
+        fetch_file(set.package, file, set.licence, "${set.licence} is no longer at ${set.package}.")?
         if base64(std.crypto.sha512(read(file)?.view_of())) != set.hash { remove(file); fail Stop { words: "The download of ${set.name} is not the file it should be. Try again." } }
     }
     file

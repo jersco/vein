@@ -35,10 +35,13 @@ pub struct Steps {
 ///     if at == 0 { s.goal_answers(mut v, e) } else { s.day_answers(mut v, e) }
 /// }
 /// ```
+@inline
 pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: Steps, send: |StepEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ()) {
     let of = std.num.max<u64>(flow.of, 1)
     let at = std.num.min<u64>(flow.at, of - 1)
-    let (back, skip, next) = (send(.Back), send(.Skip), send(.Next))
+    // One place calls `send`, as the compiler wants of a part that is drawn in place.
+    let taps = [send(t) for t in [StepEvent.Back, StepEvent.Skip, StepEvent.Next]]
+    let (back, skip, next) = (taps[0].clone(), taps[1].clone(), taps[2].clone())
     v.row(key, ui.Box { h: .Fill, justify: .Center }) { mut v =>
         let wide = std.num.min<f32>(v.width(), e.theme.space.widest)
         v.col("column", ui.Box { w: .Fixed(wide), h: .Fill }) { mut v =>
@@ -73,7 +76,7 @@ pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: S
                     v.col_ix(page, ui.Box { h: .Fill }) { mut v =>
                         if moving { v.follow(turn, page_stops(depth, room, e.look.calm)) }
                         if !current { v.decorative() }
-                        step_page(mut v, e, section, title, hint, if current { .Some((at, of)) } else { .None }, page, body)
+                        step_page(mut v, e, section, title, hint, if current { .Some((at, of)) } else { .None }, page) { mut v, asked => body(mut v, asked) }
                     }
                 }
             }
@@ -81,7 +84,7 @@ pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: S
             if live { v.key(.Enter, ui.Mods {}, next.clone()) }
             v.col("foot", ui.Box { pad: ui.Insets { left: e.theme.space.margin, top: e.space(.Near), right: e.theme.space.margin, bottom: e.space(.Near) + e.look.safe.bottom } }) { mut v =>
                 let words = if flow.next == "" { e.say("Continue") } else { flow.next.clone() }
-                button(mut v, e.loading(flow.busy), "next", words, ButtonSpec { style: .Prominent, size: .Large, disabled: !live, fill: true }, next.clone())
+                button(mut v, e.loading(flow.busy), "next", words, next.clone(), ButtonSpec { style: .Prominent, size: .Large, disabled: !live, fill: true })
             }
         }
     }
@@ -105,7 +108,7 @@ priv fn step_bar<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, of: u64, at: u64, 
                 v.stack("strokes", ui.Box { h: .Fixed(e.stroke_h()) }) { mut v => strokes(mut v, e, "of", wide, done * of.to_f32(), of, false) }
                 v.decorative()
             }
-            if words != "" { button(mut v, e, "skip", words, ButtonSpec { style: .Plain }, move pass) }
+            if words != "" { button(mut v, e, "skip", words, move pass, ButtonSpec { style: .Plain }) }
             else { let _ = move pass }
         }
     }
@@ -119,6 +122,7 @@ priv fn page_stops(depth: f32, room: f32, calm: bool) -> [ui.Stop; 3] {
 }
 
 /// A page's question and answers. `here` is its number and the count when it is the one asked, not the one leaving.
+@inline
 priv fn step_page<Msg>(mut v: ui.View<Msg>, e: Env, section: str, title: str, hint: str, here: Option<(u64, u64)>, page: u64, body: |mut ui.View<Msg>, u64| -> ()) {
     v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets.xy(e.theme.space.margin, e.space(.Part)) }) { mut v =>
         v.col("all", ui.Box { gap: e.space(.Part) }) { mut v =>

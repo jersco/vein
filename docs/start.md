@@ -1,7 +1,10 @@
 # Your first app
 
 For iPhone and Mac apps you need a Mac with an Apple chip and Xcode 26 or later. Android and web apps can also be made on
-Linux (on one with an ARM chip only web apps). `vein doctor` says what is missing and how to get it.
+Linux (on one with an ARM chip only web apps). Web apps need no Xcode at all: where there is no compiler that can build
+for the web, as Apple's in Xcode 26 cannot, `vein` gets Zig (about 55 MB) the first time it needs one. `vein doctor` says
+what is missing and how to get it. `vein doctor --fix` also mends what needs no password, no licence and no large download,
+and says each thing it did.
 
 ```sh
 curl -fsSL https://github.com/jersco/vein/releases/latest/download/install.sh | sh
@@ -16,11 +19,22 @@ gets the newest version, and `vein upgrade 0.1.0` a certain one. To remove it, d
 `# vein` from your shell's settings.
 
 The first time, `vein` downloads the Blood compiler (about 120 MB) and checks it. After that a new app takes a tenth of a
-second. `vein dev` opens it on your iPhone if one is connected, and else in a simulator.
+second. `vein dev` opens it on your iPhone if one is connected, and else in a simulator. `vein dev web` runs it for your browser instead, at the address it prints.
 
 Open `app.blood`, change a text and save. The running app changes at once and keeps its state; other changes take the
 compiler about a second.
-While it runs, `i`, `a`, `w` and `m` open it in more places too, and every save goes to all of them; `?` lists the keys.
+While it runs, `i`, `a`, `w` and `m` open it in more places too, and every save goes to all of them. `t` runs the tests,
+`l` shows what the app has said, and `?` lists the keys.
+
+`vein logs` shows the same from another terminal: the app's own lines, `--all` for the system's too, a word to look for,
+`--follow` to go on. `vein ps` says what runs, where, and how to stop it.
+
+`dbg(x)` writes `x` with its file and line, and gives `x` back. On Android, in the iPhone simulator and on a Mac the line is
+in `vein logs`; on an iPhone it is in the phone's own log, which Console.app shows. **On the web it writes nothing yet:**
+Blood has no way out for it there, so `vein dev` says as much when you save a call of it, and `vein dev mac` shows it.
+
+A build of `vein dev` computes about 1.5 times as long as the released app, so judge speed with `vein measure`, which
+builds the app as it is released.
 
 ## What is in the folder
 
@@ -61,7 +75,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     vein.navigation(mut v, e, "home", vein.Bar { title: "Hello" }, { _t => .Tapped }) { mut v =>
         vein.section(mut v, e, "start", "", "") { mut v =>
             vein.row(mut v, e, "taps", vein.Row { title: "Taps", value: "${s.taps}" })
-            vein.button(mut v, e, "tap", "Tap me", vein.ButtonSpec { style: .Prominent }, .Tapped)
+            vein.button(mut v, e, "tap", "Tap me", .Tapped, vein.ButtonSpec { style: .Prominent })
         }
     }
 }
@@ -98,8 +112,7 @@ iPhone, iPad, Mac, Android and the web keep the same rule:
   the app is, there is at most one write a second, and what is on disk is about a second old at most.
 - It is written at once when the person leaves: the app goes to the background or another one comes in front, the page
   is hidden or closed, another window comes in front of it, and before `vein dev` puts new code in. What the app changes
-  as it hears that it was left is written too. An iPhone or iPad app hears `application.Event.Inactive` only when it is back, so what
-  it changes on hearing it is not kept if it is ended while away.
+  as it hears that it was left is written too.
 - It is written in one step: an app killed in the middle still has the one before.
 - `App.save` runs on the app's own thread, so keep it quick. The writing happens beside it.
 - An app woken with nothing on screen writes before it goes back to sleep.

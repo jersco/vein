@@ -42,6 +42,25 @@ test "the copy loses what the project no longer has, in its hidden folders too" 
     }
 }
 
+test "the copy 0.2.6 made goes, and the folders for each app stay" {
+    provide { std.sys.SystemFs } {
+        let top = "build/test-old-copy"
+        tool.remove(top)
+        // As 0.2.6 left it: the project itself in there, with an app's folder where today its copy is.
+        for f in [".vein/live/workspace.blood", ".vein/live/pkg/ui/a.blood", ".vein/live/notes/app.blood", ".vein/live/.blood/memory"] {
+            tool.make_dir(tool.folder_of("$top/$f"))?
+            tool.write("$top/$f", std.bytes.of_str("x"))?
+        }
+        let p = tool.Project { home: top.clone(), root: top.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
+        p.drop_old_copy()
+        assert !tool.exists("$top/.vein/live")
+        tool.make_dir("$top/.vein/live/notes")?
+        tool.write("$top/.vein/live/notes/workspace.blood", std.bytes.of_str("x"))?
+        p.drop_old_copy()
+        assert tool.exists("$top/.vein/live/notes/workspace.blood")
+    }
+}
+
 test "a save writes every copy whose numbers it moved, not only its own" {
     provide { std.sys.SystemFs } {
         let top = "build/test-shadow-numbers"
@@ -68,4 +87,42 @@ test "a save writes every copy whose numbers it moved, not only its own" {
 test "only an answer that says the code runs counts as taking it" {
     for words in ["state kept", "data kept, view state reset", "restarted from saved data"] { assert tool.runs_it(words) }
     for words in ["", "The app did not load: bad library", "no|The app did not answer. It may be in the background.", "what is so?"] { assert !tool.runs_it(words) }
+}
+
+test "a key that stands for a command runs that command" {
+    assert tool.key_command('l', "notes", "") == ["logs", "--app", "notes"]
+    assert tool.key_command('t', "notes", "") == ["test"]
+    assert tool.key_command('t', "notes", "apps/notes") == ["test", "apps/notes"]
+    assert tool.key_command('z', "notes", "").len() == 0u64
+}
+
+test "the framework beside an app is written to the copy only where it differs, and an upgraded one is all noticed" {
+    provide { std.sys.SystemFs } {
+        let top = "build/test-made-copy"
+        tool.remove(top)
+        let (root, dir, m) = ("$top/root", "$top/copy", ".vein/pkg")
+        for (f, words) in [("root/.vein/pkg/a.blood", "one"), ("root/.vein/pkg/b.blood", "two"), ("root/.vein/pkg/gone.blood", "old"), ("newer.blood", "NEW")] {
+            tool.make_dir(tool.folder_of("$top/$f"))?
+            tool.write("$top/$f", std.bytes.of_str(words))?
+        }
+        let seen: Map<str, str> = Map.new()
+        tool.copy_made(root, dir, [m.clone()], mut seen)?
+        assert tool.read_text("$dir/$m/a.blood")? == "one" && tool.read_text("$dir/$m/gone.blood")? == "old"
+        // Nothing changed in the framework: the copy is not so much as read.
+        tool.write("$dir/$m/a.blood", std.bytes.of_str("mine"))?
+        tool.copy_made(root, dir, [m.clone()], mut seen)?
+        assert tool.read_text("$dir/$m/a.blood")? == "mine"
+        // Edited, to the same length. Upgraded, to a file written before the one it replaces. And one gone.
+        tool.write("$root/$m/a.blood", std.bytes.of_str("ONE"))?
+        std.sys.Fs.rename("$top/newer.blood", "$root/$m/b.blood")?
+        tool.remove("$root/$m/gone.blood")
+        tool.copy_made(root, dir, [m.clone()], mut seen)?
+        assert tool.read_text("$dir/$m/a.blood")? == "ONE" && tool.read_text("$dir/$m/b.blood")? == "NEW"
+        assert !tool.exists("$dir/$m/gone.blood")
+        // Another session, with a copy an earlier one left behind.
+        tool.write("$dir/$m/a.blood", std.bytes.of_str("stale"))?
+        let again: Map<str, str> = Map.new()
+        tool.copy_made(root, dir, [m.clone()], mut again)?
+        assert tool.read_text("$dir/$m/a.blood")? == "ONE"
+    }
 }

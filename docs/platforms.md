@@ -19,9 +19,28 @@ and goes to all of them. While it runs, `i` opens the simulator, `a` Android, `w
 phone; `I`, `A` and `P` ask which one first. `r` builds again, `R` starts the app afresh, `?` lists the keys and `q`
 quits.
 
+The phones an app is for, and the oldest ones it is tried on:
+
+| | An app runs on | The oldest we start apps on |
+|---|---|---|
+| iPhone, iPad | iOS 17 or later | iOS 18.5 |
+| Android | Android 10 or later | Android 11 |
+
+The oldest ones are emulators and simulators, on each change to Vein. Nothing tries iOS 17 or Android 10, so start your
+app on one before you say it runs there.
+
 `vein` itself runs on a Mac with an Apple chip, which can build all of these, and on Linux from 2020 or later, which can
 build for Android and the web. On Linux with an ARM chip it is the web only, because Google makes no Android tools for it.
-Linux needs nothing else installed: without clang 16 or later, `vein` gets a compiler of its own.
+Linux needs nothing else installed: without clang 16 or later, `vein` gets a compiler of its own. A Mac needs no Xcode for a
+web app: where Apple's compiler cannot build for the web, or there is none, `vein` gets the same one.
+
+## Vein Go
+
+`vein go sim` or `vein go phone` puts Vein Go there: an app that runs your project's Blood code, compiled and sent to it as
+you save, without building your app. In a project it then serves it, with a code to scan; in a running `vein dev`, `e` shows
+the code. Before it first trusts your computer it shows six digits, which have to be the ones in your terminal. It has
+Vein's plugins, and refuses by name a project that brings Swift of its own. It is for an iPhone and a simulator,
+and not for Android yet. What it does and does not do: [companions](design/companions.md#2-vein-go-on-a-phone).
 
 ## iPhone and iPad
 
@@ -59,11 +78,21 @@ When the time is up the screen goes, ready or not, so a call that never comes ca
 
 ## Android
 
-`vein setup android` gets Java, Kotlin and Google's Android SDK into vein's own folder. `vein build android` makes an
-`.apk` for Android 10 or later. Kotlin only passes on what the device can do: Blood draws every pixel, with OpenGL ES.
+`vein setup android` gets Java, Kotlin and Google's Android SDK into vein's own folder. With `--emulator` it also makes a virtual phone, which
+`vein dev android` starts by itself, without a window where there is no screen. That needs virtual machines: on Linux it
+is KVM (`/dev/kvm`), which your user may first have to be let into. `vein build android` makes an
+`.apk` for Android 10 or later. Kotlin only passes on what the device can do: Blood draws every pixel.
+
+It draws with OpenGL ES. Vulkan is there to try: with `"android": { "painter": "auto" }` in app.json the app draws with
+Vulkan where the phone has Vulkan 1.1 and its driver is not one known to crash or draw wrongly (among them Mali-G72,
+older PowerVR, several Exynos and older MediaTek chips, and Huawei's), and with OpenGL ES otherwise. The picture is the
+same. Should Vulkan crash, the next start draws with OpenGL ES and keeps to it until the app or the phone's system is
+updated; should it only give up, the app goes on with OpenGL ES until its process ends. Vulkan has not yet run on a real
+phone. `VEIN_PAINTER=vulkan vein dev android` forces it on one phone until it restarts (`opengl`, `auto` and `app` are
+the other words: `app` gives the choice back to app.json). The log, `adb logcat -s Blood`, says which one runs and why.
 
 Apps look the same as on an iPhone, with Android's manners: its Back button and gesture, its font, and Material Symbols
-for icons. So far it was only run in an emulator with Android 15. [Widgets](widgets.md#on-android) work on the Home
+for icons. So far it was only run in emulators. [Widgets](widgets.md#on-android) work on the Home
 Screen, and a [Live Activity](widgets.md#as-an-android-notification) is a notification. `health` needs Android 14, and the permissions named in
 `app.json`: [Health](device.md#health). `maps` is the web's map, from OpenStreetMap: [Maps](#maps).
 
@@ -115,8 +144,19 @@ sheets, menus and alerts.
 ## Web
 
 `build/web/notes` is a folder of plain files. Put it on any host that serves https, also in a subfolder. The smallest
-starter is about 370 KB to load the first time, compressed, and the Gallery 740 KB. It needs a current Chrome, Edge, Safari or Firefox with
+starter is about 770 KB to load the first time, compressed, and the Gallery 2.4 MB. It needs a current Chrome, Edge, Safari or Firefox with
 WebGL 2.
+
+The first visit keeps a copy of the app. After that the page still comes from your server, so a new build is seen at
+once. If it has not arrived after three seconds, or the server answers with an error, the copy opens instead: a train in a
+tunnel or a server that says nothing does not leave a blank screen. The new build is fetched behind it and opens the next
+time. A page and everything it loads are of one build, also in a tab that stays open while you deploy: the browser holds
+the build before the newest one too. Your host may send any cache headers. A redirect is followed, so an app that
+has moved, or that asks for a sign-in first, is not hidden by its old copy.
+
+Only the app's own page has this limit: its folder and `index.html`, and with [addresses](components.md#addresses) any
+path without a dot in its last part. Every other request takes as long as it takes. So a page that your own server
+makes, at such a path beside an app with addresses, must arrive within three seconds, or the app opens in its place.
 
 Blood is compiled to WebAssembly and draws with WebGL 2. Everything on the screen is also there for screen
 readers, and typing goes through a real text field, so other languages' keyboards work.

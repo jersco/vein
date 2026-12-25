@@ -111,7 +111,7 @@ export class Renderer {
     setup() {
         const gl = this.gl
         // Started together, so that a browser that can compiles them side by side.
-        const parts = Object.entries({ ...shaders }).filter(([, s]) => s.vertex)
+        const parts = Object.entries({ ...shaders }).filter(([, s]) => s.vertex && !s.android)
         const started = parts.map(([name, s]) => {
             const p = gl.createProgram()
             const stages = [[gl.VERTEX_SHADER, s.vertex], [gl.FRAGMENT_SHADER, s.fragment]].map(([kind, source]) => {

@@ -41,6 +41,6 @@ The hosts, each the part of an app its platform calls:
 | `ios/` | iPhone, iPad and Mac: `BloodViewController.m`. `surface.blood` is the engine's side, for every host |
 | `mac/` | the painter for all Apple devices, with Metal, and its shaders |
 | `web/` | `host.js`, and the painter with WebGL 2 |
-| `android/` | `BloodView.kt`, and in `host/` the painter with OpenGL ES, its shaders made from the web's |
+| `android/` | `BloodView.kt`, and in `host/` the painters with Vulkan and OpenGL ES, their shaders made from the web's |
 
 `vein test` has no host: `host/stand_ins.c` only lets it link.

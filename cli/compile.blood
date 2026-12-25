@@ -15,12 +15,15 @@ pub fn Project.env(p: Project, warm: bool) -> Vec<(str, str)> {
     all
 }
 
-/// For WebAssembly, Blood looks for a linker called wasm-ld. `folder` says which of ours it finds.
-pub fn Project.web_env(p: Project, warm: bool, folder: str) -> Vec<(str, str)> needs { std.sys.Env } {
+/// For WebAssembly, Blood looks for a linker called wasm-ld. `folder` says which of ours it finds. `.toolchain/web/clang`
+/// is there when the system's compiler cannot build for the web; see `web_tools`.
+pub fn Project.web_env(p: Project, warm: bool, folder: str) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
     let env = p.env(warm)
     env.push(("PATH", "${p.home}/.toolchain/web/$folder:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"))
     // Named as well as first in PATH: on Linux, Blood would take the system's `wasm-ld-22` before it.
     env.push(("BLOOD_WASM_LD", "${p.home}/.toolchain/web/$folder/wasm-ld"))
+    let ours = "${p.home}/.toolchain/web/clang"
+    if exists(ours.clone()) { env.push(("BLOOD_CC", ours)) }
     env
 }
 
@@ -56,32 +59,79 @@ pub fn for_xcode() needs { Mac } fails { Stop } {
     p.locked_or_stop()?
     make_dir(out)?
     // Swift is compiled after this step, so what a plugin declares is what it is compiled against.
+    // The project names the package for people; a build `vein dev` started compiles the one beside it.
+    let built = name.clone()
     for a in p.apps {
         if a.entry() != name { continue }
+        built = p.entry(a)
         let t = p.declared(a)?
         p.all_answered(a, t, "swift")?
         p.write_typed(a, t)?
     }
-    let r = p.compile([name.clone(), "--emit", "staticlib", "--target", target, "--emit-header", "$out/BloodApp.h", "-o", "$out/libBloodApp.a"], p.env(false), true)?
+    let args: Vec<str> = [built, "--emit", "staticlib", "--target", target, "--emit-header", "$out/BloodApp.h", "-o", "$out/libBloodApp.a"]
+    // A Debug build keeps `dbg()`, which a release build strips.
+    if std.sys.Env.var("CONFIGURATION") is .Some("Debug") { args.push("--dev"); args.push("--opt"); args.push("2") }
+    let r = p.compile(args, p.env(false), true)?
     say(r.words())
     if !r.ok { fail Stop { words: "error: Blood could not compile $name." } }
+    // A release build carries the shaders compiled, so that the first start after an install does not compile them.
+    // Not a Debug one: `vein dev` should not wait for it.
+    if platform != "macosx" && std.sys.Env.var("CONFIGURATION") is .Some("Release") {
+        let minimum = std.sys.Env.var("IPHONEOS_DEPLOYMENT_TARGET") ?? "17.0"
+        let built = run(["sh", p.path("${p.pkg}/ui/mac/build-metallib.sh"), platform.clone(), minimum, out.clone()])
+        if !built.ok { say("warning: the shaders were not compiled ahead, so the app compiles them when it starts.\n${built.words()}") }
+    }
 }
 
 // Downloads
 
-/// Finds the linker that web builds need, or has one downloaded.
-pub fn web_linker(home: str) needs { Mac } fails { Stop } {
+/// Which compiler web builds get.
+pub enum WebClang {
+    /// The system's, or the one BLOOD_CC names.
+    Theirs,
+    /// None here can build for the web, as Apple's in Xcode 26 cannot.
+    Lacking,
+    /// `./vein` has put Zig in clang's place already: a Linux without clang 16, or a Mac without Apple's tools.
+    Zig,
+}
+
+pub fn web_clang(home: str) -> WebClang needs { std.sys.Process, std.sys.Env } {
+    let named = std.sys.Env.var("BLOOD_CC") ?? ""
+    if named == "$home/.toolchain/zig-cc/clang" { return .Zig }
+    if named != "" { return .Theirs }
+    if run(["clang", "--print-targets"]).out.contains("wasm32") { .Theirs } else { .Lacking }
+}
+
+/// Finds what web builds need besides Blood, or has it downloaded.
+pub fn web_tools(home: str) needs { Mac } fails { Stop } { set_web_tools(home, web_clang(home))? }
+
+pub fn set_web_tools(home: str, clang: WebClang) needs { Mac } fails { Stop } {
     let web = "$home/.toolchain/web"
-    if run(["$web/link", "--version"]).ok { return }
-    let user = std.sys.Env.var("HOME") ?? ""
-    let rust = run(["sh", "-c", "ls -d \"$user\"/.rustup/toolchains/*/lib/rustlib/*/bin/rust-lld 2>/dev/null | head -1"]).out.trim()
-    let wasm_ld = run(["which", "wasm-ld"])
-    let zig = run(["which", "zig"])
-    let linker = if wasm_ld.ok { "\"${wasm_ld.out.trim()}\"" } else if zig.ok { "\"${zig.out.trim()}\" wasm-ld" } else if rust != "" { "\"$rust\" -flavor wasm" } else {
-        let zig = or_stop(run(["$home/vein", "get-zig"]))?.out.trim()
-        "\"$zig\" wasm-ld"
+    let ours = "$web/clang"
+    if clang is .Theirs {
+        // A newer Xcode can, where the last one could not.
+        if exists(ours.clone()) { remove(ours.clone()); remove("$web/link") }
+        if run(["$web/link", "--version"]).ok { return }
+        let user = std.sys.Env.var("HOME") ?? ""
+        let rust = run(["sh", "-c", "ls -d \"$user\"/.rustup/toolchains/*/lib/rustlib/*/bin/rust-lld 2>/dev/null | head -1"]).out.trim()
+        let wasm_ld = run(["which", "wasm-ld"])
+        let zig = run(["which", "zig"])
+        if wasm_ld.ok { return linker(web, "\"${wasm_ld.out.trim()}\"")? }
+        if zig.ok { return linker(web, "\"${zig.out.trim()}\" wasm-ld")? }
+        if rust != "" { return linker(web, "\"$rust\" -flavor wasm")? }
     }
-    script("$web/link", "exec $linker \"$$@\"\n")?
+    // What a new compiler writes, only as new a linker reads: our Zig links what our Zig compiles.
+    let get = command(["$home/vein", "get-zig"], "", [])
+    // It says what it downloads, and how large that is.
+    get.stderr = .Inherit
+    let zig = or_stop(run_command(get))?.out.trim()
+    if clang is .Lacking { script(ours, "exec \"$zig\" clang \"$$@\"\n")? }
+    linker(web, "\"$zig\" wasm-ld")?
+}
+
+/// Writes the scripts that `web_env` points to, around the linker `runs`.
+fn linker(web: str, runs: str) needs { Mac } fails { Stop } {
+    script("$web/link", "exec $runs \"$$@\"\n")?
     // What the page provides is not known when Blood links.
     script("$web/bin/wasm-ld", "exec \"$web/link\" --allow-undefined \"$$@\"\n")?
     // For `vein dev`, which links by itself: keeps the list of files instead.

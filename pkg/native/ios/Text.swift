@@ -1,11 +1,10 @@
 import UIKit
 
-/// Text input that needs UIKit: many lines with selection, spelling and dictation, and passwords with AutoFill.
+/// Text input that needs UIKit: many lines with selection, spelling and dictation.
 final class TextPlugin: Plugin {
     override func view(_ kind: String) -> NativeView? {
         switch kind {
         case "editor": TextEditor()
-        case "secure": SecureField()
         default: nil
         }
     }
@@ -225,9 +224,12 @@ private final class TextEditor: NativeView, UITextViewDelegate {
               let to = input.position(from: from, offset: at.length), let range = input.textRange(from: from, to: to) else { return }
         // All of it anew is not words going over a selection, and what of it stays the same has lost its looks.
         if what == "type" { entering = nil; looks.forget() }
+        // The text view may tell its delegate of this by itself. Told a second time, the app would take it that the person
+        // had typed on, and drop the edit it was about to make, such as a list's next bullet.
+        let told = looks.said
         input.replace(range, withText: typed)
         input.selectedRange = NSRange(location: at.location + typed.utf16.count, length: 0)
-        textViewDidChange(input)
+        if looks.said == told { textViewDidChange(input) }
     }
     /// On top, what Blood draws under the words shows. Behind, its color stands in for that.
     override func overChanged() { backgroundColor = isOver ? .clear : behind }
@@ -286,46 +288,4 @@ private final class TextEditor: NativeView, UITextViewDelegate {
         }
         looks.settle(in: input, font: font, color: color, say: { self.say($0, $1) }, type: type)
     }
-}
-
-private final class SecureField: NativeView, UITextFieldDelegate {
-    private let input = UITextField()
-    private var echo = Echo(), pad: CGFloat = 0
-    override var passesScroll: Bool { true }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        input.isSecureTextEntry = true
-        input.autocorrectionType = .no
-        input.autocapitalizationType = .none
-        input.returnKeyType = .done
-        input.delegate = self
-        input.addAction(UIAction { [unowned self] _ in changed() }, for: .editingChanged)
-        addSubview(input)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func update(_ r: PacketReader) {
-        let text = r.text(), words = r.text()
-        input.font = .systemFont(ofSize: r.num())
-        input.textColor = r.color()
-        input.attributedPlaceholder = NSAttributedString(string: words, attributes: [.foregroundColor: r.color()])
-        input.tintColor = r.color()
-        backgroundColor = r.color()
-        pad = r.num()
-        input.textContentType = r.flag() ? .newPassword : .password
-        if echo.isNew(text), text != input.text { input.text = text }
-        setNeedsLayout()
-    }
-    override func layoutSubviews() { super.layoutSubviews(); input.frame = bounds.insetBy(dx: pad, dy: 0) }
-    private func changed() { echo.say(input.text ?? ""); say("text") { $0.text(input.text ?? "") } }
-    override func drive(_ what: String, _ words: String) {
-        if !input.isFirstResponder { input.becomeFirstResponder() }
-        if what == "enter" { _ = textFieldShouldReturn(input) }
-        if what == "type" { input.text = words; changed() }
-        if what == "write" { input.text = (input.text ?? "") + words; changed() }
-    }
-    func textFieldDidBeginEditing(_ field: UITextField) { say("focus") }
-    func textFieldDidEndEditing(_ field: UITextField) { say("blur") }
-    func textFieldShouldReturn(_ field: UITextField) -> Bool { field.resignFirstResponder(); say("done"); return false }
 }

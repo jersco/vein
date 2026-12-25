@@ -1,4 +1,5 @@
-/// `vein doctor`: whether this Mac has all that apps need, and what to do when it does not.
+/// `vein doctor`: whether this Mac has all that apps need, and what to do when it does not. With `--fix` it mends what it
+/// can by itself: only what is in Vein's own folder, and a link of the person's own that nothing stood at.
 namespace tool
 
 fn good(words: str) needs { std.sys.Stdio } { say("${green("✓")} $words") }
@@ -21,14 +22,69 @@ priv fn apples() -> bool needs { Mac } {
     fine
 }
 
-/// Returns whether apps can be built.
-pub fn doctor() -> bool needs { Mac } fails { Stop } {
+/// `bin` or `.local/bin` of the person's own folder, when programs are looked for there.
+pub fn own_bin(path: str, user: str) -> Option<str> {
+    if user == "" { return .None }
+    let looked: Vec<str> = [p.clone() for p in path.split(":")]
+    for dir in ["$user/.local/bin", "$user/bin"] { if has(looked, dir) { return .Some(dir.clone()) } }
+    .None
+}
+
+/// Links `vein` into `dir`, unless something of that name is there already, a link that leads nowhere too.
+pub fn link_vein(home: str, dir: str) -> bool needs { Mac } {
+    let at = "$dir/vein"
+    !run(["ls", "-d", at.clone()]).ok && run(["mkdir", "-p", dir.clone()]).ok && run(["ln", "-s", "$home/vein", at.clone()]).ok
+}
+
+/// What `--fix` does, saying each thing once it is done. Nothing that asks for a password, a licence or a large download.
+fn mend(home: str) needs { Mac } fails { Stop } {
+    let done: u64 = 0
+    if !run([compiler(home), "--version"]).ok {
+        // Downloaded and checked by `./vein`, which fetches it again when it is not there.
+        let broken = folder_of(compiler(home))
+        let _ = run(["rm", "-rf", broken.clone()])
+        say("Removed the Blood compiler in $broken, which did not start.")
+        done += 1u64
+        let _ = run(["$home/vein", "help"])
+        if run([compiler(home), "--version"]).ok { say("Downloaded Blood $BLOOD again.") }
+    }
+    let clang = web_clang(home)
+    if !web_ready(home, clang) {
+        set_web_tools(home, clang)?
+        say("Set up what web apps are built with in $home/.toolchain/web.")
+        done += 1u64
+    }
+    let found = run(["sh", "-c", "command -v vein"]).ok || (std.sys.Env.var("VEIN_BY") ?? "") != "" || installed(home)
+    if !found && own_bin(std.sys.Env.var("PATH") ?? "", std.sys.Env.var("HOME") ?? "") is .Some(dir) && link_vein(home, dir.clone()) {
+        say("Linked $dir/vein to $home/vein, so that `vein` works from every folder.")
+        done += 1u64
+    }
+    if done == 0u64 { say("Nothing to mend by itself.") }
+    say("")
+}
+
+/// Whether a web build has nothing left to fetch or write.
+priv fn web_ready(home: str, clang: WebClang) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    (!(clang is .Lacking) || exists("$home/.toolchain/web/clang")) && run(["$home/.toolchain/web/link", "--version"]).ok
+}
+
+priv fn web_report(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let clang = web_clang(home)
+    let ready = web_ready(home, clang)
+    if clang is .Theirs {
+        if ready { good("The linker for web apps") } else { note("The linker for web apps comes with the first web build, or now with vein doctor --fix.") }
+    } else if ready { good("Web apps are built with Zig, which `vein` brought, as there is no clang here that can") } else { note("No clang here can build for the web. Zig can (about 55 MB), and comes with the first web build, or now with vein doctor --fix.") }
+}
+
+/// Returns whether apps can be built. With `fix` it first mends what it can.
+pub fn doctor(fix: bool = false) -> bool needs { Mac } fails { Stop } {
     let home = home()?
+    if fix { mend(home)? }
     let fine = true
     // Elsewhere there are Android and web apps, and nothing of Apple's to look for.
     if std.os.target() is .MacOs { fine = apples() }
     if run([compiler(home), "--version"]).ok { good("Blood $BLOOD") } else { missing("Blood's compiler does not start. Remove $home/.toolchain and try again."); fine = false }
-    if exists("$home/.toolchain/web/link") { good("The linker for web apps") } else { note("The linker for web apps comes with the first web build.") }
+    web_report(home)
     let there = (try std.sys.Fs.resolve(run(["sh", "-c", "command -v vein"]).out.trim())).ok() ?? ""
     if there == "$home/vein" || (std.sys.Env.var("VEIN_BY") ?? "") != "" { good("`vein` works from every folder") } else { note(if installed(home) { "To use `vein` from every folder, put ${folder_of(folder_of(home))}/bin on your PATH." } else { "To use `vein` from every folder: sudo ln -sf '$home/vein' /usr/local/bin/vein" }) }
     try {

@@ -15,6 +15,7 @@ pub enum Msg {
     Clock(ClockTap), Chat(ChatTap), Read(ReadTap), Write(WriteTap), Language(str), Cards(CardsMsg), Questions(QuestionsMsg)
     Tables(TablesTap)
     Palette(vein.PaletteTap<Msg>), Browser(webview.BrowserTap), Visit(str, webview.Shown), EditAddress(bool), PickProject, MovedTo(str)
+    Form(FormTap)
 }
 
 pub struct App {
@@ -38,6 +39,7 @@ pub struct App {
     cards: Cards = Cards {}
     questions: Questions = Questions {}
     tables: Tables = Tables {}
+    forms: Forms = Forms {}
     /// What the globe on the first page chose, or "" for the phone's own language.
     language: str = ""
     /// The screens pushed on the Lists tab, newest last.
@@ -176,27 +178,27 @@ priv fn App.controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         vein.section(mut v, e, "buttons", e.say("Buttons"), "") { mut v =>
             vein.cell(mut v, e, "styles", vein.Cell {}) { mut v =>
                 vein.beside(mut v, e, "three", .Item) { mut v =>
-                    vein.button(mut v, e, "prominent", e.say("Prominent"), vein.ButtonSpec { style: .Prominent }, .Tapped)
-                    vein.button(mut v, e, "bordered", e.say("Bordered"), vein.ButtonSpec { style: .Bordered }, .Tapped)
-                    vein.button(mut v, e, "plain", e.say("Plain"), vein.ButtonSpec {}, .Tapped)
+                    vein.button(mut v, e, "prominent", e.say("Prominent"), .Tapped, vein.ButtonSpec { style: .Prominent })
+                    vein.button(mut v, e, "bordered", e.say("Bordered"), .Tapped, vein.ButtonSpec { style: .Bordered })
+                    vein.button(mut v, e, "plain", e.say("Plain"), .Tapped)
                 }
             }
-            vein.button(mut v, e, "delete", e.say("Delete"), vein.ButtonSpec { role: .Destructive }, .Tapped)
-            vein.button(mut v, e, "off", e.say("Disabled"), vein.ButtonSpec { disabled: true }, .Tapped)
-            vein.button(mut v, e, "large", e.say("Large"), vein.ButtonSpec { style: .Prominent, size: .Large }, .Tapped)
+            vein.button(mut v, e, "delete", e.say("Delete"), .Tapped, vein.ButtonSpec { role: .Destructive })
+            vein.button(mut v, e, "off", e.say("Disabled"), .Tapped, vein.ButtonSpec { disabled: true })
+            vein.button(mut v, e, "large", e.say("Large"), .Tapped, vein.ButtonSpec { style: .Prominent, size: .Large })
             vein.row(mut v, e, "taps", vein.Row { title: e.say("Taps"), value: e.whole(s.taps.to_f64()) })
         }
         vein.section(mut v, e, "values", e.say("Values"), "") { mut v =>
             vein.toggle(mut v, e, "wifi", e.say("Wi-Fi"), s.wifi) { on => .Wifi(on) }
             vein.toggle(mut v, e, "bluetooth", e.say("Bluetooth"), s.bluetooth) { on => .Bluetooth(on) }
-            vein.slider(mut v, e, "volume", e.say("Volume"), s.volume, vein.Range {}) { x => .Volume(x) }
-            vein.stepper(mut v, e, "guests", e.fill("Guests: {count}", [("count", "${s.guests}")]), s.guests, 0, 5) { n => .Guests(n) }
-            vein.picker_segmented(mut v, e, "span", [e.say("Day"), e.say("Week"), e.say("Month")], s.span) { i => .Span(i) }
-            vein.picker_menu(mut v, e, "size", e.say("Size"), size_words(e, s.size), .ShowSizes)
+            vein.slider(mut v, e, "volume", e.say("Volume"), s.volume) { x => .Volume(x) }
+            vein.stepper(mut v, e, "guests", e.fill("Guests: {count}", [("count", "${s.guests}")]), s.guests, { n => .Guests(n) }, vein.StepSpec { min: 0, max: 5 })
+            vein.picker(mut v, e, "span", [e.say("Day"), e.say("Week"), e.say("Month")], s.span) { i => .Span(i) }
+            vein.row(mut v, e, "size", vein.Row { title: e.say("Size"), value: size_words(e, s.size), tap: .Some(.ShowSizes), ends: .Menu })
             let tints = [e.say("Automatic"), e.say("Red"), e.say("Orange"), e.say("Yellow"), e.say("Green"), e.say("Purple")]
             vein.color_picker(mut v, e, "tint", e.say("Tint"), s.style.tints(e), tints, s.style.accent) { i => .Accent(i) }
         }
-        vein.section(mut v, e, "plan", e.say("Inline picker"), "") { mut v => vein.picker_inline(mut v, e, "plans", [e.say("Free"), e.say("Pro")], s.plan) { i => .Plan(i) } }
+        vein.section(mut v, e, "plan", e.say("Inline picker"), "") { mut v => vein.picker(mut v, e, "plans", [e.say("Free"), e.say("Pro")], s.plan, { i => .Plan(i) }, vein.PickerSpec { look: .Rows }) }
         vein.section(mut v, e, "text", e.say("Text"), e.say("Shown on your profile.")) { mut v =>
             vein.text_field(mut v, e, "name", e.say("Name"), s.name) { move x => .Name(move x) }
             vein.row(mut v, e, "hello", vein.Row { title: e.say("Hello"), value: s.name.clone() })
@@ -236,6 +238,7 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             if title == "Fonts and icons" { s.type_screen(mut v, e); return }
             if title == "Pictures" { s.pictures(mut v, e); return }
             if title == "Live camera" { s.lens_screen(mut v, e); return }
+            if s.form_screen(mut v, e, title) { return }
             if s.native_screen(mut v, e, title) { return }
             if title == "100,000 rows" { s.long_list(mut v, e); return }
             if title == "A wall" { s.wall_page(mut v, e); return }
@@ -279,6 +282,11 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.row(mut v, e, "cards", vein.Row { title: "Cards", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("Cards")), ends: .Arrow })
             vein.row(mut v, e, "questions", vein.Row { title: "Questions", picture: .Symbol("checkmark.circle"), tap: .Some(.Open("Questions")), ends: .Arrow })
         }
+        vein.section(mut v, e, "forms", "Forms", "") { mut v =>
+            for (name, symbol) in [("Sign in", "key"), ("Sign up", "person"), ("Address", "envelope")] {
+                vein.row(mut v, e, name, vein.Row { title: name.clone(), picture: .Symbol(symbol.clone()), tap: .Some(.Open(name.clone())), ends: .Arrow })
+            }
+        }
         vein.section(mut v, e, "native", "Native views", "") { mut v =>
             for (name, symbol) in [("Map", "map"), ("Web page", "globe"), ("Browser", "globe"), ("Video", "play.rectangle"), ("Live camera", "camera.viewfinder"), ("Camera", "camera"), ("Photo library", "photo"), ("Bluetooth", "dot.radiowaves.left.and.right"), ("NFC tags", "tag"), ("Writing", "square.and.pencil")] {
                 vein.row(mut v, e, name, vein.Row { title: name.clone(), picture: .Symbol(symbol.clone()), tap: .Some(.Open(name.clone())), ends: .Arrow })
@@ -318,14 +326,14 @@ priv fn App.overlays(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let bar = vein.Bar { title: "Overlays", action: "magnifyingglass", action_words: "Commands" }
     vein.navigation(mut v, e, "overlays", bar, { t => if t is .Action { .Palette(.Open) } else { .None } }) { mut v =>
         vein.section(mut v, e, "show", "", "") { mut v =>
-            vein.button(mut v, e, "sheet", "Show sheet", vein.ButtonSpec {}, .Sheet)
-            vein.button(mut v, e, "tip", "Show small sheet", vein.ButtonSpec {}, .Tip(true))
-            vein.button(mut v, e, "alert", "Show alert", vein.ButtonSpec {}, .Alert)
-            vein.button(mut v, e, "confirm", "Show confirmation", vein.ButtonSpec {}, .Confirm)
-            vein.button(mut v, e, "menu", "Show menu", vein.ButtonSpec {}, .ShowMenu)
-            vein.button(mut v, e, "commands", "Show commands", vein.ButtonSpec {}, .ShowCommands)
-            vein.button(mut v, e, "popover", "Show popover", vein.ButtonSpec {}, .ShowPopover)
-            vein.button(mut v, e, "cover", "Show cover", vein.ButtonSpec {}, .Cover(true))
+            vein.button(mut v, e, "sheet", "Show sheet", .Sheet)
+            vein.button(mut v, e, "tip", "Show small sheet", .Tip(true))
+            vein.button(mut v, e, "alert", "Show alert", .Alert)
+            vein.button(mut v, e, "confirm", "Show confirmation", .Confirm)
+            vein.button(mut v, e, "menu", "Show menu", .ShowMenu)
+            vein.button(mut v, e, "commands", "Show commands", .ShowCommands)
+            vein.button(mut v, e, "popover", "Show popover", .ShowPopover)
+            vein.button(mut v, e, "cover", "Show cover", .Cover(true))
             vein.row(mut v, e, "last", vein.Row { title: "Last choice", value: s.last.clone() })
             vein.row(mut v, e, "storage", vein.Row { title: "Storage", caption: "12 GB of 64 GB used" })
             vein.content_unavailable(mut v, e, "empty", "No Mail", "tray", "New messages will appear here.")
@@ -346,30 +354,30 @@ priv fn App.styles(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     vein.navigation(mut v, e, "style", vein.Bar { title: "Style" }, { _t => .None }) { mut v =>
         vein.section(mut v, e, "preview", "Preview", "") { mut v =>
             vein.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
-            vein.slider(mut v, e, "volume", "Volume", s.volume, vein.Range {}) { x => .Volume(x) }
-            vein.picker_segmented(mut v, e, "span", SPANS, s.span) { i => .Span(i) }
+            vein.slider(mut v, e, "volume", "Volume", s.volume) { x => .Volume(x) }
+            vein.picker(mut v, e, "span", SPANS, s.span) { i => .Span(i) }
             vein.cell(mut v, e, "buttons", vein.Cell {}) { mut v =>
                 vein.beside(mut v, e, "three", .Item) { mut v =>
-                    vein.button(mut v, e, "prominent", "Prominent", vein.ButtonSpec { style: .Prominent }, .Tapped)
-                    vein.button(mut v, e, "bordered", "Bordered", vein.ButtonSpec { style: .Bordered }, .Tapped)
-                    vein.button(mut v, e, "plain", "Plain", vein.ButtonSpec {}, .Tapped)
+                    vein.button(mut v, e, "prominent", "Prominent", .Tapped, vein.ButtonSpec { style: .Prominent })
+                    vein.button(mut v, e, "bordered", "Bordered", .Tapped, vein.ButtonSpec { style: .Bordered })
+                    vein.button(mut v, e, "plain", "Plain", .Tapped)
                 }
             }
         }
         vein.section(mut v, e, "look", "Look", "") { mut v =>
             vein.color_picker(mut v, e, "tint", "Tint", k.tints(e), TINT_NAMES, k.accent) { i => .Accent(i) }
-            vein.picker_menu(mut v, e, "font", "Font", FONTS[k.font], .ShowFonts)
-            vein.picker_segmented(mut v, e, "lines", LINES, k.lines) { i => .Lines(i) }
+            vein.row(mut v, e, "font", vein.Row { title: "Font", value: FONTS[k.font], tap: .Some(.ShowFonts), ends: .Menu })
+            vein.picker(mut v, e, "lines", LINES, k.lines) { i => .Lines(i) }
         }
         vein.section(mut v, e, "shape", "Shape", "") { mut v =>
             vein.row(mut v, e, "corners_is", vein.Row { title: "Corners", value: "${k.corners.to_u64()} pt" })
-            vein.slider(mut v, e, "corners", "Corners", k.corners, vein.Range { min: 0.0, max: 20.0, step: 1.0 }) { x => .Corners(x) }
+            vein.slider(mut v, e, "corners", "Corners", k.corners, { x => .Corners(x) }, vein.Range { min: 0.0, max: 20.0, step: 1.0 })
             vein.row(mut v, e, "density_is", vein.Row { title: "Row height", value: "${(k.density * 100.0 + 0.5).to_u64()}%" })
             // Below 0.85 a row is lower than a finger needs.
-            vein.slider(mut v, e, "density", "Row height", k.density, vein.Range { min: 0.85, max: 1.4 }) { x => .Density(x) }
+            vein.slider(mut v, e, "density", "Row height", k.density, { x => .Density(x) }, vein.Range { min: 0.85, max: 1.4 })
         }
         vein.section(mut v, e, "motion", "Motion", "Every spring, paced together. Try the switch above.") { mut v =>
-            vein.picker_segmented(mut v, e, "pace", PACES, k.pace) { i => .Pace(i) }
+            vein.picker(mut v, e, "pace", PACES, k.pace) { i => .Pace(i) }
         }
     }
 }
@@ -381,6 +389,22 @@ impl ui.App<Msg> for App {
     fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
     fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }
+}
+
+@derive(std.Json)
+priv struct Held {
+    taps: u64, wifi: bool, bluetooth: bool, volume: f32, guests: i64, span: u64, size: u64, size_menu: bool
+    tint: u64, plan: u64, name: str, under: bool, language: str
+}
+
+/// What the Controls page holds, for `vein do state` and `why`. "" anywhere else: it says nothing of the other pages, and
+/// `why` then says that the app does not say its state, not that nothing changed.
+pub fn App.state(s: App) -> str {
+    if s.tab != 0 || s.windowed || s.components { return "" }
+    std.json.encode(Held {
+        taps: s.taps, wifi: s.wifi, bluetooth: s.bluetooth, volume: s.volume, guests: s.guests, span: s.span, size: s.size
+        size_menu: s.sizes is .Some(_), tint: s.style.accent, plan: s.plan, name: s.name.clone(), under: s.under, language: s.language.clone()
+    })
 }
 
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
@@ -417,18 +441,18 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
         vein.sheet(mut v, e, "tip", s.tip, vein.SheetBar { detent: .Fit }, { _t => .Tip(false) }) { mut v =>
             vein.text(mut v, e, "title", "As high as its words", .Title2, .Primary)
             vein.text(mut v, e, "about", "A sheet with the detent Fit measures what is in it.", .Body, .Secondary)
-            vein.button(mut v, e, "ok", "Got it", vein.ButtonSpec { style: .Prominent }, .Tip(false))
+            vein.button(mut v, e, "ok", "Got it", .Tip(false), vein.ButtonSpec { style: .Prominent })
         }
         vein.alert(mut v, e, "alert", s.alert, "Delete task?", "This can’t be undone.", alert_actions()) { i => .AlertTap(i) }
         vein.confirmation_dialog(mut v, e, "confirm", s.confirm, "Discard changes?", confirm_actions()) { i => .PickConfirm(i) }
-        vein.menu(mut v, e, "menu", s.menu, menu_actions(), .None) { i => .PickMenu(i) }
+        vein.menu(mut v, e, "menu", menu_actions(), s.menu) { i => .PickMenu(i) }
         if s.command_menu is .Some(_) || s.tab == 2 {
             let commands = s.commands()
             vein.command_menu(mut v, e, "command-menu", s.command_menu, commands.view_of()) { move picked => .PickCommand(move picked) }
         }
         vein.popover(mut v, e, "popover", s.popover, 260.0, 0.0, .ClosePopover) { mut v =>
             vein.text(mut v, e, "title", "Volume", .Headline, .Primary)
-            vein.slider(mut v, e, "volume", "Volume", s.volume, vein.Range {}) { x => .Volume(x) }
+            vein.slider(mut v, e, "volume", "Volume", s.volume) { x => .Volume(x) }
             vein.text(mut v, e, "about", "Any content fits in here.", .Footnote, .Secondary)
         }
         vein.cover(mut v, e, "cover", s.cover, vein.SheetBar { title: "Cover", cancel: "Close" }, { _t => .Cover(false) }) { mut v, move clear =>
@@ -444,9 +468,9 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
         webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
         photos.cropper(mut v, e, s.device.more.crop) { move t => .Act(.Media(.Cut(t))) }
         let fonts = [vein.Action { words: x.clone() } for x in FONTS]
-        vein.menu(mut v, e, "fonts", s.fonts, fonts, .Some(s.style.font)) { i => .Font(i ?? s.style.font) }
+        vein.menu(mut v, e, "fonts", fonts, s.fonts, { i => .Font(i ?? s.style.font) }, vein.MenuSpec { checked: .Some(s.style.font) })
         let sizes = [vein.Action { words: size_words(e, i) } for i in 0u64..3u64]
-        vein.menu(mut v, e, "sizes", s.sizes, sizes, .Some(s.size)) { i => .Size(i ?? s.size) }
+        vein.menu(mut v, e, "sizes", sizes, s.sizes, { i => .Size(i ?? s.size) }, vein.MenuSpec { checked: .Some(s.size) })
     }
 }
 
@@ -464,6 +488,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Heard(h) => s.device.hear(h, mut cmds)
         .Media(m) => s.screens.on(m)
         .Lens(x) => if !s.device.from_camera(x) { s.lens.on(x, mut cmds) }
+        .Form(x) => s.forms.on(x)
         .Clock(x) => s.clocks.on(x, mut cmds)
         .Chat(x) => s.chat.on(x, mut cmds)
         .Read(x) => s.reading.on(x, mut cmds)

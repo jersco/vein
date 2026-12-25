@@ -35,6 +35,8 @@ struct KeptSlide {
     fresh: bool = false
     /// `draw` is run once more when it arrives: see `View.draw_when_there`.
     wake: bool = false
+    /// Sent back each time it arrives, so it moves only while it can be seen: see `View.draw_when_there`.
+    for_ever: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -63,6 +65,9 @@ struct SpringRollback {
 }
 
 pub struct SpringBook {
+    /// Where the springs and the slides are, once there are many.
+    spring_places: ui.engine.Places = ui.engine.Places {}
+    slide_places: ui.engine.Places = ui.engine.Places {}
     numbers: Vec<ui.engine.KeptNumbers> = []
     /// Texts that move when they change: see `View.transition`.
     words: Vec<ui.engine.TextMove> = []
@@ -149,8 +154,21 @@ fn SpringBook.begin(mut b: ui.engine.SpringBook) {
 @budget(max_heap_allocs: 0)
 priv fn SpringBook.find(b: ui.engine.SpringBook, id: ui.Id) -> Option<u64> {
     if b.next < b.items.len() && b.items[b.next].id == id { return .Some(b.next) }
+    if b.spring_places.covers(b.items.len()) { return b.spring_places.find(id) }
     for i in 0..b.items.len() { if b.items[i].id == id { return .Some(i) } }
     .None
+}
+
+/// Brings `spring_places` up to the springs.
+fn SpringBook.place_springs(mut b: ui.engine.SpringBook) {
+    if b.items.len() <= SCANNED { return }
+    for i in b.spring_places.ids.len()..b.items.len() { b.spring_places.add(b.items[i].id) }
+}
+
+/// Brings `slide_places` up to the slides.
+fn SpringBook.place_slides(mut b: ui.engine.SpringBook) {
+    if b.slides.len() <= SCANNED { return }
+    for i in b.slide_places.ids.len()..b.slides.len() { b.slide_places.add(b.slides[i].id) }
 }
 
 /// The spring `id` at `now_ns`, on its way to `target`. A new one starts there. The first ask of
@@ -160,6 +178,7 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
         .Some(i) => i
         .None => {
             b.items.push(ui.engine.NamedSpring { id, track: ui.motion.Track.rest(target), seen: b.draw })
+            b.place_springs()
             b.items.len() - 1
         }
     }
@@ -186,6 +205,10 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
 fn SpringBook.slide_near(b: ui.engine.SpringBook, id: ui.Id, near: u64) -> Option<u64> {
     let count = b.slides.len()
     let from = std.num.min<u64>(near, count)
+    if b.slide_places.covers(count) {
+        for i in from..std.num.min<u64>(from + 2, count) { if b.slides[i].id == id { return .Some(i) } }
+        return b.slide_places.find(id)
+    }
     for i in from..count { if b.slides[i].id == id { return .Some(i) } }
     for i in 0..from { if b.slides[i].id == id { return .Some(i) } }
     .None
@@ -203,6 +226,7 @@ fn SpringBook.slide(mut b: ui.engine.SpringBook, id: ui.Id, start: f32) -> u64 {
     }
     b.near = b.slides.len()
     b.slides.push(ui.engine.KeptSlide { id, track: ui.motion.Track.rest(start), seen: b.draw })
+    b.place_slides()
     b.slides.len() - 1
 }
 
@@ -231,8 +255,12 @@ fn SpringBook.aim_slide(mut b: ui.engine.SpringBook, i: u64, target: f32, token:
 @budget(max_heap_allocs: 0)
 fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
     let draw = b.draw
+    let springs = b.items.len()
     b.items.retain { s => s.seen == draw }
+    if b.items.len() != springs { b.spring_places.clear(); b.place_springs() }
+    let slides = b.slides.len()
     b.slides.retain { s => s.seen == draw }
+    if b.slides.len() != slides { b.slide_places.clear(); b.place_slides() }
     b.numbers.retain { s => s.seen == draw }
     b.words.retain { s => s.seen == draw }
     b.moved = b.moved || b.moving
@@ -317,11 +345,21 @@ fn SpringBook.frame_at(mut b: ui.engine.SpringBook, t_ns: u64) -> bool {
     arrived
 }
 
-/// Whether a live number is still on its way at `now_ns`: the screen has to be painted again.
+/// Whether something that follows the live number `of` can be seen: see `Decl.seen`.
 @budget(max_heap_allocs: 0)
-fn SpringBook.live_busy(b: ui.engine.SpringBook, now_ns: u64) -> bool {
+fn Decl.followed_seen(d: ui.engine.Decl, of: ui.Id, s: ui.engine.Shown, w: f32, h: f32) -> bool {
+    for f in d.follows { if f.of == of && d.seen(s, f.node.to_u64(), w, h) { return true } }
+    false
+}
+
+/// Whether a live number is still on its way at `now_ns`: the screen has to be painted again. One that goes on for ever
+/// counts only while what follows it can be seen in `d`, which `shown` has on a screen `w` by `h`.
+@budget(max_heap_allocs: 0)
+fn SpringBook.live_busy(b: ui.engine.SpringBook, now_ns: u64, d: ui.engine.Decl, shown: ui.engine.Shown, w: f32, h: f32) -> bool {
     if b.letters_busy(now_ns) || b.icons_busy(now_ns) { return true }
-    for s in b.slides { if s.live && s.track.is_active(now_ns) { return true } }
+    for s in b.slides {
+        if s.live && s.track.is_active(now_ns) && (!s.for_ever || d.followed_seen(s.id, shown, w, h)) { return true }
+    }
     false
 }
 
@@ -353,7 +391,9 @@ fn SpringBook.undo(mut b: ui.engine.SpringBook) {
     // Not the book in use, and counting a draw would make it look like it.
     if b.draw == 0 { return }
     let draw = b.draw
+    let springs = b.items.len()
     b.items.retain { s => s.seen != draw || s.before is .Some(_) }
+    if b.items.len() != springs { b.spring_places.clear(); b.place_springs() }
     for s in mut b.items { if s.seen == draw && s.before is .Some(track) { s.track = track } }
     // Only once.
     b.begin()
@@ -401,7 +441,7 @@ fn SpringBook.rollback_scope(mut b: ui.engine.SpringBook, snap: ui.engine.Spring
         }
     }
     if b.rollback.len() > floor { b.rollback.truncate(floor) }
-    if b.items.len() > snap.len { b.items.truncate(snap.len) }
+    if b.items.len() > snap.len { b.items.truncate(snap.len); b.spring_places.clear(); b.place_springs() }
     b.next = snap.next
     if b.scope_depth == 0u64 { b.rollback.clear() }
 }

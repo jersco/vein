@@ -70,15 +70,20 @@ static void finishSaved(void) {
     dispatch_sync(writer(), ^{});
 }
 
-// The app behind `handle` has something new for the file at `url`. `stops` runs if Blood stops over giving it.
-static void changedSaved(uint64_t handle, NSURL *url, void (^stops)(void)) {
+// Hears of the app being left. Who calls this first is told first.
+static void watchSaved(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        for (NSNotificationName name in @[UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification])
+        for (NSNotificationName name in @[@"BloodLeft", UIApplicationDidEnterBackgroundNotification])
             [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) { left = CACurrentMediaTime(); hurried = BloodHurried; flushSaved(); }];
         [nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n) { finishSaved(); }];
     });
+}
+
+// The app behind `handle` has something new for the file at `url`.
+static void changedSaved(uint64_t handle, NSURL *url, void (^stops)(void)) {
+    watchSaved();
     // One that waits stays where it is: putting it off again would let a busy app write nothing.
     if (waits == handle) return;
     flushSaved();

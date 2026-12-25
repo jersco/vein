@@ -4,6 +4,9 @@ namespace vein
 
 priv const ROWS: str = "vein.rows"
 priv const MORE: str = "vein.more"
+/// The column a row part keeps what is in its row in, and what stands in it at the first row only.
+priv const INSIDE: str = "vein.inside"
+priv const TOP: str = "vein.top"
 /// Keys no app uses by chance, so that a part of the app's own is never taken for one of these.
 const UNDER_BAR: str = "vein.under_bar"
 const PAGE_HEAD: str = "vein.page_head"
@@ -20,26 +23,35 @@ priv fn row_place<Msg>(v: ui.View<Msg>) -> (bool, bool) {
     while depth >= wrappers + 2 {
         let at = v.open[depth - 1 - wrappers].to_u64()
         let owner = v.decl.id[v.open[depth - 2 - wrappers].to_u64()]
-        let more = v.decl.id[at] == owner.child(MORE)
+        let inside = v.decl.id[at] == owner.child(INSIDE)
+        let more = v.decl.id[at] == owner.child(MORE) || (inside && !(v.decl.len() > at + 1 && v.decl.id[at + 1] == v.decl.id[at].child(TOP)))
         // A line, if more than the wrappers around this one is among the rows already.
-        if more || v.decl.id[at] == owner.child(ROWS) { return (true, more || rows_before(v, at, wrappers)) }
+        if more || inside || v.decl.id[at] == owner.child(ROWS) { return (true, more || rows_before(v, at, wrappers)) }
         if !plain(v, at) { break }
         wrappers += 1
     }
     (false, false)
 }
 
+/// Opens the column of a row part that holds what is in its row. It is known by one name at the top of the card and
+/// further down, so that a row that comes to the top keeps what it has going.
+priv fn open_inside<Msg>(mut v: ui.View<Msg>, lined: bool, b: ui.Box) -> ui.Group {
+    let inside = v.open_col(INSIDE, b)
+    if !lined { v.spacer(TOP, .Fill, .Fixed(0.0)) }
+    inside
+}
+
 /// Whether rows stand before this one among those that begin at node `at`, past the `wrappers` around it. The room a
 /// `lazy` list leaves for rows it has not declared counts when it has a height: at the first row it has none.
 priv fn rows_before<Msg>(v: ui.View<Msg>, at: u64, wrappers: u64) -> bool {
-    let empty: u64 = 0
+    // Every row of a section asks this, so it stops at the first row it finds and does not count them all.
+    let nodes: u64 = 0
     for i in at + 1..v.decl.len() {
-        match v.decl.h[i] {
-            ui.Sizing.Fixed { pt } => if v.decl.kind[i] is .Spacer && !(pt > 0.0) { empty += 1 }
-            _ => ()
-        }
+        let room = match v.decl.h[i] { ui.Sizing.Fixed { pt } => v.decl.kind[i] is .Spacer && !(pt > 0.0), _ => false }
+        if !room { nodes += 1 }
+        if nodes > wrappers { return true }
     }
-    v.decl.len() > at + 1 + wrappers + empty
+    false
 }
 
 /// A column that only holds: no style, air, gap, limits or alignment, and as wide as what it is in.
@@ -65,7 +77,7 @@ priv fn swiped_by<Msg>(v: ui.View<Msg>) -> f32 {
     for d in 1..v.open.len() {
         let at = v.open[d].to_u64()
         let owner = v.decl.id[v.open[d - 1].to_u64()]
-        if v.decl.id[at] != owner.child(MORE) && v.decl.id[at] != owner.child(ROWS) { continue }
+        if v.decl.id[at] != owner.child(MORE) && v.decl.id[at] != owner.child(ROWS) && v.decl.id[at] != owner.child(INSIDE) { continue }
         for s in v.decl.shifts { if s.node == v.open[d] { return s.dx } }
     }
     0.0
@@ -123,7 +135,7 @@ priv fn said_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, said: 
                 let full = e.of(e.theme.colors.pressed)
                 let lights = rows && !(kind is .Switch(_))
                 let bg = ui.Color.clear()
-                let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() })
+                let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() }))
                 if e.row_chosen {
                     let r = if rows { 0.0 } else { e.theme.shape.inner }
                     let lit = v.style(ui.Style { bg: .Some(e.picked(e.theme.colors.chosen, e.of(e.theme.colors.fill))), corners: if rows { .Sharp } else { e.corners(r) }, radius: r, pad: ui.Insets.zero() })
@@ -148,11 +160,11 @@ priv fn said_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, said: 
             match kind {
                 .Switch(on) => v.describe_switch(on)
                 .Choice(on) => v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                .Fold(on) => v.describe(if on { ui.EXPANDED } else { 0u8 }, "")
+                .Fold(on) => v.describe_open(on)
                 .Button | .Disabled => ()
                 .Grows(_) => v.describe(0u8, said)
                 // A head of two lines that opens what is under it.
-                .Head(on) => v.describe(if on { ui.EXPANDED } else { 0u8 }, said)
+                .Head(on) => { v.describe(0u8, said); v.describe_open(on) }
             }
             let pad = v.style(ui.Style { opacity: if e.off { e.theme.state.disabled } else { 1.0 }, pad: ui.Insets { left: side, top: if grows { 12.0 } else { 0.0 }, right: if rows && kind is .Switch(_) { side - 2.0 } else { side }, bottom: if grows { 12.0 } else { 0.0 } } })
             v.row("content", ui.Box { h: if grows { .Hug } else { .Fill }, min_h: if grows { one } else { 0.0 }, align: .Center, gap: e.space(.Item), style: pad }) { mut v =>
@@ -226,7 +238,7 @@ pub fn heading<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str) {
 ///
 /// ```blood
 /// vein.heading_with(mut v, e, "agent", "Control with an agent") { mut v =>
-///     vein.button(mut v, e, "install", "Install skill", vein.ButtonSpec { style: .Bordered, size: .Small }, .Install)
+///     vein.button(mut v, e, "install", "Install skill", .Install, vein.ButtonSpec { style: .Bordered, size: .Small })
 /// }
 /// vein.section(mut v, e, "rows", "", "") { mut v => agent_rows(mut v, e) }
 /// ```
