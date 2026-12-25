@@ -1,0 +1,123 @@
+/// `chat.composer` and `chat.working`.
+namespace chat.composer_tests
+
+@derive(Eq, Show)
+pub enum Msg { Send, Plus, Talk, Done, Cancel, Stop, Steps, Draft(str), Back }
+
+pub struct App { system: sui.System, draft: str = "", ready: bool = false, answering: bool = false, recording: bool = false, got: Vec<Msg> = [] }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Draft(words) => s.draft = words.clone()
+            .Talk => s.recording = true
+            .Done | .Cancel => s.recording = false
+            _ => {}
+        }
+        s.got.push(msg.clone())
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    let now: chat.Composing<Msg> = if s.recording { .Recording { heard: 0.5, done: .Done, cancel: .Cancel } } else if s.answering { .Answering { stop: .Stop } } else { .Writing }
+    v.col("page", ui.Box { justify: .End, pad: ui.Insets.all(16.0) }) { mut v =>
+        chat.working(mut v, e, "tools", "Looking at your week", s.answering, .Some(.Steps))
+        let inside = e
+        chat.composer(mut v, e, "box", chat.Composer { words: s.draft.clone(), hint: "Reply", send: .Send, ready: s.ready, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
+            sui.chip(mut v, inside, "about", "About Porridge", true, .Back)
+        }
+    }
+}
+
+fn open(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    app
+}
+
+test "the microphone stands at the end, and moves over for send once there are words" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.sees("Dictate") && p.gone("Send") && p.sees("Add") && p.sees("About Porridge")
+    let end = p.rect("Dictate")
+    app.draft = "Hello"
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.sees("Dictate") && p.sees("Send")
+    assert p.check((p.rect("Send").x - end.x).abs() < 0.6, "send is where the microphone was")
+    assert p.check((end.x - p.rect("Dictate").x - end.w).abs() < 0.6, "which is one key to the left")
+    assert p.tap(mut app, "Send")
+    assert app.got.len() == 1 && app.got[0] == .Send
+    app.draft = ""
+    app.ready = true
+    p.show(mut app)
+    assert p.sees("Send") && p.sees("Dictate")
+}
+
+test "while a reply comes the key stops it, and sends what has been written meanwhile" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    app.answering = true
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.gone("Dictate") && p.gone("Send")
+    assert p.tap(mut app, "Stop") && app.got.len() == 1 && app.got[0] == .Stop
+    app.draft = "And then?"
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.gone("Stop") && p.sees("Dictate")
+    assert p.tap(mut app, "Send") && app.got[app.got.len() - 1] == .Send
+}
+
+test "recording has a key to throw away and one to take what was said" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Dictate")
+    assert p.settle(mut app) || p.sees("Done")
+    assert p.sees("Done") && p.sees("Cancel dictation") && p.gone("Add") && p.gone("Dictate")
+    assert p.tap(mut app, "Done")
+    assert p.sees("Dictate") && app.got.len() == 2 && app.got[1] == .Done
+}
+
+test "the talk key held records until it is let go" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.hold(mut app, "Dictate")
+    assert app.got.len() == 2 && app.got[0] == .Talk && app.got[1] == .Done
+    assert p.sees("Dictate")
+}
+
+test "the microphone held records with words in the box, and they stay" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    app.draft = "Two eggs"
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.hold(mut app, "Dictate")
+    assert app.got.len() == 2 && app.got[0] == .Talk && app.got[1] == .Done
+    assert p.check(!app.recording && app.draft == "Two eggs", "let go, it is done, and the words are there")
+    p.wait(mut app, 1.0)
+    assert p.sees("Dictate") && p.sees("Send")
+}
+
+test "the box grows with its words, its foot where it was" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    let key = p.rect("Add")
+    let chip = p.rect("About Porridge")
+    app.draft = "One\ntwo\nthree\nfour"
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert (p.rect("Add").y - key.y).abs() < 0.6
+    assert chip.y - p.rect("About Porridge").y > 40.0
+}
+
+test "the working line says what is worked on, and opens" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.sees("Looking at your week")
+    assert p.tap(mut app, "Looking at your week") && app.got.len() == 1 && app.got[0] == .Steps
+}

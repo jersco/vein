@@ -1,0 +1,53 @@
+/// A row is cut off at its edges unless its look says otherwise: then what reaches past it is there to see and touch.
+namespace testing.reach_tests
+
+pub enum Msg { Go, List(sui.ListEvent), Bar(sui.BarTap) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    clips: bool = true
+    filled: bool = true
+    /// The button as wide as its row, to ask what is behind it.
+    fits: bool = false
+    went: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg is .Go { s.went += 1 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "nav", sui.Bar { title: "Rows", large: false }, { t => .Bar(t) }) { mut v =>
+        let spec = sui.ListSpec { count: 1, plain: true, look: .Some(sui.RowLook { inset: 60.0, line: false, clips: s.clips, filled: s.filled }) }
+        sui.list(mut v, e, "rows", spec, { i => i }, { x => .List(x) }) { mut v, r =>
+            if r.part is .Row { v.button_box("go", "Wide", if s.fits { .Fill } else { .Fixed(340.0) }, .Fixed(40.0), v.style(ui.Style { bleed: true }), .Go) }
+        }
+    }
+}
+
+test "what reaches past a row is cut off with it, unless its look lets it show" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let at = p.rect("Wide")
+    // Past the row's right edge, 60 points in from the screen's.
+    p.tap_at(mut app, at.x + 320.0, at.y + 20.0)
+    assert p.equals(app.went, 0u64, "cut off")
+    app.clips = false
+    p.show(mut app)
+    p.tap_at(mut app, at.x + 320.0, at.y + 20.0)
+    assert p.equals(app.went, 1u64, "reached")
+}
+
+test "a row that is not filled paints nothing behind what it draws" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, fits: true }
+    p.show(mut app)
+    assert p.check(p.fill("Wide") is .Some(_), "a row is painted")
+    app.filled = false
+    p.show(mut app)
+    assert p.check(p.fill("Wide") is .None, "nothing behind it")
+}

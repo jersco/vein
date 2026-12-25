@@ -1,0 +1,58 @@
+/// `vein do`: the words it takes and what it says changed.
+namespace vein
+
+test "the words after a tool are read by its table" {
+    let .Some(tap) = drive.wire.tool("tap") else { assert false; return }
+    try {
+        let given = read_args(tap, ["Save", "--nth", "1"])?
+        assert given[0] == "Save" && given[4] == "1" && given[1] == ""
+        let _ = read_args(tap, [])?
+        assert false
+    } catch { Stop { words } => assert words.contains("tap needs target") }
+}
+
+fn screen() -> drive.wire.Screen { drive.wire.Screen { wide: 402, high: 874 } }
+fn text_at(words: str, y: i64) -> drive.wire.Element { drive.wire.Element { handle: "@a", role: "text", words: words.clone(), y } }
+
+test "what changed is said by what is there, not by where" {
+    let (added, gone) = changes(View { screen: screen(), all: [text_at("A", 1), text_at("B", 2)] }, View { screen: screen(), all: [text_at("B", 40), text_at("C", 80)] })
+    assert added.len() == 1 && added[0] == "\"C\""
+    assert gone.len() == 1 && gone[0] == "\"A\""
+}
+
+test "what controls the app asks for the run's token, the rest for a page of this server" {
+    for path in ["/blood/do", "/blood/done"] {
+        std.test.assert_msg(!may_pass("s3cret", path, ["x-vein: 1"], ""), path.clone())
+        std.test.assert_msg(!may_pass("s3cret", path, ["x-vein-token: other"], "t=s3cret"), path.clone())
+        std.test.assert_msg(!may_pass("", path, ["x-vein-token: "], "t="), path.clone())
+        std.test.assert_msg(may_pass("s3cret", path, ["X-Vein-Token: s3cret"], "id=1"), path.clone())
+    }
+    for path in ["/blood/said", "/blood/link"] {
+        assert may_pass("s3cret", path, ["x-vein: 1"], "") && !may_pass("s3cret", path, ["Host: localhost:8400"], "")
+    }
+    assert may_pass("s3cret", "/blood/events", [], "") && may_pass("s3cret", "/blood/events", ["Sec-Fetch-Site: same-origin"], "")
+    assert !may_pass("s3cret", "/blood/events", ["Sec-Fetch-Site: cross-site"], "t=s3cret")
+    assert !may_pass("s3cret", "/blood/events", ["Sec-Fetch-Site: same-site"], "")
+    assert has_token("s3cret", [], "t=s3cret") && !has_token("s3cret", [], "t=s3cre") && !has_token("", [], "t=")
+    assert may_pass("s3cret", "/code/app.wasm", [], "")
+    assert page_address("http://localhost:1/", "s3cret") == "http://localhost:1/#vein=s3cret" && page_address("http://localhost:1/", "") == "http://localhost:1/"
+}
+
+test "vein do speaks only to a page that came with the token" {
+    assert page_to_use(-1, []) == -1 && page_to_use(5, [(5, false), (7, false)]) == -1
+    assert page_to_use(7, [(5, true), (7, true), (9, true)]) == 7
+    // The page last used has gone and its number is a stranger's now.
+    assert page_to_use(5, [(5, false), (7, true)]) == 7
+    assert page_to_use(-1, [(5, true), (7, false)]) == 5
+}
+
+test "no answer, half an answer or an empty yes is never a success" {
+    assert body_of("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nok|tap") is .Some(_)
+    assert body_of("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok|tap") is .None
+    assert body_of("HTTP/1.1 200 OK\r\n\r\nok|tap") is .None
+    assert body_of("") is .None
+    assert line_of("3\nok|tapped\n") is .Some(_)
+    assert line_of("3\nok|tapp") is .None
+    assert line_of("3\n") is .None
+    try { let _ = one([])?; assert false } catch { Stop { .. } => () }
+}

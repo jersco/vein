@@ -1,0 +1,157 @@
+/// The examples of docs/styling.md, as they are there, so that they keep compiling.
+namespace gallery.theme_doc_tests
+
+pub enum Msg { Wifi(bool), Volume(f32), Open(bool), Tapped }
+
+pub struct Demo { pub looks: bool = false, pub system: sui.System = sui.System {}, pub wifi: bool = false, pub volume: f32 = 0.5, pub open: bool = false, pub shown: bool = false, pub wrong: bool = false, pub step: u64 = 0, pub today: bool = false }
+
+// Painters of your own, by number.
+pub const SQUARE: u32 = 1
+pub const DOTTED: u32 = 2
+
+pub fn paint(mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    match p.painter {
+        SQUARE => sui.fill_rect(mut g, ui.Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }, 0.0, p.fill)
+        // A knob that grows as it is pressed, with a dot in the tint once it is on.
+        DOTTED => {
+            let grown = 2.0 * p.press
+            sui.fill_rect(mut g, ui.Rect { x: 0.0 - grown, y: 0.0 - grown, w: p.w + 2.0 * grown, h: p.h + 2.0 * grown }, p.h, p.fill)
+            if p.on > 0.0 { g.circle(ui.canvas.Pt.new(p.w * 0.5, p.h * 0.5), 4.0 * p.on, p.tint) }
+        }
+        _ => return false
+    }
+    true
+}
+
+pub fn swing(p: f32) -> sui.Pose { sui.Pose { dx: (1.0 - p) * -60.0, scale: 0.8 + 0.2 * p, opacity: p } }
+
+pub fn page(mut v: ui.View<Msg>, system: sui.System, s: Demo) {
+    let theme = sui.Theme {
+        motion: sui.Motion { slide: sui.spring(0.5, 0.4) }
+        parts: sui.Parts { toggle_knob: DOTTED, slider_thumb: SQUARE }
+        state: sui.States { hover: 0.06 }
+    }.only(.Button, sui.Only { radius: .Some(6.0) }).only(.Toggle, sui.Only { tint: .Some(.Purple) })
+    let e = system.env(theme)
+    let red = e.with { t => t.colors.tint = sui.same(0xdc2626u32) }
+    sui.button(mut v, red, "delete", "Delete", sui.ButtonSpec { style: .Prominent }, .Tapped)
+    sui.button(mut v, e.tuned(.Button).with { t => t.size.button = 44.0 }, "big", "Bigger here", sui.ButtonSpec {}, .Tapped)
+    sui.toggle(mut v, e.disabled(!s.wifi), "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+
+    // A component's own animation: read it.
+    let knob = sui.live(v, "wifi", .Toggle)
+    let on: f32 = if knob is .Some(k) { k.x } else { 0.0 }
+    v.text("share", "${(on * 100.0).to_u64()} %", v.style(ui.Style {}))
+
+    // Drive one from the scroll position: the group opens as the page moves.
+    let down = v.scroll_offset("page")
+    if down > 0.0 { sui.drive(mut v, "more", .Disclosure, ui.clamp01(down / 120.0)) }
+    sui.disclosure_group(mut v, e, "more", "More", s.open, .Open(!s.open)) { mut v => sui.span(mut v, e, "inside", "Inside", .Body, .Primary) }
+
+    // Your own number on a theme spring, and news when it gets there.
+    let a = sui.animate(mut v, "fill", s.volume, e.theme.motion.settle)
+    if a.arrived { v.answer(.Tapped) }
+
+    // Appear and change.
+    sui.appear(mut v, e, "card", s.shown, sui.Appear { pose: .Some(swing), delay: 0.1 }) { mut v => sui.span(mut v, e, "words", "A card", .Body, .Primary) }
+    sui.swap(mut v, e, "steps", s.step, sui.Appear { pose: .Some(sui.from_right) }) { mut v, n => sui.span(mut v, e, "step", "Step ${n}", .Body, .Primary) }
+
+    // Keyframes: a shake.
+    let t = sui.clock(mut v, "shake", s.wrong)
+    let x = sui.keyframes(t, [sui.Key { at: 0.0, value: 0.0 }, sui.Key { at: 0.08, value: -10.0 }, sui.Key { at: 0.16, value: 8.0 }, sui.Key { at: 0.26, value: 0.0 }])
+    v.col("field", ui.Box {}) { mut v =>
+        v.shift(x, 0.0)
+        sui.span(mut v, e, "label", "Password", .Body, .Primary)
+    }
+
+    // Stagger: each row starts a little after the one above.
+    let since = sui.clock(mut v, "rows", s.shown)
+    for i in 0..3u64 {
+        let p = sui.after(since, i.to_f32() * 0.04, e.theme.motion.reflow)
+        v.col_ix(i, ui.Box {}) { mut v =>
+            v.shift(0.0, (1.0 - p) * 20.0)
+            sui.span(mut v, e, "row", "Row", .Body, .Primary)
+        }
+    }
+
+    // One thing that moves from one place to another.
+    v.rect("photo", ui.Box { w: .Fixed(if s.open { 200.0 } else { 40.0 }), h: .Fixed(if s.open { 200.0 } else { 40.0 }) })
+    v.shared("photo")
+}
+
+impl ui.App<Msg> for Demo {
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { gallery.theme_doc_tests.paint(mut g, p) }
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        if s.today { today(mut v, s.system.env(sui.Theme {})); return }
+        if s.looks { v.col("looks", ui.Box.fill()) { mut v => look_page(mut v, s.system) }; return }
+        v.scroll("page", ui.Box.fill()) { mut v => page(mut v, s.system, s) }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Wifi(on) => s.wifi = on
+            .Volume(x) => s.volume = x
+            .Open(open) => s.open = open
+            .Tapped => ()
+        }
+    }
+}
+
+test "the styling examples draw" {
+    let p = testing.phone<Msg>()
+    let demo = Demo { system: p.system, wifi: true, shown: true }
+    p.show(mut demo)
+    assert p.sees("A card") && p.sees("Step 0") && p.sees("Bigger here")
+    assert p.tap(mut demo, "Wi-Fi")
+    assert !demo.wifi
+}
+
+/// "The look".
+pub fn look_page(mut v: ui.View<Msg>, system: sui.System) {
+    let e = system.env(sui.Theme {})
+    let theme = sui.Theme {}
+    theme.colors.tint = sui.tone(0x0f766eu32, 0x5eead4u32)
+    theme.mouse.size.button = 30.0
+    let system_font = system.env(sui.Theme { text: sui.Type { design: .System, headings: .System } })
+    let touch = sui.Theme {}
+    touch.forms.density = .Touch
+    let looks = [e, system.env(theme), system_font, system.env(touch)]
+    for i in 0..4u64 {
+        v.col_ix(i, ui.Box {}) { mut v => sui.span(mut v, looks[i], "words", "A look", .Body, .Primary) }
+    }
+}
+
+test "the examples of changing the look draw" {
+    let p = testing.phone<Msg>()
+    let demo = Demo { system: p.system, looks: true }
+    p.show(mut demo)
+    assert p.find_all("A look").len() == 4
+}
+
+// "Lay out a page", as docs/styling.md has it.
+pub fn today(mut v: ui.View<Msg>, e: sui.Env) {
+    sui.form(mut v, e, "page") { mut v =>
+        sui.card(mut v, e, "today", sui.CardSpec { title: "Today" }) { mut v =>
+            sui.column(mut v, e, "figure", .Lines) { mut v =>
+                sui.span(mut v, e, "n", "1,840 kcal", .LargeTitle, .Primary)
+                sui.span(mut v, e, "about", "460 left of your target", .Subheadline, .Secondary)
+            }
+            sui.beside(mut v, e, "protein", .Near) { mut v =>
+                sui.span(mut v, e, "name", "Protein", .Body, .Primary)
+                sui.spacer(mut v)
+                sui.span(mut v, e, "amount", "92 of 140 g", .Body, .Secondary)
+            }
+        }
+        sui.section(mut v, e, "meals", "Meals", "") { mut v =>
+            for meal in ["Breakfast", "Lunch"] { sui.navigation_link(mut v, e, meal, meal, "fork.knife", "", .Tapped) }
+        }
+    }
+}
+
+test "the page of \"Lay out a page\" fits a small phone" {
+    let p = testing.phone_of<Msg>(320, 640)
+    p.text_size(1.35)
+    let demo = Demo { system: p.system, today: true }
+    p.show(mut demo)
+    assert p.sees("Today") && p.sees("92 of 140 g") && p.sees("Meals")
+    assert p.problems(mut demo).len() == 0
+}

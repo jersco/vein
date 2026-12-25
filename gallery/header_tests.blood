@@ -1,0 +1,73 @@
+/// The header's words and edges, and the tab bar with a button beside it, at a phone's width and in a window.
+namespace gallery.header_tests
+
+enum Msg { None }
+
+struct App { system: sui.System, title: str = "Beds", subtitle: str = "", scrolls: bool = true, large: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        let tabs = [sui.Tab { words: "Today", symbol: "leaf" }, sui.Tab { words: "Beds", symbol: "square.grid.2x2", badge: "2" }, sui.Tab { words: "Notes", symbol: "doc" }]
+        sui.tab_view_with(mut v, e, "tabs", tabs, 0, { _i => .None }, { _v, move _e => () }, { mut v, move e => sui.action_button(mut v, e, "add", "Add", "plus", .None) }) { mut v =>
+            let e = e.above_tabs()
+            let bar = sui.Bar { title: s.title.clone(), subtitle: s.subtitle.clone(), large: s.large, scrolls: s.scrolls }
+            sui.screen_with(mut v, e, "page", bar, { mut v, move e => sui.icon_button(mut v, e, "me", "Profile", "person", .None) }, { mut v, move e => sui.icon_button(mut v, e, "more", "More", "ellipsis", .None) }) { mut v =>
+                sui.section(mut v, e, "part", "", "") { mut v => sui.navigation_link(mut v, e, "row", "Water the beds", "leaf", "09:00", .None) }
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start(wide: i32, high: i32, title: str, subtitle: str, scrolls: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(wide, high)
+    let app = App { system: p.system, title: title.clone(), subtitle: subtitle.clone(), scrolls }
+    p.show(mut app)
+    (p, app)
+}
+
+const LONG: str = "Wednesday's long walk by the river"
+
+test "a title that has no room in the bar stands large under it, and takes its subtitle along" {
+    let (p, app) = start(320, 700, "Plots", "Six of them", true)
+    assert p.sees("Six of them")
+    let small = p.rect("Plots")
+    assert p.check(small.y < p.rect("Profile").y + 44.0, "in the bar at ${small.y}")
+    let (p, app) = start(320, 700, LONG, "Six of them", true)
+    let (large, bar) = (p.rect(LONG), p.rect("Profile"))
+    assert p.check(large.y >= bar.y + 40.0 && large.h > 30.0, "large at ${large.y}, ${large.h} high")
+    assert p.check(p.rect("Six of them").y > large.y, "the subtitle is under it")
+    // A page that does not scroll has no large title of its own, and gets one for this.
+    let (p, app) = start(320, 700, LONG, "", false)
+    let large = p.rect(LONG)
+    assert p.check(large.y >= bar.y + 40.0 && p.rect("Water the beds, 09:00").y > large.y + large.h - 1.0, "at ${large.y}")
+}
+
+test "what the bar holds has the edges of the cards, in a wide window too" {
+    for wide in [402i32, 1180] {
+        let (p, app) = start(wide, 820, "Beds", "", true)
+        let card = p.rect("Water the beds, 09:00")
+        let (me, more) = (p.rect("Profile"), p.rect("More"))
+        assert p.check(std.f32.abs(me.x + 2.0 - card.x) < 3.0, "at $wide the first button is at ${me.x}, the card at ${card.x}")
+        assert p.check(std.f32.abs(more.x + more.w - 2.0 - card.x - card.w) < 3.0, "at $wide the last one ends at ${more.x + more.w}, the card at ${card.x + card.w}")
+    }
+}
+
+test "in a wide window the tab bar and its button stand together in the middle" {
+    let (p, app) = start(1180, 820, "Beds", "", true)
+    let (first, add) = (p.rect("Today"), p.rect("Add"))
+    let (left, right) = (first.x, 1180.0 - add.x - add.w)
+    assert p.check(std.f32.abs(left - right) < 8.0, "$left before it and $right after it")
+    let last = p.rect("Notes")
+    assert p.check(add.x - last.x - last.w < 24.0, "${add.x - last.x - last.w} between them")
+}
+
+test "a finger leaves nothing under it as a mouse would" {
+    let (p, app) = start(402, 700, "Plots", "", true)
+    for words in ["More", "Profile", "Today"] {
+        assert p.tap(mut app, words)
+        assert p.check(p.w.hovered().is_none(), "hovered after a tap on $words")
+    }
+}

@@ -1,0 +1,140 @@
+namespace sui
+
+/// What a press on a `breadcrumb` did. Hand it to `Breadcrumb.follow`.
+@derive(Eq)
+pub enum CrumbTap { To(u64), More, Close }
+
+/// Whether a `breadcrumb`'s "…" menu is out, and where. Keep one in your state for each.
+pub struct Breadcrumb { pub menu: Option<ui.Rect> = .None }
+
+/// Opens and closes the menu. The step to go to, when one was chosen. `pressed` is `sui.System.pressed`.
+pub fn Breadcrumb.follow(mut s: Breadcrumb, tap: CrumbTap, pressed: ui.Rect) -> Option<u64> {
+    match tap {
+        .To(i) => { s.menu = .None; return .Some(i) }
+        .More => s.menu = .Some(pressed)
+        .Close => s.menu = .None
+    }
+    .None
+}
+
+/// The way down to where you are: a name for each place, each a button back to it, the last one where you are now.
+/// Where they do not all fit, as many from the end as do, and "…" opens a menu of the others. Where not even two fit,
+/// one button goes up a step and the name of this place stands beside it.
+///
+/// ```blood
+/// sui.breadcrumb(mut v, e, "path", ["Library", "Recipes", "Soups"], s.path, { move t => .Path(t) })
+/// // and in `on`:  .Path(t) => if s.path.follow(t, s.system.pressed) is .Some(i) { s.up_to(i) }
+/// ```
+pub fn breadcrumb<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, names: [str], state: Breadcrumb, send: |move CrumbTap| -> Msg) {
+    let n = names.len()
+    if n == 0 { return }
+    let face = e.font(.Subheadline)
+    // A name, its mark and the next name stand one step apart, and a name and its mark are one target.
+    let step = e.space(.Near)
+    let mark = e.pt(12.0)
+    let wide: Vec<f32> = [std.num.max<f32>(v.measure_text(names[i], face) + step + mark, e.theme.size.touch) for i in 0..n]
+    let more_wide = e.pt(20.0)
+    let dots = std.num.max<f32>(more_wide + step + mark, e.theme.size.touch)
+    let tall = std.num.max<f32>(e.pt(28.0), e.theme.size.touch)
+    let tos: Vec<Msg> = [send(.To(i)) for i in 0..n]
+    let more = send(.More)
+    let close = send(.Close)
+    v.col(key, ui.Box { w: .Fill }) { mut v =>
+        let room = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+        // The first name shown, going back from the end while they fit.
+        let from = n - 1
+        let used = v.measure_text(names[n - 1], face)
+        while from > 0 {
+            let with = used + wide[from - 1] + step
+            if with + (if from - 1 > 0 { dots + step } else { 0.0 }) > room { break }
+            used = with
+            from -= 1
+        }
+        v.row("trail", ui.Box { w: .Fill, align: .Center, gap: step }) { mut v =>
+            if from == n - 1 && n > 1 {
+                icon_button(mut v, e, "up", e.fill("Back to {name}", [("name", names[n - 2].clone())]), "chevron.left", tos[n - 2].clone())
+            } else {
+                if from > 0 { crumb(mut v, e, "rest", e.say("Earlier steps"), "", ui.Box { w: .Fixed(dots), h: .Fixed(tall) }, more.clone()) }
+                for i in from..n - 1 {
+                    crumb(mut v, e, "to$i", names[i].clone(), names[i], ui.Box { w: .Fixed(wide[i]), h: .Fixed(tall) }, tos[i].clone())
+                }
+            }
+            v.col("here", ui.Box { w: .Fill }) { mut v => text(mut v, e, "name", names[n - 1], .Subheadline, .Primary) }
+        }
+        if from > 0 && from < n - 1 {
+            let actions: Vec<Action> = [Action { words: names[i].clone() } for i in 0..from]
+            let chosen: Vec<Msg> = [tos[i].clone() for i in 0..from]
+            let shut = close.clone()
+            button_menu(mut v, e, "menu", state.menu, actions, { pick => if pick is .Some(i) { chosen[i].clone() } else { shut.clone() } })
+        }
+    }
+}
+
+/// One step of the trail: its name, or an ellipsis where `shown` is "", and the mark after it, both of which a finger
+/// can press.
+priv fn crumb<Msg>(mut v: ui.View<Msg>, e: Env, key: str, said: str, shown: str, b: ui.Box, move msg: Msg) {
+    pressable(mut v, e, key, said, b, move msg) { mut v, _down =>
+        // What the finger's width has over goes before the name, so the marks stand even between the names.
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: e.space(.Near) }) { mut v =>
+            if shown == "" { v.system_symbol("more", "ellipsis", e.pt(20.0), e.pt(16.0), ui.FACE_REGULAR, .Color { color: e.color(.Tint) }) }
+            else { v.text("name", shown, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(.Tint)), pad: ui.Insets.zero() })) }
+            v.decorative()
+            let side = e.pt(12.0)
+            v.system_symbol("mark", "chevron.right", side, side, ui.FACE_REGULAR, .Color { color: e.color(.Tertiary) })
+            v.decorative()
+        }
+    }
+}
+
+/// The places a `pagination` names: the first, the last, this one and its neighbours, with `.None` for a gap.
+priv fn page_slots(page: u64, pages: u64) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
+    if pages <= 7 { for i in 0..pages { out.push(.Some(i)) }; return out }
+    let from = if page < 4 { 1 } else if page + 4 >= pages { pages - 5 } else { page - 1 }
+    out.push(.Some(0))
+    out.push(if from > 1 { .None } else { .Some(1) })
+    let start = if from > 1 { from } else { 2 }
+    for i in start..start + 3 { out.push(.Some(i)) }
+    out.push(if start + 3 < pages - 1 { .None } else { .Some(pages - 2) })
+    out.push(.Some(pages - 1))
+    out
+}
+
+/// Which of `pages` you are on, from 0, with a way to the others: their numbers where there is room, and where there is
+/// not, "Page 3 of 20" between two arrows.
+///
+/// ```blood
+/// sui.pagination(mut v, e, "pages", s.page, 20, { i => .Page(i) })
+/// ```
+pub fn pagination<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, page: u64, pages: u64, send: |u64| -> Msg) {
+    if pages == 0 { return }
+    let here = std.num.min<u64>(page, pages - 1)
+    let slots = page_slots(here, pages)
+    let side = std.num.max<f32>(e.pt(36.0), e.theme.size.touch)
+    let gap = e.space(.Tight)
+    let need = (slots.len().to_f32() + 2.0) * (side + gap)
+    let back = if here > 0 { e } else { e.disabled(true) }
+    let on = if here + 1 < pages { e } else { e.disabled(true) }
+    v.col(key, ui.Box { w: .Fill, align: .Center }) { mut v =>
+        let room = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+        v.row("line", ui.Box { w: .Hug, align: .Center, gap }) { mut v =>
+            icon_button(mut v, back, "back", e.say("Previous page"), "chevron.left", send(if here > 0 { here - 1 } else { 0 }))
+            if need <= room {
+                for k in 0..slots.len() {
+                    v.col_ix(k, ui.Box { w: .Fixed(side), align: .Center }) { mut v =>
+                        match slots[k] {
+                            .Some(i) => {
+                                button(mut v, e, "page", "${i + 1}", ButtonSpec { style: if i == here { .Bordered } else { .Plain }, fill: true }, send(i))
+                                if i == here { v.describe(ui.SELECTED, e.fill("Page {n}", [("n", "${i + 1}")])) }
+                            }
+                            .None => text(mut v, e, "gap", "…", .Subheadline, .Tertiary)
+                        }
+                    }
+                }
+            } else {
+                text(mut v, e, "at", e.fill("Page {n} of {all}", [("n", "${here + 1}"), ("all", "$pages")]), .Subheadline, .Secondary)
+            }
+            icon_button(mut v, on, "on", e.say("Next page"), "chevron.right", send(std.num.min<u64>(here + 1, pages - 1)))
+        }
+    }
+}

@@ -1,0 +1,72 @@
+// Files, words and links dragged into the app from outside, as `View.on_drop` hears of them.
+
+namespace testing
+
+/// Holds files, words or a link over `on`, as a drag from another app does, and leaves them there. A file is a name such
+/// as "photo.jpg", or a path under `tmp:`; its kind goes by the end of the name. True when something would take it.
+pub fn Phone.hold_over<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, files: [str], words: str = "", link: str = "") -> bool {
+    let .Some(f) = p.locate(mut app, "hold_over", T.by(on)) else { return false }
+    p.bring(mut app, ui.CARRY_OVER, f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0, files, words, link)
+    p.w.takes_held()
+}
+
+/// Lets them go on `on`: the app hears what the target there takes. False when nothing does, and then nothing happens.
+pub fn Phone.drop<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, files: [str], words: str = "", link: str = "") -> bool {
+    let .Some(f) = p.locate(mut app, "drop", T.by(on)) else { return false }
+    let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+    p.drop_at(mut app, x, y, files, words, link)
+}
+
+/// `Phone.drop` at a point of the screen.
+pub fn Phone.drop_at<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, files: [str], words: str = "", link: str = "") -> bool {
+    if !p.shown { p.show(mut app) }
+    p.step("drop at ${x.to_i32()}, ${y.to_i32()}", x, y)
+    p.bring(mut app, ui.CARRY_OVER, x, y, files, words, link)
+    let taken = p.w.takes_held()
+    p.bring(mut app, ui.CARRY_DROP, x, y, files, words, link)
+    taken
+}
+
+/// Takes what is held over the app away again.
+pub fn Phone.carry_away<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    p.bring(mut app, ui.CARRY_AWAY, 0.0, 0.0, [], "", "")
+}
+
+fn Phone.bring<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, phase: u32, x: f32, y: f32, files: [str], words: str, link: str) {
+    if !p.shown { p.show(mut app) }
+    let items: Vec<str> = []
+    for i in 0..files.len() {
+        let name = files[i].clone()
+        let path = if std.text.starts_with(name, "tmp:") { name.clone() } else { "tmp:dropped/${i}/${name}" }
+        items.push("f ${types_of(name)}${ui.CARRY_VALUE}${path}")
+    }
+    if words != "" { items.push("w public.plain-text${ui.CARRY_VALUE}${words}") }
+    if link != "" { items.push("l public.url${ui.CARRY_VALUE}${link}") }
+    let text = std.text.join(items, ui.CARRY_ITEM)
+    let ev = p.event(ui.EV_CARRY, phase, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+    let _ = p.happen(mut app, ev, std.bytes.of_str(text))
+    if !(p.exact && p.lively) { p.show(mut app) }
+}
+
+/// What a file of this name is, the narrowest first, as a host says it.
+priv fn types_of(name: str) -> str {
+    let parts = std.text.split(name, ".")
+    match parts[parts.len() - 1].clone() {
+        "png" => "public.png public.image public.item public.data"
+        "jpg" => "public.jpeg public.image public.item public.data"
+        "jpeg" => "public.jpeg public.image public.item public.data"
+        "gif" => "public.image public.item public.data"
+        "heic" => "public.image public.item public.data"
+        "pdf" => "com.adobe.pdf public.item public.data"
+        "mp4" => "public.movie public.item public.data"
+        "mov" => "public.movie public.item public.data"
+        "mp3" => "public.audio public.item public.data"
+        "m4a" => "public.audio public.item public.data"
+        "txt" => "public.plain-text public.text public.item public.data"
+        "md" => "public.plain-text public.text public.item public.data"
+        "json" => "public.json public.text public.item public.data"
+        "csv" => "public.comma-separated-values-text public.text public.item public.data"
+        "zip" => "public.zip-archive public.item public.data"
+        _ => "public.item public.data"
+    }
+}

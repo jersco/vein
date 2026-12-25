@@ -1,0 +1,262 @@
+/// Time on screen: text that counts without `draw`, and messages due at a moment of the wall clock.
+///
+/// A ticking text keeps room for its longest words in the frame's own bytes. When they change, the step writes the new
+/// words there and lays the page out again: `draw` does not run. Nothing spins while it waits: the host is asked to wake
+/// once, when the next words that can be seen are due.
+namespace ui
+
+/// What a ticking text says. Moments are seconds since 1970, like `Cmds.now`.
+@derive(Copy)
+pub enum Ticking {
+    /// What is left until a moment, "1:30" down to "0:00".
+    Down(f64)
+    /// What has passed since a moment, "0:00" and up.
+    Up(f64)
+    /// "now", "3 min ago", "2 days ago", or "in 3 min" for a moment still to come.
+    Ago(f64)
+}
+
+/// Text that counts by itself. It is as wide as the longest words it is likely to have, so that what is beside it
+/// stays where it is when 9:59 becomes 10:00.
+pub fn View.ticking<Msg>(mut v: ui.View<Msg>, key: str, t: ui.Ticking, style: ui.StyleId) {
+    let code = ui.engine.tick_code(t, v.decl.wall)
+    let words = ui.engine.tick_words(t, code, v.decl.words)
+    let widest = ui.engine.widest_words(t, code, v.decl.words)
+    let longest = if words.len() > widest.len() { words.clone() } else { widest.clone() }
+    v.text_box(key, longest, .Hug, .Hug, style)
+    let node = v.decl.len() - 1
+    let font = v.decl.font[node]
+    // Half a point more, so that rounding does not break the words onto a second line.
+    let wide = std.num.max<f32>(v.measure_text(widest, font), v.measure_text(words, font)) + 0.5
+    v.decl.w[node] = .Fixed(wide)
+    v.decl.clocks.push(ui.engine.ClockAt { node: node.to_u32(), t, code, room: longest.len().to_u32() })
+    v.decl.put_words(node, words)
+}
+
+/// Anchors timers and active springs started while `w.now_ns == 0` onto the first monotonic host
+/// timestamp `now_ns` so they run their full duration instead of firing or snapping on tick 1.
+@budget(max_heap_allocs: 0)
+pub fn Scene.rebase_clock<Msg>(mut w: ui.Scene<Msg>, now_ns: u64) {
+    w.hover_only_paint = false
+    if w.now_ns != 0u64 || now_ns == 0u64 { return }
+    for item in mut w.later { item.due_ns = sat_add_u64(item.due_ns, now_ns) }
+    for it in mut w.motion.items {
+        if it.s.start_ns == 0u64 && it.s.end_ns > 0u64 && !it.pin.is_settled() {
+            it.s.start_ns = now_ns
+            it.s.end_ns = sat_add_u64(it.s.end_ns, now_ns)
+        }
+    }
+    w.slab.v.springs.rebase(now_ns)
+    w.draft.springs.rebase(now_ns)
+    for sc in mut w.eph.scroll {
+        if sc.y.start_ns == 0u64 && sc.y.end_ns > 0u64 {
+            sc.y.start_ns = now_ns
+            sc.y.end_ns = sat_add_u64(sc.y.end_ns, now_ns)
+        }
+    }
+    w.now_ns = now_ns
+    let was_paused = w.clock.is_paused()
+    w.clock.pause()
+    let _ = w.clock.advance(now_ns)
+    if !was_paused { w.clock.resume() }
+    if w.shown_ns == 0u64 { w.shown_ns = now_ns }
+    if w.staged && w.draft.now_ns == 0u64 { w.draft.now_ns = now_ns }
+}
+
+/// The wall clock as the app loop last said it: 0 before the first event.
+pub fn Scene.wall_now<Msg>(w: ui.Scene<Msg>) -> f64 { w.wall.now }
+
+/// Puts the app's words, and the language they are in, where the scene and its frames read them.
+pub fn Scene.set_words<Msg>(mut w: ui.Scene<Msg>, words: ui.Words) {
+    if words.set == w.words.set && words.lang == w.words.lang { return }
+    w.words = words
+    w.slab.v.decl.words = words
+    w.draft.decl.words = words
+    w.invalidate()
+}
+
+/// The host's wall clock: seconds since 1970. The app loop says it with every event, before anything else happens.
+pub fn Scene.set_wall<Msg>(mut w: ui.Scene<Msg>, now: f64) {
+    w.wall.now = now
+    w.slab.v.decl.wall = now
+    w.draft.decl.wall = now
+}
+
+/// Writes the words that are due into the frame and says what the step has to do about them. A step that draws writes
+/// its own. A step that does nothing is only disturbed by words that can be seen.
+fn Scene.tick_clocks<Msg>(mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind) -> ui.engine.FrameKind {
+    if w.slab.v.decl.clocks.len() == 0 || kind is .Rebuild { cause: _ } { return kind }
+    if kind is .Idle && !w.stale_in_sight() { return kind }
+    let changed = false
+    for k in 0..w.slab.v.decl.clocks.len() {
+        let c = w.slab.v.decl.clocks[k]
+        let code = ui.engine.tick_code(c.t, w.wall.now)
+        if code == c.code { continue }
+        let words = ui.engine.tick_words(c.t, code, w.words)
+        // More words than there is room for: the page is drawn again, which makes room.
+        if words.len() > c.room.to_u64() { return kind.join(.Rebuild { cause: .Msg }) }
+        w.slab.v.decl.clocks[k].code = code
+        w.slab.v.decl.put_words(c.node.to_u64(), words)
+        changed = true
+    }
+    if changed { kind.join(.Relayout) } else { kind }
+}
+
+priv fn Scene.stale_in_sight<Msg>(w: ui.Scene<Msg>) -> bool {
+    for c in w.slab.v.decl.clocks {
+        if ui.engine.tick_code(c.t, w.wall.now) != c.code && w.slab.v.decl.seen(w.slab.shown, c.node.to_u64(), w.slab.v.vw, w.slab.v.vh) { return true }
+    }
+    false
+}
+
+/// In how many seconds the host should wake the app, for words that can be seen or a message that is due. `.None` when
+/// it was already asked for that moment, or nothing is waiting.
+pub fn Scene.wake_in<Msg>(mut w: ui.Scene<Msg>) -> Option<f64> {
+    let next: f64 = 0.0
+    for c in w.slab.v.decl.clocks {
+        if ui.engine.tick_change(c.t, w.wall.now) is .Some(at) && (next == 0.0 || at < next)
+            && w.slab.v.decl.seen(w.slab.shown, c.node.to_u64(), w.slab.v.vw, w.slab.v.vh) { next = at }
+    }
+    for k in 0..w.wall.due.len() {
+        let at = w.wall.due[k].at
+        if next == 0.0 || at < next { next = at }
+    }
+    if next == w.wall.asked { return .None }
+    w.wall.asked = next
+    if next == 0.0 { return .None }
+    // A little after, so that a timer that is early does not wake to the old words.
+    .Some(std.num.max<f64>(next - w.wall.now, 0.0) + 0.005)
+}
+
+/// The host woke, or may have lost its timer: the next frame asks again.
+pub fn Scene.woke<Msg>(mut w: ui.Scene<Msg>) { w.wall.asked = 0.0 }
+
+/// The messages of `Cmds.at` whose moment has come, the earliest first.
+pub fn Scene.take_due<Msg>(mut w: ui.Scene<Msg>) -> Vec<Msg> {
+    let out: Vec<Msg> = []
+    loop {
+        let first: u64 = w.wall.due.len()
+        for k in 0..w.wall.due.len() {
+            if w.wall.due[k].at <= w.wall.now && (first == w.wall.due.len() || w.wall.due[k].at < w.wall.due[first].at) { first = k }
+        }
+        if first == w.wall.due.len() { break }
+        let due = try { w.wall.due.remove(first)? } catch { NotFound {} => break }
+        let ui.engine.Due { at: _, msg } = move due
+        out.push(move msg)
+    }
+    out
+}
+
+/// Keeps what `on` asked for with `Cmds.at`, for an app that hears something while it is off screen.
+pub fn Scene.keep_moments<Msg>(mut w: ui.Scene<Msg>, mut c: ui.Cmds<Msg>) {
+    loop {
+        let .Some(effect) = c.pop() else { break }
+        if move effect is .At { at, msg } { w.wall.due.push(ui.engine.Due<Msg> { at, msg: move msg }) }
+    }
+}
+
+namespace ui.engine
+
+/// What a window keeps of the wall clock.
+pub struct Wall<Msg> {
+    now: f64 = 0.0
+    /// Messages of `Cmds.at` that are still to come.
+    due: Vec<ui.engine.Due<Msg>> = []
+    /// The moment the host was last asked to wake at, 0 for none.
+    asked: f64 = 0.0
+}
+
+pub struct Due<Msg> { at: f64, msg: Msg }
+
+/// Node `node` says `t`. `code` stands for the words in it now, and `room` is how many bytes there are for them.
+@derive(Copy)
+pub struct ClockAt { node: u32, t: ui.Ticking, code: i64, room: u32 }
+
+/// Whether this frame has ticking words from node `from` on: a memo does not keep those, as they change by themselves.
+@budget(max_heap_allocs: 0)
+pub fn Decl.ticks_since(d: ui.engine.Decl, from: u64) -> bool {
+    d.clocks.len() > 0 && d.clocks[d.clocks.len() - 1].node.to_u64() >= from
+}
+
+priv fn Decl.put_words(mut d: ui.engine.Decl, node: u64, words: str) {
+    let at = d.text_at[node].to_u64()
+    for i in 0..words.len() { d.bytes[at + i] = words.byte(i) }
+    d.text_len[node] = words.len().to_u32()
+}
+
+/// Whether node `i` can be seen: it is in a window `w` by `h`, not faded to nothing, scrolled away or under a full cover.
+/// `s` is what `d` last put on the screen.
+@budget(max_heap_allocs: 0)
+pub fn Decl.seen(d: ui.engine.Decl, s: ui.engine.Shown, i: u64, w: f32, h: f32) -> bool {
+    // What was not laid out yet may be anywhere.
+    if i >= d.len() || i >= s.id.len() || s.id[i] != d.id[i] || i >= s.presented.len() || i >= s.clip.len() || i >= s.alpha.len() { return true }
+    if !(s.alpha[i] > 0.0) { return false }
+    // What is left of it inside what clips it, and then inside the window.
+    // Turned, it is elsewhere on screen than its own coordinates say.
+    let at = if s.turned(i) { s.seen(i) } else { s.presented[i] }
+    let left = if s.turned(i) { at } else { ui.engine.clip_to(s.clip[i], at) }
+    if !(std.num.min<f32>(left.x + left.w, w) > std.num.max<f32>(left.x, 0.0)) { return false }
+    if !(std.num.min<f32>(left.y + left.h, h) > std.num.max<f32>(left.y, 0.0)) { return false }
+    !(d.has_overlay && ui.engine.focus_occluded(d, s, d.id[i]))
+}
+
+/// A number that changes exactly when the words do. Seconds for a countdown or stopwatch. For `Ago` the count times
+/// four plus the unit (0 now, 1 minutes, 2 hours, 3 days), below zero for what is still to come.
+fn tick_code(t: ui.Ticking, now: f64) -> i64 {
+    // A thousandth of a second of slack, so that 30.0000001 seconds left does not read as 31.
+    match t {
+        .Down(at) => (std.num.max<f64>(at - now, 0.0) - 0.001).ceil().to_i64()
+        .Up(at) => (std.num.max<f64>(now - at, 0.0) + 0.001).floor().to_i64()
+        .Ago(at) => {
+            let past = now - at
+            let secs = (std.num.max<f64>(past, 0.0 - past) + 0.001).floor().to_i64()
+            let code = if secs < 60 { 0 } else if secs < 3600 { secs / 60 * 4 + 1 } else if secs < 86400 { secs / 3600 * 4 + 2 } else { secs / 86400 * 4 + 3 }
+            if past < 0.0 { 0 - code } else { code }
+        }
+    }
+}
+
+/// The first moment after `now` when the words are other ones, `.None` when they stay as they are.
+fn tick_change(t: ui.Ticking, now: f64) -> Option<f64> {
+    let code = tick_code(t, now)
+    match t {
+        .Down(at) => if code == 0 { .None } else { .Some(at - (code - 1).to_f64()) }
+        .Up(at) => .Some(if now < at { at + 1.0 } else { at + (code + 1).to_f64() })
+        .Ago(at) => {
+            let size = if code < 0 { 0 - code } else { code }
+            let unit: f64 = match size % 4 { 1 => 60.0, 2 => 3600.0, 3 => 86400.0, _ => 60.0 }
+            let n = (size / 4).to_f64()
+            if size == 0 { .Some(at + 60.0) }
+            // Still to come: the count goes down as the moment gets nearer.
+            else if now < at { .Some(at - n * unit + 0.002) }
+            else { .Some(at + (n + 1.0) * unit) }
+        }
+    }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+priv fn counted(secs: i64) -> str {
+    if secs >= 3600 { "${secs / 3600}:${two(secs / 60 % 60)}:${two(secs % 60)}" } else { "${secs / 60}:${two(secs % 60)}" }
+}
+
+fn tick_words(t: ui.Ticking, code: i64, said: ui.Words) -> str {
+    match t {
+        .Down(_) | .Up(_) => counted(code)
+        .Ago(_) => {
+            if code == 0 { return ui.words.now(said) }
+            let size = if code < 0 { 0 - code } else { code }
+            ui.words.ago(said, size / 4, size % 4, code < 0)
+        }
+    }
+}
+
+/// The longest words to keep room for. Figures all have the same width.
+fn widest_words(t: ui.Ticking, code: i64, said: ui.Words) -> str {
+    match t {
+        .Down(_) => if code >= 3600 { "0:00:00" } else { "00:00" }
+        // A stopwatch that reaches an hour gets more room then, once.
+        .Up(_) => if code >= 3600 { "0:00:00" } else { "00:00" }
+        .Ago(_) => ui.words.longest_ago(said, code < 0)
+    }
+}

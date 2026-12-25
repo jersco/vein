@@ -1,0 +1,94 @@
+/// The camera inside a screen: a live picture, photos, videos, and QR and bar codes (on Android only QR codes so far,
+/// with the `barcodes` package). It asks for permission when it appears.
+///
+/// `live` is a picture that Blood draws, so it goes wherever a picture goes: clipped to any shape, zoomed, faded, dragged,
+/// on a spring, under controls. `preview` is Apple's own view behind the page. `photos.take` opens iOS's camera app instead.
+namespace camera
+
+@derive(Copy, Eq)
+pub struct Spec {
+    pub front: bool = false
+    pub torch: bool = false
+    /// Looks for QR and bar codes: QR, EAN-8 and EAN-13 (a UPC-A is read as the EAN-13 with a 0 in front), UPC-E,
+    /// Code 39, Code 128, PDF417, Aztec and Data Matrix. Android needs the `barcodes` package beside `camera`, and only QR
+    /// codes have been seen read there so far.
+    pub codes: bool = false
+    /// Add 1 to take a photo.
+    pub shots: i64 = 0
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// What a code says. The same code is told once until another is seen.
+    Code(str)
+    /// A path for `files` and `sui.picture`.
+    Photo(str)
+    /// The video is being made, from `record`.
+    Recording
+    /// The path of the video, after `finish`.
+    Video(str)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Takes a photo with the live camera on screen. It arrives in `heard`.
+    @native.Calls(silent: true)
+    Shoot
+    @native.Calls(silent: true)
+    Record
+    @native.Calls(silent: true)
+    Finish
+}
+
+@derive(native.Views)
+pub enum View {
+    /// Apple's own view of the camera, behind the page.
+    Preview { front: bool, torch: bool, codes: bool, shots: i64 }
+}
+
+@derive(Copy)
+pub struct Live {
+    pub front: bool = false
+    pub torch: bool = false
+    /// Looks for QR and bar codes, as `Spec.codes` says.
+    pub codes: bool = false
+    pub fit: ui.Fit = .Fill
+}
+
+/// The camera, `size` points large. Put it in a container and do with that what you like. Showing it in several places at
+/// once costs no more than once. The front camera is a mirror. In the simulator it is a moving test picture.
+///
+/// ```blood
+/// v.stack("me", ui.Box { w: .Fixed(size), h: .Fixed(size), style: round }) { mut v =>
+///     v.shift(at.x, at.y)
+///     camera.live(mut v, "camera", ui.Size { w: size, h: size }, camera.Live { front: true })
+/// }
+/// ```
+pub fn live<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, spec: Live) {
+    let source = "live:camera?${if spec.front { "front," } else { "" }}${if spec.torch { "torch," } else { "" }}${if spec.codes { "codes" } else { "" }}"
+    v.picture(key, size, source, spec.fit)
+}
+
+/// Takes a photo with the live camera on screen. It arrives in `heard`.
+pub fn shoot<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Shoot) }
+
+/// Starts a video with the live camera on screen. `Recording` says it has begun, and `finish` ends it. It has sound
+/// only in an app that declares the microphone itself, so that an app which only takes photos does not: in app.json,
+/// `"plist": { "NSMicrophoneUsageDescription": "…" }` and `"android": { "permissions": ["RECORD_AUDIO"] }`. An app with
+/// the `sound` module has both. A browser asks when recording starts.
+pub fn record<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Record) }
+/// Ends the video. It arrives in `heard` as `Video`.
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Finish) }
+
+/// What the live camera tells. Call it from `App.heard`.
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+
+/// The live camera as a view, which tells `send` about each photo and code. See `camera.live` for one that moves and takes glass.
+@inline
+pub fn preview<Msg>(mut v: ui.View<Msg>, key: str, spec: Spec, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |Event| -> Option<Msg>) {
+    let what: View = .Preview { front: spec.front, torch: spec.torch, codes: spec.codes, shots: spec.shots }
+    native.show(mut v, key, what, w, h, radius) { e => send(e) }
+}
+
+pub fn said(mut r: native.Reply) -> Option<Event> { native.told(mut r) }

@@ -1,0 +1,67 @@
+/// A wheel or a trackpad scrolls as a finger does: the screen is moved, not drawn again.
+namespace testing.wheel_tests
+
+pub enum Msg { Pressed }
+
+pub struct App {}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..60u64 {
+                // As a button that lights up under a mouse does.
+                let lit = v.is_hovered(v.scope_id().child("row ${i}"))
+                v.button_box("row ${i}", if lit { "Lit ${i}" } else { "Row ${i}" }, .Fill, .Fixed(40.0), ui.StyleId.none(), .Pressed)
+            }
+        }
+    }
+
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+priv fn scrolled(notched: bool) -> (u64, u64, bool) {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.hover(mut app, 100.0, 100.0)
+    p.rest(mut app, 0.1)
+    assert p.sees("Lit 2")
+    let before = p.work()
+    p.wheel(mut app, 100.0, 100.0, 600.0, 60, notched)
+    let during = p.work().since(before)
+    // At rest, what the pointer is over lights up.
+    p.rest(mut app, 3.0)
+    (during.draws(), p.work().since(before).draws(), !p.sees("Lit 2"))
+}
+
+test "a trackpad's scroll under a pointer does not draw the screen again until it rests" {
+    let (during, all, moved) = scrolled(false)
+    assert during == 0u64 && all <= 2u64 && moved
+}
+
+test "a mouse wheel's glide under a pointer does not draw the screen again until it rests" {
+    let (during, all, moved) = scrolled(true)
+    assert during == 0u64 && all <= 2u64 && moved
+}
+
+/// Whether the row under `y` is the one that is lit.
+priv fn lit_under(mut p: testing.Phone<Msg>, y: f32) -> bool {
+    for k in 0..60u64 {
+        if p.sees("Lit ${k}") {
+            let r = p.rect("Lit ${k}")
+            return r.y <= y && y < r.y + r.h
+        }
+    }
+    false
+}
+
+test "what the pointer is over lights up again once the wheel rests, and when the pointer moves" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.hover(mut app, 100.0, 100.0)
+    p.wheel(mut app, 100.0, 100.0, 400.0, 20)
+    p.rest(mut app, 4.0)
+    assert lit_under(mut p, 100.0)
+    p.hover(mut app, 100.0, 180.0)
+    p.rest(mut app, 0.1)
+    assert lit_under(mut p, 180.0)
+}

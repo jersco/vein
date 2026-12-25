@@ -1,0 +1,69 @@
+/// A line that does not fit is set smaller, down to what its font allows, before it is wrapped or cut
+/// (`ui.Font.shrinks`).
+namespace sui.foundation.shrink_tests
+
+enum Msg { Widen }
+
+priv struct App { system: sui.System = sui.System {}, wide: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        let body = e.font(.Body)
+        v.col("page", ui.Box { gap: 8.0 }) { mut v =>
+            let figure = v.style(ui.Style { font: body.shrinks(0.7) })
+            let prose = v.style(ui.Style { font: body })
+            let wide = v.measure_text("12,345,678", body)
+            v.row("shrinks", ui.Box {}) { mut v => v.text_box("a", "12,345,678", .Fixed(wide * 0.8), .Hug, figure) }
+            v.row("too_far", ui.Box {}) { mut v => v.text_box("b", "12,345,678", .Fixed(wide * 0.5), .Hug, figure, 1) }
+            v.row("stays", ui.Box {}) { mut v => v.text_box("c", "12,345,678", .Fixed(wide * 0.8), .Hug, prose, 1) }
+            // Two equal parts: the one that fits takes the size of the one that does not.
+            v.row("equals", ui.Box {}) { mut v =>
+                v.one_size()
+                v.text_box("d", "Plan", .Fixed(wide), .Hug, figure)
+                v.text_box("e", "Groceries and more", .Fixed(v.measure_text("Groceries and more", body) * 0.75), .Hug, figure)
+            }
+            // Its room springs from four fifths of the line to more than all of it.
+            let room = v.spring("room", if s.wide { 1.2 } else { 0.8 }, e.theme.motion.slide)
+            v.row("moves", ui.Box {}) { mut v => v.text_box("f", "12,345,678", .Fixed(wide * room), .Hug, figure) }
+            v.button("widen", "Widen", .Widen)
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.wide = true }
+}
+
+priv fn sizes(p: testing.Phone<Msg>) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    for t in ui.ios.letterings(p.w) { out.push((t.words.clone(), t.points)) }
+    out
+}
+
+test "a line shrinks to fit, as far as its font allows, and words beside their equals take one size" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let at = sizes(p)
+    let body = at[2].1
+    assert p.check(at[0].1 < body && at[0].1 >= body * 0.75 - 0.01, "a line a fifth too long is ${at[0].1} points of $body")
+    assert p.check(std.f32.abs(at[1].1 - body * 0.7) < 0.3, "one twice too long stops at 0.7, not ${at[1].1}")
+    assert p.check(at[2].1 == body, "a font that does not shrink keeps its size")
+    assert p.check(std.f32.abs(at[3].1 - at[4].1) < 0.01 && at[4].1 < body, "equals are ${at[3].1} and ${at[4].1}")
+}
+
+test "a line that shrank holds its size while its room is on its way, and takes the size that fits once it stands" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.animations()
+    p.show(mut app)
+    let at = sizes(p)
+    let (body, small) = (at[2].1, at[5].1)
+    assert p.check(small < body, "four fifths of its room, and it is $small points")
+    p.tap(mut app, "Widen")
+    for _ in 0..12 {
+        p.frame(mut app)
+        let now = sizes(p)[5].1
+        assert p.check(now == small, "on its way it is $now points, not $small")
+    }
+    p.settle(mut app)
+    assert p.check(sizes(p)[5].1 == body, "standing, it is ${sizes(p)[5].1} points of $body")
+}

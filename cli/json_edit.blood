@@ -1,0 +1,132 @@
+/// One member put into a JSON file that a person keeps, with every other byte of it as it was.
+namespace vein
+
+/// Where a member of an object is in the text.
+struct Span { key: str, from: u64, to: u64, at: u64 }
+
+fn json_space(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
+
+fn json_after_space(s: str, i: u64) -> u64 {
+    let at = i
+    while at < s.len() && json_space(s.byte(at)) { at += 1 }
+    at
+}
+
+/// After the string that opens at `i`.
+fn json_after_string(s: str, i: u64) -> u64 {
+    let at = i + 1
+    while at < s.len() && s.byte(at) != '"' { at += if s.byte(at) == '\\' { 2 } else { 1 } }
+    at + 1
+}
+
+/// After the value that starts at `i`.
+fn json_after_value(s: str, i: u64) -> u64 {
+    if i >= s.len() { return i }
+    let first = s.byte(i)
+    if first == '"' { return json_after_string(s, i) }
+    if first != '{' && first != '[' {
+        let at = i
+        while at < s.len() && !json_space(s.byte(at)) && s.byte(at) != ',' && s.byte(at) != '}' && s.byte(at) != ']' { at += 1 }
+        return at
+    }
+    let deep: u64 = 0
+    let at = i
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == '"' { at = json_after_string(s, at); continue }
+        if b == '{' || b == '[' { deep += 1 }
+        else if b == '}' || b == ']' { deep -= 1; if deep == 0 { return at + 1 } }
+        at += 1
+    }
+    at
+}
+
+/// The members of the object that opens at `open`, in a text that is known to be JSON.
+fn members_at(s: str, open: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let at = json_after_space(s, open + 1)
+    while at < s.len() && s.byte(at) == '"' {
+        let named = json_after_string(s, at)
+        let key = ""
+        try { key = parse(s[at..named].clone(), "a name")?.str_or("") } catch { Stop { .. } => () }
+        let from = json_after_space(s, json_after_space(s, named) + 1)
+        let to = json_after_value(s, from)
+        out.push(Span { key, from, to, at })
+        at = json_after_space(s, to)
+        if at >= s.len() || s.byte(at) != ',' { break }
+        at = json_after_space(s, at + 1)
+    }
+    out
+}
+
+/// The blanks before `at` on its line, or none when something else stands there.
+fn indent_at(s: str, at: u64) -> Option<str> {
+    let from = at
+    while from > 0 && (s.byte(from - 1) == 32 || s.byte(from - 1) == 9) { from -= 1 }
+    if from == 0 || s.byte(from - 1) == 10 { .Some(s[from..at].clone()) } else { .None }
+}
+
+/// The server's entry, on lines of its own under `indent`, or on one line.
+fn json_entry(command: str, args: Vec<str>, indent: Option<str>, unit: str) -> str {
+    let list = texts(args).json()
+    let said = quoted(command)
+    match indent {
+        .Some(i) => "{\n$i$unit\"command\": $said,\n$i$unit\"args\": $list\n$i}",
+        .None => "{\"command\": $said, \"args\": $list}",
+    }
+}
+
+/// What an edit of the file of MCP servers comes to.
+pub struct Edited { pub text: str, pub change: str }
+
+/// The file of a client's MCP servers with the server in it as "vein": added, or put in place of the "vein" it had.
+/// Everything else is left as it was.
+pub fn with_vein(had: str, command: str, args: Vec<str>) -> Edited fails { Stop } {
+    if had.trim() == "" {
+        let text = "{\n  \"mcpServers\": {\n    \"vein\": ${json_entry(command, args, .Some("    "), "  ")}\n  }\n}\n"
+        return Edited { change: "It is new:\n$text", text }
+    }
+    let all = parse(had, "the file of MCP servers")?
+    if !(all is .Dict(_)) { fail Stop { words: "The file of MCP servers is not a JSON object." } }
+    let top = json_after_space(had, if had.starts_with("\u{feff}") { 3u64 } else { 0u64 })
+    let outer = members_at(had, top)
+    let unit: str = if outer.len() > 0 { indent_at(had, outer[0].at) ?? "  " } else { "  " }
+    let servers: Option<u64> = .None
+    for i in 0..outer.len() { if outer[i].key == "mcpServers" { servers = .Some(i) } }
+    let .Some(servers) = servers else {
+        let indent: Option<str> = if outer.len() == 0 { .Some(unit.clone()) } else { indent_at(had, outer[0].at) }
+        let inner: Option<str> = if indent is .Some(i) { .Some("$i$unit") } else { .None }
+        let held = json_entry(command, args, inner, unit)
+        let member = match indent { .Some(i) => "\"mcpServers\": {\n$i$unit\"vein\": $held\n$i}", .None => "\"mcpServers\": {\"vein\": $held}" }
+        return Edited { text: put_first(had, top, outer.len() == 0, indent, member), change: "Adds:\n$member" }
+    }
+    let open = outer[servers].from
+    if had.byte(open) != '{' { fail Stop { words: "\"mcpServers\" in that file is not an object. Nothing was written." } }
+    let held = members_at(had, open)
+    for m in held {
+        if m.key != "vein" { continue }
+        let indent = indent_at(had, m.at)
+        let next = json_entry(command, args, indent, unit)
+        let old = had[m.from..m.to].clone()
+        if old == next { return Edited { text: had.clone(), change: "" } }
+        return Edited { text: "${had[0..m.from]}$next${had[m.to..]}", change: "\"vein\" was:\n$old\nand becomes:\n$next" }
+    }
+    let above = indent_at(had, outer[servers].at)
+    let indent: Option<str> = if held.len() > 0 { indent_at(had, held[0].at) } else if above is .Some(i) { .Some("$i$unit") } else { .None }
+    let member = "\"vein\": ${json_entry(command, args, indent, unit)}"
+    Edited { text: put_first(had, open, held.len() == 0, indent, member), change: "Adds to \"mcpServers\":\n$member" }
+}
+
+/// `member` as the first of the object that opens at `open`.
+fn put_first(had: str, open: u64, empty: bool, indent: Option<str>, member: str) -> str {
+    let after = open + 1
+    match indent {
+        // An empty object closes on a line of its own, one step back.
+        .Some(i) => if empty {
+            let close = json_after_space(had, after)
+            let back = if i.len() >= 2 { i[0..i.len() - 2].clone() } else { "" }
+            "${had[0..after]}\n$i$member\n$back${had[close..]}"
+        } else { "${had[0..after]}\n$i$member,${had[after..]}" },
+        .None => "${had[0..after]}$member${if empty { "" } else { ", " }}${had[after..]}",
+    }
+}

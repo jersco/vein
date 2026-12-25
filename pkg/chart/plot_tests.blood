@@ -1,0 +1,450 @@
+/// Charts on a phone: what they take, what a finger reads, and that nothing runs out of them.
+namespace chart.plot_tests
+
+pub enum Msg { None }
+pub struct App { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+        chart.plot(mut v, e, "week", chart.Plot { words: "This week against last", columns: true, today: .Some(2), height: 120.0,
+            names: ["Sun", "Mon", "Tue", "Wed", "Thu"], marks: [
+                .Line { values: [0.0, 10.0, 30.0], fill: true, end: true, dots_at: [1, 2] },
+                .Line { values: [0.0, 20.0, 20.0, 40.0, 40.0], ink: .Secondary, faint: true, dots_at: [9] }], axes: false })
+        // Nothing to draw does no harm.
+        chart.plot(mut v, e, "bare", chart.Plot { height: 60.0 })
+        chart.plot(mut v, e, "one", chart.sparkline([1.0], 80.0, 20.0))
+        v.text("h", "Below", v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+    }
+}
+
+test "a chart takes its height, and what is written under it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.wait_for(mut app, "Below")
+    let y = p.rect("Below").y
+    assert p.check(y > 240.0 && y < 280.0, "what follows the charts is at $y")
+    assert p.sees("Tue: 30, 20")
+}
+
+pub struct Read { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for Read {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("week", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            let slot = v.width() / 3.0 - 32.0 / 3.0
+            let places: Vec<f32> = [(i.to_f32() + 0.5) * slot + 16.0 for i in 0..3u64]
+            let at = chart.under_finger(mut v, places)
+            chart.plot(mut v, e, "chart", chart.Plot { columns: true, names: ["Sun", "Mon", "Tue"], marks: [.Line { values: [1.0, 2.0, 3.0] }], axes: false, mark: at })
+            let said = if at is .Some(i) { "read $i" } else { "nothing read" }
+            v.text("said", said, v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a finger sliding over a week reads the day nearest it, until it lifts" {
+    let p = testing.phone<Msg>()
+    let app = Read { system: p.system }
+    assert p.wait_for(mut app, "nothing read")
+    p.finger_down(mut app, 201.0, 60.0)
+    p.move_by(mut app, -20.0, 0.0)
+    assert p.wait_for(mut app, "read 1")
+    p.move_by(mut app, -110.0, 0.0)
+    assert p.wait_for(mut app, "read 0")
+    p.lift(mut app)
+    assert p.wait_for(mut app, "nothing read")
+}
+
+/// The words over a chart: what it reads, or the last.
+fn over(mut v: ui.View<chart.plot_tests.Msg>, e: sui.Env, names: [str], values: [f32], at: Option<u64>) {
+    let i = at ?? values.len() - 1
+    let said = "${if at is .Some(_) { "At" } else { "Now" }} ${names[i]} ${values[i].to_i64()}"
+    v.text("over", said, v.style(ui.Style { font: e.type_at(20.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+}
+
+priv struct Uneven { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for Uneven {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            let names: Vec<str> = ["May", "June", "July"]
+            chart.plot_with(mut v, e, "c", chart.Plot { names: [n.clone() for n in names], at: [0.0, 0.1, 1.0], marks: [.Line { values: [80.0, 81.0, 82.0] }] }) { mut v, move at => over(mut v, e, names, [80.0, 81.0, 82.0], at) }
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a chart whose values have places reads the one nearest the finger along them" {
+    let p = testing.phone<Msg>()
+    let app = Uneven { system: p.system }
+    assert p.wait_for(mut app, "Now July 82")
+    // Seven tenths across, the last value is the nearest place; spread evenly it would have been the middle one.
+    p.finger_down(mut app, 200.0, 90.0)
+    p.move_by(mut app, 40.0, 0.0)
+    assert p.wait_for(mut app, "At July 82")
+}
+
+priv struct Bars { system: sui.System = sui.System {}, count: u64 = 7, goal: Option<f32> = .None, lined: bool = false }
+
+impl ui.App<Msg> for Bars {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            let values: Vec<f32> = [1000.0 + (i * 137 % 900).to_f32() for i in 0..s.count]
+            let days: Vec<str> = ["Day ${i + 1}" for i in 0..s.count]
+            let marks: Vec<chart.Mark> = [if s.lined { .Line { values: [x for x in values], end: true } } else { .Bars { values: [x for x in values] } }]
+            if s.goal is .Some(goal) { marks.push(.Rule { value: goal, words: "Target" }) }
+            chart.plot_with(mut v, e, "bars", chart.Plot { marks, names: [d.clone() for d in days] }) { mut v, move at => over(mut v, e, days, values, at) }
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "over bars stands the latest value, and under a finger the one it is on" {
+    let p = testing.phone<Msg>()
+    let app = Bars { system: p.system }
+    assert p.wait_for(mut app, "Now Day 7 1822")
+    let y = p.rect("Now Day 7 1822").y + 120.0
+    p.finger_down(mut app, 200.0, y)
+    p.move_by(mut app, -20.0, 0.0)
+    assert p.wait_for(mut app, "At Day 4 1411")
+    p.lift(mut app)
+    assert p.wait_for(mut app, "Now Day 7 1822")
+}
+
+test "a finger moving on over one bar draws nothing, and each bar it passes to draws once or twice" {
+    let p = testing.phone<Msg>()
+    let app = Bars { system: p.system }
+    assert p.wait_for(mut app, "Now Day 7 1822")
+    let y = p.rect("Now Day 7 1822").y + 120.0
+    p.exactly()
+    p.finger_down(mut app, 200.0, y)
+    p.move_by(mut app, -20.0, 0.0)
+    assert p.wait_for(mut app, "At Day 4 1411")
+    p.rest(mut app, 0.6)
+    let before = p.work()
+    for _ in 0..6 { p.move_by(mut app, -1.0, 0.0) }
+    p.rest(mut app, 0.2)
+    let still = p.work().since(before)
+    assert p.check(still.draws() == 0, "draw ran ${still.draws()} times over one bar")
+    let before_next = p.work()
+    p.move_by(mut app, -40.0, 0.0)
+    assert p.wait_for(mut app, "At Day 3 1274")
+    p.rest(mut app, 0.6)
+    let next = p.work().since(before_next)
+    assert p.check(next.draws() <= 2, "draw ran ${next.draws()} times for one bar more")
+}
+
+test "a year of days fits its canvas" {
+    let p = testing.phone<Msg>()
+    let app = Bars { system: p.system, count: 365, goal: .Some(1700.0) }
+    assert p.wait_for(mut app, "Target")
+    assert p.settle(mut app)
+    let lost = ui.ios.overfull(p.w)
+    assert p.check(lost.len() == 0, "left out ${if lost.len() > 0 { lost[0].1 } else { 0 }} shapes")
+    p.finger_down(mut app, 250.0, 150.0)
+    p.move_by(mut app, -30.0, 0.0)
+    p.rest(mut app, 0.3)
+    assert p.check(p.words().contains("At Day "), "nothing is read:\n${p.words()}")
+}
+
+test "bars grow in and then nothing runs" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Bars { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    let before = p.work()
+    p.wait(mut app, 1.0)
+    assert p.check(p.work().since(before).draws() == 0, "draw still runs")
+}
+
+priv struct Ends { system: sui.System = sui.System {}, goal: f32 = 175.0, values: Vec<f32> = [180.0, 181.0, 182.0] }
+
+impl ui.App<Msg> for Ends {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            chart.plot(mut v, e, "c", chart.Plot { names: ["First of May", "First of June", "First of July"], marks: [.Line { values: [x for x in s.values], end: true }, .Rule { value: s.goal, words: "Goal" }] })
+            chart.plot(mut v, e, "steps", chart.Plot { marks: [.Bars { values: [12500.0, 7500.0, 9000.0] }, .Rule { value: 9666.0 }] })
+            chart.gauge(mut v, e, "gauge", chart.Gauge { words: "kg", shown: "31", value: 0.6 })
+            chart.pie(mut v, e, "ring", chart.Pie { parts: [chart.Part { words: "Photos", value: 3.0, ink: .Yellow }], middle: "73 GB", size: 130.0 })
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Where `words` are painted.
+priv fn painted(p: testing.Phone<Msg>, words: str) -> ui.Rect {
+    for n in ui.ios.letterings(p.w) { if n.words == words { return n.rect } }
+    assert p.check(false, "$words is not painted: ${std.text.join([n.words.clone() for n in ui.ios.letterings(p.w) if n.points > 0.0], " | ")}")
+    ui.Rect.zero()
+}
+
+test "what is written stays inside the chart, and no number breaks" {
+    let p = testing.phone<Msg>()
+    let app = Ends { system: p.system }
+    assert p.wait_for(mut app, "31") && p.settle(mut app)
+    let (may, july) = (painted(p, "First of May"), painted(p, "First of July"))
+    assert p.check(may.x >= 15.5 && july.x + july.w <= 386.0, "dates from ${may.x} to ${july.x + july.w}")
+    // 10K is left out: the average's own number stands where it would.
+    for words in ["15K", "9,666", "5,000"] {
+        let r = painted(p, words)
+        assert p.check(r.h < 20.0 && r.x + r.w <= 386.5, "$words is ${r.w} by ${r.h} at ${r.x}")
+    }
+}
+
+test "a goal far below is a chip in the corner, and a near one a line on the scale" {
+    let p = testing.phone<Msg>()
+    let far = Ends { system: p.system, goal: 150.0 }
+    assert p.wait_for(mut far, "31") && p.settle(mut far)
+    assert p.check(painted(p, "↓ Goal").w > 0.0, "no chip")
+    let q = testing.phone<Msg>()
+    let near = Ends { system: q.system, goal: 179.0 }
+    assert q.wait_for(mut near, "31") && q.settle(mut near)
+    assert q.check(painted(q, "179").w > 0.0, "the goal is not on the scale")
+}
+
+test "a gauge and a ring say what is in their middles" {
+    let p = testing.phone<Msg>()
+    let app = Ends { system: p.system }
+    assert p.wait_for(mut app, "31")
+    assert p.sees("kg") && p.sees("73 GB") && p.sees("Photos: 3, 100%")
+    assert p.settle(mut app) && p.check(ui.ios.overfull(p.w).len() == 0, "a dial does not fit its canvas")
+}
+
+test "a chart comes in by painting alone, bars and lines" {
+    for bars in [true, false] {
+        let p = testing.phone<Msg>()
+        p.animations()
+        let app = Bars { system: p.system, lined: !bars }
+        p.show(mut app)
+        let before = p.work()
+        assert p.settle(mut app)
+        let spent = p.work().since(before)
+        assert p.check(spent.motions == 0 && spent.frames > 10, "draw ran ${spent.motions} times to move, in ${spent.frames} frames")
+    }
+}
+
+// MARK: Nothing out of its box
+
+priv const WEEK: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+/// One of the hard cases, by number, as a chart.
+priv fn hard(case: u64) -> chart.Plot {
+    let week: Vec<str> = [d.clone() for d in WEEK]
+    let days: u64 = if case >= 5 { 1826 } else { 30 }
+    let line: Vec<f32> = [180.0 + (i * 37 % 100).to_f32() / 20.0 - i.to_f32() / 400.0 for i in 0..days]
+    // Written at every ninety-first day, many more than there is room for.
+    let dates: Vec<(f32, str)> = [((i * 91).to_f32(), "Sep ${i + 1}") for i in 0..days / 91 + 1]
+    match case {
+        // Five figures, and a number with a K.
+        0 => chart.Plot { names: week, marks: [.Bars { values: [12500.0, 9999.0, 10400.0, 7500.0, 14200.0, 3000.0, 11000.0] }, .Rule { value: 9800.0 }] },
+        1 => chart.Plot { names: ["May", "June", "July"], marks: [.Line { values: [12450.0, 12800.0, 13100.0], end: true }, .Rule { value: 9000.0, words: "Goal 9,000 kcal" }] },
+        // One day.
+        2 => chart.Plot { names: ["December 24"], dates: [(0.0, "Dec 24")], marks: [.Line { values: [180.0], fill: true, end: true }, .Rule { value: 175.0, words: "Goal 175.0 lb" }] },
+        // Every value the same.
+        3 => chart.Plot { marks: [.Dots { values: [180.0 for _ in 0..30u64] }, .Line { values: [180.0 for _ in 0..30u64], fill: true, end: true }], dates: [(0.0, "Nov 25"), (7.0, "Dec 2"), (14.0, "Dec 9"), (21.0, "Dec 16"), (29.0, "Dec 24")] },
+        // Nothing.
+        4 => chart.Plot { marks: [.Line { values: [], fill: true, end: true }, .Bars { values: [] }, .Band { low: [], high: [] }] },
+        // Five years, all at once and with three months in view.
+        5 => chart.Plot { marks: [.Line { values: line, fill: true, end: true }], dates },
+        _ => chart.Plot { marks: [.Dots { values: [x for x in line] }, .Line { values: line, fill: true, end: true }], at: [i.to_f32() for i in 0..days], dates, window: 90.0 },
+    }
+}
+
+priv struct Hard { system: sui.System = sui.System {}, case: u64 = 0 }
+
+impl ui.App<Msg> for Hard {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            chart.plot(mut v, e, "hard", hard(s.case))
+            v.text("h", "Below", v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// The case on a phone, and on the narrowest one at larger text: every word on one line, inside the page's sides and
+/// above what follows, none on another, and no canvas asked for more than it holds.
+priv fn keeps_in(case: u64, name: str) {
+    for narrow in [false, true] {
+        let p: testing.Phone<Msg> = if narrow { testing.phone_of(320, 700) } else { testing.phone() }
+        if narrow { p.text_size(1.35) }
+        let app = Hard { system: p.system, case }
+        assert p.wait_for(mut app, "Below")
+        assert p.settle(mut app)
+        p.picture(mut app, "chart ${name}${if narrow { " narrow" } else { "" }}")
+        let wide: f32 = if narrow { 320.0 } else { 402.0 }
+        let under = p.rect("Below").y
+        let written: Vec<ui.ios.Lettering> = []
+        for n in ui.ios.letterings(p.w) { if n.points > 0.0 && n.words != "Below" { written.push(n.clone()) } }
+        for n in written {
+            let r = n.rect
+            // What has scrolled out altogether is clipped away.
+            if r.x + r.w <= 16.0 || r.x >= wide - 16.0 { continue }
+            assert p.check(r.x >= 15.5 && r.x + r.w <= wide - 15.5 && r.y >= 15.5 && r.y + r.h <= under, "${n.words} is out at ${r.x}, ${r.y}, ${r.w} by ${r.h}")
+            assert p.check(r.h <= n.points * 2.2, "${n.words} is broken: ${r.h} high at ${n.points}")
+        }
+        for i in 0..written.len() {
+            for j in i + 1..written.len() {
+                let (a, b) = (written[i].rect, written[j].rect)
+                let over = a.x + 1.0 < b.x + b.w && b.x + 1.0 < a.x + a.w && a.y + 2.0 < b.y + b.h && b.y + 2.0 < a.y + a.h
+                assert p.check(!over, "${written[i].words} is on ${written[j].words}")
+            }
+        }
+        let lost = ui.ios.overfull(p.w)
+        assert p.check(lost.len() == 0, "left out ${if lost.len() > 0 { lost[0].1 } else { 0 }} shapes")
+    }
+}
+
+test "five figures keep their room" { keeps_in(0, "five figures") }
+test "a goal far off a line of five figures keeps inside" { keeps_in(1, "far goal") }
+test "one day of data keeps inside" { keeps_in(2, "one day") }
+test "values that are all the same keep inside" { keeps_in(3, "flat") }
+test "a chart of nothing does no harm" { keeps_in(4, "empty") }
+test "five years of days keep inside" { keeps_in(5, "five years") }
+test "five years of days with three months in view keep inside" { keeps_in(6, "five years scrolled") }
+
+// MARK: Dragging back through history
+
+/// Half a year of days with a month in view, on a page that scrolls.
+priv struct Long { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for Long {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("app", ui.Box {}) { mut v =>
+            v.scroll("page", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0, h: .Fill }) { mut v =>
+                let dates: Vec<(f32, str)> = [((i * 10).to_f32(), "d${i * 10}") for i in 0..19u64]
+                let names: Vec<str> = ["Day ${i}" for i in 0..181u64]
+                let values: Vec<f32> = [100.0 + (i * 37 % 50).to_f32() for i in 0..181u64]
+                chart.plot_with(mut v, e, "long", chart.Plot { marks: [.Line { values, end: true }], names, dates, at: [i.to_f32() for i in 0..181u64], window: 30.0 }) { mut v, move at =>
+                    let said = if at is .Some(i) { "reading $i" } else { "not reading" }
+                    v.text("said", said, v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+                }
+                v.text("h", "Below", v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+                v.col("more", ui.Box { h: .Fixed(1200.0) }) { mut _v => () }
+            }
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Where a day is now, by what a screen reader finds there: it goes along with what is painted.
+priv fn x_of(p: testing.Phone<Msg>, day: u64) -> f32 { p.rect("Day ${day}: ${100 + day * 37 % 50}").x }
+
+priv fn long_chart() -> (testing.Phone<Msg>, Long) {
+    let p = testing.phone<Msg>()
+    let app = Long { system: p.system }
+    p.animations()
+    (p, app)
+}
+
+test "history follows the finger point for point" {
+    let (p, app) = long_chart()
+    p.show(mut app)
+    assert p.settle(mut app)
+    p.finger_down(mut app, 200.0, 140.0)
+    p.move_by(mut app, 30.0, 0.0)
+    p.rest(mut app, 0.1)
+    let before = x_of(p, 165)
+    p.move_by(mut app, 40.0, 0.0)
+    p.rest(mut app, 0.1)
+    let after = x_of(p, 165)
+    assert p.check(std.f32.abs(after - before - 40.0) < 0.6, "it moved ${after - before} for 40")
+    p.lift(mut app)
+}
+
+test "a throw carries history on, and it comes to rest" {
+    let (p, app) = long_chart()
+    p.show(mut app)
+    assert p.settle(mut app)
+    p.finger_down(mut app, 100.0, 140.0)
+    p.move_by(mut app, 120.0, 0.0, 0.12)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    // A thousand points a second goes on by half that: the month in view ends some forty days back, not ten.
+    assert p.check(!p.sees("Day 150: 100") && p.sees("Day 120: 140"), "in view:\n${p.words()}")
+    let still = x_of(p, 120)
+    p.rest(mut app, 0.5)
+    assert p.check(std.f32.abs(x_of(p, 120) - still) < 0.1, "it still moves")
+}
+
+test "history gives at its newest end and at its oldest, and springs back" {
+    let (p, app) = long_chart()
+    p.show(mut app)
+    assert p.settle(mut app)
+    // Past today: it moves a third as far as the finger.
+    let rested = x_of(p, 165)
+    p.finger_down(mut app, 300.0, 140.0)
+    p.move_by(mut app, -100.0, 0.0)
+    p.rest(mut app, 0.1)
+    let pulled = rested - x_of(p, 165)
+    assert p.check(pulled > 15.0 && pulled < 45.0, "pulled ${pulled} for 100 past the end")
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(x_of(p, 165) - rested) < 0.6, "it came back to ${x_of(p, 165)}, not ${rested}")
+    // Thrown to the oldest, and pulled on.
+    for _ in 0..4u64 {
+        p.finger_down(mut app, 40.0, 140.0)
+        p.move_by(mut app, 320.0, 0.0, 0.08)
+        p.lift(mut app)
+        assert p.settle(mut app)
+    }
+    let oldest = x_of(p, 10)
+    p.finger_down(mut app, 60.0, 140.0)
+    p.move_by(mut app, 100.0, 0.0)
+    p.rest(mut app, 0.1)
+    let further = x_of(p, 10) - oldest
+    assert p.check(further > 15.0 && further < 45.0, "pulled ${further} for 100 past the start")
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(x_of(p, 10) - oldest) < 0.6, "it came back to ${x_of(p, 10)}, not ${oldest}")
+}
+
+test "a finger going up from the chart scrolls the page, and the history stays" {
+    let (p, app) = long_chart()
+    p.show(mut app)
+    assert p.settle(mut app)
+    let (x, y) = (x_of(p, 165), p.rect("Below").y)
+    p.finger_down(mut app, 200.0, 180.0)
+    p.move_by(mut app, -6.0, -140.0)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.rect("Below").y < y - 80.0, "the page is at ${p.rect("Below").y}, was $y")
+    assert p.check(std.f32.abs(x_of(p, 165) - x) < 0.6, "the history moved to ${x_of(p, 165)} from $x")
+}
+
+test "a finger held on the chart reads it, and nothing scrolls" {
+    let (p, app) = long_chart()
+    p.show(mut app)
+    assert p.settle(mut app)
+    let (x, y) = (x_of(p, 165), p.rect("Below").y)
+    p.finger_down(mut app, 200.0, 140.0)
+    p.rest(mut app, 0.6)
+    assert p.check(p.words().contains("reading 1"), "nothing is read:\n${p.words()}")
+    let first = p.words()
+    p.move_by(mut app, -60.0, -20.0)
+    p.rest(mut app, 0.1)
+    assert p.check(std.f32.abs(x_of(p, 165) - x) < 0.6 && std.f32.abs(p.rect("Below").y - y) < 0.6, "something scrolled")
+    assert p.check(p.words() != first && !p.words().contains("not reading"), "the reading did not follow:\n${p.words()}")
+    p.lift(mut app)
+    assert p.wait_for(mut app, "not reading")
+}

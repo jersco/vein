@@ -1,0 +1,117 @@
+/// Going through an app's screens from a state the test makes: a new account with nothing in it, one of each, a lot.
+namespace testing
+
+/// Where a walk went.
+pub struct Walk {
+    /// The taps that reach each screen it found, such as "Food > Add meal". The first is "".
+    pub screens: Vec<str> = []
+    /// How many times it started over and tapped its way somewhere.
+    pub tried: u64 = 0
+}
+
+/// One tap on the way: the words, and which of those on the screen with the same words.
+struct Tap { words: str, nth: u64 }
+
+fn path_words(path: Vec<Tap>) -> str { std.text.join(path.map { t => t.words.clone() }, " > ") }
+
+/// Words without their numbers, so that "Set 1" and "Set 2", or a count that went up, are one thing.
+fn kind_of_words(words: str) -> str {
+    let out = ""
+    for c in words.chars() { if !(c >= 48u32 && c <= 57u32) { out.push_char(c) } }
+    out
+}
+
+/// Draws the whole of the screen, scrolling down until nothing new shows, and notes what can be tapped and what the
+/// screen is made of.
+fn Phone.look_over<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, mut made: std.Set<str>, mut taps: Vec<Tap>) {
+    let seen: std.Set<str> = Set.new()
+    let before = ""
+    for _ in 0..8 {
+        let touch = ui.ios.touchables(p.w, p.wide.to_f32(), p.down().to_f32())
+        let all = p.all()
+        let same: Vec<str> = []
+        for f in all {
+            let nth: u64 = 0
+            for w in same { if w == f.words { nth += 1 } }
+            same.push(f.words.clone())
+            if f.role is .Heading { let _ = made.insert("heading ${kind_of_words(f.words)}") }
+            let takes = !f.disabled && f.rect.w > 1.5 && f.rect.h > 1.5 && touch.any({ t => t.reachable && t.id == f.id })
+            if !takes { continue }
+            let kind = kind_of_words(f.words)
+            let _ = made.insert(kind.clone())
+            if seen.insert(kind) { taps.push(Tap { words: f.words.clone(), nth }) }
+        }
+        let now = p.words()
+        if now == before { break }
+        before = now
+        p.scroll(mut app, p.down().to_f32() * 0.6)
+    }
+}
+
+/// Taps the same way again on a new app. False when the thing is no longer there.
+fn Phone.follow_path<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, path: Vec<Tap>) -> bool {
+    for t in path {
+        let found = p.find_all(testing.words(t.words))
+        for _ in 0..8 {
+            if found.len() > t.nth { break }
+            p.scroll(mut app, p.down().to_f32() * 0.6)
+            found = p.find_all(testing.words(t.words))
+        }
+        if found.len() <= t.nth { return false }
+        let r = found[t.nth].rect
+        p.tap_point(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+    true
+}
+
+/// Goes through the app as someone exploring it would. From the screen `start` gives, it taps everything that can be
+/// tapped, and from each new screen again, scrolling to the end of each. A crash anywhere fails the test, and the last
+/// "walk:" line of its output says which taps led there. `vein test --pictures` takes a picture of every screen,
+/// named after `name` and the taps.
+///
+/// ```blood
+/// test "every screen with nothing in it" {
+///     let w = testing.walk<tasks.App, tasks.Msg>("empty", { system => tasks.App { system: system.clone() } })
+///     assert w.screens.len() > 1
+/// }
+/// ```
+///
+/// `deep` is how many taps from the start it goes, and `most` how many ways it tries before it stops.
+pub fn walk<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(name: str, start: |sui.System| -> A, deep: u64 = 3, most: u64 = 150) -> testing.Walk {
+    let out = Walk {}
+    let known: std.Set<str> = Set.new()
+    let paths: Vec<Vec<Tap>> = [[]]
+    let next: u64 = 0
+    while next < paths.len() && out.tried < most {
+        let path: Vec<Tap> = []
+        for t in paths[next] { path.push(Tap { words: t.words.clone(), nth: t.nth }) }
+        next += 1
+        out.tried += 1
+        let said = path_words(path)
+        let _ = dbg("walk: $name: ${if said == "" { "the first screen" } else { said.clone() }}")
+        let p = phone<Msg>()
+        let app = start(p.system)
+        p.show(mut app)
+        if !p.follow_path(mut app, path) { continue }
+        let made: std.Set<str> = Set.new()
+        let taps: Vec<Tap> = []
+        // The picture is of the top of the screen, before it is scrolled over.
+        p.load_pictures(mut app)
+        let picture = p.frame_line(if said == "" { name.clone() } else { "$name, $said" })
+        p.look_over(mut app, mut made, mut taps)
+        let parts: Vec<str> = []
+        for m in made.items_view() { parts.push(m.clone()) }
+        parts.sort()
+        if !known.insert(std.text.join(parts, "|")) { continue }
+        let _ = dbg(picture)
+        out.screens.push(said)
+        if path.len() >= deep { continue }
+        for t in taps {
+            let longer: Vec<Tap> = []
+            for u in path { longer.push(Tap { words: u.words.clone(), nth: u.nth }) }
+            longer.push(Tap { words: t.words.clone(), nth: t.nth })
+            paths.push(longer)
+        }
+    }
+    out
+}

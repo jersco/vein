@@ -1,0 +1,121 @@
+/// `vein do record`: what is done to the running app becomes a test in the app's own test file. The app writes down the
+/// steps (`pkg/drive`); this turns them into Blood, adds the test and runs it once without a screen.
+namespace vein
+
+
+/// A thing a step means: its words, and which of them when there are several.
+fn on_screen(words: str, nth: str) -> str {
+    // Only a number goes into the code.
+    let n = (try std.num.parse_u64(nth)).ok()
+    if n is .Some(n) { "testing.words(${blood_string(words)}).nth($n)" } else { blood_string(words) }
+}
+
+/// A whole or broken number, as code. Anything else becomes 0: these come from the app.
+fn figure(s: str) -> str {
+    for i in 0..s.len() { if !(std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '.') { return "0" } }
+    if (try std.num.parse_f64(s)).ok() is .Some(_) { s.clone() } else { "0" }
+}
+
+/// A line for a comment: nothing of the app's may end it.
+fn remark(s: str) -> str { s.replace("\n", " ").replace("\r", " ") }
+
+/// The field at `i`, "" for one that is not there.
+priv fn field(f: Vec<str>, i: u64) -> str { if i < f.len() { f[i].clone() } else { "" } }
+
+fn step_line(f: Vec<str>) -> str {
+    match field(f, 0) {
+        "tap" => "assert p.tap(mut app, ${on_screen(field(f, 1), field(f, 2))})",
+        "at" => "// Nothing here has words to go by: give it a label.\n    p.tap_at(mut app, ${figure(field(f, 1))}.0, ${figure(field(f, 2))}.0)",
+        "hold" => "assert p.hold(mut app, ${on_screen(field(f, 1), field(f, 2))}, ${figure(field(f, 3))})",
+        "swipe" => "assert p.swipe(mut app, ${on_screen(field(f, 1), field(f, 2))}, .${if field(f, 3) == "Left" || field(f, 3) == "Right" || field(f, 3) == "Up" { field(f, 3) } else { "Down" }})",
+        "drag" => "assert p.hold_and_drag(mut app, ${on_screen(field(f, 1), field(f, 2))}, ${on_screen(field(f, 3), field(f, 4))})",
+        "write" => "p.write(mut app, ${blood_string(field(f, 1))})",
+        "secret" => "// A secret was typed into ${remark(blood_string(field(f, 1)))} here, and is not kept. Write what the test is to use:\n    // p.write(mut app, \"...\")",
+        "key" => "assert p.key(mut app, ${blood_string(field(f, 1))})",
+        "back" => "assert p.back(mut app)",
+        "activate" => "assert p.activate(mut app, ${on_screen(field(f, 1), field(f, 2))})",
+        "scroll_to" => "assert p.scroll_to(mut app, ${on_screen(field(f, 1), field(f, 2))})",
+        "open" => if field(f, 1).starts_with("/") { "p.open_address(mut app, ${blood_string(field(f, 1))})" } else { "// The app was sent the link ${remark(field(f, 1))} here: see `p.open_link`." },
+        "see" => "assert p.sees(${blood_string(field(f, 1))})",
+        _ => "// ${remark(field(f, 1))}",
+    }
+}
+
+/// The line of the app's tests that makes `app`, or the usual one.
+fn app_made(app: str, tests: str) -> str {
+    for l in tests.lines() {
+        let line = l.trim()
+        if line.starts_with("let app = ") && !line.contains("load(") { return line.clone() }
+    }
+    "let app = $app.App { system: p.system }"
+}
+
+/// The test of the steps the app wrote down: `records` as `record stop` answers, the screen first. `tests` is what the
+/// app's test file holds, to make the app the way it does.
+pub fn test_of(name: str, app: str, tests: str, records: Vec<str>) -> str fails { Stop } {
+    if records.len() == 0 { fail Stop { words: "The app did not say what was recorded." } }
+    let screen = drive.wire.unpack(records[0])
+    if screen.len() < 4 || screen[0] != "screen" { fail Stop { words: "The app speaks another version. Start `vein dev` again with this vein." } }
+    if records.len() < 2 { fail Stop { words: "Nothing was done to the app while recording, so there is no test to write." } }
+    let wide = figure(screen[1])
+    let high = figure(screen[2])
+    let made = if wide == "402" && high == "874" { "testing.phone<$app.Msg>()" } else { "testing.phone_of<$app.Msg>($wide, $high)" }
+    let out = "test ${blood_string(name)} {\n    let p = $made\n"
+    if screen[3] == "1" { out.push("    p.dark()\n") }
+    out.push("    ${app_made(app, tests)}\n    p.replayable()\n    p.show(mut app)\n")
+    for i in 1..records.len() { out.push("    ${step_line(drive.wire.unpack(records[i]))}\n") }
+    out.push("}\n")
+    out
+}
+
+/// The name a test is kept under: one line, and short.
+fn test_name(words: str) -> str fails { Stop } {
+    let name = words.trim().replace("\n", " ")
+    if name == "" { fail Stop { words: "What is the test called? For example: vein do record stop \"a task is added\"" } }
+    if name.len() > 120 { fail Stop { words: "A test's name is at most 120 letters." } }
+    name
+}
+
+fn Project.record_into(p: Project, a: App, name: str) -> (str, str) needs { Mac } fails { Stop } {
+    let file = p.path(a.path("app_tests.blood"))
+    let had = if exists(file) { read_text(file)? } else { "/// Uses the app the way a person does. Run it with `vein test`.\nnamespace ${a.name}.app_tests\n" }
+    if had.contains("test ${blood_string(name)} ") { fail Stop { words: "There is a test called ${blood_string(name)} already. Say another name." } }
+    (file, had)
+}
+
+/// Ends the recording: asks the app for its steps, writes the test, runs it once without a screen and says how that
+/// went.
+fn Link.record_stop(l: Link, p: Project, words: str) -> Answer needs { Mac, Wires } fails { Stop } {
+    let name = test_name(words)?
+    let a = p.app(l.app.clone())?
+    // Asked before the recording ends, so that a name that is taken loses nothing.
+    let (file, had) = p.record_into(a, name)?
+    let records = l.call("record", ["stop", ""])?
+    let written = test_of(name, a.name, had, records)?
+    write(file, std.bytes.of_str("$had${if had.ends_with("\n") { "" } else { "\n" }}\n$written"))?
+    let ran = run_command(command(["${p.home}/vein", "test", if a.folder == "" { "." } else { a.folder.clone() }, "-k", name.clone()], p.root, []))
+    let how = if ran.ok { "It passes without a screen." } else { "It does not pass without a screen:\n${ran.words()}\nThe test is kept: change it, or record it again from a fresh start of the app." }
+    Answer { words: "Wrote ${p.short(file)}:\n\n$written\n$how", data: make([("file", text(file)), ("test", text(name)), ("passes", .Flag(ran.ok))]), failed: !ran.ok }
+}
+
+/// `vein do record NAME` with a person at it: what they do is recorded until an empty line.
+fn Link.record_live(l: Link, p: Project, words: str) -> Answer needs { Mac, Wires } fails { Stop } {
+    let name = test_name(words)?
+    let _ = p.record_into(p.app(l.app.clone())?, name)?
+    let _ = l.call("record", ["start", ""])?
+    say("Recording ${blood_string(name)}. Use the app. Type words that the screen has to show and press Return to check\nfor them. An empty line ends.")
+    let reader = std.io.StdinLineReader.new(std.io.Options.bounded(65_536u64))
+    loop {
+        let heard: Option<str> = .None
+        try { heard = reader.next_line()? } catch {
+            std.sys.IoError { .. } => (),
+            std.Malformed { .. } => (),
+            std.io.TooLong { .. } => (),
+        }
+        let .Some(line) = heard else { break }
+        let typed = line.trim()
+        if typed == "" { break }
+        try { say(one(l.call("record", ["check", typed])?)?) } catch { Stop { words } => say(words) }
+    }
+    l.record_stop(p, name)?
+}

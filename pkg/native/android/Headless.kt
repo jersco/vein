@@ -1,0 +1,46 @@
+package blood
+
+import android.content.Context
+import android.util.Log
+import java.io.File
+
+/** The app's code running with nothing on screen, for what wakes it: a message from a server, a time, a place. */
+internal object Headless {
+    /** The app as it runs unseen, until a screen takes it over. */
+    private var handle = 0L
+    private var native: Native? = null
+
+    /** The running app's, whether it is on screen or not. On the main thread. */
+    fun native(c: Context): Native = Host.view?.native ?: native ?: Native(c.applicationContext).also { native = it }
+    fun current(): Native? = Host.view?.native ?: native
+
+    /** Opens the app from what it saved, without a screen. False when that fails. */
+    fun open(c: Context): Boolean {
+        if (handle != 0L) return true
+        val app = c.applicationContext
+        val code = Host.fetch(File(app.applicationInfo.nativeLibraryDir, "libblood.so").path)
+        if (code == 0L) { Log.e("Blood", "The app did not load: ${Host.trouble()}"); return false }
+        Host.use(code)
+        // Sizes of text can be asked for though nothing is drawn.
+        Host.letters = Letters(app, native(app).config)
+        val saved = Saved.read(app)
+        handle = Host.open(saved)
+        if (handle == 0L) handle = Host.open(null)
+        return handle != 0L
+    }
+    /** An answer for the app that runs unseen. 0: not taken. 1: done with it. 2: it asked the phone for more. */
+    fun wake(c: Context, id: Long, packet: ByteArray): Int = if (handle == 0L) 0 else wake(c, handle, id, packet)
+    fun wake(c: Context, handle: Long, id: Long, packet: ByteArray): Int {
+        val asked = Host.event(handle, Woken, Later, id.toInt(), (id shr 32).toInt(), System.nanoTime(), false, packet).toInt()
+        Host.trap()?.let { Log.e("Blood", "Blood stopped: $it"); return 0 }
+        if (asked and Snapshot != 0) Host.snapshot(handle)?.let { Saved.writeNow(c, it) }
+        return if (asked and 1 != 0) 2 else 1
+    }
+
+    /** A screen takes over: what ran unseen goes on there. */
+    fun screen(c: Context): Native = native?.also { native = null } ?: Native(c.applicationContext)
+    fun app(): Long = handle.also { handle = 0 }
+
+    private const val Woken = 270 // native.EV_WAKE
+    private const val Snapshot = 4
+}

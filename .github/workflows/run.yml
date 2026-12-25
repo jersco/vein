@@ -1,0 +1,33 @@
+name: run
+on: { push: { branches: ["run/**"] } }
+permissions: { contents: write }
+concurrency: { group: "run-${{ github.ref }}", cancel-in-progress: true }
+env: { VEIN_DOWNLOADS: "${{ github.workspace }}/.downloads", BLOOD_TEST_TIMEOUT_MS: "120000" }
+jobs:
+  run:
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .toolchain/bin/vein
+            .toolchain/bin/vein.of
+          key: tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vein', 'cli/**/*.blood', 'pkg/drive/wire/*.blood') }}
+      - run: npm install --global playwright@1.62.1 && playwright install --with-deps chromium firefox && echo NODE_PATH=$(npm root -g) >> $GITHUB_ENV
+      - name: command
+        run: |
+          # GitHub's Macs start with an old Xcode; ours needs 26.
+          x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -z "$x" ] || sudo xcode-select -s "$x"
+          mkdir -p .run/out
+          set +e; bash -eo pipefail .run/cmd.sh > >(tee .run/log.txt) 2>&1; echo $? > .run/code; sleep 1
+      # The answer goes back as a branch of its own: git asks for it, so GitHub's limit on questions is not touched.
+      - if: always()
+        env: { T: "${{ github.token }}", N: "${{ github.sha }}" }
+        run: |
+          [ -s .run/code ] || echo 99 > .run/code
+          rm -rf /tmp/a && mkdir /tmp/a && cp .run/code /tmp/a/ && cp .run/log.txt /tmp/a/ 2>/dev/null; cp -R .run/out /tmp/a/files 2>/dev/null
+          cd /tmp/a && git init -q && git add -A && git -c user.name=run -c user.email=run@users.noreply.github.com commit -qm out
+          git push -qf "https://x-access-token:$T@github.com/jersco/vein.git" HEAD:refs/heads/out/$N

@@ -1,0 +1,133 @@
+/// `View.drag`: a finger moves a live number and what follows it, past its ends it gives like a rubber band, let go
+/// it flies to a rest, and `draw` runs only for the news.
+namespace testing.drag_tests
+
+pub enum Msg { Open, Close, Tick }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    open: bool = true
+    ticks: u64 = 0
+    closes: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Open => s.open = true
+        .Close => { s.open = false; s.closes += 1 }
+        .Tick => s.ticks += 1
+    }
+}
+
+/// A panel 300 points tall at the bottom: a drag down closes it.
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        sui.button(mut v, e, "open", "Open", sui.ButtonSpec {}, .Open)
+        let at = v.live("at", if s.open { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+        v.col("panel", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+            v.follow(at, [ui.Stop { at: 0.0, y: 300.0 }, ui.Stop { at: 1.0 }])
+            if v.drag(at, .Vertical, -300.0, [0.0, 1.0], ui.motion.SETTLE) is .Some(news) {
+                match news {
+                    .Crossed { rest: _ } => v.answer(.Tick)
+                    .LetGo { rest } => if rest == 0.0 { v.answer(.Close) }
+                    .Began => {}
+                }
+            }
+            sui.text(mut v, e, "h", "Handle", .Body, .Primary)
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+fn y(mut p: testing.Phone<Msg>, mut app: App) -> f32 { p.watch(mut app, "Handle", 0.0001).frames[0].y }
+
+test "the finger moves it and draw runs only for the news" {
+    let (p, app) = ready()
+    let top = p.rect("Handle")
+    let (x, from) = (top.x + 10.0, top.y + 5.0)
+    p.exactly()
+    let before = p.work()
+    p.finger_down(mut app, x, from)
+    p.move_to(mut app, x, from + 100.0, 0.3)
+    let held = y(mut p, mut app)
+    // The first points tell a drag from a tap and do not move it, so nothing jumps.
+    assert p.check(held - top.y > 90.0 && held - top.y <= 100.5, "under the finger: ${top.y} then $held")
+    p.move_to(mut app, x, from + 200.0, 0.3)
+    p.rest(mut app, 0.1)
+    assert p.check(app.ticks == 1, "crossed the middle once: ${app.ticks}")
+    p.lift(mut app)
+    assert p.check(app.closes == 1, "let go past the middle closes: ${app.closes}")
+    assert p.settle(mut app)
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0 && spent.changes + spent.events <= 6 && spent.frames > 30, "draw ran ${spent.draws()} times (${spent.changes} changes, ${spent.events} for the finger, ${spent.motions} to move) in ${spent.frames} frames")
+    assert p.check(y(mut p, mut app) > top.y + 299.0, "gone")
+}
+
+test "past an end it gives like a rubber band, and comes back" {
+    let (p, app) = ready()
+    let top = p.rect("Handle")
+    let (x, from) = (top.x + 10.0, top.y + 5.0)
+    p.finger_down(mut app, x, from)
+    p.move_to(mut app, x, from - 100.0, 0.3)
+    let held = y(mut p, mut app)
+    assert p.check(top.y - held > 36.0 && top.y - held <= 40.5, "gives 0.4 of the way: ${top.y} then $held")
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(y(mut p, mut app) - top.y) < 0.5 && app.closes == 0, "back at its rest")
+}
+
+test "a flick closes it from near the top, and it keeps the finger's speed" {
+    let (p, app) = ready()
+    let top = p.rect("Handle")
+    let (x, from) = (top.x + 10.0, top.y + 5.0)
+    p.finger_down(mut app, x, from)
+    p.move_to(mut app, x, from + 90.0, 0.08)
+    let held = y(mut p, mut app)
+    p.lift(mut app)
+    let way = p.watch(mut app, "Handle").frames
+    assert p.check(way[1].y > held + 1.0 && way[2].y > way[1].y, "goes on the way it went: $held, ${way[1].y}, ${way[2].y}")
+    assert p.settle(mut app)
+    assert p.check(app.closes == 1, "a flick closes: ${app.closes}")
+}
+
+test "a finger that rested before it left throws nothing" {
+    let (p, app) = ready()
+    let top = p.rect("Handle")
+    let (x, from) = (top.x + 10.0, top.y + 5.0)
+    p.finger_down(mut app, x, from)
+    p.move_to(mut app, x, from + 90.0, 0.08)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(app.closes == 0 && std.f32.abs(y(mut p, mut app) - top.y) < 0.5, "back to the nearer rest")
+}
+
+test "what the app does not agree with is left again" {
+    let (p, app) = ready()
+    app.open = false
+    p.show(mut app)
+    assert p.settle(mut app)
+    let low = y(mut p, mut app)
+    let (x, from) = (p.rect("Handle").x + 10.0, low + 5.0)
+    p.finger_down(mut app, x, from)
+    p.move_to(mut app, x, from - 30.0, 0.2)
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(y(mut p, mut app) - low) < 0.5, "back where the app has it")
+}

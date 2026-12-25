@@ -1,0 +1,59 @@
+/// A switch drawn alone, in a row that has words of its own.
+namespace testing.switch_tests
+
+pub enum Msg { Flip(bool) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    on: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Flip(x) => s.on = x } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.row("line", ui.Box { h: .Fixed(52.0), align: .Center }) { mut v =>
+        sui.text(mut v, e, "words", "Its own words", .Body, .Primary)
+        v.spacer("gap", .Fill, .Fill)
+        sui.toggle(mut v, e, "on", "Alone", s.on, { x => .Flip(x) }, true)
+    }
+}
+
+test "a switch without its label takes only the room of the switch" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let at = p.rect("Alone")
+    assert p.check(at.w < 80.0 && at.x + at.w > 401.0, "at the row's end, no wider than itself")
+    assert p.tap(mut app, "Alone") && p.check(app.on, "it switches")
+}
+
+test "dragged or tapped again on its way, draw runs only for the news" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    let at = p.rect("Alone")
+    let (x, y) = (at.x + 10.0, at.y + at.h / 2.0)
+    p.exactly()
+    let before = p.work()
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + 40.0, y, 0.3)
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    assert p.check(app.on, "dragged over, it is on")
+    assert p.settle(mut app)
+    let dragged = p.work().since(before)
+    assert p.check(dragged.motions == 0 && dragged.draws() <= 8, "draw ran ${dragged.draws()} times, ${dragged.motions} to move, in ${dragged.frames} frames")
+    // Turned back before it has arrived.
+    assert p.tap(mut app, "Alone")
+    p.wait(mut app, 0.05)
+    assert p.tap(mut app, "Alone")
+    assert p.settle(mut app) && app.on
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0, "${spent.motions} draws to move")
+}

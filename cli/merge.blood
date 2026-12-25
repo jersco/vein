@@ -1,0 +1,105 @@
+/// The manifests of Android libraries, put into the app's by one rule: two elements with the same tag and name are one,
+/// which has the attributes of both and what is inside both. What a plugin's own file says comes first and wins.
+namespace vein
+
+/// What goes into the manifest beside the app's own.
+pub struct Merged {
+    permissions: Vec<str> = []
+    features: Vec<str> = []
+    /// <permission> elements: names a library declares for itself.
+    declared: Vec<Node> = []
+    application: Vec<Node> = []
+    queries: Vec<Node> = []
+}
+
+fn same(a: Node, b: Node) -> bool {
+    if a.name != b.name { return false }
+    let name = a.attr("android:name")
+    if name != "" || b.attr("android:name") != "" { return name == b.attr("android:name") }
+    xml_text(a) == xml_text(b)
+}
+
+/// Puts `n` among `all`.
+pub fn merge_node(mut all: Vec<Node>, n: Node) {
+    for i in 0..all.len() {
+        if !same(all[i], n) { continue }
+        for x in n.attrs { if all[i].attr(x.0) == "" { all[i].attrs.push((x.0.clone(), x.1.clone())) } }
+        for c in n.children { merge_node(mut all[i].children, c) }
+        return
+    }
+    all.push(n.clone())
+}
+
+/// Adds a permission, written "NAME" or "NAME attribute=value", which is how one that only older phones need is limited
+/// to them. Whoever asks for it without a limit wins.
+pub fn permit(mut all: Vec<str>, x: str) {
+    for i in 0..all.len() {
+        if permission_name(all[i]) != permission_name(x) { continue }
+        if !x.contains(" ") { all[i] = x.clone() }
+        return
+    }
+    all.push(x.clone())
+}
+
+/// The name of a permission as `permit` takes it.
+pub fn permission_name(x: str) -> str { x.split(" ")[0].clone() }
+
+/// The manifest's line for a permission as `permit` takes it.
+pub fn permission_line(x: str) -> str {
+    let words = x.split(" ")
+    let name = if words[0].contains(".") { words[0].clone() } else { "android.permission.${words[0]}" }
+    let out = "<uses-permission android:name=\"${attr(name)}\""
+    for i in 1..words.len() {
+        let pair = words[i].split("=")
+        if pair.len() == 2u64 { out.push(" android:${pair[0]}=\"${attr(pair[1])}\"") }
+    }
+    out.push("/>")
+    out
+}
+
+/// A library's element as it goes into this app: its names in full, the app's name where it asks for it, and without
+/// the notes that are only for the tool that merges.
+fn theirs(n: Node, package: str, bundle: str, from: str) -> Node fails { Stop } {
+    let out = Node { name: n.name.clone() }
+    for a in n.attrs {
+        if a.0.starts_with("tools:") || a.0.starts_with("xmlns") { continue }
+        let value = a.1.replace("$${applicationId}", bundle)
+        if value.contains("$${") { fail Stop { words: "$from asks for \"${a.1}\" in its manifest, which vein does not know what to put into." } }
+        if a.0 == "android:name" && value.starts_with(".") && n.name != "action" && n.name != "category" { value = "$package$value" }
+        out.attrs.push((a.0.clone(), value))
+    }
+    for c in n.children { if c.attr("tools:node") != "remove" { out.children.push(theirs(c, package, bundle, from)?) } }
+    out
+}
+
+/// Adds what the manifest of the library `from` says. `oldest` is the oldest Android the app runs on, as a number.
+pub fn Merged.library(mut m: Merged, text: str, from: str, bundle: str, oldest: u64) fails { Stop } {
+    let tree = xml_parse(text, "the manifest of $from")?
+    let package = tree.attr("package")
+    for n in tree.children {
+        if n.attr("tools:node") == "remove" { continue }
+        if n.name == "uses-sdk" {
+            let least = std.num.parse_u64(n.attr("android:minSdkVersion")) ?? 0
+            if least > oldest { fail Stop { words: "$from needs Android API $least, and the app runs from API $oldest on. Take an older version of it." } }
+        } else if n.name == "uses-permission" {
+            let last = std.num.parse_u64(n.attr("android:maxSdkVersion")) ?? oldest
+            let name = n.attr("android:name").replace("$${applicationId}", bundle)
+            if last >= oldest && name != "" && !has(m.permissions, name) { m.permissions.push(name) }
+        } else if n.name == "uses-feature" {
+            let name = n.attr("android:name")
+            if name != "" && !has(m.features, name) { m.features.push(name) }
+        } else if n.name == "permission" {
+            merge_node(mut m.declared, theirs(n, package, bundle, from)?)
+        } else if n.name == "queries" {
+            for c in n.children { merge_node(mut m.queries, theirs(c, package, bundle, from)?) }
+        } else if n.name == "application" {
+            for c in n.children { if c.attr("tools:node") != "remove" { merge_node(mut m.application, theirs(c, package, bundle, from)?) } }
+        }
+    }
+}
+
+/// A plugin's own piece of the manifest, which `manifest_part` has checked.
+pub fn Merged.own(mut all: Vec<Node>, xml: str) fails { Stop } {
+    if xml == "" { return }
+    for n in xml_parse("<x>$xml</x>", "a piece of the manifest")?.children { merge_node(mut all, n) }
+}

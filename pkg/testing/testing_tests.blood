@@ -1,0 +1,350 @@
+/// Tests of the testing itself, with a small app to use.
+namespace testing.testing_tests
+
+pub enum Msg {
+    Tap, Twice, Delete(u64), Swiped(u64), Slide(f32), Load, Cancel, Heard(Reply), Later, Gone, Sheet, SheetTap(sui.SheetTap), Menu, Picked(Option<u64>), Notify, Locate, Escape, Open, Back, Text(str), None
+}
+pub enum Reply { Body(i64, str), Failed(str), MayNotify(native.Access), At(f64) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    taps: u64 = 0
+    twice: u64 = 0
+    items: Vec<u64> = [1, 2, 3]
+    volume: f32 = 0.5
+    loading: bool = false
+    answer: str = ""
+    toast: bool = false
+    sheet: bool = false
+    menu: Option<ui.Rect> = .None
+    picked: str = ""
+    escaped: u64 = 0
+    deep: bool = false
+    typed: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if r.error is .Some(e) { return .Some(.Heard(.Failed(e.words.clone()))) }
+    if r.module == "http" {
+        let status = r.int()
+        for _ in 0..r.count() { let _ = r.text(); let _ = r.text() }
+        return .Some(.Heard(.Body(status, std.text.from_utf8(r.data()) ?? "")))
+    }
+    if r.module == "notify" { return .Some(.Heard(.MayNotify(native.Data.get(mut r)))) }
+    if r.module == "location" { return .Some(.Heard(.At(r.num()))) }
+    .None
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Tap => s.taps += 1
+        .Twice => s.twice += 1
+        .Delete(n) => s.items.retain { i => i != n }
+        .Swiped(n) => s.items.retain { i => i != n }
+        .Slide(x) => s.volume = x
+        .Load => { s.loading = true; let _ = cmds.native("http.send", native.Args.new().text("https://example.com/items").packed()) }
+        .Cancel => s.loading = false
+        .Heard(r) => {
+            s.loading = false
+            match r {
+                .Body(status, body) => s.answer = "${status}: ${body}"
+                .Failed(why) => s.answer = why.clone()
+                .MayNotify(a) => s.answer = if a == .Allowed { "allowed" } else { "not allowed" }
+                .At(x) => s.answer = "at ${x.to_i64()}"
+            }
+        }
+        .Later => { s.toast = true; cmds.after(std.time.seconds(3), .Gone) }
+        .Gone => s.toast = false
+        .Sheet => s.sheet = true
+        .SheetTap(_) => s.sheet = false
+        .Menu => s.menu = .Some(s.system.pressed)
+        .Picked(i) => { s.menu = .None; if i is .Some(k) { s.picked = "${k}" } }
+        .Notify => { let _ = cmds.native("notify.ask", native.Args.new().packed()) }
+        .Locate => { let _ = cmds.native("location.once", native.Args.new().packed()) }
+        .Escape => s.escaped += 1
+        .Open => s.deep = true
+        .Back => s.deep = false
+        .Text(t) => s.typed = t.clone()
+        .None => ()
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        sui.navigation(mut v, e, if s.deep { "deep" } else { "home" }, sui.Bar { title: if s.deep { "Deeper" } else { "Home" }, large: false, back: s.deep }, { t => if t is .Back { .Back } else { .None } }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Escape)
+            v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Tap)
+            sui.section(mut v, e, "buttons", "Buttons", "") { mut v =>
+                sui.button(mut v, e, "tap", "Tap me", sui.ButtonSpec {}, .Tap)
+                sui.button(mut v, e, "twice", "Again", sui.ButtonSpec {}, .Twice)
+                sui.button(mut v, e, "load", "Load", sui.ButtonSpec {}, .Load)
+                sui.button(mut v, e, "later", "Toast", sui.ButtonSpec {}, .Later)
+                sui.button(mut v, e, "sheet", "Show sheet", sui.ButtonSpec {}, .Sheet)
+                sui.button(mut v, e, "menu", "Show menu", sui.ButtonSpec {}, .Menu)
+                sui.button(mut v, e, "notify", "Notify me", sui.ButtonSpec {}, .Notify)
+                sui.button(mut v, e, "locate", "Where am I?", sui.ButtonSpec {}, .Locate)
+                sui.button(mut v, e, "open", "Open", sui.ButtonSpec {}, .Open)
+                sui.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
+                sui.labeled_content(mut v, e, "answer", "Answer", s.answer)
+                if s.loading { sui.labeled_content(mut v, e, "loading", "Loading", "…") }
+                if s.toast { sui.labeled_content(mut v, e, "toast", "Saved", "yes") }
+            }
+            sui.section(mut v, e, "items", "Items", "") { mut v =>
+                for n in s.items {
+                    sui.swipe_row(mut v, e, "${n}", [sui.RowAction<Msg> { words: "Delete", symbol: "trash", role: .Destructive, msg: .Swiped(n) }]) { mut v =>
+                        sui.labeled_content(mut v, e, "row", "Item ${n}", "")
+                    }
+                }
+            }
+            sui.section(mut v, e, "values", "Values", "") { mut v =>
+                sui.slider(mut v, e, "volume", "Volume", s.volume, sui.Range {}) { x => .Slide(x) }
+                sui.text_field(mut v, e, "name", "Name", s.typed) { move x => .Text(move x) }
+            }
+            for i in 0..30u64 { sui.section(mut v, e, "more${i}", "", "") { mut v => sui.labeled_content(mut v, e, "row", "Line ${i}", "") } }
+        }
+        sui.sheet(mut v, e, "sheet", s.sheet, sui.SheetBar { title: "New Task", done: "Done" }, { t => .SheetTap(t) }) { mut _v => () }
+        sui.menu(mut v, e, "menu", s.menu, [sui.Action { words: "Copy" }, sui.Action { words: "Share" }], .None, { i => .Picked(i) })
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    (p, app)
+}
+
+test "a tap, a double tap and a hold reach the app, and a key too" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Tap me") && app.taps == 1
+    assert p.double_tap(mut app, "Again") && app.twice == 2
+    assert p.hold(mut app, "Tap me") && app.taps == 2
+    assert p.key(mut app, "cmd+n") && app.taps == 3
+    assert p.key(mut app, "escape") && app.escaped == 1
+    assert !p.key(mut app, "cmd+nothing")
+}
+
+test "a row is swiped, and only all the way takes the action" {
+    let (p, app) = start()
+    assert p.scroll_to(mut app, "Item 2")
+    assert p.swipe(mut app, "Item 2", .Left) && p.sees("Delete") && app.items.len() == 3
+    assert p.tap(mut app, "Delete") && app.items == [1u64, 3u64] && p.gone("Item 2")
+    assert p.swipe_across(mut app, "Item 3", .Left) && app.items == [1u64]
+}
+
+test "a finger can stop halfway, go on, and be taken away" {
+    let (p, app) = start()
+    assert p.scroll_to(mut app, "Item 1")
+    assert p.touch(mut app, "Item 1")
+    p.move_by(mut app, -60.0, 0.0)
+    // Still under the finger: what is behind the row already shows.
+    assert p.sees("Delete") && app.items.len() == 3
+    p.move_by(mut app, -300.0, 0.0)
+    p.lose_touch(mut app)
+    assert app.items.len() == 3
+}
+
+test "a slider is dragged" {
+    let (p, app) = start()
+    assert p.scroll_to(mut app, "Volume")
+    assert p.drag_by(mut app, "Volume", 100.0, 0.0) && app.volume > 0.7
+    assert p.drag_by(mut app, "Volume", -400.0, 0.0) && app.volume == 0.0
+}
+
+test "a finger drags the page, and a flick glides on" {
+    let (p, app) = start()
+    p.show(mut app)
+    let before = p.rect("Tap me").y
+    p.finger_down(mut app, 200.0, 600.0)
+    p.move_to(mut app, 200.0, 500.0, 0.5)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    let dragged = before - p.rect("Tap me").y
+    // 100 points of finger, less the 7 it takes to tell a drag from a tap.
+    assert dragged > 85.0 && dragged < 101.0 && app.taps == 0
+    p.fling(mut app, .Up, 200.0)
+    assert p.gone("Tap me") || p.rect("Tap me").y < before - dragged - 300.0
+    assert p.scroll_to(mut app, "Tap me") && p.tap(mut app, "Tap me") && app.taps == 1
+}
+
+test "something far down is scrolled to" {
+    let (p, app) = start()
+    assert p.scroll_to(mut app, "Line 29") && p.sees("Line 29")
+    assert p.scroll_to(mut app, "Tap me") && p.rect("Tap me").y > 0.0
+    assert !p.scroll_to(mut app, "Line 99")
+}
+
+test "text is typed into the field that was tapped" {
+    let (p, app) = start()
+    assert p.scroll_to(mut app, "Name") && p.tap(mut app, "Name")
+    p.write(mut app, "Ada")
+    assert app.typed == "Ada"
+}
+
+test "back closes a sheet, then leaves the screen, then says there is nowhere to go" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Open") && app.deep && p.tap(mut app, "Show sheet") && app.sheet
+    assert p.back(mut app) && !app.sheet && app.deep
+    assert p.back(mut app) && !app.deep
+    assert !p.back(mut app)
+}
+
+test "a menu opens where its button is, as on a phone" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Show menu")
+    let .Some(from) = app.menu else { assert false; return }
+    assert from.w > 0.0 && from.h > 0.0 && p.tap(mut app, "Share") && app.picked == "1"
+}
+
+test "time passes only when the test says so" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Toast") && p.sees("Saved")
+    p.wait(mut app, 2.5)
+    assert p.sees("Saved") && app.toast
+    p.wait(mut app, 1.0)
+    assert p.gone("Saved") && !app.toast && p.now() > 3.0 && p.now() < 4.0
+}
+
+test "what comes later is waited for" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Toast")
+    assert p.wait_until_gone(mut app, "Saved") && p.now() < 3.6
+    assert !p.wait_for(mut app, "Never")
+}
+
+test "a sheet slides up smoothly, and settles" {
+    let (p, app) = start()
+    p.animations()
+    assert p.tap(mut app, "Show sheet") && p.moving()
+    let up = p.watch(mut app, "New Task")
+    assert up.smooth() && up.distance() > 100.0 && up.steps() > 10
+    assert p.settle(mut app) && !p.moving()
+    let still = p.watch(mut app, "New Task")
+    assert still.steps() == 0 && !still.smooth()
+}
+
+priv fn at(y: f32) -> ui.Rect { ui.Rect { x: 0.0, y, w: 10.0, h: 10.0 } }
+
+test "a movement with a jump or an overshoot is told apart" {
+    let jumps = testing.Movement { words: "it", frames: [at(0.0), at(2.0), at(4.0), at(60.0), at(62.0)] }
+    let over = testing.Movement { words: "it", frames: [at(0.0), at(30.0), at(55.0), at(66.0), at(60.0)] }
+    let fine = testing.Movement { words: "it", frames: [at(0.0), at(5.0), at(14.0), at(20.0), at(22.0)] }
+    assert !jumps.smooth() && !over.smooth() && over.smooth(10.0) && over.overshoot() == 6.0 && fine.smooth() && fine.distance() == 22.0
+}
+
+/// What `http.send` answers, in its raw form: the test phone has no module of its own to take it from.
+fn server(status: i64, body: str) -> native.Answer { testing.answer("http", "got", native.Args.new().int(status).int(0).data(std.bytes.of_str(body))) }
+
+test "a fake server answers, fails, is slow, or waits to be told" {
+    let (p, app) = start()
+    p.fake("http.send", server(200, "milk"))
+    assert p.tap(mut app, "Load") && p.wait_for(mut app, "200: milk") && p.asked("http.send", "example.com") == 1
+    p.fake("http.send", testing.failure("http", "failed", "The Internet connection appears to be offline.").slowly(2.0))
+    assert p.tap(mut app, "Load") && app.loading && p.sees("Loading")
+    p.wait(mut app, 1.0)
+    assert app.loading
+    assert p.wait_until_gone(mut app, "Loading") && app.answer == "The Internet connection appears to be offline."
+    // A fake for another address leaves this one alone.
+    let q = testing.phone<Msg>()
+    let other = App { system: q.system }
+    q.fake("http.send", server(200, "no"), "elsewhere.org")
+    assert q.tap(mut other, "Load") && other.loading
+    assert q.answer(mut other, "http.send", server(500, "broken")) && other.answer == "500: broken"
+    assert !q.answer(mut other, "camera.shoot", testing.answer("camera", "photo", native.Args.new().text("x.jpg")))
+}
+
+test "location and notifications are answered too" {
+    let (p, app) = start()
+    p.fake("location.once", testing.answer("location", "at", native.Args.new().num(59.3).num(18.1).num(5.0).num(0.0).num(-1.0).num(-1.0).num(0.0)))
+    p.fake("notify.ask", testing.answer("notify", "access", native.Data.put(native.Access.SettingsOnly, native.Args.new())))
+    assert p.tap(mut app, "Where am I?") && app.answer == "at 59"
+    assert p.tap(mut app, "Notify me") && app.answer == "not allowed"
+}
+
+test "things are found by part of their words, by role, near, below and inside" {
+    let (p, app) = start()
+    p.show(mut app)
+    assert p.sees(testing.containing("tap ME")) && p.find_all(testing.containing("Item")).len() == 4
+    assert p.find(testing.button("Tap me")) is .Some(_) && p.gone(testing.switch("Tap me"))
+    assert p.find(testing.containing("Item ").nth(0)) is .Some(one) && one.words == "Item 1"
+    assert p.find(testing.containing("Item ").below("Item 1")) is .Some(next) && next.words == "Item 2"
+    assert p.find(testing.role(.Button).near("Where am I?")) is .Some(near) && (near.words == "Notify me" || near.words == "Open")
+    assert p.sees(testing.words("Item 1").inside("Items")) && p.gone(testing.words("Item 1").inside("Buttons")) && p.sees(testing.button("Tap me").inside("Buttons"))
+    assert p.tap(mut app, "Show sheet")
+    assert p.sees(testing.words("Done").near("New Task")) && p.gone(testing.words("Done").inside("Tap me"))
+}
+
+test "an action that cannot be done answers false" {
+    let (p, app) = start()
+    assert !p.tap(mut app, "Tap mee") && !p.tap(mut app, "Line 29") && !p.swipe(mut app, "Nothing", .Left)
+    assert app.taps == 0
+}
+
+test "dark mode, large text and a turned phone reach the app" {
+    let p = testing.phone<Msg>()
+    p.dark()
+    p.text_size(1.35)
+    let app = App { system: p.system }
+    assert p.tap(mut app, "Tap me") && app.system.look.dark && app.system.look.text_scale > 1.3
+    let tall = p.rect("Tap me")
+    p.turn(mut app)
+    assert p.rect("Tap me").w > tall.w + 300.0
+}
+
+test "the screen reads as a tree, and a wrong value is told apart from a right one" {
+    let (p, app) = start()
+    p.show(mut app)
+    assert p.screen().contains("Tap me  (button")
+    assert p.equals(app.taps, 0u64) && !p.equals(app.taps, 1u64, "taps") && !p.check(false, "shown when a test fails")
+}
+
+test "a section's title is a heading, as VoiceOver's rotor needs" {
+    let (p, app) = start()
+    p.show(mut app)
+    assert p.sees(testing.heading("Buttons")) && p.sees(testing.heading("Items"))
+}
+
+test "the same steps run on every phone, and each says which it is" {
+    let seen = 0u64
+    testing.everywhere<Msg> { mut p =>
+        let app = App { system: p.system }
+        assert p.tap(mut app, "Tap me") && p.equals(app.taps, 1u64, p.name.clone())
+        seen += 1
+    }
+    assert seen == 5u64
+}
+
+test "a picture can be taken in any test" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.dark()
+    p.picture(mut app, "first")
+    assert p.tap(mut app, "Tap me")
+}
+
+test "a walk finds the screens that taps lead to" {
+    let w = testing.walk<App, Msg>("first", { system => App { system: system.clone() } }, 2)
+    assert w.screens.len() >= 3 && w.screens[0] == ""
+    assert w.screens.contains("Show sheet") && w.screens.contains("Open")
+}
+
+test "a timer far off asks the host for a wait and not for refreshes" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Toast") && p.settle(mut app) && app.toast
+    // What the host of a real phone is told: see `ui.ios.requests` and `ui.ios.wait_ms`.
+    assert (ui.ios.requests(p.w, p.kept.touch, false) & 1u32) == 0u32
+    let ms = ui.ios.wait_ms(p.w, p.w.now_ns)
+    assert ms > 1000u32 && ms < 3000u32
+    // Nearly due, the refreshes come back, so that it fires on time.
+    p.wait(mut app, ms.to_f32() / 1000.0)
+    assert app.toast && (ui.ios.requests(p.w, p.kept.touch, false) & 1u32) == 1u32
+    p.wait(mut app, 0.05)
+    assert !app.toast && ui.ios.wait_ms(p.w, p.w.now_ns) == 0u32
+}
