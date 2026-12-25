@@ -170,15 +170,27 @@ export class Fonts {
 class Atlas {
     constructor(gl, side, color) {
         this.gl = gl
-        this.side = side
         this.color = color
+        this.make(side)
+    }
+    make(side) {
+        const gl = this.gl
+        this.side = side
         this.texture = gl.createTexture()
         gl.bindTexture(gl.TEXTURE_2D, this.texture)
-        gl.texStorage2D(gl.TEXTURE_2D, 1, color ? gl.RGBA8 : gl.R8, side, side)
+        gl.texStorage2D(gl.TEXTURE_2D, 1, this.color ? gl.RGBA8 : gl.R8, side, side)
         for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
         this.clear()
     }
-    clear() { this.found = new Map(); this.shelves = []; this.top = 0 }
+    /** `over`: something found no room. */
+    clear() { this.found = new Map(); this.shelves = []; this.top = 0; this.over = false }
+    /** Twice the side, if something found no room and `most` allows. */
+    grow(most) {
+        if (!this.over || this.side >= most) return false
+        this.gl.deleteTexture(this.texture)
+        this.make(Math.min(most, this.side * 2))
+        return true
+    }
     room(w, h) {
         // The lowest row this fits in without much waste.
         let best = null
@@ -196,7 +208,7 @@ class Atlas {
     /** Keeps `pixels`, a canvas's RGBA with premultiplied alpha or straight, under `key`. */
     keep(key, w, h, pixels, more) {
         const at = this.room(w, h)
-        if (!at) return null
+        if (!at) { this.over = true; return null }
         const gl = this.gl
         let bytes = pixels
         if (!this.color) {
@@ -222,17 +234,20 @@ export class Bitmaps {
     constructor(gl, fonts, symbols) {
         this.fonts = fonts
         this.symbols = symbols  // find(name, weight) -> { view, fill, line, width, rule }, null, or a promise of it
-        const side = Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE))
+        const side = this.side = Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE))
         this.masks = new Atlas(gl, side, false)
+        // Color takes four times the memory, so it starts at half the side and grows if a screen needs it.
         this.colors = new Atlas(gl, Math.min(2048, side), true)
         this.most = side - 8
-        this.full = false
         // Read back often, so the browser keeps it in memory instead of on the GPU.
         this.canvas = new OffscreenCanvas(256, 64)
         this.pen = this.canvas.getContext('2d', { willReadFrequently: true })
         this.pen.textRendering = 'geometricPrecision'
     }
-    clear() { this.masks.clear(); this.colors.clear(); this.full = false }
+    clear() { this.masks.clear(); this.colors.clear() }
+    get full() { return this.masks.over || this.colors.over }
+    /** A bigger atlas for what found no room, if there can be one. */
+    grow() { return [this.masks, this.colors].filter((a) => a.grow(this.side)).length > 0 }
     room(w, h) {
         if (this.canvas.width < w || this.canvas.height < h) {
             this.canvas.width = Math.max(this.canvas.width, Math.ceil(w / 256) * 256)
@@ -264,9 +279,7 @@ export class Bitmaps {
         else this.fonts.spread(pen, face, words, (part, x) => pen.fillText(part, x, 0))
         pen.resetTransform()
         if (spaced) pen.letterSpacing = '0px'
-        const made = atlas.keep(key, w, h, pen.getImageData(0, 0, w, h).data, { left, up })
-        if (!made) this.full = true
-        return made
+        return atlas.keep(key, w, h, pen.getImageData(0, 0, w, h).data, { left, up })
     }
 
     /** A symbol for a box of `w` by `h` pixels, drawn as large as SF Symbols draws one at `size` points. */
@@ -303,9 +316,7 @@ export class Bitmaps {
             pen.stroke()
         }
         pen.restore()
-        const made = this.masks.keep(key, w, h, pen.getImageData(0, 0, w, h).data, {})
-        if (!made) this.full = true
-        return made
+        return this.masks.keep(key, w, h, pen.getImageData(0, 0, w, h).data, {})
     }
 
     /** An emoji that fills most of a box of `side` pixels. */
@@ -319,8 +330,6 @@ export class Bitmaps {
         const t = pen.measureText(words)
         pen.fillStyle = '#000'
         pen.fillText(words, (side - (t.actualBoundingBoxRight - t.actualBoundingBoxLeft)) / 2, (side + t.actualBoundingBoxAscent - t.actualBoundingBoxDescent) / 2)
-        const made = this.colors.keep(key, side, side, pen.getImageData(0, 0, side, side).data, {})
-        if (!made) this.full = true
-        return made
+        return this.colors.keep(key, side, side, pen.getImageData(0, 0, side, side).data, {})
     }
 }

@@ -2,6 +2,13 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+- A long text scrolls smoothly in a browser and on Android, and shows to its end: only the lines on screen are drawn. Past
+  some 300 lines on a phone, every frame was made twice over, and in a browser most lines could be blank. On iPhone and Mac a
+  long text costs less in each frame too.
+- A screen full of lines with emoji stays drawn from one frame to the next, in a browser and on Android.
+
 ## 0.2.4
 
 **Fixed**: on Android 10 to 13 the first touch closed the app, in every version of Vein until now: it asked the phone for a

@@ -13,6 +13,14 @@ function half(h) {
 }
 
 const f = 'FLOAT', h = 'HALF_FLOAT', u = 'UNSIGNED_INT'
+/** The lines of a paragraph that can be seen, `[first, end)`. Line `i` has its top at `y + i * pitch`, is drawn `zoom` times
+ *  as large, moved by `sy` and pressed flat about `mid`, and `[from, to]` of the screen shows. Two lines more above and one
+ *  below are taken too, for what reaches over its own line, such as accents and tall letters. */
+function seenLines(count, y, pitch, [from, to], zoom, sy, flat, mid) {
+    const rest = (at) => (mid + (at - mid) / flat - sy) / zoom
+    return [Math.max(0, Math.floor((rest(from) - y) / pitch) - 2), Math.min(count, Math.ceil((rest(to) - y) / pitch) + 1)]
+}
+
 /** Bytes of an instance and its attributes: count, type, offset. The layouts are in pkg/ui/mac/ui_types.h. */
 const layouts = {
     quad: [80, [4, f, 0], [4, f, 16], [2, u, 32], [4, h, 40], [4, h, 48], [4, h, 56], [4, h, 64], [4, h, 72]],
@@ -201,14 +209,17 @@ export class Renderer {
         this.clipCount = a.clipCount
         while (this.clipData.length < (a.clipCount + a.runCount + a.iconCount) * 8) this.clipData = new Float32Array(this.clipData.length * 2)
         this.clipData.set(floats.subarray(a.clips >> 2, (a.clips >> 2) + a.clipCount * 8))
-        for (let round = 0; round < 2; round++) {
+        // Full, the atlases start over with what this frame shows. What does not fit even so gets a bigger atlas.
+        for (let again = false; ; again = true) {
             this.glyphs.n = 0
             this.glyphs.keys = []
             this.clipCount = a.clipCount
             for (let i = 0; i < a.iconCount; i++) this.icon(a.icons + i * 48, a)
             for (let i = 0; i < a.runCount; i++) this.run(a.runs + i * 64, a)
             if (!this.bitmaps.full) break
+            const stuck = again && !this.bitmaps.grow()
             this.bitmaps.clear()
+            if (stuck) break
         }
         const keys = this.glyphs.keys
         this.batches.glyph.load(new Uint8Array(this.glyphs.bytes), 0, this.glyphs.n, (i) => keys[i])
@@ -359,6 +370,14 @@ export class Renderer {
         }
         return [NONE, ...this.floats.subarray(at, at + 4)]
     }
+    /** What of a turned thing's own coordinates reaches the screen, from top to bottom: the screen turned back, and the
+     *  thing's own clip. */
+    turnedShows(slot, has, ry, rh) {
+        const d = this.clipData, t = (slot + 1) * 8, c = d[t], s = d[t + 1], tx = d[t + 2], ty = d[t + 3]
+        const a = -c * ty, b = c * (this.height - ty), e = -s * tx, f = s * (this.width - tx)
+        const from = Math.min(a, b) - Math.max(e, f), to = Math.max(a, b) - Math.min(e, f)
+        return has ? [Math.max(from, ry), Math.min(to, ry + rh)] : [from, to]
+    }
     addClip(x, y, w, h, like) {
         const at = this.clipCount * 8, d = this.clipData
         d[at] = x; d[at + 1] = y; d[at + 2] = w; d[at + 3] = h
@@ -457,11 +476,15 @@ export class Renderer {
             const known = `${face}|${size}|${w}|${settled}|${words}`
             let lines = this.wrapped.get(known)
             if (!lines) { if (this.wrapped.size > 1000) this.wrapped.clear(); this.wrapped.set(known, lines = fonts.wrap(face, size, words, w, settled)) }
-            const tall = (up + down + lead) * size, fits = lines.filter((_, i) => (i + 1) * tall + i * leading <= h + tall * 0.5).length
-            for (let i = 0; i < fits; i++) {
+            const tall = (up + down + lead) * size, pitch = tall + leading
+            const fits = Math.max(0, Math.min(lines.length, Math.floor((h - tall * 0.5) / pitch) + 1))
+            // A long text makes a bitmap of only the lines on screen: all of them would not fit in the atlas.
+            const shows = turned ? this.turnedShows(ref, has, ry, rh) : [Math.max(y0, 0), Math.min(y1, this.height)]
+            const [first, end] = seenLines(fits, y, pitch, shows, zoom, sy, flat, top + h / 2)
+            for (let i = first; i < end; i++) {
                 let shown = lines[i].trimEnd()
                 if (limited && i === fits - 1 && fits < lines.length) shown = fonts.more(face, size, shown, w)
-                if (shown) { const tw = fonts.width(face, size, shown); lay(shown, placed(tw), y + i * (tall + leading) + up * size, tw) }
+                if (shown) { const tw = fonts.width(face, size, shown); lay(shown, placed(tw), y + i * pitch + up * size, tw) }
             }
             return
         }

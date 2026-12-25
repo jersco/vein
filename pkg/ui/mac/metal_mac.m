@@ -3692,6 +3692,8 @@ static uint32_t resolve_run_clip(
     return slot;
 }
 
+#include "seen_lines.inc"
+
 static bool shape_runs_to_glyphs(
     UiMetal *m,
     const TextRun *runs, uint32_t run_count,
@@ -3847,7 +3849,6 @@ static bool shape_runs_to_glyphs(
             uint64_t width_milli = w_milli_d > 1e13 ? 10000000000000ull : (uint64_t)w_milli_d;
             uint64_t height_milli = h_milli_d > 1e13 ? 10000000000000ull : (uint64_t)h_milli_d;
             bool settles = (tr->lines & UI_RUN_SETTLED) != 0u;
-            float leading = (float)(tr->lines & 0x3FFFu) / 64.0f;
             if (settles) height_milli |= 1ull << 63;
             CTFrameRef frame = txb_frame_cache_lookup(m, run_text, run_len, tr->size_milli, word, width_milli, height_milli);
             if (!frame) {
@@ -3893,39 +3894,13 @@ static bool shape_runs_to_glyphs(
                 if (frame) txb_frame_cache_store(m, run_text, run_len, tr->size_milli, word, width_milli, height_milli, frame);
             }
             if (frame) {
-                CFArrayRef lines = CTFrameGetLines(frame);
-                CFIndex nlines = lines ? CFArrayGetCount(lines) : 0;
-                // Every line the frame holds draws: origins come in 64-line chunks of stack
-                // scratch, so a long paragraph is never cut at an arbitrary line count.
-                CGPoint origins[64];
-                uint8_t al = tr->align & 0x03u;
-                // A limited text with more than the frame holds: its last line says so.
-                CTLineRef more = NULL;
-                if ((tr->lines & UI_RUN_CUT) && nlines > 0) {
-                    CFRange seen = CTFrameGetVisibleStringRange(frame);
-                    CFStringRef all = CFStringCreateWithBytes(NULL, run_text, run_len, kCFStringEncodingUTF8, false);
-                    if (all && seen.location + seen.length < CFStringGetLength(all)) {
-                        CFRange r = CTLineGetStringRange((CTLineRef)CFArrayGetValueAtIndex(lines, nlines - 1));
-                        CFStringRef last = CFStringCreateWithSubstring(NULL, all, r);
-                        if (last) { more = copy_more(last, font, word, tr->rect[2]); CFRelease(last); }
-                    }
-                    if (all) CFRelease(all);
-                }
-                for (CFIndex first = 0; ok && first < nlines; first += 64) {
-                    CFIndex chunk = nlines - first < 64 ? nlines - first : 64;
-                    CTFrameGetLineOrigins(frame, CFRangeMake(first, chunk), origins);
-                    for (CFIndex li = 0; li < chunk; li++) {
-                        CTLineRef ln = more && first + li == nlines - 1 ? more : (CTLineRef)CFArrayGetValueAtIndex(lines, first + li);
-                        float bx = tr->rect[0] + (float)origins[li].x;
-                        if (al == 1u || al == 2u) {
-                            bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
-                        }
-                        float by = tr->rect[1] + tr->rect[3] - (float)origins[li].y + leading * (float)(first + li);
-                        ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
-                        if (!ok) break;
-                    }
-                }
-                if (more) CFRelease(more);
+                // What of the paragraph's own coordinates reaches the screen, and how they get there.
+                Shows shows = { fmaxf(out_y, 0.0f), fminf(out_y + out_h, (float)m->height_pt), zoom, shift_y, flat, at_y + tr->rect[3] * 0.5f };
+                if (turned && ref_ix + 1u < fb_cn) turned_shows(&shows, m, &out_clips[ref_ix + 1u], has_clip ? rclip : NULL);
+                bool all = true;
+                ok = emit_paragraph(m, frame, tr, run_text, run_len, font, cur_asc, &shows, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count, &all);
+                // Some of its lines are not what a memo may move about.
+                if (!all) m->memo_baselines = NULL;
                 CFRelease(frame);
             }
         } else if (cur_has_features || (tr->byte_len >> 24) || !try_emit_fast_single_line(m, tr, text_bytes + tr->byte_off, run_bytes(tr),
