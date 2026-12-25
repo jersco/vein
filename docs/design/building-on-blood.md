@@ -66,6 +66,8 @@ Nothing has been sent. From our history, and missing from v0.0.22 by reading:
   glyphs went from 102 to 25 µs a frame on an M-series Mac, measured on our copy before this merge.
 - A `Fill` child is not squeezed below its widest word when its row has room to give (`slab/layout.blood`). Theirs keeps
   the even split only when the `Fill` children are equally wide.
+- `Decl.find` answers from an index of the ids, filled when a draw ends (`slab/layout.blood`). Theirs searches all
+  nodes, and `visible` asks once for each thing a screen reader is told, in every frame.
 
 ## Their other packages beside ours
 

@@ -1,0 +1,73 @@
+/// What a phone is told it shows (`ui.ios.visible`, in every frame), on screens with thousands of things to read.
+namespace ui.ios.visible_tests
+
+pub struct App {
+    rows: u64 = 0
+    /// Two buttons of each row share one key, which makes them one id.
+    twice: bool = false
+}
+
+impl ui.App<u64> for App {
+    fn draw(s: Self, mut v: ui.View<u64>) {
+        v.scroll("page", ui.Box.fill()) { mut v =>
+            for i in 0..s.rows {
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    v.button("row", "Row", i)
+                    if s.twice { v.button("row", "Again", i) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: u64, mut cmds: ui.Cmds<u64>) {}
+}
+
+priv fn draw(mut w: ui.Scene<u64>, mut shell: ui.Window, app: App) {
+    w.invalidate()
+    let _ = w.step(app, mut shell, ui.OutlineText {})
+}
+
+priv fn drawn(app: App) -> ui.Scene<u64> {
+    let w = ui.Scene.open<u64>(256, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    draw(mut w, mut shell, app)
+    w
+}
+
+/// The quickest of a few times, so that a busy computer does not fail the test.
+priv fn quickest(w: ui.Scene<u64>) -> u64 {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let best = std.u64.MAX
+    for _ in 0..7 {
+        let t = std.perf.now_ns()
+        ui.ios.visible(w, mut nodes)
+        best = std.num.min<u64>(best, std.perf.now_ns() - t)
+    }
+    assert nodes.len() > 0
+    best
+}
+
+test "telling a phone what it shows takes as long for each thing, however many there are" {
+    let few = quickest(drawn(App { rows: 1000 }))
+    let many = quickest(drawn(App { rows: 8000 }))
+    // Eight times the things take about eight times as long. A search through all nodes for each one makes it sixty.
+    assert many < few * 24
+}
+
+/// Whether every node is found by its id, and of those that share one, the first.
+priv fn finds_the_first(d: ui.engine.Decl) -> bool {
+    for i in 0..d.len() {
+        let first = for j in 0..d.len() { if d.id[j] == d.id[i] { break j } } else { d.len() }
+        if !(d.find(d.id[i]) is .Some(n) && n.to_u64() == first) { return false }
+    }
+    d.find(ui.Id { bits: 12345 }) is .None
+}
+
+test "a node is found by its id after every draw, and the first of those that share one" {
+    let w = ui.Scene.open<u64>(64, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    // More rows, then fewer, then others: nothing is left of the draw before.
+    for app in [App { rows: 3 }, App { rows: 60, twice: true }, App { rows: 5 }, App { rows: 0 }] {
+        draw(mut w, mut shell, app)
+        assert finds_the_first(w.slab.v.decl)
+    }
+}

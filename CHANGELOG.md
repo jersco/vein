@@ -2,6 +2,12 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+- Long screens scroll, and are typed in, many times faster: a long chat, a long answer or code block, a list of
+  thousands of rows that are all there. What a screen reader is told was looked up with a search through everything on
+  the screen for each thing on it, in every frame.
+
 ## 0.2.4
 
 **Fixed**: on Android 10 to 13 the first touch closed the app, in every version of Vein until now: it asked the phone for a
