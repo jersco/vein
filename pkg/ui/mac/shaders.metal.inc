@@ -3,8 +3,8 @@
 // - Instanced 80-byte QuadInst: continuous squircle corners, crisp 1px borders,
 //   Wallace analytical Gaussian box shadows (polynomial erf), rounded clip, Jimenez dither.
 // - Instanced 32-byte GlyphInst: CoreText R8 4-subpixel-bin atlas with premultiplied blend,
-//   a run in motion moved between pixels by its fractional origin, and BGRA8
-//   icon/symbol/emoji atlas (icon_fs) sharing glyph_vs.
+//   a run in motion moved between pixels by its fractional origin, BGRA8 color-glyph atlas
+//   (color_glyph_fs), and BGRA8 icon/symbol/emoji atlas (icon_fs) sharing glyph_vs.
 // - Instanced 64-byte StrokeInst: quadratic Bézier and circle-arc distance fields, an arc-length
 //   window with a feathered tail, dashes, and round caps, so a canvas line is one instance.
 // - Instanced 64-byte ImageInst: an uploaded RGBA8 texture or an external texture slot stretched over
@@ -591,6 +591,52 @@ fragment float4 glyph_fs(
     cov *= coverage_scale;
     if (cov <= 0.002f) discard_fragment();
     return float4(in.color) * cov;
+}
+
+// One color-glyph instance (e.g. AppleColorEmoji) from the sRGB-premultiplied BGRA8 color-glyph
+// atlas or a dedicated oversized BGRA8 glyph texture, sharing glyph_vs, clip/feather handling,
+// and fractional-pixel motion with glyph_fs while preserving the glyph's own colors scaled by
+// the run's opacity (in.color.a).
+fragment float4 color_glyph_fs(
+    GlyphVOut in                  [[stage_in]],
+    constant FrameUniforms &u     [[buffer(1)]],
+    texture2d<float> color_atlas  [[texture(0)]],
+    device const ClipRect *clips  [[buffer(2)]],
+    constant float2 &target_px    [[buffer(4)]]
+) {
+    float clip_cov = 1.0f;
+    uint slot = in.clip_ix & 0xFFFFu;
+    if (slot < 16384u) {
+        float2 pt = frag_pt(in.pos, u.viewport_pt, target_px, u.scale);
+        ClipRect cr = clips[slot];
+        float aa = 0.5f / max(u.scale, 1.0f);
+        float cc = cr.radii.x < 0.0f ? turned_clip(clips, slot, pt, aa) : clip_coverage(cr, pt, aa);
+        if (cc <= 0.0005f) discard_fragment();
+        clip_cov = cc;
+        float4 box = cr.rect;
+        uint feather = (in.clip_ix >> 16) & 0x3FFFu;
+        if (feather != 0u) {
+            float edge = min(pt.y - box.y, box.y + box.w - pt.y);
+            clip_cov *= saturate(edge * (64.0f / float(feather)));
+            if (clip_cov <= 0.0005f) discard_fragment();
+        }
+    }
+    constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
+    float4 tex = color_atlas.sample(s, in.uv);
+    if (in.frac.x > 0.0f || in.frac.y > 0.0f) {
+        float2 texel = 1.0f / float2(color_atlas.get_width(), color_atlas.get_height());
+        float2 here = step(in.cell, in.size);
+        float2 back = step(float2(1.0f), in.cell);
+        float4 c00 = tex * (here.x * here.y);
+        float4 c10 = color_atlas.sample(s, in.uv - float2(texel.x, 0.0f)) * (back.x * here.y);
+        float4 c01 = color_atlas.sample(s, in.uv - float2(0.0f, texel.y)) * (here.x * back.y);
+        float4 c11 = color_atlas.sample(s, in.uv - texel) * (back.x * back.y);
+        tex = mix(mix(c00, c10, in.frac.x), mix(c01, c11, in.frac.x), in.frac.y);
+    }
+    float scale = saturate(float(in.color.a)) * clip_cov;
+    if (tex.a * scale <= 0.002f) discard_fragment();
+    // Drawn as it is, like an icon's own colours: colours mix here as they are written, not as light.
+    return tex * scale;
 }
 
 // One icon instance from the premultiplied BGRA8 icon atlas, positioned by glyph_vs: positive color.a

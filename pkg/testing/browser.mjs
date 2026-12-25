@@ -40,3 +40,19 @@ export async function browser() {
         cannot(`The browser did not start. Get it with: npx playwright install chromium\n${first.message.split('\n')[0]}`)
     }
 }
+
+/** Waits until everything on a page of Vein's stands still. On a slow computer a refresh can take longer than the time
+ *  between two looks, so a page counts as still once it asks for no more refreshes, or three went by without moving it:
+ *  something else may be turning for as long as it is there. */
+export async function stands(page) {
+    let before = '', drawn = 0, same = 0
+    for (const end = Date.now() + 40000; Date.now() < end; await page.waitForTimeout(120)) {
+        const { now, moving, at } = await page.evaluate(() => {
+            const v = globalThis.blood
+            return { now: v.nodes.map((n) => `${n.x.toFixed(1)} ${n.y.toFixed(1)}`).join(), moving: !!v.waiting, at: v.refreshed }
+        })
+        if (now !== before) same = 0; else if (!moving || (at !== drawn && ++same >= 3)) return
+        before = now
+        drawn = at
+    }
+}

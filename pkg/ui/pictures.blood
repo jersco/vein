@@ -24,6 +24,45 @@ pub fn View.picture<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, source: s
     v.picture_styled(key, size, source, fit, ui.StyleId.none())
 }
 
+/// The shape of the picture `source`, as its size in pixels once the host has loaded it, or `.None` before that: for a
+/// box that is to take the picture's own shape. Only iOS says it so far: on web and Android it stays `.None`, so give
+/// the shape yourself where you know it, and draw with `.Contain`.
+pub fn View.picture_shape<Msg>(v: ui.View<Msg>, source: str) -> Option<ui.Size> {
+    let name = (source.hash() & 0xFFFFFFFu64).to_u32()
+    for i in 0..v.lazies.shapes.len() {
+        let s = v.lazies.shapes[i]
+        if s.name == name { return .Some(ui.Size { w: s.w, h: s.h }) }
+    }
+    .None
+}
+
+/// The box that says it is `tag` (`View.shared`) in this draw, so far: for something that opens out of it, together
+/// with `View.where_is`.
+pub fn View.shared_node<Msg>(v: ui.View<Msg>, tag: str) -> Option<ui.Id> {
+    let wanted = ui.key(tag)
+    for i in 0..v.decl.shares.len() {
+        let s = v.decl.shares[v.decl.shares.len() - 1 - i]
+        if s.tag == wanted { return .Some(v.decl.id[s.node.to_u64()]) }
+    }
+    .None
+}
+
+/// The host loaded a picture into `slot`: the views learn its shape.
+fn Scene.learn_shape<Msg>(mut w: ui.Scene<Msg>, slot: u32) {
+    for i in 0..w.pictures.items.len() {
+        if w.pictures.items[i].slot != slot || !(w.pictures.items[i].w > 0.0) { continue }
+        let shape = ui.engine.PictureShape { name: w.pictures.items[i].name, w: w.pictures.items[i].w, h: w.pictures.items[i].h }
+        // The book that drew last is the one the next draw takes.
+        if w.draft.lazies.draw > w.slab.v.lazies.draw { keep_shape(mut w.draft.lazies.shapes, shape) }
+        else { keep_shape(mut w.slab.v.lazies.shapes, shape) }
+    }
+}
+
+priv fn keep_shape(mut shapes: Vec<ui.engine.PictureShape>, shape: ui.engine.PictureShape) {
+    for i in 0..shapes.len() { if shapes[i].name == shape.name { shapes[i] = shape; return } }
+    shapes.push(shape)
+}
+
 /// Like `View.picture`, attaching `style` upfront.
 pub fn View.picture_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, source: str, fit: ui.Fit, style: ui.StyleId) {
     let node = put_styled(mut v, key, ui.engine.Kind.Icon, ui.Sizing.Fixed { pt: size.w }, ui.Sizing.Fixed { pt: size.h }, 0.0, Option<u32>.None, source, style)
@@ -36,6 +75,10 @@ namespace ui.engine
 
 @derive(Copy, Eq)
 priv enum Loading { Asked, Ready, Failed }
+
+/// What `View.picture_shape` answers for the picture named `name`.
+@derive(Copy)
+struct PictureShape { name: u32, w: f32, h: f32 }
 
 struct Picture {
     name: u32

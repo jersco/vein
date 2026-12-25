@@ -6,20 +6,31 @@ priv fn start() -> (testing.Phone<testing.testing_tests.Msg>, testing.testing_te
     let p = testing.phone<testing.testing_tests.Msg>()
     let app = testing.testing_tests.App { system: p.system }
     p.show(mut app)
+    p.w.watching = true
     (p, app)
+}
+
+priv fn state_of(app: testing.testing_tests.App) -> str { "{\"taps\":${app.taps}}" }
+
+/// The messages by name, as a bridge tells them to the player.
+priv fn note(mut p: testing.Phone<testing.testing_tests.Msg>) {
+    let heard: Vec<str> = []
+    for m in p.w.take_heard() { heard.push(if m is .Tap { .. } { "Tap" } else { "a message" }) }
+    drive.note(mut p.kept, [], heard, p.w.now_ns)
 }
 
 /// Sends one request and runs frames until it is answered, as the bridge of a `vein dev` build does.
 priv fn ask(mut p: testing.Phone<testing.testing_tests.Msg>, mut app: testing.testing_tests.App, tool: str, args: Vec<str>) -> Vec<str> {
     let line = std.bytes.of_str(drive.wire.request(tool, args))
     let ev = ui.engine.HostEvent { kind: drive.wire.EV_DRIVE, mods: 0u32, a: 7, b: 0, t_ns: p.w.now_ns }
-    let step = drive.step(p.w, mut p.kept, ev, line)
+    let step = drive.step(p.w, mut p.kept, ev, line, [], { => state_of(app) })
     for _ in 0..3000 {
         for e in step.feed { let _ = p.happen(mut app, e.0, std.bytes.of_str(e.1)) }
         if step.replies.len() > 0 { assert step.replies[0].0 == 7u64; return drive.wire.unpack(step.replies[0].1) }
         p.frame(mut app)
         let tick = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0, b: 0, t_ns: p.w.now_ns }
-        step = drive.step(p.w, mut p.kept, tick, [])
+        note(mut p)
+        step = drive.step(p.w, mut p.kept, tick, [], [], { => state_of(app) })
     }
     ["never answered"]
 }
@@ -79,4 +90,122 @@ test "a no says what to do next, and wait knows when a thing comes and goes" {
     assert ask(mut p, mut app, "wait", ["Saved", "", "", "", "", "", "0.2"])[0] == "no"
     assert ask(mut p, mut app, "tap", ["Toast", "", "", "", ""])[0] == "ok"
     assert p.equals(ask(mut p, mut app, "wait", ["Saved", "", "", "", "", "", "5"]), ["ok", "\"Saved\" is there"], "wait")
+}
+
+/// A request by the names of the tool's table.
+priv fn by_name(tool: str, given: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    if drive.wire.tool(tool) is .Some(t) {
+        for a in t.args {
+            let value = ""
+            for g in given { if g.0 == a.name { value = g.1.clone() } }
+            out.push(value)
+        }
+    }
+    out
+}
+
+priv fn does(mut p: testing.Phone<testing.testing_tests.Msg>, mut app: testing.testing_tests.App, tool: str, given: Vec<(str, str)>) -> str {
+    let r = ask(mut p, mut app, tool, by_name(tool, given))
+    if r.len() < 2 { return r[0].clone() }
+    if r[0] == "ok" { r[1].clone() } else { "no: ${r[1]}" }
+}
+
+test "find gives only what has the words, on the screen or not" {
+    let (p, app) = start()
+    let r = ask(mut p, mut app, "find", by_name("find", [("target", "line 2")]))
+    assert r[0] == "ok"
+    assert element(r, "Line 2") is .Some(_) && element(r, "Line 29") is .Some(_)
+    assert element(r, "Tap me") is .None
+    assert does(mut p, mut app, "find", [("target", "Nothing such")]).contains("is not on the screen")
+}
+
+test "hold keeps the finger down, and a swipe opens a row" {
+    let (p, app) = start()
+    assert p.equals(does(mut p, mut app, "hold", [("target", "Tap me")]), "held button \"Tap me\"", "reply")
+    assert p.equals(app.taps, 1u64, "taps")
+    assert !p.sees("Delete")
+    assert p.equals(does(mut p, mut app, "swipe", [("way", "left"), ("target", "Item 2")]), "swiped left on text \"Item 2\"", "reply")
+    assert p.sees("Delete")
+}
+
+test "drag moves a slider, and by says how far" {
+    let (p, app) = start()
+    assert does(mut p, mut app, "drag", [("target", "Volume"), ("by", "90,0")]).starts_with("dragged button \"Volume\"")
+    assert p.check(app.volume > 0.6, "volume ${app.volume}")
+    assert does(mut p, mut app, "drag", [("target", "Volume")]).contains("Say where to drag it")
+}
+
+test "scroll moves the page or brings a thing into view" {
+    let (p, app) = start()
+    let before = p.rect("Tap me").y
+    assert p.equals(does(mut p, mut app, "scroll", [("way", "down")]), "scrolled down", "reply")
+    assert p.check(p.rect("Tap me").y < before - 100.0, "moved from ${before} to ${p.rect("Tap me").y}")
+    assert p.equals(does(mut p, mut app, "scroll", [("target", "Line 25")]), "text \"Line 25\" is in view", "reply")
+}
+
+test "keys, back and a two finger gesture reach the app" {
+    let (p, app) = start()
+    assert p.equals(does(mut p, mut app, "key", [("keys", "cmd+n")]), "pressed cmd+n", "reply")
+    assert p.equals(app.taps, 1u64, "taps")
+    assert does(mut p, mut app, "key", [("keys", "nope")]).contains("no key")
+    assert does(mut p, mut app, "back", []).contains("nowhere to go back")
+    app.deep = true
+    p.show(mut app)
+    assert does(mut p, mut app, "back", []).starts_with("went back")
+    assert p.check(!app.deep, "still deep")
+    assert p.equals(does(mut p, mut app, "pinch", [("scale", "2")]), "pinched the screen to 2 times", "reply")
+    assert p.equals(does(mut p, mut app, "turn", [("degrees", "90"), ("target", "Tap me")]), "turned button \"Tap me\" by 90 degrees", "reply")
+}
+
+/// A request of the app's and its answer, as a bridge hears them.
+priv fn exchange(mut p: testing.Phone<testing.testing_tests.Msg>, id: u64, url: str, answer: str = "{\"token\":\"t0ps3cret\",\"ok\":true}") {
+    let sent = drive.Sent { id, name: "http.send", args: native.Args.new().text(url).text("POST").int(1).text("Authorization").text("Bearer abcdefghijk").data(std.bytes.of_str("{\"name\":\"Ada\",\"password\":\"hunter2\"}").view_of()).num(60.0).text("").packed() }
+    let _ = drive.step(p.w, mut p.kept, ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0, b: 0, t_ns: p.w.now_ns }, [], [sent], { => "" })
+    let got = native.Args.new().text("http").text("got").flag(true).int(201).int(1).text("set-cookie").text("s=abc").data(std.bytes.of_str(answer).view_of()).packed()
+    let ev = ui.engine.HostEvent { kind: native.EV_NATIVE, mods: 0u32, a: id.to_i32(), b: 0, t_ns: p.w.now_ns + 40_000_000u64 }
+    let _ = drive.step(p.w, mut p.kept, ev, got.view_of(), [], { => "" })
+}
+
+test "requests lists what went out and came back, with no secret in it" {
+    let (p, app) = start()
+    assert does(mut p, mut app, "requests", []) == "no request has been made since the app started"
+    exchange(mut p, 41, "https://api.example.com/items?token=abc")
+    let list = does(mut p, mut app, "requests", [])
+    assert p.check(list.starts_with("1 POST https://api.example.com/items?token=hidden -> 201, "), list)
+    let one = does(mut p, mut app, "requests", [("n", "1")])
+    assert p.check(one.contains("Authorization: hidden") && one.contains("\"password\":\"hidden\"") && one.contains("set-cookie: hidden") && one.contains("\"token\":\"hidden\""), one)
+    assert p.check(!one.contains("hunter2") && !one.contains("t0ps3cret") && !one.contains("abcdefghijk") && !one.contains("s=abc"), one)
+    assert does(mut p, mut app, "requests", [("match", "other")]).starts_with("none of the 1")
+    assert does(mut p, mut app, "wait", [("request", "/items")]).starts_with("a request with")
+    assert does(mut p, mut app, "wait", [("request", "/never"), ("seconds", "0.1")]).contains("No request with")
+}
+
+test "an answer longer than what is kept of it says no secret either" {
+    let (p, app) = start()
+    let letters = ""
+    for _ in 0..40_000 { letters.push("é") }
+    exchange(mut p, 42, "https://api.example.com/me", "{\"access_token\":\"t0ps3cret\",\"name\":\"Ada\",\"about\":\"$letters\"}")
+    let one = does(mut p, mut app, "requests", [("n", "1")])
+    assert p.check(one.contains("\"access_token\":\"hidden\"") && one.contains("Ada") && !one.contains("t0ps3cret"), one)
+}
+
+test "state is asked of the bridge, which says it through the same hiding" {
+    let (p, _app) = start()
+    let line = std.bytes.of_str(drive.wire.request("state", ["kept"]))
+    let step = drive.step(p.w, mut p.kept, ui.engine.HostEvent { kind: drive.wire.EV_DRIVE, mods: 0u32, a: 3, b: 0, t_ns: p.w.now_ns }, line, [], { => "" })
+    assert step.states.len() == 1 && step.states[0].0 == 3 && step.states[0].1 == "kept"
+    let said = drive.wire.unpack(drive.wire.state_reply("{\"kept\":{\"token\":\"x\",\"n\":1}}", step.states[0].1))
+    assert said[0] == "ok" && said[1] == "{\"token\":\"hidden\",\"n\":1}"
+}
+
+test "why says what was sent, what it changed and what was drawn" {
+    let (p, app) = start()
+    assert does(mut p, mut app, "why", []).contains("Nothing has been done")
+    assert does(mut p, mut app, "tap", [("target", "Tap me")]).starts_with("tapped")
+    let why = does(mut p, mut app, "why", [])
+    assert p.check(why.starts_with("tap: tapped button \"Tap me\"\nsent: Tap\nstate:\n  taps: 0 -> 1\ndrew: the app's view "), why)
+    assert does(mut p, mut app, "tap", [("target", "Line 1")]).starts_with("tapped")
+    let none = does(mut p, mut app, "why", [])
+    assert p.check(none.contains("sent: no message") && none.contains("state: unchanged"), none)
 }

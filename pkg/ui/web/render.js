@@ -417,7 +417,7 @@ export class Renderer {
         if (has) { x0 = Math.max(x0, rx); y0 = Math.max(y0, ry); x1 = Math.min(x1, rx + rw); y1 = Math.min(y1, ry + rh) }
         if (!(x1 - x0 > 0.5) || !(y1 - y0 > 0.5)) return
         let feather = 0
-        const fade = ints[at + 15] & 0xFFFF, set = ints[at + 15] >>> 16, settled = set >> 15 === 1, leading = (set & 0x7FFF) / 64
+        const fade = ints[at + 15] & 0xFFFF, set = ints[at + 15] >>> 16, settled = set >> 15 === 1, limited = (set & 0x4000) !== 0, leading = (set & 0x3FFF) / 64
         if (fade > 0 && has && rw > 0 && rh > 0) { feather = fade; y0 = ry; y1 = ry + rh }
         const from = a.text + ints[at + 8]
         if (from + len > a.text + a.textSize) return
@@ -457,16 +457,18 @@ export class Renderer {
             const known = `${face}|${size}|${w}|${settled}|${words}`
             let lines = this.wrapped.get(known)
             if (!lines) { if (this.wrapped.size > 1000) this.wrapped.clear(); this.wrapped.set(known, lines = fonts.wrap(face, size, words, w, settled)) }
-            const tall = (up + down + lead) * size
-            lines.forEach((line, i) => {
-                const shown = line.trimEnd()
-                if (shown && (i + 1) * tall + i * leading <= h + tall * 0.5) { const tw = fonts.width(face, size, shown); lay(shown, placed(tw), y + i * (tall + leading) + up * size, tw) }
-            })
+            const tall = (up + down + lead) * size, fits = lines.filter((_, i) => (i + 1) * tall + i * leading <= h + tall * 0.5).length
+            for (let i = 0; i < fits; i++) {
+                let shown = lines[i].trimEnd()
+                if (limited && i === fits - 1 && fits < lines.length) shown = fonts.more(face, size, shown, w)
+                if (shown) { const tw = fonts.width(face, size, shown); lay(shown, placed(tw), y + i * (tall + leading) + up * size, tw) }
+            }
             return
         }
         let line = words, tw = fonts.width(face, size, words)
         if (this.fits && !slides && tw > w && tw < w * 1.3) { drawn = size * w / tw; tw = w }
-        if (!slides && tw > w + 1 && w > 20) { line = fonts.cut(face, size, words, w); tw = fonts.width(face, size, line) }
+        const end = limited ? words.indexOf('\n') : -1
+        if (!slides && (end >= 0 || (tw > w + 1 && w > 20))) { line = limited ? fonts.more(face, size, end < 0 ? words : words.slice(0, end), w) : fonts.cut(face, size, words, w); tw = fonts.width(face, size, line) }
         let gx = placed(tw)
         if (align === 1 && tw < w && trim && line === words && len <= 16) {
             const t = fonts.use(face, size).measureText(words), ink = t.actualBoundingBoxRight + t.actualBoundingBoxLeft

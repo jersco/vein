@@ -7,7 +7,7 @@
 // `nodes`, `down`, `move`, `up`, `type`, `key`, `wheel`, `picture` and `close`, in points.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, normalize } from 'node:path'
-import { browser, cannot } from './browser.mjs'
+import { browser, cannot, stands } from './browser.mjs'
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
@@ -76,22 +76,6 @@ async function until(look, ms = 5000) {
     }
 }
 
-/** Waits until everything stands still. On a slow computer a refresh can take longer than the time between two looks, so
- *  a page counts as still once it asks for no more refreshes, or three went by without moving it: something else may be
- *  turning for as long as it is there. */
-async function rest(t) {
-    let before = '', drawn = 0, same = 0
-    for (const end = Date.now() + 40000; Date.now() < end; await sleep(120)) {
-        const { now, moving, at } = await t.page.evaluate(() => {
-            const v = globalThis.blood
-            return { now: v.nodes.map((n) => `${n.x.toFixed(1)} ${n.y.toFixed(1)}`).join(), moving: !!v.waiting, at: v.refreshed }
-        })
-        if (now !== before) same = 0; else if (!moving || (at !== drawn && ++same >= 3)) return
-        before = now
-        drawn = at
-    }
-}
-
 /** The middle of the thing with these words, `fromEnd` before the last one, scrolled into view when it is not. */
 async function reach(t, words, fromEnd = 0) {
     const pick = async () => {
@@ -107,7 +91,7 @@ async function reach(t, words, fromEnd = 0) {
     // under it; what is part of the bar stays where it is.
     if (n.y + n.h / 2 > t.high - 110) { await t.wheel(n.y - t.high / 2); await sleep(150); n = (await pick()) ?? n }
     // A finger on a page that still moves stops it, and presses nothing. So the whole screen has to rest first.
-    await rest(t)
+    await stands(t.page)
     n = (await pick()) ?? n
     return { x: n.x + n.w / 2, y: n.y + n.h / 2, node: n }
 }
@@ -163,8 +147,8 @@ const actions = {
         await t.key(keys.split('+').map((k) => names[k] ?? k).join('+'))
     },
     // A link or a typed address, and the browser's own Back: see `sui.addresses`.
-    async open(t, [path]) { await t.page.goto(`https://vein.test${path}`); await t.page.waitForFunction(() => globalThis.blood?.nodes?.length > 0, null, { timeout: 20000 }); await rest(t) },
-    async browser_back(t) { await t.page.evaluate(() => history.back()); await sleep(300); await rest(t) },
+    async open(t, [path]) { await t.page.goto(`https://vein.test${path}`); await t.page.waitForFunction(() => globalThis.blood?.nodes?.length > 0, null, { timeout: 20000 }); await stands(t.page) },
+    async browser_back(t) { await t.page.evaluate(() => history.back()); await sleep(300); await stands(t.page) },
     async back(t) {
         const nodes = await t.nodes(), way = matching(nodes, 'exact', 'Dismiss')[0] ?? matching(nodes, 'exact', 'Back')[0]
         if (!way) throw Error('There is nowhere to go back from.')

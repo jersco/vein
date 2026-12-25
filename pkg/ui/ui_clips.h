@@ -62,6 +62,10 @@
 #ifndef UI_RUN_SETTLED
 #define UI_RUN_SETTLED 0x8000u
 #endif
+// TextRun.lines bit 14: where there is more than the box shows, the last line ends in "…" (ui.engine.RUN_CUT).
+#ifndef UI_RUN_CUT
+#define UI_RUN_CUT 0x4000u
+#endif
 // TextRun.align bit 2: optically center single-line text on cap height (matches ui.RUN_TRIM_CAP).
 #ifndef UI_RUN_TRIM_CAP
 #define UI_RUN_TRIM_CAP 0x04u
@@ -117,10 +121,6 @@ static inline bool inst_clip_ok(uint32_t flags, uint32_t fb_cn) {
 
 static inline uint32_t ui_draw_band(uint32_t flags) {
     return (flags >> UI_FLAG_DRAW_BAND_SHIFT) & UI_MAX_DRAW_BAND;
-}
-
-static inline uint32_t ui_overlay_band(uint32_t flags) {
-    return ui_draw_band(flags);
 }
 
 static inline uint32_t ui_run_band(const TextRun *tr) {
@@ -186,10 +186,10 @@ static inline uint32_t ui_band_mask_next(const uint32_t mask[8], uint32_t from) 
 // clip slots and stopping at dst_cap (preserving the same prefix when truncated). Zero heap
 // allocations and zero reads from dst; base and overlay bands are tracked and stable-sorted
 // independently, keeping an O(n) single-pass fast path whenever bands are already non-decreasing.
-#define UI_DEFINE_PARTITION_BANDED(impl_name, fn_name, elem_t, is_ov_expr, clip_ok_expr, band_expr) \
-static inline void impl_name(                                                                       \
+#define UI_DEFINE_PARTITION_BANDED(fn_name, elem_t, is_ov_expr, clip_ok_expr, band_expr)            \
+static inline void fn_name(                                                                         \
     const elem_t *src, uint64_t src_count, uint32_t fb_cn,                                          \
-    elem_t *dst, uint32_t dst_cap, bool sort_base,                                                  \
+    elem_t *dst, uint32_t dst_cap,                                                                  \
     uint32_t *out_base, uint32_t *out_base_max_band, uint32_t *base_mask,                           \
     uint32_t *out_ov, uint32_t *out_ov_max_band, uint32_t *ov_mask                                  \
 ) {                                                                                                 \
@@ -210,23 +210,21 @@ static inline void impl_name(                                                   
             for (uint64_t i = 0uLL; i < src_count && base_n < dst_cap; i++) {                       \
                 const elem_t *it = &src[i];                                                         \
                 if ((is_ov_expr) || !(clip_ok_expr)) continue;                                      \
-                if (sort_base) {                                                                    \
-                    uint32_t b = (band_expr);                                                       \
-                    if (b != 0u && !counts_init) {                                                  \
-                        for (uint32_t k = 0u; k <= UI_MAX_DRAW_BAND; k++) counts[k] = 0u;           \
-                        counts[0u] = base_n;                                                        \
-                        counts_init = true;                                                         \
-                    }                                                                               \
-                    if (counts_init) counts[b]++;                                                   \
-                    if (base_mask) ui_band_mask_set(base_mask, b);                                  \
-                    if (b > base_max) base_max = b;                                                 \
-                    if (b < prev_b) sorted = false;                                                 \
-                    prev_b = b;                                                                     \
+                uint32_t b = (band_expr);                                                           \
+                if (b != 0u && !counts_init) {                                                      \
+                    for (uint32_t k = 0u; k <= UI_MAX_DRAW_BAND; k++) counts[k] = 0u;               \
+                    counts[0u] = base_n;                                                            \
+                    counts_init = true;                                                             \
                 }                                                                                   \
+                if (counts_init) counts[b]++;                                                       \
+                if (base_mask) ui_band_mask_set(base_mask, b);                                      \
+                if (b > base_max) base_max = b;                                                     \
+                if (b < prev_b) sorted = false;                                                     \
+                prev_b = b;                                                                         \
                 dst[base_n++] = *it;                                                                \
                 scan_end = i + 1uLL;                                                                \
             }                                                                                       \
-            if (sort_base && !sorted && counts_init) {                                              \
+            if (!sorted && counts_init) {                                                           \
                 uint32_t off[UI_MAX_DRAW_BAND + 1u];                                                \
                 uint32_t acc = 0u;                                                                  \
                 for (uint32_t k = 0u; k <= base_max; k++) {                                         \
@@ -283,46 +281,18 @@ static inline void impl_name(                                                   
     if (out_base_max_band) *out_base_max_band = base_max;                                           \
     if (out_ov) *out_ov = ov_n;                                                                     \
     if (out_ov_max_band) *out_ov_max_band = ov_max;                                                 \
-}                                                                                                   \
-static inline void fn_name(                                                                         \
-    const elem_t *src, uint64_t src_count, uint32_t fb_cn,                                          \
-    elem_t *dst, uint32_t dst_cap,                                                                  \
-    uint32_t *out_base, uint32_t *out_base_max_band, uint32_t *base_mask,                           \
-    uint32_t *out_ov, uint32_t *out_ov_max_band, uint32_t *ov_mask                                  \
-) {                                                                                                 \
-    impl_name(src, src_count, fb_cn, dst, dst_cap, true,                                            \
-        out_base, out_base_max_band, base_mask, out_ov, out_ov_max_band, ov_mask);                  \
 }
 
-UI_DEFINE_PARTITION_BANDED(ui_partition_quads_impl, ui_partition_quads_banded, QuadInst,
+UI_DEFINE_PARTITION_BANDED(ui_partition_quads_banded, QuadInst,
     (it->flags & UI_FLAG_OVERLAY) != 0u, inst_clip_ok(it->flags, fb_cn), ui_draw_band(it->flags))
-UI_DEFINE_PARTITION_BANDED(ui_partition_images_impl, ui_partition_images_banded, ImageInst,
+UI_DEFINE_PARTITION_BANDED(ui_partition_images_banded, ImageInst,
     (it->flags & UI_FLAG_OVERLAY) != 0u, inst_clip_ok(it->flags, fb_cn), ui_draw_band(it->flags))
-UI_DEFINE_PARTITION_BANDED(ui_partition_tris_impl, ui_partition_tris_banded, TriInst,
+UI_DEFINE_PARTITION_BANDED(ui_partition_tris_banded, TriInst,
     (it->meta[1] & UI_FLAG_OVERLAY) != 0u, clip_ok(it->meta[0], fb_cn), ui_tri_band(it))
-UI_DEFINE_PARTITION_BANDED(ui_partition_strokes_impl, ui_partition_strokes_banded, StrokeInst,
+UI_DEFINE_PARTITION_BANDED(ui_partition_strokes_banded, StrokeInst,
     (it->meta[2] & UI_STROKE_OVERLAY) != 0u, clip_ok(it->meta[0], fb_cn), ui_stroke_band(it))
 
 #undef UI_DEFINE_PARTITION_BANDED
-
-// Legacy overlay-only wrappers (preserve base input order while backends migrate to `*_banded`).
-static inline void ui_partition_quads(
-    const QuadInst *src, uint64_t src_count, uint32_t fb_cn,
-    QuadInst *dst, uint32_t dst_cap,
-    uint32_t *out_base, uint32_t *out_ov, uint32_t *out_max_band
-) {
-    ui_partition_quads_impl(src, src_count, fb_cn, dst, dst_cap, false,
-        out_base, NULL, NULL, out_ov, out_max_band, NULL);
-}
-
-static inline void ui_partition_images(
-    const ImageInst *src, uint64_t src_count, uint32_t fb_cn,
-    ImageInst *dst, uint32_t dst_cap,
-    uint32_t *out_base, uint32_t *out_ov, uint32_t *out_max_band
-) {
-    ui_partition_images_impl(src, src_count, fb_cn, dst, dst_cap, false,
-        out_base, NULL, NULL, out_ov, out_max_band, NULL);
-}
 
 static inline uint32_t ui_quad_band_end(const QuadInst *quads, uint32_t start, uint32_t end, uint32_t band) {
     uint32_t i = start;

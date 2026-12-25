@@ -1674,7 +1674,13 @@ pub enum Event {
 
 ### model.here
 
-Asks whether there is a model here, answered with `Here`.
+Asks whether there is a model here, answered with `Here`. An Android phone that has not fetched its model yet starts
+fetching it.
+
+On Android this is Google's ML Kit. Its terms (https://developers.google.com/ml-kit/genai-terms) bind the app's owner:
+not for an app that people under 18 are likely to use, nor for medical advice. What is written and answered is
+processed on the phone, but ML Kit sends Google metrics about its use, which you have to tell your users and Google
+Play (https://developers.google.com/ml-kit/android-data-disclosure).
 
 ```blood
 pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
