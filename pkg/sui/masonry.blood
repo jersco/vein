@@ -1,0 +1,77 @@
+/// Pictures and cards of unequal height in columns, as lazy as `list`.
+namespace sui
+
+/// What a `masonry` is like. Only `count` has to be given.
+pub struct Masonry {
+    pub count: u64
+    pub columns: u64 = 2
+    /// As many columns as fit with each at least this wide, and never fewer than `columns`. 0 is always `columns`.
+    pub least_width: f32 = 0.0
+    /// Between columns, and between the items of one.
+    pub gap: Gap = .Near
+    /// About how high an item is, in points.
+    pub guess: f32 = 200.0
+    /// Report `.More` when this many items or fewer are left below the screen. 0 is never.
+    pub more: u64 = 0
+}
+
+/// What a `masonry` tells your app.
+@derive(Copy)
+pub enum MasonryEvent {
+    /// Few items are left below the screen (`Masonry.more`): load the next ones.
+    More
+}
+
+const TOLD_WALL_MORE: u64 = 1u64
+/// Room past the end of the wall, for a new item that is higher than guessed.
+const WALL_ROOM: f32 = 4096.0
+
+/// `spec.count` items in columns, each in the column that is shortest when its turn comes, inside a page that scrolls.
+/// Only those near the screen are drawn. `id` gives each a key, as for `list`: its height and, while the app runs, its
+/// column go with the key. New items at the end move nothing; a change further up places everything from there on again,
+/// and a new width places all again, both around the item at the top of the screen. A screen reader and the Tab key take
+/// the items by number.
+///
+/// ```blood
+/// let spec = sui.Masonry { count: s.photos.len(), more: 6 }
+/// sui.masonry(mut v, e, "wall", spec, { i => s.photos[i].id }, { _ => .LoadMore }) { mut v, i => card(mut v, e, s.photos[i]) }
+/// ```
+@inline
+pub fn masonry<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: Masonry, id: |u64| -> u64, send: |MasonryEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ()) {
+    walled(mut v, e, key, spec, { i => id(i) }, { _, _ => 0.0 }, false, { ev => send(ev) }) { mut v, i => body(mut v, i) }
+}
+
+/// The same when the app knows how high each item is at a given width, in points, before drawing it: pictures whose
+/// sides it knows. Every place is then exact from the start.
+///
+/// ```blood
+/// sui.masonry_sized(mut v, e, "wall", spec, { i => s.photos[i].id }, { i, width => width / s.photos[i].ratio }, { _ => .LoadMore }) { mut v, i =>
+///     photo(mut v, e, s.photos[i])
+/// }
+/// ```
+@inline
+pub fn masonry_sized<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: Masonry, id: |u64| -> u64, height: |u64, f32| -> f32, send: |MasonryEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ()) {
+    walled(mut v, e, key, spec, { i => id(i) }, { i, wide => height(i, wide) }, true, { ev => send(ev) }) { mut v, i => body(mut v, i) }
+}
+
+priv fn walled<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: Masonry, id: |u64| -> u64, height: |u64, f32| -> f32, told: bool, send: |MasonryEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ()) {
+    let wall = v.scope_id().child(key)
+    let width = v.room_in(key, ui.Size { w: v.width(), h: 0.0 }).w
+    let gap = e.space(spec.gap)
+    let columns = if spec.least_width > 0.0 { std.num.max<u64>(((width + gap) / (e.pt(spec.least_width) + gap)).to_u64(), spec.columns) } else { spec.columns }
+    let q = ui.WallQuery { count: spec.count, columns, width, gap, guess: e.pt(spec.guess), more: spec.more, more_code: TOLD_WALL_MORE }
+    let plan = v.wall_plan(wall, q, { i => id(i) }, { i, wide => height(i, wide) }, told)
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(plan.total) }) { mut v =>
+        if v.list_notice(wall) is .Some((code, _)) && code == TOLD_WALL_MORE { v.answer(send(.More)) }
+        v.stack("items", ui.Box { h: .Fixed(plan.total + WALL_ROOM) }) { mut v =>
+            for i in plan.first..plan.end {
+                let k = id(i)
+                let item = v.open_col_ix(k, ui.Box { w: .Fixed(plan.wide), h: .Hug })
+                let spot = v.wall_item(wall, i, k)
+                v.shift(spot.x, spot.y)
+                body(mut v, i)
+                v.end(move item)
+            }
+        }
+    }
+}

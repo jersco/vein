@@ -1,0 +1,176 @@
+/// Cards, stat tiles, the accordion, callouts, description lists and the empty state: what they send, what a screen
+/// reader hears, and that they fit a narrow phone with large words as well as a wide window.
+namespace testing.shows_tests
+
+@derive(Eq)
+pub enum Msg { More, Start, Whole, Tile, Open(Option<u64>), Close, Make, Change }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    open: Option<u64> = .None
+    closed: bool = false
+    part: u64 = 0
+    got: Vec<Msg> = []
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    if msg is .Open(i) { s.open = i }
+    if msg is .Close { s.closed = true }
+    s.got.push(msg.clone())
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        match s.part {
+            0 => cards(mut v, e)
+            1 => stats(mut v, e)
+            2 => folding(mut v, e, s.open)
+            3 => said(mut v, e, s.closed)
+            _ => facts(mut v, e)
+        }
+    }
+}
+
+priv fn cards(mut v: ui.View<Msg>, e: sui.Env) {
+    sui.card_with(mut v, e, "plan", sui.CardSpec { title: "This week of training", detail: "Three of five runs done", symbol: "figure.run" }, { mut v =>
+        sui.icon_button(mut v, e, "more", "More about the week", "ellipsis", .More)
+    }) { mut v =>
+        sui.text(mut v, e, "words", "A long ride is still to come.", .Body, .Primary)
+        sui.card_foot(mut v, e, "foot") { mut v => sui.button(mut v, e, "go", "Start the next run", sui.ButtonSpec { style: .Prominent }, .Start) }
+    }
+    sui.card_link(mut v, e, "open", "Open the morning run", sui.CardSpec { title: "Morning run" }, .Whole) { mut v =>
+        sui.text(mut v, e, "about", "Along the river.", .Body, .Secondary)
+    }
+}
+
+priv fn stats(mut v: ui.View<Msg>, e: sui.Env) {
+    sui.tiles(mut v, e, "tiles", 2, 150.0) { mut v, i =>
+        let spec = if i == 0 { sui.Stat { name: "Steps", value: "8,240", change: "+12%", news: .Good } } else { sui.Stat { name: "Sleep", value: "7.4", unit: "h" } }
+        sui.stat(mut v, e, "stat", spec) { mut _v, _w => () }
+    }
+    sui.stat_link(mut v, e, "link", sui.Stat { name: "Workouts", value: "14" }, .Tile) { mut _v, _w => () }
+}
+
+priv fn folding(mut v: ui.View<Msg>, e: sui.Env, open: Option<u64>) {
+    let folds: Vec<sui.Fold> = [sui.Fold { title: "Delivery", detail: "Tomorrow" }, sui.Fold { title: "Payment" }]
+    sui.accordion(mut v, e, "order", folds, open, { i => .Open(i) }) { mut v, i =>
+        if i == 0 { sui.text(mut v, e, "where", "To your door.", .Body, .Secondary) }
+        else { sui.button(mut v, e, "change", "Change the card", sui.ButtonSpec {}, .Change) }
+    }
+}
+
+priv fn said(mut v: ui.View<Msg>, e: sui.Env, closed: bool) {
+    if !closed {
+        sui.callout(mut v, e, "note", "Weights are saved on this phone.", sui.CalloutSpec { close: .Some(.Close) }) { mut _v => () }
+    }
+    sui.callout(mut v, e, "error", "Check your connection and try again.", sui.CalloutSpec { kind: .Error, title: "Not sent" }) { mut _v => () }
+    sui.content_unavailable_with(mut v, e, "none", "No runs yet", "figure.run", "Your runs show up here.") { mut v =>
+        sui.button(mut v, e, "make", "Start a run", sui.ButtonSpec { style: .Prominent }, .Make)
+    }
+}
+
+priv fn facts(mut v: ui.View<Msg>, e: sui.Env) {
+    sui.description_list(mut v, e, "order", [sui.Entry { name: "Order", value: "#4821" }, sui.Entry { name: "Delivery address", value: "12 Carver Street, third floor, Portland" }])
+}
+
+priv fn open(mut p: testing.Phone<Msg>, part: u64) -> App {
+    let app = App { system: p.system, part }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+test "a card's head, its actions and its foot work, and a card link is one button" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p, 0)
+    assert p.words().contains("This week of training")
+    assert p.tap(mut app, "More about the week")
+    assert p.tap(mut app, "Start the next run")
+    assert p.tap(mut app, "Open the morning run")
+    assert app.got.len() == 3 && app.got[0] == .More && app.got[1] == .Start && app.got[2] == .Whole
+    assert p.accessible(mut app)
+}
+
+test "a stat tile is read with its name, and tiles make as many columns as fit" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p, 1)
+    let told = p.words()
+    assert told.contains("Steps, 8,240")
+    assert told.contains("Sleep, 7.4 h")
+    assert told.contains("+12%")
+    // Two side by side on a 402 point phone.
+    let first = p.rect(testing.containing("Steps, 8,240"))
+    let second = p.rect(testing.containing("Sleep, 7.4"))
+    assert second.x > first.x + 100.0
+    assert p.tap(mut app, testing.containing("Workouts, 14"))
+    assert app.got.len() == 1 && app.got[0] == .Tile
+    // One under the other on a narrow one with large words.
+    let small = testing.phone_of<Msg>(320, 640)
+    small.text_size(1.35)
+    let other = open(mut small, 1)
+    let first = small.rect(testing.containing("Steps, 8,240"))
+    let second = small.rect(testing.containing("Sleep, 7.4"))
+    assert second.y > first.y + 20.0 && second.x < first.x + 20.0
+    assert small.accessible(mut other)
+}
+
+test "an accordion has one head open at a time, and a second press shuts it" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p, 2)
+    assert !p.words().contains("To your door.")
+    assert p.tap(mut app, "Delivery")
+    assert p.settle(mut app)
+    assert app.open is .Some(_) && p.words().contains("To your door.")
+    assert p.tap(mut app, "Payment")
+    assert p.settle(mut app)
+    assert p.words().contains("Change the card") && !p.words().contains("To your door.")
+    assert p.tap(mut app, "Change the card")
+    assert p.tap(mut app, "Payment")
+    assert p.settle(mut app)
+    assert app.open is .None && !p.words().contains("Change the card")
+    assert p.accessible(mut app)
+}
+
+test "a callout says its kind, an error says itself, and its cross takes it away" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p, 3)
+    assert p.words().contains("Error")
+    assert p.heard("Not sent. Check your connection and try again.") == 1
+    assert p.tap(mut app, "Dismiss")
+    assert p.settle(mut app)
+    assert app.closed && !p.words().contains("Weights are saved")
+    assert p.tap(mut app, "Start a run")
+    assert app.got.len() == 2 && app.got[1] == .Make
+    assert p.accessible(mut app)
+}
+
+test "a description list puts values beside their names where there is room, and under them where there is not" {
+    let narrow = testing.phone<Msg>()
+    let app = open(mut narrow, 4)
+    let name = narrow.rect("Order")
+    let value = narrow.rect("#4821")
+    assert value.y > name.y && std.f32.abs(value.x - name.x) < 1.0
+    assert narrow.accessible(mut app)
+    let wide = testing.phone_of<Msg>(900, 700)
+    let _ = open(mut wide, 4)
+    let name = wide.rect("Order")
+    let value = wide.rect("#4821")
+    assert value.x > name.x + 100.0 && std.f32.abs(value.y - name.y) < 6.0
+}
+
+test "all of them fit a 320 point phone with large words, and the dark" {
+    for part in 0u64..5u64 {
+        let p = testing.phone_of<Msg>(320, 640)
+        p.text_size(1.35)
+        p.dark()
+        let app = open(mut p, part)
+        assert p.accessible(mut app)
+    }
+}

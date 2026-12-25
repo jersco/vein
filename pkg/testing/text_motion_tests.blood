@@ -1,0 +1,273 @@
+/// Text that moves when it changes: `View.transition`.
+namespace testing.text_motion_tests
+
+pub enum Msg { Step, Sort, Other, Hide, Typed(str) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    words: str = "1,285 kcal"
+    next: str = "1,341 kcal"
+    flipped: bool = false
+    other: bool = false
+    hidden: bool = false
+    typed: str = ""
+    due: f64 = 0.0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Step => { let now = s.words.clone(); s.words = s.next.clone(); s.next = now }
+            .Sort => s.flipped = !s.flipped
+            .Other => s.other = !s.other
+            .Hide => s.hidden = !s.hidden
+            .Typed(t) => s.typed = t.clone()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { h: .Fill, align: .Start }) { mut v =>
+        let big = v.style(ui.Style { font: e.type_at(34.0, ui.FACE_SEMIBOLD, .Left), pad: ui.Insets.zero() })
+        v.text_box("count", s.words, .Hug, .Hug, big)
+        v.transition(.Number)
+        sui.button(mut v, e, "step", "Step", sui.ButtonSpec {}, .Step)
+        sui.button(mut v, e, "sort", "Sort", sui.ButtonSpec {}, .Sort)
+        sui.button(mut v, e, "other", "Other", sui.ButtonSpec {}, .Other)
+        sui.button(mut v, e, "hide", "Hide", sui.ButtonSpec {}, .Hide)
+        if s.due > 0.0 {
+            sui.text_field(mut v, e, "field", "Amount", s.typed, { move t => Msg.Typed(t) })
+            v.ticking("left", .Down(s.due), big)
+            v.transition(.Number)
+        }
+        // A row of its own for each thing: when another takes its place, or it comes back, its digits are just there.
+        if !s.hidden {
+            let rows = if s.other { [("c", "33"), ("d", "44")] } else if s.flipped { [("b", "22"), ("a", "11")] } else { [("a", "11"), ("b", "22")] }
+            for (key, row) in rows {
+                v.text_box(key, row, .Hug, .Hug, big)
+                v.transition(.Number)
+            }
+        }
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+/// The runs of text in the frame on the screen.
+priv fn runs(p: testing.Phone<Msg>) -> u64 {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(p.w.slab.v.decl, p.w.slab.shown)
+    ui.engine.encode_gpu(p.w.slab.v.decl, p.w.slab.shown, ui.tokens.Theme.Light, mut fb)
+    fb.runs.len()
+}
+
+/// Whether a letter is above or below its line.
+priv fn rolling(p: testing.Phone<Msg>) -> bool {
+    for l in p.w.slab.v.decl.letters { if l.dy > 0.5 || l.dy < -0.5 { return true } }
+    false
+}
+
+test "a number rolls without drawing again, and rests as it would have been drawn" {
+    let (p, app) = start()
+    let at_rest = runs(p)
+    assert p.w.slab.v.decl.letters.len() == 0
+    let then = p.work()
+    assert p.tap(mut app, "Step")
+    for _ in 0..8 { p.frame(mut app) }
+    assert runs(p) > at_rest && rolling(p)
+    let drawn = p.work().since(then).draws()
+    p.wait(mut app, 1.0)
+    assert p.work().since(then).draws() == drawn
+    assert runs(p) == at_rest && p.w.slab.v.decl.letters.len() == 0 && !p.w.wants_frame_now()
+    assert p.sees("1,341 kcal")
+    // At rest the frame is the one a phone that always said so draws.
+    let q = testing.phone<Msg>()
+    q.animations()
+    let fresh = App { system: q.system, words: "1,341 kcal", next: "1,285 kcal" }
+    assert q.settle(mut fresh)
+    assert same(ui.ios.frame_bytes(p.w, false).view_of(), ui.ios.frame_bytes(q.w, false).view_of())
+}
+
+priv fn same(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && for i in 0..a.len() { if a[i] != b[i] { break false } } else { true }
+}
+
+test "shorter and longer numbers come and go" {
+    let (p, app) = start()
+    app.next = "999 kcal"
+    assert p.tap(mut app, "Step")
+    for _ in 0..6 { p.frame(mut app) }
+    assert rolling(p)
+    assert p.settle(mut app) && p.sees("999 kcal") && p.w.slab.v.decl.letters.len() == 0
+}
+
+test "changes close together are right at once and do not queue" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Step")
+    p.wait(mut app, 0.02)
+    assert p.tap(mut app, "Step")
+    p.frame(mut app)
+    assert !rolling(p)
+    assert p.settle(mut app) && p.sees("1,285 kcal")
+}
+
+test "rows that only change places do not move their digits" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Sort")
+    for _ in 0..4 { p.frame(mut app); assert p.w.slab.v.decl.letters.len() == 0 }
+}
+
+test "a row that is another row or comes back is just there" {
+    let (p, app) = start()
+    for name in ["Other", "Hide", "Hide"] {
+        assert p.tap(mut app, name)
+        for _ in 0..4 { p.frame(mut app); assert p.w.slab.v.decl.letters.len() == 0 }
+        assert p.settle(mut app)
+    }
+}
+
+test "typing and counting by itself do not roll" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, due: p.epoch + 90.0 }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Amount")
+    for digit in ["1", "2", "3"] {
+        p.write(mut app, digit)
+        for _ in 0..4 { p.frame(mut app); assert p.w.slab.v.decl.letters.len() == 0 }
+        p.wait(mut app, 0.3)
+    }
+    for _ in 0..4 {
+        p.wait(mut app, 1.0)
+        assert p.w.slab.v.decl.letters.len() == 0
+    }
+}
+
+test "with Reduce Motion the old number fades into the new" {
+    let (p, app) = start()
+    p.less_motion()
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Step")
+    for _ in 0..4 {
+        p.frame(mut app)
+        assert p.w.slab.v.decl.letters.len() > 0 && !rolling(p)
+    }
+    assert p.settle(mut app) && p.sees("1,341 kcal") && p.w.slab.v.decl.letters.len() == 0
+}
+
+test "without animations nothing moves" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Step")
+    p.frame(mut app)
+    assert p.w.slab.v.decl.letters.len() == 0
+}
+
+pub struct Words {
+    system: sui.System = sui.System {}
+    done: bool = false
+    how: ui.TextChange = .Fade
+    theme: sui.Theme = sui.Theme {}
+}
+
+impl ui.App<Msg> for Words {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Step => s.done = !s.done, _ => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn Words.screen(s: Words, mut v: ui.View<Msg>) {
+    let e = s.system.env(s.theme)
+    v.col("page", ui.Box { h: .Fill, align: .Start }) { mut v =>
+        let st = v.style(ui.Style { font: e.type_at(20.0, ui.FACE_REGULAR, .Left), pad: ui.Insets.zero() })
+        v.text_box("state", if s.done { "Sent" } else { "Draft" }, .Hug, .Hug, st)
+        v.transition(s.how)
+        sui.button(mut v, e, "save", if s.done { "Saved" } else { "Save" }, sui.ButtonSpec {}, .Step)
+    }
+}
+
+/// How far the furthest letter is from where it will rest: across, and up or down.
+priv fn away(p: testing.Phone<Msg>) -> (f32, f32) {
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    for l in p.w.slab.v.decl.letters {
+        x = std.num.max<f32>(x, std.f32.abs(l.x))
+        y = std.num.max<f32>(y, std.f32.abs(l.dy))
+    }
+    (x, y)
+}
+
+test "words fade, swap or push as one, and a button's words fade by themselves" {
+    for how in [ui.TextChange.Fade, ui.TextChange.Swap, ui.TextChange.Push] {
+        let p = testing.phone<Msg>()
+        p.animations()
+        let app = Words { system: p.system, how }
+        let _ = p.settle(mut app)
+        assert p.tap(mut app, "Save")
+        p.wait(mut app, 0.12)
+        // The words and the button's words, each the old and the new one.
+        assert p.w.slab.v.decl.letters.len() == 4
+        let (x, y) = away(p)
+        match how {
+            .Swap => assert y > 1.0,
+            .Push => assert x > 1.0,
+            _ => assert y == 0.0,
+        }
+        assert p.settle(mut app) && p.sees("Sent") && p.sees("Saved") && p.w.slab.v.decl.letters.len() == 0
+    }
+}
+
+test "a theme turns the words of components still" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Words { system: p.system, how: .None, theme: sui.Theme { text_motion: sui.TextMotion { words: .None } } }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Save")
+    for _ in 0..3 { p.frame(mut app); assert p.w.slab.v.decl.letters.len() == 0 }
+}
+
+pub struct Sized {
+    system: sui.System = sui.System {}
+    big: bool = false
+}
+
+impl ui.App<Msg> for Sized {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Step => s.big = !s.big, _ => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn Sized.screen(s: Sized, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { h: .Fill, align: .Start }) { mut v =>
+        let st = v.style(ui.Style { font: e.type_at(if s.big { 34.0 } else { 17.0 }, if s.big { ui.FACE_BOLD } else { ui.FACE_REGULAR }, .Left), pad: ui.Insets.zero() })
+        v.text_box("total", "Total", .Hug, .Hug, st)
+        v.transition(.Fade)
+        sui.button(mut v, e, "size", "Size", sui.ButtonSpec {}, .Step)
+    }
+}
+
+test "another size and weight glide: the run is zoomed, not shaped anew" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Sized { system: p.system }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Size")
+    p.wait(mut app, 0.1)
+    let letters = p.w.slab.v.decl.letters.view_of()
+    // Both weights, set at the larger size and drawn smaller than it on the way up.
+    assert letters.len() == 2 && letters[0].zoom > 0.5 && letters[0].zoom < 0.99
+    let then = p.work()
+    p.wait(mut app, 0.05)
+    assert p.work().since(then).draws() == 0
+    assert p.settle(mut app) && p.w.slab.v.decl.letters.len() == 0
+}

@@ -1,0 +1,212 @@
+/// How everything looks. `Theme {}` is Vein's look: a white page, pale cards of rows with hairlines right across, raised
+/// white buttons with a thin ring, a small square switch, one blue accent, Inter, and springs that do not bounce. Its
+/// colors, corners, sizes and springs are those of Rune, Anomaly's UI library (MIT, see THIRD-PARTY-NOTICES.md). The
+/// words are in Inter once app.json lists it, which `vein new` does, and in the system's font at the same sizes without
+/// it. Change any field:
+///
+/// ```blood
+/// sui.Theme { colors: sui.Colors { tint: sui.same(0xdc2626u32) }, shape: sui.Shape { card: 12.0 } }
+/// ```
+///
+/// The colors, type, sizes, shadows and springs are each in a file of `tokens/`.
+///
+/// Make the theme inside `draw` instead of keeping it in `App`. Then a saved edit shows right away.
+///
+/// The same theme value can be changed for everything, for one kind of component and for one place:
+///
+/// ```blood
+/// sui.Theme { shape: sui.Shape { control: 4.0 } }          // everything
+/// sui.Theme {}.only(.Button, sui.Only { radius: 4.0 })      // one kind of component
+/// sui.toggle(mut v, e.with { t => t.colors.switch_on = .Some(sui.same(0xff0000u32)) }, ...)   // one place
+/// ```
+namespace sui
+
+@derive(Copy)
+pub struct Theme {
+    pub colors: Colors = colors_of()
+    pub text: Type = Type {}
+    pub shape: Shape = Shape {}
+    pub space: Space = Space {}
+    /// Sizes of the parts of components, in points, for a finger.
+    pub size: Sizes = size_of()
+    /// What takes the place of `size`, the sizes of `text` and more where the pointer is a mouse (`Forms.density`).
+    pub mouse: Mouse = mouse_of()
+    /// The springs everything moves on.
+    pub motion: Motion = motion_of()
+    /// What the words of components do when they change.
+    pub text_motion: TextMotion = TextMotion {}
+    /// How pressed, hovered and disabled look.
+    pub state: States = States {}
+    pub shadows: Shadows = Shadows {}
+    /// The row of strokes that sliders, progress and waiting are drawn with.
+    pub pulse: Pulse = Pulse {}
+    /// Painters of your own for parts such as a toggle's knob. See `parts.blood`.
+    pub parts: Parts = parts_of()
+    /// What differs for one kind of component. Set it with `Theme.only`.
+    pub kinds: Kinds = Kinds {}
+    /// How the rows of a `list` look.
+    pub rows: RowLook = RowLook {}
+    /// Which way a component is built where looks differ in more than color and size.
+    pub forms: Forms = forms_of()
+}
+
+/// What the words of components do when they change: see `View.transition`. `.None` is nothing at all.
+///
+/// ```blood
+/// sui.Theme { text_motion: sui.TextMotion { numbers: .Fade, words: .None } }
+/// ```
+@derive(Copy)
+pub struct TextMotion {
+    /// A value in `labeled_content`, a badge, a stepper's number, a chart's reading and other numbers.
+    pub numbers: ui.TextChange = .Number
+    /// A button's words and a screen's title.
+    pub words: ui.TextChange = .Fade
+}
+
+fn parts_of() -> Parts { Parts {} }
+// A theme is larger than what the compiler takes as one default value, so the big parts of it come from calls.
+priv fn forms_of() -> Forms { Forms {} }
+
+/// What a progress bar is: a bar, or a recessed capsule with a field of dots, lit up to where it has got.
+@derive(Copy, Eq)
+pub enum ProgressForm { Bar, Dots }
+
+/// Who the sizes are for. `Device` draws the look's smaller sizes where the pointer is a mouse (a Mac, a desktop
+/// browser) and its touch sizes elsewhere; the other two hold on every device.
+@derive(Copy, Eq)
+pub enum Density { Device, Touch, Mouse }
+
+/// Which way a component is built, where a look differs in more than a color or a size.
+@derive(Copy)
+pub struct Forms {
+    pub progress: ProgressForm = .Bar
+    pub density: Density = .Device
+}
+
+/// How the states of a control look. Every number is a share from 0 to 1.
+@derive(Copy)
+pub struct States {
+    /// What is left of a disabled control's opacity. A disabled button gets gray words instead.
+    pub disabled: f32 = 0.5
+    /// How much darker (lighter in dark mode) a control under the mouse gets. 0 is SwiftUI, which shows nothing.
+    pub hover: f32 = 0.04
+    /// How much fainter a pressed button gets: one of only words, and one with a ground. A ground can get darker as well.
+    pub press_fade: f32 = 0.4
+    pub press_darken: f32 = 0.06
+    /// How much a pressed button, a choice in an alert and a chip give way.
+    pub press_shrink: f32 = 0.015
+    pub chip_shrink: f32 = 0.02
+    /// How strongly a pressed chip or choice is tinted with the text color.
+    pub press_tint: f32 = 0.06
+}
+
+/// The number of kinds in `Component`.
+const COMPONENTS: u64 = 32
+
+/// What differs for one kind of component: what is left out stays as the theme says.
+@derive(Copy)
+pub struct Only {
+    /// Every corner radius, in whole points. `CAPSULE` or more is round.
+    pub radius: Option<f32> = .None
+    /// The tint, as a color by what it is for, or one of your own.
+    pub tint: Option<Ink> = .None
+}
+
+/// `Only` for every kind, packed small, because every `Env` carries it.
+@derive(Copy)
+pub struct Kinds {
+    any: u64 = 0u64
+    /// 0 keeps the theme's, else the radius and 1.
+    radius: [u16; 32] = [0u16; 32]
+    /// 0 keeps the theme's, else the place of the `Ink` and 1.
+    tint: [u8; 32] = [0u8; 32]
+}
+
+/// The same theme with something different for one kind of component:
+///
+/// ```blood
+/// sui.Theme {}.only(.Button, sui.Only { radius: .Some(4.0), tint: .Some(.Purple) }).only(.Toggle, sui.Only { tint: .Some(.Green) })
+/// ```
+pub fn Theme.only(t: Theme, kind: Component, o: Only) -> Theme {
+    let k = kind_number(kind)
+    let next = t
+    next.kinds.any = next.kinds.any | (1u64 << k)
+    if o.radius is .Some(r) { next.kinds.radius[k] = std.num.min<f32>(ui.nonneg_f32(r), CAPSULE).to_u64().to_u16() + 1u16 }
+    if o.tint is .Some(ink) { next.kinds.tint[k] = ink_number(ink) + 1u8 }
+    next
+}
+
+priv fn kind_number(k: Component) -> u64 {
+    match k {
+        .Button => 0
+        .IconButton => 1
+        .Toggle => 2
+        .Check => 3
+        .Slider => 4
+        .Stepper => 5
+        .Segmented => 6
+        .Picker => 7
+        .Swatches => 8
+        .Field => 9
+        .Search => 10
+        .Progress => 11
+        .Activity => 12
+        .Gauge => 13
+        .Date => 14
+        .Wheel => 15
+        .Chip => 16
+        .Rating => 17
+        .Skeleton => 18
+        .Badge => 19
+        .Toast => 20
+        .Popover => 21
+        .Menu => 22
+        .Dialog => 23
+        .Alert => 24
+        .Sheet => 25
+        .NavBar => 26
+        .TabBar => 27
+        .Link => 28
+        .Disclosure => 29
+        .Picture => 30
+        .Text => 31
+    }
+}
+
+/// A tint of your own is a place in `Colors`: `.Of` cannot be packed, so give that color a name in `Colors.own`.
+priv fn ink_number(i: Ink) -> u8 {
+    match i {
+        .Primary => 0u8
+        .Secondary => 1u8
+        .Tertiary => 2u8
+        .Tint => 3u8
+        .OnTint => 4u8
+        .Red => 5u8
+        .Orange => 6u8
+        .Yellow => 7u8
+        .Green => 8u8
+        .Blue => 9u8
+        .Purple => 10u8
+        .White => 11u8
+        .Own(n) => 12u8 + std.num.min<u32>(n, 7u32).to_u8()
+        .Of(_) => 3u8
+    }
+}
+
+priv fn ink_at(n: u8) -> Ink {
+    match n {
+        0u8 => .Primary
+        1u8 => .Secondary
+        2u8 => .Tertiary
+        3u8 => .Tint
+        4u8 => .OnTint
+        5u8 => .Red
+        6u8 => .Orange
+        7u8 => .Yellow
+        8u8 => .Green
+        9u8 => .Blue
+        10u8 => .Purple
+        11u8 => .White
+        _ => .Own((n - 12u8).to_u32())
+    }
+}

@@ -1,0 +1,300 @@
+/// The time field, the date range, the code field and the pager, used as a person uses them.
+namespace testing.pick_tests
+
+priv enum Msg { Starts(sui.TimeTap), Stay(sui.RangeTap), Code(str), Slide(u64), Ink(sui.ColorTap), Split(sui.PaneTap), Files(sui.TreeEdit) }
+
+priv struct App {
+    system: sui.System = sui.System {}
+    /// Which of the parts is on the screen.
+    part: u64 = 0
+    starts: i64 = 870
+    time: sui.TimeField = sui.TimeField {}
+    stay: sui.DateRange = sui.DateRange {}
+    whole: u64 = 0
+    code: str = ""
+    wrong: bool = false
+    slide: u64 = 0
+    opened: u64 = 0
+    split: sui.Panes = sui.Panes {}
+    files: sui.Tree = sui.Tree {}
+    lines: Vec<sui.TreeItem> = []
+    done: u64 = 0
+    ink: sui.ColorPanel = sui.ColorPanel { rgb: 0x3b82f6 }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            if s.part == 0 { sui.time_field(mut v, e, "starts", "Starts", s.starts, s.time, { move t => .Starts(t) }) }
+            if s.part == 1 { sui.date_range(mut v, e, "stay", s.stay, { t => .Stay(t) }, sui.RangeSpec { spans: true }) }
+            if s.part == 2 { sui.code_field(mut v, e, "code", s.code, { move x => .Code(x) }, sui.CodeSpec { wrong: if s.wrong { "That is not the code." } else { "" } }) }
+            if s.part == 6 {
+                sui.panes(mut v, e, "mail", sui.PanesSpec { below: true, start: 200.0, min: 120.0, other: 160.0 }, s.split, { t => .Split(t) }, { mut v, e => words(mut v, e, 1) }, { mut v, e => words(mut v, e, 2) })
+            }
+            if s.part == 7 { sui.editable_tree(mut v, e, "files", s.lines, s.files, { move t => .Files(t) }) }
+            if s.part == 5 {
+                v.scroll("tints", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+                    sui.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, sui.ColorSpec { opacity: true, swatches: [0xef4444u32, 0x22c55eu32], names: ["Red", "Green"] })
+                    for i in 0..20u64 { v.col_ix(i, ui.Box { h: .Fixed(40.0) }) { mut v => sui.text(mut v, e, "line", "Line $i", .Body, .Primary) } }
+                }
+            }
+            if s.part == 3 {
+                v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+                    sui.pager(mut v, e, "tips", 4, s.slide, sui.Pages { height: 140.0, peek: 24.0 }, { i => .Slide(i) }) { mut v, i => tip(mut v, e, i) }
+                    for i in 0..30u64 { sui.text(mut v, e, "line $i", "Line $i", .Body, .Primary) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Starts(t) => if s.time.follow(t) is .Some(m) { s.starts = m }
+            .Stay(t) => if s.stay.follow(t) { s.whole += 1 }
+            .Code(x) => { s.code = x.clone(); s.wrong = x.len() == 6 && x != "123456" }
+            .Slide(i) => s.slide = i
+            .Ink(t) => s.ink.follow(t)
+            .Split(t) => s.split.follow(t)
+            .Files(t) => if s.files.edit(t, mut s.lines) is .Some(news) { if !(news is .Open(_)) { s.done += 1 } }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn tip(mut v: ui.View<Msg>, e: sui.Env, i: u64) { sui.text(mut v, e, "words", "Tip $i", .Headline, .Primary) }
+priv fn words(mut v: ui.View<Msg>, e: sui.Env, id: u64) { sui.text(mut v, e, "words", "Card $id", .Body, .Primary) }
+
+priv fn started(mut p: testing.Phone<Msg>, part: u64) -> App {
+    let app = App { system: p.system, part }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+test "parts3: a time is typed or stepped where there is a mouse, and turned on wheels under a finger" {
+    assert sui.parse_time("14:30") == .Some(870i64) && sui.parse_time("1430") == .Some(870i64)
+    assert sui.parse_time("2:30 pm") == .Some(870i64) && sui.parse_time("2 p.m.") == .Some(840i64)
+    assert sui.parse_time("12 am") == .Some(0i64) && sui.parse_time("930") == .Some(570i64)
+    assert sui.parse_time("25:00").is_none() && sui.parse_time("12:60").is_none() && sui.parse_time("13pm").is_none()
+    assert sui.parse_time("").is_none() && sui.parse_time("noon").is_none()
+    let p = testing.phone_of<Msg>(900, 600)
+    p.mouse()
+    // A field under a mouse is as tall as Apple's own small controls.
+    p.smallest_target(28.0)
+    let app = started(mut p, 0)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Starts")
+    p.write(mut app, "9:05")
+    assert app.starts == 545
+    assert p.key(mut app, "up")
+    assert app.starts == 546
+    assert p.key(mut app, "shift+down")
+    assert app.starts == 486
+    assert p.key(mut app, "return")
+    assert p.settle(mut app)
+    let q = testing.phone_of<Msg>(320, 700)
+    q.text_size(1.35)
+    let other = started(mut q, 0)
+    assert q.accessible(mut other) && q.sees("hour") && q.sees("minute")
+}
+
+priv fn days(d: Option<std.time.Date>) -> i64 { if d is .Some(x) { std.time.days_from_civil(x) } else { -1 } }
+
+test "parts3: a date range takes two presses or a ready-made span" {
+    let p = testing.phone_of<Msg>(320, 900)
+    p.text_size(1.35)
+    p.set_time(mut App {}, 1797940800.0)
+    // Seven days across 320 points are a little under 44 wide, as they are in Apple's calendar.
+    p.smallest_target(40.0)
+    let app = started(mut p, 1)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Last 7 days")
+    assert p.settle(mut app)
+    assert days(app.stay.to) - days(app.stay.from) == 6
+    assert app.whole == 1
+    // A press after a whole run begins again; the next one ends it, earlier or later.
+    app.stay.follow(.Day(std.time.civil_from_days(20000)))
+    assert app.stay.to.is_none()
+    assert app.stay.follow(.Day(std.time.civil_from_days(19990)))
+    assert days(app.stay.from) == 19990 && days(app.stay.to) == 20000
+}
+
+test "parts3: a code fills every box at once, keeps the digits, and shakes once when it is wrong" {
+    let p = testing.phone_of<Msg>(320, 600)
+    p.text_size(1.35)
+    let app = started(mut p, 2)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Code")
+    p.write(mut app, "12 3-456 789")
+    assert app.code == "123456" && !app.wrong
+    p.animations()
+    p.write(mut app, "654321")
+    assert app.wrong
+    let moved = p.watch(mut app, "Code", 1.0)
+    assert spread(moved) > 4.0
+    assert p.settle(mut app) && p.sees("That is not the code.")
+    // Less motion, no shake.
+    let q = testing.phone<Msg>()
+    q.less_motion()
+    let still = started(mut q, 2)
+    q.animations()
+    assert q.tap(mut still, "Code")
+    q.write(mut still, "654321")
+    assert spread(q.watch(mut still, "Code", 1.0)) < 0.5
+}
+
+priv fn spread(m: testing.Movement) -> f32 {
+    let (low, high): (f32, f32) = (100000.0, -100000.0)
+    for r in m.frames { low = std.num.min<f32>(low, r.x); high = std.num.max<f32>(high, r.x) }
+    high - low
+}
+
+test "parts3: a pager lets the next page peek, turns by swipe and arrows, and leaves the page scroll alone" {
+    let p = testing.phone_of<Msg>(320, 640)
+    let app = started(mut p, 3)
+    assert p.accessible(mut app)
+    let first = p.rect("Tip 0")
+    assert p.rect("Tip 1").x < 320.0 && p.rect("Tip 1").x > 200.0
+    assert p.swipe(mut app, "Tip 0", .Left)
+    assert p.settle(mut app)
+    assert app.slide == 1
+    let line = p.rect("Line 3").y
+    assert p.swipe(mut app, "Tip 1", .Up)
+    assert p.settle(mut app)
+    assert app.slide == 1 && p.rect("Line 3").y < line - 40.0
+    let q = testing.phone_of<Msg>(900, 640)
+    q.mouse()
+    let desk = started(mut q, 3)
+    assert !q.sees("Previous page")
+    assert q.tap(mut desk, "Next page")
+    assert q.settle(mut desk)
+    assert desk.slide == 1 && q.sees("Previous page")
+    // A press on a page that does nothing with it leaves the keyboard on the pager.
+    q.tap_at(mut desk, 100.0, 40.0)
+    assert q.key(mut desk, "right")
+    assert q.settle(mut desk)
+    assert desk.slide == 2
+    let _ = first
+}
+
+test "parts3: a color is picked in the square and on its strips, typed, or taken from the ready-made ones" {
+    let p = testing.phone_of<Msg>(320, 640)
+    p.text_size(1.35)
+    let app = started(mut p, 5)
+    assert p.accessible(mut app)
+    assert sui.parse_hex("#38f") is .Some(x) && sui.hex_code(x) == "#3388FF"
+    assert sui.parse_hex("3b82f") is .None
+    // The hue strip pulled to its start is red, and the square keeps how strong and how bright.
+    assert p.drag_by(mut app, "Hue", -600.0, 0.0)
+    assert p.settle(mut app)
+    assert p.check((app.ink.rgb >> 16) > (app.ink.rgb & 255u32), "red")
+    // A press at the top right corner of the square is the hue at its purest.
+    let square = p.rect("Saturation")
+    p.tap_at(mut app, square.x + square.w - 1.0, square.y + 1.0)
+    assert p.settle(mut app)
+    assert p.check(app.ink.rgb == 0xff0000u32, sui.hex_code(app.ink.rgb))
+    // Pulled down the square it darkens, and the page stays where it is.
+    let line = p.rect("Line 0").y
+    assert p.drag_by(mut app, "Saturation", 0.0, 400.0)
+    assert p.settle(mut app)
+    assert p.check(app.ink.rgb == 0u32, sui.hex_code(app.ink.rgb))
+    assert p.rect("Line 0").y == line
+    // Black has no hue of its own, and the strip still remembers it.
+    assert p.more(mut app, "Brightness")
+    assert p.settle(mut app)
+    assert p.check((app.ink.rgb >> 16) > (app.ink.rgb & 255u32) && ((app.ink.rgb >> 8) & 255u32) == (app.ink.rgb & 255u32), sui.hex_code(app.ink.rgb))
+    assert p.drag_by(mut app, "Opacity", -600.0, 0.0)
+    assert p.settle(mut app)
+    assert app.ink.alpha == 0.0
+    assert p.tap(mut app, "Color code")
+    p.write(mut app, "#00ff00")
+    assert p.settle(mut app)
+    assert app.ink.rgb == 0x00ff00u32
+    assert p.tap(mut app, "Red")
+    assert p.settle(mut app)
+    assert app.ink.rgb == 0xef4444u32
+}
+
+test "parts3: panes one above the other are resized by a drag up or down, and by the up and down keys" {
+    let p = testing.phone_of<Msg>(402, 700)
+    let app = started(mut p, 6)
+    assert p.accessible(mut app)
+    let low = p.rect("Card 2").y
+    assert p.drag_by(mut app, "Divider", 0.0, 60.0)
+    assert p.settle(mut app)
+    assert p.check(app.split.size > 250.0 && app.split.size < 270.0, "${app.split.size.to_i32()}")
+    assert p.rect("Card 2").y > low + 50.0
+    // The up key takes the divider up.
+    let q = testing.phone_of<Msg>(900, 700)
+    q.mouse()
+    let desk = started(mut q, 6)
+    let divider = q.rect("Divider")
+    q.tap_at(mut desk, divider.x + divider.w * 0.5, divider.y + divider.h * 0.5)
+    assert q.key(mut desk, "up")
+    assert q.settle(mut desk)
+    assert q.check(desk.split.size == 176.0, "${desk.split.size.to_i32()}")
+    assert q.key(mut desk, "down")
+    assert q.settle(mut desk)
+    assert desk.split.size == 200.0
+}
+
+/// The lines of the tree as "name/depth", in order.
+priv fn outline(app: App) -> str {
+    let out = ""
+    for line in app.lines { out = "$out${line.words}/${line.depth} " }
+    out
+}
+
+priv fn planted(mut p: testing.Phone<Msg>) -> App {
+    let app = started(mut p, 7)
+    app.lines = [
+        sui.TreeItem { id: 1u64, words: "Sources", folder: true }
+        sui.TreeItem { id: 2u64, words: "App", depth: 1u64 }
+        sui.TreeItem { id: 3u64, words: "Pictures", folder: true }
+        sui.TreeItem { id: 4u64, words: "Notes" }
+    ]
+    app.files = sui.opened_tree([1u64])
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+test "parts3: a line of a tree is carried into a folder, and renamed in place" {
+    let p = testing.phone_of<Msg>(320, 640)
+    p.text_size(1.35)
+    let app = planted(mut p)
+    assert p.accessible(mut app)
+    assert p.hold_and_drag(mut app, "Notes", "Pictures, folder, closed")
+    assert p.settle(mut app)
+    assert p.check(outline(app) == "Sources/0 App/1 Pictures/0 Notes/1 ", outline(app))
+    // A folder does not go into what it holds, and a line let go where it is stays.
+    assert p.hold_and_drag(mut app, "Sources, folder, open", "App")
+    assert p.settle(mut app)
+    assert p.check(outline(app) == "Sources/0 App/1 Pictures/0 Notes/1 " && app.done == 1, outline(app))
+    // Held and let go, its name is written in place.
+    assert p.hold(mut app, "App")
+    assert p.settle(mut app)
+    p.write(mut app, "Main")
+    assert p.key(mut app, "return")
+    assert p.settle(mut app)
+    assert p.check(outline(app) == "Sources/0 Main/1 Pictures/0 Notes/1 " && app.done == 2, outline(app))
+    // A screen reader takes a line out of its folder.
+    assert p.tap(mut app, "Main")
+    assert p.tap(mut app, testing.By { exact: "Move out", spoken: true })
+    assert p.settle(mut app)
+    assert p.check(outline(app) == "Sources/0 Pictures/0 Notes/1 Main/0 ", outline(app))
+    // F2 renames with a keyboard, and escape leaves the name.
+    let q = testing.phone_of<Msg>(900, 640)
+    q.mouse()
+    let desk = planted(mut q)
+    assert q.tap(mut desk, "Notes")
+    assert q.key(mut desk, "f2")
+    assert q.settle(mut desk)
+    q.write(mut desk, "Draft")
+    assert q.key(mut desk, "escape")
+    assert q.settle(mut desk)
+    assert q.check(outline(desk) == "Sources/0 App/1 Pictures/0 Notes/0 ", outline(desk))
+    assert q.key(mut desk, "opt+right")
+    assert q.settle(mut desk)
+    assert q.check(outline(desk) == "Sources/0 App/1 Pictures/0 Notes/1 ", outline(desk))
+}

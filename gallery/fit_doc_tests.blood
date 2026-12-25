@@ -1,0 +1,68 @@
+/// The examples of "Room, and what fits in it" in docs/components.md, as they are there, so that they keep compiling.
+namespace gallery.fit_doc_tests
+
+pub enum Msg { Tapped }
+
+pub struct Demo {
+    pub system: sui.System = sui.System {}
+    pub words: str = "A paragraph that is as wide as the card has room for, and no wider than that."
+    pub meals: Vec<str> = []
+    pub tags: Vec<str> = []
+}
+
+priv fn title(mut v: ui.View<Msg>, e: sui.Env) { sui.span(mut v, e, "title", "Thursday's training", .Headline, .Primary) }
+
+priv fn actions(mut v: ui.View<Msg>, e: sui.Env) {
+    sui.button(mut v, e, "start", "Start", sui.ButtonSpec { style: .Prominent }, .Tapped)
+    sui.button(mut v, e, "copy", "Copy to today", sui.ButtonSpec {}, .Tapped)
+}
+
+priv fn meal(mut v: ui.View<Msg>, e: sui.Env, s: Demo, i: u64) {
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center }) { mut v => sui.span(mut v, e, "name", s.meals[i], .Body, .Primary) }
+}
+
+priv fn tag(mut v: ui.View<Msg>, e: sui.Env, s: Demo, i: u64) {
+    v.row_ix(i, ui.Box {}) { mut v => sui.button(mut v, e, "tag", s.tags[i], sui.ButtonSpec {}, .Tapped) }
+}
+
+impl ui.App<Msg> for Demo {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.page(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { let .Tapped = msg }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn Demo.page(s: Demo, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        v.col("card", ui.Box { w: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            let wide = v.room().w - 32.0
+            sui.rich(mut v, e, "left", [sui.Run { words: s.words.clone(), color: e.color(.Primary) }], 17.0, wide, 3.0)
+        }
+
+        // The first child that fits with its words unbroken, else the last.
+        v.first_that_fits("head", ui.Box { w: .Fill }) { mut v =>
+            v.row("wide", ui.Box { gap: 8.0, align: .Center }) { mut v => title(mut v, e); actions(mut v, e) }
+            v.col("tall", ui.Box { gap: 8.0 }) { mut v => title(mut v, e); actions(mut v, e) }
+        }
+
+        // As many rows as fit the height, and a line for the rest.
+        v.col("card", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
+            v.fit_rows("meals", ui.Box { w: .Fill, h: .Fill }) { mut v => for i in 0..s.meals.len() { meal(mut v, e, s, i) } }
+            let more = v.left_out("meals")
+            if more > 0 { sui.text(mut v, e, "more", "and $more more", .Footnote, .Secondary) }
+        }
+
+        // A row that goes on to the next line.
+        v.wrap_row("tags", ui.Box { w: .Fill, gap: 8.0 }) { mut v => for i in 0..s.tags.len() { tag(mut v, e, s, i) } }
+    }
+}
+
+test "the documented boxes show what fits" {
+    let p = testing.phone<Msg>()
+    let app = Demo { system: p.system, meals: ["Oats", "Soup", "Salad", "Pasta", "Fish", "Fruit", "Yoghurt"], tags: ["Quick", "Vegetarian"] }
+    p.show(mut app)
+    assert p.sees("Copy to today") && p.sees("Oats") && p.sees("Quick")
+    assert p.sees("and 3 more")
+    assert p.gone("Fish") && p.gone("Yoghurt")
+    for x in p.problems(mut app) { assert p.check(x.kind != "cut off" && x.kind != "broken", "${x.words}: ${x.why}") }
+}

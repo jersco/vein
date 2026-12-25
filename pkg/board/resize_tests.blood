@@ -1,0 +1,114 @@
+/// `board.grid`: cards that change size, and cards that draw themselves.
+namespace board.resize_tests
+
+pub enum Msg { Cards(board.Event) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    order: Vec<u64> = [1u64, 2u64, 3u64]
+    arranging: bool = false
+    bare: bool = false
+    /// Card 1 is 80 points tall.
+    short: bool = false
+    /// Card 1 takes the whole row.
+    big: bool = true
+}
+
+fn name(id: u64) -> str { match id { 1 => "Energy", 2 => "Protein", _ => "Water" } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.form(mut v, e, "page") { mut v =>
+            let cards: Vec<board.Card> = [board.Card { id, wide: id == 1 && s.big, label: name(id), resizes: id == 1 } for id in s.order]
+            board.grid(mut v, e, "home", board.Grid { cards, arranging: s.arranging, bare: s.bare }, { x => .Cards(x) }) { mut v, at =>
+                if s.bare {
+                    // The card's own ground: taller for card 2, so that card 3 is shorter than its row.
+                    let h: f32 = if at.id == 1 && s.short { 80.0 } else if at.id == 2 { 160.0 } else { 100.0 }
+                    let st = v.style(ui.Style { bg: .Some(e.accent()), pad: ui.Insets.zero() })
+                    v.col("own", ui.Box { w: .Fixed(at.w), h: .Fixed(h), style: st }) { mut v =>
+                        sui.text(mut v, e, "name", name(at.id), .Headline, .OnTint)
+                    }
+                } else {
+                    sui.text(mut v, e, "name", name(at.id), .Headline, .Primary)
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Cards(.Move(from, to)) => sui.move_item(mut s.order, from, to)
+            .Cards(.Remove(i)) => { try { let _ = s.order.remove(i)? } catch { NotFound {} => () } }
+            .Cards(.Resize(_)) => s.big = !s.big
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn shown(mut p: testing.Phone<Msg>, mut app: App) {
+    app.system = p.system
+    p.show(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "a card that resizes has a finger's room for both its keys, only while the page is arranged" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    shown(mut p, mut app)
+    assert p.check(p.gone("Resize Energy"), "no key yet")
+    app.arranging = true
+    shown(mut p, mut app)
+    let remove = p.rect("Remove Energy")
+    let resize = p.rect("Resize Energy")
+    assert p.check(resize.w >= 44.0 && resize.h >= 44.0, "a finger's room: ${resize.w} ${resize.h}")
+    assert p.check(resize.y >= remove.y + remove.h - 0.5, "below the other: ${remove.y}+${remove.h} ${resize.y}")
+    assert p.check(p.rect("Remove Protein").y >= resize.y + resize.h, "clear of the row below")
+    assert p.check(p.gone("Resize Protein"), "only where asked for")
+}
+
+test "a card shorter than two keys lets them reach into the gap, and they stay apart" {
+    let p = testing.phone<Msg>()
+    let app = App { arranging: true, bare: true, short: true }
+    shown(mut p, mut app)
+    let remove = p.rect("Remove Energy")
+    let resize = p.rect("Resize Energy")
+    let below = p.rect("Remove Protein")
+    assert p.check(resize.y >= remove.y + remove.h - 0.5, "apart: ${remove.y}+${remove.h} ${resize.y}")
+    assert p.check(below.y >= resize.y + resize.h, "clear of the row below: ${below.y} ${resize.y}")
+    // The part of the key that is past the card's foot still answers.
+    p.finger_down(mut app, resize.x + 22.0, resize.y + resize.h - 2.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(!app.big, "asked")
+}
+
+test "the key asks for the other size, and the others make room on the way" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    let protein = p.rect("Protein")
+    let wide = p.rect("Resize Energy")
+    assert p.tap(mut app, "Resize Energy")
+    let way = p.watch(mut app, "Protein")
+    assert p.check(way.smooth(), "Protein comes up beside it without a jump")
+    let _ = p.settle(mut app)
+    assert p.check(!app.big, "asked")
+    assert p.check(p.rect("Protein").y < protein.y - 40.0 && p.rect("Resize Energy").x < wide.x - 100.0, "beside it: ${p.rect("Protein").y} ${p.rect("Resize Energy").x}")
+}
+
+test "a bare card draws itself, and is as tall as it draws itself" {
+    let p = testing.phone<Msg>()
+    let app = App { bare: true, arranging: true }
+    shown(mut p, mut app)
+    let energy = p.rect("Energy")
+    let protein = p.rect("Protein")
+    let water = p.rect("Water")
+    // No padding of the grid's: the name starts where the card does, at the page's margin.
+    assert p.check(std.f32.abs(energy.x - protein.x) < 1.0 && energy.x < 24.0, "at the edge: ${energy.x}")
+    assert p.check(std.f32.abs(water.y - protein.y) < 1.0 && water.x > protein.x + 100.0, "side by side")
+    // Water is 100 tall in a row of 160. What takes its touches is its own box, and Protein's is the row's.
+    let water_box = p.rect(testing.By { exact: "Water", spoken: true, place: .Some(1) })
+    let protein_box = p.rect(testing.By { exact: "Protein", spoken: true, place: .Some(1) })
+    assert p.check(std.f32.abs(water_box.h - 100.0) < 0.5 && std.f32.abs(protein_box.h - 160.0) < 0.5, "as drawn: ${water_box.h} ${protein_box.h}")
+}

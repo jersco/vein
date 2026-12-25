@@ -1,0 +1,72 @@
+/// A slider's swell, its steps and a value on its way are the painter's work: `draw` does not run for them.
+namespace testing.slider_motion_tests
+
+pub enum Msg { Level(f32), Set, None }
+pub struct App { system: sui.System = sui.System {}, level: f32 = 10.0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Level(x) => s.level = x, .Set => s.level = 18.0, .None => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "nav", sui.Bar { title: "Sound" }, { _t => .None }) { mut v =>
+        sui.section(mut v, e, "a", "", "") { mut v =>
+            sui.slider(mut v, e, "level", "Level", s.level, sui.Range { min: 0.0, max: 20.0, step: 1.0 }) { x => .Level(x) }
+            sui.button(mut v, e, "set", "Set it", sui.ButtonSpec {}, .Set)
+        }
+    }
+}
+
+/// Where each stroke of the frame on the screen starts, across.
+priv fn strokes(p: testing.Phone<Msg>) -> Vec<f32> {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(p.w.slab.v.decl, p.w.slab.shown)
+    ui.engine.encode_gpu(p.w.slab.v.decl, p.w.slab.shown, ui.tokens.Theme.Light, mut fb)
+    [std.simd.f32x4.to_array(s.ctrl)[0u64] for s in fb.strokes]
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    (p, app)
+}
+
+test "a value the app sets travels along a slider with no more draws" {
+    let (p, app) = start()
+    let from = strokes(p)
+    assert p.tap(mut app, "Set it")
+    let tapped = p.work()
+    for _ in 0..14 { p.frame(mut app) }
+    let on_its_way = strokes(p)
+    // The one draw is the button's light going out after the tap.
+    assert p.work().since(tapped).draws() == 1
+    let before = p.work()
+    assert p.settle(mut app)
+    assert p.work().since(before).draws() == 0
+    let there = strokes(p)
+    assert on_its_way != from && on_its_way != there
+}
+
+test "a stepped slider swells with no draws, and is drawn again only for a new step" {
+    let (p, app) = start()
+    let r = p.rect("Level")
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + 4.0, y)
+    assert p.settle(mut app)
+    let step = app.level
+    let before = p.work()
+    let resting = strokes(p)
+    for k in 0..12u64 { p.move_to(mut app, x + 4.0 - (k % 3).to_f32(), y, 1.0 / 120.0) }
+    assert app.level == step && strokes(p) == resting
+    assert p.work().since(before).draws() == 0
+    p.move_to(mut app, x + 60.0, y)
+    assert app.level > step && strokes(p) != resting
+    p.lift(mut app)
+}

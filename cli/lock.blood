@@ -1,0 +1,90 @@
+/// vein.lock: what a build takes that package.lock does not hold. For Android, the libraries that were worked out from
+/// the names plugins give, each with its checksum. A build takes what it says, or stops and says why.
+///
+///     { "android": { "shop": { "wanted": ["com.airbnb.android:lottie:6.4.0"], "libraries": ["…:aar:sha256", …] } } }
+namespace vein
+
+pub const VEIN_LOCK: str = "vein.lock"
+
+pub fn Project.vein_lock(p: Project) -> Data needs { std.sys.Fs } fails { Stop } {
+    if !exists(p.path(VEIN_LOCK)) { return dict() }
+    parse(read_text(p.path(VEIN_LOCK))?, VEIN_LOCK)?
+}
+
+/// Writes `entry` as what `app` has under `part`, and takes it out when `entry` is Null.
+pub fn Project.lock_part(p: Project, part: str, app: str, move entry: Data) needs { std.sys.Fs } fails { Stop } {
+    let all = p.vein_lock()?
+    let before_ = all.json()
+    let inside = all.at(part)
+    if !(inside is .Dict(_)) { inside = dict() }
+    if entry is .Null { inside.drop(app) } else { inside.set(app, entry) }
+    if inside.fields().len() == 0 { all.drop(part) } else { all.set(part, inside) }
+    if all.json() == before_ { return }
+    if all.fields().len() == 0 { remove(p.path(VEIN_LOCK)) } else { write(p.path(VEIN_LOCK), "${all.pretty()}\n")? }
+}
+
+/// The names to work out, sorted and each once, the lines written out in full, and the plugins that gave a name.
+pub fn libraries_asked(mods: Vec<Module>) -> (Vec<str>, Vec<str>, Vec<str>) {
+    let names: Vec<str> = []
+    let written: Vec<str> = []
+    let by: Vec<str> = []
+    for m in mods {
+        for line in m.info.at("android").words("libraries") {
+            if line.split(":").len() != 3 { written.push(line.clone()); continue }
+            if !has(names, line) { names.push(line.clone()) }
+            if !has(by, m.name) { by.push(m.name.clone()) }
+        }
+    }
+    names.sort()
+    (names, written, by)
+}
+
+/// Every library of the app as "group:name:version:kind:sha256", and the "group:name" of those that were worked out.
+/// `anew` is for `vein add` and `vein update`; a build works out what is missing only for plugins that are your own.
+pub fn Project.android_lines(p: Project, a: App, mods: Vec<Module>, anew: bool) -> (Vec<str>, Vec<str>) needs { Mac } fails { Stop } {
+    let (names, lines, by) = libraries_asked(mods)
+    if names.len() == 0 { p.lock_part("android", a.name, .Null)?; return (lines, []) }
+    let entry = p.vein_lock()?.at("android").at(a.name)
+    let locked = entry.words("libraries")
+    if std.text.join(entry.words("wanted"), " ") != std.text.join(names, " ") || locked.len() == 0 {
+        let fetched = by.filter { name => if p.pack(name) is .Some(k) { k.url != "" } else { false } }
+        if !anew && fetched.len() > 0 {
+            fail Stop { words: "$VEIN_LOCK does not have the Android libraries that ${fetched[0]} asks for, so nothing says which files to trust.\nTake the $VEIN_LOCK that goes with this code, or write it anew with: vein update" }
+        }
+        say("Working out what ${std.text.join(names, " and ")} needs...")
+        let repo = Repo.new("${p.home}/.toolchain/android/poms")
+        let roots: Vec<Need> = []
+        for n in names {
+            let part = n.split(":")
+            roots.push(Need { group: part[0].clone(), name: part[1].clone(), version: part[2].clone() })
+        }
+        locked = []
+        for f in repo.work_out(roots)? { locked.push("${f.group}:${f.name}:${f.version}:${f.kind}:${file_sha256(p.library_file(f.group, f.name, f.version, f.kind)?)?}") }
+        p.lock_part("android", a.name, make([("wanted", texts(names.clone())), ("libraries", texts(locked.clone()))]))?
+    }
+    let worked_out: Vec<str> = []
+    for line in locked {
+        let part = coordinate(line) ?? fail Stop { words: "$VEIN_LOCK: \"$line\" is not a library. Take the file from git, or delete it and run: vein update" }
+        worked_out.push("${part[0]}:${part[1]}")
+        lines.push(line.clone())
+    }
+    (lines, worked_out)
+}
+
+/// What the libraries in the lock ask of the phone, from their own manifests.
+pub fn Project.library_permissions(p: Project, a: App) -> Vec<str> needs { Mac } fails { Stop } {
+    let all = Merged {}
+    for line in p.vein_lock()?.at("android").at(a.name).words("libraries") {
+        let .Some(part) = coordinate(line) else { continue }
+        if part.len() != 5 || part[3] != "aar" { continue }
+        let file = p.library_file(part[0], part[1], part[2], part[3])?
+        // Without unzip nothing is said here, and the build still puts them in.
+        let r = run(["unzip", "-p", file, "AndroidManifest.xml"])
+        if r.ok { all.library(r.out, "${part[0]}:${part[1]}", a.bundle(), 1000)? }
+    }
+    // What a library declares for itself, under the app's own name, asks nobody for anything.
+    let own = "${a.bundle()}."
+    let asked = all.permissions.filter { x => !x.starts_with(own) }.map { x => x.clone() }
+    asked.sort()
+    asked
+}
