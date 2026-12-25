@@ -118,6 +118,17 @@ sheets, menus and alerts.
 starter is about 370 KB to load the first time, compressed, and the Gallery 740 KB. It needs a current Chrome, Edge, Safari or Firefox with
 WebGL 2.
 
+The first visit keeps a copy of the app. After that the page still comes from your server, so a new build is seen at
+once. If it has not arrived after three seconds, or the server answers with an error, the copy opens instead: a train in a
+tunnel or a server that says nothing does not leave a blank screen. The new build is fetched behind it and opens the next
+time. A page and everything it loads are of one build, also in a tab that stays open while you deploy: the browser holds
+the build before the newest one too. Your host may send any cache headers. A redirect is followed, so an app that
+has moved, or that asks for a sign-in first, is not hidden by its old copy.
+
+Only the app's own page has this limit: its folder and `index.html`, and with [addresses](components.md#addresses) any
+path without a dot in its last part. Every other request takes as long as it takes. So a page that your own server
+makes, at such a path beside an app with addresses, must arrive within three seconds, or the app opens in its place.
+
 Blood is compiled to WebAssembly and draws with WebGL 2. Everything on the screen is also there for screen
 readers, and typing goes through a real text field, so other languages' keyboards work.
 

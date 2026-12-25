@@ -18,6 +18,8 @@ Before you send a change:
   Gallery's `replayable()` tests in a real browser. `./vein test` does not, so run both.
 - Change what a page does in the browser? `./vein build gallery web && node scripts/web-touch.mjs` drags it with a finger.
 - Change how codes are read, or `index.html`? `node scripts/web-test.mjs`.
+- Change the web app's service worker, or what a web build writes? `node scripts/web-open.mjs` opens a built app on a
+  server that hangs, fails and changes under it.
 - Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/web/shaders.js`, then run
   `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
 - Change Kotlin? `./vein build gallery android && sh scripts/android-lint.sh`. A call newer than Android 10 that does not

@@ -382,7 +382,9 @@ export class Files {
     async find(path) {
         if (path.startsWith('tmp:')) return this.#tmp.get(this.#clean(path.slice(4)))
         if (path.startsWith('asset:')) {
-            const r = await fetch(new URL(`assets/${path.slice(6).split('/').map(encodeURIComponent).join('/')}`, document.baseURI))
+            // The file's checksum in its address: a page is given the file its own build means (sw.js).
+            const name = path.slice(6), sum = this.config.sums?.[name]
+            const r = await fetch(new URL(`assets/${name.split('/').map(encodeURIComponent).join('/')}${sum ? `?blood=${sum}` : ''}`, document.baseURI))
             return r.ok ? r.blob() : undefined
         }
         return this.store('readonly', (s) => s.get(this.#clean(path)))

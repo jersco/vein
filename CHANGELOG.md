@@ -2,6 +2,20 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+**The web opens on a weak network**
+
+- A built web app no longer shows nothing while its server takes the request and says nothing. When the page has not come
+  after three seconds, the kept copy opens.
+- A first visit, and the first one after you deploy, download about half as much: the offline copy is made from what the
+  browser just fetched.
+- A tab that stays open while you deploy goes on getting its own build's files.
+- An app whose server sends the browser elsewhere, because it has moved or wants a sign-in first, is no longer hidden by
+  its kept copy.
+- A sign-in comes back to the app on hosts that send `back.html` to `back`, such as Cloudflare Pages. It did not once the
+  offline copy was there.
+
 ## 0.2.6
 
 - A long `vein.list` (some hundreds of rows) no longer scrolls on past its last row: a fast flick or a hard wheel spin

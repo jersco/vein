@@ -126,16 +126,29 @@ pub fn App.web_base(a: App) -> str {
     base
 }
 
+/// What ends the address of a file a page names: the file's own checksum. The service worker (sw.js) then gives a page
+/// the file its build means, and a file that did not change keeps its address, so no browser fetches it again.
+pub fn stamp(file: str) -> str needs { std.sys.Fs } fails { Stop } { "?blood=${sha256(read(file)?.view_of())[0..16]}" }
+
 /// Writes everything but the code: index.html, the manifest, icons and assets.
 pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { Mac } fails { Stop } {
     p.check_settings(a)?
     make_dir(out)?
     let assets = p.path(a.path("assets"))
+    // Each asset's checksum, for the address the app asks for it by. `vein dev` has none: it keeps no copy.
+    let sums = dict()
     if is_dir(assets) && !dev {
         // Icons are in symbols.json already, so their files are not sent along.
-        for f in walk(assets) { if !f.starts_with("symbols/") && !f.starts_with("icons/") { write("$out/assets/$f", read("$assets/$f")?)? } }
+        for f in walk(assets) {
+            if f.starts_with("symbols/") || f.starts_with("icons/") { continue }
+            let bytes = read("$assets/$f")?
+            sums.set(f, text(sha256(bytes.view_of())[0..16].clone()))
+            write("$out/assets/$f", bytes)?
+        }
     }
-    let fonts = p.web_fonts(a)?
+    // Which build the page is of, filled in once that is known.
+    let build = if dev { "" } else { "{blood-build}" }
+    let fonts = p.web_fonts(a, !dev)?
     let picture = p.picture(a, out)?
     let config = make([("name", text(a.title())), ("bundle", text(a.bundle())), ("version", text(a.config.word("version", "1.0"))), ("build", .Number(a.config.word("build", "1"))), ("icon", text(picture.0.items()[0].word("src", "")))])
     config.set("stopped", text(STOPPED))
@@ -147,17 +160,18 @@ pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { 
     if fonts.families.len() > 0 { config.set("families", texts(fonts.families.clone())) }
     let spoken = p.languages(a)
     if spoken.len() > 0 { config.set("languages", texts(spoken)) }
-    let head = "${picture.1}${fonts.preload}${p.web_launch(a, out)?}"
+    let head = "${picture.1}${fonts.preload}${p.web_launch(a, out, !dev)?}"
     if dev {
         config.set("dev", .Flag(true))
         for key in keys_in(used, "practice") { if a.config.has(key) { config.set(key, a.config.at(key)) } }
     } else {
         for f in list("$out/$code/ui") { if kind_of(f.name) == ".js" && f.name != "dev.js" { head.push("\n<link rel=\"modulepreload\" href=\"$code/ui/${f.name}\">") } }
         head.push("\n<link rel=\"preload\" href=\"$code/app.wasm\" as=\"fetch\" crossorigin>")
+        config.set("sums", sums)
     }
     // A page at "/recipes/5" still finds what stands beside index.html.
     let base = if dev { "<base href=\"/\">" } else if p.addressed(a)? { "<base href=\"${html(a.web_base())}\">" } else { "" }
-    let words = [("name", html(a.title())), ("base", base.clone()), ("head", head.clone()), ("fonts", fonts.rules.clone()), ("code", code.clone()), ("config", config.json().replace("<", "\\u003c")), ("bundle", a.bundle())]
+    let words = [("name", html(a.title())), ("base", base.clone()), ("head", head.clone()), ("fonts", fonts.rules.clone()), ("code", code.clone()), ("config", config.json().replace("<", "\\u003c")), ("bundle", a.bundle()), ("build", build.clone())]
     let given: Vec<(str, str)> = []
     for w in words { given.push((w.0.clone(), w.1.clone())) }
     // What goes along with this app: Blood, and the licences of the icons and fonts it brought.
@@ -169,6 +183,14 @@ pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { 
     if kinds.len() > 0 && !dev { manifest.set("share_target", share_target(kinds)) }
     manifest.merge(a.config.at("manifest"))
     write("$out/app.webmanifest", manifest.pretty())?
+}
+
+/// What the service worker fetches of a build in `out`: each file by the name it is asked for (`precached`), and how its
+/// checksum begins.
+pub fn checksums(out: str, names: Vec<str>) -> Data needs { std.sys.Fs } fails { Stop } {
+    let kept = dict()
+    for f in names { kept.set(f.clone(), text(sha256(read("$out/${if f == "./" { "index.html" } else { f }}")?.view_of())[0..16].clone())) }
+    kept
 }
 
 /// `vein build web`
@@ -194,11 +216,14 @@ pub fn Project.build_web(p: Project, a: App, into: str = "") needs { Mac } fails
     p.page(a, out, code, false)?
     let files = walk(out)
     let whole = std.bytes.Bytes.new()
-    for f in files { whole.push_bytes(read("$out/$f")?) }
+    for f in files { whole.push_str(f); whole.push_byte(0); whole.push_bytes(std.crypto.sha256(read("$out/$f")?.view_of())) }
+    let build = sha256(whole)[0..12].clone()
+    write("$out/index.html", read_text("$out/index.html")?.replace("{blood-build}", build))?
     // What a plugin needs only sometimes is kept when it is first asked for, not fetched by everyone beforehand.
     let later: Vec<str> = []
     for m in p.plugins(a.name)? { for f in m.info.words("web_later") { later.push("$code/${served(m, f)}") } }
-    let worker = fill(read_text(p.web("sw.js"))?, [("hash", sha256(whole)[0..12].clone()), ("files", texts(precached(files, later)).json()), ("later", texts(later).json())])
+    let addressed = p.addressed(a)?
+    let worker = fill(read_text(p.web("sw.js"))?, [("hash", build.clone()), ("files", checksums(out, precached(files, later))?.json()), ("later", texts(later).json()), ("addressed", if addressed { "true" } else { "false" })])
     // What a plugin does while no page is open, each in a block of its own.
     for m in p.plugins(a.name)? {
         let more = m.info.word("web_worker", "")
@@ -207,7 +232,7 @@ pub fn Project.build_web(p: Project, a: App, into: str = "") needs { Mac } fails
     write("$out/sw.js", worker)?
     // Every path is the app's. Netlify reads _redirects. Cloudflare Pages answers any path with index.html by itself, as
     // long as there is no 404.html, which only GitHub Pages wants (it then answers with that status).
-    if p.addressed(a)? {
+    if addressed {
         write("$out/_redirects", "/*  ${a.web_base()}index.html  200\n")?
         if a.config.at("github_pages") is .Flag(true) { write("$out/404.html", read("$out/index.html")?)? }
     }
