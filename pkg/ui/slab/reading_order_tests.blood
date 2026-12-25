@@ -1,0 +1,108 @@
+/// The order a screen is read in, where rows stand (their parts one over the other, the last on top).
+namespace ui.engine.reading_order_tests
+
+/// Rows of two buttons with too much between them to stand side by side, each with another such row inside.
+pub struct App { rows: u64 = 0 }
+
+impl ui.App<u64> for App {
+    fn draw(s: Self, mut v: ui.View<u64>) {
+        v.scroll("page", ui.Box.fill()) { mut v =>
+            for i in 0..s.rows {
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    v.row("outer", ui.Box { stacks: true }) { mut v =>
+                        v.button("first", "First", i)
+                        v.rect("room", ui.Box.fixed(300.0, 4.0))
+                        v.col("in", ui.Box.fixed(300.0, 90.0)) { mut v =>
+                            v.row("inner", ui.Box { stacks: true }) { mut v =>
+                                v.button("left", "Left", i)
+                                v.rect("room", ui.Box.fixed(390.0, 4.0))
+                                v.button("right", "Right", i)
+                            }
+                        }
+                        v.button("last", "Last", i)
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+priv fn drawn(rows: u64) -> ui.Scene<u64> {
+    let w = ui.Scene.open<u64>(256, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    let app = App { rows }
+    let _ = w.step(app, mut shell, ui.OutlineText {})
+    w
+}
+
+/// Whether the children of `i` are read from the last: it is a row that stands, with the last drawn above the first.
+priv fn turned(w: ui.Scene<u64>, i: u64) -> bool {
+    let d = w.slab.v.decl
+    if !(d.kind[i] is ui.engine.Kind.Row { align: _, full: .Stand }) { return false }
+    let end = d.end[i].to_u64()
+    if end <= i + 1 { return false }
+    let last = i + 1
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        last = j
+        continue(d.end[j].to_u64())
+    }
+    w.slab.shown.laid[last].y < w.slab.shown.laid[i + 1].y
+}
+
+/// The nodes under `i`, itself first, in the order they are read.
+priv fn read_from(w: ui.Scene<u64>, i: u64, mut out: Vec<u64>) {
+    out.push(i)
+    let children: Vec<u64> = []
+    loop (j: u64 = i + 1) {
+        if j >= w.slab.v.decl.end[i].to_u64() { break () }
+        children.push(j)
+        continue(w.slab.v.decl.end[j].to_u64())
+    }
+    let back = turned(w, i)
+    for c in 0..children.len() { read_from(w, children[if back { children.len() - 1 - c } else { c }], mut out) }
+}
+
+priv fn order_of(w: ui.Scene<u64>, nodes: Vec<u32>) -> Vec<u64> {
+    ui.engine.reading_order(w.slab.v.decl, w.slab.shown, nodes)
+}
+
+test "a list is read with standing rows turned, the rows inside them too, whatever is in the list" {
+    let w = drawn(30)
+    let n = w.slab.v.decl.len()
+    let all: Vec<u64> = []
+    read_from(w, 0, mut all)
+    let stood: u64 = 0
+    for i in 0..n { if turned(w, i) { stood += 1 } }
+    assert stood == 60
+    // Every node, then every second, then every seventh.
+    for step in [1u64, 2u64, 7u64] {
+        let nodes: Vec<u32> = []
+        for i in 0..n { if i % step == 0 { nodes.push(i.to_u32()) } }
+        let order = order_of(w, nodes)
+        let want: Vec<u64> = []
+        for i in all { if i % step == 0 { want.push(i / step) } }
+        assert order.len() == want.len()
+        for k in 0..want.len() { std.test.assert_eq("entry $k of every $step", order[k], want[k]) }
+    }
+}
+
+/// The quickest of a few times, so that a busy computer does not fail the test.
+priv fn quickest(rows: u64) -> u64 {
+    let w = drawn(rows)
+    let nodes: Vec<u32> = [i.to_u32() for i in 0..w.slab.v.decl.len()]
+    let best = std.u64.MAX
+    for _ in 0..7 {
+        let started = std.perf.now_ns()
+        let order = order_of(w, nodes)
+        best = std.num.min<u64>(best, std.perf.now_ns() - started)
+        assert order.len() == nodes.len()
+    }
+    best
+}
+
+test "ordering a list takes as long for each standing row, however many there are" {
+    // Eight times the rows take about eight times as long. Going through the list for each one makes it sixty.
+    assert quickest(2000) < quickest(250) * 24
+}

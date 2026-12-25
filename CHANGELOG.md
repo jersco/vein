@@ -2,6 +2,16 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+**Speed**
+
+- A long `section` is far quicker: every row counted all the rows before it, so ten times the rows took a hundred times
+  as long.
+- A screen with thousands of rows opens several times faster: each new animation was looked for among all of them.
+- Large text no longer makes a long list crawl where its rows stand their buttons one over the other: the order a screen
+  is read in went through the whole list once for every such row.
+
 ## 0.2.6
 
 - A long `vein.list` (some hundreds of rows) no longer scrolls on past its last row: a fast flick or a hard wheel spin

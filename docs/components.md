@@ -36,6 +36,9 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
 - Inside a `section`, a control becomes a full-width row. Use a `cell` to put several in one row.
   In a loop, a plain `v.col_ix(i, ui.Box {})` around each keeps them rows. A column with a gap, padding, a size or a
   style is a layout of your own: what is in it is drawn as it is.
+- A `section` draws all of its rows each time `draw` runs: on a computer 200 ticked rows take under 2 ms and 1,000
+  about 8 ms, which is all a 120 Hz phone has for a frame, and a phone is slower. From a few hundred rows on, use `list`
+  or `lazy_section`, which draw only what is near the screen.
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
 - A `cover` takes the whole window, under the bar of a sheet, until it is left there. Its body fills the window and is
   told what to keep clear of: `v.col("page", ui.Box { h: .Fill, pad: clear })`. `kept` leaves only your own buttons.

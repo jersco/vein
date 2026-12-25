@@ -68,6 +68,10 @@ Nothing has been sent. From our history, and missing from v0.0.22 by reading:
   the even split only when the `Fill` children are equally wide.
 - `Decl.find` answers from an index of the ids, filled when a draw ends (`slab/layout.blood`). Theirs searches all
   nodes, and `visible` asks once for each thing a screen reader is told, in every frame.
+- Springs and slides are found in a table once there are more than 128 (`motion/places.blood`). Ours searched all of
+  them for each new one, so a long screen cost the square of its rows. Not compared with v0.0.22.
+- The reading order of rows that stand finds each row's entries by their nodes (`slab/row.blood`). Ours went through the
+  whole list for each such row. Not compared with v0.0.22.
 
 ## Their other packages beside ours
 
