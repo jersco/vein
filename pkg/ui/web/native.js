@@ -317,7 +317,8 @@ export class Native {
         let bitmap = null
         try {
             const blob = /^https?:/.test(source) ? await fetch(source, { signal: stop.signal }).then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.blob() }) : await this.files.blob(source)
-            bitmap = await decode(blob, w * devicePixelRatio, h * devicePixelRatio)
+            const unpack = () => decode(blob, w * devicePixelRatio, h * devicePixelRatio)
+            bitmap = await (blob.size < LARGE ? unpack() : turn(stop.signal, unpack))
         } catch (e) { if (!stop.signal.aborted) console.warn(`Blood: the picture ${source} did not load.`, e) }
         if (stop.signal.aborted) { bitmap?.close(); return }
         const size = bitmap ? [bitmap.width, bitmap.height] : [0, 0]
@@ -334,6 +335,28 @@ export class Native {
         page.showModal()
         const done = new Promise((r) => page.addEventListener('close', () => { page.remove(); r() }))
         return { element: page, done, close: () => page.close() }
+    }
+}
+
+// A photo takes its whole size in memory while it is unpacked, so of the large files two are at a time and the rest
+// wait, in the order they were asked for. What has left the screen is given up by Blood, so those waiting are on it.
+// Small files go at once: waiting would only make them later.
+const LARGE = 500_000
+let unpacking = 0
+const waiting = []
+function turn(signal, work) {
+    return new Promise((done, fail) => { waiting.push({ signal, work, done, fail }); next() })
+}
+function next() {
+    while (unpacking < 2 && waiting.length) {
+        const { signal, work, done, fail } = waiting.shift()
+        if (signal.aborted) { done(null); continue }
+        unpacking++
+        let held = true
+        const leave = () => { if (held) { held = false; clearTimeout(late); unpacking--; next() } }
+        // One that never comes to an end holds the others back no longer than this.
+        const late = setTimeout(leave, 10000)
+        work().then(done, fail).finally(leave)
     }
 }
 

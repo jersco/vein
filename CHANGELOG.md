@@ -2,6 +2,13 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+- After a fling past hundreds of pictures on a slow network, those on screen no longer wait for the ones flown past
+  (1 s instead of 18 s in a test with 400): one that has left the screen is no longer loaded.
+- Android no longer runs out of memory when a list of large pictures is flung past.
+- A screen of large photos takes much less memory in a browser, where it could end the tab.
+
 ## 0.2.6
 
 - A long `vein.list` (some hundreds of rows) no longer scrolls on past its last row: a fast flick or a hard wheel spin
