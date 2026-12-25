@@ -1,0 +1,448 @@
+/// Where the caret of a field is, and keys an app takes from a field while a list of its own is open: what a list at
+/// the caret needs, such as names to mention or commands after a slash. Both work on a `text_field` and on the phone's
+/// own editor for many lines, and are asked for by the key the field was declared under.
+namespace ui
+
+/// Where the next typed letter goes.
+pub struct Caret {
+    /// Bytes of the field's words before it.
+    pub at: u64
+    /// The caret's line on the screen, held inside the field's box when the line is scrolled out of it.
+    pub rect: ui.Rect
+}
+
+/// A key a list takes from its field. `Accept` is Return or Tab, `Dismiss` is Escape.
+@derive(Copy, Eq)
+pub enum ListKey { Up, Down, Accept, Dismiss }
+
+/// What this draw wants of a field.
+@derive(Copy)
+struct FieldAsk { id: u64, native: bool, caret: bool = false, claimed: bool = false }
+
+/// Where an editor last said its caret is.
+@derive(Copy)
+/// `inner` is where a phone's editor said its caret is from its own corner: it says that once, wherever it then moves.
+struct CaretSeen { id: u64, native: bool, at: u64, rect: ui.Rect, inner: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+
+/// A caret to be set along with the words of the frame that carries it.
+@derive(Copy)
+struct CaretPlaced { id: u64, native: bool, at: u64, serial: u64 }
+
+/// A call of `place_caret`, to tell one that is new from one that still stands.
+@derive(Copy)
+struct CaretAt { id: u64, at: u64 }
+
+/// A list open at a caret whose row the engine keeps: see `View.list_at_caret`. `called` is whether this draw had it.
+@derive(Copy)
+struct CaretList { id: u64, from: u64, count: u64 = 0, on: u64 = 0, closed: bool = false, called: bool = true }
+
+/// What the app and the fields tell each other. `asks` and `placing` are one draw's, the rest is kept.
+struct CaretTalk {
+    asks: Vec<FieldAsk> = []
+    placing: Vec<CaretAt> = []
+    /// The draw before's `placing`.
+    stood: Vec<CaretAt> = []
+    lists: Vec<CaretList> = []
+    seen: Vec<CaretSeen> = []
+    placed: Vec<CaretPlaced> = []
+    serial: u64 = 0
+    /// The editors with looks of their own: see `styled.blood`.
+    looks: Vec<EditorLook> = []
+}
+
+/// The caret of the field or editor declared under `key`, or inside the part declared under it. `.None` while it has no
+/// keyboard or words are selected. Ask after declaring it. Only a field that is asked about draws the app again when
+/// its caret moves.
+///
+/// ```blood
+/// vein.growing_field(mut v, e, "note", "Write a note", s.note, 5, { move words => .Note(move words) })
+/// if v.caret("note") is .Some(c) { note_menu(mut v, e, s.note, c.at, c.rect) }
+/// ```
+pub fn View.caret<Msg>(mut v: ui.View<Msg>, key: str) -> Option<ui.Caret> {
+    let .Some((id, native)) = field_under(v, key) else { return .None }
+    let i = ask_of(mut v, id, native)
+    v.native_over.talk.asks[i].caret = true
+    for s in v.native_over.talk.seen { if s.id == id { return .Some(Caret { at: s.at, rect: s.rect }) } }
+    .None
+}
+
+/// Takes Up, Down, Return, Tab and Escape from the field under `key` while this is called in every draw: they go to
+/// `send` and do nothing in the field. None are taken while an input method is composing. The first draw without the
+/// call gives them back.
+///
+/// ```blood
+/// if found.len() > 0 { v.claim_keys("note", { k => .Listed(k) }) }
+/// ```
+pub fn View.claim_keys<Msg>(mut v: ui.View<Msg>, key: str, send: |ui.ListKey| -> Msg from {}) {
+    let .Some((id, native)) = field_under(v, key) else { return }
+    v.ask_for_keys(id, native)
+    let taken: [(ui.KeyIn, ui.ListKey); 5] = [(.Up, .Up), (.Down, .Down), (.Enter, .Accept), (.Tab, .Accept), (.Escape, .Dismiss)]
+    for (pressed, means) in taken { v.bind_claim(id, pressed, send(means)) }
+}
+
+/// Takes the keys of a list of `count` rows open at the caret of the field or editor under `key`, as `claim_keys` does,
+/// and keeps which row is highlighted and whether the list was closed, so your app holds neither. Up and Down move the
+/// highlight and go round at the ends, Return and Tab send `accept` of the highlighted row, and Escape closes the list
+/// and nothing behind it. `from` is where what the list completes begins, in bytes of the words: a new one opens the
+/// list again at the first row, and so does a draw without the call. Gives the highlighted row, `.None` when closed or
+/// with no rows. Call it in every draw while the list is wanted, after declaring the field, and say the highlighted row
+/// to a screen reader yourself, with `announce`.
+///
+/// ```blood
+/// if v.list_at_caret("note", from, found.len(), { i => .Note(completed(i)) }) is .Some(on) {
+///     v.announce(found[on].clone())
+///     rows(mut v, found, on)
+/// }
+/// ```
+pub fn View.list_at_caret<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, from: u64, count: u64, accept: |u64| -> Msg from {}) -> Option<u64> {
+    let .Some((id, native)) = field_under(v, key) else { return .None }
+    let at = v.native_over.talk.lists.len()
+    for i in 0..v.native_over.talk.lists.len() { if v.native_over.talk.lists[i].id == id { at = i } }
+    if at == v.native_over.talk.lists.len() { v.native_over.talk.lists.push(CaretList { id, from }) }
+    let list = v.native_over.talk.lists[at]
+    if list.from != from {
+        list.closed = false
+        list.on = 0
+    }
+    list.from = from
+    list.count = count
+    if count > 0 { list.on = std.num.min<u64>(list.on, count - 1) }
+    list.called = true
+    v.native_over.talk.lists[at] = list
+    if list.closed || count == 0 { return .None }
+    // The keys a list moves by are bound too, so that a browser hands them over: the engine hears them first.
+    v.ask_for_keys(id, native)
+    // The keys a list moves by are bound too, so that a browser hands them over: the engine hears them first.
+    for pressed in [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Enter, ui.KeyIn.Tab, ui.KeyIn.Escape] { v.bind_claim(id, pressed, accept(list.on)) }
+    .Some(list.on)
+}
+
+/// Has the host leave the list's keys alone in the field `id`: it must know before one is pressed.
+priv fn View.ask_for_keys<Msg>(mut v: ui.View<Msg>, id: u64, native: bool) {
+    let i = ask_of(mut v, id, native)
+    v.native_over.talk.asks[i].claimed = true
+}
+
+/// A key bound while the field `id` has it.
+priv fn View.bind_claim<Msg>(mut v: ui.View<Msg>, id: u64, pressed: ui.KeyIn, move msg: Msg) {
+    let owner = ui.Id { bits: id }
+    let at = v.msgs.len().to_u32()
+    v.msgs.push(msg)
+    v.decl.keys.push(ui.engine.KeyBind { key: pressed, mods: ui.Mods {}, msg: at, id: owner.child("claim").index(pressed.hash()), scope: owner, owner })
+    v.decl.has_routes = true
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// Up, Down and Escape of a list whose row the engine keeps. False when `id` has none open.
+priv fn Scene.turn_list<Msg>(mut w: ui.Scene<Msg>, id: u64, code: i64) -> bool {
+    for i in 0..w.slab.v.native_over.talk.lists.len() {
+        let list = w.slab.v.native_over.talk.lists[i]
+        if list.id != id || list.closed || list.count == 0 { continue }
+        match code {
+            0 => list.on = (list.on + list.count - 1) % list.count
+            1 => list.on = (list.on + 1) % list.count
+            3 => list.closed = true
+            _ => return false
+        }
+        w.slab.v.native_over.talk.lists[i] = list
+        w.invalidate()
+        return true
+    }
+    false
+}
+
+/// Puts the caret of the field with the keyboard under `key` after `at` bytes of its words. Call it after declaring the field, in the
+/// draw that first has the words changed: the phone sets both at once. The caret moves when the call first appears or
+/// `at` changes, so it may stand while your state says so. An `at` inside a letter or past the end goes to the nearest
+/// place before it. For a `text_field` whose `TextField` you hold, call its `select` instead.
+///
+/// ```blood
+/// if s.picked { v.place_caret("note", s.after_name) }
+/// ```
+pub fn View.place_caret<Msg>(mut v: ui.View<Msg>, key: str, at: u64) {
+    let .Some((id, native)) = field_under(v, key) else { return }
+    v.native_over.talk.placing.push(CaretAt { id, at })
+    for p in v.native_over.talk.stood { if p.id == id && p.at == at { return } }
+    v.native_over.talk.serial += 1
+    let serial = v.native_over.talk.serial
+    v.native_over.talk.placed.retain { p => p.id != id }
+    v.native_over.talk.placed.push(CaretPlaced { id, native, at, serial })
+}
+
+/// The last place at or before `at` that does not cut a letter of `words` in two.
+pub fn whole_before(words: str, at: u64) -> u64 {
+    let n = std.num.min<u64>(at, words.len())
+    while n > 0 && n < words.len() && (words.byte(n) & 0xC0u8) == 0x80u8 { n -= 1 }
+    n
+}
+
+/// How many UTF-16 units stand before byte `at` of `words`, as iOS, Android and a browser count.
+pub fn utf16_before(words: str, at: u64) -> u64 {
+    let end = whole_before(words, at)
+    let units: u64 = 0
+    for i in 0..end {
+        let b = words.byte(i)
+        if (b & 0xC0u8) != 0x80u8 { units += if b >= 0xF0u8 { 2 } else { 1 } }
+    }
+    units
+}
+
+/// The byte where the first `units` UTF-16 units of `words` end; a half of a pair goes to the letter's start.
+pub fn byte_of_utf16(words: str, units: u64) -> u64 {
+    let seen: u64 = 0
+    for i in 0..words.len() {
+        let b = words.byte(i)
+        if (b & 0xC0u8) == 0x80u8 { continue }
+        let wide: u64 = if b >= 0xF0u8 { 2 } else { 1 }
+        if seen + wide > units { return i }
+        seen += wide
+    }
+    words.len()
+}
+
+/// The field or the phone's editor under `key`: the one declared last there.
+/// Whether a list is open at the caret of field `id`, as far as this draw or the last one said.
+fn View.listing<Msg>(v: ui.View<Msg>, id: u64) -> bool {
+    for i in 0..v.native_over.talk.lists.len() {
+        let l = v.native_over.talk.lists[i]
+        if l.id == id && !l.closed && l.count > 0 { return true }
+    }
+    false
+}
+
+priv fn field_under<Msg>(v: ui.View<Msg>, key: str) -> Option<(u64, bool)> {
+    let top = v.scope_id().child(key)
+    let root: u64 = v.decl.len()
+    for i in 0..v.decl.len() { let n = v.decl.len() - 1 - i; if v.decl.id[n] == top { root = n; break } }
+    if root == v.decl.len() { return .None }
+    for i in 0..v.natives.len() {
+        let n = v.natives.len() - 1 - i
+        if v.natives[n].kind != "text.editor" { continue }
+        let id = v.natives[n].key
+        for node in root..v.decl.len() { if v.decl.id[node].bits == id { return .Some((id, true)) } }
+    }
+    for i in 0..v.fields.len() {
+        let n = v.fields.len() - 1 - i
+        if !(v.fields[n].kind is .SingleLine) { continue }
+        if inside(v.decl, v.fields[n].node.to_u64(), root) { return .Some((v.fields[n].id.bits, false)) }
+    }
+    .None
+}
+
+priv fn inside(decl: ui.engine.Decl, node: u64, root: u64) -> bool {
+    let at = node
+    for _ in 0..decl.len() {
+        if at == root { return true }
+        let up = decl.parent[at].to_u64()
+        if up >= at { return false }
+        at = up
+    }
+    false
+}
+
+priv fn ask_of<Msg>(mut v: ui.View<Msg>, id: u64, native: bool) -> u64 {
+    for i in 0..v.native_over.talk.asks.len() { if v.native_over.talk.asks[i].id == id { return i } }
+    v.native_over.talk.asks.push(FieldAsk { id, native })
+    v.native_over.talk.asks.len() - 1
+}
+
+/// Starts a draw: no native views yet, and nothing asked of a field. Every call is made again in each draw it stands.
+fn View.begin_natives<Msg>(mut v: ui.View<Msg>) {
+    v.natives.clear()
+    v.native_over.talk.asks.clear()
+    begin_looks(mut v.native_over.talk.looks)
+    // The two lists change places, so a call that stands allocates nothing.
+    let old = std.mem.replace(mut v.native_over.talk.stood, [])
+    let was = std.mem.replace(mut v.native_over.talk.placing, move old)
+    v.native_over.talk.placing.clear()
+    v.native_over.talk.stood = move was
+    // A list that was not asked for is forgotten.
+    v.native_over.talk.lists.retain { l => l.called }
+    for i in 0..v.native_over.talk.lists.len() {
+        let list = v.native_over.talk.lists[i]
+        list.called = false
+        v.native_over.talk.lists[i] = list
+    }
+}
+
+/// A draw made ahead of the refresh is drawn over when the refresh comes, and what it placed is placed only once: a
+/// caret it had to set goes with the draw that does show.
+fn View.take_carets<Msg>(mut v: ui.View<Msg>, ahead: ui.View<Msg>) {
+    for p in ahead.native_over.talk.placed.clone() {
+        v.native_over.talk.placed.retain { q => q.id != p.id }
+        v.native_over.talk.placed.push(p)
+    }
+    v.native_over.talk.serial = std.num.max<u64>(v.native_over.talk.serial, ahead.native_over.talk.serial)
+}
+
+/// Starts a draw into a view of its own, with what is kept from the frame that shows.
+fn View.begin_after<Msg>(mut v: ui.View<Msg>, shown: ui.View<Msg>) {
+    v.begin()
+    v.native_over.talk = shown.native_over.talk.clone()
+    v.begin_natives()
+}
+
+/// After each frame: puts the caret of the engine's own field where the frame asked, and notes what it says of its caret
+/// to an app that asked. Draws again when that changed.
+pub fn Scene.settle_caret<Msg>(mut w: ui.Scene<Msg>) {
+    w.put_carets()
+    w.follow_editors()
+    let now: Option<CaretSeen> = .None
+    let at = w.eph.focus
+    for a in w.slab.v.native_over.talk.asks {
+        if a.native || !a.caret || a.id != at.bits { continue }
+        let ime = w.slab.shown.ime_cursor
+        if w.eph.caret is .Some(c) && c.field == at && ime.active != 0u32 && ime.sel_start == ime.sel_end {
+            now = .Some(CaretSeen { id: a.id, native: false, at: c.at.to_u64(), rect: ui.Rect.new(ime.x, ime.y, ime.w, ime.h) })
+        }
+    }
+    let kept: Option<CaretSeen> = .None
+    for s in w.slab.v.native_over.talk.seen { if !s.native { kept = .Some(s) } }
+    if same(kept, now) { return }
+    let seen: Vec<CaretSeen> = [s for s in w.slab.v.native_over.talk.seen if s.native]
+    if now is .Some(s) { seen.push(s) }
+    w.told_caret(move seen)
+}
+
+/// The engine keeps the caret of the field with the keyboard itself, so it is moved here, as a tap moves it.
+priv fn Scene.put_carets<Msg>(mut w: ui.Scene<Msg>) {
+    let focus = w.eph.focus
+    for p in w.slab.v.native_over.talk.placed.clone() {
+        if p.native || p.id != focus.bits { continue }
+        let to = ui.engine.clamp_field_selection(w, focus, ui.FieldSelection { anchor: p.at, caret: p.at })
+        if ui.engine.sync_field_eph(mut w, focus, to) { w.repaint() }
+    }
+    w.slab.v.native_over.talk.placed.retain { p => p.native }
+    w.draft.native_over.talk.placed.retain { p => p.native }
+}
+
+priv fn same(a: Option<CaretSeen>, b: Option<CaretSeen>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x.id == y.id && x.at == y.at && x.rect == y.rect
+        (.None, .None) => true
+        _ => false
+    }
+}
+
+priv fn Scene.told_caret<Msg>(mut w: ui.Scene<Msg>, move seen: Vec<CaretSeen>) {
+    w.draft.native_over.talk.seen = seen.clone()
+    w.slab.v.native_over.talk.seen = move seen
+    w.invalidate()
+}
+
+/// A key of the engine's own field, before it does anything with it: Up, Down and Escape belong to an open list, and
+/// so does a phone's way back, which closes it before anything else.
+pub fn Scene.turns_list<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if key is ui.KeyIn.Back { return w.close_lists() }
+    let focus = w.eph.focus
+    if mods != (ui.Mods {}) || (w.eph.preedit is .Some(p) && p.field == focus) { return false }
+    let code: i64 = match key { .Up => 0, .Down => 1, .Escape => 3, _ => return false }
+    w.turn_list(focus.bits, code)
+}
+
+/// Whether a list is open at a caret.
+pub fn Scene.lists_open<Msg>(w: ui.Scene<Msg>) -> bool { w.slab.v.native_over.talk.lists.any({ l => l.called && !l.closed && l.count > 0 }) }
+
+priv fn Scene.close_lists<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    if !w.lists_open() { return false }
+    for i in 0..w.slab.v.native_over.talk.lists.len() {
+        if w.slab.v.native_over.talk.lists[i].called { w.slab.v.native_over.talk.lists[i].closed = true }
+    }
+    w.invalidate()
+    true
+}
+
+/// Whether the frame that shows takes keys from the field or editor `id`.
+pub fn Scene.claims_keys<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    for a in w.slab.v.native_over.talk.asks { if a.id == id.bits { return a.claimed } }
+    false
+}
+
+/// Puts the caret of the engine's own field with the keyboard after `at` bytes: what a tap there does, for a test.
+pub fn Scene.move_caret<Msg>(mut w: ui.Scene<Msg>, at: u64) {
+    if w.eph.caret is .Some(c) && c.field == w.eph.focus {
+        w.eph.caret = .Some(ui.engine.Caret { field: c.field, at: at.to_u32() })
+        w.eph.selection = .None
+        w.repaint()
+    }
+}
+
+/// The phone's own view `id` says it has the keyboard.
+pub fn Scene.typing_in<Msg>(mut w: ui.Scene<Msg>, id: u64) { w.eph.typed_native = id }
+
+/// The phone's own view that has the keyboard, else 0.
+pub fn Scene.typed_native<Msg>(w: ui.Scene<Msg>) -> u64 { w.eph.typed_native }
+
+/// The phone's own view `id` says it has the keyboard no longer.
+pub fn Scene.stopped_typing<Msg>(mut w: ui.Scene<Msg>, id: u64) { if w.eph.typed_native == id { w.eph.typed_native = 0 } }
+
+/// The phone's editor `id` says where its caret is: `units` of UTF-16 into `words`, its line `x`, `y`, `h` from the
+/// editor's corner. `has` is false once it has no keyboard or words are selected.
+pub fn Scene.editor_caret<Msg>(mut w: ui.Scene<Msg>, id: u64, has: bool, words: str, units: u64, x: f32, y: f32, h: f32) {
+    let now: Option<CaretSeen> = .None
+    let inner = ui.Rect.new(x, y, 2.0, h)
+    if has && w.caret_in(id, inner) is .Some(rect) { now = .Some(CaretSeen { id, native: true, at: byte_of_utf16(words, units), rect, inner }) }
+    let kept: Option<CaretSeen> = .None
+    for s in w.slab.v.native_over.talk.seen { if s.id == id { kept = .Some(s) } }
+    if same(kept, now) { return }
+    let seen: Vec<CaretSeen> = [s for s in w.slab.v.native_over.talk.seen if s.id != id]
+    if now is .Some(s) { seen.push(s) }
+    w.told_caret(move seen)
+}
+
+/// Where the editor `id` stands now, with the caret `inner` of it.
+priv fn Scene.caret_in<Msg>(w: ui.Scene<Msg>, id: u64, inner: ui.Rect) -> Option<ui.Rect> {
+    for p in w.native_places() {
+        if w.slab.v.natives[p.view].key != id { continue }
+        let r = p.at.rect
+        let tall = std.num.min<f32>(inner.h, r.h)
+        let left = std.num.min<f32>(std.num.max<f32>(r.x + inner.x, r.x), r.right())
+        let top = std.num.min<f32>(std.num.max<f32>(r.y + inner.y, r.y), r.bottom() - tall)
+        return .Some(ui.Rect.new(left, top, 2.0, tall))
+    }
+    .None
+}
+
+/// A phone's editor moves with its page, a turn of the screen or the keyboard without saying its caret again.
+priv fn Scene.follow_editors<Msg>(mut w: ui.Scene<Msg>) {
+    let seen = w.slab.v.native_over.talk.seen.clone()
+    let moved = false
+    for i in 0..seen.len() {
+        let s = seen[i]
+        if !s.native { continue }
+        if w.caret_in(s.id, s.inner) is .Some(rect) && rect != s.rect {
+            seen[i] = CaretSeen { rect, ..s }
+            moved = true
+        }
+    }
+    if moved { w.told_caret(move seen) }
+}
+
+/// A key the phone's editor `id` was told to leave alone, numbered as `ListKey` is, with Tab as 4.
+pub fn editor_key<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, code: i64) {
+    if w.turn_list(id, code) { return }
+    let pressed: ui.KeyIn = match code { 0 => .Up, 1 => .Down, 2 => .Enter, 3 => .Escape, _ => .Tab }
+    let .Some((b, i)) = owned_key_slot(w, ui.Id { bits: id }, pressed, ui.Mods {}) else { return }
+    let msg = w.bindings[b].msgs[i.to_u64()].clone()
+    dispatch(mut w, mut app, msg)
+}
+
+/// What an editor is told beside its own arguments: whether to say where its caret is, whether keys are taken from it,
+/// and a caret to set, with a number that changes for each. `words` are the editor's.
+pub fn Scene.editor_talk<Msg>(w: ui.Scene<Msg>, id: u64, words: str) -> (bool, bool, u64, u64) {
+    let asked = false
+    let claimed = false
+    for a in w.slab.v.native_over.talk.asks { if a.id == id { asked = a.caret; claimed = a.claimed } }
+    let serial: u64 = 0
+    let units: u64 = 0
+    for p in w.slab.v.native_over.talk.placed { if p.id == id { serial = p.serial; units = utf16_before(words, p.at) } }
+    (asked, claimed, serial, units)
+}
+
+/// The frame that went out had these carets to place. One placed by a draw that is not on the screen yet has still to
+/// go: what a view says is drawn at the next refresh, and the last frame is sent again before that.
+pub fn Scene.carets_sent<Msg>(mut w: ui.Scene<Msg>) {
+    let went = [p.serial for p in w.slab.v.native_over.talk.placed]
+    w.slab.v.native_over.talk.placed.clear()
+    w.draft.native_over.talk.placed.retain { p => !went.contains(p.serial) }
+}

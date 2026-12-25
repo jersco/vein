@@ -1,0 +1,229 @@
+/// Tab and Shift+Tab reach every stop, also those scrolled out of sight, and scroll each into view.
+namespace testing.tab_tests
+
+priv enum Msg { Tap(u64), Sheet(vein.SheetTap) }
+
+/// A screen under a navigation bar, three screens long, with a short scroll view of its own far down. With `sheet`, a
+/// sheet with a foot lies over it.
+priv struct Page { system: vein.System = vein.System {}, sheet: bool = false }
+
+impl ui.App<Msg> for Page {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.screen(mut v, e, "page", vein.Bar { title: "Reading" }) { mut v =>
+            for i in 0..30u64 { vein.button(mut v, e, "b$i", "Item $i", .Tap(i)) }
+            v.scroll("inner", ui.Box { w: .Fill, h: .Fixed(150.0) }) { mut v =>
+                for i in 0..8u64 { vein.button(mut v, e, "n$i", "Inner $i", .Tap(i)) }
+            }
+            for i in 30..36u64 { vein.button(mut v, e, "b$i", "Item $i", .Tap(i)) }
+        }
+        vein.sheet(mut v, e, "sheet", s.sheet, vein.SheetBar { title: "Choose", detent: .Large }, { t => .Sheet(t) }) { mut v =>
+            for i in 0..25u64 { vein.button(mut v, e, "s$i", "Choice $i", .Tap(i)) }
+            vein.foot(mut v) { mut v => vein.button(mut v, e, "save", "Keep", .Tap(99)) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg { .Sheet(_) => s.sheet = false, .Tap(_) => {} }
+    }
+}
+
+/// A thousand rows declared as they come near, with a button before and after them.
+priv struct Long { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Long {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.screen(mut v, e, "page", vein.Bar { title: "Reading" }) { mut v =>
+            vein.button(mut v, e, "first", "Before", .Tap(0))
+            v.lazy("rows", 1000, 44.0) { mut v, i => vein.button(mut v, e, "row", "Row $i", .Tap(i)) }
+            vein.button(mut v, e, "last", "After", .Tap(0))
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {}
+}
+
+/// Whether the keyboard is on what says `words`, and that shows whole, under the bar and above the screen's foot.
+priv fn stands(p: testing.Phone<Msg>, words: str) -> bool {
+    let .Some(node) = p.w.slab.v.decl.find(p.w.focused()) else { return false }
+    let at = p.w.slab.shown.presented[node.to_u64()]
+    let .Some(found) = p.find(words) else { return false }
+    let bar = p.rect("Reading")
+    std.f32.abs(found.rect.x - at.x) < 1.0 && std.f32.abs(found.rect.y - at.y) < 1.0
+        && at.y >= bar.y + bar.h && at.y + at.h <= 874.0
+}
+
+priv fn where_is(p: testing.Phone<Msg>) -> str {
+    let .Some(node) = p.w.slab.v.decl.find(p.w.focused()) else { return "nowhere" }
+    let at = p.w.slab.shown.presented[node.to_u64()]
+    "at ${at.x}, ${at.y}, ${at.w} by ${at.h}"
+}
+
+priv fn press<A: ui.App<Msg>>(mut p: testing.Phone<Msg>, mut app: A, key: str) {
+    let _ = p.key(mut app, key)
+    p.wait(mut app, 0.3)
+}
+
+/// The page's stops in the order Tab goes.
+priv fn page_stop(i: u64) -> str {
+    if i < 30 { "Item $i" } else if i < 38 { "Inner ${i - 30}" } else { "Item ${i - 8}" }
+}
+
+test "Tab goes down a long page and into a scroll view in it, Shift+Tab all the way back" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = Page { system: p.system }
+    p.show(mut app)
+    for i in 0..44u64 {
+        press(mut p, mut app, "tab")
+        assert p.check(stands(p, page_stop(i)), "forward to ${page_stop(i)}: ${where_is(p)}")
+    }
+    press(mut p, mut app, "tab")
+    assert p.check(stands(p, "Item 0"), "round to the first: ${where_is(p)}")
+    for i in 0..44u64 {
+        press(mut p, mut app, "shift+tab")
+        assert p.check(stands(p, page_stop(43 - i)), "back to ${page_stop(43 - i)}: ${where_is(p)}")
+    }
+}
+
+test "Tab stays in an open sheet, and keeps clear of its foot" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = Page { system: p.system, sheet: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let seen: u64 = 0
+    for _ in 0..70u64 {
+        press(mut p, mut app, "tab")
+        assert p.check(!p.w.focused().is_none(), "somewhere")
+        let .Some(node) = p.w.slab.v.decl.find(p.w.focused()) else { continue }
+        let at = p.w.slab.shown.presented[node.to_u64()]
+        let keep = p.rect("Keep")
+        let title = p.rect("Choose")
+        // Never on the strip above the sheet, which closes it: Escape does that.
+        assert p.check(at.y >= title.y - 20.0, "in the sheet: ${where_is(p)}")
+        for i in seen..25u64 {
+            if p.find("Choice $i") is .Some(f) && std.f32.abs(f.rect.y - at.y) < 1.0 {
+                assert p.check(i == seen, "choice $i came after ${seen} of them")
+                assert p.check(at.y + at.h <= keep.y, "over the foot: ${at.y + at.h} and ${keep.y}")
+                seen += 1
+                break
+            }
+        }
+    }
+    assert p.check(seen == 25, "every choice: $seen")
+}
+
+test "Tab goes on through a thousand rows and past both ends of them" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = Long { system: p.system }
+    p.show(mut app)
+    press(mut p, mut app, "tab")
+    assert p.check(stands(p, "Before"), "first: ${where_is(p)}")
+    for i in 0..60u64 {
+        press(mut p, mut app, "tab")
+        assert p.check(stands(p, "Row $i"), "row $i: ${where_is(p)}")
+    }
+    for i in 0..60u64 {
+        press(mut p, mut app, "shift+tab")
+        if i < 59 { assert p.check(stands(p, "Row ${58 - i}"), "back to row ${58 - i}: ${where_is(p)}") }
+    }
+    assert p.check(stands(p, "Before"), "back at the top: ${where_is(p)}")
+    // Round to the other end, and back into the rows from there.
+    press(mut p, mut app, "shift+tab")
+    assert p.check(stands(p, "After"), "after the last: ${where_is(p)}")
+    for i in 0..30u64 {
+        press(mut p, mut app, "shift+tab")
+        assert p.check(stands(p, "Row ${999 - i}"), "row ${999 - i}: ${where_is(p)}")
+    }
+    for i in 0..30u64 { press(mut p, mut app, "tab") }
+    assert p.check(stands(p, "After"), "down again: ${where_is(p)}")
+    press(mut p, mut app, "tab")
+    assert p.check(stands(p, "Before"), "round to the first: ${where_is(p)}")
+    press(mut p, mut app, "tab")
+    assert p.check(stands(p, "Row 0"), "into the rows again: ${where_is(p)}")
+}
+
+/// The same through `vein.list`, which keeps its rows in another way.
+priv struct Listed { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Listed {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.screen(mut v, e, "page", vein.Bar { title: "Reading" }) { mut v =>
+            vein.list(mut v, e, "rows", vein.ListSpec { count: 1000 }, { i => i + 1 }, { _x => .Tap(0) }) { mut v, r =>
+                if r.part is .Row { vein.button(mut v, e, "row", "Row ${r.row}", .Tap(r.row)) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {}
+}
+
+test "Tab goes on past the edge of a vein.list, and round to its end" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = Listed { system: p.system }
+    p.show(mut app)
+    for i in 0..50u64 {
+        press(mut p, mut app, "tab")
+        assert p.check(stands(p, "Row $i"), "row $i: ${where_is(p)}")
+    }
+    for i in 0..49u64 {
+        press(mut p, mut app, "shift+tab")
+        assert p.check(stands(p, "Row ${48 - i}"), "back to row ${48 - i}: ${where_is(p)}")
+    }
+    // Past the first row one press brings the end of the list and stands on its last row.
+    press(mut p, mut app, "shift+tab")
+    assert p.check(stands(p, "Row 999"), "round to the last: ${where_is(p)}")
+}
+
+test "the strip above a sheet is no stop of Tab: Escape closes the sheet, and a press or a screen reader the strip" {
+    for way in 0..3u64 {
+        let p = testing.phone_of<Msg>(402, 874)
+        let app = Page { system: p.system, sheet: true }
+        p.show(mut app)
+        p.wait(mut app, 1.0)
+        press(mut p, mut app, "tab")
+        assert p.check(!where_on(p, "Dismiss") && !p.w.focused().is_none(), "the first stop is in the sheet: ${where_is(p)}")
+        press(mut p, mut app, "shift+tab")
+        assert p.check(!where_on(p, "Dismiss") && !p.w.focused().is_none(), "nor back from it: ${where_is(p)}")
+        if way == 0 { press(mut p, mut app, "esc") }
+        else if way == 1 { assert p.tap(mut app, "Dismiss") }
+        else { assert p.activate(mut app, "Dismiss") }
+        p.wait(mut app, 1.0)
+        assert p.check(!app.sheet && p.gone("Choose"), "closed by way $way")
+    }
+}
+
+/// Whether the keyboard is on what says `words`.
+priv fn where_on(p: testing.Phone<Msg>, words: str) -> bool {
+    let .Some(node) = p.w.slab.v.decl.find(p.w.focused()) else { return false }
+    let at = p.w.slab.shown.presented[node.to_u64()]
+    p.find(words) is .Some(f) && std.f32.abs(f.rect.x - at.x) < 1.0 && std.f32.abs(f.rect.y - at.y) < 1.0
+}
+
+/// A masonry of three hundred pictures' worth of buttons, with a button before it.
+priv struct Walled { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Walled {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.screen(mut v, e, "page", vein.Bar { title: "Reading" }) { mut v =>
+            vein.button(mut v, e, "first", "Before", .Tap(0))
+            vein.masonry_sized(mut v, e, "wall", vein.Masonry { count: 300, guess: 80.0 }, { i => i + 1 }, { _i, _wide => 80.0 }, { _x => .Tap(0) }) { mut v, i =>
+                vein.button(mut v, e, "item", "Tile $i", .Tap(i))
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {}
+}
+
+test "Shift+Tab round into a masonry stands on its last tile" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = Walled { system: p.system }
+    p.show(mut app)
+    press(mut p, mut app, "tab")
+    assert p.check(stands(p, "Before"), "first: ${where_is(p)}")
+    press(mut p, mut app, "shift+tab")
+    assert p.check(stands(p, "Tile 299"), "round to the last: ${where_is(p)}")
+    for i in 0..30u64 {
+        press(mut p, mut app, "shift+tab")
+        assert p.check(stands(p, "Tile ${298 - i}"), "back to tile ${298 - i}: ${where_is(p)}")
+    }
+}

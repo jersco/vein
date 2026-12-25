@@ -1,0 +1,136 @@
+import ImageIO
+import UIKit
+
+/// A picture that moves: the camera, say. Blood draws it like any other picture, so it can be clipped, zoomed, faded and
+/// lie under a panel. Subclass it, and return it from your plugin's `live()`. It lasts as long as something on screen shows it.
+@MainActor class LivePicture: NSObject {
+    fileprivate var slot: UInt32 = 0, host: UInt64 = 0, name = "", open = true
+
+    /// Starts, and comes again whenever the words after `?` in `live:plugin?words` change.
+    func update(_ options: [String]) {}
+    /// It left the screen.
+    func stop() {}
+
+    /// Shows a frame: one 8-bit BGRA plane in an IOSurface, as cameras and video decoders make them. Nothing is copied.
+    final func show(_ frame: CVPixelBuffer) { if open { _ = blood_native_frame(host, slot, frame) } }
+}
+
+/// Loads the pictures `View.picture` names, away from the main thread, no larger than the screen needs.
+@MainActor enum Pictures {
+    private static var running: [UInt32: Task<Void, Never>] = [:]
+    private static var live: [UInt32: LivePicture] = [:]
+
+    /// Web pictures stay on disk between launches, for as long as their server allows.
+    private static let web: URLSession = {
+        let c = URLSessionConfiguration.default
+        #if BLOOD_GUEST
+        // One project's pictures are not kept where the next one could ask for them.
+        c.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 0)
+        #else
+        c.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 256 << 20)
+        #endif
+        c.httpMaximumConnectionsPerHost = 8
+        return URLSession(configuration: c)
+    }()
+
+    static func stop() {
+        for task in running.values { task.cancel() }
+        running = [:]
+        for slot in live.keys { end(slot) }
+        #if BLOOD_GUEST
+        web.configuration.urlCache?.removeAllCachedResponses()
+        #endif
+    }
+
+    private static func end(_ slot: UInt32) {
+        guard let p = live.removeValue(forKey: slot) else { return }
+        p.open = false
+        p.stop()
+        _ = blood_native_picture(p.host, slot, 0, 0, nil)
+    }
+
+    /// `rest` is `plugin` or `plugin?words,with,commas`.
+    private static func start(host: UInt64, slot: UInt32, _ rest: Substring) -> Bool {
+        let parts = rest.split(separator: "?", maxSplits: 1), name = String(parts.first ?? "")
+        let options = parts.count > 1 ? parts[1].split(separator: ",").map(String.init) : []
+        if let p = live[slot], p.name == name { p.update(options); return true }
+        end(slot)
+        guard let p = BloodNative.shared.plugin(name)?.live() else { return false }
+        (p.slot, p.host, p.name) = (slot, host, name)
+        live[slot] = p
+        p.update(options)
+        return true
+    }
+
+    static func load(host: UInt64, args: PacketReader) {
+        let slot = UInt32(args.int()), source = args.text(), w = args.num(), h = args.num()
+        running.removeValue(forKey: slot)?.cancel()
+        if source.hasPrefix("live:"), start(host: host, slot: slot, source.dropFirst(5)) { return }
+        end(slot)
+        if source.isEmpty { _ = blood_native_picture(host, slot, 0, 0, nil); return }
+        let scale = UIScreen.main.scale
+        running[slot] = Task {
+            // Off the main thread, and told when this task is cancelled, so that the download stops with it.
+            let work = Task.detached(priority: .userInitiated) { () -> Pixels? in
+                let size = CGSize(width: w * scale, height: h * scale)
+                guard let data = await bytes(source, covering: size), !Task.isCancelled else { return nil }
+                return Pixels(data, covering: size)
+            }
+            let pixels = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            if Task.isCancelled { return }
+            let ok = pixels?.bytes.withUnsafeBufferPointer { blood_native_picture(host, slot, UInt32(pixels!.width), UInt32(pixels!.height), $0.baseAddress) } ?? false
+            // An app in the background takes no events, so this waits until it is back.
+            while !blood_native_pictured(host, slot, ok ? Int32(pixels!.width) : 0, ok ? Int32(pixels!.height) : 0) {
+                try? await Task.sleep(for: .milliseconds(200))
+                if Task.isCancelled { return }
+            }
+            running[slot] = nil
+        }
+    }
+
+    private nonisolated static func bytes(_ source: String, covering size: CGSize) async -> Data? {
+        if source.hasPrefix("plugin:") {
+            let parts = source.dropFirst(7).split(separator: ":", maxSplits: 1).map(String.init)
+            return parts.count == 2 ? await BloodNative.shared.plugin(parts[0])?.picture(parts[1], covering: size) : nil
+        }
+        if source.hasPrefix("https:") || source.hasPrefix("http:") {
+            guard let url = URL(string: source), let (data, answer) = try? await web.data(from: url) else { return nil }
+            return (answer as? HTTPURLResponse)?.statusCode == 200 ? data : nil
+        }
+        return try? Data(contentsOf: BloodFiles.url(source), options: .mappedIfSafe)
+    }
+}
+
+/// A decoded picture: sRGB, 4 bytes a pixel, straight alpha, as the shader wants it.
+private struct Pixels: Sendable {
+    let bytes: [UInt8], width: Int, height: Int
+
+    /// Small enough to be quick and large enough to cover `size`, turned the way the camera was held.
+    init?(_ data: Data, covering size: CGSize) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              var w = info[kCGImagePropertyPixelWidth] as? Double, var h = info[kCGImagePropertyPixelHeight] as? Double, w > 0, h > 0 else { return nil }
+        if let turn = info[kCGImagePropertyOrientation] as? Int, turn >= 5 { swap(&w, &h) }
+        let shrink = min(1, max(size.width / w, size.height / h))
+        let side = min(4096, max(1, (max(w, h) * shrink).rounded(.up)))
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: side] as CFDictionary) else { return nil }
+        let (width, height) = (image.width, image.height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let c = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            c.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        if ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) {
+            for i in stride(from: 0, to: bytes.count, by: 4) where bytes[i + 3] != 255 && bytes[i + 3] != 0 {
+                let a = Int(bytes[i + 3])
+                for k in 0..<3 { bytes[i + k] = UInt8(min(255, (Int(bytes[i + k]) * 255 + a / 2) / a)) }
+            }
+        }
+        self.bytes = bytes; self.width = width; self.height = height
+    }
+}

@@ -1,0 +1,224 @@
+/// The components that follow a finger, and charts.
+namespace gallery
+
+priv const MOVES: [(str, str); 6] = [("Mail", "envelope"), ("Rows", "list.bullet.rectangle"), ("Pages", "rectangle.on.rectangle"), ("Order", "arrow.up.arrow.down"), ("Wheels", "clock"), ("Charts", "chart.xyaxis.line")]
+
+pub enum Move {
+    Load, Loaded, Read(u64), Flag(u64), Drop(u64), Meal(str), Remove(u64), Undo, Kept, Held(u64, ui.Rect), Picked(Option<u64>)
+    Page(u64), Chip(u64), Stars(u64), Reorder(u64, u64), Time(i64), Length(i64), Born(std.time.Date), Hush
+}
+
+pub struct Mail { id: u64, from: str, about: str, unread: bool = true, flag: bool = false }
+
+priv fn inbox() -> Vec<Mail> {
+    [
+        Mail { id: 1, from: "Ada", about: "Notes on the engine" }, Mail { id: 2, from: "Grace", about: "Found a moth in the relay" }
+        Mail { id: 3, from: "Alan", about: "Can it think?", unread: false }, Mail { id: 4, from: "Katherine", about: "Numbers for the launch" }
+        Mail { id: 5, from: "Linus", about: "Talk is cheap", unread: false }
+    ]
+}
+
+pub struct Moves {
+    mail: Vec<Mail> = inbox()
+    loading: bool = false
+    loads: u64 = 0
+    held: Option<(u64, ui.Rect)> = .None
+    toast: str = ""
+    toasting: bool = false
+    page: u64 = 0
+    chip: u64 = 0
+    stars: u64 = 4
+    order: Vec<str> = ["Bread", "Milk", "Coffee", "Apples", "Rice", "Salt"]
+    time: i64 = 581
+    /// Feb 29, 1996, in days since 1970.
+    born: i64 = 9555
+    length: i64 = 90
+    /// What the Rows page last did, and the meal it took away.
+    did: str = ""
+    removed: Option<u64> = .None
+}
+
+priv const MAIL_MENU: [(str, str); 3] = [("Reply", "arrowshape.turn.up.left"), ("Flag", "flag"), ("Delete", "trash")]
+priv const CHIPS: [str; 7] = ["All", "Coffee", "Lunch", "Bakeries", "Late night", "Parks", "Museums"]
+
+
+fn Moves.on(mut m: Moves, x: Move, _pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
+    match x {
+        .Load => { m.loading = true; cmds.after(std.time.millis(1500), .Move(.Loaded)) }
+        .Loaded => {
+            m.loading = false
+            m.loads += 1
+            let new: Vec<Mail> = [Mail { id: 100 + m.loads, from: "Margaret", about: "Priority display, take ${m.loads}" }]
+            for a in m.mail { new.push(a.clone()) }
+            m.mail = move new
+        }
+        .Read(id) => for a in mut m.mail { if a.id == id { a.unread = !a.unread } }
+        .Flag(id) => for a in mut m.mail { if a.id == id { a.flag = !a.flag } }
+        .Drop(id) => m.drop(id)
+        .Held(id, r) => m.held = .Some((id, r))
+        .Picked(i) => {
+            let id: u64 = if m.held is .Some((k, _)) { k } else { 0 }
+            m.held = .None
+            if i is .Some(1) { for a in mut m.mail { if a.id == id { a.flag = !a.flag } } }
+            if i is .Some(2) { m.drop(id) }
+        }
+        .Page(i) => m.page = i
+        .Chip(i) => m.chip = i
+        .Stars(n) => m.stars = n
+        .Reorder(from, to) => {
+            let x = m.order[from].clone()
+            let rest = [m.order[i].clone() for i in 0..m.order.len() if i != from]
+            m.order = [if i == to { x.clone() } else { rest[if i > to { i - 1 } else { i }].clone() } for i in 0..rest.len() + 1]
+        }
+        .Time(t) => m.time = t
+        .Born(d) => m.born = std.time.days_from_civil(d)
+        .Length(t) => m.length = t
+        .Hush => m.toasting = false
+        .Meal(what) => m.did = what.clone()
+        .Remove(id) => m.removed = .Some(id)
+        .Undo => m.removed = .None
+        // The toast has left. What was taken away stays so until Undo.
+        .Kept => m.did = "Deleted for good"
+    }
+}
+
+priv fn Moves.drop(mut m: Moves, id: u64) {
+    m.mail.retain { a => a.id != id }
+    m.toast = "Message deleted"
+    m.toasting = true
+}
+
+/// The menu for a held message and the toast, over everything.
+fn Moves.over(m: Moves, mut v: ui.View<Msg>, e: vein.Env) {
+    let from: Option<ui.Rect> = if m.held is .Some((_, r)) { .Some(r) } else { .None }
+    let choices = [vein.Action { words: w.clone(), symbol: s.clone(), role: if s == "trash" { .Destructive } else { .Normal } } for (w, s) in MAIL_MENU]
+    vein.menu(mut v, e, "mail_menu", choices, from, { i => .Move(.Picked(i)) }, vein.MenuSpec { place: .Beside })
+    vein.toast(mut v, e, "toast", m.toasting, m.toast, "checkmark.circle.fill", .Move(.Hush), .Some(vein.ToastSpec { seconds: 2.2 }))
+}
+
+/// Draws the screen `title` when it is one of these.
+fn App.move_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool {
+    let known = false
+    for (name, _icon) in MOVES { if name == title { known = true } }
+    if !known { return false }
+    let mail = title == "Mail"
+    let bar = vein.Bar { title: title.clone(), large: mail, back: true, refresh: if !mail { .Off } else if s.moves.loading { .Busy } else { .Ready } }
+    vein.navigation(mut v, e, title, bar, { t => match t { .Refresh => .Move(.Load), .Back => .Back, .Action => .None } }) { mut v =>
+        match title {
+            "Mail" => s.mail(mut v, e)
+            "Rows" => s.rows(mut v, e)
+            "Pages" => s.pages(mut v, e)
+            "Order" => s.order(mut v, e)
+            "Wheels" => s.wheels(mut v, e)
+            _ => charts(mut v, e)
+        }
+    }
+    true
+}
+
+/// `vein.row_with`, `vein.cell` and a toast that can be undone.
+fn App.rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let gone: u64 = s.moves.removed ?? 0
+    let inside = e
+    vein.section(mut v, e, "meals", "Item rows", "Tap a row, press its plus, swipe it or hold it.") { mut v =>
+        for meal in [(1u64, "08:10", "Porridge with berries", "14 g", "320 g", "410"), (2u64, "12:30", "Lentil soup", "22 g", "450 g", "380"), (3u64, "19:05", "Salmon, rice and greens", "41 g", "520 g", "640")] {
+            let (id, at, name, protein, grams, energy) = meal.clone()
+            if gone != id {
+                let logged = "Logged ${name}"
+                vein.row_with(mut v, e, "meal.${id}", vein.Row {
+                    title: name.clone(), picture: .Symbol("fork.knife"), detail: [.Words(at), .Mark("P", e.theme.colors.tint, protein), .Words(grams)]
+                    value: "${energy} kcal", tap: .Some(.Move(.Meal("Opened ${name}"))), ends: .Button
+                    actions: [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Move(.Remove(id)) }]
+                }) { mut v =>
+                    vein.icon_button(mut v, inside, "again", "Log again", "plus", .Move(.Meal(logged.clone())))
+                }
+            }
+        }
+    }
+    vein.section(mut v, e, "own", "A row of your own", s.moves.did) { mut v =>
+        vein.context_menu(mut v, e, "note", [vein.RowAction { words: "Copy", symbol: "doc.on.doc", msg: .Move(.Meal("Copied the note")) }]) { mut v =>
+            vein.cell(mut v, inside, "row", vein.Cell {}) { mut v => vein.span(mut v, inside, "words", "Hold this note", .Body, .Primary) }
+        }
+        vein.cell(mut v, e, "weight", vein.Cell { tap: .Some(.Move(.Meal("Opened the trend"))), hint: "Opens the trend" }) { mut v =>
+            vein.span(mut v, inside, "name", "Weight", .Body, .Primary)
+            vein.spacer(mut v)
+            vein.span(mut v, inside, "value", "82 kg", .Body, .Secondary)
+            vein.image(mut v, inside, "more", "chevron.right", 14.0, .Tertiary)
+        }
+    }
+    vein.toast(mut v, e, "removed", gone != 0, "Meal deleted", "trash", .Move(.Kept), .Some(vein.ToastSpec { action: .Some(vein.ToastAction { words: "Undo", msg: .Move(.Undo) }) }))
+}
+
+fn App.mail(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "mail", "", "Pull down to refresh. Swipe a message either way, or hold it.") { mut v =>
+        for a in s.moves.mail {
+            let swipes: Vec<vein.RowAction<Msg>> = [
+                vein.RowAction { words: if a.unread { "Read" } else { "Unread" }, symbol: if a.unread { "envelope.open" } else { "envelope.badge" }, color: .Some(e.theme.colors.tint), swipe: .Leading, msg: .Move(.Read(a.id)) }
+                vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Move(.Drop(a.id)) }
+                vein.RowAction { words: "Flag", symbol: "flag", color: .Some(vein.same(0xff9230u32)), msg: .Move(.Flag(a.id)) }
+            ]
+            vein.swipe_row(mut v, e, "mail.${a.id}", swipes) { mut v =>
+                vein.on_hold(mut v, "hold", { r => .Move(.Held(a.id, r)) }) { mut v =>
+                    vein.cell(mut v, e, "row", vein.Cell {}) { mut v =>
+                        vein.avatar(mut v, e, "face", "", a.from, 40.0)
+                        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                            vein.span(mut v, e, "from", a.from, .Headline, .Primary)
+                            vein.span(mut v, e, "about", a.about, .Subheadline, .Secondary)
+                        }
+                        if a.flag { vein.image(mut v, e, "flag", "flag.fill", 15.0, .Orange) }
+                        if a.unread { vein.image(mut v, e, "dot", "circle.fill", 9.0, .Tint) }
+                    }
+                }
+            }
+        }
+        if s.moves.loading { vein.skeleton(mut v, e, "wait", 2) }
+    }
+}
+
+fn App.pages(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let inks: [vein.Ink; 5] = [.Blue, .Purple, .Red, .Orange, .Green]
+    vein.scroll_row(mut v, "chips", 44.0, 8.0) { mut v =>
+        for i in 0..CHIPS.len() { vein.chip(mut v, e, CHIPS[i], CHIPS[i], i == s.moves.chip, .Move(.Chip(i))) }
+    }
+    vein.pager(mut v, e, "pager", 5, s.moves.page, vein.Pages { height: 220.0 }, { i => .Move(.Page(i)) }) { mut v, i =>
+        let st = v.style(ui.Style { bg: .Some(e.color(inks[i])), corners: .Squircle, radius: e.theme.shape.card, pad: ui.Insets.zero() })
+        v.row("card", ui.Box { h: .Fill, align: .Center, justify: .Center, style: st }) { mut v => tile_words(mut v, e, "Page ${i + 1}", .Title, inks[i]) }
+    }
+    vein.section(mut v, e, "at", "", "") { mut v =>
+        vein.row(mut v, e, "page", vein.Row { title: "Page", value: "${s.moves.page + 1} of 5" })
+        vein.rating(mut v, e, "stars", "Rating", s.moves.stars, 5) { n => .Move(.Stars(n)) }
+    }
+    vein.carousel(mut v, e, "cards", 12, vein.Pages { height: 130.0, width: 150.0, dots: false }) { mut v, i =>
+        let st = v.style(ui.Style { bg: .Some(e.color(inks[(i + 2) % 5])), corners: .Squircle, radius: e.theme.shape.card, pad: ui.Insets.zero() })
+        v.row("card", ui.Box { h: .Fill, align: .Center, justify: .Center, style: st }) { mut v => tile_words(mut v, e, "${i + 1}", .Title, inks[(i + 2) % 5]) }
+    }
+}
+
+fn App.order(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "order", "Shopping", "Hold a row, then drag it.") { mut v =>
+        vein.reorder(mut v, e, "rows", s.moves.order.len(), { from, to => .Move(.Reorder(from, to)) }) { mut v, i =>
+            vein.cell(mut v, e, "row", vein.Cell {}) { mut v =>
+                vein.span(mut v, e, "words", s.moves.order[i], .Body, .Primary)
+                vein.spacer(mut v)
+                vein.image(mut v, e, "grip", "line.3.horizontal", 16.0, .Tertiary)
+            }
+        }
+    }
+}
+
+fn App.wheels(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let m = s.moves.time
+    vein.section(mut v, e, "time", "Time", "") { mut v =>
+        vein.row(mut v, e, "is", vein.Row { title: "Alarm", value: "${m / 60}:${if m % 60 < 10 { "0" } else { "" }}${m % 60}" })
+        vein.time_picker(mut v, e, "wheels", m, false) { t => .Move(.Time(t)) }
+    }
+    vein.section(mut v, e, "length", "Duration", "") { mut v =>
+        vein.row(mut v, e, "is", vein.Row { title: "Timer", value: "${s.moves.length} min" })
+        vein.duration_picker(mut v, e, "wheels", s.moves.length) { t => .Move(.Length(t)) }
+    }
+    vein.section(mut v, e, "born", "Date", "") { mut v =>
+        let d = std.time.civil_from_days(s.moves.born)
+        vein.row(mut v, e, "is", vein.Row { title: "Birthday", value: std.time.format_date(d) })
+        vein.date_wheel(mut v, e, "wheels", d, std.time.civil_from_days(-18262), std.time.civil_from_days(14244)) { d => .Move(.Born(d)) }
+    }
+}

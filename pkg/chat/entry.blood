@@ -1,0 +1,76 @@
+/// A box to write in with places around the words, and a key that can be held.
+namespace chat
+
+/// What an `entry_box` holds.
+pub struct EntryBox {
+    pub words: str
+    /// Shown while there are no words.
+    pub hint: str = ""
+    /// How many lines the field grows to before it scrolls.
+    pub lines: u64 = 6
+    /// Whom "@" offers to name, in a list at the caret: see `mention_field`.
+    pub names: Vec<chat.Mention> = []
+}
+
+/// A box to write in, with places around the words. `middle`, when it draws something, takes the field's place.
+///
+/// `above` stands over the box. `before` and `after` draw what stands at its two ends, at the foot when it is tall, such
+/// as `icon_button`s and `hold_button`s: the words get the room they leave. `middle` is told how wide that room is.
+/// `typed` gets the whole new text. A `composer` is made of this. A place that holds boxes with boxes of their own, such
+/// as a row of keys, draws them in a function of yours that the block calls: Blood takes no block within a block here.
+///
+/// ```blood
+/// chat.entry_box(mut v, e, "note", chat.EntryBox { words: s.note, hint: "Note" }, { move w => .Note(move w) }, { mut _v => }, { mut _v => }, { mut _v, _wide => }, { mut v =>
+///     vein.hold_button(mut v, e, "save", "Save", .Some(.Save), vein.HoldSpec { sign: "checkmark", loud: true, starts: .None, ends: .None, signs: [] })
+/// })
+/// ```
+pub fn entry_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: vein.Env, key: str, move what: EntryBox, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> (), before: |mut ui.View<Msg>| -> (), middle: |mut ui.View<Msg>, f32| -> (), after: |mut ui.View<Msg>| -> ()) {
+    let e = around.tuned(.Field)
+    let EntryBox { words, hint, lines, names } = move what
+    // No wider than a page's column, in its middle: under what is written, it stands where that stands.
+    v.col(key, ui.Box { align: .Center }) { mut v =>
+    v.col("column", ui.Box { max_w: around.theme.space.widest }) { mut v =>
+            v.col("above", ui.Box { gap: around.space(.Near) }) { mut v =>
+                let before = v.node_count()
+                above(mut v)
+                // With the gap, room between what is above and the box.
+                if v.node_count() > before { v.spacer("apart", .Fill, .Fixed(0.0)) }
+            }
+            // Whether `middle` stood in the field's place in the draw before: the box is drawn before it is asked.
+            let stood = v.slide("instead", 0.0)
+            // The keyboard is what says the field is being written in.
+            let lit = e.look.keyboard && !(stood.x > 0.5)
+            let r = e.theme.shape.bar
+            let st = v.style(ui.Style { radius: r, corners: e.corners(r), pad: ui.Insets.zero(), ..e.field_box(lit, false) })
+            let c = e.theme.colors
+            let behind: vein.Tone = if lit { c.background } else { c.field }
+            let offer: Option<Offer<Msg>> = .None
+            v.row("box", ui.Box { pad: ui.Insets.all(e.theme.space.tight), align: .End, style: st }) { mut v =>
+                before(mut v)
+                v.col("field", ui.Box { w: .Fill, justify: .Center, min_h: vein.growing_height(e, 1) }) { mut v =>
+                    let side = e.theme.size.icon_button
+                    let wide = std.num.max<f32>(v.room(ui.Size { w: v.width() - 32.0 - 2.0 * side, h: side }).w, 40.0)
+                    let drawn = v.node_count()
+                    v.col("instead", ui.Box {}) { mut v => middle(mut v, wide) }
+                    let instead = v.node_count() > drawn + 1
+                    v.slide_set(stood, if instead { 1.0 } else { 0.0 })
+                    let rows: u64 = if words == "" || instead { 1 } else { vein.growing_lines(mut v, e, words, wide, lines) }
+                    let tall = v.spring("tall", vein.growing_height(e, rows), e.theme.motion.reflow)
+                    if !instead {
+                        let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+                        v.col("grow", ui.Box { w: .Fill, h: .Fixed(tall), justify: .End, style: cut }) { mut v =>
+                            offer = entry_field(mut v, e, hint, words, names, rows, behind, { move x => typed(move x) })
+                        }
+                    }
+                }
+                after(mut v)
+            }
+            if offer is .Some(o) { name_list(mut v, e, move o) }
+    }
+    }
+}
+
+priv fn entry_field<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, hint: str, words: str, names: Vec<chat.Mention>, rows: u64, behind: vein.Tone, typed: |move str| -> Msg from {}) -> Option<Offer<Msg>> {
+    vein.growing_field(mut v, e, "type", hint, words, rows, { move x => typed(move x) }, .Some(behind))
+    if names.len() > 0 { offered(mut v, "type", words, names, "@", { move x => typed(move x) }) } else { .None }
+}

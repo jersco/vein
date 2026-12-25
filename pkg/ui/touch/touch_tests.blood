@@ -1,0 +1,266 @@
+/// The finger rules against what hosts did before there was one set of them. `traces/` holds raw touches with their
+/// times, and what each touch made a host tell Blood: `scripts/touch-record.mjs` wrote them from the hosts as they
+/// were. The same raw touches go into `ui.touch`, frame by frame, and the same presses and scrolls must come out.
+namespace ui.touch_tests
+
+@derive(Copy)
+struct Out { kind: u32, mods: u32, a: i32, b: i32, reply: u32, frame: u64, touch: u64, down: bool }
+
+priv fn int(s: str) -> i64 {
+    if s.starts_with("-") { return 0 - (std.num.parse_u64(s[1..]) ?? 0u64).to_i64() }
+    (std.num.parse_u64(s) ?? 0u64).to_i64()
+}
+
+priv fn seen(reply: u32) -> ui.touch.Seen {
+    ui.touch.Seen { grabbed: (reply & 8u32) != 0, past_end: (reply & 16u32) != 0, panning: (reply & 32u32) != 0, typing: (reply & 2u32) != 0 }
+}
+
+/// A press, a release, a press taken back, or a pan that begins or ends: what an app can tell apart. The speed a pan is
+/// let go with is told on its own now.
+priv fn marks(o: Out) -> bool { o.kind == 4u32 || o.kind == 5u32 || o.kind == 12u32 || (o.kind == 260u32 && (o.mods >> 28) != 1u32 && (o.mods >> 28) != 5u32) }
+
+priv fn marked(all: Vec<Out>) -> Vec<Out> {
+    let out: Vec<Out> = []
+    for o in all { if marks(o) { out.push(o) } }
+    out
+}
+
+/// `ui.touch`'s play, 7 points, in sixteenths.
+priv const PLAY: i64 = 112
+
+/// How far the page was scrolled by touch `touch`, by the finger while it was down or by itself after, in sixteenths.
+priv fn scrolled(all: Vec<Out>, touch: u64, down: bool) -> i64 {
+    let sum: i64 = 0
+    for o in all { if o.kind == 6u32 && o.touch == touch && o.down == down { sum += o.b.to_i64() } }
+    sum
+}
+
+/// Whether the page went past its end by itself after touch `touch`.
+priv fn beyond(all: Vec<Out>, touch: u64) -> bool {
+    all.any({ o => o.kind == 6u32 && o.touch == touch && !o.down && seen(o.reply).past_end })
+}
+
+priv fn apart(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+/// What one replay has been told and has answered.
+struct Replay {
+    now: ui.touch.Seen
+    got: Vec<Out> = []
+    next: u64 = 0
+    frame: u64 = 0
+    touch: u64 = 0
+    down: bool = false
+}
+
+/// Takes what `ui.touch` says, and answers as the recorded host was answered to the same kind of event.
+priv fn Replay.answer(mut r: Replay, expected: Vec<Out>, kind: u32, mods: u32, a: i32, b: i32) -> ui.touch.Seen {
+    let k = r.next
+    while k < expected.len() {
+        let e = expected[k]
+        if e.kind == kind && (kind != 260u32 || (e.mods >> 28) == (mods >> 28)) { r.now = seen(e.reply); r.next = k + 1; break }
+        k += 1
+    }
+    r.got.push(Out { kind, mods, a, b, reply: 0u32, frame: r.frame, touch: r.touch, down: r.down })
+    r.now
+}
+
+/// Replays one trace. Says what differed, "" when nothing that matters did.
+priv fn replay(name: str, first: u32, lines: Vec<str>) -> str needs { std.sys.Stdio } {
+    let expected: Vec<Out> = []
+    // Which finger each line belongs to, and whether it is down, the same for both.
+    let touch: u64 = 0
+    let down = false
+    let frame: u64 = 0
+    let lifted: u64 = 0
+    let downs: Vec<(i64, i64)> = []
+    for line in lines {
+        let p = line.split(" ")
+        if p[0] == "in" {
+            if p[1] == "down" && p[6] == "0" { touch += 1; down = true; downs.push((int(p[3]), int(p[4]))) }
+            if (p[1] == "up" || p[1] == "cancel") && p[6] == "0" { down = false; lifted = frame }
+        } else if p[0] == "frame" {
+            frame += 1
+        } else if p[0] == "out" {
+            // What a lift leads to is still the finger's own.
+            expected.push(Out { kind: int(p[1]).to_u32(), mods: int(p[2]).to_u32(), a: int(p[3]).to_i32(), b: int(p[4]).to_i32(), reply: int(p[6]).to_u32(), frame, touch, down: down || (touch > 0 && frame == lifted) })
+        }
+    }
+    let t = ui.touch.Touch {}
+    let r = Replay { now: seen(first) }
+    // What a real finger may be shown ahead of its newest place: half its last step.
+    let lead: i64 = 0
+    let (last_x, last_y): (i64, i64) = (0, 0)
+    // What a scroll drags beyond the play at the frame that first finds the finger past it. The old hosts dropped it.
+    let over: Vec<i64> = []
+    let past = false
+    down = false
+    lifted = 0
+    for line in lines {
+        let p = line.split(" ")
+        if p[0] == "out" { continue }
+        r.down = down || (r.touch > 0 && r.frame == lifted)
+        let before = r.now
+        if p[0] == "frame" || (p[0] == "in" && p[1] == "up" && p[6] == "0") {
+            let (x, y) = if p[0] == "in" { (int(p[3]), int(p[4])) } else { (last_x, last_y) }
+            if !past && over.len() > 0 {
+                let (dx, dy) = (x - downs[over.len() - 1].0, y - downs[over.len() - 1].1)
+                if dx * dx + dy * dy > PLAY * PLAY {
+                    past = true
+                    if apart(dy, 0) > PLAY { over[over.len() - 1] = if dy > 0 { dy - PLAY } else { dy + PLAY } }
+                }
+            }
+        }
+        if p[0] == "in" {
+            let phase = match p[1] { "down" => ui.touch.DOWN, "move" => ui.touch.MOVE, "up" => ui.touch.UP, "cancel" => ui.touch.CANCEL, _ => ui.touch.HOVER }
+            if p[1] == "down" && p[6] == "0" { r.touch += 1; down = true; r.down = true; over.push(0); past = false }
+            let (x, y) = (int(p[3]), int(p[4]))
+            if p[6] == "0" {
+                if p[1] == "move" { lead = std.num.max<i64>(apart(x, last_x), apart(y, last_y)) / 2 }
+                last_x = x
+                last_y = y
+            }
+            let mods = phase | (if p[5] == "1" { ui.touch.MOUSE } else { 0u32 }) | (int(p[6]).to_u32() << 8)
+            let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods, a: x.to_i32(), b: y.to_i32(), t_ns: (int(p[2]) * 1000 + 1_000_000_000).to_u64() }
+            t.hear(ev, before) { kind, mods, a, b => r.answer(expected, kind, mods, a, b) }
+            if (p[1] == "up" || p[1] == "cancel") && p[6] == "0" { down = false; lifted = r.frame }
+        } else if p[0] == "wheel" {
+            let flags = if p[6] == "1" { ui.touch.NOTCHED } else { 0u32 }
+            let mods = (flags << 28) | ((int(p[2]) / 16).to_u32() << 14) | (int(p[3]) / 16).to_u32()
+            let ev = ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods, a: int(p[4]).to_i32(), b: int(p[5]).to_i32(), t_ns: (int(p[1]) * 1000 + 1_000_000_000).to_u64() }
+            t.hear(ev, before) { kind, mods, a, b => r.answer(expected, kind, mods, a, b) }
+        } else if p[0] == "frame" {
+            r.frame += 1
+            r.down = down
+            // A refresh is shown about one refresh after it began.
+            t.frame((int(p[1]) * 1000 + 1_016_666_667).to_u64(), before) { kind, mods, a, b => r.answer(expected, kind, mods, a, b) }
+        }
+    }
+    let got = r.got.clone()
+    let touches = r.touch
+    // Every press, release and pan, in order and at the same place, but for where a pan begins: where the play ends, on
+    // the way to where the old hosts began it.
+    let (a, b) = (marked(expected), marked(got))
+    for o in mut a {
+        if o.kind != 260u32 || o.mods >> 28 != 0u32 || o.touch == 0 { continue }
+        let (x0, y0) = downs[o.touch - 1]
+        let (dx, dy) = ((o.a.to_i64() - x0).to_f64(), (o.b.to_i64() - y0).to_f64())
+        let part = PLAY.to_f64() / std.f64.sqrt(dx * dx + dy * dy)
+        o.a = (x0 + (dx * part).to_i64()).to_i32()
+        o.b = (y0 + (dy * part).to_i64()).to_i32()
+    }
+    let same = a.len() == b.len()
+    for i in 0..std.num.min<u64>(a.len(), b.len()) {
+        if a[i].kind != b[i].kind || (a[i].kind == 260u32 && a[i].mods >> 28 != b[i].mods >> 28) || apart(a[i].a.to_i64(), b[i].a.to_i64()) > 8 || apart(a[i].b.to_i64(), b[i].b.to_i64()) > 8 { same = false }
+    }
+    if !same {
+        for o in a { std.sys.Stdio.eprintln("  was ${o.kind}/${o.mods >> 28} ${o.a},${o.b} frame ${o.frame}") }
+        for o in b { std.sys.Stdio.eprintln("  is  ${o.kind}/${o.mods >> 28} ${o.a},${o.b} frame ${o.frame}") }
+        return "other presses"
+    }
+    // Where a dragged thing is put, in each frame that puts it.
+    for e in expected {
+        if !(e.kind == 3u32 || (e.kind == 260u32 && e.mods >> 28 == 1u32)) || !e.down { continue }
+        for g in got {
+            if g.frame != e.frame || g.kind != e.kind || (g.kind == 260u32 && g.mods >> 28 != 1u32) || !g.down { continue }
+            if apart(g.a.to_i64(), e.a.to_i64()) > 8 + lead || apart(g.b.to_i64(), e.b.to_i64()) > 8 + lead { return "dragged to ${g.a},${g.b} in frame ${g.frame}, was ${e.a},${e.b}" }
+        }
+    }
+    for k in 0..=touches {
+        let (was, is) = (scrolled(expected, k, true), scrolled(got, k, true))
+        if was != 0 && k > 0 { was += over[k - 1] }
+        if apart(was, is) > 8 { return "finger ${k} scrolled ${is} sixteenths, was ${was}" }
+        let (slid, slides) = (scrolled(expected, k, false), scrolled(got, k, false))
+        if slid != 0 || slides != 0 { std.sys.Stdio.eprintln("$name: after finger ${k} the page went on ${slides / 16} points, was ${slid / 16}") }
+        // A glide is as far as it was, but for a few points: a refresh the host missed puts its steps elsewhere.
+        // Past the end the old hosts slowed by the frame, and a glide now slows by the clock: at 60 frames a second it
+        // goes less far there than it was, as it always did at 120.
+        let less = beyond(expected, k) && (slid < 0) == (slides < 0) && apart(slides, 0) < apart(slid, 0)
+        if (apart(slid, slides) > 25 * 16 && !less) || (slid == 0) != (slides == 0) { return "it glides otherwise after finger ${k}: ${slides}, was ${slid}" }
+    }
+    ""
+}
+
+priv fn all(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let name = ""
+    let first: u32 = 0
+    let lines: Vec<str> = []
+    let wrong: u64 = 0
+    for line in std.text.lines(text) {
+        if line.starts_with("trace ") {
+            if name != "" {
+                let said = replay(name, first, lines)
+                if said != "" { wrong += 1; std.sys.Stdio.eprintln("$path: $name: $said") }
+            }
+            let p = line.split(" ")
+            first = int(p[1]).to_u32()
+            name = "${line[7 + p[1].len()..]}"
+            lines = []
+        } else if line != "" {
+            lines.push(line.clone())
+        }
+    }
+    let said = replay(name, first, lines)
+    if said != "" { wrong += 1; std.sys.Stdio.eprintln("$path: $name: $said") }
+    wrong
+}
+
+/// One thing is not as the old host did, and is meant: a drag counts from where the play ends, not from the first place
+/// said past it, which on a busy phone is far off. So a pan begins there, and a scroll takes that way too. `replay`
+/// expects both of what was recorded.
+test "the browser's host gives Blood what it did" { provide { std.sys.Host } { assert all("pkg/ui/touch/traces/web.txt")? == 0 } }
+
+/// How fast `ui.touch.Trail` takes a finger to have gone when it lifts at 100 ms: 10 points down every 8 ms, then, from
+/// `rests_ms` before the lift on, the same place said over and over.
+priv fn flicked(rests_ms: u64) -> f32 {
+    let t = ui.touch.Trail {}
+    let y: f32 = 0.0
+    for k in 0..13u64 {
+        let at = k * 8_000_000
+        if at + rests_ms * 1_000_000 < 100_000_000 { y += 10.0 }
+        t.add(at, 0.0, y)
+    }
+    let (_, speed) = t.speed(100_000_000)
+    speed
+}
+
+test "a finger that rested flicks nothing, though the system goes on saying its place" {
+    assert flicked(0) > 1100.0
+    assert flicked(24) > 1100.0
+    assert flicked(48) == 0.0
+}
+
+test "two fingers that flick sideways say how fast before they end the pan" {
+    let t = ui.touch.Touch {}
+    let speed: f32 = 0.0
+    let after = false
+    // Something that pans is under them: every pan is taken.
+    let seen = ui.touch.Seen { panning: true }
+    for k in 0..6u64 {
+        let flags = ui.touch.PHASED | (if k == 0 { ui.touch.BEGINS } else if k == 5 { ui.touch.ENDS } else { 0u32 })
+        let ev = ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods: (flags << 28) | (200u32 << 14) | 300u32, a: 0 - 160, b: 0, t_ns: 1_000_000_000 + k * 8_000_000 }
+        t.hear(ev, seen) { kind, mods, a, _ =>
+            if kind == ui.EV_PAN && (mods >> 28) == ui.PAN_SPEED { speed = a.to_f32() / 16.0 }
+            if kind == ui.EV_PAN && (mods >> 28) == ui.PAN_END { after = speed != 0.0 }
+            seen
+        }
+    }
+    // 10 points every 8 ms.
+    assert after && speed < -1100.0 && speed > -1400.0
+}
+
+/// A host that is slow to draw hands a whole swipe over between two frames: the page still goes as far as the finger.
+test "a swipe that is over before a frame was drawn scrolls what the finger moved" {
+    let t = ui.touch.Touch {}
+    let scrolled: Vec<i32> = []
+    let nothing = seen(0u32)
+    let way: Vec<(u32, i32, u64)> = [(ui.touch.DOWN, 900, 0u64), (ui.touch.MOVE, 600, 75u64), (ui.touch.MOVE, 300, 150u64), (ui.touch.UP, 300, 151u64)]
+    for (phase, y, ms) in way {
+        let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: 1600, b: y * 16, t_ns: 1_000_000_000u64 + ms * 1_000_000 }
+        t.hear(ev, nothing) { kind, _mods, _a, b => if kind == 6u32 { scrolled.push(b) }; nothing }
+    }
+    let sum: i64 = 0
+    for b in scrolled { sum += b.to_i64() }
+    // 600 points, less the 7 of play before a drag is one.
+    assert (if sum < 0 { 0 - sum } else { sum }) >= 590 * 16
+}

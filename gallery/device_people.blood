@@ -1,0 +1,60 @@
+/// The Device tab's rows for contacts, the calendar, reminders and pasted pictures. `device.blood` calls them.
+namespace gallery
+
+pub enum PeopleAct { Pick, All, Add, Remind, PastePicture, CopyPicture }
+
+pub struct PeopleRows { all: bool = false, reminds: bool = false, reminding: bool = false, person: str = "", everyone: str = "", event: str = "", reminder: str = "", picture: str = "" }
+
+pub fn people_start(mut c: ui.Cmds<Msg>) {
+    let _ = contacts.here(mut c)
+    let _ = calendar.here(mut c)
+}
+
+pub fn PeopleRows.act(mut m: PeopleRows, a: PeopleAct, photo: str, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Pick => { let _ = contacts.pick(mut c) }
+        .All => { let _ = contacts.all(mut c) }
+        .Add => { m.reminding = false; let _ = calendar.add(mut c, calendar.Appointment { title: "Try Blood", from: 1_798_800_000.0, to: 1_798_803_600.0 }) }
+        .Remind => { m.reminding = true; let _ = calendar.remind(mut c, calendar.Reminder { title: "Try Blood" }) }
+        .PastePicture => { let _ = clipboard.paste_picture(mut c) }
+        .CopyPicture => clipboard.copy_picture(mut c, photo)
+    }
+}
+
+pub fn PeopleRows.contact(mut m: PeopleRows, h: contacts.Event) {
+    match h {
+        .Here(there) => m.all = there == .Yes
+        .Picked(p) => m.person = p.name.clone()
+        .All(found) => m.everyone = gallery.counted(found.len(), "contact")
+        .Access(_) => ()
+        .Failed(e) => m.person = e.words.clone()
+    }
+}
+
+pub fn PeopleRows.date(mut m: PeopleRows, h: calendar.Event) {
+    match h {
+        .Here(there) => m.reminds = there.reminders == .Yes
+        .Added(_) => m.dated("Added")
+        .Access(_) | .Agenda(_) | .Reminders(_) | .Completed(_) => ()
+        .Failed(e) => m.dated(e.words.clone())
+    }
+}
+
+/// An answer does not say what was asked for, so it goes to the row that asked last.
+priv fn PeopleRows.dated(mut m: PeopleRows, answer: str) {
+    if m.reminding { m.reminder = answer.clone() } else { m.event = answer.clone() }
+}
+
+/// The rows. Those for what this device lacks are left out.
+pub fn App.people_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let m = s.device.people
+    vein.section(mut v, e, "people", "People", "") { mut v =>
+        ask(mut v, e, "Pick a contact", m.person, .People(.Pick))
+        if m.all { ask(mut v, e, "Read all contacts", m.everyone, .People(.All)) }
+        ask(mut v, e, "Add to calendar", m.event, .People(.Add))
+        if m.reminds { ask(mut v, e, "Add a reminder", m.reminder, .People(.Remind)) }
+        ask(mut v, e, "Paste a picture", "", .People(.PastePicture))
+        if m.picture != "" { vein.cell(mut v, e, "pasted", vein.Cell {}) { mut v => vein.picture(mut v, e, "pasted", m.picture, "The pasted picture", 200.0, 200.0, vein.PictureSpec {}) } }
+        if s.device.photo.starts_with("tmp:") { ask(mut v, e, "Copy the picked photo", "", .People(.CopyPicture)) }
+    }
+}

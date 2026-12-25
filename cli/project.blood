@@ -1,0 +1,363 @@
+/// A project: one app in a folder of its own, or this framework's folder with its example apps.
+///
+///     notes/
+///       app.json         name, bundle identifier, permission texts
+///       package.blood    the Blood package and the plugins it uses
+///       app.blood        your code
+///       widget/          home screen widgets, if there are any
+///       assets/          files that go into the app
+///       .vein/           the framework, put there by `vein`. Not yours to edit, and not for git
+namespace tool
+
+pub const VERSION: str = "0.2.6"
+/// The compiler that goes with it.
+pub const BLOOD: str = "0.0.22"
+/// What a phone, a Mac and a browser say when Blood has stopped, and what the button there says. Each build writes
+/// them where its host reads them.
+pub const STOPPED: str = "Something went wrong."
+pub const START_AGAIN: str = "Start again"
+
+pub struct App {
+    /// The Blood package. The commands know the app by it.
+    name: str
+    /// Its folder in the project, "" when that is the project's own.
+    folder: str
+    config: Data
+    /// The Xcode target's name where the title's is taken. It is not in `config`, which commands write back to app.json.
+    apart: str = ""
+}
+
+/// A Blood package the project knows: one of its own folders, one of the framework's, one fetched from `url`, or a copy of
+/// the folder `source`.
+pub struct Pack { name: str, folder: str, deps: Vec<str>, url: str = "", source: str = "" }
+pub struct Plugin { name: str, folder: str, info: Data }
+
+pub struct Project {
+    /// The framework's folder, where this tool lives.
+    home: str
+    root: str
+    /// Where the framework's packages are in the project.
+    pkg: str
+    apps: Vec<App>
+    packs: Vec<Pack>
+    /// Set while `vein add`, `update` and `remove` work: nothing of a plugin is run then, so what it declares is not read.
+    adding: bool = false
+    /// Set by `vein dev`: the app is built with `drive`, so that `vein do` can see and use it.
+    drive: bool = false
+    /// Set by `vein dev`: the copy of the project the compiler runs in, "" for the project itself (`shadow.blood`).
+    build_in: str = ""
+}
+
+/// Files the tool writes for Xcode.
+pub const MADE: str = ".vein/made"
+
+/// The Android service that keeps a recording going, as the plugin.json of a package that records names it in
+/// `"background_recording"`. None for an app with no such package.
+pub fn recording_service(mods: Vec<Plugin>) -> Option<str> {
+    for m in mods { if m.info.word("background_recording", "") != "" { return .Some(m.info.word("background_recording", "")) } }
+    .None
+}
+
+/// `"background_recording"` in app.json, for an app with a package that records: a recording goes on while the app is
+/// left. The words are what Android's notification says, `true` for "Recording". None when the app does not ask.
+pub fn recording_away(config: Data, mods: Vec<Plugin>) -> Option<str> {
+    if recording_service(mods) is .None { return .None }
+    if config.flag("background_recording") { return .Some("Recording") }
+    let words = config.word("background_recording", "")
+    if words == "" { .None } else { .Some(words) }
+}
+
+/// What people see under the icon.
+pub fn App.title(a: App) -> str { a.config.word("name", a.name) }
+pub fn App.bundle(a: App) -> str { a.config.word("bundle", "") }
+/// A file in the app's folder, from the project's.
+pub fn App.path(a: App, file: str) -> str { join(a.folder, file) }
+
+/// The name of the Xcode target.
+pub fn App.target(a: App) -> str {
+    if a.apart != "" { return a.apart.clone() }
+    if a.config.at("target") is .Text(t) { return t.clone() }
+    word_of(a.title())
+}
+
+/// Two apps whose titles make one name would be one Xcode target: the second would take the first's place, and a build of
+/// one would make the other. Each of those gets its package's name too. Case tells nothing apart, as on the Mac's disks.
+/// The programs an app carries, `<name>Widgets` and `<name>Share`, take names as well.
+fn Project.tell_apart(mut p: Project) fails { Stop } {
+    let bases = p.apps.map { a => std.text.lower(a.target()) }
+    for i in 0..p.apps.len() {
+        if p.apps[i].config.has("target") { continue }
+        let taken = false
+        for j in 0..bases.len() { if j != i && (bases[i] == bases[j] || bases[i] == "${bases[j]}widgets" || bases[i] == "${bases[j]}share") { taken = true } }
+        if taken {
+            p.apps[i].apart = "${p.apps[i].target()}_${p.apps[i].name}"
+        }
+    }
+    for i in 0..p.apps.len() {
+        for j in 0..i {
+            if std.text.lower(p.apps[i].target()) == std.text.lower(p.apps[j].target()) {
+                fail Stop { words: "${p.apps[j].name} and ${p.apps[i].name} both have the Xcode target \"${p.apps[i].target()}\". Give one of them another \"target\" in its app.json." }
+            }
+        }
+    }
+}
+
+/// The name of what `vein build` makes: the app's title, and its package's name too where another app of the project has
+/// that title, so that one build never takes the place of another's.
+pub fn Project.file_name(p: Project, a: App) -> str {
+    let title = std.text.lower(a.title())
+    if p.apps.any({ x => x.name != a.name && std.text.lower(x.title()) == title }) { "${a.title()} (${a.name})" } else { a.title() }
+}
+
+/// Only letters, digits and _.
+fn word_of(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c > 127 || c == 95 || std.text.is_ascii_alnum(c.to_u8()) { out.push_scalar(c) } }
+    out
+}
+
+pub fn Project.path(p: Project, file: str) -> str { join(p.root, file) }
+/// Where a path someone typed leads: as it stands when it starts at the top of the disk, else from the project.
+pub fn Project.given(p: Project, file: str) -> str { if file.starts_with("/") { file.clone() } else { p.path(file) } }
+pub fn Project.blood(p: Project) -> str { compiler(p.home) }
+pub fn compiler(home: str) -> str { "$home/.toolchain/blood-$BLOOD/blood" }
+pub fn Project.own(p: Project) -> bool { p.home == p.root }
+/// What people get, and what is only used on the way there. Blood reads the first folder with a standalone app's code,
+/// and would stop at the links Xcode makes.
+pub fn Project.build(p: Project, file: str) -> str { join(p.path("build"), file) }
+pub fn Project.work(p: Project, file: str) -> str { join(p.path(".vein"), file) }
+
+/// Whether this vein came from install.sh, and not from a clone of its repository.
+pub fn installed(home: str) -> bool needs { std.sys.Fs } { exists("$home/bin/vein") && !exists("$home/cli") }
+
+/// Paths in messages read better without the way to the project. One into a plugin's copy names the folder it was copied
+/// from: a change made in the copy is lost at the next build.
+/// The folders that are packages, as `workspace.blood` names them: Blood has to be told.
+fn Project.members(p: Project) -> Vec<str> needs { std.sys.Fs } {
+    let members: Vec<str> = []
+    for k in p.packs { if !k.folder.starts_with(p.pkg) { members.push(if k.folder == "" { "." } else { k.folder.clone() }) } }
+    members.push("${p.pkg}/**")
+    // The tool shares the protocol of `vein do` with the apps.
+    if p.own() && exists(p.path("cli/package.blood")) { members.push("cli"); members.push("cli/live") }
+    if p.apps.len() > 0 { members.push("$DECLARES/**"); members.push("$BRIDGES/**") }
+    members.push(WORDS.clone())
+    members
+}
+
+/// Where the compiler runs.
+pub fn Project.cwd(p: Project) -> str { if p.build_in == "" { p.root.clone() } else { p.build_in.clone() } }
+
+pub fn Project.short(p: Project, words: str) -> str {
+    let out = words.clone()
+    for a in p.apps { out = out.replace("/.vein/live/${a.name}/", "/") }
+    out = out.replace("${p.root}/", "")
+    // Xcode says /tmp for /private/tmp.
+    if p.root.starts_with("/private/") { out = out.replace("${p.root[8..]}/", "") }
+    for k in p.packs { if k.source != "" { out = out.replace("${k.folder}/", "${k.source}/") } }
+    out
+}
+
+pub fn home() -> str needs { std.sys.Env } fails { Stop } {
+    std.sys.Env.var("VEIN_HOME") ?? fail Stop { words: "Start this with the `vein` script in the framework's folder." }
+}
+
+pub fn here() -> str needs { std.sys.Fs } { std.sys.Fs.resolve(".") ?? "." }
+
+/// The project around the folder the person is in.
+pub fn open_project() -> Project needs { Mac } fails { Stop } {
+    let at = here()
+    let root: Option<str> = .None
+    let near: Option<str> = .None
+    while at != "" && at != "." {
+        if exists("$at/workspace.blood") { root = .Some(at.clone()); break }
+        if near is .None && exists("$at/app.json") { near = .Some(at.clone()) }
+        at = folder_of(at)
+    }
+    let found = if root is .Some(r) { r.clone() } else if near is .Some(n) { n.clone() } else {
+        fail Stop { words: "There is no app here. Make one with: vein new notes", code: 3 }
+    }
+    open_at(found)?
+}
+
+pub fn open_at(root: str) -> Project needs { Mac } fails { Stop } {
+    let home = home()?
+    let own = home == root
+    let p = Project { home, root: root.clone(), pkg: if own { "pkg" } else { ".vein/pkg" }, apps: [], packs: [] }
+    if !own { p.bring()? }
+    p.look()?
+    if p.apps.len() == 0 { fail Stop { words: "There is no app.json in ${p.root}." } }
+    p
+}
+
+/// Reads which apps and packages there are.
+pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
+    p.apps = []
+    p.packs = []
+    let files = walk(p.root).filter { f => name_of(f) == "package.blood" && !f.starts_with("build/") && f != "cli/package.blood" && f != "cli/live/package.blood" }
+    if !p.own() { for f in walk(p.path(p.pkg)) { if name_of(f) == "package.blood" { files.push(join(p.pkg, f)) } } }
+    for f in files {
+        let pack = read_pack(read_text(p.path(f))?, folder_of(f))
+        let folder = if pack.folder == "." { "" } else { pack.folder.clone() }
+        if exists(p.path(join(folder, "app.json"))) {
+            let file = join(folder, "app.json")
+            p.apps.push(App { name: pack.name.clone(), folder: folder.clone(), config: parse(read_text(p.path(file))?, file)? })
+        }
+        p.packs.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone() })
+    }
+    for k in p.copies()? { p.packs.push(k.clone()) }
+    p.add_fakes()
+    p.tell_apart()?
+    write(p.path("workspace.blood"), "Workspace { members: [${std.text.join(p.members().map { m => "\"$m\"" }, ", ")}] }\n")?
+    // What package.lock holds, fetched.
+    let locked = p.locked()
+    p.fetch(locked)?
+    for l in locked {
+        let file = join(l.folder(), "package.blood")
+        if !exists(p.path(file)) { continue }
+        let pack = read_pack(read_text(p.path(file))?, l.folder())
+        p.packs.push(Pack { name: l.name.clone(), folder: l.folder(), deps: pack.deps.clone(), url: l.url.clone() })
+    }
+    // Two packages with one name would not compile.
+    let seen: Map<str, str> = Map.new()
+    for k in p.packs {
+        let where_ = if k.url != "" { k.url.clone() } else if k.source != "" { k.source.clone() } else if k.folder == "" { "the project's own folder" } else { k.folder.clone() }
+        if seen.get_view(k.name) is .Some(other) { fail Stop { words: "Two packages are called ${k.name}: one from $other and one from $where_. One of them needs another name." } }
+        seen.insert(k.name.clone(), where_)
+    }
+    // A plugin may also name, in its plugin.json, the plugins it needs: a fetched one cannot list them in package.blood.
+    for i in 0..p.packs.len() {
+        let owner = p.packs[i].name.clone()
+        let .Some(file) = p.manifest_file(p.packs[i].folder)? else { continue }
+        for name in parse(read_text(p.path(file))?, file)?.words("uses") {
+            if p.pack(name) is .None { fail Stop { words: "$owner needs the plugin $name, which is not here. Add it with: vein add, and the git address or folder of $name." } }
+            if !has(p.packs[i].deps, name) { p.packs[i].deps.push(name.clone()) }
+        }
+    }
+    // Those of apps and widgets that are gone would not compile.
+    for f in list(p.path(BRIDGES)) { if p.pack(f.name.replace(".driven", "")) is .None { remove(p.path("$BRIDGES/${f.name}")) } }
+    for a in p.apps { p.bridge(a)? }
+    p.write_words()?
+    p.drop_old_copy()
+}
+
+/// A plugin added from a folder brings its fake with it: the package in its folder "fake", for the app's tests. Blood
+/// leaves packages inside a fetched one behind, so one from git brings none.
+fn Project.add_fakes(mut p: Project) needs { std.sys.Fs } {
+    let found: Vec<Pack> = []
+    for k in p.packs {
+        if k.source == "" { continue }
+        let folder = join(k.folder, "fake")
+        if !exists(p.path(join(folder, "package.blood"))) { continue }
+        let text = std.sys.Fs.read(p.path(join(folder, "package.blood"))) ?? []
+        let pack = read_pack(std.text.from_utf8_lossy(text), folder)
+        found.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone(), source: k.source.clone() })
+    }
+    for k in found { p.packs.push(k.clone()) }
+}
+
+/// The name and the packages it uses, from the text of a package.blood.
+pub fn read_pack(blood: str, folder: str) -> Pack {
+    let text = uncommented(blood)
+    let name = (next_quoted(text, "name:", 0) ?? ("", 0)).0
+    let deps: Vec<str> = []
+    let at = text.find("Dep {") ?? text.len()
+    while at < text.len() {
+        let .Some(found) = next_quoted(text, "name:", at) else { break }
+        deps.push(found.0.clone())
+        at = text.find_from("Dep {", found.1) ?? text.len()
+    }
+    Pack { name, folder: folder.clone(), deps }
+}
+
+pub fn uncommented(blood: str) -> str {
+    let out = ""
+    for l in blood.lines() { out.push(before(l, "//")); out.push("\n") }
+    out
+}
+
+/// What comes before `mark`, or all of it.
+pub fn before(s: str, mark: str) -> str { try { s.split_once(mark)?.before } catch { NotFound {} => s.clone() } }
+
+/// The text in quotes after `mark`, and where it ends.
+pub fn next_quoted(text: str, mark: str, from: u64) -> Option<(str, u64)> {
+    try {
+        let at = text.find_from(mark, from)? + mark.len()
+        let open = text.find_from("\"", at)? + 1
+        let close = text.find_from("\"", open)?
+        .Some((text[open..close].clone(), close + 1))
+    } catch { NotFound {} => .None }
+}
+
+pub fn Project.pack(p: Project, name: str) -> Option<Pack> {
+    for k in p.packs { if k.name == name { return .Some(k.clone()) } }
+    .None
+}
+
+/// Every package `name` uses, directly or through others, itself included.
+pub fn Project.used(p: Project, name: str) -> Vec<Pack> {
+    let seen: Vec<Pack> = []
+    let todo: Vec<str> = [name.clone()]
+    while todo.len() > 0 {
+        let next = todo.pop() ?? ""
+        if seen.any({ k => k.name == next }) { continue }
+        if p.pack(next) is .Some(k) {
+            for d in k.deps { todo.push(d.clone()) }
+            seen.push(k.clone())
+        }
+    }
+    seen.sort_by { a, b => a.name.cmp(b.name) }
+    seen
+}
+
+/// The packages among them that bring code for the phone or the browser. One that names no files in plugin.json brings
+/// what lies in its folder: every .swift and .kt file, and `<name>.js`.
+pub fn Project.plugins(p: Project, name: str) -> Vec<Plugin> needs { std.sys.Fs } fails { Stop } {
+    let found: Vec<Plugin> = []
+    for k in p.used(name) {
+        let info = p.plugin_info(k.name, k.folder)?
+        if info.fields().len() == 0 { continue }
+        let m = Plugin { name: k.name.clone(), folder: k.folder.clone(), info }
+        p.check_plugin(m)?
+        found.push(m)
+    }
+    found
+}
+
+/// The app someone means: the one they name, the one whose folder they are in, or the only one.
+pub fn Project.app(p: Project, name: str) -> App needs { std.sys.Fs } fails { Stop } {
+    for a in p.apps { if a.name == name { return a.clone() } }
+    let names = std.text.join(p.apps.map { a => a.name.clone() }, ", ")
+    if name != "" { fail Stop { words: "There is no app \"$name\" here. There is: $names" } }
+    let at = here()
+    for a in p.apps { if a.folder != "" && "$at/".starts_with("${p.path(a.folder)}/") { return a.clone() } }
+    if p.apps.len() == 1 { return p.apps[0].clone() }
+    fail Stop { words: "Which app? There is: $names" }
+}
+
+/// Puts this version of the framework into the project. The Mac copies files without using more room on the disk.
+pub fn Project.bring(p: Project) needs { Mac } fails { Stop } {
+    let mark = p.path(".vein/version")
+    let now = "$VERSION ${newest(join(p.home, "pkg"))}"
+    let had = if exists(mark) { read_text(mark)? } else { "" }
+    if had == now { return }
+    make_dir(p.path(".vein"))?
+    let next = p.path(".vein/pkg.new")
+    remove(next)
+    or_stop(run(["cp", if std.os.target() is .MacOs { "-Rc" } else { "-R" }, join(p.home, "pkg"), next.clone()]))?
+    remove(p.path(p.pkg))
+    or_stop(run(["mv", next, p.path(p.pkg)]))?
+    // Blood reads its packages from here, and git should not.
+    write(p.path(".vein/.gitignore"), "*\n")?
+    write(mark, now)?
+    if had != "" { say(dim("Brought the framework in .vein up to date.")) }
+}
+
+/// When a file in `folder` last changed.
+fn newest(folder: str) -> i64 needs { std.sys.Fs } {
+    let last: i64 = 0
+    for f in walk(folder) {
+        let at = try { std.sys.Fs.stat("$folder/$f")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        if at > last { last = at }
+    }
+    last
+}

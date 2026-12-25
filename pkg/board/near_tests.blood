@@ -1,0 +1,168 @@
+/// `board.columns` with more cards than it makes.
+namespace board.near_tests
+
+priv enum Msg { Plan(board.Tap) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    columns: Vec<board.Column> = []
+    plan: board.Board = board.Board {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            board.columns(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => "Card $id" }, { mut v, e, id => card(mut v, e, id) })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Plan(t) => { let _ = s.plan.follow(t, mut s.columns) } }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// No two neighbours are as tall.
+priv fn card(mut v: ui.View<Msg>, e: vein.Env, id: u64) {
+    vein.text(mut v, e, "words", "Card $id", .Body, .Primary)
+    for i in 0..id % 3 { vein.text(mut v, e, "more $i", "and more about it", .Footnote, .Secondary) }
+}
+
+priv fn started(mut p: testing.Phone<Msg>, move first: Vec<u64>, move last: Vec<u64>) -> App {
+    let columns: Vec<board.Column> = [
+        board.Column { id: 1u64, title: "To do", cards: first }
+        board.Column { id: 2u64, title: "Doing", cards: [901u64, 902u64] }
+        board.Column { id: 3u64, title: "Done", cards: last }
+    ]
+    let app = App { system: p.system, columns }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+priv fn place(app: App, column: u64, card: u64) -> u64 {
+    for i in 0..app.columns[column].cards.len() { if app.columns[column].cards[i] == card { return i } }
+    9999u64
+}
+
+test "board: only the cards near the screen are made, and nothing jumps on the way back up" {
+    let p = testing.phone_of<Msg>(900, 600)
+    let app = started(mut p, [i + 1 for i in 0..600u64], [])
+    assert p.gone("Card 60") && p.gone("Card 600")
+    let x = p.rect("Card 1").x + 20.0
+    // Far past anything that has been measured.
+    p.wheel(mut app, x, 300.0, 9000.0)
+    assert p.settle(mut app)
+    assert p.gone("Card 1")
+    for step in 0..30u64 {
+        // A card in the middle of the screen moves by what the wheel was turned, and no more.
+        let at: u64 = 0
+        let y: f32 = 0.0
+        for id in 1..601u64 {
+            if p.find("Card $id") is .Some(f) && f.rect.y > 200.0 && at == 0 { at = id; y = f.rect.y }
+        }
+        assert at > 0
+        p.wheel(mut app, x, 300.0, -90.0)
+        assert p.settle(mut app)
+        let moved = p.rect("Card $at").y - y
+        assert p.check(std.f32.abs(moved - 90.0) < 1.0, "step $step: card $at moved by $moved")
+    }
+}
+
+test "board: a card carried to a column that was never made lands where the finger is" {
+    let p = testing.phone_of<Msg>(320, 640)
+    let app = started(mut p, [1u64, 2u64], [301u64 + i for i in 0..200u64])
+    assert p.gone("Card 301")
+    let r = p.rect("Card 1")
+    p.finger_down(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+    p.wait(mut app, 0.6)
+    p.move_to(mut app, 312.0, 300.0)
+    p.wait(mut app, 0.9)
+    assert p.check(app.plan.at == 1u64, "the next column came: ${app.plan.at}")
+    p.move_to(mut app, 160.0, 300.0)
+    p.wait(mut app, 0.6)
+    p.move_to(mut app, 312.0, 300.0)
+    p.wait(mut app, 0.9)
+    assert p.check(app.plan.at == 2u64, "and the one after it: ${app.plan.at}")
+    p.move_to(mut app, 160.0, 300.0)
+    p.wait(mut app, 0.6)
+    let third = p.rect("Card 303")
+    p.move_to(mut app, 160.0, third.y + third.h * 0.5 - 3.0)
+    p.wait(mut app, 0.3)
+    let third = p.rect("Card 303")
+    p.move_to(mut app, 160.0, third.y + third.h * 0.5 - 3.0)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(place(app, 2, 1u64) == 2u64, "card 1 is at ${place(app, 2, 1u64)}")
+    assert app.columns[2].cards.len() == 201 && app.columns[0].cards.len() == 1
+}
+
+test "board: a card carried far down a long column is still held when its place is long out of sight" {
+    let p = testing.phone_of<Msg>(900, 600)
+    let app = started(mut p, [i + 1 for i in 0..200u64], [])
+    let r = p.rect("Card 1")
+    let x = r.x + r.w * 0.5
+    p.finger_down(mut app, x, r.y + r.h * 0.5)
+    p.wait(mut app, 0.6)
+    p.move_to(mut app, x, 590.0)
+    p.wait(mut app, 6.0)
+    assert p.gone("Card 2")
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(place(app, 0, 1u64) > 40u64 && app.columns[0].cards.len() == 200, "card 1 is at ${place(app, 0, 1u64)}")
+}
+
+test "board: the card the keyboard is on stays made as it is moved down and down" {
+    let p = testing.phone_of<Msg>(900, 600)
+    p.mouse()
+    let app = started(mut p, [i + 1 for i in 0..200u64], [])
+    assert p.tap(mut app, "Card 1")
+    for _ in 0..40u64 {
+        assert p.key(mut app, "opt+down")
+        assert p.settle(mut app)
+    }
+    assert p.check(place(app, 0, 1u64) == 40u64, "card 1 is at ${place(app, 0, 1u64)}")
+}
+
+test "board: a column that was paged away is where it was left" {
+    let p = testing.phone_of<Msg>(320, 640)
+    let app = started(mut p, [i + 1 for i in 0..200u64], [])
+    p.wheel(mut app, 160.0, 300.0, 2000.0)
+    assert p.settle(mut app)
+    let at: u64 = 0
+    let y: f32 = 0.0
+    for id in 1..201u64 {
+        if p.find("Card $id") is .Some(f) && f.rect.y > 200.0 && at == 0 { at = id; y = f.rect.y }
+    }
+    assert at > 0
+    for to in [2u64, 0u64] {
+        app.plan.at = to
+        p.show(mut app)
+        assert p.settle(mut app)
+    }
+    assert p.check(std.f32.abs(p.rect("Card $at").y - y) < 1.0, "card $at moved from $y")
+}
+
+/// Whether the keyboard is on card `id`, and that shows whole in the window.
+priv fn stands(p: testing.Phone<Msg>, id: u64) -> bool {
+    let .Some(node) = p.w.slab.v.decl.find(p.w.focused()) else { return false }
+    let at = p.w.slab.shown.presented[node.to_u64()]
+    let .Some(found) = p.find("Card $id") else { return false }
+    found.rect.y >= at.y && found.rect.y + found.rect.h <= at.y + at.h && found.rect.x >= at.x && found.rect.x < at.x + at.w && at.y >= p.rect("To do").y && at.y + at.h <= 600.0
+}
+
+test "board: Tab walks down a column past the cards that were made, and Shift+Tab back" {
+    let p = testing.phone_of<Msg>(900, 600)
+    let app = started(mut p, [i + 1 for i in 0..200u64], [])
+    assert p.gone("Card 60")
+    for i in 1..61u64 {
+        assert p.key(mut app, "tab")
+        p.wait(mut app, 0.3)
+        assert p.check(stands(p, i), "tab $i")
+    }
+    for i in 1..60u64 {
+        assert p.key(mut app, "shift+tab")
+        p.wait(mut app, 0.3)
+        assert p.check(stands(p, 60 - i), "back to ${60 - i}")
+    }
+}

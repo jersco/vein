@@ -1,0 +1,658 @@
+/// The literals `vein dev` can put on the screen before the compile is done: which ones, the copy of a file that reads
+/// them by number, and what a save changed. Only words here: see `docs/design/literal-reload.md`.
+///
+/// When in doubt, a literal stays as written and a save is compiled.
+namespace tool.live
+
+/// What a save asks for. `Send`: the literals that differ from the code on screen, as `ui.EV_TELL` carries them, the
+/// whole set and "" for none. `Compile`: something else differs, or might.
+pub enum Change { Send(str), Compile }
+
+/// What has been read of the framework.
+pub struct Reader { framework: Sigs }
+
+/// `framework` is the code whose functions and structs the app calls.
+pub fn reader(framework: Vec<str>) -> Reader {
+    let s = sigs()
+    for code in framework { s.read(code.clone()) }
+    Reader { framework: s }
+}
+
+fn Reader.sigs(r: Reader, files: Vec<(str, str)>) -> Sigs {
+    let s = r.framework.clone()
+    for f in files { s.read(f.1.clone()) }
+    s
+}
+
+/// Each of the app's drawing files, path and code, as it is compiled for `vein dev`: the literals read by number.
+pub fn Reader.copies(r: Reader, files: Vec<(str, str)>) -> Vec<str> {
+    let s = r.sigs(files.clone())
+    let out: Vec<str> = []
+    for i in 0..files.len() {
+        let code = files[i].1.clone()
+        let t = lex(code)
+        out.push(wrapped(code, t, spots(code, t, s), i))
+    }
+    out
+}
+
+/// Whether code calls `dbg`, the one of `std`, anywhere but in its strings and comments.
+pub fn calls_dbg(code: str) -> bool {
+    let t = lex(code)
+    for i in 0..t.len() {
+        if t[i].kind != .Word || piece(code, t, i) != "dbg" || !is_p(code, t, i + 1u64, "(") { continue }
+        if i == 0u64 || piece(code, t, i - 1u64) == "std" { return true }
+        // A method of that name, or the app's own declaration of one.
+        if piece(code, t, i - 1u64) == "fn" { continue }
+        if !is_p(code, t, i - 1u64, ".") || i >= 2u64 && piece(code, t, i - 2u64) == "std" { return true }
+    }
+    false
+}
+
+fn in_name(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+
+/// What a piece of code is. `Text` is a string that says just what is in it, `Other` any other string, and `Typed` a
+/// number with its type written on it.
+@derive(Copy, Eq)
+enum Piece { Word, Text, Other, Float, Int, Typed, Letter, Mark }
+
+/// What stands before a piece: nothing, spaces or a comment, or an end of line among them. Lines matter to Blood.
+@derive(Copy, Eq)
+enum Gap { Tight, Spaced, Broken }
+
+struct Tok { kind: Piece, gap: Gap, at: u64, end: u64 }
+
+/// Where the string that opens at `i` is over, and whether it says just what is in it. With a `$` in it, it may read
+/// something (`$name`, `${…}`) or say less than it shows (`$$`), and one that goes over two lines is left as it is.
+fn string_end(code: str, i: u64) -> (u64, bool) {
+    let n = code.len()
+    let at = i + 1u64
+    let whole = true
+    while at < n && code.byte(at) != '"' {
+        let c = code.byte(at)
+        if c == '\n' { whole = false }
+        if c == '\\' { at += 2; continue }
+        if c == '$' {
+            whole = false
+            if at + 1u64 < n && code.byte(at + 1u64) == '{' {
+                let depth: u64 = 0
+                at += 1
+                while at < n {
+                    let d = code.byte(at)
+                    if d == '"' { at = string_end(code, at).0; continue }
+                    if d == '{' { depth += 1 }
+                    if d == '}' { depth -= 1; if depth == 0u64 { break } }
+                    at += 1
+                }
+            }
+        }
+        at += 1
+    }
+    (std.num.min<u64>(at + 1u64, n), whole && at < n && code.byte(at) == '"')
+}
+
+/// Where the raw string whose `#`s or quote start at `i` is over, or nothing when none starts there.
+fn raw_end(code: str, i: u64) -> Option<u64> {
+    let n = code.len()
+    let at = i
+    while at < n && code.byte(at) == '#' { at += 1 }
+    let hashes = at - i
+    if at >= n || code.byte(at) != '"' { return .None }
+    at += 1
+    while at < n {
+        if code.byte(at) == '"' {
+            let k: u64 = 0
+            while k < hashes && at + 1u64 + k < n && code.byte(at + 1u64 + k) == '#' { k += 1 }
+            if k == hashes { return .Some(at + 1u64 + hashes) }
+        }
+        at += 1
+    }
+    .Some(n)
+}
+
+/// Whether a byte is the second or a later one of a character.
+fn in_char(c: u8) -> bool { c >= 128u8 && c < 192u8 }
+
+/// Whether the quote at `i` is followed by one character and another quote.
+fn closes_letter(code: str, i: u64) -> bool {
+    let at = i + 2u64
+    while at < code.len() && in_char(code.byte(at)) { at += 1 }
+    at < code.len() && code.byte(at) == '\''
+}
+
+/// The pieces of a file, without its comments and spaces.
+fn lex(code: str) -> Vec<Tok> {
+    let out: Vec<Tok> = []
+    let n = code.len()
+    let i: u64 = 0
+    // Nothing stands before the first piece, however many lines there are.
+    let gap: Gap = .Broken
+    while i < n {
+        let c = code.byte(i)
+        let d = if i + 1u64 < n { code.byte(i + 1u64) } else { 0u8 }
+        if c == ' ' || c == '\t' || c == '\r' { if gap == .Tight { gap = .Spaced }; i += 1; continue }
+        if c == '\n' { gap = .Broken; i += 1; continue }
+        if c == '/' && d == '/' { if gap == .Tight { gap = .Spaced }; while i < n && code.byte(i) != '\n' { i += 1 }; continue }
+        let at = i
+        let kind: Piece = .Mark
+        if c == '"' && d == '"' && i + 2u64 < n && code.byte(i + 2u64) == '"' {
+            i += 3
+            while i + 2u64 < n && !(code.byte(i) == '"' && code.byte(i + 1u64) == '"' && code.byte(i + 2u64) == '"') { i += if code.byte(i) == '\\' { 2u64 } else { 1u64 } }
+            i = std.num.min<u64>(i + 3u64, n)
+            kind = .Other
+        } else if c == '"' {
+            let (end, whole) = string_end(code, i)
+            i = end
+            kind = if whole { .Text } else { .Other }
+        } else if c == '\'' && (d == '\\' || closes_letter(code, i)) {
+            i += 2
+            while i < n && code.byte(i) != '\'' && code.byte(i) != '\n' { i += 1 }
+            i += 1
+            kind = .Letter
+        } else if std.text.is_ascii_digit(c) {
+            let hex = c == '0' && d == 'x'
+            if hex { i += 2 }
+            kind = .Int
+            while i < n && (std.text.is_ascii_digit(code.byte(i)) || code.byte(i) == '_' || hex && std.text.is_ascii_hexdigit(code.byte(i))) { i += 1 }
+            if !hex && i + 1u64 < n && code.byte(i) == '.' && std.text.is_ascii_digit(code.byte(i + 1u64)) {
+                kind = .Float
+                i += 1
+                while i < n && (std.text.is_ascii_digit(code.byte(i)) || code.byte(i) == '_') { i += 1 }
+            }
+            if i < n && in_name(code.byte(i)) { kind = .Typed; while i < n && in_name(code.byte(i)) { i += 1 } }
+        } else if in_name(c) {
+            while i < n && in_name(code.byte(i)) { i += 1 }
+            kind = .Word
+            // `r"…"`, `r#"…"#` and `b"…"` are not plain words, and a raw one may hold what looks like code.
+            let word = code[at..i]
+            if (word == "r" || word == "br") && raw_end(code, i) is .Some(end) { i = end; kind = .Other }
+            else if word == "b" && i < n && code.byte(i) == '"' { i = string_end(code, i).0; kind = .Other }
+        } else if c == '=' && (d == '>' || d == '=') || c == '-' && d == '>' || c == '.' && d == '.' || (c == '!' || c == '<' || c == '>') && d == '=' {
+            i += 2
+        } else {
+            i += 1
+            // A character of several bytes is one piece.
+            while i < n && in_char(code.byte(i)) { i += 1 }
+        }
+        out.push(Tok { kind, gap, at, end: std.num.min<u64>(i, n) })
+        gap = .Tight
+    }
+    out
+}
+
+// What takes what
+
+/// What a literal at a place may be: words for people, a number with a point, a small whole number, or nothing told. And
+/// of a closure that stands there, whether it is given the view (`Lends`) or something else (`Holds`).
+@derive(Copy, Eq)
+enum Slot { Words, Float, Byte, Kept, Lends, Holds }
+
+/// A function's or a struct's declaration, as far as it matters here.
+struct Sig {
+    name: str
+    /// The type a method is declared on, "" for a free function and for a struct.
+    on: str
+    /// Whether the first parameter is that type's own value.
+    own: bool
+    /// Parameters or fields: the name, and what a literal there may be.
+    takes: Vec<(str, Slot)>
+}
+
+struct Sigs { fns: Map<str, Vec<Sig>>, structs: Map<str, Vec<Sig>> }
+
+fn sigs() -> Sigs { Sigs { fns: Map.new(), structs: Map.new() } }
+
+/// Names under which a string is words for people. Never `key`, `id`, `name` and whatever else something is looked up by.
+fn shown(name: str) -> bool {
+    match name {
+        "label" | "title" | "text" | "hint" | "header" | "footer" | "message" | "detail" | "words" | "said" | "subtitle" => true,
+        "shown" | "figure" | "unit" | "action_words" | "back_words" | "caption" | "prompt" | "placeholder" | "heading" | "description" | "summary" => true,
+        _ => false,
+    }
+}
+
+/// Of a closure's type, whether the first thing it is given is a view. Nothing when it is not a closure's.
+fn closure_gets(type_: str) -> Option<bool> {
+    let given = if type_.starts_with("|") { type_[1..].clone() } else if type_.starts_with("fn(") { type_[3..].clone() } else { return .None };
+    let name = if given.starts_with("ui.") { given[3..].clone() } else { given.clone() }
+    if !name.starts_with("View") { return .Some(false) }
+    .Some(name.len() == 4u64 || name.byte(4) == '<' || name.byte(4) == ',' || name.byte(4) == '|' || name.byte(4) == ')')
+}
+
+/// What may be given to `name: type`.
+fn takes(name: str, type_: str) -> Slot {
+    if closure_gets(type_) is .Some(view) { return if view { .Lends } else { .Holds } }
+    if type_ == "str" && shown(name) { return .Words }
+    if type_ == "f32" || type_ == "f64" { return .Float }
+    if type_ == "u8" { return .Byte }
+    .Kept
+}
+
+fn piece(code: str, t: Vec<Tok>, i: u64) -> str { if i < t.len() { code[t[i].at..t[i].end].clone() } else { "" } }
+
+fn is_p(code: str, t: Vec<Tok>, i: u64, mark: str) -> bool { i < t.len() && t[i].kind == .Mark && code[t[i].at..t[i].end] == mark }
+
+fn upper(word: str) -> bool { word.len() > 0 && word.byte(0) >= 'A' && word.byte(0) <= 'Z' }
+
+/// Past the `<…>` that opens at `i`, or `i` when none does.
+fn past_generics(code: str, t: Vec<Tok>, i: u64) -> u64 {
+    if !is_p(code, t, i, "<") { return i }
+    let depth: u64 = 0
+    let at = i
+    while at < t.len() {
+        if is_p(code, t, at, "<") { depth += 1 }
+        if is_p(code, t, at, ">") { depth -= 1; if depth == 0u64 { return at + 1u64 } }
+        at += 1
+    }
+    at
+}
+
+/// The parameters between the `(` at `i` and its `)`: each name and type, and where the list ends.
+fn params(code: str, t: Vec<Tok>, i: u64) -> (Vec<(str, str)>, u64) {
+    let out: Vec<(str, str)> = []
+    let at = i + 1u64
+    let depth: u64 = 0
+    let name = ""
+    let type_ = ""
+    let naming = true
+    // Inside the `|…|` of a closure's type, whose commas part no parameters.
+    let piped = false
+    while at < t.len() {
+        let w = piece(code, t, at)
+        if !naming && w == "|" { piped = !piped; type_.push(w); at += 1; continue }
+        if depth == 0u64 && (w == ")" || w == "," && !piped) {
+            if name != "" { out.push((name.clone(), type_.clone())) }
+            if w == ")" { break }
+            name = ""
+            type_ = ""
+            naming = true
+            at += 1
+            continue
+        }
+        if w == "(" || w == "[" || w == "<" { depth += 1 }
+        if (w == ")" || w == "]" || w == ">") && depth > 0u64 { depth -= 1 }
+        if naming && w == ":" { naming = false }
+        else if w == "=" && depth == 0u64 { naming = false; at += 1; while at < t.len() && !(piece(code, t, at) == ")" || piece(code, t, at) == ",") { at += 1 }; continue }
+        else if w != "move" && w != "mut" && w != "mu" { if naming { name = w } else { type_.push(w) } }
+        at += 1
+    }
+    (out, at)
+}
+
+/// Adds the declarations of a file.
+fn Sigs.read(mut s: Sigs, code: str) {
+    let t = lex(code)
+    for i in 0..t.len() {
+        if t[i].kind != .Word { continue }
+        let w = piece(code, t, i)
+        if w == "fn" && i + 1u64 < t.len() && t[i + 1u64].kind == .Word {
+            let name = piece(code, t, i + 1u64)
+            let on = ""
+            let at = i + 2u64
+            if is_p(code, t, at, ".") { on = name; name = piece(code, t, at + 1u64); at += 2 }
+            at = past_generics(code, t, at)
+            if !is_p(code, t, at, "(") { continue }
+            let (list, _) = params(code, t, at)
+            let own = list.len() > 0 && on != "" && (list[0].1 == "Self" || list[0].1 == on || list[0].1.contains(".$on") || list[0].1.starts_with("$on<"))
+            let sig = Sig { name: name.clone(), on, own, takes: list.map { p => (p.0.clone(), takes(p.0.clone(), p.1.clone())) } }
+            let all = s.fns.remove(name) ?? []
+            all.push(sig)
+            s.fns.insert(name, all)
+        } else if w == "struct" && i + 1u64 < t.len() && t[i + 1u64].kind == .Word {
+            let name = piece(code, t, i + 1u64)
+            let at = past_generics(code, t, i + 2u64)
+            if !is_p(code, t, at, "{") { continue }
+            let fields: Vec<(str, Slot)> = []
+            let depth: u64 = 0
+            while at < t.len() {
+                let x = piece(code, t, at)
+                if x == "{" || x == "(" || x == "[" { depth += 1 }
+                if x == "}" || x == ")" || x == "]" { depth -= 1; if depth == 0u64 { break } }
+                // `name: f32`, then a comma, a default, the next line or the end.
+                if depth == 1u64 && x == ":" && at + 1u64 < t.len() {
+                    let type_ = piece(code, t, at + 1u64)
+                    let after = piece(code, t, at + 2u64)
+                    let alone = after == "," || after == "=" || after == "}" || at + 2u64 < t.len() && code[t[at + 1u64].end..t[at + 2u64].at].contains("\n")
+                    let field = piece(code, t, at - 1u64)
+                    fields.push((field.clone(), if alone { takes(field.clone(), type_) } else { .Kept }))
+                }
+                at += 1
+            }
+            let all = s.structs.remove(name) ?? []
+            all.push(Sig { name: name.clone(), on: "", own: false, takes: fields })
+            s.structs.insert(name, all)
+        }
+    }
+}
+
+/// What the argument numbered `n` of a call of `path` is in each function that could be meant.
+fn Sigs.meant(s: Sigs, path: Vec<str>, view: str, n: u64) -> Vec<Slot> {
+    let name = path[path.len() - 1u64].clone()
+    let all = s.fns.get(name) ?? []
+    let typed = path.len() > 1u64 && upper(path[path.len() - 2u64])
+    let on_view = path.len() == 2u64 && path[0] == view
+    let found: Vec<Slot> = []
+    for f in all {
+        let at = n
+        if typed { if f.on != path[path.len() - 2u64] { continue } }
+        else if on_view { if f.on != "View" || !f.own { continue }; at = n + 1u64 }
+        // `name(…)`, `ui.name(…)`, or a method of some value.
+        else if f.own { if path.len() == 1u64 { continue }; at = n + 1u64 }
+        else if f.on != "" { continue }
+        if at < f.takes.len() { found.push(f.takes[at].1) }
+    }
+    found
+}
+
+/// What a literal given as that argument may be: only what every function that could be meant takes there.
+fn Sigs.argument(s: Sigs, path: Vec<str>, view: str, n: u64) -> Slot {
+    let all = s.meant(path, view, n)
+    if all.len() == 0 { return .Kept }
+    for k in 1..all.len() { if all[k] != all[0] { return .Kept } }
+    all[0]
+}
+
+/// Whether a closure that stands there is given a view: some function that could be meant gives one, and none gives such
+/// a closure anything else.
+fn Sigs.lends(s: Sigs, path: Vec<str>, view: str, n: u64) -> bool {
+    let all = s.meant(path, view, n)
+    let lends = false
+    for kind in all { if kind == .Holds { return false }; if kind == .Lends { lends = true } }
+    lends
+}
+
+fn Sigs.field(s: Sigs, strukt: str, field: str) -> Slot {
+    let all = s.structs.get(strukt) ?? []
+    let found: Option<Slot> = .None
+    for x in all {
+        for f in x.takes {
+            if f.0 != field { continue }
+            if found is .Some(k) && k != f.1 { return .Kept }
+            found = .Some(f.1)
+        }
+    }
+    found ?? .Kept
+}
+
+// Which literals
+
+/// A literal that can be told: which piece it is, the name of the view that reads it there, and the function it stands in.
+struct Lit { tok: u64, view: str, unit: str }
+
+/// An open bracket: what it belongs to, and the view that can be spoken to inside it.
+struct Open {
+    mark: u8
+    view: str
+    /// Of a `(`: the name called, and which argument is being read.
+    path: Vec<str>
+    arg: u64 = 0
+    /// Of a `(`: an enum's `.Name(`, and whether the call has to do with the view.
+    variant: bool = false
+    seen: bool = false
+    /// Of a `{` that makes a struct.
+    strukt: str = ""
+}
+
+/// The name before the `(` at `i`, with what stands before it: `ui.Insets.all`.
+fn called(code: str, t: Vec<Tok>, i: u64) -> (Vec<str>, bool) {
+    if i == 0u64 { return ([], false) }
+    let at = i - 1u64
+    if is_p(code, t, at, ">") {
+        let depth: u64 = 0
+        while at > 0u64 {
+            if is_p(code, t, at, ">") { depth += 1 }
+            if is_p(code, t, at, "<") { depth -= 1; if depth == 0u64 { break } }
+            at -= 1
+        }
+        if at == 0u64 { return ([], false) }
+        at -= 1
+    }
+    if t[at].kind != .Word { return ([], false) }
+    let path: Vec<str> = [piece(code, t, at)]
+    while at >= 2u64 && is_p(code, t, at - 1u64, ".") && t[at - 2u64].kind == .Word { at -= 2; path.insert(0, piece(code, t, at)) ?? () }
+    if at >= 1u64 && is_p(code, t, at - 1u64, ".") {
+        let before = if at >= 2u64 { piece(code, t, at - 2u64) } else { "" }
+        // `.Fixed(…)` stands alone; `list[0].add(…)` is a method of something.
+        if before == ")" || before == "]" || before == "}" { path.insert(0, "?") ?? () } else { return (path, true) }
+    }
+    (path, false)
+}
+
+/// The name a closure that opens at `i` gives its first `mut` parameter: `.Some("")` for a closure without one.
+fn closure_at(code: str, t: Vec<Tok>, i: u64) -> Option<str> {
+    let at = i + 1u64
+    let first = ""
+    let n: u64 = 0
+    while at < t.len() {
+        let w = piece(code, t, at)
+        if w == "mut" { if n == 0u64 && at + 1u64 < t.len() { first = piece(code, t, at + 1u64) }; at += 1; continue }
+        if at >= t.len() || t[at].kind != .Word { return .None }
+        n += 1
+        if is_p(code, t, at + 1u64, "=>") { return .Some(first) }
+        if !is_p(code, t, at + 1u64, ",") { return .None }
+        at += 2
+    }
+    .None
+}
+
+/// The view a `fn` at `i` is given, "" when it takes none.
+fn fn_view(code: str, t: Vec<Tok>, i: u64) -> str {
+    let at = i + 1u64
+    while at < t.len() && !is_p(code, t, at, "(") && !is_p(code, t, at, "{") { at = if is_p(code, t, at, "<") { past_generics(code, t, at) } else { at + 1u64 } }
+    if !is_p(code, t, at, "(") { return "" }
+    for p in params(code, t, at).0 { if p.1 == "View" || p.1.starts_with("View<") || p.1.starts_with("ui.View") { return p.0.clone() } }
+    ""
+}
+
+/// Where the bracket that opens at `i` closes.
+fn closed_at(code: str, t: Vec<Tok>, i: u64) -> u64 {
+    let depth: u64 = 0
+    for at in i..t.len() {
+        if is_p(code, t, at, "(") || is_p(code, t, at, "{") || is_p(code, t, at, "[") { depth += 1 }
+        if is_p(code, t, at, ")") || is_p(code, t, at, "}") || is_p(code, t, at, "]") { depth -= 1; if depth == 0u64 { return at } }
+    }
+    t.len()
+}
+
+/// The literals of a file that can be told: an argument or a field, alone, inside a function that draws.
+fn spots(code: str, t: Vec<Tok>, s: Sigs) -> Vec<Lit> {
+    let out: Vec<Lit> = []
+    let open: Vec<Open> = []
+    let pending: Option<str> = .None
+    // The last `fn`'s name, `View.card` for a method.
+    let unit = ""
+    // The call that closed last, if it has to do with the view: its name and how many arguments it was given. A closure
+    // after it is one more.
+    let after_call = false
+    let last_path: Vec<str> = []
+    let last_n: u64 = 0
+    let empty: Vec<str> = []
+    for i in 0..t.len() {
+        let view = if open.len() > 0u64 { open[open.len() - 1u64].view.clone() } else { "" }
+        let w = piece(code, t, i)
+        if t[i].kind == .Word && w == "fn" {
+            pending = .Some(fn_view(code, t, i))
+            if i + 1u64 < t.len() && t[i + 1u64].kind == .Word { unit = if is_p(code, t, i + 2u64, ".") { "${piece(code, t, i + 1u64)}.${piece(code, t, i + 3u64)}" } else { piece(code, t, i + 1u64) } }
+        }
+        else if t[i].kind == .Word && w == view && view != "" && i > 0u64 && piece(code, t, i - 1u64) == "mut" && open.len() > 0u64 && open[open.len() - 1u64].mark == '(' {
+            open[open.len() - 1u64].seen = true
+        }
+        if t[i].kind == .Mark && w == "(" {
+            let (path, variant) = called(code, t, i)
+            let seen = path.len() > 1u64 && path[0] == view
+            open.push(Open { mark: '(', view: view.clone(), path, variant, seen })
+        } else if t[i].kind == .Mark && w == "[" {
+            open.push(Open { mark: '[', view: view.clone(), path: empty.clone() })
+        } else if t[i].kind == .Mark && w == "{" {
+            let inside = view.clone()
+            let strukt = ""
+            let before = if i > 0u64 { piece(code, t, i - 1u64) } else { "" }
+            if closure_at(code, t, i) is .Some(name) {
+                // `v.section { mut v => }` has no brackets to have looked into.
+                let given = if before == ")" { after_call && s.lends(last_path.clone(), view.clone(), last_n) }
+                    else { i >= 3u64 && piece(code, t, i - 3u64) == view && s.lends([view.clone(), before.clone()], view.clone(), 0u64) }
+                inside = if given { name } else { "" }
+            } else if before == "|" {
+                inside = ""
+            } else if upper(before) && i > 0u64 {
+                let at = i - 1u64
+                while at >= 2u64 && is_p(code, t, at - 1u64, ".") { at -= 2 }
+                let lead = if at > 0u64 { piece(code, t, at - 1u64) } else { "" }
+                let pattern = lead == "is" || lead == "let" || is_p(code, t, closed_at(code, t, i) + 1u64, "=>")
+                if !pattern && lead != "struct" && lead != "enum" && lead != "impl" && lead != "trait" && lead != "for" && lead != "->" { strukt = before.clone() }
+            } else if pending is .Some(v) {
+                inside = v.clone()
+                pending = .None
+            }
+            open.push(Open { mark: '{', view: inside, path: empty.clone(), strukt })
+        } else if t[i].kind == .Mark && (w == ")" || w == "}" || w == "]") {
+            try {
+                let x = open.pop()?
+                after_call = x.mark == '(' && x.seen
+                if after_call {
+                    let last = piece(code, t, i - 1u64)
+                    last_path = x.path.clone()
+                    last_n = if last == "(" { 0u64 } else if last == "," { x.arg } else { x.arg + 1u64 }
+                }
+            } catch { std.NotFound { .. } => () }
+        } else if t[i].kind == .Mark && w == "," {
+            if open.len() > 0u64 { open[open.len() - 1u64].arg += 1 }
+        }
+        if !(t[i].kind == .Text || t[i].kind == .Float || t[i].kind == .Int) || view == "" || open.len() == 0u64 || i == 0u64 { continue }
+        let before = i - 1u64
+        if is_p(code, t, before, "-") && t[i].kind != .Text && before > 0u64 { before -= 1 }
+        let lead = piece(code, t, before)
+        let after = piece(code, t, i + 1u64)
+        if !(lead == "(" || lead == "," || lead == ":") || !(after == ")" || after == "," || after == "}") { continue }
+        let top = open.len() - 1u64
+        let kind: Slot = .Kept
+        if open[top].mark == '(' && lead != ":" && open[top].path.len() > 0u64 {
+            // A pattern of a `match` names what it reads.
+            let start = before
+            while start > 0u64 && !is_p(code, t, start, "(") { start -= 1 }
+            if is_p(code, t, closed_at(code, t, start) + 1u64, "=>") { continue }
+            if open[top].variant { if open[top].path[0] == "Fixed" && open[top].arg == 0u64 { kind = .Float } }
+            else { kind = s.argument(open[top].path.clone(), view.clone(), open[top].arg) }
+        } else if open[top].mark == '{' && lead == ":" && open[top].strukt != "" && before > 0u64 {
+            kind = s.field(open[top].strukt.clone(), piece(code, t, before - 1u64))
+        }
+        let want: Slot = if t[i].kind == .Text { .Words } else if t[i].kind == .Float { .Float } else { .Byte }
+        if kind == want { out.push(Lit { tok: i, view, unit: unit.clone() }) }
+    }
+    out
+}
+
+// The copy, and what changed
+
+/// How many literals of one file can be told. A file with more is compiled.
+const MOST: u64 = 10_000
+
+/// The number each of `found`, the literals of the file numbered `file`, is read by. It is made of the function the
+/// literal stands in and its place among that function's: a literal more or less renumbers only that function. A new
+/// number is new code, and numbered through the file the compiler redid all that came after.
+fn numbers(found: Vec<Lit>, file: u64) -> Vec<u64> {
+    let taken: Map<u64, str> = Map.new()
+    let counts: Map<str, u64> = Map.new()
+    let out: Vec<u64> = []
+    for l in found {
+        let unit = l.unit.clone()
+        // FNV-1a. Should two names come out the same, the later takes the next number.
+        let h: u64 = 2166136261
+        for i in 0..unit.len() { h = ((h ^ unit.byte(i).to_u64()) * 16777619) % 4294967296 }
+        while taken.lookup(h) is .Some(other) && other != unit { h = (h + 1u64) % 4294967296 }
+        taken.insert(h, unit.clone())
+        let k = counts.lookup(unit) ?? 0u64
+        counts.insert(unit, k + 1u64)
+        out.push(file * 281474976710656 + h * 65536 + k)
+    }
+    out
+}
+
+/// The file as `vein dev` compiles it: each of `found` read through the view, by a number. No line moves.
+fn wrapped(code: str, t: Vec<Tok>, found: Vec<Lit>, file: u64) -> str {
+    let out = ""
+    let done: u64 = 0
+    let ids = numbers(found.clone(), file)
+    for k in 0..found.len() {
+        let s = t[found[k].tok]
+        out.push(code[done..s.at])
+        out.push("${found[k].view}.${if s.kind == .Text { "said" } else { "num" }}(${ids[k]}, ${code[s.at..s.end]})")
+        done = s.end
+    }
+    out.push(code[done..])
+    out
+}
+
+/// What a string literal says, or nothing when it has an escape that is not read here.
+fn spoken(lit: str) -> Option<str> {
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i + 1u64 < lit.len() {
+        let c = lit.byte(i)
+        if c == '\\' {
+            i += 1
+            let d = lit.byte(i)
+            if d == 'n' { out.push('\n') } else if d == 't' { out.push('\t') } else if d == 'r' { out.push('\r') }
+            else if d == '"' || d == '\\' || d == '$' || d == '\'' { out.push(d) }
+            else { return .None }
+        } else {
+            if c == 31u8 { return .None }
+            out.push(c)
+        }
+        i += 1
+    }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+/// The value of a literal as the app reads it back, or nothing when the compiler might not mean the same: a whole
+/// number past what a `u8` holds, or a number past an `f32`.
+fn value(lit: str, kind: Piece) -> Option<str> {
+    if kind == .Text { return spoken(lit) }
+    let plain = lit.replace("_", "")
+    if kind == .Float {
+        let x = try { std.num.parse_f64(plain)? } catch { std.Malformed { .. } => return .None }
+        return if x >= 0.0 && x < 3.0e38 { .Some(plain) } else { .None }
+    }
+    let hex = plain.starts_with("0x")
+    let n: u64 = 0
+    for i in (if hex { 2u64 } else { 0u64 })..plain.len() {
+        let c = plain.byte(i)
+        let d = if std.text.is_ascii_digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else { c - 'A' + 10u8 }
+        n = n * (if hex { 16u64 } else { 10u64 }) + d.to_u64()
+        if n > 255u64 { return .None }
+    }
+    .Some("$n")
+}
+
+/// What `now`, the drawing files as they are written, asks for when the code on screen was built from `before`. Both
+/// in one order, each file with its path.
+pub fn Reader.change(r: Reader, before: Vec<(str, str)>, now: Vec<(str, str)>) -> Change {
+    if before.len() == 0 || before.len() != now.len() { return .Compile }
+    let s = r.sigs(now.clone())
+    let out: Vec<str> = []
+    for f in 0..before.len() {
+        if before[f].0 != now[f].0 { return .Compile }
+        if before[f].1 == now[f].1 { continue }
+        let a = before[f].1.clone()
+        let b = now[f].1.clone()
+        let x = lex(a)
+        let y = lex(b)
+        if x.len() != y.len() { return .Compile }
+        let found = spots(a, x, s)
+        if found.len() >= MOST { return .Compile }
+        let ids = numbers(found.clone(), f)
+        let next: u64 = 0
+        for i in 0..x.len() {
+            while next < found.len() && found[next].tok < i { next += 1 }
+            if x[i].gap != y[i].gap || x[i].kind != y[i].kind { return .Compile }
+            let old = a[x[i].at..x[i].end].clone()
+            let new = b[y[i].at..y[i].end].clone()
+            if old == new { continue }
+            if next >= found.len() || found[next].tok != i { return .Compile }
+            let .Some(told) = value(new, y[i].kind) else { return .Compile }
+            out.push("${ids[next]}")
+            out.push(told)
+        }
+    }
+    .Send(std.text.join(out, "\u{1f}"))
+}

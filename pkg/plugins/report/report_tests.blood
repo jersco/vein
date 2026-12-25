@@ -1,0 +1,67 @@
+namespace report
+
+priv fn stop(words: str) -> report.Entry { report.Entry { name: "", kind: .Crash, fields: [field("words", words)] } }
+
+priv fn value(e: report.Entry, name: str) -> str {
+    for i in 0u64..e.fields.len() { if e.fields[i].name == name { return e.fields[i].value.clone() } }
+    ""
+}
+
+test "a crash is named by what stopped, with its file and line where Blood says them" {
+    let r = read(stop("trap: bounds_check in app:app.update at app.blood:42: index 9 out of bounds for len 1"))
+    assert r.name == "bounds_check" && value(r, "file") == "app.blood" && value(r, "line") == "42"
+    assert value(r, "words").starts_with("trap: ")
+    let o = read(stop("trap: assertion_failed in app:app.total at pages/cart.blood:7"))
+    assert o.name == "assertion_failed" && value(o, "file") == "pages/cart.blood" && value(o, "line") == "7"
+}
+
+test "a browser's words give the kind alone, and words of another shape give nothing" {
+    let r = read(stop("trap: 4"))
+    assert r.name == "bounds_check" && r.fields.len() == 1u64
+    let n = read(stop("trap: integer_overflow in #5573 (expr 3)"))
+    assert n.name == "integer_overflow" && n.fields.len() == 1u64
+    let x = read(stop("something else"))
+    assert x.name == "" && x.fields.len() == 1u64
+}
+
+test "events, errors, sent and allow ask the phone, an error with its code and words first" {
+    let c = ui.Cmds<bool>.new()
+    let _ = report.event(mut c, "opened")
+    let _ = report.error(mut c, "upload", native.Error { code: "failed", words: "offline" }, [field("at", "cart")])
+    let _ = report.sent(mut c, [report.Entry { name: "a", number: 5u64 }, report.Entry { name: "b", number: 9u64 }])
+    let _ = report.allow(mut c, false)
+    assert c.calls.len() == 4u64
+    assert c.calls[0].name == "report.add" && c.calls[0].args == native.Args.new().int(0).text("opened").int(0).packed()
+    let upload = native.Args.new().int(1).text("upload").int(3).text("code").text("failed").text("words").text("offline").text("at").text("cart")
+    assert c.calls[1].name == "report.add" && c.calls[1].args == upload.packed()
+    assert c.calls[2].name == "report.sent" && c.calls[2].args == native.Args.new().int(2).int(5).int(9).packed()
+    assert c.calls[3].name == "report.allow" && c.calls[3].args == native.Args.new().flag(false).packed()
+}
+
+test "a batch from the phone reaches the app, its crashes read" {
+    let given: Vec<report.Entry> = [report.Entry { name: "opened", number: 1u64 }, stop("trap: 4")]
+    let said: Option<report.Event> = report.heard(mut native.reply(report.Event.Batch(given)))
+    let .Some(.Batch(all)) = said else { assert false; return }
+    assert all.len() == 2u64 && all[0].name == "opened" && all[1].name == "bounds_check"
+}
+
+test "names and values are cut by characters, and no more than 32 fields go" {
+    let long = ""
+    for _ in 0u64..600u64 { long.push("é") }
+    assert cut(long, 500u64).len() == 1000u64 && cut("abc", 500u64) == "abc" && cut("abc", 2u64) == "ab"
+    let many: Vec<report.Field> = []
+    for _ in 0u64..40u64 { many.push(field(long, long)) }
+    let kept = bounded(many)
+    assert kept.len() == 32u64 && kept[0].name.len() == 200u64 && kept[0].value.len() == 1000u64
+    let c = ui.Cmds<bool>.new()
+    let _ = report.event(mut c, long, [field("n", "1")])
+    let want = native.Args.new().int(0).text(cut(long, 100u64)).int(1).text("n").text("1")
+    assert c.calls[0].args == want.packed()
+}
+
+test "the person's answer is asked for and comes back" {
+    let c = ui.Cmds<bool>.new()
+    let _ = report.allowed(mut c)
+    assert c.calls.len() == 1u64 && c.calls[0].name == "report.allowed"
+    assert report.heard(mut native.reply(report.Event.Allowed(false))) is .Some(.Allowed(false))
+}

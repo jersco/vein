@@ -1,0 +1,179 @@
+/// The row of a list: the usual words, picture and value in a `cell`.
+namespace vein
+
+/// The picture at the start of a row.
+pub enum RowPicture { None, Symbol(str), Image(str), Letters(str) }
+
+/// One thing of the line under a row's title: words, a symbol, or a colored letter with its value.
+pub enum Detail {
+    Words(str)
+    Symbol(str)
+    Mark(str, Tone, str)
+    /// A command, in the monospaced face. It stands on a line of its own.
+    Code(str)
+}
+
+/// What a row shows and does. Only the title has to be said.
+pub struct Row<Msg> {
+    pub title: str
+    /// A quieter line under the title.
+    pub caption: str = ""
+    /// A line of small things under it: words, symbols, colored letters with their values, a command.
+    pub detail: Vec<Detail> = []
+    pub picture: RowPicture = .None
+    /// At the end, quieter: what is set, how much. Where it does not fit beside the words it stands under them.
+    pub value: str = ""
+    /// What a tap on the row sends. Without one it is not pressed.
+    pub tap: Option<Msg> = .None
+    pub ends: Ends = .None
+    /// Swiped, held for a menu, or chosen with a screen reader.
+    pub actions: Vec<RowAction<Msg>> = []
+    /// Change it to shade the row for a moment and scroll it into view, as after a search: see `Find`. 0 does nothing.
+    pub flash: u64 = 0
+}
+
+/// A row of a list. In a `section` it is a row of the card.
+///
+/// ```blood
+/// vein.row(mut v, e, "wifi", vein.Row { title: "Wi-Fi", value: "Home", tap: .Some(.Wifi), ends: .Arrow })
+/// ```
+@inline
+pub fn row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move what: Row<Msg>) {
+    row_with(mut v, e, key, move what) { mut _v => }
+}
+
+/// A row with something of your own at its end: a switch, a badge, a button. It stays a thing of its own to a finger,
+/// a screen reader and the keyboard when the row is pressed too. With a button 44 points wide, say `ends: .Button`.
+///
+/// ```blood
+/// vein.row_with(mut v, e, "sound", vein.Row { title: "Sound effects", picture: .Symbol("speaker.wave.2") }) { mut v =>
+///     vein.toggle(mut v, e, "on", "Sound effects", s.sound, { on => .Sound(on) }, true)
+/// }
+/// ```
+@inline
+pub fn row_with<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Row<Msg>, end: |mut ui.View<Msg>| -> ()) {
+    let Row { title, caption, detail, picture: art, value, tap, ends, actions, flash } = move what
+    let e = around.for_row(ends)
+    // A name with nothing in it, as from data that has none, is no picture.
+    let art: RowPicture = if art is .Symbol(name) && name == "" { .None } else { art }
+    let said = ""
+    if tap is .Some(_) {
+        also_say(mut said, title)
+        also_say(mut said, caption)
+        for d in detail {
+            match d {
+                .Words(words) | .Code(words) => also_say(mut said, words)
+                .Mark(letter, _, amount) => also_say(mut said, "${letter} ${amount}")
+                .Symbol(_) => ()
+            }
+        }
+        also_say(mut said, value)
+    }
+    let lead = match art {
+        .None => 0.0
+        .Symbol(_) => e.symbol_box() + e.space(.Item)
+        .Image(_) | .Letters(_) => e.pt(32.0) + e.space(.Item)
+    }
+    let what: Cell<Msg> = Cell { tap: move tap, ends, actions: move actions, said, flash }
+    let stacked = e.stacks(v.width())
+    let open = cell_open(mut v, e, key, move what, lead, true)
+    // In a narrow row or with large text the value and the end go under the words, and the picture stays beside them.
+    // At the largest text the picture stands over them too, if a word of the title would be cut beside it. A button 44
+    // points wide never drops: it stays at the end.
+    let over: ui.RowFull = if e.look.text_scale >= 2.0 { .Stack } else { .Give }
+    let body = v.open_row("body", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item), full: over })
+    row_picture(mut v, e, art)
+    let rest: ui.Group = if stacked { v.open_col("rest", ui.Box { w: .Fill, gap: e.space(.Item) }) } else { v.open_row("rest", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item) }) }
+    row_words(mut v, e, title, caption, detail, value, if stacked { 0.0 } else { (v.width() - lead) * 0.5 })
+    let inside: Option<ui.Group> = if ends is .Button { v.end(move rest); .None } else { .Some(move rest) }
+    end(mut v)
+    match move inside { .Some(g) => v.end(move g), .None => () }
+    v.end(move body)
+    cell_close(mut v, e, key, move open)
+}
+
+priv fn row_picture<Msg>(mut v: ui.View<Msg>, e: Env, what: RowPicture) {
+    let side = e.pt(32.0)
+    match what {
+        .None => ()
+        .Symbol(name) => v.row("picture", ui.Box { w: .Fixed(e.symbol_box()), h: .Fixed(e.symbol_box()), align: .Center, justify: .Center }) { mut v =>
+            v.system_symbol("icon", name, e.symbol_box(), e.pt(e.theme.text.body * 1.2), ui.FACE_REGULAR, .Color { color: e.color(.Secondary) })
+            v.decorative()
+        }
+        .Image(source) => v.stack("picture", ui.Box.fixed(side, side)) { mut v =>
+            v.decorative()
+            picture(mut v, e, "image", source, "", side, side, PictureSpec {})
+        }
+        .Letters(letters) => {
+            let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.track)), corners: .Squircle, radius: e.theme.shape.inner, pad: ui.Insets.zero() })
+            v.row("picture", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
+                v.decorative()
+                span(mut v, e, "letters", letters, .Footnote, .Secondary)
+            }
+        }
+    }
+}
+
+/// The square a row's symbol stands in: as the body text is big, so a row stays as low as its words on a desktop.
+priv fn Env.symbol_box(e: Env) -> f32 { e.pt(e.theme.text.body * 1.75) }
+
+/// The title and what is under it, then the value, which takes two lines where it is wider than `most` beside the
+/// title (0 where it has a line to itself).
+priv fn row_words<Msg>(mut v: ui.View<Msg>, e: Env, title: str, caption: str, detail: Vec<Detail>, value: str, most: f32) {
+    v.col("words", ui.Box { gap: e.space(.Lines) }) { mut v =>
+        let name = v.style(ui.Style { font: e.font(.Body).shrinks(e.theme.text.label_least), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+        // At the largest text a title takes the lines it needs, and a long word is set a little smaller.
+        let most: u64 = if e.look.text_scale >= 2.0 { 0 } else if e.look.text_scale >= 1.2 { 3 } else { 2 }
+        v.text_box("title", title, .Fill, .Hug, name, most)
+        if caption != "" {
+            let st = v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+            v.text_box("caption", caption, .Fill, .Hug, st)
+        }
+        let small = 0u64
+        for d in detail { if !(d is .Code(_)) { small += 1 } }
+        if small > 0 {
+            v.row("detail", ui.Box { gap: e.space(.Tight), align: .Center, full: .Wrap }) { mut v =>
+                for i in 0..detail.len() { if !(detail[i] is .Code(_)) { item_detail(mut v, e, i, detail[i]) } }
+            }
+        }
+        // A command stands on lines of its own, however long.
+        for i in 0..detail.len() {
+            if detail[i] is .Code(command) && command != "" {
+                let st = v.style(ui.Style { font: e.type_of(.Mono, e.pt(e.theme.text.footnote), ui.FACE_REGULAR, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.col_ix(i, ui.Box {}) { mut v => v.text_box("code", command, .Fill, .Hug, st) }
+            }
+        }
+    }
+    if value != "" {
+        let long = most > 0.0 && !has_digits(value) && v.measure_text(value, e.font(.Body)) > most
+        v.row("value", ui.Box { w: if long { .Fixed(most) } else { .Hug }, align: .Center }) { mut v =>
+            if long {
+                let st = v.style(ui.Style { font: ui.Font { align: .Right, ..e.font(.Body) }, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.text_box("number", value, .Fill, .Hug, st, 2)
+            } else {
+                span(mut v, e, "number", value, .Body, .Secondary, if has_digits(value) { e.theme.text.figure_least } else { 1.0 })
+                rolls(mut v, e, value)
+            }
+        }
+    }
+}
+
+priv fn item_detail<Msg>(mut v: ui.View<Msg>, e: Env, i: u64, what: Detail) {
+    v.row_ix(i, ui.Box { w: .Hug, gap: e.space(.Tight), align: .Center }) { mut v =>
+        match what {
+            .Words(words) | .Code(words) => span(mut v, e, "words", words, .Footnote, .Secondary)
+            .Symbol(name) => image(mut v, e, "symbol", name, 12.0, .Secondary)
+            .Mark(letter, tone, value) => {
+                let st = v.style(ui.Style { font: e.type_at(e.pt(13.0), ui.FACE_BOLD, .Left), color: .Some(e.of(if tone == e.theme.colors.tint { tint_words_of(e.theme.colors) } else { tone })), pad: ui.Insets.zero() })
+                v.text("letter", letter, st)
+                span(mut v, e, "value", value, .Footnote, .Secondary)
+            }
+        }
+    }
+}
+
+priv fn also_say(mut said: str, words: str) {
+    if words == "" { return }
+    if said != "" { said.push(", ") }
+    said.push(words)
+}

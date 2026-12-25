@@ -1,0 +1,164 @@
+/// Apple's privacy manifest. An app says in PrivacyInfo.xcprivacy why it uses the APIs that could tell one phone from
+/// another, what it collects and whether it tracks, and App Store Connect refuses an upload that leaves out a reason.
+/// vein writes it from what the host says, what each plugin says under "privacy" in plugin.json and what app.json says,
+/// and reads the Swift it builds, so that nothing used goes without a reason.
+namespace tool
+
+/// The reasons Apple lists for each kind of API it asks about, or "" when it asks about no such kind.
+priv fn reasons_of(category: str) -> str {
+    if category == "UserDefaults" { "CA92.1 1C8F.1 C56D.1 AC6B.1" }
+    else if category == "FileTimestamp" { "DDA9.1 C617.1 3B52.1 0A2A.1" }
+    else if category == "SystemBootTime" { "35F9.1 8FFB.1 3D61.1" }
+    else if category == "DiskSpace" { "85F4.1 E174.1 7D9E.1 B728.1" }
+    else if category == "ActiveKeyboards" { "3EC4.1 54BD.1" }
+    else { "" }
+}
+
+priv fn one_of(words: str, w: str) -> bool { words.split(" ").any { x => x == w } }
+
+/// The kind a word of Swift belongs to, or "". Some names only count where they are Apple's: after a dot, as a file's
+/// attribute in brackets, or called.
+priv fn category_of(w: str, dot: bool, subscripted: bool, called: bool) -> str {
+    if one_of("UserDefaults NSUserDefaults AppStorage", w) { "UserDefaults" }
+    else if one_of("systemUptime mach_absolute_time", w) { "SystemBootTime" }
+    else if one_of("creationDateKey contentModificationDateKey NSURLCreationDateKey NSURLContentModificationDateKey NSFileCreationDate NSFileModificationDate fileCreationDate fileModificationDate getattrlist getattrlistbulk fgetattrlist getattrlistat fstatat", w)
+        || (called && one_of("fstat lstat", w)) || (called && !dot && w == "stat") || (subscripted && one_of("creationDate modificationDate", w)) { "FileTimestamp" }
+    else if one_of("volumeAvailableCapacityKey volumeAvailableCapacityForImportantUsageKey volumeAvailableCapacityForOpportunisticUsageKey volumeTotalCapacityKey NSFileSystemFreeSize NSFileSystemSize fstatfs fstatvfs", w)
+        || (called && one_of("statfs statvfs", w)) || (dot && one_of("systemFreeSize systemSize volumeAvailableCapacity volumeAvailableCapacityForImportantUsage volumeTotalCapacity", w)) { "DiskSpace" }
+    else if w == "activeInputModes" { "ActiveKeyboards" }
+    else { "" }
+}
+
+priv fn swift_byte(source: str, i: u64) -> bool {
+    if i >= source.len() { return false }
+    let c = source.byte(i)
+    std.text.is_ascii_alnum(c) || c == '_'
+}
+
+/// The kinds of API that the Swift in `source` uses, each with the first word that showed it. What is only said, in a
+/// comment or a string, does not count; what a string puts in with `\(…)` does.
+pub fn privacy_uses(source: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let n = source.len()
+    let i = 0u64
+    let comments = 0u64
+    let string = false
+    // How many brackets are open in each `\(` we are inside.
+    let holes: Vec<u64> = []
+    // The last two bytes of code before the word being read.
+    let before: u8 = ' '
+    let last: u8 = ' '
+    while i < n {
+        let c = source.byte(i)
+        let next = if i + 1 < n { source.byte(i + 1) } else { ' ' }
+        if comments > 0 {
+            if c == '*' && next == '/' { comments -= 1; i += 2 } else if c == '/' && next == '*' { comments += 1; i += 2 } else { i += 1 }
+        } else if string {
+            if c == '\\' && next == '(' { holes.push(1); string = false; i += 2 }
+            else if c == '\\' { i += 2 }
+            else { if c == '"' { string = false }; i += 1 }
+        } else if c == '/' && next == '/' {
+            while i < n && source.byte(i) != '\n' { i += 1 }
+        } else if c == '/' && next == '*' {
+            comments = 1
+            i += 2
+        } else if c == '"' {
+            string = true
+            i += 1
+        } else if swift_byte(source, i) {
+            let end = i
+            while swift_byte(source, end) { end += 1 }
+            let word = source[i..end].clone()
+            let called = end < n && source.byte(end) == '('
+            let kind = category_of(word, last == '.', before == '[' && last == '.', called)
+            if kind != "" && !out.any({ u => u.0 == kind }) { out.push((kind, word)) }
+            before = ' '
+            last = 'a'
+            i = end
+        } else {
+            if holes.len() > 0 && (c == '(' || c == ')') {
+                let top = holes.len() - 1
+                holes[top] = if c == '(' { holes[top] + 1 } else { holes[top] - 1 }
+                if holes[top] == 0 { holes.truncate(top); string = true }
+            }
+            before = last
+            last = c
+            i += 1
+        }
+    }
+    out
+}
+
+/// What is wrong with a "privacy" of plugin.json or app.json, or "".
+pub fn privacy_fault(said: Data) -> str {
+    if said is .Null { return "" }
+    if !(said is .Dict(_)) { return "\"privacy\" is not an object" }
+    for f in said.fields() {
+        if f.key == "NSPrivacyTracking" { if !(f.value is .Flag(_)) { return "\"privacy\".\"${f.key}\" is not true or false" } }
+        else if f.key == "NSPrivacyTrackingDomains" { if !(f.value is .List(_)) || f.value.items().any({ x => !(x is .Text(_)) }) { return "\"privacy\".\"${f.key}\" is not a list of words" } }
+        else if f.key == "NSPrivacyCollectedDataTypes" { if !(f.value is .List(_)) || f.value.items().any({ x => !(x is .Dict(_)) }) { return "\"privacy\".\"${f.key}\" is not a list of objects" } }
+        else {
+            let known = reasons_of(f.key)
+            if known == "" { return "\"privacy\" has \"${f.key}\", which is none of UserDefaults, FileTimestamp, SystemBootTime, DiskSpace, ActiveKeyboards, NSPrivacyTracking, NSPrivacyTrackingDomains and NSPrivacyCollectedDataTypes" }
+            if !(f.value is .List(_)) || f.value.items().len() == 0 { return "\"privacy\".\"${f.key}\" is not a list of reasons" }
+            for x in f.value.items() {
+                if !one_of(known, x.str_or("")) { return "\"privacy\".\"${f.key}\" has \"${x.str_or("")}\". Apple's reasons for it are ${known.replace(" ", ", ")}" }
+            }
+        }
+    }
+    ""
+}
+
+/// A line for each kind of API that `source`, the file `file`, uses and that none of `said` gives a reason for.
+pub fn privacy_missing(file: str, source: str, said: Vec<Data>, where_: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in privacy_uses(source) {
+        if said.any({ d => d.has(u.0) }) { continue }
+        out.push("$file uses ${u.1}, and Apple wants to know why. Add \"privacy\": { \"${u.0}\": [\"…\"] } to $where_, with the reason that is true: ${reasons_of(u.0).replace(" ", ", ")} (docs/plugins.md#privacy).")
+    }
+    out
+}
+
+/// The same for a plugin's Swift files, given as (file, what is in it): its plugin.json or the app's app.json has to say.
+pub fn privacy_unsaid(plugin: str, files: Vec<(str, str)>, said: Data, mine: Data) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files { for line in privacy_missing("$plugin/${f.0}", f.1, [said.clone(), mine.clone()], "$plugin's plugin.json (or app.json)") { out.push(line.clone()) } }
+    out
+}
+
+/// One manifest from what the host, the plugins and the app each say.
+pub fn privacy_manifest(said: Vec<Data>) -> Data {
+    let tracking = false
+    let domains = dict()
+    let collected = dict()
+    let apis = dict()
+    for d in said {
+        if d.flag("NSPrivacyTracking") { tracking = true }
+        for f in d.fields() {
+            if f.key == "NSPrivacyTrackingDomains" { domains.join(make_one("all", f.value.clone())) }
+            else if f.key == "NSPrivacyCollectedDataTypes" { collected.join(make_one("all", f.value.clone())) }
+            else if reasons_of(f.key) != "" { apis.join(make_one(f.key, f.value.clone())) }
+        }
+    }
+    let list: Vec<Data> = []
+    for f in apis.fields() {
+        list.push(.Dict([Field { key: "NSPrivacyAccessedAPIType", value: text("NSPrivacyAccessedAPICategory${f.key}") },
+            Field { key: "NSPrivacyAccessedAPITypeReasons", value: f.value.clone() }]))
+    }
+    let out = dict()
+    out.set("NSPrivacyTracking", .Flag(tracking))
+    out.set("NSPrivacyTrackingDomains", .List(domains.at("all").items()))
+    out.set("NSPrivacyCollectedDataTypes", .List(collected.at("all").items()))
+    out.set("NSPrivacyAccessedAPITypes", .List(list))
+    out
+}
+
+priv fn make_one(key: str, move value: Data) -> Data { .Dict([Field { key: key.clone(), value }]) }
+
+/// Google Play takes an app that reads Health only with a privacy policy, which Health's permission screen then shows
+/// (pkg/plugins/health/HealthPrivacy.kt). What is wrong with app.json in that, or None.
+pub fn policy_missing(config: Data) -> Option<str> {
+    if !config.at("android").words("permissions").any({ x => permission_name(x).starts_with("android.permission.health.") }) { return .None }
+    if config.word("privacy_policy", "").starts_with("https://") { return .None }
+    .Some("app.json names a Health permission, and Google Play takes such an app only with a privacy policy. Name its address there: \"privacy_policy\": \"https://…\"")
+}

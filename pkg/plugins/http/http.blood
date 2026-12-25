@@ -1,0 +1,91 @@
+/// Requests and web sockets. A phone keeps no cookies between them; a browser handles its own.
+///
+/// ```blood
+/// .Load => { http.get(mut cmds, "https://example.com/items") }
+/// .Http(.Got(res)) => s.items = try { std.json.decode<Vec<Item>>(res.text())? } catch { _ => [] }
+/// ```
+namespace http
+
+@derive(native.Data)
+pub struct Header { pub name: str, pub value: str }
+@derive(native.Data)
+pub struct Request {
+    pub url: str
+    pub method: str = "GET"
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+    /// Seconds without any data before it gives up.
+    pub timeout: f64 = 60.0
+    /// Writes the answer to this file, named as in `files`, and leaves `body` empty. For anything large.
+    pub save_to: str = ""
+}
+@derive(native.Data)
+pub struct Response { pub status: i64, pub headers: Vec<Header>, pub body: Vec<u8> }
+pub fn Response.ok(r: Response) -> bool { r.status >= 200 && r.status < 300 }
+pub fn Response.text(r: Response) -> str { std.text.from_utf8_slice(r.body) ?? "" }
+/// A header by its lowercase name, or "".
+pub fn Response.header(r: Response, name: str) -> str {
+    for h in r.headers { if h.name == name { return h.value.clone() } }
+    ""
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// The server answered, whatever the status.
+    Got(Response)
+    /// How much of the answer is in, 0 to 1. Only with `save_to`.
+    Progress(f64)
+    /// A web socket is open, sent something, or closed.
+    Opened, Message(str), Bytes(Vec<u8>), Closed
+    /// There was no answer.
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Asks a server. Answered with `Got`, and with `Progress` on the way when the answer goes to a file.
+    @native.Calls(stays: true)
+    Send { request: Request }
+    /// Opens a web socket. `finish` closes it.
+    @native.Calls(stays: true)
+    Socket { url: str, headers: [Header] }
+    /// Sends words over an open socket, named by what `socket` returned.
+    @native.Calls(silent: true)
+    Write { socket: u64, words: str }
+}
+
+/// Asks a server anything, with a method, headers or a time limit. Answered with `Got`.
+pub fn send<Msg>(mut c: ui.Cmds<Msg>, q: Request) -> u64 { native.send(mut c, Call.Send { request: q.clone() }) }
+/// Asks for what is at `url`, answered with `Got`.
+pub fn get<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64 { send(mut c, Request { url: url.clone() }) }
+/// Posts JSON, for example from `std.json.encode`.
+pub fn post_json<Msg>(mut c: ui.Cmds<Msg>, url: str, json: str) -> u64 {
+    send(mut c, Request { url: url.clone(), method: "POST", headers: [Header { name: "Content-Type", value: "application/json" }], body: std.bytes.of_str(json) })
+}
+/// Gives up on a request.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+/// Closes a socket, named by what `socket` returned.
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>, socket: u64) { native.stop(mut c, socket) }
+
+/// Opens a web socket. `finish` closes it.
+pub fn socket<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64 { socket_with(mut c, url, []) }
+/// The same with headers, for a server that wants a token. It fails with "denied" when the server answers 401 or 403.
+/// Browsers do not let a page send headers with a socket: there it fails when there are any.
+pub fn socket_with<Msg>(mut c: ui.Cmds<Msg>, url: str, headers: [Header]) -> u64 { native.send(mut c, Call.Socket { url: url.clone(), headers }) }
+/// Sends these words through the socket that `socket` opened.
+pub fn write<Msg>(mut c: ui.Cmds<Msg>, socket: u64, words: str) { let _ = native.send(mut c, Call.Write { socket, words: words.clone() }) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+
+/// What a call of this plugin asks a server for. A socket's has no method, body or time limit.
+pub struct Asked { pub request: Request, pub socket: bool }
+
+/// Reads back what a call asks for, from its name and bytes, or `.None` for a call that asks no server. It is how a
+/// tool between the app and the phone (`vein do requests`) sees requests without knowing how they travel.
+pub fn asked(name: str, args: [u8]) -> Option<Asked> {
+    let r = native.call_values(args)
+    if name == "http.send" { return .Some(Asked { request: native.get_one<Request>(mut r), socket: false }) }
+    if name != "http.socket" { return .None }
+    let url = r.text()
+    .Some(Asked { request: Request { url, headers: native.get_one<Vec<Header>>(mut r) }, socket: true })
+}

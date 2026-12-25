@@ -1,0 +1,75 @@
+/// A sheet whose head hangs over its page: the page starts below it, passes under it, and a jump lands below it.
+namespace testing.hung_tests
+
+pub enum Msg { Sheet(vein.SheetTap), Jump, List(vein.ListEvent) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    turn: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg is .Jump { s.turn += 1 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        let bar = vein.SheetBar { done: "", detent: .Large, hangs: 60.0 }
+        vein.sheet(mut v, e, "page", true, bar, { t => .Sheet(t) }) { mut v =>
+            vein.head(mut v) { mut v => v.row("head", ui.Box { h: .Fixed(60.0) }) { mut v => vein.button(mut v, e, "jump", "Jump", .Jump) } }
+            let spec = vein.ListSpec { count: 60, pin_top: .Some(70.5), scroll_to: if s.turn > 0 { .Some(vein.ScrollTo { row: 20, turn: s.turn }) } else { .None } }
+            vein.list(mut v, e, "lines", spec, { i => i }, { x => .List(x) }) { mut v, r =>
+                if r.part is .Row { vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "words", "Line ${r.row + 1}", .Body, .Primary) } }
+            } }
+    }
+}
+
+test "a page passes under the head that hangs over it, and a jump lands below the head" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let head = p.rect("Jump")
+    let foot = head.y + head.h
+    let first = p.rect("Line 1").y
+    assert p.check(first > foot, "the page starts below the head, at ${first} under ${foot}")
+    p.scroll(mut app, 150.0)
+    p.wait(mut app, 1.0)
+    assert p.check(p.rect("Line 2").y < foot, "a line passes under the head, at ${p.rect("Line 2").y}")
+    assert p.tap(mut app, "Jump")
+    p.wait(mut app, 2.0)
+    let row = p.rect("Line 21").y
+    assert p.check(row > foot && row < first + 4.0, "the row stands below the head, at ${row} under ${foot}")
+}
+
+test "a head that hangs over the page is read before the page" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let said = p.all().map { f => f.words.clone() }
+    let head = 1000u64
+    let line = 1000u64
+    for i in 0..said.len() {
+        if said[i] == "Jump" && head == 1000u64 { head = i }
+        if said[i] == "Line 1" && line == 1000u64 { line = i }
+    }
+    assert p.equals(head < line && line < 1000u64, true, "the head first")
+    // A phone is given the same order, and told that the head lies over what follows it.
+    let jump = if p.find("Jump") is .Some(f) { f.id } else { ui.Id.none() }
+    let first = if p.find("Line 1") is .Some(f) { f.id } else { ui.Id.none() }
+    let nodes: Vec<ui.engine.A11yNode> = []
+    ui.ios.visible(p.w, mut nodes)
+    let at = 1000u64
+    let under = 0u64
+    let top = false
+    let flat = false
+    for i in 0..nodes.len() {
+        if nodes[i].id == jump.bits { at = i; top = (nodes[i].flags & ui.ON_TOP) != 0u8 }
+        if nodes[i].id == first.bits { under = i; flat = (nodes[i].flags & ui.ON_TOP) == 0u8 }
+    }
+    assert p.equals(at < under, true, "the head first on the phone")
+    assert p.equals(top && flat, true, "the head on top")
+}

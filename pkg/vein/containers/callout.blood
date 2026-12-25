@@ -1,0 +1,68 @@
+/// A callout: something to know, standing in the page where it matters, such as a trial that ends or a form that could
+/// not be sent. For news that passes use `toast`, and for what has to be answered `alert`.
+namespace vein
+
+/// How much a callout matters. Its symbol and color follow.
+pub enum CalloutKind { Note, Good, Warning, Error }
+
+/// What a callout has besides its words.
+pub struct CalloutSpec<Msg> {
+    pub kind: CalloutKind = .Note
+    pub title: str = ""
+    /// Another symbol than the kind's.
+    pub symbol: str = ""
+    /// A button at its end that takes it away.
+    pub close: Option<Msg> = .None
+}
+
+priv struct CalloutMark { symbol: str }
+
+/// The ground of what is said apart in a color, such as a warning: a card's, washed and edged with `tint`.
+fn Env.tinted_ground<Msg>(e: Env, v: ui.View<Msg>, tint: ui.Color) -> ui.Style {
+    ui.Style { bg: .Some(ui.Color.over_srgb(e.card(v), tint, 0.09)), border: .Some(tint.with_alpha(0.45)), ..e.card_ground(v) }
+}
+
+/// `words` on a ground of their own, with the symbol of its kind and whatever `actions` draws under them, such as a
+/// button. A screen reader says the kind of a warning and of an error, and an error as soon as it appears.
+///
+/// ```blood
+/// vein.callout(mut v, e, "trial", "Your trial ends on Friday.", vein.CalloutSpec { kind: .Warning }) { mut v =>
+///     vein.button(mut v, e, "pay", "Keep it", .Pay, vein.ButtonSpec { style: .Bordered, size: .Small })
+/// }
+/// ```
+@inline
+pub fn callout<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, words: str, spec: CalloutSpec<Msg>, actions: |mut ui.View<Msg>| -> ()) {
+    let ink: Ink = match spec.kind { .Note => .Secondary, .Good => .Green, .Warning => .Orange, .Error => .Red }
+    // Written as `symbol:` so that `vein` finds the drawings the web and Android need.
+    let own = match spec.kind {
+        .Note => CalloutMark { symbol: "info.circle" }
+        .Good => CalloutMark { symbol: "checkmark.circle" }
+        .Warning => CalloutMark { symbol: "exclamationmark.triangle" }
+        .Error => CalloutMark { symbol: "exclamationmark.circle" }
+    }
+    let symbol = if spec.symbol != "" { spec.symbol.clone() } else { own.symbol.clone() }
+    let kind = match spec.kind { .Warning => e.say("Warning"), .Error => e.say("Error"), .Note | .Good => "" }
+    let tint = e.color(ink)
+    let plain = spec.kind is .Note
+    let ground = if plain { e.card_ground(v) } else { e.tinted_ground(v, tint) }
+    let inset = e.theme.space.group
+    let st = v.style(ground)
+    v.col(key, ui.Box { w: .Fill, style: st }) { mut v =>
+        let closes = spec.close is .Some(_)
+        v.row("callout", ui.Box { w: .Fill, gap: e.space(.Near), pad: ui.Insets { left: inset, top: e.theme.space.item, right: if closes { e.theme.space.tight } else { inset }, bottom: e.theme.space.item } }) { mut v =>
+            // The symbol says the kind to the eye, and the word that lies on it to a screen reader.
+            v.stack("mark", ui.Box { w: .Hug }) { mut v =>
+                v.system_symbol("symbol", symbol, e.pt(20.0), e.pt(17.0), ui.FACE_MEDIUM, .Color { color: tint })
+                v.decorative()
+                if kind != "" { aloud(mut v, "kind", kind) }
+            }
+            v.col("words", ui.Box { w: .Fill, gap: e.space(.Tight) }) { mut v =>
+                if spec.title != "" { v.text_box("title", spec.title, .Fill, .Hug, v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.subheadline), ui.FACE_SEMIBOLD, .Left), color: .Some(e.color(.Primary)) })) }
+                v.text_box("text", words, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(if spec.title == "" { .Primary } else { .Secondary })) }))
+                v.row("actions", ui.Box { gap: e.space(.Near), stacks: true }) { mut v => actions(mut v) }
+            }
+            if spec.close is .Some(close) { icon_button(mut v, e, "close", e.say("Dismiss"), "xmark", close.clone()) }
+        }
+    }
+    if spec.kind is .Error { v.announce(if spec.title == "" { words } else { "${spec.title}. ${words}" }, true) }
+}

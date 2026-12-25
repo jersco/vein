@@ -1,0 +1,122 @@
+/// The camera: a picture inside a screen, photos, videos, and QR and bar codes (on Android with the `barcodes`
+/// package).
+///
+/// Inside a screen there are two views of it, which ask for permission when they appear. `live` is a picture that Blood
+/// draws, so it goes wherever a picture goes: clipped to any shape, zoomed, faded, dragged, on a spring, under controls.
+/// `preview` is Apple's own view behind the page. `take` and `take_video` open the phone's camera app instead.
+namespace camera
+
+@derive(Copy, Eq)
+pub struct Spec {
+    pub front: bool = false
+    pub torch: bool = false
+    /// Looks for QR and bar codes: QR, EAN-8 and EAN-13 (a UPC-A is read as the EAN-13 with a 0 in front), UPC-E,
+    /// Code 39, Code 128, PDF417, Aztec and Data Matrix. Android needs the `barcodes` package beside `camera`.
+    pub codes: bool = false
+    /// Add 1 to take a photo.
+    pub shots: i64 = 0
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// What a code says. The same code is told once until another is seen.
+    Code(str)
+    /// A photo, from `shoot` or `take`: a path for `files`, `vein.picture` and `photos`, and its size in pixels, the way
+    /// up it is shown.
+    Photo { path: str, width: i64, height: i64 }
+    /// The video is being made, from `record`.
+    Recording
+    /// The path of the video, after `finish` or from `take_video`.
+    Video(str)
+    /// Whether this device has a camera, from `here`.
+    Here(native.Here)
+    /// Whether the app may use it, from `access` and `ask`.
+    Access(native.Access)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Takes a photo with the live camera on screen. It arrives in `heard`.
+    @native.Calls(silent: true)
+    Shoot
+    @native.Calls(silent: true)
+    Record
+    @native.Calls(silent: true)
+    Finish
+    Take
+    TakeVideo { seconds: i64 }
+    Here
+    Access
+    Ask
+}
+
+@derive(native.Views)
+pub enum View {
+    /// Apple's own view of the camera, behind the page.
+    Preview { front: bool, torch: bool, codes: bool, shots: i64 }
+}
+
+@derive(Copy)
+pub struct Live {
+    pub front: bool = false
+    pub torch: bool = false
+    /// Looks for QR and bar codes, as `Spec.codes` says.
+    pub codes: bool = false
+    pub fit: ui.Fit = .Fill
+}
+
+/// The camera, `size` points large. Put it in a container and do with that what you like. Showing it in several places at
+/// once costs no more than once. The front camera is a mirror. In the simulator it is a moving test picture.
+///
+/// ```blood
+/// v.stack("me", ui.Box { w: .Fixed(size), h: .Fixed(size), style: round }) { mut v =>
+///     v.shift(at.x, at.y)
+///     camera.live(mut v, "camera", ui.Size { w: size, h: size }, camera.Live { front: true })
+/// }
+/// ```
+pub fn live<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, spec: Live) {
+    let source = "live:camera?${if spec.front { "front," } else { "" }}${if spec.torch { "torch," } else { "" }}${if spec.codes { "codes" } else { "" }}"
+    v.picture(key, size, source, spec.fit)
+}
+
+/// Takes a photo with the live camera on screen. It arrives in `heard`.
+pub fn shoot<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Shoot) }
+
+/// Starts a video with the live camera on screen. `Recording` says it has begun, and `finish` ends it. An iPhone and a
+/// browser ask for the microphone when recording starts, and record without sound when the person says no. On Android
+/// it has sound only in an app that declares the microphone itself, so that one which only takes photos does not: in
+/// app.json, `"android": { "permissions": ["RECORD_AUDIO"] }`. An app with the `recorder` plugin has that.
+/// While it records with sound, what plays in the app pauses, and a phone call ends the video.
+pub fn record<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Record) }
+/// Ends the video. It arrives in `heard` as `Video`.
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Finish) }
+
+/// Opens the phone's camera app for one photo, which arrives in `heard` as `Photo`. A person who closes it without one
+/// is `Failed` with the code "cancelled". A computer's browser takes it in a panel on the page.
+pub fn take<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Take) }
+/// Opens the camera app for one video, at most `seconds` long, or as long as they like for 0. It arrives as `Video`.
+/// Where the camera cannot record, as on an iPhone's simulator, it answers `Failed`. A computer's browser records in a
+/// panel on the page.
+pub fn take_video<Msg>(mut c: ui.Cmds<Msg>, seconds: i64 = 0) -> u64 { native.send(mut c, Call.TakeVideo { seconds }) }
+
+/// Whether this device has a camera: `Here(native.Here)`. An iPhone's simulator has none, though `live` shows it a moving
+/// test picture.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Whether the app may use the camera, without asking the person: `Access(native.Access)`.
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access) }
+/// Asks the person for the camera, at a moment of your own, and answers like `access`. The views and `take` ask by
+/// themselves.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+
+/// What the camera tells. Call it from `App.heard`.
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+
+/// The live camera as a view, which tells `send` about each photo and code. See `camera.live` for one that moves and takes glass.
+@inline
+pub fn preview<Msg>(mut v: ui.View<Msg>, key: str, spec: Spec, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |Event| -> Option<Msg>) {
+    let what: View = .Preview { front: spec.front, torch: spec.torch, codes: spec.codes, shots: spec.shots }
+    native.show(mut v, key, what, w, h, radius) { e => send(e) }
+}
+
+pub fn said(mut r: native.Reply) -> Option<Event> { native.told(mut r) }

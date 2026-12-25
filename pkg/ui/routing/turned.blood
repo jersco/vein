@@ -1,0 +1,296 @@
+/// What `View.turn` does to a committed frame, and what everything after asks of it.
+///
+/// A turned row keeps its `presented` box and its `clip` in its own coordinates, as if nothing were turned;
+/// `Shown.turn_of` says which of `Shown.turns` takes it to the screen. So a hit is a point turned back, and
+/// whatever wants to know where the row is on screen (accessibility, culling) asks for the upright box.
+namespace ui.engine
+
+/// Whether node `p` cuts its children to its box.
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn clips_kids(decl: ui.engine.Decl, p: u64) -> bool {
+    decl.clips_children(p) || decl.kind[p] is ui.engine.Kind.Scroll || decl.kind[p] is ui.engine.Kind.List { at: _ }
+}
+
+/// Applies `decl.turns`. Each turned node and all in it learn their turn, what clipped them from outside is
+/// noted on the turn, and inside it they are cut by their own ancestors alone.
+@budget(max_heap_allocs: 0)
+fn turn_rows(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
+    let n = shown.presented.len()
+    // In tree order, so an outer turn is already there when a turn inside it comes.
+    for t in decl.turns {
+        let top = t.node.to_u64()
+        if top >= n || top >= shown.clip.len() || ui.turns_nothing(t.degrees) { continue }
+        if shown.turns.len() == 0 {
+            for i in 0..n { shown.turn_of.push(0u32) }
+            shown.turns.push(Turned {})
+        }
+        let r = shown.presented[top]
+        let own = ui.Turn.about(t.degrees, r.x + r.w * t.ax, r.y + r.h * t.ay)
+        let parent = shown.turn_of[top]
+        let k = shown.turns.len().to_u32()
+        shown.turns.push(Turned {
+            turn: shown.turns[parent.to_u64()].turn.after(own)
+            parent
+            clip: shown.clip[top]
+            radii: shown.clip_radii_at(top)
+        })
+        shown.clip[top] = ui.Rect.zero()
+        if top < shown.clip_radii.len() { shown.clip_radii[top] = [0.0, 0.0, 0.0, 0.0] }
+        shown.turn_of[top] = k
+        let end = std.num.min<u64>(decl.end[top].to_u64(), n)
+        if end <= top + 1 { continue }
+        for i in (top + 1)..end {
+            shown.turn_of[i] = k
+            let p = decl.parent[i].to_u64()
+            let (c, cr) = if clips_kids(decl, p) || shown.style[p].clip_children {
+                let (inner, own_r) = inner_clip_box(shown.style[p], shown.presented[p])
+                clip_rounded_to(shown.clip[p], shown.clip_radii_at(p), inner, own_r)
+            } else {
+                (shown.clip[p], shown.clip_radii_at(p))
+            }
+            shown.clip[i] = c
+            if i < shown.clip_radii.len() { shown.clip_radii[i] = cr }
+        }
+    }
+}
+
+/// Which of `turns` row `i` is in; 0 for none.
+@inline(always)
+@budget(max_heap_allocs: 0)
+pub fn Shown.turn_index(s: ui.engine.Shown, i: u64) -> u32 {
+    if i < s.turn_of.len() { s.turn_of[i] } else { 0u32 }
+}
+
+/// Whether row `i` is turned, itself or by something it is in.
+@inline(always)
+@budget(max_heap_allocs: 0)
+pub fn Shown.turned(s: ui.engine.Shown, i: u64) -> bool { s.turn_index(i) != 0u32 }
+
+/// The way from row `i`'s coordinates to the screen.
+@budget(max_heap_allocs: 0)
+pub fn Shown.turn_at(s: ui.engine.Shown, i: u64) -> ui.Turn {
+    let k = s.turn_index(i)
+    if k == 0u32 { ui.Turn {} } else { s.turns[k.to_u64()].turn }
+}
+
+/// The part of row `i` that shows, as an upright box on screen: `empty_clip()` when none does.
+@budget(max_heap_allocs: 0)
+pub fn Shown.seen(s: ui.engine.Shown, i: u64) -> ui.Rect {
+    let part = clip_to(s.clip[i], s.presented[i])
+    let k = s.turn_index(i)
+    if k == 0u32 { return part }
+    s.seen_through(k, part)
+}
+
+/// The upright box on screen of `part`, a box in the coordinates of turn `k`, cut by what cuts the turn
+/// from outside.
+@budget(max_heap_allocs: 0)
+pub fn Shown.seen_through(s: ui.engine.Shown, k: u32, part: ui.Rect) -> ui.Rect {
+    if !(part.w > 0.0 && part.h > 0.0) { return empty_clip() }
+    let out = s.turns[k.to_u64()].turn.around(part)
+    let at = k
+    while at != 0u32 {
+        let t = s.turns[at.to_u64()]
+        if !is_no_clip(t.clip) {
+            if !(t.clip.w > 0.0 && t.clip.h > 0.0) { return empty_clip() }
+            out = clip_to(s.turns[t.parent.to_u64()].turn.around(t.clip), out)
+        }
+        at = t.parent
+    }
+    out
+}
+
+/// The upright box on screen that turn `k` is cut to from outside; zero when nothing cuts it.
+@budget(max_heap_allocs: 0)
+fn Shown.cut_box(s: ui.engine.Shown, k: u32) -> ui.Rect {
+    let out = ui.Rect.zero()
+    let at = k
+    while at != 0u32 {
+        let t = s.turns[at.to_u64()]
+        if !is_no_clip(t.clip) {
+            let here = if t.clip.w > 0.0 && t.clip.h > 0.0 { s.turns[t.parent.to_u64()].turn.around(t.clip) } else { empty_clip() }
+            out = if is_no_clip(out) { here } else { clip_to(out, here) }
+        }
+        at = t.parent
+    }
+    out
+}
+
+/// Whether the screen point `x`, `y` is on a part of row `i` that shows.
+@budget(max_heap_allocs: 0)
+pub fn Shown.holds(s: ui.engine.Shown, i: u64, x: f32, y: f32) -> bool {
+    let k = s.turn_index(i)
+    if k == 0u32 { return clip_to(s.clip[i], s.presented[i]).contains(x, y) }
+    let (lx, ly) = s.turns[k.to_u64()].turn.back(x, y)
+    if !clip_to(s.clip[i], s.presented[i]).contains(lx, ly) { return false }
+    let at = k
+    while at != 0u32 {
+        let t = s.turns[at.to_u64()]
+        if !is_no_clip(t.clip) {
+            let (px, py) = s.turns[t.parent.to_u64()].turn.back(x, y)
+            if !t.clip.contains(px, py) { return false }
+        }
+        at = t.parent
+    }
+    true
+}
+
+/// Whether turned row `over` hides all of `at`, a box on screen: a turned modal backdrop and a button under it.
+@budget(max_heap_allocs: 0)
+fn hides(s: ui.engine.Shown, over: u64, at: ui.Rect) -> bool {
+    // Just inside the corners: a box is half open.
+    let x0 = at.x + 0.01
+    let y0 = at.y + 0.01
+    let x1 = at.x + at.w - 0.01
+    let y1 = at.y + at.h - 0.01
+    s.holds(over, x0, y0) && s.holds(over, x1, y0) && s.holds(over, x0, y1) && s.holds(over, x1, y1)
+}
+
+/// Row `j` of `prev` is the ghost at row `dst`: it stays turned as it was.
+@budget(max_heap_allocs: 0)
+fn keep_turn(prev: ui.engine.Shown, j: u64, dst: u64, mut shown: ui.engine.Shown) {
+    let from = prev.turn_index(j)
+    if from == 0u32 && shown.turn_of.len() == 0 { return }
+    if shown.turns.len() == 0 { shown.turns.push(Turned {}) }
+    while shown.turn_of.len() <= dst { shown.turn_of.push(0u32) }
+    // The chain of turns it is in, outermost first; deeper ones than this stay behind.
+    let chain: [u32; 8] = [0u32; 8]
+    let depth: u64 = 0
+    let at = from
+    while at != 0u32 && depth < 8u64 {
+        chain[depth] = at
+        depth += 1
+        at = prev.turns[at.to_u64()].parent
+    }
+    let parent = 0u32
+    for d in 0..depth {
+        let t = prev.turns[chain[depth - 1 - d].to_u64()]
+        let found = 0u32
+        for k in 1..std.num.max<u64>(shown.turns.len(), 1u64) {
+            let have = shown.turns[k]
+            if have.parent == parent && have.turn == t.turn && have.clip == t.clip { found = k.to_u32(); break }
+        }
+        if found == 0u32 {
+            found = shown.turns.len().to_u32()
+            shown.turns.push(Turned { turn: t.turn, parent, clip: t.clip, radii: t.radii })
+        }
+        parent = found
+    }
+    shown.turn_of[dst] = parent
+}
+
+/// The leaving rows stay turned as they were.
+@budget(max_heap_allocs: 0)
+fn turn_ghosts(prev: ui.engine.Shown, mut shown: ui.engine.Shown) {
+    for dst in shown.exiting_from.to_u64()..shown.id.len() {
+        if prev.find(shown.id[dst]) is .Some(j) { keep_turn(prev, j, dst, mut shown) }
+    }
+}
+
+/// `area`, a region told in turned row `i`'s own coordinates, with the way to the screen and what cuts it there.
+@budget(max_heap_allocs: 0)
+fn Shown.turned_region(s: ui.engine.Shown, i: u64, area: ui.authority.Region) -> ui.authority.Region {
+    let t = s.turn_at(i)
+    let cut = s.cut_box(s.turn_index(i))
+    ui.authority.Region { turn_c: t.c, turn_s: t.s, turn_x: t.tx, turn_y: t.ty, cut_x: cut.x, cut_y: cut.y, cut_w: cut.w, cut_h: cut.h, ..area }
+}
+
+/// Effective screen footprint of node `i` for modal backdrop coverage: clips `area` to any
+/// enclosing `Scroll`/`List`/`clip_children` viewport (`s.clip[i]`), falling back to that
+/// viewport itself when `i` is an offscreen row inside a scroll/list.
+@budget(max_heap_allocs: 0)
+fn backdrop_area(s: Shown, i: u64, area: ui.Rect) -> ui.Rect {
+    // For a turned row, where it is on screen: the answer is compared with what covers the screen.
+    if s.turned(i) {
+        let vis = s.seen(i)
+        return if vis.w > 0.0 && vis.h > 0.0 { vis } else { s.turn_at(i).around(s.presented[i]) }
+    }
+    let clip = s.clip[i]
+    if is_no_clip(clip) { return area }
+    let vis = clip_to(clip, area)
+    if vis.w > 0.0 && vis.h > 0.0 { vis } else { clip }
+}
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn a11y_node_rect(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64) -> ui.Rect {
+    let raw = shown.presented[i]
+    if !(decl.kind[i] is ui.engine.Kind.Text) || !std.f32.is_finite(raw.w) || !std.f32.is_finite(raw.h) {
+        return raw
+    }
+    let pad = shown.style[i].pad
+    let l = ui.nonneg_f32(pad.left)
+    let t = ui.nonneg_f32(pad.top)
+    let r = ui.nonneg_f32(pad.right)
+    let b = ui.nonneg_f32(pad.bottom)
+    ui.Rect.new(raw.x + l, raw.y + t, ui.nonneg_f32(raw.w - l - r), ui.nonneg_f32(raw.h - t - b))
+}
+
+/// The upright box on screen around turned node `i`: cut inside the turn by its own ancestors and, outside
+/// a scroll or list, by what cuts the turn.
+@budget(max_heap_allocs: 0)
+fn a11y_turned_area(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64, in_scroll: bool) -> ui.Rect {
+    let area = a11y_node_rect(decl, shown, i)
+    if !std.f32.is_finite(area.w) || !std.f32.is_finite(area.h) || !(area.w > 0.0 && area.h > 0.0) {
+        return ui.engine.empty_clip()
+    }
+    let part = if ui.engine.is_no_clip(shown.clip[i]) { area } else { ui.engine.clip_to(shown.clip[i], area) }
+    if !(part.w > 0.0 && part.h > 0.0) { return ui.engine.empty_clip() }
+    if in_scroll { shown.turn_at(i).around(part) } else { shown.seen_through(shown.turn_index(i), part) }
+}
+
+/// How far down its own list a movement of `dx`, `dy` on screen goes.
+@budget(max_heap_allocs: 0)
+pub fn ScrollRange.along(r: ui.engine.ScrollRange, dx: f32, dy: f32) -> f32 {
+    if r.s == 0.0 && r.c == 1.0 { return dy }
+    let by = r.c * dy - r.s * dx
+    if std.f32.abs(by) < 0.01 { 0.0 } else { by }
+}
+
+/// The turn of the node `key` in `list`.
+@budget(max_heap_allocs: 0)
+fn turn_in_list(list: Vec<DisplayedRect>, key: u64) -> Option<ui.Turn> {
+    for item in list { if item.key == key { return .Some(item.turn) } }
+    .None
+}
+
+namespace ui
+
+/// The turn of the `View.on_input` node `key`, as last shown.
+@budget(max_heap_allocs: 0)
+priv fn Scene.turn_of_input<Msg>(w: ui.Scene<Msg>, key: u64) -> ui.Turn {
+    let found = if w.routing.pointer_frozen { ui.engine.turn_in_list(w.routing.pointer_frame.inputs, key) }
+        else { ui.engine.turn_in_list(w.routing.displayed.inputs, key) }
+    if found is .Some(t) { return t }
+    if w.routing.displayed.focused_input is .Some(f) && f.target.owner.key == key { return f.turn }
+    ui.Turn {}
+}
+
+/// A pointer event of a turned `View.on_input` node, told in the node's own coordinates.
+@budget(max_heap_allocs: 0)
+fn Scene.turned_input<Msg>(w: ui.Scene<Msg>, key: u64, move ev: ui.InputEvent) -> ui.InputEvent {
+    let pointer = ev.kind is .Down { button: _, clicks: _ } | .Move | .Up { button: _ } | .Cancel | .Leave | .Wheel { dx: _, dy: _, precise: _ }
+    let t = w.turn_of_input(key)
+    if !pointer || t.is_none() { return move ev }
+    let (x, y) = t.back(ev.x + ev.rect.x, ev.y + ev.rect.y)
+    ev.x = x - ev.rect.x
+    ev.y = y - ev.rect.y
+    if ev.kind is .Wheel { dx, dy, precise } {
+        let (mx, my) = t.back_by(dx, dy)
+        ev.kind = .Wheel { dx: mx, dy: my, precise }
+    }
+    move ev
+}
+
+/// A drag of a turned control, told in the control's own coordinates: across its track is still across.
+@budget(max_heap_allocs: 0)
+fn Scene.turned_drag<Msg>(w: ui.Scene<Msg>, req: ui.engine.DragRequest) -> ui.engine.DragRequest {
+    let t = if w.routing.pointer_frozen { ui.engine.turn_in_list(w.routing.pointer_frame.drags, req.key) ?? ui.Turn {} }
+        else { ui.engine.turn_in_list(w.routing.displayed.drags, req.key) ?? ui.Turn {} }
+    if t.is_none() { return req }
+    let e = req.event
+    let (x, y) = t.back(e.x, e.y)
+    let (sx, sy) = t.back(e.start_x, e.start_y)
+    ui.engine.DragRequest { key: req.key, event: ui.DragEvent { x, y, start_x: sx, start_y: sy, dx: x - sx, dy: y - sy, ..e } }
+}

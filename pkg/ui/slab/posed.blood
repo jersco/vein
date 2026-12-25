@@ -1,0 +1,103 @@
+/// What `View.shift`, `View.zoom` and `View.turn` keep: where they were asked for in a frame's declarations, and
+/// what a committed frame notes about them. `View.turn`'s own part is in `routing/turned.blood`.
+namespace ui.engine
+
+/// How far `View.shift` moves a node.
+@derive(Copy)
+struct ShiftAt { node: u32, dx: f32, dy: f32, placed: bool }
+
+/// How `View.zoom` scales a node and all in it: by `s`, about a point given as a share of the node's box, and then
+/// moved by `x`, `y`. `of` is the number `View.follow` sets these from while painting, or none.
+@derive(Copy)
+struct ZoomAt { node: u32, s: f32, ax: f32, ay: f32, x: f32 = 0.0, y: f32 = 0.0, of: ui.Id = ui.Id.none() }
+
+/// How `View.turn` turns a node and all in it: `degrees` clockwise, about a point given as a share of the node's box.
+/// `of` is the number `View.follow` sets the angle from while painting, or none.
+@derive(Copy)
+struct TurnAt { node: u32, degrees: f32, ax: f32, ay: f32, of: ui.Id = ui.Id.none() }
+
+/// One turn in a frame: the way from the coordinates of the rows in it to the screen, and what cuts all of
+/// them from outside, told in the coordinates of the turn `parent` (0 is the screen).
+@derive(Copy)
+struct Turned {
+    turn: ui.Turn = ui.Turn {}
+    parent: u32 = 0u32
+    clip: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    radii: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+
+/// Where a row would be without `View.zoom`, and the way from there to where it is shown.
+@derive(Copy)
+struct Zoomed { rest: ui.Rect, s: f32 = 1.0, tx: f32 = 0.0, ty: f32 = 0.0 }
+
+@budget(max_heap_allocs: 0)
+fn Zoomed.apply(z: ui.engine.Zoomed, r: ui.Rect) -> ui.Rect { ui.Rect { x: r.x * z.s + z.tx, y: r.y * z.s + z.ty, w: r.w * z.s, h: r.h * z.s } }
+
+/// Scales what `View.zoom` asked for, and moves what follows a number: boxes, clips and the lengths in styles.
+/// Text and icons keep the size they
+/// rest at, which `encode_gpu` hands to the shell together with the scale, so no glyph is drawn anew.
+@budget(max_heap_allocs: 0)
+fn zoom_rows(decl: ui.engine.Decl, laid: ui.engine.Laid, mut shown: ui.engine.Shown) {
+    let n = shown.presented.len()
+    for i in 0..n { shown.zoomed.push(ui.engine.Zoomed { rest: shown.presented[i] }) }
+    // The innermost first.
+    for k in 0..decl.zooms.len() {
+        let z = decl.zooms[decl.zooms.len() - 1 - k]
+        let top = z.node.to_u64()
+        if top >= n || z.rests() { continue }
+        let step = z.step(shown.presented[top])
+        let end = std.num.min<u64>(decl.end[top].to_u64(), n)
+        for i in top..std.num.max<u64>(end, top + 1) {
+            let old = shown.zoomed[i]
+            shown.zoomed[i] = ui.engine.Zoomed { rest: old.rest, s: old.s * z.s, tx: old.tx * z.s + step.tx, ty: old.ty * z.s + step.ty }
+            shown.presented[i] = step.apply(shown.presented[i])
+            let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
+            st[0u64].radius = st[0u64].radius * z.s
+            st[0u64].border_w = st[0u64].border_w * z.s
+            st[0u64].shadow_blur = st[0u64].shadow_blur * z.s
+            st[0u64].shadow_dy = st[0u64].shadow_dy * z.s
+            if st[0u64].radii is .Some(q) { st[0u64].radii = .Some(ui.CornerRadii.new(q.tl * z.s, q.tr * z.s, q.br * z.s, q.bl * z.s)) }
+        }
+    }
+    recut_zoomed(decl, laid, mut shown)
+}
+
+/// Cuts what is in a zoomed node again, from where its boxes are now: a clip made where they rested and moved along
+/// would hide what a zoom or a drag brings in from outside it. What clips the whole node from outside stays.
+@budget(max_heap_allocs: 0)
+priv fn recut_zoomed(decl: ui.engine.Decl, laid: ui.engine.Laid, mut shown: ui.engine.Shown) {
+    let n = shown.presented.len()
+    let done: u64 = 0
+    // In tree order, so what one zoom cuts again takes the zooms inside it along.
+    for z in decl.zooms {
+        let top = z.node.to_u64()
+        if top >= n || top < done || z.rests() { continue }
+        done = std.num.min<u64>(decl.end[top].to_u64(), n)
+        for i in (top + 1)..std.num.max<u64>(done, top + 1) {
+            let p = decl.parent[i].to_u64()
+            let (c, cr) = if clips_kids(decl, p) || shown.style[p].clip_children || laid.sticks[p] {
+                let (inner, own_r) = inner_clip_box(shown.style[p], shown.presented[p])
+                clip_rounded_to(shown.clip[p], shown.clip_radii_at(p), inner, own_r)
+            } else {
+                (shown.clip[p], shown.clip_radii_at(p))
+            }
+            shown.clip[i] = if laid.left_out_at(i) { empty_clip() } else { c }
+            if i < shown.clip_radii.len() { shown.clip_radii[i] = cr }
+        }
+    }
+}
+
+/// A scope drawn again leaves behind what its earlier nodes asked for, and no more.
+@budget(max_heap_allocs: 0)
+fn drop_poses(mut d: ui.engine.Decl, start_nodes: u64) {
+    d.shifts.retain { s => s.node.to_u64() < start_nodes }
+    d.zooms.retain { s => s.node.to_u64() < start_nodes }
+    d.turns.retain { s => s.node.to_u64() < start_nodes }
+}
+
+/// Room for `rows` rows that are zoomed or turned, and `cap` turns.
+fn reserve_posed(mut s: ui.engine.Shown, cap: u64, rows: u64) {
+    grow_vec(mut s.zoomed, rows)
+    grow_vec(mut s.turn_of, rows)
+    grow_vec(mut s.turns, reserve_floor(cap, 16u64, cap))
+}

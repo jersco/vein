@@ -1,0 +1,539 @@
+/// The blocks of a text, line by line: which of the open ones the line goes on in, which it opens, and what it says.
+namespace markdown
+
+struct Found {
+    pub blocks: Vec<Block>
+    pub references: Vec<Reference>
+    pub footnotes: Vec<Reference>
+}
+
+@derive(Copy, Eq)
+enum What { Root, Paragraph, Heading, Fenced, Indented, Html, Quote, List, Item, Break, Table, Footnote }
+
+/// A block that lines can still go into.
+struct Open {
+    what: What
+    block: Block
+    /// The fence's or list's byte, the fence's length, its indent or the item's width, and the kind of HTML block.
+    mark: u8 = 0
+    ordered: bool = false
+    len: u64 = 0
+    indent: u64 = 0
+    html: u64 = 0
+}
+
+struct Reader {
+    open: Vec<Open>
+    options: Options
+    /// The byte of the whole text the current line starts at, its number, and the byte after it.
+    start: u64 = 0
+    line: u64 = 0
+    end: u64 = 0
+    references: Vec<Reference> = []
+    footnotes: Vec<Reference> = []
+    cells: u64 = 0
+}
+
+/// Reads `text`, which begins at byte `base` and line `line` of its document.
+fn read_blocks(text: str, base: u64, line: u64, options: Options) -> Found {
+    let r = Reader { open: [Open { what: .Root, block: blank_block(.Root, base, line) }], options, line }
+    let n = text.len()
+    let at: u64 = 0
+    while at < n {
+        let end = at
+        while end < n && text.byte(end) != '\n' && text.byte(end) != '\r' { end += 1 }
+        r.start = base + at
+        r.end = base + end
+        let row: view str = text[at..end]
+        read_line(mut r, row)
+        r.line += 1
+        if end < n && text.byte(end) == '\r' && end + 1 < n && text.byte(end + 1) == '\n' { end += 1 }
+        at = end + 1
+    }
+    close_to(mut r, 1)
+    let root = r.open.pop() ?? Open { what: .Root, block: blank_block(.Root, base, line) }
+    let blocks = std.mem.take(mut root.block.kids)
+    Found { blocks, references: std.mem.take(mut r.references), footnotes: std.mem.take(mut r.footnotes) }
+}
+
+fn blank_block(move kind: Kind, from: u64, line: u64) -> Block { Block { kind, from, to: from, line, last_line: line } }
+
+fn read_line(mut r: Reader, line: str) {
+    let c = Cursor {}
+    // The open blocks this line goes on in.
+    let depth: u64 = 1
+    while depth < r.open.len() {
+        find_next(mut c, line)
+        let what = r.open[depth].what
+        if what == .Fenced && c.indent <= 3 && !c.blank && fence_closes(line, c.next, r.open[depth].mark, r.open[depth].len) {
+            mark_through(mut r, depth)
+            close_to(mut r, depth)
+            return
+        }
+        if !goes_on(mut r, depth, line, mut c) { break }
+        depth += 1
+    }
+    let matched = depth
+    let all = matched == r.open.len()
+    let at = matched - 1
+    let opened = false
+    loop {
+        let what = r.open[at].what
+        if what == .Fenced || what == .Indented || what == .Html { break }
+        find_next(mut c, line)
+        let step = open_block(mut r, at, line, mut c)
+        if step == 0 { advance_next(mut c); break }
+        opened = true
+        at = r.open.len() - 1
+        // A leaf that takes no more blocks.
+        if step == 2 { break }
+        if step == 3 { mark_lines(mut r, c, line); return }
+    }
+    find_next(mut c, line)
+    let tip = r.open.len() - 1
+    if !opened && !all && !c.blank && r.open[tip].what == .Paragraph {
+        // A line that goes on in a paragraph without the marks before it.
+        add_line(mut r, line, c)
+        mark_lines(mut r, c, line)
+        return
+    }
+    if !opened { close_to(mut r, matched) }
+    let top = r.open.len() - 1
+    let what = r.open[top].what
+    if what == .Fenced || what == .Indented || what == .Html {
+        if !(what == .Fenced && opened) && !(what == .Html && r.open[top].html >= 6 && c.blank) {
+            add_line(mut r, line, c)
+            if what == .Html && r.open[top].html < 6 && html_ends(line, c.at, r.open[top].html) {
+                mark_through(mut r, top)
+                close_to(mut r, top)
+                return
+            }
+        }
+    } else if what == .Table {
+        if !opened && !c.blank {
+            if r.cells >= MOST_CELLS { close_to(mut r, top); add_child(mut r, .Paragraph, blank_block(.Paragraph, r.start + c.next, r.line)); advance_next(mut c); add_line(mut r, line, c) }
+            else { add_row(mut r, line, c.next, false) }
+        }
+    } else if what == .Paragraph {
+        advance_next(mut c)
+        add_line(mut r, line, c)
+    } else if !c.blank && what != .Heading && what != .Break {
+        add_child(mut r, .Paragraph, blank_block(.Paragraph, r.start + c.next, r.line))
+        advance_next(mut c)
+        add_line(mut r, line, c)
+    }
+    mark_lines(mut r, c, line)
+}
+
+/// Says that the open blocks reach to this line. An empty line reaches only as far as the quotes that are marked on it.
+fn mark_lines(mut r: Reader, c: Cursor, line: str) {
+    let tip = r.open[r.open.len() - 1].what
+    if !c.blank || tip == .Fenced || tip == .Html || tip == .Table {
+        mark_through(mut r, r.open.len() - 1)
+        return
+    }
+    let deepest: u64 = 0
+    for i in 0..r.open.len() { if r.open[i].what == .Quote { deepest = i } }
+    mark_through(mut r, deepest)
+}
+
+fn mark_through(mut r: Reader, depth: u64) {
+    for i in 0..depth + 1 {
+        r.open[i].block.last_line = r.line
+        r.open[i].block.to = r.end
+    }
+}
+
+/// Whether the line goes on in the open block at `depth`, taking the marks that say so.
+fn goes_on(mut r: Reader, depth: u64, line: str, mut c: Cursor) -> bool {
+    let what = r.open[depth].what
+    match what {
+        .Root | .List => true
+        .Quote => {
+            if c.indent > 3 || c.blank || line.byte(c.next) != '>' { return false }
+            advance_next(mut c)
+            advance(mut c, line, 1, false)
+            if c.at < line.len() && space_or_tab(line.byte(c.at)) { advance(mut c, line, 1, true) }
+            true
+        }
+        .Item | .Footnote => {
+            let filled = r.open[depth].block.kids.len() > 0 || depth + 1 < r.open.len()
+            if c.blank {
+                if !filled { return false }
+                advance_next(mut c)
+            } else if c.indent >= r.open[depth].indent {
+                advance(mut c, line, r.open[depth].indent, true)
+            } else { return false }
+            true
+        }
+        .Fenced => {
+            let left = r.open[depth].indent
+            while left > 0 && c.at < line.len() && space_or_tab(line.byte(c.at)) { advance(mut c, line, 1, true); left -= 1 }
+            true
+        }
+        .Indented => {
+            if c.indent >= 4 { advance(mut c, line, 4, true) } else if c.blank { advance_next(mut c) } else { return false }
+            true
+        }
+        .Html => !(c.blank && r.open[depth].html >= 6)
+        .Paragraph | .Table => !c.blank
+        .Heading | .Break => false
+    }
+}
+
+/// Opens the block that starts where the line has been read to, if any. `at` is the open block the line went on in.
+/// Returns 0 for none, 1 for one that others may follow on this line, 2 for a leaf whose words follow, and 3 when the
+/// line is used up.
+fn open_block(mut r: Reader, at: u64, line: str, mut c: Cursor) -> u64 {
+    if c.blank { return 0 }
+    let what = r.open[at].what
+    let indented = c.indent >= 4
+    let first = line.byte(c.next)
+    let deep = r.open.len() > DEEPEST
+    let in_paragraph = what == .Paragraph
+    let from = r.start + c.next
+    if !indented && first == '>' && !deep {
+        advance_next(mut c)
+        advance(mut c, line, 1, false)
+        if c.at < line.len() && space_or_tab(line.byte(c.at)) { advance(mut c, line, 1, true) }
+        close_to(mut r, at + 1)
+        add_child(mut r, .Quote, blank_block(.Quote, from, r.line))
+        return 1
+    }
+    if !indented && first == '#' {
+        let (level, a, b) = atx(line, c.next)
+        if level > 0 {
+            close_to(mut r, at + 1)
+            let block = blank_block(.Heading { level, setext: false }, from, r.line)
+            block.text = line[a..b].clone()
+            block.segments.push(Segment { at: 0, source: r.start + a })
+            add_child(mut r, .Heading, move block)
+            c.at = line.len()
+            return 3
+        }
+    }
+    if !indented && (first == '`' || first == '~') {
+        let len = fence_open(line, c.next)
+        if len > 0 {
+            close_to(mut r, at + 1)
+            let info = unescaped(line[c.next + len..].trim())
+            add_child(mut r, .Fenced, blank_block(.Code { info, fenced: true }, from, r.line))
+            let top = r.open.len() - 1
+            r.open[top].mark = first
+            r.open[top].len = len
+            r.open[top].indent = c.indent
+            c.at = line.len()
+            return 3
+        }
+    }
+    if !indented && first == '<' {
+        let kind = html_start(line, c.next, in_paragraph)
+        if kind > 0 {
+            close_to(mut r, at + 1)
+            add_child(mut r, .Html, blank_block(.Html, from, r.line))
+            let top = r.open.len() - 1
+            r.open[top].html = kind
+            return 2
+        }
+    }
+    if !indented && in_paragraph && (first == '=' || first == '-') {
+        let level = underline(line, c.next)
+        if level > 0 && setext(mut r, at, level) {
+            c.at = line.len()
+            return 3
+        }
+    }
+    if !indented && is_break(line, c.next) {
+        close_to(mut r, at + 1)
+        add_child(mut r, .Break, blank_block(.Break, from, r.line))
+        c.at = line.len()
+        return 3
+    }
+    if !indented && r.options.footnotes && first == '[' && !deep {
+        let (len, takes) = footnote_start(line, c.next)
+        if len > 0 {
+            close_to(mut r, at + 1)
+            let label = folded(line[c.next + 2..c.next + 2 + len])
+            add_child(mut r, .Footnote, blank_block(.Footnote { label: label.clone() }, from, r.line))
+            r.footnotes.push(Reference { label, to: "", title: "", at: from })
+            let top = r.open.len() - 1
+            r.open[top].indent = 4
+            advance_next(mut c)
+            advance(mut c, line, takes, false)
+            return 1
+        }
+    }
+    if (!indented || what == .List) && !deep && open_item(mut r, at, line, mut c) { return 1 }
+    if indented && r.open[r.open.len() - 1].what != .Paragraph {
+        advance(mut c, line, 4, true)
+        close_to(mut r, at + 1)
+        add_child(mut r, .Indented, blank_block(.Code { info: "", fenced: false }, from, r.line))
+        return 2
+    }
+    if !indented && r.options.tables && in_paragraph && (first == '|' || first == '-' || first == ':') {
+        if open_table(mut r, at, line, c.next) { c.at = line.len(); return 3 }
+    }
+    0
+}
+
+/// Turns the paragraph at `at` into a heading, unless it was only definitions of references.
+fn setext(mut r: Reader, at: u64, level: u64) -> bool {
+    take_references(mut r, at)
+    if r.open[at].block.text.trim() == "" { return false }
+    r.open[at].what = .Heading
+    r.open[at].block.kind = .Heading { level, setext: true }
+    mark_through(mut r, at)
+    close_to(mut r, at)
+    true
+}
+
+fn open_item(mut r: Reader, at: u64, line: str, mut c: Cursor) -> bool {
+    let (len, ordered, number, mark) = list_marker(line, c.next)
+    if len == 0 || c.indent >= 4 { return false }
+    if r.open[at].what == .Paragraph && ((ordered && number != 1) || rest_is_blank(line, c.next + len)) { return false }
+    let from = r.start + c.next
+    let before = c.indent
+    advance_next(mut c)
+    advance(mut c, line, len, true)
+    let held = c
+    while c.col - held.col < 5 && c.at < line.len() && space_or_tab(line.byte(c.at)) { advance(mut c, line, 1, true) }
+    let empty = c.at >= line.len()
+    let spaces = c.col - held.col
+    let padding = len + spaces
+    if spaces >= 5 || spaces < 1 || empty {
+        padding = len + 1
+        c.at = held.at
+        c.col = held.col
+        c.in_tab = held.in_tab
+        if c.at < line.len() && space_or_tab(line.byte(c.at)) { advance(mut c, line, 1, true) }
+    }
+    close_to(mut r, at + 1)
+    let top = r.open.len() - 1
+    if r.open[top].what != .List || r.open[top].ordered != ordered || r.open[top].mark != mark {
+        add_child(mut r, .List, blank_block(.List { ordered, start: number, tight: true, mark }, from, r.line))
+        let list = r.open.len() - 1
+        r.open[list].ordered = ordered
+        r.open[list].mark = mark
+    }
+    add_child(mut r, .Item, blank_block(.Item { task: .None, mark_at: 0 }, from, r.line))
+    let item = r.open.len() - 1
+    r.open[item].indent = before + padding
+    true
+}
+
+/// Puts `block` into the deepest open block that can hold it, closing those that cannot.
+fn add_child(mut r: Reader, what: What, move block: Block) {
+    loop {
+        let top = r.open[r.open.len() - 1].what
+        let holds = match top {
+            .Root | .Quote | .Item | .Footnote => what != .Item
+            .List => what == .Item
+            _ => false
+        }
+        if holds { break }
+        close_to(mut r, r.open.len() - 1)
+    }
+    r.open.push(Open { what, block })
+}
+
+/// Adds what is left of the line to the words of the deepest open block.
+fn add_line(mut r: Reader, line: str, c: Cursor) {
+    let top = r.open.len() - 1
+    let from = c.at
+    if c.in_tab {
+        from += 1
+        for _ in 0..4 - c.col % 4 { r.open[top].block.text.push(" ") }
+    }
+    r.open[top].block.segments.push(Segment { at: r.open[top].block.text.len(), source: r.start + from })
+    if from < line.len() { r.open[top].block.text.push(line[from..]) }
+    r.open[top].block.text.push("\n")
+}
+
+/// Closes open blocks until `n` are left, each going into the one under it.
+fn close_to(mut r: Reader, n: u64) {
+    while r.open.len() > n {
+        if r.open[r.open.len() - 1].what == .Paragraph { take_references(mut r, r.open.len() - 1) }
+        let done = r.open.pop() ?? break
+        let Open { what, block, .. } = move done
+        let keep = true
+        match what {
+            .Paragraph => {
+                trim_block(mut block)
+                keep = block.text != ""
+            }
+            .Heading => trim_block(mut block)
+            .Indented => strip_blank_lines(mut block.text)
+            .Html => { while block.text.ends_with("\n") { let n = block.text.len() - 1; block.text = block.text[..n].clone() } }
+            .List => set_tight(mut block)
+            .Item => {
+                // It ends where its last block does: a definition taken out of it counts as room after it.
+                if block.kids.len() > 0 { block.last_line = block.kids[block.kids.len() - 1].last_line }
+                if r.options.tasks { find_task(mut block) }
+            }
+            .Quote => if r.options.alerts { find_alert(mut block) }
+            _ => {}
+        }
+        if keep {
+            let top = r.open.len() - 1
+            r.open[top].block.kids.push(move block)
+        }
+    }
+}
+
+/// The definitions of references at the start of the paragraph at `at` are taken out of it.
+fn take_references(mut r: Reader, at: u64) {
+    let used: u64 = 0
+    // Cut off once, not after each: a paragraph may be nothing but thousands of them.
+    while used < r.open[at].block.text.len() && r.open[at].block.text.byte(used) == '[' {
+        let found = read_reference(r.open[at].block.text[used..]) ?? break
+        let (taken, label, to, title) = found
+        r.references.push(Reference { label, to, title, at: source_at(r.open[at].block.segments, used) })
+        used += taken
+    }
+    if used > 0 { drop_start(mut r.open[at].block, used) }
+}
+
+/// Takes the first `n` bytes off a block's words.
+fn drop_start(mut b: Block, n: u64) {
+    let rest: str = b.text[n..].clone()
+    for i in 0..n { if b.text.byte(i) == '\n' { b.line += 1 } }
+    let first = source_at(b.segments, n)
+    let kept: Vec<Segment> = [Segment { at: 0, source: first }]
+    for s in b.segments { if s.at > n { kept.push(Segment { at: s.at - n, source: s.source }) } }
+    b.text = rest
+    b.segments = kept
+    b.from = first
+}
+
+/// Takes the spaces and line ends off both ends of a paragraph's or heading's words.
+fn trim_block(mut b: Block) {
+    let from: u64 = 0
+    let n = b.text.len()
+    while from < n && (space_or_tab(b.text.byte(from)) || b.text.byte(from) == '\n') { from += 1 }
+    if from > 0 {
+        let (start, line) = (b.from, b.line)
+        drop_start(mut b, from)
+        b.from = start
+        b.line = line
+    }
+    let to = b.text.len()
+    while to > 0 && (space_or_tab(b.text.byte(to - 1)) || b.text.byte(to - 1) == '\n') { to -= 1 }
+    if to < b.text.len() { b.text = b.text[..to].clone() }
+}
+
+fn strip_blank_lines(mut s: str) {
+    let end = s.len()
+    loop {
+        if end == 0 { break }
+        let start = end - 1
+        while start > 0 && s.byte(start - 1) != '\n' { start -= 1 }
+        if !rest_is_blank(s[..end - 1], start) { break }
+        end = start
+    }
+    if end < s.len() { s = s[..end].clone() }
+}
+
+/// A list is loose when an empty line stands between two items, or between two blocks of one item.
+fn set_tight(mut list: Block) {
+    let tight = true
+    for i in 0..list.kids.len() {
+        if i + 1 < list.kids.len() && list.kids[i + 1].line > list.kids[i].last_line + 1 { tight = false }
+        for k in 0..list.kids[i].kids.len() {
+            if k + 1 < list.kids[i].kids.len() && list.kids[i].kids[k + 1].line > list.kids[i].kids[k].last_line + 1 { tight = false }
+        }
+    }
+    if tight { return }
+    let kind = list.kind.clone()
+    if kind is .List { ordered, start, mark, .. } { list.kind = .List { ordered, start, tight: false, mark } }
+}
+
+fn find_task(mut item: Block) {
+    if item.kids.len() == 0 { return }
+    if !(item.kids[0].kind is .Paragraph) { return }
+    let text: view str = item.kids[0].text
+    if text.len() < 3 || text.byte(0) != '[' || text.byte(2) != ']' { return }
+    let c = text.byte(1)
+    if c != ' ' && c != 'x' && c != 'X' { return }
+    if text.len() > 3 && !space_or_tab(text.byte(3)) && text.byte(3) != '\n' { return }
+    let done = c != ' '
+    let mark_at = source_at(item.kids[0].segments, 1)
+    item.kind = .Item { task: .Some(done), mark_at }
+    let n: u64 = 3
+    while n < item.kids[0].text.len() && space_or_tab(item.kids[0].text.byte(n)) { n += 1 }
+    drop_start(mut item.kids[0], n)
+    if item.kids[0].text == "" { item.kids.truncate(0) }
+}
+
+fn find_alert(mut quote: Block) {
+    if quote.kids.len() == 0 || !(quote.kids[0].kind is .Paragraph) { return }
+    let text: view str = quote.kids[0].text
+    if !text.starts_with("[!") { return }
+    let end = text.len()
+    for i in 0..text.len() { if text.byte(i) == '\n' { end = i; break } }
+    let word = lower_ascii(text[..end].trim())
+    let sort: Alert = if word == "[!note]" { .Note } else if word == "[!tip]" { .Tip } else if word == "[!important]" { .Important }
+        else if word == "[!warning]" { .Warning } else if word == "[!caution]" { .Caution } else { return }
+    // An alert says something: the mark alone stays a quote.
+    if end >= text.len() && quote.kids.len() == 1 { return }
+    quote.kind = .Alert { sort }
+    let all = quote.kids[0].text.len()
+    drop_start(mut quote.kids[0], if end >= all { all } else { end + 1 })
+    if quote.kids[0].text == "" { let _ = try quote.kids.remove(0) }
+}
+
+/// The last line of the paragraph at `at` and this line start a table.
+fn open_table(mut r: Reader, at: u64, line: str, next: u64) -> bool {
+    let aligns = delimiter_row(line, next)
+    if aligns.len() == 0 || r.cells >= MOST_CELLS { return false }
+    let text: view str = r.open[at].block.text
+    if text.len() == 0 { return false }
+    let start = text.len() - 1
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    let head: str = text[start..text.len() - 1].clone()
+    if cell_bounds(head, 0).len() != aligns.len() { return false }
+    let source = source_at(r.open[at].block.segments, start)
+    let before = r.line - 1
+    r.open[at].block.text = r.open[at].block.text[..start].clone()
+    r.open[at].block.to = if source > r.open[at].block.from { source - 1 } else { source }
+    r.open[at].block.last_line = if before > r.open[at].block.line { before - 1 } else { before }
+    close_to(mut r, at)
+    add_child(mut r, .Table, blank_block(.Table { aligns }, source, before))
+    let this = r.start
+    let this_line = r.line
+    r.start = source
+    r.line = before
+    add_row(mut r, head, 0, true)
+    r.start = this
+    r.line = this_line
+    true
+}
+
+/// A row of the open table, with as many cells as it has columns.
+fn add_row(mut r: Reader, line: str, from: u64, header: bool) {
+    let top = r.open.len() - 1
+    let columns: u64 = if r.open[top].block.kind is .Table { aligns } { aligns.len() } else { 0 }
+    let bounds = cell_bounds(line, from)
+    let row = blank_block(.Row { header }, r.start + from, r.line)
+    row.to = r.start + line.len()
+    for i in 0..columns {
+        let (a, b) = if i < bounds.len() { bounds[i] } else { (line.len(), line.len()) }
+        let cell = blank_block(.Cell, r.start + a, r.line)
+        cell.to = r.start + b
+        cell.segments.push(Segment { at: 0, source: r.start + a })
+        // `\|` is a bar in a cell, also in code.
+        let k = a
+        let done = a
+        while k + 1 < b {
+            if line.byte(k) == '\\' && line.byte(k + 1) == '|' {
+                cell.text.push(line[done..k])
+                cell.segments.push(Segment { at: cell.text.len(), source: r.start + k + 1 })
+                done = k + 1
+                k += 2
+            } else { k += 1 }
+        }
+        if done < b { cell.text.push(line[done..b]) }
+        row.kids.push(move cell)
+    }
+    r.cells += columns
+    r.open[top].block.kids.push(move row)
+}

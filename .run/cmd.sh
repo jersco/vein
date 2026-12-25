@@ -1,0 +1,1 @@
+set +e; ./vein help >/dev/null; free -m | head -2; for t in pkg/testing gallery; do echo "== $t"; /usr/bin/time -f "peak %M KB, %e s, exit %x" ./vein test $t > t.log 2>&1; grep -a "memory\|passed\|failed\|^✗\|peak\|signal" t.log | tail -12; done

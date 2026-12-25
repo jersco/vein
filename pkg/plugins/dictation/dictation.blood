@@ -1,0 +1,67 @@
+/// Turns speech into words, on the phone where it can.
+///
+/// ```blood
+/// .Talk => s.call = dictation.listen(mut cmds, "")
+/// .Done => dictation.finish(mut cmds, s.call)
+/// .Dictation(.Words { settled, unsure, .. }) => s.words = "$settled $unsure"
+/// ```
+///
+/// `Level` comes about thirty times a second from the moment the microphone is on. `Words` always holds everything
+/// heard so far. After `finish` the last words settle and `Ended` follows. `cancel` ends it at once, and nothing
+/// follows.
+///
+/// A simulator has no one to listen to. `"dictation": "Two eggs and toast"` in app.json has builds made for development
+/// hear that instead of the microphone, one word after the other. A build for the App Store or Google Play listens.
+namespace dictation
+
+@derive(native.Events)
+pub enum Event {
+    /// How loud it is, in decibels: about -50 in a quiet room, -10 close to the microphone.
+    Level(f64)
+    /// `settled` stays as it is; `unsure` comes after it and may still change. `language` is the one they are written in,
+    /// such as "en-US", which can be another than the phone's.
+    Words { settled: str, unsure: str, language: str }
+    /// It heard everything it is going to.
+    Ended
+    /// From `access` and `ask`: the microphone, and on an iPhone also speech recognition.
+    Access(native.Access)
+    /// Whether this device can turn speech into words.
+    Here(native.Here)
+    /// `denied`: the person said no. `missing`: no recognizer for this language. `unavailable`: this device has none.
+    /// `failed`: it broke off.
+    Failed(native.Error)
+}
+
+/// What the app asks for. The functions below make these.
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Access`.
+    Access
+    /// Answered with `Access`.
+    Ask
+    /// Answered with `Level` and `Words`, again and again, then `Ended`.
+    @native.Calls(stays: true)
+    Listen { language: str }
+    @native.Calls(silent: true)
+    Finish { id: u64 }
+    /// Answered with `Here`.
+    Here
+}
+
+/// Asks whether this device can turn speech into words, answered with `Here`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Whether the app may listen, without asking the person. Answered with `Access`.
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access) }
+/// Asks for permission where the system still asks, and answers `Access` either way.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+/// Starts to listen. `language` is a code such as "en-US", or "" for the phone's own. Asks for permission the first time.
+/// What plays in the app pauses meanwhile; a phone call ends it, keeping the words. Not while `recorder` records.
+pub fn listen<Msg>(mut c: ui.Cmds<Msg>, language: str) -> u64 { native.send(mut c, Call.Listen { language: language.clone() }) }
+
+/// Turns the microphone off and lets the last words settle. `Ended` follows.
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = native.send(mut c, Call.Finish { id }) }
+
+/// Turns the microphone off at once. Nothing follows.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

@@ -1,0 +1,191 @@
+/// The place of a row: what every row of a list is made of, with your own content in it.
+namespace vein
+
+/// How a row ends.
+@derive(Copy, Eq)
+pub enum Ends {
+    None
+    /// An arrow that points on: the row leads to another screen. Hidden where that screen stands beside it.
+    Arrow
+    /// An arrow that points down: a press opens a list to choose from.
+    Menu
+    /// An arrow that turns: down while what the row heads is open. Put that in an `unfold` after the row.
+    Open(bool)
+    /// Your content ends in a button 44 points wide. The row leaves less room after it.
+    Button
+}
+
+/// What the place of a row does. Leave out what it has not got.
+pub struct Cell<Msg> {
+    /// What a tap on the row sends. Without one it is not pressed.
+    pub tap: Option<Msg> = .None
+    pub ends: Ends = .None
+    /// Swiped, held for a menu, or chosen with a screen reader.
+    pub actions: Vec<RowAction<Msg>> = []
+    /// What a screen reader calls a row that is pressed. Empty, it reads the words in it.
+    pub said: str = ""
+    /// What it adds after that, such as "Opens the meal".
+    pub hint: str = ""
+    /// Change it to shade the row for a moment and scroll it into view, as after a search: see `Find`. 0 does nothing.
+    pub flash: u64 = 0
+}
+
+/// The place of a row, with your own content: the room around it, the line between it and the one above, the press, the
+/// arrow at its end and what else can be done with it. It is as high as its content, and never lower than a row of one
+/// line. Controls in the content work by themselves. In a `section` it is a row of the card. `row` is the usual content
+/// in one.
+///
+/// ```blood
+/// vein.cell(mut v, e, "trend", vein.Cell { tap: .Some(.Trend), ends: .Arrow }) { mut v =>
+///     vein.span(mut v, e, "name", "Weight", .Body, .Primary)
+///     vein.spacer(mut v)
+///     vein.span(mut v, e, "value", "82 kg", .Body, .Secondary)
+/// }
+/// ```
+@inline
+pub fn cell<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move what: Cell<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let e = around.for_row(what.ends)
+    // The containers are opened and closed by hand, so that `body` is called here and not through blocks: a block that
+    // passes on a block does not compile this deep.
+    let open = cell_open(mut v, e, key, move what, 0.0, false)
+    body(mut v)
+    cell_close(mut v, e, key, move open)
+}
+
+/// The containers of a `cell` that are still to be closed.
+priv struct CellOpen<Msg> {
+    around: Around
+    place: ui.Group
+    stack: ui.Group
+    content: ui.Group
+    /// The node that is pressed, or `std.u64.MAX`.
+    button: u64
+    said: str
+    ends: Ends
+    actions: Vec<RowAction<Msg>>
+}
+
+/// A theme tunes a row that leads on as a `.Link`, and one that opens as a `.Disclosure`.
+fn Env.for_row(e: Env, ends: Ends) -> Env {
+    match ends {
+        .Arrow => e.tuned(.Link)
+        .Open(_) => e.tuned(.Disclosure)
+        _ => e
+    }
+}
+
+/// What a cell stands in: the swipe of one with actions, or the same two containers with nothing to swipe, so that
+/// what is in the row keeps its state when actions come and go.
+priv enum Around {
+    Swipe(SwipeOpen)
+    Still(ui.Group, ui.Group)
+}
+
+/// `lead` is how far the line above starts from where the content does, to line up with words after a picture. `fades`
+/// is for content that is the row's own and has no press to be disabled by.
+priv fn cell_open<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move what: Cell<Msg>, lead: f32, fades: bool) -> CellOpen<Msg> {
+    let Cell { tap, ends, actions, said, hint, flash } = move what
+    let held = v.slide("${key}.held", 0.0)
+    // Asked before anything is opened: a swipe's own containers look like a card's.
+    let (rows, lined) = row_place(v)
+    let around: Around = if actions.len() > 0 {
+        let swipe = swipe_open(mut v, e, key, actions)
+        opens_held_menu(mut v, held)
+        .Swipe(move swipe)
+    } else {
+        // Not clipped: the ground of a chosen row stands out past it.
+        let st = v.style(moving(rows))
+        let outer = v.open_stack(key, ui.Box { style: st })
+        let inner = open_inside(mut v, lined, ui.Box {})
+        .Still(move outer, move inner)
+    }
+    let side = if rows { e.theme.space.group } else { 0.0 }
+    let outer = lifted(mut v, e, rows, held.x > 0.5)
+    let place = v.open_col(key, ui.Box { style: outer })
+    if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group + lead }) }
+    let stack = v.open_stack("row", ui.Box {})
+    if flash != 0 { shaded(mut v, e, flash) }
+    let button = if tap is .Some(msg) { press_area(mut v, e, rows, ends, said, hint, move msg) } else { std.u64.MAX }
+    // A finger gets its 44 points outside a card too.
+    let tall = if rows { e.row_h() - e.theme.shape.line } else if button != std.u64.MAX { std.num.max<f32>(e.pt(32.0), e.theme.size.touch) } else { 0.0 }
+    let end = if ends == Ends.Button && rows { side - 6.0 } else { side }
+    let pad = v.style(ui.Style { opacity: if e.off && (fades || button != std.u64.MAX) { e.theme.state.disabled } else { 1.0 }, pad: ui.Insets { right: end, ..ui.Insets.xy(side, if rows { 10.0 } else { 0.0 }) } })
+    // In a card the row lights up under a finger; on the page, where it has no ground, what is in it dims.
+    let own: Option<ui.Id> = if button != std.u64.MAX && !rows { .Some(v.scope_id().child("action")) } else { .None }
+    let content = v.open_row("content", ui.Box { min_h: tall, align: .Center, gap: e.space(.Item), style: pad })
+    if own is .Some(id) {
+        let down = e.pressing(mut v, id, false)
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.6 }])
+    }
+    CellOpen { around: move around, place: move place, stack: move stack, content: move content, button, said, ends, actions }
+}
+
+priv fn cell_close<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move open: CellOpen<Msg>) {
+    let CellOpen { around, place, stack, content, button, said, ends, actions } = move open
+    cell_end(mut v, e, ends)
+    v.end(move content)
+    if button != std.u64.MAX { v.name_by_content(button, said) }
+    v.end(move stack)
+    v.end(move place)
+    match move around {
+        .Swipe(swipe) => swipe_close(mut v, move swipe)
+        .Still(outer, inner) => { v.end(move inner); v.end(move outer) }
+    }
+    held_menu(mut v, e, key, .Key(key.clone()), actions)
+}
+
+/// One button under the whole of a row's content, and the light on the row while it is down. Says which node it is.
+priv fn press_area<Msg>(mut v: ui.View<Msg>, e: Env, rows: bool, ends: Ends, said: str, hint: str, move msg: Msg) -> u64 {
+    if e.row_chosen { chosen_ground(mut v, e, rows) }
+    let button = v.node_count()
+    if e.is_disabled() {
+        let _ = move msg
+        v.text_box("action", said, .Fill, .Fill, v.style(ui.Style { font: silent() }))
+        v.describe_disabled()
+    } else {
+        let full = e.of(e.theme.colors.pressed)
+        let bg = ui.Color.clear()
+        let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() }))
+        v.button_box("action", said, .Fill, .Fill, st, move msg)
+        if rows {
+            // It fades once the finger is up.
+            let held = e.pressing(mut v, v.scope_id().child("action"), false)
+            v.follow_last(held, [ui.Stop { at: 0.0, fill: .Some(full.with_alpha(0.0)) }, ui.Stop { at: 1.0, fill: .Some(full) }])
+        }
+    }
+    if e.row_chosen { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+    if ends is .Open(on) { v.describe_open(on) }
+    if hint != "" { v.describe(0u8, hint) }
+    button
+}
+
+/// The ground of the row whose screen stands beside it, as in a sidebar.
+priv fn chosen_ground<Msg>(mut v: ui.View<Msg>, e: Env, rows: bool) {
+    let r = if rows { 0.0 } else { e.theme.shape.inner }
+    let lit = v.style(ui.Style { bg: .Some(e.picked(e.theme.colors.chosen, e.of(e.theme.colors.fill))), corners: if rows { .Sharp } else { e.corners(r) }, radius: r, pad: ui.Insets.zero() })
+    if rows { v.rect("chosen", ui.Box { h: .Fill, style: lit }); return }
+    // Outside a card it stands out past the words, which stay where they are.
+    let out = e.theme.space.group * 0.5
+    let wide = v.room(ui.Size { w: v.width(), h: e.row_h() }).w
+    v.row("lit", ui.Box { h: .Fill }) { mut v =>
+        v.shift(0.0 - out, 0.0)
+        v.rect("chosen", ui.Box { w: .Fixed(wide + out * 2.0), h: .Fill, style: lit })
+    }
+}
+
+/// The arrow a row ends in.
+priv fn cell_end<Msg>(mut v: ui.View<Msg>, e: Env, ends: Ends) {
+    match ends {
+        .None | .Button => ()
+        .Arrow => if !e.row_beside {
+            v.row("arrow", ui.Box { w: .Fixed(e.pt(16.0)), align: .Center }) { mut v =>
+                // Its own margin lies past the edge of the text.
+                v.shift(e.pt(2.2), 0.0)
+                v.system_symbol("icon", "chevron.forward", e.pt(16.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Tertiary) })
+                v.decorative()
+            }
+        }
+        .Menu => chevron(mut v, "arrow", e.pt(14.0), 1.0, e.color(.Tertiary))
+        .Open(on) => turning_chevron(mut v, e, "arrow", e.pt(16.0), on, e.color(.Tertiary))
+    }
+}

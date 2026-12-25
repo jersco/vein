@@ -1,0 +1,84 @@
+/// How much work a window's frames did: whether `draw` ran and why, whether the screen was laid out, or whether it was
+/// only painted. A screen that just animates should not run `draw`; a test or `vein measure` can check that.
+///
+///     let before = w.work()
+///     // ... frames ...
+///     let spent = w.work().since(before)
+///     assert(spent.draws() <= 1)
+namespace ui
+
+/// Counts since the window opened.
+@derive(Copy, Eq)
+pub struct Work {
+    /// Frames that were painted.
+    pub frames: u64 = 0
+    /// Times `draw` ran because the app changed (a message, a new route, a hover it reads), or for the first frame.
+    pub changes: u64 = 0
+    /// Times `draw` ran for a new size of the screen.
+    pub resizes: u64 = 0
+    /// Times `draw` ran only to move a `View.spring` or a `View.slide`.
+    pub motions: u64 = 0
+    /// Times `draw` ran only to hand an event to a component: a finger moving under a `View.pan`, a drag, a key.
+    pub events: u64 = 0
+    /// Frames that laid the screen out.
+    pub layouts: u64 = 0
+    /// Frames that only painted: no `draw` for them and no layout.
+    pub paints: u64 = 0
+}
+
+/// Times `draw` ran, for any reason.
+@budget(max_heap_allocs: 0)
+pub fn Work.draws(w: ui.Work) -> u64 { w.changes + w.resizes + w.motions + w.events }
+
+/// What was done after `then` was taken.
+@budget(max_heap_allocs: 0)
+pub fn Work.since(now: ui.Work, then: ui.Work) -> ui.Work {
+    ui.Work {
+        frames: now.frames - then.frames
+        changes: now.changes - then.changes
+        resizes: now.resizes - then.resizes
+        motions: now.motions - then.motions
+        events: now.events - then.events
+        layouts: now.layouts - then.layouts
+        paints: now.paints - then.paints
+    }
+}
+
+/// The work of this window so far.
+@budget(max_heap_allocs: 0)
+pub fn Scene.work<Msg>(w: ui.Scene<Msg>) -> ui.Work { w.work_done }
+
+// What happened since the last picture, as the bits a host is told along with it. Only `vein measure` reads them.
+const WORK_CHANGE: u64 = 256
+const WORK_MOTION: u64 = 512
+const WORK_EVENT: u64 = 1024
+const WORK_LAYOUT: u64 = 2048
+
+@budget(max_heap_allocs: 0)
+fn Scene.drew<Msg>(mut w: ui.Scene<Msg>, why: ui.engine.Cause) {
+    match why {
+        ui.engine.Cause.Open | ui.engine.Cause.Msg => { w.work_done.changes += 1; w.work_bits = w.work_bits | WORK_CHANGE }
+        ui.engine.Cause.Viewport => { w.work_done.resizes += 1; w.work_bits = w.work_bits | WORK_CHANGE }
+        ui.engine.Cause.Motion => { w.work_done.motions += 1; w.work_bits = w.work_bits | WORK_MOTION }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn Scene.drew_for_event<Msg>(mut w: ui.Scene<Msg>) {
+    w.work_done.events += 1
+    w.work_bits = w.work_bits | WORK_EVENT
+}
+
+@budget(max_heap_allocs: 0)
+fn Scene.painted_frame<Msg>(mut w: ui.Scene<Msg>, laid: bool) {
+    w.work_done.frames += 1
+    if laid { w.work_done.layouts += 1; w.work_bits = w.work_bits | WORK_LAYOUT }
+    else { w.work_done.paints += 1 }
+}
+
+@budget(max_heap_allocs: 0)
+fn Scene.take_work_bits<Msg>(mut w: ui.Scene<Msg>) -> u64 {
+    let bits = w.work_bits
+    w.work_bits = 0
+    bits
+}

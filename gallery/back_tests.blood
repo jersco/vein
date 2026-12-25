@@ -1,0 +1,76 @@
+/// The way back goes by the app's own steps first (`View.on_back`): on a pushed page, in a sheet, and never from under
+/// what lies on top.
+namespace gallery.back_tests
+
+priv enum Msg { Push, Pop, Page(u64), Ask(bool), Sheet(u64) }
+
+priv struct App { system: vein.System = vein.System {}, path: vein.Path<u64> = vein.Path<u64> {}, page: u64 = 0, ask: bool = false, sheet: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("all", ui.Box.fill()) { mut v =>
+            vein.navigation_stack(mut v, e, "stack", s.path, .Pop, { mut v => vein.button(mut v, e, "push", "Push", .Push) }) { mut v, _level =>
+                vein.navigation(mut v, e, "page", vein.Bar { title: "Trip", back: true }, { _t => .Pop }) { mut v =>
+                    if s.page > 0 { v.on_back(.Page(s.page - 1)) }
+                    vein.text(mut v, e, "where", "Page step ${s.page}", .Body, .Primary)
+                    vein.button(mut v, e, "on", "Page on", .Page(s.page + 1))
+                    vein.button(mut v, e, "ask", "Ask", .Ask(true))
+                }
+            }
+            vein.sheet(mut v, e, "sheet", s.ask, vein.SheetBar { title: "Question" }, { _t => .Ask(false) }) { mut v =>
+                if s.sheet > 0 { v.on_back(.Sheet(s.sheet - 1)) }
+                vein.text(mut v, e, "where", "Sheet step ${s.sheet}", .Body, .Primary)
+                vein.button(mut v, e, "on", "Sheet on", .Sheet(s.sheet + 1))
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Push => s.path.push(1)
+            .Pop => s.path.pop()
+            .Page(n) => s.page = n
+            .Ask(ask) => s.ask = ask
+            .Sheet(n) => s.sheet = n
+        }
+    }
+}
+
+test "the way back goes through a pushed page's steps, then leaves the page" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert !p.w.takes_back()
+    assert p.tap(mut app, "Push")
+    p.wait(mut app, 1.0)
+    // With no step to go back it is the page's own way back, and the finger can drag the page.
+    assert !p.w.takes_back()
+    assert p.tap(mut app, "Page on") && p.tap(mut app, "Page on")
+    assert p.w.takes_back()
+    assert p.back(mut app) && app.page == 1 && app.path.items.len() == 1
+    assert p.key(mut app, "escape") && app.page == 0 && app.path.items.len() == 1
+    assert !p.w.takes_back()
+    assert p.back(mut app)
+    p.wait(mut app, 1.0)
+    assert app.path.items.len() == 0
+}
+
+test "under a sheet a page has no say, and a sheet's steps come before it closes" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Push")
+    p.wait(mut app, 1.0)
+    assert p.tap(mut app, "Page on") && p.tap(mut app, "Ask")
+    p.wait(mut app, 1.0)
+    assert !p.w.takes_back()
+    assert p.tap(mut app, "Sheet on") && p.tap(mut app, "Sheet on")
+    assert p.back(mut app) && app.sheet == 1 && app.ask
+    assert p.key(mut app, "escape") && app.sheet == 0 && app.ask && app.page == 1
+    assert p.back(mut app)
+    p.wait(mut app, 1.0)
+    assert !app.ask && app.page == 1 && app.path.items.len() == 1
+    // The page's step is the way back again.
+    assert p.back(mut app) && app.page == 0
+}
