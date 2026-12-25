@@ -1,0 +1,58 @@
+/// `vein devices`: everything that can run an app, and whether it is on.
+namespace tool
+
+/// The words that say where an app runs.
+pub fn place_words() -> Vec<str> { ["phone", "sim", "android", "mac", "web"] }
+
+/// One place an app can run. `place` is the word `vein dev` takes; `id` is what Xcode or adb calls it, "" for this Mac
+/// and the browser. `state` is "on", "off" or "ready".
+pub struct Spot { pub place: str, pub name: str, pub id: str = "", pub state: str }
+
+/// Every place on this computer, the ones that are on first within each kind.
+pub fn devices(home: str) -> Vec<Spot> needs { Mac } {
+    let all: Vec<Spot> = [Spot { place: "web", name: "A browser on this computer", state: "ready" }]
+    if on_mac() {
+        all.push(Spot { place: "mac", name: "This Mac", state: "ready" })
+        for d in phones() { all.push(Spot { place: "phone", name: d.name.clone(), id: d.id.clone(), state: "on" }) }
+        for d in simulators() { all.push(Spot { place: "sim", name: d.name.clone(), id: d.id.clone(), state: if d.on { "on" } else { "off" } }) }
+    }
+    let running = androids(home)
+    for d in running { all.push(Spot { place: "android", name: d.name.clone(), id: d.id.clone(), state: "on" }) }
+    for name in emulators_off(home, running) { all.push(Spot { place: "android", name: name.clone(), state: "off" }) }
+    all
+}
+
+/// The emulators that were made and are not running.
+fn emulators_off(home: str, running: Vec<Device>) -> Vec<str> needs { Mac } {
+    let k = kit(home)
+    if k.sdk == "" { return [] }
+    // A running emulator says its name only when asked.
+    let taken: Vec<str> = []
+    for d in running {
+        if d.id.starts_with("emulator-") { taken.push(before(d.adb(["emu", "avd", "name"]).out, "\n").trim().clone()) }
+    }
+    run(["${k.sdk}/emulator/emulator", "-list-avds"]).out.lines().map { l => l.trim().clone() }.filter { l => l != "" && !l.contains(" ") && !has(taken, l) }
+}
+
+/// One line each: the word for `vein dev`, the name, and the identifier `--device` also takes.
+pub fn device_lines(all: Vec<Spot>) -> str {
+    let wide: u64 = 0
+    for d in all { wide = std.num.max(wide, shown_wide(d.name)) }
+    let lines: Vec<str> = []
+    for d in all {
+        let line = "${padded(d.place, 9)}${d.name}${padded("", wide + 2 - shown_wide(d.name))}${if d.state == "ready" { "" } else { padded(d.state, 5) }}${d.id}"
+        lines.push(line.trim_end().clone())
+    }
+    std.text.join(lines, "\n")
+}
+
+/// How many shown_wide a name has, which is how wide it is on a terminal for nearly all of them.
+fn shown_wide(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+pub fn devices_data(all: Vec<Spot>) -> Data {
+    .List(all.map { d => make([("place", text(d.place)), ("name", text(d.name)), ("id", text(d.id)), ("state", text(d.state))]) })
+}

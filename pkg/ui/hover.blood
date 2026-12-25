@@ -1,0 +1,205 @@
+/// What a box reads with no message of the app's: a mouse over it, and the keys while it has the keyboard. A chart
+/// that shows the value under the pointer and steps through them with the arrows is one.
+namespace ui
+
+@derive(Copy, Eq, Show)
+pub enum HoverKind {
+    Move
+    /// The pointer left the box. `x` and `y` are where it went.
+    End
+}
+
+@derive(Copy)
+pub struct HoverEvent {
+    pub kind: ui.HoverKind
+    /// The pointer, from the box's left and top.
+    pub x: f32
+    pub y: f32
+    /// The box on screen.
+    pub rect: ui.Rect
+}
+
+/// The hover event the next draw is for.
+@derive(Copy)
+struct HoverRequest { id: ui.Id, event: ui.HoverEvent }
+
+/// A reply that is `.Take` when the draw answered or wrote something, and `.Pass` when it did not.
+const INPUT_REPLY_IF_USED: u8 = 4u8
+
+fn View.probe_reply<Msg>(v: ui.View<Msg>) -> u8 {
+    if v.input_reply != INPUT_REPLY_IF_USED { return v.input_reply }
+    if v.reply is .Some(_) || v.springs.changed { ui.engine.INPUT_REPLY_TAKE } else { ui.engine.INPUT_REPLY_PASS }
+}
+
+/// Listens for a mouse or a pen over the innermost open container. Call it first inside the container, in every draw, as
+/// `View.pan`. A finger never hovers, and a box that comes under a mouse at rest hears of it when the mouse moves.
+/// `.End` comes too when the box slides from under the mouse, something opens over it, a finger takes over or the app
+/// goes away. A box that is not drawn is told nothing until it is drawn again: what it keeps of a mouse goes with it.
+///
+/// ```blood
+/// if v.hover() is .Some(ev) { if ev.kind is .Move { at = column_at(ev.x, ev.rect.w) } }
+/// ```
+///
+/// `draw` runs at each move, unless the component says `View.quiet_within` about where the event's `x` and `y` are:
+/// then not until the pointer passes out of it. `moves_x` and `moves_y` are held at `x` and `y` with no draw at all,
+/// for `View.follow` to show.
+pub fn View.hover<Msg>(mut v: ui.View<Msg>, moves_x: Option<ui.Slide> = .None, moves_y: Option<ui.Slide> = .None) -> Option<ui.HoverEvent> {
+    if v.open.len() == 0 { return .None }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    let id = v.decl.id[node.to_u64()]
+    let across: Option<ui.Id> = if moves_x is .Some(m) { .Some(m.id) } else { .None }
+    let down: Option<ui.Id> = if moves_y is .Some(m) { .Some(m.id) } else { .None }
+    v.pans.push(ui.PanAt { id, node, how: .Any, moves_x: across, moves_y: down, hears: .Pointer })
+    let .Some(r) = v.hover_request else { return .None }
+    if r.id != id { return .None }
+    v.hover_request = .None
+    v.request_consumed = true
+    .Some(r.event)
+}
+
+/// Makes the innermost open container a stop of the Tab key, and returns Left, Right, Home, End or Escape pressed while
+/// it has the keyboard. Call it in every draw. Escape is the box's when it answers or writes something for it, such as
+/// letting a reading go; with nothing to do, it goes on to close what it would close.
+///
+/// ```blood
+/// if v.take_keys() is .Some(key) { if key is .Right { at += 1 } }
+/// if !v.has_keys() { at = NONE }
+/// ```
+pub fn View.take_keys<Msg>(mut v: ui.View<Msg>) -> Option<ui.KeyIn> {
+    if v.open.len() == 0 { return .None }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    let id = v.decl.id[node.to_u64()]
+    if !ui.engine.mark_input_node(mut v, node, true) { return .None }
+    v.pans.push(ui.PanAt { id, node, how: .Any, hears: .Keys })
+    let req = std.mem.replace(mut v.input_request, .None)
+    if move req is .Some(r) {
+        if r.key == id.bits {
+            if r.event.kind is .Key { key, .. } && !(r.event.mods.cmd || r.event.mods.ctrl || r.event.mods.opt || r.event.mods.shift)
+                && (key is .Left || key is .Right || key is .Home || key is .End || key is .Escape) {
+                v.request_consumed = true
+                v.input_reply = ui.engine.INPUT_REPLY_TAKE
+                if key is .Escape {
+                    // Whose it was is known once the draw is over: see `View.probe_reply`.
+                    v.input_reply = INPUT_REPLY_IF_USED
+                    v.springs.changed = false
+                }
+                return .Some(key)
+            }
+        }
+        v.input_request = .Some(move r)
+    }
+    .None
+}
+
+/// Whether the innermost open container has the keyboard. `draw` runs again when that changes, for a box that calls
+/// `View.take_keys`.
+pub fn View.has_keys<Msg>(mut v: ui.View<Msg>) -> bool {
+    if v.open.len() == 0 { return false }
+    hold_memo(mut v)
+    let id = v.decl.id[v.open[v.open.len() - 1].to_u64()]
+    !id.is_none() && v.focused == id
+}
+
+/// True when the keyboard moved since the draw on screen, and something on it reads that.
+pub fn Scene.look_focus<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    if w.slab.v.focused == w.eph.focus { return false }
+    for k in 0..w.slab.v.pans.len() {
+        if w.slab.v.pans[k].hears is .Keys { return true }
+    }
+    false
+}
+
+/// The pointer is at `x`, `y` with a mouse or a pen: the box it is over hears, and the box it left.
+pub fn hover_move<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, x: f32, y: f32) {
+    if w.eph.pointer is .Hovers { w.eph.pointer_x = x; w.eph.pointer_y = y }
+    let now: Option<ui.PanAt> = if w.eph.pointer is .Hovers { hover_target(w, x, y) } else { .None }
+    let id = if now is .Some(p) { p.id } else { ui.Id.none() }
+    let was = w.eph.over
+    // A box that is not drawn now is still owed its end: it may come back.
+    let owed = id.is_none() && !was.is_none() && listener(w, was) is .None
+    if was != id && !owed {
+        w.eph.over = id
+        w.eph.over_quiet = .None
+        if !was.is_none() && listener(w, was) is .Some(p) {
+            send_hover(mut w, mut app, was, hover_at(w, p, ui.HoverKind.End, x, y))
+        }
+    }
+    let .Some(p) = now else { return }
+    // The draw for leaving the other box may have taken this one away.
+    let .Some(p) = listener(w, p.id) else { return }
+    let event = hover_at(w, p, ui.HoverKind.Move, x, y)
+    if p.moves_x is .Some(of) { w.hold_slide(of, event.x, 0.0); w.repaint() }
+    if p.moves_y is .Some(of) { w.hold_slide(of, event.y, 0.0); w.repaint() }
+    if was == id && w.eph.over_quiet is .Some(q) && q.rect.contains(event.x, event.y) == q.within { return }
+    send_hover(mut w, mut app, p.id, event)
+}
+
+priv fn listener<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.PanAt> {
+    for k in 0..w.slab.v.pans.len() {
+        if w.slab.v.pans[k].hears is .Pointer && w.slab.v.pans[k].id == id { return .Some(w.slab.v.pans[k]) }
+    }
+    .None
+}
+
+/// The topmost box that listens for a pointer and has it, unless something is in the way.
+priv fn hover_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.PanAt> {
+    let n = w.slab.v.pans.len()
+    for k in 0..n {
+        let p = w.slab.v.pans[n - 1 - k]
+        if !(p.hears is .Pointer) { continue }
+        let i = p.node.to_u64()
+        if i >= w.slab.v.decl.len() || !w.slab.shown.holds(i, x, y) { continue }
+        let end = w.slab.v.decl.end[i].to_u64()
+        let free = true
+        for h in w.slab.out.hits {
+            let j = h.node.to_u64()
+            if !h.at.contains(x, y) || (w.slab.shown.turned(j) && !w.slab.shown.holds(j, x, y)) { continue }
+            // Under a sheet or a menu.
+            if h.blocks && j >= end { free = false }
+        }
+        if free { return .Some(p) }
+    }
+    .None
+}
+
+priv fn hover_at<Msg>(w: ui.Scene<Msg>, p: ui.PanAt, kind: ui.HoverKind, x: f32, y: f32) -> ui.HoverEvent {
+    let i = p.node.to_u64()
+    let rect = w.slab.shown.presented[i]
+    let (lx, ly) = w.slab.shown.turn_at(i).back(x, y)
+    ui.HoverEvent { kind, x: lx - rect.x, y: ly - rect.y, rect }
+}
+
+priv fn send_hover<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: ui.Id, event: ui.HoverEvent) {
+    begin_probe_draw(mut w, ui.Id.none(), false)
+    w.draft.springs.changed = false
+    w.draft.springs.quiet = .None
+    w.draft.hover_request = .Some(ui.HoverRequest { id, event })
+    ui.App.draw(app, mut w.draft)
+    w.draft.hover_request = .None
+    if w.eph.over == id { w.eph.over_quiet = w.draft.springs.quiet }
+    w.felt = w.draft.felt
+    let (reply, _kind) = finish_input_draft(mut w)
+    if move reply is .Some(msg) { dispatch(mut w, mut app, msg) }
+    // As for a pan: only what was written, or leaving, is worth another draw.
+    if w.slab.v.springs.changed || w.draft.springs.changed || event.kind is .End { w.invalidate() } else { w.pending = w.pending.join(.Paint) }
+}
+
+/// True when the box that heard the mouse last has not got it any more and no move said so: the page slid on under it,
+/// something opened over it, a finger came, or the app went away.
+pub fn Scene.look_hover<Msg>(w: ui.Scene<Msg>) -> bool {
+    let id = w.eph.over
+    if id.is_none() || listener(w, id) is .None { return false }
+    if w.seeing.away || !(w.eph.pointer is .Hovers) { return true }
+    !(hover_target(w, w.eph.pointer_x, w.eph.pointer_y) is .Some(p) && p.id == id)
+}
+
+/// Sends that box its `.End`. What has merely come under a resting mouse is told nothing until the mouse moves.
+pub fn hover_tick<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A) {
+    if !w.look_hover() { return }
+    let was = w.eph.over
+    w.eph.over = ui.Id.none()
+    w.eph.over_quiet = .None
+    if listener(w, was) is .Some(p) { send_hover(mut w, mut app, was, hover_at(w, p, ui.HoverKind.End, w.eph.pointer_x, w.eph.pointer_y)) }
+}

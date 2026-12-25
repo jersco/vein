@@ -1,0 +1,118 @@
+/// `View.pan(.Pinch)`: what two fingers tell, and what they leave alone.
+namespace testing.pinch_tests
+
+pub enum Msg { Ended(ui.PanEvent), Cancelled, Pressed }
+
+pub struct App {
+    /// The photo can also be dragged by one finger.
+    drags: bool = false
+    ended: u64 = 0
+    cancelled: u64 = 0
+    pressed: u64 = 0
+    scale: f32 = 0.0
+    turn: f32 = 0.0
+    dx: f32 = 0.0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("photo", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+                if s.drags && v.pan(.Any) is .Some(ev) && ev.kind is .Cancel { v.answer(.Cancelled) }
+                if v.pan(.Pinch) is .Some(ev) && ev.kind is .End { v.answer(.Ended(ev)) }
+                v.button_box("open", "Photo", .Fill, .Fill, ui.StyleId.none(), .Pressed)
+            }
+            for i in 0..30u64 { v.button_box("below ${i}", "Below ${i}", .Fill, .Fixed(40.0), ui.StyleId.none(), .Pressed) }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Ended(e) => { s.ended += 1; s.scale = e.scale; s.turn = e.turn; s.dx = e.dx }
+            .Cancelled => s.cancelled += 1
+            .Pressed => s.pressed += 1
+        }
+    }
+}
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) < by }
+
+test "two fingers that part tell how many times as far, and press nothing" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    assert p.pinch(mut app, "Photo", 2.0)
+    assert app.ended == 1u64 && near(app.scale, 2.0, 0.05) && near(app.turn, 0.0, 1.0) && near(app.dx, 0.0, 1.0)
+    assert p.pinch(mut app, "Photo", 0.5)
+    assert app.ended == 2u64 && near(app.scale, 0.5, 0.05)
+    assert app.pressed == 0u64
+}
+
+test "two fingers that go round tell how far, past half a turn" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    assert p.pinch(mut app, "Photo", 1.0, 90.0)
+    assert near(app.turn, 90.0, 2.0) && near(app.scale, 1.0, 0.05)
+    assert p.pinch(mut app, "Photo", 1.0, -270.0)
+    assert near(app.turn, -270.0, 4.0)
+}
+
+test "two fingers on what takes them do not scroll the page, and their middle carries it" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let before = p.rect("Below 0").y
+    p.finger_down(mut app, 100.0, 200.0)
+    p.second_down(mut app, 200.0, 200.0)
+    p.both_to(mut app, 130.0, 120.0, 230.0, 120.0)
+    // Settled, so that the look ahead has caught up.
+    p.rest(mut app, 0.1)
+    p.second_lift(mut app)
+    // The finger that is left does nothing more, not even a scroll.
+    p.move_by(mut app, 0.0, -80.0)
+    p.lift(mut app)
+    assert near(app.dx, 30.0, 0.5) && near(app.scale, 1.0, 0.01)
+    assert p.rect("Below 0").y == before && app.pressed == 0u64
+}
+
+test "a second finger changes nothing once the first scrolls the page" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let before = p.rect("Below 0").y
+    p.finger_down(mut app, 100.0, 250.0)
+    p.move_to(mut app, 100.0, 200.0)
+    p.second_down(mut app, 200.0, 200.0)
+    p.both_to(mut app, 100.0, 150.0, 200.0, 250.0)
+    p.rest(mut app, 0.1)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    assert app.ended == 0u64 && before - p.rect("Below 0").y > 80.0
+}
+
+test "where nothing takes two, the first finger goes on alone" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let before = p.rect("Below 0").y
+    p.finger_down(mut app, 100.0, 420.0)
+    p.second_down(mut app, 200.0, 420.0)
+    p.both_to(mut app, 100.0, 320.0, 200.0, 520.0)
+    p.rest(mut app, 0.1)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    assert app.ended == 0u64 && app.pressed == 0u64 && before - p.rect("Below 0").y > 80.0
+}
+
+test "a second finger takes over from a one finger drag, which is cancelled" {
+    let p = testing.phone<Msg>()
+    let app = App { drags: true }
+    p.show(mut app)
+    p.finger_down(mut app, 100.0, 150.0)
+    p.move_to(mut app, 140.0, 150.0)
+    p.second_down(mut app, 240.0, 150.0)
+    assert app.cancelled == 1u64
+    p.both_to(mut app, 90.0, 150.0, 290.0, 150.0)
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    assert app.ended == 1u64 && near(app.scale, 2.0, 0.01)
+}

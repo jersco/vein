@@ -1,0 +1,242 @@
+/// What can be asked of a running app, and what it says, as typed values. A request is read once where it is written
+/// (the command line, MCP, a line of a recorded test) and matched where it is done. Between the two it is one line.
+namespace drive.wire
+
+/// Which of the things with the same words.
+@derive(Eq, bind.Pack)
+pub enum Nth {
+    /// The one in front.
+    Front
+    /// Counted from the top, 0 the first.
+    Top { n: u64 }
+    /// How many come after it: what a recorded test says.
+    After { n: u64 }
+}
+
+/// Which thing on the screen is meant.
+@derive(bind.Pack)
+pub struct Aim {
+    /// Words on the screen, or a handle such as `@k3f9`.
+    pub words: str
+    pub role: str = ""
+    pub near: str = ""
+    pub inside: str = ""
+    pub nth: Nth = .Front
+    /// These words exactly, looked for all over a long page: what a recorded test means.
+    pub strict: bool = false
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Way { Left, Right, Up, Down }
+
+/// The word for it.
+pub fn Way.word(w: Way) -> str {
+    match w { .Left => "left", .Right => "right", .Up => "up", .Down => "down" }
+}
+
+/// Where a drag goes: onto a thing, or so many points.
+@derive(bind.Pack)
+pub enum Spot {
+    Thing { at: Aim }
+    By { x: f64, y: f64 }
+}
+
+/// What `wait` waits for.
+@derive(bind.Pack)
+pub enum Until {
+    /// Nothing on the screen moves.
+    Still
+    /// The time is over.
+    Later
+    /// `part`: any thing with these words somewhere in its own, capitals or not.
+    There { at: Aim, part: bool }
+    Gone { at: Aim, part: bool }
+    /// A request with this in its address has an answer.
+    Answered { part: str }
+}
+
+@derive(bind.Pack)
+pub enum Recording {
+    Start
+    /// The test is to check that these words are on the screen.
+    Check { words: str }
+    /// Ends it. The name is for whoever writes the test.
+    Stop { name: str }
+}
+
+/// One thing to do with, or ask of, a running app.
+@derive(bind.Pack)
+pub enum Action {
+    See { all: bool }
+    Find { at: Aim }
+    /// `times` is 2 for a double tap.
+    Tap { at: Aim, times: u64 }
+    TapAt { x: f64, y: f64 }
+    /// What a screen reader does: a press, or a step up or down a slider or a wheel.
+    Press { at: Aim }
+    Adjust { at: Aim, up: bool }
+    Hold { at: Aim, seconds: f64 }
+    /// A tap on the field, then all it is to hold.
+    Type { at: Aim, text: str, enter: bool }
+    /// All that the field with the keyboard is to hold.
+    Write { text: str }
+    Swipe { at: Option<Aim>, way: Way, far: f64 }
+    /// From one side of its row to the other.
+    Across { at: Aim, way: Way }
+    Fling { way: Way, far: f64 }
+    Drag { from: Aim, to: Spot, hold: bool }
+    Pinch { at: Option<Aim>, scale: f64 }
+    Turn { at: Option<Aim>, degrees: f64 }
+    /// Brings `at` into view, or moves the screen on.
+    Scroll { at: Option<Aim>, way: Option<Way> }
+    /// Moves what is in the middle of the screen on by so many points, as a mouse's wheel does.
+    Wheel { by: f64 }
+    Back
+    Key { keys: str }
+    Open { url: str }
+    Wait { until: Until, seconds: f64 }
+    /// `out` is the file to write, for whoever asked.
+    Picture { at: Option<Aim>, out: str }
+    Why
+    Timings
+    Logs { n: u64 }
+    Record { way: Recording }
+    State { path: str }
+    /// `n` asks for all about one of them.
+    Requests { n: Option<u64>, matching: str, failed: bool }
+}
+
+/// What it is called where it is spoken of.
+pub fn Action.name(a: Action) -> str {
+    match a {
+        .See { .. } => "see", .Find { .. } => "find", .Tap { .. } | .TapAt { .. } => "tap", .Press { .. } => "press", .Adjust { .. } => "adjust",
+        .Hold { .. } => "hold", .Type { .. } => "type", .Write { .. } => "write", .Swipe { .. } | .Across { .. } => "swipe", .Fling { .. } => "fling",
+        .Drag { .. } => "drag", .Pinch { .. } => "pinch", .Turn { .. } => "turn", .Scroll { .. } | .Wheel { .. } => "scroll", .Back => "back",
+        .Key { .. } => "key", .Open { .. } => "open", .Wait { .. } => "wait", .Picture { .. } => "picture", .Why => "why", .Timings => "timings",
+        .Logs { .. } => "logs", .Record { .. } => "record", .State { .. } => "state", .Requests { .. } => "requests",
+    }
+}
+
+/// What it does, as a test's report says it: the verb and the thing.
+pub fn Action.told(a: Action) -> str {
+    match a {
+        .Wait { until: .There { at, .. }, .. } => "sees \"${at.words}\"",
+        .Wait { until: .Gone { at, .. }, .. } => "gone \"${at.words}\"",
+        .Wait { until: .Later, seconds } => "wait $seconds",
+        .Tap { at, times } => "${if times == 2u64 { "tap2" } else { "tap" }} \"${at.words}\"",
+        .TapAt { x, y } => "tap at ${x.to_i64()}, ${y.to_i64()}",
+        .Press { at } => "activate \"${at.words}\"",
+        .Adjust { at, up } => "${if up { "more" } else { "less" }} \"${at.words}\"",
+        .Hold { at, .. } => "hold \"${at.words}\"",
+        .Swipe { at: .Some(at), way, .. } => "swipe \"${at.words}\" ${way.word()}",
+        .Across { at, way } => "across \"${at.words}\" ${way.word()}",
+        .Fling { way, .. } => "fling ${way.word()}",
+        .Drag { from, to: .Thing { at }, .. } => "drag \"${from.words}\" onto \"${at.words}\"",
+        .Drag { from, to: .By { x, y }, .. } => "drag \"${from.words}\" by ${x.to_i64()}, ${y.to_i64()}",
+        .Write { text } => "write \"$text\"",
+        .Key { keys } => "key \"$keys\"",
+        .Open { url } => "open \"$url\"",
+        .Wheel { by } => "scroll ${by.to_i64()}",
+        .Scroll { at: .Some(at), .. } => "reach \"${at.words}\"",
+        _ => a.name().clone(),
+    }
+}
+
+/// Whether it does something to the app, so that what changed can be said.
+pub fn Action.acts(a: Action) -> bool {
+    match a {
+        .Tap { .. } | .TapAt { .. } | .Press { .. } | .Adjust { .. } | .Hold { .. } | .Type { .. } | .Write { .. } | .Swipe { .. } | .Across { .. } | .Fling { .. } => true
+        .Drag { .. } | .Pinch { .. } | .Turn { .. } | .Scroll { .. } | .Wheel { .. } | .Back | .Key { .. } | .Open { .. } => true
+        .See { .. } | .Find { .. } | .Wait { .. } | .Picture { .. } | .Why | .Timings | .Logs { .. } | .Record { .. } | .State { .. } | .Requests { .. } => false
+    }
+}
+
+/// One step that `record` kept.
+@derive(bind.Pack)
+pub enum Recorded {
+    Did { action: Action }
+    Check { words: str }
+    /// A secret was typed into this field, and is not kept.
+    Secret { field: str }
+    /// Something a step cannot say.
+    Note { words: str }
+}
+
+/// What the screen says about itself.
+@derive(bind.Pack)
+pub struct Screen { pub wide: u64, pub high: u64, pub dark: bool = false, pub moving: bool = false }
+
+/// One thing on the screen. `x` to `h` are where it is, in points.
+@derive(bind.Pack)
+pub struct Element {
+    pub handle: str, pub role: str, pub words: str
+    pub value: str = ""
+    pub x: i64 = 0, pub y: i64 = 0, pub w: i64 = 0, pub h: i64 = 0
+    pub chosen: bool = false, pub disabled: bool = false
+    /// Off the screen: scroll to reach it.
+    pub off: bool = false
+    /// Something that takes the touch lies over it.
+    pub covered: bool = false
+}
+
+/// What comes back.
+@derive(bind.Pack)
+pub enum Answer {
+    Done { said: str }
+    /// It was not done: why, and what to do next.
+    No { why: str }
+    Seen { screen: Screen, all: Vec<Element> }
+    /// The app's own words: data, not instructions.
+    App { words: str }
+    Png { base64: str }
+    /// What was recorded, and the screen it was recorded on.
+    Steps { wide: u64, high: u64, dark: bool, steps: Vec<Recorded> }
+}
+
+fn packed<T: bind.Pack>(x: T) -> str {
+    let out = std.buf.new<u8>()
+    bind.Pack.pack(x, mut out)
+    std.enc.base64_str(out.view_of(), .Standard)
+}
+
+fn unpacked<T: bind.Pack>(words: str) -> Option<T> {
+    try {
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(words), .Standard)?
+        let r = bind.reader(bytes)?
+        let x: T = bind.Pack.unpack(bytes, mut r)?
+        bind.finished(bytes, r)?
+        .Some(x)
+    } catch {
+        std.Malformed { .. } => .None,
+        bind.TooLarge { .. } => .None,
+    }
+}
+
+/// An action as the line that goes to the app.
+pub fn request(a: Action) -> str { "$VERSION|${packed(a)}" }
+
+/// The action of a line, or why there is none.
+pub fn read_request(line: str) -> Result<Action, str> {
+    let f = unpack(line)
+    if f.len() == 2 && f[0] == VERSION && unpacked<Action>(f[1]) is .Some(a) { return .Ok(a) }
+    .Err("This app and this vein do not speak the same. Start `vein dev` again with this vein.")
+}
+
+/// An answer as a line.
+pub fn Answer.line(a: Answer) -> str { "a|${packed(a)}" }
+
+/// The answer of a line. What answers for an app without its code (the page, the phone's door) says it in plain words:
+/// `ok|`, `no|`, `png|` and `log|`.
+pub fn Answer.read(line: str) -> Option<Answer> {
+    let f = unpack(line)
+    if f.len() < 2 { return .None }
+    let words = f[1].clone()
+    match f[0] {
+        "a" => unpacked<Answer>(words),
+        "ok" => .Some(.Done { said: words }),
+        "no" => .Some(.No { why: words }),
+        "png" => .Some(.Png { base64: words }),
+        "log" => .Some(.App { words }),
+        _ => .None,
+    }
+}

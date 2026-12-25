@@ -1,0 +1,755 @@
+/// `List`: long lists and short ones, with rows that move to their places, swipe actions, reordering, selection,
+/// sections with headers that stay, and hooks into all of it. Only the rows near the screen are drawn, so a list of a
+/// hundred thousand costs what a screenful does. `lazy_section` and `lazy_grid` are for rows that only need to be seen.
+namespace vein
+
+/// `count` rows as one card, inside a `form`, `navigation` or sheet. `guess` is about how high a row is, 52 for one
+/// line of text. `body` draws one row with `row`, `text` and so on.
+@inline
+pub fn lazy_section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, guess: f32, body: |mut ui.View<Msg>, u64| -> ()) {
+    let t = e.theme.shape
+    let st = v.style(e.boxed(ui.Style { bg: .Some(e.card(v)), clip_children: true, pad: ui.Insets.zero(), shadow_blur: t.shadow_blur, shadow_dy: t.shadow_dy, shadow_alpha: t.shadow }, t.card))
+    let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: apart(v, e), right: 0.0, bottom: 0.0 } })
+    v.col(key, ui.Box { style: place }) { mut v =>
+        v.col("card", ui.Box { style: st }) { mut v =>
+            v.lazy("rows", count, e.pt(guess * e.theme.space.density)) { mut v, i =>
+                // `row_place` draws a line above every row but the first.
+                v.col(if i == 0 { ROWS } else { MORE }, ui.Box {}) { mut v => body(mut v, i) }
+            }
+        }
+    }
+}
+
+/// A grid of `count` cells in `columns` columns, `gap` points apart and about `guess` points high.
+@inline
+pub fn lazy_grid<Msg>(mut v: ui.View<Msg>, key: str, count: u64, columns: u64, gap: f32, guess: f32, body: |mut ui.View<Msg>, u64| -> ()) {
+    let n = std.num.max<u64>(columns, 1)
+    v.lazy(key, (count + n - 1) / n, guess + gap) { mut v, r =>
+        let cols: Vec<ui.GridTrack> = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..n]
+        v.grid("row", ui.Box { gap, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: gap } }, cols) { mut v =>
+            for i in r * n..std.num.min<u64>((r + 1) * n, count) { v.col_ix(i, ui.Box {}) { mut v => body(mut v, i) } }
+        }
+    }
+}
+
+/// A group of a list's rows, with a title above that stays in view and words below. `keeps` holds its rows in while
+/// they are reordered, and `closed` lets no others in. `own_header` and `own_footer` have the row closure draw them.
+pub struct Section {
+    pub count: u64
+    pub title: str = ""
+    pub footer: str = ""
+    pub own_header: bool = false
+    pub own_footer: bool = false
+    pub keeps: bool = false
+    pub closed: bool = false
+}
+
+/// How rows are picked up to change places: by holding them, or by a handle at their end.
+@derive(Copy, Eq)
+pub enum Reorder { Off, Hold, Handle }
+
+/// How a row looks. `Theme.rows` sets it for the app, `ListSpec.look` for one list and `RowSpec.look` for one row,
+/// each taking the place of the one before as a whole.
+/// What is left `.None` follows the rest of the theme.
+@derive(Copy)
+pub struct RowLook {
+    pub bg: Option<Tone> = .None
+    pub pressed: Option<Tone> = .None
+    pub corner: Option<f32> = .None
+    /// Space at both sides, and between rows. With a gap every row is a card of its own.
+    pub inset: f32 = 0.0
+    pub gap: f32 = 0.0
+    pub min_height: Option<f32> = .None
+    /// The line between rows, and how far from the edges it starts and ends.
+    pub line: bool = true
+    pub line_left: Option<f32> = .None
+    pub line_right: Option<f32> = .None
+    pub line_color: Option<Tone> = .None
+    /// False lets what a row draws reach past it, such as the shadow of a card inside it. Rows that swipe or are
+    /// cards of their own want to be cut off at their edges.
+    pub clips: bool = true
+    /// False paints nothing behind a row, so that the shadow of the row next to it is not painted over. A row that
+    /// swipes or is lifted still takes `bg` while it is off its place.
+    pub filled: bool = true
+    /// A row that is being dragged.
+    pub lift_scale: f32 = 1.03
+    pub lift_corner: f32 = 12.0
+    pub lift_shadow: f32 = 0.11
+    pub lift_blur: f32 = 18.0
+    pub lift_dy: f32 = 4.0
+}
+
+/// The springs a list moves on. Replace any of them.
+@derive(Copy)
+pub struct ListMotion {
+    /// Rows making room and closing up, and a row finding its place.
+    pub make_room: ui.motion.Token = ui.motion.REFLOW
+    pub appear: ui.motion.Token = ui.motion.REFLOW
+    /// A row that is taken away.
+    pub leave: ui.motion.Token = ui.motion.REFLOW
+    /// A swiped row going back or staying open.
+    pub swipe: ui.motion.Token = ui.motion.REFLOW
+    /// The circles of edit mode.
+    pub edit: ui.motion.Token = ui.motion.REFLOW
+    pub scroll: ui.motion.Token = ui.motion.SETTLE
+}
+
+/// Scroll until row `row` is at the top: change `turn` to ask again.
+@derive(Copy)
+pub struct ScrollTo { pub row: u64 = 0, pub turn: u64 = 0 }
+/// The `row` of a `ScrollTo` that means the end of the list.
+pub const END: u64 = 0xffffffffffffffffu64
+
+/// What a list is like. Only `count`, or `sections`, has to be given.
+pub struct ListSpec {
+    pub count: u64 = 0
+    /// Instead of `count`: the rows in groups, in the order their numbers go.
+    pub sections: Vec<Section> = []
+    /// Buttons behind every row, from the edge of the screen. `RowSpec` can give a row its own.
+    pub leading: Vec<RowAction<u64>> = []
+    pub trailing: Vec<RowAction<u64>> = []
+    /// Adds a delete button behind every row. A long pull chooses it.
+    pub delete: bool = false
+    pub swipe: SwipeSpec = SwipeSpec {}
+    pub reorder: Reorder = .Off
+    /// Circles to choose rows with, and handles when rows can be reordered. Swiping is off.
+    pub editing: bool = false
+    /// Rows are buttons: a tap is reported as `.Tap`.
+    pub tap: bool = false
+    /// The row closure draws the press itself, such as a ripple: `ListRow.pressed` goes from 0 to 1 on a spring, and
+    /// `draw` runs while it does. Without this it is 0 or 1, and a press costs no `draw`.
+    pub ripple: bool = false
+    pub look: Option<RowLook> = .None
+    pub motion: ListMotion = ListMotion {}
+    /// Rows across the whole width instead of a card.
+    pub plain: bool = false
+    /// The height of every row, when they are all the same: a little faster, and exact far down the list.
+    pub row_height: f32 = 0.0
+    pub header_height: f32 = 38.0
+    pub footer_height: f32 = 32.0
+    /// Section titles and footers stay at the top and bottom of the screen while their rows are in view.
+    pub sticky: bool = true
+    /// Points of the top and bottom that bars cover. `.None` is right inside `navigation`, a sheet or a `form`.
+    pub pin_top: Option<f32> = .None
+    pub pin_bottom: Option<f32> = .None
+    /// Report `.More` when this many rows or fewer are left below the screen. 0 is never.
+    pub more: u64 = 0
+    /// What to show without rows. With no words the row closure draws it, as part `.Empty`.
+    pub empty: str = ""
+    pub empty_symbol: str = "tray"
+    pub empty_hint: str = ""
+    pub own_empty: bool = false
+    pub scroll_to: Option<ScrollTo> = .None
+    /// As a chat does: it opens at its last row and stays there as rows are added, unless the person has scrolled up.
+    pub stays_at_end: bool = false
+    /// Points of the page below the list's end that something floats over, as a chat's box does. A list that stays
+    /// at its end stops that far above the foot of the view.
+    pub under: f32 = 0.0
+    /// Sends `.Away(true)` once the end of the list goes more than this many points below what shows, and
+    /// `.Away(false)` once it is back: for a button that goes there. 0 sends neither.
+    pub away: f32 = 0.0
+    /// Report each stage of a swipe or a drag as `.Stage`.
+    pub stages: bool = false
+}
+
+/// What one row is like, beyond the list's `ListSpec`.
+pub struct RowSpec {
+    /// Its own buttons, which then replace the list's.
+    pub leading: Vec<RowAction<u64>> = []
+    pub trailing: Vec<RowAction<u64>> = []
+    pub no_swipe: bool = false
+    /// It can be picked up, and others can be dropped where it is.
+    pub movable: bool = true
+    pub selectable: bool = true
+    pub selected: bool = false
+    /// It shrinks away, and the list reports `.Gone` when it has: then take it out of your data.
+    pub leaving: bool = false
+    pub look: Option<RowLook> = .None
+    /// What a screen reader calls it, such as the title in it.
+    pub label: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Side { Leading, Trailing }
+
+/// What the row closure is asked to draw. Most lists only ever see `.Row`.
+@derive(Copy, Eq)
+pub enum RowPart {
+    Row
+    Header(u64)
+    Footer(u64)
+    /// The button `at` counted from the edge of the row's `side`, whose face is `.Own`, `shown` of its way out.
+    Action(Side, u64, f32)
+    Empty
+}
+
+/// The row being drawn, and how far along its animations are.
+@derive(Copy)
+pub struct ListRow {
+    pub part: RowPart
+    /// Its place among all rows, and its key.
+    pub row: u64
+    pub key: u64
+    pub section: u64
+    pub index: u64
+    /// 0 to 1: a new row arriving, or a leaving row going away.
+    pub came: f32
+    pub gone: f32
+    /// Points it is pulled aside, to the right when positive.
+    pub swiped: f32
+    /// 0 to 1: picked up and dragged.
+    pub lifted: f32
+    /// 0 to 1: edit mode.
+    pub editing: f32
+    pub selected: bool
+    /// 0 to 1: under a finger, when rows are buttons. In between only with `ListSpec.ripple`.
+    pub pressed: f32
+    /// Where the finger came down on the row, in points from its left and top edge: the middle of a ripple. Means
+    /// something while `pressed` is above 0.
+    pub touch_x: f32 = 0.0
+    pub touch_y: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum Gesture { Swipe, Drag }
+
+/// The stages of a gesture, in order: it started, crossed the point where letting go does something, was let go, and
+/// the row came to rest.
+@derive(Copy, Eq)
+pub enum Stage { Started, Crossed, Released, Settled }
+
+/// What a list tells your app. Keys are the ones your `id` closure gives.
+pub enum ListEvent {
+    /// A button behind a row, by its `RowAction.msg`.
+    Action { row: u64, key: u64, id: u64 }
+    Delete { row: u64, key: u64 }
+    /// Take the row at `from` out of your data and put it in at `to`. `from_group` and `to_group` tell sections apart.
+    Move(ui.ListMove)
+    /// A row was tapped in edit mode.
+    Select { row: u64, key: u64 }
+    /// A row was tapped, with `tap: true`.
+    Tap { row: u64, key: u64 }
+    More
+    /// A leaving row is gone.
+    Gone { key: u64 }
+    /// The end of the list went far below the screen, or came back (`ListSpec.away`).
+    Away(bool)
+    Stage { key: u64, what: Gesture, stage: Stage }
+}
+
+priv const TOLD_MORE: u64 = 1
+priv const TOLD_GONE: u64 = 2
+priv const TOLD_AWAY: u64 = 3
+priv const TOLD_BACK: u64 = 4
+priv const TOLD_STAGE: u64 = 100
+
+priv fn told_event(code: u64, key: u64) -> ListEvent {
+    if code == TOLD_MORE { return .More }
+    if code == TOLD_AWAY || code == TOLD_BACK { return .Away(code == TOLD_AWAY) }
+    if code == TOLD_GONE { return .Gone { key } }
+    let n = code - TOLD_STAGE
+    let what: Gesture = if n / 10 == 0 { .Swipe } else { .Drag }
+    let stage: Stage = match n % 10 { 0 => .Started, 1 => .Crossed, 2 => .Released, _ => .Settled }
+    .Stage { key, what, stage }
+}
+
+priv fn stage_code(what: Gesture, stage: Stage) -> u64 {
+    TOLD_STAGE + (if what is .Drag { 10u64 } else { 0u64 }) + (match stage { .Started => 0u64, .Crossed => 1u64, .Released => 2u64, .Settled => 3u64 })
+}
+
+/// The list `key` of `spec.count` rows. `id` gives the key of the row at a place, which stays the same when rows are
+/// added, removed or moved: that is how rows know where to go. `body` draws a row with `row`, `text`,
+/// `vein.cell` and so on. `send` turns what happens into your messages. Put it in a `form`, `navigation`,
+/// `sheet` or other scroll view.
+///
+/// ```blood
+/// vein.list(mut v, e, "fruit", vein.ListSpec { count: s.fruit.len(), delete: true }, { i => s.fruit[i].id }, { x => .Fruit(x) }) { mut v, r =>
+///     if r.part is .Row { vein.text(mut v, e, "name", s.fruit[r.row].name, .Body, .Primary) }
+/// }
+/// ```
+@inline
+pub fn list<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: ListSpec, id: |u64| -> u64, send: |ListEvent| -> Msg, body: |mut ui.View<Msg>, ListRow| -> ()) {
+    list_rows(mut v, e, key, spec, { i => id(i) }, { _i => RowSpec {} }, { x => send(x) }) { mut v, r => body(mut v, r) }
+}
+
+/// More than a row is ever high.
+const ROW_ROOM: f32 = 20_000.0
+
+/// The same with `row` saying what each row is like: its own buttons, whether it moves or is selected, its look.
+/// `body` and `send` are each called from one place, which is what lets the closures inside them work.
+@inline
+pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec: ListSpec, id: |u64| -> u64, row: |u64| -> RowSpec, send: |ListEvent| -> Msg, body: |mut ui.View<Msg>, ListRow| -> ()) {
+    let look = spec.look ?? e.theme.rows
+    let shape = list_shape(spec)
+    v.col(key, ui.Box {}) { mut v =>
+        let list = v.scope_id()
+        let rows_id = list.child("body").child("rows")
+        let frame = list_frame(mut v, e, spec, look, shape, list, rows_id)
+        let plan = v.list_place(list, rows_id, list_query(spec, shape, frame), { i => id(i) })
+        // Scrolling closes an open row.
+        if plan.scrolled && frame.open { v.springs.owner = ui.Id.none() }
+        let body_g = v.open_col("body", ui.Box { h: .Fixed(plan.total) })
+        v.spacer("above", .Fill, .Fixed(plan.base))
+        // Layout gives a row no more room than what holds it, and its height is read back from layout. With only the
+        // rows' guessed span, a row in a short list could never turn out taller than the guess.
+        let rows_g = v.open_stack("rows", ui.Box { h: .Fixed(plan.span + ROW_ROOM) })
+        // Rows draw their own background, so a card under them is only needed for an outline or a shadow, and to fill
+        // the gap that a dragged row leaves.
+        let dragging = v.list_dragged(list)
+        if !spec.plain && look.gap == 0.0 && (e.theme.shape.outline > 0.0 || e.theme.shape.shadow > 0.0 || dragging is .Some(_)) { list_cards(mut v, e, look, shape, plan, dragging) }
+        // Every item, then one slot more: it carries what the list noticed by itself, and draws what there is to show
+        // without rows when that is the app's to draw.
+        for n in 0..plan.items.len() + 1 {
+            let empty = n == plan.items.len()
+            let blank = empty && !(shape.rows == 0 && spec.empty == "" && spec.own_empty)
+            let p = if empty { ui.ListPlaced { item: ui.ListItem { at: 0, kind: .Header, group: 0, row: 0, in_group: 0 }, key: 0, y: 0.0, h: 0.0, came: 1.0, lifted: 0.0, dragged: false, stuck: false } } else { plan.items[n] }
+            let item = p.item
+            let k = p.key
+            let is_row = !empty && item.kind is .Row
+            let header = !empty && item.kind is .Header
+            let rs = if is_row { row(item.row) } else { RowSpec {} }
+            let face = list_look(mut v, e, spec, rs.look ?? look, shape, p, rs.leaving, frame)
+            let tall = spec.row_height > 0.0 && !rs.leaving
+            // A row that is to be at least so high is filled out to it.
+            let least: f32 = if is_row && !tall { face.look.min_height ?? 0.0 } else { 0.0 }
+
+            // Every item has the same containers around it, so that there is one place to draw from.
+            let a = v.open_col_ix(if empty { 1u64 << 61 } else { k }, ui.Box { h: if is_row && tall { .Fixed(p.h) } else if !is_row && !empty { .Fixed(p.h) } else { .Hug }, style: face.outer })
+            if is_row { v.describe_place(item.row + 1, shape.rows) }
+            if !empty { v.place(0.0, p.y) }
+            if p.lifted > 0.001 { v.zoom(1.0 + (face.look.lift_scale - 1.0) * p.lifted) }
+            let b = v.open_col("fade", ui.Box { h: if tall || !is_row && !empty { .Fill } else { .Hug }, style: face.fade })
+            if p.came < 0.999 { v.zoom(0.94 + 0.06 * p.came) }
+            let cut = list_leaving(mut v, spec, list, k, rs.leaving)
+            let c = v.open_col("cut", ui.Box { h: if cut.h is .Some(h) { .Fixed(ui.nonneg_f32(h)) } else if tall || !is_row && !empty { .Fill } else { .Hug }, style: face.hidden })
+            // Room to spread out in, or the contents would be squeezed.
+            let d = v.open_col("hall", ui.Box { h: if cut.h is .Some(_) { .Fixed(20_000.0) } else if tall || !is_row && !empty { .Fill } else { .Hug } })
+            let f = v.open_col("all", ui.Box { h: if tall || !is_row && !empty { .Fill } else { .Hug }, style: face.gap })
+            let card = v.open_stack("card", ui.Box { h: if tall || !is_row && !empty { .Fill } else { .Hug }, style: face.card })
+
+            if least > 0.0 { v.spacer("least", .Fixed(0.0), .Fixed(e.pt(least))) }
+            let events: Vec<ListEvent> = []
+            if empty { if v.list_notice(list) is .Some((code, told)) { events.push(told_event(code, told)) } }
+            let row_data = ListRow { part: .Row, row: item.row, key: k, section: item.group, index: item.in_group, came: p.came, gone: 1.0 - cut.remains, swiped: 0.0, lifted: p.lifted, editing: frame.edit, selected: rs.selected, pressed: 0.0 }
+            let swipe = list_swipe(mut v, e, spec, list, k, rs, is_row)
+            row_data.swiped = swipe.x
+            let held: Option<ui.Slide> = .None
+            if spec.tap && is_row {
+                // The highlight follows a live number; only a row that draws its own press is told how far it is.
+                let tap = v.scope_id().child("tap")
+                row_data.pressed = if spec.ripple { e.touch(mut v, tap, false) } else if e.held == tap { 1.0 } else { 0.0 }
+                held = .Some(e.pressing(mut v, tap, false))
+                if row_data.pressed > 0.0 { row_data.touch_x = e.touch_x; row_data.touch_y = e.touch_y }
+            }
+            let handle = is_row && handle_shown(spec, rs)
+            // The handle lies under the content, which leaves it room.
+            if handle {
+                if list_handle(mut v, e, list, shape, k, spec.stages) is .Some(ev) { events.push(ev) }
+            }
+            if is_row && spec.reorder == .Hold && !spec.editing && rs.movable {
+                if list_drag_pan(mut v, list, shape, k, .Hold, spec.stages) is .Some(ev) { events.push(ev) }
+            }
+            let dropped = events.len()
+            if swipe.chosen is .Some(t) { events.push(action_event(if t is .Leading(_) { swipe.leading[0].msg } else { swipe.trailing[0].msg }, item.row, k)) }
+            if is_row && spec.tap && !spec.editing { events.push(.Tap { row: item.row, key: k }) }
+            // Buttons in sight, or all of them for a screen reader.
+            let x = swipe.x
+            let side: Vec<RowAction<u64>> = []
+            if x != 0.0 && swipe.chosen is .None { for a in if x > 0.0 { swipe.leading } else { swipe.trailing } { side.push(copy_action(a)) } }
+            for a in side { events.push(action_event(a.msg, item.row, k)) }
+            let spare: Vec<ListEvent> = []
+            let said = list_offers(e, spec, swipe.leading.view_of(), swipe.trailing.view_of(), rs, shape, item, k, is_row && x == 0.0, mut events, mut spare)
+            let choose = is_row && spec.editing && rs.selectable
+            if choose { events.push(.Select { row: item.row, key: k }) }
+            // What the menus and the stop send comes after all the row reports itself.
+            let (own, extra) = (events.len(), spare.len())
+            for n in 0..extra { events.push(spare[n].clone()) }
+            let msgs: Vec<Option<Msg>> = [.Some(send(x)) for x in events]
+
+            let next: u64 = 0
+            for _ in 0..dropped { if pick(mut msgs, next) is .Some(m) { v.answer(move m) }; next += 1 }
+            if swipe.chosen is .Some(_) { if pick(mut msgs, next) is .Some(m) { v.answer(move m) }; next += 1 }
+            if is_row && spec.tap && !spec.editing { if pick(mut msgs, next) is .Some(m) { list_press(mut v, e, face.look, held, if rs.label == "" { e.fill("Row {n}", [("n", "${item.row + 1}")]) } else { rs.label.clone() }, move m) }; next += 1 }
+
+            // The buttons in sight, and what the app draws itself: their faces, the content, a header or a footer.
+            let draws: Vec<ListDraw> = []
+            let room = swipe.room
+            if side.len() > 0 {
+                let parts = swipe_parts(mut v, side, x > 0.0, x, room.w, spec.swipe)
+                for part in parts {
+                    if pick(mut msgs, next + part.i) is .Some(msg) {
+                        if side[part.i].face is .Own {
+                            v.col_ix(3000 + part.i, swipe_box(part, room)) { mut v =>
+                                v.stack("slot", ui.Box { w: .Fixed(ui.nonneg_f32(part.w - 8.0)), h: .Fixed(swipe_tall(e, side[part.i], room)) }) { mut v => swipe_back(mut v, e, side[part.i], part, room, move msg) }
+                            }
+                            draws.push(.Art(part))
+                        } else {
+                            swipe_button(mut v, e, side[part.i], part, x > 0.0, room, move msg)
+                        }
+                    }
+                }
+            }
+            next += side.len()
+            let (offered, count) = (v.offered_count(), said.len())
+            let spares: Vec<Option<Msg>> = [pick(mut msgs, own + n) for n in 0..extra]
+            list_said(mut v, e, said, mut msgs, next, mut spares)
+            next += count
+            if is_row { draws.push(.Content) }
+            else if empty { if !blank { draws.push(.Content) } }
+            else {
+                let s = section_of(spec, item.group)
+                if header && s.own_header || !header && s.own_footer { draws.push(.Content) }
+                else { list_title(mut v, e, header, if header { s.title } else { s.footer }, p.stuck) }
+            }
+            for dr in draws {
+                let content = dr is .Content
+                let part = match dr { .Art(x) => x, .Content => SwipePart { i: 0, left: 0.0, w: 0.0 } }
+                let g = v.open_col_ix(if content { 0u64 } else { 1 + part.i }, if content { list_front(mut v, e, face, frame, spec, is_row, handle, x, p.lifted, tall || least > 0.0) } else { swipe_box(part, room) })
+                if !content { v.decorative() }
+                if content && is_row { v.shift(x, 0.0) }
+                if content && is_row && face.line {
+                    let (left, right) = e.line_ends(e.theme.space.group)
+                    list_line(mut v, e, face.look.line_left ?? left, face.look.line_right ?? (if spec.plain { 0.0 } else { right }), face.look.line_color, frame.edit)
+                }
+                let h = v.open_row("parts", if content { ui.Box { h: if tall || least > 0.0 || !is_row { .Fill } else { .Hug }, align: .Center } } else { ui.Box { w: .Fixed(ui.nonneg_f32(part.w - 8.0)), h: .Fixed(swipe_tall(e, side[part.i], room)), justify: .Center, align: .Center } })
+                if content && is_row && frame.edit > 0.001 { list_check(mut v, e, frame.edit, rs.selected && rs.selectable, rs.selectable) }
+                // `row` and the controls draw themselves as a section's rows in here.
+                let inner = v.open_col(if content && is_row { ROWS } else { "art" }, ui.Box { h: if tall || !is_row { .Fill } else { .Hug } })
+                let shown = if empty { part_row(.Empty, 0) }
+                    else if !content { ListRow { part: .Action(if x > 0.0 { .Leading } else { .Trailing }, part.i, ui.clamp01(part.w / spec.swipe.slot)), ..row_data } }
+                    else if is_row { row_data }
+                    else if header { part_row(.Header(item.group), item.group) }
+                    else { part_row(.Footer(item.group), item.group) }
+                body(mut v, shown)
+                v.end(inner)
+                v.end(h)
+                v.end(g)
+            }
+
+            v.offered_drop(offered)
+            if choose {
+                let st = v.style(unseen())
+                let right = if handle { e.pt(48.0) } else { 0.0 }
+                if pick(mut msgs, next) is .Some(msg) {
+                    v.col("select", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right, bottom: 0.0 } }) { mut v =>
+                        v.button_box("tap", if rs.label == "" { e.fill("Select row {n}", [("n", "${item.row + 1}")]) } else { e.fill("Select {name}", [("name", rs.label.clone())]) }, .Fill, .Fill, st, move msg)
+                        v.describe(if rs.selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    }
+                }
+            }
+            if x != 0.0 {
+                // A tap on an open row only closes it.
+                let shut = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+                v.col("shut", ui.Box { h: .Fill, style: shut }) { mut v => v.shift(x, 0.0) }
+            }
+            v.end(card)
+            v.end(f)
+            v.end(d)
+            v.end(c)
+            v.end(b)
+            v.end(a)
+        }
+        v.end(rows_g)
+        v.end(body_g)
+        if shape.rows == 0 && spec.empty != "" { content_unavailable(mut v, e, "empty", spec.empty, spec.empty_symbol, spec.empty_hint) }
+        v.slide_set(frame.open_at, if v.springs.owner != ui.Id.none() { 1.0 } else { 0.0 })
+    }
+}
+
+priv fn list_shape(spec: ListSpec) -> ui.ListShape {
+    let groups: Vec<ui.ListGroup> = if spec.sections.len() > 0 {
+        [ui.ListGroup { count: s.count, header: s.title != "" || s.own_header, footer: s.footer != "" || s.own_footer, keeps: s.keeps, closed: s.closed } for s in spec.sections]
+    } else { [ui.ListGroup { count: spec.count }] }
+    ui.ListShape.new(groups)
+}
+
+/// What is the same for every row of a draw.
+@derive(Copy)
+priv struct ListFrame {
+    row_h: f32
+    header_h: f32
+    footer_h: f32
+    above: f32
+    below: f32
+    titles: bool
+    edit: f32
+    open: bool
+    open_at: ui.Slide
+}
+
+priv fn list_frame<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, look: RowLook, shape: ui.ListShape, list: ui.Id, rows_id: ui.Id) -> ListFrame {
+    let row_h = if spec.row_height > 0.0 { e.pt(spec.row_height) + look.gap } else { (look.min_height ?? e.row_h()) + look.gap }
+    let window = v.list_window(list)
+    // A page that starts at the top of the screen goes under the clock and a navigation bar.
+    let above = spec.pin_top ?? (if window is .Some(w) && w.y < 1.0 { e.look.safe.top + 54.0 } else { 0.0 })
+    let below = spec.pin_bottom ?? (if window is .Some(w) && w.y + w.h > v.height() - 1.0 { e.look.safe.bottom } else { 0.0 })
+    let edit = v.spring("edit", if spec.editing { 1.0 } else { 0.0 }, spec.motion.edit)
+    let open = v.slide("open", 0.0)
+    ListFrame { row_h, header_h: e.pt(spec.header_height), footer_h: e.pt(spec.footer_height), above, below, titles: spec.sections.len() > 0 && spec.sticky, edit, open: open.x > 0.0, open_at: open }
+}
+
+priv fn list_query(spec: ListSpec, shape: ui.ListShape, f: ListFrame) -> ui.ListQuery {
+    ui.ListQuery {
+        shape: ui.ListShape.new(shape.groups)
+        heights: ui.ListHeights { row: f.row_h, header: f.header_h, footer: f.footer_h, fixed: spec.row_height > 0.0 }
+        springs: ui.ListSprings { make_room: spec.motion.make_room, appear: spec.motion.appear, scroll: spec.motion.scroll }
+        pin_headers: if f.titles { .Some(f.above) } else { .None }, pin_footers: if f.titles { .Some(f.below) } else { .None }
+        follow: f.open, covered: ui.Insets { left: 0.0, top: f.above, right: 0.0, bottom: f.below + spec.under }
+        stays_at_end: spec.stays_at_end
+        near_end: if spec.more > 0 && shape.rows > 0 { .Some((spec.more.to_f32() * f.row_h, TOLD_MORE)) } else { .None }
+        beyond: if spec.away > 0.0 { .Some((spec.away, TOLD_AWAY, TOLD_BACK)) } else { .None }
+        jump: if spec.scroll_to is .Some(s) && shape.rows > 0 { .Some((if s.row == END { ui.LIST_END } else { shape.at_of_row(std.num.min<u64>(s.row, shape.rows - 1)) }, s.turn)) } else { .None }
+    }
+}
+
+/// The styles of one item.
+@derive(Copy)
+priv struct ListFace {
+    look: RowLook
+    outer: ui.StyleId
+    fade: ui.StyleId
+    hidden: ui.StyleId
+    gap: ui.StyleId
+    card: ui.StyleId
+    line: bool
+}
+
+priv fn list_look<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, look: RowLook, shape: ui.ListShape, p: ui.ListPlaced, leaving: bool, f: ListFrame) -> ListFace {
+    let item = p.item
+    let is_row = item.kind is .Row
+    let lifted = p.lifted
+    let radius = look.corner ?? (if spec.plain { 0.0 } else { e.theme.shape.card })
+    // The first and last rows of a group are rounded, and their neighbors while one of them is dragged.
+    let round_top = look.gap > 0.0
+    let round_bottom = look.gap > 0.0
+    if is_row && look.gap == 0.0 {
+        let drag = v.list_dragged(v.scope_id())
+        let first = shape.start(item.group) + (if shape.groups[item.group].header { 1u64 } else { 0u64 })
+        let last = shape.end(item.group) - (if shape.groups[item.group].footer { 2u64 } else { 1u64 })
+        let top = if drag is .Some(d) && d.from == first { first + 1 } else { first }
+        let end = if drag is .Some(d) && d.from == last && last > 0 { last - 1 } else { last }
+        round_top = item.at == top
+        round_bottom = item.at == end
+    }
+    let top_r = if lifted > 0.0 { radius + (look.lift_corner - radius) * ui.clamp01(lifted) } else if round_top { radius } else { 0.0 }
+    let bottom_r = if lifted > 0.0 { radius + (look.lift_corner - radius) * ui.clamp01(lifted) } else if round_bottom { radius } else { 0.0 }
+    let card = if look.bg is .Some(own) { e.of(own) } else { e.card(v) }
+    let shade = ui.clamp01(lifted)
+    // A row that goes away without having been told to leaves a ghost that fades.
+    let outer = v.style(ui.Style {
+        fade_exit: true, transition: .Curve(spec.motion.leave.exit), pad: ui.Insets.xy(if is_row { look.inset } else { 0.0 }, 0.0)
+        bg: if !is_row && p.stuck { .Some(e.of(e.theme.colors.background)) } else { .None }
+    })
+    let fade = v.style(ui.Style { opacity: ui.clamp01(p.came * 1.4), transition: if p.came < 0.999 { .Snap } else { .Inherit }, pad: ui.Insets.zero() })
+    let hidden = v.style(ui.Style { clip_children: leaving, pad: ui.Insets.zero() })
+    let gap = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if is_row { look.gap } else { 0.0 } } })
+    let radii = v.style(ui.Style {
+        bg: if is_row && (look.filled || lifted > 0.0) { .Some(card) } else { .None }, corners: e.corners(std.num.max<f32>(top_r, bottom_r)), radius: std.num.max<f32>(top_r, bottom_r)
+        radii: .Some(ui.CornerRadii.new(top_r, top_r, bottom_r, bottom_r))
+        clip_children: look.clips && shade == 0.0 && is_row, bleed: !look.clips, shadow_blur: if shade > 0.0 { look.lift_blur } else { 0.0 }, shadow_dy: if shade > 0.0 { look.lift_dy } else { 0.0 }, shadow_alpha: look.lift_shadow * shade
+        transition: .Snap, pad: ui.Insets.zero()
+    })
+    ListFace { look, outer, fade, hidden, gap, card: radii, line: is_row && look.line && look.gap == 0.0 && item.in_group != 0 && lifted == 0.0 }
+}
+
+/// How much of a leaving row remains, and the height it has on the way.
+@derive(Copy)
+priv struct Leaving { remains: f32, h: Option<f32> }
+
+priv fn list_leaving<Msg>(mut v: ui.View<Msg>, spec: ListSpec, list: ui.Id, key: u64, leaving: bool) -> Leaving {
+    let left = v.slide("gone", 1.0)
+    if leaving { v.slide_to(left, 0.0, spec.motion.leave) } else if left.to != 1.0 { v.slide_set(left, 1.0) }
+    let now = v.slide_now(left)
+    let remains = ui.clamp01(now.x)
+    if !leaving { return Leaving { remains: 1.0, h: .None } }
+    let all = height_in(mut v, "cut")
+    let told = v.slide("told", 0.0)
+    if remains < 0.002 && told.x == 0.0 { v.slide_set(told, 1.0); v.list_notify(list, TOLD_GONE, key) }
+    Leaving { remains, h: if all >= 0.0 { .Some(all * remains) } else { .None } }
+}
+
+/// A row's buttons, and where it has been swiped to.
+priv struct ListSwipe {
+    leading: Vec<RowAction<u64>>
+    trailing: Vec<RowAction<u64>>
+    x: f32
+    chosen: Option<SwipeTap>
+    room: ui.Size
+}
+
+priv fn list_swipe<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, list: ui.Id, key: u64, rs: RowSpec, is_row: bool) -> ListSwipe {
+    let room = v.room(ui.Size { w: v.width(), h: e.row_h() })
+    let out = ListSwipe { leading: [], trailing: [], x: 0.0, chosen: .None, room }
+    if !is_row || spec.editing || rs.no_swipe { return out }
+    let own = rs.leading.len() > 0 || rs.trailing.len() > 0
+    for a in if own { rs.leading } else { spec.leading } { out.leading.push(copy_action(a)) }
+    // The usual delete button comes first, so that a long pull chooses it.
+    if spec.delete && !own { out.trailing.push(RowAction { words: e.say("Delete"), ..delete_action() }) }
+    for a in if own { rs.trailing } else { spec.trailing } { out.trailing.push(copy_action(a)) }
+    if out.leading.len() == 0 && out.trailing.len() == 0 { return out }
+    let swiping = v.slide("swiping", 0.0)
+    let s = swipe_pan(mut v, room.w, width_of(out.leading, spec.swipe), width_of(out.trailing, spec.swipe), spec.swipe, spec.motion.swipe)
+    out.x = s.x
+    out.chosen = s.chosen
+    if spec.stages {
+        match s.stage {
+            .Started => { v.list_notify(list, stage_code(.Swipe, .Started), key); v.slide_set(swiping, 1.0) }
+            .Crossed => v.list_notify(list, stage_code(.Swipe, .Crossed), key)
+            .Released => v.list_notify(list, stage_code(.Swipe, .Released), key)
+            .None | .Settled => ()
+        }
+        let at = v.slide("at", 0.0)
+        if v.slide_now(swiping).x > 0.0 && !at.held && std.f32.abs(at.x - at.to) < 0.5 {
+            v.slide_set(swiping, 0.0)
+            v.list_notify(list, stage_code(.Swipe, .Settled), key)
+        }
+    }
+    out
+}
+
+/// What the app draws in an item.
+priv enum ListDraw { Content, Art(SwipePart) }
+
+priv fn list_front<Msg>(mut v: ui.View<Msg>, e: Env, face: ListFace, f: ListFrame, spec: ListSpec, is_row: bool, handle: bool, x: f32, lifted: f32, tall: bool) -> ui.Box {
+    let card = if face.look.bg is .Some(own) { e.of(own) } else { e.card(v) }
+    let st = v.style(ui.Style { bg: if is_row && x != 0.0 { .Some(card) } else { .None }, pad: ui.Insets.zero() })
+    ui.Box { h: if tall || !is_row { .Fill } else { .Hug }, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right: if handle { e.pt(40.0) } else { 0.0 }, bottom: 0.0 } }
+}
+
+/// The highlight of a row that is a button, behind its content.
+priv fn list_press<Msg>(mut v: ui.View<Msg>, e: Env, look: RowLook, held: Option<ui.Slide>, name: str, move msg: Msg) {
+    let full = e.of(look.pressed ?? e.theme.colors.pressed)
+    let bg = full.with_alpha(0.0)
+    let st = v.style(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() })
+    v.col("press", ui.Box { h: .Fill }) { mut v =>
+        v.button_box("tap", name, .Fill, .Fill, st, move msg)
+        if held is .Some(h) { v.follow_last(h, [ui.Stop { at: 0.0, fill: .Some(bg) }, ui.Stop { at: 1.0, fill: .Some(full) }]) }
+    }
+}
+
+priv fn section_of(spec: ListSpec, g: u64) -> Section {
+    let s = spec.sections[g]
+    Section { count: s.count, title: s.title.clone(), footer: s.footer.clone(), own_header: s.own_header, own_footer: s.own_footer, keeps: s.keeps, closed: s.closed }
+}
+
+priv fn part_row(part: RowPart, section: u64) -> ListRow {
+    ListRow { part, row: 0, key: 0, section, index: 0, came: 1.0, gone: 0.0, swiped: 0.0, lifted: 0.0, editing: 0.0, selected: false, pressed: 0.0 }
+}
+
+/// A section's title or footer, as `section` draws them, filling the innermost open container.
+priv fn list_title<Msg>(mut v: ui.View<Msg>, e: Env, header: bool, words: str, stuck: bool) {
+    let side = e.theme.space.group
+    let shown = if header && e.theme.text.caps { capitals(words) } else { words.clone() }
+    let st = v.style(ui.Style { font: if header { e.section_font() } else { e.font(.Footnote) }, color: .Some(e.color(.Secondary)), pad: ui.Insets { left: side, top: 0.0, right: side, bottom: if header { 9.0 } else { 0.0 } } })
+    v.col("title", ui.Box { h: .Fill, justify: if header { .End } else { .Start }, pad: ui.Insets { left: 0.0, top: if header { 0.0 } else { 7.0 }, right: 0.0, bottom: 0.0 } }) { mut v => v.text_box("words", shown, .Fill, .Hug, st) }
+}
+
+/// One outline and shadow around each section's rows, which each draw only their own background.
+priv fn list_cards<Msg>(mut v: ui.View<Msg>, e: Env, look: RowLook, shape: ui.ListShape, plan: ui.ListPlan, drag: Option<ui.ListDrag>) {
+    let done: Vec<u64> = []
+    let t = e.theme.shape
+    let r = look.corner ?? t.card
+    for p in plan.items {
+        let g = p.item.group
+        if !(p.item.kind is .Row) || p.dragged || done.contains(g) { continue }
+        done.push(g)
+        let low = p.y
+        let high = p.y + p.h
+        for o in plan.items {
+            if !(o.item.kind is .Row) || o.dragged || o.item.group != g { continue }
+            low = std.num.min<f32>(low, o.y)
+            high = std.num.max<f32>(high, o.y + o.h)
+        }
+        let first = shape.start(g) + (if shape.groups[g].header { 1u64 } else { 0u64 })
+        if drag is .Some(d) {
+            let end = shape.end(g) - (if shape.groups[g].footer { 1u64 } else { 0u64 })
+            if d.to == first || d.from == first && d.to == first + 1 { low -= d.h }
+            if d.to == end || d.from + 1 == end && d.to == d.from { high += d.h }
+        }
+        // Rows past the screen are not there, so the card goes on past it too.
+        if p.item.at > first && low > 0.0 - plan.base { low -= r * 2.0 }
+        let st = v.style(e.boxed(ui.Style { bg: .Some(if look.bg is .Some(own) { e.of(own) } else { e.card(v) }), shadow_blur: t.shadow_blur, shadow_dy: t.shadow_dy, shadow_alpha: t.shadow, transition: .Snap, pad: ui.Insets.zero() }, r))
+        v.col_ix(1_000_000 + g, ui.Box { h: .Fixed(ui.nonneg_f32(high - low)), pad: ui.Insets.xy(look.inset, 0.0) }) { mut v =>
+            v.shift(0.0, low)
+            v.rect("card", ui.Box { h: .Fill, style: st })
+        }
+        v.decorative()
+    }
+}
+
+priv fn handle_shown(spec: ListSpec, rs: RowSpec) -> bool { rs.movable && (spec.reorder == .Handle || spec.editing && spec.reorder != .Off) }
+
+priv fn action_event(id: u64, row: u64, key: u64) -> ListEvent { if id == DELETE { .Delete { row, key } } else { .Action { row, key, id } } }
+
+/// The move one row up or down, for a screen reader.
+priv fn step_move(shape: ui.ListShape, key: u64, at: u64, down: bool) -> Option<ui.ListMove> {
+    let to = if down { at + 2 } else if at > 0 { at - 1 } else { return .None }
+    if to > shape.items { return .None }
+    shape.move_to(key, at, to)
+}
+
+/// Listens on the innermost open container for the pan that picks a row up and carries it, and says what to report
+/// when it is let go somewhere else.
+priv fn list_drag_pan<Msg>(mut v: ui.View<Msg>, list: ui.Id, shape: ui.ListShape, key: u64, how: ui.Pan, stages: bool) -> Option<ListEvent> {
+    let .Some(ev) = v.pan(how) else { return .None }
+    if ev.kind is .Start {
+        if v.list_lift(list, key, ev.x, ev.y) {
+            v.feel(.Knock)
+            if stages { v.list_notify(list, stage_code(.Drag, .Started), key) }
+        }
+    } else if ev.kind is .Move {
+        if v.list_drag_to(list, shape, ev.x, ev.y) {
+            v.feel(.Tick)
+            if stages { v.list_notify(list, stage_code(.Drag, .Crossed), key) }
+        }
+    } else {
+        let moved = v.list_drop(list, shape, ev.kind is .Cancel)
+        if stages { v.list_notify(list, stage_code(.Drag, .Released), key) }
+        if moved is .Some(m) { return .Some(.Move(m)) }
+    }
+    .None
+}
+
+/// The system's third ink, which an app's own `tertiary` words may be darker than.
+priv const HANDLE_INK: Tone = Tone { light: 0xc5c5c7u32, dark: 0x5a5a5fu32 }
+
+/// The grip at the end of a row.
+priv fn list_handle<Msg>(mut v: ui.View<Msg>, e: Env, list: ui.Id, shape: ui.ListShape, key: u64, stages: bool) -> Option<ListEvent> {
+    let out: Option<ListEvent> = .None
+    v.col("handle", ui.Box { h: .Fill, align: .End, justify: .Center }) { mut v =>
+        v.col("grip", ui.Box { w: .Fixed(e.pt(48.0)), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            // The system's own: three lines, 22 by 1.5 points and 5 apart, ending 20 from the row's edge. A theme may have
+            // its own count and size.
+            let size = e.theme.size
+            let lines = std.num.min<u64>(size.handle_lines, 4)
+            let tall = lines.to_f32() * size.handle_line + ui.nonneg_f32(lines.to_f32() - 1.0) * size.handle_gap
+            v.col("bars", ui.Box { w: .Fixed(e.pt(48.0)), h: .Fixed(e.pt(tall)), align: .End, gap: e.pt(size.handle_gap), pad: ui.Insets { left: 0.0, top: 0.0, right: e.pt(20.0), bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                for i in 0..lines { vein.shape(mut v, ["a", "b", "c", "d"][i], .Fixed(e.pt(size.handle_w)), .Fixed(e.pt(size.handle_line)), e.of(e.theme.colors.handle ?? HANDLE_INK), .Rounded, e.pt(size.handle_line * 0.5)) }
+            }
+            // A screen reader moves rows with their actions instead.
+            v.decorative()
+            out = list_drag_pan(mut v, list, shape, key, .Any, stages)
+        }
+    }
+    out
+}
+
+/// The circle of edit mode, which slides in from the left.
+priv fn list_check<Msg>(mut v: ui.View<Msg>, e: Env, edit: f32, on: bool, can: bool) {
+    let st = v.style(ui.Style { opacity: ui.clamp01(edit), transition: .Snap, pad: ui.Insets.zero() })
+    v.col("check", ui.Box { w: .Fixed(e.pt(36.0) * edit), h: .Fixed(e.pt(24.0)), style: st }) { mut v =>
+        v.decorative()
+        if can {
+            v.col("at", ui.Box { pad: ui.Insets { left: e.theme.space.group, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.shift(e.pt(36.0) * (edit - 1.0), 0.0)
+                v.system_symbol("icon", if on { "checkmark.circle.fill" } else { "circle" }, e.pt(22.0), e.pt(20.0), ui.FACE_REGULAR, .Color { color: e.color(if on { .Tint } else { .Tertiary }) })
+            }
+        }
+    }
+}
+
+priv fn list_line<Msg>(mut v: ui.View<Msg>, e: Env, left: f32, right: f32, color: Option<Tone>, edit: f32) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: left + edit * e.pt(36.0), top: 0.0, right, bottom: 0.0 } })
+    v.row("line", ui.Box { h: .Fixed(e.theme.shape.line), style: st }) { mut v => shape(mut v, "ink", .Fill, .Fill, e.of(color ?? e.theme.colors.line), .Sharp, 0.0) }
+}

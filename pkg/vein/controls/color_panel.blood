@@ -1,0 +1,284 @@
+/// Choosing any color: a square of shades, a strip of hues, how see-through, ready-made ones and the code of it.
+namespace vein
+
+/// The color chosen in a `color_panel`. Keep one in your state with the color to begin with,
+/// `ink: vein.ColorPanel = vein.ColorPanel { rgb: 0x3b82f6 }`, pass what it sends to `follow`, and read `rgb` and `alpha`.
+pub struct ColorPanel {
+    /// `0xRRGGBB`.
+    pub rgb: u32 = 0
+    /// 0 is all see-through, 1 solid.
+    pub alpha: f32 = 1.0
+    // Where the thumbs are. Grey has no hue and black no saturation, so these are kept beside the color.
+    hue: f32 = 0.0
+    sat: f32 = 0.0
+    val: f32 = 0.0
+    /// The color they are for, so that one your app sets moves them.
+    of: u32 = 4294967295
+    /// What is being written in the hex field.
+    typed: Option<str> = .None
+}
+
+pub enum ColorTap {
+    /// Hue, saturation and brightness, each from 0 to 1.
+    Pick(f32, f32, f32)
+    Alpha(f32)
+    Set(u32)
+    Typed(str)
+    Done
+}
+
+pub struct ColorSpec {
+    /// A strip for how see-through it is.
+    pub opacity: bool = false
+    /// Colors to take at a press, `0xRRGGBB`, and their names for a screen reader.
+    pub swatches: Vec<u32> = []
+    pub names: Vec<str> = []
+}
+
+pub fn ColorPanel.follow(mut c: ColorPanel, tap: ColorTap) {
+    match tap {
+        .Pick(hue, sat, val) => {
+            c.hue = ui.clamp01(hue)
+            c.sat = ui.clamp01(sat)
+            c.val = ui.clamp01(val)
+            c.rgb = rgb_of(c.hue, c.sat, c.val)
+            c.of = c.rgb
+            c.typed = .None
+        }
+        .Alpha(a) => c.alpha = ui.clamp01(a)
+        .Set(rgb) => { c.rgb = rgb; c.typed = .None }
+        .Typed(words) => {
+            if parse_hex(words) is .Some(rgb) { c.rgb = rgb }
+            c.typed = .Some(words.clone())
+        }
+        .Done => c.typed = .None
+    }
+}
+
+/// Hue, saturation and brightness of the color, keeping where the thumbs were for what the color does not say.
+priv fn shades(c: ColorPanel) -> (f32, f32, f32) {
+    if c.of == c.rgb { return (c.hue, c.sat, c.val) }
+    let r = ((c.rgb >> 16) & 255u32).to_f32() / 255.0
+    let g = ((c.rgb >> 8) & 255u32).to_f32() / 255.0
+    let b = (c.rgb & 255u32).to_f32() / 255.0
+    let most = std.num.max<f32>(r, std.num.max<f32>(g, b))
+    let least = std.num.min<f32>(r, std.num.min<f32>(g, b))
+    let span = most - least
+    if most <= 0.0 { return (c.hue, c.sat, 0.0) }
+    if span <= 0.0 { return (c.hue, 0.0, most) }
+    let sixth = if most == r { (g - b) / span + (if g < b { 6.0 } else { 0.0 }) } else if most == g { (b - r) / span + 2.0 } else { (r - g) / span + 4.0 }
+    (sixth / 6.0, span / most, most)
+}
+
+priv fn byte(x: f32) -> u32 { ui.nonneg_f32(ui.clamp01(x) * 255.0 + 0.5).to_u64().to_u32() }
+
+/// The color of a hue, a saturation and a brightness, each from 0 to 1.
+priv fn rgb_of(hue: f32, sat: f32, val: f32) -> u32 {
+    let h = if hue >= 1.0 { 0.0 } else { hue * 6.0 }
+    let sector: u64 = ui.nonneg_f32(h).to_u64()
+    let f = h - sector.to_f32()
+    let low = val * (1.0 - sat)
+    let falling = val * (1.0 - sat * f)
+    let rising = val * (1.0 - sat * (1.0 - f))
+    let (r, g, b) = if sector == 0 { (val, rising, low) } else if sector == 1 { (falling, val, low) } else if sector == 2 { (low, val, rising) } else if sector == 3 { (low, falling, val) } else if sector == 4 { (rising, low, val) } else { (val, low, falling) }
+    (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+/// The color a code such as "#3B82F6", "3b82f6" or "#38f" says, or `.None` for words that are no such code.
+pub fn parse_hex(words: str) -> Option<u32> {
+    let bytes = std.bytes.of_str(words)
+    let count: u64 = 0
+    let value: u32 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 35u8 || b == 32u8 { continue }
+        let digit: u32 = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u32() } else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u32() } else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u32() } else { return .None }
+        if count >= 6 { return .None }
+        value = value * 16u32 + digit
+        count += 1
+    }
+    if count == 6 { return .Some(value) }
+    if count != 3 { return .None }
+    let (r, g, b) = ((value >> 8) & 15u32, (value >> 4) & 15u32, value & 15u32)
+    .Some((r * 17u32 << 16) | (g * 17u32 << 8) | (b * 17u32))
+}
+
+/// The code of a color, such as "#3B82F6".
+pub fn hex_code(rgb: u32) -> str {
+    let digits: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+    let out = "#"
+    for i in 0..6u32 { out = "$out${digits[((rgb >> (20u32 - i * 4u32)) & 15u32).to_u64()]}" }
+    out
+}
+
+/// Any color at all: a square of shades for the hue of the strip under it, a strip for how see-through where asked,
+/// the code of the color to read or write, and ready-made colors. A finger or a mouse goes where it is put; the arrow
+/// keys and a screen reader move in steps.
+///
+/// ```blood
+/// vein.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, vein.ColorSpec { opacity: true })
+/// // In on():  .Ink(t) => s.ink.follow(t)
+/// ```
+pub fn color_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, state: ColorPanel, send: |move ColorTap| -> Msg, spec: ColorSpec = ColorSpec {}) {
+    let e = around.tuned(.Swatches)
+    let (hue, sat, val) = shades(state)
+    v.col(key, ui.Box { w: .Fill, gap: e.space(.Near) }) { mut v =>
+        let wide = std.num.max<f32>(v.room(ui.Size { w: v.width(), h: 0.0 }).w, THUMB * 2.0)
+        let run = wide - THUMB
+        let color = ui.Color.from_rgb(state.rgb, 1.0)
+        let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+        let black = ui.Color.from_rgb(0u32, 1.0)
+        let pure = ui.Color.from_rgb(rgb_of(hue, 1.0, 1.0), 1.0)
+        let soft = std.num.min<f32>(e.theme.shape.card, 12.0)
+
+        let tall = std.num.min<f32>(wide * 0.6, 180.0)
+        v.stack("shade", ui.Box { h: .Fixed(tall) }) { mut v =>
+            let deep = tall - THUMB
+            // Any way the finger goes: across is the press's own drag, up and down has to be taken from the page.
+            if v.pan(.Any) is .Some(ev) && !(ev.kind is .Cancel) {
+                v.answer(send(.Pick(hue, ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / run), 1.0 - ui.clamp01((ev.y - ev.rect.y - THUMB * 0.5) / deep))))
+            }
+            let across = v.style(ui.Style { gradient: .Some(ui.Gradient { from: white, to: pure }), corners: e.corners(soft), radius: soft, pad: ui.Insets.zero() })
+            v.rect("tint", ui.Box { h: .Fill, style: across })
+            v.decorative()
+            let down = v.style(ui.Style { gradient: .Some(ui.Gradient { from: black.with_alpha(0.0), to: black, vertical: true }), corners: e.corners(soft), radius: soft, pad: ui.Insets.zero() })
+            v.rect("dark", ui.Box { h: .Fill, style: down })
+            v.decorative()
+            thumb(mut v, sat * run, (1.0 - val) * deep, color)
+            v.button_box("action", e.say("Saturation"), .Fill, .Fill, v.style(e.ringed(unseen())), send(.Pick(hue, sat, val)))
+            v.describe(0u8, "${ui.nonneg_f32(sat * 100.0 + 0.5).to_u64()}%")
+            v.adjusts(send(.Pick(hue, sat - 0.05, val)), send(.Pick(hue, sat + 0.05, val)))
+            v.on_drag({ ev => if ev.kind is .Cancel { .None } else { .Some(send(.Pick(hue, ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / run), 1.0 - ui.clamp01((ev.y - ev.rect.y - THUMB * 0.5) / deep)))) } })
+        }
+        // The other way of the square, for what cannot point at it.
+        v.col("bright", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0) }) { mut v =>
+            v.button_box("spoken", e.say("Brightness"), .Fixed(1.0), .Fixed(1.0), v.style(unseen()), send(.Pick(hue, sat, val)))
+            v.describe(0u8, "${ui.nonneg_f32(val * 100.0 + 0.5).to_u64()}%")
+            v.adjusts(send(.Pick(hue, sat, val - 0.05)), send(.Pick(hue, sat, val + 0.05)))
+        }
+
+        v.col("strips", ui.Box { w: .Fill }) { mut v =>
+            v.stack("hues", ui.Box { h: .Fixed(STRIP_REACH) }) { mut v =>
+                v.col("bar", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                    let cut = v.style(ui.Style { clip_children: true, corners: .Circle, pad: ui.Insets.zero() })
+                    v.row("colors", ui.Box { w: .Fill, h: .Fixed(STRIP), style: cut }) { mut v =>
+                        for i in 0..6u64 {
+                            let from = ui.Color.from_rgb(rgb_of(i.to_f32() / 6.0, 1.0, 1.0), 1.0)
+                            let to = ui.Color.from_rgb(rgb_of((i + 1).to_f32() / 6.0, 1.0, 1.0), 1.0)
+                            let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to }), corners: .Sharp, pad: ui.Insets.zero() })
+                            v.rect("part$i", ui.Box { h: .Fill, style: st })
+                        }
+                    }
+                }
+                v.decorative()
+                thumb(mut v, hue * run, (STRIP_REACH - THUMB) * 0.5, pure)
+                v.button_box("action", e.say("Hue"), .Fill, .Fill, v.style(e.ringed(unseen())), send(.Pick(hue, sat, val)))
+                v.describe(0u8, "${ui.nonneg_f32(hue * 360.0 + 0.5).to_u64()}°")
+                v.adjusts(send(.Pick(hue - 1.0 / 36.0, sat, val)), send(.Pick(hue + 1.0 / 36.0, sat, val)))
+                v.on_drag({ ev => if ev.kind is .Cancel { .None } else { .Some(send(.Pick(ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / run), sat, val))) } })
+            }
+
+            if spec.opacity {
+                v.stack("alpha", ui.Box { h: .Fixed(STRIP_REACH) }) { mut v =>
+                    v.col("bar", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                        let cut = v.style(ui.Style { clip_children: true, corners: .Circle, pad: ui.Insets.zero() })
+                        v.stack("see", ui.Box { h: .Fixed(STRIP), style: cut }) { mut v =>
+                            checks(mut v, wide, STRIP)
+                            let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: color.with_alpha(0.0), to: color }), pad: ui.Insets.zero() })
+                            v.rect("over", ui.Box { h: .Fill, style: st })
+                        // A line round it, or its clear end would have no shape on a ground as light as the squares.
+                        let rim = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(e.of(e.theme.colors.outline)), pad: ui.Insets.zero() })
+                        v.rect("rim", ui.Box { h: .Fill, style: rim })
+                        }
+                    }
+                    v.decorative()
+                    thumb(mut v, state.alpha * run, (STRIP_REACH - THUMB) * 0.5, color)
+                    v.button_box("action", e.say("Opacity"), .Fill, .Fill, v.style(e.ringed(unseen())), send(.Alpha(state.alpha)))
+                    v.describe(0u8, "${ui.nonneg_f32(state.alpha * 100.0 + 0.5).to_u64()}%")
+                    v.adjusts(send(.Alpha(state.alpha - 0.05)), send(.Alpha(state.alpha + 0.05)))
+                    v.on_drag({ ev => if ev.kind is .Cancel { .None } else { .Some(send(.Alpha(ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / run)))) } })
+                }
+            }
+
+        }
+
+        code_row(mut v, around, e, state, spec.opacity, soft, send)
+
+        if spec.swatches.len() > 0 {
+            let cell = std.num.max<f32>(e.theme.size.swatch, 36.0)
+            let gap = e.space(.Tight)
+            let across = std.num.max<u64>(ui.nonneg_f32((wide + gap) / (cell + gap)).to_u64(), 1)
+            let count = spec.swatches.len()
+            v.col("swatches", ui.Box { w: .Fill, gap }) { mut v =>
+                for l in 0..(count + across - 1) / across {
+                    v.row_ix(l, ui.Box { w: .Fill, gap }) { mut v =>
+                        for i in l * across..std.num.min<u64>(count, (l + 1) * across) {
+                            v.stack_ix(i, ui.Box.fixed(cell, cell)) { mut v =>
+                                let rgb = spec.swatches[i]
+                                let name = if i < spec.names.len() { spec.names[i].clone() } else { hex_code(rgb) }
+                                swatch_dot(mut v, e, rgb, name, rgb == state.rgb, send(.Set(rgb)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The color beside its code, to read or write.
+///
+/// A function of its own for the compiler: two bodies that may be skipped, around a closure that keeps `send`, make every
+/// later use of `send` refused (docs/blood-bugs.md).
+priv fn code_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, e: Env, state: ColorPanel, see_through: bool, soft: f32, send: |move ColorTap| -> Msg) {
+    let color = ui.Color.from_rgb(state.rgb, 1.0)
+    v.row("code", ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+        let round = v.style(ui.Style { clip_children: true, corners: e.corners(soft), radius: soft, pad: ui.Insets.zero() })
+        v.stack("now", ui.Box { w: .Fixed(e.theme.size.swatch), h: .Fixed(e.theme.size.swatch), style: round }) { mut v =>
+            checks(mut v, 44.0, 44.0)
+            let st = v.style(ui.Style { bg: .Some(color.with_alpha(if see_through { state.alpha } else { 1.0 })), pad: ui.Insets.zero() })
+            v.rect("color", ui.Box { h: .Fill, style: st })
+        }
+        v.decorative()
+        v.col("field", ui.Box { w: .Fill }) { mut v =>
+            let written = state.typed.clone() ?? hex_code(state.rgb)
+            let done = send(.Done)
+            let wrong = if parse_hex(written.clone()) is .None { e.say("Not a color code") } else { "" }
+            field_leaving(mut v, around, "hex", FieldOptions { name: e.say("Color code"), wrong }, written, true, { move x => send(.Typed(move x)) }, { => .Some(done.clone()) })
+        }
+    }
+}
+
+priv const THUMB: f32 = 22.0
+priv const STRIP: f32 = 16.0
+/// How tall a strip is to a finger.
+priv const STRIP_REACH: f32 = 44.0
+
+/// The ring that says where a choice is, `x` and `y` from the corner of what it lies on.
+priv fn thumb<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, color: ui.Color) {
+    v.col("thumb", ui.Box { w: .Fixed(THUMB), h: .Fixed(THUMB) }) { mut v =>
+        v.shift(x, y)
+        let ring = v.style(ui.Style { bg: .Some(color), corners: .Circle, border_w: 3.0, border: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.4, transition: .Snap, pad: ui.Insets.zero() })
+        v.rect("ring", ui.Box { h: .Fill, style: ring })
+    }
+    v.decorative()
+}
+
+/// The squares that show through what is see-through, over a box `wide` by `tall`.
+priv fn checks<Msg>(mut v: ui.View<Msg>, wide: f32, tall: f32) {
+    let lines = std.num.max<u64>(ui.nonneg_f32(tall / 7.0 + 0.5).to_u64(), 1)
+    let side = tall / lines.to_f32()
+    let light = ui.Color.from_rgb(0xeeeeeeu32, 1.0)
+    let grey = ui.Color.from_rgb(0xbfbfbfu32, 1.0)
+    v.col("checks", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for line in 0..lines {
+            v.row_ix(line, ui.Box { h: .Fixed(side) }) { mut v =>
+                for i in 0..ui.nonneg_f32(wide / side).to_u64() + 1 {
+                    let st = v.style(ui.Style { bg: .Some(if (i + line) % 2 == 0 { light } else { grey }), corners: .Sharp, pad: ui.Insets.zero() })
+                    v.rect("check$i", ui.Box { w: .Fixed(side), h: .Fill, style: st })
+                }
+            }
+        }
+    }
+    v.decorative()
+}

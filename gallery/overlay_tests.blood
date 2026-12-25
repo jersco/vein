@@ -1,0 +1,64 @@
+/// Tooltips reached by the keyboard, and by the window's edges.
+namespace gallery.overlay_tests
+
+pub enum Msg { Go }
+
+pub struct App { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// A button in each corner of the window, each asking for its words on the side that has no room.
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let corners: [(str, str, vein.TipSide); 4] = [("nw", "Top left corner", .Before), ("ne", "Top right corner", .Above), ("sw", "Bottom left corner", .Below), ("se", "Bottom right corner", .Below)]
+    v.stack("root", ui.Box.fill()) { mut v =>
+        for i in 0..4u64 {
+            let (key, words, side) = corners[i]
+            v.col_ix(i, ui.Box { w: .Fill, h: .Fill, justify: if i < 2 { .Start } else { .End }, align: if i % 2 == 0 { .Start } else { .End } }) { mut v =>
+                vein.tooltip(mut v, e, key, words, vein.TipSpec { side }) { mut v => vein.button(mut v, e, "go", key, vein.ButtonSpec {}, .Go) }
+            }
+        }
+    }
+}
+
+/// The boxes of the words of a tooltip that is up.
+priv fn said(p: testing.Phone<Msg>, words: str) -> Option<ui.Rect> {
+    for f in p.all() { if f.words == words { return .Some(f.rect) } }
+    .None
+}
+
+test "a tooltip stays inside the window, on the other side of its button where one side has no room" {
+    let p = testing.phone_of<Msg>(400, 300)
+    p.mouse()
+    let app = App { system: p.system }
+    p.show(mut app)
+    for (key, words) in [("nw", "Top left corner"), ("ne", "Top right corner"), ("sw", "Bottom left corner"), ("se", "Bottom right corner")] {
+        let at = p.rect(key)
+        p.hover(mut app, at.x + at.w * 0.5, at.y + at.h * 0.5)
+        p.wait(mut app, 1.0)
+        let _ = p.settle(mut app)
+        let tip = said(p, words) ?? ui.Rect.new(-100.0, -100.0, 0.0, 0.0)
+        assert p.check(tip.x >= 0.0 && tip.y >= 0.0 && tip.x + tip.w <= 400.0 && tip.y + tip.h <= 300.0, "$key: ${tip.x} ${tip.y} ${tip.w} ${tip.h}")
+        p.hover(mut app, 200.0, 150.0)
+        let _ = p.settle(mut app)
+    }
+}
+
+test "the keyboard reaching a button shows its words, and moving on takes them away" {
+    let p = testing.phone_of<Msg>(400, 300)
+    p.mouse()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert said(p, "Top left corner") is .None
+    p.key(mut app, "tab")
+    let _ = p.settle(mut app)
+    assert p.check(said(p, "Top left corner") is .Some(_), p.words())
+    p.key(mut app, "tab")
+    let _ = p.settle(mut app)
+    assert said(p, "Top left corner") is .None && said(p, "Top right corner") is .Some(_)
+    assert !p.moving()
+}

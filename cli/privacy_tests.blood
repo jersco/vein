@@ -1,0 +1,42 @@
+/// The privacy manifest: what is read from Swift, what is refused and what is written.
+namespace tool.privacy_tests
+
+fn said(json: str) -> tool.Data fails { tool.Stop } { tool.parse(json, "plugin.json")? }
+
+fn kinds(source: str) -> str {
+    let out = ""
+    for u in tool.privacy_uses(source) { out.push("${u.0}:${u.1} ") }
+    out
+}
+
+test "a plugin that uses UserDefaults and does not say why is named" {
+    let swift = "import Foundation\nfinal class TorchPlugin {\n    func keep() { UserDefaults.standard.set(true, forKey: \"on\") }\n}\n"
+    let lines = tool.privacy_unsaid("torch", [("Torch.swift", swift.clone())], .Null, .Null)
+    assert lines.len() == 1 && lines[0].contains("torch/Torch.swift uses UserDefaults") && lines[0].contains("torch's plugin.json") && lines[0].contains("CA92.1")
+    assert tool.privacy_unsaid("torch", [("Torch.swift", swift.clone())], said("{\"UserDefaults\": [\"CA92.1\"]}")?, .Null).len() == 0
+    // The app may say it for a plugin it cannot change.
+    assert tool.privacy_unsaid("torch", [("Torch.swift", swift.clone())], .Null, said("{\"UserDefaults\": [\"CA92.1\"]}")?).len() == 0
+}
+
+test "only code counts, and the names that are Apple's" {
+    assert kinds("// UserDefaults\n/* systemUptime /* statfs( */ mach_absolute_time */\nlet a = \"UserDefaults // x\"\n") == ""
+    assert kinds("let a = \"n \\(UserDefaults.standard.integer(forKey: \"k\")) m\"") == "UserDefaults:UserDefaults "
+    assert kinds("let d = photo.creationDate; files.stat(x); let systemSize = 4") == ""
+    assert kinds("let d = attributes[.creationDate]; url.resourceValues(forKeys: [.volumeTotalCapacityKey])") == "FileTimestamp:creationDate DiskSpace:volumeTotalCapacityKey "
+    assert kinds("stat(path, &s); let t = ProcessInfo.processInfo.systemUptime; _ = UITextInputMode.activeInputModes") == "FileTimestamp:stat SystemBootTime:systemUptime ActiveKeyboards:activeInputModes "
+}
+
+test "what is said about privacy is checked" {
+    assert tool.privacy_fault(said("{\"UserDefaults\": [\"CA92.1\"], \"NSPrivacyTracking\": false, \"NSPrivacyTrackingDomains\": [], \"NSPrivacyCollectedDataTypes\": [{}]}")?) == ""
+    for bad in ["[]", "{\"Defaults\": [\"CA92.1\"]}", "{\"UserDefaults\": [\"C617.1\"]}", "{\"UserDefaults\": []}", "{\"NSPrivacyTracking\": \"no\"}", "{\"NSPrivacyTrackingDomains\": [1]}"] {
+        assert tool.privacy_fault(said(bad.clone())?) != ""
+    }
+    assert tool.manifest_fault(said("{\"privacy\": {\"Defaults\": []}}")?) != ""
+}
+
+test "the host, the plugins and the app make one manifest" {
+    let all = tool.privacy_manifest([said("{\"UserDefaults\": [\"CA92.1\"]}")?, .Null,
+        said("{\"UserDefaults\": [\"CA92.1\", \"1C8F.1\"], \"FileTimestamp\": [\"C617.1\"]}")?,
+        said("{\"NSPrivacyTracking\": true, \"NSPrivacyTrackingDomains\": [\"a.example\"]}")?])
+    assert all.json() == "{\"NSPrivacyTracking\":true,\"NSPrivacyTrackingDomains\":[\"a.example\"],\"NSPrivacyCollectedDataTypes\":[],\"NSPrivacyAccessedAPITypes\":[{\"NSPrivacyAccessedAPIType\":\"NSPrivacyAccessedAPICategoryUserDefaults\",\"NSPrivacyAccessedAPITypeReasons\":[\"CA92.1\",\"1C8F.1\"]},{\"NSPrivacyAccessedAPIType\":\"NSPrivacyAccessedAPICategoryFileTimestamp\",\"NSPrivacyAccessedAPITypeReasons\":[\"C617.1\"]}]}"
+}

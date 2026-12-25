@@ -1,0 +1,266 @@
+/// The app loop: what one event does, from start to end. Settings, the finger, the event itself, the app's messages,
+/// `draw`, the frame and what is asked of the host, in that order. Every host and the test phone run this, so a test runs
+/// what ships.
+///
+/// A host puts an event in and gets back a number that says what is asked of it: see `ui.ios.requests`. On the way the
+/// frame goes to the host's window and the app's calls go to its phone, through four things the host hands in:
+///
+/// - `step` runs one step of the engine, with the host's measuring of text: `draw` if something asks for it, layout,
+///   paint.
+/// - `put_up` shows what the steps made.
+/// - `over` says whether it can put its own views on top of Blood's drawing: see `native.Phone.over`.
+/// - `call` makes a call of the app's to the phone, or of the engine's: a picture to load, where the native views are.
+///
+/// They are closures and not a trait because only an exported function or a test may reach the phone.
+namespace app_loop
+
+/// What differs from one app to the next. `vein` writes it for each app, and the test phone has one for apps in tests.
+pub trait Wiring<A, Msg> {
+    /// The wall clock, before anything else happens: for the app to read, and for the scene with `Scene.set_wall`.
+    fn clock(mut _s: Self, mut _app: A, mut _w: ui.Scene<Msg>) {}
+    /// Lets the app know of an event, such as a touch, dark mode or the safe area, before the event does anything to
+    /// the page. Says which theme the app is in.
+    fn follow(mut s: Self, mut app: A, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> ui.tokens.Theme
+    /// What the app makes of an answer from the phone. `bytes` is the answer as it came.
+    fn heard(mut s: Self, mut app: A, mut r: native.Reply, bytes: [u8]) -> Option<Msg>
+    /// Whether the app has something new to save, since this was last asked.
+    fn dirty(mut _s: Self, mut _app: A) -> bool { false }
+}
+
+/// Added to what a wake asks for when the app asked the phone for more: see `native.EV_WAKE`.
+pub const WOKE_AND_ASKED: u32 = 1u32
+/// Added when the app has something new to save.
+pub const SAVE: u32 = 4u32
+
+/// What one event does. `w`, `shell` and `kept` are what the window keeps between frames: see `ui.ios.Surface`. `text`
+/// is what came with the event: typed text, or an answer of the phone's. `motion` is how much the person lets things
+/// move. Gives back what is asked of the host.
+pub fn event<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A, Msg>>(
+    mut app: A,
+    mut w: ui.Scene<Msg>,
+    mut shell: ui.Window,
+    mut kept: ui.ios.Kept,
+    ev: ui.engine.HostEvent,
+    text: [u8],
+    motion: ui.MotionPref,
+    mut wiring: W,
+    step: |mut ui.Scene<Msg>, A, mut ui.Window| -> ui.engine.FrameKind,
+    put_up: |mut ui.Scene<Msg>, mut ui.Window, mut ui.ios.Kept| -> (),
+    over: || -> u32,
+    call: |u64, str, [u8]|,
+) -> u32 {
+    wiring.clock(mut app, mut w)
+    // Something came while the app is not on screen: nothing is drawn.
+    if ev.kind == native.EV_WAKE { return app_loop.wake(mut app, mut w, ev, text, mut wiring) { id, name, args => call(id, name, args) } }
+    // Settings first, so that what the event does is done with the settings it came with. A raw touch says nothing about
+    // them: what it turns out to be does, below.
+    w.prefer(motion)
+    if ev.kind == ui.EV_LOCALE {
+        w.locale = ui.Locale.read(text)
+        w.set_words(w.words.chosen(ui.language_asked(text)))
+    }
+    let raw = ev.kind == ui.touch.EV_TOUCH || ev.kind == ui.touch.EV_WHEEL
+    // Asked before the key is heard: what it does may take the binding away.
+    let taken = ui.ios.takes_key(w, ev)
+    if !raw { shell.core.theme = wiring.follow(mut app, mut w, ev) }
+    app_loop.did(mut w, ev)
+    w.waits = ui.ios.later(ev, native.EV_NATIVE)
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        ui.ios.type_text(mut w, mut app, std.text.from_utf8_slice(text) ?? "")
+    } else if ev.kind == ui.EV_ADDRESS {
+        if w.hear_address(ev.a, ev.b, text) { app_loop.way_back(mut app, mut w, ev.t_ns) }
+    } else if ev.kind == ui.EV_CARRY {
+        w.carry(mut app, ev, text)
+    } else if ev.kind == native.EV_NATIVE {
+        native.deliver(mut w, mut app, native.id_of(ev.a, ev.b), text) { mut it, mut r => wiring.heard(mut it, mut r, text) }
+    } else if raw {
+        // A finger that only moved is drawn at the next refresh, with whatever else came until then.
+        let phase = ev.mods & 7u32
+        w.waits = ev.kind == ui.touch.EV_TOUCH && (phase == ui.touch.MOVE || phase == ui.touch.HOVER)
+        let before = ui.ios.seen(w)
+        kept.touch.hear(ev, before) { kind, mods, a, b =>
+            app_loop.felt(mut app, mut w, mut shell, mut wiring, ui.engine.HostEvent { kind, mods, a, b, t_ns: std.num.max<u64>(w.now_ns, ev.t_ns) })
+        }
+    } else {
+        if ev.kind == ui.engine.EV_TICK {
+            // What a finger did since the last frame, and what a flicked page does by itself.
+            let before = ui.ios.seen(w)
+            kept.touch.frame(ev.t_ns, before) { kind, mods, a, b =>
+                app_loop.felt(mut app, mut w, mut shell, mut wiring, ui.engine.HostEvent { kind, mods, a, b, t_ns: std.num.max<u64>(w.now_ns, ev.t_ns) })
+            }
+        }
+        ui.ios.route(mut w, mut app, ev)
+    }
+    app_loop.send_due(mut app, mut w)
+    app_loop.draw(mut app, mut w, mut shell, mut kept,
+        { mut w, app, mut shell => step(mut w, app, mut shell) }, { mut w, mut shell, mut kept => put_up(mut w, mut shell, mut kept) })
+    app_loop.ask(mut w, { => over() }) { id, name, args => call(id, name, args) }
+    let dirty = wiring.dirty(mut app)
+    ui.ios.requests(w, kept.touch, dirty) | (if taken { ui.ios.TOOK_KEY } else { 0u32 })
+}
+
+/// One thing the finger rules made of the raw touches: a press, a scroll, a pan. The app hears of it as a system event,
+/// and then the engine.
+priv fn felt<A: ui.App<Msg>, Msg: std.Clone + std.Storable, W: app_loop.Wiring<A, Msg>>(mut app: A, mut w: ui.Scene<Msg>, mut shell: ui.Window, mut wiring: W, ev: ui.engine.HostEvent) -> ui.touch.Seen {
+    shell.core.theme = wiring.follow(mut app, mut w, ev)
+    app_loop.did(mut w, ev)
+    ui.ios.route(mut w, mut app, ev)
+    let seen = ui.ios.seen(w)
+    if ev.kind == ui.touch.EV_LIGHT && ev.mods == ui.touch.LIGHT_WAITS { seen.on_field = ui.ios.on_field(w, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) }
+    seen
+}
+
+priv fn wake<A: ui.App<Msg>, Msg: std.Clone, W: app_loop.Wiring<A, Msg>>(mut app: A, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent, text: [u8], mut wiring: W, call: |u64, str, [u8]|) -> u32 {
+    // Nothing is drawn, so the next frame that is must ask the host to wake it again.
+    w.woke()
+    let asked = native.wake(mut w, mut app, native.id_of(ev.a, ev.b), text) { mut it, mut r => wiring.heard(mut it, mut r, text) }
+    for msg in w.take_due() { if native.asleep(mut w, mut app, msg) { asked = true } }
+    // Also what the last frame asked for and the host has not taken yet.
+    for c in w.native { call(c.id, c.name, c.args) }
+    w.native.clear()
+    let dirty = wiring.dirty(mut app)
+    (if asked { WOKE_AND_ASKED } else { 0u32 }) | (if dirty { SAVE } else { 0u32 })
+}
+
+/// Notes that the person did something, after which a new address is a new page of theirs: see `ui.History`.
+priv fn did<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+    let k = ev.kind
+    if k == ui.engine.EV_UP || k == ui.engine.EV_KEY || k == ui.engine.EV_COMMIT || k == ui.engine.EV_A11Y_ACTION { w.history.acted(ev.t_ns) }
+}
+
+/// Back in a browser, over a step: the app is asked for it, as a phone's way back would (`View.on_back`), and without
+/// one of its own, the button that closes what lies on top is pressed.
+priv fn way_back<A: ui.App<Msg>, Msg: std.Clone>(mut app: A, mut w: ui.Scene<Msg>, t_ns: u64) {
+    let t = std.num.max<u64>(w.now_ns, t_ns)
+    if w.takes_back() {
+        ui.ios.route(mut w, mut app, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 63488, b: 0, t_ns: t })
+        return
+    }
+    let button = w.way_off_the_top()
+    if button.is_none() { return }
+    ui.ios.route(mut w, mut app, ui.engine.HostEvent { kind: ui.engine.EV_A11Y_ACTION, mods: ui.engine.A11Y_ACT_PRESS, a: app_loop.half(button.bits), b: app_loop.half(button.bits >> 32u64), t_ns: t })
+}
+
+/// The low 32 bits of `x`, as an event carries them.
+priv fn half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+
+/// Sends the messages of `Cmds.at` whose moment has come. The one `draw` after the event covers them too.
+priv fn send_due<A: ui.App<Msg>, Msg: std.Clone>(mut app: A, mut w: ui.Scene<Msg>) {
+    if w.wall.due.len() == 0 { return }
+    for msg in w.take_due() { ui.dispatch(mut w, mut app, msg.clone()) }
+}
+
+/// Makes the calls the app and the engine asked for. One of the engine's asks the host to wake the app, once, when
+/// ticking words that can be seen or a message of `Cmds.at` are due.
+pub fn ask<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|) {
+    native.flush(mut w, { => over() }) { id, name, args => call(id, name, args) }
+    if w.menu_news() is .Some(lines) { call(0, "@menu.set", lines) }
+    if w.wake_in() is .Some(secs) { call(0, "@clock.wake", native.Args.new().num(secs).packed()) }
+}
+
+/// Draws what there is to draw, brings what is typed in above the keyboard, keeps the scroll in range and shows the
+/// frame. `event` does this; on its own it is for a change no event told of.
+pub fn draw<A, Msg: std.Storable>(
+    mut app: A,
+    mut w: ui.Scene<Msg>,
+    mut shell: ui.Window,
+    mut kept: ui.ios.Kept,
+    step: |mut ui.Scene<Msg>, A, mut ui.Window| -> ui.engine.FrameKind,
+    put_up: |mut ui.Scene<Msg>, mut ui.Window, mut ui.ios.Kept|,
+) {
+    if w.waits { return }
+    let kind = step(mut w, app, mut shell)
+    if kind is .Idle { w.settle_address(); return }
+    let clamped = !(kind is .Paint) && clamp_scroll(mut w)
+    if reveal(mut w, mut kept) || clamped {
+        w.pending = .Paint
+        let _ = step(mut w, app, mut shell)
+    }
+    // The first round finds the rows on screen, the others correct for rows of another height than guessed.
+    for _ in 0..3 { if w.settle_lazy() { let _ = step(mut w, app, mut shell) } else { break } }
+    // The keyboard moved, and a box on screen reads that.
+    if w.look_focus() { w.invalidate(); let _ = step(mut w, app, mut shell) }
+    // Something came into view or went: the app hears of it at the next tick.
+    if w.look_watched() { w.repaint() }
+    // So does a box that no longer has the mouse.
+    if w.look_hover() { w.repaint() }
+    put_up(mut w, mut shell, mut kept)
+    w.settle_address()
+}
+
+/// A keyboard dismissal, rotation or deletion can shorten the scroll range.
+priv fn clamp_scroll<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let moved = false
+    for h in w.slab.out.hits {
+        if h.kind is .Scroll && w.eph.scroll_of(h.id) > 0.0 {
+            let i = h.node.to_u64()
+            let height = ui.engine.scroll_viewport_h(w.slab.v.decl, i, w.slab.laid.target[i])
+            let limit = if height > 0.0 { ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, i, w.slab.laid.target) - height) } else { 0.0 }
+            if w.eph.scroll_by(h.id, 0.0, limit, w.now_ns) { moved = true }
+        }
+    }
+    moved
+}
+
+/// How far down a field is kept after a turn: more than the clock and a navigation bar take.
+priv const UNDER_BAR: f32 = 120.0
+
+/// Scrolls what is typed in into view once when it takes the keyboard or the surface changes height, as when the
+/// keyboard opens or the phone is turned: a field of Blood's own, or the view of the phone's that said it has the
+/// keyboard. After that the user can scroll freely, and what was scrolled out of view is left there.
+///
+/// A turn keeps the scroll, which can leave the field under a bar at the top: then it is also kept `UNDER_BAR` points
+/// down, where there is room for that.
+priv fn reveal<Msg>(mut w: ui.Scene<Msg>, mut kept: ui.ios.Kept) -> bool {
+    // A field of Blood's takes the keyboard from a view of the phone's. A button or row with the focus is not typed in: a
+    // press gives it the focus while the finger is still down, and the page must not move under it.
+    let own = ui.engine.current_field(w, w.eph.focus) is .Some(_)
+    if own { w.eph.typed_native = 0 }
+    let id = if own { w.eph.focus } else { ui.Id { bits: w.eph.typed_native } }
+    let height = if w.slab.laid.target.len() > 0 { w.slab.laid.target[0].h } else { 0.0 }
+    let taken = kept.revealed != id
+    let width = if w.slab.laid.target.len() > 0 { w.slab.laid.target[0].w } else { 0.0 }
+    let resized = kept.revealed_h != height
+    let turned = kept.revealed_w != width
+    let was = kept.typed_seen
+    kept.revealed = id
+    kept.revealed_h = height
+    kept.revealed_w = width
+    kept.typed_seen = false
+    if id.is_none() { return false }
+    let .Some(node) = w.slab.v.decl.find(id) else { return false }
+    let field = w.slab.laid.target[node.to_u64()]
+    let wanted = taken || ((resized || turned) && was)
+    let y = field.y
+    let moved = false
+    let seen = true
+    let innermost = true
+    // Hits are in paint order, so the innermost scroll container comes last.
+    let n = w.slab.out.hits.len()
+    for k in 0..n {
+        let h = w.slab.out.hits[n - 1 - k]
+        let i = h.node.to_u64()
+        if !(h.kind is .Scroll) || node <= h.node || node >= w.slab.v.decl.end[i] { continue }
+        let view = w.slab.laid.target[i]
+        let view_h = ui.engine.scroll_viewport_h(w.slab.v.decl, i, view)
+        if !(view_h > 0.0) { continue }
+        let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, i, w.slab.laid.target) - view_h)
+        let at = w.eph.scroll_of(h.id)
+        let top = y - view.y - 8.0
+        let bottom = y - view.y + field.h + 8.0
+        if innermost {
+            let mid = (top + bottom) * 0.5 - at
+            seen = mid >= 0.0 && mid <= view_h
+            innermost = false
+        }
+        let head = if turned { std.num.max<f32>(0.0, std.num.min<f32>(UNDER_BAR - 8.0, view_h - (bottom - top))) } else { 0.0 }
+        let to = if top - head < at || bottom - top > view_h { top - head } else if bottom > at + view_h { bottom - view_h } else { at }
+        if wanted && to != at && w.eph.scroll_by(h.id, to - at, limit, w.now_ns) { moved = true }
+        y = y - w.eph.scroll_of(h.id)
+    }
+    kept.typed_seen = wanted || seen
+    moved
+}

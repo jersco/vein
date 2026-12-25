@@ -1,0 +1,485 @@
+/// Rows and strips that follow the finger: swipe actions, paging and sideways scrolling. They keep track
+/// of the finger themselves. Your app hears only what was decided.
+namespace vein
+
+/// Which side a swipe shows an action on. `.Off` is not behind the row at all: it is in the held menu and among a
+/// screen reader's actions.
+@derive(Copy, Eq)
+pub enum SwipeSide { Leading, Trailing, Off }
+
+/// One thing a row can do. The same list gives the buttons behind it and what a screen reader can do with it. Without a
+/// `color` its button is grey, or red when destructive.
+pub struct RowAction<Msg> {
+    pub words: str
+    pub symbol: str = ""
+    pub role: Role = .Normal
+    pub color: Option<Tone> = .None
+    pub swipe: SwipeSide = .Trailing
+    /// What choosing it sends. In a `vein.list`, whose actions are a `RowAction<u64>`, it is the number reported as
+    /// `.Action`; `vein.DELETE` is reported as `.Delete`.
+    pub msg: Msg
+    pub face: Face = .Icon
+    /// Points it takes, or 0 for the list's.
+    pub width: f32 = 0.0
+}
+
+/// How a button shows what it does: its symbol (or its words when it has none), its words, one above the other, side by
+/// side, or whatever `vein.list`'s row closure draws for it.
+@derive(Copy, Eq)
+pub enum Face { Icon, Words, Over, Beside, Own }
+
+/// What `vein.delete_action` reports.
+pub const DELETE: u64 = 18446744073709551615u64
+
+/// The usual delete button of a `vein.list`.
+pub fn delete_action() -> RowAction<u64> { RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: DELETE } }
+
+/// Which button was chosen, counted from the edge of the screen.
+@derive(Copy, Eq)
+priv enum SwipeTap { Leading(u64), Trailing(u64) }
+
+/// How a swipe feels.
+@derive(Copy)
+pub struct SwipeSpec {
+    /// Points a button takes.
+    pub slot: f32 = 68.0
+    /// Pulling all the way across chooses the outermost button, once past `far` of the row's width.
+    pub full: bool = true
+    pub far: f32 = 0.55
+    /// The row stays open when let go past this share of its buttons' width.
+    pub open: f32 = 0.5
+    /// What is left of a finger's move past the last button, from 0 (it stops) to 1 (no resistance).
+    pub give: f32 = 0.3
+    /// How many seconds of a flick count toward where it goes.
+    pub fling: f32 = 0.15
+}
+
+/// What a swipe just did.
+@derive(Copy, Eq)
+pub enum SwipeStage { None, Started, Crossed, Released, Settled }
+
+/// Where a row being swiped is.
+@derive(Copy)
+priv struct Swiped {
+    x: f32
+    /// The button a long pull chose.
+    chosen: Option<SwipeTap>
+    stage: SwipeStage
+}
+
+/// `swipeActions`: a row, drawn by `body`, with buttons behind it. Pull it aside to see them, or all the way to choose
+/// the outermost. Pulling another row or touching elsewhere closes it. `vein.list` has this and more for long lists.
+///
+/// ```blood
+/// vein.swipe_row(mut v, e, "note", [
+///     vein.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .Pin(id) },
+///     vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) },
+/// ]) { mut v => vein.cell(mut v, e, "words", vein.Cell {}) { mut v => vein.text(mut v, e, "w", "Milk", .Body, .Primary) } }
+/// ```
+@inline
+pub fn swipe_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, actions: [RowAction<Msg>], body: |mut ui.View<Msg>| -> ()) {
+    let open = swipe_open(mut v, e, key, actions)
+    body(mut v)
+    let (asked, row) = (open.asked, open.row)
+    swipe_close(mut v, move open)
+    let lines: Vec<Action> = [Action { words: a.words.clone(), symbol: a.symbol.clone(), role: if a.role is .Destructive { .Destructive } else { .Normal } } for a in actions]
+    actions_menu(mut v, e, "${key}.acts", asked, row, lines, [ui.copied(a.msg) for a in actions])
+}
+
+/// The containers of a `swipe_row` that are still to be closed, and where the row is.
+priv struct SwipeOpen { outer: ui.Group, rows: ui.Group, room: ui.Size, x: f32, asked: bool, row: ui.Id, offered: u64 }
+
+/// Opens a `swipe_row` up to where the row's own content goes. It is opened and closed by hand, not with blocks, so
+/// that `cell` can draw a row between the two: a block in a block in another part's block does not compile.
+priv fn swipe_open<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, actions: [RowAction<Msg>]) -> SwipeOpen {
+    let (rows, lined) = row_place(v)
+    let clip = v.style(ui.Style { clip_children: true, ..moving(rows) })
+    let outer = v.open_stack(key, ui.Box { style: clip })
+    let room = v.room(ui.Size { w: v.width(), h: e.row_h() })
+    // By keyboard the actions are a menu: see `held_menu`.
+    let offered = v.offered_count()
+    let asked = actions.len() > 0 && v.actions_asked()
+    let row = v.scope_id()
+    if actions.len() > 0 {
+        if ui.copied(actions[0].msg) is .Some(msg) { v.actions_stop(move msg, e.of(ring_of(e.theme.colors)), e.theme.shape.control) }
+        for a in actions { if ui.copied(a.msg) is .Some(msg) { v.offer(a.words, a.symbol, a.role is .Destructive, move msg) } }
+    }
+    let x = swipe_behind(mut v, e, actions, room)
+    let bg = v.style(ui.Style { bg: if x != 0.0 { .Some(e.card(v)) } else { .None }, pad: ui.Insets.zero() })
+    let inner = v.open_col(if lined { MORE } else { ROWS }, ui.Box { style: bg })
+    v.shift(x, 0.0)
+    SwipeOpen { outer, rows: inner, room, x, asked, row, offered }
+}
+
+priv fn swipe_close<Msg>(mut v: ui.View<Msg>, move open: SwipeOpen) {
+    let SwipeOpen { outer, rows, room, x, asked: _, row: _, offered } = move open
+    v.offered_drop(offered)
+    v.end(move rows)
+    if x != 0.0 {
+        // A tap on an open row only closes it.
+        let shut = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.col("shut", ui.Box { h: .Fixed(room.h), style: shut }) { mut v => v.shift(x, 0.0) }
+    }
+    v.end(move outer)
+}
+
+/// What is behind a `swipe_row`: follows the finger, draws the buttons in sight and says where the row is.
+priv fn swipe_behind<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [RowAction<Msg>], room: ui.Size) -> f32 {
+    let spec = SwipeSpec {}
+    let leading: Vec<RowAction<Msg>> = [copy_action(a) for a in actions if a.swipe == .Leading]
+    let trailing: Vec<RowAction<Msg>> = [copy_action(a) for a in actions if a.swipe == .Trailing]
+    // With no buttons the finger is left alone, for a pager or the way back.
+    let s = if leading.len() + trailing.len() == 0 { Swiped { x: 0.0, chosen: .None, stage: .None } }
+        else { swipe_pan(mut v, room.w, width_of(leading.view_of(), spec), width_of(trailing.view_of(), spec), spec, ui.motion.REFLOW) }
+    let x = s.x
+    if s.chosen is .Some(t) {
+        if ui.copied(if t is .Leading(_) { leading[0].msg } else { trailing[0].msg }) is .Some(msg) { v.answer(move msg) }
+    } else if x != 0.0 {
+        let side: Vec<RowAction<Msg>> = [copy_action(a) for a in if x > 0.0 { leading.view_of() } else { trailing.view_of() }]
+        for part in swipe_parts(mut v, side.view_of(), x > 0.0, x, room.w, spec) {
+            if ui.copied(side[part.i].msg) is .Some(msg) { swipe_button(mut v, e, side[part.i], part, x > 0.0, room, move msg) }
+        }
+    } else {
+        // All of them for a screen reader, while the row is shut.
+        for i in 0..actions.len() { if ui.copied(actions[i].msg) is .Some(msg) { v.spoken_action(actions[i].words, move msg, 8.0) } }
+    }
+    x
+}
+
+/// Takes one of the messages made for a row. Each is made once and used once.
+priv fn pick<Msg: std.Storable>(mut msgs: Vec<Option<Msg>>, i: u64) -> Option<Msg> { std.mem.take(mut msgs[i]) }
+
+priv fn copy_action<Msg: std.Clone>(a: RowAction<Msg>) -> RowAction<Msg> { RowAction { words: a.words.clone(), symbol: a.symbol.clone(), role: a.role, color: a.color, swipe: a.swipe, msg: a.msg.clone(), face: a.face, width: a.width } }
+
+/// How wide the buttons of one side are together.
+priv fn width_of<A>(all: [RowAction<A>], spec: SwipeSpec) -> f32 {
+    let w: f32 = 0.0
+    for a in all { w += if a.width > 0.0 { a.width } else { spec.slot } }
+    w
+}
+
+/// Follows the finger over the innermost open container, `w` points wide, with `right` points of buttons on the left
+/// and `left` on the right.
+priv fn swipe_pan<Msg>(mut v: ui.View<Msg>, w: f32, right: f32, left: f32, spec: SwipeSpec, settle: ui.motion.Token) -> Swiped {
+    let at = v.slide("at", 0.0)
+    let low = if left > 0.0 { 0.0 - (if spec.full { w } else { left }) } else { 0.0 }
+    let high = if right > 0.0 { if spec.full { w } else { right } } else { 0.0 }
+    if (right > 0.0 || left > 0.0) && v.pan(.Sideways) is .Some(ev) {
+        let x = at.x + ev.mx
+        let shown = rubber_by(x, low, high, spec.give)
+        let far = spec.full && std.f32.abs(shown) > w * spec.far
+        let crossed = far != (spec.full && std.f32.abs(rubber_by(at.x, low, high, spec.give)) > w * spec.far)
+        if crossed { v.feel(.Tick) }
+        if !(ev.kind is .End | .Cancel) {
+            v.slide_hold(at, x, ev.vx)
+            return Swiped { x: shown, chosen: .None, stage: if ev.kind is .Start { .Started } else if crossed { .Crossed } else { .None } }
+        }
+        v.slide_hold(at, shown, ev.vx)
+        if ev.kind is .End && far {
+            v.slide_to(at, 0.0, settle)
+            v.drop_claim()
+            return Swiped { x: shown, chosen: .Some(if x > 0.0 { .Leading(0) } else { .Trailing(0) }), stage: .Released }
+        }
+        let aim = shown + ev.vx * spec.fling
+        // A touch the phone took away decides nothing: the row goes back to what it was, shut or open.
+        let to = if ev.kind is .Cancel { if !v.has_claim() { 0.0 } else if x > 0.0 { right } else { 0.0 - left } } else if aim > right * spec.open && right > 0.0 && x > 0.0 { right } else if aim < 0.0 - left * spec.open && left > 0.0 && x < 0.0 { 0.0 - left } else { 0.0 }
+        v.slide_to(at, to, settle)
+        if to != 0.0 { v.claim() } else { v.drop_claim() }
+        return Swiped { x: shown, chosen: .None, stage: .Released }
+    }
+    if !at.held && at.to != 0.0 && !v.has_claim() { v.slide_to(at, 0.0, settle) }
+    Swiped { x: rubber_by(at.x, low, high, spec.give), chosen: .None, stage: .None }
+}
+
+/// Where one button of a side goes: its place `i` counted from the edge of the screen, how far from the left of the row
+/// it starts, and how wide it is.
+@derive(Copy)
+priv struct SwipePart { i: u64, left: f32, w: f32 }
+
+/// The buttons of one side in the room the row has left, `x` points from the left when `front` and from the right
+/// otherwise. The outermost comes last, and lies on top.
+priv fn swipe_parts<Msg, A>(mut v: ui.View<Msg>, all: [RowAction<A>], front: bool, x: f32, wide: f32, spec: SwipeSpec) -> Vec<SwipePart> {
+    let seen = std.f32.abs(x)
+    let want: Vec<f32> = [if a.width > 0.0 { a.width } else { spec.slot } for a in all]
+    let total: f32 = 0.0
+    for w in want { total += w }
+    let far = v.spring("far.${front}", if spec.full && seen > wide * spec.far { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+    // Past their own width the outermost one takes what there is, and a long pull gives it the others' too.
+    let squeeze = std.num.min<f32>(seen / std.num.max<f32>(total, 1.0), 1.0)
+    let taken: f32 = 0.0
+    let parts: Vec<SwipePart> = []
+    let n = all.len()
+    while n > 0 {
+        n -= 1
+        let w = if n == 0 { seen - taken } else { want[n] * squeeze * (1.0 - far) }
+        // Counted from the edge of the screen: the first one is at it.
+        let edge = if n == 0 { 0.0 } else { seen - taken - w }
+        if w >= 12.0 { parts.push(SwipePart { i: n, left: if front { edge } else { wide - edge - w }, w }) }
+        taken += w
+    }
+    parts
+}
+
+priv fn swipe_tall<A>(e: Env, s: RowAction<A>, room: ui.Size) -> f32 { std.num.min<f32>(room.h - 10.0, e.pt(44.0 + (if s.face is .Over { 6.0 } else { 0.0 }))) }
+
+priv fn swipe_box(part: SwipePart, room: ui.Size) -> ui.Box { ui.Box { h: .Fixed(room.h), justify: .Center, pad: ui.Insets { left: ui.nonneg_f32(part.left + 4.0), top: 0.0, right: 0.0, bottom: 0.0 } } }
+
+/// The button itself, filling the innermost open container.
+priv fn swipe_back<Msg, A>(mut v: ui.View<Msg>, e: Env, s: RowAction<A>, part: SwipePart, room: ui.Size, move msg: Msg) {
+    let tall = swipe_tall(e, s, room)
+    let own = s.face is .Own
+    let ink = if s.color is .Some(t) { e.of(t) } else if s.role is .Destructive { e.fill_ink(.Red) } else { e.color(.Tertiary) }
+    let back = if own { ui.Color.clear() } else { ink }
+    let r = std.num.min<f32>(e.theme.shape.control, tall * 0.5)
+    let st = v.style(ui.Style { font: silent(), bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(if own { back } else { ui.Color.over_srgb(ink, e.color(.Primary), 0.16) }), corners: e.corners(r), radius: r, opacity: swipe_shown(part), transition: .Snap, pad: ui.Insets.zero() })
+    v.button_box("action", s.words, .Fill, .Fill, st, move msg)
+}
+
+priv fn swipe_shown(part: SwipePart) -> f32 { ui.clamp01((part.w - 12.0) / 40.0) }
+
+priv fn swipe_face_box<Msg>(mut v: ui.View<Msg>, part: SwipePart, across: bool) -> ui.Box {
+    // It is cut while the button is still too narrow for it, so that no words wrap and make the button taller.
+    let dim = v.style(ui.Style { opacity: swipe_shown(part), clip_children: true, transition: .Snap, pad: ui.Insets.zero() })
+    ui.Box { h: .Fill, align: .Center, justify: .Center, gap: if across { 5.0 } else { 1.0 }, style: dim }
+}
+
+/// The symbol and words on a button, as its face says.
+priv fn swipe_face<Msg, A>(mut v: ui.View<Msg>, e: Env, s: RowAction<A>, part: SwipePart) {
+    if s.face is .Own { return }
+    let across = s.face is .Beside
+    let inside = swipe_face_box(mut v, part, across)
+    let white = e.color(.White)
+    let icon = s.symbol != "" && !(s.face is .Words)
+    let words = s.face is .Words | .Over | .Beside || s.symbol == ""
+    if across {
+        v.row("over", inside) { mut v =>
+            v.decorative()
+            if icon { v.system_symbol("icon", s.symbol, e.pt(20.0), e.pt(15.0), ui.FACE_MEDIUM, .Color { color: white }) }
+            v.text("label", s.words, v.style(ui.Style { font: e.type_at(e.pt(14.0), ui.FACE_MEDIUM, .Center), color: .Some(white) }))
+        }
+    } else {
+        v.col("over", inside) { mut v =>
+            v.decorative()
+            if icon { v.system_symbol("icon", s.symbol, e.pt(26.0), e.pt(if words { 15.0 } else { 17.0 }), ui.FACE_MEDIUM, .Color { color: white }) }
+            if words { v.text("label", s.words, v.style(ui.Style { font: e.type_at(e.pt(if icon { 11.0 } else { 14.0 }), ui.FACE_MEDIUM, .Center), color: .Some(white) })) }
+        }
+    }
+}
+
+priv fn swipe_button<Msg, A>(mut v: ui.View<Msg>, e: Env, s: RowAction<A>, part: SwipePart, front: bool, room: ui.Size, move msg: Msg) {
+    v.col_ix(1000 + part.i + (if front { 100 } else { 0 }), swipe_box(part, room)) { mut v =>
+        v.stack("slot", ui.Box { w: .Fixed(ui.nonneg_f32(part.w - 8.0)), h: .Fixed(swipe_tall(e, s, room)) }) { mut v =>
+            swipe_back(mut v, e, s, part, room, move msg)
+            swipe_face(mut v, e, s, part)
+        }
+    }
+}
+
+/// How pages lie in a `pager` or `carousel`.
+pub struct Pages {
+    pub height: f32 = 200.0
+    /// The width of a page, or 0 for all there is.
+    pub width: f32 = 0.0
+    pub gap: f32 = 12.0
+    pub dots: bool = true
+    /// How much of the neighbouring pages shows at the sides, so that a person sees there is more; 0 is none. A page
+    /// is then narrower than the room, unless `width` says how wide it is.
+    pub peek: f32 = 0.0
+    /// The arrows a mouse gets at the sides. Off where what is on a page stands at its edges.
+    pub arrows: bool = true
+    /// What a screen reader says for the page shown, in place of "Page 2 of 5": the week, the month, a name.
+    pub said: str = ""
+}
+
+/// `TabView` in its page style: one page of `count` at a time, `at` the one to show. Swipe to turn. With the keyboard
+/// on it the arrow keys turn, a screen reader swipes it up and down, and a mouse has an arrow at each side.
+/// Only the pages in sight are drawn, so `count` may be all the weeks of a century.
+@inline
+pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, spec: Pages, send: |u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ()) {
+    v.col(key, ui.Box { gap: e.space(.Item) }) { mut v =>
+        // Pages that fill their room, with no dots to move along, go under the finger without a draw.
+        let still = spec.width == 0.0 && spec.peek == 0.0 && !spec.dots
+        let slid = v.slide("pos", at.to_f32())
+        let clip = v.style(ui.Style { clip_children: spec.width == 0.0, pad: ui.Insets.zero() })
+        v.stack("window", ui.Box { h: .Fixed(spec.height), style: clip }) { mut v =>
+            let (pos, Paged { step, view, turned }) = if still { still_pan(mut v, e, count, at, spec) } else { (slid, page_pan(mut v, slid, count, .Some(at), spec)) }
+            let before = if at > 0 { at - 1 } else { 0u64 }
+            let after = if at + 1 < count { at + 1 } else { at }
+            // Everything the pager can say, made in the one place that calls `send`: the two arrows' last.
+            let targets: [u64; 6] = [before, after, turned ?? at, at, before, after]
+            let msgs: Vec<Msg> = [send(targets[i]) for i in 0..6u64]
+            let turned_away = turned is .Some(i) && i != at
+            pager_keys(mut v, e, at, count, turned_away, spec.said, mut msgs)
+            pages_strip(mut v, pos, count, spec, step, view, if still { .Some(at) } else { .None }) { mut v, i => body(mut v, i) }
+            if spec.arrows && e.look.mouse && count > 1 { page_arrows(mut v, e, at, count, mut msgs) }
+        }
+        if spec.dots { page_dots(mut v, e, count, v.slide_now(slid).x) }
+    }
+}
+
+/// The same without your app knowing the page: for pictures, tips and other things to look through.
+@inline
+pub fn carousel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, spec: Pages, body: |mut ui.View<Msg>, u64| -> ()) {
+    v.col(key, ui.Box { gap: e.space(.Item) }) { mut v =>
+        let pos = v.slide("pos", 0.0)
+        let clip = v.style(ui.Style { clip_children: spec.width == 0.0, pad: ui.Insets.zero() })
+        v.stack("window", ui.Box { h: .Fixed(spec.height), style: clip }) { mut v =>
+            let Paged { step, view, turned: _ } = page_pan(mut v, pos, count, .None, spec)
+            pages_strip(mut v, pos, count, spec, step, view, .None) { mut v, i => body(mut v, i) }
+        }
+        if spec.dots { page_dots(mut v, e, count, v.slide_now(pos).x) }
+    }
+}
+
+priv const TURN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.42, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.0 } }
+
+/// Where `page_pan` found its pages.
+pub struct Paged {
+    /// From one page to the next, and the width of the window they are seen through.
+    pub step: f32
+    pub view: f32
+    /// The page a swipe just turned to.
+    pub turned: Option<u64>
+}
+
+/// Turns pages under a finger. `pos` is where they stand, a `slide` of yours counted in pages, out of `count`. Unless a
+/// finger holds them or a swipe has just turned them, they rest at page `at`; with `.None` they stay where a swipe left
+/// them.
+pub fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, spec: Pages) -> Paged {
+    let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
+    let page = if spec.width > 0.0 { spec.width } else if spec.peek > 0.0 && count > 1 { view - (spec.peek + spec.gap) * 2.0 } else { view }
+    let step = std.num.max<f32>(page + spec.gap, 1.0)
+    let last = if count > 0 { (count - 1).to_f32() } else { 0.0 }
+    let .Some(ev) = v.pan(.Sideways) else {
+        if at is .Some(i) && !v.slide_now(pos).held { v.slide_to(pos, i.to_f32(), TURN) }
+        return Paged { step, view, turned: .None }
+    }
+    let raw = pos.x - ev.mx / step * (if pos.x < 0.0 || pos.x > last { 0.3 } else { 1.0 })
+    v.slide_hold(pos, raw, 0.0 - ev.vx / step)
+    if !(ev.kind is .End | .Cancel) { return Paged { step, view, turned: .None } }
+    // One page at a time when a page fills the window, as many as the flick was worth otherwise.
+    let speed = 0.0 - ev.vx / step
+    let start = pos.x + ev.dx / step
+    let aim = if spec.width > 0.0 { raw + speed * 0.3 } else if speed > 0.8 { std.f32.floor(raw) + 1.0 } else if speed < -0.8 { std.f32.floor(raw) } else { raw }
+    let near = if spec.width > 0.0 { aim } else { std.num.max<f32>(std.num.min<f32>(aim, std.f32.floor(start + 0.5) + 1.0), std.f32.floor(start + 0.5) - 1.0) }
+    let to = std.f32.floor(std.num.max<f32>(0.0, std.num.min<f32>(near, last)) + 0.5)
+    v.slide_to(pos, to, TURN)
+    Paged { step, view, turned: .Some(to.to_u64()) }
+}
+
+/// `page_pan` for pages that need no draw on the way: the finger moves them as the calendar's months.
+priv fn still_pan<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: u64, spec: Pages) -> (ui.Slide, Paged) {
+    let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
+    let step = std.num.max<f32>(view + spec.gap, 1.0)
+    let (pos, rest) = turning(mut v, e, "page_at", at.to_f32(), at > 0, at + 1 < count, step)
+    let turned: Option<u64> = .None
+    if rest is .Some(r) { turned = .Some(ui.nonneg_f32(r).to_u64()) }
+    (pos, Paged { step, view, turned })
+}
+
+/// Only the pages in sight and one more on each side are drawn; of `still` pages, only those in sight.
+@inline
+priv fn pages_strip<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, spec: Pages, step: f32, view: f32, still: Option<u64>, body: |mut ui.View<Msg>, u64| -> ()) {
+    let first = ui.nonneg_f32(pos.x - 1.0).to_u64()
+    let end = std.num.min<u64>(count, ui.nonneg_f32(pos.x + view / step).to_u64() + 2)
+    if still is .Some(at) {
+        let (low, high) = pages(mut v, pos, at.to_f32())
+        first = ui.nonneg_f32(low.to_f32()).to_u64()
+        end = std.num.min<u64>(count, ui.nonneg_f32(high.to_f32()).to_u64() + 1)
+    }
+    // The first page lies at the left edge and the last at the right one; between them both neighbours show.
+    let lead = if spec.peek > 0.0 && spec.width == 0.0 && count > 1 { (spec.peek + spec.gap) * (ui.clamp01(pos.x) + ui.clamp01(pos.x - (count - 2).to_f32())) } else { 0.0 }
+    for i in first..end {
+        v.col_ix(i, ui.Box { w: .Fixed(step - spec.gap), h: .Fixed(spec.height) }) { mut v =>
+            if still is .Some(_) { side_by_side(mut v, pos, i.to_f32(), step) } else { v.shift((i.to_f32() - pos.x) * step + lead, 0.0) }
+            body(mut v, i)
+        }
+    }
+}
+
+/// What goes under the pages, so that what is on them keeps its own taps: the element the arrow keys and a screen
+/// reader turn. It also answers a swipe that turned the page. Takes four of `msgs` from the end.
+priv fn pager_keys<Msg>(mut v: ui.View<Msg>, e: Env, at: u64, count: u64, turned: bool, said: str, mut msgs: Vec<Msg>) {
+    try {
+        let more = msgs.pop()?
+        let less = msgs.pop()?
+        let stay = msgs.pop()?
+        let to = msgs.pop()?
+        if turned { v.answer(move to) }
+        if count > 1 {
+            let words = if said != "" { said.clone() } else { e.fill("Page {n} of {all}", [("n", "${at + 1}"), ("all", "$count")]) }
+            v.button_box("turn", words, .Fill, .Fill, v.style(e.ringed(unseen())), move stay)
+            v.adjusts(move less, move more)
+        }
+    } catch { _ => {} }
+}
+
+/// An arrow at each side of a `pager` that there is a page beyond.
+priv fn page_arrows<Msg>(mut v: ui.View<Msg>, e: Env, at: u64, count: u64, mut msgs: Vec<Msg>) {
+    v.row("arrows", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(e.space(.Near), 0.0) }) { mut v =>
+        try {
+            let after = msgs.pop()?
+            let before = msgs.pop()?
+            if at > 0 { page_arrow(mut v, e, "previous", e.say("Previous page"), "chevron.left", move before) }
+            spacer(mut v)
+            if at + 1 < count { page_arrow(mut v, e, "next", e.say("Next page"), "chevron.right", move after) }
+        } catch { _ => {} }
+    }
+}
+
+/// A round arrow that lies over the pages.
+priv fn page_arrow<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str, move msg: Msg) {
+    let side = e.pt(32.0)
+    let ground = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.panel)), corners: .Capsule, radius: side * 0.5, border_w: 1.0, border: .Some(e.of(e.theme.colors.line)), pad: ui.Insets.zero() })
+    pressable(mut v, e, key, words, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ground }, move msg) { mut v, _down =>
+        v.system_symbol("arrow", symbol, e.pt(14.0), e.pt(13.0), ui.FACE_BOLD, .Color { color: e.color(.Primary) })
+        v.decorative()
+    }
+}
+
+/// The dots follow the finger too: the one of the page in the middle is the darkest.
+pub fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32) {
+    v.row("dots", ui.Box { h: .Fixed(8.0), gap: e.space(.Near), align: .Center, justify: .Center }) { mut v =>
+        for i in 0..count {
+            let near = ui.clamp01(1.0 - std.f32.abs(at - i.to_f32()))
+            v.col_ix(i, ui.Box { w: .Fixed(7.0), h: .Fixed(7.0) }) { mut v =>
+                v.zoom(0.85 + 0.25 * near)
+                shape(mut v, "dot", .Fixed(7.0), .Fixed(7.0), mix(e.color(.Tertiary), e.color(.Primary), near), .Circle, 0.0)
+            }
+        }
+    }
+}
+
+/// `ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high.
+@inline
+pub fn scroll_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    known_row(mut v, key, height, gap, 0.0, 0.0) { mut v => body(mut v) }
+}
+
+/// `scroll_row` for a caller that knows how wide its contents are, so nothing has to be measured first (`wide`, or 0 to
+/// measure), and where it stands when it is first shown (`start`).
+@inline
+fn known_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, wide: f32, start: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { h: .Fixed(height) }) { mut v =>
+        let view = v.room(ui.Size { w: v.width(), h: height }).w
+        let known = v.slide("wide", view)
+        let all = if wide > 0.0 { wide } else { known.x }
+        let most = ui.nonneg_f32(all - view)
+        let at = v.slide("at", std.num.max<f32>(0.0, std.num.min<f32>(start, most)))
+        if v.pan(.Sideways) is .Some(ev) {
+            let x = at.x - ev.mx * (if at.x < 0.0 || at.x > most { 0.4 } else { 1.0 })
+            v.slide_hold(at, x, 0.0 - ev.vx)
+            // As far as a UIScrollView glides.
+            if ev.kind is .End | .Cancel { v.slide_to(at, std.num.max<f32>(0.0, std.num.min<f32>(x - ev.vx * 0.499, most)), GLIDE) }
+        } else if !at.held && at.to > most { v.slide_to(at, most, TURN) }
+        // Room to spread out in, or the contents would be squeezed into the window.
+        v.row("room", ui.Box { w: .Fixed(20_000.0), h: .Fixed(height) }) { mut v =>
+            v.row("strip", ui.Box { w: .Hug, h: .Fixed(height), gap, align: .Center }) { mut v =>
+                v.slide_set(known, v.room(ui.Size { w: view, h: height }).w)
+                v.shift(0.0 - at.x, 0.0)
+                body(mut v)
+            }
+        }
+    }
+}
+priv const GLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.1, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.1, bounce: 0.0 } }

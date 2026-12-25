@@ -1,0 +1,182 @@
+/// `vein.addresses`: what the browser's history gets when an app moves, and what its Back does.
+namespace testing.history_tests
+
+@derive(Eq)
+pub enum Place { Home, List, Item(u64), Find(str), SignIn, Account, Step(u64), Lost(vein.Link) }
+
+impl vein.Address for Place {
+    fn address(p: Self) -> vein.Link {
+        match p {
+            .Home => vein.link([])
+            .List => vein.link(["list"])
+            .Item(n) => vein.link(["list", "$n"])
+            .Find(words) => vein.link(["find"]).query("q", words.clone())
+            .SignIn => vein.link(["sign-in"])
+            .Account => vein.link(["account"])
+            .Step(n) => vein.link(["join", "$n"])
+            .Lost(link) => link.clone()
+        }
+    }
+    fn place(a: vein.At) -> Self {
+        if a.is("") { return .Home }
+        if a.is("list") { return .List }
+        if a.is("account") { return .Account }
+        if a.is("sign-in") { return .SignIn }
+        if a.is("find") { return .Find(a.query("q") ?? "") }
+        if a.under("list") is .Some(rest) && rest.number() is .Some(n) { return .Item(n) }
+        if a.under("join") is .Some(rest) && rest.number() is .Some(n) { return .Step(n) }
+        .Lost(a.link())
+    }
+    fn title(p: Self) -> str { match p { .Item(n) => "Item $n", _ => "" } }
+}
+
+priv enum Msg { Go(Place), Ask(bool), Page(u64), Type(str), Expire }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    at: Place = .Home
+    ask: bool = false
+    step: u64 = 0
+    signed_in: bool = false
+}
+
+priv fn App.here(s: App) -> Place { s.at.clone() }
+
+priv fn App.go(mut s: App, move place: Place) {
+    s.at = match place {
+        .Account => if s.signed_in { .Account } else { .SignIn }
+        other => other
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.addresses(mut v, s.here()) { a => .Go(Place.place(a)) }
+        v.col("all", ui.Box.fill()) { mut v =>
+            vein.button(mut v, e, "list", "List", vein.ButtonSpec {}, .Go(.List))
+            vein.button(mut v, e, "two", "Item two", vein.ButtonSpec {}, .Go(.Item(2)))
+            vein.button(mut v, e, "account", "Account", vein.ButtonSpec {}, .Go(.Account))
+            vein.button(mut v, e, "bread", "Find bread", vein.ButtonSpec {}, .Go(.Find("bread")))
+            vein.button(mut v, e, "milk", "Find milk", vein.ButtonSpec {}, .Go(.Find("milk")))
+            vein.button(mut v, e, "ask", "Ask", vein.ButtonSpec {}, .Ask(true))
+            if s.step > 0 { v.on_back(.Page(s.step - 1)) }
+            vein.button(mut v, e, "on", "Step on", vein.ButtonSpec {}, .Page(s.step + 1))
+            vein.text(mut v, e, "where", "step ${s.step}", .Body, .Primary)
+        }
+        vein.sheet(mut v, e, "sheet", s.ask, vein.SheetBar { title: "Question", cancel: "Close" }, { _t => .Ask(false) }) { mut v =>
+            vein.text(mut v, e, "inside", "In the sheet", .Body, .Primary)
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Go(place) => s.go(place.clone())
+            .Ask(ask) => s.ask = ask
+            .Page(n) => s.step = n
+            .Type(words) => s.at = .Find(words.clone())
+            .Expire => s.at = .SignIn
+        }
+    }
+}
+
+priv fn made() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+priv fn said(p: testing.Phone<Msg>) -> str {
+    let all = ""
+    for page in p.history() { all = "$all $page" }
+    all
+}
+
+test "a new place is a new entry, and Back shows the one before" {
+    let (p, app) = made()
+    assert p.address() == "/" && said(p) == " /"
+    assert p.tap(mut app, "List") && p.tap(mut app, "Item two")
+    assert p.address() == "/list/2" && said(p) == " / /list /list/2"
+    assert p.browser_back(mut app)
+    assert app.at == .List && said(p) == " / /list"
+    assert p.browser_back(mut app)
+    assert app.at == .Home && said(p) == " /"
+    assert !p.browser_back(mut app)
+}
+
+test "going back inside the app takes the entry back instead of adding one" {
+    let (p, app) = made()
+    assert p.tap(mut app, "List") && p.tap(mut app, "Item two") && p.tap(mut app, "List")
+    assert said(p) == " / /list"
+}
+
+test "a link from outside is shown, and a redirect takes its entry" {
+    let (p, app) = made()
+    p.open_address(mut app, "/list/7")
+    assert app.at == .Item(7) && p.address() == "/list/7" && said(p) == " /list/7"
+    p.open_address(mut app, "/account")
+    assert app.at == .SignIn && said(p) == " /sign-in"
+}
+
+test "who is not signed in does not bounce between two pages" {
+    let (p, app) = made()
+    assert p.tap(mut app, "List") && p.tap(mut app, "Account")
+    assert app.at == .SignIn && said(p) == " / /list /sign-in"
+    assert p.browser_back(mut app)
+    assert app.at == .List && said(p) == " / /list"
+}
+
+test "what no one asked for takes the entry's place" {
+    let (p, app) = made()
+    assert p.tap(mut app, "List")
+    p.wait(mut app, 60.0)
+    app.at = .SignIn
+    p.show(mut app)
+    assert said(p) == " / /sign-in"
+}
+
+test "another query is the same entry" {
+    let (p, app) = made()
+    assert p.tap(mut app, "Find bread") && p.tap(mut app, "Find milk")
+    assert said(p) == " / /find?q=milk"
+}
+
+test "an address the app does not know is kept" {
+    let (p, app) = made()
+    p.open_address(mut app, "/old/page?x=1")
+    assert p.address() == "/old/page?x=1"
+}
+
+test "Back closes a sheet and the address stays" {
+    let (p, app) = made()
+    assert p.tap(mut app, "List") && p.tap(mut app, "Ask")
+    assert app.ask && said(p) == " / /list"
+    assert p.browser_back(mut app)
+    assert !app.ask && app.at == .List && said(p) == " / /list"
+    assert p.browser_back(mut app)
+    assert app.at == .Home
+}
+
+test "Back takes the app's own steps first, one at a time" {
+    let (p, app) = made()
+    assert p.tap(mut app, "List") && p.tap(mut app, "Step on") && p.tap(mut app, "Step on")
+    assert app.step == 2
+    assert p.browser_back(mut app) && app.step == 1 && app.at == .List
+    assert p.browser_back(mut app) && app.step == 0 && app.at == .List
+    assert p.browser_back(mut app) && app.at == .Home
+}
+
+test "a link a phone hands over opens its page, and no other link does" {
+    let (p, app) = made()
+    let sites: [str; 1] = ["example.com"]
+    let schemes: [str; 1] = ["myapp"]
+    p.open_link(mut app, "https://example.com/list/7", sites, schemes)
+    assert app.at == .Item(7)
+    for other in ["https://other.com/list/8", "other://list/8", "https://example.com/", "myapp://"] {
+        p.open_link(mut app, other.clone(), sites, schemes)
+    }
+    assert app.at == .Item(7)
+    p.open_link(mut app, "myapp://list", sites, schemes)
+    assert app.at == .List
+}

@@ -1,0 +1,73 @@
+# Working on Vein
+
+[How Vein is built](docs/architecture.md) says which parts there are, what each may know about, and the rules they keep.
+Read it first: most of a review is about those rules.
+
+```
+git clone https://github.com/jersco/vein && cd vein
+./vein dev gallery        every component, on your phone, a simulator or in a browser with `web`
+./vein check gallery      finds mistakes in seconds
+./vein test gallery       taps through all of it without a screen
+./vein test               everything: the packages, the Gallery, the starters and the tool
+```
+
+Before you send a change:
+
+- Add a test that fails without it. [Testing](docs/testing.md) shows how to tap, type and read what is there.
+- Change what a page does in the browser? `./vein build gallery web && node scripts/web-touch.mjs` drags it with a finger.
+- Change how codes are read, or `index.html`? `node scripts/web-test.mjs`.
+- Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/web/shaders.js`, then run
+  `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
+- Change Kotlin? `./vein build gallery android && sh scripts/android-lint.sh`. A call newer than Android 10 that does not
+  ask for the version first builds fine and closes the app on an older phone; this fails on one.
+- Write it down. A public function has a `///` comment that says what it does, and a page of `docs/` that shows when to use
+  it. `node scripts/docs.mjs` finds what is missing, and names in the docs that are no longer in the code.
+  `node scripts/api.mjs` writes the reference in `docs/api` from the comments.
+- `sh scripts/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
+  that still type numbers only get fewer.
+- `sh scripts/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
+- `node scripts/words.mjs`: a package of `pkg/plugins` uses the words every one does for whether the device can, may
+  the app, what went wrong, how to end it and where it is (docs/design/packages.md).
+- `node scripts/package-names.mjs`: no host, tool or test phone names a package of `pkg/plugins`. What one needs, it
+  says in its `plugin.json`, as anybody's plugin does.
+- Look at it in light and dark, with a finger and with a mouse.
+
+## Every change is reviewed for its structure
+
+Besides the tests, somebody who did not write it reads each change before it is merged and asks:
+
+- Is it in the right package, by the rules in [packages.md](docs/design/packages.md)? Does it add a permission, a library or
+  a name in a host that not every user of the package needs?
+- Does the same knowledge exist already? Then the change uses it, and does not write it a second time.
+- Could the change make something disappear, such as a flag, a special case or a layer that only passes things on?
+- Is a word standing in for a type? A choice between known things is an `enum`, matched in one place.
+- Is it as small as it can be for its caller: few calls, few arguments, no order to remember?
+- Is it finished: docs, changelog, tests beside it, on iPhone, Android and the web, or a line that says where not?
+
+A "no" is fixed before the merge, not written on a list.
+
+GitHub runs all of this for every pull request: the tests on Linux, the Gallery in a browser, and builds for Android,
+iPhone and Mac. The web and Android builds can be downloaded from the run. The tests are shared over
+several machines (`vein test --part 2/6` is one share), and one job, "Checked", says whether everything passed.
+
+With `VEIN_DOWNLOADS=FOLDER`, `./vein` keeps the compilers it downloads there for the next checkout, and checks their
+checksums each time. `vein test` compiles as many tests at once as the computer's free memory allows; if a test run is
+stopped for want of memory, `VEIN_TEST_MEMORY=4000` tells it to use no more than 4000 MB would allow.
+
+## A new Blood
+
+`scripts/update-blood.sh VERSION` moves the pin; [what to do with each release](docs/blood-releases.md) says the rest.
+
+## Releasing
+
+1. Say what changed in `CHANGELOG.md` (the release page shows that part), change `VERSION` in `cli/project.blood`, and let
+   that commit become `main`.
+2. `git tag v0.2.0 && git push origin v0.2.0`
+
+The checks of a commit pack the tool on a Mac and on both kinds of Linux, install each and make an app with it.
+`.github/workflows/release.yml` takes those same files, so it builds nothing and waits for no Mac, and makes the release that
+`install.sh` reads. After that it installs it once more from the web. To try all of it on your own computer: `sh scripts/package.sh out && sh scripts/install-test.sh out`.
+
+The npm packages hold the same files. The workflow sends them once the repository's variable `NPM` is `true` and npm trusts
+`release.yml` for each of the four packages. The first time, somebody signed in to npm runs `sh scripts/publish-npm.sh` with
+the folder of a release's files.

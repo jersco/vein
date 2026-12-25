@@ -1,0 +1,114 @@
+/// A phone that is slow to draw hands fingers over in lumps: several places with no frame between them, or frames a
+/// long way apart. What the finger did still happens.
+namespace testing.slow_fingers_tests
+
+pub enum Msg { Page(u64), Sheet(vein.SheetTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    at: u64 = 0
+    open: bool = false
+    dismissed: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Page(i) => s.at = i
+            .Sheet(t) => if t is .Dismiss { s.open = false; s.dismissed += 1 }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        vein.pager(mut v, e, "pager", 3, s.at, vein.Pages { height: 300.0 }, { i => .Page(i) }) { mut v, i => vein.text(mut v, e, "words", "Page ${i}", .Body, .Primary) }
+        vein.text(mut v, e, "mark", "Mark", .Body, .Primary)
+        v.col("below", ui.Box { h: .Fixed(2000.0) }) { mut _v => () }
+    }
+    vein.sheet(mut v, e, "notice", s.open, vein.SheetBar { detent: .Large }, { t => .Sheet(t) }) { mut v => vein.text(mut v, e, "agree", "Agree", .Body, .Primary) }
+}
+
+/// A finger that goes from `x`, `y` by `dx`, `dy` and lifts, with `moves` places on the way, `gap` nanoseconds apart,
+/// and no frame but those asked for: one after each place when `frames`, `gap` late.
+priv fn sixteenths(v: f32) -> i32 { std.f32.floor(v * 16.0 + 0.5).to_i32() }
+
+/// What a host says of a finger, with no frame after it (`Phone.send` draws some).
+priv fn tell(mut p: testing.Phone<Msg>, mut app: App, phase: u32, x: f32, y: f32) {
+    let _ = p.happen(mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: sixteenths(x), b: sixteenths(y), t_ns: p.w.now_ns }, [])
+}
+
+priv fn lumped(mut p: testing.Phone<Msg>, mut app: App, x: f32, y: f32, dx: f32, dy: f32, moves: u64, gap: u64, frames: bool = false, rest: bool = false) {
+    tell(mut p, mut app, ui.touch.DOWN, x, y)
+    for k in 1..=moves {
+        let part = k.to_f32() / moves.to_f32()
+        p.w.now_ns += gap
+        tell(mut p, mut app, ui.touch.MOVE, x + dx * part, y + dy * part)
+        if frames { p.frame(mut app) }
+    }
+    if rest { p.w.now_ns += gap }
+    p.w.now_ns += 1_000_000
+    tell(mut p, mut app, ui.touch.UP, x + dx, y + dy)
+}
+
+priv fn settle(mut p: testing.Phone<Msg>, mut app: App) {
+    for _ in 0..600 { p.frame(mut app) }
+    p.show(mut app)
+}
+
+test "late frames move a page as far as the finger went, once" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let was = p.rect("Mark").y
+    // Held still before the lift: no flick.
+    lumped(mut p, mut app, 200.0, 700.0, 0.0, -300.0, 3, 200_000_000, true, true)
+    settle(mut p, mut app)
+    let moved = was - p.rect("Mark").y
+    assert p.check(moved >= 292.0 && moved <= 294.0, "moved ${moved}")
+}
+
+/// The speed is read from places less than 40 ms apart. Further apart they say nothing, as after a finger that rested.
+test "a flick that is over before a frame glides on when its places are close in time" {
+    let cases: [(u64, f32, f32); 2] = [(4u64, -3000.0f32, 1000.0f32), (2u64, 0.0f32, 0.0f32)]
+    for (moves, speed, far) in cases {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system }
+        p.show(mut app)
+        let was = p.rect("Mark").y
+        // 300 points in 100 ms.
+        lumped(mut p, mut app, 200.0, 700.0, 0.0, -300.0, moves, 100_000_000 / moves)
+        assert p.check(std.f32.abs(p.kept.touch.coast - speed) < 1.0, "${moves} places: speed ${p.kept.touch.coast}")
+        settle(mut p, mut app)
+        let moved = was - p.rect("Mark").y
+        assert p.check(moved >= 292.0 + far && (far > 0.0 || moved <= 294.0), "${moves} places: moved ${moved}")
+    }
+}
+
+test "a swipe between two pages that is over before a frame turns the page" {
+    for moves in [1u64, 2u64, 4u64] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system }
+        p.show(mut app)
+        let at = p.rect("Page 0")
+        lumped(mut p, mut app, 340.0, at.y + 100.0, -260.0, 0.0, moves, 100_000_000 / moves)
+        settle(mut p, mut app)
+        assert p.check(app.at == 1, "with ${moves} moves the page is ${app.at}")
+    }
+}
+
+test "a pull on a sheet that is over before a frame puts it away" {
+    for moves in [1u64, 2u64, 4u64] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, open: true }
+        p.show(mut app)
+        for _ in 0..120 { p.frame(mut app) }
+        let at = p.rect("Agree")
+        lumped(mut p, mut app, 200.0, at.y + 10.0, 0.0, 500.0, moves, 100_000_000 / moves)
+        settle(mut p, mut app)
+        assert p.check(app.dismissed == 1, "with ${moves} moves it was put away ${app.dismissed} times")
+    }
+}

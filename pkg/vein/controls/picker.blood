@@ -1,0 +1,103 @@
+/// One of several: segments, a menu or a list in place.
+namespace vein
+
+/// `Picker` with `.segmented`: every choice side by side. `send` gets the index. Tap one, or slide the plate to it.
+pub fn picker_segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg) {
+    let size = around.tuned(.Segmented).theme.size
+    picker_segmented_sized(mut v, around, key, choices, chosen, size.segmented_h, size.segmented_text, send)
+}
+
+/// `picker_segmented` at a height and text size of its own: a small one beside a card's title is 26 with 15.
+pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, height: f32, text: f32, send: |u64| -> Msg) {
+    if choices.len() == 0 { return }
+    let e = around.tuned(.Segmented)
+    let h = e.tall(height)
+    let groove = e.theme.colors.segment_groove ?? e.theme.colors.groove
+    let edge = e.theme.colors.segment_edge
+    let row = e
+    inset(mut v, row, key, 0.0, 8.0) { mut v =>
+        let track = e.outlined(ui.Style { bg: .Some(e.of(groove)), pad: ui.Insets.xy(0.0, e.space(.Lines)) }, e.theme.shape.control)
+        let base = if edge is .Some(line) { ui.Style { border_w: 0.67, border: .Some(e.of(line)), ..track } } else { track }
+        let painter = e.theme.parts.groove
+        let st = v.style(ui.Style { opacity: e.faint(), ..base })
+        v.stack("segments", ui.Box { h: .Fixed(h), style: st }) { mut v =>
+            v.painted(e.told(painter, .Groove, base, Doing {}))
+            let wide = ui.nonneg_f32(v.room(ui.Size { w: v.width() - 64.0, h }).w)
+            let count = choices.len().to_f32()
+            // Words that do not fit their share even at their smallest keep their size, and the choices scroll sideways.
+            let font = e.control_font(e.pt(text), ui.FACE_SEMIBOLD)
+            let widest: f32 = 0.0
+            for choice in choices { widest = std.num.max<f32>(widest, v.measure_text(choice, font)) }
+            let scrolls = widest * font.least() + e.theme.space.tight * 2.0 > wide / count
+            if !scrolls {
+                segments(mut v, e, choices, chosen, wide / count, h, text, true, send)
+                return
+            }
+            let w = widest + e.theme.space.item * 2.0
+            v.stack("window", ui.Box { h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                known_row(mut v, "along", h, 0.0, w * count, (chosen.to_f32() + 0.5) * w - wide * 0.5) { mut v =>
+                    v.stack("all", ui.Box { w: .Fixed(w * count), h: .Fixed(h) }) { mut v => segments(mut v, e, choices, chosen, w, h, text, false, send) }
+                }
+            }
+        }
+    }
+}
+
+/// The plate and the choices of a segmented control, `w` points for each, in the container that is open. All the words
+/// are set at one size. Without `drags` a finger that slides scrolls what is around them instead of moving the plate.
+priv fn segments<Msg>(mut v: ui.View<Msg>, e: Env, choices: [str], chosen: u64, w: f32, h: f32, text: f32, drags: bool, send: |u64| -> Msg) {
+    let unpicked = e.theme.colors.segment_rest
+    let pressed = false
+    for i in 0..choices.len() { if e.held == v.scope_id().child("choices").index(i).child("choice") { pressed = true } }
+    let p = plate(mut v, e, choices.len(), chosen, pressed, false, drags)
+    if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
+    let r = inside(e.theme.shape.control, 2.0)
+    let under = e.theme.shadows.plate
+    let rest = ui.Style { bg: .Some(e.picked(e.theme.colors.segment_chosen, e.picked(e.theme.colors.chosen, e.of(e.theme.colors.plate)))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha }
+    let own = e.theme.parts.segment
+    draw_plate(mut v, e, p, w, h - 4.0, -2.5, r, rest, own, .Segment)
+    // In a look whose targets reach past what shows, a choice takes the whole height of the track.
+    let whole = e.theme.size.touch > 0.0
+    v.row("choices", ui.Box { h: if whole { .Fixed(h) } else { .Fill } }) { mut v =>
+        v.one_size()
+        if whole { v.shift(0.0, -2.0) }
+        for i in 0..choices.len() {
+            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                let face = if i == p.lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+                let ink = if i == p.lit { e.picked(e.theme.colors.on_chosen, e.color(.Primary)) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
+                let item = v.style(ui.Style {
+                    font: e.control_font(e.pt(text), face), color: .Some(ink), corners: .Capsule, pad: centered(e.theme.space.tight, h - 4.0, e.pt(text) * e.theme.text.scale)
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+                })
+                press_box(mut v, "choice", choices[i], .Fill, .Fill, item, e.is_disabled(), send(i))
+                v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+    }
+}
+
+/// `Picker` with `.menu`: a row showing the choice. Open a `menu` of the choices on `msg`.
+pub fn picker_menu<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, choice: str, move msg: Msg) {
+    let e = around.tuned(.Picker)
+    let row = e
+    tap_cell(mut v, row, key, "${words}, ${choice}", 0.0, .Button, move msg) { mut v =>
+        span(mut v, e, "label", words, .Body, .Primary)
+        spacer(mut v)
+        v.row("value", ui.Box { w: .Hug, align: .Center, gap: e.space(.Tight) }) { mut v =>
+            span(mut v, e, "choice", choice, .Body, .Primary)
+            v.system_symbol("arrows", "chevron.up.chevron.down", e.pt(18.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Secondary) })
+        }
+    }
+}
+
+/// `Picker` with `.inline`: one row per choice, with a checkmark on the chosen one.
+pub fn picker_inline<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg) {
+    let e = around.tuned(.Picker)
+    for i in 0..choices.len() {
+        tap_cell(mut v, e, "${key}.${i}", choices[i], 0.0, .Choice(i == chosen), send(i)) { mut v =>
+            span(mut v, e, "label", choices[i], .Body, .Primary)
+            spacer(mut v)
+            pop_symbol(mut v, e, "check", i == chosen, "checkmark", e.pt(22.0), e.pt(17.0), ui.FACE_SEMIBOLD, e.color(.Tint))
+        }
+    }
+}

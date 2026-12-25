@@ -1,0 +1,562 @@
+/// The command palette: one field over the page, and what the app can do and what is in it, found by a few letters.
+namespace vein
+
+/// One thing the app can do, or one thing in it that can be found. Say what the app can do once, as a list of these:
+/// `commands` binds their keys, and `palette` shows them too.
+pub struct Command<Msg> {
+    /// "Move to…"
+    pub words: str
+    /// What choosing it sends.
+    pub send: Msg
+    pub symbol: str = ""
+    /// "cmd+shift+m": pressed anywhere in the app, and shown at the end of its row.
+    pub keys: str = ""
+    /// The heading it stands under, such as "Actions".
+    pub group: str = ""
+    /// A second line.
+    pub detail: str = ""
+    pub disabled: bool = false
+}
+
+/// A further list in the palette, such as the projects to move to.
+pub struct PalettePage<Msg> { pub title: str, pub hint: str, pub commands: Vec<Command<Msg>> }
+
+/// What a palette is showing. Keep one in your app and hand it every `PaletteTap`.
+pub struct Palette<Msg> {
+    pub open: bool = false
+    /// The words in the field. An app that fetches what to find reads them here.
+    pub typed: str = ""
+    /// What is searched besides the commands: notes, files, people. Set it when they change.
+    pub things: Vec<Command<Msg>> = []
+    /// Something is being fetched: the line under the field runs.
+    pub busy: bool = false
+    at: u64 = 0
+    pages: Vec<PalettePage<Msg>> = []
+    /// Goes up with every opening and page, so that the field is new and takes the keyboard.
+    asked: u64 = 0
+    /// Between a choice and the end of what it set off, so that `into` adds to the pages.
+    chain: bool = false
+}
+
+/// What happened in a palette. Give it to `Palette.follow`.
+pub enum PaletteTap<Msg> {
+    Open
+    Close
+    Typed(str)
+    /// The arrows or the mouse went to a row.
+    At(u64)
+    /// Backspace in an empty field of a further list.
+    Back
+    /// The chosen command's own message, and what comes after it.
+    Choose(Vec<Msg>)
+    Settled
+}
+
+/// Opens, closes and searches the palette, and sends the chosen command's message.
+///
+/// ```blood
+/// .Palette(t) => s.palette.follow(t, mut cmds)
+/// ```
+pub fn Palette.follow<Msg: std.Clone + std.Storable>(mut p: Palette<Msg>, t: PaletteTap<Msg>, mut cmds: ui.Cmds<Msg>) {
+    match t {
+        .Open => {
+            p.pages = []
+            p.chain = false
+            p.begin()
+        }
+        .Close => {
+            p.open = false
+        }
+        .Typed(words) => {
+            p.typed = words.clone()
+            p.at = 0
+        }
+        .At(i) => {
+            p.at = i
+        }
+        .Back => {
+            if p.pages.len() > 0 { let _ = p.pages.pop() catch { NotFound {} => PalettePage<Msg> { title: "", hint: "", commands: [] } } }
+            p.begin()
+        }
+        .Choose(msgs) => {
+            p.open = false
+            p.chain = true
+            for m in msgs { cmds.send(m.clone()) }
+        }
+        .Settled => {
+            p.chain = false
+        }
+    }
+}
+
+priv fn Palette.begin<Msg>(mut p: Palette<Msg>) {
+    p.open = true
+    p.typed = ""
+    p.at = 0
+    p.asked += 1
+}
+
+/// Shows a further list in the palette and opens it if it is not: the projects to move to, after "Move to…" was
+/// chosen. Backspace in the empty field goes back.
+///
+/// ```blood
+/// .PickProject => s.palette.into("Move to", "Which project?", s.projects())
+/// ```
+pub fn Palette.into<Msg>(mut p: Palette<Msg>, title: str, hint: str, move list: Vec<Command<Msg>>) {
+    if !p.open && !p.chain { p.pages = [] }
+    p.pages.push(PalettePage<Msg> { title: title.clone(), hint: hint.clone(), commands: list })
+    p.begin()
+}
+
+/// Binds the keys of every command that has some, wherever the keyboard is in the app, and lists the commands in the
+/// menu bar of a Mac or an iPad, a menu for each group. An alert or sheet over the page holds them back. `palette` does
+/// this itself: call it in an app that wants the keys and the menu bar and no palette.
+///
+/// ```blood
+/// vein.commands(mut v, s.commands())
+/// ```
+pub fn commands<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, list: [Command<Msg>]) {
+    for i in 0..list.len() {
+        v.menu_entry(list[i].words, list[i].group, list[i].keys, list[i].disabled, list[i].send.clone())
+        if list[i].keys == "" || list[i].disabled { continue }
+        let c = chord(list[i].keys)
+        if c.key is .Some(k) { v.key(k, c.mods, list[i].send.clone()) }
+    }
+}
+
+// Finding: the letters typed, in order, in a name.
+
+priv fn lowered(words: str, mut into: Vec<std.text.Char>) {
+    into.clear()
+    for c in words.chars() { into.push(std.text.lower_char(c)) }
+}
+
+priv fn starts_word(name: [std.text.Char], i: u64) -> bool { i == 0 || name[i - 1] == ' ' || name[i - 1] == '-' || name[i - 1] == '/' }
+
+/// How well `typed` fits `name`, or `.None` when its letters are not all in it in order. `marks` gets where they
+/// stand, as runs of a first letter and how many. Together beats apart, and the start of a word beats the middle of one.
+priv fn fit(name: [std.text.Char], typed: [std.text.Char], mut marks: Vec<(u64, u64)>) -> Option<i64> {
+    marks.clear()
+    let (n, m) = (name.len(), typed.len())
+    if m == 0 { return .Some(0) }
+    if m > n { return .None }
+    let first: Option<u64> = .None
+    for i in 0..n - m + 1 {
+        let same = true
+        for k in 0..m {
+            if name[i + k] != typed[k] { same = false; break }
+        }
+        if !same { continue }
+        if starts_word(name, i) {
+            marks.push((i, m))
+            return .Some(3000 - (i + n).to_i64())
+        }
+        if first is .None { first = .Some(i) }
+    }
+    if first is .Some(i) {
+        marks.push((i, m))
+        return .Some(2000 - (i + n).to_i64())
+    }
+    let at: u64 = 0
+    let score: i64 = 1000
+    let (from, count) = (0u64, 0u64)
+    for i in 0..n {
+        if at == m { break }
+        if name[i] != typed[at] { continue }
+        if starts_word(name, i) { score += 20 }
+        if count > 0 && from + count == i {
+            count += 1
+            score += 10
+        } else {
+            if count > 0 { marks.push((from, count)) }
+            from = i
+            count = 1
+        }
+        at += 1
+    }
+    if at < m { return .None }
+    marks.push((from, count))
+    .Some(score - n.to_i64())
+}
+
+/// How many rows are found at most: nobody reads further, and a few more letters bring up the rest.
+const FOUND: u64 = 50
+
+/// A found command: in the app's list, or among its things.
+@derive(Copy)
+priv struct Hit { score: i64, thing: bool, ix: u64 }
+
+/// Puts `h` into the best `FOUND`, after those as good: the app's own order holds among equals.
+priv fn keep(mut best: Vec<Hit>, h: Hit) {
+    if best.len() == FOUND && h.score <= best[FOUND - 1].score { return }
+    let p = best.len()
+    while p > 0 && best[p - 1].score < h.score { p -= 1 }
+    best.insert(p, h) catch { NotFound {} => {} }
+    if best.len() > FOUND { let _ = best.pop() catch { NotFound {} => h } }
+}
+
+priv fn search<Msg>(list: [Command<Msg>], thing: bool, typed: [std.text.Char], mut name: Vec<std.text.Char>, mut marks: Vec<(u64, u64)>, mut best: Vec<Hit>) {
+    for i in 0..list.len() {
+        lowered(list[i].words, mut name)
+        if fit(name, typed, mut marks) is .Some(score) { keep(mut best, Hit { score, thing, ix: i }) }
+    }
+}
+
+/// One line of the list, with what it draws: a heading, or a found command.
+priv struct Line {
+    head: bool
+    /// The heading, or the command's name.
+    words: str
+    detail: str = ""
+    symbol: str = ""
+    keys: str = ""
+    disabled: bool = false
+}
+
+priv fn line_of<Msg>(c: Command<Msg>) -> Line { Line { head: false, words: c.words.clone(), detail: c.detail.clone(), symbol: c.symbol.clone(), keys: c.keys.clone(), disabled: c.disabled } }
+
+priv fn group_of<Msg>(list: [Command<Msg>], things: [Command<Msg>], h: Hit) -> str { if h.thing { things[h.ix].group.clone() } else { list[h.ix].group.clone() } }
+
+/// The lines, headings and all: the best first, and each heading where the best under it is. `picks` gets the command
+/// of each row that is one, in the order of the lines.
+priv fn lines_found<Msg>(list: [Command<Msg>], things: [Command<Msg>], typed: str, mut picks: Vec<Hit>) -> Vec<Line> {
+    let best: Vec<Hit> = []
+    let letters: Vec<std.text.Char> = []
+    lowered(typed, mut letters)
+    let name: Vec<std.text.Char> = []
+    let marks: Vec<(u64, u64)> = []
+    if letters.len() == 0 {
+        // Nothing typed: what the app can do, in its own order. A list of things only shows its first.
+        for i in 0..std.num.min<u64>(list.len(), FOUND) { best.push(Hit { score: 0, thing: false, ix: i }) }
+        if list.len() == 0 { for i in 0..std.num.min<u64>(things.len(), FOUND) { best.push(Hit { score: 0, thing: true, ix: i }) } }
+    } else {
+        search(list, false, letters, mut name, mut marks, mut best)
+        search(things, true, letters, mut name, mut marks, mut best)
+    }
+    let out: Vec<Line> = []
+    let done: Vec<str> = []
+    for i in 0..best.len() {
+        let g = group_of(list, things, best[i])
+        let had = false
+        for d in done { if d == g { had = true } }
+        if had { continue }
+        if g != "" { out.push(Line { head: true, words: g.clone() }) }
+        for k in i..best.len() {
+            if group_of(list, things, best[k]) != g { continue }
+            let h = best[k]
+            out.push(if h.thing { line_of(things[h.ix]) } else { line_of(list[h.ix]) })
+            picks.push(h)
+        }
+        done.push(g)
+    }
+    out
+}
+
+// Drawing.
+
+/// What the keys, the mouse and a finger say to an open palette. All of it is made in `palette`, from the app's own
+/// list, so that what is sent is what was drawn.
+priv struct Says<Msg> {
+    /// What a press on each command's row sends, and the mouse coming to it, in the order of the rows.
+    presses: Vec<Msg> = []
+    takes: Vec<Msg> = []
+    /// Return, the arrows and Backspace, each only where it does something.
+    enter: Vec<Msg> = []
+    up: Vec<Msg> = []
+    down: Vec<Msg> = []
+    back: Vec<Msg> = []
+    /// What a press on the further list's name sends: a finger's way back.
+    page: Vec<Msg> = []
+    close: Vec<Msg> = []
+}
+
+/// The command palette. Declare it once in `draw`, anywhere: it lies over everything while `state.open`, and cmd+k
+/// (Ctrl+K off Apple's devices) opens it. Every command's keys are bound, open or not. Type to search, the arrows and
+/// Return choose, Escape or a tap outside closes. A header button can open it: `.Open`.
+///
+/// ```blood
+/// vein.palette(mut v, e, "palette", s.palette, s.commands(), { move t => .Palette(t) })
+/// ```
+pub fn palette<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, state: Palette<Msg>, list: [Command<Msg>], send: |move PaletteTap<Msg>| -> Msg) {
+    let e = around
+    commands(mut v, list)
+    let k: ui.KeyIn = .Char { ch: 107u32 }
+    let cmd = ui.Mods { cmd: true }
+    if !state.open { v.key(k, cmd, send(.Open)) }
+    // What is shown, and what it will send.
+    let lines: Vec<Line> = []
+    let says = Says<Msg> {}
+    let on: u64 = 0
+    if state.open {
+        let picks: Vec<Hit> = []
+        let paged = state.pages.len() > 0
+        if paged {
+            let none: Vec<Command<Msg>> = []
+            lines = lines_found(state.pages[state.pages.len() - 1].commands, none, state.typed, mut picks)
+        } else {
+            lines = lines_found(list, state.things, state.typed, mut picks)
+        }
+        let count = picks.len()
+        on = if count == 0 { 0u64 } else { std.num.min<u64>(state.at, count - 1) }
+        let n: u64 = 0
+        let off = false
+        for l in lines {
+            if l.head { continue }
+            if n == on { off = l.disabled }
+            n += 1
+        }
+        for i in 0..count {
+            let h = picks[i]
+            let chosen = if paged { state.pages[state.pages.len() - 1].commands[h.ix].send.clone() } else if h.thing { state.things[h.ix].send.clone() } else { list[h.ix].send.clone() }
+            let after = send(.Settled)
+            says.presses.push(send(.Choose([move chosen, move after])))
+            says.takes.push(send(.At(i)))
+        }
+        if count > 0 && !off { says.enter.push(says.presses[on].clone()) }
+        if count > 1 {
+            says.up.push(send(.At((on + count - 1) % count)))
+            says.down.push(send(.At((on + 1) % count)))
+        }
+        if state.typed == "" && paged { says.back.push(send(.Back)) }
+        if paged { says.page.push(send(.Back)) }
+    }
+    says.close.push(send(.Close))
+    let shut = send(.Close)
+    let left = v.present(key, ui.Layer { open: state.open, motion: e.theme.motion.palette }) { mut v, move at =>
+        v.key(k, cmd, send(.Close))
+        opened(mut v, e, state, lines, says, on, move at) { move t => send(t) }
+    }
+    if left is .Some(_) { v.answer(move shut) }
+}
+
+priv fn row_height(e: Env, l: Line) -> f32 {
+    if l.head { return e.pt(e.theme.size.menu_head) }
+    let row = e.pt(e.theme.size.palette_row)
+    if l.detail == "" { row } else { row + e.pt(e.theme.text.footnote) }
+}
+
+/// What is in the palette: the field, the line under it and the list. A wide window shows a panel near its top; a
+/// phone the whole screen, the field on the keyboard and the list sitting on the field.
+priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state: Palette<Msg>, lines: [Line], says: Says<Msg>, on: u64, move at: ui.Stands, send: |move PaletteTap<Msg>| -> Msg) {
+    let s = e.theme.size
+    let wide = v.width() >= s.palette_w + 2.0 * e.theme.space.margin
+    let count = says.presses.len()
+    let all: f32 = 0.0
+    for l in lines { all += row_height(e, l) }
+    let said = ""
+    let n: u64 = 0
+    for l in lines {
+        if l.head { continue }
+        if n == on { said = l.words.clone() }
+        n += 1
+    }
+    if state.open && state.typed != "" { v.announce(if count == 0 { e.say("No results") } else { said }) }
+
+    let none_h = if count == 0 { e.pt(s.palette_row) } else { 0.0 }
+    if wide {
+        dimmed(mut v, e, at.shown)
+        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: e.look.safe.top + s.palette_top, right: 0.0, bottom: e.look.safe.bottom + 8.0 } }) { mut v =>
+            v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                let pane = e.pane(.Panel, e.theme.shape.sheet)
+                let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, pad: ui.Insets.all(s.menu_air), transition: .Snap, ..pane })
+                v.col("panel", ui.Box { w: .Fixed(s.palette_w), style: st }) { mut v =>
+                    v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0, scale: 0.98 }, ui.Stop { at: 1.0 }])
+                    v.describe_dialog()
+                    painted_panel(mut v, e, 1.0, e.theme.shape.sheet)
+                    field_line(mut v, e, state, says) { move t => send(t) }
+                    under_line(mut v, e, state.busy)
+                    let room = std.num.min<f32>(s.palette_h, v.height() - e.look.safe.top - s.palette_top - 100.0)
+                    found_rows(mut v, e, state.typed, state.asked, lines, says, on, std.num.min<f32>(all + none_h, std.num.max<f32>(room, s.palette_row)), true)
+                }
+            }
+        }
+    } else {
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(e.of(e.theme.colors.background)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom }, style: st }) { mut v =>
+            v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            v.describe_dialog()
+            // Escape is the way out for a keyboard; a finger has this.
+            v.row("top", ui.Box { justify: .End, pad: ui.Insets.xy(e.theme.space.margin * 0.5, 0.0) }) { mut v =>
+                v.keeps_focus()
+                button(mut v, e, "close", e.say("Cancel"), ButtonSpec { style: .Plain }, says.close[0].clone())
+            }
+            let room = v.height() - e.look.safe.top - e.look.safe.bottom - 140.0
+            let high = std.num.min<f32>(all + none_h, std.num.max<f32>(room, s.palette_row))
+            v.col("list", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.xy(s.menu_air, 0.0) }) { mut v =>
+                found_rows(mut v, e, state.typed, state.asked, lines, says, on, high, false)
+            }
+            v.col("foot", ui.Box { pad: ui.Insets.xy(s.menu_air, 0.0) }) { mut v =>
+                under_line(mut v, e, state.busy)
+                field_line(mut v, e, state, says) { move t => send(t) }
+            }
+        }
+    }
+}
+
+/// The one field, with the title of a further list before it, and the keys that move in the list under it.
+priv fn field_line<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state: Palette<Msg>, says: Says<Msg>, send: |move PaletteTap<Msg>| -> Msg) {
+    let h = e.pt(e.theme.size.button_large)
+    let size = e.pt(e.theme.text.title3)
+    v.row("field", ui.Box { h: .Fixed(h), align: .Center, gap: e.theme.size.menu_pad, pad: ui.Insets.xy(e.theme.size.menu_pad, 0.0) }) { mut v =>
+        let top: u64 = state.pages.len()
+        if top > 0 {
+            let edge = v.style(ui.Style { border_w: e.theme.shape.line, border: .Some(e.of(e.theme.colors.line)), corners: e.corners(e.theme.shape.control * 0.6), radius: e.theme.shape.control * 0.6, pad: ui.Insets.zero() })
+            // The whole height of the field takes the press; what is drawn is as high as the name needs.
+            v.stack("page", ui.Box { w: .Hug, h: .Fixed(h) }) { mut v =>
+                v.col("in", ui.Box { w: .Hug, h: .Fill, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.row("chip", ui.Box { w: .Hug, h: .Fixed(h * 0.6), align: .Center, pad: ui.Insets.xy(e.theme.size.menu_pad, 0.0), style: edge }) { mut v =>
+                        text(mut v, e, "title", state.pages[top - 1].title, .Footnote, .Primary)
+                    }
+                }
+                if says.page.len() > 0 { v.button_box("back", "${e.say("Back")}, ${state.pages[top - 1].title}", .Fill, .Fill, v.style(unseen()), says.page[0].clone()) }
+            }
+        }
+        let hint = if top > 0 { state.pages[top - 1].hint.clone() } else { e.say("Search") }
+        let words = v.style(ui.Style { font: e.type_at(size, ui.FACE_REGULAR, .Left), color: .Some(e.color(if state.typed == "" { .Tertiary } else { .Primary })), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), pad: centered(0.0, h, size) })
+        // A new field takes the keyboard, so a new key is how it is asked to.
+        v.row_ix(state.asked, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.field("typed", hint, state.typed, ui.FieldSpec { h: .Fixed(h), style: words }) { move x => send(.Typed(x)) }
+            v.takes_focus()
+            if says.enter.len() > 0 { v.key(.Enter, ui.Mods {}, says.enter[0].clone()) }
+            if says.up.len() > 0 { v.key(.Up, ui.Mods {}, says.up[0].clone()) }
+            if says.down.len() > 0 { v.key(.Down, ui.Mods {}, says.down[0].clone()) }
+            if says.back.len() > 0 { v.key(.Backspace, ui.Mods {}, says.back[0].clone()) }
+            // A page within the palette is a step: the way back leaves it before the palette.
+            if says.page.len() > 0 { v.on_back(says.page[0].clone()) }
+        }
+    }
+}
+
+/// The hairline under the field, which is the pulse line while something is fetched.
+priv fn under_line<Msg>(mut v: ui.View<Msg>, e: Env, busy: bool) {
+    let h = e.theme.pulse.crest
+    if busy {
+        v.row("busy", ui.Box { h: .Fixed(h), justify: .Center, align: .Center }) { mut v => pull_line(mut v, e, "line", 1.0, true) }
+        return
+    }
+    v.col("rule", ui.Box { h: .Fixed(h), justify: .Center }) { mut v => shape(mut v, "line", .Fill, .Fixed(e.theme.shape.line), e.of(e.theme.colors.line), .Sharp, 0.0) }
+}
+
+priv fn found_rows<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, typed: str, asked: u64, lines: [Line], says: Says<Msg>, on: u64, high: f32, wide: bool) {
+    let s = e.theme.size
+    let width = if wide { s.palette_w } else { v.width() } - 2.0 * s.menu_air
+    let letters: Vec<std.text.Char> = []
+    lowered(typed, mut letters)
+    let icons = false
+    for l in lines { if l.symbol != "" { icons = true } }
+    // The mouse takes the choice only when it has moved, and to another row. A list that changes or scrolls under a
+    // resting mouse leaves the keyboard's choice.
+    let was = v.slide("over", -1.0)
+    let from_x = v.slide("x", -2.0)
+    let from_y = v.slide("y", -2.0)
+    let (x, y) = v.pointer_at()
+    let moved = from_x.x > -2.0 && (x != from_x.x || y != from_y.x)
+    v.slide_note(from_x, x)
+    v.slide_note(from_y, y)
+    let over: f32 = -1.0
+    v.scroll("rows", ui.Box { h: .Fixed(high) }) { mut v =>
+        if lines.len() == 0 {
+            v.row("none", ui.Box { h: .Fixed(e.pt(s.palette_row)), align: .Center, justify: .Center }) { mut v => text(mut v, e, "words", e.say("No results"), .Body, .Secondary) }
+        }
+        let n: u64 = 0
+        for i in 0..lines.len() {
+            if lines[i].head {
+                v.col_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i])), justify: .End, pad: ui.Insets { left: s.menu_pad, top: 0.0, right: s.menu_pad, bottom: e.space(.Tight) } }) { mut v =>
+                    text(mut v, e, "head", lines[i].words, .Footnote, .Secondary)
+                }
+                continue
+            }
+            v.stack_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i])) }) { mut v =>
+                if wide && v.is_hovered(v.scope_id().child("hit")) { over = n.to_f32() }
+                // Moves the list only when the choice is out of sight.
+                if n == on { v.reveal(asked * 4096 + typed.len() * 256 + on, .Nearest) }
+                found_row(mut v, e, lines[i], letters, n == on, wide, icons, width, says.presses[n].clone())
+            }
+            n += 1
+        }
+    }
+    if over != was.x {
+        v.slide_set(was, over)
+        if moved && over >= 0.0 && over.to_u64() != on { v.answer(says.takes[over.to_u64()].clone()) }
+    }
+}
+
+/// A found command. The chosen row has a plate and its keys as keys; the others show the signs alone.
+priv fn found_row<Msg>(mut v: ui.View<Msg>, e: Env, c: Line, letters: [std.text.Char], on: bool, wide: bool, icons: bool, width: f32, move msg: Msg) {
+    let s = e.theme.size
+    if on {
+        let r = inside(e.theme.shape.sheet, s.menu_air)
+        shape(mut v, "plate", .Fill, .Fill, e.of(e.theme.colors.panel_fill), e.corners(r), r)
+    }
+    let mark = e.pt(s.menu_icon)
+    let dim = c.disabled
+    v.row("in", ui.Box { h: .Fill, align: .Center, gap: s.menu_pad, pad: ui.Insets.xy(s.menu_pad, 0.0) }) { mut v =>
+        v.decorative()
+        if c.symbol != "" { v.system_symbol("symbol", c.symbol, mark, mark * 0.82, ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) }) }
+        else if icons { v.spacer("symbol", .Fixed(mark), .Fixed(0.0)) }
+        let keys = if wide && c.keys != "" { chord_words(c.keys) } else { "" }
+        let small = e.font(.Footnote)
+        let tail = if keys == "" { if wide && on { 40.0 } else { 0.0 } } else if on { chord_signs(c.keys).len().to_f32() * 30.0 } else { v.measure_text(keys, small) }
+        let room = width - 2.0 * s.menu_pad - (if icons { mark + s.menu_pad } else { 0.0 }) - (if tail > 0.0 { tail + s.menu_pad } else { 0.0 })
+        v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+            marked(mut v, e, c.words, letters, dim, room)
+            if c.detail != "" { text(mut v, e, "detail", c.detail, .Footnote, .Secondary) }
+        }
+        if wide && on && !dim {
+            key_hint(mut v, e, "keys", if c.keys == "" { "enter" } else { c.keys })
+        } else if keys != "" {
+            v.text_box("keys", keys, .Hug, .Hug, v.style(ui.Style { font: small, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
+        }
+    }
+    let label = if c.detail == "" { c.words.clone() } else { "${c.words}, ${c.detail}" }
+    press_box(mut v, "hit", label, .Fill, .Fill, v.style(if dim { ui.Style { font: silent() } } else { unseen() }), dim, move msg)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// A name on one line, cut where it does not fit, with the letters that were typed standing out: they stay in ink, and
+/// the rest steps back.
+priv fn marked<Msg>(mut v: ui.View<Msg>, e: Env, name: str, letters: [std.text.Char], dim: bool, room: f32) {
+    let font = e.font(.Body)
+    let shown: Vec<std.text.Char> = []
+    for c in name.chars() { shown.push(c) }
+    let low: Vec<std.text.Char> = []
+    lowered(name, mut low)
+    let marks: Vec<(u64, u64)> = []
+    let _ = fit(low, letters, mut marks)
+    let cut = shown.len()
+    if v.measure_text(name, font) > room {
+        let words = ""
+        for i in 0..shown.len() {
+            words.push_char(shown[i])
+            if v.measure_text("$words…", font) > room { cut = i; break }
+        }
+    }
+    let plain = marks.len() == 0 || dim
+    if plain && cut == shown.len() {
+        v.text_box("name", name, .Hug, .Hug, v.style(ui.Style { font, color: .Some(e.color(if dim { .Tertiary } else { .Primary })), pad: ui.Insets.zero() }))
+        return
+    }
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    let hit = false
+    let words = ""
+    let m: u64 = 0
+    while at <= cut {
+        let now = m < marks.len() && at >= marks[m].0 && at < marks[m].0 + marks[m].1
+        if at == cut || now != hit {
+            if words != "" {
+                let strong = hit && !plain
+                runs.push(Run { words: words.clone(), color: e.color(if dim { .Tertiary } else if strong || plain { .Primary } else { .Secondary }), face: if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } })
+            }
+            words = ""
+            hit = now
+        }
+        if at == cut { break }
+        words.push_char(shown[at])
+        at += 1
+        while m < marks.len() && at >= marks[m].0 + marks[m].1 { m += 1 }
+    }
+    if cut < shown.len() { runs.push(Run { words: "…", color: e.color(.Secondary) }) }
+    rich(mut v, e, "name", runs, e.theme.text.body, room + 8.0, 0.0)
+}

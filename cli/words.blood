@@ -1,0 +1,447 @@
+/// The tables of translations: what the `words/<lang>.json` files say, as the package the UI is compiled with.
+/// A package's words are for the languages an app has, and the app's own file wins.
+namespace tool
+
+/// The package written, `words_made`.
+pub const WORDS: str = ".vein/words"
+
+/// What `words_made` answers for a language there is no file of: `ui.NO_LANGUAGE`.
+const NONE: u64 = 4294967294u64
+
+/// The forms of a counted sentence, as `ui.ONE` and the others number them.
+const FORMS: [str; 6] = ["zero", "one", "two", "few", "many", "other"]
+
+/// One language's translations: a sentence, or one sentence for each form.
+struct Table { lang: str, entries: Vec<Field> = [] }
+
+/// The `words/<lang>.json` files in `folder`, by language. A translation that is still "" counts as none.
+fn Project.words_in(p: Project, folder: str) -> Vec<Table> needs { Mac } fails { Stop } {
+    let found: Vec<Table> = []
+    let at = join(folder, "words")
+    let names: Vec<str> = []
+    for f in list(p.path(at)) { if f.name.ends_with(".json") { names.push(f.name.clone()) } }
+    names.sort()
+    for name in names {
+        let file = join(at, name)
+        let said = parse(read_text(p.path(file))?, file)?
+        if said is .Dict(_) {} else { fail Stop { words: "$file must be an object: \"the English sentence\": \"its translation\"." } }
+        let entries: Vec<Field> = []
+        for f in said.fields() {
+            match f.value {
+                .Text(t) => if t != "" { entries.push(Field { key: f.key.clone(), value: f.value.clone() }) }
+                .Dict(forms) => {
+                    for x in forms {
+                        let known = false
+                        for form in FORMS { if form == x.key { known = true } }
+                        if !known { fail Stop { words: "$file, \"${f.key}\": there is no form \"${x.key}\". The forms are zero, one, two, few, many and other." } }
+                    }
+                    if f.value.word("other", "") != "" { entries.push(Field { key: f.key.clone(), value: f.value.clone() }) }
+                }
+                _ => fail Stop { words: "$file, \"${f.key}\": a translation is a sentence, or an object of its forms." }
+            }
+        }
+        found.push(Table { lang: name[0..name.len() - 5].clone(), entries })
+    }
+    found
+}
+
+fn Project.has_words(p: Project, folder: str) -> bool needs { std.sys.Fs } {
+    list(p.path(join(folder, "words"))).any({ f => f.name.ends_with(".json") })
+}
+
+/// The languages an app is in, English first, for the systems to offer them. Empty while it has no words.
+pub fn Project.languages(p: Project, a: App) -> Vec<str> needs { std.sys.Fs } {
+    let other: Vec<str> = []
+    for f in list(p.path(a.path("words"))) { if f.name.ends_with(".json") && f.name != "en.json" { other.push(f.name[0..f.name.len() - 5].clone()) } }
+    other.sort()
+    let all: Vec<str> = []
+    if other.len() > 0 { all.push("en") }
+    for l in other { all.push(l.clone()) }
+    all
+}
+
+/// Writes `words_made`, with a table for every app that has words. Every command does this before anything compiles.
+pub fn Project.write_words(p: Project, tested: str) needs { Mac } fails { Stop } {
+    // What the packages say, by language.
+    let shared: Vec<Table> = []
+    for k in p.packs {
+        if p.apps.any({ a => a.folder == k.folder }) { continue }
+        let found = p.words_in(k.folder)?
+        for t in move found { add(mut shared, move t) }
+    }
+    let sets: str = "        \"\" => 0u32\n"
+    let numbers: str = ""
+    let tags: str = ""
+    let looks: str = ""
+    let tables: str = ""
+    let everything: Vec<Table> = []
+    for t in shared { everything.push(Table { lang: t.lang.clone(), entries: copied(t.entries) }) }
+    put_set(0u64, "", everything, mut numbers, mut tags, mut looks, mut tables)
+    let set = 0u64
+    // The app a test phone speaks for, see `ui.words_tested`.
+    let phone = 0u64
+    let only = p.apps.filter({ a => p.has_words(a.folder) }).len() == 1
+    for a in p.apps {
+        let own = p.words_in(a.folder)?
+        if own.len() == 0 { continue }
+        set += 1
+        if a.name == tested || tested == "" && only { phone = set }
+        sets.push("        \"${a.name}\" => ${set}u32\n")
+        // The app's languages, each with what the packages say in it and then its own, which wins.
+        let all: Vec<Table> = []
+        for t in own {
+            let entries: Vec<Field> = []
+            for s in shared { if s.lang == t.lang { entries = copied(s.entries) } }
+            for f in t.entries { put(mut entries, f) }
+            all.push(Table { lang: t.lang.clone(), entries })
+        }
+        put_set(set, a.name, all, mut numbers, mut tags, mut looks, mut tables)
+    }
+    write(p.path("$WORDS/package.blood"), "/// Made by vein from the words/<lang>.json files.\nPackage { name: \"words_made\" }\n")?
+    write(p.path("$WORDS/words.blood"), """
+        /// Made by vein from the words/<lang>.json files. Do not edit.
+        namespace words_made
+
+        pub fn tested() -> u32 { ${phone}u32 }
+
+        pub fn set_of(app: str) -> u32 {
+            match app {
+        $sets        _ => ${NONE}u32
+            }
+        }
+
+        fn exact(set: u32, tag: str) -> u32 {
+            match set {
+        $numbers        _ => ${NONE}u32
+            }
+        }
+
+        /// The language of a set that a phone's tag means: "de-AT" is "de" where there is no "de-AT".
+        pub fn number(set: u32, tag: str) -> u32 {
+            let at = tag.clone()
+            while at != "" {
+                let n = exact(set, at)
+                if n != ${NONE}u32 { return n }
+                let cut = at.rfind("-") ?? 0u64
+                at = at[0..cut].clone()
+            }
+            ${NONE}u32
+        }
+
+        pub fn tag_of(lang: u32) -> str {
+            match lang {
+        $tags        _ => "en"
+            }
+        }
+
+        pub fn look(lang: u32, form: u32, key: str) -> str {
+            match lang {
+        $looks        _ => ""
+            }
+        }
+        $tables
+        """)?
+}
+
+/// The numbers, names and tables of one set of languages.
+fn put_set(set: u64, app: str, all: Vec<Table>, mut numbers: str, mut tags: str, mut looks: str, mut tables: str) {
+    if all.len() == 0 { return }
+    let arms: str = ""
+    // A tag is its file's, or else the first of its language: "de" means "de-CH" where that is the German there is.
+    let taken: Vec<str> = []
+    for i in 0..all.len() { taken.push(all[i].lang.clone()) }
+    for i in 0..all.len() {
+        let id = set * 256u64 + i + 1u64
+        let lang = all[i].lang.clone()
+        arms.push("            ${blood_string(lang)} => ${id}u32\n")
+        let base = before(lang, "-")
+        if base != lang && base != "en" && !has(taken, base) {
+            taken.push(base.clone())
+            arms.push("            ${blood_string(base)} => ${id}u32\n")
+        }
+        tags.push("        ${id}u32 => ${blood_string(lang)}\n")
+        looks.push("        ${id}u32 => table_${id}(form, key)\n")
+        tables.push("\n/// ${if app == "" { "The packages" } else { app.clone() }}, in ${lang}.\nfn table_${id}(form: u32, key: str) -> str {\n    match key {\n")
+        for f in all[i].entries {
+            match f.value {
+                .Text(t) => tables.push("        ${blood_string(f.key)} => ${blood_string(t)}\n")
+                _ => {
+                    let other = f.value.word("other", "")
+                    tables.push("        ${blood_string(f.key)} => match form {\n")
+                    for n in 0..5u64 {
+                        let said = f.value.word(FORMS[n], "")
+                        if said != "" { tables.push("            ${n}u32 => ${blood_string(said)}\n") }
+                    }
+                    tables.push("            _ => ${blood_string(other)}\n        }\n")
+                }
+            }
+        }
+        tables.push("        _ => \"\"\n    }\n}\n")
+    }
+    numbers.push("        ${set}u32 => match tag {\n$arms            _ => ${NONE}u32\n        }\n")
+}
+
+/// `said` as a Blood literal, with nothing in it read as code.
+fn blood_string(said: str) -> str {
+    // A dollar is written twice there to be one; here, too, "$$" is one.
+    "\"${said.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "$$$$").replace("\n", "\\n").replace("\r", "").replace("\t", "\\t")}\""
+}
+
+fn add(mut all: Vec<Table>, move t: Table) {
+    for had in mut all {
+        if had.lang == t.lang {
+            for f in t.entries { put(mut had.entries, f) }
+            return
+        }
+    }
+    all.push(move t)
+}
+
+fn put(mut entries: Vec<Field>, f: Field) {
+    for had in mut entries { if had.key == f.key { had.value = f.value.clone(); return } }
+    entries.push(Field { key: f.key.clone(), value: f.value.clone() })
+}
+
+fn copied(entries: Vec<Field>) -> Vec<Field> { entries.map { f => Field { key: f.key.clone(), value: f.value.clone() } } }
+
+// What the code says, for `vein words` and `vein check`.
+
+/// A sentence given to `say`, `fill` or `count`, and whether it counts.
+pub struct Sentence { pub key: str, pub counts: bool }
+
+/// A call whose sentence is not written out where `vein` can read it.
+pub struct Unread { pub at: str, pub call: str }
+
+/// The names a `vein.Env`, a `vein.System` or a `ui.Words` usually goes by. A `say` or `fill` of anything else is taken
+/// for another's.
+const HOLDERS: [str; 6] = ["e", "env", "around", "system", "words", "on"]
+
+/// Reads one file of code.
+pub fn scan(code: str, file: str, mut asked: Vec<Sentence>, mut unread: Vec<Unread>) {
+    let n = code.len()
+    let i = 0u64
+    let line = 1u64
+    while i < n {
+        let c = code.byte(i)
+        if c == '\n' { line += 1; i += 1; continue }
+        if c == '/' && i + 1u64 < n && code.byte(i + 1u64) == '/' {
+            while i < n && code.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if c == '"' { i = past_string(code, i, mut line); continue }
+        if c == '\'' {
+            // A letter such as '"', which opens no string.
+            let end = i + 2u64
+            if i + 1u64 < n && code.byte(i + 1u64) == '\\' { end += 1 }
+            if end < n && code.byte(end) == '\'' { i = end + 1u64; continue }
+        }
+        if c != '.' { i += 1; continue }
+        let name = if starts_at(code, i + 1u64, "say(") { "say" } else if starts_at(code, i + 1u64, "fill(") { "fill" } else if starts_at(code, i + 1u64, "count(") { "count" } else { "" }
+        if name == "" { i += 1; continue }
+        let from = i
+        while from > 0u64 && in_name(code.byte(from - 1u64)) { from -= 1u64 }
+        let holder = code[from..i].clone()
+        let ours = false
+        for h in HOLDERS { if h == holder { ours = true } }
+        i += name.len() + 2u64
+        let at = past_space(code, i, mut line)
+        let call = "${holder}.${name}"
+        if at >= n || code.byte(at) != '"' {
+            // `fn Env.say(e: Env, ...)` declares one; an empty `count()` counts something else.
+            if ours && at < n && code.byte(at) != ')' { unread.push(Unread { at: "$file:$line", call }) }
+            continue
+        }
+        let (first, after, whole) = literal_at(code, at)
+        i = after
+        let key = move first
+        let plain = whole
+        if name == "count" {
+            let next = past_space(code, i, mut line)
+            if next >= n || code.byte(next) != ',' { continue }
+            let second = past_space(code, next + 1u64, mut line)
+            if second >= n || code.byte(second) != '"' { unread.push(Unread { at: "$file:$line", call }); continue }
+            let (other, end, also) = literal_at(code, second)
+            i = end
+            key = move other
+            plain = plain && also
+        }
+        if !plain { unread.push(Unread { at: "$file:$line", call }); continue }
+        if !asked.any({ a => a.key == key }) { asked.push(Sentence { key, counts: name == "count" }) }
+    }
+}
+
+fn in_name(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' }
+
+fn starts_at(code: str, i: u64, with: str) -> bool {
+    if i + with.len() > code.len() { return false }
+    for k in 0..with.len() { if code.byte(i + k) != with.byte(k) { return false } }
+    true
+}
+
+fn past_space(code: str, i: u64, mut line: u64) -> u64 {
+    let at = i
+    while at < code.len() {
+        let c = code.byte(at)
+        if c == '\n' { line += 1 } else if c != ' ' && c != '\t' && c != '\r' { break }
+        at += 1
+    }
+    at
+}
+
+/// Where the string that opens at `i` is over.
+fn past_string(code: str, i: u64, mut line: u64) -> u64 {
+    if starts_at(code, i, "\"\"\"") {
+        let at = i + 3u64
+        while at < code.len() && !starts_at(code, at, "\"\"\"") {
+            if code.byte(at) == '\n' { line += 1 }
+            at += 1
+        }
+        return at + 3u64
+    }
+    // A raw string has no escapes.
+    let raw = i > 0u64 && (code.byte(i - 1u64) == 'r' || code.byte(i - 1u64) == '#')
+    let at = i + 1u64
+    while at < code.len() && code.byte(at) != '"' && code.byte(at) != '\n' {
+        if !raw && code.byte(at) == '\\' { at += 1 }
+        at += 1
+    }
+    at + 1u64
+}
+
+/// What the string at `i` says, where it ends, and whether it is all written out: a `$name` in it is not.
+fn literal_at(code: str, i: u64) -> (str, u64, bool) {
+    let out: Vec<u8> = []
+    let whole = true
+    let at = i + 1u64
+    while at < code.len() && code.byte(at) != '"' && code.byte(at) != '\n' {
+        let c = code.byte(at)
+        if c == '\\' && at + 1u64 < code.len() {
+            let d = code.byte(at + 1u64)
+            out.push(if d == 'n' { '\n' } else if d == 't' { '\t' } else { d })
+            at += 2
+            continue
+        }
+        if c == '$' {
+            if at + 1u64 < code.len() && code.byte(at + 1u64) == '$' { out.push('$'); at += 2; continue }
+            if at + 1u64 < code.len() && (in_name(code.byte(at + 1u64)) || code.byte(at + 1u64) == '{') { whole = false }
+        }
+        out.push(c)
+        at += 1
+    }
+    (std.text.from_utf8_lossy(out), at + 1u64, whole)
+}
+
+/// What the code in `folders` says, their tests left out.
+fn Project.asked(p: Project, folders: Vec<str>, mut unread: Vec<Unread>) -> Vec<Sentence> needs { Mac } fails { Stop } {
+    let asked: Vec<Sentence> = []
+    for folder in folders {
+        for f in walk(p.path(folder)) {
+            if !f.ends_with(".blood") || f.ends_with("_tests.blood") || f.starts_with("build/") { continue }
+            let file = join(folder, f)
+            // What lies under another package in an app's folder is that package's. The framework's words are for all of it.
+            if folder != p.pkg && p.packs.any({ k => k.folder != folder && k.folder.starts_with(folder) && file.starts_with("${k.folder}/") && !folders.any({ x => x == k.folder }) }) { continue }
+            scan(read_text(p.path(file))?, file, mut asked, mut unread)
+        }
+    }
+    asked
+}
+
+/// The folders whose sentences `folder`'s words translate: an app's own and its packages' that have no words of their
+/// own; a package's own; and for the framework's words, all of the framework.
+fn Project.asking(p: Project, folder: str) -> Vec<str> needs { std.sys.Fs } {
+    if folder.starts_with("${p.pkg}/") { return [p.pkg.clone()] }
+    let found: Vec<str> = [folder.clone()]
+    if p.apps.any({ a => a.folder == folder }) {
+        for k in p.packs {
+            if k.folder != folder && !k.folder.starts_with(p.pkg) && !p.apps.any({ a => a.folder == k.folder }) && !p.has_words(k.folder) && p.apps.any({ a => a.folder == folder && p.used(a.name).any({ u => u.name == k.name }) }) { found.push(k.folder.clone()) }
+        }
+    }
+    found
+}
+
+/// One `words/<lang>.json` against the code: what it lacks, and what nobody asks for.
+struct Gap { file: str, lacks: Vec<Sentence>, unused: Vec<str> }
+
+fn Project.gaps(p: Project, folder: str, mut unread: Vec<Unread>) -> Vec<Gap> needs { Mac } fails { Stop } {
+    let asked = p.asked(p.asking(folder), mut unread)?
+    // What the packages translate, the framework among them, an app lacks nothing of, and may say over in its own file.
+    let theirs: Vec<Table> = []
+    if p.apps.any({ a => a.folder == folder }) {
+        for k in p.packs {
+            if p.apps.any({ a => a.folder == k.folder }) { continue }
+            let found = p.words_in(k.folder)?
+            for t in move found { add(mut theirs, move t) }
+        }
+    }
+    let found: Vec<Gap> = []
+    for t in p.words_in(folder)? {
+        let file = join(folder, "words/${t.lang}.json")
+        let all = parse(read_text(p.path(file))?, file)?
+        let lacks: Vec<Sentence> = []
+        let known: Vec<str> = []
+        for other in theirs { if other.lang == t.lang { for f in other.entries { known.push(f.key.clone()) } } }
+        for a in asked { if !t.entries.any({ f => f.key == a.key }) && !has(known, a.key) { lacks.push(Sentence { key: a.key.clone(), counts: a.counts }) } }
+        let unused: Vec<str> = []
+        for f in all.fields() { if !asked.any({ a => a.key == f.key }) && !has(known, f.key) { unused.push(f.key.clone()) } }
+        found.push(Gap { file, lacks, unused })
+    }
+    found
+}
+
+/// `vein words`: every language's missing and unused sentences. `fill` writes the missing ones in, empty.
+pub fn Project.words(p: Project, only: str, fill: bool) needs { Mac } fails { Stop } {
+    let any = false
+    for k in p.packs {
+        if only != "" && k.name != only && k.folder != only { continue }
+        if !p.has_words(k.folder) { continue }
+        any = true
+        let unread: Vec<Unread> = []
+        for gap in p.gaps(k.folder, mut unread)? {
+            if gap.lacks.len() == 0 && gap.unused.len() == 0 { say("${green("✓")} ${gap.file}"); continue }
+            say(gap.file)
+            if gap.lacks.len() > 0 {
+                say("  ${gap.lacks.len()} without a translation${if fill { ", written in as \"\"" } else { "" }}:")
+                for a in gap.lacks { say("    ${quoted(a.key)}") }
+            }
+            if gap.unused.len() > 0 {
+                say("  ${gap.unused.len()} that no code asks for:")
+                for key in gap.unused { say("    ${quoted(key)}") }
+            }
+            if fill && gap.lacks.len() > 0 {
+                let all = parse(read_text(p.path(gap.file))?, gap.file)?
+                for a in gap.lacks {
+                    if all.has(a.key) { continue }
+                    all.set(a.key, if a.counts { make([("one", text("")), ("other", text(""))]) } else { text("") })
+                }
+                write(p.path(gap.file), all.pretty())?
+            }
+        }
+        // The framework hands sentences on: `Env.say` is one of its calls that names none.
+        if !k.folder.starts_with(p.pkg) { for u in unread { say("${red("✗")} ${u.at}: ${unread_words(u.call)}") } }
+    }
+    if !any { say("No words/<lang>.json here. Start one with: mkdir words && echo '{}' > words/de.json, then vein words --fill") }
+}
+
+fn unread_words(call: str) -> str {
+    "${call} takes its sentence written out, so that vein finds it: say each one in an arm of its own, as in match x { .A => e.say(\"One\"), .B => e.say(\"Two\") }, and put names in with e.fill(\"Hello, {name}\", [(\"name\", name)])."
+}
+
+/// For `vein check`: false where a sentence cannot be read. A sentence without a translation is only said.
+pub fn Project.check_words(p: Project, only: str) -> bool needs { Mac } fails { Stop } {
+    let unread: Vec<Unread> = []
+    for a in p.apps {
+        if only != "" && a.name != only { continue }
+        // Every sentence is read, also where there is no translation yet.
+        let _ = p.asked(p.asking(a.folder), mut unread)?
+        for gap in p.gaps(a.folder, mut unread)? {
+            if gap.lacks.len() > 0 { say("${yellow("!")} ${gap.file}: ${gap.lacks.len()} without a translation. vein words ${a.name} lists them.") }
+        }
+    }
+    let told: Vec<str> = []
+    for u in unread {
+        if told.any({ x => x == u.at }) { continue }
+        told.push(u.at.clone())
+        say("${red("✗")} ${u.at}: ${unread_words(u.call)}")
+    }
+    told.len() == 0
+}

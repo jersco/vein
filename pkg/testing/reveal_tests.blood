@@ -1,0 +1,67 @@
+/// A page that opens scrolled to a row, by `View.reveal`.
+namespace testing.reveal_tests
+
+pub enum Msg { Show(bool), Choose(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    shown: bool = false
+    chosen: u64 = 40
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Show(x) => s.shown = x
+            .Choose(i) => s.chosen = i
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    if !s.shown { return }
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..60u64 {
+            v.col_ix(i, ui.Box { h: .Fixed(40.0) }) { mut v =>
+                if i == s.chosen { v.reveal() }
+                vein.text(mut v, e, "n", "Line $i", .Body, .Primary)
+            }
+        }
+    }
+}
+
+test "a page opens at the row that asks to be seen, and is then the finger's" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    app.shown = true
+    p.show(mut app)
+    let middle = p.rect("Line 40").y
+    assert p.check(middle > 300.0 && middle < 550.0, "the row is in the middle of the page")
+    // A finger moves the page on, and it stays where the finger left it.
+    p.scroll(mut app, -200.0)
+    p.wait(mut app, 1.0)
+    let left = p.rect("Line 40").y
+    assert p.check(std.f32.abs(left - middle) > 100.0, "the page is not pulled back")
+    // Gone and back, it is brought into view again.
+    app.shown = false
+    p.show(mut app)
+    app.shown = true
+    p.show(mut app)
+    assert p.check(std.f32.abs(p.rect("Line 40").y - middle) < 1.0, "brought into view again")
+}
+
+test "a row near the start stays at the page's top" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, chosen: 2 }
+    p.show(mut app)
+    let start = App { system: p.system, chosen: 99, shown: true }
+    p.show(mut start)
+    let top = p.rect("Line 2").y
+    app.shown = true
+    p.show(mut app)
+    assert p.check(std.f32.abs(p.rect("Line 2").y - top) < 1.0, "nothing to scroll past the start")
+}

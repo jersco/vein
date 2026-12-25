@@ -1,0 +1,81 @@
+/// `vein do`: the words it takes and what it says changed.
+namespace tool
+
+test "the words after a tool are read by its table" {
+    let .Some(tap) = drive.wire.tool("tap") else { assert false; return }
+    try {
+        let given = read_args(tap, ["Save", "--nth", "1"])?
+        assert given[0] == "Save" && given[4] == "1" && given[1] == ""
+        let _ = read_args(tap, [])?
+        assert false
+    } catch { Stop { words } => assert words.contains("tap needs target") }
+}
+
+fn screen() -> drive.wire.Screen { drive.wire.Screen { wide: 402, high: 874 } }
+fn text_at(words: str, y: i64) -> drive.wire.Element { drive.wire.Element { handle: "@a", role: "text", words: words.clone(), y } }
+
+test "what changed is said by what is there, not by where" {
+    let (added, gone) = changes(View { screen: screen(), all: [text_at("A", 1), text_at("B", 2)] }, View { screen: screen(), all: [text_at("B", 40), text_at("C", 80)] })
+    assert added.len() == 1 && added[0] == "\"C\""
+    assert gone.len() == 1 && gone[0] == "\"A\""
+}
+
+test "a picture vein took is marked as one, so that saving it opens no app again" {
+    let png: Vec<u8> = []
+    for i in 0..48u64 { png.push((i * 5u64).to_u8()) }
+    let marked = as_taken(png.clone())
+    // The signature and the first chunk stay where they are, the rest follows the mark.
+    assert marked.len() == 73 && marked[0] == png[0] && marked[32] == png[32] && marked[58] == png[33] && marked[72] == png[47]
+    provide { std.sys.Host } {
+        let folder = "/tmp/vein-taken-test"
+        try {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.write("$folder/taken.png", marked)?
+            std.sys.Fs.write("$folder/own.png", png)?
+            assert was_taken("$folder/taken.png") && !was_taken("$folder/own.png") && !was_taken("$folder/none.png")
+            // Put among the app's own pictures, it is one of them: saving it shows it.
+            std.sys.Fs.make_dir_all("$folder/assets")?
+            std.sys.Fs.write("$folder/assets/hero.png", marked)?
+            assert !was_taken("$folder/assets/hero.png")
+            std.sys.Fs.remove_tree(folder)?
+        } catch { std.sys.IoError { .. } => assert false }
+    }
+}
+
+test "what controls the app asks for the run's token, the rest for a page of this server" {
+    for path in ["/blood/do", "/blood/done"] {
+        std.test.assert_msg(!may_pass("s3cret", path, ["x-vein: 1"], ""), path.clone())
+        std.test.assert_msg(!may_pass("s3cret", path, ["x-vein-token: other"], "t=s3cret"), path.clone())
+        std.test.assert_msg(!may_pass("", path, ["x-vein-token: "], "t="), path.clone())
+        std.test.assert_msg(may_pass("s3cret", path, ["X-Vein-Token: s3cret"], "id=1"), path.clone())
+    }
+    for path in ["/blood/said", "/blood/link"] {
+        assert may_pass("s3cret", path, ["x-vein: 1"], "") && !may_pass("s3cret", path, ["Host: localhost:8400"], "")
+    }
+    assert may_pass("s3cret", "/blood/events", [], "") && may_pass("s3cret", "/blood/events", ["Sec-Fetch-Site: same-origin"], "")
+    assert !may_pass("s3cret", "/blood/events", ["Sec-Fetch-Site: cross-site"], "t=s3cret")
+    assert !may_pass("s3cret", "/blood/events", ["Sec-Fetch-Site: same-site"], "")
+    assert has_token("s3cret", [], "t=s3cret") && !has_token("s3cret", [], "t=s3cre") && !has_token("", [], "t=")
+    assert may_pass("s3cret", "/code/app.wasm", [], "")
+    assert page_address("http://localhost:1/", "s3cret") == "http://localhost:1/#vein=s3cret" && page_address("http://localhost:1/", "") == "http://localhost:1/"
+}
+
+test "vein do speaks only to a page that came with the token" {
+    assert page_to_use(-1, []) == -1 && page_to_use(5, [(5, false), (7, false)]) == -1
+    assert page_to_use(7, [(5, true), (7, true), (9, true)]) == 7
+    // The page last used has gone and its number is a stranger's now.
+    assert page_to_use(5, [(5, false), (7, true)]) == 7
+    assert page_to_use(-1, [(5, true), (7, false)]) == 5
+}
+
+test "no answer, half an answer or an empty yes is never a success" {
+    assert body_of("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nok|tap") is .Some(_)
+    assert body_of("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok|tap") is .None
+    assert body_of("HTTP/1.1 200 OK\r\n\r\nok|tap") is .None
+    assert body_of("") is .None
+    assert line_of("3\nok|tapped\n") is .Some(_)
+    assert line_of("3\nok|tapp") is .None
+    assert line_of("3\n") is .None
+    try { let _ = one(.Done { said: "" })?; assert false } catch { Stop { .. } => () }
+    try { let _ = one(.App { words: "tapped" })?; assert false } catch { Stop { .. } => () }
+}

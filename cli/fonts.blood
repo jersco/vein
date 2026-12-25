@@ -1,0 +1,222 @@
+/// The app's own fonts. app.json lists the files:
+///
+///     "fonts": ["assets/fonts/Inter.ttf", { "file": "assets/fonts/Brand.woff2", "family": "Brand", "weight": 700 }]
+///
+/// The tool reads each file's family, weight and slant, and tells every platform which file to use for which face.
+/// A mistake here stops the build: text in the wrong font is easy to miss.
+namespace tool
+
+/// How many families code can name. The same as `ui.gpu.FONT_FAMILIES`.
+const MOST_FAMILIES: u64 = 12
+
+/// One font file. `low` and `high` differ for a variable font.
+pub struct FontFile { file: str, family: str, low: u64, high: u64, italic: bool, woff2: bool }
+
+/// The app's families in the order code finds them, their files, and the family of `.Custom`, "" without one.
+pub struct FontSet { families: Vec<str>, files: Vec<FontFile>, custom: str }
+
+// Reading a file
+
+struct Face { family: str, low: u64, high: u64, italic: bool }
+
+fn u16_at(b: [u8], i: u64) -> u64 { if i + 2 > b.len() { 0 } else { b[i].to_u64() * 256 + b[i + 1].to_u64() } }
+fn u32_at(b: [u8], i: u64) -> u64 { u16_at(b, i) * 65536 + u16_at(b, i + 2) }
+
+/// Where a table of a font file starts, 0 without it.
+fn table(b: [u8], tag: u64) -> u64 {
+    for i in 0..u16_at(b, 4) { if u32_at(b, 12 + i * 16) == tag { return u32_at(b, 12 + i * 16 + 8) } }
+    0
+}
+
+/// Family, weight and slant of a .ttf or .otf file, from its own tables. None when it is not one.
+pub fn face(b: [u8]) -> Option<Face> {
+    let magic = u32_at(b, 0)
+    // TrueType, OpenType with CFF outlines, and Apple's older TrueType mark.
+    if magic != 0x00010000 && magic != 0x4f54544f && magic != 0x74727565 { return .None }
+    let names = table(b, 0x6e616d65)
+    let os2 = table(b, 0x4f532f32)
+    if names == 0 || os2 == 0 { return .None }
+    let words = names + u16_at(b, names + 4)
+    let family = ""
+    let better = ""
+    for i in 0..u16_at(b, names + 2) {
+        let at = names + 6 + i * 12
+        let platform = u16_at(b, at)
+        let id = u16_at(b, at + 6)
+        if id != 1 && id != 16 { continue }
+        let said = ""
+        let from = words + u16_at(b, at + 10)
+        let n = u16_at(b, at + 8)
+        if from + n > b.len() { continue }
+        if platform == 0 || platform == 3 { for k in 0..(n / 2) { said.push_scalar(u16_at(b, from + k * 2).to_u32()) } }
+        else { for k in 0..n { said.push_scalar(b[from + k].to_u32()) } }
+        if id == 1 { family = said } else { better = said }
+    }
+    let low = u16_at(b, os2 + 4)
+    let high = low
+    let f = table(b, 0x66766172)
+    if f > 0 {
+        for i in 0..u16_at(b, f + 8) {
+            let axis = f + u16_at(b, f + 4) + i * u16_at(b, f + 10)
+            if u32_at(b, axis) == 0x77676874 { low = u16_at(b, axis + 4); high = u16_at(b, axis + 12) }
+        }
+    }
+    let name = if better != "" { better } else { family }
+    if name == "" { .None } else { .Some(Face { family: name, low, high, italic: u16_at(b, os2 + 62) % 2 == 1 }) }
+}
+
+// Reading app.json
+
+/// One entry of "fonts", or a file found for the older "font": "Name".
+fn Project.font_file(p: Project, a: App, entry: Data) -> FontFile needs { Mac } fails { Stop } {
+    let file = if entry is .Dict(_) { entry.word("file", "") } else { entry.str_or("") }
+    if file == "" { fail Stop { words: "Each of \"fonts\" in ${a.path("app.json")} needs a \"file\", such as \"assets/fonts/Inter.ttf\"." } }
+    if !file.starts_with("assets/") { fail Stop { words: "Put the font \"$file\" in ${a.path("assets")}, and name it as \"assets/...\" in app.json." } }
+    let path = p.path(a.path(file))
+    if !exists(path) { fail Stop { words: "app.json lists the font \"$file\", but there is no such file in ${a.path("")}." } }
+    let kind = std.text.lower(kind_of(file))
+    let woff2 = kind == ".woff2"
+    let out = FontFile { file: file.clone(), family: entry.word("family", ""), low: 400, high: 400, italic: entry.flag("italic"), woff2 }
+    if woff2 {
+        // Its tables are compressed, so app.json has to say what it is.
+        if out.family == "" { fail Stop { words: "Give \"$file\" a \"family\" in app.json: a .woff2 file is packed, and its name cannot be read." } }
+    } else if kind == ".ttf" || kind == ".otf" {
+        let read_face = face(read(path)?.view_of()) ?? fail Stop { words: "\"$file\" is not a font that can be read. It has to be a single .ttf or .otf." }
+        if out.family == "" { out.family = read_face.family.clone() }
+        out.low = read_face.low
+        out.high = read_face.high
+        if !entry.has("italic") { out.italic = read_face.italic }
+    } else {
+        fail Stop { words: "\"$file\" is not a font: vein takes .ttf and .otf, and .woff2 for the web." }
+    }
+    if entry.get("weight") is .Some(w) {
+        let parts = std.text.split_whitespace(w.str_or(""))
+        let low = std.num.parse_u64(if parts.len() > 0 { parts[0].clone() } else { "" }) ?? 0
+        let high = if parts.len() > 1 { std.num.parse_u64(parts[1]) ?? 0 } else { low }
+        if low < 1 || high > 1000 || high < low { fail Stop { words: "The \"weight\" of \"$file\" has to be from 1 to 1000, such as 400, or \"100 900\" for a variable font." } }
+        out.low = low
+        out.high = high
+    }
+    if out.family.contains("\"") || out.family.contains("\\") { fail Stop { words: "The family of \"$file\" cannot have quotes or backslashes." } }
+    out
+}
+
+/// Every font the app lists, checked.
+pub fn Project.fonts(p: Project, a: App) -> FontSet needs { Mac } fails { Stop } {
+    let out = FontSet { families: [], files: [], custom: a.config.word("font", "") }
+    let listed = a.config.at("fonts")
+    if !(listed is .Null) && !(listed is .List(_)) { fail Stop { words: "\"fonts\" in ${a.path("app.json")} is a list, such as [\"assets/fonts/Inter.ttf\"]." } }
+    for entry in listed.items() { out.files.push(p.font_file(a, entry)?) }
+    // "font": "Name" alone means the files of that family that are in the assets.
+    if out.custom != "" && !out.files.any({ f => f.family == out.custom }) {
+        for f in walk(p.path(a.path("assets"))) {
+            let kind = std.text.lower(kind_of(f))
+            if kind == ".woff2" { out.files.push(p.font_file(a, make([("file", text("assets/$f")), ("family", text(out.custom))]))?); continue }
+            if kind != ".ttf" && kind != ".otf" { continue }
+            if face(read(p.path(a.path("assets/$f")))?.view_of()) is .Some(found) { if found.family == out.custom { out.files.push(p.font_file(a, text("assets/$f"))?) } }
+        }
+        if !out.files.any({ f => f.family == out.custom }) { fail Stop { words: "app.json says \"font\": \"${out.custom}\", but no font file in ${a.path("assets")} has that family." } }
+    }
+    for f in out.files { if !has(out.families, f.family) { out.families.push(f.family.clone()) } }
+    if out.families.len() > MOST_FAMILIES { fail Stop { words: "An app can have $MOST_FAMILIES font families, and app.json lists ${out.families.len()}." } }
+    // The older way named no list: the first family is what `.Custom` draws.
+    if out.custom == "" && out.families.len() > 0 { out.custom = out.families[0].clone() }
+    p.named_families(a, out)?
+    out
+}
+
+/// The families that code asks for by `vein.family("...")`.
+pub fn families_named(blood: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let code = uncommented(blood)
+    let at: u64 = 0
+    while at < code.len() {
+        let asked = "vein.family(\""
+        let i = code.find_from(asked, at) ?? code.len()
+        if i >= code.len() { break }
+        let from = i + asked.len()
+        let to = code.find_from("\"", from) ?? code.len()
+        if to >= code.len() { break }
+        out.push(code[from..to].clone())
+        at = to + 1
+    }
+    out
+}
+
+fn Project.named_families(p: Project, a: App, set: FontSet) needs { Mac } fails { Stop } {
+    for k in p.used(a.name) {
+        // The framework's own code only shows names in its docs and tests.
+        if k.folder.starts_with(p.pkg) { continue }
+        for f in code_in(p.path(k.folder)) {
+            if f.ends_with("_tests.blood") { continue }
+            for name in families_named(read_text(p.path(join(k.folder, f)))?) {
+                if !has(set.families, name) { fail Stop { words: "${join(k.folder, f)} uses the font family \"$name\", which app.json does not list in \"fonts\"." } }
+            }
+        }
+    }
+}
+
+// What each platform gets
+
+fn distance(f: FontFile, weight: u64) -> u64 { if weight < f.low { f.low - weight } else if weight > f.high { weight - f.high } else { 0 } }
+
+/// The file of a family that serves a weight best: with the wanted slant if there is one.
+fn best(files: Vec<FontFile>, family: str, weight: u64, italic: bool) -> Option<FontFile> {
+    let found: Option<FontFile> = .None
+    let score: u64 = 100000
+    for f in files {
+        if f.family != family { continue }
+        let mine = distance(f, weight) + (if f.italic != italic { 10000 } else { 0 })
+        if mine < score { score = mine; found = .Some(f.clone()) }
+    }
+    found
+}
+
+const WEIGHTS: [u64; 4] = [400, 500, 600, 700]
+
+/// "families" and "faces" for the hosts of iPhone, Mac and Android: each face number with its file. A face that asks
+/// for italic without an italic file says "slant", and the host leans the letters.
+pub fn Project.face_table(p: Project, a: App) -> (Data, Data) needs { Mac } fails { Stop } {
+    let set = p.fonts(a)?
+    let native: Vec<FontFile> = []
+    for f in set.files { if !f.woff2 { native.push(f.clone()) } }
+    let faces: Vec<Data> = []
+    let slots: Vec<(u64, str, bool)> = []
+    for k in 0..set.families.len() {
+        if !native.any({ f => f.family == set.families[k] }) { fail Stop { words: "The font \"${set.families[k]}\" has only .woff2 files, which only browsers read. Add its .ttf or .otf." } }
+        for italic in [false, true] { for i in 0..4 { slots.push((64 + k * 8 + (if italic { 4 } else { 0 }) + i, set.families[k].clone(), italic)) } }
+    }
+    // `.Custom` is one family of its own, in the four faces from 28.
+    if set.custom != "" { for i in 0..4 { slots.push((28 + i, set.custom.clone(), false)) } }
+    for (slot, family, italic) in slots {
+        let weight = WEIGHTS[slot % 4]
+        let file = best(native, family, weight, italic) ?? continue
+        faces.push(make([("slot", .Number("$slot")), ("file", text(file.file)), ("weight", .Number("$weight")), ("variable", .Flag(file.low != file.high)), ("slant", .Flag(italic && !file.italic))]))
+    }
+    (texts(set.families.clone()), .List(faces))
+}
+
+// The web
+
+/// The @font-face rules of the page, and the tags that load the files before they are needed.
+pub struct WebFonts { rules: str, preload: str, families: Vec<str> }
+
+pub fn Project.web_fonts(p: Project, a: App) -> WebFonts needs { Mac } fails { Stop } {
+    let set = p.fonts(a)?
+    let out = WebFonts { rules: "", preload: "", families: set.families.clone() }
+    let done: Set<str> = Set.new()
+    for f in set.files {
+        let key = "${f.family}|${f.low}|${f.high}|${f.italic}"
+        if !done.insert(key.clone()) { continue }
+        // The packed file first, where there is one: it is the smaller download.
+        let same: Vec<str> = []
+        for packed_first in [true, false] {
+            for g in set.files { if g.woff2 == packed_first && "${g.family}|${g.low}|${g.high}|${g.italic}" == key { same.push(g.file.clone()) } }
+        }
+        let weight = if f.low == f.high { "${f.low}" } else { "${f.low} ${f.high}" }
+        let sources = std.text.join(same.map { s => "url(\"${s.replace("\"", "%22")}\")" }, ", ")
+        out.rules.push("@font-face { font-family: \"${f.family}\"; src: $sources; font-weight: $weight; font-style: ${if f.italic { "italic" } else { "normal" }}; font-display: block; }\n")
+        out.preload.push("\n<link rel=\"preload\" href=\"${escaped(same[0]).replace("\"", "&quot;")}\" as=\"font\" crossorigin>")
+    }
+    out
+}

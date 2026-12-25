@@ -1,0 +1,149 @@
+/// Slider, drawn as a pulse line.
+namespace vein
+
+/// As wide as the space around it. `words` is what VoiceOver says. The needle stays under the finger, or catches up with
+/// one that came down beside it, the strokes around it rise, and the line gives a little past its ends.
+pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, range: Range, send: |f32| -> Msg) {
+    let e = around.tuned(.Slider)
+    let at = range.share(value)
+    let row = e
+    inset(mut v, row, key, 0.0, 4.0) { mut v =>
+        let s = e.theme.size
+        let dim = faded(mut v, e)
+        v.stack("slider", ui.Box { h: .Fixed(s.slider_h), style: dim }) { mut v =>
+            let wide = v.room(ui.Size { w: v.width() - 64.0, h: s.slider_h }).w
+            let span = std.num.max<f32>(wide - s.thumb_w, 1.0)
+            let own = e.theme.parts
+            let painted = own.slider_track != 0u32 || own.slider_fill != 0u32 || own.slider_thumb != 0u32
+            let t = if e.is_disabled() {
+                let still = slider_slide(mut v, "at", at, !painted)
+                v.slide_set(still, at)
+                SliderAt { at: v.slide_now(still), grip: slider_slide(mut v, "grip", 0.0, !painted), past: slider_slide(mut v, "past", 0.0, !painted) }
+            } else {
+                slider_pan(mut v, e, at, value, range, span, !painted)
+            }
+            if t.next is .Some(x) { v.answer(send(x)) }
+            let off = e.is_disabled()
+            press_box(mut v, "action", words, .Fill, .Fill, v.style(if off { ui.Style { font: silent() } } else { unseen() }), off, send(range.stepped(value, 1)))
+            v.describe(if off { ui.ADJUSTABLE } else { 0u8 }, "${(at * 100.0 + 0.5).to_u64()}%")
+            if !off { v.adjusts(send(range.stepped(value, -1)), send(range.stepped(value, 1))) }
+            let held = t.held
+            if painted {
+                let pos = if e.is_disabled() { at } else { ui.clamp01(t.at.x + t.grip.x) }
+                slider_parts(mut v, e, pos, t.past.x * span, wide, span)
+                return
+            }
+            // It swells under the finger: the strokes rise and the needle grows. Neither that nor the value on its way
+            // runs `draw` again: the canvas follows them.
+            let up = v.live("up", if held || e.held == v.scope_id().child("action") { 1.0 } else { 0.0 }, e.theme.motion.press)
+            let line = e.theme.pulse
+            let shape = Pulse { needle: s.slider_h * 0.5, ..line }
+            let full = Pulse { crest: s.slider_h * 0.62, reach: line.reach + 1.5, needle: s.slider_h * 0.72, ..line }
+            let steps = range.steps()
+            let needle = e.color(.Primary)
+            let (ink, off) = (e.accent(), e.of(e.theme.colors.tick))
+            v.canvas_static("pulse", ui.Size { w: wide, h: s.slider_h }) { mut g =>
+                shape.draw(mut g, s.thumb_w * 0.5, span, s.slider_h, full, steps, ink, off, needle)
+            }
+            for of in [t.at, t.grip, t.past, up] { v.follow_last(of, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0 }]) }
+            v.decorative()
+        }
+    }
+}
+
+/// The slider of a theme that paints its track or its thumb itself.
+priv fn slider_parts<Msg>(mut v: ui.View<Msg>, e: Env, pos: f32, stretch: f32, wide: f32, span: f32) {
+    let s = e.theme.size
+    v.row("rail", ui.Box { w: .Fixed(wide + std.f32.abs(stretch)), h: .Fill, align: .Center }) { mut v =>
+        v.shift(std.num.min<f32>(stretch, 0.0), 0.0)
+        bar(mut v, e, "bar", pos, s.slider_track - std.f32.abs(stretch) * 0.1, e.theme.parts.slider_track, .SliderTrack, e.theme.parts.slider_fill, .SliderFill)
+    }
+    v.decorative()
+    let action = v.scope_id().child("action")
+    v.col("knob", ui.Box { w: .Fixed(s.thumb_w), h: .Fill, justify: .Center }) { mut v =>
+        v.shift(pos * span + stretch, 0.0)
+        let under = e.theme.shadows.thumb
+        let hovered = e.hovered(mut v, action)
+        let base = ui.Style { shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, transition: .Snap, ..e.knob(e.theme.shape.thumb) }
+        if e.theme.colors.thumb is .Some(own) { base.bg = .Some(e.of(own)) }
+        if hovered { base.bg = .Some(e.under_mouse(base.bg ?? ui.Color.clear(), true)) }
+        piece(mut v, e, "thumb", ui.Box { h: .Fixed(s.thumb_h) }, e.theme.parts.slider_thumb, .SliderThumb, base, Doing { on: pos, hovered })
+    }
+    v.decorative()
+}
+
+/// Where a slider is: the value or the finger, what is added while the thumb catches up with a finger that came down
+/// beside it, how far past an end it gives as a part of the whole, whether a finger has it, and the value to send.
+priv struct SliderAt { at: ui.Slide, grip: ui.Slide, past: ui.Slide, held: bool = false, next: Option<f32> = .None }
+
+/// Follows a finger on the slider. With `followed`, what is drawn only follows the numbers: moving them runs no `draw`,
+/// and with steps a finger's move within one step is not even sent.
+priv fn slider_pan<Msg>(mut v: ui.View<Msg>, e: Env, at: f32, value: f32, range: Range, span: f32, followed: bool) -> SliderAt {
+    let stepped = range.step > 0.0
+    let pos = slider_slide(mut v, "at", at, followed)
+    // What is added to it while a thumb without steps catches up with a finger that came down beside it.
+    let grip = slider_slide(mut v, "grip", 0.0, followed)
+    let past = slider_slide(mut v, "past", 0.0, followed)
+    // How far the finger was from the thumb when it came down, kept for the steps, where the thumb does not follow it.
+    let finger = slider_slide(mut v, "finger", 0.0, true)
+    let Option.Some(ev) = v.pan(.Sideways) else {
+        // Held still, or between the moves of a finger: the thumb stays under it.
+        if !(finger.held && !stepped) { v.slide_to(pos, at, if finger.held { e.theme.motion.follow } else { e.theme.motion.settle }) }
+        return SliderAt { at: v.slide_now(pos), grip, past, held: finger.held }
+    }
+    let thumb = e.theme.size.thumb_w
+    let raw = (ev.x - ev.rect.x - thumb * 0.5) / span
+    let off = if stepped { finger.x } else { grip.to }
+    let shown = pos.x + grip.x
+    if ev.kind is .Start {
+        off = pos.x - raw
+        // Beside the thumb: it comes to the finger.
+        let far = std.f32.abs(off) * span > thumb * 0.6
+        if !stepped { v.slide_set(grip, off) }
+        if far {
+            off = 0.0
+            if !stepped { v.slide_to(grip, 0.0, e.theme.motion.follow) }
+        }
+        shown = pos.x
+    }
+    let aim = raw + off
+    let over = aim - ui.clamp01(aim)
+    let give = 16.0 * (1.0 - 1.0 / (std.f32.abs(over) * span / 60.0 + 1.0)) / span
+    v.slide_hold(past, if over < 0.0 { 0.0 - give } else { give }, 0.0)
+    let next = range.at(aim)
+    let done = ev.kind is .End | .Cancel
+    if next != value {
+        let to = range.share(next)
+        if !(to > 0.0) || !(to < 1.0) { v.feel(.Knock) } else if stepped && range.step / std.num.max<f32>(range.max - range.min, 0.0001) > 0.015 { v.feel(.Tick) }
+    }
+    if done {
+        v.slide_set(finger, 0.0)
+        v.slide_set(grip, 0.0)
+        if !stepped { v.slide_hold(pos, ui.clamp01(shown), 0.0) }
+        v.slide_to(pos, range.share(next), e.theme.motion.follow)
+        v.slide_to(past, 0.0, e.theme.motion.slide)
+    } else if stepped {
+        v.slide_hold(finger, off, 0.0)
+        v.slide_to(pos, range.share(next), e.theme.motion.follow)
+        // Nothing more matters until the finger is on the next step. Past an end the line gives with every move.
+        let wide = range.step / std.num.max<f32>(range.max - range.min, 0.0001)
+        let step = range.share(next)
+        if followed && !(std.f32.abs(over) > 0.0) {
+            let left = ev.rect.x + thumb * 0.5 + (std.num.max<f32>(step - wide * 0.5, 0.0) - off) * span
+            let right = ev.rect.x + thumb * 0.5 + (std.num.min<f32>(step + wide * 0.5, 1.0) - off) * span
+            v.quiet_within(ui.Rect { x: left, y: -100000.0, w: std.num.max<f32>(right - left, 0.0), h: 200000.0 })
+        }
+    } else {
+        // The finger is the number: `finger` only says that there is one.
+        v.slide_hold(finger, raw, 0.0)
+        v.slide_hold(pos, raw, ev.vx / span)
+    }
+    SliderAt { at: v.slide_now(pos), grip: v.slide_now(grip), past: v.slide_now(past), held: !done, next: if next == value || ev.kind is .Cancel { .None } else { .Some(next) } }
+}
+
+/// The slide `name`. A `live` one is only followed: moving it runs no `draw`.
+priv fn slider_slide<Msg>(mut v: ui.View<Msg>, name: str, start: f32, live: bool) -> ui.Slide {
+    let s = v.slide(name, start)
+    // Asked for where it is already going, so that asking changes nothing.
+    if live { v.live(name, s.to, ui.motion.SETTLE) } else { s }
+}

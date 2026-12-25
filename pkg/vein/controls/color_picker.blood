@@ -1,0 +1,57 @@
+/// A row of colors to pick from, and the round sample one is shown as.
+namespace vein
+
+/// `ColorPicker`, as a row of swatches to tap or slide over. Colors are `0xRRGGBB`; `names` are for VoiceOver.
+pub fn color_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, colors: [u32], names: [str], chosen: u64, send: |u64| -> Msg) {
+    let e = around.tuned(.Swatches)
+    let row = e
+    inset(mut v, row, key, 0.0, 9.0) { mut v =>
+        span(mut v, e, "label", words, .Body, .Primary)
+        spacer(mut v)
+        let dim = faded(mut v, e)
+        v.row("swatches", ui.Box { w: .Hug, gap: e.space(.Lines), align: .Center, style: dim }) { mut v =>
+            if !e.is_disabled() && slid_over(mut v, colors.len(), chosen) is .Some(i) { v.answer(send(i)) }
+            for i in 0..colors.len() {
+                v.stack_ix(i, ui.Box.fixed(e.theme.size.swatch, e.theme.size.swatch)) { mut v =>
+                    let name = if i < names.len() { names[i].clone() } else { e.say("Color") }
+                    swatch_dot(mut v, e, colors[i], name, i == chosen, send(i))
+                }
+            }
+        }
+    }
+}
+
+/// How thick the ring round a chosen color is.
+priv const RING: f32 = 2.5
+
+/// A round sample of a color to press, with a ring while it is the one. Fills the container it is in.
+fn swatch_dot<Msg>(mut v: ui.View<Msg>, e: Env, rgb: u32, name: str, on: bool, move msg: Msg) {
+    let c = ui.Color.from_rgb(rgb, 1.0)
+    let st = v.style(unseen())
+    press_box(mut v, "action", name, .Fill, .Fill, st, e.is_disabled(), move msg)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    let picked = v.live("on", if on { 1.0 } else { 0.0 }, e.theme.motion.mark)
+    let ring = v.style(ui.Style { corners: .Circle, border_w: RING, border: .Some(c), transition: .Snap, pad: ui.Insets.zero() })
+    v.col("ring", ui.Box { h: .Fill }) { mut v =>
+        v.follow(picked, [ui.Stop { at: 0.0, scale: 0.6, opacity: 0.0 }, ui.Stop { at: 0.67, scale: 0.868 }, ui.Stop { at: 1.0 }])
+        v.rect("line", ui.Box { h: .Fill, style: ring })
+    }
+    v.decorative()
+    let down = e.pressing(mut v, v.scope_id().child("action"), false)
+    // The sample keeps as far inside the ring as the ring is thick.
+    let ring_room = ui.Insets.all(RING * 2.0)
+    v.col("dot", ui.Box { h: .Fill, pad: ring_room }) { mut v =>
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.88 }])
+        shape(mut v, "ink", .Fill, .Fill, c, .Circle, 0.0)
+    }
+    // Black on a dark ground and white on a light one would be lost without a line round them.
+    let bright = c.r * 0.3 + c.g * 0.6 + c.b * 0.1
+    if bright < 0.15 || bright > 0.9 {
+        let line = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(e.of(e.theme.colors.outline)), pad: ui.Insets.zero() })
+        v.col("edge", ui.Box { h: .Fill, pad: ring_room }) { mut v =>
+            v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.88 }])
+            v.rect("line", ui.Box { h: .Fill, style: line })
+        }
+        v.decorative()
+    }
+}

@@ -1,0 +1,517 @@
+/// Button, with SwiftUI's button styles, control sizes and roles.
+namespace vein
+
+/// `Floating` is a `.Bordered` button to lie over other content: its ground lets nothing through.
+@derive(Copy, Eq)
+pub enum ButtonStyle {
+    Plain, Bordered, Prominent, Floating
+    /// A style of your own: its number is a painter's, which `App.paint` draws behind the words. The words are tinted;
+    /// the box has the size and corners of a `.Bordered` button.
+    Own(u32)
+}
+@derive(Copy, Eq)
+pub enum ControlSize { Small, Regular, Large }
+@derive(Copy, Eq)
+pub enum Role { Normal, Cancel, Destructive }
+
+/// `ButtonSpec {}` is SwiftUI's default button.
+@derive(Copy)
+pub struct ButtonSpec {
+    pub style: ButtonStyle = .Plain
+    pub size: ControlSize = .Regular
+    pub role: Role = .Normal
+    pub disabled: bool = false
+    /// As wide as the space around it.
+    pub fill: bool = false
+    /// Only the symbol shows; the words are what a screen reader says.
+    pub bare: bool = false
+}
+
+/// In a section a plain button is the whole row, as in SwiftUI. `symbol` is an SF Symbol before the words.
+pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, spec: ButtonSpec, move msg: Msg, symbol: str = "") {
+    let e = around.tuned(.Button)
+    let ink: Ink = if spec.role is .Destructive { .Red } else { .Tint }
+    let spec = ButtonSpec { disabled: spec.disabled || e.off, ..spec }
+    if spec.role is .Destructive { v.destroys() }
+    let (rows, _) = row_place(v)
+    if rows && spec.style is .Plain {
+        let off = spec.disabled || e.busy
+        tap_cell(mut v, e, key, words, 0.0, if off { .Disabled } else { .Button }, move msg) { mut v =>
+            if symbol != "" { v.system_symbol("symbol", symbol, e.pt(24.0), e.pt(e.theme.text.body), ui.FACE_REGULAR, .Color { color: e.color(if off { .Tertiary } else { ink }) }); v.decorative() }
+            span(mut v, e, "label", words, .Body, if off { .Tertiary } else { ink })
+            v.transition(e.theme.text_motion.words)
+            if e.busy { spacer(mut v); waiting(mut v, "wait", e.color(.Secondary), e.theme.size.activity) }
+        }
+        return
+    }
+    if rows {
+        inset(mut v, e, key, 0.0, 15.0) { mut v => pill(mut v, e, "button", words, symbol, spec, ink, msg.clone()) }
+    } else { pill(mut v, e, key, words, symbol, spec, ink, move msg) }
+}
+
+/// Buttons side by side. When their words do not fit like that, they stand one over the other, each as wide as the
+/// row, as Apple's do, and none is cut. Write the one that goes ahead last: it is at the right end, or on top.
+/// With `fill: true` they share the row equally.
+///
+/// ```blood
+/// vein.buttons(mut v, e, "ask") { mut v =>
+///     vein.button(mut v, e, "later", "Not now", vein.ButtonSpec { style: .Bordered, fill: true }, .Later)
+///     vein.button(mut v, e, "go", "Allow notifications", vein.ButtonSpec { style: .Prominent, fill: true }, .Allow)
+/// }
+/// ```
+pub fn buttons<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { gap: e.space(.Near), justify: .Center, stacks: true }, body)
+}
+
+/// A row that does something, with a word about it on the right.
+pub fn button_row<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: str, move msg: Msg) {
+    let e = around.tuned(.Button)
+    let row = e
+    said_cell(mut v, row, key, words, value, 0.0, .Grows(e.is_disabled()), move msg) { mut v =>
+        span(mut v, e, "label", words, .Body, if e.is_disabled() { .Tertiary } else { .Tint })
+        spacer(mut v)
+        span(mut v, e, "value", value, .Subheadline, .Secondary)
+        if e.busy { waiting(mut v, "wait", e.color(.Secondary), e.theme.size.activity) }
+    }
+}
+
+priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, spec: ButtonSpec, ink: Ink, move msg: Msg) {
+    let s = around.theme.size
+    let (tall, pad_side, size): (f32, f32, f32) = match spec.size {
+        .Small => (s.button_small, s.button_small_pad, s.button_small_text)
+        .Regular => (s.button, s.button_pad, s.button_text)
+        .Large => (s.button_large, s.button_large_pad, s.button_large_text)
+    }
+    let off = spec.disabled || around.busy
+    let e = around
+    let h = e.tall(tall)
+    let side = pad_side
+    let strong = spec.style is .Prominent
+    let plain = spec.style is .Plain
+    let r = e.theme.shape.control
+    if plain { side = e.theme.size.plain_pad }
+    let hovered = e.hovered(mut v, v.scope_id().child(key))
+    let c = e.theme.colors
+    let quiet = if plain || strong || spec.role is .Destructive { e.color(ink) } else { e.picked(c.on_fill, e.color(ink)) }
+    // What a prominent button is filled with, and its words.
+    let (bold, on_bold) = if spec.role is .Destructive { (e.fill_ink(.Red), e.color(.OnTint)) } else { e.prominent() }
+    let base = ui.Style {
+        font: e.control_font(e.pt(size), if e.theme.shape.outline > 1.0 && !plain { ui.FACE_BOLD } else { e.theme.text.control_weight })
+        color: .Some(if off { e.picked(c.disabled_ink, e.color(.Tertiary)) } else if strong { on_bold } else { quiet })
+        opacity: 1.0, pad: centered(side, h, e.pt(size) * e.theme.text.scale)
+    }
+    // A button that is painted, or says its words another way, is a stack, so its id is in there.
+    let painter = match spec.style { .Own(n) => n, _ => e.theme.parts.button }
+    // In some looks a finger can touch more of it than shows.
+    let reach = e.reach(h)
+    // With a symbol the two are drawn over the button, which says the words and shows none.
+    let marked = symbol != ""
+    let layered = painter != 0u32 || reach > h || marked
+    let id = if layered { v.scope_id().child(key).child("face") } else { v.scope_id().child(key) }
+    let pushed: f32 = 0.0
+    // How it gives way under a finger follows a live number: all of it, and its ground. A look that paints itself is
+    // told how far in `draw`.
+    let gives = painter == 0u32 && !off
+    let held: Option<ui.Slide> = if gives { .Some(e.pressing(mut v, id, false)) } else { .None }
+    let whole = [ui.Stop { at: 0.0 }; 2]
+    let ground = [ui.Stop { at: 0.0 }; 2]
+    let st = {
+        let p = if off || gives { 0.0 } else { e.touch(mut v, id, false) }
+        pushed = p
+        let fill = e.lifted(v, e.of(e.theme.colors.fill))
+        // It lies over anything, and a fill may be see-through.
+        let own = if plain { ui.Color.clear() } else if off && c.disabled_fill is .Some(_) { e.lifted(v, e.picked(c.disabled_fill, e.of(e.theme.colors.fill))) } else if strong && !off { bold } else if spec.style is .Floating { ui.Color.over_srgb(e.of(e.theme.colors.panel), fill.with_alpha(1.0), fill.a) } else { fill }
+        let bg = e.under_mouse(if plain { own } else { ui.Color.over_srgb(own, ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken * p) }, hovered)
+        let full = ui.Style { font: base.font, color: base.color, pad: base.pad, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), opacity: 1.0 - (if plain { e.theme.state.press_fade } else { 0.0 }) * p, transition: .Snap }
+        if gives {
+            let deep = e.under_mouse(if plain { own } else { ui.Color.over_srgb(own, ui.Color.from_rgb(0u32, 1.0), e.theme.state.press_darken) }, hovered)
+            let dim = if plain { 1.0 - e.theme.state.press_fade } else { 1.0 }
+            whole[1] = ui.Stop { at: 1.0, scale: 1.0 - (if plain { 0.0 } else { e.theme.state.press_shrink }), opacity: dim }
+            // The key goes down onto its lip.
+            if !plain { whole[1].y = e.theme.shadows.button.dy }
+            ground[0] = ui.Stop { at: 0.0, fill: .Some(bg) }
+            ground[1] = ui.Stop { at: 1.0, fill: .Some(deep), shadow: if plain { .None } else { .Some(0.0) } }
+        }
+        if plain { full } else {
+            let under = e.theme.shadows.button
+            let lifted = if off || under.alpha <= 0.0 { full } else { ui.Style { shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, ..full } }
+            e.keyed(lifted, r, h)
+        }
+    }
+    // Pressed, it gives way a little.
+    let give = if plain || off || gives { 0.0 } else { e.theme.state.press_shrink * e.touch(mut v, id, false) }
+    let styled = e.ringed(st)
+    let told = e.told(painter, .Button, styled, Doing { press: pushed, hovered, index: style_index(spec.style) })
+    let mark = e.pt(size)
+    let beside = e.theme.size.button_symbol_gap
+    // The symbol's box, the gap and the words, between the button's sides.
+    let said: f32 = if spec.bare { 0.0 } else { beside + v.measure_text(words, base.font) }
+    let w: ui.Sizing = if spec.fill { .Fill } else if marked { .Fixed(std.num.max<f32>(side * 2.0 + mark * 1.25 + said, if spec.bare { reach } else { 0.0 })) } else { .Hug }
+    // What cannot be pressed is a line of words, which paints no ground of its own.
+    let still = spec.disabled || e.busy
+    if !layered {
+        let look = v.style(styled)
+        if still {
+            let _ = move msg
+            // As wide as with its words, so that nothing around it moves.
+            v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(ui.Style { pad: ui.Insets.zero(), ..styled }) }) { mut v =>
+                let words_only = bare(styled)
+                v.text_box("words", words, .Fill, .Fixed(h), v.style(if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only }))
+                v.describe_disabled()
+                if e.busy {
+                    v.describe(0u8, around.say("Loading"))
+                    v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", styled.color ?? e.color(.Primary), e.theme.size.activity) }
+                }
+            }
+        } else {
+            v.button_box(key, words, w, .Fixed(h), look, move msg)
+            v.transition(e.theme.text_motion.words)
+            v.zoom_last(1.0 - give)
+            if held is .Some(at) {
+                let all = [ui.Stop { fill: ground[0].fill, radius: ground[0].radius, ..whole[0] }, ui.Stop { fill: ground[1].fill, radius: ground[1].radius, shadow: ground[1].shadow, ..whole[1] }]
+                v.follow_last(at, all)
+            }
+        }
+        return
+    }
+    // A painted button is its painter's box with the words over it. Painted over, it stays within its corners.
+    let clip = v.style(ui.Style { clip_children: painter >= OVER, corners: styled.corners, radius: styled.radius, pad: ui.Insets.zero() })
+    let spin = styled.color ?? e.color(.Primary)
+    let tall = reach > h
+    let outer = if tall { ui.StyleId.none() } else { clip }
+    v.stack(key, ui.Box { w, h: .Fixed(reach), style: outer }) { mut v =>
+        if tall {
+            // The ground shows in the middle, and its words stand over all that can be touched.
+            v.col("shown", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                v.stack("cut", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
+                    if painter != 0u32 { backing(mut v, styled, told) }
+                    else {
+                        let under = v.style(ui.Style { pad: ui.Insets.zero(), ..styled })
+                        v.rect("ground", ui.Box { h: .Fill, style: under })
+                        if held is .Some(at) { v.follow_last(at, ground) }
+                    }
+                }
+            }
+        } else if painter != 0u32 { backing(mut v, styled, told) }
+        else if still { v.rect("ground", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets.zero(), ..styled }) }) }
+        let plate = if painter != 0u32 || tall { bare(styled) } else { styled }
+        let words_only = if tall { ui.Style { pad: centered(side, reach, e.pt(size) * e.theme.text.scale), ..plate } } else { plate }
+        let front = v.style(if marked { ui.Style { font: silent(), ..words_only } } else if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
+        if e.busy {
+            let _ = move msg
+            v.text_box("face", words, .Fill, .Fixed(reach), front)
+            v.describe_disabled()
+            v.describe(0u8, around.say("Loading"))
+            v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", spin, e.theme.size.activity) }
+        } else {
+            press_box(mut v, "face", words, .Fill, .Fixed(reach), front, spec.disabled, move msg)
+            v.transition(e.theme.text_motion.words)
+        }
+        // One whose words stand on their own ground takes its color there.
+        if held is .Some(at) && !tall { v.follow_last(at, ground) }
+        if marked && !e.busy {
+            let ink = styled.color ?? e.color(.Primary)
+            let faded = v.style(ui.Style { opacity: styled.opacity, transition: .Snap, pad: ui.Insets.zero() })
+            v.row("marked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: beside, style: faded }) { mut v =>
+                v.decorative()
+                v.system_symbol("symbol", symbol, mark * 1.25, mark, ui.FACE_MEDIUM, .Color { color: ink })
+                if !spec.bare { v.text("words", words, v.style(ui.Style { font: base.font, color: .Some(ink), pad: ui.Insets.zero() })) }
+            }
+        }
+        v.zoom(1.0 - give)
+        if held is .Some(at) { v.follow(at, whole) }
+    }
+}
+
+priv fn style_index(s: ButtonStyle) -> u64 { match s { .Plain => 0, .Bordered => 1, .Prominent => 2, .Floating => 3, .Own(_) => 4 } }
+
+/// A button made of your own content, like SwiftUI's `Button { } label: { }` with a style of your own. `b` is its box:
+/// size, padding and surface (`b.style`: background, corners). It is as tall as its content unless `b` says otherwise,
+/// and buttons inside it work by themselves. `words` is what VoiceOver says.
+///
+/// It gives way under a finger by `theme.state.press_shrink`. `body` gets 1 while a finger is on it and 0 otherwise,
+/// to look pressed in a way of its own; what should move there follows a `v.live` number of its own.
+///
+/// ```blood
+/// let card = ui.Box { pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card)), corners: .Squircle, radius: e.theme.shape.card }) }
+/// vein.pressable(mut v, e, "run", "Morning run", card, .Open) { mut v, down =>
+///     vein.span(mut v, e, "name", "Morning run", .Headline, .Primary)
+/// }
+/// ```
+@inline
+pub fn pressable<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
+    let e = around.tuned(.Button)
+    let off = e.is_disabled()
+    let look = v.lookup_style(b.style)
+    let fade = v.style(ui.Style { opacity: e.faint(), pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
+        let id = v.scope_id().child("press")
+        let held = !off && e.held == id
+        let p: f32 = if held { 1.0 } else { 0.0 }
+        let down = v.live("down", p, e.theme.motion.touch)
+        let was = look.bg ?? ui.Color.clear()
+        let bg = e.under_mouse(was, e.hovered(mut v, id))
+        let face = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), pad: ui.Insets.zero(), transition: .Snap, ..look }))
+        press_box(mut v, "press", words, .Fill, .Fill, face, off, move msg)
+        v.col("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v => body(mut v, p) }
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - e.theme.state.press_shrink }])
+    }
+}
+
+/// A button that is one symbol with nothing behind it, like the ones in a navigation bar. `words` is what VoiceOver says.
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg) {
+    icon_button_with(mut v, around, key, words, symbol, around.tuned(.IconButton).theme.size.icon_button_symbol, .None, move msg)
+}
+
+/// `icon_button` with its symbol at `points` and in a color of its own, for one that stands for a picture,
+/// such as the person in a profile button.
+pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, points: f32, color: ui.Color, move msg: Msg) {
+    icon_button_with(mut v, around, key, words, symbol, points, .Some(color), move msg)
+}
+
+/// Without a color it is the text's.
+priv fn icon_button_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, points: f32, own: Option<ui.Color>, move msg: Msg) {
+    let around = around.tuned(.IconButton)
+    if around.barred || v.springs.barred { lone_button(mut v, around, key, words, symbol, own, move msg); return }
+    let side = around.theme.size.icon_button
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        let id = v.scope_id().child("action")
+        let e = around
+        let off = e.is_disabled()
+        let hovered = e.hovered(mut v, id)
+        let base = unbacked(e, e.theme.shape.bar, ui.Insets.zero(), silent())
+        let bg = e.under_mouse(base.bg ?? ui.Color.clear(), hovered)
+        let face = if hovered { ui.Style { bg: .Some(bg), hover_bg: .Some(bg), ..base } } else { base }
+        let painter = e.theme.parts.icon_button
+        let shown = e.ringed(face)
+        let st = v.style(ui.Style { opacity: shown.opacity * e.faint(), ..shown })
+        press_box(mut v, "action", words, .Fill, .Fill, st, off, move msg)
+        v.painted_last(e.told(painter, .IconButton, shown, Doing { hovered }))
+        let color = own ?? e.color(.Primary)
+        let box = std.num.min<f32>(std.num.max<f32>(points * 1.34, side * 0.545_454_5), side)
+        v.col("over", ui.Box { h: .Fill, pad: ui.Insets.all((side - box) * 0.5) }) { mut v =>
+            v.decorative()
+            if e.busy { v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", e.color(.Primary), e.theme.size.activity) } }
+            else { v.system_symbol("icon", symbol, box, points, ui.FACE_MEDIUM, .Color { color: color.with_alpha(e.faint()) }) }
+        }
+    }
+}
+
+/// The ground a button of a page's bar stands on, `Sizes.button` high, in the middle of what a finger can touch.
+priv fn bar_ground<Msg>(mut v: ui.View<Msg>, e: Env, down: Option<ui.Slide>, hovered: bool) {
+    let c = e.theme.colors
+    let r = e.theme.shape.control
+    let under = e.theme.shadows.button
+    let fill = e.lifted(v, e.of(c.fill))
+    // Under the mouse it lights up as a menu's line does, at once, and goes out softly. It does not lift. A finger or
+    // the button that presses it shows the pressed fill instead.
+    let lit = ui.Color.over_srgb(fill, e.of(c.panel_fill).with_alpha(1.0), e.of(c.panel_fill).a)
+    let over = hovered && !(down is .Some(at) && at.to > 0.5)
+    let high = std.num.min<f32>(e.theme.size.button, e.theme.size.icon_button)
+    let base = e.keyed(ui.Style { bg: .Some(fill), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: if e.is_disabled() { 0.0 } else { under.alpha }, pad: ui.Insets.zero(), transition: .Snap }, r, high)
+    v.col("ground", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.xy((e.theme.size.icon_button - high) * 0.5, 0.0) }) { mut v =>
+        v.decorative()
+        v.rect("fill", ui.Box { h: .Fixed(high), style: v.style(base) })
+        if down is .Some(at) { v.follow_last(at, [ui.Stop { at: 0.0, fill: .Some(fill) }, ui.Stop { at: 1.0, fill: .Some(e.of(c.fill_pressed)), shadow: .Some(0.0) }]) }
+    }
+    if down is .None { return }
+    v.col("lit", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.xy((e.theme.size.icon_button - high) * 0.5, 0.0) }) { mut v =>
+        v.decorative()
+        let glow = v.live("glow", if over { 1.0 } else { 0.0 }, e.theme.motion.touch)
+        v.rect("fill", ui.Box { h: .Fixed(high), style: v.style(e.keyed(ui.Style { bg: .Some(lit), pad: ui.Insets.zero() }, r, high)) })
+        v.follow_last(glow, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+    }
+}
+
+/// One symbol on a ground of its own, in the bar of a page.
+priv fn lone_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str, own: Option<ui.Color>, move msg: Msg) {
+    let side = e.theme.size.icon_button
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        let id = v.scope_id().child("action")
+        let down = e.pressing(mut v, id, false)
+        bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
+        bar_face(mut v, e, words, symbol, own, move msg)
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
+    }
+}
+
+/// The back button of a column that says nothing itself: it gives the answer its `split_view` holds, at `at`.
+priv fn held_back<Msg>(mut v: ui.View<Msg>, around: Env, words: str, at: u32) {
+    let e = around.tuned(.IconButton)
+    let side = e.theme.size.icon_button
+    v.stack("back", ui.Box.fixed(side, side)) { mut v =>
+        let id = v.scope_id().child("action")
+        let down = e.pressing(mut v, id, false)
+        bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
+        v.button_held("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.ringed(unseen()) }), at)
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let points = e.theme.size.bar_symbol
+            v.system_symbol("icon", "chevron.backward", points + 8.0, points, ui.FACE_MEDIUM, .Color { color: e.color(.Primary) })
+        }
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
+    }
+}
+
+/// What the mouse is over, `inset` points inside its box: the plate of a menu's line.
+priv fn hover_plate<Msg>(mut v: ui.View<Msg>, e: Env, key: str, over: bool, inset: f32, r: f32) {
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets.all(inset) }) { mut v =>
+        v.decorative()
+        let shown = v.live("lit", if over { 1.0 } else { 0.0 }, e.theme.motion.touch)
+        shape(mut v, "fill", .Fill, .Fill, e.of(e.theme.colors.panel_fill), e.corners(r), r)
+        v.follow_last(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+    }
+}
+
+/// The button of a bar and its symbol, with nothing under them.
+priv fn bar_face<Msg>(mut v: ui.View<Msg>, e: Env, words: str, symbol: str, own: Option<ui.Color>, move msg: Msg) {
+    let st = v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.ringed(unseen()) })
+    press_box(mut v, "action", words, .Fill, .Fill, st, e.is_disabled(), move msg)
+    let points = e.theme.size.bar_symbol
+    v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        let ink = (own ?? e.color(.Primary)).with_alpha(e.faint())
+        if e.busy { waiting(mut v, "spin", ink, e.theme.size.activity) }
+        else { v.system_symbol("icon", symbol, points + 8.0, points, ui.FACE_MEDIUM, .Color { color: ink }) }
+    }
+}
+
+/// Buttons of a bar that stand together on one ground, as toolbar items placed together do: `count` of them, each a
+/// `bar_item` declared with the `Env` that `body` gets.
+///
+/// ```blood
+/// vein.bar_group(mut v, e, "tools", 2) { mut v, move e =>
+///     vein.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)
+///     vein.bar_item(mut v, e, "more", "More", "ellipsis", .More)
+/// }
+/// ```
+@inline
+pub fn bar_group<Msg>(mut v: ui.View<Msg>, around: Env, key: str, count: u64, body: |mut ui.View<Msg>, move Env| -> ()) {
+    let e = around.tuned(.IconButton)
+    let side = e.theme.size.icon_button
+    v.stack(key, ui.Box.fixed(count.to_f32() * side, side)) { mut v =>
+        if e.barred { bar_ground(mut v, e, .None, false) }
+        v.row("in", ui.Box { h: .Fill }) { mut v => body(mut v, move e) }
+    }
+}
+
+/// One button of a `bar_group`: a symbol, named `words` for VoiceOver.
+pub fn bar_item<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg) {
+    let e = around
+    let side = e.theme.size.icon_button
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        let id = v.scope_id().child("face").child("action")
+        let down = e.pressing(mut v, id, false)
+        // Only the one under the finger darkens. A small one has less room for the ground of that.
+        let inset: f32 = if side < 36.0 { 2.0 } else { 5.0 }
+        let r = inside(e.theme.shape.control, inset - 2.0)
+        hover_plate(mut v, e, "over", e.hovered(mut v, id), inset, r)
+        v.col("lit", ui.Box { h: .Fill, pad: ui.Insets.all(inset) }) { mut v =>
+            v.decorative()
+            shape(mut v, "fill", .Fill, .Fill, e.of(e.theme.colors.fill_pressed), e.corners(r), r)
+            v.follow(down, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+        }
+        v.stack("face", ui.Box { h: .Fill }) { mut v =>
+            bar_face(mut v, e, words, symbol, .None, move msg)
+            v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.9 }])
+        }
+    }
+}
+
+/// A button of a bar with whatever you draw on its ground, side by side: a count, a picture, a ring. `words` is what
+/// VoiceOver says for all of it.
+///
+/// ```blood
+/// vein.bar_chip(mut v, e, "streak", "6 days in a row", .Streak) { mut v, move e =>
+///     vein.span(mut v, e, "days", "6", .Headline, .Primary)
+/// }
+/// ```
+@inline
+pub fn bar_chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, move msg: Msg, body: |mut ui.View<Msg>, move Env| -> ()) {
+    let e = around.tuned(.IconButton)
+    let side = e.theme.size.icon_button
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(side) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let down = e.pressing(mut v, id, false)
+        bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
+        v.button_box("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.ringed(unseen()) }), move msg)
+        // What is drawn sets the width.
+        v.row("in", ui.Box { w: .Hug, min_w: side, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Tight), pad: ui.Insets.xy(e.theme.space.item, 0.0) }) { mut v => v.decorative(); body(mut v, Env { barred: false, ..e }) }
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.95 }])
+    }
+}
+
+
+/// A button with nothing behind it, as those of a bar are: only what is on it.
+fn unbacked(e: Env, r: f32, pad: ui.Insets, font: ui.Font) -> ui.Style {
+    let none = ui.Color.clear()
+    ui.Style { font, color: .Some(e.color(.Primary)), pad, bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), corners: e.corners(r), radius: r }
+}
+
+/// The font of the words of a button. They are set a little smaller before they are cut.
+fn Env.control_font(e: Env, size: f32, weight: u8) -> ui.Font {
+    let t = e.theme.text
+    e.type_of(t.control_design ?? t.design, size, weight, .Center).tracked(t.control_tracking).shrinks(t.label_least)
+}
+
+/// The button for the one thing a screen is for: beside the tab bar (`tab_view_with`), as high as it, or anywhere else.
+/// `words` is what VoiceOver says, and with `labelled` the button says it too, beside its icon. While what it opened is
+/// `open`, its icon is a cross.
+pub fn action_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol: str, move msg: Msg, labelled: bool = false, open: bool = false) {
+    let e = around.tuned(.Button)
+    let c = e.theme.colors
+    let high = e.theme.size.fab
+    let r = e.theme.shape.fab
+    let off = e.is_disabled()
+    let font = e.control_font(e.pt(e.theme.size.button_large_text), e.theme.text.control_weight)
+    let points = e.theme.size.fab_symbol
+    let wide = if labelled { 20.0 + points + 10.0 + v.measure_text(words, font) + 22.0 } else { high }
+    v.stack(key, ui.Box.fixed(wide, high)) { mut v =>
+        let id = v.scope_id().child("action")
+        let bg = e.under_mouse(e.picked(c.fab, e.accent()), e.hovered(mut v, id))
+        let ink = e.picked(c.on_fab, e.color(.OnTint)).with_alpha(e.faint())
+        let under = e.theme.shadows.float
+        let look = ui.Style {
+            font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), corners: e.corners(r), radius: r, opacity: e.faint(), transition: .Snap
+            shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, pad: ui.Insets.zero()
+        }
+        let st = v.style(e.ringed(e.keyed(look, r, high)))
+        press_box(mut v, "action", words, .Fill, .Fill, st, off, move msg)
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near) }) { mut v =>
+            v.decorative()
+            v.stack("turning", ui.Box.fixed(points, points)) { mut v =>
+                let turned = v.live("open", if open { 1.0 } else { 0.0 }, e.theme.motion.press)
+                v.system_symbol("icon", symbol, points, points, ui.FACE_SEMIBOLD, .Color { color: ink })
+                if symbol == "plus" {
+                    // An eighth of a turn makes it the cross.
+                    v.follow_last(turned, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, turn: 45.0 }])
+                } else {
+                    v.follow_last(turned, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0, scale: 0.5, turn: 45.0 }])
+                    v.system_symbol("close", "xmark", points, points * 0.9, ui.FACE_SEMIBOLD, .Color { color: ink })
+                    v.follow_last(turned, [ui.Stop { at: 0.0, opacity: 0.0, scale: 0.5, turn: -45.0 }, ui.Stop { at: 1.0 }])
+                }
+            }
+            if labelled { v.text("words", words, v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() })) }
+        }
+        // It gives way under a finger at once, and comes back with a little life.
+        let held = !off && e.held == id
+        let down = v.live("down", if held { 1.0 } else { 0.0 }, if held { e.theme.motion.touch } else { e.theme.motion.press })
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
+    }
+}
+
+/// An `action_button` that floats over the page at the bottom end of the `stack` it is declared in. Declare it after
+/// the page, and give it the `Env` with room for a tab bar (`above_tabs`) when there is one.
+///
+/// ```blood
+/// v.stack("screen", ui.Box { h: .Fill }) { mut v =>
+///     page(mut v, e)
+///     vein.floating_button(mut v, e, "add", "Add bed", "plus", .Add)
+/// }
+/// ```
+pub fn floating_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str, move msg: Msg, labelled: bool = false, open: bool = false) {
+    let safe = e.look.safe
+    v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: e.theme.space.margin, top: 0.0, right: e.theme.space.margin + safe.right, bottom: e.theme.space.margin + safe.bottom } }) { mut v =>
+        v.row("line", ui.Box { justify: .End }) { mut v => action_button(mut v, e, "button", words, symbol, move msg, labelled, open) }
+    }
+}

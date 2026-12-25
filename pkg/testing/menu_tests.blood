@@ -1,0 +1,58 @@
+/// A menu stays with the control it opened from: when a bar at the foot of the page moves, as it does when the keyboard
+/// goes, the menu goes with it.
+namespace testing.menu_tests
+
+pub enum Msg { Open, Chose(Option<u64>) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    from: Option<ui.Rect> = .None
+    /// How much of the bottom a keyboard takes, which the bar stands on.
+    lifted: f32 = 60.0
+    /// The button is still a little small from the press when the menu opens, as a button that gives under a finger is.
+    gives: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("app", ui.Box { h: .Fill }) { mut v =>
+            v.col("page", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: e.look.safe.bottom + s.lifted } }) { mut v =>
+                vein.button(mut v, e, "add", "Add", vein.ButtonSpec {}, .Open)
+                if s.gives && s.from is .Some(_) { v.zoom_last(0.92) }
+            }
+            vein.menu(mut v, e, "menu", s.from, [vein.Action { words: "Camera" }, vein.Action { words: "Photos" }], .None, { i => .Chose(i) })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => s.from = .Some(s.system.pressed)
+            .Chose(_) => s.from = .None
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "an open menu goes with its button when the button moves" { follows(false) }
+
+test "and with one that is still small from the press" { follows(true) }
+
+priv fn follows(gives: bool) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, gives }
+    p.show(mut app)
+    let high = p.rect("Add")
+    assert p.tap(mut app, "Add")
+    p.wait(mut app, 1.0)
+    let row = p.rect("Photos")
+    // The keyboard goes, and the bar comes down.
+    app.lifted = 0.0
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let moved = p.rect("Photos")
+    assert p.check(std.f32.abs((moved.y - row.y) - 60.0) < 1.0, "the menu went as far as the button, ${moved.y - row.y} of 60")
+    assert p.tap(mut app, "Photos")
+    p.wait(mut app, 1.0)
+    assert p.check(app.from is .None && p.gone("Camera"), "and it still works")
+    assert p.check(p.rect("Add").y == high.y + 60.0, "the button is down")
+}

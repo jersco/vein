@@ -1,0 +1,148 @@
+/// The test phone's side of the editor for many lines: it holds the words and the caret, says where the caret is when
+/// asked, sets the one it is told to, and leaves alone the keys an app takes, as a real phone does.
+namespace testing
+
+struct Editor {
+    id: u64
+    words: str
+    /// Bytes before the caret.
+    caret: u64
+    asked: bool = false
+    claimed: bool = false
+    /// The number of the last caret it was told to set.
+    serial: u64 = 0
+    /// What it last said: the caret and the words, while it says any.
+    said: Option<(u64, str)> = .None
+}
+
+/// Reads where the editors are in what the host was told to show, and does with each what a phone does.
+fn Phone.place_editors<Msg>(mut p: Phone<Msg>, args: Vec<u8>) {
+    let r = packed_of(args)
+    let n = r.count()
+    for _ in 0..n {
+        let id = r.int().to_u64()
+        let kind = r.text()
+        let body = r.data()
+        for _ in 0..10 { let _ = r.num() }
+        let _ = r.flag()
+        let _ = r.flag()
+        let covers = r.count()
+        for _ in 0..covers * 4 { let _ = r.num() }
+        if kind == "text.editor" { p.hear_editor(id, body) }
+    }
+}
+
+priv fn packed_of(bytes: Vec<u8>) -> native.Reply {
+    let head = native.Args.new().text("").text("").flag(true).packed()
+    for b in bytes { head.push(b) }
+    native.Reply.read(0, head)
+}
+
+priv fn Phone.hear_editor<Msg>(mut p: Phone<Msg>, id: u64, body: Vec<u8>) {
+    let first = packed_of(body.clone())
+    let words = first.text()
+    let n = body.len()
+    let asked = body[n - 18] != 0u8
+    let claimed = body[n - 17] != 0u8
+    let serial = std.bytes.load_u64_le(body.view_of(), n - 16)
+    let units = std.bytes.load_u64_le(body.view_of(), n - 8)
+    let k = p.editors.len()
+    for i in 0..p.editors.len() { if p.editors[i].id == id { k = i } }
+    if k == p.editors.len() { p.editors.push(testing.Editor { id, words: words.clone(), caret: words.len() }) }
+    if p.editors[k].words != words {
+        p.editors[k].caret = words.len()
+        p.editors[k].words = words.clone()
+    }
+    if serial != 0 && serial != p.editors[k].serial {
+        p.editors[k].serial = serial
+        p.editors[k].caret = ui.byte_of_utf16(words, units)
+    }
+    p.editors[k].asked = asked
+    p.editors[k].claimed = claimed
+}
+
+/// The editor with the keyboard, as its place in `editors`.
+fn Phone.editing<Msg>(p: Phone<Msg>) -> Option<u64> {
+    if p.typing == 0 { return .None }
+    for i in 0..p.editors.len() { if p.editors[i].id == p.typing { return .Some(i) } }
+    .None
+}
+
+/// Says what changed about the carets: a host says it as soon as it happens, so this follows every action.
+fn Phone.say_carets<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    for _ in 0..4 {
+        let said = false
+        for i in 0..p.editors.len() {
+            let e = p.editors[i].clone()
+            let now: Option<(u64, str)> = if e.asked && e.id == p.typing { .Some((e.caret, e.words.clone())) } else { .None }
+            if same_said(e.said, now) { continue }
+            p.editors[i].said = now.clone()
+            said = true
+            let at = if now is .Some(x) { x.0 } else { 0 }
+            let words = if now is .Some(x) { x.1.clone() } else { "" }
+            p.view_said(mut app, e.id, "caret", native.Args.new().flag(now is .Some(_)).text(words).int(ui.utf16_before(e.words, at).to_i64()).num(0.0).num(12.0).num(20.0))
+        }
+        if !said { return }
+        p.draw(mut app)
+    }
+}
+
+priv fn same_said(a: Option<(u64, str)>, b: Option<(u64, str)>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x.0 == y.0 && x.1 == y.1
+        (.None, .None) => true
+        _ => false
+    }
+}
+
+/// Puts the caret of the field with the keyboard after `at` bytes of its words, as a tap between two letters does.
+pub fn Phone.caret<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, at: u64) {
+    p.ready(mut app)
+    p.step("caret to $at")
+    if p.editing() is .Some(i) {
+        p.editors[i].caret = ui.whole_before(p.editors[i].words, at)
+        p.say_carets(mut app)
+    } else {
+        p.w.move_caret(at)
+        p.draw(mut app)
+    }
+    // A phone draws only if the app has to hear of it.
+    if p.exact && p.lively { p.draw(mut app) } else { p.show(mut app) }
+}
+
+/// Types `words` where the caret is, leaving the rest of the field as it is: `write` replaces all of it.
+pub fn Phone.insert<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, words: str) {
+    p.ready(mut app)
+    p.step("type \"$words\"")
+    if p.editing() is .Some(i) { p.put_in(mut app, i, words) }
+    else { let _ = p.happen(mut app, p.event(ui.engine.EV_COMMIT, 0u32, 0, 0), std.bytes.of_str(words)) }
+    p.show(mut app)
+}
+
+priv fn Phone.put_in<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, i: u64, more: str) {
+    let old = p.editors[i].words.clone()
+    let at = p.editors[i].caret
+    let bytes = std.bytes.Bytes.with_capacity(old.len() + more.len())
+    for j in 0..at { bytes.push_byte(old.byte(j)) }
+    for j in 0..more.len() { bytes.push_byte(more.byte(j)) }
+    for j in at..old.len() { bytes.push_byte(old.byte(j)) }
+    let now = bytes.to_str() ?? old.clone()
+    p.editors[i].caret = at + more.len()
+    p.editors[i].words = now.clone()
+    let id = p.editors[i].id
+    p.view_said(mut app, id, "text", native.Args.new().text(now))
+}
+
+/// Whether the editor with the keyboard takes this key itself, or leaves it to the app that claimed it.
+fn Phone.editor_takes<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, code: i32, mods: u32) -> bool {
+    let .Some(i) = p.editing() else { return false }
+    let listed: Option<i64> = match code { 63232 => .Some(0), 63233 => .Some(1), 13 => .Some(2), 27 => .Some(3), 9 => .Some(4), _ => .None }
+    if p.editors[i].claimed && mods == 0u32 && listed is .Some(which) {
+        let id = p.editors[i].id
+        p.view_said(mut app, id, "key", native.Args.new().int(which))
+    } else if code == 13 {
+        p.put_in(mut app, i, "\n")
+    } else { return false }
+    p.show(mut app)
+    true
+}
