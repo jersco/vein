@@ -21,7 +21,7 @@ and state, when it is still, and why a tap would miss. Nobody guesses coordinate
 | `tap TARGET` | scrolls to it, waits for rest, puts a finger on it, says what changed | yes |
 | `type TARGET TEXT [--enter]` | taps the field, puts the text in it as the keyboard does, says what changed; fails if the field did not take it | yes |
 | `wait [TARGET] [--gone]` | until it is there, gone, or the screen is still | yes |
-| `picture [TARGET] [--out FILE]` | the screen or one thing, one pixel to a point | yes |
+| `picture [TARGET] [--out FILE]` | the screen or one thing, one pixel to a point; `vein dev` does not count the file as a save, unless it lands in `assets/` | yes |
 | `find TARGET` | only what has these words, on the screen or not | yes |
 | `hold TARGET` `swipe WAY [TARGET]` `drag TARGET TO` `pinch SCALE` `turn DEGREES` | the rest of a hand, as real touches; `drag --by x,y`, `drag --hold` to lift first | yes |
 | `scroll TARGET`, `scroll --way down` | brings it into view, or moves the page on | yes |
@@ -55,13 +55,17 @@ carry) and compares the state before and after.
 
 **Secrets are hidden inside the app**, before anything leaves it: passwords, tokens, cookies, `Authorization`, keys in an
 address or its path, and anything under a name that says so. To mark a field of your own, name it so: `card_secret`,
-`token`. A name is read by its words, so `DB_PASS`, `X-Auth-Key`, "PIN code", "Passwort" and "mot de passe" say so too.
-They read `hidden`, and `why` says only that one changed.
+`token`. A name is read by its words, so `DB_PASS`, `X-Auth-Key`, "PIN code", "Passwort" and "mot de passe" say so too,
+as does a name that ends in `code`, `key`, `session`, `sid`, `sig` or `pin`, such as `reset_code` or `masterKey` (a
+number of up to three figures, such as a status, stays). They read `hidden`, `see` shows `hidden` for what such a field
+holds, what is typed into it is not said back, and `why` says only that it changed.
 
-In a line of text, such as a log's, what follows a secret's name and `=` or `:` is hidden: a quoted value to its closing
-quote, one in a query or a form to `&` or `;`, any other to the end of the line. `code`, `key`, `session`, `sid`, `sig`
-and `pin` mean many things, and there they count only before what looks like a secret or in a query. This goes by names
-and shapes: a secret on the line after its name, or one that nothing names, is not seen. In a recording the rule is
+In a line of text, such as one `vein do logs` shows, what follows a secret's name and `=` or `:` is hidden: a quoted
+value to its closing quote, one in a query or a form to `&` or `;`, any other to the end of the line; so is what an option
+or a tag names (`--password X`, `<password>X</password>`). `code`, `key`, `session`, `sid`, `sig` and `pin` mean many
+things, and there they count only before what looks like a secret or in a query. This goes by names and shapes, so do not
+rely on it for what you log: a secret in the middle of a plain sentence (`password is X`), on the line after its name, or
+that nothing names, is not found. In a recording the rule is
 stricter: a field called by one of those six words is secret, and a link that was opened loses what is secret in it.
 
 ## A test from what you do

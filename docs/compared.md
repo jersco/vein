@@ -10,7 +10,7 @@ An honest list, written December 2026. Vein is a young framework on a pre-alpha 
 | Native code | One Blood file and one Swift file per module | Channels, or a code generator | A Swift module |
 | Native project | None. Written from `app.json` each time | In your repository | None, or written by `prebuild` |
 | Tests of whole screens | In milliseconds, without a device | In a widget tester | With another library |
-| Setup of permissions and entitlements | Comes with the module | By hand in Xcode | Comes with the module |
+| Setup of permissions and entitlements | Comes with the plugin | By hand in Xcode | Comes with the plugin |
 | App size | 1.7 MB for the starter app, not compressed | | |
 
 An empty cell was not checked. **Speed has not been compared side by side.** The numbers for this framework are in
@@ -30,18 +30,18 @@ An empty cell was not checked. **Speed has not been compared side by side.** The
   OpenStreetMap rather than by Google, purchases were not tried with Google Play itself, and TalkBack was not tried.
   See [platforms.md](platforms.md#android).
 - **Windows and Linux** get the web app, not a native one. Flutter builds native apps for both.
-- **Addresses** (`sui.addresses`) are one `place` for the whole app. Expo Router also has nested routes and route files.
+- **Addresses** (`vein.addresses`) are one `place` for the whole app. Expo Router also has nested routes and route files.
   A link from a real site has not been tried on a phone.
 - **Wide screens** are not laid out by themselves. There are split views and sidebars, which you choose; without them
   cards stay in a column in the middle.
 - **Text.** Cut at the end after some lines, but not in the middle or at the start. Words in several styles are one paragraph with
-  `sui.rich`, and links in a paragraph work with `sui.linked_text`, but not the two together.
+  `vein.rich`, and links in a paragraph work with `vein.linked_text`, but not the two together.
 - **Languages written right to left** are not laid out that way. Flutter and SwiftUI do it by themselves. How Vein
   will is [designed](design/right-to-left.md), and comes after 1.0.
 - **Effects on symbols.** SwiftUI's `variableColor`, `wiggle`, `breathe` and `rotate` are not there, nor is a part of a
   symbol lit after another: the platform draws each icon as one picture. Use `.Pulse` for something that goes on,
-  `sui.progress_view` for something under way, and `v.follow` to turn a box. `blurReplace` is a plain fade.
-- **Lists** have no masonry layout and report no rows coming into view. Sideways there is `sui.side_scroll`, which draws all
+  `vein.progress_view` for something under way, and `v.follow` to turn a box. `blurReplace` is a plain fade.
+- **Lists** have no masonry layout and report no rows coming into view. Sideways there is `vein.side_scroll`, which draws all
   that is in it.
 - **Work in the background** is one scheduled run, time to finish something, and transfers. A browser does none of it
   for a closed page.

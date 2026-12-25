@@ -69,13 +69,13 @@ the same as actions.
 
 ```blood
 board.columns(mut v, e, "plan", s.columns, s.plan, t => .Plan(t), { id => "Card $id" }, { mut v, e, id =>
-    sui.text(mut v, e, "words", "Card $id", .Body, .Primary)
+    vein.text(mut v, e, "words", "Card $id", .Body, .Primary)
 })
 // In on():  .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { open card id }
 ```
 
 ```blood
-pub fn columns<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, key: str, columns: [Column], state: Board, send: |Tap| -> Msg, name: |u64| -> str, card: |mut ui.View<Msg>, sui.Env, u64| -> (), spec: Spec = Spec {})
+pub fn columns<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, columns: [Column], state: Board, send: |Tap| -> Msg, name: |u64| -> str, card: |mut ui.View<Msg>, vein.Env, u64| -> (), spec: Spec = Spec {})
 ```
 
 ### Card
@@ -116,7 +116,7 @@ What the person did. Places are places in `Grid.cards`.
 
 ```blood
 pub enum Event {
-    /// `sui.move_item(mut s.cards, from, to)`. `from` and `to` are the same when a card was touched and left.
+    /// `vein.move_item(mut s.cards, from, to)`. `from` and `to` are the same when a card was touched and left.
     Move(u64, u64)
     Remove(u64)
     /// The corner key of a card that `resizes`. Give it its other size: `wide`, or what is on it. The card grows or
@@ -146,10 +146,10 @@ Your app keeps the order, `grid.cards`, and whether it is being arranged.
 
 ```blood
 board.grid(mut v, e, "home", board.Grid { cards: s.cards(), arranging: s.arranging }, { x => .Cards(x) }) { mut v, at =>
-    sui.text(mut v, e, "name", s.name(at.id), .Headline, .Primary)
+    vein.text(mut v, e, "name", s.name(at.id), .Headline, .Primary)
 }
 ```
 
 ```blood
-pub fn grid<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, key: str, move grid: Grid, send: |Event| -> Msg, body: |mut ui.View<Msg>, CardAt| -> ())
+pub fn grid<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, move grid: Grid, send: |Event| -> Msg, body: |mut ui.View<Msg>, CardAt| -> ())
 ```

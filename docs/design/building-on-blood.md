@@ -16,7 +16,7 @@ node declared last, which is the last thing inside it. Right after a `rect`, `te
 and before a box's first child both act on the box. The rule is one function, `last_scoped_node` in `view.blood`.
 
 We do not switch now. A probe in the engine ran over the Gallery, a large app, the templates and the packages' tests, and
-at 68 call sites the two rules chose different nodes. 49 are in `sui`, 17 in the app, 2 in tests, none in the Gallery's own
+at 68 call sites the two rules chose different nodes. 49 are in `vein`, 17 in the app, 2 in tests, none in the Gallery's own
 code, and none is an `on_click`. Calls that no test runs are not counted.
 
 | Call | Sites | With their rule |
@@ -66,6 +66,8 @@ Nothing has been sent. From our history, and missing from v0.0.22 by reading:
   glyphs went from 102 to 25 µs a frame on an M-series Mac, measured on our copy before this merge.
 - A `Fill` child is not squeezed below its widest word when its row has room to give (`slab/layout.blood`). Theirs keeps
   the even split only when the `Fill` children are equally wide.
+- `Decl.find` answers from an index of the ids, filled when a draw ends (`slab/layout.blood`). Theirs searches all
+  nodes, and `visible` asks once for each thing a screen reader is told, in every frame.
 
 ## Their other packages beside ours
 
@@ -93,3 +95,9 @@ so these say which is large, not how long exactly:
 
 The third is the same for a component with and without a body, so it is not how ours are written. Every new Blood is
 measured again.
+
+## Where a browser stopped
+
+On a phone Blood says the file and line of a stop (`trap: bounds_check in app:app.update at app.blood:42`). In a browser it
+says the kind alone, as a number: the wasm build records no text for a stop, so `report` has no `file` and no `line`
+there.

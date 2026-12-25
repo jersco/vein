@@ -1,10 +1,13 @@
-/// The photo library screen: albums, every picture newest first, and the file of the one you tap.
+/// The photo library screen: albums, every picture newest first, and what can be done with the one you tap.
 namespace gallery
 
-pub enum ShelfAct { Open, Show(str), Choose, Take(str), Older }
+pub enum ShelfAct { Open, Show(str), Choose, Take(str), Older, Favorite, Delete, Into(str), Keep }
 
 pub struct Shelf {
     access: str = ""
+    /// The one tapped last, and the app's own copy of it once there is one.
+    picked: str = ""
+    copied: str = ""
     albums: Vec<library.Album> = []
     album: str = ""
     items: Vec<library.Item> = []
@@ -19,52 +22,92 @@ pub fn Shelf.act(mut s: Shelf, a: ShelfAct, mut c: ui.Cmds<Msg>) {
         // Its answer says how much the app may see, and then the pictures are asked for.
         .Open => { let _ = library.ask(mut c) }
         .Show(album) => {
-            s.album = album.clone()
-            s.items = []
-            s.more = false
-            let _ = library.albums(mut c)
-            let _ = library.page(mut c, album, 0, PAGE_SIZE)
+            s.note = ""
+            s.load(album, mut c)
         }
         .Choose => { let _ = library.choose(mut c) }
-        .Take(id) => { let _ = library.copy(mut c, id) }
+        .Take(id) => {
+            s.picked = id.clone()
+            s.copied = ""
+            let _ = library.copy(mut c, id)
+        }
+        .Favorite => { let _ = library.favorite(mut c, s.picked, true) }
+        .Delete => { let _ = library.delete(mut c, [s.picked.clone()]) }
+        .Into(album) => { let _ = library.add_to(mut c, album, [s.picked.clone()]) }
+        .Keep => { let _ = library.save(mut c, s.copied, "Vein Gallery") }
         .Older => { let _ = library.page(mut c, s.album, s.items.len().to_i64(), PAGE_SIZE) }
     }
+}
+
+/// Asks for the albums and the first page again. What was last said stays.
+priv fn Shelf.load(mut s: Shelf, album: str, mut c: ui.Cmds<Msg>) {
+    s.album = album.clone()
+    s.items = []
+    s.more = false
+    let _ = library.albums(mut c)
+    let _ = library.page(mut c, album, 0, PAGE_SIZE)
 }
 
 pub fn Shelf.hear(mut s: Shelf, e: library.Event, mut c: ui.Cmds<Msg>) {
     match e {
         .Access(a) => {
-            s.access = match a { .All => "Every picture", .Chosen => "Only the ones you chose", .Nothing => "No access" }
+            s.access = match a { .Allowed => "Every picture", .Partly => "Only the ones you chose", _ => "No access" }
             // What may be seen can have changed.
-            s.act(.Show(s.album.clone()), mut c)
+            s.load(s.album.clone(), mut c)
         }
         .Albums(all) => s.albums = all.clone()
         .Page { album, from, items, more } => if album == s.album && from.to_u64() == s.items.len() {
             for x in items { s.items.push(x.clone()) }
             s.more = more
-            s.note = if s.items.len() == 0 { "Nothing here." } else { "" }
+            if s.items.len() == 0 { s.note = "Nothing here." }
         }
-        .Copied { path, .. } => s.note = "Copied to $path"
+        .Copied { path, .. } => {
+            s.copied = path.clone()
+            s.note = "Copied to $path"
+        }
         .Failed(x) => s.note = x.words.clone()
-        .Saved(_) => ()
+        .Here(_) => ()
+        .Saved(_) => {
+            s.note = "Kept in the album Vein Gallery."
+            s.load(s.album.clone(), mut c)
+        }
+        .Deleted(_) => {
+            s.picked = ""
+            s.note = "Deleted."
+            s.load(s.album.clone(), mut c)
+        }
+        .Changed => {
+            s.note = "Done."
+            s.load(s.album.clone(), mut c)
+        }
     }
 }
 
-fn App.shelf_screen(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+fn App.shelf_screen(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let shelf = s.device.shelf
-    sui.section(mut v, e, "shelf", "", if shelf.note != "" { shelf.note } else { "Tap a picture to copy it into the app." }) { mut v =>
+    vein.section(mut v, e, "shelf", "", if shelf.note != "" { shelf.note } else { "Tap a picture to copy it into the app." }) { mut v =>
         ask(mut v, e, "Show my pictures", shelf.access, .Shelf(.Open))
         if shelf.access == "Only the ones you chose" { ask(mut v, e, "Choose more", "", .Shelf(.Choose)) }
         for a in shelf.albums {
             ask(mut v, e, a.title, "${a.count}", .Shelf(.Show(a.id.clone())))
         }
     }
-    let side = (v.width() - 8.0) / 3.0
-    sui.lazy_grid(mut v, "pictures", shelf.items.len(), 3, 4.0, side) { mut v, i =>
-        let x = shelf.items[i]
-        sui.pressable(mut v, e, "cell", if x.video { "A video" } else { "A photo" }, ui.Box { w: .Fixed(side), h: .Fixed(side) }, .Act(.Shelf(.Take(x.id.clone())))) { mut v, _ =>
-            sui.picture(mut v, e, "picture", library.picture(x.id), "", side, side, sui.PictureSpec {})
+    if shelf.picked != "" {
+        vein.section(mut v, e, "picked", "The one you tapped", "") { mut v =>
+            ask(mut v, e, "Mark as a favorite", "", .Shelf(.Favorite))
+            ask(mut v, e, "Delete it", "", .Shelf(.Delete))
+            if shelf.copied != "" { ask(mut v, e, "Keep a copy in an album", "", .Shelf(.Keep)) }
+            for a in shelf.albums {
+                vein.button_row(mut v, e, "into-${a.id}", "Put it in ${a.title}", "", .Act(.Shelf(.Into(a.id.clone()))))
+            }
         }
     }
-    if shelf.more { sui.section(mut v, e, "older", "", "") { mut v => ask(mut v, e, "Show older ones", "${shelf.items.len()} shown", .Shelf(.Older)) } }
+    let side = (v.width() - 8.0) / 3.0
+    vein.lazy_grid(mut v, "pictures", shelf.items.len(), 3, 4.0, side) { mut v, i =>
+        let x = shelf.items[i]
+        vein.pressable(mut v, e, "cell", if x.video { "A video" } else { "A photo" }, ui.Box { w: .Fixed(side), h: .Fixed(side) }, .Act(.Shelf(.Take(x.id.clone())))) { mut v, _ =>
+            vein.picture(mut v, e, "picture", library.picture(x.id), "", side, side, vein.PictureSpec {})
+        }
+    }
+    if shelf.more { vein.section(mut v, e, "older", "", "") { mut v => ask(mut v, e, "Show older ones", "${shelf.items.len()} shown", .Shelf(.Older)) } }
 }

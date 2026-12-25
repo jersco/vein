@@ -1,11 +1,11 @@
 /// Writes the Xcode project from each app's app.json and package.blood. Nothing in it is edited by hand.
 ///
-/// The packages an app uses that have a module.json bring their Swift files, frameworks, permission texts and
+/// The packages an app uses that have a plugin.json bring their Swift files, frameworks, permission texts and
 /// entitlements along.
-namespace vein
+namespace tool
 
 const HOST: [str; 10] = ["native/ios/main.m", "ui/ios/BloodViewController.m", "ui/ios/BloodReload.m", "ui/mac/metal_mac.m",
-    "native/ios/Packet.swift", "native/ios/Module.swift", "native/ios/AppFiles.swift", "native/ios/Pictures.swift", "native/ios/Views.swift", "native/ios/Text.swift"]
+    "native/ios/Packet.swift", "native/ios/Plugin.swift", "native/ios/AppFiles.swift", "native/ios/Pictures.swift", "native/ios/Views.swift", "native/ios/Text.swift"]
 const FRAMEWORKS: [str; 9] = ["UIKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "IOSurface", "CoreVideo", "UniformTypeIdentifiers"]
 
 /// The sizes a widget can have, as WidgetKit calls them.
@@ -108,7 +108,7 @@ pub fn Project.generate(p: Project) needs { Mac } fails { Stop } {
     let groups: Vec<str> = []
     let host = parse(read_text(p.path("${p.pkg}/native/ios/Info.json"))?, "Info.json")?
     for a in p.apps { p.add_app(a, host, mut x, mut targets, mut products, mut groups)? }
-    for folder in ["sui", "native"] {
+    for folder in ["vein", "native"] {
         let files: Vec<str> = []
         for f in list(p.path("${p.pkg}/$folder")) { if kind_of(f.name) == ".blood" { files.push(x.file("${p.pkg}/$folder/${f.name}")) } }
         groups.push(x.group(folder, files))
@@ -166,7 +166,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     let name = a.target()
     let made = "$MADE/${a.name}"
     p.check_settings(a)?
-    let used = p.modules(a.name)?
+    let used = p.plugins(a.name)?
     let live = c.flag("live_activities")
     let widgets = c.at("widgets")
     let extends = live || widgets.fields().len() > 0
@@ -176,6 +176,8 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     if a.bundle() == "" { fail Stop { words: "${a.path("app.json")} has no \"bundle\", such as \"com.you.${a.name}\"." } }
 
     let plist = host.clone()
+    plist.set("BloodStoppedWords", text(STOPPED))
+    plist.set("BloodStartAgain", text(START_AGAIN))
     let entitlements = dict()
     let flags: Vec<str> = []
     for m in used {
@@ -197,7 +199,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         plist.set("BloodAppGroup", text(share))
         entitlements.set("com.apple.security.application-groups", texts([share.clone()]))
     }
-    // What modules read in the running app, and what they practice with, such as products to buy. The second is a
+    // What plugins read in the running app, and what they practice with, such as products to buy. The second is a
     // setting of the debug build, so a release has none of it.
     let theirs = keys_in(used, "config").filter { k => c.has(k) }
     if theirs.len() > 0 { plist.set("BloodConfig", .Dict(theirs.map { k => Field { key: k.clone(), value: c.at(k) } })) }
@@ -219,12 +221,12 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     // What iOS and the Mac choose among, and offer in Settings for this app alone.
     let spoken = p.languages(a)
     if spoken.len() > 0 { plist.set("CFBundleLocalizations", texts(spoken)) }
-    // The app's own words replace a module's. Its lists, such as background modes, add to them.
+    // The app's own words replace a plugin's. Its lists, such as background modes, add to them.
     plist.join(c.at("plist"))
     // A recording goes on while the app is left, when app.json says so.
     if recording_away(c, used) is .Some(_) { plist.join(make([("UIBackgroundModes", .List([text("audio")])), ("BloodBackgroundRecording", .Flag(true))])) }
     entitlements.join(c.at("entitlements"))
-    // false leaves out what a module asks for, such as one that a free Apple team cannot sign.
+    // false leaves out what a plugin asks for, such as one that a free Apple team cannot sign.
     for f in c.at("entitlements").fields() { if f.value is .Flag(false) { entitlements.drop(f.key) } }
     write(p.path("$made/Info.plist"), plist.plist())?
     write(p.path("$made/App.entitlements"), entitlements.plist())?
@@ -236,7 +238,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     }
     let early = std.text.join(used.filter { m => m.info.flag("early") }.map { m => quoted(m.name) }, ", ")
     let launch = std.text.join(used.filter { m => m.info.flag("launch") }.map { m => quoted(m.name) }, ", ")
-    write(p.path("$made/Modules.swift"), "// Written by vein from the deps in package.blood.\nlet bloodEarlyModules: [String] = [$early]\nlet bloodLaunchModules: [String] = [$launch]\n")?
+    write(p.path("$made/Starts.swift"), "// Written by vein from the deps in package.blood.\nlet bloodEarlyPlugins: [String] = [$early]\nlet bloodLaunchPlugins: [String] = [$launch]\n")?
 
     // The app
     let common = make([
@@ -266,10 +268,10 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         ("LD_RUNPATH_SEARCH_PATHS", texts([inherited.clone(), "@executable_path/Frameworks"])), ("OTHER_LDFLAGS", texts(links))]))
     let sources: Vec<str> = []
     for i in 0..HOST.len() { sources.push("${p.pkg}/${HOST[i]}") }
-    sources.push("$made/Modules.swift")
+    sources.push("$made/Starts.swift")
     sources.push("$made/Plugins.swift")
     // What Siri and Shortcuts can run. It has to be in the app's own code, where the build finds it.
-    // `check_settings` has seen that a module takes them, but for `vein add`, which writes the project before its file.
+    // `check_settings` has seen that a plugin takes them, but for `vein add`, which writes the project before its file.
     if c.at("actions").items().len() > 0 {
         for m in used {
             let take = m.info.word("actions", "")
@@ -280,7 +282,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         }
     }
     for m in used { for f in m.info.words("swift") { sources.push(join(m.folder, f)) } }
-    // What the app and its widgets both see is in a file of the widgets'. A module with "app_group" reads it, widgets or not.
+    // What the app and its widgets both see is in a file of the widgets'. A plugin with "app_group" reads it, widgets or not.
     let shared = extends || used.any({ m => m.info.flag("app_group") })
     if shared { sources.push("${p.pkg}/widget/ios/Shared.swift") }
     // Why the app uses what Apple asks about: the host's reasons, each plugin's and app.json's.

@@ -1,7 +1,7 @@
 import UIKit
 
 /// Text input that needs UIKit: many lines with selection, spelling and dictation, and passwords with AutoFill.
-final class TextModule: Plugin {
+final class TextPlugin: Plugin {
     override func view(_ kind: String) -> NativeView? {
         switch kind {
         case "editor": TextEditor()

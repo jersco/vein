@@ -17,10 +17,10 @@ import UIKit
 
     /// Tells the app something. It arrives in the view's `send`.
     final func say(_ event: String, _ fill: (inout PacketWriter) -> Void = { _ in }) {
-        BloodNative.shared.deliver(id: key, module: "view", event: event, fill)
+        BloodNative.shared.deliver(id: key, plugin: "view", event: event, fill)
     }
     final func say(_ event: some PluginEvent) {
-        BloodNative.shared.deliver(id: key, module: "view", event: event.name, failure: event.failure) { event.write(into: &$0) }
+        BloodNative.shared.deliver(id: key, plugin: "view", event: event.name, failure: event.failure) { event.write(into: &$0) }
     }
 }
 
@@ -88,8 +88,8 @@ private final class Clip: UIView {
         if let e = entries[key], e.kind == kind { return e }
         entries.removeValue(forKey: key)?.clip.removeFromSuperview()
         let parts = kind.split(separator: ".", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let (view, update) = BloodNative.shared.module(parts[0])?.make(parts[1]) else {
-            NSLog("Blood: no native view \"%@\". Is its module in deps in package.blood?", kind)
+        guard parts.count == 2, let (view, update) = BloodNative.shared.plugin(parts[0])?.make(parts[1]) else {
+            NSLog("Blood: no native view \"%@\". Is its plugin in deps in package.blood?", kind)
             return nil
         }
         view.key = key

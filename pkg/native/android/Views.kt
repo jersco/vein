@@ -19,27 +19,27 @@ import kotlin.math.min
 
 /** An Android view inside a Blood screen. Extend it, and return it from the function of your plugin that `vein` names
  * in `TorchViews`. */
-abstract class NativeView(val module: Plugin) : FrameLayout(module.activity) {
+abstract class NativeView(val plugin: Plugin) : FrameLayout(plugin.activity) {
     internal var key = 0L
     /** Whether a drag on it scrolls the Blood page around it. Views that scroll or pan by themselves say false. */
     open val passesScroll get() = false
     /** Whether what Blood draws shows where this is clear. Otherwise it shows through a hole. `update` comes again when it changes. */
     var over = false; internal set
     /** Pixels to the point. */
-    val scale get() = module.scale
+    val scale get() = plugin.scale
     /** Reads what `native.view` packed: once at the start, and again whenever it changes. */
     open fun update(r: Reads) {}
     /** It left the screen for good. */
     open fun gone() {}
     /** Width over height while this view wants to go on in a small window over other apps when the app is left, else 0. */
     protected var floats = 0f
-        set(value) { if (field != value) { field = value; module.native.views.tell() } }
+        set(value) { if (field != value) { field = value; plugin.native.views.tell() } }
     internal val shape get() = floats
     /** The person closed that small window. */
     open fun closed() {}
     /** Tells the app something. It arrives in the view's `send`. */
-    fun say(event: String, fill: Writes.() -> Unit = {}) = module.native.deliver(key, "view", event, null, fill)
-    fun say(event: PluginEvent) = module.native.deliver(key, "view", event.eventName, event.eventFailure) { event.write(this) }
+    fun say(event: String, fill: Writes.() -> Unit = {}) = plugin.native.deliver(key, "view", event, null, fill)
+    fun say(event: PluginEvent) = plugin.native.deliver(key, "view", event.eventName, event.eventFailure) { event.write(this) }
 }
 
 /**
@@ -170,7 +170,7 @@ internal class Views(private val native: Native) {
     private fun hide() { native.view.activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(native.view.windowToken, 0) }
     private fun entry(key: Long, kind: String): Entry? {
         entries[key]?.let { if (it.kind == kind) return it; remove(key, it) }
-        val (view, update) = native.module(kind.substringBefore('.'))?.make(kind.substringAfter('.'))
+        val (view, update) = native.plugin(kind.substringBefore('.'))?.make(kind.substringAfter('.'))
             ?: run { Log.e("Blood", "No view \"$kind\" for Android. Does its plugin have Kotlin?"); return null }
         view.key = key
         lateinit var e: Entry

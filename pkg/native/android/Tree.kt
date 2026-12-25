@@ -1,6 +1,6 @@
 package blood.widget
 
-/** The tree `widget.View` packs, as `pkg/widget/ios/Draw.swift` reads it. Widgets draw it, and `home` reads a Live Activity from it. */
+/** The tree `widget.View` packs, as `pkg/widget/ios/Draw.swift` reads it. Widgets draw it, and `widgets` reads a Live Activity from it. */
 internal class Ink(val light: Int, val dark: Int)
 internal class Font(val size: Float, val weight: Int, val design: Int, val ink: Ink, val lines: Int)
 internal class Stack(val gap: Float, val align: Int, val fill: Boolean, val pad: Float, val bg: Ink?, val radius: Float)

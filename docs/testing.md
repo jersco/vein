@@ -206,7 +206,7 @@ test "everyone can use the first screen, on every phone" {
 
 `p.accessible(mut app, ["Terms of use"])` excuses what has those words. `p.smallest_target(28.0)` and
 `p.least_contrast(4.5)` change the limits. Apple asks for 44 points, and its own small buttons, steppers and pickers
-are about 34, which `sui`'s are too: 28 is the least it allows. `p.problems(mut app)` gives the list instead of saying it.
+are about 34, which `vein`'s are too: 28 is the least it allows. `p.problems(mut app)` gives the list instead of saying it.
 
 It looks at what is on the screen, so scroll and ask again for the rest. What lies on a gradient or a picture
 is not judged for contrast. Words are measured as the phone lays them out.
@@ -364,11 +364,11 @@ test "a slow and a failing answer" {
 }
 ```
 
-A module's answers are its own events, so a test can write any of them: `p.fake("health.here", health.Event.Here(true))`.
-Where one takes work to write, the module has a `fake` package that writes it, such as `http.fake.got(200, "{...}")`,
-`location.fake.at(59.3, 18.1)`, `photos.fake.picked(paths)` or `speech.fake.words("two eggs")`. Tests that use one name it
+A plugin's answers are its own events, so a test can write any of them: `p.fake("health.here", health.Event.Here(.Yes))`.
+Where one takes work to write, the plugin has a `fake` package that writes it, such as `http.fake.got(200, "{...}")`,
+`location.fake.at(59.3, 18.1)`, `photos.fake.picked(paths)` or `dictation.fake.words("two eggs")`. Tests that use one name it
 in the app's `package.blood`, beside `testing`: `Dep { name: "http.fake", allow_ffi: true }`. A plugin brings its fakes the
-same way, [but not one added from git](plugins.md#3-test-it-without-a-phone). `testing.failure(module, code, words)` is a call that could not be done. A third argument makes a fake fit only
+same way, [but not one added from git](plugins.md#3-test-it-without-a-phone). `testing.failure(plugin, code, words)` is a call that could not be done. A third argument makes a fake fit only
 calls with that text in them, and a fourth is how many seconds the answer takes. `p.answer(mut app, "http.send", http.fake.got(500, ""))` answers a call that is
 waiting, and `p.asked("http.send")` counts the calls. `p.says(mut app, event)` says something that no
 call asked for, and `p.view_says(mut app, "maps.map", event)` speaks for a plugin's view in the screen.

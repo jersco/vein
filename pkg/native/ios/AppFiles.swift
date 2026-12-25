@@ -1,6 +1,6 @@
 import Foundation
 
-/// How modules name files. A path is relative to the app's Documents, `tmp:` paths are temporary, and
+/// How plugins name files. A path is relative to the app's Documents, `tmp:` paths are temporary, and
 /// `asset:` paths are files in the app's `assets` folder.
 enum BloodFiles {
     static func url(_ path: String) -> URL {

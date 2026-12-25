@@ -54,7 +54,7 @@ pub struct PanEvent {
 @derive(Copy)
 struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None, zoom: Option<ui.Zoomed> = .None, moves_x: Option<ui.Id> = .None, moves_y: Option<ui.Id> = .None
     /// A drop target and not a pan: the hashes of the kinds it takes, see `drop.blood`.
-    takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
+    takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64], asks: bool = false }
 
 /// The moves of a finger that are not told: those that stay in `rect`, or with `within` false those that stay out of it.
 @derive(Copy)
@@ -154,7 +154,7 @@ pub fn View.quiet_within<Msg>(mut v: ui.View<Msg>, area: ui.Rect) { v.springs.qu
 pub fn View.quiet_outside<Msg>(mut v: ui.View<Msg>, area: ui.Rect) { v.springs.quiet = .Some(Quiet { rect: area, within: false }) }
 
 /// Sends `msg` to the app from `draw`: from the code that handles a pan at once, and from any other draw with the next
-/// frame, as when `sui.waited` says the time is up. Say it only in the draw in which something came to pass: one that
+/// frame, as when `vein.waited` says the time is up. Say it only in the draw in which something came to pass: one that
 /// says it every time sends it with every frame. Of what one draw says, the last counts.
 pub fn View.answer<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.reply = .Some(move msg) }
 
@@ -386,7 +386,7 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, held
     for edge in [true, false] {
         for k in 0..n {
             let p = w.slab.v.pans[n - 1 - k]
-            if p.takes[0] != 0u64 || (p.how is .Edge) != edge || (p.how is .Pinch) != two { continue }
+            if p.takes[0] != 0u64 || p.asks || (p.how is .Edge) != edge || (p.how is .Pinch) != two { continue }
             // One finger moves what is zoomed in; otherwise it scrolls the page.
             if !two && p.zoom is .Some(z) && (w.slide_at(z.scale) ?? 1.0) <= 1.01 { continue }
             let i = p.node.to_u64()
@@ -692,7 +692,7 @@ priv fn last_field<Msg>(v: ui.View<Msg>) -> ui.Id {
     if n == 0 { return ui.Id.none() }
     let top = if v.open.len() > 0 { v.open[v.open.len() - 1].to_u64() } else { 0 }
     let first = n - 1
-    while v.decl.parent[first].to_u64() > top { first = v.decl.parent[first].to_u64() }
+    while v.decl.parent[first] != ui.NO_NODE && v.decl.parent[first].to_u64() > top { first = v.decl.parent[first].to_u64() }
     let i = n
     while i > first {
         i -= 1
@@ -714,7 +714,7 @@ fn focus_new_field<Msg>(mut w: ui.Scene<Msg>) {
 fn Scene.keeps_typing<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
     let .Some(node) = w.slab.v.decl.find(id) else { return false }
     let i = node.to_u64()
-    if i == 0 { return false }
+    if w.slab.v.decl.parent[i] == ui.NO_NODE { return false }
     let mark = w.slab.v.decl.id[w.slab.v.decl.parent[i].to_u64()].child(KEEPS_FOCUS)
     for k in w.slab.v.springs.slides { if k.id == mark { return true } }
     false

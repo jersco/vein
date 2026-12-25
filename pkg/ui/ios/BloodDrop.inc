@@ -4,7 +4,7 @@
 // `ui.EV_CARRY`, what happened, and the bit of an answer that says it would be taken.
 enum { Carry = 271, CarryOver = 0, CarryAway = 1, CarryDrop = 2, TakesDrop = 1 << 26 };
 
-// Where `tmp:` paths are, as `BloodFiles` of the native modules has it.
+// Where `tmp:` paths are, as `BloodFiles` of the native plugins has it.
 static NSURL *temporary(void) {
     NSURL *dir = NSFileManager.defaultManager.temporaryDirectory;
 #if TARGET_OS_MACCATALYST

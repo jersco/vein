@@ -54,18 +54,18 @@ const index = parts => parts.map(([title, all]) => `- [${title}](#${title.toLowe
 export function pages() {
   const out = new Map()
   const byPart = new Map()
-  for (const file of under(join(root, 'pkg/sui'))) {
+  for (const file of under(join(root, 'pkg/vein'))) {
     const all = offered(file)
     if (all.length) byPart.set(spoken(file), [...(byPart.get(spoken(file)) ?? []), ...all])
   }
   const parts = [...byPart].sort(([a], [b]) => (a < b ? -1 : 1))
-  out.set('components.md', head('Every component', 'What `sui` offers, by part. [Components](../components.md) shows how they are used together.')
-    + '\n' + index(parts) + '\n' + parts.map(([title, all]) => `## ${title}\n\n${all.map(o => entry('sui', o)).join('\n')}`).join('\n'))
-  const plugins = readdirSync(join(root, 'pkg/modules')).sort().map(m => [m, under(join(root, 'pkg/modules', m)).flatMap(offered).filter(o => o.name !== 'Call' && o.name !== 'heard')]).filter(([, all]) => all.length)
+  out.set('components.md', head('Every component', 'What `vein` offers, by part. [Components](../components.md) shows how they are used together.')
+    + '\n' + index(parts) + '\n' + parts.map(([title, all]) => `## ${title}\n\n${all.map(o => entry('vein', o)).join('\n')}`).join('\n'))
+  const plugins = readdirSync(join(root, 'pkg/plugins')).sort().map(m => [m, under(join(root, 'pkg/plugins', m)).flatMap(offered).filter(o => o.name !== 'Call' && o.name !== 'heard')]).filter(([, all]) => all.length)
   out.set('plugins.md', head('Every plugin', 'What each plugin offers. Every one also has `heard`, which turns a reply into its `Event`. [The phone](../device.md) shows how they are used, and [Plugins](../plugins.md) how to write one.')
     + '\n' + index(plugins) + '\n' + plugins.map(([title, all]) => `## ${title}\n\n${all.map(o => entry(title, o)).join('\n')}`).join('\n'))
   const parser = under(join(root, 'pkg/markdown')).filter(f => !f.endsWith('_tests.blood')).flatMap(offered)
-  out.set('markdown.md', head('The Markdown parser', 'What `markdown` offers without anything to draw. [Components](../components.md) shows `sui.markdown`, which draws it.')
+  out.set('markdown.md', head('The Markdown parser', 'What `markdown` offers without anything to draw. [Components](../components.md) shows `vein.markdown`, which draws it.')
     + '\n' + parser.map(o => entry('markdown', o)).join('\n'))
   // Components that are added with `vein add`, each with a page of its own.
   for (const [name, what, at] of [['chart', 'Every chart', '#charts'], ['chat', 'A conversation', ''], ['board', 'Cards a person rearranges', '']]) {

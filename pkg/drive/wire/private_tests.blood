@@ -95,6 +95,13 @@ test "a line of a log keeps its words and loses its secrets" {
         ["Kennwort: x1y2", "Kennwort: hidden"],
         ["contraseña: x1y2", "contraseña: hidden"],
         ["mot de passe: x1y2", "mot de passe: hidden"],
+        ["mysql --password x1y2 -h db", "mysql --password hidden -h db"],
+        ["run --client-secret \"two words\" now", "run --client-secret \"hidden\" now"],
+        ["<password>x1y2</password>", "<password>hidden</password>"],
+        ["sent <apiKey>x1y2", "sent <apiKey>hidden"],
+        ["run --page 2 --code 404", "run --page 2 --code 404"],
+        ["run --max-tokens 1523 --verbose", "run --max-tokens 1523 --verbose"],
+        ["<name>Ada</name> <password></password>", "<name>Ada</name> <password></password>"],
         ["statusCode: 404", "statusCode: 404"],
         ["error_code: -1009", "error_code: -1009"],
         ["keyCode: 13", "keyCode: 13"],
@@ -113,7 +120,8 @@ test "a line of a log keeps its words and loses its secrets" {
         ["filter=\"a\"&page=2", "filter=\"a\"&page=2"],
     ]
     for row in rows { std.test.assert_eq_str(row[0].clone(), drive.wire.hide_line(row[0].clone()), row[1].clone()) }
-    // The one thing it does not see, which the docs say.
+    // What it does not see, which the docs say.
+    assert drive.wire.hide_line("the password is x1y2") == "the password is x1y2"
     assert drive.wire.hide_line("password:\nx1y2") == "password:\nx1y2"
 }
 
@@ -127,6 +135,27 @@ test "a field is secret by its kind first, then by what it is called" {
     assert drive.wire.private_field("Hidden", "••••", false)
     assert !drive.wire.private_field("Name", "Ada", false)
     assert !drive.wire.private_field("Notes", "", false)
+}
+
+test "one rule for names, in a header, in JSON and in a line" {
+    for name in ["Ocp-Apim-Subscription-Key", "X-Functions-Key", "X-Master-Key", "X-Session"] { std.test.assert_msg(drive.wire.hide_header(name.clone(), "x1y2") == "hidden", name.clone()) }
+    let said = drive.wire.hide_json("{\"masterKey\":\"abc\",\"subscription_key\":\"x1\",\"reset_code\":\"1234\",\"user_pin\":4821,\"statusCode\":404,\"sort_key\":null}") ?? ""
+    std.test.assert_eq_str("json", said, "{\"masterKey\":\"hidden\",\"subscription_key\":\"hidden\",\"reset_code\":\"hidden\",\"user_pin\":\"hidden\",\"statusCode\":404,\"sort_key\":null}")
+    // As an address writes JSON.
+    let query = drive.wire.hide_line("GET /a?q=%7B%22password%22%3A%22hunter2%22%7D&page=2")
+    std.test.assert_msg(!query.contains("hunter2") && query.ends_with("&page=2"), query.clone())
+    let quoted = drive.wire.hide_line("GET /a?q=%7B%22password%22%3A%22hun%5C%22ter2%22%7D&page=2")
+    std.test.assert_eq_str("an escaped quote", quoted, "GET /a?q=%7B%22password%22%3A%22hidden%22%7D&page=2")
+    let form = drive.wire.hide_body(std.bytes.of_str("data=%7B%22reset_code%22%3A%22abc%22%7D").view_of(), true)
+    std.test.assert_msg(!form.contains("abc"), form.clone())
+}
+
+test "what was typed into a field that keeps it is said by nobody" {
+    assert drive.wire.private_value("Password", "hunter2") && drive.wire.private_value("New password:", "x") && drive.wire.private_value("Code:", "1234")
+    assert drive.wire.private_value("Link", "https://x.co/r?token=abc") && !drive.wire.private_value("Name", "Ada") && !drive.wire.private_value("Password", "")
+    assert drive.wire.safe_words("https://x.co/reset?token=S3CRET") == "https://x.co/reset?token=hidden"
+    assert drive.wire.safe_words("Password: show") == "Password: show" && drive.wire.safe_words("Save") == "Save"
+    assert drive.wire.without("{\"draft\":\"hunter2\",\"n\":1}", "hunter2") == "{\"draft\":\"hidden\",\"n\":1}"
 }
 
 priv fn body(words: str) -> str { drive.wire.hide_body(std.bytes.of_str(words).view_of(), false) }
@@ -155,7 +184,7 @@ priv fn long(unit: str) -> str {
 
 test "a long line is read in a moment, whatever it is made of" {
     provide { std.sys.Host } {
-        for unit in ["a:", "a=", "code:", "tokens:", "\"", "\\\"", "x://", "a@", "a.", "bearer:", "word ", "\" ", "%26", "eyJ."] {
+        for unit in ["a:", "a=", "code:", "tokens:", "\"", "\\\"", "x://", "a@", "a.", "bearer:", "word ", "\" ", "%26", "eyJ.", "--password ", "<password>"] {
             let line = long(unit.clone())
             let start = std.sys.Clock.now()
             let said = drive.wire.hide_line(line)

@@ -14,14 +14,14 @@ import kotlin.math.min
 
 /**
  * A picture that moves: the camera, say. Blood draws it like any other picture, so it can be clipped, zoomed, faded and lie
- * under a panel. Extend it, and return it from your module's `live()`. It lasts as long as something on screen shows it.
+ * under a panel. Extend it, and return it from your plugin's `live()`. It lasts as long as something on screen shows it.
  */
 abstract class LivePicture {
     internal var slot = 0
     internal var name = ""
     internal lateinit var native: Native
     var open = true; internal set
-    /** The words after `?` in `live:module?words`: once at the start, and again whenever they change. */
+    /** The words after `?` in `live:plugin?words`: once at the start, and again whenever they change. */
     open fun update(options: List<String>) {}
     open fun stop() {}
     /** Puts the newest frame of a texture from `texture()` on screen, turned by `matrix` as SurfaceTexture gives it. */
@@ -59,7 +59,7 @@ internal class Pictures(private val native: Native) {
         val old = moving[slot]
         if (old?.name == name) { old.options = options; old.update(options); return true }
         end(slot)
-        val made = native.module(name)?.live() ?: return false
+        val made = native.plugin(name)?.live() ?: return false
         made.slot = slot; made.name = name; made.native = native
         moving[slot] = made
         made.options = options
@@ -84,8 +84,8 @@ internal class Pictures(private val native: Native) {
         if (e.source.isEmpty()) { Host.picture(e.slot, null); return }
         still[e.slot] = e
         val scale = native.view.scale
-        // Found here, on the main thread, as modules are made there.
-        val maker = if (e.source.startsWith("plugin:")) native.module(e.source.drop(7).substringBefore(':')) else null
+        // Found here, on the main thread, as plugins are made there.
+        val maker = if (e.source.startsWith("plugin:")) native.plugin(e.source.drop(7).substringBefore(':')) else null
         native.workers.execute {
             val made = try { decode(e.source, e.w * scale, e.h * scale, maker) } catch (x: Exception) { Log.w("Blood", "The picture ${e.source} did not load: ${x.message}"); null }
             native.view.later.post { arrived(e, made) }

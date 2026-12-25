@@ -2,7 +2,7 @@
 
 <!-- Written by scripts/api.mjs from the comments in the code. Change those, not this page. -->
 
-What `markdown` offers without anything to draw. [Components](../components.md) shows `sui.markdown`, which draws it.
+What `markdown` offers without anything to draw. [Components](../components.md) shows `vein.markdown`, which draws it.
 
 ### Options
 

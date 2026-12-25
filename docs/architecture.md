@@ -13,9 +13,9 @@ Each layer knows only the ones above it in this list.
 | Engine | `pkg/ui` | layout, text, input, springs, painting, screen readers | know a component, or a color of ours |
 | Hosts | `pkg/ui/ios`, `mac`, `web`, `android` | open the screen, pass on touches and keys, show frames | decide how something looks or behaves |
 | App loop | `pkg/app_loop` | what one event does, from start to end | know which host, or which app, it runs for |
-| Tokens | `pkg/sui/tokens`; `foundation/theme.blood` puts them together | colors, type, corners, spacing, shadows, springs. One look, as data | hold a function that draws |
-| Components | `pkg/sui`, in folders; the larger ones become packages ([packages.md](design/packages.md)) | what a part does and how it looks: what an app uses. A part with phases has one pure `step` beside it | keep hidden state machines of their own |
-| Device | `pkg/modules` | camera, health, push, files … each with one small Blood API | draw |
+| Tokens | `pkg/vein/tokens`; `foundation/theme.blood` puts them together | colors, type, corners, spacing, shadows, springs. One look, as data | hold a function that draws |
+| Components | `pkg/vein`, in folders; the larger ones become packages ([packages.md](design/packages.md)) | what a part does and how it looks: what an app uses. A part with phases has one pure `step` beside it | keep hidden state machines of their own |
+| Device | `pkg/plugins` | camera, health, push, files … each with one small Blood API | draw |
 | Tools | `cli`, `pkg/testing` | build, reload, test, film, measure | ship in an app |
 
 Someone who wants another design changes the tokens, or writes their own components on the engine, which has the hard part:

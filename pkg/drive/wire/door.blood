@@ -217,18 +217,31 @@ fn percent(s: str) -> str {
     out
 }
 
+/// What a `%XX` stands for. It reads bytes and never slices the text: a link is anybody's, and a `%` before a letter of
+/// two bytes would cut that letter in half, which ends the program.
 fn unpercent(s: str) -> str {
     let out: Vec<u8> = []
     let i: u64 = 0
     while i < s.len() {
         let c = s.byte(i)
         if c == '%' && i + 2 < s.len() {
-            try { for b in std.text.from_hex(s[i + 1..i + 3])? { out.push(b) }; i += 3; continue } catch { std.Malformed { .. } => () }
+            if nibble(s.byte(i + 1)) is .Some(high) && nibble(s.byte(i + 2)) is .Some(low) {
+                out.push(high * 16 + low)
+                i += 3
+                continue
+            }
         }
         out.push(c)
         i += 1
     }
     std.text.from_utf8_lossy(out)
+}
+
+fn nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    let letter = c | 32
+    if letter >= 'a' && letter <= 'f' { return .Some(letter - 'a' + 10) }
+    .None
 }
 
 /// `veingo://HOST:PORT?k=KEY&n=NAME&h=HOST2`. The first host is the one to try first.
@@ -286,15 +299,15 @@ pub fn door_seen(key: [u8]) -> str {
 
 // What the frames carry
 
-/// A module of native code and its version, as a phone carries it.
+/// A plugin of native code and its version, as a phone carries it.
 pub struct Carried { pub name: str, pub version: str }
 
 /// `hello`: who the phone is. `target` is android-arm64, ios-arm64 or ios-sim-arm64; `team` signed Go on an iPhone.
-pub struct Hello { pub protocol: u64 = 1, pub device: str, pub system: str, pub version: str, pub target: str, pub team: str = "", pub modules: Vec<Carried> = [] }
+pub struct Hello { pub protocol: u64 = 1, pub device: str, pub system: str, pub version: str, pub target: str, pub team: str = "", pub plugins: Vec<Carried> = [] }
 
 pub fn Hello.write(h: Hello) -> str {
     let out = pack(["${h.protocol}", h.device.clone(), h.system.clone(), h.version.clone(), h.target.clone(), h.team.clone()])
-    for m in h.modules { out.push("\n${pack([m.name.clone(), m.version.clone()])}") }
+    for m in h.plugins { out.push("\n${pack([m.name.clone(), m.version.clone()])}") }
     out
 }
 
@@ -305,7 +318,7 @@ pub fn Hello.read(body: str) -> Option<Hello> {
     let out = Hello { protocol: count_word(f[0])?, device: f[1].clone(), system: f[2].clone(), version: f[3].clone(), target: f[4].clone(), team: f[5].clone() }
     for i in 1..lines.len() {
         let m = unpack(lines[i])
-        if m.len() >= 2 { out.modules.push(Carried { name: m[0].clone(), version: m[1].clone() }) }
+        if m.len() >= 2 { out.plugins.push(Carried { name: m[0].clone(), version: m[1].clone() }) }
     }
     .Some(out)
 }

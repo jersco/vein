@@ -32,15 +32,6 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
     blood_hot_state, blood_hot_trap
 #endif
 };
-// Why Blood stopped, or NULL.
-static const char *stopped(void) {
-#if BLOOD_RELOAD
-    return code.trap();
-#else
-    return blood_last_trap_code() ? blood_last_trap_msg() : NULL;
-#endif
-}
-
 @interface BloodSurface : UIView <UITextFieldDelegate>
 - (void)fresh:(uint32_t)slot width:(uint32_t)w height:(uint32_t)h;
 - (void)forget:(uint32_t)slot;
@@ -94,23 +85,11 @@ static const char *stopped(void) {
 // A link from outside that the app has not had yet.
 @property(nonatomic) NSData *opened;
 - (void)tellOpened;
+// The screen that says Blood stopped. While it is there this run is never called again: nothing in it can be trusted.
+@property(nonatomic) UIView *screen;
 @end
 
-// Writes down what the app wants kept.
-static void save(uint64_t handle, NSURL *url) {
-    NSMutableData *data = [NSMutableData dataWithLength:8192];
-    uint64_t n = code.snapshot(handle, data.mutableBytes, data.length);
-    if (n > data.length) {
-        data.length = n;
-        n = code.snapshot(handle, data.mutableBytes, data.length);
-    }
-    NSError *error = nil;
-    // Nothing to keep is written down too, or what an app cleared would come back. Not so when Blood stopped.
-    BOOL whole = n <= data.length && (n || !stopped());
-    if (whole) data.length = n;
-    if (!whole || ![data writeToURL:url options:NSDataWritingAtomic error:&error])
-        NSLog(@"Cannot save Blood snapshot: %@", error);
-}
+#include "BloodStopped.inc"
 
 @interface BloodElement : UIAccessibilityElement
 @property(nonatomic) uint64_t node;
@@ -352,8 +331,9 @@ uint64_t blood_native_unseen(void) {
     if (s.handle) return s.handle;
     if (!unseen) {
         NSData *data = [NSData dataWithContentsOfURL:BloodStateURL()];
+        stop_told = false;
         unseen = code.open(data.bytes, data.length);
-        if (!unseen) NSLog(@"Cannot open Blood snapshot: %s", blood_last_trap_msg());
+        if (!unseen) NSLog(@"Cannot open Blood snapshot: %s", stopped() ?: "it makes no sense");
     }
     return unseen;
 }
@@ -364,10 +344,18 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     BloodSurface *s = shown;
     uint64_t handle = s.handle ?: unseen;
     if (!handle || handle != host || s.inFlight || !NSThread.isMainThread) return 0;
+    if (s.screen) return 1;
     s.inFlight = YES;
     uint32_t requests = (uint32_t)code.event(handle, Woken, 0, (int32_t)id, (int32_t)(id >> 32), s ? [s seenAt] : (uint64_t)(CACurrentMediaTime() * 1e9), false, packet, size);
     s.inFlight = NO;
-    if (requests & Snapshot) save(handle, s.snapshotURL ?: BloodStateURL());
+    if (stopped() || (requests & Snapshot && !save(handle, s.snapshotURL ?: BloodStateURL()))) {
+        // With no view the run is dropped, and the view that comes opens another from what was saved.
+        [s broke];
+#if !BLOOD_RELOAD
+        if (!s) unseen = 0;
+#endif
+        return 1;
+    }
     return requests & 1 ? 2 : 1;
 }
 
@@ -494,11 +482,19 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [mac_workspace() removeObserver:self forKeyPath:@"voiceOverEnabled"];
 #endif
     [_due invalidate];
-    if (_handle) code.close(_handle);
+    if (_handle && !_screen) code.close(_handle);
     if (_renderer) ui_metal_destroy(_renderer);
 }
 
+// On a Mac the system has scenes of its own in the app, such as the list of suggestions over a text field. They say that
+// they leave and come back as the window's does, and the app must not stop for them.
+- (BOOL)isOfAnotherScene:(NSNotification *)notification {
+    UIScene *own = self.window.windowScene;
+    return own && [notification.object isKindOfClass:UIScene.class] && notification.object != own;
+}
+
 - (void)suspend:(NSNotification *)notification {
+    if ([self isOfAnotherScene:notification]) return;
     // What was in view is gone for `View.on_visible`, while the app still hears of it.
     if ([notification.name isEqualToString:UISceneDidEnterBackgroundNotification]) [self send:Away mods:1 a:0 b:0 text:nil];
     // Takes the finger away and stops a page that is still gliding.
@@ -509,7 +505,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 }
 
 - (void)resume:(NSNotification *)notification {
-    (void)notification;
+    if ([self isOfAnotherScene:notification]) return;
     _suspended = NO;
     [self send:Away mods:0 a:0 b:0 text:nil];
     _size = CGSizeZero;
@@ -545,7 +541,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     CGSize full = CGSizeMake(floor(self.bounds.size.width), floor(self.bounds.size.height));
     CGSize size = CGSizeMake(full.width, full.height - _covered);
     CGFloat scale = self.window.screen.scale;
-    if (_suspended || !self.window || size.width < 1 || size.height < 1 || scale <= 0) return;
+    if (_screen || _suspended || !self.window || size.width < 1 || size.height < 1 || scale <= 0) return;
     if (_handle && _renderer && CGSizeEqualToSize(_size, size) && _scale == scale) return;
     _finger = _other = nil;
     if (!_handle) {
@@ -559,8 +555,9 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
             blood_native_adopt(_handle);
         } else {
             NSData *data = [NSData dataWithContentsOfURL:_snapshotURL];
+            stop_told = false;
             _handle = code.open(data.bytes, data.length);
-            if (!_handle) { NSLog(@"Cannot open Blood snapshot: %s", blood_last_trap_msg()); return; }
+            if (!_handle) { NSLog(@"Cannot open Blood snapshot: %s", stopped() ?: "it makes no sense"); [self broke]; return; }
             shown = self;
             blood_native_start(_handle);
         }
@@ -586,7 +583,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 }
 
 // Four weights each of Apple's rounded, serif and monospaced designs, then the app's own fonts, each face with the
-// file vein chose for it (BloodFaces in Info.plist). `sui.Design` counts on this order.
+// file vein chose for it (BloodFaces in Info.plist). `vein.Design` counts on this order.
 - (void)registerFonts {
     UIFontWeight weights[4] = { UIFontWeightRegular, UIFontWeightMedium, UIFontWeightSemibold, UIFontWeightBold };
     UIFontDescriptorSystemDesign designs[3] = { UIFontDescriptorSystemDesignRounded, UIFontDescriptorSystemDesignSerif, UIFontDescriptorSystemDesignMonospaced };
@@ -662,7 +659,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 
 - (void)sendTraits { [self sendTraits:0]; }
 
-// Which font family of app.json has which number, so that `sui.family("Name")` finds its faces.
+// Which font family of app.json has which number, so that `vein.family("Name")` finds its faces.
 - (void)tellFamilies {
     NSArray<NSString *> *names = [NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodFamilies"];
     for (NSUInteger i = 0; i < names.count; i++) {
@@ -780,7 +777,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (BOOL)takesDrop { return (_asked & (1 << 26)) != 0; }
 
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text {
-    if (_suspended || !_renderer || !_handle || _inFlight || !NSThread.isMainThread) return NO;
+    if (_screen || _suspended || !_renderer || !_handle || _inFlight || !NSThread.isMainThread) return NO;
     uint64_t handle = _handle;
     NSNumber *key = @(handle);
     NSMapTable<NSNumber *, BloodSurface *> *active = activeSurfaces();
@@ -800,11 +797,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     if ([active objectForKey:key] == self) [active removeObjectForKey:key];
     _inFlight = NO;
     const char *trap = stopped();
-#if BLOOD_RELOAD
-    // Shown on screen, because the next save can fix it.
-    if (trap && self.trapped) self.trapped(@(trap));
-#endif
-    if (trap) { NSLog(@"Blood frame failed: %s", trap); _link.paused = YES; return NO; }
+    if (trap) { NSLog(@"Blood frame failed: %s", trap); _link.paused = YES; [self broke]; return NO; }
     _asked = requests;
     _link.paused = !_retry && !(requests & WantsFrame) && !(_following > 0);
     if (_link.paused) _ticked = 0;
@@ -817,7 +810,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         if (!_knocks) _knocks = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
         [_knocks impactOccurred];
     }
-    if (requests & Snapshot) save(_handle, _snapshotURL);
+    if (requests & Snapshot && !save(_handle, _snapshotURL)) { [self broke]; return NO; }
     _editorBytes = requests >> 8 & 0xFFFF;
     if (requests & WantsKeyboard) {
         _mirroring = YES;
@@ -935,7 +928,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
            [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)field {
-    if (!field.markedTextRange) [self send:Key mods:0 a:UI_KEY_ENTER b:0 text:nil];
+    // A key of the screen's keyboard is never held, so it comes up at once.
+    if (!field.markedTextRange) { [self send:Key mods:0 a:UI_KEY_ENTER b:0 text:nil]; [self send:KeyUp mods:0 a:UI_KEY_ENTER b:0 text:nil]; }
     return NO;
 }
 #include "BloodKeys.inc"
@@ -963,8 +957,27 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (void)bloodMenu:(UICommand *)command {
     [_surface send:UI_EV_HOTKEY mods:0 a:[command.propertyList intValue] b:0 text:nil];
 }
+// "Start again" on the screen of a stopped app: a new view, which opens Blood from what was saved.
+- (void)bloodStartAgain {
+    [_surface.screen removeFromSuperview];
+    [_surface.edge removeFromSuperview];
+    [_surface removeFromSuperview];
+    [self addSurface];
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.view.keyboardLayoutGuide.usesBottomSafeArea = NO;
+    [self addSurface];
+    start_hold(self.view);
+#if BLOOD_RELOAD
+    __weak BloodSurface *weak = _surface;
+    BloodReload *reload = _reload = [[BloodReload alloc] initWithView:self.view swap:^(BloodCode next) { return [weak swap:next] ?: @"no view"; }];
+    _surface.trapped = ^(NSString *words) { [reload note:words]; };
+    // 280 is `drive.wire.EV_DRIVE`.
+    reload.drive = ^BOOL(uint32_t number, NSData *line) { return [weak send:280 mods:0 a:(int32_t)number b:0 text:line]; };
+#endif
+}
+- (void)addSurface {
     BloodSurface *surface = [[BloodSurface alloc] initWithFrame:CGRectZero];
     _surface = surface;
     surface.snapshotURL = _url;
@@ -974,7 +987,6 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     edge.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:edge];
     [self.view addSubview:surface];
-    self.view.keyboardLayoutGuide.usesBottomSafeArea = NO;
     [NSLayoutConstraint activateConstraints:@[
         [surface.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [surface.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
@@ -985,13 +997,5 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         [edge.widthAnchor constraintEqualToConstant:1],
         [edge.heightAnchor constraintEqualToConstant:1]
     ]];
-    start_hold(self.view);
-#if BLOOD_RELOAD
-    __weak BloodSurface *weak = surface;
-    BloodReload *reload = _reload = [[BloodReload alloc] initWithView:self.view swap:^(BloodCode next) { return [weak swap:next] ?: @"no view"; }];
-    surface.trapped = ^(NSString *words) { [reload note:words]; };
-    // 280 is `drive.wire.EV_DRIVE`.
-    reload.drive = ^BOOL(uint32_t number, NSData *line) { return [weak send:280 mods:0 a:(int32_t)number b:0 text:line]; };
-#endif
 }
 @end

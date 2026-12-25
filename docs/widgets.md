@@ -7,7 +7,8 @@ its own widget views. The same code does for both.
 `vein new notes --widget` makes an app that has one, and `vein add widget` adds one to an app you have. `gallery/widget/`
 has two.
 
-1. The widget is in `widget/widget.blood`, a package of its own.
+1. The widget is in `widget/widget.blood`, a package of its own. It draws with `widget`. The app itself talks to it
+   with the plugin `widgets` (`vein add widgets`).
 2. `app.json` lists it:
 
    ```json
@@ -40,10 +41,10 @@ running clocks, buttons and links.
 
 A widget has one string, `c.data`. Its format is up to you.
 
-- The app sends it with `home.publish(mut cmds, "water", "3")`. The widget draws again.
-- A button changes it through `tap`. The app then hears `home.Event.Data`.
-- `home.load` asks for it, for example when the app starts.
-- A picture goes with `home.share_picture(mut cmds, "cover", "tmp:a.jpg")`, and `v.image("cover", 8.0)` shows it.
+- The app sends it with `widgets.publish(mut cmds, "water", "3")`. The widget draws again.
+- A button changes it through `tap`. The app then hears `widgets.Event.Data`.
+- `widgets.load` asks for it, for example when the app starts.
+- A picture goes with `widgets.share_picture(mut cmds, "cover", "tmp:a.jpg")`, and `v.image("cover", 8.0)` shows it.
 
 `v.refresh_after(30.0)` asks the phone to draw again after 30 minutes. It decides when: iOS allows about 40 to 70 a day.
 
@@ -102,23 +103,23 @@ Put `"live_activities": true` in `app.json`. There is nothing to write in the wi
 let lock = widget.View.new()
 lock.text("Running", widget.Font { weight: .Bold })
 lock.clock(started, widget.Font { design: .Rounded })
-let _ = home.show_activity(mut cmds, "run", home.Activity { lock })
+let _ = widgets.show_activity(mut cmds, "run", widgets.Activity { lock })
 ```
 
-Call it again to change what shows, and `home.end_activity` to take it away. `workout` in `gallery/device.blood` fills
+Call it again to change what shows, and `widgets.finish_activity` to take it away. `workout` in `gallery/device.blood` fills
 in the Dynamic Island as well.
 
-A server can change one while the app is closed. Set `pushed: true`, add the `push` module, and keep the token that
-`home.Event.ActivityToken { name, token }` brings. The server posts to APNs for the topic
+A server can change one while the app is closed. Set `pushed: true`, add the `push` plugin, and keep the token that
+`widgets.Event.ActivityToken { name, token }` brings. The server posts to APNs for the topic
 `<bundle>.push-type.liveactivity`, with `apns-push-type: liveactivity`:
 
 ```json
 { "aps": { "timestamp": 1798000000, "event": "update", "content-state": { "parts": { "lock": "…" } } } }
 ```
 
-What goes in `content-state` is `home.content_state(activity)` for the same trees you would show, so a Blood server can
+What goes in `content-state` is `widgets.content_state(activity)` for the same trees you would show, so a Blood server can
 make it, or the app can make the states ahead and send them up. `"event": "end"` takes the activity away. To start one by
-push (iOS 17.2), ask `home.start_tokens` and add `"attributes-type": "BloodActivity"`,
+push (iOS 17.2), ask `widgets.start_tokens` and add `"attributes-type": "BloodActivity"`,
 `"attributes": { "name": "run" }` and an `alert`.
 
 ### As an Android notification

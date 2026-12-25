@@ -1,0 +1,99 @@
+name: blood
+
+# Once a day: is there a release of Blood that Vein has not taken? A red run says so. Its summary names the release and how
+# many places merging their ui leaves to resolve, and its jobs say what our code, with its own ui, makes of the new
+# compiler. It changes nothing: no push, no issue, no secret. docs/blood-releases.md says what to do then.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+# The new compiler is run here before anybody has read its notes: this is all a run can do to the repository.
+permissions:
+  contents: read
+
+# Its own, so that it never stops or waits for the checks of a change.
+concurrency:
+  group: blood
+  cancel-in-progress: true
+
+jobs:
+  look:
+    name: Is there a newer Blood
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      newer: ${{ steps.look.outputs.newer }}
+      version: ${{ steps.look.outputs.version }}
+      places: ${{ steps.look.outputs.places }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: look
+        run: sh scripts/blood-newest.sh
+
+  # Nothing is kept from one run to the next: what a cache holds is of the old compiler.
+  try:
+    name: With it, ${{ matrix.name }}
+    needs: look
+    if: needs.look.outputs.newer == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: apps and starters compile, run: ./vein check }
+          - { name: tests 1 of 6, run: ./vein test --part 1/6 }
+          - { name: tests 2 of 6, run: ./vein test --part 2/6 }
+          - { name: tests 3 of 6, run: ./vein test --part 3/6 }
+          - { name: tests 4 of 6, run: ./vein test --part 4/6 }
+          - { name: tests 5 of 6, run: ./vein test --part 5/6 }
+          - { name: tests 6 of 6, run: ./vein test --part 6/6 }
+          - name: web
+            run: |
+              npm install --global playwright@1.62.1 && playwright install --with-deps chromium
+              ./vein test gallery --on web
+              ./vein build gallery web
+              node scripts/web-touch.mjs build/web/gallery
+              node scripts/web-drop.mjs build/web/gallery
+          - name: Android app
+            run: |
+              v() { sed -n "s/^const $1: str = \"\(.*\)\"/\1/p" cli/android.blood; }
+              "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$(v NDK)" "build-tools;$(v TOOLS)" "platforms;android-$(v PLATFORM)" >/dev/null
+              ./vein setup android
+              ./vein build gallery android
+          - name: Mac and iPhone apps
+            runner: macos-26
+            run: |
+              export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+              ./vein build gallery mac
+              node scripts/reload-state.mjs
+              xcodebuild -project Apps.xcodeproj -scheme Gallery -configuration Debug -destination 'generic/platform=iOS Simulator' \
+                -derivedDataPath .vein/xcode/ci ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -40
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Pin the new compiler
+        env: { VERSION: "${{ needs.look.outputs.version }}" }
+        run: sh scripts/update-blood.sh "$VERSION"
+      - name: ${{ matrix.name }}
+        # So that what a `tail` follows cannot fail unseen.
+        shell: bash
+        run: ${{ matrix.run }}
+
+  # The signal. It is red for a newer release however the jobs above went: they say how much work it is.
+  waiting:
+    name: A newer Blood is waiting
+    needs: [look, try]
+    if: ${{ !cancelled() && needs.look.outputs.newer == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          VERSION: ${{ needs.look.outputs.version }}
+          PLACES: ${{ needs.look.outputs.places }}
+          TRIED: ${{ needs.try.result }}
+        run: |
+          echo "::error::Blood $VERSION is out. Places to resolve in ui: $PLACES. Our code with the new compiler: $TRIED."
+          exit 1

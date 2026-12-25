@@ -1,6 +1,11 @@
 # Taking a new release of Blood
 Vein pins one compiler. Blood releases often and breaks freely before 1.0, so take each one while the step is small. Read its notes and `UPGRADE.md` first: `https://github.com/anomalyco/blood/releases`.
 
+A newer release announces itself: once a day `.github/workflows/blood.yml` looks, and its run is red from then until the
+release is taken. The summary of the run says which release and how many places of `ui` would need resolving; its jobs
+say what our code, with the `ui` it has now, makes of the new compiler. GitHub stops a schedule in a public repository
+after 60 days without a commit: switch it on again under Actions.
+
 ## 1. Change the pin
 ```
 scripts/update-blood.sh 0.0.23

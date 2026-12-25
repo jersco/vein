@@ -5,10 +5,10 @@ with it, none loses a key, a spoken word or a pixel, and the sum of the code doe
 
 | Block | Where it stands |
 | --- | --- |
-| `sui.unfold` | Made. `disclosure_group`, `accordion` and `folding` are composed of it. |
+| `vein.unfold` | Made. `disclosure_group`, `accordion` and `folding` are composed of it. |
 | `v.spoken_action` | Made. Swipe rows, lists, toasts, trees and boards use it. |
 | `item` | No: menu, palette, tree and sidebar rows differ in height, padding, ground and where the button lies; one block would need a setting for each. |
-| `place_by`, `anchored` | No: each placement rule is written once, and `sui.popover` is the panel beside a rectangle. |
+| `place_by`, `anchored` | No: each placement rule is written once, and `vein.popover` is the panel beside a rectangle. |
 | `xy_pad`, `track` | No: only `color_panel` would use them; the slider's track is another thing, painted and stepped. |
 | `day_grid` | No: `date_picker` and `week_strip` already share the day; what is left is a loop of seven. |
 | `carry` | No: five parts share holding and following, about ten lines each, and `edge_speed` already; each has its own places and drawing. |

@@ -3,7 +3,7 @@
 Names follow SwiftUI. All of them are drawn by Blood, follow your theme, dark mode and text size, and none needs another
 library. To see them, run the Gallery.
 
-| For | `sui` |
+| For | `vein` |
 |---|---|
 | Screens | `navigation_stack` and `Path` (push, swipe back), `navigation` and `screen` ([a page's header](#headers-tabs-and-the-button-between-them)), `navigation_link`, `tab_view`, `sidebar_view` ([settings windows](#settings-windows)) |
 | Groups | `section`, `form`, `card` ([cards](#cards-and-what-stands-on-a-page)), `accordion`, `disclosure_group`, `group_box`, `row`, `spacer`, `divider` |
@@ -19,19 +19,19 @@ library. To see them, run the Gallery.
 | Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `labeled_content`, `description_list`, `stat` and `tiles`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `callout`, `content_unavailable`, `linked_text` (a sentence with links in it) |
 | Charts | `chart`, `pie`, `heat`, `radar`, `funnel` ([below](#charts)), `ring_chart` |
 | Waiting | `progress_view`, `progress_parts` (steps that can be counted), `activity`, `gauge`, `skeleton`, `placeholder` |
-| Under way | `now_bar`: a workout, a timer, an order, over the tabs ([below](#what-is-under-way)) |
+| Over the tabs | `bottom_accessory`: a bar of your own, for what is playing or under way ([below](#a-bar-of-your-own-over-the-tabs)) |
 | Looks | `pane`, `shape` |
 
-`maps.map`, `video.player`, `webview.page` and `camera.preview` go in a screen the same way. `camera.live` is drawn by Blood, so it can also be animated. See [device.md](device.md).
+`maps.map`, `video.view`, `webview.page` and `camera.preview` go in a screen the same way. `camera.live` is drawn by Blood, so it can also be animated. See [device.md](device.md).
 
 ```blood
-sui.section(mut v, e, "wifi", "Network", "") { mut v =>
-    sui.toggle(mut v, e, "on", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+vein.section(mut v, e, "wifi", "Network", "") { mut v =>
+    vein.toggle(mut v, e, "on", "Wi-Fi", s.wifi) { on => .Wifi(on) }
 }
 ```
 
 - There are no bindings. A control shows the value you pass and sends a message; `on` saves the new value.
-- `e` is a `sui.Env`: your theme, dark mode, text size and safe area. Keep a `system: sui.System` in your app, which is
+- `e` is a `vein.Env`: your theme, dark mode, text size and safe area. Keep a `system: vein.System` in your app, which is
   kept up to date for you, and start `draw` with `let e = s.system.env(theme)`, as the gallery does.
 - Inside a `section`, a control becomes a full-width row. Use `row` to put several in one row.
   In a loop, a plain `v.col_ix(i, ui.Box {})` around each keeps them rows. A column with a gap, padding, a size or a
@@ -45,6 +45,11 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   [lists](lists.md).
   A mouse's right button (or ctrl and the click on a Mac) does what holding does, on rows, cards and anything with a
   `context_menu` or `on_hold`: there is nothing to add. It never drags and never presses.
+  With only a keyboard, Shift+F10, the Menu key or ⌘ Return (Control-Return) opens what can be done with what has the
+  focus: a menu that the arrows move through and Escape closes, after which the focus is back where it was. A `list`
+  row, a `swipe_row` and a `context_menu` are one stop for the Tab key and do this by themselves. Where the row has
+  nothing to press, Return alone opens it too. A `context_menu` in a swipe row makes one menu: its own lines, then
+  the row's actions that it does not already say.
   `button_menu` is SwiftUI's `Menu`, opening at the button that was tapped, and `menu_on` opens on a button that was
   held, its top just above it, as iOS does.
   A menu opens under its button, or above it where there is more room, and is as wide as its longest line.
@@ -69,32 +74,32 @@ sui.section(mut v, e, "wifi", "Network", "") { mut v =>
   does not come up, so a welcome screen shows nothing of the app under it.
 - **A ground of its own**: a cover stands on `theme.colors.background`. Give it an `Env` with another one, such as black
   for photos: `let dark = e` and `dark.theme.colors.background = …`.
-- **A chat in a sheet**: the `foot` of a `layered_sheet` is a `sui.sheet_foot` with a `chat.composer` in it. What scrolls
-  fades out above the box, however far it grows, and `sui.sheet_foot_h(mut v, key, guess)` says how tall it turned out
+- **A chat in a sheet**: the `foot` of a `layered_sheet` is a `vein.sheet_foot` with a `chat.composer` in it. What scrolls
+  fades out above the box, however far it grows, and `vein.sheet_foot_h(mut v, key, guess)` says how tall it turned out
   where the page has to know. What floats over the end of the chat, such as a key back to the newest message, goes in
-  `over`: `sui.icon_button(mut v, e.in_bar(), …)` stands on a ground of its own there.
-- **Buttons and a title of your own in a sheet's bar**: `sui.sheet_with` takes what stands at the start of the bar and at
+  `over`: `vein.icon_button(mut v, e.in_bar(), …)` stands on a ground of its own there.
+- **Buttons and a title of your own in a sheet's bar**: `vein.sheet_with` takes what stands at the start of the bar and at
   its end, before the confirm. A title of your own, such as a running clock that opens a menu, goes at the start, with
-  `title` left empty. `sui.cover_with` is the same for a cover. The last block is the foot, held under the scrolling body;
-  a sheet that only needs that is a `sui.footed_sheet`.
+  `title` left empty. `vein.cover_with` is the same for a cover. The last block is the foot, held under the scrolling body;
+  a sheet that only needs that is a `vein.footed_sheet`.
 
 ```blood
-sui.sheet_with(mut v, e, "run", s.open, sui.SheetBar { cancel: "Minimize", done: "Finish" }, { t => .Sheet(t) },
-    { mut v, move e => sui.span(mut v, e, "clock", "12:04", .Title2, .Primary) },
-    { mut v, move e => sui.icon_button(mut v, e, "more", "More", "ellipsis", .More) },
+vein.sheet_with(mut v, e, "run", s.open, vein.SheetBar { cancel: "Minimize", done: "Finish" }, { t => .Sheet(t) },
+    { mut v, move e => vein.span(mut v, e, "clock", "12:04", .Title2, .Primary) },
+    { mut v, move e => vein.icon_button(mut v, e, "more", "More", "ellipsis", .More) },
     { mut v => summary(mut v) }, { mut _v => () })
 ```
-- **Several buttons as one** in a page's or a sheet's bar: `sui.bar_group(mut v, e, "tools", 2) { mut v, move e => ... }`
-  puts them on one ground, each a `sui.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)`.
+- **Several buttons as one** in a page's or a sheet's bar: `vein.bar_group(mut v, e, "tools", 2) { mut v, move e => ... }`
+  puts them on one ground, each a `vein.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)`.
 - **A head of your own in a sheet**, such as a search field over the list: the `head` of a `layered_sheet`. Leave its
-  `SheetBar` empty and draw a `sui.sheet_bar` in the head where you want the bar.
-- **A bar of your own over a page**: `sui.scroll_edge` is the fade that Vein's own bars have over what scrolls under them.
+  `SheetBar` empty and draw a `vein.sheet_bar` in the head where you want the bar.
+- **A bar of your own over a page**: `vein.scroll_edge` is the fade that Vein's own bars have over what scrolls under them.
 - A field's `keyboard: .Decimal` (or `.Number`, `.Email`, `.Url`, `.Phone`) picks the keyboard on iPhone, Android
   and in a phone's browser. It doesn't limit what can be typed: check the text yourself.
-- A component of your own is a function that takes a `body` and draws it inside `sui`'s parts:
+- A component of your own is a function that takes a `body` and draws it inside `vein`'s parts:
   [A component of your own](#a-component-of-your-own).
 
-A closure that keeps what it is given says so: `sui.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(x) }`.
+A closure that keeps what it is given says so: `vein.text_field(mut v, e, "name", "Name", s.name) { move x => .Name(x) }`.
 
 ## Headers, tabs and the button between them
 
@@ -102,15 +107,15 @@ A page's header is a title and whatever you put at its two ends. The large title
 under the bar the small one comes up in it.
 
 ```blood
-sui.screen_with(mut v, e, "today", sui.Bar { title: "Today", subtitle: "Friday" },
-    { mut v, move e => sui.icon_button(mut v, e, "me", "Profile", "person", .Profile) }, { mut v, move e =>
-        sui.bar_chip(mut v, e, "streak", "6 days in a row", .Streak) { mut v, move e =>
-            sui.image(mut v, e, "flame", "flame", 18.0, .Orange)
-            sui.span(mut v, e, "days", "6", .Headline, .Primary)
+vein.screen_with(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" },
+    { mut v, move e => vein.icon_button(mut v, e, "me", "Profile", "person", .Profile) }, { mut v, move e =>
+        vein.bar_chip(mut v, e, "streak", "6 days in a row", .Streak) { mut v, move e =>
+            vein.image(mut v, e, "flame", "flame", 18.0, .Orange)
+            vein.span(mut v, e, "days", "6", .Headline, .Primary)
         }
-        sui.bar_group(mut v, e, "tools", 2) { mut v, move e =>
-            sui.bar_item(mut v, e, "calendar", "Calendar", "calendar", .Calendar)
-            sui.bar_item(mut v, e, "more", "More", "ellipsis", .Menu(true))
+        vein.bar_group(mut v, e, "tools", 2) { mut v, move e =>
+            vein.bar_item(mut v, e, "calendar", "Calendar", "calendar", .Calendar)
+            vein.bar_item(mut v, e, "more", "More", "ellipsis", .Menu(true))
         }
     }) { mut v => ... }
 ```
@@ -131,9 +136,9 @@ finger can also slide along the bar. `tab_view_with` takes parts of your own bes
 for:
 
 ```blood
-let tabs = [sui.Tab { words: "Today", symbol: "sun.max" }, sui.Tab { words: "Beds", symbol: "leaf", badge: "2" }]
-sui.tab_view_with(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }, { _v, move _e => () },
-    { mut v, move e => sui.action_button(mut v, e, "add", "Add", "plus", .Menu(!s.menu), false, s.menu) }) { mut v =>
+let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Beds", symbol: "leaf", badge: "2" }]
+vein.tab_view_with(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }, { _v, move _e => () },
+    { mut v, move e => vein.action_button(mut v, e, "add", "Add", "plus", .Menu(!s.menu), false, s.menu) }) { mut v =>
     s.page(mut v, e.above_tabs())
 }
 ```
@@ -145,7 +150,7 @@ back, and your app says nothing about the movement:
 | --- | --- |
 | The `tab_view` in the root of a `navigation_stack` | goes with the root: every page comes in over it |
 | A `navigation_stack` inside a tab | stays, also over the pages |
-| The same, and a page drawn with `e.over_tabs()` | sinks, with the `now_bar`, as that page comes in, and rises on the way back |
+| The same, and a page drawn with `e.over_tabs()` | sinks, with the `bottom_accessory`, as that page comes in, and rises on the way back |
 
 The last word of `action_button` says whether what it opens is open: the plus is a cross meanwhile. Without tabs,
 `floating_button` puts the same button in the corner.
@@ -156,7 +161,7 @@ by that whatever its words are and in whatever language:
 
 ```blood
 v.way_out(.Back)
-sui.icon_button(mut v, e, "back", "Back", "chevron.backward", .Leave)
+vein.icon_button(mut v, e, "back", "Back", "chevron.backward", .Leave)
 ```
 
 `.Back` leaves a page. `.Dismiss` closes what lies on top, and comes first.
@@ -178,27 +183,27 @@ One line in `draw` gives an app's pages addresses, so that on the web the addres
 pasted link work:
 
 ```blood
-sui.addresses(mut v, s.here()) { a => .Go(Place.place(a)) }
+vein.addresses(mut v, s.here()) { a => .Go(Place.place(a)) }
 ```
 
 `here` is the place the person is looking at, and the app's `on` shows the place that `.Go` carries: it picks the tab,
 sets that tab's stack, opens the sheet. Do it so that going to where the app already is changes nothing. The places are
-an enum that implements `sui.Address`:
+an enum that implements `vein.Address`:
 
 ```blood
 @derive(Eq)
-pub enum Place { Recipes, Recipe(u64), Search(str), Lost(sui.Link) }
+pub enum Place { Recipes, Recipe(u64), Search(str), Lost(vein.Link) }
 
-impl sui.Address for Place {
-    fn address(p: Self) -> sui.Link {
+impl vein.Address for Place {
+    fn address(p: Self) -> vein.Link {
         match p {
-            .Recipes => sui.link([])
-            .Recipe(n) => sui.link(["recipes", "$n"])
-            .Search(words) => sui.link(["search"]).query("q", words.clone())
+            .Recipes => vein.link([])
+            .Recipe(n) => vein.link(["recipes", "$n"])
+            .Search(words) => vein.link(["search"]).query("q", words.clone())
             .Lost(link) => link.clone()
         }
     }
-    fn place(a: sui.At) -> Self {
+    fn place(a: vein.At) -> Self {
         if a.is("") { return .Recipes }
         if a.is("search") { return .Search(a.query("q") ?? "") }
         if a.under("recipes") is .Some(rest) && rest.number() is .Some(n) { return .Recipe(n) }
@@ -207,7 +212,7 @@ impl sui.Address for Place {
 }
 ```
 
-- **Writing.** `sui.link(["recipes", name])` takes any words as parts, also "", "/" or "..", and encodes them;
+- **Writing.** `vein.link(["recipes", name])` takes any words as parts, also "", "/" or "..", and encodes them;
   `.query("q", words)` adds to the query. `title` is what the browser calls the page; the app's name if you leave it.
 - **Reading.** `a.is("settings")` is the whole address, `a.is("")` the first page. `a.under("recipes")` is what follows,
   and there `rest.number()` is a number and `rest.word()` any words. `a.query("q")` is from the query.
@@ -233,30 +238,65 @@ impl sui.Address for Place {
   first address that does not. The Gallery's own are in `gallery/addresses.blood`.
 - **Phones** open them too, with nothing more to write: a link to a site in "domains", or with a scheme in "links"
   (`app.json`), whether it started the app or found it running ([from app.json to a check that it works](links.md)).
-  A link that reaches you another way, such as in a scanned code, is read with `sui.At.read("/recipes/5")`, or a whole
-  one with `sui.At.from_url(url, ["example.com"], ["myapp"])`, which is `.None` for another site or scheme.
+  A link that reaches you another way, such as in a scanned code, is read with `vein.At.read("/recipes/5")`, or a whole
+  one with `vein.At.from_url(url, ["example.com"], ["myapp"])`, which is `.None` for another site or scheme.
 
-## What is under way
+## A bar of your own over the tabs
 
-`now_bar` floats a bar over the foot of the screen for something that goes on while the person does other things. It
-springs up when there is something to show and leaves the way it came when that ends, is out of the way while the
-keyboard is up, and a tap on it sends your message. `now_bar_with` adds a menu for a held finger.
+`bottom_accessory` floats a bar over the foot of the screen, for something that goes on while the person does other
+things: what is playing, a timer, an order on its way. It springs up while `shown`, leaves the way it came, is out of
+the way while the keyboard is up, and sinks with the tab bar as a page covers it. The bar is the tab bar's own surface
+with whatever you draw on it, and `content` brings its own padding and its own taps.
+
+This one shows what is under way, with its steps counted and a clock that runs by itself:
 
 ```blood
-pub fn screen(mut v: ui.View<Msg>, e: sui.Env, s: App) {
-    sui.tab_view(mut v, e, "tabs", tabs(), s.tab, { i => .Tab(i) }) { mut v =>
-        let now: Option<sui.Now> = if s.cooking { .Some(sui.Now { label: "Simmering", title: s.dish.clone(), clock: .Some(.Down(s.ready)), parts: 6, done: s.step }) } else { .None }
-        sui.now_bar(mut v, e.above_tabs(), "now", now, .OpenRecipe) { mut v, move e => page(mut v, e, s) }
+pub enum Cooking { Tab(u64), OpenRecipe }
+
+pub struct Kitchen { tab: u64, cooking: bool, dish: str, ready: f64, step: u64 }
+
+pub fn screen(mut v: ui.View<Cooking>, e: vein.Env, s: Kitchen) {
+    vein.tab_view(mut v, e, "tabs", [vein.Tab { words: "Cook", symbol: "flame" }], s.tab, { i => .Tab(i) }) { mut v =>
+        let inside = e
+        vein.bottom_accessory(mut v, e.above_tabs(), "cooking", s.cooking, { mut v => under_way(mut v, inside, "Simmering", s.dish.clone(), "", .Some(.Down(s.ready)), s.step, 6, .OpenRecipe) }) { mut v, move e => page(mut v, e, s) }
     }
+}
+
+pub fn under_way<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, label: str, title: str, figure: str, clock: Option<ui.Ticking>, done: u64, of: u64, move open: Msg) {
+    let count = e.fill("{done} of {of} done", [("done", e.whole(done.to_f64())), ("of", e.whole(of.to_f64()))])
+    let said = if figure == "" { "$label, $title, $count" } else { "$label, $title, $figure, $count" }
+    let r = e.theme.shape.bar
+    let round = v.style(ui.Style { corners: e.corners(r), radius: r, pad: ui.Insets.zero() })
+    vein.pressable(mut v, e, "open", said, ui.Box { w: .Fill, pad: ui.Insets.xy(18.0, e.theme.space.item), style: round }, move open) { mut v, _down =>
+        v.col("in", ui.Box { w: .Fill, gap: e.space(.Near) }) { mut v =>
+            v.decorative()
+            v.row("top", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item) }) { mut v =>
+                v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+                    bar_line(mut v, e, "label", label.clone(), e.theme.text.caption, ui.FACE_REGULAR, .Secondary)
+                    bar_line(mut v, e, "title", title.clone(), e.theme.text.subheadline, ui.FACE_SEMIBOLD, .Primary)
+                }
+                v.col("figures", ui.Box { w: .Hug, gap: e.space(.Lines), align: .End }) { mut v =>
+                    // Its digits roll as they change.
+                    if figure != "" { vein.span(mut v, e, "figure", figure.clone(), .Headline, .Tint); v.transition(e.theme.text_motion.numbers) }
+                    if clock is .Some(at) { vein.ticking(mut v, e, "clock", at, .Footnote, .Secondary) }
+                }
+            }
+            vein.progress_parts(mut v, e, "steps", "", done.to_f64().to_f32() / of.to_f64().to_f32(), of, true)
+        }
+    }
+}
+
+// One line of words on the bar, cut short with "…" where the room ends.
+priv fn bar_line<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, size: f32, weight: u8, ink: vein.Ink) {
+    let st = v.style(ui.Style { font: e.type_at(e.pt(size), weight, .Left), color: .Some(e.color(ink)), pad: ui.Insets.zero() })
+    v.text_box(key, words, .Fill, .Fixed(e.pt(size) * 1.3), st)
 }
 ```
 
-Give your pages the `Env` that `now_bar` hands you. It keeps the end of a page clear of the bar, also through a page's
-own `above_tabs()`. Without tabs, pass your plain `e`.
-
-`Now` is plain words and numbers: `label` over `title`, `figure` at the end, a `clock` that counts by itself and
-`done` of `parts` as strokes. The bar is as the tab bar looks. For a bar of its own colors, hand `now_bar` an `Env`
-with them and give your pages your own with only its `look.safe`.
+Give your pages the `Env` that `bottom_accessory` hands you. It keeps the end of a page clear of the bar, also through a
+page's own `above_tabs()`. Without tabs, pass your plain `e`. For a menu on a held finger, put `vein.context_menu` round
+what you draw. For a bar of its own colors, hand `bottom_accessory` an `Env` with them and give your pages your own with
+only its `look.safe`.
 
 ## Cards and what stands on a page
 
@@ -264,9 +304,9 @@ Each of these fills the width it is given and fits a phone 320 points wide with 
 page shows them all, on a stage you can drag narrower.
 
 ```blood
-sui.card(mut v, e, "plan", sui.CardSpec { title: "This week", symbol: "calendar" }) { mut v =>
-    sui.text(mut v, e, "about", "Three runs and a long ride.", .Body, .Secondary)
-    sui.card_foot(mut v, e, "foot") { mut v => sui.button(mut v, e, "go", "Start", sui.ButtonSpec { style: .Prominent }, .Start) }
+vein.card(mut v, e, "plan", vein.CardSpec { title: "This week", symbol: "calendar" }) { mut v =>
+    vein.text(mut v, e, "about", "Three runs and a long ride.", .Body, .Secondary)
+    vein.card_foot(mut v, e, "foot") { mut v => vein.button(mut v, e, "go", "Start", vein.ButtonSpec { style: .Prominent }, .Start) }
 }
 ```
 
@@ -275,8 +315,8 @@ sui.card(mut v, e, "plan", sui.CardSpec { title: "This week", symbol: "calendar"
 - A `board.grid` with `bare` cards takes these as they are.
 
 ```blood
-let today = [sui.Stat { name: "Steps", value: e.whole(8240.0), change: "+12%", news: .Good }, sui.Stat { name: "Sleep", value: "7.4", unit: "h" }]
-sui.tiles(mut v, e, "today", today.len(), 150.0) { mut v, i => sui.stat(mut v, e, "stat", today[i]) { mut _v, _wide => () } }
+let today = [vein.Stat { name: "Steps", value: e.whole(8240.0), change: "+12%", news: .Good }, vein.Stat { name: "Sleep", value: "7.4", unit: "h" }]
+vein.tiles(mut v, e, "today", today.len(), 150.0) { mut v, i => vein.stat(mut v, e, "stat", today[i]) { mut _v, _wide => () } }
 ```
 
 - A `stat` is one number on a card's ground. It rolls to a new value, and a screen reader reads it with its name. What
@@ -284,9 +324,9 @@ sui.tiles(mut v, e, "today", today.len(), 150.0) { mut v, i => sui.stat(mut v, e
 - `tiles` is any blocks in as many columns as fit where they are, never narrower than the points you give.
 
 ```blood
-let folds: Vec<sui.Fold> = [sui.Fold { title: "Delivery", detail: "Tomorrow" }, sui.Fold { title: "Payment" }]
-sui.accordion(mut v, e, "order", folds, s.open, { i => .Open(i) }) { mut v, i =>
-    sui.text(mut v, e, "inside", if i == 0 { "To your door." } else { "Card ending 4242." }, .Body, .Secondary)
+let folds: Vec<vein.Fold> = [vein.Fold { title: "Delivery", detail: "Tomorrow" }, vein.Fold { title: "Payment" }]
+vein.accordion(mut v, e, "order", folds, s.open, { i => .Open(i) }) { mut v, i =>
+    vein.text(mut v, e, "inside", if i == 0 { "To your door." } else { "Card ending 4242." }, .Body, .Secondary)
 }
 ```
 
@@ -294,8 +334,8 @@ One head is open at a time. It sends the head to open, or `.None` for the one th
 their own, use `disclosure_group`.
 
 ```blood
-sui.unfold(mut v, e, "answers", s.replying) { mut v =>
-    sui.button(mut v, e, "yes", "Yes", sui.ButtonSpec {}, .Answer)
+vein.unfold(mut v, e, "answers", s.replying) { mut v =>
+    vein.button(mut v, e, "yes", "Yes", vein.ButtonSpec {}, .Answer)
 }
 ```
 
@@ -304,8 +344,8 @@ high as it is open, what follows moves with it, and nothing of it is there while
 `accordion` and `folding` are made of it.
 
 ```blood
-sui.callout(mut v, e, "trial", "Your trial ends on Friday.", sui.CalloutSpec { kind: .Warning }) { mut v =>
-    sui.button(mut v, e, "keep", "Keep it", sui.ButtonSpec { style: .Bordered, size: .Small }, .Keep)
+vein.callout(mut v, e, "trial", "Your trial ends on Friday.", vein.CalloutSpec { kind: .Warning }) { mut v =>
+    vein.button(mut v, e, "keep", "Keep it", vein.ButtonSpec { style: .Bordered, size: .Small }, .Keep)
 }
 ```
 
@@ -313,7 +353,7 @@ The kinds are `.Note`, `.Good`, `.Warning` and `.Error`. A screen reader says th
 says an error as soon as it appears. `close` gives it a cross.
 
 ```blood
-sui.description_list(mut v, e, "order", [sui.Entry { name: "Order", value: "#4821" }, sui.Entry { name: "Paid with", value: "Card ending 4242" }])
+vein.description_list(mut v, e, "order", [vein.Entry { name: "Order", value: "#4821" }, vein.Entry { name: "Paid with", value: "Card ending 4242" }])
 ```
 
 Names and values stand side by side from 440 points of width, and each value under its name below that.
@@ -326,7 +366,7 @@ Names and values stand side by side from 440 points of width, and each value und
 The Gallery's **Components** page shows each of these too.
 
 ```blood
-sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City", hint: "Type a city" }, s.city, ["Lisbon", "London", "Porto"], { move t => .City(t) })
+vein.combobox(mut v, e, "city", vein.ComboSpec { label: "City", hint: "Type a city" }, s.city, ["Lisbon", "London", "Porto"], { move t => .City(t) })
 // in `on`:  .City(t) => s.city.follow(t)
 ```
 
@@ -335,8 +375,8 @@ A `combobox` suggests from your list as you type and takes other words too. Its 
 press picks a suggestion, and so do the arrow keys and Return. A press outside, Escape and the chevron put it away.
 
 ```blood
-s.toasts.add(sui.Notice { words: "Note deleted", undo: .Some(id) })   // in `on`, where it is removed
-sui.toasts(mut v, e, "toasts", s.toasts, { move t => .Toasts(t) })    // once, anywhere in `draw`
+s.toasts.add(vein.Notice { words: "Note deleted", undo: .Some(id) })   // in `on`, where it is removed
+vein.toasts(mut v, e, "toasts", s.toasts, { move t => .Toasts(t) })    // once, anywhere in `draw`
 // in `on`:  .Toasts(t) => if s.toasts.follow(t) is .Some(id) { s.restore(id) }
 ```
 
@@ -344,17 +384,17 @@ sui.toasts(mut v, e, "toasts", s.toasts, { move t => .Toasts(t) })    // once, a
 `Toasts.follow` hands the number back when it is chosen. For a single message with a state of your own, use `toast`.
 
 ```blood
-sui.section(mut v, e, "coming", "", "") { mut v => for i in 0..3 { sui.skeleton_row(mut v, e, "coming $i") } }
-sui.skeleton_card(mut v, e, "plan")
+vein.section(mut v, e, "coming", "", "") { mut v => for i in 0..3 { vein.skeleton_row(mut v, e, "coming $i") } }
+vein.skeleton_card(mut v, e, "plan")
 ```
 
 `skeleton_row` and `skeleton_card` have the shape of a row and of a card that are on their way. `skeleton` is lines of
 text, and `placeholder` one bar of any size.
 
 ```blood
-sui.breadcrumb(mut v, e, "path", ["Library", "Recipes", "Soups"], s.path, { move t => .Path(t) })
+vein.breadcrumb(mut v, e, "path", ["Library", "Recipes", "Soups"], s.path, { move t => .Path(t) })
 // in `on`:  .Path(t) => if s.path.follow(t, s.system.pressed) is .Some(i) { s.up_to(i) }
-sui.pagination(mut v, e, "pages", s.page, 20, { i => .Page(i) })
+vein.pagination(mut v, e, "pages", s.page, 20, { i => .Page(i) })
 ```
 
 A `breadcrumb` that does not fit shows as many steps from the end as do, and "…" opens a menu of the others. Where
@@ -363,14 +403,14 @@ not even two fit, it is one button up a step and the name of where you are.
 where there is not.
 
 ```blood
-sui.avatar_group(mut v, e, "team", [sui.Member { name: "Ann Lee" }, sui.Member { name: "Bo Cruz" }])
+vein.avatar_group(mut v, e, "team", [vein.Member { name: "Ann Lee" }, vein.Member { name: "Bo Cruz" }])
 ```
 
 `avatar_group` overlaps round pictures, four of them unless you say otherwise, then how many more there are.
 
 ```blood
-let others: Vec<sui.Action> = [sui.Action { words: "Save as…" }, sui.Action { words: "Save a copy" }]
-sui.split_button(mut v, e, "save", "Save", sui.ButtonSpec { style: .Prominent }, .Save, s.save, others, { move t => .SaveMenu(t) })
+let others: Vec<vein.Action> = [vein.Action { words: "Save as…" }, vein.Action { words: "Save a copy" }]
+vein.split_button(mut v, e, "save", "Save", vein.ButtonSpec { style: .Prominent }, .Save, s.save, others, { move t => .SaveMenu(t) })
 // in `on`:  .SaveMenu(t) => if s.save.follow(t, s.system.pressed) is .Some(i) { s.save_as(i) }
 ```
 
@@ -379,7 +419,7 @@ A `split_button` does the usual thing on a press of its words, and its arrow ope
 with the words for a screen reader.
 
 ```blood
-sui.panes(mut v, e, "editor", sui.PanesSpec { start: 240.0 }, s.editor, { t => .Editor(t) }, { mut v, e => files(mut v, e) }, { mut v, e => text(mut v, e) })
+vein.panes(mut v, e, "editor", vein.PanesSpec { start: 240.0 }, s.editor, { t => .Editor(t) }, { mut v, e => files(mut v, e) }, { mut v, e => text(mut v, e) })
 // in `on`:  .Editor(t) => s.editor.follow(t)
 ```
 
@@ -389,7 +429,7 @@ there is no room for `min` and `other` side by side, one lies over the other. `P
 `start`, `min` and `other` are then heights.
 
 ```blood
-sui.tree(mut v, e, "files", s.items, s.files, { t => .Files(t) })
+vein.tree(mut v, e, "files", s.items, s.files, { t => .Files(t) })
 // in `on`:  .Files(t) => if s.files.follow(t, s.items) is .Some(id) { s.open_file(id) }
 ```
 
@@ -400,7 +440,7 @@ that starts with folders open. It is a `list`, so only what
 is in sight is drawn.
 
 ```blood
-sui.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) })
+vein.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) })
 // in `on`:  .Files(t) => if s.files.edit(t, mut s.items) is .Some(news) { s.keep(news) }
 ```
 
@@ -411,7 +451,7 @@ reader has "Rename", "Move to …" and "Move out" on it. `Tree.edit` renames and
 and says what was done. `TreeSpec` leaves either out.
 
 ```blood
-sui.pager(mut v, e, "tips", 4, s.tip, sui.Pages { height: 160.0, peek: 24.0 }, { i => .Tip(i) }) { mut v, i => tip(mut v, e, i) }
+vein.pager(mut v, e, "tips", 4, s.tip, vein.Pages { height: 160.0, peek: 24.0 }, { i => .Tip(i) }) { mut v, i => tip(mut v, e, i) }
 // in `on`:  .Tip(i) => s.tip = i
 ```
 
@@ -444,10 +484,10 @@ keys read first. The card in the hand is shown in full.
 ```blood
 pub enum Msg { Cards(board.Event) }
 
-pub fn home(mut v: ui.View<Msg>, e: sui.Env, order: Vec<u64>, half: bool, arranging: bool) {
+pub fn home(mut v: ui.View<Msg>, e: vein.Env, order: Vec<u64>, half: bool, arranging: bool) {
     let cards: Vec<board.Card> = [board.Card { id, wide: id == 0 && !half, label: card_name(id), resizes: id == 0 } for id in order]
     board.grid(mut v, e, "home", board.Grid { cards, arranging }, { x => .Cards(x) }) { mut v, at =>
-        sui.text(mut v, e, "name", card_name(at.id), .Headline, .Primary)
+        vein.text(mut v, e, "name", card_name(at.id), .Headline, .Primary)
     }
 }
 
@@ -455,7 +495,7 @@ pub fn card_name(id: u64) -> str { match id { 0 => "Energy", 1 => "Protein", _ =
 
 pub fn moved(mut order: Vec<u64>, mut half: bool, x: board.Event) {
     match x {
-        .Move(from, to) => sui.move_item(mut order, from, to)
+        .Move(from, to) => vein.move_item(mut order, from, to)
         .Remove(i) => { try { let _ = order.remove(i)? } catch { NotFound {} => () } }
         .Resize(i) => if order[i] == 0 { half = !half }
     }
@@ -481,11 +521,11 @@ pub fn moved(mut order: Vec<u64>, mut half: bool, x: board.Event) {
 
 ## Blocks for carrying things of your own
 
-What `board` is made of, for cards or pages of your own that a person drags. `sui.page_pan` turns pages under a finger:
+What `board` is made of, for cards or pages of your own that a person drags. `vein.page_pan` turns pages under a finger:
 give it a `slide` for where you are and the page to rest at, and it says how far apart the pages lie, how wide the window
-is and which page a swipe turned to. `sui.page_dots` draws the dots under them. `sui.edge_speed` says how fast to scroll
-for a held thing near the head or the foot of what scrolls. `sui.move_buttons` are the "Move up" and "Move down" that only
-a screen reader finds. For a list of rows, `sui.reorder` does all of this for you.
+is and which page a swipe turned to. `vein.page_dots` draws the dots under them. `vein.edge_speed` says how fast to scroll
+for a held thing near the head or the foot of what scrolls. `vein.move_buttons` are the "Move up" and "Move down" that only
+a screen reader finds. For a list of rows, `vein.reorder` does all of this for you.
 
 ## A flow of questions
 
@@ -493,21 +533,21 @@ a screen reader finds. For a list of rows, `sui.reorder` does all of this for yo
 usually stand in: the way back and how far one is, the question, and "Continue" at the foot.
 
 ```blood
-pub enum Msg { Step(sui.StepEvent), Goal(u64), Day(u64) }
+pub enum Msg { Step(vein.StepEvent), Goal(u64), Day(u64) }
 
 pub struct Plan { at: u64 = 0, goal: Vec<u64> = [], days: Vec<u64> = [] }
 
-pub fn ask(mut v: ui.View<Msg>, e: sui.Env, s: Plan) {
+pub fn ask(mut v: ui.View<Msg>, e: vein.Env, s: Plan) {
     let titles = ["What are you after?", "Which days do you train?"]
     let ready = s.at != 0 || s.goal.len() > 0
-    let flow = sui.Steps { at: s.at, of: 2, title: titles[s.at], skip: if s.at == 1 { "Skip" } else { "" }, ready }
-    sui.steps(mut v, e, "ask", flow, { x => .Step(x) }) { mut v, at =>
+    let flow = vein.Steps { at: s.at, of: 2, title: titles[s.at], skip: if s.at == 1 { "Skip" } else { "" }, ready }
+    vein.steps(mut v, e, "ask", flow, { x => .Step(x) }) { mut v, at =>
         if at == 0 {
-            let options: Vec<sui.Choice> = [sui.Choice { title: "Lose weight" }, sui.Choice { title: "Build muscle", detail: "With enough protein" }]
-            sui.choices(mut v, e, "goal", sui.Choices { options, picked: s.goal.clone() }, { i => .Goal(i) })
+            let options: Vec<vein.Choice> = [vein.Choice { title: "Lose weight" }, vein.Choice { title: "Build muscle", detail: "With enough protein" }]
+            vein.choices(mut v, e, "goal", vein.Choices { options, picked: s.goal.clone() }, { i => .Goal(i) })
         } else {
-            let options: Vec<sui.Choice> = [sui.Choice { title: "Monday" }, sui.Choice { title: "Friday" }]
-            sui.choices(mut v, e, "days", sui.Choices { options, picked: s.days.clone(), many: true }, { i => .Day(i) })
+            let options: Vec<vein.Choice> = [vein.Choice { title: "Monday" }, vein.Choice { title: "Friday" }]
+            vein.choices(mut v, e, "days", vein.Choices { options, picked: s.days.clone(), many: true }, { i => .Day(i) })
         }
     }
 }
@@ -540,13 +580,13 @@ A field in a `section` is a row of it. One that stands alone has a box, a ring w
 `FieldOptions` puts around it:
 
 ```blood
-sui.field(mut v, e, "weight", sui.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
+vein.field(mut v, e, "weight", vein.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
 ```
 
 `symbol` stands before the words, `note` under the box, and `wrong` takes the note's place and turns the box red.
 
 ```blood
-sui.code_field(mut v, e, "code", s.code, { move x => .Code(x) })
+vein.code_field(mut v, e, "code", s.code, { move x => .Code(x) })
 // in `on`:  .Code(x) => { s.code = x.clone(); if s.code.len() == 6 { s.check() } }
 ```
 
@@ -561,7 +601,7 @@ things. Each works on a `text_field` and on the phone's own editor for many line
 under:
 
 ```blood
-sui.growing_field(mut v, e, "note", "Write a note", s.note, 5, { move words => .Note(move words) })
+vein.growing_field(mut v, e, "note", "Write a note", s.note, 5, { move words => .Note(move words) })
 if s.picked is .Some(at) { v.place_caret("note", at) }
 if v.caret("note") is .Some(c) {
     let found = names_at(s.note, c.at)
@@ -599,17 +639,17 @@ For names after a sign, `chat.mention_field` does all of this.
 
 ## Markdown
 
-`sui.markdown` reads a text as Markdown and draws it in the app's look: headings, lists, quotes, tables that scroll
+`vein.markdown` reads a text as Markdown and draws it in the app's look: headings, lists, quotes, tables that scroll
 inside their own width, code in color with a key to copy it, pictures, footnotes and alerts.
 
 ```blood
-pub enum Page { Pressed(sui.MarkdownEvent) }
+pub enum Page { Pressed(vein.MarkdownEvent) }
 
-pub fn page(mut v: ui.View<Page>, e: sui.Env, doc: markdown.Document, copied: sui.Copied) {
-    sui.markdown_of(mut v, e, "doc", doc, { move x => .Pressed(move x) }, sui.MarkdownSpec { copied: copied.clone() })
+pub fn page(mut v: ui.View<Page>, e: vein.Env, doc: markdown.Document, copied: vein.Copied) {
+    vein.markdown_of(mut v, e, "doc", doc, { move x => .Pressed(move x) }, vein.MarkdownSpec { copied: copied.clone() })
 }
 
-pub fn pressed(event: sui.MarkdownEvent, mut copied: sui.Copied, mut cmds: ui.Cmds<Page>) {
+pub fn pressed(event: vein.MarkdownEvent, mut copied: vein.Copied, mut cmds: ui.Cmds<Page>) {
     match event {
         .Open(to) => { let _ = web.open(mut cmds, to) }
         .Copy { words, key } => { clipboard.copy(mut cmds, words); copied.mark(key) }
@@ -652,20 +692,20 @@ pub fn read() {
 `color_picker` offers a few colors in a row of a settings page. `color_panel` offers all of them.
 
 ```blood
-sui.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, sui.ColorSpec { opacity: true })
+vein.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, vein.ColorSpec { opacity: true })
 // in `on`:  .Ink(t) => s.ink.follow(t)
 ```
 
 A square of shades, a strip of hues under it, one for how see-through where `opacity` is set, the code of the color to
 read or write, and the `swatches` you give it with their `names`. A finger or a mouse goes where it is put, up and down
 the square too, without the page scrolling. The arrow keys and a screen reader move each in steps. Keep one
-`sui.ColorPanel { rgb: 0x3b82f6 }` in your state and read `rgb` and `alpha` from it. `sui.parse_hex("#38f")` and
-`sui.hex_code(rgb)` read and write the code. There is no eyedropper.
+`vein.ColorPanel { rgb: 0x3b82f6 }` in your state and read `rgb` and `alpha` from it. `vein.parse_hex("#38f")` and
+`vein.hex_code(rgb)` read and write the code. There is no eyedropper.
 
 ## Files dragged in
 
 ```blood
-sui.drop_area(mut v, e, "photos", { move t => .Photos(t) }, sui.DropSpec { kinds: ["public.image"], hint: "PNG or JPEG" })
+vein.drop_area(mut v, e, "photos", { move t => .Photos(t) }, vein.DropSpec { kinds: ["public.image"], hint: "PNG or JPEG" })
 // in `on`:
 //   .Photos(t) => match move t {
 //       .Press => files.pick(mut cmds, ["public.image"], true)
@@ -673,7 +713,7 @@ sui.drop_area(mut v, e, "photos", { move t => .Photos(t) }, sui.DropSpec { kinds
 //   }
 ```
 
-`sui.drop_area` is a box that takes what is dragged onto it and, pressed, asks for the same by the picker, so a phone
+`vein.drop_area` is a box that takes what is dragged onto it and, pressed, asks for the same by the picker, so a phone
 has it too. While something is held over it, it says whether it will take it. It is made of `View.on_drop`, which gives
 any part of a screen the same: a button, a chat, a whole page.
 
@@ -713,25 +753,25 @@ that fit.
 
 ## Tiles, and anything full screen
 
-Two blocks that go together. `sui.state_tile` is a square that your closure draws, with what has become of its thing
+Two blocks that go together. `vein.state_tile` is a square that your closure draws, with what has become of its thing
 over it: a ring while it is `.Going`, a key to try again when it `.Failed`, and a cross when it can be removed.
-`sui.viewer` shows one of several things over the whole window: a swipe goes to the next, two fingers look closer, and a
+`vein.viewer` shows one of several things over the whole window: a swipe goes to the next, two fingers look closer, and a
 pull down leaves. Neither knows about pictures or uploading: your closures draw, and your app says how far each got.
 
 A strip of photos being sent is a row of tiles and a viewer after it:
 
 ```blood
-pub struct Photo { pub path: str = "", pub state: sui.TileState = .Done }
+pub struct Photo { pub path: str = "", pub state: vein.TileState = .Done }
 
-pub enum Strip { Tile(u64, sui.TileEvent), Look(Option<u64>) }
+pub enum Strip { Tile(u64, vein.TileEvent), Look(Option<u64>) }
 
-pub fn strip(mut v: ui.View<Strip>, e: sui.Env, shots: Vec<Photo>, open: Option<u64>) {
-    sui.scroll_row(mut v, "tray", 92.0, 8.0) { mut v =>
+pub fn strip(mut v: ui.View<Strip>, e: vein.Env, shots: Vec<Photo>, open: Option<u64>) {
+    vein.scroll_row(mut v, "tray", 92.0, 8.0) { mut v =>
         for i in 0..shots.len() {
             v.col_ix(i, ui.Box {}) { mut v =>
-                let what = sui.StateTile { words: "Photo ${i + 1}", state: shots[i].state, removable: true, from: "photo:${shots[i].path}" }
-                sui.state_tile(mut v, e, "tile", what, { x => .Tile(i, x) }) { mut v, side =>
-                    sui.picture(mut v, e, "p", shots[i].path.clone(), "", side, side, sui.PictureSpec {})
+                let what = vein.StateTile { words: "Photo ${i + 1}", state: shots[i].state, removable: true, from: "photo:${shots[i].path}" }
+                vein.state_tile(mut v, e, "tile", what, { x => .Tile(i, x) }) { mut v, side =>
+                    vein.picture(mut v, e, "p", shots[i].path.clone(), "", side, side, vein.PictureSpec {})
                 }
             }
         }
@@ -744,8 +784,8 @@ pub fn strip(mut v: ui.View<Strip>, e: sui.Env, shots: Vec<Photo>, open: Option<
         paths.push(p.path.clone())
         from.push("photo:${p.path}")
     }
-    let what = sui.Viewer { open, count: shots.len(), from, shapes }
-    sui.viewer(mut v, e, "look", what, { at => .Look(at) }) { mut v, i, w, h => v.picture("p", ui.Size { w, h }, paths[i].clone(), .Contain) }
+    let what = vein.Viewer { open, count: shots.len(), from, shapes }
+    vein.viewer(mut v, e, "look", what, { at => .Look(at) }) { mut v, i, w, h => v.picture("p", ui.Size { w, h }, paths[i].clone(), .Contain) }
 }
 ```
 
@@ -763,9 +803,9 @@ shape yourself where you know it, and draw pictures with `.Contain`.
 wash of the accent, another's at the start. `from` is who said it, which a screen reader says first.
 
 ```blood
-pub fn said(mut v: ui.View<Talking>, e: sui.Env, lines: Vec<str>) {
+pub fn said(mut v: ui.View<Talking>, e: vein.Env, lines: Vec<str>) {
     for i in 0..lines.len() {
-        chat.bubble(mut v, e, "m$i", if i % 2 == 0 { "Ann" } else { "You" }, i % 2 == 1) { mut v => sui.text(mut v, e, "words", lines[i].clone(), .Body, .Primary) }
+        chat.bubble(mut v, e, "m$i", if i % 2 == 0 { "Ann" } else { "You" }, i % 2 == 1) { mut v => vein.text(mut v, e, "words", lines[i].clone(), .Body, .Primary) }
     }
 }
 ```
@@ -782,12 +822,12 @@ the screen.
 ```blood
 pub enum Talking { Draft(str), Send, Plus, Talk, Done, Cancel, Stop, Steps, Unmention }
 
-pub fn chat_foot(mut v: ui.View<Talking>, e: sui.Env, draft: str, answering: bool, recording: bool, loud: f32) {
+pub fn chat_foot(mut v: ui.View<Talking>, e: vein.Env, draft: str, answering: bool, recording: bool, loud: f32) {
     let inside = e
     chat.working(mut v, e, "tools", "Looking at your week", answering, .Some(.Steps))
     let now: chat.Composing<Talking> = if recording { .Recording { heard: loud, done: .Done, cancel: .Cancel } } else if answering { .Answering { stop: .Stop } } else { .Writing }
     chat.composer(mut v, e, "box", chat.Composer { words: draft.clone(), hint: "Reply", send: .Send, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
-        sui.chip(mut v, inside, "about", "About Porridge", true, .Unmention)
+        vein.chip(mut v, inside, "about", "About Porridge", true, .Unmention)
     }
 }
 ```
@@ -800,7 +840,7 @@ the field's place: a recording, a sound's line, what a scanner reads. `middle` i
 that draws nothing takes no room. `typed` gets the whole new text, `lines` says how tall the field grows, and `names` is
 whom "@" offers, as in a `chat.mention_field`.
 
-`sui.hold_button` is the key to put at an end. A press sends `msg`; held, it sends `starts`, and on letting go `ends`.
+`vein.hold_button` is the key to put at an end. A press sends `msg`; held, it sends `starts`, and on letting go `ends`.
 Without a `msg`, one press sends `starts` and the next `ends`, for whoever cannot hold, and a screen reader says whether
 it is on. The key remembers that itself, so if something else can end what it started, give it a `msg` and let your app
 decide. A `loud` one stands on the accent, and with `signs` its symbol changes in place. An `icon_button` is enough for a
@@ -812,39 +852,39 @@ block calls: Blood takes no block within a block here.
 ```blood
 pub enum Noting { Note(str), Keep, Listen, Done }
 
-pub fn note_box(mut v: ui.View<Noting>, e: sui.Env, words: str, listening: bool) {
+pub fn note_box(mut v: ui.View<Noting>, e: vein.Env, words: str, listening: bool) {
     let written = words.trim() != ""
     chat.entry_box(mut v, e, "note", chat.EntryBox { words: words.clone(), hint: "Note" }, { move w => .Note(move w) },
         { mut _v => },
         { mut _v => },
-        { mut v, _wide => if listening { sui.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
+        { mut v, _wide => if listening { vein.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
         { mut v => note_key(mut v, e, written, listening) })
 }
 
-priv fn note_key(mut v: ui.View<Noting>, e: sui.Env, written: bool, listening: bool) {
+priv fn note_key(mut v: ui.View<Noting>, e: vein.Env, written: bool, listening: bool) {
     let words = if written { "Keep" } else { "Talk" }
     let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
     let press: Option<Noting> = if written { .Some(.Keep) } else { .None }
     let starts: Option<Noting> = if written { .None } else { .Some(.Listen) }
-    sui.hold_button(mut v, e, "go", words, sign, press, written || listening, starts, .Some(.Done), ["mic", "arrow.up", "checkmark"])
+    vein.hold_button(mut v, e, "go", words, sign, press, written || listening, starts, .Some(.Done), ["mic", "arrow.up", "checkmark"])
 }
 ```
 
 ## Columns
 
-`sui.split_view` shows a list and what was chosen in it side by side, as a mail app does, and as screens that push where
-there is no room for both. Keep `mail: sui.Split<u64> = sui.Split {}` in your app, and in `on` pass what it sends:
+`vein.split_view` shows a list and what was chosen in it side by side, as a mail app does, and as screens that push where
+there is no room for both. Keep `mail: vein.Split<u64> = vein.Split {}` in your app, and in `on` pass what it sends:
 `.Mail(t) => s.mail.follow(t)`.
 
 ```blood
-sui.split_view(mut v, e, "mail", s.mail, sui.SplitSpec {}, { t => .Mail(t) }) { mut v, move e, column =>
+vein.split_view(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) { mut v, move e, column =>
     if column == 0 { inbox(mut v, e, s) } else { letter(mut v, e, s.mail.shown(column)) }
 }
 ```
 
-- `sui.SplitSpec { columns: 3 }` has one more in the middle, such as folders, letters and the letter.
+- `vein.SplitSpec { columns: 3 }` has one more in the middle, such as folders, letters and the letter.
 - `s.mail.show(1, id)` chooses, and `e.chosen(s.mail.chosen(1) == .Some(id))` lights the chosen row.
-- Give each column its own `sui.navigation` or `sui.screen`: the back button comes by itself where one is needed.
+- Give each column its own `vein.navigation` or `vein.screen`: the back button comes by itself where one is needed.
 - The edges between columns can be dragged.
 
 ## Settings windows
@@ -852,7 +892,7 @@ sui.split_view(mut v, e, "mail", s.mail, sui.SplitSpec {}, { t => .Mail(t) }) { 
 A window with a sidebar of places, a panel for the page, and cards of settings, as a Mac app has. The Gallery's
 **Settings window** is one made of these.
 
-| For | `sui` |
+| For | `vein` |
 |---|---|
 | The window | `sidebar_view`, `Sidebar` |
 | Settings | `setting`, `setting_link`, `setting_block`, `value_button`, `section_heading`, `heading`, `folding` |
@@ -862,17 +902,17 @@ A window with a sidebar of places, a panel for the page, and cards of settings, 
 
 ### A sidebar
 
-Keep where it stands in your app, `side: sui.Sidebar = sui.Sidebar {}`, and in `on` pass what it sends to it:
+Keep where it stands in your app, `side: vein.Sidebar = vein.Sidebar {}`, and in `on` pass what it sends to it:
 `.Side(t) => s.side.follow(t)`.
 
 ```blood
-let places = [sui.SidebarItem { words: "General", symbol: "gearshape", keys: "cmd+1" }, sui.SidebarItem { words: "Output", symbol: "textformat", keys: "cmd+2" }]
-sui.sidebar_view(mut v, e, "side", places, s.side, sui.SidebarSpec { footer: true }, { t => .Side(t) }) { mut v, move part =>
+let places = [vein.SidebarItem { words: "General", symbol: "gearshape", keys: "cmd+1" }, vein.SidebarItem { words: "Output", symbol: "textformat", keys: "cmd+2" }]
+vein.sidebar_view(mut v, e, "side", places, s.side, vein.SidebarSpec { footer: true }, { t => .Side(t) }) { mut v, move part =>
     match part {
-        .Top => sui.find_field(mut v, e, "find", "Search settings", s.find.words, s.asked) { move x => .Find(x) }
-        .Foot => sui.text(mut v, e, "version", "Version 1.0", .Caption, .Secondary)
+        .Top => vein.find_field(mut v, e, "find", "Search settings", s.find.words, s.asked) { move x => .Find(x) }
+        .Foot => vein.text(mut v, e, "version", "Version 1.0", .Caption, .Secondary)
         .Page(0) => general(mut v, e, s)
-        .Page(_) => sui.text(mut v, e, "none", "Nothing here yet", .Body, .Secondary)
+        .Page(_) => vein.text(mut v, e, "none", "Nothing here yet", .Body, .Secondary)
         _ => {}
     }
 }
@@ -892,20 +932,20 @@ Rows go in a `section`, which is their card. `setting` takes any control at its 
 pressed as a whole, and `value_button` is a value with an arrow for a menu. `setting_block` is a row you fill yourself.
 
 ```blood
-fn general(mut v: ui.View<Msg>, e: sui.Env, s: App) {
-    sui.section(mut v, e, "keys", "", "") { mut v =>
-        sui.setting(mut v, e, "shortcut", "Dictation shortcut", sui.SettingSpec { symbol: "keyboard" }) { mut v => sui.key_hint(mut v, e, "caps", "opt") }
-        sui.setting(mut v, e, "sound", "Sound", sui.SettingSpec { symbol: "speaker.wave.2", caption: "A click when it starts" }) { mut v =>
-            sui.toggle(mut v, e, "on", "Sound", s.sound, { on => .Sound(on) }, true)
+fn general(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+    vein.section(mut v, e, "keys", "", "") { mut v =>
+        vein.setting(mut v, e, "shortcut", "Dictation shortcut", vein.SettingSpec { symbol: "keyboard" }) { mut v => vein.key_hint(mut v, e, "caps", "opt") }
+        vein.setting(mut v, e, "sound", "Sound", vein.SettingSpec { symbol: "speaker.wave.2", caption: "A click when it starts" }) { mut v =>
+            vein.toggle(mut v, e, "on", "Sound", s.sound, { on => .Sound(on) }, true)
         }
-        sui.setting_link(mut v, e, "model", "Speech model", sui.SettingSpec { symbol: "waveform" }, "Small", false, .Model)
+        vein.setting_link(mut v, e, "model", "Speech model", vein.SettingSpec { symbol: "waveform" }, "Small", false, .Model)
     }
-    sui.section_heading(mut v, e, "agent", "Control with an agent") { mut v => sui.button(mut v, e, "install", "Install", .Bordered, .Install) }
-    sui.folding(mut v, e, "more", "More", s.more, .More) { mut v =>
-        sui.section(mut v, e, "rows", "", "") { mut v =>
-            sui.setting(mut v, e, "latest", "Summarize my last meeting", sui.SettingSpec { command: "quill meetings show latest" }) { mut v =>
-                sui.tooltip(mut v, e, "tip", "Copy for your agent", sui.TipSpec { side: .Before }) { mut v =>
-                    sui.copy_button(mut v, e, "copy", "Copy the command", s.copied.at("latest"), .Copy)
+    vein.section_heading(mut v, e, "agent", "Control with an agent") { mut v => vein.button(mut v, e, "install", "Install", .Bordered, .Install) }
+    vein.folding(mut v, e, "more", "More", s.more, .More) { mut v =>
+        vein.section(mut v, e, "rows", "", "") { mut v =>
+            vein.setting(mut v, e, "latest", "Summarize my last meeting", vein.SettingSpec { command: "quill meetings show latest" }) { mut v =>
+                vein.tooltip(mut v, e, "tip", "Copy for your agent", vein.TipSpec { side: .Before }) { mut v =>
+                    vein.copy_button(mut v, e, "copy", "Copy the command", s.copied.at("latest"), .Copy)
                 }
             }
         }
@@ -918,8 +958,8 @@ closes what is under it, and what follows moves along.
 
 ### Finding a setting
 
-Keep a `find: sui.Find` in your app. While `find.words` is not empty, show the rows whose words match
-(`sui.found(title, words)`). Choosing one calls `find.jump(key)`, and the row that has
+Keep a `find: vein.Find` in your app. While `find.words` is not empty, show the rows whose words match
+(`vein.found(title, words)`). Choosing one calls `find.jump(key)`, and the row that has
 `flash: s.find.flash(key)` in its `SettingSpec` is shaded for a moment. `asked` goes up each time you want the field to
 take the keyboard; cmd+K does that by itself.
 
@@ -931,43 +971,43 @@ take the keyboard; cmd+K does that by itself.
 - For keycaps of your own: `chord("cmd+k")` reads a shortcut as Vein writes it, `chord_signs` gives its signs one by
   one, and `hint_down` which of them are down.
 - `copy_button` shows a check mark for two seconds, and `copy_words_button` the word "Copied". Neither copies by itself:
-  in `on`, copy with the [clipboard](device.md) and `s.copied.mark(key)` on a `copied: sui.Copied`.
+  in `on`, copy with the [clipboard](device.md) and `s.copied.mark(key)` on a `copied: vein.Copied`.
 - A `tooltip` comes when the mouse rests on its control, at once if another was just up, and goes when it is pressed. A
   finger that holds the control shows it too. It does not come with keyboard focus, and it is drawn where its control is:
   give it the `side` that has room in a card or list that clips.
 
 ## Command palette and shortcuts
 
-Say what your app can do once, as a list of `sui.Command`. The palette shows the list, and each command's `keys` work
+Say what your app can do once, as a list of `vein.Command`. The palette shows the list, and each command's `keys` work
 from anywhere in the app. Cmd+K (Ctrl+K off Apple's devices) opens the palette.
 
 ```blood
-pub enum Msg { Palette(sui.PaletteTap<Msg>), New, PickProject, MoveTo(u64) }
+pub enum Msg { Palette(vein.PaletteTap<Msg>), New, PickProject, MoveTo(u64) }
 
 pub struct App {
-    system: sui.System = sui.System {}
-    palette: sui.Palette<Msg> = sui.Palette<Msg> {}
+    system: vein.System = vein.System {}
+    palette: vein.Palette<Msg> = vein.Palette<Msg> {}
 }
 
-fn commands() -> Vec<sui.Command<Msg>> {
+fn commands() -> Vec<vein.Command<Msg>> {
     [
-        sui.Command<Msg> { words: "New note", send: .New, symbol: "square.and.pencil", keys: "cmd+n", group: "Actions" },
-        sui.Command<Msg> { words: "Move to…", send: .PickProject, symbol: "case", keys: "cmd+shift+m", group: "Actions" }
+        vein.Command<Msg> { words: "New note", send: .New, symbol: "square.and.pencil", keys: "cmd+n", group: "Actions" },
+        vein.Command<Msg> { words: "Move to…", send: .PickProject, symbol: "case", keys: "cmd+shift+m", group: "Actions" }
     ]
 }
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
-        let e = s.system.env(sui.Theme {})
+        let e = s.system.env(vein.Theme {})
         // Your page, and then, anywhere in `draw`:
-        sui.palette(mut v, e, "palette", s.palette, commands(), { move t => .Palette(t) })
+        vein.palette(mut v, e, "palette", s.palette, commands(), { move t => .Palette(t) })
     }
     fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
             .Palette(t) => s.palette.follow(t, mut cmds)
             // A further list in the same palette.
             .PickProject => s.palette.into("Move to", "Which project?", [
-                sui.Command<Msg> { words: "Home", send: .MoveTo(0) }, sui.Command<Msg> { words: "Work", send: .MoveTo(1) }
+                vein.Command<Msg> { words: "Home", send: .MoveTo(0) }, vein.Command<Msg> { words: "Work", send: .MoveTo(1) }
             ])
             .New => {}
             .MoveTo(_) => {}
@@ -983,19 +1023,19 @@ impl ui.App<Msg> for App {
   50 at most. `s.palette.typed` is what is in the field, and while `s.palette.busy` the line under it runs: for an app
   that fetches what it finds.
 - On a phone it is the whole screen, the field on the keyboard. Open it from a button by sending `.Palette(.Open)`.
-- **The same list as a menu.** `sui.command_menu(mut v, e, "more", s.more, commands()) { move picked => .More(move picked) }`
+- **The same list as a menu.** `vein.command_menu(mut v, e, "more", s.more, commands()) { move picked => .More(move picked) }`
   opens them at a button; `.More(picked) => { s.more = .None; picked.run(mut cmds) }` closes it and sends the chosen
-  command's message. A `disabled` command is grey there and in the palette (`sui.Action` has `disabled` too).
-- For the keys and no palette, call `sui.commands(mut v, commands())`. An alert or sheet holds the keys back.
+  command's message. A `disabled` command is grey there and in the palette (`vein.Action` has `disabled` too).
+- For the keys and no palette, call `vein.commands(mut v, commands())`. An alert or sheet holds the keys back.
 - A Mac and an iPad list the same commands in the menu bar: a menu for each `group`, in your words, before Window, and
   those without a group at the start of File. A disabled one is gray. Edit, Window and the other standard menus are the
   system's own, in its language. When the system already uses a shortcut, the line is there without it.
 - In a browser your app takes a shortcut of the browser's only while it has that one bound.
-- A menu's choices take `keys` too: `sui.Action { words: "Delete", keys: "cmd+backspace" }`. With a mouse the menu
+- A menu's choices take `keys` too: `vein.Action { words: "Delete", keys: "cmd+backspace" }`. With a mouse the menu
   shows them, and they work with the menu open or closed, for as long as it is declared in `draw`. So give them to a
   menu whose choices mean one thing wherever you are, not to the menu of one row among many.
 - While one types, arrows and backspace with a modifier stay with the text, whatever is bound to them.
-- `sui.palette` takes cmd+K. An app whose search field shows cmd+K should give the field another `shortcut`.
+- `vein.palette` takes cmd+K. An app whose search field shows cmd+K should give the field another `shortcut`.
 - `vein check` says when two commands in one list have the same keys, or when keys never reach the app, as cmd+Q.
   A browser keeps cmd+N, cmd+T and cmd+W for itself whatever an app says.
 
@@ -1007,16 +1047,16 @@ A component is a function: it takes the view, the `Env`, what it shows, and a `b
 
 ```blood
 /// A row of a section that is one button, with whatever the caller draws in it.
-fn open_row<Msg: std.Clone>(mut v: ui.View<Msg>, e: sui.Env, key: str, words: str, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+fn open_row<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
     // The row is given `e`, so what presses inside it gets a copy of its own.
     let inside = e
-    sui.row(mut v, e, key) { mut v =>
-        sui.pressable(mut v, inside, "open", words, ui.Box {}, msg.clone()) { mut v, _down => body(mut v) }
+    vein.row(mut v, e, key) { mut v =>
+        vein.pressable(mut v, inside, "open", words, ui.Box {}, msg.clone()) { mut v, _down => body(mut v) }
     }
 }
 
 // In `draw`:
-open_row(mut v, e, "trip", "Open the trip", .Open(trip.id)) { mut v => sui.text(mut v, e, "name", trip.name, .Body, .Primary) }
+open_row(mut v, e, "trip", "Open the trip", .Open(trip.id)) { mut v => vein.text(mut v, e, "name", trip.name, .Body, .Primary) }
 ```
 
 Three rules make it compile. [blood-bugs.md](blood-bugs.md) says what goes wrong without them.
@@ -1024,7 +1064,7 @@ Three rules make it compile. [blood-bugs.md](blood-bugs.md) says what goes wrong
 1. **What you give a part, do not give again to a part inside it.** If the outer part gets `e` or `key`, an inner
    part that takes a block gets a copy (`let inside = e`, `key.clone()`) or a key of its own (`"open"`). One copy for
    each level: a group of rows of pressables needs `e`, `second` and `third`. Parts without a block, such as
-   `sui.text`, can have `e` again.
+   `vein.text`, can have `e` again.
 2. **A block copies what it keeps.** A block may run more than once, so write `msg.clone()` inside it, and give your
    function `<Msg: std.Clone>`.
 3. **Call `body` in one place.** A component that needs one of two boxes around `body` opens the box in a function of
@@ -1035,33 +1075,33 @@ Three rules make it compile. [blood-bugs.md](blood-bugs.md) says what goes wrong
 ## Tables
 
 ```blood
-sui.table(mut v, e, "invoices", spec(), s.table, s.invoices) { move t => .Table(move t) }
+vein.table(mut v, e, "invoices", spec(), s.table, s.invoices) { move t => .Table(move t) }
 ```
 
-The rows are your data, through three functions (`sui.TableRows`): how many there are, what each is known by, and what it
+The rows are your data, through three functions (`vein.TableRows`): how many there are, what each is known by, and what it
 has in a column. Only the rows on screen are built, so 100,000 are as quick as ten.
 
 ```blood
-impl sui.TableRows for Invoices {
+impl vein.TableRows for Invoices {
     fn row_count(rows: Self) -> u64 { rows.all.len() }
     fn row_key(rows: Self, row: u64) -> u64 { rows.all[row].number }
-    fn row_cell(rows: Self, row: u64, col: u64) -> sui.Cell {
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.Cell {
         if col == 0 { .Words(rows.all[row].client.clone()) } else { .Number(rows.all[row].amount) }
     }
 }
 
-fn spec() -> sui.TableSpec {
-    sui.TableSpec {
+fn spec() -> vein.TableSpec {
+    vein.TableSpec {
         columns: [
-            sui.Column { head: "Client", rank: 1 },
-            sui.Column { head: "Amount", number: true, places: 2, sum: true, rank: 2 }
+            vein.Column { head: "Client", rank: 1 },
+            vein.Column { head: "Amount", number: true, places: 2, sum: true, rank: 2 }
         ],
         select: .Many
     }
 }
 ```
 
-`s.table` is a `sui.Table`: the sorting, the choice and the keyboard's row. Hand it each tap, and act on what comes back:
+`s.table` is a `vein.Table`: the sorting, the choice and the keyboard's row. Hand it each tap, and act on what comes back:
 
 ```blood
 .Table(t) => {
@@ -1079,8 +1119,8 @@ fn spec() -> sui.TableSpec {
 - **Call `s.table.changed(spec(), s.invoices)` when your rows are there and when they change.** Sums and the sorted
   order are kept, not made again in every frame.
 - **Cells.** `.Words`, `.Number` (right, digits under each other, `places` and `unit`) and `.Value`, shown as written and
-  sorted by the number. For cells of your own, mark the column `own: true` and use `sui.table_with`;
-  `sui.status(mut v, e, "state", "Late", .Red)` is a state as a dot and its word.
+  sorted by the number. For cells of your own, mark the column `own: true` and use `vein.table_with`;
+  `vein.status(mut v, e, "state", "Late", .Red)` is a state as a dot and its word.
 - **Sorting.** A press on a head, and again for the other way. With shift, by several.
 - **Choosing.** `select: .One`: a press chooses the row. `.Many`: boxes, a range with shift, and the foot adds up the chosen
   rows. A click chooses; under a finger only the box does, and a tap on the row opens it.
@@ -1096,7 +1136,7 @@ fn spec() -> sui.TableSpec {
   escape drops it. Scrolled out of sight, the field waits with what is in it.
   `did` is then `.Edit(row, col, cell)`, a `.Number` for a number column: put it in your data and call `changed`. The
   list form has no editing: open the row.
-- **Row menus.** `actions`, the same `sui.Action` list as elsewhere: hold a row, or press the button at its end under a
+- **Row menus.** `actions`, the same `vein.Action` list as elsewhere: hold a row, or press the button at its end under a
   mouse. `did` is then `.Act(action, row)`.
 - **Keys.** Arrows (with shift to choose), space, enter, shift+enter for the menu, escape, cmd+a, cmd+c. Left and right
   (Home and End for the first and last column) pick a cell in the row: it is outlined, enter types in it if its column
@@ -1203,47 +1243,47 @@ chart.funnel(mut v, e, "checkout", chart.Funnel { parts: [chart.Part { words: "S
 
 ## Pieces of your own
 
-- **Anything that can be pressed**: `sui.pressable` is a button around your own content, as tall as the content unless
+- **Anything that can be pressed**: `vein.pressable` is a button around your own content, as tall as the content unless
   its box says otherwise. Buttons inside it work by themselves, and `body` gets how far it is pressed, from 0 to 1.
 
 ```blood
 let card = ui.Box { pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card)), corners: .Squircle, radius: 20.0 }) }
-sui.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
-    sui.span(mut v, e, "name", "Morning run", .Headline, .Primary)
+vein.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
+    vein.span(mut v, e, "name", "Morning run", .Headline, .Primary)
 }
 ```
 
-- **What the components do** is there for yours: `sui.aloud` says words to a screen reader alone, `sui.figures` sets
-  a number whose digits roll, and `sui.in_section` tells whether it stands as a row of a section.
+- **What the components do** is there for yours: `vein.aloud` says words to a screen reader alone, `vein.figures` sets
+  a number whose digits roll, and `vein.in_section` tells whether it stands as a row of a section.
 - **Colors of your own** go wherever an `Ink` does. Name them, and let each theme say how they look:
-  `const PROTEIN: sui.Ink = .Own(0)` and `sui.Colors { own: [sui.tone(0xe0245eu32, 0xff5c8au32); 8] }`. `.Of(tone)` is
+  `const PROTEIN: vein.Ink = .Own(0)` and `vein.Colors { own: [vein.tone(0xe0245eu32, 0xff5c8au32); 8] }`. `.Of(tone)` is
   one that no theme changes.
-- **More from a control**: `sui.field` (a name apart from the hint, a keyboard, another height and size),
-  `sui.stepper_with` (steps of 5) and `chart.plot` with marks ([Charts](#charts)).
+- **More from a control**: `vein.field` (a name apart from the hint, a keyboard, another height and size),
+  `vein.stepper_with` (steps of 5) and `chart.plot` with marks ([Charts](#charts)).
 
 ## Themes
 
-`sui.Theme {}` is Vein's look ([styling.md](styling.md)). Change any part of it:
+`vein.Theme {}` is Vein's look ([styling.md](styling.md)). Change any part of it:
 
 ```blood
-let theme = sui.Theme {
-    colors: sui.Colors { tint: sui.tone(0x7c3aedu32, 0xa78bfau32) }   // light mode, dark mode
-    text: sui.Type { design: .Rounded }
-    shape: sui.Shape { card: 14.0, control: 10.0, outline: 1.0 }
-    space: sui.Space { density: 0.9 }
+let theme = vein.Theme {
+    colors: vein.Colors { tint: vein.tone(0x7c3aedu32, 0xa78bfau32) }   // light mode, dark mode
+    text: vein.Type { design: .Rounded }
+    shape: vein.Shape { card: 14.0, control: 10.0, outline: 1.0 }
+    space: vein.Space { density: 0.9 }
 }
 ```
 
-On an iPad, a Mac or in a browser, `space: sui.Space { widest: 760.0 }` is as wide as cards get.
+On an iPad, a Mac or in a browser, `space: vein.Space { widest: 760.0 }` is as wide as cards get.
 
 [Styling and animation](styling.md) says how to change one kind of component or one place, draw a knob or a track your
-own way, and hook into the animations. `pkg/sui/foundation/theme.blood` and `pkg/sui/tokens/` list every field.
+own way, and hook into the animations. `pkg/vein/foundation/theme.blood` and `pkg/vein/tokens/` list every field.
 
 Bars, sheets and menus are solid panels, and a page that scrolls goes under a bar with a hairline.
 
-- `sui.pane(mut v, e, key, box, .Bar, radius) { mut v, move e => ... }` puts your own content on a panel like theirs, with
+- `vein.pane(mut v, e, key, box, .Bar, radius) { mut v, move e => ... }` puts your own content on a panel like theirs, with
   its color and shadow. Declare it after what it covers. A `button` of style `.Floating` is such a panel too.
-- For your own fonts, list the files under `"fonts"` in `app.json` and use `design: sui.family("Name")`. See
+- For your own fonts, list the files under `"fonts"` in `app.json` and use `design: vein.family("Name")`. See
   [fonts and icons](fonts-and-icons.md), which is also about icons on each platform.
 
 ## Room, and what fits in it
@@ -1255,7 +1295,7 @@ margins, and words cut to them are cut wrong.
 ```blood
 v.col("card", ui.Box { w: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
     let wide = v.room().w - 32.0
-    sui.rich(mut v, e, "left", [sui.Run { words: s.words.clone(), color: e.color(.Primary) }], 17.0, wide, 3.0)
+    vein.rich(mut v, e, "left", [vein.Run { words: s.words.clone(), color: e.color(.Primary) }], 17.0, wide, 3.0)
 }
 ```
 
@@ -1278,7 +1318,7 @@ v.first_that_fits("head", ui.Box { w: .Fill }) { mut v =>
 v.col("card", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
     v.fit_rows("meals", ui.Box { w: .Fill, h: .Fill }) { mut v => for i in 0..s.meals.len() { meal(mut v, e, s, i) } }
     let more = v.left_out("meals")
-    if more > 0 { sui.text(mut v, e, "more", "and $more more", .Footnote, .Secondary) }
+    if more > 0 { vein.text(mut v, e, "more", "and $more more", .Footnote, .Secondary) }
 }
 
 // A row that goes on to the next line.
@@ -1314,16 +1354,16 @@ nothing for it. With Reduce Motion on, values jump instead.
 | `chart` | Slide along to read values; with a `window`, drag back through history, press and hold to read |
 | `under_finger` | The value under a finger sliding sideways, to hand a chart as its `mark` and say under it |
 
-`sui.growing_field` is a chat's box: no fill behind the words, as high as they need up to a count of lines, which
-`sui.growing_lines(mut v, e, text, width, most)` works out and `sui.growing_height(e, lines)` turns into points.
+`vein.growing_field` is a chat's box: no fill behind the words, as high as they need up to a count of lines, which
+`vein.growing_lines(mut v, e, text, width, most)` works out and `vein.growing_height(e, lines)` turns into points.
 
-`sui.rich` is one paragraph of runs that differ, wrapped to a width: bold, italic, code, colors, `underline` and
+`vein.rich` is one paragraph of runs that differ, wrapped to a width: bold, italic, code, colors, `underline` and
 `struck`. A screen reader reads it as one text. As in Apple's own text, the second of two lines is not left with one
 short word alone: a word is taken down to it.
 
 ```blood
 let ink = e.color(.Primary)
-sui.rich(mut v, e, "left", [sui.Run { words: "You have ", color: ink }, sui.Run { words: "560 kcal", color: ink, face: ui.FACE_BOLD }, sui.Run { words: " left.", color: ink }], 17.0, v.room().w, 3.0)
+vein.rich(mut v, e, "left", [vein.Run { words: "You have ", color: ink }, vein.Run { words: "560 kcal", color: ink, face: ui.FACE_BOLD }, vein.Run { words: " left.", color: ink }], 17.0, v.room().w, 3.0)
 ```
 
 Rows in a `section` slide to their new places when others come or go. The page follows the keyboard as it moves.
@@ -1335,9 +1375,9 @@ touched in every draw while the panel is open, get its place now, and call `v.un
 Draw `alert`, `confirmation_dialog`, `menu` and `popover` in every draw and pass whether they are open. Inside an `if`
 they cannot animate away.
 
-`sui.prompt` is an alert with a line to write in, such as a name for what is being kept:
-`sui.prompt(mut v, e, "name", s.naming, "Save as a meal", "", "Meal name", s.name, actions, { x => .Name(move x) }) { i => .Named(i) }`.
-`sui.prompt_field` takes `sui.FieldOptions` in place of the hint, for a line that asks for a number. The line has the
+`vein.prompt` is an alert with a line to write in, such as a name for what is being kept:
+`vein.prompt(mut v, e, "name", s.naming, "Save as a meal", "", "Meal name", s.name, actions, { x => .Name(move x) }) { i => .Named(i) }`.
+`vein.prompt_field` takes `vein.FieldOptions` in place of the hint, for a line that asks for a number. The line has the
 keyboard as soon as the alert is up.
 
 A sheet with `kept: true` in its bar is left only by its buttons: a tap outside does nothing and a pull springs back, as
@@ -1345,18 +1385,18 @@ with SwiftUI's `interactiveDismissDisabled`. For what would be lost, such as som
 
 An alert's two buttons are laid out as [buttons side by side](#buttons-side-by-side) are, the one that cancels on the
 left, or at the bottom when they are stacked. More than two are always stacked. Its title is in the headings
-design, or in `Type.alert_design`: `sui.Type { headings: .Serif, alert_design: .Some(.System) }`.
+design, or in `Type.alert_design`: `vein.Type { headings: .Serif, alert_design: .Some(.System) }`.
 
 ## Buttons side by side
 
-Put buttons that belong together in `sui.buttons`. They sit side by side, and when their words do not fit like that,
+Put buttons that belong together in `vein.buttons`. They sit side by side, and when their words do not fit like that,
 in another language or at a large text size, they stand one over the other, each as wide as the row. Write the one that
 goes ahead last: it is at the right end, or on top.
 
 ```blood
-sui.buttons(mut v, e, "ask") { mut v =>
-    sui.button(mut v, e, "later", "Not now", sui.ButtonSpec { style: .Bordered, fill: true }, .Later)
-    sui.button(mut v, e, "go", "Allow notifications", sui.ButtonSpec { style: .Prominent, fill: true }, .Allow)
+vein.buttons(mut v, e, "ask") { mut v =>
+    vein.button(mut v, e, "later", "Not now", vein.ButtonSpec { style: .Bordered, fill: true }, .Later)
+    vein.button(mut v, e, "go", "Allow notifications", vein.ButtonSpec { style: .Prominent, fill: true }, .Allow)
 }
 ```
 
@@ -1384,7 +1424,9 @@ first appears, as a sheet with one thing to type does. `v.adjusts(less, more)` m
 VoiceOver and the arrow keys take up and down, as a slider's is.
 
 A screen reader has no swipe, drag or hold of its own to give you. `v.spoken_action` offers the same thing by name, with
-nothing drawn; declare it first in the stack it is about:
+nothing drawn. The Tab key does not stop at it, as there would be nothing to see, so give somebody with only a
+keyboard a way of their own: a press, a shortcut (`v.key`), or a part above that opens its actions by key.
+Declare it first in the stack it is about:
 
 ```blood
 v.stack("photo", ui.Box {}) { mut v =>
@@ -1393,7 +1435,7 @@ v.stack("photo", ui.Box {}) { mut v =>
 }
 ```
 
-`pkg/ui/gesture.blood` explains the rest, and `pkg/sui/swipe.blood` is built with it.
+`pkg/ui/gesture.blood` explains the rest, and `pkg/vein/lists/swipe.blood` is built with it.
 
 Two fingers pinch and turn with `pan(.Pinch)`. `scale` is how many times as far apart they are as when it began, `turn`
 how many degrees clockwise they have turned, and `dx`, `dy` how far their middle went:
@@ -1421,14 +1463,14 @@ It comes when a second finger does, unless the first already scrolls a list or d
 `p.pinch(mut app, "Photo", 2.0, 90.0)` does it, the last number being the degrees turned. On iPad, a Mac and the web,
 two fingers on a trackpad do it too, as does Ctrl and the wheel on the web. Where nothing can be pinched, the browser zooms its page as usual.
 
-A picture or anything else to look at closely needs none of that. `sui.zoomable` pinches about the fingers' middle,
+A picture or anything else to look at closely needs none of that. `vein.zoomable` pinches about the fingers' middle,
 drags with a glide once it is zoomed in, zooms in and out again on a double tap, and springs back from too large or too
 small, without running `draw` while it moves. Not zoomed in, a finger on it scrolls the page. A control inside it is
 pressed by each tap of a double tap.
 
 ```blood
-sui.zoomable(mut v, e, "plan", sui.Zoomable { h: 300.0, turns: true }) { mut v =>
-    sui.picture(mut v, e, "picture", "asset:plan.jpg", "The floor plan", v.width(), 300.0, sui.PictureSpec {})
+vein.zoomable(mut v, e, "plan", vein.Zoomable { h: 300.0, turns: true }) { mut v =>
+    vein.picture(mut v, e, "picture", "asset:plan.jpg", "The floor plan", v.width(), 300.0, vein.PictureSpec {})
 }
 ```
 
@@ -1470,7 +1512,7 @@ What `draw` says stays the target: a rest your app does not agree with is left a
 
 ## A track of your own, and things to carry
 
-`sui` has one slider, and it moves lists' rows and boards' cards itself. A track with two thumbs, or things you carry
+`vein` has one slider, and it moves lists' rows and boards' cards itself. A track with two thumbs, or things you carry
 from one place to another, you write yourself, in about thirty lines from public parts. Both recipes work with a finger
 and a mouse, and both have a way without dragging. `pkg/testing/recipe_tests.blood` runs them.
 
@@ -1478,7 +1520,7 @@ A range between two thumbs:
 
 ```blood
 /// Two thumbs on one line, for a range from 0 to `most`.
-pub fn price_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, low: u64, high: u64, most: u64, send: |u64, u64| -> Msg) {
+pub fn price_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, low: u64, high: u64, most: u64, send: |u64, u64| -> Msg) {
     v.stack("range", ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
         // How far a thumb can go: the room less its own width.
         let span = std.num.max<f32>(v.room().w - 44.0, 1.0)
@@ -1489,11 +1531,11 @@ pub fn price_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.En
             v.answer(if n < low || (n <= high && n - low < high - n) { send(n, high) } else { send(low, n) })
         }
         v.col("line", ui.Box { w: .Fill, pad: ui.Insets.xy(22.0, 20.0) }) { mut v =>
-            sui.shape(mut v, "all", .Fill, .Fixed(4.0), e.color(.Tertiary), .Capsule, 2.0)
+            vein.shape(mut v, "all", .Fill, .Fixed(4.0), e.color(.Tertiary), .Capsule, 2.0)
         }
         v.col("chosen", ui.Box {}) { mut v =>
             v.shift(22.0 + low.to_f32() * at, 20.0)
-            sui.shape(mut v, "part", .Fixed((high - low).to_f32() * at), .Fixed(4.0), e.color(.Tint), .Capsule, 2.0)
+            vein.shape(mut v, "part", .Fixed((high - low).to_f32() * at), .Fixed(4.0), e.color(.Tint), .Capsule, 2.0)
         }
         // The arrow keys and a screen reader move a thumb by one, and no further than the other.
         let same = send(low, high)
@@ -1502,10 +1544,10 @@ pub fn price_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.En
     }
 }
 
-fn thumb<Msg>(mut v: ui.View<Msg>, e: sui.Env, words: str, value: u64, x: f32, move press: Msg, move less: Msg, move more: Msg) {
+fn thumb<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, value: u64, x: f32, move press: Msg, move less: Msg, move more: Msg) {
     v.stack(words, ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
         v.shift(x, 0.0)
-        v.col("dot", ui.Box { pad: ui.Insets.all(10.0) }) { mut v => sui.shape(mut v, "in", .Fixed(24.0), .Fixed(24.0), e.color(.Primary), .Circle, 12.0) }
+        v.col("dot", ui.Box { pad: ui.Insets.all(10.0) }) { mut v => vein.shape(mut v, "in", .Fixed(24.0), .Fixed(24.0), e.color(.Primary), .Circle, 12.0) }
         let bare = ui.Color.clear()
         // Its words are for a screen reader: at size 0 they are not painted.
         let unseen = ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(bare), hover_bg: .Some(bare), pressed_bg: .Some(bare), focus_ink: .Some(e.color(.Tint)), corners: .Circle }
@@ -1524,14 +1566,14 @@ Things carried between boxes, with the box under the finger lit:
 
 ```blood
 /// Things in boxes. Drag one into another box, or press it to send it to the next one.
-pub fn sorting<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, boxes: [str], things: [str], inside: Vec<u64>, over: Option<u64>, lit: |Option<u64>| -> Msg, moved: |u64, u64| -> Msg) {
+pub fn sorting<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, boxes: [str], things: [str], inside: Vec<u64>, over: Option<u64>, lit: |Option<u64>| -> Msg, moved: |u64, u64| -> Msg) {
     v.col("boxes", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
         let places: Vec<ui.Id> = [v.scope_id().child(boxes[b]) for b in 0..boxes.len()]
         for b in 0..boxes.len() {
             let ground = if over == .Some(b) { e.color(.Tint).with_alpha(0.25) } else { e.color(.Tertiary).with_alpha(0.12) }
             let plate = v.style(ui.Style { bg: .Some(ground), radius: 12.0, corners: .Rounded })
             v.wrap_row(boxes[b], ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.all(12.0), style: plate }) { mut v =>
-                sui.span(mut v, e, "title", boxes[b], .Headline, .Primary)
+                vein.span(mut v, e, "title", boxes[b], .Headline, .Primary)
                 for n in 0..things.len() {
                     if inside[n] != b { continue }
                     v.stack(things[n], ui.Box { w: .Hug }) { mut v =>
@@ -1555,7 +1597,7 @@ pub fn sorting<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, b
                         // A screen reader is offered every other box by name.
                         for i in 0..boxes.len() { if i != b { v.spoken_action("Move ${things[n]} to ${boxes[i]}", moved(n, i)) } }
                         v.col("above", ui.Box { w: .Hug, style: v.style(ui.Style { overlay: x.x != 0.0 || y.x != 0.0 }) }) { mut v =>
-                            sui.chip(mut v, e, "chip", things[n], false, moved(n, (b + 1) % boxes.len()))
+                            vein.chip(mut v, e, "chip", things[n], false, moved(n, (b + 1) % boxes.len()))
                         }
                     }
                 }
@@ -1571,13 +1613,13 @@ every box by name. For rows that are reordered in one list, or cards in columns,
 
 ## Text that stops
 
-`sui.text` and `v.text_box` take `lines`, the most lines the words may take. Where there is more, the last line ends in
+`vein.text` and `v.text_box` take `lines`, the most lines the words may take. Where there is more, the last line ends in
 "…" at a word; a word so long that this would leave half the line empty is cut inside. 0, the default, is as many as it
 needs. A screen reader still has all of it.
 
 ```blood
-sui.text(mut v, e, "about", s.about.clone(), .Body, .Primary, if s.open { 0 } else { 3 })
-if v.cut_off("about") || s.open { sui.button(mut v, e, "more", if s.open { "Less" } else { "More" }, sui.ButtonSpec {}, .More) }
+vein.text(mut v, e, "about", s.about.clone(), .Body, .Primary, if s.open { 0 } else { 3 })
+if v.cut_off("about") || s.open { vein.button(mut v, e, "more", if s.open { "Less" } else { "More" }, vein.ButtonSpec {}, .More) }
 ```
 
 `v.cut_off(key)` says whether the text `key`, or a text in the box `key`, was cut. The screen is laid out first, so a new
@@ -1592,7 +1634,7 @@ badge, a stepper's number, a `reading`, a dial, a gauge or the now bar's figure 
 when it falls. A screen's title and a button's words fade into the new ones. A theme turns this off or picks another way:
 
 ```blood
-sui.Theme { text_motion: sui.TextMotion { numbers: .Fade, words: .None } }
+vein.Theme { text_motion: vein.TextMotion { numbers: .Fade, words: .None } }
 ```
 
 For text of your own, say it after the text:
@@ -1613,7 +1655,7 @@ v.transition(.Swap)
 | `.Push` | The new words push the old ones to the side |
 
 A number that rolls has digits of one width, as with `ui.Font.tabular`, so that it stays where it is. So do the clocks
-of `sui.ticking`.
+of `vein.ticking`.
 
 A number whose digits do not say which way it went, such as a countdown written as a time, takes its value too:
 `v.transition(.Number, seconds_left)`.
@@ -1689,47 +1731,47 @@ Timers and the clock keep going when `vein dev` swaps your code in.
 weekday names and start the week as the owner of the phone does, and turn under a finger without drawing again.
 
 ```blood
-sui.date_picker(mut v, e, "due", s.date, s.month) { d => .Due(d) }
-sui.week_strip(mut v, e, "week", s.date) { d => .Day(d) }
+vein.date_picker(mut v, e, "due", s.date, s.month) { d => .Due(d) }
+vein.week_strip(mut v, e, "week", s.date) { d => .Day(d) }
 ```
 
 The strip keeps no state of its own: a turn sends the same weekday of the week it came to. It has the month over it and,
 away from today, a key back; `head: false` leaves both out.
 
-What a day says beside its number is a `sui.DayMark`: `share` is how much of what it aimed for the day got (1 is done,
+What a day says beside its number is a `vein.DayMark`: `share` is how much of what it aimed for the day got (1 is done,
 0 is only planned), `words` what a screen reader says for it. One `mark` for all the days says how they are drawn:
 `.Line` a short bar, `.Strokes` five upright strokes for an amount, `.Ring` a dial round the number.
 
 ```blood
-let marks: Vec<sui.DayMark> = [sui.DayMark { day: s.date, share: 0.6, words: "900 calories" }]
-sui.week_strip(mut v, e, "week", s.date, { d => .Day(d) }, sui.WeekSpec { marks, mark: .Ring, last: .Some(e.today()) })
+let marks: Vec<vein.DayMark> = [vein.DayMark { day: s.date, share: 0.6, words: "900 calories" }]
+vein.week_strip(mut v, e, "week", s.date, { d => .Day(d) }, vein.WeekSpec { marks, mark: .Ring, last: .Some(e.today()) })
 ```
 
 `first` and `last` bound what can be picked: days outside are dim, and neither goes past their weeks or months. A
 calendar's `from` makes a run of days from there to the chosen one:
 
 ```blood
-sui.date_picker(mut v, e, "stay", s.leaves, s.month, { d => .Stay(d) }, sui.DateSpec { from: s.arrives })
+vein.date_picker(mut v, e, "stay", s.leaves, s.month, { d => .Stay(d) }, vein.DateSpec { from: s.arrives })
 ```
 
 `date_range` is that calendar for a whole run: the first press says where it starts, the next where it ends.
 
 ```blood
-sui.date_range(mut v, e, "weeks", s.weeks, { t => .Weeks(t) }, sui.RangeSpec { spans: true })
+vein.date_range(mut v, e, "weeks", s.weeks, { t => .Weeks(t) }, vein.RangeSpec { spans: true })
 // in `on`:  .Weeks(t) => if s.weeks.follow(t) { s.load(s.weeks.from, s.weeks.to) }
 ```
 
 `spans` offers "Last 7 days", "Last 30 days", "This month" and "Last month" above the calendar. `follow` is true when
-both ends stand, and the app keeps one `sui.DateRange` in its state.
+both ends stand, and the app keeps one `vein.DateRange` in its state.
 
 ```blood
-sui.time_field(mut v, e, "starts", "Starts", s.minutes, s.starts, { move t => .Starts(t) })
+vein.time_field(mut v, e, "starts", "Starts", s.minutes, s.starts, { move t => .Starts(t) })
 // in `on`:  .Starts(t) => if s.starts.follow(t) is .Some(m) { s.minutes = m }
 ```
 
 A `time_field` takes minutes after midnight. Under a finger it is a wheel. With a mouse it is a field: type "14:30",
 "930" or "2:30pm", or step with the arrow keys, a minute at a time and an hour with shift. It writes the time as the
-owner of the device does. `sui.parse_time("2:30pm")` reads a typed time the same way, as minutes after midnight, or
+owner of the device does. `vein.parse_time("2:30pm")` reads a typed time the same way, as minutes after midnight, or
 `.None` for words that are not one.
 
 ## Numbers and dates
@@ -1739,7 +1781,7 @@ of a date, the 24-hour clock and the day a week begins with. The words are in th
 [other languages](translations.md).
 
 ```blood
-let e = s.system.env(sui.Theme {})
+let e = s.system.env(vein.Theme {})
 e.whole(12540.0)                  // "12,540", or "12.540", "12 540", "12,540"
 e.decimal(1234.5, 2)              // "1,234.50"
 e.percent(0.25)                   // "25%"
@@ -1769,17 +1811,17 @@ A test phone is American. `p.locale(testing.germany())` makes it another: see `p
 
 ## Clocks and time
 
-A countdown, a stopwatch and "3 min ago" are `sui.ticking`. The words change by themselves, without your app being
+A countdown, a stopwatch and "3 min ago" are `vein.ticking`. The words change by themselves, without your app being
 asked to draw. They move only while they can be seen, and one timer serves every clock on the screen.
 
 ```blood
 struct Rest { sent: f64, ends: f64, over: bool }
 enum Msg { Start, Over }
 
-fn draw(s: Rest, mut v: ui.View<Msg>, e: sui.Env) {
-    sui.ticking(mut v, e, "left", .Down(s.ends), .LargeTitle, .Primary)    // 1:30, then 1:29, down to 0:00
-    sui.ticking(mut v, e, "sent", .Ago(s.sent), .Footnote, .Secondary)     // now, then 3 min ago
-    sui.button(mut v, e, "go", "Rest", sui.ButtonSpec {}, .Start)
+fn draw(s: Rest, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.ticking(mut v, e, "left", .Down(s.ends), .LargeTitle, .Primary)    // 1:30, then 1:29, down to 0:00
+    vein.ticking(mut v, e, "sent", .Ago(s.sent), .Footnote, .Secondary)     // now, then 3 min ago
+    vein.button(mut v, e, "go", "Rest", vein.ButtonSpec {}, .Start)
 }
 
 fn on(mut s: Rest, msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -1802,7 +1844,7 @@ minutes in a pocket, and `p.set_time(mut app, t)` is the person changing the pho
 
 ## Speed
 
-`sui.table` with 100,000 rows of three columns, one of them summed. A release build in the test harness on a Mac: layout
+`vein.table` with 100,000 rows of three columns, one of them summed. A release build in the test harness on a Mac: layout
 and the app's own work, without the graphics.
 
 | | Time |

@@ -1,191 +1,63 @@
-/// An app's plugins, as they declare themselves. `vein` asks the plugins' own derivers, through a small program it writes
-/// and runs, and keeps what they said until a plugin's Blood files change.
-namespace vein
+/// `vein add`, `vein remove` and `vein plugins`: what an app can use besides the components.
+namespace tool
 
-pub const DECLARES: str = ".vein/declare"
-
-/// The derivers whose declarations are read.
-const DERIVERS: [str; 3] = ["native.Calls", "native.Views", "native.Events"]
-
-/// The enums of one plugin that declare calls, views or events, as `torch.Call`. One that is not `pub` cannot be seen.
-fn Project.declaring(p: Project, name: str, folder: str) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
-    let found: Vec<str> = []
-    for f in code_in(p.path(folder)) {
-        if f == "package.blood" || f.ends_with("_tests.blood") { continue }
-        let file = join(folder, f)
-        let marked = false
-        for line in uncommented(read_text(p.path(file))?).lines() {
-            if line.contains("@derive(") {
-                for d in DERIVERS { if line.contains(d) { marked = true } }
-            }
-            if !marked || !line.contains("enum ") { continue }
-            marked = false
-            if !line.contains("pub enum ") { fail Stop { words: "$file: ${line.trim()} declares calls or events, so it has to be `pub enum`." } }
-            let words = line.trim()
-            let start = (try { words.find("enum ")? } catch { NotFound {} => 0 }) + 5
-            let end = start
-            while end < words.len() && words.byte(end) != ' ' && words.byte(end) != '{' { end += 1 }
-            found.push("$name.${words[start..end]}")
+/// Reads as the code does: `vein add health camera`. A word can also be a git address or a folder.
+pub fn Project.add(mut p: Project, a: App, words: Vec<str>) needs { Mac } fails { Stop } {
+    p.adding = true
+    if words.len() == 0 { fail Stop { words: "Add what? A plugin (see: vein plugins), a git address such as github.com/you/vein-torch, or a folder." } }
+    let name = a.name.clone()
+    for word in words {
+        if word == "widget" { p.add_widget(p.app(name)?)?; continue }
+        match spec(word, is_dir(word)) {
+            .Git { url, pin } => p.add_git(p.app(name)?, url, pin)?,
+            .Folder(path) => p.add_folder(p.app(name)?, path)?,
+            .Name(plugin) => p.add_named(p.app(name)?, plugin)?,
         }
     }
-    found
+    p.generate()?
 }
 
-/// What the answer depends on: the plugins' Blood files and the derivers themselves.
-fn Project.mark_of(p: Project, packs: Vec<(str, str)>) -> str needs { std.sys.Fs } fails { Stop } {
-    let all = std.bytes.Bytes.new()
-    for x in packs {
-        all.push_str(x.0)
-        for f in code_in(p.path(x.1)) {
-            if f.ends_with("_tests.blood") { continue }
-            all.push_str(f)
-            all.push_bytes(std.crypto.sha256(read(p.path(join(x.1, f)))?))
-        }
+/// A plugin of vein's, or a package in this project.
+fn Project.add_named(mut p: Project, a: App, name: str) needs { Mac } fails { Stop } {
+    let .Some(_) = p.pack(name) else {
+        if now_called(name) is .Some(now) { fail Stop { words: "\"$name\" is now $now: vein add ${before(before(now, ","), " or ")}" } }
+        fail Stop { words: "There is no plugin \"$name\". See: vein plugins\nSomebody's plugin is added by its address: vein add github.com/you/vein-$name\nOne in a folder by the folder: vein add ../$name" }
     }
-    for f in ["native/wire.blood", "native/derive.blood"] { all.push_bytes(std.crypto.sha256(read(p.path("${p.pkg}/$f"))?)) }
-    sha256(all)
+    if name == a.name || wishes(read_text(p.path(a.path("package.blood")))?).any({ w => w.name == name }) { say("${a.title()} already uses $name."); return }
+    let file = p.path(a.path("package.blood"))
+    let back = p.snapshot(a)?
+    write(file, with_dep(read_text(file)?, name) ?? fail Stop { words: "There is no list of deps in ${p.short(file)}." })?
+    let asked: Vec<str> = []
+    try {
+        p.look()?
+        asked = p.take(p.app(a.name)?)?
+        p.say_added(a, [name.clone()], asked)?
+        p.generate()?
+        p.resolve_swift(a)?
+    } catch { Stop { words } => { p.restore(back)?; fail Stop { words } } }
+    say(green("Added $name."))
 }
 
-/// Builds and runs the program that prints every declaration of `a`, one JSON object a line.
-fn Project.describe(p: Project, a: App, packs: Vec<(str, str)>, enums: Vec<str>) -> str needs { Mac } fails { Stop } {
-    let folder = "$DECLARES/${a.name}"
-    let deps: Vec<str> = ["native"]
-    for x in packs { deps.push(p.dep_of(x.0)?) }
-    write(p.path("$folder/package.blood"), pack_text("${a.name}.declare", deps, ""))?
-    let lines = std.text.join(enums.map { e => "    line($e.declaration(.None))?" }, "\n")
-    write(p.path("$folder/main.blood"), "namespace ${a.name}.declare\n\nfn line(words: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(\"$$words\\n\")? }\n\nfn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n$lines\n}\n")?
-    // Gone again afterwards, so that nothing else compiles it.
-    defer { remove(p.path("$folder/package.blood")); remove(p.path("$folder/main.blood")) }
-    // Xcode's settings, when it runs this, would confuse Blood's compiler.
-    let c = command(["env", "-u", "SDKROOT", "-u", "LIBRARY_PATH", "-u", "CPATH", p.blood(), "run", "${a.name}.declare.main"], p.root, p.env(false))
-    let r = run_blood(c)
-    if !r.ok { fail Stop { words: p.short(r.words()) } }
-    r.out.clone()
+pub fn Project.drop(mut p: Project, a: App, names: Vec<str>) needs { Mac } fails { Stop } {
+    p.adding = true
+    let app = a.name.clone()
+    for name in names { p.drop_plugin(p.app(app)?, name)?; p.look()? }
+    // Libraries that only those asked for leave the lock too.
+    let _ = p.take(p.app(app)?)?
+    p.generate()?
+    p.resolve_swift(p.app(app)?)?
 }
 
-/// Every plugin of `a` that declares something.
-pub fn Project.declared(p: Project, a: App) -> Typed needs { Mac } fails { Stop } {
-    let all = Typed {}
-    let packs: Vec<(str, str)> = []
-    let enums: Vec<str> = []
-    for m in p.modules(a.name)? {
-        let found = p.declaring(m.name, m.folder)?
-        if found.len() == 0 { continue }
-        for e in found { enums.push(e.clone()) }
-        packs.push((m.name.clone(), m.folder.clone()))
-        all.plugins.push(Declared { name: m.name.clone(), folder: m.folder.clone() })
+/// Lists the plugins, and which of them `mine` uses.
+pub fn list_plugins(pkg: str, mine: Vec<str>) needs { Mac } fails { Stop } {
+    for f in list("$pkg/plugins") {
+        let file = "$pkg/plugins/${f.name}/package.blood"
+        if !exists(file) { continue }
+        let space = "            "
+        let used = has(mine, f.name)
+        say("${if used { green("✓") } else { " " }} ${bold(f.name)}${space[std.num.min(f.name.len(), 11)..]}${about(read_text(file)?)}")
     }
-    if enums.len() == 0 { return all }
-    let kept = "$DECLARES/${a.name}/said"
-    let mark = p.mark_of(packs)?
-    let had = if exists(p.path(kept)) { read_text(p.path(kept))? } else { "" }
-    let said = if had.starts_with("$mark\n") { had[mark.len() + 1..].clone() } else {
-        let said = p.describe(a, packs, enums)?
-        write(p.path(kept), "$mark\n$said")?
-        said
-    }
-    for line in said.lines() { if line.starts_with("{") { all.take(parse(line, kept)?) } }
-    all
-}
-
-/// The class of a plugin's native code: `TorchPlugin`.
-pub fn class_of(name: str) -> str { "${pascal(name)}Plugin" }
-
-/// The files that answer a plugin's calls on one platform, "swift", "kotlin" or "js".
-fn adapters(m: Module, kind: str) -> Vec<str> { if kind == "js" { if m.info.has("js") { [m.info.word("js", "")] } else { [] } } else { m.info.words(kind) } }
-
-/// The text of those files.
-pub fn Project.adapter_code(p: Project, m: Module, kind: str) -> str needs { std.sys.Fs } fails { Stop } {
-    let code = ""
-    for f in adapters(m, kind) { code.push(read_text(p.path(join(m.folder, f)))?); code.push("\n") }
-    code
-}
-
-/// The calls that have no function on the platforms in `kinds`. A plugin with no file for one is not for it.
-pub fn Project.unanswered(p: Project, a: App, t: Typed, kinds: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
-    let wrong: Vec<str> = []
-    for m in p.modules(a.name)? {
-        for d in t.plugins {
-            if d.name != m.name { continue }
-            for kind in kinds {
-                let files = adapters(m, kind)
-                if files.len() == 0 { continue }
-                for w in missing_functions(d, kind, p.adapter_code(m, kind)?) { wrong.push("${join(m.folder, files[0])}: $w") }
-            }
-        }
-    }
-    wrong
-}
-
-/// Stops a build for one platform where a call has no function: clearer than what the platform's compiler says.
-pub fn Project.all_answered(p: Project, a: App, t: Typed, kind: str) needs { std.sys.Fs } fails { Stop } {
-    let wrong = p.unanswered(a, t, [kind.clone()])?
-    if wrong.len() > 0 { fail Stop { words: std.text.join(wrong, "\n") } }
-}
-
-/// Writes the typed files of `a` for every platform, into .vein/made: where a build takes them from, and where an
-/// author can read what there is to implement.
-pub fn Project.write_typed(p: Project, a: App, t: Typed) needs { Mac } fails { Stop } {
-    let swift: Vec<str> = []
-    let swifts: Vec<str> = []
-    let kotlin: Vec<(str, str)> = []
-    for m in p.modules(a.name)? {
-        if m.info.has("swift") {
-            swifts.push(m.name.clone())
-            swift.push("${quoted(m.name)}: ${class_of(m.name)}.self")
-        }
-        if m.info.has("kotlin") { kotlin.push((m.name.clone(), class_of(m.name))) }
-    }
-    let folder = "$MADE/${a.name}"
-    write_new(p.path("$folder/Plugins.swift"), "${made_swift(t, swifts)}\n/// Every plugin of the app that has Swift.\nlet bloodModules: [String: Plugin.Type] = [${if swift.len() == 0 { ":" } else { std.text.join(swift, ", ") }}]\n")?
-    write_new(p.path("$folder/Plugins.kt"), made_kotlin(t, kotlin, early_kotlin(p.modules(a.name)?)))?
-    write_new(p.path("$folder/declared.js"), made_js(t))?
-}
-
-/// The modules Android makes as the app starts.
-pub fn early_kotlin(modules: Vec<Module>) -> Vec<str> {
-    modules.filter { m => m.info.has("kotlin") && m.info.flag("early") }.map { m => m.name.clone() }
-}
-
-/// Leaves a file alone that already says this, so that nothing is compiled again because of it.
-fn write_new(path: str, words: str) needs { std.sys.Fs } fails { Stop } {
-    if exists(path) && read_text(path)? == words { return }
-    write(path, words)?
-}
-
-/// Calls that a test fakes, answers or counts and no plugin of the app has, in the tests of `folders`. A name that has
-/// changed would otherwise go unanswered and be counted as never asked, and such a test can pass.
-pub fn Project.wrong_fakes(p: Project, a: App, t: Typed, folders: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
-    let names = p.modules(a.name)?.map { m => m.name.clone() }
-    // The framework's own, which no plugin declares.
-    names.push("native")
-    let real: Vec<str> = []
-    for d in t.plugins { for l in d.calls { for c in l.cases { real.push("${d.name}.${c.wire}") } } }
-    let wrong: Vec<str> = []
-    for folder in folders {
-        for f in code_in(p.path(folder)) {
-            if !f.ends_with("_tests.blood") { continue }
-            let n: u64 = 0
-            for line in read_text(p.path(join(folder, f)))?.lines() {
-                n += 1
-                for mark in [".fake(\"", ".asked(\"", ".answer(mut app, \""] {
-                    let from: u64 = 0
-                    loop {
-                        let open = try { line.find_from(mark, from)? + mark.len() } catch { NotFound {} => break }
-                        let close = try { line.find_from("\"", open)? } catch { NotFound {} => break }
-                        from = close
-                        let name: str = line[open..close]
-                        let dot = try { name.find(".")? } catch { NotFound {} => continue }
-                        let plugin: str = name[0..dot]
-                        let typed = t.plugins.any({ d => d.name == plugin })
-                        if typed && !has(real, name) || !typed && !has(names, plugin) {
-                            let those = if typed { real.filter { r => r.starts_with("$plugin.") } } else { real.clone() }
-                            wrong.push("${join(folder, f)}:$n: no plugin of this app has the call $name. There is: ${std.text.join(those, ", ")}")
-                        }
-                    }
-                }
-            }
-        }
-    }
-    wrong
+    say("\n  ${bold("widget")}      A widget for the home screen, to start from.")
+    say(dim("\nvein add NAME adds one. Each has its functions and an example in $pkg/plugins/NAME/NAME.blood."))
+    say(dim("Other people's: vein add github.com/you/vein-torch. Your own: vein new plugin torch."))
 }

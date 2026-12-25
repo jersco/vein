@@ -72,6 +72,13 @@ void smooth(GLint filter) {
 /// Emoji carry their own colors. Kotlin decides; this only says which words might have one.
 bool special(std::string_view s) { for (unsigned char c : s) if (c >= 0xE2) return true; return false; }
 size_t characters(std::string_view s) { size_t n = 0; for (unsigned char c : s) n += (c & 0xC0) != 0x80; return n; }
+/// The lines of a paragraph that can be seen, `[first, end)`. Line `i` has its top at `y + i * pitch`, is drawn `zoom`
+/// times as large, moved by `sy` and pressed flat about `mid`, and `[from, to]` of the screen shows. Two lines more above
+/// and one below are taken too, for what reaches over its own line, such as accents and tall letters.
+std::pair<int, int> seen_lines(int count, float y, float pitch, std::pair<float, float> shows, float zoom, float sy, float flat, float mid) {
+    auto line = [&](float at) { return std::clamp(((mid + (at - mid) / flat - sy) / zoom - y) / pitch, -4.f, (float)count + 4.f); };
+    return { std::max(0, (int)floorf(line(shows.first)) - 2), std::min(count, (int)ceilf(line(shows.second)) + 1) };
+}
 }
 
 float Letters::width(uint32_t face, float size, std::string_view words) {
@@ -152,13 +159,19 @@ void Atlas::make(int s, bool c) {
     smooth(GL_NEAREST);
     clear();
 }
+bool Atlas::grow(int most) {
+    if (!over || side >= most) return false;
+    glDeleteTextures(1, &texture);
+    make(std::min(most, side * 2), color);
+    return true;
+}
 bool Atlas::keep(const Drawn &d, Placed &out) {
     // The lowest row this fits in without much waste.
     Shelf *best = nullptr;
     for (auto &s : shelves) if (s.h >= d.h && s.h <= d.h * 1.3 + 2 && s.x + d.w <= side && (!best || s.h < best->h)) best = &s;
     if (!best) {
         const int tall = std::min((d.h + 3) / 4 * 4, side - top);
-        if (tall < d.h || d.w > side) return false;
+        if (tall < d.h || d.w > side) { over = true; return false; }
         shelves.push_back({ 0, top, tall });
         best = &shelves.back();
         top += tall;
@@ -182,7 +195,7 @@ template <class Draw> const Placed *Renderer::bitmap(std::string key, Draw draw)
     if (draw(d)) {
         b.there = (d.color ? colors : masks).keep(d, b.at);
         letters.done(d);
-        if (!b.there) { full = true; return nullptr; }
+        if (!b.there) return nullptr;
     }
     // References into this map stay good while it grows.
     Bitmap &kept = found[std::move(key)] = b;
@@ -201,7 +214,7 @@ const Placed *Renderer::symbol(std::string_view name, int weight, float size, in
 const Placed *Renderer::emoji(std::string_view words, int side) {
     return bitmap("e" + std::to_string(side) + "|" + std::string(words), [&](Drawn &d) { return letters.emoji(words, side, d); });
 }
-void Renderer::clearText() { found.clear(); wrapped.clear(); masks.clear(); colors.clear(); full = false; }
+void Renderer::clearText() { clearBitmaps(); wrapped.clear(); }
 
 // MARK: Setting up
 
@@ -237,14 +250,15 @@ void Renderer::setup() {
     glGenVertexArrays(1, &empty);
     GLint largest = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &largest);
-    const int side = std::min(4096, (int)largest);
-    masks.make(side, false);
-    colors.make(std::min(2048, side), true);
-    most = side - 8;
+    biggest = std::min(4096, (int)largest);
+    masks.make(biggest, false);
+    // Color takes four times the memory, so it starts at half the side and grows if a screen needs it.
+    colors.make(std::min(2048, biggest), true);
+    most = biggest - 8;
     clipData.resize(256 * 8);
 }
 void Renderer::resize(int wide, int high, float s) {
-    if (s != scale) { found.clear(); masks.clear(); colors.clear(); }
+    if (s != scale) clearBitmaps();
     w = wide; h = high; scale = s;
     width = (float)wide / s; height = (float)high / s;
 }
@@ -327,14 +341,17 @@ void Renderer::present(const Frame &a) {
     const size_t room = (a.clipCount + a.runCount + a.iconCount) * 8;
     if (clipData.size() < room) clipData.resize(room * 2);
     if (a.clipCount) memcpy(clipData.data(), a.clips, a.clipCount * 32);
-    for (int round = 0; round < 2; round++) {
+    // Full, the atlases start over with what this frame shows. What does not fit even so gets a bigger atlas.
+    for (bool again = false; ; again = true) {
         glyphKeys.clear();
         glyphData.clear();
         clipCount = clipLimit;
         for (uint64_t i = 0; i < a.iconCount; i++) icon(a.icons + i * 48, a);
         for (uint64_t i = 0; i < a.runCount; i++) run(a.runs + i * 64, a);
-        if (!full) break;
-        clearText();
+        if (!masks.over && !colors.over) break;
+        const bool stuck = again && !(masks.grow(biggest) | colors.grow(biggest));
+        clearBitmaps();
+        if (stuck) break;
     }
     glyph.load(glyphData.data(), (uint32_t)glyphKeys.size(), [&](uint32_t i) { return glyphKeys[i]; });
     loadClips();
@@ -459,6 +476,14 @@ bool Renderer::clipOf(const uint8_t *p, bool indexed, const Frame &a, uint32_t &
     const float *c = clipData.data() + s * 8;
     if (c[4] < 0 || c[0] != 0 || c[1] != 0 || c[2] != 0 || c[3] != 0) { slot = s; memcpy(rect, c, 16); }  // c[4] < 0: View.turn
     return true;
+}
+/// What of a turned thing's own coordinates reaches the screen, from top to bottom: the screen turned back, and the
+/// thing's own clip.
+std::pair<float, float> Renderer::turned_shows(uint32_t slot, bool has, float ry, float rh) const {
+    const float *t = clipData.data() + (slot + 1) * 8, c = t[0], s = t[1], tx = t[2], ty = t[3];
+    const float a = -c * ty, b = c * (height - ty), e = -s * tx, f = s * (width - tx);
+    const float from = std::min(a, b) - std::max(e, f), to = std::max(a, b) - std::min(e, f);
+    return has ? std::pair{ std::max(from, ry), std::min(to, ry + rh) } : std::pair{ from, to };
 }
 uint32_t Renderer::addClip(float x, float y, float cw, float ch, uint32_t like) {
     if (clipData.size() < (clipCount + 1) * 8) clipData.resize(clipData.size() * 2);
@@ -607,15 +632,17 @@ void Renderer::run(const uint8_t *p, const Frame &a) {
         std::string name = head + std::string(words);
         auto i = wrapped.find(name);
         if (i == wrapped.end()) { if (wrapped.size() > 1000) wrapped.clear(); i = wrapped.emplace(std::move(name), settled ? settle(face, size, words, rw0) : letters.wrap(face, size, words, rw0)).first; }
-        const float tall = (up + down + lead) * size;
-        int fits = 0;
-        while (fits < (int)i->second.size() && (fits + 1) * tall + fits * leading <= rh0 + tall * 0.5f) fits++;
+        const float tall = (up + down + lead) * size, pitch = tall + leading;
+        const int fits = (int)std::clamp(floorf((rh0 - tall * 0.5f) / pitch) + 1, 0.f, (float)i->second.size());
         std::string shorter;
-        for (int n = 0; n < fits; n++) {
+        // A long text makes a bitmap of only the lines on screen: all of them would not fit in the atlas.
+        const auto shows = turned ? turned_shows(ref, has, r[1], r[3]) : std::pair{ std::max(y0, 0.f), std::min(y1, height) };
+        const auto [first, end] = seen_lines(fits, y, pitch, shows, zoom, sy, flat, top + rh0 / 2);
+        for (int n = first; n < end; n++) {
             std::string_view shown = i->second[n];
             while (!shown.empty() && shown.back() == ' ') shown.remove_suffix(1);
             if (limited && n == fits - 1 && fits < (int)i->second.size()) { shorter = more(face, size, shown, rw0); shown = shorter; }
-            if (!shown.empty()) { const float tw = letters.width(face, size, shown); lay(shown, placed(tw), y + n * (tall + leading) + up * size, tw); }
+            if (!shown.empty()) { const float tw = letters.width(face, size, shown); lay(shown, placed(tw), y + n * pitch + up * size, tw); }
         }
         return;
     }

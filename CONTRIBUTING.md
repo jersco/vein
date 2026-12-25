@@ -18,14 +18,16 @@ Before you send a change:
 - Change how codes are read, or `index.html`? `node scripts/web-test.mjs`.
 - Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/web/shaders.js`, then run
   `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
+- Change Kotlin? `./vein build gallery android && sh scripts/android-lint.sh`. A call newer than Android 10 that does not
+  ask for the version first builds fine and closes the app on an older phone; this fails on one.
 - Write it down. A public function has a `///` comment that says what it does, and a page of `docs/` that shows when to use
   it. `node scripts/docs.mjs` finds what is missing, and names in the docs that are no longer in the code.
   `node scripts/api.mjs` writes the reference in `docs/api` from the comments.
 - `sh scripts/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
 - `sh scripts/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
-- `node scripts/package-names.mjs`: no host, tool or test phone names a package of `pkg/modules`. What one needs, it
-  says in its `module.json`, as anybody's plugin does.
+- `node scripts/package-names.mjs`: no host, tool or test phone names a package of `pkg/plugins`. What one needs, it
+  says in its `plugin.json`, as anybody's plugin does.
 - Look at it in light and dark, with a finger and with a mouse.
 
 ## Every change is reviewed for its structure

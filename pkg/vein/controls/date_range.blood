@@ -1,0 +1,105 @@
+/// A run of days on the calendar: a stay, the weeks of a report.
+namespace vein
+
+/// The days chosen in a `date_range`. Keep one in your state, `stay: vein.DateRange = vein.DateRange {}`, and pass what
+/// it sends to `follow`.
+pub struct DateRange {
+    /// The first and the last day, both in the run. With only `from`, the next press says where it ends.
+    pub from: Option<std.time.Date> = .None
+    pub to: Option<std.time.Date> = .None
+    /// The month on the screen; `.None` is the month of `to`, or else this one.
+    month: Option<Month> = .None
+}
+
+@derive(Copy)
+pub enum RangeTap {
+    Day(std.time.Date)
+    Show(Month)
+    /// A ready-made run was pressed.
+    Span(std.time.Date, std.time.Date)
+}
+
+/// Whether the run changed and has both its ends.
+pub fn DateRange.follow(mut r: DateRange, tap: RangeTap) -> bool {
+    match tap {
+        .Show(m) => { r.month = .Some(m); return false }
+        .Span(from, to) => { r.from = .Some(from); r.to = .Some(to); r.month = .None; return true }
+        .Day(day) => {
+            let .Some(from) = r.from else { r.from = .Some(day); r.to = .None; return false }
+            // A third press begins again.
+            if r.to.is_some() { r.from = .Some(day); r.to = .None; return false }
+            if std.time.days_from_civil(day) < std.time.days_from_civil(from) { r.from = .Some(day); r.to = .Some(from) }
+            else { r.to = .Some(day) }
+            return true
+        }
+    }
+    false
+}
+
+pub struct RangeSpec {
+    /// Offer "Last 7 days", "Last 30 days", "This month" and "Last month" above the calendar.
+    pub spans: bool = false
+    /// Days before `first` and after `last` cannot be picked.
+    pub first: Option<std.time.Date> = .None
+    pub last: Option<std.time.Date> = .None
+}
+
+/// A calendar where a press chooses the first day and the next the last, with one band over the run between.
+///
+/// ```blood
+/// vein.date_range(mut v, e, "weeks", s.weeks, t => .Weeks(t), vein.RangeSpec { spans: true })
+/// // In on():  .Weeks(t) => if s.weeks.follow(t) { load from s.weeks.from to s.weeks.to }
+/// ```
+pub fn date_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, state: DateRange, send: |RangeTap| -> Msg, spec: RangeSpec = RangeSpec {}) {
+    let today = std.time.days_from_civil(e.today())
+    v.col(key, ui.Box { w: .Fill, gap: e.space(.Near) }) { mut v =>
+        if spec.spans {
+            let now = e.today()
+            let month_first = today - (now.day.to_i64() - 1)
+            let before = std.time.civil_from_days(month_first - 1)
+            let spans: [(str, i64, i64); 4] = [
+                (e.say("Last 7 days"), today - 6, today)
+                (e.say("Last 30 days"), today - 29, today)
+                (e.say("This month"), month_first, today)
+                (e.say("Last month"), month_first - before.day.to_i64(), month_first - 1)
+            ]
+            let room = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+            // They flow: as many on a line as there is room for, then the next line.
+            let c = e.tuned(.Chip)
+            let font = c.control_font(c.pt(c.theme.size.chip_text), ui.FACE_MEDIUM)
+            let gap = e.space(.Near)
+            let line_of: [u64; 4] = [0u64; 4]
+            let line: u64 = 0
+            let used: f32 = 0.0
+            for i in 0..4u64 {
+                let wide = v.measure_text(spans[i].0, font) + c.theme.size.chip_pad * 2.0 + 1.0
+                if used > 0.0 && used + gap + wide > room { line += 1; used = 0.0 }
+                used += if used > 0.0 { gap + wide } else { wide }
+                line_of[i] = line
+            }
+            v.col("spans", ui.Box { w: .Fill, gap }) { mut v =>
+                for l in 0..line + 1 {
+                    v.row_ix(l, ui.Box { w: .Fill, gap, align: .Center }) { mut v =>
+                        for i in 0..4u64 {
+                            if line_of[i] != l { continue }
+                            let (words, a, b) = spans[i]
+                            let from = std.time.civil_from_days(a)
+                            let to = std.time.civil_from_days(b)
+                            let on = same_day(state.from, a) && same_day(state.to, b)
+                            v.col_ix(i, ui.Box { w: .Hug }) { mut v => chip(mut v, e, "span", words, on, send(.Span(from, to))) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // With no day chosen the calendar is given one it never shows.
+        let nowhere = std.time.civil_from_days(-700000)
+        let chosen = state.to ?? (state.from ?? nowhere)
+        let shown = state.month ?? Month.of(state.to ?? (state.from ?? e.today()))
+        let band: Option<std.time.Date> = if state.to.is_some() { state.from } else { .None }
+        date_picker(mut v, e, "days", chosen, shown, { t => send(match t { .Pick(d) => .Day(d), .Show(m) => .Show(m) }) }, DateSpec { from: band, first: spec.first, last: spec.last })
+    }
+}
+
+priv fn same_day(day: Option<std.time.Date>, n: i64) -> bool { day is .Some(d) && std.time.days_from_civil(d) == n }

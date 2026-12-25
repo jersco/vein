@@ -1,5 +1,5 @@
 /// Waits for what `vein dev` reacts to: a file that changed, a key, or something on a connection.
-namespace vein
+namespace tool
 
 /// Whether this is a Mac. The other place `vein` runs is Linux, for Android and web apps.
 @inline
@@ -12,8 +12,40 @@ pub const FILES: u64 = 1
 pub const KEYS: u64 = 2
 pub const DOOR: u64 = 4
 
-/// A file being watched, and when it last changed. 0 for a folder.
-struct Seen { fd: i32, at: i64 }
+/// A file being watched, and when it last changed. 0 for a folder. `taken`: a picture `vein` took itself.
+struct Seen { fd: i32, at: i64, taken: bool }
+
+/// The chunk `vein do picture` puts in what it writes: PNG's own text, "Software: vein". Nobody saved such a picture, so
+/// the app is not opened again for it, wherever it lies. An app opened again has lost where it was.
+const TAKEN: [u8; 25] = [0, 0, 0, 13, 116, 69, 88, 116, 83, 111, 102, 116, 119, 97, 114, 101, 0, 118, 101, 105, 110, 36, 210, 205, 177]
+
+/// Where it stands: after the signature and `IHDR`.
+const TAKEN_AT: u64 = 33
+
+/// A PNG with that chunk in it.
+pub fn as_taken(png: Vec<u8>) -> Vec<u8> {
+    if png.len() < TAKEN_AT { return png.clone() }
+    let out: Vec<u8> = []
+    for i in 0..TAKEN_AT { out.push(png[i]) }
+    for b in TAKEN { out.push(b) }
+    for i in TAKEN_AT..png.len() { out.push(png[i]) }
+    out
+}
+
+/// Whether the file is a picture `vein` took that is nothing to the app. In `assets` it is one of the app's own.
+pub fn was_taken(path: str) -> bool needs { std.sys.Fs } {
+    if (kind_of(path) != ".png" && kind_of(path) != ".jpg") || path.contains("/assets/") { return false }
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let got = std.bytes.Bytes.new()
+        // Not `?`: the file is closed however the reading went, and a short one leaves `got` short.
+        let _ = std.sys.Fs.read_at(fd, TAKEN_AT, 25, mut got) ?? 0u64
+        std.sys.Fs.close(fd)?
+        if got.len() != 25 { return false }
+        for i in 0..25 { if got.byte(i) != TAKEN[i] { return false } }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
 
 pub struct Watch {
     /// The endings that count.
@@ -67,7 +99,7 @@ pub fn is_words(file: str) -> bool { kind_of(file) == ".json" && name_of(folder_
 fn Watch.counts(w: Watch, path: str) -> bool {
     let kind = kind_of(path)
     let name = name_of(path)
-    has(w.kinds, kind) && !name.ends_with("_tests.blood") && name != "workspace.blood" && (kind != ".json" || name == "module.json" || name == "plugin.json" || name == "app.json" || is_words(path))
+    has(w.kinds, kind) && !name.ends_with("_tests.blood") && name != "workspace.blood" && (kind != ".json" || name == "plugin.json" || name == "plugin.json" || name == "app.json" || is_words(path))
 }
 
 /// The files that changed since the last look.
@@ -91,7 +123,7 @@ fn Watch.look(mut w: Watch) -> Vec<str> needs { Mac, Wires } {
         if now.contains(path) { continue }
         let .Some(s) = w.seen.remove(path) else { continue }
         shut(s.fd)
-        if s.at != 0 { changed.push(path.clone()) }
+        if s.at != 0 && !s.taken { changed.push(path.clone()) }
     }
     for path in now.keys() {
         let at = now.lookup(path) ?? 0
@@ -100,8 +132,9 @@ fn Watch.look(mut w: Watch) -> Vec<str> needs { Mac, Wires } {
             // A save often replaces the file, so the one being watched may be gone.
             shut(s.fd)
         }
-        if at != 0 { changed.push(path.clone()) }
-        w.seen.insert(path.clone(), Seen { fd: listen_to(w.queue, path), at })
+        let taken = at != 0 && was_taken(path.clone())
+        if at != 0 && !taken { changed.push(path.clone()) }
+        w.seen.insert(path.clone(), Seen { fd: listen_to(w.queue, path), at, taken })
     }
     changed
 }

@@ -2,10 +2,6 @@
 /// play before a drag, 0.42 seconds for a long press, a page that glides on when it is flicked.
 namespace testing
 
-/// Which way a swipe goes.
-@derive(Copy, Eq)
-pub enum Way { Left, Right, Up, Down }
-
 /// Where the test's finger is. What it means is worked out by `ui.touch`, as on a phone.
 struct Hand {
     down: bool = false
@@ -157,6 +153,8 @@ pub fn Phone.lose_touch<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Ph
 /// Taps the thing with these words. False when it is not on the screen.
 pub fn Phone.tap<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
     let .Some(f) = p.locate(mut app, "tap", T.by(on)) else { return false }
+    // What is only said to a screen reader has no place a finger finds: a tap there would press what lies under it.
+    if p.w.said_only(f.id) { p.note("tap: \"${f.words}\" is only said to a screen reader: use activate"); return false }
     // A button that keeps the focus leaves the phone's own editor its keyboard, as on a phone.
     if f.text_view != 0 || !p.w.keeps_typing(f.id) { p.typing = f.text_view }
     let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
@@ -220,18 +218,13 @@ pub fn Phone.hold<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Targ
     true
 }
 
-priv fn way_words(way: Way) -> str { match way { .Left => "left", .Right => "right", .Up => "up", .Down => "down" } }
-priv fn way_of(way: Way) -> (f32, f32) {
-    match way { .Left => (-1.0, 0.0), .Right => (1.0, 0.0), .Up => (0.0, -1.0), .Down => (0.0, 1.0) }
-}
-
 /// A short swipe over `on`, about 120 points: enough to show a row's actions or turn a page.
-pub fn Phone.swipe<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, way: Way, points: f32 = 120.0) -> bool {
+pub fn Phone.swipe<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, way: drive.wire.Way, points: f32 = 120.0) -> bool {
     let .Some(f) = p.locate(mut app, "swipe", T.by(on)) else { return false }
-    let (dx, dy) = way_of(way)
+    let (dx, dy) = drive.vector(way)
     let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
-    p.step("swipe \"${f.words}\" ${way_words(way)}", x, y)
-    p.record("swipe", [f.words.clone(), p.after(f), way_words(way), "${points.to_i32()}"])
+    p.step("swipe \"${f.words}\" ${way.word()}", x, y)
+    p.record("swipe", [f.words.clone(), p.after(f), way.word(), "${points.to_i32()}"])
     p.finger_down(mut app, x, y)
     p.move_to(mut app, x + dx * points, y + dy * points, 0.2)
     p.lift(mut app)
@@ -239,49 +232,28 @@ pub fn Phone.swipe<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Tar
 }
 
 /// A swipe over `on` from one side of its row most of the way to the other: what takes a row's first action.
-pub fn Phone.swipe_across<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, way: Way) -> bool {
+pub fn Phone.swipe_across<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, way: drive.wire.Way) -> bool {
     let .Some(f) = p.locate(mut app, "swipe_across", T.by(on)) else { return false }
-    let (dx, dy) = way_of(way)
-    let row = p.row_of(f)
+    let (dx, dy) = drive.vector(way)
+    let row = drive.row_of(p.w, f.rect, f.parent)
     let high = p.down().to_f32()
     let x = if dx < 0.0 { row.x + row.w * 0.95 } else if dx > 0.0 { row.x + row.w * 0.05 } else { f.rect.x + f.rect.w / 2.0 }
     let y = if dy == 0.0 { f.rect.y + f.rect.h / 2.0 } else if dy < 0.0 { high * 0.85 } else { f.rect.y + f.rect.h / 2.0 }
-    p.step("swipe across \"${f.words}\" ${way_words(way)}", x, y)
-    p.record("across", [f.words.clone(), p.after(f), way_words(way)])
+    p.step("swipe across \"${f.words}\" ${way.word()}", x, y)
+    p.record("across", [f.words.clone(), p.after(f), way.word()])
     p.finger_down(mut app, x, y)
     p.move_to(mut app, x + dx * row.w * 0.85, y + dy * high * 0.6, 0.3)
     p.lift(mut app)
     true
 }
 
-/// The row or card `f` is in, as wide as it gets without being much taller: on a tablet rows are not as wide as the
-/// screen.
-priv fn Phone.row_of<Msg>(p: Phone<Msg>, f: testing.Found) -> ui.Rect {
-    let tree = ui.ios.spoken(p.w)
-    let tall = std.num.max<f32>(f.rect.h * 3.0, 100.0)
-    let row = f.rect
-    let up = f.parent
-    for _ in 0..64 {
-        if up.is_none() { break }
-        let next = ui.Id.none()
-        for k in 0..tree.len() {
-            if tree[k].id != up { continue }
-            if tree[k].rect.h <= tall && tree[k].rect.w > row.w { row = tree[k].rect }
-            next = tree[k].parent
-            break
-        }
-        up = next
-    }
-    row
-}
-
 /// A flick of the page: the finger goes up, say, lets go while moving, and the page glides on.
-pub fn Phone.fling<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, way: Way, points: f32 = 300.0) {
-    let (dx, dy) = way_of(way)
+pub fn Phone.fling<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, way: drive.wire.Way, points: f32 = 300.0) {
+    let (dx, dy) = drive.vector(way)
     let (x, y) = (p.wide.to_f32() * 0.5 - dx * points * 0.5, p.down().to_f32() * 0.5 - dy * points * 0.5)
     if !p.shown { p.show(mut app) }
-    p.step("fling ${way_words(way)}", x, y)
-    p.record("fling", [way_words(way), "${points.to_i32()}"])
+    p.step("fling ${way.word()}", x, y)
+    p.record("fling", [way.word(), "${points.to_i32()}"])
     p.finger_down(mut app, x, y)
     p.move_to(mut app, x + dx * points, y + dy * points, 0.08)
     p.lift(mut app)
@@ -381,7 +353,14 @@ pub fn Phone.write<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
 }
 
 /// The Return key.
-pub fn Phone.enter<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) { p.send(mut app, ui.engine.EV_KEY, 0u32, ui.tokens.KEY_ENTER.to_i32(), 0) }
+pub fn Phone.enter<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) { p.tapped_key(mut app, 0u32, ui.tokens.KEY_ENTER.to_i32()) }
+
+/// A key down and, when it is one that presses, up again: the engine takes it for held until it is. An event more draws
+/// once more, which no other key needs.
+fn Phone.tapped_key<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, mods: u32, code: i32) {
+    p.send(mut app, ui.engine.EV_KEY, mods, code, 0)
+    if ui.presses_once(ui.engine.mac_key(code)) { p.send(mut app, ui.engine.EV_KEY_UP, mods, code, 0) }
+}
 
 /// Presses a key or a shortcut: `"escape"`, `"cmd+n"`, `"shift+tab"`.
 pub fn Phone.key<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, keys: str) -> bool {
@@ -394,7 +373,7 @@ pub fn Phone.key<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg
     if !p.shown { p.show(mut app) }
     p.step("press $keys")
     p.record("key", [keys.clone()])
-    if !p.editor_takes(mut app, code, mods) { p.send(mut app, ui.engine.EV_KEY, mods, code, 0) }
+    if !p.editor_takes(mut app, code, mods) { p.tapped_key(mut app, mods, code) }
     true
 }
 

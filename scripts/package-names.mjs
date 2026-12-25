@@ -1,4 +1,4 @@
-// No host, tool or test phone knows a package of pkg/modules by name: what one needs, it says in its module.json, so
+// No host, tool or test phone knows a package of pkg/plugins by name: what one needs, it says in its plugin.json, so
 // that anybody's plugin can do what ours do (docs/design/packages.md, rule 4). This reads their code without comments and
 // fails on a package's name in a string, in the address of one of its calls or files, or on one of its native types.
 //   node scripts/package-names.mjs              check
@@ -14,7 +14,7 @@ const CODE = /\.(blood|swift|kt|js|mjs|m|h|cpp|inc|txt)$/
 // Two packages are named after a platform and a device, which the tool says everywhere. Their addresses and types count.
 const PLACES = ['web', 'phone']
 
-const names = readdirSync(join(root, 'pkg/modules')).filter((n) => statSync(join(root, 'pkg/modules', n)).isDirectory())
+const names = readdirSync(join(root, 'pkg/plugins')).filter((n) => statSync(join(root, 'pkg/plugins', n)).isDirectory())
 
 const walk = (folder) => readdirSync(folder, { withFileTypes: true }).flatMap((f) =>
     f.name.startsWith('.') || f.name === 'build' ? [] : f.isDirectory() ? walk(join(folder, f.name)) : [join(folder, f.name)])
@@ -43,7 +43,7 @@ function read(source) {
 // The types a package's Swift and Kotlin declare, which no host may reach for.
 const types = new Map()
 for (const name of names) {
-    for (const file of walk(join(root, 'pkg/modules', name))) {
+    for (const file of walk(join(root, 'pkg/plugins', name))) {
         if (!/\.(swift|kt)$/.test(file)) continue
         const { code } = read(readFileSync(file, 'utf8'))
         for (const [, type] of code.matchAll(/^(?:(?:public|final|internal|data|sealed|abstract|open|@\w+(?:\([^)]*\))?)\s+)*(?:class|object|enum|struct|protocol|interface)\s+([A-Z]\w+)/gm)) types.set(type, name)
@@ -66,7 +66,7 @@ for (const file of WATCHED.flatMap((f) => walk(join(root, f)))) {
     }
     for (const { text, line } of strings) {
         for (const name of names) {
-            if (text === name && !PLACES.includes(name) || new RegExp(`^${name}\\.[a-z_]+$`).test(text) && !/\.(js|json|swift|kt|blood|txt|css|html|png|svg|zip|xml|h|m)$/.test(text) || text.includes(`modules/${name}/`)) say(name, line)
+            if (text === name && !PLACES.includes(name) || new RegExp(`^${name}\\.[a-z_]+$`).test(text) && !/\.(js|json|swift|kt|blood|txt|css|html|png|svg|zip|xml|h|m)$/.test(text) || text.includes(`plugins/${name}/`)) say(name, line)
         }
     }
     code.split('\n').forEach((line, i) => {
@@ -78,7 +78,7 @@ for (const one of allowed) if (!used.has(one)) wrong.push(`scripts/package-names
 
 if (wrong.length) {
     console.error(wrong.join('\n'))
-    console.error('\nWhat a package needs from a host or the tool, it says in its module.json (docs/plugins.md). A word that only looks like one goes in scripts/package-names-exceptions.txt, with why.')
+    console.error('\nWhat a package needs from a host or the tool, it says in its plugin.json (docs/plugins.md). A word that only looks like one goes in scripts/package-names-exceptions.txt, with why.')
     process.exit(1)
 }
 console.log(`ok: no host, tool or test phone names one of the ${names.length} packages`)

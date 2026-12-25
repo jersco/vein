@@ -1,6 +1,6 @@
 // The docs say what the code has, and nothing that it has not:
 //   1. every public function of the components and the plugins is named in the docs,
-//   2. what the docs call in `sui`, in a plugin or in the `vein` tool exists,
+//   2. what the docs call in `vein`, in a plugin or in the `vein` tool exists,
 //   3. every link inside the docs leads somewhere,
 //   4. every public function has a comment, which docs/api is made from.
 // What had no docs when this began is in docs-exceptions.txt. That list only gets shorter.
@@ -26,7 +26,7 @@ const wrong = []
 const spaces = new Map() // namespace -> every public name in it
 const functions = [] // [namespace, name, file]
 const bare = [] // those without a comment
-const packages = [['sui', join(root, 'pkg/sui')], ['markdown', join(root, 'pkg/markdown')], ['chart', join(root, 'pkg/chart')], ['chat', join(root, 'pkg/chat')], ['board', join(root, 'pkg/board')], ...readdirSync(join(root, 'pkg/modules')).map(m => [m, join(root, 'pkg/modules', m)])]
+const packages = [['vein', join(root, 'pkg/vein')], ['markdown', join(root, 'pkg/markdown')], ['chart', join(root, 'pkg/chart')], ['chat', join(root, 'pkg/chat')], ['board', join(root, 'pkg/board')], ...readdirSync(join(root, 'pkg/plugins')).map(m => [m, join(root, 'pkg/plugins', m)])]
 for (const [space, dir] of packages) {
   const names = new Set()
   for (const file of under(dir, '.blood')) {
@@ -91,7 +91,7 @@ for (const page of pages) {
     for (const m of c[0].matchAll(/(?<![\w./@$-])([a-z]\w*)\.([A-Za-z_]\w*)(\()?/g)) {
       const names = spaces.get(m[1])
       // A plugin's name can be a value's too, "store.items": only what is called, or a type, is looked up there.
-      if (!names || names.has(m[2]) || (m[1] !== 'sui' && !m[3] && !/^[A-Z]/.test(m[2])) || /^(blood|swift|kt|js|json|md|clone)$/.test(m[2]) || (m[1] !== 'sui' && /[a-z][A-Z]/.test(m[2]))) continue
+      if (!names || names.has(m[2]) || (m[1] !== 'vein' && !m[3] && !/^[A-Z]/.test(m[2])) || /^(blood|swift|kt|js|json|md|lock|clone)$/.test(m[2]) || (m[1] !== 'vein' && /[a-z][A-Z]/.test(m[2]))) continue
       wrong.push(`${name}:${line(c.index + m.index)} uses ${m[1]}.${m[2]}, which does not exist.`)
     }
     for (const m of c[0].matchAll(/(?:^|[`\n]|&& |\$ )(?:\.\/)?vein ([a-z][a-z-]+)/g)) {

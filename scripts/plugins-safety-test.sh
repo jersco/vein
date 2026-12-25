@@ -47,7 +47,7 @@ done_=$(grep -n "Added torch" ../added.txt | head -1 | cut -d: -f1)
 # A new version that asks for more says so.
 cd ../torch
 git config core.hooksPath "$work/no-hooks"
-printf '{\n  "swift": ["Torch.swift"],\n  "kotlin": ["Torch.kt"],\n  "js": "torch.js",\n  "plist": { "NSCameraUsageDescription": "For light.", "UIBackgroundModes": ["audio"] },\n  "android": { "permissions": ["android.permission.CAMERA"] }\n}\n' >module.json
+printf '{\n  "swift": ["Torch.swift"],\n  "kotlin": ["Torch.kt"],\n  "js": "torch.js",\n  "plist": { "NSCameraUsageDescription": "For light.", "UIBackgroundModes": ["audio"] },\n  "android": { "permissions": ["android.permission.CAMERA"] }\n}\n' >plugin.json
 commit v1.0.1
 cd ../shop
 rm -rf .vein/declare
@@ -60,7 +60,7 @@ done
 
 # One that is refused leaves the app as it was.
 cd ../torch
-printf '{ "swift": ["Torch.swift"], "frameworks": ["-load_hidden"] }\n' >module.json
+printf '{ "swift": ["Torch.swift"], "frameworks": ["-load_hidden"] }\n' >plugin.json
 commit v1.1.0
 cd ../shop
 cp package.blood ../package.blood.was

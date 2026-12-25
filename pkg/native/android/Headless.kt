@@ -26,16 +26,25 @@ internal object Headless {
         Host.letters = Letters(app, native(app).config)
         val saved = Saved.read(app)
         handle = Host.open(saved)
-        if (handle == 0L) handle = Host.open(null)
+        if (handle == 0L) { stops(app, 0); handle = Host.open(null) }
+        if (handle == 0L) stops(app, 0)
         return handle != 0L
     }
     /** An answer for the app that runs unseen. 0: not taken. 1: done with it. 2: it asked the phone for more. */
     fun wake(c: Context, id: Long, packet: ByteArray): Int = if (handle == 0L) 0 else wake(c, handle, id, packet)
     fun wake(c: Context, handle: Long, id: Long, packet: ByteArray): Int {
         val asked = Host.event(handle, Woken, Later, id.toInt(), (id shr 32).toInt(), System.nanoTime(), false, packet).toInt()
-        Host.trap()?.let { Log.e("Blood", "Blood stopped: $it"); return 0 }
-        if (asked and Snapshot != 0) Host.snapshot(handle)?.let { Saved.write(c, it) }
+        if (stops(c, handle)) return 0
+        if (asked and Snapshot != 0) Host.snapshot(handle)?.let { Saved.write(c, it) } ?: stops(c, handle)
         return if (asked and 1 != 0) 2 else 1
+    }
+
+    /** Whether Blood has just stopped, which is said and told to whoever listens. */
+    private fun stops(c: Context, run: Long): Boolean {
+        val words = Host.trap() ?: return false
+        Log.e("Blood", "Blood stopped: $words")
+        Stops.tell(run, words, native(c.applicationContext).config.optBoolean("dev"))
+        return true
     }
 
     /** A screen takes over: what ran unseen goes on there. */

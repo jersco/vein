@@ -16,11 +16,11 @@ of the accent, another's at the start on a quiet ground. `from` is who said it, 
 screen reader says first. `body` draws the words and whatever goes with them.
 
 ```blood
-chat.bubble(mut v, e, "m3", "Ann", false) { mut v => sui.text(mut v, e, "words", "Lunch at one?", .Body, .Primary) }
+chat.bubble(mut v, e, "m3", "Ann", false) { mut v => vein.text(mut v, e, "words", "Lunch at one?", .Body, .Primary) }
 ```
 
 ```blood
-pub fn bubble<Msg>(mut v: ui.View<Msg>, e: sui.Env, key: str, from: str, mine: bool, body: |mut ui.View<Msg>| -> ())
+pub fn bubble<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, from: str, mine: bool, body: |mut ui.View<Msg>| -> ())
 ```
 
 ### Composing
@@ -76,12 +76,12 @@ the screen: it grows upward.
 
 ```blood
 chat.composer(mut v, e, "box", chat.Composer { words: s.draft, hint: "Reply", send: .Send, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
-    sui.chip(mut v, e, "about", "About Porridge", true, .Unmention)
+    vein.chip(mut v, e, "about", "About Porridge", true, .Unmention)
 }
 ```
 
 ```blood
-pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: sui.Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> ())
+pub fn composer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: vein.Env, key: str, move what: Composer<Msg>, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> ())
 ```
 
 ### chat.heard_line
@@ -95,7 +95,7 @@ chat.heard_line(mut v, e, "heard", s.loud, v.width() - 32.0, 44.0)
 ```
 
 ```blood
-pub fn heard_line<Msg>(mut v: ui.View<Msg>, e: sui.Env, key: str, heard: f32, wide: f32, high: f32)
+pub fn heard_line<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, heard: f32, wide: f32, high: f32)
 ```
 
 ### chat.working
@@ -108,7 +108,7 @@ chat.working(mut v, e, "tools", "Looking at your week", s.running, .Some(.ShowSt
 ```
 
 ```blood
-pub fn working<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: sui.Env, key: str, words: str, running: bool, open: Option<Msg> = .None, expanded: bool = false, failed: bool = false)
+pub fn working<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, running: bool, open: Option<Msg> = .None, expanded: bool = false, failed: bool = false)
 ```
 
 ### EntryBox
@@ -138,12 +138,12 @@ as a row of keys, draws them in a function of yours that the block calls: Blood 
 
 ```blood
 chat.entry_box(mut v, e, "note", chat.EntryBox { words: s.note, hint: "Note" }, { move w => .Note(move w) }, { mut _v => }, { mut _v => }, { mut _v, _wide => }, { mut v =>
-    sui.hold_button(mut v, e, "save", "Save", "checkmark", .Some(.Save), true, .None, .None, [])
+    vein.hold_button(mut v, e, "save", "Save", "checkmark", .Some(.Save), true, .None, .None, [])
 })
 ```
 
 ```blood
-pub fn entry_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: sui.Env, key: str, move what: EntryBox, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> (), before: |mut ui.View<Msg>| -> (), middle: |mut ui.View<Msg>, f32| -> (), after: |mut ui.View<Msg>| -> ())
+pub fn entry_box<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: vein.Env, key: str, move what: EntryBox, typed: |move str| -> Msg from {}, above: |mut ui.View<Msg>| -> (), before: |mut ui.View<Msg>| -> (), middle: |mut ui.View<Msg>, f32| -> (), after: |mut ui.View<Msg>| -> ())
 ```
 
 ### Mention
@@ -184,7 +184,7 @@ pub struct MentionField {
     /// What starts a name, such as "@" or "#".
     pub sign: str = "@"
     /// The tone of what is behind the field, when that is not the screen's own background: as `growing_field` takes it.
-    pub behind: Option<sui.Tone> = .None
+    pub behind: Option<vein.Tone> = .None
 }
 ```
 
@@ -199,5 +199,5 @@ chat.mention_field(mut v, e, "note", chat.MentionField { words: s.note.clone(), 
 ```
 
 ```blood
-pub fn mention_field<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: sui.Env, key: str, move what: MentionField, typed: |move str| -> Msg from {})
+pub fn mention_field<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: vein.Env, key: str, move what: MentionField, typed: |move str| -> Msg from {})
 ```

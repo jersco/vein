@@ -28,7 +28,8 @@ fn parts(name: str) -> Vec<str> {
     let out: Vec<str> = []
     let from = 0u64
     for i in 0..name.len() + 1 {
-        let parted = i == name.len() || name.byte(i) == '_' || name.byte(i) == '-' || name.byte(i) == '.' || name.byte(i) == ' '
+        // At whatever is no letter or figure: `_`, `-`, a space, the colon after a label.
+        let parted = i == name.len() || (name.byte(i) < 128u8 && !std.text.is_ascii_alnum(name.byte(i)))
         // `apiKey` at the K, `APIKey` too.
         let turns = !parted && i > from && std.text.is_ascii_upper(name.byte(i)) && (std.text.is_ascii_lower(name.byte(i - 1)) || (i + 1 < name.len() && std.text.is_ascii_lower(name.byte(i + 1)) && std.text.is_ascii_upper(name.byte(i - 1))))
         if !parted && !turns { continue }
@@ -50,8 +51,41 @@ fn strong_name(name: str) -> bool {
     false
 }
 
+/// Whether the last word of a name is often a secret's: `reset_code`, `masterKey`, `user_pin`, `X-Session`.
+fn ends_weak(name: str) -> bool {
+    let words = parts(name)
+    words.len() > 0 && is_weak(words[words.len() - 1].clone())
+}
+
 /// Whether what goes by this name, in JSON or in a header, is to be hidden.
-pub fn secret_name(name: str) -> bool { strong_name(name.clone()) || is_weak(std.text.ascii_lower_str(name)) }
+pub fn secret_name(name: str) -> bool { strong_name(name.clone()) || ends_weak(name) }
+
+/// What cannot be a secret under a name that only ends like one: yes or no, nothing, a number of up to three figures,
+/// such as an HTTP status or the code of a key.
+fn harmless(v: std.json.Value) -> bool {
+    match v { .Null | .Bool(_) => true, .Number(_) => v.encode().len() <= 3, _ => false }
+}
+
+/// A name of something on the screen as it may be said. A signed link that names a button holds its secret in itself;
+/// a label that only speaks of one, "Password: show", does not.
+pub fn safe_words(words: str) -> str {
+    for word in words.split(" ") {
+        let spelled = word.contains("://") || word.contains("?") || word.contains("=")
+        if secret_value(word.clone()) || (spelled && hide_line(word.clone()) != word) { return hide_line(words.clone()) }
+    }
+    words.clone()
+}
+
+/// Whether what was typed into the field of this name, or stands in it, is not to be repeated.
+pub fn private_value(name: str, value: str) -> bool {
+    value != "" && (secret_name(name) || secret_value(value.clone()) || safe_words(value.clone()) != value)
+}
+
+/// A state without `value`, where a text in it is exactly that: a draft holds what was typed under a name of its own.
+pub fn without(state: str, value: str) -> str {
+    if value == "" { return state.clone() }
+    state.replace(std.json.Value.Str { value: value.clone() }.encode(), "\"$HIDDEN\"")
+}
 
 /// Whether what a field holds is not to be kept: by the field's kind first, whatever the language of its label, then
 /// by what it is called and by what it holds. A field that shows one dot a letter is secret too. Asking once too often
@@ -113,7 +147,8 @@ fn put_value(v: std.json.Value, mut out: str) {
                 out.push(std.json.Value.Str { value: keys[i].clone() }.encode())
                 out.push(":")
                 // Under a secret's name nothing is looked at: not its length, not its shape.
-                if secret_name(keys[i].clone()) { out.push("\"$HIDDEN\"") } else { put_value(values[i], mut out) }
+                let secret = secret_name(keys[i].clone()) && (strong_name(keys[i].clone()) || !harmless(values[i]))
+                if secret { out.push("\"$HIDDEN\"") } else { put_value(values[i], mut out) }
             }
             out.push("}")
         },
@@ -208,5 +243,5 @@ pub fn whole_chars(s: str, most: u64) -> u64 {
 
 /// The reply to `state`: the app's `json` at `path`, safe to say.
 pub fn state_reply(json: str, path: str) -> str {
-    match state_at(json, path) { .Ok(said) => yes([said]), .Err(why) => no(why) }
+    match state_at(json, path) { .Ok(said) => Answer.App { words: said }.line(), .Err(why) => no(why) }
 }

@@ -86,7 +86,7 @@ internal class Letters(context: Context, config: JSONObject) {
         }
     }
 
-    /** Typeface of a face number, in the order of `ui.FACE_*` and `sui.Design`. The system's is whatever the phone uses. */
+    /** Typeface of a face number, in the order of `ui.FACE_*` and `vein.Design`. The system's is whatever the phone uses. */
     private fun typeface(face: Int): Typeface {
         own[face]?.let { return it }
         if (face >= FAMILY_FIGURES) return typeface(face - (FAMILY_FIGURES - FAMILY))

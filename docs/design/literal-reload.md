@@ -35,9 +35,9 @@ So it makes one kind of edit about a hundred times faster and leaves every other
 
 ## To build it for real
 
-1. **Struct fields count too.** `sui.Bar { title: "Today" }` is where most titles are, and most sizes are in `ui.Box`.
+1. **Struct fields count too.** `vein.Bar { title: "Today" }` is where most titles are, and most sizes are in `ui.Box`.
    Call arguments alone would miss them.
-2. **Keys must stay.** The proof guessed which argument is a key and was wrong for `sui.section`. The tool has to read
+2. **Keys must stay.** The proof guessed which argument is a key and was wrong for `vein.section`. The tool has to read
    the signatures and leave every parameter named `key`.
 3. **Forget what was told when new code arrives**, or old words override the new ones.
 4. **Kept-back parts** of a view (memoized) must be drawn again when a value is told.

@@ -2,11 +2,11 @@ import ImageIO
 import UIKit
 
 /// A picture that moves: the camera, say. Blood draws it like any other picture, so it can be clipped, zoomed, faded and
-/// lie under a panel. Subclass it, and return it from your module's `live()`. It lasts as long as something on screen shows it.
+/// lie under a panel. Subclass it, and return it from your plugin's `live()`. It lasts as long as something on screen shows it.
 @MainActor class LivePicture: NSObject {
     fileprivate var slot: UInt32 = 0, host: UInt64 = 0, name = "", open = true
 
-    /// Starts, and comes again whenever the words after `?` in `live:module?words` change.
+    /// Starts, and comes again whenever the words after `?` in `live:plugin?words` change.
     func update(_ options: [String]) {}
     /// It left the screen.
     func stop() {}
@@ -41,13 +41,13 @@ import UIKit
         _ = blood_native_picture(p.host, slot, 0, 0, nil)
     }
 
-    /// `rest` is `module` or `module?words,with,commas`.
+    /// `rest` is `plugin` or `plugin?words,with,commas`.
     private static func start(host: UInt64, slot: UInt32, _ rest: Substring) -> Bool {
         let parts = rest.split(separator: "?", maxSplits: 1), name = String(parts.first ?? "")
         let options = parts.count > 1 ? parts[1].split(separator: ",").map(String.init) : []
         if let p = live[slot], p.name == name { p.update(options); return true }
         end(slot)
-        guard let p = BloodNative.shared.module(name)?.live() else { return false }
+        guard let p = BloodNative.shared.plugin(name)?.live() else { return false }
         (p.slot, p.host, p.name) = (slot, host, name)
         live[slot] = p
         p.update(options)
@@ -81,7 +81,7 @@ import UIKit
     private nonisolated static func bytes(_ source: String, covering size: CGSize) async -> Data? {
         if source.hasPrefix("plugin:") {
             let parts = source.dropFirst(7).split(separator: ":", maxSplits: 1).map(String.init)
-            return parts.count == 2 ? await BloodNative.shared.module(parts[0])?.picture(parts[1], covering: size) : nil
+            return parts.count == 2 ? await BloodNative.shared.plugin(parts[0])?.picture(parts[1], covering: size) : nil
         }
         if source.hasPrefix("https:") || source.hasPrefix("http:") {
             guard let url = URL(string: source), let (data, answer) = try? await web.data(from: url) else { return nil }

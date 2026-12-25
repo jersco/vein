@@ -6,7 +6,7 @@ import android.content.Intent
 
 /**
  * What the app and its Home Screen widgets both see: each kind's data, and which of it a widget changed. It is here, and
- * not with the widgets, so that the `home` module is the same whether or not an app has widgets yet.
+ * not with the widgets, so that the `widgets` plugin is the same whether or not an app has widgets yet.
  */
 object WidgetStore {
     private fun store(context: Context) = context.getSharedPreferences("blood.widgets", Context.MODE_PRIVATE)
@@ -31,6 +31,6 @@ object WidgetStore {
             context.sendBroadcast(Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).setComponent(kind.provider).putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, shown))
         }
     }
-    /** Where `home.share_picture` puts what widgets show. */
+    /** Where `widgets.share_picture` puts what widgets show. */
     fun picture(context: Context, name: String) = java.io.File(context.filesDir, "widgets/picture-${name.replace('/', '-')}")
 }

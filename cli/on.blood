@@ -1,41 +1,164 @@
-/// `vein test --on web`: the tests that say `replayable()` also tap and check in a real browser, in the built app.
-/// The playing is pkg/testing/replay.mjs.
-namespace vein
+/// `vein test --on web`: the tests that say `replayable()` also tap and check in a real browser, in the built app. The
+/// app's own player does each step (`pkg/drive`), so a step means the same as when an agent asks for it. Here is the
+/// run of them, and the folder a failure leaves. The browser is only a door to the app: `pkg/testing/replay.mjs`.
+namespace tool
+
+/// How long to wait for the browser to open its door.
+const DOOR_MS: u64 = 60_000u64
+
+/// One step of a test as it went on the real target, with the screen in words and as a picture after it.
+struct Stepped { words: str, said: str, ok: bool, ms: u64, screen: str, picture: str }
 
 /// Plays the tests of `s` that allow it, and adds what failed there to the suite.
-pub fn Project.on_web(p: Project, mut s: Suite) needs { Mac } fails { Stop } {
+pub fn Project.on_web(p: Project, mut s: Suite) needs { Mac, Wires } fails { Stop } {
     let app: Option<App> = .None
     for a in p.apps { if a.folder == s.folder || p.apps.len() == 1 { app = .Some(a.clone()) } }
     // A package of code has no app to open.
     let a = app ?? return
-    let tests: Vec<Data> = []
     // A test that fails already would only say the same again.
-    for c in s.cases { if !c.failed && c.does.len() > 0 { tests.push(make([("name", text(c.name)), ("lines", texts(c.does.clone()))])) } }
+    let tests = s.cases.filter { c => !c.failed && c.does.len() > 0 }
     if tests.len() == 0 { say(dim("  Nothing to play on the web. A test that starts from the launched app says: p.replayable()")); return }
-    p.build_web(a)?
     let folder = p.path(".vein/web-tests/${a.name}")
     make_dir(folder)?
-    let job = make([("site", text(p.build("web/${a.name}"))), ("out", text(folder)), ("tests", .List(tests))])
-    write("$folder/job.json", job.json())?
-    let r = run_command(command(["node", p.path("${p.pkg}/testing/replay.mjs"), "$folder/job.json"], p.root, []))
+    let site = "$folder/site"
+    p.build_driven(a, site)?
+    let link = p.web_door(a, site, folder)?
     let failed: Vec<Case> = []
-    let passed: u64 = 0
-    let why = ""
-    for l in r.out.lines() {
-        if l.starts_with("      ") && failed.len() > 0 { say(l); failed[failed.len() - 1].detail.push("\n${l.trim()}"); continue }
-        let part = l.split("\t")
-        if part.len() != 3 { say(l); why.push("$l\n"); continue }
-        let (kind, name, note) = (part[0].clone(), part[1].clone(), part[2].clone())
-        if kind == "pass" { passed += 1; say("  ${green("✓")} on the web: $name  ${dim(note)}") }
-        else {
-            say("  ${red("✗")} on the web: $name\n      $note")
-            failed.push(Case { name: "$name (web)", ms: 0, failed: true, unchanged: false, detail: "✗ $note" })
+    for c in tests {
+        let steps: Vec<Stepped> = []
+        let broke = try { link.play(c.does, mut steps)?; "" } catch { Stop { words, .. } => words }
+        let wrong = steps.len() > 0 && !steps[steps.len() - 1].ok
+        if broke == "" && !wrong {
+            let checks: u64 = 0
+            for x in steps { if x.words.starts_with("sees ") || x.words.starts_with("gone ") { checks += 1 } }
+            say("  ${green("✓")} on the web: ${c.name}  ${dim("${steps.len() - checks} actions, $checks checks")}")
+            continue
         }
+        let why = if broke != "" { broke.clone() } else { steps[steps.len() - 1].said.clone() }
+        let detail = "✗ $why"
+        for x in steps { detail.push("\n${if x.ok { "  " } else { "✗ " }}${x.words}") }
+        let left = try { link.leave(p, a, c.name, steps, "web")? } catch { Stop { words, .. } => { say(yellow(words)); "" } }
+        if left != "" { detail.push("\nWhat was on the screen at each step: ${p.short(left)}") }
+        say("  ${red("✗")} on the web: ${c.name}\n${indented(detail)}")
+        failed.push(Case { name: "${c.name} (web)", ms: 0, failed: true, unchanged: false, detail, folder: left })
     }
-    if !r.ok && failed.len() == 0 {
-        let words = if why == "" { "Node is needed to play tests on the web.\n${r.words()}" } else { why.clone() }
-        if why == "" { say(red(words)) }
-        failed.push(Case { name: "on the web", ms: 0, failed: true, unchanged: false, detail: words })
-    }
+    let _ = try { link.ask("browser|quit")? } catch { Stop { .. } => "" }
     for c in failed { s.cases.push(c.clone()) }
+}
+
+fn indented(words: str) -> str { std.text.join(words.lines().map { l => "      $l" }, "\n") }
+
+/// The app as built for the web, with the player in it, in a folder of its own: what `vein build web` makes stays as it is.
+fn Project.build_driven(p: Project, a: App, site: str) needs { Mac } fails { Stop } {
+    let driven = p.clone()
+    driven.drive = true
+    driven.bridge(a)?
+    let broke = try { driven.build_web(a, site)?; "" } catch { Stop { words, .. } => words }
+    p.bridge(a)?
+    if broke != "" { fail Stop { words: broke } }
+}
+
+/// Starts the browser that carries the lines to the app and back. It ends by itself when nobody asks it anything.
+fn Project.web_door(p: Project, a: App, site: str, folder: str) -> Link needs { Mac, Wires } fails { Stop } {
+    let token = secret(16)?
+    let (job, door, log) = ("$folder/job.json", "$folder/door", "$folder/door.log")
+    remove(door)
+    remove(log)
+    write(job, make([("site", text(site)), ("token", text(token)), ("door", text(door))]).json())?
+    let _ = run(["chmod", "600", job.clone()])
+    let _ = run(["sh", "-c", "nohup node \"$$1\" \"$$2\" >\"$$3\" 2>&1 &", "sh", p.path("${p.pkg}/testing/replay.mjs"), job.clone(), log.clone()])
+    let start = std.sys.Clock.now()
+    while ms_since(start) < DOOR_MS {
+        let port: Option<u64> = if exists(door) { (try std.num.parse_u64(read_text(door)?.trim())).ok() } else { .None }
+        if port is .Some(port) { return Link { app: a.name.clone(), place: "web", port: port.to_u16(), token } }
+        // What cannot be done is said at once, not after a minute.
+        let said = if exists(log) { read_text(log)? } else { "" }
+        if said.contains("playwright") || said.contains("not found") || said.contains("Error") { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let said = if exists(log) { read_text(log)?.trim().clone() } else { "" }
+    fail Stop { words: if said == "" { "The browser to play the tests in did not start. It needs Node and Playwright." } else { said.clone() } }
+}
+
+/// What one recorded line is: what a report calls it, and the line that does it, which is the app's action or a word
+/// to the browser for what only it can do.
+priv fn sent_for(f: Vec<str>) -> (str, Result<str, str>) {
+    match f[0] {
+        "start" => ("start", .Ok(drive.wire.pack(["browser", "open", f[1].clone(), f[2].clone(), f[3].clone()]))),
+        // An address is loaded afresh, and Back is the browser's own.
+        "open" => ("open \"${f[1]}\"", .Ok(drive.wire.pack(["browser", "goto", f[1].clone()]))),
+        "browser_back" => ("back", .Ok("browser|back")),
+        verb => match drive.wire.replayed(f) {
+            .Ok(a) => (a.told(), .Ok(drive.wire.request(a.clone()))),
+            .Err(why) => (verb.clone(), .Err(why.clone())),
+        },
+    }
+}
+
+/// Whether an answer is a yes, and what it says.
+priv fn outcome(a: Option<drive.wire.Answer>) -> (bool, str) {
+    match a {
+        .Some(.Done { said }) => (true, said.clone()),
+        .Some(.No { why }) => (false, why.clone()),
+        _ => (false, "The app said something this vein cannot read."),
+    }
+}
+
+/// Writes into a field the browser edits itself, which the app's player cannot. `false` when none has the keyboard.
+fn Link.wrote(l: Link, f: Vec<str>) -> bool needs { Mac, Wires } fails { Stop } {
+    f[0] == "write" && drive.wire.Answer.read(l.ask(drive.wire.pack(["browser", "write", f[1].clone()]))?) is .Some(.Done { .. })
+}
+
+/// Plays the lines of one test, the first of which says the size of the screen. It stops at the step that fails.
+fn Link.play(l: Link, lines: Vec<str>, mut steps: Vec<Stepped>) needs { Mac, Wires } fails { Stop } {
+    for line in lines {
+        let .Some(at) = (try line.find("VEINDO ")).ok() else { continue }
+        let f = drive.wire.unpack(line[at + 7..line.len()].clone())
+        if f.len() == 0 { continue }
+        let start = std.sys.Clock.now()
+        let (words, line) = sent_for(f)
+        let (ok, why) = match line { .Ok(sent) => if l.wrote(f)? { (true, "") } else { outcome(drive.wire.Answer.read(l.ask(sent.clone())?)) }, .Err(why) => (false, why.clone()) }
+        if ok && f[0] == "tap" { let _ = l.ask(drive.wire.pack(["browser", "tap", f[1].clone()]))? }
+        let step = Stepped { words: words.clone(), said: why, ok, ms: ms_since(start), screen: "", picture: "" }
+        // A screen that cannot be read any more does not take the failure's place.
+        step.screen = try { seen_words(l.see()?, false) } catch { Stop { words, .. } => words }
+        step.picture = try {
+            match drive.wire.Answer.read(l.ask("browser|picture")?) { .Some(.Png { base64 }) => base64.clone(), _ => "" }
+        } catch { Stop { .. } => "" }
+        steps.push(move step)
+        if !ok { return }
+    }
+}
+
+/// Writes down a failure: `.vein/report/on-TARGET/APP/TEST/` with `steps.json` (each step, what was said of it, how long it
+/// took, the screen in words before and after it, and the name of its picture), `log.txt` and `requests.txt`. It is inside
+/// the report's folder, so what takes that along takes this along. Gives the folder.
+fn Link.leave(l: Link, p: Project, a: App, name: str, steps: Vec<Stepped>, target: str) -> str needs { Mac, Wires } fails { Stop } {
+    let folder = p.path(".vein/report/on-$target/${a.name}/${folder_name(name)}")
+    remove(folder)
+    make_dir(folder)?
+    let all: Vec<Data> = []
+    let before = ""
+    for i in 0..steps.len() {
+        let picture = ""
+        let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(steps[i].picture), .Standard)? } catch { std.Malformed { .. } => [] }
+        if bytes.len() > 0 { picture = "${if i < 9 { "0" } else { "" }}${i + 1}.png"; write("$folder/$picture", bytes)? }
+        all.push(make([("step", text(steps[i].words)), ("ok", .Flag(steps[i].ok)), ("said", text(steps[i].said)), ("ms", .Number("${steps[i].ms}")), ("before", text(before)), ("after", text(steps[i].screen)), ("picture", text(picture))]))
+        before = steps[i].screen.clone()
+    }
+    write("$folder/steps.json", make([("test", text(name)), ("app", text(a.name)), ("target", text(target)), ("steps", .List(all))]).json())?
+    for x in [("log.txt", "logs|500"), ("requests.txt", drive.wire.request(.Requests { n: .None, matching: "", failed: false }))] {
+        let words = try {
+            match l.answered(x.1.clone())? { .App { words } => words.clone(), _ => "" }
+        } catch { Stop { words } => words }
+        write("$folder/${x.0}", std.text.join(words.lines().map { w => drive.wire.hide_line(w.clone()) }, "\n"))?
+    }
+    folder
+}
+
+/// A test's name as the name of a folder.
+pub fn folder_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() { if c == 47 || c == 92 || c == 58 || c == 124 || c == 34 || c == 42 || c == 63 || c == 60 || c == 62 || c < 32 || (out == "" && c == 46) { out.push("-") } else { out.push_scalar(c) } }
+    out
 }

@@ -9,7 +9,7 @@ signatures in the source. Only entry 6 was run into.
 - **Wanted**: a printed tag whose code opens a thing's page; a code to show at a hand-over.
 - **Would write**: an encoder of my own. The one in `cli/qr.blood` (141 lines) belongs to the tool, and apps cannot use
   it. Android's camera does not read codes either; that is being done on another branch.
-- **Natural**, in `sui`:
+- **Natural**, in `vein`:
 
 ```blood
 qr(mut v, e, "tag", "https://example.com/things/7", 160.0)
@@ -19,7 +19,7 @@ qr(mut v, e, "tag", "https://example.com/things/7", 160.0)
 
 - **Wanted**: one row of strokes from a start date to a due date: the past in ink, the rest pale, **today in blue**, a
   mark where it ends.
-- **In the way**: `sui.progress_view` draws past strokes and needle in one ink (the tint), has no second mark, is a row
+- **In the way**: `vein.progress_view` draws past strokes and needle in one ink (the tint), has no second mark, is a row
   with the padding of one, and tells a screen reader a percentage. The function that draws the line is not public.
 - **Would write** the whole line again:
 
@@ -36,7 +36,7 @@ v.canvas_static("span", ui.Size { w: wide, h: 18.0 }) { mut g =>
 }
 ```
 
-- **Natural**: a public call in `sui` that takes the value, the marks and the inks, and words for a screen reader
+- **Natural**: a public call in `vein` that takes the value, the marks and the inks, and words for a screen reader
   instead of a percentage:
 
 ```blood
@@ -46,19 +46,19 @@ pulse_line(mut v, e, "warranty", "2 months left", 0.8, [1.0])
 ## 3. A picture takes only points
 
 - **Wanted**: a photo as wide as its card, 4 by 3. The same for every cell of a grid.
-- **Would write** (`sui.framed` gives a box of the right shape, but the picture still asks for both numbers):
+- **Would write** (`vein.framed` gives a box of the right shape, but the picture still asks for both numbers):
 
 ```blood
-sui.framed(mut v, e, "hero", 4.0 / 3.0) { mut v =>
+vein.framed(mut v, e, "hero", 4.0 / 3.0) { mut v =>
     let box = v.room()
-    sui.picture(mut v, e, "photo", "asset:boiler.jpg", "The boiler", box.w, box.h, sui.PictureSpec {})
+    vein.picture(mut v, e, "photo", "asset:boiler.jpg", "The boiler", box.w, box.h, vein.PictureSpec {})
 }
 ```
 
-- **Natural**: `sui.picture` takes `ui.Sizing`, as `ui.Box` does, and a shape:
+- **Natural**: `vein.picture` takes `ui.Sizing`, as `ui.Box` does, and a shape:
 
 ```blood
-sui.picture(mut v, e, "photo", "asset:boiler.jpg", "The boiler", .Fill, .Hug, sui.PictureSpec { ratio: 4.0 / 3.0 })
+vein.picture(mut v, e, "photo", "asset:boiler.jpg", "The boiler", .Fill, .Hug, vein.PictureSpec { ratio: 4.0 / 3.0 })
 ```
 
 ## 4. Days cannot be counted or said
@@ -73,7 +73,7 @@ let away = std.time.days_from_civil(due) - std.time.days_from_civil(e.today())
 let words = e.count("in {n} day", "in {n} days", away.to_u64())   // and another pair for the past
 ```
 
-- **Halfway there**: `sui.ticking` with `.Ago(moment)` draws "in 6 days" by itself. But it is a view of its own, not
+- **Halfway there**: `vein.ticking` with `.Ago(moment)` draws "in 6 days" by itself. But it is a view of its own, not
   words to put in a sentence; it takes a moment, not a day; and its largest unit is the day ("in 800 days").
 - **Natural**, on `Env`, translated, with months and years:
 
@@ -91,7 +91,7 @@ let words = e.until(due)   // "in 6 days", "3 days ago", "in 2 years"
 // widget/widget.blood
 v.text("Change the filter", widget.Font { size: 16.0, weight: .Semibold })
 // and in the app, to look like it
-sui.text(mut v, e, "widget", "Change the filter", .Headline, .Primary)
+vein.text(mut v, e, "widget", "Change the filter", .Headline, .Primary)
 ```
 
 - **Natural**: a call that draws an app's own `widget.draw` in a box of a widget's size:
@@ -103,7 +103,7 @@ widget_preview(mut v, e, "preview", .Small, data)
 ## 6. A plan cannot name a call that does not exist yet
 
 - **Wanted**: to write the proposed QR call into this file.
-- **Happened**: `node scripts/docs.mjs` failed: docs/design/dogfood.md:11 uses sui.qr, which does not exist. The script
+- **Happened**: `node scripts/docs.mjs` failed: docs/design/dogfood.md:11 uses vein.qr, which does not exist. The script
   already lets pages in `docs/design` name a `vein` command that is not there yet, but not a call.
 - **Would write**: the proposal without its package, as above.
 - **Natural**: in `scripts/docs.mjs`, the same exception for both:

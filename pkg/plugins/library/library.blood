@@ -1,0 +1,113 @@
+/// The phone's photo library: its albums, showing what is in it, and changing it. To let someone pick a few pictures, or
+/// to add one to their photos, without seeing the library, see `photos`.
+///
+/// ```blood
+/// .Open => { library.page(mut cmds, "", 0, 60) }
+/// .Library(.Page { items, more, .. }) => { s.items = items.clone(); s.more = more }
+/// // In a lazy grid, one cell:
+/// vein.picture(mut v, e, "p", library.picture(s.items[i].id), "A photo", 110.0, 110.0, vein.PictureSpec {})
+/// ```
+namespace library
+
+/// A photo or a video.
+@derive(native.Data)
+pub struct Item {
+    pub id: str
+    pub video: bool
+    /// In pixels, the way up it is shown.
+    pub width: i64
+    pub height: i64
+    /// When it was taken, in seconds since 1970.
+    pub taken: i64
+    /// How long a video is, in seconds. 0 for a photo.
+    pub seconds: f64
+}
+
+@derive(native.Data)
+pub struct Album {
+    pub id: str
+    pub title: str
+    pub count: i64
+    /// Its newest item, for `picture`.
+    pub cover: str
+}
+
+/// What the phone says.
+@derive(native.Events)
+pub enum Event {
+    /// It is in the album. The path is the one you gave to `save`.
+    Saved(str)
+    /// How much of the library the app may see, from `access`, `ask` and `choose`: `.Allowed` is all of it, `.Partly`
+    /// only what the person chose.
+    Access(native.Access)
+    Albums(Vec<Album>)
+    /// Items `from` and on of an album, newest first. `more` says there are older ones.
+    Page { album: str, from: i64, items: Vec<Item>, more: bool }
+    /// The item as a file of the app's own, from `copy`.
+    Copied { id: str, path: str }
+    /// These are gone, from `delete`.
+    Deleted(Vec<str>)
+    /// What `favorite` or `add_to` asked for is done: ask for the page or the albums again.
+    Changed
+    /// Whether the app can show the library: `.NotSetUp` in an Android app that names no permission to see it, where
+    /// `save` still works.
+    Here(native.Here)
+    Failed(native.Error)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    Save { path: str, album: str }
+    Access
+    Ask
+    Choose
+    Albums
+    Page { album: str, from: i64, count: i64 }
+    Copy { id: str }
+    Delete { ids: Vec<str> }
+    Favorite { id: str, on: bool }
+    AddTo { album: str, ids: Vec<str> }
+    Here
+}
+
+/// Puts the picture or video at `path` into the album called `album`, which is made when it is not there: an iPhone has
+/// to see the library for this, so the person is asked for that. To add one without an album, asking only to add, use
+/// `photos.save`. It answers `Saved`. A browser has no albums and downloads the file instead.
+pub fn save<Msg>(mut c: ui.Cmds<Msg>, path: str, album: str) -> u64 { native.send(mut c, Call.Save { path: path.clone(), album: album.clone() }) }
+
+/// Asks whether the app can show the library here, answered with `Here`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// How much of the library the app may see, without asking the person: `Access(native.Access)`.
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access) }
+/// Asks to see the library, and answers like `access`. `albums` and `page` ask by themselves the first time, so this is
+/// for asking at a moment of your own.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+/// Where the person chose only some pictures, lets them choose again. It answers `Access`: ask for the page again.
+/// A Mac has no such choice here.
+pub fn choose<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Choose) }
+/// The albums there are, with how many items each holds. Every item is in the album "", which is not among them.
+pub fn albums<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Albums) }
+/// Up to `count` items of an album, or of the whole library for "", newest first, leaving out the first `from`.
+pub fn page<Msg>(mut c: ui.Cmds<Msg>, album: str, from: i64, count: i64) -> u64 { native.send(mut c, Call.Page { album: album.clone(), from, count }) }
+/// Copies the whole photo or video into the app's files, to send or to edit. An iPhone fetches it from iCloud first
+/// when it must. A photo can be in a format such as HEIC: `photos.jpeg` makes a JPEG of it.
+pub fn copy<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.send(mut c, Call.Copy { id: id.clone() }) }
+
+/// Removes these from the library. The system asks the person first; `Failed` with the code "cancelled" says they said
+/// no. It answers `Deleted` with the ids that are gone. An iPhone keeps them among the recently deleted for a while.
+pub fn delete<Msg>(mut c: ui.Cmds<Msg>, ids: Vec<str>) -> u64 { native.send(mut c, Call.Delete { ids: ids.clone() }) }
+/// Makes the item a favorite, or with `on` false no longer one, and answers `Changed`. Android asks the person first
+/// about a picture the app did not save itself. Android 10 has no favorites and answers `Failed` with "unavailable".
+pub fn favorite<Msg>(mut c: ui.Cmds<Msg>, id: str, on: bool) -> u64 { native.send(mut c, Call.Favorite { id: id.clone(), on }) }
+/// Puts these into the album with the id `album`, one of `albums`, and answers `Changed`. An iPhone lists them there
+/// and keeps them where they were. On Android an album is a folder: the files move into it, and the system asks first
+/// where the app may not already change them.
+/// Android lets pictures and videos into only some folders, and an iPhone's own albums take nothing: `Failed` says so.
+pub fn add_to<Msg>(mut c: ui.Cmds<Msg>, album: str, ids: Vec<str>) -> u64 { native.send(mut c, Call.AddTo { album: album.clone(), ids: ids.clone() }) }
+
+/// What to give `vein.picture` for a small picture of the item `id`, a video's too. The phone makes it at the size it
+/// is shown and keeps it, so a grid of thousands scrolls freely. Nothing shows without access to the item.
+pub fn picture(id: str) -> str { "plugin:library:$id" }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

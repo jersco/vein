@@ -1,26 +1,28 @@
 /// What a plugin brings into an app: its native files and what it needs from the phone. A package with neither is only
-/// Blood. Vein's own in pkg/modules are read the same way as anybody's.
+/// Blood. Vein's own in pkg/plugins are read the same way as anybody's.
 ///
 /// Much of what a plugin says ends up in files that Xcode, Android's tools and the browser read, and nobody but its author
 /// wrote it. So it is checked here first: files stay inside the plugin's folder, and names are only what names are.
-namespace vein
+namespace tool
 
-/// What a plugin says about itself, beside its package.blood. plugin.json is its name from now on.
-pub const MANIFEST: str = "module.json"
+/// What a plugin says about itself, beside its package.blood.
+pub const MANIFEST: str = "plugin.json"
 
-/// That file in `folder`, from the project's, whichever of its two names it has.
-pub fn Project.manifest_file(p: Project, folder: str) -> Option<str> needs { std.sys.Fs } {
-    for name in ["plugin.json", MANIFEST] { if exists(p.path(join(folder, name))) { return .Some(join(folder, name)) } }
+/// That file in `folder`, from the project's.
+pub fn Project.manifest_file(p: Project, folder: str) -> Option<str> needs { std.sys.Fs } fails { Stop } {
+    if exists(p.path(join(folder, MANIFEST))) { return .Some(join(folder, MANIFEST)) }
+    // Its name before 0.2.5. Left alone, the plugin would be without its permissions and say nothing.
+    if exists(p.path(join(folder, "module.json"))) { fail Stop { words: "$folder/module.json is called $MANIFEST now: rename it." } }
     .None
 }
 
 /// What it says, or nothing when there is no such file.
 pub fn Project.manifest_data(p: Project, folder: str) -> Data needs { std.sys.Fs } fails { Stop } {
-    let .Some(file) = p.manifest_file(folder) else { return Data.Null }
+    let .Some(file) = p.manifest_file(folder)? else { return Data.Null }
     parse(read_text(p.path(file))?, file)?
 }
 
-/// What the plugin in `folder` brings: what its module.json or plugin.json says, and, for what that does not list, the
+/// What the plugin in `folder` brings: what its plugin.json says, and, for what that does not list, the
 /// files that lie there: every .swift and .kt file, and `<name>.js`.
 pub fn Project.plugin_info(p: Project, name: str, folder: str) -> Data needs { std.sys.Fs } fails { Stop } {
     let said = p.manifest_data(folder)?
@@ -126,9 +128,9 @@ priv fn permission_ok(x: str) -> bool {
     true
 }
 
-// Every key a module.json may have, and what may stand under its "android".
-const MANIFEST_KEYS: [str; 22] = ["actions", "android", "app_group", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "packages", "plist", "practice", "privacy", "share_page", "swift", "uses", "web", "web_credentials", "web_later", "web_worker"]
-const ANDROID_KEYS: [str; 8] = ["application", "features", "libraries", "permissions", "queries", "shared", "small_window", "without"]
+// Every key a plugin.json may have, and what may stand under its "android".
+const MANIFEST_KEYS: [str; 23] = ["actions", "android", "app_group", "background_recording", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "packages", "plist", "practice", "privacy", "share_page", "swift", "uses", "web", "web_credentials", "web_later", "web_worker"]
+const ANDROID_KEYS: [str; 10] = ["application", "features", "libraries", "permissions", "provides", "queries", "shared", "small_window", "wants", "without"]
 
 /// A key that is none of `known`, said with the one it was most likely meant to be.
 fn unknown_key(given: Data, known: Vec<str>, inside: str) -> str {
@@ -140,7 +142,7 @@ fn unknown_key(given: Data, known: Vec<str>, inside: str) -> str {
     ""
 }
 
-/// Whether `s` can be a name in Swift.
+/// Whether `s` can be a name in Swift or Kotlin.
 fn identifier(s: str) -> bool { only(s, "_") && !(s.byte(0) >= '0' && s.byte(0) <= '9') }
 
 /// What is wrong with the keys that hand a part of the build to a plugin, or "".
@@ -165,7 +167,37 @@ fn parts_fault(info: Data) -> str {
     ""
 }
 
-/// The first thing wrong with what a plugin's module.json says, or "".
+/// What is wrong with what a plugin gives other plugins, and asks of them, or "".
+priv fn shares_fault(droid: Data) -> str {
+    for key in ["provides", "wants"] { if !(droid.at(key) is .Null) && !(droid.at(key) is .Dict(_)) { return "\"android\".\"$key\" is not an object" } }
+    for f in droid.at("provides").fields() {
+        if !only(f.key, "_") || !(f.value is .Text(_) && identifier(droid.at("provides").word(f.key, ""))) { return "\"android\".\"provides\".\"${f.key}\" is not the name of a Kotlin class" }
+    }
+    for f in droid.at("wants").fields() {
+        if !only(f.key, "_") || f.value.word("when", "") == "" || f.value.word("say", "") == "" { return "\"android\".\"wants\".\"${f.key}\" needs a \"when\" and a \"say\"" }
+    }
+    ""
+}
+
+/// What the packages of an app give one another, by name, with the Kotlin class that is it. Two that give the same are
+/// an error: nobody could say which of them the app gets.
+pub fn provided(mods: Vec<Plugin>) -> Vec<(str, str)> fails { Stop } {
+    let found: Vec<(str, str)> = []
+    let from: Vec<str> = []
+    for m in mods {
+        let provides = m.info.at("android").at("provides")
+        for f in provides.fields() {
+            for i in 0..found.len() {
+                if found[i].0 == f.key { fail Stop { words: "${from[i]} and ${m.name} both provide \"${f.key}\". Keep one of them in package.blood." } }
+            }
+            found.push((f.key.clone(), provides.word(f.key, "")))
+            from.push(m.name.clone())
+        }
+    }
+    found
+}
+
+/// The first thing wrong with what a plugin's plugin.json says, or "".
 pub fn manifest_fault(info: Data) -> str {
     if !(info is .Dict(_)) { return "it is not an object" }
     let unknown = unknown_key(info, list_of(MANIFEST_KEYS), "")
@@ -178,7 +210,7 @@ pub fn manifest_fault(info: Data) -> str {
     for f in info.words("kotlin") { if kind_of(f) != ".kt" { return "\"kotlin\" has $f, which is not a Kotlin file" } }
     let js = info.word("js", "")
     if js != "" && kind_of(js) != ".js" && kind_of(js) != ".mjs" { return "\"js\" is $js, which is not a JavaScript file" }
-    for name in info.words("uses") { if wrong_name(name) != "" { return "\"uses\" has $name, which is not a module's name" } }
+    for name in info.words("uses") { if wrong_name(name) != "" { return "\"uses\" has $name, which is not a plugin's name" } }
     // What goes to the linker: frameworks by name, and no other switch than these two, as some load code into it.
     let weak = false
     for f in info.words("frameworks") {
@@ -190,8 +222,12 @@ pub fn manifest_fault(info: Data) -> str {
     }
     for key in ["plist", "entitlements", "android"] { if !(info.at(key) is .Null) && !(info.at(key) is .Dict(_)) { return "\"$key\" is not an object" } }
     let droid = info.at("android")
+    let records = info.at("background_recording")
+    if !(records is .Null) && !(records is .Text(_) && identifier(info.word("background_recording", ""))) { return "\"background_recording\" is not the name of a Kotlin class" }
     let unknown_there = unknown_key(droid, list_of(ANDROID_KEYS), "\"android\".")
     if unknown_there != "" { return unknown_there }
+    let shares = shares_fault(droid)
+    if shares != "" { return shares }
     for key in ["permissions", "features", "libraries", "shared", "without"] { if text_list(droid, key) is .None { return "\"android\".\"$key\" is not a list of words" } }
     for x in droid.words("permissions") { if !permission_ok(x) { return "\"android\".\"permissions\" has \"$x\", which is not a name, or has a limit vein does not know" } }
     for x in droid.words("features") { if !only(x, "_.") { return "\"android\".\"features\" has \"$x\", which is not a name" } }
@@ -215,9 +251,9 @@ pub fn web_files(info: Data) -> Vec<str> {
     all
 }
 
-/// Refuses a plugin whose module.json asks for something it may not, or names a file it does not have.
-pub fn Project.check_plugin(p: Project, m: Module) needs { std.sys.Fs } fails { Stop } {
-    let named = "${m.name}/${name_of(p.manifest_file(m.folder) ?? MANIFEST)}"
+/// Refuses a plugin whose plugin.json asks for something it may not, or names a file it does not have.
+pub fn Project.check_plugin(p: Project, m: Plugin) needs { std.sys.Fs } fails { Stop } {
+    let named = "${m.name}/${name_of(p.manifest_file(m.folder)? ?? MANIFEST)}"
     if wrong_name(m.name) != "" { fail Stop { words: "A plugin with native code needs a name of small letters, digits and _. \"${m.name}\" is not one." } }
     let fault = manifest_fault(m.info)
     if fault == "" {
@@ -231,6 +267,19 @@ pub fn Project.check_plugin(p: Project, m: Module) needs { std.sys.Fs } fails { 
         }
     }
     if fault != "" { fail Stop { words: "$named: $fault." } }
+}
+
+/// What a package wants from another one and no package of the app gives: the words in the app's code that show it is
+/// used, and what to say then.
+pub fn unmet(mods: Vec<Plugin>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for m in mods {
+        for f in m.info.at("android").at("wants").fields() {
+            if mods.any({ other => other.info.at("android").at("provides").has(f.key) }) { continue }
+            out.push((f.value.word("when", ""), f.value.word("say", "")))
+        }
+    }
+    out
 }
 
 /// The platforms a plugin does something on. One without native code is Blood, which runs everywhere.

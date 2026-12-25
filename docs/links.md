@@ -8,7 +8,7 @@ gets your site.
 With [addresses](components.md#addresses), an app needs one line for links:
 
 ```blood
-sui.addresses(mut v, s.here()) { a => .Go(Place.place(a)) }
+vein.addresses(mut v, s.here()) { a => .Go(Place.place(a)) }
 ```
 
 A link is shown, never obeyed: anybody can write one and send it, so what it leads to must not delete, pay or sign in.

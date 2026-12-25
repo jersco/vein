@@ -78,6 +78,8 @@ static uint32_t modOf(UIKey *key) {
         case UIKeyboardHIDUsageKeyboardEnd: return typing ? 0 : UI_KEY_END;
         case UIKeyboardHIDUsageKeyboardPageUp: return UI_KEY_PAGE_UP;
         case UIKeyboardHIDUsageKeyboardPageDown: return UI_KEY_PAGE_DOWN;
+        // F1 to F12, numbered as on a Mac.
+        case UIKeyboardHIDUsageKeyboardF1 ... UIKeyboardHIDUsageKeyboardF12: return 0xF704 + (int)(key.keyCode - UIKeyboardHIDUsageKeyboardF1);
         default: break;
     }
     // Shortcuts of the app's own, such as Cmd-N. The menus take theirs first.

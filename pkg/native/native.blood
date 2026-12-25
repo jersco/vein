@@ -1,6 +1,6 @@
-/// What modules use to talk to the phone. An app only needs `Reply` and `Error`.
+/// What plugins use to talk to the phone. An app only needs `Reply` and `Error`.
 ///
-/// A module's functions queue a call and return its id. The phone answers with events, which the app's
+/// A plugin's functions queue a call and return its id. The phone answers with events, which the app's
 /// `heard` turns into messages:
 ///
 /// ```blood
@@ -42,7 +42,7 @@ pub struct Error { pub code: str, pub words: str }
 pub struct Reply {
     /// The call it answers, or 0 for something that happened by itself.
     pub id: u64
-    pub module: str
+    pub plugin: str
     pub event: str
     pub error: Option<Error>
     priv body: Vec<u8>
@@ -51,12 +51,15 @@ pub struct Reply {
 
 /// Reads what the host sent.
 pub fn Reply.read(id: u64, bytes: [u8]) -> Reply {
-    let r = Reply { id, module: "", event: "", error: .None, body: copy(bytes, 0, bytes.len()) }
-    r.module = r.text()
+    let r = Reply { id, plugin: "", event: "", error: .None, body: copy(bytes, 0, bytes.len()) }
+    r.plugin = r.text()
     r.event = r.text()
     if !r.flag() { r.error = .Some(Error { code: r.text(), words: r.text() }) }
     r
 }
+
+/// Reads back the values of a call, from the bytes the app hands the phone: what a tool between the two looks through.
+pub fn call_values(args: [u8]) -> Reply { Reply { id: 0, plugin: "", event: "", error: .None, body: copy(args, 0, args.len()) } }
 
 priv fn copy(b: [u8], from: u64, n: u64) -> Vec<u8> {
     let v = Vec.with_capacity<u8>(n)
@@ -88,24 +91,24 @@ pub fn Reply.text(mut r: Reply) -> str { std.text.from_utf8(r.data()) ?? "" }
 /// How many entries of a list follow.
 pub fn Reply.count(mut r: Reply) -> u64 { std.num.min<u64>(r.word(), r.body.len()) }
 
-/// What a test says the phone answers: from which module, what happened, and what comes with it. A feature's `fake` makes
+/// What a test says the phone answers: from which plugin, what happened, and what comes with it. A feature's `fake` makes
 /// these from its declaration, and `testing.Phone` delivers them.
 pub struct Answer {
-    pub module: str
+    pub plugin: str
     pub event: str
     /// What went wrong, if it did.
     pub error: Option<native.Error> = .None
-    /// What comes with it, packed as the module reads it.
+    /// What comes with it, packed as the plugin reads it.
     pub body: Vec<u8> = []
     /// Seconds until it arrives.
     pub after: f32 = 0.0
 }
 
-pub fn answer(module: str, event: str, move body: native.Args) -> Answer { Answer { module: module.clone(), event: event.clone(), body: body.packed() } }
+pub fn answer(plugin: str, event: str, move body: native.Args) -> Answer { Answer { plugin: plugin.clone(), event: event.clone(), body: body.packed() } }
 
 /// A call that could not be done. `code` is "denied", "missing", "cancelled", "unavailable" or "failed".
-pub fn failure(module: str, code: str, words: str) -> Answer {
-    Answer { module: module.clone(), event: "failed", error: .Some(native.Error { code: code.clone(), words: words.clone() }) }
+pub fn failure(plugin: str, code: str, words: str) -> Answer {
+    Answer { plugin: plugin.clone(), event: "failed", error: .Some(native.Error { code: code.clone(), words: words.clone() }) }
 }
 
 /// The same answer, `secs` seconds later.
@@ -113,14 +116,14 @@ pub fn Answer.slowly(move a: Answer, secs: f32) -> Answer { a.after = secs; a }
 
 /// The bytes a host would send.
 pub fn Answer.packet(a: Answer) -> Vec<u8> {
-    let head = native.Args.new().text(a.module).text(a.event).flag(a.error is .None)
+    let head = native.Args.new().text(a.plugin).text(a.event).flag(a.error is .None)
     if a.error is .Some(e) { head = head.text(e.code).text(e.words) }
     let bytes = head.packed()
     for b in a.body { bytes.push(b) }
     bytes
 }
 
-/// As the app would get it, for a test of a module's reader: `let r = native.answered(health.Event.Here(true)).reply()`.
+/// As the app would get it, for a test of a plugin's reader: `let r = native.answered(health.Event.Here(.Yes)).reply()`.
 pub fn Answer.reply(a: Answer) -> Reply { Reply.read(1u64, a.packet()) }
 
 /// The host's side, in `BloodViewController.m`.
@@ -169,16 +172,16 @@ pub fn flush<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|)
 @inline
 pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], heard: |mut A, mut Reply| -> Option<Msg>) {
     let r = Reply.read(id, bytes)
-    // The wake asked for with "@clock.wake". No module of an app can be named so. This event draws nothing, so a frame is asked for: it writes the words that
+    // The wake asked for with "@clock.wake". No plugin of an app can be named so. This event draws nothing, so a frame is asked for: it writes the words that
     // are due, and asks for the next wake.
-    if r.module == "@clock" { w.woke(); w.repaint(); return }
+    if r.plugin == "@clock" { w.woke(); w.repaint(); return }
     // Said by a Mac or an iPad. The next event's end tells it what to list.
-    if r.module == "@menu" { w.has_menu_bar(); w.repaint(); return }
-    if r.module == "view" && r.event == "focus" { ui.drop_focus(mut w); w.typing_in(id); return }
-    if r.module == "view" && r.event == "blur" { w.stopped_typing(id); return }
-    if r.module == "view" && r.event == "caret" { let has = r.flag(); let words = r.text(); let units = r.int().to_u64(); w.editor_caret(id, has, words, units, r.num().to_f32(), r.num().to_f32(), r.num().to_f32()); return }
-    if r.module == "view" && r.event == "key" { ui.editor_key(mut w, mut app, id, r.int()); return }
-    if r.module == "view" { ui.native_said(mut w, mut app, id, copy(bytes, 0, bytes.len())); return }
+    if r.plugin == "@menu" { w.has_menu_bar(); w.repaint(); return }
+    if r.plugin == "view" && r.event == "focus" { ui.drop_focus(mut w); w.typing_in(id); return }
+    if r.plugin == "view" && r.event == "blur" { w.stopped_typing(id); return }
+    if r.plugin == "view" && r.event == "caret" { let has = r.flag(); let words = r.text(); let units = r.int().to_u64(); w.editor_caret(id, has, words, units, r.num().to_f32(), r.num().to_f32(), r.num().to_f32()); return }
+    if r.plugin == "view" && r.event == "key" { ui.editor_key(mut w, mut app, id, r.int()); return }
+    if r.plugin == "view" { ui.native_said(mut w, mut app, id, copy(bytes, 0, bytes.len())); return }
     if heard(mut app, mut r) is .Some(msg) { ui.dispatch(mut w, mut app, msg) }
 }
 
@@ -188,8 +191,8 @@ pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A,
 @inline
 pub fn wake<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], heard: |mut A, mut Reply| -> Option<Msg>) -> bool {
     let r = Reply.read(id, bytes)
-    if r.module == "@clock" { return false }
-    if r.module == "@menu" { w.has_menu_bar(); return false }
+    if r.plugin == "@clock" { return false }
+    if r.plugin == "@menu" { w.has_menu_bar(); return false }
     if heard(mut app, mut r) is .Some(msg) { return native.asleep(mut w, mut app, msg) }
     false
 }
@@ -208,7 +211,7 @@ pub fn asleep<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, 
     asked
 }
 
-/// Puts a UIKit view in the screen. `kind` is `module.view`, like "map.map"; the module makes it in its Swift
+/// Puts a UIKit view in the screen. `kind` is `plugin.view`, like "map.map"; the plugin makes it in its Swift
 /// `view(_:)`. `args` set it up and are sent again when they change. `send` turns what it says into a message. It shows
 /// through a hole in Blood's drawing. With `over` it lies on top, so that what Blood draws there, such as a panel, shows where
 /// the view is clear. On Android that is for views that stand still between changes, such as text: Blood shows a picture of
@@ -225,7 +228,7 @@ priv fn Args.rect(move a: Args, r: ui.Rect) -> Args { a.num(r.x.to_f64()).num(r.
 
 /// An editor's arguments with what it is told of its caret and keys after them.
 priv fn editor_args<Msg>(w: ui.Scene<Msg>, id: u64, args: Vec<u8>) -> Vec<u8> {
-    let r = Reply { id: 0, module: "", event: "", error: .None, body: args.clone() }
+    let r = Reply { id: 0, plugin: "", event: "", error: .None, body: args.clone() }
     let (asked, claimed, serial, units) = w.editor_talk(id, r.text())
     let out = args.clone()
     for b in Args.new().flag(asked).flag(claimed).int(serial.to_i64()).int(units.to_i64()).packed() { out.push(b) }

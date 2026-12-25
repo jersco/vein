@@ -14,7 +14,9 @@ const Pinch = 263, Touch = 264, Wheel = 265
 const Carry = 271, CarryOver = 0, CarryAway = 1, CarryDrop = 2
 const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, OtherButton = 32, Notched = 1
 const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128, HasAddress = 1 << 25, TakesDrop = 1 << 26
-const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D }
+const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D, ContextMenu: 0xF70D }
+// F1 to F12, numbered as on a Mac. The Menu key is sent as Shift+F10, which asks for the same.
+for (let n = 1; n <= 12; n += 1) keys['F' + n] = 0xF703 + n
 const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog', 12: 'radio', 13: 'checkbox' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
 const codeOf = (e) => keys[e.key] ?? (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0)
@@ -34,9 +36,9 @@ const conforms = (type) => [type, uti[type], wider[type.split('/')[0]], 'public.
 export class BloodView {
     /**
      * `box` is the element to fill. `config` comes from the build: name, bundle, font, version.
-     * `modules` are the app's native modules by name.
+     * `plugins` are the app's native plugins by name.
      */
-    constructor(box, { config, symbols, modules, whole = false }) {
+    constructor(box, { config, symbols, plugins, whole = false }) {
         this.box = box
         // Whether the app is the page, not a part of one.
         this.whole = whole
@@ -62,7 +64,7 @@ export class BloodView {
         this.input.setAttribute('autocorrect', 'off')
 
         this.fonts = new Fonts(config.font, config.families)
-        this.native = new Native(this, modules)
+        this.native = new Native(this, plugins)
         this.nodes = []
         this.shown = new Map()
         this.covered = 0
@@ -161,7 +163,7 @@ export class BloodView {
     }
     open(data) {
         const [p, n] = this.lend(data)
-        this.handle = this.code.blood_ios_open(p, n)
+        try { this.handle = this.code.blood_ios_open(p, n) } catch (error) { this.stopped(); throw error }
         this.free(p, n)
     }
     /** Copies bytes to Blood's memory. */
@@ -306,7 +308,7 @@ export class BloodView {
         this.send(Traits, dark | (this.covered > 0) << 1 | matchMedia('(prefers-reduced-motion: reduce)').matches << 3 | matchMedia('(pointer: fine)').matches << 4 | more | (px(pad.paddingLeft) & 0xFF) << 8 | (px(pad.paddingRight) & 0xFF) << 16, Math.round(text * 1000), bottom << 16 | px(pad.paddingTop) & 0xFFFF)
     }
 
-    /** Which font family of app.json has which number, so that `sui.family("Name")` finds its faces. */
+    /** Which font family of app.json has which number, so that `vein.family("Name")` finds its faces. */
     tellFamilies() {
         for (const [index, name] of (this.config.families ?? []).entries()) {
             // `ui.ios.family_key`: FNV-1a of the name.
@@ -368,28 +370,40 @@ export class BloodView {
         clearTimeout(this.keeping)
         this.keeping = setTimeout(() => {
             if (this.broken) return
-            const data = this.saved()
+            let data
+            try { data = this.saved() } catch (error) { this.fail(error); return }
             let text = ''
             for (let i = 0; i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192))
             try { localStorage.setItem(this.storage, btoa(text)) } catch (error) { console.warn('Cannot save:', error) }
         }, 0)
     }
 
+    /**
+     * What Blood says of where it stopped, or null when it did not. A plugin that listens for `blood-stopped` on the
+     * window is told, such as one that keeps a record. Not under `vein dev`.
+     */
+    stopped() {
+        const p = this.code.__blood_last_trap_ptr?.() >>> 0
+        if (!p) return null
+        const [kind, , at, size] = new Uint32Array(this.memory.buffer, p, 4)
+        if (!kind && !size) return null
+        const { bundle, version, dev } = this.config
+        if (!dev) globalThis.dispatchEvent(new CustomEvent('blood-stopped', { detail: { bundle, version, words: `trap: ${kind}` } }))
+        return `Blood stopped${size && at + size <= this.memory.buffer.byteLength ? ` in ${this.decoder.decode(new Uint8Array(this.memory.buffer, at, size))}` : ''} (trap ${kind})`
+    }
+
     /** Blood's code stopped in the middle of something, so nothing it holds can be trusted any more. */
     fail(error) {
         this.broken = true
-        let words = String(error?.message ?? error)
-        const p = this.code.__blood_last_trap_ptr?.() >>> 0
-        if (p) {
-            const [kind, , at, size] = new Uint32Array(this.memory.buffer, p, 4)
-            if (kind || size) words = `Blood stopped${size && at + size <= this.memory.buffer.byteLength ? ` in ${this.decoder.decode(new Uint8Array(this.memory.buffer, at, size))}` : ''} (trap ${kind})`
-        }
+        const words = this.stopped() ?? String(error?.message ?? error)
         console.error(words, error)
         if (this.failed) { this.failed(words); return }
         const note = element('div', `${fill}z-index:9;display:grid;place-content:center;gap:16px;text-align:center;padding:24px;font:17px system-ui;background:Canvas;color:CanvasText;`, this.box)
         const say = element('div', '', note), again = element('button', 'font:inherit;padding:10px 20px;justify-self:center;', note)
-        say.textContent = 'Something went wrong.'
-        again.textContent = 'Start again'
+        say.textContent = this.config.stopped
+        again.textContent = this.config.startAgain
+        // A screen reader says the words as the button takes the focus. It reads nothing behind an app that fills the page.
+        for (const [name, value] of [['role', 'alertdialog'], ['aria-modal', this.whole], ['aria-label', this.config.stopped]]) note.setAttribute(name, value)
         again.onclick = () => location.reload()
         again.focus()
     }
@@ -547,11 +561,12 @@ export class BloodView {
         const unless = typing && [127, 0xF700, 0xF701].includes(code) && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)
         if (typing && !unless && ![9, 13, 27, 0xF72C, 0xF72D].includes(code) && !(code < 127 && e.key.length === 1 && command && !'acvxzy'.includes(e.key.toLowerCase()))) return
         if (!code || code > 0xFFFF || e.altKey && e.key.length === 1) return
-        const mods = held(e) | (e.repeat ? 16 : 0) | (unless ? IfBound : 0)
+        const mods = held(e) | (e.repeat ? 16 : 0) | (unless ? IfBound : 0) | (e.key === 'ContextMenu' ? 2 : 0)
         // The browser loses a shortcut of its own (find, print, reload) only while the app has that one bound.
         this.took = false
         this.send(Key, mods, code, 0)
-        if (this.took || !command && !unless) e.preventDefault()
+        // So is its menu, on Shift+F10 and the Menu key, and F5 and its like.
+        if (this.took || !command && !unless && !(code >= 0xF704 && code <= 0xF70F)) e.preventDefault()
     }
 
     /** A key or a modifier came up: what shows the keys held lets it go. */
@@ -602,7 +617,7 @@ export class BloodView {
     /** Something else took the focus, or a phone's keyboard was put away. */
     left() {
         if (this.busy || this.mirroring || document.hidden || this.fieldText === null) return
-        setTimeout(() => { if (document.activeElement !== this.input && document.activeElement !== this.touch && this.mirrored) { this.mirrored = 0n; this.send(Key, 0, keys.Enter, 0) } }, 0)
+        setTimeout(() => { if (document.activeElement !== this.input && document.activeElement !== this.touch && this.mirrored) { this.mirrored = 0n; this.send(Key, 0, keys.Enter, 0); this.send(KeyUp, 0, keys.Enter, 0) } }, 0)
     }
 
     // MARK: Screen readers

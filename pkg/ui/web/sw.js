@@ -1,5 +1,5 @@
-// Written by vein. Keeps this build of the app for when there is no network. After it stands what each module does while
-// no page is open ("web_worker" in its module.json).
+// Written by vein. Keeps this build of the app for when there is no network. After it stands what each plugin does while
+// no page is open ("web_worker" in its plugin.json).
 // `later` are not fetched beforehand: each is kept when the app first asks for it.
 const kept = 'blood {hash}', files = {files}, later = {later}
 addEventListener('install', (e) => e.waitUntil(caches.open(kept).then((c) => c.addAll(files.map((f) => new Request(f, { cache: 'reload' })))).then(() => skipWaiting())))

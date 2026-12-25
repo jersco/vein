@@ -2,6 +2,172 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.2.5
+
+**Speed**
+
+- Long screens scroll, and are typed in, many times faster: a long chat, a long answer or code block, a list of
+  thousands of rows that are all there. What a screen reader is told was looked up with a search through everything on
+  the screen for each thing on it, in every frame.
+- A long text scrolls smoothly in a browser and on Android, and shows to its end: only the lines on screen are drawn. Past
+  some 300 lines on a phone, every frame was made twice over, and in a browser most lines could be blank. On iPhone and Mac a
+  long text costs less in each frame too.
+- A screen full of lines with emoji stays drawn from one frame to the next, in a browser and on Android.
+
+**Parts**
+
+- `vein.bottom_accessory` is a bar of your own over the tabs, for what is playing or under way. `vein.progress_parts`
+  takes `next:`, which makes the step to do now stand out.
+
+**Text that fits**
+
+- A label of up to three words is no longer broken inside a word: it keeps one line, cut with "…".
+- A line that shrank no longer stays small after its box grew by an animation: one more frame lays it out standing.
+- Section headings, the labels of stats and the column titles of tables are set smaller before they are cut.
+- Gaps grow with the text up to 1.35 times and no further (`theme.space.grows_to`), so that at the largest sizes the
+  room goes to the words.
+- A choice card stands its symbol, words and mark under each other where they do not fit side by side.
+- The names under a chart go on to the next line at large text instead of being cut.
+- Emphasis in `vein.markdown` and `vein.rich` leans again with a theme's own font (it stood upright), and `e.type_at`
+  takes `ui.FACE_ITALIC`. Alert titles, list numbers, footnote marks and `vein.rich` are set in the theme's font, not
+  the system's.
+
+**One line for the eye**
+
+- A small title with nothing before it starts where the page's cards do, not 4 points past them.
+- A field that stands alone starts its words as far in as a row does: `theme.size.field_pad` is 16 points, 12 with a
+  mouse (they were 14 and 10).
+
+**The device**
+
+- `camera`, `photos`, `sound` and the new `recorder` each ask only for what their own job needs. An app that only lets
+  one choose or save a picture carries no camera, microphone or read-all-photos permission on either phone.
+- `camera.take` and `camera.take_video` open the phone's camera app; `camera` has `here`, `access` and `ask`.
+- `photos.save` adds a picture or a video to the person's photos, asking only to add.
+- `library` changes what is there: `delete`, `favorite` and `add_to` an album, each asking only the system's own
+  questions. `library.access` says how much the app may see.
+- `recorder` records the microphone: `start`, `finish`, `cancel`, and `here`, `access` and `ask`.
+- A plugin of yours can use what another one brings, without naming it: `"provides"` and `"wants"` under `"android"` in
+  plugin.json. [One package using another](docs/plugins.md#one-package-using-another).
+- A build for Android says so when the app reads codes with `camera` and nothing in it reads them there.
+- Every `here` answers with a `native.Here`, so an app can say why not: `.NotSetUp` without a Firebase project, `.TurnedOff`
+  with Bluetooth off.
+- `location`, `geofence`, `trip`, `ble`, `motion` and `dictation` have `access` and `ask`, as `notify` has.
+- A place is `lat` and `lon` everywhere.
+- No word means two things: `ask` asks the person for leave, `finish` ends what you opened.
+- What a call began ends with the same words everywhere: `unwatch` for what listens (`location`, `motion`, `health`,
+  `ble`, `screen`, `device`, `application`), `cancel` for what is at work (`player`, `ai`, `dictation`, `sound`), `finish` for what you opened
+  (`http.finish` for a socket). `native.stop` still ends any call.
+
+**Events, errors and crashes**
+
+- `report`, a new package: `report.event` and `report.error` go into a small queue on the phone that survives restarts and
+  no network; `report.heard` gives them back in batches for your app to send where it likes, and `report.sent` forgets
+  them. When your Blood code stops, that is in the queue too, without a call.
+- A plugin of your own can hear that the app's Blood code stopped, while it opens or saves too (docs/plugins.md).
+- An iPhone and a Mac now say "Something went wrong." with a button "Start again" when your Blood code stops, as Android
+  and the web do. They kept the last picture before, or stayed blank. A screen reader is now told at once on all four.
+
+**Fixed on a Mac**
+
+- An app could stop taking clicks and keys for good once the system had shown its list of suggestions over a text field.
+
+**For agents**
+
+- A line of a log or of `vein do requests` hides more: what follows `--password` and `<password>`, a header or a JSON
+  field named for a key, a code or a PIN, JSON written into an address, a signed link that names a button. `type` and
+  `why` no longer repeat what went into a password field. A secret in the middle of a plain sentence is not found.
+- A step with a value that cannot be read, such as `--seconds 3s`, is refused and says what the option takes.
+
+**What a screen reader hears**
+
+- A funnel, a heat map or lying bars with nothing to show still say what they are of.
+
+**Keyboard**
+
+- With only a keyboard: Shift+F10, the Menu key or ⌘ Return opens what can be done with the row that has the focus, in a
+  `list`, a `swipe_row`, a `context_menu` and anything with `on_hold`. A row with actions is one stop for the Tab key,
+  and after "Delete" the focus is on the next row. A menu opened like this starts on its first line that takes nothing
+  away.
+- A held Return or Space presses once: it no longer goes on into the menu, dialog or row that the press opened.
+- A tap near the left edge of a swipe row could press "Delete", which is only there for a screen reader. It no longer
+  can.
+- The F keys reach the app in browsers, on Android and on iPhone and iPad: F2 renames in a tree there now too.
+
+**To change**
+
+`sui` is `vein` now. In the app's folder, with its files committed first:
+
+```sh
+git ls-files -z '*.blood' | xargs -0 perl -pi -e 's/\bsui\b/vein/g'
+```
+
+A plugin whose name changed changes in package.blood too.
+
+| Before | Now |
+|---|---|
+| `sui`, in code and in `package.blood` | `vein` |
+| `vein modules`; `module` in a `Reply` or `Answer` | `vein plugins`; `plugin` (`r.plugin == "health"`) |
+| In a plugin of your own: `module.json`, and `module` in Swift, Kotlin and JavaScript | `plugin.json`, and `plugin` on a view, a call and what is delivered (`plugin.activity`, `native.plugin("notify")`) |
+| `home`, the plugin, and `home.` in code | `widgets`. `widget`, which a widget is drawn with, keeps its name |
+| `speech`, the plugin: `speech.` in code, `speech.fake`, and `"speech"` in app.json | `dictation`, `dictation.`, `dictation.fake`, `"dictation"` |
+| `model`, the plugin: `model.` in code, `model.Answer` | `ai`, `ai.`, `ai.Answer` |
+| `sound.say(words, language)` | `sound.speak(words, sound.Voice { language })`; without the voice it reads as the phone does |
+| `people.pick`, `people.all`, `people.Contact` | the same names under `contacts`: `vein add contacts` |
+| `people.add`, `agenda`, `remind`, `reminders`, `people.Appointment`, `people.Reminder` | the same names under `calendar`: `vein add calendar` |
+| `people.finish`, `.Finished(id)` | `calendar.complete`, `.Completed(id)` |
+| `people.here`, `.Here { contacts, reminders }` | `contacts.here`, `.Here(here)`: `contacts` was `here == .Yes`. `calendar.here`, `.Here(here)`: `reminders` was `here.reminders == .Yes` |
+| `background.download`, `upload`, `cancel`, `background.Transfer` | the same names under `transfers`: `vein add transfers` |
+| `background.transfers`, `.Transfers(names)` | `transfers.list`, `.Names(names)` |
+| `.Progress`, `.Transferred`, `.TransferFailed` of `background.Event` | of `transfers.Event` |
+| In a test, `background.fake.transferred`, `.transfer_failed` | `transfers.fake.transferred`, `.transfer_failed` |
+| `review.ask` | `review.request`: `ask` is what asks for a permission |
+| `web.outside` | `application.open`: `vein add application` |
+| `geofence.watch`, `unwatch`, `geofence.Watch`, `geofence.Event.Moved` | `trip.watch`, `trip.unwatch`, `trip.Watch`, `trip.Event.Moved`: `vein add trip`, and ask with `trip.ask`. A trip needs the location only while the app is in use; after a restart of the phone it goes on by itself only where `geofence.ask` got it at all times |
+| `motion.watch_steps` on Android, nothing said in app.json | `"android": { "permissions": ["ACTIVITY_RECOGNITION"] }` in app.json: an app that only reads tilt no longer declares it |
+| `phone`, one package | `application`, `device` and `cellular`: an app carries only what it uses. Android's permission for the phone's basic state now comes only with `cellular`. While the app is away, only the newest time, battery and network wait for it |
+| `phone.watch_clock`, `now`, `locale`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`, `Clock` | the same names under `application`, as `application.open` |
+| `phone`'s `.Active`, `.Inactive` | `application.Event` |
+| `phone`'s `.Started`, `.Opened(link)` | `native.life(r)`, which needs no package |
+| `phone.watch_battery`, `watch_network` | `device.watch_battery`, `device.watch_network` |
+| `phone.address`, `.Address` | `device.network_address`, `.NetworkAddress` |
+| `phone.cellular`, `.Cellular` | `cellular.about`, `cellular.Event.About` |
+| `phone.about`, `phone.device`, `.About`, `.Device` | `application.about` (name, id, version, build, installed, source) and `device.about` (maker, model, system, tablet, simulator, memory, cores). Language and country are in `application.locale`, the time zone in the clock's `place` |
+| In a test, `phone.fake.locale`, `.device`, `.cellular`, `.address` | `application.fake.locale`, `device.fake.about`, `cellular.fake.about`, `device.fake.network_address` |
+| `testing.Way` | `drive.wire.Way`. `.Left` and the others read as before |
+| `vein.Now`, `vein.now_bar`, `vein.now_bar_with` | gone: draw what is under way on a `vein.bottom_accessory` (docs/components.md, "A bar of your own over the tabs") |
+| `photos.take`, answered `photos.Event.Picked` | `camera.take`, answered `camera.Event.Photo`: `vein add camera` |
+| `photos.record`, answered `photos.Event.Picked` | `camera.take_video`, answered `camera.Event.Video(path)` |
+| `camera.Event.Photo(path)` | `.Photo { path, width, height }` |
+| In a test, for what `camera.take` or `shoot` answers | `Dep { name: "camera.fake", allow_ffi: true }` and `camera.fake.photo(path)` |
+| A `match` on `camera.Event` or `photos.Event` without `_` | `camera.Event` has `Here` and `Access` too, `photos.Event` has `Saved` |
+| `sound.record`, `sound.Event.At`, `sound.Event.Recorded` | `recorder.start`, `recorder.Event.At`, `recorder.Event.Recorded`: `vein add recorder`, and `recorder.finish` ends it. An app that only plays or reads aloud no longer carries the microphone permission |
+| `camera` on an iPhone, without a word about the microphone | a live video asks for it, with "Records sound with your videos.". Your own words: `"plist": { "NSMicrophoneUsageDescription": "…" }` in app.json |
+| `library.save(path)` without an album | `photos.save(path)`, answered `photos.Event.Saved`. `library.save(path, album)` takes the album's name, always |
+| `library.Access`: `.All`, `.Chosen`, `.Nothing` | `library.Event.Access` carries a `native.Access`: `.Allowed`, `.Partly`, and `.CanAsk`, `.SettingsOnly` or `.Forbidden` |
+| A `match` on `library.Event` without `_` | it has `Deleted` and `Changed` too |
+| `.Here(yes)` of `appleid`, `attest`, `background`, `ble`, `geofence`, `health`, `livephoto`, `passkeys`, `push`, `scanner`, `tracking`, `nfc`, `search`, `shortcuts` | `.Here(here)`: `yes` was `here == .Yes` |
+| a `match` over every event of `biometrics`, `location`, `dictation`, `library` or `trip` | one arm more, `.Here(here)`: all of them, and `haptics`, now answer `here` |
+| `screen.Event.Can`, `compose.Event.Can` | `.Here(h)`, and the flags there and in `motion.Here` are `native.Here`: `h.turn == .Yes` |
+| `model.Availability`: `.Ready`, `.NeedsDownload`, `.NotThisPhone` | `native.Here`: `.Yes`, `.NotYet`, `.NoneHere` |
+| In a test: `scanner.fake.here`, `livephoto.fake.here`, `screen.fake.can`, `background.fake.finished`, `player.fake.finished` | the first two take a `native.Here`; `screen.fake.here`, `transfers.fake.transferred`, `player.fake.ended` |
+| `geofence.Event.Allowed { while_open, always }` | `.Access(may)`: `always` was `may == .Allowed`, and `.Partly` is only while the app is open |
+| `notify.Event.Allowed(yes)` | `.Access(may)`: `yes` was `may == .Allowed \|\| may == .Partly` |
+| `testing.notifications(false)` | `notify.fake.access(.SettingsOnly)` |
+| `tracking.state` | `tracking.access`, answered `.Access(may)`; the advertising id is `tracking.advertising_id`, answered `.Id(id)` |
+| `speech.Event.Denied` | `.Failed` with the code `denied` |
+| `video.Event.Failed(words)` | `.Failed(error)`: the words are `error.words` |
+| `geofence.follow`, `unfollow`, `geofence.Follow` | `trip.watch`, `trip.unwatch`, `trip.Watch`: see `geofence.watch` |
+| `background.release`, `home.end_activity` | `background.finish`, `widgets.finish_activity` |
+| `player.Event.Finished`, `background.Event.Finished`, `http.say`, `video.player`, `biometrics.ask`, `model.ask`, `appleid.Ask` | `player.Event.Ended`, `transfers.Event.Transferred`, `http.write`, `video.view`, `biometrics.confirm`, `ai.write`, `appleid.Wanted` |
+| `latitude`, `longitude` in `location.Place`, `location.Spot`, `geofence.Fence` | `lat`, `lon` |
+| Conversation parts in `sui`: `composer`, `Composer`, `Composing`, `working`, `heard_line`, `entry_box`, `EntryBox`, `Mention`, `mentioned`, `MentionField`, `mention_field` | `chat.` and the same name: `vein add chat` |
+| Card grids and columns: `sui.card_grid`, `CardGrid`, `Card`, `CardEvent`, `CardAt`, `board`, `BoardColumn`, `Board`, `BoardTap`, `BoardSpec` | `board.grid`, `Grid`, `Card`, `Event`, `CardAt`, `columns`, `Column`, `Board`, `Tap`, `Spec`: `vein add board`. `vein.card`, the plain box, stays |
+| `web.` for a page inside the app: `Browser`, `BrowserTap`, `Shown`, `browser`, `page`, `tell`, `Do`, `Page`, `Rules`, `Trouble`, `judge`, `host_of`, `host_name`, `scheme_of`, and its events (`Changed`, `Broke`, `Said`, `Scrolled`, `Left`, `Elsewhere`) | `webview.` and the same name, in `webview.Event`: `vein add webview`. In a test the view is `"webview.page"`. `web.open`, `web.sign_in` stay |
+| A `match` on `web.Event` with `_` after `Closed`, `Back`, `Failed` | take the `_` out |
+| A `match` on `motion.Event` without `_`, or a `motion.Here` you write yourself | it takes a branch for `Attitude`, and names `angles` too |
+| `v.spoken_action` for something the keyboard reached only by Tab | it is no Tab stop any more: give the keyboard a press or `v.key` of its own, or a part that opens its actions by key |
+
 ## 0.2.4
 
 **Fixed**: on Android 10 to 13 the first touch closed the app, in every version of Vein until now: it asked the phone for a
@@ -147,7 +313,7 @@ package.blood; only apps that have it carry Google's review library.
 - Picture in picture on Android, for a video with `background: true`, as on iPhone.
 - `review.ask` shows the App Store's or Google Play's review box, and does nothing where it cannot be shown.
 - A recording goes on while the app is away, on both phones, when app.json has `"background_recording"`.
-  Swiping the app away ends it. [What the stores ask of such an app](docs/device.md#recording-while-the-app-is-away).
+  Swiping the app away ends it. [What the stores ask of such an app](docs/device.md#while-the-app-is-away).
 - While the app is not on screen, only the newest `At` of a recording or of `player` waits for it, not ten for every
   second away. A plugin of your own marks such an event with `@native.Events(newest: true)`.
 

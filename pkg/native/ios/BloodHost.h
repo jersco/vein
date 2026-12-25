@@ -1,25 +1,25 @@
-// What Swift modules see of the Objective-C side.
+// What Swift plugins see of the Objective-C side.
 #import <UIKit/UIKit.h>
 #import "BloodViewController.h"
 
 // The link that started the app, or nil.
 extern NSURL *_Nullable BloodLaunchURL;
 
-// The quick action on the icon that started the app, or nil. The shortcuts module takes it.
+// The quick action on the icon that started the app, or nil. The shortcuts plugin takes it.
 extern UIApplicationShortcutItem *_Nullable BloodLaunchShortcut;
 
 // Where the app's state is written down.
 NSURL *_Nonnull BloodStateURL(void);
 
-// What the system tells an app goes to these. A module that wants to hear of something adds the method in an extension,
-// so an app without the module does not answer to it.
+// What the system tells an app goes to these. A plugin that wants to hear of something adds the method in an extension,
+// so an app without the plugin does not answer to it.
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @end
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, nullable) UIWindow *window;
 @end
 
-// Fills the menu bar: an id, whether it is gray, a title, its menu's title ("" for File) and its shortcut as `sui`
+// Fills the menu bar: an id, whether it is gray, a title, its menu's title ("" for File) and its shortcut as `vein`
 // writes it, for each line.
 void blood_menu_set(NSArray<NSArray *> *_Nonnull lines);
 

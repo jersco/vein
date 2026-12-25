@@ -126,7 +126,7 @@ internal class Dev(private val view: BloodView) {
                     val cut = Bitmap.createBitmap(all, left, top, (w * view.scale).roundToInt().coerceIn(1, wide - left), (h * view.scale).roundToInt().coerceIn(1, high - top))
                     val small = Bitmap.createScaledBitmap(cut, (cut.width / view.scale).roundToInt().coerceAtLeast(1), (cut.height / view.scale).roundToInt().coerceAtLeast(1), true)
                     val png = ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                    answer("ok|" + Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP))
+                    answer("png|" + Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP))
                 }
             }, view.later)
         } catch (e: IllegalArgumentException) { answer(failed) }

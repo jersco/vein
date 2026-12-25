@@ -8,7 +8,7 @@ An app with no second language needs no file and nothing else.
 Write each sentence out where it is used, inside `e.say`:
 
 ```blood
-sui.button(mut v, e, "save", e.say("Save"), sui.ButtonSpec {}, .Save)
+vein.button(mut v, e, "save", e.say("Save"), vein.ButtonSpec {}, .Save)
 ```
 
 `words/de.json` has the sentence as the code has it, and what it is in German:
@@ -38,7 +38,7 @@ The sentence has to be written out in the call, so that it can be found. `e.say(
 Say each one where the choice is made:
 
 ```blood
-fn status(e: sui.Env, sent: bool) -> str {
+fn status(e: vein.Env, sent: bool) -> str {
     if sent { e.say("Sent") } else { e.say("Waiting") }
 }
 ```

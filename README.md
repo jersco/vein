@@ -11,7 +11,7 @@ curl -fsSL https://github.com/jersco/vein/releases/latest/download/install.sh | 
 vein new ~/Code/notes        # a new app in a folder of its own
 cd ~/Code/notes
 vein dev                     # runs it, and changes it as you save
-vein add camera              # one of 35 modules for what the device can do
+vein add camera              # one of 50 plugins for what the device can do
 vein test                    # uses it the way a person does
 vein build                   # the Mac app and the web app to give to people
 ```
@@ -29,7 +29,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | [Other languages](docs/translations.md) | One file for each language, and a test that finds words that are cut |
 | [Fonts and icons](docs/fonts-and-icons.md) | System and own fonts, SF Symbols, Material Symbols and free sets |
 | [A link that opens your app](docs/links.md) | From `app.json` to a check that it works |
-| [Using the phone](docs/device.md) | Health, camera, maps, purchases and 31 more modules, and how to write one |
+| [Using the phone](docs/device.md) | Health, camera, maps, purchases and 46 more plugins, and how to write one |
 | [Widgets and Live Activities](docs/widgets.md) | |
 | [Every component](docs/api/components.md) and [every plugin](docs/api/plugins.md) | Each function and type, written from the code |
 | [iPhone, Android, Mac, Windows, Linux and the web](docs/platforms.md) | Building for each, and what works where |
@@ -52,7 +52,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | `vein devices`, `vein config` | What can run an app here, and what vein reads of the project. `--json` for scripts |
 | `vein test`, `vein check` | Tests, and mistakes in the code |
 | `vein build [mac, web, ios, android]` | What to give to people |
-| `vein modules`, `add`, `remove` | What the app uses |
+| `vein plugins`, `add`, `remove` | What the app uses |
 | `vein measure` | [Times every frame](docs/components.md#speed) |
 | `vein doctor` | What is missing on this Mac |
 
@@ -70,9 +70,9 @@ Health or widgets, it says so, and `--register` lets Xcode register the app with
 | Path | What it is |
 |---|---|
 | `cli/` | The tool, in Blood. `vein` is the few lines of shell that download the compiler and compile it |
-| `pkg/sui/` | The components and themes |
+| `pkg/vein/` | The components and themes |
 | `pkg/app_loop/` | What one event does, from start to end: every host and the test phone run it |
-| `pkg/modules/`, `pkg/native/` | The device's features, and how Blood talks to it |
+| `pkg/plugins/`, `pkg/native/` | The device's features, and how Blood talks to it |
 | `pkg/widget/`, `pkg/testing/` | Widgets and Live Activities, and tests without a simulator |
 | `pkg/ui`, `pkg/abi` | Blood's `ui` and `abi` packages (MIT), changed; `pkg/ui/BASE` names the release. See the end of this page |
 | `templates/` | What `vein new` starts from |
@@ -80,7 +80,7 @@ Health or widgets, it says so, and `--register` lets Xcode register the app with
 
 **What is not Blood.** Apps, components, themes, tests and the tool are. Apple's and the browsers' own features can only be
 reached from their languages, so the framework has Swift, Objective-C, Metal and JavaScript for that, in `pkg/native`,
-`pkg/modules/*` and `pkg/ui/{ios,mac,web}`. You only see it when you write a module of your own.
+`pkg/plugins/*` and `pkg/ui/{ios,mac,web}`. You only see it when you write a plugin of your own.
 
 ## Hot reload
 
@@ -96,7 +96,7 @@ From saving to seeing it, in the simulator on this Mac:
 | You save | Time |
 |---|---|
 | A screen of the app | 0.2 to 0.5 s |
-| A component in `pkg/sui`, or the fields of `App` | 0.5 to 2.8 s |
+| A component in `pkg/vein`, or the fields of `App` | 0.5 to 2.8 s |
 | Swift, Objective-C or shaders: builds and opens again | 6 to 8 s |
 
 A Mac app takes 0.5 to 1 s, a browser 0.6 to 1 s, or about 2.5 s when the fields of `App` change.

@@ -37,17 +37,23 @@ no other package has.
 
 | Today | Becomes | Why |
 |---|---|---|
-| `phone` | `app` (opened links, away and back, clock, languages, open a link or the settings, keyboard, stay awake) and `device` (model, battery, network, cellular) | the name is wrong on a Mac and the web; every app paid for reading the phone's state |
+| `phone` | `application` (away and back, version, clock, languages, open a link or the settings, keyboard, stay awake), `device` (model, battery, network) and `cellular` (the mobile network, which needs a permission of its own). The start and opened links are `native.life` | the name is wrong on a Mac and the web; every app paid for reading the phone's state |
 | `phone.ask_review` | `review`, on Android too | brings Google's library along |
 | `sound` | `sound` (play, speak) and `recorder` | an app with a click sound asked for the microphone |
 | `photos` | `photos` (choose, change, save; no permission to read) | an app that lets you choose a picture asked for the camera and the microphone |
-| `photos.take`, `photos.record` | join `camera` | that is where the camera's permission is |
-| `library` | keeps reading, albums and deleting; `save` goes to `photos` | saving a picture asked to read all of them |
-| `livephoto` | joins `photos` | the same picker |
+| `photos.take`, `photos.record` | `camera.take`, `camera.take_video` | that is where the camera's permission is |
+| `library` | keeps albums, reading and changing; adding without looking is `photos.save` | saving a picture asked to read all of them |
+| `livephoto` | stays a package of its own | one phone only, with its own view and its own picker |
 | `people` | `contacts` and `calendar` (with reminders) | two things, two permissions |
+| `background` | `background` (schedule, finish) and `transfers` (download, upload) | an app that only downloads carried background modes and task ids |
 | `web` | `web` (open a page over the app, sign in) and `webview` (a page inside the app) | nearly every app signs in, few hold a browser |
 | `secure.Dice` | the core | random numbers and ids are not a secret store |
 | `search`, `shortcuts` | stay two, and one owner shares out Android's common limit | each knew the other's prefix |
+| `home` | `widgets`, beside `widget`, which a widget is drawn with | Expo and Apple say widgets; "Home" is Apple's smart home |
+| `geofence.watch` | `trip`, a package of its own | a run or delivery app declares no location in the background for its store to review |
+| `speech` | `dictation` | Expo's `speech` reads aloud, which is `sound.speak`; this one writes down what is said |
+| `review.ask` | `review.request` | `ask` asks for a permission everywhere else |
+| `model` | `ai` | "model" is what every app calls its own data, and Expo's and Apple's word for this is AI |
 
 All others stay as they are, with the common words above.
 

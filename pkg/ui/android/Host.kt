@@ -4,6 +4,23 @@ import android.graphics.Bitmap
 import android.view.Surface
 import java.nio.ByteBuffer
 
+/**
+ * Where a plugin hears that the app's Blood code stopped, such as to keep a record of it. Not in a `vein dev` build.
+ */
+object Stops {
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+    private var told = 0L
+    /** `heard` gets Blood's words on the main thread, while the process still runs. Ask before the first line of Blood
+     * runs: from a ContentProvider's `onCreate`. */
+    fun listen(heard: (String) -> Unit) { listeners.add(heard) }
+    /** `app` is the run that stopped, 0 for one that did not open. A run that stopped stays stopped: it is said once. */
+    internal fun tell(app: Long, words: String, dev: Boolean) {
+        if (dev || (app != 0L && app == told)) return
+        told = app
+        for (heard in listeners) try { heard(words) } catch (e: Exception) { android.util.Log.e("Blood", "A listener for a stop failed", e) }
+    }
+}
+
 /** The door between Kotlin and host.cpp, which holds Blood's code and draws. Everything runs on the main thread. */
 internal object Host {
     lateinit var letters: Letters

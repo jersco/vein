@@ -100,12 +100,12 @@ class BloodActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // A hit in the phone's search is a page of the app and no link: `phone` is not told of it.
+        // A hit in the phone's search is a page of the app and no link: no package is told of it.
         intent.data?.takeIf { it.scheme != "vein-search" }?.let { view.native.open(it.toString()) }
         view.native.intent(intent)
-        // What a module waited for, such as a sign-in coming back, is no page of the app's.
+        // What a plugin waited for, such as a sign-in coming back, is no page of the app's.
         if (!intent.hasExtra("blood.answered")) intent.data?.let { view.link(it.toString()) }
     }
-    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) = view.native.permitted(code)
+    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) = view.native.permitted(code, results.isNotEmpty())
     @Deprecated("The newer way is in a library.") override fun onActivityResult(code: Int, result: Int, data: Intent?) { view.native.returned(code, result, data) }
 }

@@ -1,6 +1,6 @@
 # Styling and animation
 
-`sui.Theme {}` is Vein's look. Everything a component draws comes from the theme: colors, sizes, corners, springs,
+`vein.Theme {}` is Vein's look. Everything a component draws comes from the theme: colors, sizes, corners, springs,
 shadows, and the drawing of its parts. The examples here are tests in `gallery/theme_doc_tests.blood`.
 
 ## The look
@@ -18,7 +18,7 @@ both go down onto it when pressed. Blue is a signal and nothing else: the value 
 the field you type in.
 
 ```blood
-let e = s.system.env(sui.Theme {})
+let e = s.system.env(vein.Theme {})
 ```
 
 It has two sizes. On a phone everything can be touched with a finger: 44 points at least, and words of 16. Where the
@@ -33,8 +33,8 @@ to hold a mouse to what a finger gets by default (`theme.size.button = 40.0`), s
 A theme is a value, so change what you like:
 
 ```blood
-let theme = sui.Theme {}
-theme.colors.tint = sui.tone(0x0f766eu32, 0x5eead4u32)
+let theme = vein.Theme {}
+theme.colors.tint = vein.tone(0x0f766eu32, 0x5eead4u32)
 ```
 
 ### The font
@@ -50,17 +50,18 @@ The file holds Latin, Greek and Cyrillic in weights 400 to 700. An app without i
 the system's font at the same sizes. To use the system's font on purpose:
 
 ```blood
-sui.Theme { text: sui.Type { design: .System, headings: .System } }
+vein.Theme { text: vein.Type { design: .System, headings: .System } }
 ```
 
 Android's own manners, such as the back gesture and the shape of the keyboard's action key, stay Android's.
 
 ## Spacing
 
-One scale (`sui.Gap`), named by what it separates. A component asks for a step, never a number; `e.space(.Near)`
-gives its points, which grow with large text and follow the theme's density.
+One scale (`vein.Gap`), named by what it separates. A component asks for a step, never a number; `e.space(.Near)`
+gives its points, which follow the theme's density and grow with large text up to 1.35 times (`theme.space.grows_to`).
+Past that only the words, and what stands in a line with them, grow.
 
-| `sui.Gap` | finger | mouse | what it separates |
+| `vein.Gap` | finger | mouse | what it separates |
 |---|---|---|---|
 | `.Lines` | 2 | 2 | two lines of one entry |
 | `.Tight` | 4 | 4 | an icon from its words in a small control, a number from its note |
@@ -86,7 +87,7 @@ The rules:
 - **Nested corners** are the outer corner less the padding.
 - **Nothing left over**: no box keeps height for what it does not show.
 
-`sh scripts/spacing.sh` fails when a component in `pkg/sui` types a new gap or padding as a number.
+`sh scripts/spacing.sh` fails when a component in `pkg/vein` types a new gap or padding as a number.
 
 ## Lay out a page
 
@@ -94,33 +95,33 @@ A form gives the page its margins, keeps it readable in a wide window and sets i
 things stand, and how closely they belong together:
 
 ```blood
-sui.form(mut v, e, "page") { mut v =>
-    sui.card(mut v, e, "today", sui.CardSpec { title: "Today" }) { mut v =>
-        sui.column(mut v, e, "figure", .Lines) { mut v =>
-            sui.span(mut v, e, "n", "1,840 kcal", .LargeTitle, .Primary)
-            sui.span(mut v, e, "about", "460 left of your target", .Subheadline, .Secondary)
+vein.form(mut v, e, "page") { mut v =>
+    vein.card(mut v, e, "today", vein.CardSpec { title: "Today" }) { mut v =>
+        vein.column(mut v, e, "figure", .Lines) { mut v =>
+            vein.span(mut v, e, "n", "1,840 kcal", .LargeTitle, .Primary)
+            vein.span(mut v, e, "about", "460 left of your target", .Subheadline, .Secondary)
         }
-        sui.beside(mut v, e, "protein", .Near) { mut v =>
-            sui.span(mut v, e, "name", "Protein", .Body, .Primary)
-            sui.spacer(mut v)
-            sui.span(mut v, e, "amount", "92 of 140 g", .Body, .Secondary)
+        vein.beside(mut v, e, "protein", .Near) { mut v =>
+            vein.span(mut v, e, "name", "Protein", .Body, .Primary)
+            vein.spacer(mut v)
+            vein.span(mut v, e, "amount", "92 of 140 g", .Body, .Secondary)
         }
     }
-    sui.section(mut v, e, "meals", "Meals", "") { mut v =>
-        for meal in ["Breakfast", "Lunch"] { sui.navigation_link(mut v, e, meal, meal, "fork.knife", "", .Tapped) }
+    vein.section(mut v, e, "meals", "Meals", "") { mut v =>
+        for meal in ["Breakfast", "Lunch"] { vein.navigation_link(mut v, e, meal, meal, "fork.knife", "", .Tapped) }
     }
 }
 ```
 
 | part | what it does |
 |---|---|
-| `sui.column(.., gap)` | under each other |
-| `sui.beside(.., gap)`, `beside_with` | side by side; words give way first, then wrap. With a `sui.spacer` the rest stands at the far end, and goes under the words when they would take more than two lines |
-| `sui.aside(.., sui.Aside {}, side, main)` | a side beside the main part, over it where narrow |
-| `sui.tiles(.., count, narrowest)` | as many columns as fit, as high as each other |
-| `sui.padded(.., pad)`, `sui.card` | room inside, without and with a ground |
-| `sui.middle` | in the middle of what is there |
-| `sui.framed(.., wide_by_high)` | a fixed proportion: a picture, a video |
+| `vein.column(.., gap)` | under each other |
+| `vein.beside(.., gap)`, `beside_with` | side by side; words give way first, then wrap. With a `vein.spacer` the rest stands at the far end, and goes under the words when they would take more than two lines |
+| `vein.aside(.., vein.Aside {}, side, main)` | a side beside the main part, over it where narrow |
+| `vein.tiles(.., count, narrowest)` | as many columns as fit, as high as each other |
+| `vein.padded(.., pad)`, `vein.card` | room inside, without and with a ground |
+| `vein.middle` | in the middle of what is there |
+| `vein.framed(.., wide_by_high)` | a fixed proportion: a picture, a video |
 
 The Gallery's Layout page shows each one, with a switch that shades the room they make:
 
@@ -130,14 +131,14 @@ The Gallery's Layout page shows each one, with a switch that shades the room the
 
 ```blood
 // Everything.
-let theme = sui.Theme { colors: sui.Colors { tint: sui.tone(0x7c3aedu32, 0xa78bfau32) }, shape: sui.Shape { control: 8.0 } }
+let theme = vein.Theme { colors: vein.Colors { tint: vein.tone(0x7c3aedu32, 0xa78bfau32) }, shape: vein.Shape { control: 8.0 } }
 
 // Every component of one kind: corners or tint.
-let theme = sui.Theme {}.only(.Button, sui.Only { radius: .Some(6.0) }).only(.Toggle, sui.Only { tint: .Some(.Purple) })
+let theme = vein.Theme {}.only(.Button, vein.Only { radius: .Some(6.0) }).only(.Toggle, vein.Only { tint: .Some(.Purple) })
 
 // One place: one line, around the one control.
-let red = e.with { t => t.colors.tint = sui.same(0xdc2626u32) }
-sui.button(mut v, red, "delete", "Delete", sui.ButtonSpec { style: .Prominent }, .Delete)
+let red = e.with { t => t.colors.tint = vein.same(0xdc2626u32) }
+vein.button(mut v, red, "delete", "Delete", vein.ButtonSpec { style: .Prominent }, .Delete)
 ```
 
 What `only` sets has the last word inside that kind of component, over `with` too. To beat it in one place, narrow
@@ -167,7 +168,7 @@ between two colors takes the same way through them as SwiftUI's. `shadow_blur` i
 the `radius` of SwiftUI's `.shadow`: `.shadow(color: .black.opacity(0.08), radius: 10, y: 4)` is `shadow_blur: 20.0,
 shadow_dy: 4.0, shadow_alpha: 0.08`.
 
-`pkg/sui/foundation/theme.blood` lists every field, and `pkg/sui/tokens/` holds the values of the look.
+`pkg/vein/foundation/theme.blood` lists every field, and `pkg/vein/tokens/` holds the values of the look.
 
 ## Your own drawing of a part
 
@@ -181,11 +182,11 @@ const DOTTED: u32 = 2
 impl ui.App<Msg> for App {
     fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
         match p.painter {
-            SQUARE => sui.fill_rect(mut g, ui.Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }, 0.0, p.fill)
+            SQUARE => vein.fill_rect(mut g, ui.Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }, 0.0, p.fill)
             // A knob that grows as it is pressed, with a dot in the tint once it is on.
             DOTTED => {
                 let grown = 2.0 * p.press
-                sui.fill_rect(mut g, ui.Rect { x: 0.0 - grown, y: 0.0 - grown, w: p.w + 2.0 * grown, h: p.h + 2.0 * grown }, p.h, p.fill)
+                vein.fill_rect(mut g, ui.Rect { x: 0.0 - grown, y: 0.0 - grown, w: p.w + 2.0 * grown, h: p.h + 2.0 * grown }, p.h, p.fill)
                 if p.on > 0.0 { g.circle(ui.canvas.Pt.new(p.w * 0.5, p.h * 0.5), 4.0 * p.on, p.tint) }
             }
             _ => return false
@@ -195,26 +196,26 @@ impl ui.App<Msg> for App {
     ...
 }
 
-sui.Theme { parts: sui.Parts { toggle_knob: DOTTED, slider_thumb: SQUARE } }
+vein.Theme { parts: vein.Parts { toggle_knob: DOTTED, slider_thumb: SQUARE } }
 ```
 
 `paint` answers whether it drew. On false the part has its ordinary look, so a theme that names a painter your app
 does not have still shows every part; the first time, a line in the log says so.
 
-A painter draws all of the part's background. `sui.over(n)` keeps what the theme draws and paints on top of it, as for a
+A painter draws all of the part's background. `vein.over(n)` keeps what the theme draws and paints on top of it, as for a
 glint on a button. A theme is a value, so `e.with { t => t.parts.toggle_knob = SQUARE }` paints one place only.
 
 `ui.Painted` has the size `w` and `h`, how far the part is `on`, `press` (both from 0 to 1, animated),
 `hovered`, `disabled`, `loading`, where the finger came down (`touch_x`, `touch_y`), `index` among several, how dark it
 is (`night`), and colors that are already right for that: `tint`, `on_tint`, `ink`, `faint`, `fill`, `surface` and
-`outline`, with the theme's `radius`. `sui.part_of(p)` says which part it is, so one painter can serve several.
-`sui.fill_rect` and `sui.stroke_rect` draw rectangles with round corners.
+`outline`, with the theme's `radius`. `vein.part_of(p)` says which part it is, so one painter can serve several.
+`vein.fill_rect` and `vein.stroke_rect` draw rectangles with round corners.
 
 The parts: `button`, `icon_button`, `toggle_track`, `toggle_knob`, `slider_track`, `slider_fill`, `slider_thumb`,
 `segment`, `tab_highlight`, `groove`, `progress_track`, `progress_fill`, `grabber`, `sheet`, `panel` (alerts, menus,
 popovers), `toast`, `tab_bar`, `chip`, `badge`, `field`.
 
-A button style of your own is a painter too: `sui.ButtonSpec { style: .Own(SQUIGGLE) }`. It has the size and corners of a
+A button style of your own is a painter too: `vein.ButtonSpec { style: .Own(SQUIGGLE) }`. It has the size and corners of a
 bordered button, with your painting behind the words.
 
 Painters are called in apps on phones and the web, and in `vein test`. The desktop loops `ui.run`, `run_app` and
@@ -237,15 +238,20 @@ Vein's own parts do this by two fields of `theme.text`: `figure_least` (0.7) for
 words of buttons, segments, tabs and the bars of sheets. Titles and running text never shrink. A segmented control whose
 words do not fit even then keeps their size and scrolls sideways.
 
+A word is not broken between its letters. A label of up to three words with one too long for its box shrinks as far as
+its font lets it, and then keeps one line, cut with "…". Longer text wraps as before, and so do Chinese, Japanese and
+Thai, which set no spaces, and a word of more than 30 bytes, which is an address or a code. A box that you fix at two
+lines or more is still the host's to wrap.
+
 ## States
 
-- **Disabled and loading** come from the `Env`: `sui.toggle(mut v, e.disabled(!s.online), ...)`,
-  `sui.button(mut v, e.loading(s.saving), ...)`. A loading button shows a spinner and takes no touches.
+- **Disabled and loading** come from the `Env`: `vein.toggle(mut v, e.disabled(!s.online), ...)`,
+  `vein.button(mut v, e.loading(s.saving), ...)`. A loading button shows a spinner and takes no touches.
 - **Pressed** is how much a control darkens, fades or shrinks: `theme.state`.
   On a page that scrolls it shows once the finger has rested for 120 ms, so a scroll lights up nothing it begins on; a
   quicker tap is heard at once and shows it for a moment after. What stands over a page, such as a tab bar, shows it at
   once, and so does a mouse. A component of your own gets all this from `s.system.held`, which `e.held` is.
-- **Hovered**, on a Mac and the web: nothing by default, as SwiftUI. `sui.Theme { state: sui.States { hover: 0.06 } }`.
+- **Hovered**, on a Mac and the web: nothing by default, as SwiftUI. `vein.Theme { state: vein.States { hover: 0.06 } }`.
 - **Focused**: the keyboard gets a ring. `colors.focus` colors it.
 
 ## Motion
@@ -253,46 +259,46 @@ words do not fit even then keeps their size and scrolls sideways.
 Every component moves on a spring with a name in `theme.motion`. Change one and everything that uses it follows.
 
 ```blood
-sui.Theme { motion: sui.Motion { slide: sui.spring(0.5, 0.4) } }   // thumbs, plates and lenses bounce more
-sui.Theme { motion: sui.Motion {}.paced(1.5) }                      // everything 1.5 times as long
+vein.Theme { motion: vein.Motion { slide: vein.spring(0.5, 0.4) } }   // thumbs, plates and lenses bounce more
+vein.Theme { motion: vein.Motion {}.paced(1.5) }                      // everything 1.5 times as long
 ```
 
-`sui.spring(seconds, bounce)` makes one, and `sui.springs(...)` one that comes and goes differently. With Reduce Motion
+`vein.spring(seconds, bounce)` makes one, and `vein.springs(...)` one that comes and goes differently. With Reduce Motion
 on, everything jumps to its end; you write nothing for that.
 
 Vein's own springs, for parts of yours that should move like the rest:
 
 | | For |
 |---|---|
-| `sui.instant_spring()` | What is tied to the pointer: hover, a press taking hold |
-| `sui.snap_spring()` | Small controls answering a tap |
-| `sui.settle_spring()` | The usual change of state |
-| `sui.reflow_spring()` | Layout moving out of the way |
-| `sui.glide_spring()` | Large surfaces: sheets, drawers, screens |
-| `sui.morph_spring()` | One shape becoming another: a menu out of its button |
-| `sui.pop_spring()` | A release with a little life in it |
+| `vein.instant_spring()` | What is tied to the pointer: hover, a press taking hold |
+| `vein.snap_spring()` | Small controls answering a tap |
+| `vein.settle_spring()` | The usual change of state |
+| `vein.reflow_spring()` | Layout moving out of the way |
+| `vein.glide_spring()` | Large surfaces: sheets, drawers, screens |
+| `vein.morph_spring()` | One shape becoming another: a menu out of its button |
+| `vein.pop_spring()` | A release with a little life in it |
 
 Changing the spring for one kind or one place works like
 any other field.
 
 ### A component's own animation
 
-`sui.live` reads the number that moves a component: a toggle's knob (0 off, 1 on), a slider's thumb, and how far a
+`vein.live` reads the number that moves a component: a toggle's knob (0 off, 1 on), a slider's thumb, and how far a
 sheet, menu, alert, popover, toast or disclosure group is open (0 to 1). Call it where you draw the component, with the
 same key.
 
 ```blood
-let knob = sui.live(v, "wifi", .Toggle)
+let knob = vein.live(v, "wifi", .Toggle)
 let on: f32 = if knob is .Some(k) { k.x } else { 0.0 }
 ```
 
-`sui.drive` holds that number where you want it, as a finger would, and `sui.release` lets it spring on. This opens a
+`vein.drive` holds that number where you want it, as a finger would, and `vein.release` lets it spring on. This opens a
 disclosure group as the page scrolls:
 
 ```blood
 let down = v.scroll_offset("page")
-if down > 0.0 { sui.drive(mut v, "more", .Disclosure, ui.clamp01(down / 120.0)) }
-sui.disclosure_group(mut v, e, "more", "More", s.open, .Open(!s.open)) { mut v => ... }
+if down > 0.0 { vein.drive(mut v, "more", .Disclosure, ui.clamp01(down / 120.0)) }
+vein.disclosure_group(mut v, e, "more", "More", s.open, .Open(!s.open)) { mut v => ... }
 ```
 
 A scroll view can also be moved from inside it, for a drag held near the edge of a page. `v.autoscroll(speed)` moves
@@ -304,40 +310,40 @@ For a number from a finger, see "Gestures of your own" in [components.md](compon
 ### Your own numbers, and what comes after
 
 ```blood
-let a = sui.animate(mut v, "fill", s.volume, e.theme.motion.settle)
+let a = vein.animate(mut v, "fill", s.volume, e.theme.motion.settle)
 if a.arrived { v.answer(.Filled) }       // true in the one draw in which it got there
 ```
 
-`sui.clock(mut v, name, running)` counts seconds while `running`. With it:
+`vein.clock(mut v, name, running)` counts seconds while `running`. With it:
 
 ```blood
 // A shake, in keyframes.
-let t = sui.clock(mut v, "shake", s.wrong)
-let x = sui.keyframes(t, [sui.Key { at: 0.0, value: 0.0 }, sui.Key { at: 0.08, value: -10.0 }, sui.Key { at: 0.16, value: 8.0 }, sui.Key { at: 0.26, value: 0.0 }])
+let t = vein.clock(mut v, "shake", s.wrong)
+let x = vein.keyframes(t, [vein.Key { at: 0.0, value: 0.0 }, vein.Key { at: 0.08, value: -10.0 }, vein.Key { at: 0.16, value: 8.0 }, vein.Key { at: 0.26, value: 0.0 }])
 
 // Stagger: each row starts a little after the one above.
-let since = sui.clock(mut v, "rows", s.shown)
+let since = vein.clock(mut v, "rows", s.shown)
 for i in 0..3u64 {
-    let p = sui.after(since, i.to_f32() * 0.04, e.theme.motion.reflow)
+    let p = vein.after(since, i.to_f32() * 0.04, e.theme.motion.reflow)
     ...
 }
 ```
 
-`sui.after(t, delay, spring)` is also how to run steps one after another. A running clock redraws every frame, so stop
+`vein.after(t, delay, spring)` is also how to run steps one after another. A running clock redraws every frame, so stop
 it when what you show is done.
 
 ### Appear, disappear, change
 
 ```blood
-fn swing(p: f32) -> sui.Pose { sui.Pose { dx: (1.0 - p) * -60.0, scale: 0.8 + 0.2 * p, opacity: p } }
+fn swing(p: f32) -> vein.Pose { vein.Pose { dx: (1.0 - p) * -60.0, scale: 0.8 + 0.2 * p, opacity: p } }
 
-sui.appear(mut v, e, "card", s.shown, sui.Appear { pose: .Some(swing), delay: 0.1 }) { mut v => ... }
-sui.swap(mut v, e, "steps", s.step, sui.Appear { pose: .Some(sui.from_right) }) { mut v, n => ... }
+vein.appear(mut v, e, "card", s.shown, vein.Appear { pose: .Some(swing), delay: 0.1 }) { mut v => ... }
+vein.swap(mut v, e, "steps", s.step, vein.Appear { pose: .Some(vein.from_right) }) { mut v, n => ... }
 ```
 
 `appear` is for one piece that comes and goes; call it also while `shown` is false, so that it can leave. `swap` is for
 content that changes: the old leaves as the new comes. A `Pose` says where the thing is when `p` of the way there.
-`sui.fade`, `rise`, `fall`, `from_left`, `from_right` and `pop` come with it.
+`vein.fade`, `rise`, `fall`, `from_left`, `from_right` and `pop` come with it.
 
 ### From one place to another, and layout
 
@@ -356,8 +362,8 @@ for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never run
 
 ## What each component lets you change
 
-`sui.Theme` fields, by component. Every component also follows `text`, `colors`, `motion` and `state`, and takes
-`sui.Only` for its kind, `e.with` for one place, `e.disabled` and `e.loading`.
+`vein.Theme` fields, by component. Every component also follows `text`, `colors`, `motion` and `state`, and takes
+`vein.Only` for its kind, `e.with` for one place, `e.disabled` and `e.loading`.
 
 | Component | Size and shape | Color | Motion | Your own drawing |
 |---|---|---|---|---|

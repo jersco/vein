@@ -1,7 +1,7 @@
 # Vein next to Expo
 
 What an app can do with the phone, package by package of Expo's SDK (version 58, December 2026), and how to do the same
-in Vein. [device.md](device.md) shows how to call each module, and [platforms.md](platforms.md#what-works-where) has the
+in Vein. [device.md](device.md) shows how to call each plugin, and [platforms.md](platforms.md#what-works-where) has the
 details of the Mac and the web.
 
 ✓ all of it, ◐ part of it, – not there. Blank: it means nothing on that platform.
@@ -10,7 +10,7 @@ details of the Mac and the web.
 
 | Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
 |---|---|---|---|---|---|---|
-| `keep-awake` | `phone.stay_awake` | ✓ | ✓ | ✓ | ✓ | |
+| `keep-awake` | `application.stay_awake` | ✓ | ✓ | ✓ | ✓ | |
 | `screen-orientation` | `screen.lock` | ✓ | ✓ | ◐ | | A browser holds it only in full screen. iPads and large Android screens may not listen |
 | `brightness` | `screen.set_brightness` | ✓ | ✓ | – | – | Browsers cannot |
 | `screen-capture` | `screen.protect`, `screen.watch_capture` | ✓ | ✓ | – | ◐ | |
@@ -25,24 +25,24 @@ details of the Mac and the web.
 
 | Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
 |---|---|---|---|---|---|---|
-| `image` | `sui.image`, `sui.picture` | ✓ | ✓ | ✓ | ✓ | |
+| `image` | `vein.image`, `vein.picture` | ✓ | ✓ | ✓ | ✓ | |
 | `imagemanipulator` | `photos.edit` | ✓ | ✓ | ✓ | ✓ | |
-| `imagepicker` | `photos.pick`, `pick_videos`, `take`, `record` | ◐ | ◐ | ◐ | ◐ | Filming was not tried on an iPhone, whose simulator has no camera. `photos.cropper` is a crop screen |
+| `imagepicker` | `photos.pick`, `pick_videos`; `camera.take`, `take_video` for the camera app | ◐ | ◐ | ◐ | ◐ | Filming was not tried on an iPhone, whose simulator has no camera. `photos.cropper` is a crop screen |
 | `camera` | `camera`, with `record` and `finish` for video | ◐ | ◐ | ◐ | ◐ | QR and bar codes are read on iPhone, Mac and in every browser; on Android QR codes so far, with the `barcodes` package. Recording was not tried on an iPhone or a Mac |
-| `media-library` | `library`: albums, pictures newest first, `copy`, `save` | ◐ | ◐ | ◐ | ◐ | A browser only saves. Reading was not tried on a Mac. Later: deleting and changing what is there |
+| `media-library` | `library`: albums, pictures newest first, `copy`, `save` into an album, `delete`, `favorite`, `add_to`; `photos.save` adds one without looking | ◐ | ◐ | ◐ | ◐ | A browser only saves. Neither reading nor changing was tried on a Mac |
 | `video-thumbnails` | `photos.frame` | ✓ | ✓ | ✓ | ✓ | |
 | `live-photo` | `livephoto` | ✓ | | ◐ | ✓ | A browser shows one but cannot pick it |
 | A document scanner (part of `camera`) | `scanner` | ✓ | ✓ | – | – | Android needs Google Play services |
-| `video` | `video.player` | ✓ | ◐ | ✓ | ✓ | Later: picture in picture on Android, which would shrink the whole app |
+| `video` | `video.view` | ✓ | ◐ | ✓ | ✓ | Picture in picture on Android was tried on an emulator only |
 
 ## Sound
 
 | Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
 |---|---|---|---|---|---|---|
-| `audio` | `sound` for short sounds and recording, `player` for long listening with lock screen controls | ✓ | ✓ | ✓ | ✓ | Later: recording while the app is away |
+| `audio` | `sound` for short sounds, `recorder` to record, `player` for long listening with lock screen controls | ✓ | ✓ | ✓ | ✓ | Recording while the app is away was tried on Android's emulator, not on an iPhone |
 | `speech` | `sound.speak`, `sound.voices` | ✓ | ✓ | ✓ | ✓ | |
 
-Turning what someone says into words is `speech` in Vein, which Expo's SDK does not have.
+Turning what someone says into words is `dictation` in Vein, which Expo's SDK does not have.
 
 ## Sensors
 
@@ -62,22 +62,22 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 | `sms` | `compose.message` | ✓ | ✓ | ◐ | ✓ | The same |
 | `print` | `printing` | ✓ | ✓ | ◐ | ✓ | A browser makes a PDF only of pictures |
 | `sharing` | `share`, and `receive` for what other apps share into yours | ✓ | ✓ | ◐ | ◐ | The web receives only [as an installed app](device.md#what-others-share-into-the-app) in Chrome and Edge. Receiving on a real iPhone and the Mac is not tried |
-| `linking` | `phone.open`, `phone.can_open`, `phone.Event.Opened`, and `"domains"` for your site's links | ◐ | ◐ | ◐ | ◐ | A browser only knows web, mail and telephone links |
-| `intent-launcher` | Links, and `phone.open_settings` | | ◐ | | | Later: any Android action |
+| `linking` | `application.open`, `application.can_open`, `native.Life.Opened`, and `"domains"` for your site's links | ◐ | ◐ | ◐ | ◐ | A browser only knows web, mail and telephone links |
+| `intent-launcher` | Links, and `application.open_settings` | | ◐ | | | Later: any Android action |
 | `webbrowser` | `web.open`, `web.sign_in` | ✓ | ✓ | ✓ | ✓ | |
 | `webview` | `webview.page`, `webview.browser` | ✓ | ✓ | ◐ | ✓ | On the web, `webview.browser` opens other sites in a tab |
-| `storereview` | `review.ask` | ✓ | ◐ | | ✓ | Play shows its box only to apps installed from Play: elsewhere nothing happens |
+| `storereview` | `review.request` | ✓ | ◐ | | ✓ | Play shows its box only to apps installed from Play: elsewhere nothing happens |
 
 ## The device
 
 | Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
 |---|---|---|---|---|---|---|
-| `device` | `phone.device`, `phone.about` | ✓ | ✓ | ◐ | ✓ | A browser does not name the phone |
-| `application`, `constants` | `phone.device`, `phone.about` | ✓ | ✓ | ◐ | ✓ | `phone.device` also says which store the copy came from |
-| `battery` | `phone.watch_battery` | ✓ | ✓ | ◐ | ✓ | |
-| `network`, `netinfo` | `phone.watch_network`, `phone.address` | ◐ | ◐ | ◐ | ◐ | Later: airplane mode |
-| `cellular` | `phone.cellular` | ◐ | ✓ | ◐ | | iPhones no longer name the carrier. Android names the generation from version 13 |
-| `localization` | `phone.locale`, `phone.watch_clock` | ✓ | ✓ | ◐ | ✓ | A browser does not say the currency |
+| `device` | `device.about` | ✓ | ✓ | ◐ | ✓ | A browser does not name the phone |
+| `application`, `constants` | `application.about` | ✓ | ✓ | ◐ | ✓ | It also says which store the copy came from |
+| `battery` | `device.watch_battery` | ✓ | ✓ | ◐ | ✓ | |
+| `network`, `netinfo` | `device.watch_network`, `device.network_address` | ◐ | ◐ | ◐ | ◐ | Later: airplane mode |
+| `cellular` | `cellular.about` | ◐ | ✓ | ◐ | | iPhones no longer name the carrier. Android names the generation from version 13 |
+| `localization` | `application.locale`, `application.watch_clock` | ✓ | ✓ | ◐ | ✓ | A browser does not say the currency |
 | `crypto` | Blood's `std.crypto`, with `secure.seed` for randomness | ✓ | ✓ | ✓ | ✓ | |
 | `haptics` | `haptics` | ✓ | ✓ | ◐ | | |
 | `clipboard` | `clipboard` | ◐ | ◐ | ◐ | ◐ | Words everywhere. Pictures with `copy_picture` and `paste_picture` ran on the iPhone simulator and the Android emulator, not in a browser or on a Mac |
@@ -87,29 +87,29 @@ Turning what someone says into words is `speech` in Vein, which Expo's SDK does 
 
 | Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
 |---|---|---|---|---|---|---|
-| `filesystem` | `files`, `http` with `save_to` | ✓ | ✓ | ✓ | ✓ | Later: watching a folder |
+| `filesystem` | `files`, `http` with `save_to`, and `transfers` for what goes on while the app is away | ✓ | ✓ | ✓ | ✓ | Later: watching a folder |
 | `document-picker` | `files.pick` | ✓ | ✓ | ✓ | ✓ | |
 | `sqlite` | `sqlite` | ✓ | ✓ | ✓ | ✓ | |
 | `securestore` | `secure` | ✓ | ✓ | ✓ | ✓ | |
 | `async-storage` | Saved app state, `sqlite`, `files` | ✓ | ✓ | ✓ | ✓ | |
 | `blob`, `asset`, `font` | In the framework | ✓ | ✓ | ✓ | ✓ | |
-| `calendar` | `people.add`, `agenda`, `remind`, `reminders`, `finish` | ✓ | ◐ | – | ◐ | Android keeps no reminders an app can reach. A browser only hands out a calendar file |
-| `contacts` | `people.pick`, `people.all` | ✓ | ✓ | ◐ | ◐ | A browser only picks, and only Chrome on Android |
+| `calendar` | `calendar.add`, `agenda`, `remind`, `reminders`, `complete` | ✓ | ◐ | – | ◐ | Android keeps no reminders an app can reach. A browser only hands out a calendar file |
+| `contacts` | `contacts.pick`, `contacts.all` | ✓ | ✓ | ◐ | ◐ | A browser only picks, and only Chrome on Android |
 
 ## Messages, background and accounts
 
 | Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
 |---|---|---|---|---|---|---|
 | `notifications` | `notify`, `push` | ✓ | ✓ | ◐ | ✓ | A browser shows local ones only while the app is open |
-| `background-task`, `background-fetch`, `task-manager` | `background` | ✓ | ✓ | ◐ | ✓ | A browser has no schedule |
-| `location` | `location`, `geofence` | ◐ | ◐ | ◐ | ◐ | `location.address_of` and `find` go from a place to its address and back. A browser cannot, and they have not been tried against Apple's or Google's maps |
+| `background-task`, `background-fetch`, `task-manager` | `background` | ✓ | ✓ | – | ✓ | A browser has no schedule |
+| `location` | `location`, `geofence`, `trip` | ◐ | ◐ | ◐ | ◐ | `location.address_of` and `find` go from a place to its address and back. A browser cannot, and they have not been tried against Apple's or Google's maps |
 | `apple-authentication` | `appleid` | ✓ | | – | ✓ | On the web, sign in with `web.sign_in` |
 | `auth-session` | `web.sign_in`, `secure.challenge` | ✓ | ✓ | ✓ | ✓ | |
 | `app-integrity` | `attest` | ✓ | ✓ | – | ◐ | Not yet tried against Apple's or Google's service |
 | `tracking-transparency` | `tracking` | ✓ | | | ◐ | Android has no such question, and its advertising id takes Google's ads library, which Vein does not bring |
 | `age-range` | | – | – | | | Later: new, and few apps must |
 | `updates`, `manifests` | | – | – | ✓ | – | Later: new code without the store. The web is new on every visit |
-| `widgets` | `home`, and [widgets.md](widgets.md) | ✓ | ◐ | | – | Android: Home Screen only. A Live Activity is a notification there. Widgets, it and Quick Settings tiles ran on an Android 15 emulator. The iPhone's Control Center controls were only built |
+| `widgets` | `widgets`, and [widgets.md](widgets.md) | ✓ | ◐ | | – | Android: Home Screen only. A Live Activity is a notification there. Widgets, it and Quick Settings tiles ran on an Android 15 emulator. The iPhone's Control Center controls were only built |
 | `app-intents` | `shortcuts`, with `"actions"` in app.json | ✓ | | | ◐ | Spotlight is `search`, below. Android has no Siri, but gets the quick actions on the icon |
 | `maps`, `map-view` | `maps` | ✓ | ◐ | ✓ | ✓ | Android draws OpenStreetMap's tiles: no key, no satellite pictures without a tile service of yours |
 | `stripe` | `store` sells digital goods | – | – | – | – | No: card payments are a company's own SDK and service |
@@ -125,12 +125,13 @@ Apps often want these, which Expo leaves to others.
 | Health data | `health`: Apple Health, and Health Connect on Android |
 | In-app purchases | `store`: the App Store and Google Play. No real purchase has been tried |
 | Home Screen quick actions | `shortcuts`, on iPhone and Android |
-| The phone's language model | `model`: Apple's on-device model, and Gemini Nano through ML Kit on the Android phones that have it, streamed or as a struct. Run on a Mac's model and in an iPhone simulator, never on a real iPhone; the Android side has never met a model. ML Kit brings Google's terms and sends Google metrics |
+| Events, errors and crashes to your own server | `report`: kept until the app has sent them, and no service built in. Run on an Android emulator, in headless Chrome, in an iPhone simulator and as a Mac app; on no real phone |
+| The phone's language model | `ai`: Apple's on-device model, and Gemini Nano through ML Kit on the Android phones that have it, streamed or as a struct. Run on a Mac's model and in an iPhone simulator, never on a real iPhone; the Android side has never met a model. ML Kit brings Google's terms and sends Google metrics |
 | Spotlight, app search | `search`: a hit opens the app at its address. On Android the launcher lists only the 11 newest, by title; seen on a Pixel emulator only. On a Mac not yet tried |
 | Bluetooth Low Energy | `ble`: finding, connecting, reading, writing, notifications. Not yet run against a device: it needs a real phone |
 | NFC | `nfc`: reading and writing NDEF tags. Not yet run against a tag: it needs a real phone. An iPhone also needs a paid team |
 
-A module of your own is a plugin: [plugins.md](plugins.md).
+A plugin of your own is a plugin: [plugins.md](plugins.md).
 
 ## Components
 
@@ -138,13 +139,13 @@ Expo wraps the system's own views for these. Vein draws its own, so they need no
 
 | Expo package | In Vein |
 |---|---|
-| `slider`, `segmented-control`, `picker`, `date-time-picker`, `view-pager` | `sui.slider`, the segmented and menu pickers, `date_picker`, `time_picker`, `pager` |
-| `checkbox` | `sui.toggle`, or `sui.check` for a row with a box to tick |
+| `slider`, `segmented-control`, `picker`, `date-time-picker`, `view-pager` | `vein.slider`, the segmented and menu pickers, `date_picker`, `time_picker`, `pager` |
+| `checkbox` | `vein.toggle`, or `vein.check` for a row with a box to tick |
 | `flash-list` | Lazy lists |
 | `linear-gradient`, `mesh-gradient`, `masked-view`, `skia`, `gl-view`, `svg`, `symbols` | Drawn by the framework: gradients, clipping, shapes, paths and icons |
 | `blur-view`, `glass-effect` | Nothing. Vein does not blur what is behind ([compared.md](compared.md)) |
-| `reanimated`, `gesture-handler`, `keyboard-controller` | Built in. Two fingers pinch and turn with `pan(.Pinch)`, and `sui.zoomable` zooms a picture |
-| `router`, `screens`, `ui` | Navigation in `sui`, and `sui.addresses` for the web's address bar. A link does not open a page on a phone yet |
+| `reanimated`, `gesture-handler`, `keyboard-controller` | Built in. Two fingers pinch and turn with `pan(.Pinch)`, and `vein.zoomable` zooms a picture |
+| `router`, `screens`, `ui` | Navigation in `vein`, and `vein.addresses` for the web's address bar. A link does not open a page on a phone yet |
 
 Expo's build tools and services (`expo`, `dev-client`, `dev-menu`, `build-properties`, `brownfield`, `fingerprint`,
 `server`, `observe`) have their counterpart in the `vein` command.

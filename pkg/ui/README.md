@@ -1,7 +1,7 @@
 # `ui`: the engine
 
 An app says what is on the screen; the engine works out where everything is, how it gets there, and what a touch means.
-It knows no component and no color of ours: those are in [`pkg/sui`](../sui). It grew out of Blood's own `ui` package.
+It knows no component and no color of ours: those are in [`pkg/vein`](../vein). It grew out of Blood's own `ui` package.
 
 A frame goes through four phases:
 

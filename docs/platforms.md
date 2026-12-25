@@ -42,7 +42,7 @@ one ends and the other begins, and the app can go on to move it.
 
 An app that has to fetch something before it has anything to show can keep the screen up. `"launch_hold"` in `app.json`
 is the most seconds it waits, a whole number from 1 to 10, and `screen.ready` takes it away sooner. It takes the
-`screen` module, and vein refuses to build a held screen without it:
+`screen` plugin, and vein refuses to build a held screen without it:
 
 ```json
 "launch_hold": 5
@@ -126,7 +126,7 @@ readers, and typing goes through a real text field, so other languages' keyboard
   before the first frame.
 - **Other sites** answer `http` only if they allow it (CORS). Your own server can.
 - **Maps** come from OpenStreetMap: see [Maps](#maps).
-- **Back and addresses** are the browser's once the app says where it is, with [`sui.addresses`](components.md#addresses).
+- **Back and addresses** are the browser's once the app says where it is, with [`vein.addresses`](components.md#addresses).
   Without that, the Back button leaves the app.
 - **Search engines** see only the app's name. Use an ordinary site for pages that people should find.
 
@@ -137,29 +137,35 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 
 ## What works where
 
-| Module | Mac | Web |
+| Plugin | Mac | Web |
 |---|---|---|
-| `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `speech`, `video`, `web`, `maps`, `camera`, `location` | Yes | Yes. A page embeds only if its site allows it |
+| `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `recorder`, `dictation`, `video`, `web`, `maps`, `location` | Yes | Yes. A page embeds only if its site allows it |
+| `camera` | Yes. The camera app's `take` and `take_video` were not tried | Yes. `take` and `take_video` ask for a file, which a phone's browser fills from its camera |
 | `secure` | Keychain | Encrypted with a key that the browser does not give out |
 | `screen` | Only hearing when the screen is recorded | Only holding it one way, in full screen or an installed app |
-| `library` | Yes | Downloads the file |
+| `library` | Yes, without `choose`. Changing it was not tried | Downloads on `save`. The rest answers `unavailable` |
 | `compose` | Yes, when Mail or Messages is set up | Opens the person's mail or messaging app. No attached files |
 | `printing` | Yes | Prints. A PDF only of pictures |
 | `notify` | Yes | Only while the app is open |
 | `push` | Yes, on a paid Apple team | Web Push, with a key of yours |
-| `background` | Yes | Transfers while the page is open. No schedule |
-| `geofence` | Yes | Follows while the page is open. No fences |
+| `background` | Yes | No. A browser runs nothing for a closed page |
+| `transfers` | Yes | While the page is open |
+| `geofence` | Yes | No fences |
+| `trip` | Yes | While the page is open |
 | `biometrics` | Touch ID | No |
 | `passkeys` | Yes, with a site of yours | Yes |
 | `appleid` | Yes, on a paid Apple team | No. Use `web.sign_in` with your server |
-| `people` | Yes. Android has no reminders | Picking a contact in Chrome on Android, and a calendar file to save. No reading |
+| `contacts` | Yes | Picking one, in Chrome on Android. No reading |
+| `calendar` | Yes. Android has no reminders | A calendar file to save. No reading |
 | `motion` | No | Tilt on phones, the other sensors in few browsers. No steps |
 | `scanner` | No | No |
 | `nfc` | No | Chrome on Android |
 | `ble` | Not tried | Chrome and Edge, where the person picks from the browser's list. No signal strength |
 | `livephoto` | Yes | Shows and plays one. No picking |
 | `player` | Yes | Yes, with the browser's media buttons |
-| `phone` | Yes. No mobile network | No local address, currency or phone's name |
+| `application` | Yes | No currency, install date or store |
+| `device` | Yes | No network address or maker, and a model only in some browsers |
+| `cellular` | No mobile network | Only in some browsers |
 | `haptics` | No | A buzz on Android |
 | `store` | In an app from the App Store. [Practice products](device.md#selling-and-practicing-it) in a simulator | Practice products while you develop |
 | `health` | No | No |
@@ -167,20 +173,21 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `receive` | Not tried | No |
 | `attest` | Not tried | No |
 | `tracking` | Not tried | No |
-| `home`: widgets, Live Activities | Widgets | No |
+| `widgets`: widgets, Live Activities | Widgets | No |
 
-What is missing answers with an `unavailable` error, never a crash, so one `Failed` case covers it.
+What is missing answers with an `unavailable` error, never a crash, so one `Failed` case covers it. So does
+`library.favorite` on Android 10, which has no favorites.
 
 ## Wide windows
 
-`form` and `navigation` keep their cards in a column in the middle, at most `sui.Space { widest: 760.0 }` wide, and a
-sheet becomes a card in the middle. For more on a wide screen there are `sui.split_view`, columns side by side that
-become screens that push where there is no room, and `sui.sidebar_view` for a [window with a
+`form` and `navigation` keep their cards in a column in the middle, at most `vein.Space { widest: 760.0 }` wide, and a
+sheet becomes a card in the middle. For more on a wide screen there are `vein.split_view`, columns side by side that
+become screens that push where there is no room, and `vein.sidebar_view` for a [window with a
 sidebar](components.md#settings-windows). Or look at the size yourself: `if v.width() > 900.0 { ... }`.
 
 ## Not done
 
 - No native Windows or Linux app, only the installed web app. Blood can draw on both by itself, but not yet with the parts
-  added here: gestures and the modules.
+  added here: gestures and the plugins.
 - No app with several windows. The Mac's menu bar lists your [commands](components.md#command-palette-and-shortcuts),
   but takes nothing else of yours.

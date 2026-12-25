@@ -19,6 +19,6 @@ One word for one thing, in code, docs and reviews.
 | **Overlay** | What lies over the page for a while: sheet, alert, dialog, menu. One behavior for all: opening, leaving, where it hangs, how it is dismissed, focus |
 | **Token** | A color, size, corner, font or spring with a name. The look is all of them together |
 | **Component** | A behavior and tokens put together: what an app uses |
-| **Plugin** | Something an app can add: a feature of the device such as the camera, somebody's service, or components. One folder with its declaration, its Blood side, one adapter for each platform and one for tests. Those in `pkg/modules` are ours and can do nothing that a stranger's cannot |
+| **Plugin** | Something an app can add: a feature of the device such as the camera, somebody's service, or components. One folder with its declaration, its Blood side, one adapter for each platform and one for tests. Those in `pkg/plugins` are ours and can do nothing that a stranger's cannot |
 | **Declaration** | A plugin's calls and events, written once as two Blood enums. The typed side for each platform is made from it |
 | **Host contract** | The numbers a host and Blood share: kinds of events, flags, roles. Written once in Blood, made for the hosts |

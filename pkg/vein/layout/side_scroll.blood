@@ -1,0 +1,53 @@
+/// A strip of things wider than its place, moved sideways under a finger: a row of chips that runs off the screen.
+namespace vein
+
+/// `wide` is how wide what is in it is, `h` how high it is, and `w` how wide its place is (the window, when not
+/// given). `body` declares what is in it, left to right. A flick glides on as a list's does, and it springs back from
+/// past either end. Give several strips one `View.slide` as `moved`, and they move together. Give the colour under it
+/// as `fade`, and an edge with more beyond it fades into that.
+///
+/// ```blood
+/// vein.side_scroll(mut v, e, "scopes", 560.0, 44.0) { mut v =>
+///     for i in 0..names.len() { vein.button(mut v, e, "chip$i", names[i], .Pick(i)) }
+/// }
+/// ```
+@inline
+pub fn side_scroll<Msg>(mut v: ui.View<Msg>, e: Env, key: str, wide: f32, h: f32, body: |mut ui.View<Msg>| -> (), w: f32 = 0.0, gap: f32 = 8.0, lead: f32 = 0.0, moved: Option<ui.Slide> = .None, fade: Option<ui.Color> = .None) {
+    let room = if w > 0.0 { w } else { v.width() }
+    let most = std.num.max<f32>(wide - room, 0.0)
+    let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { w: .Fixed(room), h: .Fixed(h), style: clip }) { mut v =>
+        // Strips that move as one share `moved`.
+        let own = v.slide("at", 0.0)
+        let at = moved ?? own
+        let from = v.slide("from", 0.0)
+        if v.pan(.Sideways) is .Some(ev) {
+            if ev.kind is .Start { v.slide_set(from, at.x) }
+            let start = if ev.kind is .Start { at.x } else { from.x }
+            let x = start - ev.dx
+            // Past an end it follows at under half the finger's pace.
+            if x < 0.0 { x *= 0.4 } else if x > most { x = most + (x - most) * 0.4 }
+            if ev.kind is .End | .Cancel { v.slide_fling(at, x, 0.0 - ev.vx, 0.0, most) } else { v.slide_hold(at, x, 0.0 - ev.vx) }
+        }
+        v.row("strip", ui.Box { w: .Fixed(std.num.max<f32>(wide, room)), h: .Fixed(h), gap, align: .Center, pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.shift(0.0 - at.x, 0.0)
+            body(mut v)
+        }
+        if fade is .Some(ground) {
+            if at.x < most - 0.5 { side_fade(mut v, "more", ground, room - FADE_WIDE, h, false) }
+            if at.x > 0.5 { side_fade(mut v, "before", ground, 0.0, h, true) }
+        }
+    }
+}
+
+priv const FADE_WIDE: f32 = 28.0
+
+/// A strip from clear to `ground`, `left` points from the start; from `ground` to clear when `from_ground`.
+priv fn side_fade<Msg>(mut v: ui.View<Msg>, key: str, ground: ui.Color, left: f32, h: f32, from_ground: bool) {
+    let clear = ground.with_alpha(0.0)
+    let shade = ui.Gradient { from: if from_ground { ground } else { clear }, to: if from_ground { clear } else { ground } }
+    v.col(key, ui.Box { w: .Fixed(FADE_WIDE), h: .Fixed(h), style: v.style(ui.Style { gradient: .Some(shade), pad: ui.Insets.zero() }) }) { mut v =>
+        v.shift(left, 0.0)
+        v.decorative()
+    }
+}

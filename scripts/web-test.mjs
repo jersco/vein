@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { codeReader, lean } from '../pkg/modules/camera/web/codes.js'
+import { codeReader, lean } from '../pkg/plugins/camera/web/codes.js'
 import { Native, Reader } from '../pkg/ui/web/native.js'
 
 const file = (path) => readFileSync(new URL(`../${path}`, import.meta.url))
@@ -36,7 +36,7 @@ async function looks(read, picture, most) {
     return 0
 }
 
-const wasm = { wasmBinary: file('pkg/modules/camera/web/zxing/reader/zxing_reader.wasm') }, bars = ean13('4006381333931')
+const wasm = { wasmBinary: file('pkg/plugins/camera/web/zxing/reader/zxing_reader.wasm') }, bars = ean13('4006381333931')
 assert.equal(await looks(await codeReader(wasm), drawn(bars, 0), 2), 1, 'a level code is read at once')
 assert.ok(await looks(await codeReader(wasm), drawn(bars, 63), 80), 'a leaning code is read after a few looks')
 assert.equal(await (await codeReader(wasm))(drawn('', 0)), null, 'an empty picture has no code')
@@ -45,8 +45,8 @@ assert.deepEqual([turned.width, turned.height, turned.data.length], [4, 4, 64], 
 
 // The camera where the browser has no reader of its own and ours does not load, with everything around it made up here.
 const folder = mkdtempSync(join(tmpdir(), 'vein-camera-'))
-writeFileSync(join(folder, 'blood.mjs'), 'export class Failure { constructor(code, words) { this.code = code; this.words = words } }')
-writeFileSync(join(folder, 'camera.mjs'), String(file('pkg/modules/camera/camera.js')).replace("from 'blood'", "from './blood.mjs'"))
+writeFileSync(join(folder, 'blood.mjs'), 'export class Failure { constructor(code, words) { this.code = code; this.words = words } }\nexport const choose = async () => []')
+writeFileSync(join(folder, 'camera.mjs'), String(file('pkg/plugins/camera/camera.js')).replace("from 'blood'", "from './blood.mjs'"))
 
 /** How many of the readers to come fail to load. */
 let failing = 0
@@ -109,7 +109,7 @@ rmSync(folder, { recursive: true })
 // The kinds of address that are never opened are listed once, in pkg/native: Blood asks there before a call leaves, and
 // a host that decides alone is sent the list. A host with a list of its own would differ from it one day.
 for (const host of ['web/web.js', 'web/Web.swift', 'web/Web.kt', 'webview/webview.js', 'webview/Webview.swift', 'webview/Webview.kt']) {
-    assert.ok(!/vbscript/.test(String(file(`pkg/modules/${host}`))), `pkg/modules/${host} lists the refused kinds again: take them from native.never_opened_schemes()`)
+    assert.ok(!/vbscript/.test(String(file(`pkg/plugins/${host}`))), `pkg/plugins/${host} lists the refused kinds again: take them from native.never_opened_schemes()`)
 }
 
 // Firefox refuses an import map that comes after a module or a preload of one, which {head} has.
@@ -126,9 +126,9 @@ globalThis.history = { state: null, replaceState: (_state, _title, url) => rewri
 globalThis.document = { addEventListener: () => {} }
 globalThis.addEventListener = (name, f) => { listeners[name] = f }
 const hears = (...[, , , , bytes]) => {
-    const r = new Reader(bytes), [module, event] = [r.text(), r.text()]
+    const r = new Reader(bytes), [plugin, event] = [r.text(), r.text()]
     r.flag()
-    heard.push(event === 'opened' ? `${module} ${event} ${r.text()}` : `${module} ${event}`)
+    heard.push(event === 'opened' ? `${plugin} ${event} ${r.text()}` : `${plugin} ${event}`)
     return true
 }
 const native = new Native({ config: {}, send: hears }, {})

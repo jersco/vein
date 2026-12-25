@@ -36,11 +36,11 @@ fn a(mut out: Vec<M>, go: bool, send: |u64| -> M) {
 ```
 
 It compiles when `maybe` always calls `body`. In a component: a row or column with such a callback, then a loop that
-uses `send`. Move the row into a function of its own, as `code_row` in `pkg/sui/controls/color_panel.blood` does.
+uses `send`. Move the row into a function of its own, as `code_row` in `pkg/vein/controls/color_panel.blood` does.
 `vein check` does not see it; a test or a build does.
 
-So nothing an app passes around holds a function: not `sui.Env`, `ui.View` or `System`. A theme names painters by number
-(`sui.Parts`) and keeps what differs for a kind as data (`Theme.only`). `gallery/style_tests.blood` has a test that uses
+So nothing an app passes around holds a function: not `vein.Env`, `ui.View` or `System`. A theme names painters by number
+(`vein.Parts`) and keeps what differs for a kind as data (`Theme.only`). `gallery/style_tests.blood` has a test that uses
 an `Env` after such a loop.
 
 ## A body passed on by a function that is not `@inline`
@@ -50,7 +50,7 @@ function that draws the page, not the one at fault: a function without `@inline`
 places, one of them inside another `body`. A `section` in what it is given is enough.
 
 Call `body` in one place. Where two kinds of box can be around it, open the box in a function of its own that returns the
-`ui.Group`, call `body`, and close it with `v.end` (`open_page` in `pkg/sui/containers/header.blood`).
+`ui.Group`, call `body`, and close it with `v.end` (`open_page` in `pkg/vein/containers/header.blood`).
 
 ## A part's argument used again by a part inside its block
 
@@ -59,16 +59,16 @@ function hands a value to a part that takes a block, and that block hands the sa
 block:
 
 ```blood
-fn open_row(mut v: ui.View<Msg>, e: sui.Env, body: |mut ui.View<Msg>| -> ()) {
-    sui.row(mut v, e, "row") { mut v =>
-        sui.pressable(mut v, e, "open", "Open", ui.Box {}, .Open) { mut v, _down => body(mut v) }  // `e` again
+fn open_row(mut v: ui.View<Msg>, e: vein.Env, body: |mut ui.View<Msg>| -> ()) {
+    vein.row(mut v, e, "row") { mut v =>
+        vein.pressable(mut v, e, "open", "Open", ui.Box {}, .Open) { mut v, _down => body(mut v) }  // `e` again
     }
 }
 ```
 
 Give the inner part a second name, `let inside = e` above the row and `inside` here. `Env` is copied, so it costs
 nothing. The same for a key or words: `key.clone()`, or a literal. `@inline` does not change it. It is why
-`sui` once seemed closed to components of an app's own; [components.md](components.md#a-component-of-your-own) has the
+`vein` once seemed closed to components of an app's own; [components.md](components.md#a-component-of-your-own) has the
 way to write one.
 
 ## A block cannot give away what it captured
@@ -77,8 +77,8 @@ way to write one.
 `unsupported closure: a closure is second-class`, which names neither the value nor the reason.
 
 ```blood
-fn open(mut v: ui.View<Msg>, e: sui.Env, move msg: Msg) {
-    sui.row(mut v, e, "row") { mut v => sui.button(mut v, e, "go", "Go", sui.ButtonSpec {}, msg) }  // gives `msg` away
+fn open(mut v: ui.View<Msg>, e: vein.Env, move msg: Msg) {
+    vein.row(mut v, e, "row") { mut v => vein.button(mut v, e, "go", "Go", vein.ButtonSpec {}, msg) }  // gives `msg` away
 }
 ```
 

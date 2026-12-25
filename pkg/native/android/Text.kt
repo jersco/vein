@@ -16,7 +16,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 
 /** Text input that needs Android's own: many lines with selection and spelling, and passwords with autofill. */
-class TextModule : Plugin() {
+class TextPlugin : Plugin() {
     override fun view(kind: String) = when (kind) { "editor" -> TextInput(this, false); "secure" -> TextInput(this, true); else -> null }
 }
 
@@ -36,7 +36,7 @@ private class Echo {
 }
 
 @SuppressLint("ViewConstructor")
-class TextInput(module: Plugin, private val secret: Boolean) : NativeView(module), TextWatcher {
+class TextInput(plugin: Plugin, private val secret: Boolean) : NativeView(plugin), TextWatcher {
     private val input = Typed(context)
     private val echo = Echo()
     private var putting = false
@@ -58,12 +58,12 @@ class TextInput(module: Plugin, private val secret: Boolean) : NativeView(module
         input.setOnFocusChangeListener { _, on ->
             if (on) say("focus")
             // The keyboard goes when no other field takes over, however the focus was lost.
-            else { say("blur"); module.native.view.later.post { if (module.native.view.activity.currentFocus?.onCheckIsTextEditor() != true) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(module.native.view.windowToken, 0) } }
+            else { say("blur"); plugin.native.view.later.post { if (plugin.native.view.activity.currentFocus?.onCheckIsTextEditor() != true) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(plugin.native.view.windowToken, 0) } }
         }
         input.setOnEditorActionListener { _, action, _ ->
             if (!secret || action != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
             context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
-            module.native.view.requestFocus()
+            plugin.native.view.requestFocus()
             say("done")
             true
         }

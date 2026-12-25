@@ -194,7 +194,7 @@ The shorter-interval check for exact powers of two and register layout conventio
 
 The `barcodes` package of Vein puts `com.google.zxing:core` 3.6.0 into an Android app that has it, unchanged. A browser
 that cannot read codes by itself fetches ZXing-C++ built as WebAssembly from the app's own server:
-`pkg/modules/camera/web/zxing/LICENSE.txt` has its notices.
+`pkg/plugins/camera/web/zxing/LICENSE.txt` has its notices.
 
 - Copyright (c) ZXing authors
 - Licensed under the Apache License, Version 2.0 (text below)
@@ -532,9 +532,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   build puts the licence into the app.
 - The files under `gallery/assets/` that come from Lucide, Phosphor, Space Grotesk and DM Serif Display
   have their licences in `gallery/assets/licenses/`.
-- SQLite 3.55.0 for the web in `pkg/modules/sqlite/web/`, from the npm package `@sqlite.org/sqlite-wasm`: public domain, with
+- SQLite 3.55.0 for the web in `pkg/plugins/sqlite/web/`, from the npm package `@sqlite.org/sqlite-wasm`: public domain, with
   glue code from Emscripten (MIT). The notice is at the top of `sqlite3.mjs`.
-- Google's and AndroidX's libraries for Android that a module names in `android.libraries` (Firebase Cloud Messaging for
+- Google's and AndroidX's libraries for Android that a plugin names in `android.libraries` (Firebase Cloud Messaging for
   `push`, Google Play services' location for `geofence`, Play Billing for `store`, Play Integrity for `attest`, and what
   those need). They are not in
   this repository: they are downloaded from Google when an app is built. Those under `com.google.android.gms` and
@@ -543,17 +543,17 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   Terms](https://developer.android.com/guide/playcore/license), and `integrity` the [Play Integrity API
   Terms](https://developer.android.com/google/play/integrity/overview#tos). The rest are under the Apache License 2.0
   (`native/android/APACHE-2.0.txt`). The build puts their notices into the app's `licenses.txt`.
-- What `model` takes on Android besides: ML Kit, under the [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms)
+- What `ai` takes on Android besides: ML Kit, under the [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms)
   and [GenAI terms](https://developers.google.com/ml-kit/genai-terms), and Guava (Google) and
   [kotlinx-coroutines](https://github.com/Kotlin/kotlinx.coroutines), core and guava (JetBrains), under the Apache License
-  2.0 (`native/android/APACHE-2.0.txt`). Downloaded when an app with `model` is built, and in no other app.
+  2.0 (`native/android/APACHE-2.0.txt`). Downloaded when an app with `ai` is built, and in no other app.
 
 ## Hex — MIT License
 
-Vein's look, the values in `pkg/sui/tokens/`, takes its palette and measures from Hex, Anomaly's dictation app
-(<https://github.com/anomalyco/hex>), and the dot field of its progress bar (`dot_field` in `pkg/sui/controls.blood`)
-follows Hex's Dot Scope. The settings window (`sidebar_view` in `pkg/sui/shell`, the rows, headings and keycaps in
-`pkg/sui/containers`) takes its measures and the shape of its keycaps from Hex's. Hex's name, logo and icons are not
+Vein's look, the values in `pkg/vein/tokens/`, takes its palette and measures from Hex, Anomaly's dictation app
+(<https://github.com/anomalyco/hex>), and the dot field of its progress bar (`dot_field` in `pkg/vein/controls/controls.blood`)
+follows Hex's Dot Scope. The settings window (`sidebar_view` in `pkg/vein/shell`, the rows, headings and keycaps in
+`pkg/vein/containers`) takes its measures and the shape of its keycaps from Hex's. Hex's name, logo and icons are not
 used.
 
 ```
@@ -582,12 +582,12 @@ SOFTWARE.
 
 ## Inter — SIL Open Font License 1.1
 
-`pkg/sui/fonts/Inter.ttf` is the Inter typeface, cut down to Latin, Greek and Cyrillic in weights 400 to 700. `vein new`
+`pkg/vein/fonts/Inter.ttf` is the Inter typeface, cut down to Latin, Greek and Cyrillic in weights 400 to 700. `vein new`
 copies it into every new app.
 
 - Copyright (c) 2016 The Inter Project Authors (<https://github.com/rsms/inter>)
 - Licensed under the SIL Open Font License, Version 1.1; the full text is in
-  [sui/fonts/Inter-OFL.txt](sui/fonts/Inter-OFL.txt). An app that ships the font ships that file with it.
+  [vein/fonts/Inter-OFL.txt](vein/fonts/Inter-OFL.txt). An app that ships the font ships that file with it.
 
 ## Rune — MIT License
 

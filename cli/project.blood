@@ -2,16 +2,20 @@
 ///
 ///     notes/
 ///       app.json         name, bundle identifier, permission texts
-///       package.blood    the Blood package and the modules it uses
+///       package.blood    the Blood package and the plugins it uses
 ///       app.blood        your code
 ///       widget/          home screen widgets, if there are any
 ///       assets/          files that go into the app
 ///       .vein/           the framework, put there by `vein`. Not yours to edit, and not for git
-namespace vein
+namespace tool
 
-pub const VERSION: str = "0.2.4"
+pub const VERSION: str = "0.2.5"
 /// The compiler that goes with it.
 pub const BLOOD: str = "0.0.22"
+/// What a phone, a Mac and a browser say when Blood has stopped, and what the button there says. Each build writes
+/// them where its host reads them.
+pub const STOPPED: str = "Something went wrong."
+pub const START_AGAIN: str = "Start again"
 
 pub struct App {
     /// The Blood package. The commands know the app by it.
@@ -26,7 +30,7 @@ pub struct App {
 /// A Blood package the project knows: one of its own folders, one of the framework's, one fetched from `url`, or a copy of
 /// the folder `source`.
 pub struct Pack { name: str, folder: str, deps: Vec<str>, url: str = "", source: str = "" }
-pub struct Module { name: str, folder: str, info: Data }
+pub struct Plugin { name: str, folder: str, info: Data }
 
 pub struct Project {
     /// The framework's folder, where this tool lives.
@@ -45,10 +49,17 @@ pub struct Project {
 /// Files the tool writes for Xcode.
 pub const MADE: str = ".vein/made"
 
-/// `"background_recording"` in app.json, for an app that uses `sound`: a recording goes on while the app is left. The
-/// words are what Android's notification says, `true` for "Recording". None when the app does not ask.
-pub fn recording_away(config: Data, mods: Vec<Module>) -> Option<str> {
-    if !mods.any({ m => m.name == "sound" }) { return .None }
+/// The Android service that keeps a recording going, as the plugin.json of a package that records names it in
+/// `"background_recording"`. None for an app with no such package.
+pub fn recording_service(mods: Vec<Plugin>) -> Option<str> {
+    for m in mods { if m.info.word("background_recording", "") != "" { return .Some(m.info.word("background_recording", "")) } }
+    .None
+}
+
+/// `"background_recording"` in app.json, for an app with a package that records: a recording goes on while the app is
+/// left. The words are what Android's notification says, `true` for "Recording". None when the app does not ask.
+pub fn recording_away(config: Data, mods: Vec<Plugin>) -> Option<str> {
+    if recording_service(mods) is .None { return .None }
     if config.flag("background_recording") { return .Some("Recording") }
     let words = config.word("background_recording", "")
     if words == "" { .None } else { .Some(words) }
@@ -200,10 +211,10 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
         if seen.get_view(k.name) is .Some(other) { fail Stop { words: "Two packages are called ${k.name}: one from $other and one from $where_. One of them needs another name." } }
         seen.insert(k.name.clone(), where_)
     }
-    // A plugin may also name, in its module.json, the modules it needs: a fetched one cannot list them in package.blood.
+    // A plugin may also name, in its plugin.json, the plugins it needs: a fetched one cannot list them in package.blood.
     for i in 0..p.packs.len() {
         let owner = p.packs[i].name.clone()
-        let .Some(file) = p.manifest_file(p.packs[i].folder) else { continue }
+        let .Some(file) = p.manifest_file(p.packs[i].folder)? else { continue }
         for name in parse(read_text(p.path(file))?, file)?.words("uses") {
             if p.pack(name) is .None { fail Stop { words: "$owner needs the plugin $name, which is not here. Add it with: vein add, and the git address or folder of $name." } }
             if !has(p.packs[i].deps, name) { p.packs[i].deps.push(name.clone()) }
@@ -284,14 +295,14 @@ pub fn Project.used(p: Project, name: str) -> Vec<Pack> {
     seen
 }
 
-/// The packages among them that bring code for the phone or the browser. One that names no files in module.json brings
+/// The packages among them that bring code for the phone or the browser. One that names no files in plugin.json brings
 /// what lies in its folder: every .swift and .kt file, and `<name>.js`.
-pub fn Project.modules(p: Project, name: str) -> Vec<Module> needs { std.sys.Fs } fails { Stop } {
-    let found: Vec<Module> = []
+pub fn Project.plugins(p: Project, name: str) -> Vec<Plugin> needs { std.sys.Fs } fails { Stop } {
+    let found: Vec<Plugin> = []
     for k in p.used(name) {
         let info = p.plugin_info(k.name, k.folder)?
         if info.fields().len() == 0 { continue }
-        let m = Module { name: k.name.clone(), folder: k.folder.clone(), info }
+        let m = Plugin { name: k.name.clone(), folder: k.folder.clone(), info }
         p.check_plugin(m)?
         found.push(m)
     }

@@ -10,7 +10,7 @@ import java.io.InputStream
 import java.util.UUID
 
 /**
- * How modules name files. A path is relative to the app's documents, `tmp:` paths are temporary, and `asset:` paths are
+ * How plugins name files. A path is relative to the app's documents, `tmp:` paths are temporary, and `asset:` paths are
  * files in the app's `assets` folder.
  */
 class Files(private val context: Context) {

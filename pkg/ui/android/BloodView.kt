@@ -47,7 +47,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private const val Tick = 1; private const val Resize = 2
-private const val Scroll = 6; private const val Key = 7; private const val Commit = 16; private const val Action = 17
+private const val Scroll = 6; private const val Key = 7; private const val Commit = 16; private const val Action = 17; private const val KeyUp = 18
 private const val Select = 256; private const val Traits = 257; internal const val Answer = 258; internal const val PictureCame = 259; internal const val Later = 0x10000 /* ui.ios.LATER */; private const val Pan = 260
 private const val Family = 262 // ui.ios.EV_FAMILY
 internal const val Away = 272 // ui.EV_AWAY
@@ -157,14 +157,22 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             if (code == 0L) { fail("The app did not load: ${Host.trouble()}"); return }
             Start.mark("code")
             Host.use(code)
-            handle = Host.open(saved)
-            if (handle == 0L) handle = Host.open(null)
+            handle = open(saved)
         }
         Start.mark("open")
         native.start(fresh = !unseen)
-        Start.mark("modules")
+        Start.mark("plugins")
         requestFocus()
     }
+    /** Opens the app from what it saved, or afresh when that stops it. */
+    private fun open(saved: ByteArray?): Long {
+        val kept = Host.open(saved)
+        if (kept != 0L) return kept
+        stops(0)
+        return Host.open(null).also { if (it == 0L) stops(0) }
+    }
+    /** Tells whoever listens, when Blood has just stopped. */
+    private fun stops(app: Long): String? = Host.trap()?.also { Stops.tell(app, it, config.optBoolean("dev")) }
     fun stop() {
         later.removeCallbacks(due)
         failure?.let(::hideOver)
@@ -183,8 +191,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             failure = null
             broken = false
             Host.use(code)
-            handle = Host.open(saved)
-            if (handle == 0L) handle = Host.open(null)
+            handle = open(saved)
         }
         if (kept != 2) native.start()
         letGo()
@@ -195,7 +202,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     fun saved(): ByteArray? = Saved.read(activity)
     private val keep = Runnable {
         if (broken || handle == 0L) return@Runnable
-        Saved.write(activity, Host.snapshot(handle) ?: return@Runnable)
+        Saved.write(activity, Host.snapshot(handle) ?: run { stops(handle)?.let { fail("Blood stopped: $it") }; return@Runnable })
     }
     /** Something came while the app cannot draw. See `Headless.wake`. */
     fun wake(id: Long, packet: ByteArray): Int = if (broken || handle == 0L || busy) 0 else Headless.wake(activity, handle, id, packet)
@@ -211,8 +218,11 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(if (dark) Color.BLACK else Color.WHITE)
-            addView(TextView(activity).apply { text = if (config.optBoolean("dev")) words else "Something went wrong."; textSize = 17f; gravity = Gravity.CENTER; setPadding(48, 48, 48, 48); setTextColor(if (dark) Color.WHITE else Color.BLACK) }, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-            addView(Button(activity).apply { text = "Start again"; setOnClickListener { activity.recreate() } }, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            val said = if (config.optBoolean("dev")) words else config.optString("stopped")
+            // A screen reader says it as the screen comes up.
+            accessibilityPaneTitle = said
+            addView(TextView(activity).apply { text = said; textSize = 17f; gravity = Gravity.CENTER; setPadding(48, 48, 48, 48); setTextColor(if (dark) Color.WHITE else Color.BLACK) }, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            addView(Button(activity).apply { text = config.optString("startAgain"); setOnClickListener { activity.recreate() } }, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
         showOver(failure!!, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
@@ -319,7 +329,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         said = localeLines(context)
         if (send(LocaleLines, Later, 0, 0, said.toByteArray(Charsets.UTF_8))) saidTo = handle
     }
-    /** Which font family of app.json has which number, so that `sui.family("Name")` finds its faces. */
+    /** Which font family of app.json has which number, so that `vein.family("Name")` finds its faces. */
     private fun tellFamilies() {
         val names = config.optJSONArray("families") ?: return
         for (i in 0 until names.length()) {
@@ -359,7 +369,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         fieldText = null
         val answer = Host.event(handle, kind, mods, a, b, if (at == 0L) stamp else at, calm, data)
         busy = false
-        Host.trap()?.let { fail("Blood stopped: $it"); return false }
+        stops(handle)?.let { fail("Blood stopped: $it"); return false }
         timed?.invoke((System.nanoTime() - began) / 1e6, Host.drawing(), kind)
         // Above what is asked: how long until the next timer. While nothing moves it is waited for without frames.
         val wants = answer.toInt(); val wait = answer ushr 32
@@ -416,7 +426,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (slow) later.post { Choreographer.getInstance().postFrameCallback(frame) } else Choreographer.getInstance().postFrameCallback(frame)
     }
     fun redraw() { send(Resize, 0, fixed(across), fixed(down)); tellLink() }
-    // A link from outside, for `sui.addresses`. It waits for a screen: a cold start has none yet.
+    // A link from outside, for `vein.addresses`. It waits for a screen: a cold start has none yet.
     private var linked: ByteArray? = null
     fun link(url: String) { linked = url.toByteArray(); tellLink() }
     private fun tellLink() { if (linked?.let { send(Address, 0, 0, AtLink, it) } == true) linked = null }
@@ -457,7 +467,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     /** A native view scrolls the page: a reader, or a field that must be seen. */
     fun scrollAt(p: At, by: Float) { send(Scroll, max(0, p.x.toInt()) shl 16 or (max(0, p.y.toInt()) and 0xFFFF), 0, fixed(by)) }
 
-    /** `phone.drag_hides_keyboard`: a finger dragged down into the keyboard puts it away. */
+    /** `application.drag_hides_keyboard`: a finger dragged down into the keyboard puts it away. */
     var dragHidesKeyboard = false
     private var draggedAt = 0f
 
@@ -596,11 +606,14 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             KeyEvent.KEYCODE_DEL -> 127; KeyEvent.KEYCODE_FORWARD_DEL -> 0xF728; KeyEvent.KEYCODE_DPAD_UP -> 0xF700; KeyEvent.KEYCODE_DPAD_DOWN -> 0xF701
             KeyEvent.KEYCODE_DPAD_LEFT -> 0xF702; KeyEvent.KEYCODE_DPAD_RIGHT -> 0xF703; KeyEvent.KEYCODE_MOVE_HOME -> 0xF729; KeyEvent.KEYCODE_MOVE_END -> 0xF72B
             KeyEvent.KEYCODE_PAGE_UP -> 0xF72C; KeyEvent.KEYCODE_PAGE_DOWN -> 0xF72D
+            // Numbered as on a Mac. The Menu key is sent as Shift+F10, which asks for the same.
+            in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 0xF704 + (e.keyCode - KeyEvent.KEYCODE_F1); KeyEvent.KEYCODE_MENU -> 0xF70D
             else -> if (e.isPrintingKey || e.keyCode == KeyEvent.KEYCODE_SPACE) e.keyCharacterMap.get(e.keyCode, 0) else 0
         }
         // While typing, letters, arrows and shortcuts belong to the text.
         if (code == 0 || code > 0xFFFF || (typing && code !in intArrayOf(9, Enter, 27, 0xF72C, 0xF72D))) return super.dispatchKeyEvent(e)
-        if (e.action == KeyEvent.ACTION_DOWN) send(Key, (if (e.isCtrlPressed || e.isMetaPressed) 1 else 0) or (if (e.isShiftPressed) 2 else 0) or (if (e.isAltPressed) 4 else 0) or (if (e.repeatCount > 0) 16 else 0), code, 0)
+        if (e.action == KeyEvent.ACTION_DOWN) send(Key, (if (e.isCtrlPressed || e.isMetaPressed) 1 else 0) or (if (e.isShiftPressed || e.keyCode == KeyEvent.KEYCODE_MENU) 2 else 0) or (if (e.isAltPressed) 4 else 0) or (if (e.repeatCount > 0) 16 else 0), code, 0)
+        else if (e.action == KeyEvent.ACTION_UP) send(KeyUp, 0, code, 0)
         return true
     }
 
@@ -631,7 +644,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
             addTextChangedListener(this)
-            setOnEditorActionListener { _, _, _ -> send(Key, 0, Enter, 0); true }
+            // A key of the screen's keyboard is never held, so it comes up at once.
+            setOnEditorActionListener { _, _, e -> if (e == null || e.repeatCount == 0) { send(Key, 0, Enter, 0); send(KeyUp, 0, Enter, 0) }; true }
         }
         override fun onSelectionChanged(start: Int, end: Int) {
             super.onSelectionChanged(start, end)

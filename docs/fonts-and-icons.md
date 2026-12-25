@@ -15,8 +15,8 @@ Text is in the system's own font and icons are the system's own, unless you say 
 A design goes to the whole theme, to titles only, or to one text:
 
 ```blood
-let all = sui.Theme { text: sui.Type { design: .Rounded } }
-let titles = sui.Theme { text: sui.Type { headings: .Serif } }
+let all = vein.Theme { text: vein.Type { design: .Rounded } }
+let titles = vein.Theme { text: vein.Type { headings: .Serif } }
 
 let st = v.style(ui.Style { font: e.font_in(.Mono, .Body), color: .Some(e.color(.Primary)) })
 v.text("code", "0123456789", st)
@@ -42,9 +42,9 @@ Put the files in `assets/` and list them in `app.json`:
 Then use a family by its name, anywhere:
 
 ```blood
-let theme = sui.Theme { text: sui.Type { design: sui.family("Inter"), headings: sui.family("Caveat") } }
+let theme = vein.Theme { text: vein.Type { design: vein.family("Inter"), headings: vein.family("Caveat") } }
 
-let st = v.style(ui.Style { font: e.font_in(sui.family("Brand"), .Title), color: .Some(e.color(.Primary)) })
+let st = v.style(ui.Style { font: e.font_in(vein.family("Brand"), .Title), color: .Some(e.color(.Primary)) })
 v.text("name", "Acme", st)
 ```
 
@@ -56,7 +56,7 @@ v.text("name", "Acme", st)
 - `"font": "Inter"` also works: it is the family of `design: .Custom`. Without it, `.Custom` is the first one listed.
 - A family without an italic file is leaned for italic text. A weight it lacks gets the nearest one.
 
-A file that is not there, a family that no file has, or a name in `sui.family("...")` that is not listed stops the build
+A file that is not there, a family that no file has, or a name in `vein.family("...")` that is not listed stops the build
 and says which. On the web the fonts load before the first frame, so nothing flashes or moves.
 
 Should a device still fail to read a font file, the app runs on in the system's font and logs the file's name. A
@@ -79,10 +79,10 @@ Every component that shows an icon takes its name. The usual names are SF Symbol
 [developer.apple.com/sf-symbols](https://developer.apple.com/sf-symbols/):
 
 ```blood
-sui.image(mut v, e, "like", "heart.fill", 20.0, .Tint)
+vein.image(mut v, e, "like", "heart.fill", 20.0, .Tint)
 // As large as fits a box, like `.resizable().scaledToFit()`.
-sui.image_in(mut v, e, "big", "heart.fill", ui.Size { w: 24.0, h: 22.0 }, ui.FACE_MEDIUM, .Tint)
-sui.label(mut v, e, "alerts", "Alerts", "bell")
+vein.image_in(mut v, e, "big", "heart.fill", ui.Size { w: 24.0, h: 22.0 }, ui.FACE_MEDIUM, .Tint)
+vein.label(mut v, e, "alerts", "Alerts", "bell")
 ```
 
 | | A plain name such as `"bell"` |
@@ -117,7 +117,7 @@ vein icons add lucide coffee rocket
 ```
 
 ```blood
-sui.label(mut v, e, "coffee", "Coffee", "lucide:coffee")
+vein.label(mut v, e, "coffee", "Coffee", "lucide:coffee")
 ```
 
 `vein icons add` knows `lucide`, `phosphor` and `material`. For any other set, or your own drawings, put SVG files in
@@ -126,8 +126,8 @@ sui.label(mut v, e, "coffee", "Coffee", "lucide:coffee")
 ### A different one for each
 
 ```blood
-let like = sui.Icon { apple: "hand.thumbsup.fill", android: "thumb_up.fill", web: "lucide:thumbs-up" }
-sui.image(mut v, e, "like", like.name(), 20.0, .Tint)
+let like = vein.Icon { apple: "hand.thumbsup.fill", android: "thumb_up.fill", web: "lucide:thumbs-up" }
+vein.image(mut v, e, "like", like.name(), 20.0, .Tint)
 ```
 
 Leave `android` or `web` out to treat `apple`'s name the usual way there. `android` also takes a Material Symbols name,

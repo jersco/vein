@@ -1,7 +1,7 @@
 // Starts the app and puts Blood's view on screen. Saved state lives in Application Support.
 #import "BloodHost.h"
 
-// The link that started the app. The phone module takes it.
+// The link that started the app. The phone plugin takes it.
 NSURL *BloodLaunchURL;
 UIApplicationShortcutItem *BloodLaunchShortcut;
 
@@ -17,7 +17,7 @@ NSURL *BloodStateURL(void) {
 }
 
 // A hit in the phone's search (`search`) carries the address of a place of the app, and no page: it goes to
-// `sui.addresses` under a scheme of its own, which no other app is told of.
+// `vein.addresses` under a scheme of its own, which no other app is told of.
 static NSURL *searchHit(NSUserActivity *activity) {
     if (![activity.activityType isEqualToString:@"com.apple.corespotlightitem"]) return nil;
     NSString *at = activity.userInfo[@"kCSSearchableItemActivityIdentifier"];
@@ -41,7 +41,7 @@ static NSURL *searchHit(NSUserActivity *activity) {
     BloodLaunchShortcut = options.shortcutItem;
     [self page:BloodLaunchURL ?: searchHit(options.userActivities.anyObject)];
 }
-// The app's own pages (`sui.addresses`).
+// The app's own pages (`vein.addresses`).
 - (void)page:(NSURL *)url { if (url) [(BloodViewController *)self.window.rootViewController openLink:url]; }
 - (void)opened:(NSURL *)url {
     if (!url) return;
@@ -50,13 +50,13 @@ static NSURL *searchHit(NSUserActivity *activity) {
 }
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts { [self opened:contexts.anyObject.URL]; }
 - (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)activity {
-    // A hit in Spotlight is a page of the app and no link: `phone` is not told of it.
+    // A hit in Spotlight is a page of the app and no link: no package is told of it.
     [self page:searchHit(activity)];
     [self opened:activity.webpageURL];
 }
 @end
 
-// Modules that must be there before the app has finished launching, from "launch" in module.json.
+// Plugins that must be there before the app has finished launching, from "launch" in plugin.json.
 extern void blood_native_launched(void);
 
 // The app's lines of the menu bar: see `blood_menu_set`.

@@ -33,7 +33,7 @@ void BloodExchange(BloodCode a, BloodCode b) { blood_exchange(a.state, b.state);
     [NSFileManager.defaultManager createDirectoryAtPath:_dir withIntermediateDirectories:YES attributes:nil error:nil];
     [self watch];
     _waiting = [NSMutableDictionary new];
-    // What the app says back to `vein do` comes as a call of its own: see Module.swift.
+    // What the app says back to `vein do` comes as a call of its own: see Plugin.swift.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(driven:) name:@"BloodDrive" object:nil];
     // `vein dev` launches the app with `-BLOOD_HOT port:token`. Remembered, for when you open the app again by hand.
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -92,7 +92,7 @@ static BOOL take(FILE *in, NSString *path, size_t size) {
     NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
         drawn = [view drawViewHierarchyInRect:CGRectOffset(view.bounds, -box.origin.x, -box.origin.y) afterScreenUpdates:YES];
     }];
-    answer(drawn ? [@"ok|" stringByAppendingString:[png base64EncodedStringWithOptions:0]] : @"no|The screen could not be drawn. Is the app in front?");
+    answer(drawn ? [@"png|" stringByAppendingString:[png base64EncodedStringWithOptions:0]] : @"no|The screen could not be drawn. Is the app in front?");
 }
 
 // One request, from a connection's own thread: into the app on the main thread, and back with its answer.

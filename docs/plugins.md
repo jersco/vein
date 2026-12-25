@@ -95,11 +95,11 @@ An app asks with `native.send(mut cmds, confetti.Call.Burst { pieces: 60 })`. If
 `confetti.burst(mut cmds)`, write that function, and put any default in it and not in the enum: then a forgotten field
 does not compile.
 
-`module.json` is only for what the files cannot say: libraries and permissions. `vein` takes `Confetti.swift`,
+`plugin.json` is only for what the files cannot say: libraries and permissions. `vein` takes `Confetti.swift`,
 `Confetti.kt` and `confetti.js` by their names. A library is a name and a version: `vein` works out what it needs itself
 and writes it all, with checksums, into `vein.lock`. A Swift package's `products` are the names in its `Package.swift`.
 
-<!-- file: module.json -->
+<!-- file: plugin.json -->
 ```json
 {
   "packages": [
@@ -299,7 +299,7 @@ pub enum Msg { Throw, Heard(confetti.Event) }
 pub struct App {
     said: str = "Nothing thrown yet"
     /// Dark mode, text size, the time and more, kept up to date for you.
-    system: sui.System = sui.System {}
+    system: vein.System = vein.System {}
 }
 
 impl ui.App<Msg> for App {
@@ -320,11 +320,11 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 }
 
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
-    let e = s.system.env(sui.Theme {})
-    sui.navigation(mut v, e, "home", sui.Bar { title: "Confetti" }, { _t => .Throw }) { mut v =>
-        sui.section(mut v, e, "start", "", "Tap the button, or the box below.") { mut v =>
-            sui.labeled_content(mut v, e, "said", "Last", s.said)
-            sui.button(mut v, e, "throw", "Throw confetti", sui.ButtonSpec { style: .Prominent, size: .Large }, .Throw)
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "home", vein.Bar { title: "Confetti" }, { _t => .Throw }) { mut v =>
+        vein.section(mut v, e, "start", "", "Tap the button, or the box below.") { mut v =>
+            vein.labeled_content(mut v, e, "said", "Last", s.said)
+            vein.button(mut v, e, "throw", "Throw confetti", vein.ButtonSpec { style: .Prominent, size: .Large }, .Throw)
         }
         native.show(mut v, "cannon", confetti.View.Cannon { label: "Tap me" }, .Fill, .Fixed(160.0), 12.0) { x => .Some(.Heard(x)) }
     }
@@ -433,7 +433,7 @@ A second plugin, `pulse`, with one short example of each. `vein new plugin vein-
 |---|---|
 | Several answers to one call | `count`. The call is marked `stays: true` and sends until the app says `native.stop` |
 | Work in the background | `wake` in place of `emit`: `update` runs while the app is away, until it says `native.done` |
-| A permission | `access` and `ask`, answered in [the words every plugin uses](#the-same-words-everywhere), and what `module.json` says |
+| A permission | `access` and `ask`, answered in [the words every plugin uses](#the-same-words-everywhere), and what `plugin.json` says |
 | A moving picture | `live`, which Blood draws like any box |
 
 <!-- pulse: pulse.blood -->
@@ -469,7 +469,7 @@ pub fn picture<Msg>(mut v: ui.View<Msg>, key: str, size: f32) { v.picture(key, u
 
 A permission that asks the person says why, in the words they read. Android's is asked for with `ask`.
 
-<!-- pulse: module.json -->
+<!-- pulse: plugin.json -->
 ```json
 {
   "plist": { "NSCameraUsageDescription": "To show that a plugin can ask." },
@@ -710,7 +710,7 @@ pub enum Msg { Count, Ask, Heard(pulse.Event) }
 pub struct App {
     ticks: i64 = 0
     camera: str = "Not asked yet"
-    system: sui.System = sui.System {}
+    system: vein.System = vein.System {}
 }
 
 impl ui.App<Msg> for App {
@@ -729,13 +729,13 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 }
 
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
-    let e = s.system.env(sui.Theme {})
-    sui.navigation(mut v, e, "home", sui.Bar { title: "Pulse" }, { _t => .Count }) { mut v =>
-        sui.section(mut v, e, "start", "", "") { mut v =>
-            sui.labeled_content(mut v, e, "ticks", "Ticks", "${s.ticks} so far")
-            sui.labeled_content(mut v, e, "camera", "Camera", s.camera)
-            sui.button(mut v, e, "count", "Start counting", sui.ButtonSpec { style: .Prominent, size: .Large }, .Count)
-            sui.button(mut v, e, "ask", "Ask for the camera", sui.ButtonSpec { size: .Large }, .Ask)
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "home", vein.Bar { title: "Pulse" }, { _t => .Count }) { mut v =>
+        vein.section(mut v, e, "start", "", "") { mut v =>
+            vein.labeled_content(mut v, e, "ticks", "Ticks", "${s.ticks} so far")
+            vein.labeled_content(mut v, e, "camera", "Camera", s.camera)
+            vein.button(mut v, e, "count", "Start counting", vein.ButtonSpec { style: .Prominent, size: .Large }, .Count)
+            vein.button(mut v, e, "ask", "Ask for the camera", vein.ButtonSpec { size: .Large }, .Ask)
         }
         pulse.picture(mut v, "picture", 160.0)
     }
@@ -785,7 +785,7 @@ test "several answers, a permission and a word from the background" {
 ## Starting with the app
 
 A plugin's native code is made when the app first asks it for something. One that has to hear what arrives before that,
-such as a tap on a notification that opened the app, says so in its `module.json`:
+such as a tap on a notification that opened the app, says so in its `plugin.json`:
 
 ```json
 { "early": true }
@@ -797,6 +797,23 @@ launching, which Apple asks of some delegates.
 
 The app's own start and the links that open it need no plugin: the hosts say them to every app, and `native.life(r)`
 reads them.
+
+A plugin can also hear that the app's Blood code stopped, as `report` does, to keep a record of it. The process still
+runs then, but Blood's code does not, so write it down and leave it for later. Listen before the first line of Blood
+runs, because it can stop while the app opens:
+
+- Android: `Stops.listen { words -> keep(words) }` (in package `blood`), from a `ContentProvider` that `plugin.json`
+  declares, as in `pkg/plugins/report`. Any number of plugins may listen.
+- iPhone and Mac: observe `Notification.Name("BloodStopped")`, whose `object` is the words, from a plugin with
+  `"launch": true`.
+- Web: `addEventListener('blood-stopped', ({ detail }) => ...)` at the top of the plugin's `.js` file. `detail` has
+  `bundle`, `version` and `words`, which name the kind of stop alone.
+
+The person can start the app again, in the same process except in a browser, where the page loads anew. On an iPhone
+and a Mac your plugin lives on through it: observe `Notification.Name("BloodStarted")`, said each time a run of the app
+takes over. Android makes its plugins anew.
+
+Nothing is said under `vein dev`.
 
 ## The same words everywhere
 
@@ -823,25 +840,56 @@ device is still getting it).
 can change it) or `.Forbidden` (by whoever manages the device, such as a parent).
 
 They travel like any other value: Swift says `.access(.partly)`, Kotlin `Access(NativeAccess.Partly)` and JavaScript
-`{ access: 'partly' }`. A plugin with several things to answer for names a field for each, all of the same type:
-`Here { mail: native.Here, message: native.Here }`. On Android, `canAsk(permission)` says whether the question would
-still be shown, which is what parts `.CanAsk` from `.SettingsOnly`. The `pulse` plugin above does this for the camera.
+`{ access: 'partly' }`. A plugin with several things to answer for carries a struct with a field for each, all of
+the same type, as `compose.Here { mail: native.Here, message: native.Here }` does. On Android, `canAsk(permission)` says whether the question would
+still be shown, which is what parts `.CanAsk` from `.SettingsOnly`. Android does not say when it has stopped asking, so
+refusals are counted: after two, the answer is `.SettingsOnly`, also for a person who twice closed the question without
+answering. The `pulse` plugin above does this for the camera.
+
+## One package using another
+
+A plugin need not carry everything it can use. Vein's `camera` reads QR codes on Android only in an app that also has a
+package which reads them, such as `barcodes`, and names no package to find it. The one that has the thing says so in its
+`plugin.json`, with a Kotlin class of its own that has no parameters:
+
+```json
+{ "android": { "provides": { "codes": "CodeReader" } } }
+```
+
+and the one that uses it asks for it by that name, in Kotlin, and takes what comes as the type both agreed on. A type of
+Kotlin's own, such as a function, needs no file that both share:
+
+```kotlin
+val reader = provided("codes") as? ((ByteArray, Int, Int, Int) -> String?)
+```
+
+It is null in an app where nothing provides it. Two packages that provide the same name stop the build. The one that
+asks can have the build warn when the app's code uses it and nothing provides it:
+
+```json
+{ "android": { "wants": { "codes": { "when": "codes: true", "say": "Add a package that reads codes, such as `barcodes`." } } } }
+```
+
+`when` is looked for in the app's own Blood code, however it is spaced.
 
 ## A part in the build
 
 Some things a phone or a browser lets an app do are set up when the app is built, not while it runs. A plugin asks for
-its part in `module.json`, as Vein's own do:
+its part in `plugin.json`, as Vein's own do:
 
 | Key | What it does | Who of Vein's uses it |
 |---|---|---|
 | `"config": ["confetti"]` | the app's `app.json` may say `"confetti": …`, and the plugin reads it | maps, push, attest |
-| `"practice": ["confetti_test"]` | the same for what only builds made for development carry | store, speech |
+| `"practice": ["confetti_test"]` | the same for what only builds made for development carry | store, dictation |
 | `"ends_launch_hold": true` | app.json may say `"launch_hold"`: the plugin says when the launch screen goes | screen |
-| `"app_group": true` | its Swift reads `BloodShared`, what the app and its widgets both see in their App Group | home |
+| `"app_group": true` | its Swift reads `BloodShared`, what the app and its widgets both see in their App Group | widgets |
 | `"web_credentials": true` | with `"domains"` in app.json, the app and the site share sign-ins | passkeys |
 | `"actions": "Confetti.pick"` | app.json's `"actions"` become Siri's and Shortcuts', each calling this Swift function with its id | shortcuts |
 | `"share_page": "Extension.swift"` | with `"receives"` in app.json, this file is the app's page in the iPhone's share sheet | receive |
 | `"web_worker": "worker.js"` | this is part of the web app's service worker, and runs while no page is open | notify, push, receive |
+| `"background_recording": "ConfettiService"` | app.json may say `"background_recording"`: this Android service of the plugin's Kotlin keeps a recording going while the app is away, as [Device](device.md#while-the-app-is-away) describes | recorder |
+| `"android": { "provides": … }` | other packages can use this Kotlin class, [by a name](#one-package-using-another) | barcodes |
+| `"android": { "wants": … }` | the build warns when the app's code needs [such a class](#one-package-using-another) and no package provides it | camera |
 
 What `"config"` names is `this.config.confetti` in JavaScript, `config["confetti"]` in Swift and
 `config.opt…("confetti")` in Kotlin. What `"practice"` names is in `this.config` under `vein dev`, in Kotlin's `config`
@@ -852,15 +900,15 @@ The share page runs as a program of its own, so it can use nothing else of the a
 `"web_worker"` file is a script, not a module: it has no `import` or `export`, adds its own listeners, and stands in a
 block of its own after Vein's.
 
-A key in `app.json` that neither `vein` nor a module of the app reads stops the build, and so does a key in
-`module.json` that `vein` does not know: a misspelled one would otherwise do nothing, and say nothing.
+A key in `app.json` that neither `vein` nor a plugin of the app reads stops the build, and so does a key in
+`plugin.json` that `vein` does not know: a misspelled one would otherwise do nothing, and say nothing.
 
 ## Privacy
 
 Apple wants every app to say why it uses a few APIs that could be used to tell one phone from another, what it collects,
 and whether it tracks, in a file called `PrivacyInfo.xcprivacy`. App Store Connect refuses an upload that leaves out a
 reason. `vein` writes that file at every build for an iPhone or a Mac, from what Vein's own host says, what each plugin
-the app uses says in its `module.json`, and what the app says in `app.json`. A plugin says it under `"privacy"`:
+the app uses says in its `plugin.json`, and what the app says in `app.json`. A plugin says it under `"privacy"`:
 
 ```json
 { "privacy": { "UserDefaults": ["CA92.1"] } }
@@ -901,13 +949,13 @@ Whether Apple takes the file is seen only at an upload, which `vein` does not do
 
 ## Further
 
-- **No answer**: `@native.Calls(silent: true)`. `pkg/modules/haptics` does.
+- **No answer**: `@native.Calls(silent: true)`. `pkg/plugins/haptics` does.
 - **Only the newest counts**: an event that tells where something stands, several times a second, says
   `@native.Events(newest: true)` over its variant. While the app is not on screen, the one still waiting is replaced by the
-  next of the same call, so it comes back to one and not to thousands. `pkg/modules/sound` does.
+  next of the same call, so it comes back to one and not to thousands. `pkg/plugins/recorder` does.
 - **Values of your own** that travel: `@derive(native.Data)` on a struct or an enum.
-- **Entitlements** go under `"entitlements"` in `module.json`, Apple's frameworks under `"frameworks"`.
+- **Entitlements** go under `"entitlements"` in `plugin.json`, Apple's frameworks under `"frameworks"`.
 - **Privacy.** If your Swift uses `UserDefaults` or a file's date, say why under `"privacy"`: [Privacy](#privacy).
-- **A view**, at length: `pkg/modules/video`.
+- **A view**, at length: `pkg/plugins/video`.
 
-Vein's own modules in `pkg/modules` are plugins like yours and use nothing that you cannot.
+Vein's own plugins in `pkg/plugins` are plugins like yours and use nothing that you cannot.

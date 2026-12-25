@@ -28,7 +28,7 @@ chart.funnel(mut v, e, "signups", chart.Funnel { parts: [chart.Part { words: "Vi
 ```
 
 ```blood
-pub fn funnel<Msg>(mut v: ui.View<Msg>, e: sui.Env, key: str, f: chart.Funnel)
+pub fn funnel<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, f: chart.Funnel)
 ```
 
 ### Gauge
@@ -54,7 +54,7 @@ chart.gauge(mut v, e, "water", chart.Gauge { words: "water", shown: "72%", value
 ```
 
 ```blood
-pub fn gauge<Msg>(mut v: ui.View<Msg>, around: sui.Env, key: str, spec: chart.Gauge)
+pub fn gauge<Msg>(mut v: ui.View<Msg>, around: vein.Env, key: str, spec: chart.Gauge)
 ```
 
 ### Heat
@@ -69,7 +69,7 @@ pub struct Heat {
     pub rows: Vec<str> = []
     /// The day of the first value, counted from 1970: the values are then days, drawn as a calendar with a column a week.
     pub first: Option<i64> = .None
-    pub ink: sui.Ink = .Primary
+    pub ink: vein.Ink = .Primary
     /// Set to the place among the values of the cell under a finger, or -1 without one: a slide of yours.
     pub tells: Option<ui.Slide> = .None
 }
@@ -84,7 +84,7 @@ chart.heat(mut v, e, "year", chart.Heat { words: "Steps", values: s.steps.clone(
 ```
 
 ```blood
-pub fn heat<Msg>(mut v: ui.View<Msg>, e: sui.Env, key: str, h: chart.Heat)
+pub fn heat<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, h: chart.Heat)
 ```
 
 ### Part
@@ -97,7 +97,7 @@ pub struct Part {
     /// What it holds. Nothing below 0 is a part of a whole.
     pub value: f32
     /// Parts of one ink are told apart by their shade.
-    pub ink: sui.Ink = .Primary
+    pub ink: vein.Ink = .Primary
 }
 ```
 
@@ -128,7 +128,7 @@ chart.pie(mut v, e, "macros", chart.Pie { parts: [chart.Part { words: "Protein",
 ```
 
 ```blood
-pub fn pie<Msg>(mut v: ui.View<Msg>, e: sui.Env, key: str, p: chart.Pie)
+pub fn pie<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, p: chart.Pie)
 ```
 
 ### Mark
@@ -144,24 +144,24 @@ pub enum Mark {
     /// One `aside` is read on a scale of its own, written on the left in `Chart.aside`: a second axis. It is paler.
     /// With `shape: .Steps` it is level across each step and goes straight to the next: a price, a plan, a count that
     /// changes at once.
-    Line { values: Vec<f32>, ink: sui.Ink = .Primary, fill: bool = false, end: bool = false, faint: bool = false, dots_at: Vec<u64> = [], smooth: Option<f32> = .None, name: str = "", aside: bool = false, shape: chart.LineShape = .Smooth },
+    Line { values: Vec<f32>, ink: vein.Ink = .Primary, fill: bool = false, end: bool = false, faint: bool = false, dots_at: Vec<u64> = [], smooth: Option<f32> = .None, name: str = "", aside: bool = false, shape: chart.LineShape = .Smooth },
     /// The stretch between two values at each step, shaded: a likely range.
-    Band { low: Vec<f32>, high: Vec<f32>, ink: sui.Ink = .Primary },
+    Band { low: Vec<f32>, high: Vec<f32>, ink: vein.Ink = .Primary },
     /// A small dot at each value: what a line was drawn from. Left out where more than 62 are in view.
-    Dots { values: Vec<f32>, ink: sui.Ink = .Secondary },
+    Dots { values: Vec<f32>, ink: vein.Ink = .Secondary },
     /// A solid bar for each step, standing on 0, under it for a value below. A step of 0 has none. Several marks of
     /// bars stand side by side, or on each other with `Chart.stacked`, told apart by their shade unless given inks.
-    Bars { values: Vec<f32>, ink: sui.Ink = .Primary, name: str = "" },
+    Bars { values: Vec<f32>, ink: vein.Ink = .Primary, name: str = "" },
     /// A candle for each step: a line from `low` to `high` and a body from `open` to `close`, hollow where it closed
     /// higher than it opened and solid where lower. Where there are more steps than room, several make one candle.
-    Candles { open: Vec<f32>, high: Vec<f32>, low: Vec<f32>, close: Vec<f32>, ink: sui.Ink = .Primary, name: str = "" },
+    Candles { open: Vec<f32>, high: Vec<f32>, low: Vec<f32>, close: Vec<f32>, ink: vein.Ink = .Primary, name: str = "" },
     /// A bar from `low` to `high` at each step, round at both ends: a day's coldest and warmest, a night's sleep. A
     /// `.Line` of their average goes over them, and they are then paler.
-    Ranges { low: Vec<f32>, high: Vec<f32>, ink: sui.Ink = .Primary, name: str = "" },
+    Ranges { low: Vec<f32>, high: Vec<f32>, ink: vein.Ink = .Primary, name: str = "" },
     /// A point at each value, its area following `sizes`, where given: points against `at`, or bubbles. `groups` says
     /// which of `kinds` each is, told apart by shade and named under the chart. `trend` draws the straight line that
     /// fits them best. A finger reads the one nearest it. Past 200 of them every so many are drawn.
-    Points { values: Vec<f32>, sizes: Vec<f32> = [], ink: sui.Ink = .Primary, name: str = "", groups: Vec<u64> = [], kinds: Vec<str> = [], trend: bool = false },
+    Points { values: Vec<f32>, sizes: Vec<f32> = [], ink: vein.Ink = .Primary, name: str = "", groups: Vec<u64> = [], kinds: Vec<str> = [], trend: bool = false },
     /// A dashed line at a value, written in bold on the scale: an average or a plan. With `words` it is a goal: far off
     /// a line's values it leaves the scale alone and is a chip in the corner that says them, such as "Goal 175 lb".
     /// Over bars the words stand on the line.
@@ -274,7 +274,7 @@ pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32]) -> Option<u64>
 A chart: see `chart.Plot`. `chart.sparkline` makes the small one.
 
 ```blood
-pub fn plot<Msg>(mut v: ui.View<Msg>, e: sui.Env, key: str, c: chart.Plot)
+pub fn plot<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot)
 ```
 
 ### chart.plot_with
@@ -285,12 +285,12 @@ value and then the one being read.
 ```blood
 chart.plot_with(mut v, e, "steps", chart.Plot { marks: [.Bars { values: s.steps.clone() }], names: s.days.clone() }) { mut v, move at =>
     let i = at ?? s.steps.len() - 1
-    sui.reading(mut v, e, "now", "${s.steps[i]}", sui.ReadingSpec { unit: s.days[i].clone() })
+    vein.reading(mut v, e, "now", "${s.steps[i]}", vein.ReadingSpec { unit: s.days[i].clone() })
 }
 ```
 
 ```blood
-pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: sui.Env, key: str, c: chart.Plot, head: |mut ui.View<Msg>, move Option<u64>| -> ())
+pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot, head: |mut ui.View<Msg>, move Option<u64>| -> ())
 ```
 
 ### Series
@@ -303,7 +303,7 @@ pub struct Series {
     /// A value for each axis. Nothing is below the middle.
     pub values: Vec<f32> = []
     /// Series of one ink are told apart by their shade.
-    pub ink: sui.Ink = .Primary
+    pub ink: vein.Ink = .Primary
 }
 ```
 
@@ -334,5 +334,5 @@ chart.radar(mut v, e, "skills", chart.Radar { axes: ["Speed", "Range", "Comfort"
 ```
 
 ```blood
-pub fn radar<Msg>(mut v: ui.View<Msg>, e: sui.Env, key: str, r: chart.Radar)
+pub fn radar<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, r: chart.Radar)
 ```

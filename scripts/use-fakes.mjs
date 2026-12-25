@@ -1,4 +1,4 @@
-// Moves tests and docs from the fakes that stood in `testing` to each module's own, `pkg/modules/<name>/fake`:
+// Moves tests and docs from the fakes that stood in `testing` to each plugin's own, `pkg/plugins/<name>/fake`:
 // `testing.place(59.3, 18.1)` becomes `location.fake.at(59.3, 18.1)`, and the package of a test that says so gets the
 // fake beside `testing` in its deps. Running it again changes nothing.
 //   node scripts/use-fakes.mjs [FILE or FOLDER ...]     all of BloodApp when nothing is named
@@ -9,14 +9,14 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const FAKES = {
     http: 'http.got', offline: 'http.offline', place: 'location.at', notifications: 'notify.access',
-    push_token: 'push.token', push_message: 'push.message', due: 'background.due', transferred: 'background.finished',
-    transfer_failed: 'background.transfer_failed', crossed: 'geofence.crossed', moved: 'geofence.moved',
-    apple_person: 'appleid.signed_in', passkey_made: 'passkeys.made', passkey_used: 'passkeys.signed_in', loud: 'speech.level',
-    spoken: 'speech.words', silent: 'speech.ended', picked: 'photos.picked', screen_can: 'screen.can',
+    push_token: 'push.token', push_message: 'push.message', due: 'background.due', transferred: 'transfers.transferred',
+    transfer_failed: 'transfers.transfer_failed', crossed: 'geofence.crossed', moved: 'trip.moved',
+    apple_person: 'appleid.signed_in', passkey_made: 'passkeys.made', passkey_used: 'passkeys.signed_in', loud: 'dictation.level',
+    spoken: 'dictation.words', silent: 'dictation.ended', picked: 'photos.picked', screen_can: 'screen.here',
     screenshot: 'screen.screenshot', recording: 'screen.recording', brightness: 'screen.brightness', saved: 'library.saved',
     motion_here: 'motion.here', reading: 'motion.reading', attitude: 'motion.attitude', voices: 'sound.voices',
-    locale: 'phone.locale', device: 'phone.device', cellular: 'phone.cellular', address: 'phone.address', track_at: 'player.at',
-    track_finished: 'player.finished', next_track: 'player.next', previous_track: 'player.previous',
+    locale: 'application.locale', device: 'device.about', cellular: 'cellular.about', address: 'device.network_address', track_at: 'player.at',
+    track_finished: 'player.ended', next_track: 'player.next', previous_track: 'player.previous',
     scanner_here: 'scanner.here', scanned: 'scanner.pages', livephoto_here: 'livephoto.here', live_picked: 'livephoto.picked',
 }
 // A sensor was a number.
@@ -32,7 +32,7 @@ function packageOf(path) {
     }
 }
 
-const needs = new Map() // package.blood -> modules whose fakes its tests use
+const needs = new Map() // package.blood -> plugins whose fakes its tests use
 const left = []
 let changed = 0
 
@@ -43,9 +43,9 @@ for (const path of (process.argv.length > 2 ? process.argv.slice(2) : [root]).fl
     const after = before.replace(/\btesting\.([a-z_]+)\((\d(?=,))?/g, (all, name, first) => {
         const to = FAKES[name]
         if (!to) return all
-        const [module, call] = to.split('.')
-        used.add(module)
-        return `${module}.fake.${call}(${first === undefined ? '' : name === 'reading' ? SENSORS[+first] : first}`
+        const [plugin, call] = to.split('.')
+        used.add(plugin)
+        return `${plugin}.fake.${call}(${first === undefined ? '' : name === 'reading' ? SENSORS[+first] : first}`
     })
     if (after !== before) {
         writeFileSync(path, after)
@@ -56,19 +56,19 @@ for (const path of (process.argv.length > 2 ? process.argv.slice(2) : [root]).fl
         if (/\.fake\.\w+\(.*\)\.(slowly\(|packet\(|reply\()/.test(line)) left.push(`${path}:${i + 1}: an event has no such method. For slowly(2.0), write p.fake(name, event, holding, 2.0), with "" where there was no holding.`)
     })
     if (path.endsWith('.blood') && /_tests\.blood$/.test(path)) {
-        for (const [, module] of after.matchAll(/\b([a-z]+)\.fake\./g)) {
+        for (const [, plugin] of after.matchAll(/\b([a-z]+)\.fake\./g)) {
             const pack = packageOf(path)
-            if (pack) needs.set(pack, (needs.get(pack) ?? new Set()).add(module))
+            if (pack) needs.set(pack, (needs.get(pack) ?? new Set()).add(plugin))
         }
     }
 }
 
-for (const [pack, modules] of needs) {
+for (const [pack, plugins] of needs) {
     let text = readFileSync(pack, 'utf8')
-    // A package that lists no `testing`, such as a module's own, is compiled with what its tests name.
+    // A package that lists no `testing`, such as a plugin's own, is compiled with what its tests name.
     const testing = /Dep \{ name: "testing"[^}]*\}/.exec(text)
     if (!testing) continue
-    const missing = [...modules].sort().filter((m) => !text.includes(`name: "${m}.fake"`))
+    const missing = [...plugins].sort().filter((m) => !text.includes(`name: "${m}.fake"`))
     if (!missing.length) continue
     const at = testing.index + testing[0].length
     text = text.slice(0, at) + missing.map((m) => `, Dep { name: "${m}.fake", allow_ffi: true }`).join('') + text.slice(at)

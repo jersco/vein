@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 /// One frame, as `blood_ui_present_frame` gets it. The layouts are in pkg/ui/mac/ui_types.h.
@@ -52,11 +53,13 @@ struct Placed { int x, y, w, h, left, up; bool color; };
 
 /// A texture filled row by row. Full, it starts over, and what is on screen is drawn into it again.
 struct Atlas {
-    GLuint texture = 0; int side = 0, top = 0; bool color = false;
+    GLuint texture = 0; int side = 0, top = 0; bool color = false, over = false;  // over: something found no room
     struct Shelf { int x, y, h; };
     std::vector<Shelf> shelves;
     void make(int side, bool color);
-    void clear() { shelves.clear(); top = 0; }
+    /// Twice the side, if something found no room and `most` allows.
+    bool grow(int most);
+    void clear() { shelves.clear(); top = 0; over = false; }
     bool keep(const Drawn &, Placed &);
 };
 
@@ -101,10 +104,12 @@ private:
     void loadClips();
     void findSpecial();
     void band(uint32_t key);
+    void clearBitmaps() { found.clear(); masks.clear(); colors.clear(); }
     void icon(const uint8_t *, const Frame &);
     void run(const uint8_t *, const Frame &);
     void push(uint32_t key, float x, float y, float w, float h, const Placed &, uint32_t rgba, uint32_t look, uint32_t clip, uint32_t feather);
     bool clipOf(const uint8_t *, bool indexed, const Frame &, uint32_t &slot, float (&rect)[4]);
+    std::pair<float, float> turned_shows(uint32_t slot, bool has, float ry, float rh) const;
     std::vector<std::string> settle(uint32_t face, float size, std::string_view words, float room);
     std::string more(uint32_t face, float size, std::string_view words, float room);
     uint32_t addClip(float x, float y, float w, float h, uint32_t like);
@@ -122,7 +127,7 @@ private:
     std::vector<uint8_t> glyphData; std::vector<uint32_t> glyphKeys;
     std::unordered_map<std::string, Bitmap> found;
     std::unordered_map<std::string, std::vector<std::string>> wrapped;
-    Atlas masks, colors; int most = 0; bool full = false;
+    Atlas masks, colors; int most = 0, biggest = 0;
     std::unordered_map<uint32_t, Target> pictures;
     int w = 0, h = 0;
     std::vector<uint32_t> holes;

@@ -46,7 +46,7 @@ pub enum Msg { Tapped }
 pub struct App {
     taps: u64 = 0
     /// Dark mode, text size, the time and more, kept up to date for you.
-    system: sui.System = sui.System {}
+    system: vein.System = vein.System {}
 }
 
 impl ui.App<Msg> for App {
@@ -56,11 +56,11 @@ impl ui.App<Msg> for App {
 
 /// How the app looks.
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
-    let e = s.system.env(sui.Theme {})
-    sui.navigation(mut v, e, "home", sui.Bar { title: "Hello" }, { _t => .Tapped }) { mut v =>
-        sui.section(mut v, e, "start", "", "") { mut v =>
-            sui.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
-            sui.button(mut v, e, "tap", "Tap me", sui.ButtonSpec { style: .Prominent }, .Tapped)
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "home", vein.Bar { title: "Hello" }, { _t => .Tapped }) { mut v =>
+        vein.section(mut v, e, "start", "", "") { mut v =>
+            vein.labeled_content(mut v, e, "taps", "Taps", "${s.taps}")
+            vein.button(mut v, e, "tap", "Tap me", vein.ButtonSpec { style: .Prominent }, .Tapped)
         }
     }
 }
@@ -92,7 +92,7 @@ Set `s.dirty = true` in `update` after a change worth keeping. For more than a f
 ## Using the phone
 
 ```sh
-vein modules          # all there is
+vein plugins          # all there is
 vein add location     # one of them, with its native code and permissions
 ```
 

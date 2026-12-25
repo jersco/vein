@@ -573,44 +573,6 @@ priv fn text_wraps(decl: ui.engine.Decl, width: ui.Sizing, laid: ui.engine.Laid,
         && ui.nonneg_f32(assigned_w - pad_x(pad_of(decl, i))) < laid.line[i]
 }
 
-/// Sets node `i`'s line smaller so that it fits `room`: in steps of a 64th, which nobody sees, and never below what
-/// its font allows. Letters do not all narrow by their size, so the line is measured at what was picked, once, and
-/// takes one step more when it is still too wide. While something moves it does not grow back: a size that went down
-/// and up with a spring would flicker, so it takes the size that fits once everything stands.
-fn shrink_line<T: ui.engine.TextSystem>(decl: ui.engine.Decl, i: u64, room: f32, t: T, mut laid: ui.engine.Laid) needs { HostTextOps } {
-    let least = decl.font[i].least()
-    let by = std.num.max<f32>((room / laid.line[i] * 64.0).floor() / 64.0, least)
-    if laid.moving { for h in laid.held { if h.id == decl.id[i] { by = std.num.min<f32>(by, h.fit); break } } }
-    if !(by < 1.0) { return }
-    laid.fit[i] = by
-    if by <= least { return }
-    let line = probe(decl, i, t, mut laid, .None).w
-    if line > room { laid.fit[i] = std.num.max<f32>((by * room / line * 64.0).floor() / 64.0, least) }
-}
-
-/// A line that was set smaller, and the share of its size it took.
-@derive(Copy)
-pub struct Held { id: ui.Id, fit: f32 }
-
-/// Keeps what this layout set smaller for the next one: see `shrink_line`.
-@budget(max_heap_allocs: 0)
-pub fn hold_fits(decl: ui.engine.Decl, mut laid: ui.engine.Laid) {
-    laid.held.clear()
-    for i in 0..decl.len() { if laid.fit[i] < 1.0 { laid.held.push(ui.engine.Held { id: decl.id[i], fit: laid.fit[i] }) } }
-}
-
-/// Gives the texts that may shrink in a box made `one_size` the size of the smallest of them.
-@budget(max_heap_allocs: 0)
-pub fn share_fits(decl: ui.engine.Decl, first: u64, end: u64, mut laid: ui.engine.Laid) {
-    for g in first..end {
-        if !decl.font[g].one_size { continue }
-        let past = decl.end[g].to_u64()
-        let least: f32 = 1.0
-        for j in g + 1..past { if decl.font[j].min_scale > 0u8 { least = std.num.min<f32>(least, laid.fit[j]) } }
-        for j in g + 1..past { if decl.font[j].min_scale > 0u8 { laid.fit[j] = least } }
-    }
-}
-
 /// Pass 1 down: node `i` has its width; text narrower than its line wraps (the second probe),
 /// and each child gets its width and x.
 priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, heights: Vec<ui.Sizing>, i: u64, t: T, mut laid: ui.engine.Laid) needs { HostTextOps } {
@@ -632,9 +594,13 @@ priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Siz
             // Smaller before wrapped or cut, where the font allows it.
             if decl.font[i].min_scale > 0u8 && (laid.moving || text_wraps(decl, widths[i], laid, i, r.w)) && !span_has_newline(decl, i) { shrink_line(decl, i, inner_w, t, mut laid) }
             if text_probes_wrap(decl, widths[i], heights[i], laid, i, r.w) && laid.line[i] * laid.fit[i] > inner_w + 0.01 {
-                let ink = probe(decl, i, t, mut laid, Option<f32>.Some { value: inner_w })
-                laid.short[i] = ink.short
-                laid.nat[i].h = clamp_h(decl, i, fixed_or(heights[i], ink.h + pad_y(pad)))
+                // A label whose word is too long stays on one line, which the host cuts with "…".
+                if splits_word(decl, i, inner_w, t, laid) { laid.short[i] = true }
+                else {
+                    let ink = probe(decl, i, t, mut laid, Option<f32>.Some { value: inner_w })
+                    laid.short[i] = ink.short
+                    laid.nat[i].h = clamp_h(decl, i, fixed_or(heights[i], ink.h + pad_y(pad)))
+                }
             }
         }
         ui.engine.Kind.Row { align: _, full: _ } if stands(decl, widths, laid, i) => stand_w(decl, widths, i, x0, inner_w, mut laid)
@@ -1175,7 +1141,7 @@ fn place_axes<T: TextSystem>(decl: Decl, widths: Vec<ui.Sizing>, heights: Vec<ui
         laid.cell_medium = detect_cell_medium(t)
         give_roots(decl, vw, vh, mut laid)
         for i in 0..n { grow_w(decl, widths, heights, i, t, mut laid) }
-        share_fits(decl, 0, n, mut laid)
+        share_fits(decl, mut laid)
         hold_fits(decl, mut laid)
         for k in 0..n { fit_h(decl, heights, n - 1 - k, mut laid) }
         for i in 0..n { grow_h(decl, heights, i, mut laid) }
@@ -1183,9 +1149,19 @@ fn place_axes<T: TextSystem>(decl: Decl, widths: Vec<ui.Sizing>, heights: Vec<ui
     }
 }
 
-/// The node declared with `id`, if this frame has one.
+/// Makes `Decl.find` answer at once, however many nodes there are: after the last one is declared.
+fn Decl.place_ids(mut d: ui.engine.Decl) {
+    d.places.fill(d.id)
+    d.placed = d.len()
+}
+
+/// The first node declared with `id`, if this frame has one.
 @budget(max_heap_allocs: 0)
 pub fn Decl.find(d: ui.engine.Decl, id: ui.Id) -> Option<u32> {
+    if d.placed != 0 && d.placed == d.len() {
+        return match d.places.find(d.id, id) { .Some(i) => .Some(i.to_u32()), .None => .None }
+    }
+    // While a draw goes on.
     let found = Option<u32>.None
     for i in 0..d.len() {
         if d.id[i] == id { found = Option<u32>.Some { value: i.to_u32() }; break }

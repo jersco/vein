@@ -1,7 +1,7 @@
 /// Android: finding or getting Google's tools, and making the app. There is no Gradle and no Android Studio in it:
 /// Blood compiles the app, Clang the thin layer that draws, Kotlin what talks to the phone, and Google's own tools
 /// pack and sign the result.
-namespace vein
+namespace tool
 
 const NDK: str = "29.0.14206865"
 const TOOLS: str = "36.0.0"
@@ -186,7 +186,7 @@ pub fn Device.start_android(d: Device, apk: str, bundle: str, args: Vec<str>) ne
 }
 
 /// What of app.json goes into the Android app. `dev` comes from how it is built, never from the file: it opens a door
-/// for `vein` in the app. What a module says is for practice, such as products to buy, is for development only.
+/// for `vein` in the app. What a plugin says is for practice, such as products to buy, is for development only.
 pub fn android_app_json(json: Data, dev: bool, practice: Vec<str> = []) -> Data {
     let kept: Vec<Field> = []
     for f in json.fields() {
@@ -194,6 +194,8 @@ pub fn android_app_json(json: Data, dev: bool, practice: Vec<str> = []) -> Data 
         if !for_vein && (dev || !has(practice, f.key)) { kept.push(Field { key: f.key.clone(), value: f.value.clone() }) }
     }
     let out = Data.Dict(kept)
+    out.set("stopped", text(STOPPED))
+    out.set("startAgain", text(START_AGAIN))
     if dev { out.set("dev", .Flag(true)) }
     out
 }
@@ -309,13 +311,13 @@ fn Project.framework_jar(p: Project, k: Kit, out: str, compiled: Ran, mark: str)
     p.made(jar, mark, run(["${k.java}/bin/jar", "cf", jar.clone(), "-C", classes, "."]))?
 }
 
-/// What Android asks for so that a recording goes on while the app is left: see Sound.kt.
-fn record_service(words: str) -> Data fails { Stop } {
-    let service = "<service android:name=\"blood.RecordService\" android:foregroundServiceType=\"microphone\" android:exported=\"false\"><meta-data android:name=\"blood.words\" android:value=\"${attr(words)}\"/></service>"
+/// What Android asks for so that a recording goes on while the app is left, with the service a package brings for it.
+fn record_service(service_class: str, words: str) -> Data fails { Stop } {
+    let service = "<service android:name=\"blood.$service_class\" android:foregroundServiceType=\"microphone\" android:exported=\"false\"><meta-data android:name=\"blood.words\" android:value=\"${attr(words)}\"/></service>"
     parse("{\"permissions\": [\"FOREGROUND_SERVICE\", \"FOREGROUND_SERVICE_MICROPHONE\", \"POST_NOTIFICATIONS\"], \"application\": ${quoted(service)}}", "what a recording needs")?
 }
 
-fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>, dev: bool) -> str needs { std.sys.Fs } fails { Stop } {
+fn Project.manifest(p: Project, a: App, mods: Vec<Plugin>, libs: Vec<(str, str)>, dev: bool) -> str needs { std.sys.Fs } fails { Stop } {
     let mine = a.config.at("android")
     let permits: Vec<str> = ["INTERNET"]
     let features: Vec<str> = []
@@ -323,14 +325,14 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Module>, libs: Vec<(str, str)>
     let not = mine.words("without")
     let all: Vec<Data> = mods.map { m => m.info.at("android") }
     all.push(mine.clone())
-    if recording_away(a.config, mods) is .Some(words) { all.push(record_service(words)?) }
+    if recording_away(a.config, mods) is .Some(words) { all.push(record_service(recording_service(mods) ?? "", words)?) }
     for m in all {
         for x in m.words("permissions") { if !has(not, permission_name(x)) { permit(mut permits, x) } }
         for x in m.words("features") { if !has(features, x) { features.push(x.clone()) } }
-        // A module cannot know the app's name, which a provider of its own needs. What it brings is read as XML and written
+        // A plugin cannot know the app's name, which a provider of its own needs. What it brings is read as XML and written
         // again, so it can only ever be what it says it is.
         Merged.own(mut merged.application, manifest_part(m.word("application", "").replace("{bundle}", attr(a.bundle())), false)?)?
-        // What several modules bring, such as Play services' own entries, is there once.
+        // What several plugins bring, such as Play services' own entries, is there once.
         for x in m.words("shared") { Merged.own(mut merged.application, manifest_part(x.replace("{bundle}", attr(a.bundle())), false)?)? }
         Merged.own(mut merged.queries, manifest_part(m.word("queries", ""), true)?)?
     }
@@ -420,9 +422,10 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     let out = p.work("android/${a.name}")
     let kind = if dev { "dev" } else { "release" }
     p.check_settings(a)?
-    let mods = p.modules(a.name)?
+    let mods = p.plugins(a.name)?
     let lib = "$out/lib/arm64-v8a"
     make_dir(lib)?
+    for (words, say_this) in unmet(mods) { if p.written(a, words)? { say(yellow(say_this)) } }
 
     // The layer that draws: C++ over OpenGL.
     let draws = "${p.pkg}/ui/android/host"
@@ -455,7 +458,7 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     let drawn = widgets.len() + controls.len() > 0
     if drawn { for f in p.widget_kotlin(a, widgets, controls)? { kt.push(f.clone()) } }
     let java = [("JAVA_HOME", k.java.clone()), ("PATH", "${k.java}/bin:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}")]
-    // What a module takes from Google and AndroidX. A list of it stands for it in what is made from it.
+    // What a plugin takes from Google and AndroidX. A list of it stands for it in what is made from it.
     let libs = p.libraries(k, a, mods)?
     let listed = "$out/libs.txt"
     write(listed, std.text.join(libs.jars, "\n"))?

@@ -32,7 +32,7 @@ swapped, and they land where they belong.
 | | Why |
 |---|---|
 | Canvas drawings and pictures | A check mark, a logo or a photo has no reading direction. One that has asks for it: `v.mirrors_last()` (progress and slider tracks, the arrow of a send button). |
-| Numbers, also `sui.reading`, which sets digit by digit | They are read from the left in every language. |
+| Numbers, also `vein.reading`, which sets digit by digit | They are read from the left in every language. |
 | Players and their timeline, waveforms | They show the way a tape runs. |
 | Clocks, rings and dials | They go round as a clock does. |
 | Maps, video, the camera | The world is as it is. |
@@ -66,7 +66,7 @@ direction, whatever their own.
 
 Three things need more than the host:
 
-- **`sui.rich` and `sui.linked_text`** place word by word. Mirrored, an English phrase of two words inside Arabic would
+- **`vein.rich` and `vein.linked_text`** place word by word. Mirrored, an English phrase of two words inside Arabic would
   come out in reverse. They have to lay out runs of one direction as one piece.
 - **Letter spacing** on the web is drawn letter by letter, which breaks joined scripts. No spacing for those.
 - **Arabic fonts.** The theme's own fonts have no Arabic or Hebrew; each host falls back to its system's. That is to be

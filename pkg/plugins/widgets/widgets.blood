@@ -1,0 +1,98 @@
+/// The app's side of its widgets and Live Activities: hands them their data and runs the activities. How a widget looks
+/// is drawn with the other package, `widget`, which runs inside the widget.
+///
+/// How a widget looks and what its buttons do is in the app's `widget` folder. See docs/widgets.md.
+namespace widgets
+
+@derive(native.Events)
+pub enum Event {
+    /// What a widget keeps. It comes after `load`, and by itself when a button in the widget changed it.
+    Data { kind: str, data: str }
+    Started(str)
+    /// Where a server sends changes for the Live Activity `name`, in hex. With `name` "" it is the one to start new ones
+    /// with. It can change, so send it on each time it comes.
+    ActivityToken { name: str, token: str }
+    Failed(native.Error)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    @native.Calls(silent: true)
+    Publish { kind: str, data: str }
+    Load { kind: str }
+    @native.Calls(silent: true)
+    SharePicture { name: str, path: str }
+    Show {
+        name: str, lock: Vec<u8>, compact_leading: Vec<u8>, compact_trailing: Vec<u8>, minimal: Vec<u8>
+        leading: Vec<u8>, trailing: Vec<u8>, center: Vec<u8>, bottom: Vec<u8>, pushed: bool
+    }
+    @native.Calls(silent: true)
+    StartTokens
+    @native.Calls(silent: true)
+    End { name: str, seconds: f64 }
+}
+
+/// Hands `data` to the widgets of this kind and draws them again.
+pub fn publish<Msg>(mut c: ui.Cmds<Msg>, kind: str, data: str) { let _ = native.send(mut c, Call.Publish { kind: kind.clone(), data: data.clone() }) }
+/// Asks what the widgets of this kind keep, and answers `Data`.
+pub fn load<Msg>(mut c: ui.Cmds<Msg>, kind: str) -> u64 { native.send(mut c, Call.Load { kind: kind.clone() }) }
+/// Puts a picture, named as in `files`, where `widget.View.image` finds it as `name`. Keep it small.
+pub fn share_picture<Msg>(mut c: ui.Cmds<Msg>, name: str, path: str) -> u64 { native.send(mut c, Call.SharePicture { name: name.clone(), path: path.clone() }) }
+
+/// A Live Activity: one tree for each place iOS may show it. Leave out what you do not need.
+pub struct Activity {
+    /// The card on the Lock Screen.
+    pub lock: widget.View = widget.View.new()
+    /// Around the camera: two halves, or one small dot when another app is there too.
+    pub compact_leading: widget.View = widget.View.new()
+    pub compact_trailing: widget.View = widget.View.new()
+    pub minimal: widget.View = widget.View.new()
+    /// After a long touch.
+    pub leading: widget.View = widget.View.new()
+    pub trailing: widget.View = widget.View.new()
+    pub center: widget.View = widget.View.new()
+    pub bottom: widget.View = widget.View.new()
+    /// Lets a server change it by push, and sends `ActivityToken`. The app needs the `push` plugin.
+    pub pushed: bool = false
+}
+/// Shows the activity `name`, or changes the one that is showing: a Live Activity on an iPhone, on Android a notification
+/// that stays, with what the trees say. A Mac and the web have neither.
+pub fn show_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, a: Activity) -> u64 {
+    native.send(mut c, Call.Show {
+        name: name.clone(), lock: a.lock.packed(), compact_leading: a.compact_leading.packed(), compact_trailing: a.compact_trailing.packed(), minimal: a.minimal.packed()
+        leading: a.leading.packed(), trailing: a.trailing.packed(), center: a.center.packed(), bottom: a.bottom.packed(), pushed: a.pushed
+    })
+}
+/// Sends `ActivityToken` with the name "" for starting activities by push, on iOS 17.2 and later, and the token of each
+/// one that a server starts.
+pub fn start_tokens<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.StartTokens) }
+/// What a server puts under "content-state" in a push that changes or starts an activity: the same trees, as text.
+pub fn content_state(a: Activity) -> str {
+    let parts = [
+        ("lock", a.lock.packed()), ("compact_leading", a.compact_leading.packed()), ("compact_trailing", a.compact_trailing.packed()), ("minimal", a.minimal.packed())
+        ("leading", a.leading.packed()), ("trailing", a.trailing.packed()), ("center", a.center.packed()), ("bottom", a.bottom.packed())
+    ]
+    let out = ""
+    for p in parts {
+        if p.1.len() == 0 { continue }
+        out.push("${if out == "" { "" } else { "," }}\"${p.0}\":\"${base64(p.1)}\"")
+    }
+    "{\"parts\":{$out}}"
+}
+const DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+priv fn base64(b: [u8]) -> str {
+    let out = ""
+    let i = 0
+    while i < b.len() {
+        let left = b.len() - i
+        let n = b[i].to_u64() << 16u64 | (if left > 1 { b[i + 1].to_u64() << 8u64 } else { 0u64 }) | (if left > 2 { b[i + 2].to_u64() } else { 0u64 })
+        for k in 0..4 { out.push(if k > left { "=" } else { let d = (n >> (18 - 6 * k)) & 63u64; DIGITS[d..d + 1] }) }
+        i += 3
+    }
+    out
+}
+/// Takes it away after some seconds, or when iOS likes if negative.
+pub fn finish_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, seconds: f64) { let _ = native.send(mut c, Call.End { name: name.clone(), seconds }) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

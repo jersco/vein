@@ -1,6 +1,6 @@
 // The page of an app: loads what vein made and starts it.
 import { BloodView } from './host.js'
-import { modules } from '../modules.js'
+import { plugins } from '../plugins.js'
 
 const config = JSON.parse(document.getElementById('config').textContent), box = document.getElementById('app'), here = new URL('..', import.meta.url)
 
@@ -59,7 +59,7 @@ async function start() {
     if (config.launch_hold > 0) hold(config.launch_hold)
     // Before the view, which reads the address too.
     const dev = config.dev ? await import('./dev.js') : null, key = dev?.token()
-    const view = new BloodView(box, { config, symbols, modules, whole: true })
+    const view = new BloodView(box, { config, symbols, plugins, whole: true })
     if (dev) await dev.develop(view, JSON.parse(about), key)
     await view.start(module)
     if (unread.size) {

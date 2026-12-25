@@ -115,7 +115,7 @@ function drive(view, own) {
     addEventListener('error', (e) => keep('error', [e.message]))
     addEventListener('unhandledrejection', (e) => keep('error', [e.reason]))
     view.asked = (id, line) => {
-        if (line.startsWith('logs|')) return done(id, `ok|${logged.slice(-Number(line.slice(5))).join('\n').replace(/\\/g, '\\\\').replace(/\|/g, '\\p').replace(/\n/g, '\\n')}`)
+        if (line.startsWith('logs|')) return done(id, `log|${logged.slice(-Number(line.slice(5))).join('\n').replace(/\\/g, '\\\\').replace(/\|/g, '\\p').replace(/\n/g, '\\n')}`)
         if (!view.send(DRIVE, 0, id, 0, view.encoder.encode(line))) return done(id, 'no|The app cannot take a request now. Is it still running?')
         // A page nobody looks at gets no refreshes, and the player needs them.
         if (document.hidden) { let left = 120; const t = setInterval(() => { view.send(1, 0, fixed(view.width), fixed(view.height)); if (--left === 0) clearInterval(t) }, 50) }
@@ -132,6 +132,6 @@ function drive(view, own) {
         paint.fillStyle = getComputedStyle(document.body).backgroundColor
         paint.fillRect(0, 0, out.width, out.height)
         paint.drawImage(view.canvas, x * scale, y * scale, w * scale, h * scale, 0, 0, out.width, out.height)
-        done(id, `ok|${out.toDataURL('image/png').split(',')[1]}`)
+        done(id, `png|${out.toDataURL('image/png').split(',')[1]}`)
     }
 }

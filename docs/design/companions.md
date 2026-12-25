@@ -60,11 +60,11 @@ The words and bytes are `pkg/drive/wire/door.blood`, used by both ends:
 - Before a greeting is right: at most 128 bytes, within 5 seconds, at most 8 callers waiting, and none of them holds up
   another or a save. A frame's line is at most 128 bytes and LENGTH is checked before anything is read: `code` and `file`
   64 MB, `answer` 8 MB, the rest 1 MB.
-- Phone to computer: `hello` (name, system, Go's Vein version, target, the native modules it carries, on an iPhone the
+- Phone to computer: `hello` (name, system, Go's Vein version, target, the native plugins it carries, on an iPhone the
   team Go was signed with), `want` (files it lacks), `ran` (the number now on screen, or what went wrong), `again`
   (reload or restart, from the menu), `log`, `answer` (of a `do`, with its number).
 - Computer to phone: `welcome` (name, bundle, title, version, and every file needed with its SHA-256 and size) or `no`
-  (with the missing modules by name), `file` (path, then bytes: a path that leaves Go's folder is refused), `code`
+  (with the missing plugins by name), `file` (path, then bytes: a path that leaves Go's folder is refused), `code`
   (number, then the library as hot reload builds it), `txt` (compiler words), `do`, `menu`, `bye`.
 - Signed, not secret: somebody on the same network can read what goes by. Go and the QR code say so.
 
@@ -93,7 +93,7 @@ QR code or remembers the last ones, and runs the project.
 - **Safety.** What comes over the network becomes code. The QR code carries the address and a key of 128 bits; every message
   is signed with it, both ways, with a number that only goes up. An unknown sender gets no answer. Go asks before it opens
   a computer it has not seen. Each project has its own folder of files and its own keychain names, so through Vein's
-  modules it cannot read another's. That is a tidy separation and not a wall: a project is native code inside Go's process,
+  plugins it cannot read another's. That is a tidy separation and not a wall: a project is native code inside Go's process,
   with all of Go's rights, and one written to do harm could read whatever Go can. So Go opens only computers you trust, and
   says so. Permissions are the phone's own and shared by all projects: the launcher says that too.
 - **The menu**, in Go and in every app of `vein dev`: reload, start afresh, the log, frames per second, large text, light and
@@ -110,11 +110,11 @@ Throwaway patches of the two hosts, December 2026; a 1.5 MB project loaded ten t
 
 `dlclose` returns success on the emulator and frees nothing. So a save costs memory until Go is closed, as hot reload does
 today, and going between two projects costs none. What the host must reset for each project: the `Native` object and its
-modules (plugins have nothing that ends them, and need it), saved handles, the text cache and the screen reader's tree.
+plugins (plugins have nothing that ends them, and need it), saved handles, the text cache and the screen reader's tree.
 Not tried: a Mac app, and a real iPhone or Android phone.
 
 **Size** with every plugin, release, against a blank app: the Android APK is 4.6 MB (2.1 MB); the iPhone app, unsigned, is
-5.8 MB and 1.9 MB zipped (2.3 MB and 1.0 MB). The iPhone one is without `home`, which does not build without a widget.
+5.8 MB and 1.9 MB zipped (2.3 MB and 1.0 MB). The iPhone one is without `widgets`, which does not build without a widget.
 
 **From the scan to the screen,** not yet measured on a phone. A small project on the simulator shows in under 45 ms once the
 library is there; the Gallery's development library (9.5 MB, 4.2 MB zipped) took 5.8 s to send and show on the emulator, and

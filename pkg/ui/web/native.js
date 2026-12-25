@@ -1,4 +1,4 @@
-// Finds modules, runs calls and brings the answers back: pkg/native/ios for web pages. See docs/native.md.
+// Finds plugins, runs calls and brings the answers back: pkg/native/ios for web pages. See docs/native.md.
 
 /** Reads what `native.Args` packed. A value that is not there reads as 0, false or "". */
 export class Reader {
@@ -56,17 +56,17 @@ const LATER = 0x10000 // ui.ios.LATER: nothing to draw yet, the next refresh doe
 class Call {
     #native
     #stop = null
-    constructor(native, id, module, args) { this.#native = native; this.id = id; this.module = module; this.args = new Reader(args) }
+    constructor(native, id, plugin, args) { this.#native = native; this.id = id; this.plugin = plugin; this.args = new Reader(args) }
     /** Runs when the app calls `native.stop`, or closes. Setting it keeps the call open for more replies. */
     get onStop() { return this.#stop }
     set onStop(f) { this.#stop = f; if (f) this.#native.running.set(this.id, this); else this.#native.running.delete(this.id) }
-    reply(event, fill) { this.#native.deliver(this.id, this.module, event, fill) }
-    fail(code, words) { this.#native.deliver(this.id, this.module, 'failed', null, code instanceof Error ? failure(code) : new Failure(code, words)) }
+    reply(event, fill) { this.#native.deliver(this.id, this.plugin, event, fill) }
+    fail(code, words) { this.#native.deliver(this.id, this.plugin, 'failed', null, code instanceof Error ? failure(code) : new Failure(code, words)) }
 }
 
 /**
  * Connects a plugin's JavaScript to what its Blood file declares. `plugin` is what the file exports: an object with one
- * function for each call, and `views`, `live` and `start` where it has them. What comes back connects it to a `Module`.
+ * function for each call, and `views`, `live` and `start` where it has them. What comes back connects it to a `Plugin`.
  */
 export const bound = (plugin, declared) => (m) => {
     // What goes to the app: its name, what writes it, and why it failed. An event is `'held'` or `{ changed: { on } }`.
@@ -126,12 +126,12 @@ export const bound = (plugin, declared) => (m) => {
     plugin.start?.call(self)
 }
 
-/** A native module, as its `.js` file sees it. */
-class Module {
+/** A native plugin, as its `.js` file sees it. */
+class Plugin {
     functions = {}
     views = {}
     constructor(native, name) { this.native = native; this.name = name; this.files = native.files; this.config = native.host.config }
-    /** Answers `module.name`. The function may wait. Answer with `call.reply` or `call.fail`, or throw. */
+    /** Answers `plugin.name`. The function may wait. Answer with `call.reply` or `call.fail`, or throw. */
     on(name, body) { this.functions[name] = body }
     /**
      * Makes the views `native.view` asks for. `make(view)` returns `{ element, update(args), over(on), gone() }`. `update` runs once at
@@ -139,8 +139,8 @@ class Module {
      */
     view(kind, make) { this.views[kind] = make }
     /**
-     * Makes the moving picture that `View.picture` shows for `live:module`. `make({ show })` returns `{ update(options), stop() }`.
-     * `update` runs once at the start and again whenever the words after `?` in `live:module?words` change.
+     * Makes the moving picture that `View.picture` shows for `live:plugin`. `make({ show })` returns `{ update(options), stop() }`.
+     * `update` runs once at the start and again whenever the words after `?` in `live:plugin?words` change.
      * `show(source, w, h)` puts a frame on screen: a video, a canvas or a bitmap.
      */
     live(make) { this.moving = make }
@@ -162,10 +162,10 @@ function takeLink(url = location.href) {
 }
 
 export class Native {
-    constructor(host, modules) {
+    constructor(host, plugins) {
         this.host = host
-        this.sources = { text: textModule, ...modules }
-        this.modules = new Map()
+        this.sources = { text: textPlugin, ...plugins }
+        this.plugins = new Map()
         this.running = new Map()
         this.waiting = []
         this.queue = []
@@ -176,9 +176,9 @@ export class Native {
         // Read now: the app may write an address of its own, without this, before `start`.
         this.link = takeLink()
     }
-    module(name) {
-        let made = this.modules.get(name)
-        if (!made && Object.hasOwn(this.sources, name)) { this.modules.set(name, made = new Module(this, name)); this.sources[name](made) }
+    plugin(name) {
+        let made = this.plugins.get(name)
+        if (!made && Object.hasOwn(this.sources, name)) { this.plugins.set(name, made = new Plugin(this, name)); this.sources[name](made) }
         return made
     }
     start() {
@@ -187,7 +187,7 @@ export class Native {
         this.waiting = []
         clearTimeout(this.clock)
         this.stopPictures()
-        for (const [name, make] of Object.entries(this.sources)) if (make.early) this.module(name)
+        for (const [name, make] of Object.entries(this.sources)) if (make.early) this.plugin(name)
         this.deliver(0n, '@app', 'started')
         this.seen ??= (this.listen(), true)
         if (this.link) this.opened(this.link)
@@ -215,22 +215,22 @@ export class Native {
         // `vein do`'s answers, and the pictures it asks for: only a `vein dev` page has them.
         if (name === '@drive' || name === '@drive.picture') return this.host.drive?.(Number(id), name, args)
         if (name === 'native.done') return // a page goes on running: there is nothing to tell the browser
-        const [module, kind] = name.split(/\.(.*)/s), call = new Call(this, id, module, args)
+        const [plugin, kind] = name.split(/\.(.*)/s), call = new Call(this, id, plugin, args)
         if (name === 'native.stop') { const id = BigInt.asUintN(64, call.args.big()), stopped = this.running.get(id); this.running.delete(id); stopped?.onStop?.(); return }
         try {
-            const made = this.module(module)
-            if (!made) throw new Failure('missing', `This app has no module "${module}" for the web. It needs a "js" file in its module.json.`)
+            const made = this.plugin(plugin)
+            if (!made) throw new Failure('missing', `This app has no plugin "${plugin}" for the web. It needs a "js" file in its plugin.json.`)
             const f = made.functions[kind]
             if (!f) throw new Failure('missing', `${name} does not exist in a browser.`)
             await f(call)
         } catch (e) { call.fail(e) }
     }
-    deliver(id, module, event, fill, failed, newest) {
-        const w = new Writer().text(module).text(event).flag(!failed)
+    deliver(id, plugin, event, fill, failed, newest) {
+        const w = new Writer().text(plugin).text(event).flag(!failed)
         if (failed) w.text(failed.code).text(failed.message)
         else fill?.(w)
         // One of which only the newest counts takes the place of the one still waiting.
-        const only = newest ? `${module}.${event}` : null
+        const only = newest ? `${plugin}.${event}` : null
         const old = only && !this.flushing ? this.waiting.findLastIndex((x) => x[0] === id && x[2] === only) : -1
         if (old >= 0) this.waiting[old] = [id, w.bytes, only]
         else this.waiting.push([id, w.bytes, only])
@@ -251,12 +251,12 @@ export class Native {
     // MARK: Pictures
 
     stopPictures() { for (const p of this.pictures.values()) p.stop.abort(); this.pictures.clear(); for (const slot of this.live.keys()) this.end(slot) }
-    /** Starts `live:module?options`, or changes the options of the one in `slot`. */
+    /** Starts `live:plugin?options`, or changes the options of the one in `slot`. */
     begin(slot, rest) {
         const [name, words = ''] = rest.split(/\?(.*)/s), options = words.split(',').filter(Boolean), old = this.live.get(slot)
         if (old?.name === name) { old.it.update(options); return true }
         this.end(slot)
-        const make = this.module(name)?.moving, { host } = this
+        const make = this.plugin(name)?.moving, { host } = this
         if (!make) return false
         const entry = { name, it: null }
         this.live.set(slot, entry)
@@ -333,7 +333,7 @@ async function decode(blob, w, h) {
 // MARK: Files
 
 /**
- * How modules name files. A path is relative to the app's documents, which the browser keeps for this address.
+ * How plugins name files. A path is relative to the app's documents, which the browser keeps for this address.
  * `tmp:` paths last until the page closes, and `asset:` paths are files in the app's `assets` folder.
  */
 export class Files {
@@ -449,8 +449,8 @@ class Views {
         const old = this.entries.get(key)
         if (old?.kind === kind) return old
         if (old) this.gone(key, old)
-        const [name, part] = kind.split(/\.(.*)/s), make = this.native.module(name)?.views[part]
-        if (!make) { if (!this.warned) { this.warned = true; console.error(`Blood: no view "${kind}" for the web. Does its module have a "js" file?`) } return null }
+        const [name, part] = kind.split(/\.(.*)/s), make = this.native.plugin(name)?.views[part]
+        if (!make) { if (!this.warned) { this.warned = true; console.error(`Blood: no view "${kind}" for the web. Does its plugin have a "js" file?`) } return null }
         const clip = document.createElement('div'), box = document.createElement('div')
         clip.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;pointer-events:none;'
         box.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;pointer-events:auto;'
@@ -486,7 +486,7 @@ class Echo {
     }
 }
 /** Text input that needs the browser's own: many lines with selection and spelling, and passwords with AutoFill. */
-function textModule(m) {
+function textPlugin(m) {
     const field = (kind, style) => {
         const e = document.createElement(kind)
         e.className = 'blood-text'
