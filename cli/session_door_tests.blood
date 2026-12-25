@@ -1,0 +1,197 @@
+/// The computer's door of a `vein dev` session over real sockets, its file, and `vein stop`.
+namespace tool
+
+fn knock(token: str, sent: str) -> Knock {
+    let b = std.bytes.Bytes.new()
+    b.push_str(sent)
+    heard(token, b.view_of())
+}
+
+/// A session with no place open, in a folder that is its project and its vein.
+fn quiet_session(at: str) -> Session needs { Mac, Wires } fails { std.sys.IoError, std.os.Errno } {
+    let _ = run(["rm", "-rf", at.clone()])
+    let watch = Watch { kinds: [], tops: [], queue: -1, poll: std.sys.Poll.open()?, seen: Map.new() }
+    let p = Project { home: at.clone(), root: at.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
+    let s = Session { p, a: App { name: "notes", folder: "", config: .Null }, watch, cost: Map.new() }
+    s.open_own()
+    s
+}
+
+/// A caller that has said `sent`, after the session has had its turns.
+fn said_to(mut s: Session, sent: str) -> i32 needs { Mac, Wires } fails { std.sys.IoError, Stop } {
+    let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.own[0].port), .None)?
+    let fd = std.os.into_raw(move c)
+    let out = std.bytes.Bytes.new()
+    out.push_str(sent)
+    let _ = send_within(fd, out.view_of())
+    for _ in 0..3 { let _ = s.watch.wait(30); s.asked_turn()? }
+    fd
+}
+
+/// What the caller got, and whether the door shut on it.
+fn got_back(fd: i32) -> (str, bool) needs { Mac, Wires } {
+    let got = std.bytes.Bytes.new()
+    let shut_on = false
+    for _ in 0..5 {
+        let read: i64 = try { std.sys.read_fd_within(fd, "door", mut got, 100_000_000u64, false)?.to_i64() } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { -1i64 } else { 0i64 } }
+        if read == 0i64 { shut_on = true; break }
+    }
+    shut(fd)
+    (std.text.from_utf8_lossy(got.view_of()), shut_on)
+}
+
+fn temp(name: str) -> str needs { std.sys.Env, std.sys.Process } { "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-door-$name-${std.sys.Process.pid()}" }
+
+test "a line is heard only with the token, and what starts like HTTP is shut at once" {
+    assert knock("t0k", "t0k|places\n") is .Words(_)
+    if knock("t0k", "t0k|open|sim|iPhone 17\n") is .Words(words) { assert words.len() == 3 && words[2] == "iPhone 17" } else { assert false }
+    for wrong in ["t0j|stop\n", "stop\n", "t0k\n", "|stop\n", "t0|stop\n"] { assert knock("t0k", wrong) is .Shut }
+    assert knock("", "|stop\n") is .Shut
+    assert knock("t0k", "t0k|pla") is .More
+    for http in ["GET /", "POST / HTTP/1.1\r\n", "OPTIONS * HTTP/1.1\r\n"] { assert knock("t0k", http) is .Shut }
+    let long = "0123456789".repeat(200)
+    assert knock("t0k", long) is .Shut
+}
+
+test "a session is asked through its door, which only its own user can read the way to" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("asked")
+        let s = quiet_session(at)?
+        // The file: closed to everyone else, in a closed folder.
+        let file = "$at/.vein/session/notes-${std.sys.Process.pid()}.json"
+        assert run(["ls", "-l", file.clone()]).out.starts_with("-rw-------")
+        assert run(["ls", "-ld", "$at/.vein/session"]).out.starts_with("drwx------")
+        let t = s.p.sessions()
+        assert t.len() == 1 && t[0].token == s.own[0].token && t[0].token.len() == 32 && t[0].port == s.own[0].port
+        // Without the token there is no answer, and HTTP is closed before its line has ended.
+        for wrong in ["places\n", "0000|stop\n", "GET / HTTP/1.1\r\n"] {
+            let back = got_back(said_to(mut s, wrong)?)
+            assert back.0 == "" && back.1
+        }
+        assert !s.stopped
+        let token = s.own[0].token.clone()
+        assert got_back(said_to(mut s, "$token|places\n")?).0 == "ok\n"
+        for wrong in ["$token|open|; rm -rf /\n", "$token|dance\n", "$token|stop|now\n"] { assert got_back(said_to(mut s, wrong)?).0.starts_with("no|") }
+        assert !s.stopped
+        assert got_back(said_to(mut s, "$token|stop\n")?).0 == "ok\n" && s.stopped
+        s.close_own()
+        assert !exists(file) && s.p.sessions().len() == 0
+        let _ = run(["rm", "-rf", at])
+    }
+}
+
+test "the door is on loopback only" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("loopback")
+        let s = quiet_session(at)?
+        for a in std.sys.Net.local_addrs() ?? [] {
+            if reachable([a.text()]).len() == 0 { continue }
+            let got = try {
+                let c = std.sys.Net.connect(std.sys.SocketAddr.from_ip(.V4(a), s.own[0].port), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+                shut(std.os.into_raw(move c))
+                true
+            } catch { std.sys.IoError { .. } => false }
+            assert !got
+        }
+        s.close_own()
+        let _ = run(["rm", "-rf", at])
+    }
+}
+
+test "a caller that asked and left is still heard, and one that says nothing holds nobody up" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("left")
+        let s = quiet_session(at)?
+        // `vein stop` gives up on a session that is building; the word is there when the build is done.
+        assert ask_session(s.own[0].port, s.own[0].token, ["stop"], 200) is .Quiet
+        let slow = said_to(mut s, "half a li")?
+        assert s.stopped
+        shut(slow)
+        s.close_own()
+        let _ = run(["rm", "-rf", at])
+    }
+}
+
+test "vein stop takes a session's file that nobody answers for, and kills no process" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("stale")
+        let s = quiet_session(at)?
+        let port = s.own[0].port
+        s.close_own()
+        assert ask_session(port, "t0k", ["stop"], 200) is .Gone
+        // A process that has been given the number a session had.
+        let other = std.sys.spawn_io(command(["sleep", "30"], "", []), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        let pid = other.pid().to_u64()
+        let file = "$at/.vein/session/notes-$pid.json"
+        let said = "{\"app\":\"notes\",\"port\":$port,\"token\":\"t0k\",\"pid\":$pid,\"places\":[]}"
+        try { write(file, std.bytes.of_str(said))? } catch { Stop { .. } => () }
+        assert s.p.sessions().len() == 1
+        assert s.p.stop_sessions("") == 0u8
+        assert !exists(file) && run(["kill", "-0", "$pid"]).ok
+        std.sys.Process.kill(pid, 9) ?? ()
+        let _ = std.sys.IoChild.close(move other)?
+        let _ = run(["rm", "-rf", at])
+    }
+}
+
+test "every project vein dev has run in is listed, with what runs in it" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("all")
+        let s = quiet_session(at)?
+        // A folder is a project while it has an app.json.
+        assert every_running(at.clone()).len() == 0
+        s.p.remember()?
+        write("$at/app.json", std.bytes.of_str("{}"))?
+        let all = every_running(at.clone())
+        assert all.len() == 1 && all[0].app == "notes" && all[0].project == at && all[0].place == ""
+        assert every_words(all) == "$at\n  notes, building\n    stop it with q in its terminal, or: vein stop notes"
+        s.close_own()
+        let idle = every_running(at.clone())
+        assert idle.len() == 1 && idle[0].app == "" && idle[0].pid == "" && idle[0].project == at
+        assert every_words(idle) == "$at\n  Nothing of this project runs under vein dev."
+        assert running_data(idle, []).json().contains("\"pid\":null")
+        // A folder that is no longer a project is struck off.
+        let _ = run(["rm", "$at/app.json"])
+        assert every_running(at.clone()).len() == 0 && every_words([]) == "vein dev has not run in any project yet."
+        let _ = run(["rm", "-rf", at])
+    }
+}
+
+test "vein session prints what a word is answered with, for a person and for a program" {
+    provide { std.sys.Host } {
+        assert tool.answer_words("places", ["ok", "web", "http://localhost:8080", "go", "iPhone"], false, false) == "web      http://localhost:8080\ngo       iPhone"
+        assert tool.answer_words("places", ["ok", "sim", "iPhone 17"], true, false) == "[{\"place\":\"sim\",\"what\":\"iPhone 17\"}]"
+        assert tool.answer_words("places", ["ok"], false, false).starts_with("It serves nowhere yet.")
+        assert tool.answer_words("places", ["ok"], true, false) == "[]"
+        assert tool.answer_words("again", ["ok"], false, false) == "Done." && tool.answer_words("open", ["ok"], true, false) == "{\"ok\":true}"
+        let code: Vec<str> = ["ok", "veingo://10.0.0.2/key", "123456", "101", "010"]
+        assert tool.answer_words("code", code, true, false) == "{\"link\":\"veingo://10.0.0.2/key\",\"mark\":\"123456\",\"qr\":[\"101\",\"010\"]}"
+        let said = tool.answer_words("code", code, false, false)
+        assert said.contains("type this into it: veingo://10.0.0.2/key") && said.contains("123456") && !said.contains("\x1b[48")
+    }
+}
+
+priv fn not_asked(p: Project, app: str) -> str needs { Mac, Wires } {
+    try { p.ask_dev(["places"], app, false)?; "" } catch { Stop { words, .. } => words.clone() }
+}
+
+test "vein session asks one session, and says so when there is none or more than one" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("which")
+        let s = quiet_session(at)?
+        let port = s.own[0].port
+        s.close_own()
+        assert not_asked(s.p, "") == "Nothing of this project runs under vein dev."
+        // Sessions under the number of this test, which is running, at a port where nothing listens.
+        try {
+            s.p.tell_session("notes", port, "t0k", [])?
+            s.p.tell_session("shop", port, "t0k", [])?
+        } catch { Stop { .. } => () }
+        let two = not_asked(s.p, "")
+        assert two.contains("--app NAME") && two.contains("notes") && two.contains("shop")
+        assert not_asked(s.p, "game") == "game does not run under vein dev."
+        assert not_asked(s.p, "notes") == "notes had stopped already."
+        assert s.p.sessions().len() == 1
+        let _ = run(["rm", "-rf", at])
+    }
+}

@@ -117,22 +117,41 @@ fn Session.open_door(mut s: Session) needs { Mac, Wires } fails { Stop } {
     fail Stop { words: "Ports $PHONE_PORT to ${PHONE_PORT + 99} are all in use." }
 }
 
-/// `e`: the code Vein Go scans, opening the door first when it is shut.
-pub fn Session.show_code(mut s: Session) needs { Mac, Wires } fails { Stop } {
+/// What Vein Go is given to come in by: the link ("" on no network a phone could reach) and the six digits the phone
+/// shows. Opens the door.
+fn Session.code_of(mut s: Session) -> (str, str) needs { Mac, Wires } fails { Stop } {
     s.open_door()?
     let port = s.door[0].port.to_u64()
     let key = s.door[0].key.clone()
     let hosts = s.door[0].hosts.clone()
     let mark = drive.door.door_mark(key.view_of())
-    if hosts.len() == 0 {
-        say(yellow("This computer is on no network a phone could reach. Join the Wi-Fi the phone is on, then run this again."))
-    } else {
-        let link = go_link(hosts, port, key_words(key), s.door[0].name)
-        say(if std.sys.Stdio.is_tty(1) { qr_lines(link) } else { "" })
-        say("Scan with Vein Go, or type this into it: $link")
+    let link = if hosts.len() == 0 { "" } else { go_link(hosts, port, key_words(key), s.door[0].name) }
+    (link, mark)
+}
+
+/// `e`: the code Vein Go scans, opening the door first when it is shut.
+pub fn Session.show_code(mut s: Session) needs { Mac, Wires } fails { Stop } {
+    let code = s.code_of()?
+    if code.0 == "" { say(yellow("This computer is on no network a phone could reach. Join the Wi-Fi the phone is on, then run this again.")) }
+    say(code_words(code.0, code.1, std.sys.Stdio.is_tty(1)))
+}
+
+/// What `e` and `vein session code` say: the code to scan where a terminal can draw it, and the six digits. With no
+/// `link`, the digits alone.
+pub fn code_words(link: str, mark: str, tty: bool) -> str needs { std.sys.Stdio } {
+    let lines: Vec<str> = []
+    if link != "" {
+        lines.push(if tty { qr_lines(link) } else { "" })
+        lines.push("Scan with Vein Go, or type this into it: $link")
     }
-    say("Before it first trusts this computer the phone shows six digits. These: ${green(mark)}")
-    say(dim("Signed, not secret: others on this network can read what is sent. vein go sim or vein go phone puts Vein Go there."))
+    lines.push("Before it first trusts this computer the phone shows six digits. These: ${green(mark)}")
+    lines.push(dim("Signed, not secret: others on this network can read what is sent. vein go sim or vein go phone puts Vein Go there."))
+    std.text.join(lines, "\n")
+}
+
+/// As `show_code`, saying what went wrong instead of ending the session. What went wrong, "" when nothing did.
+fn Session.try_code(mut s: Session) -> str needs { Mac, Wires } {
+    try { s.show_code()?; "" } catch { Stop { words } => { say(red(words)); words.clone() } }
 }
 
 /// The link that opens this session in Vein Go on a simulator of this Mac.

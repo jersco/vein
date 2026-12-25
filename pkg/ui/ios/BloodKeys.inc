@@ -13,6 +13,20 @@ static uint32_t modsOf(UIKeyModifierFlags held) {
     return (held & UIKeyModifierCommand ? UI_MOD_CMD : 0) | (held & UIKeyModifierShift ? UI_MOD_SHIFT : 0) |
            (held & UIKeyModifierAlternate ? UI_MOD_OPT : 0) | (held & UIKeyModifierControl ? UI_MOD_CTRL : 0);
 }
+// UIKit cancels a press of Shift, Option or Control alone as soon as it is down on a Mac, and says no more of the key.
+// A click goes by what is held, as Shift+click in a table does, so there AppKit says it, each time it changes.
+enum { PressesTellModifiers = !TARGET_OS_MACCATALYST };
+#if TARGET_OS_MACCATALYST
+- (void)hearModifiers {
+    __weak BloodSurface *weak = self;
+    // 1 << 12: `NSEventMaskFlagsChanged`. AppKit's flags are UIKit's.
+    _modifiers = [(Class<BloodEvents>)NSClassFromString(@"NSEvent") addLocalMonitorForEventsMatchingMask:1 << 12 handler:^id(id event) {
+        uint32_t held = modsOf((UIKeyModifierFlags)[[event valueForKey:@"modifierFlags"] unsignedIntegerValue]);
+        [weak send:Mods mods:held a:0 b:0 text:nil];
+        return event;
+    }];
+}
+#endif
 // The modifier a key is, so that it can be said to be held, or no longer held, on its own.
 static uint32_t modOf(UIKey *key) {
     switch (key.keyCode) {
@@ -26,7 +40,7 @@ static uint32_t modOf(UIKey *key) {
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     UIKey *key = presses.anyObject.key;
     int code = key ? [self code:key] : 0;
-    if (key && modOf(key)) [self send:Mods mods:modsOf(key.modifierFlags) | modOf(key) a:0 b:0 text:nil];
+    if (key && modOf(key) && PressesTellModifiers) [self send:Mods mods:modsOf(key.modifierFlags) | modOf(key) a:0 b:0 text:nil];
     if (code) [self send:Key mods:modsOf(key.modifierFlags) a:code b:0 text:nil];
     else [super pressesBegan:presses withEvent:event];
 }
@@ -42,7 +56,7 @@ static uint32_t modOf(UIKey *key) {
     for (UIPress *press in presses) {
         UIKey *key = press.key;
         if (!key) continue;
-        if (modOf(key)) [self send:Mods mods:modsOf(key.modifierFlags) & ~modOf(key) a:0 b:0 text:nil];
+        if (modOf(key) && PressesTellModifiers) [self send:Mods mods:modsOf(key.modifierFlags) & ~modOf(key) a:0 b:0 text:nil];
         else if ([self code:key]) [self send:KeyUp mods:modsOf(key.modifierFlags) a:[self code:key] b:0 text:nil];
     }
 }

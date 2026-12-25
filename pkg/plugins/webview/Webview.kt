@@ -268,6 +268,8 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
                 "ERR_NAME_NOT_RESOLVED" in words -> WebviewCause.NotFound
                 "ERR_CERT" in words || "ERR_SSL" in words -> WebviewCause.Certificate
                 "ERR_INTERNET_DISCONNECTED" in words || "ERR_CONNECTION" in words || "ERR_TIMED_OUT" in words || "ERR_ADDRESS_UNREACHABLE" in words || "ERR_NETWORK" in words -> WebviewCause.Offline
+                // The server, or the way to it, was lost before the page was whole.
+                "ERR_CONTENT_LENGTH_MISMATCH" in words || "ERR_INCOMPLETE_CHUNKED_ENCODING" in words || "ERR_EMPTY_RESPONSE" in words -> WebviewCause.Offline
                 else -> WebviewCause.Other
             }
             tellState()

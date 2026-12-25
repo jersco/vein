@@ -35,9 +35,14 @@ class PushPlugin : Plugin(), PushCalls {
         return suspendCoroutine { c ->
             FirebaseMessaging.getInstance().token.addOnCompleteListener { t ->
                 if (t.isSuccessful) c.resume(PushEvent.Token("fcm", t.result))
-                else c.resumeWithException(Failure("unavailable", t.exception?.message ?: "Google did not answer."))
+                else c.resumeWithException(Failure("unavailable", why(t.exception)))
             }
         }
+    }
+    /** Google's own words for no connection are a name of a constant behind two Java classes. */
+    private fun why(e: Throwable?): String {
+        val said = generateSequence(e) { it.cause }.lastOrNull()?.message ?: return "Google did not answer."
+        return if (said == "SERVICE_NOT_AVAILABLE") "Google cannot be reached. Check the connection and try again." else said
     }
     override suspend fun unregister() { if (Push.why(context) == null) FirebaseMessaging.getInstance().deleteToken() }
     /** A tap on a notification that Android showed by itself, which it does for one with a `notification` part. */

@@ -1,7 +1,6 @@
 package blood
 
 import android.media.Image
-import android.os.Build
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -16,8 +15,7 @@ class BarcodesPlugin : Plugin()
  */
 internal class CodeReader : (Image, Int, (String?) -> Unit) -> Unit, java.io.Closeable {
     init {
-        // Before Android 14 the translator that runs a phone's code on an x86 processor cannot run ML Kit: the app would die.
-        if (Build.VERSION.SDK_INT < 34 && Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("x86") == true)
+        if (oldTranslator)
             throw Failure("unavailable", "Codes cannot be read on an x86 device before Android 14. Use a phone, or a newer emulator.")
     }
     private val scanner = BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(

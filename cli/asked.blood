@@ -1,0 +1,93 @@
+/// What a `vein dev` session is asked through the computer's door (`session_door.blood`), by `vein stop` and Vein
+/// Desktop. Each word does what its key in the terminal does, by the same function.
+namespace tool
+
+/// Opens the door and writes down how to reach it. Without one the session goes on, and says why.
+fn Session.open_own(mut s: Session) needs { Mac, Wires } {
+    try {
+        let token = secret(16)?
+        s.own.push(session_door(token, mut s.watch)?)
+        s.note()
+        s.p.remember()?
+    } catch { Stop { words } => say(yellow(words)) }
+}
+
+/// The places it serves, as its file and `places` name them.
+fn Session.served(s: Session) -> Vec<Served> {
+    let all: Vec<Served> = []
+    for at in s.places() {
+        all.push(match at {
+            .Web => {
+                let address = s.web[0].address.clone()
+                Served { place: "web", what: if address.ends_with("/") { address[0..address.len() - 1].clone() } else { address } }
+            },
+            .Native(i) => Served { place: place(s.natives[i].d), what: if s.natives[i].d.kind == .Mac { "this Mac" } else { s.natives[i].d.name.clone() } },
+            .Phone(i) => Served { place: "go", what: s.phones[i].build.d.name.clone() },
+        })
+    }
+    all
+}
+
+/// Writes the session's file when what it serves has changed.
+fn Session.note(mut s: Session) needs { Mac } {
+    if s.own.len() == 0 { return }
+    let served = s.served()
+    let now = "=${std.text.join(served.map { x => "${x.place}|${x.what}" }, "\n")}"
+    if now == s.noted { return }
+    s.noted = now
+    try { s.p.tell_session(s.a.name, s.own[0].port, s.own[0].token, served)? } catch { Stop { words } => say(yellow(words)) }
+}
+
+/// Hears the computer's door and does what is asked. An answer is sent when the thing is done.
+fn Session.asked_turn(mut s: Session) needs { Mac, Wires } fails { Stop } {
+    if s.own.len() == 0 { return }
+    let asked = s.own[0].turn(mut s.watch)
+    for a in asked {
+        let said = try { s.answer(a.1.clone())? } catch { Stop { words } => { say(red(words)); drive.wire.no(words) } }
+        say_back(a.0, said)
+    }
+}
+
+/// The line a word is answered with.
+fn Session.answer(mut s: Session, words: Vec<str>) -> str needs { Mac, Wires } fails { Stop } {
+    let word = words[0].clone()
+    let more: Vec<str> = []
+    for i in 1..words.len() { more.push(words[i].clone()) }
+    if word == "places" && more.len() == 0 {
+        let out: Vec<str> = ["ok"]
+        for x in s.served() { out.push(x.place.clone()); out.push(x.what.clone()) }
+        return drive.wire.pack(out)
+    }
+    if word == "open" && (more.len() == 1 || more.len() == 2) {
+        let wanted = more[0].clone()
+        if !place_keys().any({ k => k.0 == wanted }) { return drive.wire.no("There is no place \"$wanted\". One of: phone, sim, android, mac, web.") }
+        let wrong = s.try_open(wanted, if more.len() == 2 { more[1].clone() } else { "" })
+        return if wrong == "" { drive.wire.pack(["ok"]) } else { drive.wire.no(wrong) }
+    }
+    if word == "again" && more.len() == 0 { let _ = s.rebuild_all()?; return drive.wire.pack(["ok"]) }
+    if word == "again" && more.len() == 1 && more[0] == "restart" { s.restart_all()?; return drive.wire.pack(["ok"]) }
+    if word == "code" && more.len() == 0 {
+        // It opens a door on the network: the person at the terminal is told.
+        let shut = s.door.len() == 0
+        let code = s.code_of()?
+        if shut { say(dim("The door for Vein Go is open: a program on this computer asked for its code.")) }
+        if code.0 == "" { return drive.wire.no("This computer is on no network a phone could reach. Join the Wi-Fi the phone is on, then ask again.") }
+        return code_answer(code.0, code.1)
+    }
+    if word == "stop" && more.len() == 0 { s.stopped = true; return drive.wire.pack(["ok"]) }
+    drive.wire.no("vein dev takes no such words here. It takes: places, open PLACE [DEVICE], again [restart], code, stop.")
+}
+
+/// `ok`, the link, the six digits, and the QR code as one field of 0 and 1 for each of its rows.
+pub fn code_answer(link: str, mark: str) -> str {
+    let out: Vec<str> = ["ok", link.clone(), mark.clone()]
+    if qr(link) is .Some(rows) { for row in rows { out.push(std.text.join(row.map { dark => if dark { "1" } else { "0" } }, "")) } }
+    drive.wire.pack(out)
+}
+
+fn Session.close_own(mut s: Session) needs { Mac, Wires } {
+    if s.own.len() == 0 { return }
+    s.own[0].close(mut s.watch)
+    s.own = []
+    s.p.forget_session("${std.sys.Process.pid()}")
+}

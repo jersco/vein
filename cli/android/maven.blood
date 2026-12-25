@@ -28,9 +28,15 @@ pub fn servers(group: str) -> [str; 2] {
     if google { [GOOGLE, CENTRAL] } else { [CENTRAL, GOOGLE] }
 }
 
-/// Fetches `from` into `file`. False when the server has none.
-pub fn took(from: str, file: str) -> bool needs { std.sys.Process, std.sys.Env } {
-    run(["curl", "-fsSL", "--retry", "3", "--retry-delay", "1", "--proto", "=https", "-o", file.clone(), from.clone()]).ok
+/// Downloads the library's file of that kind to `to` from the first server that has it, waiting out a passing fault. False
+/// when none has it.
+pub fn took(group: str, name: str, version: str, kind: str, to: str) -> bool needs { Mac } fails { Stop } {
+    let path = library_path(group, name, version, kind)
+    for server in servers(group) {
+        // No words are what this server does not have.
+        try { fetch_file("$server/$path", to, "$group:$name $version", "")?; return true } catch { Stop { words } => if words != "" { fail Stop { words } } }
+    }
+    false
 }
 
 fn Repo.text(r: Repo, group: str, name: str, version: str, kind: str) -> str fails { Missing } {
@@ -38,24 +44,17 @@ fn Repo.text(r: Repo, group: str, name: str, version: str, kind: str) -> str fai
 }
 
 /// Reads a description from the folder they are kept in, or asks the servers.
-fn Repo.fetch(mut r: Repo, group: str, name: str, version: str, kind: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop } {
+fn Repo.fetch(mut r: Repo, group: str, name: str, version: str, kind: str) needs { Mac } fails { Stop } {
     let path = library_path(group, name, version, kind)
     let kept = "${r.folder}/$path"
     if !exists(kept) {
-        make_dir(folder_of(kept))?
-        let part = "$kept.part"
-        let found = false
-        for server in servers(group) {
-            if took("$server/$path", part) { found = true; break }
-        }
-        if !found { remove(part); fail Stop { words: "There is no Android library $group:$name $version at Google or on Maven Central. If the name and version are right, look at the network." } }
-        let _ = or_stop(run(["mv", part, kept.clone()]))?
+        if !took(group, name, version, kind, kept)? { fail Stop { words: "There is no Android library $group:$name $version at Google or on Maven Central." } }
     }
     r.read.insert(path.clone(), read_text(kept)?)
 }
 
 /// `resolve`, fetching what it has not read yet.
-pub fn Repo.work_out(mut r: Repo, roots: Vec<Need>) -> Vec<Artifact> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop } {
+pub fn Repo.work_out(mut r: Repo, roots: Vec<Need>) -> Vec<Artifact> needs { Mac } fails { Stop } {
     loop {
         try { return r.resolve(roots.clone())? } catch {
             Missing { group, name, version, kind } => r.fetch(group, name, version, kind)?

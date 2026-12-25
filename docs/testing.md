@@ -65,6 +65,8 @@ vein test --part 2/3       the second of three equal parts, for several machines
 A part's `--report` page is `.vein/report/part-2-of-3.html`, so the pages of all parts, with the folders of what failed,
 can be put in one place. Give `--junit` a name per part too.
 
+The tests of a large app run in groups of files, so that one run does not take all of the computer's memory.
+
 A second run only repeats the tests that the change since the last one can affect; the others are counted as
 "unchanged". A test that failed always runs again.
 

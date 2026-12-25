@@ -34,7 +34,8 @@ export class Saved {
         this.word = `blood:${bundle}:last`
         this.name = `blood:${bundle}:state`
         this.take = take
-        // When the newest change was made, how new what is known to be written is, and when the last write began.
+        // When the newest change was made, how new what is known to be written is, and when the last write began. The first
+        // two only ever rise, as the newest of what is kept is found by them: see `changed`.
         this.changedAt = this.writtenAt = 0
         this.began = -EVERY
         this.left = -LEAVING
@@ -60,10 +61,12 @@ export class Saved {
         // What an older build wrote, or a tab that still runs one, is the newest there is.
         if (before !== null) {
             const data = this.decode(before)
-            if (kept && await this.put(data, Date.now())) small.drop(this.before, before)
+            this.changedAt = Date.now()
+            if (kept && await this.put(data, this.changedAt)) small.drop(this.before, before)
             return data
         }
-        const at = word === null ? 0 : parseInt(word, 10)
+        const at = parseInt(word, 10) || 0
+        this.changedAt = this.writtenAt = Math.max(at, kept?.at ?? 0)
         if (at > (kept?.at ?? 0)) {
             const data = this.decode(word.slice(word.indexOf(' ') + 1))
             if (kept && await this.put(data, at)) small.drop(this.word, word)
@@ -140,7 +143,8 @@ export class Saved {
     /** The app has something new to keep. */
     changed() {
         this.dirty = true
-        this.changedAt = Date.now()
+        // Two changes may fall into one millisecond, and a clock may be set back. The later change is newer all the same.
+        this.changedAt = Math.max(Date.now(), this.changedAt + 1)
         const now = performance.now()
         const hurry = this.hurried > 0 && now - this.left < LEAVING
         if (hurry) this.hurried--

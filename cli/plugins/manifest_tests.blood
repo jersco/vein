@@ -56,6 +56,30 @@ test "what a plugin says is taken only when it is what it may say" {
     ] { assert fault(bad.clone())? != "" }
 }
 
+test "a plugin's build text takes words of app.json, under a key it lists" {
+    let pay = "{\"config\": [\"till\"], \"entitlements\": {\"com.apple.developer.in-app-payments\": [\"{till.merchant}\"], \"com.apple.developer.applesignin\": [\"Default\"]}, \"plist\": {\"TillName\": \"{till.name} of {bundle}\", \"TillBraces\": \"{ one: 2 }\"}, \"android\": {\"application\": \"<meta-data android:name=\\\"till\\\" android:value=\\\"{till.name}\\\"/><meta-data android:name=\\\"app\\\" android:value=\\\"{bundle}\\\"/>\"}}"
+    let info = tool.parse(pay, "plugin.json")?
+    assert tool.manifest_fault(info) == ""
+    let said = tool.parse("{\"till\": {\"merchant\": \"merchant.com.example.toy\", \"name\": \"Tom \\\"T\\\"\"}}", "app.json")?
+    let entitled = tool.filled_entries(info.at("entitlements"), "com.example.toy", said)
+    assert entitled.json().contains("merchant.com.example.toy") && entitled.has("com.apple.developer.applesignin")
+    assert tool.filled_entries(info.at("plist"), "com.example.toy", said).word("TillName", "") == "Tom \"T\" of com.example.toy"
+    let piece = tool.filled_part(info.at("android").word("application", ""), false, "com.example.toy", said, false)?
+    assert piece.contains("Tom &quot;T&quot;") && piece.contains("com.example.toy")
+    // What app.json does not say is left out, whole, and the rest stays.
+    let none = tool.parse("{}", "app.json")?
+    let without = tool.filled_entries(info.at("entitlements"), "com.example.toy", none)
+    assert !without.has("com.apple.developer.in-app-payments") && without.has("com.apple.developer.applesignin")
+    let plist = tool.filled_entries(info.at("plist"), "com.example.toy", none)
+    assert !plist.has("TillName") && plist.word("TillBraces", "") == "{ one: 2 }"
+    let less = tool.filled_part(info.at("android").word("application", ""), false, "com.example.toy", none, false)?
+    assert !less.contains("\"till\"") && less.contains("\"app\"")
+    // A key that "config" does not list is refused by name.
+    for wrong in ["{\"entitlements\": {\"x\": [\"{till.merchant}\"]}}", "{\"config\": [\"till\"], \"plist\": {\"x\": \"{tlil.merchant}\"}}", "{\"config\": [\"till\"], \"android\": {\"shared\": [\"<meta-data android:value=\\\"{tlil}\\\"/>\"]}}"] {
+        assert fault(wrong.clone())?.contains("{tl") || fault(wrong.clone())?.contains("{till.merchant}")
+    }
+}
+
 test "a plugin names attributes of the Android app, and two that disagree stop the build" {
     let asks = tool.parse("{\"android\": {\"application_attributes\": {\"requestLegacyExternalStorage\": \"true\"}}}", "it")?
     assert tool.manifest_fault(asks) == ""
@@ -165,4 +189,24 @@ test "a key that plugin.json does not have is refused, with the one meant, and a
     assert fault("{\"actions\": \"pick); exit(1\"}")?.contains("written Type.function")
     assert fault("{\"share_page\": \"Page.kt\"}")?.contains(".swift file") && fault("{\"web_worker\": 1}")?.contains(".js file")
     assert fault("{\"config\": [\"glow\"], \"practice\": [\"spare\"], \"actions\": \"Torch.pick\", \"share_page\": \"Page.swift\", \"web_worker\": \"worker.js\"}")? == ""
+}
+
+test "what a word of app.json brings is checked like the rest, and is part of the plugin only when the word is said" {
+    let said = "{\"config\": [\"beam\"], \"android\": {\"libraries\": [\"org.example:base:1\"], \"brought_by\": {\"beam\": {\"wide\": {\"kotlin\": [\"Wide.kt\"], \"libraries\": [\"org.example:wide:1\"], \"provides\": {\"wide\": \"Wide\"}}}}}}"
+    let info = tool.parse(said, "it")?
+    assert tool.manifest_fault(info) == ""
+    let none = tool.parse(said, "it")?
+    tool.take_brought(mut none, "torch", tool.parse("{}", "it")?, "app.json")?
+    assert none.words("kotlin").len() == 0 && none.at("android").words("libraries") == ["org.example:base:1"] && !none.at("android").has("provides")
+    tool.take_brought(mut info, "torch", tool.parse("{\"beam\": [\"wide\", \"wide\"]}", "it")?, "app.json")?
+    assert info.words("kotlin") == ["Wide.kt"] && info.at("android").words("libraries") == ["org.example:base:1", "org.example:wide:1"]
+    assert info.at("android").at("provides").word("wide", "") == "Wide"
+    for (config, words) in [("{\"beam\": [\"wida\"]}", "has \"wida\", which the torch plugin does not know. Did you mean wide?"), ("{\"beam\": \"wide\"}", "is a list of words, of wide.")] {
+        let again = tool.parse(said, "it")?
+        let refused = try { tool.take_brought(mut again, "torch", tool.parse(config, "it")?, "app.json")?; "" } catch { tool.Stop { words, .. } => words.clone() }
+        assert refused.contains(words)
+    }
+    for bad in ["{\"android\": {\"brought_by\": {\"beam\": {}}}}", "{\"config\": [\"beam\"], \"android\": {\"brought_by\": {\"beam\": [\"wide\"]}}}", "{\"config\": [\"beam\"], \"android\": {\"brought_by\": {\"beam\": {\"wide\": {\"swift\": []}}}}}", "{\"config\": [\"beam\"], \"android\": {\"brought_by\": {\"beam\": {\"wide\": {\"libraries\": [\"wide\"]}}}}}", "{\"config\": [\"beam\"], \"android\": {\"brought_by\": {\"beam\": {\"wide\": {\"kotlin\": [\"Wide.java\"]}}}}}"] {
+        assert tool.manifest_fault(tool.parse(bad, "it")?) != ""
+    }
 }

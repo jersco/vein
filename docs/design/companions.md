@@ -33,12 +33,14 @@ never asks when there is no terminal, and ends with a code that says how it went
 
 Two listeners, one session.
 
-**The computer's door**: loopback, a port and a random token each run, written to `.vein/session-<app>.json` (0600). The
-terminal, `vein do`, `vein mcp` and Vein Desktop use it. One line asks, `token` first and then the words as
-`pkg/drive/wire` packs them (`cmd|arg|…`); one line answers, `ok|…` or `no|why, and what to do`. `logs|follow` and
-`watch` answer with a line for every thing that happens, until the caller hangs up. The file is written first and then
-put in place. A line without the token gets no answer, and one that looks like HTTP closes at once: a web page can
-send bytes to a port of this computer.
+**The computer's door**: loopback, a port and a random token each run, written to `.vein/session/<app>-<pid>.json`
+(0600, in a 0700 folder, so that two sessions never write over each other). `vein stop`, `vein ps`, `vein session` and
+Vein Desktop use it; `vein do` and `vein mcp` still go to each place's own. One line asks, `token` first and then the words as
+`pkg/drive/wire` packs them (`cmd|arg|…`); one line answers, `ok|…` or `no|why, and what to do`. It takes `places`,
+`open|PLACE|DEVICE`, `again`, `again|restart`, `code` and `stop`; a key and a word call the same function. While it
+builds, it answers when the build is done. `logs|follow` and `watch`, a line for every thing that happens until the
+caller hangs up, are not made yet. The file is written first and then put in place. A line without the token gets no
+answer, and one that looks like HTTP closes at once: a web page can send bytes to a port of this computer.
 
 **The phone's door**: opened only when asked (`e`, `vein go`, `--lan`), on the network, and closed with the
 session. The phone connects; the computer never reaches out. The code is `veingo://HOST:PORT?k=KEY&n=NAME&h=HOST2`: KEY is
@@ -228,6 +230,8 @@ say it, and vein refuses a release of any app but Go's own that does. A project
 built with `vein build` has none of it.
 
 ## 3. Vein Desktop
+
+The first version is planned in [vein-desktop.md](vein-desktop.md), which differs where the two do not agree.
 
 An app in `apps/desktop`, written in Vein: the same code is the Mac app and a page in the browser, so Linux has it too.
 `vein desktop` opens it. It holds no logic of its own: whatever it can do, the command line can.

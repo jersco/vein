@@ -1,6 +1,7 @@
 // devloop.js FRAMEWORK android|web APPDIR [RUNS]: a change, from the file being saved to the screen showing it.
 // CHANGE=word (the title, the default) or CHANGE=logic (what number a row shows, which has to be compiled).
-// The first change only teaches what the screen looks like before and after; then RUNS changes are timed.
+// The first save of the session is timed by itself, two more changes teach what the screen looks like before and after,
+// and then RUNS changes are timed.
 const { spawn, execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const [fw, where, dir, runs = '5'] = process.argv.slice(2);
@@ -33,7 +34,19 @@ function start() {
   server = spawn(command[0], command[1], { cwd: dir, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   for (const s of [server.stdout, server.stderr]) s.on('data', (d) => { output += d; });
 }
-const adb = (...args) => execFileSync('adb', ['-s', 'emulator-5554', ...args], { maxBuffer: 64 * 1024 * 1024 });
+// The emulator now and then drops off `adb` for a moment: it is waited for, and a time taken across that is taken again.
+let lost = 0;
+function adb(...args) {
+  for (let i = 0; ; i++) {
+    try { return execFileSync('adb', ['-s', 'emulator-5554', ...args], { maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
+      const why = String(e.stderr || e.message).trim().split('\n').pop();
+      if (i >= 5 || !/offline|not found|closed/.test(why)) throw e;
+      lost++; console.log(`LOST ${new Date().toISOString()} ${why}`);
+      try { console.log(fs.readFileSync(`${process.env.B}/log/emulator.log`, 'utf8').trim().split('\n').slice(-3).map((l) => `EMULATOR ${l.slice(0, 200)}`).join('\n')); } catch {}
+      execFileSync('adb', ['-s', 'emulator-5554', 'wait-for-device'], { timeout: 60000 });
+    }
+  }
+}
 function relaunch() { adb('shell', 'am', 'force-stop', 'com.example.cbench'); adb('shell', 'am', 'start', '-n', 'com.example.cbench/.MainActivity'); }
 // After a save: what a person has to do for the change to show.
 function nudge() {
@@ -46,9 +59,15 @@ async function capture() {
   // Expo makes a page of HTML elements: its words are read, as two pictures of the same page need not be the same.
   if (where === 'web' && fw === 'expo') return Buffer.from(await page.evaluate(() => document.body.innerText));
   if (where === 'web') return page.screenshot({ clip: { x: 0, y: 0, width: 400, height: change_ === 'logic' ? 500 : 150 } });
-  const raw = adb('exec-out', 'screencap');
-  const w = raw.readUInt32LE(0), h = raw.readUInt32LE(4);
-  return { w, h, px: raw.subarray(raw.length - w * h * 4) };
+  // A screen that comes cut short is the same drop off `adb`, without an error said.
+  for (let i = 0; ; i++) {
+    const raw = adb('exec-out', 'screencap');
+    const w = raw.length > 8 ? raw.readUInt32LE(0) : 0, h = raw.length > 8 ? raw.readUInt32LE(4) : 0;
+    if (w && h && raw.length >= w * h * 4) return { w, h, px: raw.subarray(raw.length - w * h * 4) };
+    if (i >= 20) throw new Error(`the screen came as ${raw.length} bytes`);
+    lost++; console.log(`LOST ${new Date().toISOString()} a screen of ${raw.length} bytes`);
+    await sleep(500);
+  }
 }
 let box;
 function cut(shot) {
@@ -71,12 +90,24 @@ async function settled(seconds = 5) {
   while (now() < end) {
     await sleep(500);
     const next = await capture();
-    const same = where === 'web' ? next.equals(last) : next.px.subarray(next.w * 60 * 4).equals(last.px.subarray(last.w * 60 * 4));
-    if (!same) since = now();
+    if (!same(next, last)) since = now();
     last = next;
     if (now() - since > seconds) return last;
   }
   throw new Error('the screen never stood still');
+}
+const same = (a, b) => where === 'web' ? a.equals(b) : a.px.subarray(a.w * 60 * 4).equals(b.px.subarray(b.w * 60 * 4));
+// The first save: how long until the screen that then stays, for ten seconds, came up.
+async function first_save() {
+  const original = await capture(), began = now();
+  save(true); nudge();
+  let shown = original, at = 0;
+  while (now() - began < 600) {
+    const shot = await capture(), t = now() - began;
+    if (!same(shot, shown)) { shown = shot; at = t; }
+    if (at && t - at > 10 && !same(shown, original)) return at;
+  }
+  throw new Error('the first change did not show');
 }
 async function until(want, limit = 600) {
   const end = now() + limit;
@@ -115,7 +146,8 @@ async function until(want, limit = 600) {
   console.log(`START ${fw} ${where} first=${(now() - began).toFixed(1)}`);
   // Changed, back, and changed again: the first screen of an app may hold something that never comes back.
   const change = async (to) => { save(to); nudge(); await sleep(3000); return settled(8); };
-  await change(true);
+  console.log(`FIRST ${change_} ${fw} ${where} seconds=${(await first_save()).toFixed(2)}`);
+  await sleep(5000);
   const restored = await change(false);
   const after = await change(true);
   let wantNew, wantOld;
@@ -123,12 +155,13 @@ async function until(want, limit = 600) {
   else { box = differing(restored, after); if (box.x1 < 0) throw new Error(`the change did not show:\n${output.slice(-2000)}`); console.log(`BOX ${JSON.stringify(box)}`); wantNew = cut(after); wantOld = cut(restored); }
   let t = now(); for (let i = 0; i < 5; i++) await capture();
   console.log(`CAPTURE ${((now() - t) / 5).toFixed(3)}`);
-  save(false); nudge(); await until(wantOld); await sleep(8000);
-  for (let i = 1; i <= Number(runs); i++) {
-    const load = fs.readFileSync('/proc/loadavg', 'utf8').split(' ')[0];
+  save(false); nudge(); await until(wantOld); await sleep(5000);
+  for (let i = 1, again = 0; i <= Number(runs); i++) {
+    const load = fs.readFileSync('/proc/loadavg', 'utf8').split(' ')[0], before = lost;
     t = now(); save(true); nudge(); await until(wantNew);
-    console.log(`DEV ${change_} ${fw} ${where} ${i} seconds=${(now() - t).toFixed(2)} load=${load}`);
-    await sleep(8000); save(false); nudge(); await until(wantOld); await sleep(8000);
+    if (lost > before && again++ < 5) { console.log(`AGAIN ${change_} ${fw} ${where} ${i}`); i--; }
+    else console.log(`DEV ${change_} ${fw} ${where} ${i} seconds=${(now() - t).toFixed(2)} load=${load}`);
+    await sleep(5000); save(false); nudge(); await until(wantOld); await sleep(5000);
   }
   // Vein says how long each part took.
   if (fw === 'vein') for (const line of output.split('\n')) if (/on screen in|already/.test(line)) console.log(`SAID ${line.replace(/\x1b\[[0-9;]*m/g, '')}`);

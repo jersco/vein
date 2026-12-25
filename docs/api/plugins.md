@@ -31,6 +31,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [motion](#motion): `here`, `reading`, `attitude`, `Sensor`, `Here`, `Event`, `watch`, `watch_attitude`, `watch_steps`, `sense`, `steps_between`, `here`, `access`, `ask`, `unwatch`
 - [nfc](#nfc): `Kind`, `Record`, `Tag`, `Event`, `here`, `read`, `write`, `cancel`, `text`, `link`, `data`
 - [notify](#notify): `access`, `Note`, `Importance`, `Channel`, `Button`, `Event`, `here`, `access`, `ask`, `after`, `daily`, `at`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`
+- [ocr](#ocr): `here`, `read`, `Point`, `Corners`, `Word`, `Line`, `Page`, `Event`, `here`, `read`
 - [passkeys](#passkeys): `made`, `signed_in`, `Event`, `here`, `create`, `sign_in`
 - [photos](#photos): `Shape`, `Cropper`, `CropTap`, `Cropper.open`, `Cropper.cut`, `Cropper.failed`, `Cropper.area`, `Cropper.change`, `Cropper.follow`, `cropper`, `picked`, `Photo`, `Event`, `pick`, `save`, `jpeg`, `pick_videos`, `frame`, `Crop`, `Edit`, `edit`
 - [player](#player): `at`, `ended`, `next`, `previous`, `Track`, `Event`, `play`, `pause`, `go_on`, `seek`, `set_speed`, `cancel`
@@ -2955,6 +2956,108 @@ Makes or renames an Android channel. Elsewhere it does nothing.
 pub fn channel<Msg>(mut c: ui.Cmds<Msg>, ch: Channel)
 ```
 
+## ocr
+
+### ocr.here
+
+What `ocr.here` answers.
+
+```blood
+pub fn here(here: native.Here = .Yes) -> ocr.Event
+```
+
+### ocr.read
+
+What `ocr.read` found: a line for each text, one under another, its words apart at the spaces. No texts is a
+picture with nothing written on it.
+
+```blood
+pub fn read(texts: Vec<str>, languages: Vec<str> = ["en"]) -> ocr.Event
+```
+
+### Point
+
+A place in the picture: pixels from its top left, with the picture the way up it is shown.
+
+```blood
+pub struct Point { pub x: f64, pub y: f64 }
+```
+
+### Corners
+
+The four corners of a word or a line, named as the text reads, not as the picture hangs: `top_left` is where the
+text begins, at the top of its letters. On a straight picture they are a rectangle's.
+
+```blood
+pub struct Corners { pub top_left: ocr.Point, pub top_right: ocr.Point, pub bottom_right: ocr.Point, pub bottom_left: ocr.Point }
+```
+
+### Word
+
+```blood
+pub struct Word { pub text: str, pub at: ocr.Corners }
+```
+
+### Line
+
+```blood
+pub struct Line { pub text: str, pub at: ocr.Corners, pub words: Vec<ocr.Word> }
+```
+
+### Page
+
+What a picture says.
+
+```blood
+pub struct Page {
+    /// The picture's size in pixels, the way up it is shown: what the corners are measured in.
+    pub width: i64
+    pub height: i64
+    /// The languages it was read as, such as "en-US" or "ja".
+    pub languages: Vec<str>
+    /// In the order the device finds them: on a straight page mostly from the top down, on a turned picture not always
+    /// the order one reads in. Empty where nothing was found.
+    pub lines: Vec<ocr.Line>
+}
+```
+
+### Event
+
+```blood
+pub enum Event {
+    /// Whether this device can read pictures. A browser cannot.
+    Here(native.Here)
+    Read(ocr.Page)
+    /// `unavailable`: no model reads the language asked for, or the device cannot read at all. `missing`: there is no
+    /// such file, or the app does not carry the alphabet's model, and the words say what to add to app.json. `failed`:
+    /// the file is no picture that can be read.
+    Failed(native.Error)
+}
+```
+
+### ocr.here
+
+Ask before showing a button.
+
+```blood
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### ocr.read
+
+Reads the words in the picture at `path`: one that `photos`, `camera`, `files` or `scanner` gave, or an `asset:`.
+
+`languages` says what to expect, as codes such as "en", "ja" or "ru", the most likely first. None means the
+languages the device itself is set to. On Android, one alphabet besides Latin at a time: Latin words are read along
+with it. With no languages given, an Android phone set to a language it has no model for reads the Latin letters
+and leaves the rest, and `languages` in the answer says so.
+
+A second read may be asked for while one runs: each is answered with the number this returns.
+
+```blood
+pub fn read<Msg>(mut c: ui.Cmds<Msg>, path: str, languages: Vec<str> = []) -> u64
+```
+
 ## passkeys
 
 ### passkeys.made
@@ -2977,7 +3080,8 @@ pub fn signed_in(json: str = "{\"id\":\"test\"}") -> passkeys.Event
 
 ```blood
 pub enum Event {
-    /// From `here`: whether there are passkeys here. Before Android 14 and in some browsers there are none.
+    /// From `here`: whether there are passkeys here. An Android before 14 without Google Play services, or with one too
+    /// old, has none, and neither have some browsers.
     Here(native.Here)
     /// A passkey was made: send this to your server, which keeps the public key in it.
     Made(str)

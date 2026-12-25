@@ -55,7 +55,7 @@ final class NotifyPlugin: Plugin, NotifyCalls, UNUserNotificationCenterDelegate 
 
     private func add(_ note: NotifyNote, _ trigger: UNNotificationTrigger) async throws -> NotifyEvent {
         guard [.authorized, .provisional, .ephemeral].contains(await center.notificationSettings().authorizationStatus) else {
-            throw Failure(.denied, "Notifications are not allowed. Call notify.ask first.")
+            throw Failure(.denied, "Notifications are not allowed for this app.")
         }
         let content = UNMutableNotificationContent()
         content.title = note.title

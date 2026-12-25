@@ -20,22 +20,29 @@ An empty cell was not checked.
 One small app (1,000 rows with pictures, a pushed page, a text field, an animation) written in Vein, Flutter, Expo and
 Kotlin with Compose, December 2026. Medians. [bench/](../bench/README.md) has the source and the commands, and
 [bench/results.md](../bench/results.md) the ranges, the versions and the machine behind each number. Vein was 0.2.3, and
-0.2.5 in the rows marked ⁵. Android builds and tests ran on GitHub's Linux machines; no phone was used.
-The numbers from a translated emulator (x86_64, running arm64 code) are Vein's hot reload on an Android emulator and,
-for Vein and Flutter, the whole last table; no other number here is.
+newer for the changes to the screen and the last table. Android builds and tests ran on GitHub's Linux machines; no phone
+was used. The numbers from a translated emulator (x86_64, running arm64 code) are Vein's changes to the screen on an Android
+emulator and, for Vein and Flutter, the whole last table; no other number here is.
 
-**What you meet all day.** The two hot reload rows are a change the app has to be compiled for. One word was changed,
-but Vein 0.2.3 compiled after every save, so it is what a change to code cost. Since 0.2.6 a changed word or number that
-is drawn [does not wait for the compiler](design/literal-reload.md); that case is not in this table and has not been
-measured next to the others.
+**What you meet all day**, from a save to the change on screen: the middle of twenty saves, all three on one machine,
+on an Android emulator and a headless browser that draw in software. Vein is the unreleased tree after 0.2.6.
 
 | Seconds | Vein | Flutter | Expo | Compose |
 |---|---|---|---|---|
-| Hot reload of a compiled change, on an Android emulator | 3.8 | **0.66** | 0.96 ¹ | 6.7 ¹ (no hot reload: build and start) |
-| Hot reload of a compiled change, in a browser | 2.6 | **0.28** | **0.28** ¹ | |
+| A changed word, emulator | **0.56** | 0.69 | 0.66 | 6.7 ¹ (no hot reload: build and start) |
+| A changed line of logic, emulator ⁶ | 1.9 | **0.39** | 0.59 | |
+| A changed word, browser | 0.26 | **0.13** | 0.27 | |
+| A changed line of logic, browser ⁶ | 1.9 | **0.14** | 0.27 | |
 | A second release build | **3.5** | 20 | 26 | 1.4 ¹ |
 
-**Vein is the slow one when a change has to be compiled**, about six times Flutter on the emulator.
+⁶ **Too good for Vein, maybe by half.** The line was switched between two texts, and Blood keeps what it has compiled: from
+the third save on it was mostly loaded again. On another machine a new text at every save took 4.4 to 5.0 s in a browser
+where switching took 2.5 to 2.8 s. It will be measured again, for all three.
+
+A word or number that is drawn [does not wait for the compiler](design/literal-reload.md). **Anything else does, and
+there Vein is far behind:** about five times Flutter on the emulator and thirteen times in the browser, and the first
+such change in the browser takes about ten seconds. [bench/results.md](../bench/results.md) has the spread, the first
+saves and where the time goes.
 
 **The rest.** Release APKs are for one CPU type, arm64. The first line of each pair is shrunk with R8, which Vein and
 Flutter do as they come; the second is what each starter does.
@@ -51,14 +58,15 @@ Flutter do as they come; the second is what each starter does.
 **On an x86_64 emulator with graphics in software, where Vein's arm64 code is translated.** These are not a phone's
 numbers; only the relation says something. Flutter is given as arm64, translated like Vein.
 
-| | Vein ⁵ | Flutter | Expo (x86_64) | Compose (not translated) |
+| | Vein | Flutter | Expo (x86_64) | Compose (not translated) |
 |---|---|---|---|---|
-| Cold start, seconds | 3.2 | 1.9 | **1.1** | 1.4 |
-| Memory with the list open, MB | 70 | 161 | 113 | **49** |
-| While the list scrolls, ms from a frame to the next | 250 | 46 | 26 | **25** |
+| Cold start, seconds | 2.8 | 1.9 | **1.2** | 1.3 |
+| Memory with the list open, MB | 70 | 159 | 114 | **48** |
+| While the list scrolls, ms from a frame to the next | 86 | 46 | 27 | **26** |
 
-**Vein loses the start and the scrolling there, the scrolling by five times.** Why has not been found, and Vein's
-scrolling on an Android phone has not been measured. On an iPhone, see [Behind](#behind).
+**Vein loses the start and the scrolling there**, a frame of the moving list taking twice Flutter's time and three times
+Compose's. Most of it is [the painter and its wait](../bench/results.md#where-veins-86-ms-go), not the app's code.
+Vein's scrolling on an Android phone has not been measured. On an iPhone, see [Behind](#behind).
 
 ¹ On another of GitHub's machines. ² Expo runs in Expo Go and builds nothing.
 
@@ -77,6 +85,8 @@ SwiftUI was not measured: it needs a Mac and a test iPhone ([what it would take]
 - **Android is young.** Apps are drawn by Blood there too, but were only run in an emulator. `maps` is drawn from
   OpenStreetMap rather than by Google, purchases were not tried with Google Play itself, and TalkBack was not tried.
   See [platforms.md](platforms.md#android).
+- **A change to code is slow to show.** 1.9 s from a save to the screen, where Flutter takes 0.14 to 0.39 and Expo
+  0.27 to 0.59; most of it is the Blood compiler. See [Measured](#measured).
 - **Windows and Linux** get the web app, not a native one. Flutter builds native apps for both.
 - **Addresses** (`vein.addresses`) are one `place` for the whole app. Expo Router also has nested routes and route files.
   A link from a real site has not been tried on a phone.

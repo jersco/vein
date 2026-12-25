@@ -2,6 +2,81 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+## 0.2.8
+
+Reads the words in a picture, brings Vein Desktop, a small Mac app for your projects and devices, and puts right what went
+wrong on Android with no network, refused permissions and updates. Nothing in your app has to change.
+
+- New package `ocr` (`vein add ocr`): the words in a picture, with their lines and where each stands, on iPhone, Mac and
+  Android, read on the device. An Android app reads Latin letters, and Chinese, Japanese, Korean or Devanagari when its
+  `app.json` says so, such as `"ocr": ["japanese"]`.
+- A plugin can keep parts of itself back until an app's `app.json` asks for them by a word: `"android": {"brought_by":
+  {…}}` in its `plugin.json`.
+- A plugin's `plugin.json` can take words of `app.json` into what is built: `"{stripe.merchant_id}"` in its entitlements,
+  `plist` or Android manifest, for a key it lists in `"config"`. An entry that `app.json` does not fill is left out.
+- On Android two questions for permissions asked at once, such as `location.ask` and `notify.ask` as the app opens, are
+  shown one after the other. The second was answered "no" without ever being asked.
+- On Android `access` no longer answers `SettingsOnly` for a permission that was refused, then allowed in the settings,
+  then taken away there again. Android asks for it again.
+- On Android `transfers` say how far a download or an upload is from the first one on. They said nothing until the app had
+  been left and opened again, and a download that had not heard from the server yet was not asked about again.
+- On Android a connection that drops is `unavailable`, as on an iPhone, not `failed`, and the words say what to do:
+  "The connection was lost. Try again." They were Java's, such as "unexpected end of stream". The same for a server that
+  cannot be reached or does not answer in time, and for `push.register` without a network.
+- On Android a web page that is cut off before it is whole is `Offline`, so a `webview.Browser` says to check the
+  connection. It showed the system's code.
+- On the web a change made in the same millisecond as the one before it, or after the clock was set back, is kept when the
+  page is closed right then. It was lost.
+- A download for an Android build that breaks off is tried again for about a minute, and what went wrong is said.
+- `notify` says "Notifications are not allowed for this app." where it told the person to "Call notify.ask first".
+- On Android a `trip` of an app with the location at all times goes on after the app is updated, as after a restart of
+  the phone. It stopped without a word.
+- With large text on a narrow phone, words that were cut now stand whole: a navigation title, a big number with its
+  unit, the head of a fold, a date in a table's row and a sheet's title, which goes under its buttons. A button that
+  fills the width takes a second line, and `avatar_group` shows as many faces as fit and counts the rest.
+- A switch or tick row whose words wrap has air over and under them, the eye and the other buttons at a field's end
+  stay inside the card, and the box beside a `label`'s symbol grows with the text.
+- In markdown, a line with a box is a finger high under a finger, and a press on its words ticks it.
+- Where the pointer is a mouse, a row of two lines is 44 points high, as one of one line is, and it was 52. Rows that
+  hold a button, a picker or words of their own are as close. A finger's rows are as they were.
+- `vein session places|open|again|code` says to a running `vein dev` what its keys would, from any terminal; `--json`
+  answers a program.
+- `"mac": {"window": {"width": 420, "height": 560}}` in `app.json` sets the size a Mac window has the first time the app opens.
+- `vein desktop` builds Vein Desktop and opens it: a small Mac app with your projects and devices, to start and stop
+  `vein dev`, turn on a simulator or an emulator, and drop an `.apk`, `.app` or `.ipa` on.
+- `vein devices start NAME` turns on a simulator or an emulator without running anything on it.
+- With a phone on the cable, an emulator that `vein` started is the one it goes on with, not the phone.
+- `vein stop` ends this project's `vein dev` from any terminal, or `vein stop notes` the one that serves `notes`. It
+  ends only a session that answers at its own door and never kills a process by its number.
+- `vein ps` shows every session, those on an iPhone and in Vein Go too, and `vein ps --all` every project this
+  copy of `vein` has run `vein dev` in, with what runs in it.
+- `vein dev` has a door on this computer only, which Vein Desktop will ask it through: the way in is written to
+  `.vein/session/`, readable by you alone.
+- In a test, `p.rect` of words that are not there fails and says what to ask for, such as the row that holds them. It
+  gave a rectangle of nothing, which most checks pass on. A test of yours that fails now had checked nothing.
+- Tests and headless pictures count the room between wrapped lines, as a phone does. Code and other text with `leading`
+  measured lower than it is, so saved pictures of wrapped text get taller.
+- A markdown table that does not fit gives up words on a line, then room beside them, before a column goes off the side.
+- A day of a month in a card is as wide as a finger where the card has the room.
+- Two buttons under a heading stay beside each other, and no line of a loading tile's dim shows under its picture.
+- On Android `passkeys` work before Android 14 too, on a phone with Google Play services, where Google's password manager
+  keeps them. The plugin brings Google's `androidx.credentials` libraries now, which add 1.6 MB to an app that has it.
+  Nothing changes for your app or your server.
+- An Android app's licences list Google's `com.google.android.libraries` libraries, such as `googleid`, under Google's
+  terms. A plugin that took one had it listed as open source.
+- `vein dev web` says of a save that it was built when no open page answers within 3 seconds. A page in the background,
+  or one of another project left open on the port, left the terminal silent. A page in the background now says so itself.
+- `vein dev` keeps the compiler in memory only for Android, where that makes a save quicker, and only where 4 GB is
+  free. Before, a compiler of 1 GB or more stayed for half an hour after the session ended. `vein ps` shows one that is
+  there.
+- `vein test` runs the tests of a large app in smaller groups of files where less than 20 GB of memory is free. A
+  16 GB Linux computer no longer kills the run of Vein's own Gallery.
+- On a Mac, Shift, Option and Control stay held until they come up: Shift+click in a `vein.table` picked one row and no
+  range, and Shift+click on a column's head sorted by that column alone.
+- On a Mac, `push` says `front: false` for a message that arrives while the window is minimised. It said `true`.
+
 ## 0.2.7
 
 In short: long pages, lists and replies that stream in stay fast. Fields say what they hold and make a form, which the

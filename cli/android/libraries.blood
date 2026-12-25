@@ -27,7 +27,9 @@ struct Lib { group: str, name: str, version: str, kind: str, sha: str }
 struct Licence { text: str, names: Vec<str> }
 
 /// Google's own libraries are not open source: its SDK licence covers them. The others here are Apache 2.0.
-fn googles(l: Lib) -> bool { l.group == "com.google.android.gms" || l.group == "com.android.billingclient" || l.name == "firebase-iid-interop" || l.name == "firebase-measurement-connector" }
+pub fn googles(group: str, name: str) -> bool {
+    group == "com.google.android.gms" || group.starts_with("com.google.android.libraries.") || group == "com.android.billingclient" || name == "firebase-iid-interop" || name == "firebase-measurement-connector"
+}
 /// The Play libraries have terms of their own, as ML Kit does.
 fn play(l: Lib) -> bool { l.group == "com.google.android.play" }
 /// ML Kit has terms of its own.
@@ -78,6 +80,9 @@ fn wanted(lines: Vec<str>) -> Vec<Lib> fails { Stop } {
     for line in lines {
         let p = line.split(":")
         if p.len() != 5 || (p[3] != "aar" && p[3] != "jar") || p[4].len() != 64 { fail Stop { words: "\"$line\" in plugin.json is not group:name:version:aar:sha256." } }
+        // Every app has the one interface of it that Google's libraries use, in pkg/native/android/Inject.kt: the
+        // library beside it would give the class twice, which R8 refuses.
+        if p[0] == "javax.inject" && p[1] == "javax.inject" { continue }
         let new = Lib { group: p[0].clone(), name: p[1].clone(), version: p[2].clone(), kind: p[3].clone(), sha: p[4].clone() }
         let found = false
         for had in mut all {
@@ -92,20 +97,11 @@ fn wanted(lines: Vec<str>) -> Vec<Lib> fails { Stop } {
 
 /// A library's file, downloaded the first time.
 pub fn Project.library_file(p: Project, group: str, name: str, version: str, kind: str) -> str needs { Mac } fails { Stop } {
-    let path = library_path(group, name, version, kind)
-    let file = "${p.home}/.toolchain/android/files/$path"
+    let file = "${p.home}/.toolchain/android/files/${library_path(group, name, version, kind)}"
     if exists(file) { return file }
     say("Downloading $group:$name $version...")
-    make_dir(folder_of(file))?
-    let part = "$file.part"
-    for server in servers(group) {
-        if took("$server/$path", part) {
-            let _ = or_stop(run(["mv", part, file.clone()]))?
-            return file
-        }
-    }
-    remove(part)
-    fail Stop { words: "Could not download $group:$name $version from Google or Maven Central." }
+    if !took(group, name, version, kind, file)? { fail Stop { words: "There is no Android library $group:$name $version at Google or on Maven Central." } }
+    file
 }
 
 pub fn file_sha256(file: str) -> str needs { std.sys.Process, std.sys.Env } fails { Stop } {
@@ -164,7 +160,7 @@ pub fn Project.libraries(p: Project, k: Kit, a: App, mods: Vec<Plugin>) -> Libs 
     for l in libs {
         let folder = p.library(k, l)?
         let said = "${l.group}:${l.name} ${l.version}"
-        if ml_kit(l) { kit.push(said.clone()) } else if play(l) { cores.push(said.clone()) } else if googles(l) { google.push(said.clone()) } else { open.push(said.clone()) }
+        if ml_kit(l) { kit.push(said.clone()) } else if play(l) { cores.push(said.clone()) } else if googles(l.group, l.name) { google.push(said.clone()) } else { open.push(said.clone()) }
         carried(mut licences, folder)?
         if has(worked_out, "${l.group}:${l.name}") && exists("$folder/AndroidManifest.xml") { out.manifests.push((said.clone(), "$folder/AndroidManifest.xml")) }
         if exists("$folder/jni/arm64-v8a") { for f in list("$folder/jni/arm64-v8a") { if kind_of(f.name) == ".so" { out.natives.push("$folder/jni/arm64-v8a/${f.name}") } } }

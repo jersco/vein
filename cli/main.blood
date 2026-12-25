@@ -13,8 +13,11 @@ const HELP: str = """
       vein check             finds mistakes without running anything
       vein open FILE|LINK    hands an .apk, an .app or an address to a place
       vein devices           what can run an app on this computer
+      vein desktop           a Mac app for your projects and devices
       vein do TOOL           sees and uses the app `vein dev` runs (vein mcp: the same for agents)
-      vein logs, vein ps     what the running app says; what runs and how to stop it
+      vein logs, vein ps     what the running app says; what runs
+      vein stop              ends vein dev from any terminal
+      vein session WORD      says one thing to vein dev: open, again, code
 
       vein add PLUGIN        camera, maps, purchases... or anybody's (vein plugins lists ours; update, remove)
       vein config            what vein reads of the project
@@ -28,7 +31,7 @@ const HELP: str = """
     """
 
 /// The commands, to find the one somebody meant.
-const COMMANDS: [str; 27] = ["new", "dev", "go", "run", "build", "test", "check", "open", "devices", "logs", "ps", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "xcode", "setup", "doctor", "upgrade", "help"]
+const COMMANDS: [str; 30] = ["new", "dev", "go", "run", "build", "test", "check", "open", "desktop", "devices", "logs", "ps", "stop", "session", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "xcode", "setup", "doctor", "upgrade", "help"]
 
 fn say_moved(words: str) needs { std.sys.Stdio } {
     for line in moved(words) { say(yellow(line.clone())) }
@@ -234,8 +237,18 @@ priv fn help_of(command: str) -> str {
               --for-web    with phosphor or material: draw, for the web, the SF names the app uses
             """,
         "plugins" => "vein plugins [--json]\n\nLists what there is to add, parts for the screen and features of the device, and marks those the app uses.\n",
+        "desktop" => """
+            vein desktop [--quiet]
+
+            Vein Desktop: a small Mac app with your projects and devices, to start and stop `vein dev` and to drop an
+            .apk, .app or .ipa on. It is built here from your copy of vein, which needs Xcode, and takes some minutes the
+            first time.
+
+              --quiet    builds it and says where it is, without opening it
+            """,
         "devices" => """
             vein devices [--json]
+            vein devices start NAME    turns on a simulator or an emulator, without running anything on it
 
             Lists everything that can run an app here: the browser, this Mac, iPhones, simulators, Android phones and
             emulators, and whether each is on. Give a name or identifier to `--device` of dev, run and open.
@@ -297,9 +310,33 @@ priv fn help_of(command: str) -> str {
               --on PLACE  sim, android, mac or web, when the app runs at several
             """,
         "ps" => """
-            vein ps [--json]
+            vein ps [--all] [--json]
 
-            What of this project runs under `vein dev`: the app, where, and how to stop it.
+            What of this project runs under `vein dev`: the app, where, and how to stop it. Also the compiler, when one
+            is kept in memory.
+
+              --all    every project this copy of vein has run `vein dev` in, from any folder, running or not
+            """,
+        "stop" => """
+            vein stop [APP]
+
+            Ends this project's `vein dev`, as q in its terminal does; with APP, only the one that serves it. A session
+            that is building ends when the build is done. No process is ever killed by its number.
+            """,
+        "session" => """
+            vein session WORD... [--app NAME] [--json]
+
+            Says one thing to the vein dev of this project, as its keys would, from another terminal or a program.
+
+              places                the places it serves
+              open PLACE [DEVICE]   another place: web, sim, phone, android or mac
+              again [restart]       builds again, or starts the apps again
+              code                  what Vein Go scans; it opens the door for phones
+
+              --app NAME   the session that serves this app, where more than one runs
+              --json       the answer for a program
+
+            vein stop ends a session.
             """,
         "doctor" => """
             vein doctor [--fix]
@@ -436,6 +473,7 @@ fn Project.watched(p: Project, work: str, args: Vec<str>) -> u8 needs { Mac, std
                 exit = job.try_wait() ?? .Some(.Unknown)
             }
             p.quit_left("$pid")
+            p.forget_session("$pid")
             let _ = std.sys.IoChild.close(move job)?
             if exit is .Some(.Code(n)) { n } else { 0u8 }
         } catch { std.sys.IoError { .. } => 1u8 }
@@ -443,7 +481,7 @@ fn Project.watched(p: Project, work: str, args: Vec<str>) -> u8 needs { Mac, std
         code
     } catch { std.sys.IoError { .. } => 1u8 }
     if before != "" { let _ = run(["sh", "-c", "stty \"$$1\" </dev/tty", "sh", before]) }
-    let _ = run_command(command([p.blood(), "daemon", "stop"], p.root, p.env(true)))
+    p.stop_compilers()
     code
 }
 
@@ -522,10 +560,26 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             open_project()?.show_logs(q.value("--app"), q.value("--on"), word, q.flag("--all"), q.flag("--follow"), q.flag("--json"))?
         },
         "ps" => {
-            let q = ask(args, ["--json"], [])?
+            let q = ask(args, ["--json", "--all"], [])?
             if q.words.len() > 0 { fail Stop { words: "vein ps takes no \"${q.words[0]}\".", code: 2 } }
-            let all = open_project()?.running()
-            say(if q.flag("--json") { running_data(all).json() } else { running_words(all) })
+            if q.flag("--all") {
+                let all = every_running(home()?)
+                say(if q.flag("--json") { running_data(all, []).json() } else { every_words(all) })
+                return 0
+            }
+            let p = open_project()?
+            let all = p.running()
+            let kept = p.kept_compilers()
+            say(if q.flag("--json") { running_data(all, kept).json() } else { "${running_words(all)}${kept_words(kept)}" })
+        },
+        "stop" => {
+            let q = ask(args, [], [])?
+            if q.words.len() > 1 { fail Stop { words: "vein stop takes one app at most: vein stop notes", code: 2 } }
+            return open_project()?.stop_sessions(if q.words.len() == 1 { q.words[0].clone() } else { "" })
+        },
+        "session" => {
+            let q = ask(args, ["--json"], ["--app"])?
+            open_project()?.ask_dev(q.words, q.value("--app"), q.flag("--json"))?
         },
         "mcp" => mcp_command(args)?,
         "test" => {
@@ -666,9 +720,15 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             let p = open_project()?
             say(shadow_open(p, p.app(q.app()?)?)?.dir)
         },
+        "desktop" => {
+            let q = ask(args, ["--quiet"], [])?
+            if q.words.len() > 0 { fail Stop { words: "vein desktop takes no \"${q.words[0]}\".", code: 2 } }
+            open_desktop(q.flag("--quiet"))?
+        },
         "devices" => {
             let q = ask(args, ["--json"], [])?
-            if q.words.len() > 0 { fail Stop { words: "vein devices takes no \"${q.words[0]}\".", code: 2 } }
+            if q.words.len() == 2 && q.words[0] == "start" { start_device(home()?, q.words[1])?; return 0 }
+            if q.words.len() > 0 { fail Stop { words: "vein devices takes nothing, or: vein devices start NAME", code: 2 } }
             let all = devices(home()?)
             say(if q.flag("--json") { devices_data(all).json() } else { device_lines(all) })
         },

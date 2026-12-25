@@ -51,6 +51,19 @@ test "a key of app.json that nothing reads stops the build, with the one meant o
     }
 }
 
+test "a word app.json says for a plugin brings what the plugin keeps for it, and a word it has nothing for stops the build" {
+    provide { std.sys.Host } {
+        let asks = "{\"config\": [\"beam\"], \"android\": {\"brought_by\": {\"beam\": {\"wide\": {\"libraries\": [\"org.example:wide:1\"]}}}}}"
+        let p = project("brought", "{\"name\": \"Toy\", \"beam\": [\"wide\"]}", TORCH, asks)?
+        assert refused(p) == ""
+        assert p.plugins("toy")?.filter { m => m.name == "torch" }[0].info.at("android").words("libraries") == ["org.example:wide:1"]
+        tool.remove(p.root)
+        let p = project("brought-not", "{\"name\": \"Toy\", \"beam\": [\"wid\"]}", TORCH, asks)?
+        assert refused(p).contains("toy/app.json: \"beam\" has \"wid\", which the torch plugin does not know. Did you mean wide?")
+        tool.remove(p.root)
+    }
+}
+
 test "app.json asks for a recording to go on only of an app with a package that records" {
     provide { std.sys.Host } {
         let asks = "{\"name\": \"Toy\", \"background_recording\": \"Your walk\"}"
@@ -111,4 +124,41 @@ test "only an app's own app.json asks for the loader of other code, and no relea
         tool.remove(p.root)
     }
     assert tool.manifest_fault(tool.parse("{\"guest\": true}", "plugin.json")?).contains("not a plugin's to say")
+}
+
+priv fn sized(json: str) -> str {
+    try {
+        let size = tool.mac_window(tool.parse(json, "app.json")?, "app.json")?
+        if size is .Some(s) { "${s.0} by ${s.1}" } else { "none" }
+    } catch { tool.Stop { words, .. } => words.clone() }
+}
+
+test "a Mac window's first size is two whole numbers no smaller than the window can be, and nothing else" {
+    assert sized("{\"name\": \"Toy\"}") == "none" && sized("{\"mac\": {}}") == "none"
+    assert sized("{\"mac\": {\"window\": {\"width\": 420, \"height\": 560}}}") == "420 by 560"
+    assert sized("{\"mac\": {\"window\": {\"width\": 340, \"height\": 8000}}}") == "340 by 8000"
+    for wrong in ["{\"width\": 339, \"height\": 560}", "{\"width\": 420, \"height\": 479}", "{\"width\": 420, \"height\": 8001}",
+        "{\"width\": 420}", "{\"width\": \"420\", \"height\": 560}", "{\"width\": 420.5, \"height\": 560}",
+        "{\"width\": -420, \"height\": 560}", "{\"width\": 420, \"height\": 560, \"x\": 1}", "[420, 560]", "null"] {
+        assert sized("{\"mac\": {\"window\": $wrong}}").starts_with("app.json: a window's \"width\"")
+    }
+    for wrong in ["true", "{\"windows\": {}}", "\"420x560\""] {
+        assert sized("{\"mac\": $wrong}").starts_with("app.json: \"mac\" holds only \"window\"")
+    }
+}
+
+test "a made-up plugin's entitlement and manifest take what app.json says" {
+    provide { std.sys.Host } {
+        let asks = "{\"config\": [\"glow\"], \"entitlements\": {\"com.example.lit\": [\"{glow.merchant}\"]}, \"android\": {\"application\": \"<meta-data android:name=\\\"lit\\\" android:value=\\\"{glow.merchant}\\\"/>\"}}"
+        for (at, app_json, said) in [("lit", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"glow\": {\"merchant\": \"shop.example\"}}", true), ("unlit", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", false)] {
+            let p = project(at.clone(), app_json.clone(), TORCH, asks)?
+            p.adding = true
+            p.generate()?
+            let entitled = tool.read_text(p.path(".vein/made/toy/App.entitlements"))?
+            let manifest = p.manifest(p.app("toy")?, p.plugins("toy")?, [], false)?
+            assert entitled.contains("com.example.lit") == said && entitled.contains("shop.example") == said
+            assert manifest.contains("\"lit\"") == said && manifest.contains("shop.example") == said
+            tool.remove(p.root)
+        }
+    }
 }

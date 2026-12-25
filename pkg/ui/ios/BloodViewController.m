@@ -405,6 +405,11 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 #if TARGET_OS_MACCATALYST
 // The Mac says whether VoiceOver is on in AppKit's workspace, which a Catalyst app reaches by name.
 static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueForKey:@"sharedWorkspace"]; }
+// And AppKit's `NSEvent`, for the modifiers: see `hearModifiers`.
+@protocol BloodEvents
++ (id)addLocalMonitorForEventsMatchingMask:(unsigned long long)mask handler:(id (^)(id))handler;
++ (void)removeMonitor:(id)monitor;
+@end
 #endif
 
 @implementation BloodSurface {
@@ -414,6 +419,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     NSTimer *_due;             // wakes the screen's refreshes for the app's next timer
 #if TARGET_OS_MACCATALYST
     BOOL _waited;              // the first picture has waited for what the window's buttons cover
+    id _modifiers;             // AppKit's word of the modifiers, until the view goes
 #endif
 }
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -479,6 +485,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [nc addObserver:self selector:@selector(letKeysGo:) name:@"BloodLeft" object:nil];
 #if TARGET_OS_MACCATALYST
     [mac_workspace() addObserver:self forKeyPath:@"voiceOverEnabled" options:0 context:NULL];
+    [self hearModifiers];
     // A Mac window stays in view, and goes on moving, while another app is in front.
     [nc addObserver:self selector:@selector(suspend:) name:UISceneDidEnterBackgroundNotification object:nil];
     [nc addObserver:self selector:@selector(resume:) name:UISceneWillEnterForegroundNotification object:nil];
@@ -518,6 +525,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (void)dealloc {
 #if TARGET_OS_MACCATALYST
     [mac_workspace() removeObserver:self forKeyPath:@"voiceOverEnabled"];
+    [(Class<BloodEvents>)NSClassFromString(@"NSEvent") removeMonitor:_modifiers];
 #endif
     [_due invalidate];
     if (_handle && !_screen) { flushSaved(); code.close(_handle); }

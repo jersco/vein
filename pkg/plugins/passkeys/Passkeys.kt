@@ -1,92 +1,58 @@
 package blood
 
 import android.content.Context
-import android.credentials.CreateCredentialException
-import android.credentials.CreateCredentialRequest
-import android.credentials.CreateCredentialResponse
-import android.credentials.CredentialManager
-import android.credentials.CredentialOption
-import android.credentials.GetCredentialException
-import android.credentials.GetCredentialRequest
-import android.credentials.GetCredentialResponse
 import android.os.Build
-import android.os.Bundle
-import android.os.CancellationSignal
-import android.os.OutcomeReceiver
+import androidx.credentials.CreatePublicKeyCredentialRequest
+import androidx.credentials.CreatePublicKeyCredentialResponse
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetPublicKeyCredentialOption
+import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.CreateCredentialCancellationException
+import androidx.credentials.exceptions.CreateCredentialException
+import androidx.credentials.exceptions.CreateCredentialNoCreateOptionException
+import androidx.credentials.exceptions.CreateCredentialProviderConfigurationException
+import androidx.credentials.exceptions.CreateCredentialUnsupportedException
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
+import androidx.credentials.playservices.CredentialProviderPlayServicesImpl
 import org.json.JSONObject
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.suspendCoroutine
 
+/** AndroidX's library asks Android's password managers from 14, and Google Play services before it. */
 class PasskeysPlugin : Plugin(), PasskeysCalls {
-    override suspend fun here(): PasskeysEvent =
-        PasskeysEvent.Here(if (Build.VERSION.SDK_INT >= 34 && context.getSystemService(Context.CREDENTIAL_SERVICE) != null) NativeHere.Yes else NativeHere.NoneHere)
-    override suspend fun create(options: String): PasskeysEvent = if (Build.VERSION.SDK_INT >= 34) Passkeys34.create(this, options) else old()
-    override suspend fun signIn(options: String): PasskeysEvent = if (Build.VERSION.SDK_INT >= 34) Passkeys34.signIn(this, options) else old()
-    private fun old(): Nothing = throw Failure("unavailable", "Passkeys need Android 14 or later.")
-}
+    override suspend fun here(): PasskeysEvent = PasskeysEvent.Here(if (there()) NativeHere.Yes else NativeHere.NoneHere)
 
-/**
- * Android's own way to the password managers. The keys in the bundles are the ones AndroidX's library writes, which is
- * what the password managers read.
- */
-@android.annotation.SuppressLint("NewApi")
-private object Passkeys34 {
-    private const val KEY = "androidx.credentials."
-    private const val TYPE = KEY + "TYPE_PUBLIC_KEY_CREDENTIAL"
+    // The library's own question: whether Play services is there and new enough.
+    @android.annotation.SuppressLint("RestrictedApi")
+    private fun there() = (Build.VERSION.SDK_INT >= 34 && context.getSystemService(Context.CREDENTIAL_SERVICE) != null) ||
+        CredentialProviderPlayServicesImpl(context).isAvailableOnDevice()
 
-    private fun manager(m: Plugin) = m.context.getSystemService(CredentialManager::class.java) ?: throw Failure("unavailable", "This device keeps no passkeys.")
-
-    private fun options(json: String): JSONObject = try { JSONObject(json) } catch (_: org.json.JSONException) { throw Failure("failed", "The options are not JSON.") }
-
-    private fun bundle(subtype: String, json: String) = Bundle().apply {
-        putString(KEY + "BUNDLE_KEY_SUBTYPE", KEY + subtype)
-        putString(KEY + "BUNDLE_KEY_REQUEST_JSON", json)
-        putByteArray(KEY + "BUNDLE_KEY_CLIENT_DATA_HASH", null)
+    override suspend fun create(options: String): PasskeysEvent {
+        if (json(options).optJSONObject("user") == null) throw Failure("failed", "The options need a user.")
+        val request = try { CreatePublicKeyCredentialRequest(options) } catch (e: IllegalArgumentException) { throw Failure("failed", e.message ?: "The options are not right.") }
+        val made = try { CredentialManager.create(context).createCredential(activity, request) } catch (e: CreateCredentialException) { throw failure(e, e.errorMessage ?: e.type) }
+        return PasskeysEvent.Made((made as? CreatePublicKeyCredentialResponse)?.registrationResponseJson ?: other())
     }
 
-    suspend fun create(m: Plugin, json: String): PasskeysEvent {
-        val user = options(json).optJSONObject("user") ?: throw Failure("failed", "The options need a user.")
-        val wanted = bundle("BUNDLE_VALUE_SUBTYPE_CREATE_PUBLIC_KEY_CREDENTIAL_REQUEST", json)
-        val data = Bundle(wanted).apply {
-            putBundle(KEY + "BUNDLE_KEY_REQUEST_DISPLAY_INFO", Bundle().apply {
-                putCharSequence(KEY + "BUNDLE_KEY_USER_ID", user.optString("name"))
-                putCharSequence(KEY + "BUNDLE_KEY_USER_DISPLAY_NAME", user.optString("displayName"))
-            })
-        }
-        val request = CreateCredentialRequest.Builder(TYPE, data, wanted).setAlwaysSendAppInfoToProvider(true).build()
-        return suspendCoroutine { c ->
-            manager(m).createCredential(m.activity, request, CancellationSignal(), m.context.mainExecutor, object : OutcomeReceiver<CreateCredentialResponse, CreateCredentialException> {
-                override fun onResult(r: CreateCredentialResponse) = answer(c, r.data.getString(KEY + "BUNDLE_KEY_REGISTRATION_RESPONSE_JSON")) { PasskeysEvent.Made(it) }
-                override fun onError(e: CreateCredentialException) = c.resumeWithException(failure(e.type, e.message))
-            })
-        }
+    override suspend fun signIn(options: String): PasskeysEvent {
+        json(options)
+        val request = try { GetCredentialRequest(listOf(GetPublicKeyCredentialOption(options))) } catch (e: IllegalArgumentException) { throw Failure("failed", e.message ?: "The options are not right.") }
+        val used = try { CredentialManager.create(context).getCredential(activity, request) } catch (e: GetCredentialException) { throw failure(e, e.errorMessage ?: e.type) }
+        return PasskeysEvent.SignedIn((used.credential as? PublicKeyCredential)?.authenticationResponseJson ?: other())
     }
 
-    suspend fun signIn(m: Plugin, json: String): PasskeysEvent {
-        options(json)
-        val wanted = bundle("BUNDLE_VALUE_SUBTYPE_GET_PUBLIC_KEY_CREDENTIAL_OPTION", json)
-        val request = GetCredentialRequest.Builder(Bundle()).addCredentialOption(CredentialOption.Builder(TYPE, wanted, wanted).build()).build()
-        return suspendCoroutine { c ->
-            manager(m).getCredential(m.activity, request, CancellationSignal(), m.context.mainExecutor, object : OutcomeReceiver<GetCredentialResponse, GetCredentialException> {
-                override fun onResult(r: GetCredentialResponse) = answer(c, r.credential.data.getString(KEY + "BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON")) { PasskeysEvent.SignedIn(it) }
-                override fun onError(e: GetCredentialException) = c.resumeWithException(failure(e.type, e.message))
-            })
-        }
-    }
+    private fun json(options: String) = try { JSONObject(options) } catch (_: org.json.JSONException) { throw Failure("failed", "The options are not JSON.") }
 
-    private fun answer(c: Continuation<PasskeysEvent>, json: String?, made: (String) -> PasskeysEvent) {
-        if (json != null) c.resume(made(json)) else c.resumeWithException(Failure("failed", "The password manager answered with something else."))
-    }
+    private fun other(): Nothing = throw Failure("failed", "The password manager answered with something else.")
 
-    private fun failure(type: String, words: String?): Failure {
-        val code = when {
-            type.endsWith("TYPE_USER_CANCELED") -> "cancelled"
-            type.endsWith("TYPE_NO_CREDENTIAL") -> "missing"
-            type.endsWith("TYPE_NO_CREATE_OPTIONS") -> "unavailable"
-            else -> "failed"
-        }
-        return Failure(code, words ?: type)
-    }
+    private fun failure(e: Exception, words: CharSequence) = Failure(when (e) {
+        is CreateCredentialCancellationException, is GetCredentialCancellationException -> "cancelled"
+        is NoCredentialException -> "missing"
+        is CreateCredentialNoCreateOptionException, is CreateCredentialProviderConfigurationException, is CreateCredentialUnsupportedException,
+        is GetCredentialProviderConfigurationException, is GetCredentialUnsupportedException -> "unavailable"
+        else -> "failed"
+    }, words.toString())
 }

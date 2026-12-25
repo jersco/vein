@@ -25,6 +25,9 @@ It has two sizes. On a phone everything can be touched with a finger: 44 points 
 pointer is a mouse, on a Mac or in a desktop browser, it is Rune's own: controls 24 to 32 points high and words of 13.
 `theme.forms.density = .Touch` or `.Mouse` holds it to one of them.
 
+A mouse's row is 44 points high with one line of words or with two, so a section of both stays even. A finger's rows
+keep more room over and under, and one of two lines is higher than one of one.
+
 What you set counts everywhere, and `theme.mouse` is only for a mouse: `theme.size.button = 36.0` is every button's
 height on both, and `theme.mouse.size.button = 30.0` changes it where there is a mouse. The same holds for the text
 sizes, `shape.switch_track` and `switch_knob`, and `space.row`. A value counts as set when it differs from Vein's own:

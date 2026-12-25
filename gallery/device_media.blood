@@ -11,9 +11,10 @@ pub enum MediaAct {
     Place, Handset, Cell, Address, ThisApp
     Tune, Hold(bool)
     Scan, Live
+    ReadWords(str)
     Crop, Cut(photos.CropTap)
 }
-pub enum MediaHeard { Screen(screen.Event), Library(library.Event), Compose(compose.Event), Printing(printing.Event), Player(player.Event), Scanner(scanner.Event), Live(livephoto.Event), Recorder(recorder.Event) }
+pub enum MediaHeard { Screen(screen.Event), Library(library.Event), Compose(compose.Event), Printing(printing.Event), Player(player.Event), Scanner(scanner.Event), Live(livephoto.Event), Recorder(recorder.Event), Ocr(ocr.Event) }
 
 pub struct MediaRows {
     wide: bool = false, dim: bool = false, bare: bool = false, guarded: bool = false, watching: bool = false
@@ -25,6 +26,8 @@ pub struct MediaRows {
     /// The call that plays the tune, or 0.
     tune: u64 = 0, held: bool = false, at: str = ""
     scans: bool = false, scanned: str = ""
+    /// Whether pictures can be read, what came of the last one, and its lines.
+    reads: bool = false, read_as: str = "", read: Vec<str> = []
     lives: bool = false, live: str = "", still: str = "", motion: str = ""
     place: str = "", handset: str = "", cell: str = "", address: str = "", this_app: str = ""
     /// Whether the camera app was opened for a video or a photo, and what came of the video.
@@ -49,6 +52,7 @@ pub fn media_heard(mut r: native.Reply) -> Option<MediaHeard> {
     if printing.heard(mut r) is .Some(e) { return .Some(.Printing(e)) }
     if player.heard(mut r) is .Some(e) { return .Some(.Player(e)) }
     if scanner.heard(mut r) is .Some(e) { return .Some(.Scanner(e)) }
+    if ocr.heard(mut r) is .Some(e) { return .Some(.Ocr(e)) }
     if livephoto.heard(mut r) is .Some(e) { return .Some(.Live(e)) }
     if recorder.heard(mut r) is .Some(e) { return .Some(.Recorder(e)) }
     .None
@@ -60,6 +64,7 @@ pub fn media_start(mut c: ui.Cmds<Msg>) {
     let _ = compose.here(mut c)
     let _ = motion.here(mut c)
     let _ = scanner.here(mut c)
+    let _ = ocr.here(mut c)
     let _ = livephoto.here(mut c)
 }
 
@@ -96,6 +101,11 @@ pub fn MediaRows.act(mut m: MediaRows, a: MediaAct, photo: str, mut c: ui.Cmds<M
         .Hold(on) => if m.tune != 0 { if on { player.pause(mut c, m.tune) } else { player.go_on(mut c, m.tune) } }
         .Scan => { let _ = scanner.scan(mut c, 0) }
         .Live => { let _ = livephoto.pick(mut c) }
+        // The sample says what it is written in; a picture of the person's own is read in the phone's languages.
+        .ReadWords(path) => {
+            m.read = []; m.read_as = "Reading"
+            let _ = ocr.read(mut c, path, if path.starts_with("asset:") { ["ja", "en"] } else { [] })
+        }
         .Place => { let _ = application.locale(mut c) }
         .Handset => { let _ = device.about(mut c) }
         .ThisApp => { let _ = application.about(mut c) }
@@ -146,6 +156,14 @@ pub fn MediaRows.hear(mut m: MediaRows, h: MediaHeard) {
             .Here(x) => m.scans = x == .Yes
             .Pages(all) => m.scanned = gallery.counted(all.len(), "page")
             .Failed(e) => m.scanned = e.words.clone()
+        }
+        .Ocr(e) => match e {
+            .Here(x) => m.reads = x == .Yes
+            .Read(page) => {
+                m.read = page.lines.map { l => l.text.clone() }
+                m.read_as = gallery.counted(m.read.len(), "line")
+            }
+            .Failed(e) => m.read_as = e.words.clone()
         }
         .Live(e) => match e {
             .Here(x) => m.lives = x == .Yes
@@ -266,6 +284,14 @@ pub fn App.media_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         ask(mut v, e, "Mobile network", m.cell, .Media(.Cell))
         ask(mut v, e, "Network address", m.address, .Media(.Address))
         ask(mut v, e, "This app", m.this_app, .Media(.ThisApp))
+    }
+    if m.reads {
+        vein.section(mut v, e, "words", "Words in a picture", "") { mut v =>
+            vein.picture(mut v, e, "sample", "asset:words.png", "A sample to read", 280.0, 105.0, vein.PictureSpec { fit: .Contain })
+            ask(mut v, e, "Read the sample", if s.device.photo.starts_with("tmp:") { "" } else { m.read_as }, .Media(.ReadWords("asset:words.png")))
+            if s.device.photo.starts_with("tmp:") { ask(mut v, e, "Read the photo", m.read_as, .Media(.ReadWords(s.device.photo.clone()))) }
+            for i in 0..m.read.len() { vein.row(mut v, e, "read$i", vein.Row { title: m.read[i].clone() }) }
+        }
     }
     vein.section(mut v, e, "out", "Out and about", "") { mut v =>
         if s.device.photo.starts_with("tmp:") {

@@ -12,7 +12,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 to=$tmp/vein-$version
 mkdir -p "$to/bin"
 # Only what is in git. The framework's own tests stay here, and the starters keep theirs.
-git ls-files vein LICENSE README.md GLOSSARY.md install.sh docs pkg templates gallery/widget apps/go | grep -v -e '^pkg/.*_tests\.blood$' -e '^apps/go/.*_tests\.blood$' | tar cf - -T - | tar xf - -C "$to"
+git ls-files vein LICENSE README.md GLOSSARY.md install.sh docs pkg templates gallery/widget apps/go apps/desktop | grep -v -e '^pkg/.*_tests\.blood$' -e '^apps/.*_tests\.blood$' | tar cf - -T - | tar xf - -C "$to"
 cp .toolchain/bin/vein "$to/bin/vein"
 COPYFILE_DISABLE=1 tar czf "$out/vein-$system.tar.gz" -C "$tmp" "vein-$version"
 ls -l "$out/vein-$system.tar.gz"

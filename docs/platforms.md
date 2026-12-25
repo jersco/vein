@@ -47,6 +47,19 @@ and not for Android yet. What it does and does not do: [companions](design/compa
 `vein build ios` makes `build/ios/Notes.xcarchive` and opens it in Xcode. Choose Distribute App there to send it to
 TestFlight or the App Store, which needs a paid Apple developer account. Sending it without Xcode is not built yet.
 
+## The Mac
+
+The same app is a Mac app: `vein dev mac` runs it in a window, and `vein build mac` makes an `.app`. The window can be
+dragged to any size from 340 by 480 points up, and the Mac keeps the size a person gave it. The size it has the first
+time it opens on a Mac goes in `app.json`, in points:
+
+```json
+"mac": { "window": { "width": 420, "height": 560 } }
+```
+
+vein refuses a width under 340, a height under 480 and anything that is not a whole number. `vein config` says what it
+read. An app that has opened on that Mac before keeps the window it had.
+
 ## The launch screen
 
 While an app opens, the system shows a screen of its own, before any code of the app runs. Put `launch.png` beside
@@ -147,6 +160,9 @@ sheets, menus and alerts.
 starter is about 770 KB to load the first time, compressed, and the Gallery 2.4 MB. It needs a current Chrome, Edge, Safari or Firefox with
 WebGL 2.
 
+When your Blood code stops, a phone's [report](device.md#events-errors-and-crashes) names the file and line, and a
+browser's only the kind of stop.
+
 The first visit keeps a copy of the app. After that the page still comes from your server, so a new build is seen at
 once. If it has not arrived after three seconds, or the server answers with an error, the copy opens instead: a train in a
 tunnel or a server that says nothing does not leave a blank screen. The new build is fetched behind it and opens the next
@@ -202,6 +218,7 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `calendar` | Yes. Android has no reminders | A calendar file to save. No reading |
 | `motion` | No | Tilt on phones, the other sensors in few browsers. No steps |
 | `scanner` | No | No |
+| `ocr` | Not tried | No |
 | `nfc` | No | Chrome on Android |
 | `ble` | Not tried | Chrome and Edge, where the person picks from the browser's list. No signal strength |
 | `livephoto` | Yes | Shows and plays one. No picking |

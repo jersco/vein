@@ -40,6 +40,11 @@ pub struct Session {
     new_key: bool = false
     /// Whether it was said that a browser shows nothing of `dbg()`.
     told_dbg: bool = false
+    /// The door `vein stop` and Vein Desktop ask by, and what its file last said (`asked.blood`).
+    own: Vec<SessionDoor> = []
+    noted: str = ""
+    /// The door was asked to stop it.
+    stopped: bool = false
 }
 
 /// The key each place is opened with.
@@ -83,7 +88,8 @@ pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bo
     s.quiet = quiet
     s.new_key = new_key
     if !exact { s.make_copy() }
-    for w in wanted { s.open(w, if w == "web" { "" } else { name })? }
+    s.open_own()
+    for w in wanted { s.open(w, if w == "web" { "" } else { name })?; s.note() }
     if lan { s.show_code()? }
     s.run()?
 }
@@ -107,6 +113,7 @@ fn Session.open(mut s: Session, place: str, name: str) needs { Mac, Wires } fail
         s.watch.also(native_kinds())
         let first = !s.natives.any({ x => x.d.platform() == d.platform() })
         s.ready()?
+        s.p.keep_compiler = d.kind == .Android && room_for_compiler(free_memory())
         let dev = s.p.native(s.a, d, s.register, first, s.slots, mut s.watch)?
         s.slots += 1
         s.natives.push(dev)
@@ -311,9 +318,12 @@ pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
         if s.pending.len() == 0 { let ms = s.patience(); s.pending = s.watch.wait(ms) }
         let key = s.watch.key()
         if (key == 'q' && s.asking.len() == 0) || key == 3 || key == 4 { s.close(); return }
+        s.asked_turn()?
+        if s.stopped { s.close(); return }
         s.sweep()
         for at in s.places() { s.turn(at)? }
         s.door_turn()?
+        s.note()
         s.watch.ready = []
         if key != 0 { if s.pressed(key)? { continue } }
         if s.pending.len() == 0 {
@@ -463,11 +473,11 @@ fn Session.optimize(mut s: Session) needs { Mac, Wires } fails { Stop } {
 fn Session.pressed(mut s: Session, key: u8) -> bool needs { Mac, Wires } fails { Stop } {
     if s.asking.len() > 0 { s.answered(key)?; return true }
     for k in place_keys() {
-        if key == k.1 { s.try_open(k.0, ""); return true }
+        if key == k.1 { let _ = s.try_open(k.0, ""); return true }
         if key == k.1 - 32 && k.0 != "web" && k.0 != "mac" { s.ask_which(k.0); return true }
     }
     if key == '?' { say(keys_help()); return true }
-    if key == 'e' { try { s.show_code()? } catch { Stop { words } => say(red(words)) }; return true }
+    if key == 'e' { let _ = s.try_code(); return true }
     let words = key_command(key, s.a.name, s.a.folder)
     if words.len() > 0 {
         let all: Vec<str> = [std.sys.Process.self_path() ?? "vein"]
@@ -479,23 +489,34 @@ fn Session.pressed(mut s: Session, key: u8) -> bool needs { Mac, Wires } fails {
     }
     if key == 'o' { for w in s.web { w.open() } }
     if key == 'R' {
-        for at in s.places() { s.restart(at)? }
+        s.restart_all()?
         return true
     }
-    if key == 'r' {
-        s.take(s.pending.clone())?
-        s.ready()?
-        let had = false
-        for at in s.places() { if s.rebuild(at)? { had = true } }
-        // The builds just made have what was saved.
-        if had { s.pending = []; return true }
-    }
+    if key == 'r' { return s.rebuild_all()? }
     false
 }
 
-/// Opens a place while running: what goes wrong is said, and the rest goes on.
-fn Session.try_open(mut s: Session, place: str, name: str) needs { Mac, Wires } {
-    try { s.open(place, name)? } catch { Stop { words } => { if words != "" { say(red(words)) } } }
+/// `R`: every app starts new.
+fn Session.restart_all(mut s: Session) needs { Mac, Wires } fails { Stop } {
+    for at in s.places() { s.restart(at)? }
+}
+
+/// `r`: builds everything again. True when those builds had what was saved, so that nothing is left to send.
+fn Session.rebuild_all(mut s: Session) -> bool needs { Mac, Wires } fails { Stop } {
+    s.take(s.pending.clone())?
+    s.ready()?
+    let had = false
+    for at in s.places() { if s.rebuild(at)? { had = true } }
+    if had { s.pending = [] }
+    had
+}
+
+/// Opens a place while running: what goes wrong is said, and the rest goes on. What went wrong, "" when nothing did.
+fn Session.try_open(mut s: Session, place: str, name: str) -> str needs { Mac, Wires } {
+    try { s.open(place, name)?; "" } catch { Stop { words } => {
+        if words != "" { say(red(words)) }
+        if words == "" { "It did not open; the terminal of vein dev says why." } else { words.clone() }
+    } }
 }
 
 /// Lists what there is of a kind, to be chosen by its number.
@@ -515,13 +536,14 @@ fn Session.answered(mut s: Session, key: u8) needs { Mac, Wires } fails { Stop }
     s.asking = []
     if key < '1' || key > '9' { return }
     let n = (key - '1').to_u64()
-    if n < all.len() { s.try_open(all[n].place, all[n].name) }
+    if n < all.len() { let _ = s.try_open(all[n].place, all[n].name) }
 }
 
 /// Ends what `vein do` is told about the places, lets the phones go and shuts the door.
 fn Session.close(mut s: Session) needs { Mac, Wires } {
     for at in s.places() { s.stop(at) }
     s.close_door()
+    s.close_own()
 }
 
 /// Whether a saved file is part of what runs somewhere: it stops a build that is under way.

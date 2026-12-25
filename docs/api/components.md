@@ -4429,8 +4429,8 @@ pub struct Member {
 
 ### vein.avatar_group
 
-People as round pictures that lie on each other, `most` of them and then how many more there are. A screen reader
-reads their names as one sentence.
+People as round pictures that lie on each other, `most` of them or as many as fit, and then how many more there
+are. A screen reader reads their names as one sentence.
 
 ```blood
 vein.avatar_group(mut v, e, "team", [vein.Member { name: "Ann Lee" }, vein.Member { name: "Bo Cruz" }])
@@ -4760,7 +4760,7 @@ How a sheet looks and behaves. Its bar is the row of a page's header (see `sheet
 bordered button at the start and `done` a prominent one at the end, `disabled` until it can be used. `back` shows a
 back button, which sends `.Dismiss`. Without a title or any of the three there is no bar. The bar's letters grow to
 1.6 times their size and no further, so that the two buttons are never cut. A title with too little room between
-them is set smaller, then cut short, and where little of it would be left it stands under them.
+them is set smaller, and where it would still not show whole it stands under them.
 
 A `stacked` sheet leaves the one under it in sight, and that one says `covered` while it does: it draws back at
 its sides and is shaded, so the two read as a pile. `floats` is how tall a `foot` that floats over the end of the body

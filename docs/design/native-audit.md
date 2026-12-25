@@ -156,17 +156,16 @@ not here: it is being replaced. Nothing was run on a phone for this table. Best 
 | `video` Android | The screen goes dark while a video plays | [Video.kt:19](../../pkg/plugins/video/Video.kt) | [`keepScreenOn`](https://developer.android.com/develop/background-work/background-tasks/awake/screen-on) | small / low | done |
 | `screen` Android 16 | On a tablet or unfolded phone `turn` is ignored while `here` says Yes | [Screen.kt:31](../../pkg/plugins/screen/Screen.kt) | [such screens ignore it](https://developer.android.com/about/versions/16/behavior-changes-16): answer `NoneHere` there | small / low | done |
 | `scanner` Android | A beta library where a stable one is out | `document-scanner:16.0.0-beta1` in `plugin.json` | [16.0.0](https://developers.google.com/ml-kit/release-notes) | small / low | done |
-| `location` Android | The compass points to magnetic north (iPhone: true north) and does not turn with the screen | [Location.kt:115](../../pkg/plugins/location/Location.kt) | [`GeomagneticField`, `remapCoordinateSystem`](https://developer.android.com/develop/sensors-and-location/sensors/sensors_position) | small / low | before 1.0 |
+| `location` Android | The compass points to magnetic north (iPhone: true north) and does not turn with the screen. It does both now: an Android 11 emulator said 359 without leave to know the place, 13 with it (east of true north, as where it was) and 103 with the screen turned a quarter. A 14 emulator turned with the screen too, but gave the app no place, so only magnetic north was seen there | [Location.kt:115](../../pkg/plugins/location/Location.kt) | [`GeomagneticField`, `remapCoordinateSystem`](https://developer.android.com/develop/sensors-and-location/sensors/sensors_position) | small / low | done |
 | `geofence` Android | Fences stop for good, silently, after location is turned off and on | [Geofence.kt:93](../../pkg/plugins/geofence/Geofence.kt) restores only after a restart; [Geofence.kt:97](../../pkg/plugins/geofence/Geofence.kt) drops errors | [register again](https://developer.android.com/develop/sensors-and-location/location/geofencing) on `GEOFENCE_NOT_AVAILABLE` | medium / medium | done |
-| `push` Android | Token calls are deprecated since Messaging 25.1.0; we ship 24.1.2 | [Push.kt:36](../../pkg/plugins/push/Push.kt), [Push.kt:118](../../pkg/plugins/push/Push.kt) | [registration by installation id](https://firebase.google.com/support/release-notes/android); app servers change too; [numbers and a proposal](#two-answers-waited-for-passkeys-before-android-14-push-by-installation-id) | medium / medium | before 1.0 |
-| `passkeys` Android 10-13 | `unavailable`, on phones that have passkeys | [Passkeys.kt:25](../../pkg/plugins/passkeys/Passkeys.kt); AndroidX's private keys copied by hand | [`androidx.credentials`](https://developer.android.com/identity/passkeys/create-passkeys) (Android 9+), costs size; [numbers and a proposal](#two-answers-waited-for-passkeys-before-android-14-push-by-installation-id) | medium / medium | before 1.0 |
-| `photos` Android 11-12 | The file browser opens where the photo picker is available | [Photos.kt:109](../../pkg/plugins/photos/Photos.kt) | [`ACTION_PICK_IMAGES` where the SDK extension has it](https://developer.android.com/training/data-storage/shared/photo-picker) | small / low | before 1.0 |
+| `push` Android | Token calls are deprecated since Messaging 25.1.0; we ship 24.1.2 | [Push.kt:36](../../pkg/plugins/push/Push.kt), [Push.kt:118](../../pkg/plugins/push/Push.kt) | [registration by installation id](https://firebase.google.com/support/release-notes/android); app servers change too; [numbers and a proposal](#passkeys-before-android-14-push-by-installation-id) | medium / medium | not until Google names a date |
+| `passkeys` Android 10-13 | `unavailable`, on phones that have passkeys | [Passkeys.kt:25](../../pkg/plugins/passkeys/Passkeys.kt); AndroidX's private keys copied by hand | [`androidx.credentials`](https://developer.android.com/identity/passkeys/create-passkeys) (Android 9+), costs size; [numbers and a proposal](#passkeys-before-android-14-push-by-installation-id) | medium / medium | done |
+| `photos` Android 11-12 | The file browser opens where the photo picker is available. It opens the picker now, seen on an Android 14 emulator. The 11 and 12 images lack the system update that brings it (extension 0 or 1, it needs 2): they open the file browser as before, so the picker itself is not tried on 11 or 12 | [Photos.kt:109](../../pkg/plugins/photos/Photos.kt) | [`ACTION_PICK_IMAGES` where the SDK extension has it](https://developer.android.com/training/data-storage/shared/photo-picker) | small / low | done |
 | `contacts` Android | `pick` asks to read all contacts to read one | [Contacts.kt:28](../../pkg/plugins/contacts/Contacts.kt) | [Android 17's picker](https://developer.android.com/about/versions/17/features/contact-picker); older: only what the picked address gives | medium / low | done |
 | `transfers` Android 14+ | A large upload is cut off by the job time limit and starts again from zero | [Transfers.kt:147](../../pkg/plugins/transfers/Transfers.kt) | [user-initiated data transfer jobs](https://developer.android.com/develop/background-work/background-tasks/uidt) | medium / medium | done |
-| `camera` Android | Preview sideways when the app is in landscape (read from the code, not run) | [Camera.kt:353](../../pkg/plugins/camera/Camera.kt) scales, never turns | [turn by display rotation](https://developer.android.com/media/camera/camera2/camera-preview) | medium / low | before 1.0 |
+| `camera` Android | Preview sideways when the app is in landscape. It turns with the app now, seen both ways round on Android 12 and 14 emulators | [Camera.kt:353](../../pkg/plugins/camera/Camera.kt) scales, never turns | [turn by display rotation](https://developer.android.com/media/camera/camera2/camera-preview) | medium / low | done |
 | `recorder` iPhone | A Bluetooth headset's microphone is not used (not tried with one) | [Audio.swift:108](../../pkg/native/ios/Audio.swift) | [`allowBluetoothHFP`](https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions-swift.struct/allowbluetoothhfp); it makes playback sound worse, so [headphones play and only AirPods record](audio.md#bluetooth-headphones-while-recording) | small / low | done |
-| `haptics` Android | Buzzes may ignore the person's touch-feedback setting (not tried) | [Haptics.kt:9](../../pkg/plugins/haptics/Haptics.kt) | [`performHapticFeedback`](https://developer.android.com/develop/ui/views/haptics/haptic-feedback) for touches | small / low | before 1.0 |
-| `location`, `geofence` iPhone | Deprecated, works today: geocoding (26), heading orientation, circular regions (27) | [Location.swift:66](../../pkg/plugins/location/Location.swift), [Geofence.swift:45](../../pkg/plugins/geofence/Geofence.swift) | [MapKit](https://developer.apple.com/documentation/corelocation/clgeocoder), [`CLCircularGeographicCondition` with `CLMonitor`](https://developer.apple.com/documentation/corelocation/clcircularregion). Geocoding stays on `CLGeocoder`: MapKit's requests (iOS 26) answer with whole address strings, a city and a region, so `street`, `area` and `postcode` would come empty | medium / medium | before 1.0 |
+| `haptics` Android | Buzzes may ignore the person's touch-feedback setting. With it off, an Android 12 and a 14 emulator now drop them | [Haptics.kt:9](../../pkg/plugins/haptics/Haptics.kt) | [`performHapticFeedback`](https://developer.android.com/develop/ui/views/haptics/haptic-feedback) for touches: each buzz is said to be a touch | small / low | done |
 | `location` Android 13+ | Deprecated blocking geocoder, works today | [Location.kt:62](../../pkg/plugins/location/Location.kt) | [the listener forms](https://developer.android.com/reference/android/location/Geocoder) | small / low | done |
 | `health` Android 10-13 | `unavailable`, where the Health Connect app works | [Health.kt:37](../../pkg/plugins/health/Health.kt) | [Health Connect's library](https://developer.android.com/health-and-fitness/health-connect/get-started): Kotlin and size | large / medium | leave until an app needs it |
 | `biometrics` Android 10 | Passcode fallback by a deprecated call that the docs say may not combine there | [Biometrics.kt:18](../../pkg/plugins/biometrics/Biometrics.kt) | [`androidx.biometric`](https://developer.android.com/identity/sign-in/biometric-auth), costs size | small / low | leave: one old version |
@@ -181,7 +180,11 @@ Apple's pages. `UIScreen.main` (deprecated in 26) is in [Pictures.swift:71](../.
 Android's other warnings (`defaultDisplay`, `Purchase.products`, the system-prompt check in `ai`) change nothing anyone
 sees. The web code calls nothing deprecated that a search for the usual ones found, outside SQLite's own file.
 
-## Two answers waited for: passkeys before Android 14, push by installation id
+## Passkeys before Android 14, push by installation id
+
+**Push, decided 25 December 2026: stay with tokens until Google names a date or the old library stops building.** It
+would change every app's server and cut off the phones whose server missed the new id. The numbers and the proposal
+below stay for that day. Passkeys went in as proposed.
 
 Release APKs of a new app, shrunk by R8, on 2026-12-25 (bytes as built, in MB of a million). Built only: none was run.
 
@@ -192,12 +195,17 @@ Release APKs of a new app, shrunk by R8, on 2026-12-25 (bytes as built, in MB of
 | `push` | 2.37 | 2.77 |
 | both | not built | 3.94 |
 
-**Passkeys on Android 10 to 13.** Proposal: take `androidx.credentials` 1.6.0 and `credentials-play-services-auth` for
-every Android version, and drop the bundle keys copied by hand. Only an app with `passkeys` pays: 1.6 MB (1.2 on top
-of the new `push`), and 50 libraries in `plugin.json`. A server that takes passkeys from Android 14 changes nothing: the
-same `assetlinks.json` and `android:apk-key-hash` origin. Below 14 it needs Google Play services, and the passkey is in
-Google's password manager: [others can from 14](https://developers.google.com/identity/passkeys/supported-environments).
-The biometric library among them declares two permissions, which we would not list; try that on an Android 13 phone.
+**Passkeys on Android 10 to 13** go through `androidx.credentials` 1.6.0 and `credentials-play-services-auth`, on every
+Android version, and the bundle keys copied by hand are gone. Only an app with `passkeys` pays: 1.6 MB, and 50 libraries
+in `plugin.json`. A server changes nothing: the same `assetlinks.json` and `android:apk-key-hash` origin. Below 14 it
+needs Google Play services 23.08 or newer, and the passkey is in Google's password manager:
+[others can from 14](https://developers.google.com/identity/passkeys/supported-environments). The biometric library among
+them declares two permissions, which we do not list.
+
+Tried on emulators, with the Gallery: on Android 14 Google's sheet comes up and going back says `cancelled`. The route of
+Android 10 to 13, forced on the same emulator, opens Google's screen, which refuses a site that does not name the app,
+and `sign_in` says there is no passkey. The images of Android 11 to 12L carry a Play services that is too old, so `here`
+says there are none. No passkey was made (no account, no such site), and no phone older than 14 was tried.
 
 **Push by installation id** (Messaging 26.0.3, 71 libraries). Google names
 [no end date](https://firebase.google.com/docs/cloud-messaging/migrate/tokens-to-fids) for the token calls we make.
@@ -231,6 +239,9 @@ Read and left alone, so that nobody checks again. Where a package is in the tabl
 - `device`: UIKit, Network, IOKit; BatteryManager, ConnectivityManager; `matchMedia`.
 - `dictation`: SpeechAnalyzer from iOS 26, else SFSpeechRecognizer; SpeechRecognizer (on the device from Android 12).
 - `http`: URLSession; a WebSocket client of our own on Android, which has none built in; `fetch`.
+- `location` and `geofence` on an iPhone keep three calls Apple has deprecated or will: `CLGeocoder` (MapKit's answers
+  lack the street, area and postcode), `headingOrientation` (its replacement starts at iOS 27, we at 17, and a simulator
+  has no compass to try it on) and `CLCircularRegion` (no version named; `CLMonitor` would mean writing the fences anew).
 - `maps`: MapKit; OpenStreetMap tiles by choice (no Google key), with the name, cache and credit
   [their rules](https://operations.osmfoundation.org/policies/tiles/) ask. That server promises nothing: apps with many
   users set their own.

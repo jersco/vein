@@ -7,7 +7,7 @@ Give it one benchmark's file at a time: two may use the same names.
 
 summary.py --frames frames-FRAMEWORK-ROUND.txt...  makes the FRAMES lines from SurfaceFlinger's frame statistics.
 """
-import re
+import math, re
 import statistics
 import sys
 
@@ -81,8 +81,13 @@ for path in sys.argv[1:]:
             for k, name in (("shown", "frames shown"), ("middle", "frame time, middle ms"), ("p90", "frame time, 9 in 10 ms")):
                 if k in f:
                     put((w[1], "run", name), w[2], f[k])
-        elif w[0] == "DEV":
-            put((w[1], w[2], "change to screen s"), w[3], f["seconds"])
+        elif w[0] in ("DEV", "FIRST"):
+            # DEV [word|logic] framework where n; the oldest logs say no kind, and changed a word.
+            kind, fw, where = w[1:4] if w[1] in ("word", "logic") else ["word"] + w[1:3]
+            if w[0] == "FIRST":
+                put((fw, where, f"first save, changed {kind}, s"), "1", f["seconds"])
+            else:
+                put((fw, where, f"changed {kind}, s"), w[4] if w[1] in ("word", "logic") else w[3], f["seconds"])
 
 # New app to running: what was built, then what it took to see it.
 for (fw, mode, name), rounds in list(values.items()):
@@ -93,5 +98,6 @@ for (fw, mode, name), rounds in list(values.items()):
                 put((fw, mode, "new: total s"), n, v + seen[n])
 
 for fw, mode, name in sorted(values, key=lambda k: (k[2], k[1], k[0])):
-    v = list(values[(fw, mode, name)].values())
-    print(f"{name:32} {mode:8} {fw:14} {statistics.median(v):10.2f}  ({min(v):.2f} to {max(v):.2f}, n={len(v)})")
+    v = sorted(values[(fw, mode, name)].values())
+    p95 = f", 95 in 100 under {v[math.ceil(.95 * len(v)) - 1]:.2f}" if len(v) >= 20 else ""
+    print(f"{name:32} {mode:8} {fw:14} {statistics.median(v):10.2f}  ({min(v):.2f} to {max(v):.2f}{p95}, n={len(v)})")

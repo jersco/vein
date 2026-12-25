@@ -24,6 +24,33 @@ static NSURL *searchHit(NSUserActivity *activity) {
     return at ? [NSURL URLWithString:[@"vein-search:" stringByAppendingString:at]] : nil;
 }
 
+#if TARGET_OS_MACCATALYST
+// app.json's "mac": {"window": …}: the size of the window the first time the app opens on this Mac. From then on the Mac
+// keeps the one it has. The window's middle stays where it is.
+static void BloodSizeWindow(UIWindowScene *pane, CGSize size, int tries) {
+    if (@available(macCatalyst 16.0, *)) {
+        CGRect at = pane.effectiveGeometry.systemFrame;
+        // A window that is not on the screen yet cannot say where it stands: asked again shortly.
+        if (CGRectIsEmpty(at) && tries > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ BloodSizeWindow(pane, size, tries - 1); });
+            return;
+        }
+        CGRect to = CGRectMake(CGRectGetMidX(at) - size.width / 2, CGRectGetMidY(at) - size.height / 2, size.width, size.height);
+        [pane requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesMac alloc] initWithSystemFrame:to] errorHandler:nil];
+    }
+}
+
+static void BloodFirstSize(UIWindowScene *pane) {
+    NSDictionary *first = [NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodWindow"];
+    NSUserDefaults *kept = NSUserDefaults.standardUserDefaults;
+    // AppKit writes the second as soon as a window has opened, whether or not anybody sized it.
+    if (!first || [kept boolForKey:@"BloodSized"] || [kept objectForKey:@"NSWindow Frame MainSceneWindow"]) return;
+    [kept setBool:YES forKey:@"BloodSized"];
+    CGSize size = CGSizeMake([first[@"width"] doubleValue], [first[@"height"] doubleValue]);
+    dispatch_async(dispatch_get_main_queue(), ^{ BloodSizeWindow(pane, size, 40); });
+}
+#endif
+
 @implementation SceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
@@ -37,6 +64,9 @@ static NSURL *searchHit(NSUserActivity *activity) {
     pane.sizeRestrictions.minimumSize = CGSizeMake(340, 480);
 #endif
     [self.window makeKeyAndVisible];
+#if TARGET_OS_MACCATALYST
+    BloodFirstSize(pane);
+#endif
     BloodLaunchURL = options.URLContexts.anyObject.URL ?: options.userActivities.anyObject.webpageURL;
     BloodLaunchShortcut = options.shortcutItem;
     [self page:BloodLaunchURL ?: searchHit(options.userActivities.anyObject)];

@@ -4,9 +4,9 @@
 namespace tool
 
 /// What vein and its hosts read themselves.
-pub const APP_KEYS: [str; 31] = ["about", "actions", "android", "apple_team", "build", "bundle", "domains", "entitlements", "font", "fonts",
-    "github_pages", "guest", "ios", "ipad", "launch", "launch_hold", "links", "live_activities", "macos", "manifest", "name",
-    "plist", "plugins", "privacy", "receives", "sign_in", "symbols", "target", "version", "web_base", "widgets"]
+pub const APP_KEYS: [str; 32] = ["about", "actions", "android", "apple_team", "build", "bundle", "domains", "entitlements", "font", "fonts",
+    "github_pages", "guest", "ios", "ipad", "launch", "launch_hold", "links", "live_activities", "mac", "macos", "manifest",
+    "name", "plist", "plugins", "privacy", "receives", "sign_in", "symbols", "target", "version", "web_base", "widgets"]
 
 pub fn own_key(key: str) -> bool {
     for i in 0..APP_KEYS.len() { if key == APP_KEYS[i] { return true } }
@@ -38,6 +38,25 @@ pub fn practice_setting(key: str) -> str { "VEIN_PRACTICE_${std.text.upper(key)}
 /// What to do to have a plugin in an app.
 fn add_it(plugin: str) -> str { "add it (vein add $plugin)" }
 
+/// The smallest and the widest a Mac window may be asked to be, in points. The host lets no one drag it smaller.
+priv const NARROWEST: u64 = 340
+priv const SHORTEST: u64 = 480
+priv const BIGGEST: u64 = 8000
+
+/// The size the app's window has on a Mac the first time it opens, width then height in points: app.json's
+/// "mac": {"window": {"width": 420, "height": 560}}. `file` is named when it says something else there.
+pub fn mac_window(config: Data, file: str) -> Option<(u64, u64)> fails { Stop } {
+    let .Some(mac) = config.get("mac") else { return .None }
+    let shape = "\"mac\": {\"window\": {\"width\": 420, \"height\": 560}}"
+    if !(mac is .Dict(_)) || mac.fields().any({ f => f.key != "window" }) { fail Stop { words: "$file: \"mac\" holds only \"window\", as in $shape." } }
+    let .Some(window) = mac.get("window") else { return .None }
+    // Anything that is no whole number counts as 0, which is too small.
+    let width = if window.at("width") is .Number(n) { std.num.parse_u64(n) ?? 0u64 } else { 0u64 }
+    let height = if window.at("height") is .Number(n) { std.num.parse_u64(n) ?? 0u64 } else { 0u64 }
+    if window.fields().len() == 2 && width >= NARROWEST && height >= SHORTEST && width <= BIGGEST && height <= BIGGEST { return .Some((width, height)) }
+    fail Stop { words: "$file: a window's \"width\" is a whole number from $NARROWEST and its \"height\" from $SHORTEST, both up to $BIGGEST, as in $shape." }
+}
+
 /// Refuses an app.json with a key that nothing reads, or with a list that needs a plugin the app does not use.
 pub fn Project.check_settings(p: Project, a: App) needs { std.sys.Fs } fails { Stop } {
     // `vein add` writes app.json before the plugin is there.
@@ -49,6 +68,7 @@ pub fn Project.check_settings(p: Project, a: App) needs { std.sys.Fs } fails { S
     }
     let used = p.plugins(a.name)?
     let file = a.path("app.json")
+    let _ = mac_window(a.config, file)?
     let theirs = keys_in(used, "config")
     for k in keys_in(used, "practice") { theirs.push(k.clone()) }
     // A package that records reads this one: it is where the app asks for the recording to go on.

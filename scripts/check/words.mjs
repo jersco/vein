@@ -44,7 +44,8 @@ for (const [file, code, expected] of [
 // What an iPhone's camera hands back is HEIC or JPEG by the phone, so a photo's file is named by what is in it.
 const misnames = (file, code) => file.endsWith('.swift') && /\bAVCapturePhotoOutput\b/.test(code) && !/CGImageSourceGetType/.test(code)
 // A library pinned before its release stays behind when the release is out. Only one that has none may stay.
-const UNRELEASED = ['com.google.android.odml:image']
+// `credentials-play-services-auth` 1.6.0, a release, asks for the second, which has only alphas.
+const UNRELEASED = ['com.google.android.odml:image', 'com.google.android.gms:play-services-identity-credentials']
 const early = (line) => /^[^:]+:[^:]+:[^:]*-(alpha|beta|rc)\d*(:|$)/i.test(line) && !UNRELEASED.some((l) => line.startsWith(l + ':'))
 if (!early('a.b:c:1.0.0-beta1:aar:0') || early('a.b:c-beta:1.0.0:aar:0')) { console.error('words.mjs no longer reads a library right'); process.exit(1) }
 const snake = (name) => name.replace(/(?<!^)[A-Z]/g, '_$&').toLowerCase()

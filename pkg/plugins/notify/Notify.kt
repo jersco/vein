@@ -52,7 +52,7 @@ class NotifyPlugin : Plugin(), NotifyCalls {
         .put("buttons", written(n.buttons)).put("channel", n.channel)
     private fun written(buttons: List<NotifyButton>) = JSONArray().also { all -> for (b in buttons) all.put(JSONObject().put("id", b.id).put("title", b.words).put("red", b.destructive)) }
     private fun add(note: JSONObject): NotifyEvent {
-        if (!manager.areNotificationsEnabled()) throw Failure("denied", "Notifications are not allowed. Call notify.ask first.")
+        if (!manager.areNotificationsEnabled()) throw Failure("denied", "Notifications are not allowed for this app.")
         Notes.plan(context, note)
         return NotifyEvent.Scheduled(note.getString("id"))
     }

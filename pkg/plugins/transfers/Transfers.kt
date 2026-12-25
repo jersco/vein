@@ -66,9 +66,9 @@ class TransfersPlugin : Plugin(), TransfersCalls {
         watching = true
         val tick = object : Runnable {
             override fun run() {
-                val at = Transfers.progress(context)
-                for ((name, part) in at) emit(TransfersEvent.Progress(name, part))
-                if (front && at.isNotEmpty()) main.postDelayed(this, 500) else watching = false
+                for ((name, part) in Transfers.progress(context)) emit(TransfersEvent.Progress(name, part))
+                // Until the server has answered there is nothing to say yet, and without a network not for a long while.
+                if (front && Transfers.downloading(context)) main.postDelayed(this, 500) else watching = false
             }
         }
         main.postDelayed(tick, 500)
@@ -130,6 +130,8 @@ internal object Transfers {
         val id = downloads(c).enqueue(request)
         kept(c).edit().putString(name, JSONObject().put("download", id).put("file", path).toString()).commit()
     }
+
+    fun downloading(c: Context) = names(c).any { entry(c, it)?.has("download") == true }
 
     fun progress(c: Context): List<Pair<String, Double>> = names(c).mapNotNull { name ->
         val id = entry(c, name)?.optLong("download", -1) ?: return@mapNotNull null
@@ -222,7 +224,7 @@ internal object Transfers {
             val status = link.responseCode
             answer = status to ((if (status < 400) link.inputStream else link.errorStream)?.use { it.readBytes() } ?: ByteArray(0))
         } catch (error: Exception) {
-            words = error.message ?: error.toString()
+            words = lost(error) ?: error.message ?: error.toString()
             // Broken off, an upload leaves its connection open, with the server waiting on it.
             open?.disconnect()
         }

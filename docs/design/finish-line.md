@@ -15,11 +15,16 @@ is missing that could be there.
 | 1 | `camera`: QR and bar codes | ✓ | ✓ with `barcodes` | ✓ |
 | 2 | `video`: goes on in a small window | ✓ | ✓ | ✓ |
 | 3 | `audio`: recording while the app is away | ✓ | ✓ | – |
-| 4 | `media-library`: delete, mark as favorite, put into albums | **build** | **build** | – |
+| 4 | `media-library`: delete, mark as favorite, put into albums | ✓ | ✓ | – |
 | 5 | `storereview`: ask inside the app | ✓ | ✓ | – |
-| 6 | `splash-screen`: hold it until the app is ready | **build** | **build** | **build** |
-| 7 | `devicemotion`: the phone's attitude as angles | **build** | **build** | **build** |
-| 8 | `sharing`: receive what other apps share | ✓ | ✓ | **build** for an installed app in Chromium |
+| 6 | `splash-screen`: hold it until the app is ready | ✓ | ✓ | ✓ |
+| 7 | `devicemotion`: the phone's attitude as angles | ✓ | ✓ | ✓ |
+| 8 | `sharing`: receive what other apps share | ✓ | ✓ | ✓ for an installed app in Chromium |
+
+Rows 4, 6, 7 and 8 were looked for in the code on 25 December 2026, where all four are: `library.delete`, `favorite`
+and `add_to`; `screen.ready` with `"launch_hold"`; `motion.watch_attitude`; and `receive` with the web's share target.
+Their headless tests (`library`, `motion`, `receive`, `screen`, and `cli`'s for the held launch screen and the share
+target) passed that day on GitHub's Linux. No run of them on a simulator, an emulator or in a browser is written down.
 
 Never tried on a real phone, so item 1 of [the testing](#3-then-features-stop) has to:
 
@@ -30,6 +35,7 @@ Never tried on a real phone, so item 1 of [the testing](#3-then-features-stop) h
   recent apps.
   iPhone has only been compiled.
 - **Review (5).** Neither store's box.
+- **Photo library (4), held launch screen (6), attitude (7), sharing into the app (8).** None of these.
 
 Left for after 1.0, because few apps ask for them ([packages.md](packages.md)): watching a folder, the age range, any
 Android action, airplane mode, how far a folding phone is open, `updates` (new code without the store) and `stripe` (a
@@ -41,11 +47,20 @@ company's own kit). `blur-view` and `glass-effect`: Vein's look has neither.
 |---|---|---|---|---|
 | 14 | Text that stops after some lines with "…" | ✓ | ✓ | ✓ |
 | 15 | Files, pictures and words dropped into the app | ✓ | ✓ | ✓ |
-| 16 | The device's own language model | ✓ | ✓ (never run on a phone that has one) | **build** where the browser has one |
+| 16 | The device's own language model | ✓ | ✓ (never run on a phone that has one) | – |
 | 17 | The app's things in the phone's search | ✓ | ✓ | – |
-| 18 | Reading the words in a picture | **build** | **build** | – |
-| 19 | Crash reports that name the line of Blood, without anyone's service | **build** | **build** | **build** |
+| 18 | Reading the words in a picture | ✓ | ✓ | – |
+| 19 | Crash reports that name the line of Blood, without anyone's service | ✓ | ✓ | ◐ the kind of stop; its line waits for Blood |
 | 20 | Apple's privacy file, which the App Store asks for | ✓ | – | – |
+
+The browser's own model (16) was dropped on 25 December 2026 as not needed now.
+
+Looked for in the code on 25 December 2026, for the rows that said **build**:
+
+- **Crash reports (19).** There on a phone: `report` sends a Blood stop with its file and line, without anyone's service.
+  The file and line were seen in an iPhone simulator and a Mac app (Release builds, 24 December) and on an Android 14
+  emulator (a release APK, 25 December; `scripts/test/android-crash-test.sh`, in CI). On the web it waits for Blood: a
+  web build holds no lines ([building-on-blood.md](building-on-blood.md#where-a-browser-stopped)).
 
 ## What most apps need
 

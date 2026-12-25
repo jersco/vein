@@ -41,7 +41,9 @@ final class PushPlugin: Plugin, PushCalls {
     }
 
     func received(_ info: [AnyHashable: Any], done: @escaping (UIBackgroundFetchResult) -> Void) {
+        // A Mac app stays active with its window minimised, where nobody sees it: its scene says so.
         let front = UIApplication.shared.applicationState == .active
+            && UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive }
         let data = Self.data(info)
         // iOS gives 30 seconds, and counts them against the app.
         wake(done: { done($0 ? .newData : .failed) }) { job in PushEvent.message(data: data, front: front, job: job) }

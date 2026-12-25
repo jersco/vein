@@ -41,10 +41,13 @@ pub fn part_from(words: str) -> (u64, u64) fails { Stop } {
 }
 
 /// A file of tests, the package it is in, and how many it has.
-pub struct TestFile { folder: str, file: str, tests: u64 }
+/// `apps`: how many apps it declares.
+pub struct TestFile { folder: str, file: str, tests: u64, apps: u64 = 0 }
 
 fn Project.test_file(p: Project, folder: str, file: str) -> TestFile needs { std.sys.Fs } fails { Stop } {
-    TestFile { folder: folder.clone(), file: file.clone(), tests: read_text(p.path(file))?.split("\ntest \"").len() - 1u64 }
+    let code = read_text(p.path(file))?
+    let apps = code.split("\nimpl ui.App").len() + code.split("\npub impl ui.App").len() - 2u64
+    TestFile { folder: folder.clone(), file: file.clone(), tests: code.split("\ntest \"").len() - 1u64, apps }
 }
 
 /// Puts things of these weights in `piles` piles of about the same weight. Says for each which pile it is in, from 0.
@@ -185,19 +188,30 @@ fn refusals(report: str) -> str {
 }
 
 /// How many tests Blood gets at once, on a computer with this much memory free. It checks the whole app again for every
-/// run, which is most of the work, so one large run is fastest. But it keeps in memory what it compiles: 227 tests of the
+/// run, which is most of the work, so a run of few tests is slow. But it keeps in memory what it compiles: 227 tests of the
 /// Gallery took 8 GB, which is as much as a run gets on any computer.
 pub fn tests_at_once(free_mb: u64) -> u64 {
     let room = free_mb / 4u64 * 3u64
     std.num.min<u64>(std.num.max<u64>(if room > 2000u64 { (room - 2000u64) / 28u64 } else { 0 }, 40), 240)
 }
 
-/// The memory that is free, in MB. A Mac only says how much it has, and keeps about 2 GB for itself: on one with 7 GB, the
-/// Gallery's tests took 15 minutes in runs as large as 7 GB allows, and 6 in runs for 5.5.
+/// How many test files and apps declared in them one run holds, with this much memory available: what a run keeps in
+/// memory goes with these more than with its tests. The Gallery and `pkg/testing`, a cleared cache:
+///
+///     19, Linux, 16 GB: `pkg/testing` 377 s at 3.6 GB, the Gallery 208 s at 4.7 GB
+///     44, the same computer: `pkg/testing` 342 s at 7.3 GB, the Gallery 197 s at 11.2 GB
+///     19, a Mac with 48 GB: the Gallery 147 s at 12.8 GB (three runs, the middle one)
+///     44, the same Mac: the Gallery 121 s at 16.7 to 17.5 GB
+///
+/// So the small size, and the large one only where there is room for it. A run of 240 tests of `pkg/testing` did not fit
+/// 16 GB.
+pub fn files_at_once(free_mb: u64) -> u64 { if free_mb >= 20_000 { 44 } else { 19 } }
+
+/// The memory that is available now, in MB. On a Mac the pages that are free or not in use.
 fn free_memory() -> u64 needs { Mac } {
     let known = std.num.parse_u64(std.sys.Env.var("VEIN_TEST_MEMORY") ?? "") ?? 0u64
     if known > 0u64 { return known }
-    if std.os.target() is .MacOs { return std.num.max<u64>((std.num.parse_u64(run(["sysctl", "-n", "hw.memsize"]).out.trim()) ?? 0u64) / 1_048_576u64, 2000u64) - 2000u64 }
+    if std.os.target() is .MacOs { return mac_available(run(["vm_stat"]).out) }
     // "MemAvailable:   15234567 kB"
     let told = run(["cat", "/proc/meminfo"]).out
     let from = told.find("MemAvailable:") ?? return 0
@@ -205,16 +219,34 @@ fn free_memory() -> u64 needs { Mac } {
     (std.num.parse_u64(words[0]) ?? 0u64) / 1024u64
 }
 
-/// Files in runs of at most `most` tests, in their order. A file is never cut.
-pub fn in_runs(files: Vec<TestFile>, most: u64) -> Vec<Vec<str>> {
-    let out: Vec<Vec<str>> = []
-    let full = most
-    for f in files {
-        if out.len() == 0 || full + f.tests > most { out.push([]); full = 0 }
-        out[out.len() - 1u64].push(f.file.clone())
-        full += f.tests
+/// The MB of the free and the inactive pages in what `vm_stat` says.
+pub fn mac_available(said: str) -> u64 {
+    let page: u64 = 16384
+    let pages: u64 = 0
+    for line in said.split("\n") {
+        let head = line.split("page size of ")
+        if head.len() == 2u64 { page = std.num.parse_u64(head[1].split(" ")[0]) ?? page }
+        if line.starts_with("Pages free:") || line.starts_with("Pages inactive:") {
+            let words = line.trim().split(" ")
+            pages += std.num.parse_u64(words[words.len() - 1u64].replace(".", "")) ?? 0u64
+        }
     }
-    out
+    pages * page / 1_048_576u64
+}
+
+/// How many of the files from `from` on go into one run: up to `most` tests and `units` files and apps, and one file at
+/// least. A file is never cut.
+pub fn next_run(files: Vec<TestFile>, from: u64, most: u64, units: u64) -> u64 {
+    let tests: u64 = 0
+    let held: u64 = 0
+    let n: u64 = 0
+    while from + n < files.len() {
+        tests += files[from + n].tests
+        held += 1u64 + files[from + n].apps
+        if n > 0u64 && (tests > most || held > units) { break }
+        n += 1
+    }
+    n
 }
 
 /// Adds what Blood reports of some files' tests, or why there is no report.
@@ -283,9 +315,14 @@ fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> O
     let frames: Vec<str> = []
     let counted: Vec<TestFile> = []
     for x in files { counted.push(p.test_file(folder, x)?) }
-    for some in in_runs(counted, tests_at_once(free_memory())) {
+    let from: u64 = 0
+    while from < counted.len() {
+        // Asked for each run anew: what else runs on the computer comes and goes.
+        let free = free_memory()
+        let n = next_run(counted, from, tests_at_once(free), files_at_once(free))
         let args: Vec<str> = [p.blood(), "--json", "test"]
-        for x in some { args.push(x.clone()) }
+        for i in from..from + n { args.push(counted[i].file.clone()) }
+        from += n
         args.push("--slowest")
         args.push("100000")
         if how.only != "" { args.push("-k"); args.push(how.only.clone()) }

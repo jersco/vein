@@ -20,6 +20,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.startCoroutine
 import kotlin.coroutines.suspendCoroutine
 
+/** Before Android 14 the translator that runs a phone's code on an x86 processor cannot run ML Kit: the app would die. */
+val oldTranslator get() = android.os.Build.VERSION.SDK_INT < 34 && android.os.Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("x86") == true
+
 /**
  * A plugin's native code. Extend it, name it after its package (`torch` -> `TorchPlugin`) and implement the
  * `TorchCalls` that `vein` writes from the plugin's `enum Call`: one function for each call. Everything runs on the
@@ -205,8 +208,11 @@ class Call internal constructor(private val native: Native, val id: Long, privat
         is Failure -> native.deliver(id, plugin, "failed", e) {}
         is SecurityException -> fail("denied", e.message ?: "The app may not do that.")
         is FileNotFoundException -> fail("missing", e.message ?: "There is no such file.")
-        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException, is java.net.NoRouteToHostException -> fail("unavailable", e.message ?: "There is no connection.")
-        else -> { Log.w("Blood", e); fail("failed", e.message ?: e.toString()) }
+        else -> {
+            val words = lost(e)
+            Log.w("Blood", e)
+            fail(if (words != null) "unavailable" else "failed", words ?: e.message ?: e.toString())
+        }
     }
 }
 
@@ -233,6 +239,7 @@ class Native internal constructor(internal val context: Context) {
     internal val pictures by lazy { Pictures(this) }
     internal var opened: String? = null
     private var closed = false
+    private var front = false
     /** Takes `vein do`'s answers, which only the app of a `vein dev` build gives: see `Dev`. */
     internal var drive: ((Long, String, ByteArray) -> Unit)? = null
     /** The one wake the app asked for: a new one takes its place. */
@@ -254,6 +261,8 @@ class Native internal constructor(internal val context: Context) {
         plugins[name] = made
         made.setup()
         Made.bind(made)
+        // One made while the app is on screen has not heard that it is.
+        if (front) made.active(true)
         return made
     }
 
@@ -264,6 +273,7 @@ class Native internal constructor(internal val context: Context) {
             for (call in running.values.toList()) call.onStop?.invoke()
             running.clear()
             waiting.clear()
+            questions.drop()
         }
         pictures.stop()
         views.place(Reads(ByteArray(0)))
@@ -285,11 +295,15 @@ class Native internal constructor(internal val context: Context) {
         for (call in running.values.toList()) call.onStop?.invoke()
         running.clear()
         for (n in jobs.keys.toList()) finish(n, false)
+        questions.drop()
+        front = false
         pictures.stop()
         workers.shutdown()
     }
     internal fun open(link: String) = deliver(0, "@app", "opened", null) { text(link) }
     internal fun active(on: Boolean) {
+        front = on
+        if (on) allowedSince()
         // The wake asked for counts only the time the phone was awake, so it is late by what it slept.
         if (on) woke.run()
         for (m in plugins.values.toList()) m.active(on)
@@ -377,21 +391,27 @@ class Native internal constructor(internal val context: Context) {
         flushing = false
     }
 
-    private val asking = HashMap<Int, Pair<Array<String>, (Boolean) -> Unit>>()
+    private class Question(val names: Array<String>, val code: Int, val then: (Boolean) -> Unit)
+    private val questions = Questions<Question> { q ->
+        val left = q.names.filter { !granted(it) }
+        // The question before this one may have answered it.
+        if (left.isEmpty()) later.post { permitted(q.code, false) } else view.activity.requestPermissions(left.toTypedArray(), q.code)
+    }
     private val visits = HashMap<Int, (Intent?) -> Unit>()
     private var number = 1
     internal fun ask(names: Array<String>, then: (Boolean) -> Unit) {
-        val left = names.filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (left.isEmpty()) return then(true)
-        val n = number++
-        asking[n] = names to then
-        view.activity.requestPermissions(left.toTypedArray(), n)
+        if (names.all { granted(it) }) return then(true)
+        // Fails here, and not later, where there is no screen to ask from.
+        view
+        questions.ask(Question(names, number++, then))
     }
     internal fun permitted(code: Int, answered: Boolean) {
-        val (names, then) = asking.remove(code) ?: return
-        // An answer with nothing in it is a request that another one was in the way of.
-        if (answered) note(names)
-        then(names.all { granted(it) })
+        if (questions.open?.code != code) return
+        questions.answered { q ->
+            // An answer with nothing in it is a request that another one was in the way of.
+            if (answered) note(q.names)
+            q.then(q.names.all { granted(it) })
+        }
     }
     private fun granted(name: String) = context.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
     private val written by lazy { context.getSharedPreferences("blood.refused", Context.MODE_PRIVATE) }
@@ -399,6 +419,11 @@ class Native internal constructor(internal val context: Context) {
         val edit = written.edit()
         for (name in names) edit.putInt(name, refusals(written.getInt(name, 0), granted(name), view.activity.shouldShowRequestPermissionRationale(name)))
         edit.apply()
+    }
+    /** What was allowed in the settings forgets its refusals: taken away again there, Android asks as if for the first time. */
+    private fun allowedSince() {
+        val since = written.all.keys.filter { granted(it) }
+        if (since.isNotEmpty()) written.edit().apply { since.forEach(::remove) }.apply()
     }
     internal fun canAsk(names: Array<out String>) = names.any { !granted(it) && written.getInt(it, 0) < NO_MORE }
     internal fun visit(intent: Intent, then: (Intent?) -> Unit) {

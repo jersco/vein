@@ -51,7 +51,8 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | `vein go [phone, sim]` | Puts Vein Go there and runs your project in it, without building your app |
 | `vein run WHERE` | The finished app, there |
 | `vein open FILE\|ADDRESS` | Hands an address, `.app`, `.apk` or `.ipa` to a simulator, a phone, Android or the Mac |
-| `vein devices`, `vein config` | What can run an app here, and what vein reads of the project. `--json` for scripts |
+| `vein desktop` | A small Mac app for your projects and devices: start and stop `vein dev`, drop a build on it |
+| `vein devices`, `vein config` | What can run an app here (`vein devices start NAME` turns a simulator or emulator on), and what vein reads of the project. `--json` for scripts |
 | `vein test`, `vein check` | Tests, and mistakes in the code |
 | `vein build [mac, web, ios, android]` | What to give to people |
 | `vein plugins`, `add`, `remove` | What there is to add, and what the app uses |
@@ -103,9 +104,10 @@ From saving to seeing it, in the simulator on this Mac:
 
 A Mac app takes 0.5 to 1 s, a browser 0.6 to 1 s, or about 2.5 s when the fields of `App` change.
 
-Nearly all of it is the compiler, which stays in memory between saves (about 1 GB). The first version you see is not
-optimized. The optimized one replaces it when you have not saved for a second. `App.screen` and `App.update` are
-separate functions so that an edit to one screen compiles little else: split your own big screens the same way.
+Nearly all of it is the compiler. For Android it stays in memory between saves (over 1 GB) where 4 GB is free. The first
+version you see is not optimized. The optimized one replaces it when you have not saved for a second. `App.screen` and
+`App.update` are separate functions so that an edit to one screen compiles little else: split your own big screens the
+same way.
 
 | You change | What happens |
 |---|---|

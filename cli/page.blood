@@ -31,6 +31,8 @@ struct Page {
     wrong: str = ""
     /// The last save: its files, when it was, and how long the build took.
     saved: Option<(str, u64, u64)> = .None
+    /// Whether its line has been said without the pages (`overdue`).
+    chased: bool = false
     /// What `vein do` must know to be heard, "" when it is not: with `--lan`, and `vein serve`.
     token: str = ""
     /// Whether lines have to say that they are about the browser.
@@ -143,6 +145,14 @@ fn Page.tell_again(mut s: Page, mut w: Watch, words: str) needs { Mac, Wires } {
     s.tell(mut w, "tell", text(words))
 }
 
+/// Whether the line of a save, its files, when it was (`ago` ms) and how long the build took, has to be said although no
+/// page has answered: 3 s after the code went to them, once. A page in the background draws nothing until someone looks,
+/// and one of another project, left open on this port, may never answer.
+pub fn overdue(saved: Option<(str, u64, u64)>, chased: bool, ago: u64) -> bool {
+    let .Some(x) = saved else { return false }
+    !chased && ago >= x.2 + 3000
+}
+
 /// Compiles, for the first time a session serves the app. Returns the compiler's words when it fails.
 fn Page.compile(mut s: Page) -> Option<str> needs { Mac } fails { Stop } {
     let wrong = s.compiled(run_blood(s.command()?))?
@@ -159,7 +169,7 @@ fn Page.compile(mut s: Page) -> Option<str> needs { Mac } fails { Stop } {
 fn Page.command(mut s: Page) -> std.sys.Command needs { Mac } fails { Stop } {
     // Without --opt 1, Blood 0.0.22 makes code that stops with `memory access out of bounds` as the page loads.
     s.p.bridge(s.a)?
-    s.p.compiler([s.p.entry(s.a), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev", "--opt", "1", "-o", "${s.home}/objects"], s.p.web_env(true, "dev"), false)?
+    s.p.compiler([s.p.entry(s.a), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev", "--opt", "1", "-o", "${s.home}/objects"], s.p.web_env("dev"), false)?
 }
 
 /// What became of `command`: the compiler's words when it failed, else its code is what the pages are given.
@@ -240,7 +250,7 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
         }
         if s.saved is .Some(x) {
             let total = ms_since(x.1)
-            if !(s.quiet && words == "state kept") { say("${green(x.0)}  on screen in ${s.seen + total} ms (seen ${s.seen}, compiled ${x.2}, sent ${total - std.num.min<u64>(x.2, total)})$here: $words") }
+            if !(s.quiet && words.starts_with("state kept")) { say("${green(x.0)}  on screen in ${s.seen + total} ms (seen ${s.seen}, compiled ${x.2}, sent ${total - std.num.min<u64>(x.2, total)})$here: $words") }
         } else { say(words) }
         s.saved = .None
         return
@@ -423,6 +433,10 @@ fn Project.web_place(p: Project, a: App, lan: bool, quiet: bool, mut w: Watch) -
 /// Hears what the browsers ask, and keeps their connections alive.
 fn Web.turn(mut b: Web, mut w: Watch) needs { Mac, Wires } {
     b.page.hear(mut w, b.listener)
+    if b.page.saved is .Some(x) && overdue(b.page.saved, b.page.chased, ms_since(x.1)) {
+        b.page.chased = true
+        say("${green(x.0)}  built. No open page has said that it shows it yet: one in the background does when you look.")
+    }
     if ms_since(b.beat) > 15_000 {
         // Connections that nobody uses get closed on the way.
         b.beat = std.sys.Clock.now()
@@ -491,6 +505,7 @@ fn Page.finish(mut s: Page, mut w: Watch, update: Update, wrong: Option<str>, ad
     if s.open() == 0 { say("${green(names)}  built. No page is open: $address"); return }
     if update.whole { say("${green(names)}  opening the page again"); s.tell(mut w, "page", .Null); return }
     s.saved = .Some((names, update.start, ms_since(update.start)))
+    s.chased = false
     s.said = ""
     // Its data, a stack and some more, in case the new code has more text than the old.
     s.tell(mut w, "code", .Number("${std.num.max(s.room + s.room / 4, 3_145_728)}"))

@@ -177,6 +177,13 @@ With an app of your own that has `geofence`, `transfers` and `notify`.
    and it ends well past ten minutes. Then another, and press **Stop** for the app in the list of running apps: opened
    again, `transfers.list` answers it "cancelled".
 
+## Android 13 or older: passkeys
+
+With an app of yours that has `passkeys` and a site that names it ([links](../links.md#3-put-the-two-files-on-the-site)),
+on a phone signed in to Google: make a passkey, close the app, sign in with it. Google's sheet should come up both times,
+and close without a word from the app when you go back. The app lists no permission for the fingerprint reader: if the
+sheet or the app complains about one, that is a finding.
+
 ## Android: before Vulkan is the default
 
 Gallery draws with OpenGL ES unless something asks for Vulkan ([android-painter.md](android-painter.md)). These five

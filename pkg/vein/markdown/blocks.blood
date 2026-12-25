@@ -47,6 +47,14 @@ priv fn md_row<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, row: mark
     // The outermost quote is its ground; the ones inside it are bars.
     let bars: u64 = if row.quote == 0 { 0 } else { row.bars.len() - 1 }
     let room = std.num.max<f32>(set.wide - inset * 2.0 - BAR * bars.to_f64().to_f32() - step * row.deep.to_f64().to_f32(), 40.0)
+    // Under a finger a line with a box to tick is as high as a finger, and all of it ticks: the box alone is too small
+    // to hit. What lies on it, such as a link, is still pressed for itself.
+    let whole = spec.tick && !e.look.mouse && row.mark is .Task { .. }
+    let line: Option<(ui.Group, ui.Group)> = if whole && row.mark is .Task { done, at } {
+        let under = v.open_stack("line", ui.Box { min_h: e.theme.size.touch })
+        md_tick(mut v, e, done, at, send)
+        .Some((move under, v.open_col("on", ui.Box { min_h: e.theme.size.touch, justify: .Center })))
+    } else { .None }
     v.row("row", ui.Box { align: .Start }) { mut v =>
         for k in 0..bars {
             let color = if row.bars[k + 1] == 0 { e.of(e.theme.colors.line) } else { e.color(md_alert_ink(row.bars[k + 1])) }
@@ -85,6 +93,7 @@ priv fn md_row<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, row: mark
             }
         }
     }
+    match move line { .Some(both) => { let (under, on) = both; v.end(move on); v.end(move under) }, .None => () }
 }
 
 priv fn md_alert_ink(sort: u64) -> Ink {
@@ -112,10 +121,9 @@ priv fn md_mark<Msg>(mut v: ui.View<Msg>, e: Env, row: markdown.PageRow, b: mark
         let side = set.size * 1.05
         let what = if done { e.say("Done") } else { e.say("Not done") }
         v.stack("box", ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
-            if spec.tick {
-                v.button_box("tick", what, .Fill, .Fill, v.style(e.unseen()), send(.Tick { at, done: !done }))
-                v.describe_switch(done)
-            } else { v.text_box("said", what, .Fill, .Fill, v.style(ui.Style { font: silent(), pad: ui.Insets.zero() })) }
+            // Under a finger the line has the button, and says it.
+            if !spec.tick { v.text_box("said", what, .Fill, .Fill, v.style(ui.Style { font: silent(), pad: ui.Insets.zero() })) }
+            else if e.look.mouse { md_tick(mut v, e, done, at, send) }
             v.col("over", ui.Box { h: .Fill, justify: .Center }) { mut v =>
                 v.decorative()
                 let fill = if done { e.accent() } else { ui.Color.clear() }
@@ -135,6 +143,11 @@ priv fn md_mark<Msg>(mut v: ui.View<Msg>, e: Env, row: markdown.PageRow, b: mark
     v.row("words", ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, justify: .Start }) { mut v =>
         v.text("w", words, st)
     }
+}
+
+priv fn md_tick<Msg>(mut v: ui.View<Msg>, e: Env, done: bool, at: u64, send: |move MarkdownEvent| -> Msg) {
+    v.button_box("tick", if done { e.say("Done") } else { e.say("Not done") }, .Fill, .Fill, v.style(e.unseen()), send(.Tick { at, done: !done }))
+    v.describe_switch(done)
 }
 
 /// How the words of one block are drawn before its spans say otherwise.
@@ -419,11 +432,12 @@ priv fn md_cell_bits(e: Env, cell: markdown.Block, header: bool, set: MdSet, spe
 }
 
 /// How wide each column is: as its words need, and filling the room when they need less. When they need more, the
-/// widest columns of text wrap first, down to a few words a line, and only what still does not fit is scrolled to.
-priv fn md_columns<Msg>(mut v: ui.View<Msg>, e: Env, table: markdown.Block, room: f32, set: MdSet, spec: MarkdownSpec) -> Vec<f32> {
-    let pad = e.space(.Item)
-    let wides: Vec<f32> = []
-    let words: Vec<f32> = []
+/// widest columns of text wrap first, down to a few words a line, then to a word a line with less around it, and only
+/// what still does not fit is scrolled to. The second value is what stands at each side of a cell's words.
+priv fn md_columns<Msg>(mut v: ui.View<Msg>, e: Env, table: markdown.Block, room: f32, set: MdSet, spec: MarkdownSpec) -> (Vec<f32>, f32) {
+    // Each column's widest cell on one line, and its longest word.
+    let needs: Vec<f32> = []
+    let longs: Vec<f32> = []
     for r in 0..std.num.min<u64>(table.kids.len(), SIZED_BY) {
         for c in 0..table.kids[r].kids.len() {
             let made = md_cell_bits(e, table.kids[r].kids[c], r == 0, set, spec)
@@ -439,19 +453,27 @@ priv fn md_columns<Msg>(mut v: ui.View<Msg>, e: Env, table: markdown.Block, room
                     from = i + 1
                 }
             }
-            let w = std.num.clamp<f32>(need + pad * 2.0 + 1.0, 44.0, std.num.min<f32>(COLUMN_MOST, std.num.max<f32>(room * 0.8, 120.0)))
-            let word = longest + pad * 2.0 + 1.0
-            if c >= wides.len() { wides.push(w); words.push(word) } else {
-                wides[c] = std.num.max<f32>(wides[c], w)
-                words[c] = std.num.max<f32>(words[c], word)
+            if c >= needs.len() { needs.push(need); longs.push(longest) } else {
+                needs[c] = std.num.max<f32>(needs[c], need)
+                longs[c] = std.num.max<f32>(longs[c], longest)
             }
         }
+    }
+    let spare = room
+    for long in longs { spare -= long + 1.0 }
+    let sides = (longs.len() * 2).to_f32()
+    let pad = if spare < e.space(.Item) * sides && spare >= e.space(.Near) * sides { e.space(.Near) } else { e.space(.Item) }
+    let wides: Vec<f32> = []
+    let words: Vec<f32> = []
+    for i in 0..needs.len() {
+        wides.push(std.num.clamp<f32>(needs[i] + pad * 2.0 + 1.0, 44.0, std.num.min<f32>(COLUMN_MOST, std.num.max<f32>(room * 0.8, 120.0))))
+        words.push(longs[i] + pad * 2.0 + 1.0)
     }
     let total: f32 = 0.0
     for w in wides { total += w }
     if total <= room {
         if total > 0.0 { for i in 0..wides.len() { wides[i] = wides[i] * room / total } }
-        return wides
+        return (wides, pad)
     }
     // No column of text is made narrower than a few words, nor than its longest word.
     let least: Vec<f32> = []
@@ -460,7 +482,18 @@ priv fn md_columns<Msg>(mut v: ui.View<Msg>, e: Env, table: markdown.Block, room
         least.push(std.num.min<f32>(wides[i], std.num.max<f32>(words[i], e.pt(COLUMN_LEAST))))
         floor += least[i]
     }
-    if floor >= room { return least }
+    if floor >= room {
+        // A few words a line is given up before a column goes off the side: down to the longest word of each.
+        let bare: f32 = 0.0
+        for i in 0..least.len() { bare += std.num.min<f32>(words[i], least[i]) }
+        if bare > room { return (least, pad) }
+        let share = if floor > bare { (room - bare) / (floor - bare) } else { 0.0 }
+        for i in 0..least.len() {
+            let word = std.num.min<f32>(words[i], least[i])
+            least[i] = word + (least[i] - word) * share
+        }
+        return (least, pad)
+    }
     // The widest give first: all are cut to one width, found by halving.
     let low: f32 = 0.0
     let high: f32 = COLUMN_MOST
@@ -471,12 +504,12 @@ priv fn md_columns<Msg>(mut v: ui.View<Msg>, e: Env, table: markdown.Block, room
         if sum > room { high = cut } else { low = cut }
     }
     for i in 0..wides.len() { wides[i] = std.num.clamp<f32>(low, least[i], wides[i]) }
-    wides
+    (wides, pad)
 }
 
 priv fn md_table<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, row: markdown.PageRow, table: markdown.Block, room: f32, set: MdSet, spec: MarkdownSpec, slides: Vec<(u64, ui.Slide)>, send: |move MarkdownEvent| -> Msg) {
-    let (cx, cy) = (e.space(.Item), e.space(.Near))
-    let columns = md_columns(mut v, e, table, room, set, spec)
+    let (columns, cx) = md_columns(mut v, e, table, room, set, spec)
+    let cy = e.space(.Near)
     let until = if spec.lazy { row.to } else { table.kids.len() }
     let total: f32 = 0.0
     for w in columns { total += w }

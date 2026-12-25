@@ -102,6 +102,11 @@ so these say which is large, not how long exactly:
 The third is the same for a component with and without a body, so it is not how ours are written. Every new Blood is
 measured again.
 
+The compiler's daemon stays only for Android's library build, where a save of the starter took 1.85 s with it and 2.25
+without (Linux, five saves, three times), for 1.1 GB or more. It made no difference to the web and 0.1 s on a Mac.
+`blood daemon stop` finds a daemon only with the very settings of its build (`HOME`, `PATH`, the Android variables, the
+cache and the C compiler), so `vein` looks in `ps` for the one that was given this project's linker, and ends that.
+
 ## Where their compiler stops a closure
 
 One function may expand at most 256 calls that take a block. The message speaks of recursion, though there is none. In
@@ -143,9 +148,24 @@ fn refused(send: |u64| -> u64) -> u64 {
 
 ## Where a browser stopped
 
-On a phone Blood says the file and line of a stop (`trap: bounds_check in app:app.update at app.blood:42`). In a browser it
-says the kind alone, as a number: the wasm build records no text for a stop, so `report` has no `file` and no `line`
-there.
+On a phone Blood says the file and line of a stop (`trap: bounds_check in app:app.update at app.blood:42`), also in a
+release build, in a library and in a function put into its caller. For `wasm32-unknown-unknown` the same place records
+numbers: the kind, one for the function and one for the place in it. It records no file and no line, nothing written
+beside the module says what the numbers mean, and there are no debug sections. So `report` has the kind alone there.
+
+What was looked at, on 25 December 2026 with a new app (1.9 MB of wasm before `wasm-opt`):
+
+- `--symbols` adds a name section of 125 KB, 62 KB compressed. It names the function a stop ended up in: an index past
+  the end in a library is blamed on the app's function it was put into. No lines.
+- A table can be made from what the compiler shows: the native IR has each place's number, a native link has its file and
+  line, the wasm IR has each function's number. Paired by their order in each function, 4,385 of 4,582 places got one
+  `file:line`, and none got two; the lines were not checked against the source. It takes three more compiler runs of
+  about 3 s each on top of a 3.5 s web build, a stand-in C compiler, a written `main`, and names private to the compiler.
+  A new Blood could break it, or make it name a wrong line. We did not build it.
+
+Asked of Blood: write beside the `.wasm` a table from those two numbers to file and line, the ones it writes for a native
+target. Beside it, not into it: every visitor would download them. With that table, the page fetches it after a stop and
+sends the same words as a phone.
 
 ## `dbg()` in a browser
 

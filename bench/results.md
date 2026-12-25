@@ -3,22 +3,68 @@
 Medians, with the lowest and highest in brackets. How each was measured: [README.md](README.md). Every run's line is in
 `raw/`, and `python3 scripts/summary.py raw/NAME.txt` gives its medians again. Numbers from different machines are not comparable.
 
-## A changed word to the screen: what you meet all day
+## A change to the screen: what you meet all day
 
-GitHub, 4 cores, AMD EPYC 7763; the emulator on the same machine. 5 runs. Vein 0.2.3 compiled after every save, so its
-column is a **compiled change**. Vein 0.2.6 sends a changed word or number that is drawn before it compiles
-([how](../docs/design/literal-reload.md)); that is not measured here.
+GitHub, 4 cores, AMD EPYC 9V45: one machine, one session after another, nothing else on it. An x86_64 emulator with
+graphics in software, where **Vein's arm64 code is translated** and Flutter's and Expo's is not, and a headless browser
+that also draws in software. No phone. From the file being saved until a screenshot shows the change; a screenshot
+takes 0.12–0.19 s on the emulator and 0.03 s in the browser, so smaller differences there say little. A **changed word**
+is the title. A **changed line of logic** is what number a row shows, the same line's work in all three. Vein as it stood
+after 0.2.6, unreleased.
 
-| Seconds | Vein 0.2.3 | Flutter | Expo | Compose |
-|---|---|---|---|---|
-| On the emulator | 3.8 (3.5–3.9) | **0.66** (0.61–0.68) | 0.96 (0.90–1.05) ¹ | 6.7 (6.5–6.8) ¹ |
-| In a browser | 2.6 (2.6–2.9) | **0.28** (0.26–0.29) | **0.28** (0.27–0.30) ¹ | |
+Twenty saves after the first: the middle, and in brackets what 95 in 100 are under.
 
-¹ Other jobs: Compose and Expo in the browser on an Intel Xeon 6975P, Expo on the emulator on a Xeon 8573C. Compose has no hot reload from the command line: this is a build, an install and
-a start.
+| Seconds | Vein | Flutter | Expo |
+|---|---|---|---|
+| Emulator, changed word | **0.56** (0.69) | 0.69 (0.85) | 0.66 (0.71) |
+| Emulator, changed logic | 1.87 (2.18) | **0.39** (0.66) | 0.59 (0.71) |
+| Browser, changed word | 0.26 (0.30) | **0.13** (0.16) | 0.27 (0.28) |
+| Browser, changed logic | 1.88 (2.19) | **0.14** (0.23) | 0.27 (0.27) |
 
-**Vein loses at a compiled change**, by six times to Flutter's hot reload on the emulator and four to Expo's, and by nine to both in a
-browser.
+The first save of a session, timed by itself, once each:
+
+| Seconds | Vein | Flutter | Expo |
+|---|---|---|---|
+| Emulator, changed word | **0.64** | 0.70 | 0.75 |
+| Emulator, changed logic | 2.07 | **0.50** | 0.82 |
+| Browser, changed word | 0.29 | **0.27** | 0.33 |
+| Browser, changed logic | 9.20 | **0.32** | 0.46 |
+
+**Vein's two rows for later saves of logic are too good, maybe by half.** The line was switched between two texts, and Blood
+keeps what it has compiled by its content: from the third save on it was mostly loaded again. On another machine (the
+web, 1,000 rows) a new text at every save took 4.4 to 5.0 s where switching took 2.5 to 2.8 s. The rows will be measured
+again with a new text at each save, for all three.
+
+**A word is level or close; a line of logic is where Vein loses:** about five times Flutter on the emulator and thirteen
+times in the browser. The first change to a line of logic in the browser took 8 to 15 seconds in three runs.
+
+Compose has no hot reload from the command line: a build, an install and a start took 6.7 s (6.5–6.8), in an older run
+on another machine.
+
+In the Vein sessions on the emulator, and only there, the emulator dropped off `adb` for a moment a few times in every
+run; why is not known. Those saves were timed again.
+
+### Where Vein's time goes
+
+The middle of the same saves, from the lines `vein dev` prints; the parts of "sent" on the emulator were timed with
+temporary lines that are not in the tree.
+
+| Step, ms | Whose | Emulator, logic | Browser, logic | Emulator, word | Browser, word |
+|---|---|---|---|---|---|
+| The save is noticed | Vein | 14 | 14 | 14 | 14 |
+| Compile and link, with a copy of the framework (7–15) | Blood, the copy Vein | 1532 | 1394 | | |
+| Sent, taken over and drawn | Vein | 127 | 82 | 61 | 13 |
+| **What `vein dev` says** | | **1675** | **1488** | **74** | **26** |
+| What a screenshot sees | | 1870 | 1880 | 560 | 260 |
+
+A changed line of logic is nine tenths compiler. Of the 127 ms on the emulator about 51 push the library, 4 load it and
+72 swap it in, 65 of them drawing the screen. A screenshot sees the change 0.2 to 0.5 s after Vein says it is there:
+that is the screenshot itself and the software graphics still working on the frame. **The biggest step that is Vein's and
+not the compiler's is that frame.** A probe with the same browser and settings on another of GitHub's machines (EPYC
+7763) saw one frame of 0.53–0.58 s after every change, of a word or of code, and none in 3 idle seconds, while Vein had
+said "on screen" after some 30 ms for a word. What the frame costs with a graphics chip was not measured. In the browser
+new code is still drawn three times in one turn (`pkg/ui/web/dev.js`); the frame was hardly longer for it (0.58 s against
+0.53), so putting that right would win little.
 
 ## A new app
 

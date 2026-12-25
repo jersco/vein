@@ -84,9 +84,9 @@ export async function develop(view, about, key) {
         view.sendTraits(0)
         view.redraw()
         if (kept !== 2) view.bar?.tell(1)
-        // What a person sees: the frame with the new code in it.
-        await new Promise((r) => requestAnimationFrame(r))
-        await say(kept === 2 ? 'state kept' : 'data kept, view state reset')
+        // What a person sees: the frame with the new code in it. A page in the background draws none until it is looked at.
+        if (!document.hidden) await new Promise((r) => requestAnimationFrame(r))
+        await say(`${kept === 2 ? 'state kept' : 'data kept, view state reset'}${document.hidden ? ', the page is in the background' : ''}`)
     }
     let busy = Promise.resolve()
     const events = new EventSource(`/blood/events?t=${encodeURIComponent(key)}`)

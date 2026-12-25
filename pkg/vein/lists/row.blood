@@ -89,7 +89,8 @@ priv fn moving(rows: bool) -> ui.Style {
 }
 
 /// `lead` is how far the line above starts from the text, to line up with text after an icon. `air` is
-/// the space above and below the content, which matters once it is too tall for a 52 point row.
+/// a finger's space above and below the content (`Env.row_air`), which
+/// matters once it is too tall for a row.
 @inline
 priv fn inset<Msg>(mut v: ui.View<Msg>, e: Env, key: str, lead: f32, air: f32, body: |mut ui.View<Msg>| -> ()) {
     let (rows, lined) = row_place(v)
@@ -97,7 +98,7 @@ priv fn inset<Msg>(mut v: ui.View<Msg>, e: Env, key: str, lead: f32, air: f32, b
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>
         if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group + lead }) }
-        let st = v.style(ui.Style { pad: ui.Insets.xy(side, if rows { air } else { 0.0 }) })
+        let st = v.style(ui.Style { pad: ui.Insets.xy(side, if rows { e.row_air(air) } else { 0.0 }) })
         v.row("content", ui.Box { min_h: if rows { e.row_h() - e.theme.shape.line } else { 0.0 }, align: .Center, gap: e.space(.Item), style: st }) { mut v => body(mut v) }
     }
 }
@@ -166,7 +167,10 @@ priv fn said_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, said: 
                 // A head of two lines that opens what is under it.
                 .Head(on) => { v.describe(0u8, said); v.describe_open(on) }
             }
-            let pad = v.style(ui.Style { opacity: if e.off { e.theme.state.disabled } else { 1.0 }, pad: ui.Insets { left: side, top: if grows { 12.0 } else { 0.0 }, right: if rows && kind is .Switch(_) { side - 2.0 } else { side }, bottom: if grows { 12.0 } else { 0.0 } } })
+            // Words beside a switch or a tick may take several lines, and the row then has air over and under them. No more
+            // than leaves a row of one line at its usual height.
+            let air = if grows { e.row_air(12.0) } else if kind is .Switch(_) | .Choice(_) { e.space(.Tight) } else { 0.0 }
+            let pad = v.style(ui.Style { opacity: if e.off { e.theme.state.disabled } else { 1.0 }, pad: ui.Insets { left: side, top: air, right: if rows && kind is .Switch(_) { side - 2.0 } else { side }, bottom: air } })
             v.row("content", ui.Box { h: if grows { .Hug } else { .Fill }, min_h: if grows { one } else { 0.0 }, align: .Center, gap: e.space(.Item), style: pad }) { mut v =>
                 v.decorative()
                 body(mut v)
@@ -250,7 +254,11 @@ pub fn heading_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, end:
     let line = v.open_row(key, ui.Box { h: .Hug, align: .Center, gap: e.space(.Near), full: .Stack, style: v.style(ui.Style { pad }) })
     // The words stand in a box as tall as the button: as far under the card above when the end goes under them.
     v.col(HEADING, ui.Box { h: .Hug, min_h: tall, justify: .Center }) { mut v => heading_words(mut v, e, "words", words) }
+    // The end's buttons stay beside each other where they go under the words: one under the other they looked out of
+    // line, a plain one's words standing further in than a bordered one's edge.
+    let after = v.open_row("end", ui.Box { w: .Hug, align: .Center, gap: e.space(.Near), full: .Wrap })
     end(mut v)
+    v.end(move after)
     v.end(move line)
 }
 

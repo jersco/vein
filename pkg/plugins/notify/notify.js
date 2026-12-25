@@ -34,7 +34,7 @@ function access() {
     return { access: { granted: 'allowed', denied: 'settingsOnly' }[Notification.permission] ?? 'canAsk' }
 }
 function add(plugin, n) {
-    if (globalThis.Notification?.permission !== 'granted') throw new Failure('denied', 'Notifications are not allowed. Call notify.ask first.')
+    if (globalThis.Notification?.permission !== 'granted') throw new Failure('denied', 'Notifications are not allowed for this app.')
     plan(plugin, n)
     keep()
     return { scheduled: n.id }

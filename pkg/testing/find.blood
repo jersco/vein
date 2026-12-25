@@ -149,11 +149,39 @@ pub fn Phone.contains<Msg, T: testing.Target>(p: Phone<Msg>, on: T, words: str) 
 }
 pub fn Phone.value<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> str { if p.find(T.by(on)) is .Some(f) { f.value.clone() } else { "" } }
 pub fn Phone.disabled<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool { p.find(T.by(on)) is .Some(f) && f.disabled }
-/// Where it is on the screen, in points.
+/// Where it is on the screen, in points. Asked for what is not there, the test fails: whether something is there is
+/// asked with `sees` and `gone`. Words inside something that is pressed are not there on their own, as to a finger and
+/// a screen reader: ask for the thing.
 pub fn Phone.rect<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> ui.Rect {
     if p.find(T.by(on)) is .Some(f) { return f.rect }
     p.missing("rect", T.by(on))
+    p.note("rect: ${p.instead(T.by(on))}")
+    // A test that went on with a rectangle of nothing would pass on nothing.
+    assert false
     ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// What to ask for where `rect` has nothing to give.
+fn Phone.instead<Msg>(p: Phone<Msg>, by: By) -> str {
+    let wanted = if by.exact != "" { by.exact.clone() } else { by.part.clone() }
+    if p.shown && wanted != "" {
+        for t in ui.ios.letterings(p.w) {
+            if t.points < 1.0 || t.words != wanted { continue }
+            // The smallest thing they are drawn in.
+            let (x, y) = (t.rect.x + t.rect.w * 0.5, t.rect.y + t.rect.h * 0.5)
+            let of = ""
+            let least: f32 = 0.0
+            for f in p.all() {
+                if !f.rect.contains(x, y) || of != "" && f.rect.w * f.rect.h >= least { continue }
+                of = f.words.clone()
+                least = f.rect.w * f.rect.h
+            }
+            if of != "" && of != wanted { return "\"$wanted\" is drawn, as part of \"$of\", which is one thing to a finger and a screen reader. Ask for \"$of\"." }
+        }
+    }
+    let heard = By { exact: by.exact.clone(), part: by.part.clone(), kind: by.kind, spoken: true }
+    if !by.spoken && p.find(heard) is .Some(f) { return "only a screen reader is told of \"${f.words}\", as something to do with the thing it is on. Ask for that thing." }
+    "there is no rectangle to give. To ask whether something is there, ask sees or gone."
 }
 
 /// The background of what `on` names: of the first box drawn where it is that has one. `None` when nothing fills

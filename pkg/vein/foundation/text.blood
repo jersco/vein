@@ -4,8 +4,30 @@ namespace vein
 /// Words in one of the theme's styles. With `lines`, no more than that many: the last ends in "…" where there is
 /// more. `v.cut_off(key)` then says whether there is.
 pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink, lines: u64 = 0) {
-    let st = v.style(ui.Style { font: e.font(style), color: .Some(e.color(ink)) })
-    inset(mut v, e, key, 0.0, 15.0) { mut v => v.text_box("text", words, .Fill, .Hug, st, lines) }
+    // In a card its words stand in from both sides.
+    let (rows, _) = row_place(v)
+    let sides = if rows { e.theme.space.group * 2.0 } else { 0.0 }
+    inset(mut v, e, key, 0.0, 15.0) { mut v =>
+        let big = match style { .LargeTitle | .Title | .Title2 => true, _ => false }
+        let font = if big { unbroken(mut v, e, words, e.font(style), v.room(ui.Size { w: v.width(), h: 1.0 }).w - sides) } else { e.font(style) }
+        let st = v.style(ui.Style { font, color: .Some(e.color(ink)) })
+        v.text_box("text", words, .Fill, .Hug, st, lines)
+    }
+}
+
+/// `font`, set smaller where a word of `words`, or a number with its unit, is wider than `room`: it cannot be broken,
+/// and cut it would say something else.
+fn unbroken<Msg>(mut v: ui.View<Msg>, e: Env, words: str, font: ui.Font, room: f32) -> ui.Font {
+    let bytes: Vec<u8> = []
+    let all = std.bytes.of_str(words)
+    for x in all.view_of() { bytes.push(x) }
+    loop (from: u64 = 0) {
+        let end = ui.engine.unit_end(bytes, from, bytes.len())
+        if end > from && v.measure_text(words[from..end].clone(), font) > room { return font.shrinks(e.theme.text.figure_least) }
+        if end >= bytes.len() { break () }
+        continue(end + 1)
+    }
+    font
 }
 
 /// Text only as wide as its words, for use inside a row or stack.
@@ -52,20 +74,20 @@ priv fn label_body<Msg>(mut v: ui.View<Msg>, e: Env, words: str, symbol: str) {
     span(mut v, e, "label", words, .Body, .Primary)
 }
 
-/// A symbol centred where the icons of a list are, as wide as `ICON_LEAD` less the gap after it.
+/// A symbol centred where the icons of a list are, as wide as `ICON_LEAD` less the gap after it, and as large text is.
 priv fn lead_icon<Msg>(mut v: ui.View<Msg>, e: Env, symbol: str) {
-    v.row("lead", ui.Box { w: .Fixed(ICON_LEAD - 12.0), h: .Hug, align: .Center, justify: .Center }) { mut v =>
+    v.row("lead", ui.Box { w: .Fixed(e.pt(ICON_LEAD - 12.0)), h: .Hug, align: .Center, justify: .Center }) { mut v =>
         v.shift(-1.7, 0.0)
         v.system_symbol("icon", symbol, e.pt(34.0), e.pt(21.0), ui.FACE_REGULAR, .Color { color: e.color(.Tertiary) })
         v.decorative()
     }
 }
 
-priv fn lead_of(symbol: str) -> f32 { if symbol == "" { 0.0 } else { ICON_LEAD } }
+priv fn lead_of(e: Env, symbol: str) -> f32 { if symbol == "" { 0.0 } else { e.pt(ICON_LEAD) } }
 
 /// A symbol and words in one line.
 pub fn label<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str) {
-    inset(mut v, e, key, lead_of(symbol), 8.5) { mut v => label_body(mut v, e, words, symbol) }
+    inset(mut v, e, key, lead_of(e, symbol), 8.5) { mut v => label_body(mut v, e, words, symbol) }
 }
 
 /// Has the text declared last move its digits when they change, if it has any: see `View.transition`.
@@ -130,11 +152,13 @@ pub fn content_unavailable_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, titl
     let size = if small { e.theme.text.body } else { e.theme.text.headline }
     let big = v.style(ui.Style { font: e.heading_at(e.pt(size), e.theme.text.headline_weight, .Center), color: .Some(e.color(.Primary)) })
     let quiet = v.style(ui.Style { font: e.type_at(e.pt(if small { e.theme.text.footnote } else { e.theme.text.subheadline }), ui.FACE_REGULAR, .Center), color: .Some(e.color(.Secondary)) })
+    // An empty state is a block, not a row: what a mouse's row gives up over and under, it keeps.
+    let kept = if row_place(v).0 { 15.0 - e.row_air(15.0) } else { 0.0 }
     inset(mut v, e, key, 0.0, 15.0) { mut v =>
         // The words keep to a narrow measure where there is room for more, and to the whole of a narrow place.
         let room = v.room(ui.Size { w: v.width(), h: 0.0 }).w
         let side = std.num.min<f32>(56.0, std.num.max<f32>(8.0, (room - 280.0) * 0.5))
-        v.col("stack", ui.Box { w: .Fill, gap: e.space(.Near), align: .Center, pad: ui.Insets.xy(side, if small { e.theme.space.tight } else { e.theme.space.item }) }) { mut v =>
+        v.col("stack", ui.Box { w: .Fill, gap: e.space(.Near), align: .Center, pad: ui.Insets.xy(side, kept + (if small { e.theme.space.tight } else { e.theme.space.item })) }) { mut v =>
             v.row("top", ui.Box { justify: .Center }) { mut v =>
                 let mark = e.pt(e.theme.size.empty_symbol) * (if small { 0.6 } else { 1.0 })
                 v.system_symbol("icon", symbol, mark * 1.3, mark, ui.FACE_REGULAR, .Color { color: e.color(.Tertiary) })

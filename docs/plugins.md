@@ -937,6 +937,29 @@ asks can have the build warn when the app's code uses it and nothing provides it
 
 `when` is looked for in the app's own Blood code, however it is spaced.
 
+## Parts an app asks for
+
+A library is weight in every app that has it. What only some apps need, a plugin keeps back until `app.json` asks:
+
+```json
+{
+  "config": ["confetti"],
+  "android": {
+    "brought_by": {
+      "confetti": {
+        "gold": { "libraries": ["com.example:gold:1.0.0"], "kotlin": ["Gold.kt"], "provides": { "confetti_gold": "ConfettiGold" } }
+      }
+    }
+  }
+}
+```
+
+In an app whose `app.json` says `"confetti": ["gold"]`, Android has the library, compiles `Gold.kt` and finds
+`provided("confetti_gold")`. In one that does not, it has none of the three, and `Gold.kt` is not compiled however it
+lies in the folder. The key of `brought_by` is one of `"config"`, its value in `app.json` is a list of the words the
+plugin offers, and another word stops the build. Under a word there is only `libraries`, `kotlin` and `provides`, each
+written as elsewhere in a manifest.
+
 ## A part in the build
 
 Some things a phone or a browser lets an app do are set up when the app is built, not while it runs. A plugin asks for
@@ -956,6 +979,7 @@ its part in `plugin.json`, as Vein's own do:
 | `"android": { "application_attributes": { "largeHeap": "true" } }` | `<application>` in the app's manifest carries `android:largeHeap="true"`. Two packages that give one attribute different values stop the build, and the ones vein writes itself cannot be named | library |
 | `"android": { "provides": … }` | other packages can use this Kotlin class, [by a name](#one-package-using-another) | barcodes |
 | `"android": { "wants": … }` | the build warns when the app's code needs [such a class](#one-package-using-another) and no package provides it | camera |
+| `"android": { "brought_by": … }` | parts of the plugin that only come into an app whose `app.json` asks for them, [by a word](#parts-an-app-asks-for) | ocr |
 
 What `"config"` names is `this.config.confetti` in JavaScript, `config["confetti"]` in Swift and
 `config.opt…("confetti")` in Kotlin. A plugin reads it through these, never from the bundle: in Vein Go the bundle
@@ -966,6 +990,20 @@ in a development build, and on an iPhone in Info.plist as base64 text under `Vei
 The share page runs as a program of its own, so it can use nothing else of the app's, and its class is `BloodShare`. A
 `"web_worker"` file is a script, not a module: it has no `import` or `export`, adds its own listeners, and stands in a
 block of its own after Vein's.
+
+What goes into the build as text, in `"plist"`, `"entitlements"` and Android's `"application"`, `"queries"` and
+`"shared"`, may hold `{bundle}`, the app's own name, and words of `app.json` under a key that `"config"` lists:
+
+```json
+{
+  "config": ["till"],
+  "entitlements": { "com.apple.developer.in-app-payments": ["{till.merchant_id}"] }
+}
+```
+
+With `"till": {"merchant_id": "merchant.com.example.shop"}` in `app.json`, the app is signed with that merchant. Where
+`app.json` does not say it, the whole entry is left out: the key of `"plist"` or `"entitlements"`, or the one element of
+the manifest. A name in braces that starts with no key of `"config"` stops the build.
 
 A key in `app.json` that neither `vein` nor a plugin of the app reads stops the build, and so does a key in
 `plugin.json` that `vein` does not know: a misspelled one would otherwise do nothing, and say nothing.

@@ -116,7 +116,13 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
     let reach = e.reach(h)
     // With a symbol the two are drawn over the button, which says the words and shows none.
     let marked = symbol != ""
-    let layered = painter != 0u32 || reach > h || marked
+    // Words that fill a button and would not show whole even set smaller take a second line, over a taller button.
+    let long = spec.fill && !marked && e.look.text_scale > 1.0 && v.measure_text(words, base.font) * e.theme.text.label_least > v.room_in(key, ui.Size { w: v.width(), h }).w - side * 2.0
+    if long {
+        h += wrap_line_height(e.pt(size) * e.theme.text.scale)
+        reach = e.reach(h)
+    }
+    let layered = painter != 0u32 || reach > h || marked || long
     let id = if layered { v.scope_id().child(key).child("face") } else { v.scope_id().child(key) }
     let pushed: f32 = 0.0
     // How it gives way under a finger follows a live number: all of it, and its ground. A look that paints itself is
@@ -206,7 +212,8 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
         else if still { v.rect("ground", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets.zero(), ..styled }) }) }
         let plate = if painter != 0u32 || tall { bare(styled) } else { styled }
         let words_only = if tall { ui.Style { pad: centered(side, reach, e.pt(size) * e.theme.text.scale), ..plate } } else { plate }
-        let front = v.style(if marked { ui.Style { font: silent(), ..words_only } } else if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
+        let over = marked || long
+        let front = v.style(if over { ui.Style { font: silent(), ..words_only } } else if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
         if e.busy {
             let _ = move msg
             v.text_box("face", words, .Fill, .Fixed(reach), front)
@@ -219,13 +226,15 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
         }
         // One whose words stand on their own ground takes its color there.
         if held is .Some(at) && !tall { v.follow_last(at, ground) }
-        if marked && !e.busy {
+        if over && !e.busy {
             let ink = styled.color ?? e.color(.Primary)
             let faded = v.style(ui.Style { opacity: styled.opacity, transition: .Snap, pad: ui.Insets.zero() })
             v.row("marked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: beside, style: faded }) { mut v =>
                 v.decorative()
-                v.system_symbol("symbol", symbol, mark * 1.25, mark, ui.FACE_MEDIUM, .Color { color: ink })
-                if !spec.bare { v.text("words", words, v.style(ui.Style { font: base.font, color: .Some(ink), pad: ui.Insets.zero() })) }
+                if marked { v.system_symbol("symbol", symbol, mark * 1.25, mark, ui.FACE_MEDIUM, .Color { color: ink }) }
+                let st = v.style(ui.Style { font: base.font, color: .Some(ink), pad: ui.Insets.zero() })
+                if long { v.text_box("words", words, .Fill, .Hug, st, 2) }
+                else if !spec.bare { v.text("words", words, st) }
             }
         }
         v.zoom(1.0 - give)

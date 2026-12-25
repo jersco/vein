@@ -1,28 +1,69 @@
-/// `vein ps`: what of the project runs under `vein dev`, read from what it wrote to be reached by (`drive_open`). The file
-/// of a `vein dev` that was killed goes when it is read.
+/// `vein ps`, `vein stop` and `vein session`: what runs under `vein dev`, from what each session wrote of itself (`session_door.blood`)
+/// and, for whatever else drives an app, from the files its places are reached by (`drive_open`). A file whose process
+/// is gone goes when it is read.
 namespace tool
 
-/// One app at one place. `what` is the address of a page, or the name of a device.
-pub struct Running { app: str, place: str, what: str, pid: str }
+/// One app at one place. `what` is the address of a page, or the name of a device; `project` the folder it is run in.
+pub struct Running { app: str, place: str, what: str, pid: str, project: str = "" }
 
-/// What runs.
+/// How long `vein stop` waits for a session to answer, and then to be gone. One that is building answers when it is done.
+const STOP_MS: u64 = 5000
+
+/// What runs of this project.
 pub fn Project.running(p: Project) -> Vec<Running> needs { Mac } {
     let out: Vec<Running> = []
+    let told: Vec<str> = []
+    for t in p.sessions() {
+        told.push(t.pid.clone())
+        // One that has opened nothing yet is still a session, and can be stopped.
+        if t.places.len() == 0 { out.push(Running { app: t.app.clone(), place: "", what: "", pid: t.pid.clone(), project: p.root.clone() }) }
+        for x in t.places { out.push(Running { app: t.app.clone(), place: x.place.clone(), what: x.what.clone(), pid: t.pid.clone(), project: p.root.clone() }) }
+    }
     let sims: Vec<Device> = []
     for l in p.links() {
+        if has(told, l.pid.clone()) { continue }
         if l.place == "sim" && sims.len() == 0 { sims = simulators() }
         let what = if l.place == "web" { "http://localhost:${l.port}" }
             else if l.place == "mac" { "this Mac" }
             else if pick(sims, l.device) is .Some(d) { d.name.clone() }
             else { l.device.clone() }
-        out.push(Running { app: l.app.clone(), place: l.place.clone(), what, pid: l.pid.clone() })
+        out.push(Running { app: l.app.clone(), place: l.place.clone(), what, pid: l.pid.clone(), project: p.root.clone() })
+    }
+    out
+}
+
+/// Where this copy of vein lists the projects `vein dev` has run in: a file for each, with its folder.
+const PROJECTS: str = ".toolchain/projects"
+
+/// Lists this project, for `vein ps --all`.
+pub fn Project.remember(p: Project) needs { Mac } fails { Stop } {
+    let folder = "${p.home}/$PROJECTS"
+    make_dir(folder)?
+    write("$folder/${sha256(std.bytes.of_str(p.root).view_of())[0..16]}", std.bytes.of_str(p.root))?
+}
+
+/// What runs of every project listed there, and for one where nothing runs, one of no app, with no process. One whose
+/// folder is no longer a project is struck off. Nothing in a project is read but what its sessions wrote.
+pub fn every_running(home: str) -> Vec<Running> needs { Mac } {
+    let out: Vec<Running> = []
+    let folder = "$home/$PROJECTS"
+    for f in list(folder) {
+        let file = "$folder/${f.name}"
+        let root = try { read_text(file)?.trim().clone() } catch { Stop { .. } => "" }
+        if root == "" || (!exists("$root/app.json") && !exists("$root/workspace.blood")) { remove(file); continue }
+        let p = Project { home: home.clone(), root: root.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
+        let runs = p.running()
+        if runs.len() == 0 { out.push(Running { app: "", place: "", what: "", pid: "", project: root.clone() }) }
+        for r in runs { out.push(r.clone()) }
     }
     out
 }
 
 fn Running.said(r: Running) -> str {
+    if r.place == "" { return "${r.app}, building" }
     let what = if r.what == "this Mac" { "" } else { " (${r.what})" }
-    "${r.app} on ${r.place}$what"
+    let at = if r.place == "go" { "Vein Go" } else { r.place.clone() }
+    "${r.app} on $at$what"
 }
 
 /// One line for each `vein dev`, with the places it serves.
@@ -34,12 +75,116 @@ pub fn running_words(all: Vec<Running>) -> str {
         if has(done, r.pid.clone()) { continue }
         done.push(r.pid.clone())
         let places: Vec<str> = [x.said() for x in all if x.pid == r.pid]
-        out.push("${std.text.join(places, ", ")}\n  stop it with q in its terminal, or: kill ${r.pid}")
+        out.push("${std.text.join(places, ", ")}\n  stop it with q in its terminal, or: vein stop ${r.app}")
     }
     std.text.join(out, "\n")
 }
 
-/// `vein ps --json`.
-pub fn running_data(all: Vec<Running>) -> Data {
-    .List(all.map { r => make([("app", text(r.app)), ("place", text(r.place)), ("what", text(r.what)), ("pid", .Number(r.pid.clone()))]) })
+/// `vein ps --all`: each project `vein dev` has run in, by its folder, and under it what `running_words` says.
+pub fn every_words(all: Vec<Running>) -> str {
+    if all.len() == 0 { return "vein dev has not run in any project yet." }
+    let out: Vec<str> = []
+    let done: Vec<str> = []
+    for r in all {
+        if has(done, r.project.clone()) { continue }
+        done.push(r.project.clone())
+        let those: Vec<Running> = []
+        for x in all { if x.project == r.project && x.pid != "" { those.push(x.clone()) } }
+        out.push("${r.project}\n  ${running_words(those).replace("\n", "\n  ")}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// The lines that come after, for each compiler in memory: its process and the MB it holds.
+pub fn kept_words(kept: Vec<(str, u64)>) -> str {
+    let out = ""
+    for k in kept { out.push("\nThe compiler is in memory for Android's next build, ${k.1} MB. It goes when vein dev ends, or: kill ${k.0}") }
+    out
+}
+
+/// `vein ps --json`. A session that has no place yet has "" for its place; a project of `--all` where nothing runs has
+/// "" for its app too, and no pid.
+pub fn running_data(all: Vec<Running>, kept: Vec<(str, u64)>) -> Data {
+    let out = all.map { r => make([("app", text(r.app)), ("place", text(r.place)), ("what", text(r.what)), ("pid", if r.pid == "" { .Null } else { .Number(r.pid.clone()) }), ("project", text(r.project))]) }
+    for k in kept { out.push(make([("app", text("")), ("place", text("compiler")), ("what", text("${k.1} MB")), ("pid", .Number(k.0.clone()))])) }
+    .List(out)
+}
+
+/// `vein stop`: asks each session of this project, or of one app of it, to end. Only a session that answers at its own
+/// door counts: no process is killed by its number, which may be another program's by now. 1 when one still runs.
+pub fn Project.stop_sessions(p: Project, app: str) -> u8 needs { Mac, Wires } {
+    let all: Vec<Told> = []
+    for t in p.sessions() { if app == "" || t.app == app { all.push(t.clone()) } }
+    if all.len() == 0 { say(if app == "" { "Nothing of this project runs under vein dev." } else { "$app does not run under vein dev." }); return 0 }
+    let code = 0u8
+    for t in all {
+        match ask_session(t.port, t.token, ["stop"], STOP_MS) {
+            // Nothing listens there any more, so what wrote the file has ended.
+            .Gone => { remove(t.file); say("${t.app} had stopped already.") },
+            .Quiet => { say("${t.app} is busy building. It was asked to stop, and will when that is done."); code = 1 },
+            .Said(answer) => {
+                if drive.wire.unpack(answer)[0] != "ok" {
+                    say("${t.app} (process ${t.pid}) did not take the word, so it is left alone. Press q in its terminal.")
+                    code = 1
+                    continue
+                }
+                let start = std.sys.Clock.now()
+                while exists(t.file) && ms_since(start) < STOP_MS { std.sys.Clock.sleep(std.time.millis(50)) }
+                if exists(t.file) { say("${t.app} took the word and is still ending."); code = 1 } else { say("${t.app} stopped.") }
+            },
+        }
+    }
+    code
+}
+
+/// How long `vein session` waits for a word that is answered at once, and for one that builds.
+const SHORT_MS: u64 = 15000
+const BUILD_MS: u64 = 600000
+
+/// What `vein session` prints for a session's `ok`, after the word asked. `tty` is whether a code can be drawn.
+pub fn answer_words(word: str, fields: Vec<str>, json: bool, tty: bool) -> str needs { std.sys.Stdio } {
+    if word == "places" {
+        let places: Vec<Data> = []
+        let lines: Vec<str> = []
+        let i = 1u64
+        while i + 1 < fields.len() {
+            places.push(make([("place", text(fields[i])), ("what", text(fields[i + 1]))]))
+            lines.push("${padded(fields[i], 9)}${fields[i + 1]}")
+            i += 2
+        }
+        if json { return Data.List(places).json() }
+        return if lines.len() == 0 { "It serves nowhere yet. Open a place: vein session open sim" } else { std.text.join(lines, "\n") }
+    }
+    if word == "code" && fields.len() >= 3 {
+        let rows: Vec<str> = []
+        for i in 3..fields.len() { rows.push(fields[i].clone()) }
+        if json { return make([("link", text(fields[1])), ("mark", text(fields[2])), ("qr", texts(rows))]).json() }
+        return code_words(fields[1], fields[2], tty)
+    }
+    if json { "{\"ok\":true}" } else { "Done." }
+}
+
+/// `vein session WORD…`: says one of the door's words (`asked.blood`) to the `vein dev` of this project, or of one app
+/// of it, and prints what it answers.
+pub fn Project.ask_dev(p: Project, words: Vec<str>, app: str, json: bool) needs { Mac, Wires } fails { Stop } {
+    if words.len() == 0 { fail Stop { words: "Say what? For example: vein session places, open sim, again, again restart or code.", code: 2 } }
+    let all: Vec<Told> = []
+    for t in p.sessions() { if app == "" || t.app == app { all.push(t.clone()) } }
+    if all.len() == 0 { fail Stop { words: if app == "" { "Nothing of this project runs under vein dev." } else { "$app does not run under vein dev." } } }
+    if all.len() > 1 {
+        let names: Vec<str> = []
+        for t in all { if !has(names, t.app.clone()) { names.push(t.app.clone()) } }
+        fail Stop { words: if names.len() == 1 { "${all.len()} vein dev sessions serve ${names[0]}. Press q in all but one." } else { "More than one vein dev runs here. Say which with --app NAME: ${std.text.join(names, ", ")}." }, code: 2 }
+    }
+    let t = all[0].clone()
+    let quick = words[0] == "places" || words[0] == "code"
+    match ask_session(t.port, t.token, words.clone(), if quick { SHORT_MS } else { BUILD_MS }) {
+        .Gone => { remove(t.file); fail Stop { words: "${t.app} had stopped already." } },
+        .Quiet => fail Stop { words: "${t.app} did not answer. It may be building: ask again when that is done." },
+        .Said(line) => {
+            let fields = drive.wire.unpack(line)
+            if fields[0] != "ok" { fail Stop { words: if fields.len() > 1 { fields[1].clone() } else { "${t.app} did not take the word." } } }
+            say(answer_words(words[0].clone(), fields, json, std.sys.Stdio.is_tty(1)))
+        },
+    }
 }

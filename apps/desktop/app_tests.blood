@@ -1,0 +1,195 @@
+/// Vein Desktop with what `vein` says faked: no project, no device and nothing run.
+namespace desktop.app_tests
+
+fn ran(tag: str, out: str, code: i64 = 0) -> desk.Event { .Ran { tag: tag.clone(), code, out: out.clone() } }
+
+fn devices() -> str {
+    "[{\"place\":\"web\",\"name\":\"A browser on this computer\",\"id\":\"\",\"state\":\"ready\"},{\"place\":\"sim\",\"name\":\"iPhone 17\",\"id\":\"S1\",\"state\":\"off\"},{\"place\":\"sim\",\"name\":\"iPhone Air\",\"id\":\"S2\",\"state\":\"on\"},{\"place\":\"android\",\"name\":\"vein\",\"id\":\"\",\"state\":\"off\"}]"
+}
+
+const REST: str = "2 more, Simulators and emulators that are off"
+
+fn idle() -> str { "[{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/Users/a/Code/notes\"}]" }
+
+/// The app with `vein` found, and these two lists.
+fn open(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App, runs: str, there: str) {
+    // It is a Mac app: a mouse, so compact.
+    p.mouse()
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", runs), "--all")
+    p.fake("desk.run", ran("devices", there), "devices")
+    p.says(mut app, native.Life.Started)
+    p.wait(mut app, 0.5)
+}
+
+test "with no project and no device, it says what to do" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[]", "[]")
+    assert p.sees("No projects yet") && p.sees("Run vein dev in one once, or drop its folder here.")
+    assert p.asked("desk.drops") == 1
+}
+
+test "what there is is listed, and asked for again while the window is open" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    assert p.sees("notes") && p.sees("~/Code") && p.sees("iPhone Air") && p.sees("Simulator, on")
+    // What is off is put away until it is asked for.
+    assert !p.sees("iPhone 17") && p.tap(mut app, REST) && p.wait_for(mut app, "iPhone 17")
+    let before = p.asked("desk.run", "--all")
+    p.wait(mut app, 7.0)
+    assert p.asked("desk.run", "--all") >= before + 2
+}
+
+test "a session that is building says so, and can be stopped" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"\",\"what\":\"\",\"pid\":7,\"project\":\"/Users/a/Code/notes\"}]", "[]")
+    // The folder says whose it is: the line says only where.
+    assert p.sees("building")
+    p.fake("desk.run", ran("stop:/Users/a/Code/notes", "notes stopped."), "stop:")
+    assert p.tap(mut app, "Stop notes")
+    assert p.asked("desk.run", "stop:/Users/a/Code/notes") == 1
+}
+
+test "without a vein it says where it looked, and looks again" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    p.fake("desk.find", desk.Event.Missing("/Users/a/bin/vein"))
+    p.says(mut app, native.Life.Started)
+    assert p.wait_for(mut app, "vein was not found") && p.asked("desk.run") == 0
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", "[]"), "--all")
+    assert p.tap(mut app, "Look again") && p.wait_for(mut app, "No projects yet")
+}
+
+test "a vein that does not know ps --all is too old" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", "vein ps takes no \"--all\".", 2), "--all")
+    p.says(mut app, native.Life.Started)
+    assert p.wait_for(mut app, "This vein is too old for Vein Desktop")
+}
+
+test "a command that fails says why, until it is closed" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    p.fake("desk.run", ran("on:sim|S1", "Compiling vein...\niPhone 17 did not start. Open Simulator from Xcode to see why.", 1), "on:")
+    assert p.tap(mut app, REST) && p.wait_for(mut app, "iPhone 17")
+    assert p.tap(mut app, "Turn on iPhone 17")
+    assert p.asked("desk.run", "S1") == 1
+    assert p.wait_for(mut app, "It did not start")
+    assert p.tap(mut app, "Dismiss") && !p.sees("It did not start")
+}
+
+test "Run starts vein dev on the device picked, shows what it says, and why it ended" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    // The choice beside the title offers what is on or ready, after "Automatic".
+    assert p.tap(mut app, "Run on Automatic") && p.wait_for(mut app, "A browser on this computer")
+    assert !p.sees("iPhone 17") && p.tap(mut app, "iPhone Air")
+    assert p.wait_for(mut app, "Run on iPhone Air")
+    assert p.tap(mut app, "Run notes")
+    assert p.asked("desk.start", "--device") == 1 && p.asked("desk.start", "S2") == 1
+    p.says(mut app, desk.Event.Line { tag: "dev:/Users/a/Code/notes", words: "Building Notes for iPhone 17..." })
+    assert p.sees("Building Notes for iPhone 17...")
+    p.says(mut app, desk.Event.Line { tag: "dev:/Users/a/Code/notes", words: "app.blood:3: expected `}`" })
+    p.says(mut app, desk.Event.Ended { tag: "dev:/Users/a/Code/notes", code: 1 })
+    assert p.wait_for(mut app, "vein dev stopped")
+    assert p.asked("desk.start") == 1
+}
+
+test "behind another app it asks nothing, and once when it is in front again" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    p.says(mut app, desk.Event.Front(false))
+    p.wait(mut app, 4.0)
+    let (ps, devs) = (p.asked("desk.run", "--all"), p.asked("desk.run", "devices"))
+    p.wait(mut app, 30.0)
+    assert p.asked("desk.run", "--all") == ps && p.asked("desk.run", "devices") == devs
+    p.says(mut app, desk.Event.Front(true))
+    assert p.asked("desk.run", "--all") == ps + 1 && p.asked("desk.run", "devices") == devs + 1
+    // Said twice, it asks no more for it.
+    p.says(mut app, desk.Event.Front(true))
+    assert p.asked("desk.run", "--all") == ps + 1
+    // What is starting is followed all the same.
+    assert p.tap(mut app, "Run notes")
+    p.says(mut app, desk.Event.Front(false))
+    let before = p.asked("desk.run", "--all")
+    p.wait(mut app, 10.0)
+    assert p.asked("desk.run", "--all") >= before + 2
+}
+
+fn sim(i: u64) -> str { "{\"place\":\"sim\",\"name\":\"iPhone ${i + 1}\",\"id\":\"S$i\",\"state\":\"off\"}" }
+
+test "a Mac's twenty devices: those that are off are found by typing" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    let list = std.text.join([sim(i) for i in 0..14u64], ",")
+    let all = "[$list]"
+    open(mut p, mut app, "[]", all)
+    assert p.tap(mut app, "14 more, Simulators and emulators that are off") && p.wait_for(mut app, "iPhone 3")
+    assert p.tap(mut app, "Find a device")
+    p.write(mut app, "phone 12")
+    assert p.wait_for(mut app, "iPhone 12") && !p.sees("iPhone 3")
+    p.write(mut app, "phone 12x")
+    assert p.wait_for(mut app, "Nothing off is called that.")
+}
+
+fn at(app: str, place: str, what: str) -> desktop.Run { desktop.Run { app: app.clone(), place: place.clone(), what: what.clone(), pid: .Some(4), project: "/p/notes" } }
+
+test "a place is said as a person would" {
+    let app = desktop.App { runs: [at("notes", "sim", "iPhone 17"), at("notes", "mac", "this Mac"), at("notes", "web", "http://localhost:8400")] }
+    assert app.runs_in("/p/notes") == "iPhone 17 simulator, this Mac, a browser at localhost:8400"
+    let two = desktop.App { runs: [at("notes", "go", "iPhone"), at("shop", "", "")] }
+    assert two.runs_in("/p/notes") == "notes: Vein Go on iPhone\nshop: building"
+}
+
+test "a dropped folder is kept when vein says it is a project" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[]", "[]")
+    p.fake("desk.run", ran("config:/Users/a/shop", "{}"), "config:")
+    p.says(mut app, desk.Event.Dropped("/Users/a/shop/"))
+    assert p.wait_for(mut app, "shop")
+    assert desktop.App.load(app.save()).folders().len() == 1
+}
+
+test "what is dropped or run goes where it can" {
+    let sim: Option<desktop.Device> = .Some(desktop.Device { place: "sim", name: "iPhone 17", id: "S1", state: "on" })
+    let mac: Option<desktop.Device> = .Some(desktop.Device { place: "mac", name: "This Mac", state: "ready" })
+    let off: Option<desktop.Device> = .Some(desktop.Device { place: "android", name: "vein", state: "off" })
+    assert desktop.dev_words(.None) == ["dev"] && desktop.dev_words(mac) == ["dev", "mac"]
+    assert desktop.dev_words(off) == ["dev", "android", "--device", "vein"]
+    assert desktop.open_words("/d/App.apk", sim) == .Some(["open", "/d/App.apk", "--on", "android"])
+    assert desktop.open_words("/d/App.apk", off) == .Some(["open", "/d/App.apk", "--on", "android", "--device", "vein"])
+    assert desktop.open_words("/d/Notes.app/", sim) == .Some(["open", "/d/Notes.app/", "--on", "sim", "--device", "S1"])
+    assert desktop.open_words("/d/Notes.app", mac) == .Some(["open", "/d/Notes.app", "--on", "mac"])
+    assert desktop.open_words("/d/Notes.ipa", .None) == .Some(["open", "/d/Notes.ipa", "--on", "phone"])
+    assert desktop.open_words("/d/notes", sim) is .None
+}
+
+test "how it looks, light and dark, and when something is wrong" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"sim\",\"what\":\"iPhone 17\",\"pid\":4,\"project\":\"/Users/a/Code/notes\"},{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/Users/a/Code/shop\"}]", devices())
+    p.picture(mut app, "lists")
+    p.hover(mut app, 120.0, 222.0)
+    p.wait(mut app, 0.5)
+    p.picture(mut app, "lists-hover")
+    p.dark()
+    p.wait(mut app, 0.5)
+    p.picture(mut app, "lists-dark")
+    assert p.tap(mut app, REST) && p.wait_for(mut app, "iPhone 17")
+    p.picture(mut app, "off-dark")
+    p.fake("desk.run", ran("on:sim|S1", "iPhone 17 did not start. Open Simulator from Xcode to see why.", 1), "on:")
+    assert p.tap(mut app, "Turn on iPhone 17") && p.wait_for(mut app, "It did not start")
+    p.picture(mut app, "failed-dark")
+    assert desktop.where_of("/Users/a/work/clients/big/apps/web/shop") == "…/apps/web"
+    assert desktop.where_of("/Users/a/Code/shop") == "~/Code"
+}

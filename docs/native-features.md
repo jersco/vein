@@ -33,6 +33,7 @@ details of the Mac and the web.
 | `video-thumbnails` | `photos.frame` | ✓ | ✓ | ✓ | ✓ | |
 | `live-photo` | `livephoto` | ✓ | | ◐ | ✓ | A browser shows one but cannot pick it |
 | A document scanner (part of `camera`) | `scanner` | ✓ | ✓ | – | – | Android needs Google Play services |
+| Text recognition (ML Kit, Vision) | `ocr` | ✓ | ◐ | – | ✓ | The words in a picture, with where each stands. Android has no model for Cyrillic, Greek, Arabic, Hebrew or Thai |
 | `video` | `video.view` | ✓ | ◐ | ✓ | ✓ | Picture in picture on Android was tried on an emulator only |
 
 ## Sound

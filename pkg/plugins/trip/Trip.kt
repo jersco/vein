@@ -55,10 +55,11 @@ internal object Trips {
     fun may(c: Context) = granted(c, Manifest.permission.ACCESS_FINE_LOCATION) || granted(c, Manifest.permission.ACCESS_COARSE_LOCATION)
 }
 
-/** A restart of the phone ends a trip. Android lets only an app with the location at all times begin one again unseen. */
+/** A restart of the phone ends a trip, and so does an update of the app, which may come on its own at night. Android lets
+ * only an app with the location at all times begin one again unseen. */
 class TripRestart : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED || !Trips.kept(c).contains("watch") || !Trips.may(c)) return
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED || !Trips.kept(c).contains("watch") || !Trips.may(c)) return
         if (c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) return
         try { c.startForegroundService(Intent(c, TripService::class.java)) } catch (_: Exception) {}
     }

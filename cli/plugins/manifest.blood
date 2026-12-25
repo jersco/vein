@@ -33,7 +33,8 @@ pub fn Project.plugin_info(p: Project, name: str, folder: str) -> Data needs { s
     for kind in [("swift", ".swift"), ("kotlin", ".kt")] {
         if info.has(kind.0) { continue }
         // A Package.swift describes a Swift package and is no code of the app's.
-        let files = code.filter { f => kind_of(f) == kind.1 && f != "Package.swift" && f != info.word("share_page", "") }
+        let by_word = brought_kotlin(info)
+        let files = code.filter { f => kind_of(f) == kind.1 && f != "Package.swift" && f != info.word("share_page", "") && !has(by_word, f) }
         files.sort()
         if files.len() > 0 { info.set(kind.0, texts(files)) }
     }
@@ -72,6 +73,110 @@ pub fn coordinate(line: str) -> Option<Vec<str>> {
     for i in 0..3 { if !only(parts[i], "_-.+") || parts[i].contains("..") { return .None } }
     if parts.len() == 5 && ((parts[3] != "aar" && parts[3] != "jar") || parts[4].len() != 64 || !only(parts[4], "")) { return .None }
     .Some(parts.map { p => p.clone() })
+}
+
+// A text of plugin.json that goes into a build may hold `{bundle}`, and words of app.json under a key that the plugin
+// lists in "config", such as `{stripe.merchant_id}`.
+
+/// The names between braces in `text`, in the order they stand. Braces round anything else are only braces.
+fn holes(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let pieces = text.split("{")
+    for i in 1..pieces.len() {
+        let inside = pieces[i].split("}")
+        if inside.len() > 1 && inside[0] != "" && only(inside[0], "_.") { out.push(inside[0].clone()) }
+    }
+    out
+}
+
+/// What app.json says at `name`, such as "stripe.merchant_id", or "" where it says no such word.
+fn word_at(config: Data, name: str) -> str {
+    let at = config.clone()
+    for part in name.split(".") { at = at.at(part).clone() }
+    if at is .Text(t) { t.clone() } else if at is .Number(n) { n.clone() } else { "" }
+}
+
+/// `text` with its holes filled, or nothing when app.json does not say what one of them asks for. `xml` writes the
+/// words so that they can stand in an attribute.
+pub fn fill_holes(text: str, bundle: str, config: Data, xml: bool) -> Option<str> {
+    let out = text.clone()
+    for name in holes(text) {
+        let word = if name == "bundle" { bundle.clone() } else { word_at(config, name) }
+        if word == "" && name != "bundle" { return .None }
+        out = out.replace("{$name}", if xml { attr(word) } else { word })
+    }
+    .Some(out)
+}
+
+/// Every text inside `d` filled, or nothing when one of them cannot be.
+fn filled_data(d: Data, bundle: str, config: Data) -> Option<Data> {
+    if d is .Text(t) {
+        let .Some(s) = fill_holes(t, bundle, config, false) else { return .None }
+        return .Some(.Text(s))
+    }
+    if d is .List(items) {
+        let out: Vec<Data> = []
+        for x in items {
+            let .Some(y) = filled_data(x, bundle, config) else { return .None }
+            out.push(y)
+        }
+        return .Some(.List(out))
+    }
+    if d is .Dict(fields) {
+        let out: Vec<Field> = []
+        for f in fields {
+            let .Some(y) = filled_data(f.value, bundle, config) else { return .None }
+            out.push(Field { key: f.key.clone(), value: y })
+        }
+        return .Some(.Dict(out))
+    }
+    .Some(d.clone())
+}
+
+/// The "plist" or "entitlements" of a plugin as they go into a build: an entry whose words app.json does not say is
+/// left out, whole.
+pub fn filled_entries(part: Data, bundle: str, config: Data) -> Data {
+    let out: Vec<Field> = []
+    for f in part.fields() {
+        if filled_data(f.value, bundle, config) is .Some(v) { out.push(Field { key: f.key.clone(), value: v }) }
+    }
+    .Dict(out)
+}
+
+/// A piece of an Android manifest as it goes into a build. A plugin's element whose words app.json does not say is left
+/// out, whole. `own` is app.json's own piece, which knows `{bundle}` alone.
+pub fn filled_part(xml: str, queries: bool, bundle: str, config: Data, own: bool) -> str fails { Stop } {
+    let checked = manifest_part(if own { xml.replace("{bundle}", attr(bundle)) } else { xml.clone() }, queries)?
+    if own || checked == "" { return checked }
+    let out = ""
+    for n in xml_parse("<x>$checked</x>", "a piece of the manifest")?.children {
+        let one = ""
+        xml_write(n, mut one)
+        if fill_holes(one, bundle, config, true) is .Some(s) { out.push(s) }
+    }
+    out
+}
+
+/// What is wrong with a hole of plugin.json: each is `{bundle}` or starts with a key that "config" lists.
+priv fn holes_fault(info: Data) -> str {
+    let known = text_list(info, "config") ?? []
+    let texts: Vec<str> = []
+    for key in ["plist", "entitlements"] { for f in info.at(key).fields() { texts_in(f.value, mut texts) } }
+    let droid = info.at("android")
+    for key in ["application", "queries"] { texts.push(droid.word(key, "")) }
+    for x in droid.words("shared") { texts.push(x.clone()) }
+    for t in texts {
+        for name in holes(t) {
+            if name != "bundle" && !has(known, name.split(".")[0]) { return "{$name} is neither {bundle} nor a word under a key in \"config\"" }
+        }
+    }
+    ""
+}
+
+fn texts_in(d: Data, mut out: Vec<str>) {
+    if d is .Text(t) { out.push(t.clone()) }
+    if d is .List(items) { for x in items { texts_in(x, mut out) } }
+    if d is .Dict(fields) { for f in fields { texts_in(f.value, mut out) } }
 }
 
 // What goes into an Android manifest is read as XML and written again, so it can be nothing but these.
@@ -141,7 +246,7 @@ priv fn attributes_fault(said: Data) -> str {
 
 // Every key a plugin.json may have, and what may stand under its "android".
 const MANIFEST_KEYS: [str; 23] = ["actions", "android", "app_group", "background_recording", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "lingers", "packages", "plist", "practice", "privacy", "share_page", "swift", "uses", "web", "web_later", "web_worker"]
-const ANDROID_KEYS: [str; 11] = ["application", "application_attributes", "features", "libraries", "permissions", "provides", "queries", "shared", "small_window", "wants", "without"]
+const ANDROID_KEYS: [str; 12] = ["application", "application_attributes", "brought_by", "features", "libraries", "permissions", "provides", "queries", "shared", "small_window", "wants", "without"]
 
 /// A key that is none of `known`, said with the one it was most likely meant to be.
 fn unknown_key(given: Data, known: Vec<str>, inside: str) -> str {
@@ -190,6 +295,69 @@ priv fn shares_fault(droid: Data) -> str {
     ""
 }
 
+/// What "android": { "brought_by" } may hold under a word of app.json: these, as they stand elsewhere in a manifest.
+const BROUGHT: [str; 3] = ["kotlin", "libraries", "provides"]
+
+/// Every Kotlin file that some word of app.json brings. They are no part of the app without it.
+fn brought_kotlin(info: Data) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in info.at("android").at("brought_by").fields() {
+        for word in key.value.fields() { for f in word.value.words("kotlin") { out.push(f.clone()) } }
+    }
+    out
+}
+
+/// What is wrong with what words of app.json bring, or "". Each is checked as if the manifest said it outright.
+priv fn brought_fault(info: Data) -> str {
+    let said = info.at("android").at("brought_by")
+    if said is .Null { return "" }
+    if !(said is .Dict(_)) { return "\"android\".\"brought_by\" is not an object" }
+    for key in said.fields() {
+        let at = "\"android\".\"brought_by\".\"${key.key}\""
+        if !has(info.words("config"), key.key) { return "$at: \"${key.key}\" is not in \"config\", so app.json cannot say it" }
+        if !(key.value is .Dict(_)) { return "$at is not an object" }
+        for word in key.value.fields() {
+            let there = "$at.\"${word.key}\""
+            if !only(word.key, "_-") { return "$there is not a word app.json could say" }
+            if !(word.value is .Dict(_)) { return "$there is not an object" }
+            let unknown = unknown_key(word.value, list_of(BROUGHT), "")
+            if unknown != "" { return "$there: $unknown" }
+            let droid = make([("libraries", word.value.at("libraries").clone()), ("provides", word.value.at("provides").clone())])
+            let fault = manifest_fault(make([("kotlin", word.value.at("kotlin").clone()), ("android", droid)]))
+            if fault != "" { return "$there: $fault" }
+        }
+    }
+    ""
+}
+
+/// Adds to what a plugin says of Android what the app's app.json asks for by a word: `android.brought_by`. After this
+/// the plugin reads like any other, so nothing else of a build knows of it. `file` is the app.json, to name it.
+pub fn take_brought(mut info: Data, plugin: str, config: Data, file: str) fails { Stop } {
+    let droid = info.at("android")
+    for key in droid.at("brought_by").fields() {
+        let said = config.at(key.key)
+        if said is .Null { continue }
+        let offered = key.value.fields().map { f => f.key.clone() }
+        let all = std.text.join(offered, ", ")
+        let .Some(words) = text_list(config, key.key) else { fail Stop { words: "$file: \"${key.key}\" is a list of words, of $all." } }
+        for w in words {
+            if !has(offered, w) { fail Stop { words: "$file: \"${key.key}\" has \"$w\", which the $plugin plugin does not know.${meant(w, offered)} It knows $all." } }
+            let more = key.value.at(w)
+            let kotlin = info.words("kotlin")
+            for f in more.words("kotlin") { if !has(kotlin, f) { kotlin.push(f.clone()) } }
+            if kotlin.len() > 0 { info.set("kotlin", texts(kotlin)) }
+            let libraries = droid.words("libraries")
+            for l in more.words("libraries") { if !has(libraries, l) { libraries.push(l.clone()) } }
+            if libraries.len() > 0 { droid.set("libraries", texts(libraries)) }
+            let provides = droid.at("provides")
+            if !(provides is .Dict(_)) { provides = dict() }
+            for f in more.at("provides").fields() { provides.set(f.key, f.value.clone()) }
+            if provides.fields().len() > 0 { droid.set("provides", provides) }
+        }
+    }
+    if droid is .Dict(_) { info.set("android", droid) }
+}
+
 /// What the packages of an app give one another, by name, with the Kotlin class that is it. Two that give the same are
 /// an error: nobody could say which of them the app gets.
 pub fn provided(mods: Vec<Plugin>) -> Vec<(str, str)> fails { Stop } {
@@ -217,6 +385,8 @@ pub fn manifest_fault(info: Data) -> str {
     if unknown != "" { return unknown }
     let parts = parts_fault(info)
     if parts != "" { return parts }
+    let holes_wrong = holes_fault(info)
+    if holes_wrong != "" { return holes_wrong }
     for key in ["swift", "kotlin", "web", "web_later", "frameworks", "uses"] { if text_list(info, key) is .None { return "\"$key\" is not a list of words" } }
     if !(info.at("js") is .Null) && !(info.at("js") is .Text(_)) { return "\"js\" is not a file's name" }
     for f in info.words("swift") { if kind_of(f) != ".swift" { return "\"swift\" has $f, which is not a Swift file" } }
@@ -241,6 +411,8 @@ pub fn manifest_fault(info: Data) -> str {
     if unknown_there != "" { return unknown_there }
     let shares = shares_fault(droid)
     if shares != "" { return shares }
+    let brought = brought_fault(info)
+    if brought != "" { return brought }
     for key in ["permissions", "features", "libraries", "shared", "without"] { if text_list(droid, key) is .None { return "\"android\".\"$key\" is not a list of words" } }
     for x in droid.words("permissions") { if !permission_ok(x) { return "\"android\".\"permissions\" has \"$x\", which is not a name, or has a limit vein does not know" } }
     for x in droid.words("features") { if !only(x, "_.") { return "\"android\".\"features\" has \"$x\", which is not a name" } }
@@ -275,6 +447,7 @@ pub fn Project.check_plugin(p: Project, m: Plugin) needs { std.sys.Fs } fails { 
         let files = m.info.words("swift")
         for f in m.info.words("kotlin") { files.push(f.clone()) }
         for f in web_files(m.info) { files.push(f.clone()) }
+        for f in brought_kotlin(m.info) { files.push(f.clone()) }
         for key in ["js", "share_page", "web_worker"] { if m.info.word(key, "") != "" { files.push(m.info.word(key, "")) } }
         for f in files {
             fault = file_fault(p.path(m.folder), f)
@@ -339,6 +512,9 @@ pub fn brings(info: Data) -> Vec<(str, str)> {
         if coordinate(line) is .Some(c) { if c.len() == 3 { out.push(("Android library", "${c[0]}:${c[1]} ${c[2]}")) } else { written += 1 } }
     }
     if written > 0 { out.push(("Android libraries", "$written, each written out with its checksum")) }
+    for key in droid.at("brought_by").fields() {
+        out.push(("Only if asked", "Android code and libraries for \"${key.key}\" in app.json: ${std.text.join(key.value.fields().map { f => f.key.clone() }, ", ")}"))
+    }
     for x in info.at("packages").items() { out.push(("Swift package", "${x.word("url", "")} ${x.word("from", x.word("exact", x.word("revision", x.word("branch", ""))))}")) }
     out
 }

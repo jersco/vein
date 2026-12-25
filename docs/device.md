@@ -35,6 +35,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `recorder` | [The microphone into a file](#recording), also while the app is away |
 | `livephoto` | Pick a Live Photo and show it move |
 | `scanner` | Paper scanned into flat, straight pictures |
+| `ocr` | [The words in a picture](#reading-the-words-in-a-picture), with where each stands |
 | `barcodes` | QR and bar codes in the live camera on [Android](#the-camera-and-other-pictures-that-move), read by Google's ML Kit: add it beside `camera` |
 | `player` | Music and podcasts that play on when the app is left, with lock screen controls |
 | `dictation` | Turns what someone says into words while they say it, with how loud it is |
@@ -104,9 +105,10 @@ A person who said no is not asked again: `.SettingsOnly` says that all you can d
 `.Partly` is some of it, such as only a rough place, or a place only while the app is open. `.Forbidden` is out of their
 hands, as on a child's phone.
 
-`notify`, `location`, `geofence`, `trip`, `ble`, `motion`, `dictation` and `tracking` have both. A call that needs permission still
-asks by itself the first time: `ask` is for choosing the moment. `push` goes by `notify`'s answer. Health has neither:
-an iPhone never says what was allowed, so `health.ask` answers `.Asked`, and you read what you can.
+`notify`, `location`, `geofence`, `trip`, `ble`, `motion`, `dictation` and `tracking` have both. A call that needs
+permission still asks by itself the first time: `ask` is for choosing the moment. Two asked at once are shown one after
+the other. `push` goes by `notify`'s answer. Health has neither: an iPhone never says what was allowed, so `health.ask`
+answers `.Asked`, and you read what you can.
 
 ## Asking a server
 
@@ -623,6 +625,71 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 ```
 
+## Reading the words in a picture
+
+`ocr.read` reads what is written in a picture: a photo, a scanned page, a screenshot, or any other file, `asset:` ones
+too. Apple's Vision reads it on an iPhone or a Mac and Google's ML Kit on Android, with models that are on the device:
+the picture is sent nowhere and no network is needed. A browser has none, so ask `ocr.here` before showing a button.
+It reads pictures that are files, not live words in the camera.
+
+`Read` brings a `Page`: the picture's `width` and `height`, the `languages` it was read as, and its `lines`, each with
+its `words`. Every line and word has four `corners`, in pixels of the picture the way up it is shown, named as the text
+reads: `top_left` is where the text begins, also when it runs up the side of the picture. A picture with nothing to read
+has no lines. A file that is not there fails with `missing`, one that is no picture with `failed`.
+
+```blood
+pub enum Msg { Start, Read(str), Ocr(ocr.Event) }
+pub struct App { reads: bool = false, text: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = ocr.here(mut cmds) }
+        .Read(path) => { let _ = ocr.read(mut cmds, path) }
+        .Ocr(e) => match e {
+            .Here(here) => s.reads = here == .Yes
+            .Read(page) => s.text = std.text.join(page.lines.map { l => l.text.clone() }, "\n")
+            .Failed(e) => s.text = e.words.clone()
+        }
+    }
+}
+```
+
+`ocr.read(mut cmds, path, ["ja", "en"])` says what to expect, the most likely first. With none it takes the languages
+the device itself is set to: a phone set to English reads no Japanese in a picture unless it is asked for. A second
+read may be asked for while one runs. The lines come in the order the device finds them, which on a turned picture is
+not always the order one reads in. A line's words are what spaces divide: a line of Japanese or Chinese, which has none,
+may be one word.
+
+| | iPhone and Mac | Android |
+|---|---|---|
+| Latin letters | Yes | Yes |
+| Chinese, Japanese, Korean | Yes | With `"ocr"` in app.json |
+| Devanagari (Hindi, Marathi) | With a system that has it | With `"ocr"` in app.json |
+| Russian, Ukrainian, Thai, Arabic | With a system that has them | No model: `unavailable` |
+| Greek, Hebrew | No: `unavailable` | No: `unavailable` |
+
+An Android app carries the model for Latin letters. Each other alphabet's is added when `app.json` asks for it, and
+only then: `"ocr": ["japanese", "chinese", "korean", "devanagari"]`. Asked to read a language whose model the app does
+not carry, `read` fails with `missing` and words that name the line to add, which is not the `unavailable` of a language
+no model reads. One read takes one alphabet besides Latin, whose words it reads along with it.
+
+With no languages given, an Android phone set to Russian, Greek, Arabic or another language without a model reads the
+Latin letters in the picture and leaves or garbles the rest, and does not fail: `languages` says what it was read as.
+To tell the person instead, ask for their language: `ocr.read(mut cmds, path, ["ru"])` fails with `unavailable`.
+
+An iPhone's app grows by almost nothing, since the models are the system's: by 100 KB in a build for the simulator. An
+Android app's APK grows from 1.7 MB to 9.3 MB with `ocr`, and by this much more for each alphabet asked for: Japanese
+1.3 MB, Chinese 0.7 MB, Devanagari 0.6 MB, Korean 0.5 MB. On the phone it takes more than that, since the reading code
+is unpacked when the app is installed. An app without `ocr` carries none of it.
+
+> **On Android this is Google's ML Kit, and its terms bind you, the app's owner** ([ML Kit
+> terms](https://developers.google.com/ml-kit/terms)). Pictures are read on the phone: neither they nor what is read in
+> them goes to Google. **ML Kit does send Google figures** about how it performs and is used in your app, as with
+> [`barcodes`](#the-camera-and-other-pictures-that-move): say so to your users and in Google Play's Data safety form.
+> For this an app with `ocr` asks for the `INTERNET` and `ACCESS_NETWORK_STATE` permissions.
+
+In a test, `ocr.fake.read(["Milk 2 l", "Eggs"])` is a page with those lines.
+
 ## Live Photos
 
 `livephoto.pick` lets the person choose one Live Photo and answers with its two files, the picture and the moment of
@@ -922,11 +989,11 @@ On a Mac it was only built.
   no entry in the privacy manifest. Run against the model on a Mac, from the Gallery in an iPhone simulator and from a
   test program, never on a real iPhone or iPad.
 - **Android:** Gemini Nano, on [the phones Google lists](https://developers.google.com/ml-kit/genai/prompt/android), which
-  are few, and not on one with an unlocked bootloader. Most phones answer `.NotThisPhone`. A phone that has not fetched
-  the model yet answers `.NeedsDownload`, and asking starts the download. It answers only while the app is on screen. It
+  are few, and not on one with an unlocked bootloader. Most phones answer `.NoneHere`. A phone that has not fetched
+  the model yet answers `.NotYet`, and asking starts the download. It answers only while the app is on screen. It
   adds about 2 MB to the APK. It has been built, and run on an emulator, which has no model: **it has never answered a
   question.**
-- **The web and other iPhones** answer `.NotThisPhone`.
+- **The web and other iPhones** answer `.NoneHere`.
 
 ```blood
 @derive(native.Data, ai.Answer)
@@ -1160,11 +1227,11 @@ Your server gets a list such as this:
 stops: an index past the end, an overflow, a division by zero, a false `assert`. The app then says "Something went
 wrong." with a button "Start again", which starts it from what it saved last. Its process lives on, so no store sees the
 stop. Adding the package is enough, no call is needed. The entry is a `.Crash`, named by what stopped, such as
-`bounds_check`, with what Blood said in `words` and, on a phone, `file` and `line`. A browser is told the kind alone. It
-is handed to your app once it has started again. A stop in `App.load` or `App.save` is kept like any other, and what an
-app that stops at every start has kept is sent by the next version that runs. A build made for development keeps no
-crash, and says on screen where it stopped: `vein dev`, `vein build sim` and a Debug run from Xcode. Nor does
-`vein test` keep one.
+`bounds_check`, with what Blood said in `words` and, on a phone, `file` and `line`. A browser is told the kind alone:
+Blood puts no lines into a web build. It is handed to your app once it has started again. A stop in `App.load` or
+`App.save` is kept like any other, and what an app that stops at every start has kept is sent by the next version that
+runs. A build made for development keeps no crash, and says on screen where it stopped: `vein dev`, `vein build sim` and
+a Debug run from Xcode, in a browser by its kind alone. Nor does `vein test` keep one.
 
 **What leaves the phone.** Everything in an entry goes wherever your app sends it, so put nothing in a field that a
 person typed, and no name, address or password. An error's words may hold a server's answer, and the words of a crash at
@@ -1175,7 +1242,7 @@ In a test, `p.says(mut app, report.fake.batch([report.Entry { name: "checkout" }
 with `Dep { name: "report.fake", allow_ffi: true }` beside `testing` in `package.blood`, and `p.asked("report.sent")`
 counts the calls.
 
-It was run on an Android 15 emulator, in headless Chrome, in an iPhone simulator and as a Mac app, never on a real
+It was run on Android 14 and 15 emulators, in headless Chrome, in an iPhone simulator and as a Mac app, never on a real
 phone.
 
 ## Messages from a server
@@ -1382,12 +1449,12 @@ pub enum Msg { Start, Stop, Trip(trip.Event) }
 Android shows a notification with those words for as long as it watches, and starts it only while the app is on screen.
 An iPhone shows its location mark. It takes a lot of battery: stop when you have what you came for.
 
-A restart of the phone ends a trip, unless the app also has the location at all times, which comes with `geofence` and
-its `ask`:
+A restart of the phone ends a trip, and on Android an update of the app does too, unless the app also has the location at
+all times, which comes with `geofence` and its `ask`:
 
 | | With "Always" | With "While using" only |
 |---|---|---|
-| Android | goes on once the phone has started | ends. Call `watch` again when the app is opened, if the trip is still on |
+| Android | goes on once the phone has started, or the update is in | ends. Call `watch` again when the app is opened, if the trip is still on |
 | iPhone | goes on once the phone has moved a few hundred meters | goes on when the person opens the app |
 
 The same is true when the system ends the app for want of memory. In a browser a trip lasts as long as the page. A test
@@ -1509,8 +1576,9 @@ pub enum Msg { Start, Keys(passkeys.Event), Apple(appleid.Event), Options(str), 
 ```
 
 **Passkeys** speak the JSON of the Web Authentication standard both ways, which is what server libraries for passkeys take
-and give. `create` makes one and `sign_in` uses one. They work on iPhone, Mac, in browsers and on Android 14 or later;
-`here` answers `.NoneHere` on older Android. A passkey belongs to a web site of yours (`rp.id` in the options), and the site has to
+and give. `create` makes one and `sign_in` uses one. They work on iPhone, Mac, in browsers and on Android. There the
+plugin brings Google's `androidx.credentials` libraries, which add 1.6 MB to a release build. Before Android 14 they need
+Google Play services and Google's password manager keeps the passkey; `here` answers `.NoneHere` without them. A passkey belongs to a web site of yours (`rp.id` in the options), and the site has to
 say that your app is its own. `vein build web` writes [both files](links.md#3-put-the-two-files-on-the-site); by hand:
 
 - **iPhone and Mac.** In `app.json`: `"domains": ["example.com"]` ([links](#links-to-your-site)), which needs the paid Apple Developer Program. On the site, `/.well-known/apple-app-site-association` holds

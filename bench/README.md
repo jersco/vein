@@ -16,7 +16,7 @@ its page no back arrow.
 
 | | |
 |---|---|
-| Vein | 0.2.3 for the new app, the builds, the web and hot reload; 0.2.5 with a later fix for slow frames for start, memory and scrolling. Blood 0.0.22 |
+| Vein | 0.2.3 for the new app, the builds and the web; 0.2.5 with a later fix for slow frames for start and memory; the unreleased tree after 0.2.6 for scrolling and for changes to the screen. Blood 0.0.22 |
 | Flutter | 3.50.4 stable |
 | Expo | SDK 58 (`expo` 58.1.5, React Native 0.88.2, React 19.3.0, Reanimated 4.7.1) |
 | Compose | Kotlin 2.3.20, Compose BOM 2026.03.01, Android Gradle Plugin 9.0.1, Gradle 9.1.0 |
@@ -36,7 +36,7 @@ bash bench/cloud/release.sh  # release builds, clean and second: seconds and siz
 bash bench/cloud/web.sh      # web builds and the bytes a browser gets
 bash bench/cloud/r8.sh       # Compose's release APK with shrinking turned on
 bash bench/cloud/run.sh      # cold start, memory and frames, on an emulator of its own
-bash bench/cloud/dev.sh      # a change to the screen, on the emulator and on the web (needs playwright); CHANGE=logic for code
+bash bench/cloud/dev.sh      # a changed word and a changed line of logic to the screen, emulator and web (needs playwright)
 python3 bench/scripts/summary.py .run/out/NAME.txt   # one benchmark's lines at a time
 ```
 
@@ -52,9 +52,10 @@ To remove it all, delete `~/bench`.
 - **A new app to running.** The commands its documentation starts with. *Cold* has nothing cached and nothing the
   framework's tools fetch by themselves; *warm* is one more app after that. Bytes are counted by a proxy
   ([proxy.py](scripts/proxy.py)) that all the tools go through.
-- **A changed word to seen.** The title is changed in the source file, and the clock runs until the screen (or the page
-  in a browser) shows the new word. Compose has no hot reload from the command line, so its number is a build, an install
-  and a start.
+- **A change to seen.** A word (the title) or a line of logic (what number a row shows) is changed in the source file,
+  and the clock runs until the screen (or the page in a browser) shows it. Each is a session of its own: the first save
+  by itself, then 20 ([devloop.js](scripts/devloop.js)). Compose has no hot reload from the command line, so its number
+  is a build, an install and a start.
 - **Release build.** Clean, with no build cache (Gradle's is turned off and Blood's compiled objects are deleted),
   then a second one after the word changed. Downloads are not timed: one build of each is made before.
 - **Cold start.** `am start -W` after the app was stopped; and the time until the app's own log line says the content is

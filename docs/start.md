@@ -27,7 +27,13 @@ While it runs, `i`, `a`, `w` and `m` open it in more places too, and every save 
 `l` shows what the app has said, and `?` lists the keys.
 
 `vein logs` shows the same from another terminal: the app's own lines, `--all` for the system's too, a word to look for,
-`--follow` to go on. `vein ps` says what runs, where, and how to stop it.
+`--follow` to go on. `vein ps` says what runs and where (`--all`: in every project), and `vein stop` ends this project's
+`vein dev` from any terminal.
+
+`vein session` says to a running `vein dev` what its keys say, for a script, an agent or a second terminal: `vein session
+places` lists where it serves, `vein session open sim` adds a place, `again` builds again (`again restart` starts the
+apps afresh) and `code` prints what Vein Go scans. Where more than one app runs, `--app NAME` says which; `--json` is for
+a program.
 
 `dbg(x)` writes `x` with its file and line, and gives `x` back. On Android, in the iPhone simulator and on a Mac the line is
 in `vein logs`; on an iPhone it is in the phone's own log, which Console.app shows. **On the web it writes nothing yet:**

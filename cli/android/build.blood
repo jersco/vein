@@ -77,7 +77,7 @@ fn fetch(g: Get, folder: str) needs { Mac } fails { Stop } {
     defer remove(fresh)
     remove(fresh)
     make_dir(fresh)?
-    let _ = or_stop(run(["curl", "-fsSL", "--retry", "5", "--retry-delay", "2", "--proto", "=https", "-o", file.clone(), g.address.clone()]))?
+    fetch_file(g.address, file, g.name, "${g.name} is no longer at ${g.address}.")?
     let sum = run(if std.os.target() is .MacOs { ["shasum", "-a", "256", file.clone()] } else { ["sha256sum", file.clone()] })
     if !sum.out.starts_with(g.sha) { fail Stop { words: "The download of ${g.name} is not the file it should be. Try again." } }
     let _ = or_stop(run(if g.address.ends_with(".zip") { ["unzip", "-q", file.clone(), "-d", fresh.clone()] }
@@ -209,7 +209,8 @@ pub fn android(home: str, name: str) -> Device needs { Mac } fails { Stop } {
     // It goes on when `vein` ends.
     let started = run_command(command(args, "", env)).out.trim()
     for _i in 0..180 {
-        for d in androids(home) { if run([d.signer.clone(), "-s", d.id.clone(), "shell", "getprop", "sys.boot_completed"]).out.trim() == "1" { return d.clone() } }
+        // The one just started, by its own name: a phone on the cable is not it.
+        for d in androids(home) { if d.id.starts_with("emulator-") && before(d.adb(["emu", "avd", "name"]).out, "\n").trim() == which && d.adb(["shell", "getprop", "sys.boot_completed"]).out.trim() == "1" { return d.clone() } }
         if !run(["kill", "-0", started.clone()]).ok { fail Stop { words: "The emulator $which stopped while starting. It said: ${run(["tail", "-n", "3", log.clone()]).out.trim()}\nAll of it: $log" } }
         std.sys.Clock.sleep(std.time.seconds(1))
     }
@@ -319,7 +320,7 @@ pub fn Project.android_code(p: Project, a: App, k: Kit, out: str, dev: bool, fas
     // A release build strips `dbg()`: all that `vein dev` compiles is a dev build, optimized when there is time.
     if dev || fast { args.push("--dev") }
     if dev && !fast { args.push("--opt"); args.push("2") }
-    let env = p.env(fast)
+    let env = p.env(fast && p.keep_compiler)
     env.push(("BLOOD_CC", p.android_linker(k, lib)?))
     if dev {
         let state = p.work("android/state.o")
@@ -411,15 +412,18 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Plugin>, libs: Vec<(str, str)>
     let all: Vec<Data> = mods.map { m => m.info.at("android") }
     all.push(mine.clone())
     if recording_away(a.config, mods) is .Some(words) { all.push(record_service(recording_service(mods) ?? "", words)?) }
-    for m in all {
+    for i in 0..all.len() {
+        let m = all[i].clone()
+        // What app.json itself brings keeps braces that are no words of its own.
+        let own = i == mods.len()
         for x in m.words("permissions") { if !has(not, permission_name(x)) { permit(mut permits, x) } }
         for x in m.words("features") { if !has(features, x) { features.push(x.clone()) } }
         // A plugin cannot know the app's name, which a provider of its own needs. What it brings is read as XML and written
         // again, so it can only ever be what it says it is.
-        Merged.own(mut merged.application, manifest_part(m.word("application", "").replace("{bundle}", attr(a.bundle())), false)?)?
+        Merged.own(mut merged.application, filled_part(m.word("application", ""), false, a.bundle(), a.config, own)?)?
         // What several plugins bring, such as Play services' own entries, is there once.
-        for x in m.words("shared") { Merged.own(mut merged.application, manifest_part(x.replace("{bundle}", attr(a.bundle())), false)?)? }
-        Merged.own(mut merged.queries, manifest_part(m.word("queries", ""), true)?)?
+        for x in m.words("shared") { Merged.own(mut merged.application, filled_part(x, false, a.bundle(), a.config, own)?)? }
+        Merged.own(mut merged.queries, filled_part(m.word("queries", ""), true, a.bundle(), a.config, own)?)?
     }
     for (name, file) in libs { merged.library(read_text(file)?, name, a.bundle(), std.num.parse_u64(OLDEST) ?? 0)? }
     for x in merged.permissions { if !has(not, x) { permit(mut permits, x) } }

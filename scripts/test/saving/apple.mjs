@@ -1,8 +1,8 @@
 // What Vein's Apple host has on disk, and what the app hears, when it is left, quit and killed.
 //   sh scripts/test/saving/run.sh ios    a booted simulator: another app comes in front, and it is killed while away
 //   sh scripts/test/saving/run.sh mac    a Mac with a screen: another window comes in front, and it is quit
-// On a Mac it takes the front of the screen for about a minute and presses Return in the app, so nothing should be typed
-// meanwhile. No other app is closed. Only this app is written to, and on a simulator it is removed after.
+// On a Mac it takes the front of the screen for about a minute and presses Return and Shift in the app, so nothing
+// should be typed meanwhile. No other app is closed. Only this app is written to, and on a simulator it is removed after.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -103,15 +103,16 @@ async function mac() {
         run('open', '-a', 'Finder')
         for (let i = 0; i < 200 && !inFront().includes('Finder'); i++) await sleep(25)
     }
-    // Return, as a finger does it: down and up apart. Never into anybody else's window but for letting go.
-    let held = false
-    const post = (down) => {
-        run('osascript', '-l', 'JavaScript', '-e', `ObjC.import('CoreGraphics'); $.CGEventPost(0, $.CGEventCreateKeyboardEvent(null, 36, ${down})); delay(0.2)`)
-        held = down
+    // A key as a finger does it: down and up apart. Never into anybody else's window but for letting go.
+    const RETURN = 36, SHIFT = 56, held = new Set()
+    const post = (down, code) => {
+        run('osascript', '-l', 'JavaScript', '-e', `ObjC.import('CoreGraphics'); $.CGEventPost(0, $.CGEventCreateKeyboardEvent(null, ${code}, ${down})); delay(0.2)`)
+        if (down) held.add(code)
+        else held.delete(code)
     }
-    const press = async (down) => {
+    const press = async (down, code = RETURN) => {
         if (down && !inFront().includes('Saving')) throw new Error(`no key is pressed, the app is not in front: ${inFront()}`)
-        post(down)
+        post(down, code)
         await sleep(300)
     }
     kill()
@@ -159,8 +160,24 @@ async function mac() {
         await press(false)
         // A key still down would take this press for the same one going on, which does nothing.
         check('a key held as the app was left is not still down', await until((s) => s.n === 3, 5), `n=${kept().n}`)
+
+        // Shift held is what a click goes by (Shift+click in a table), so it stays held until it comes up.
+        kill()
+        await sleep(500)
+        seed({})
+        front()
+        await until((s) => s.n > 20, 30)
+        await press(true, SHIFT)
+        await sleep(2500)
+        const counted = kept().shift ?? 0
+        check('Shift is held for as long as it is down', counted > 30, `${counted} counts with it held`)
+        await press(false, SHIFT)
+        await sleep(1500)
+        const up = kept().shift
+        await sleep(1500)
+        check('and no longer once it comes up', kept().shift === up, `${up} → ${kept().shift}`)
     } finally {
-        if (held) post(false)
+        for (const code of held) post(false, code)
         kill()
         rmSync(dir, { recursive: true, force: true })
     }
