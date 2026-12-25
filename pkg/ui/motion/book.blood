@@ -35,6 +35,8 @@ struct KeptSlide {
     fresh: bool = false
     /// `draw` is run once more when it arrives: see `View.draw_when_there`.
     wake: bool = false
+    /// Sent back each time it arrives, so it moves only while it can be seen: see `View.draw_when_there`.
+    for_ever: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -317,11 +319,21 @@ fn SpringBook.frame_at(mut b: ui.engine.SpringBook, t_ns: u64) -> bool {
     arrived
 }
 
-/// Whether a live number is still on its way at `now_ns`: the screen has to be painted again.
+/// Whether something that follows the live number `of` can be seen: see `Decl.seen`.
 @budget(max_heap_allocs: 0)
-fn SpringBook.live_busy(b: ui.engine.SpringBook, now_ns: u64) -> bool {
+fn Decl.followed_seen(d: ui.engine.Decl, of: ui.Id, s: ui.engine.Shown, w: f32, h: f32) -> bool {
+    for f in d.follows { if f.of == of && d.seen(s, f.node.to_u64(), w, h) { return true } }
+    false
+}
+
+/// Whether a live number is still on its way at `now_ns`: the screen has to be painted again. One that goes on for ever
+/// counts only while what follows it can be seen in `d`, which `shown` has on a screen `w` by `h`.
+@budget(max_heap_allocs: 0)
+fn SpringBook.live_busy(b: ui.engine.SpringBook, now_ns: u64, d: ui.engine.Decl, shown: ui.engine.Shown, w: f32, h: f32) -> bool {
     if b.letters_busy(now_ns) || b.icons_busy(now_ns) { return true }
-    for s in b.slides { if s.live && s.track.is_active(now_ns) { return true } }
+    for s in b.slides {
+        if s.live && s.track.is_active(now_ns) && (!s.for_ever || d.followed_seen(s.id, shown, w, h)) { return true }
+    }
     false
 }
 

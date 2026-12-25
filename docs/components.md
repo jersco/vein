@@ -1630,7 +1630,8 @@ v.col("panel", ui.Box {}) { mut v =>
 `follow_last` binds a button, canvas or text. A new target on the way keeps the speed, and with Reduce Motion the box is
 there at once. `draw` does not run while the number moves, so never place or paint anything by `up.x`, and keep
 declaring what should be seen on its way out, and ask `v.draw_when_there(up)` to hear once that it has arrived, so
-that what is shut can be left out. Neighbours stay where they are: for a size that moves them, use `spring`.
+that what is shut can be left out. A number you send back each time it arrives, to go to and fro for as long as it is
+there, asks with `v.draw_when_there(at, true)`, and then moves only while what follows it can be seen. Neighbours stay where they are: for a size that moves them, use `spring`.
 
 A finger can take such a number with `v.drag`. It moves with the finger, gives like a rubber band past the first and
 last rest, and flies to a rest with the finger's speed. `draw` runs only to hear that it began, came nearer to another
@@ -1829,6 +1830,10 @@ v.symbol(.Bounce(s.added))
 v.system_symbol("mic", "mic", 24.0, 17.0, ui.FACE_REGULAR, .StyleInk)
 v.symbol(.Pulse)
 ```
+
+What goes on for ever moves only while it can be seen: a pulsing icon, a skeleton, the pulse line of a wait. Scrolled
+away, under a cover or behind a sheet's dimming it holds still and asks the screen for nothing, so there is no need to
+stop it yourself.
 
 `draw` runs once for each change, and the painter moves the letters. With Reduce Motion on, everything is a plain fade
 and nothing bounces or pulses. A screen reader hears the new words once. A paragraph that Vein cannot cut into the same

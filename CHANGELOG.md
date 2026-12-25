@@ -2,6 +2,15 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+**Battery**
+
+- A pulsing symbol and a skeleton that are scrolled out of sight, under a cover or behind a sheet's dimming no longer
+  keep the screen drawing. They go on where they are seen again.
+- A pulsing symbol that appears on a page which nothing draws again now pulses. It stood still there, so such a page now
+  draws while the symbol is seen.
+
 ## 0.2.6
 
 - A long `vein.list` (some hundreds of rows) no longer scrolls on past its last row: a fast flick or a hard wheel spin
