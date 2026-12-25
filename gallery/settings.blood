@@ -1,0 +1,504 @@
+/// A settings window of a made-up dictation app, Quill: a sidebar of places, cards of settings, and a search that
+/// jumps to a row. Copy from here.
+namespace gallery
+
+pub enum SettingsMsg {
+    Side(vein.SidebarTap), Find(str), AskFind, Go(u64, str), Close
+    Flip(u64), Open(u64), Picked(Option<u64>), Fold(u64), Copy(str, str), Install, Update, File, Filter(u64), Tab(u64)
+    Query(str), Try(str), Preview, Prompt
+}
+
+/// The switches, in the order of `Settings.on`.
+priv const QUIET_MIC: u64 = 0
+priv const OWN_MIC: u64 = 1
+priv const SCREEN_WORDS: u64 = 2
+priv const LEARN: u64 = 3
+priv const CLEAN: u64 = 4
+/// The first of the Labs' switches, one for each of `LAB_LIST`.
+priv const LABS: u64 = 5
+
+pub struct Settings {
+    pub side: vein.Sidebar = vein.Sidebar {}
+    pub find: vein.Find = vein.Find {}
+    /// Goes up each time the search field is asked for.
+    pub asked: u64 = 0
+    pub copied: vein.Copied = vein.Copied {}
+    /// Quiet mic, own mic, words on screen, learning, cleaning up, then the Labs.
+    pub on: [bool; 25] = [false, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+    /// What each menu has chosen, in the order of `choices`.
+    pub picks: [u64; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    /// The menu that is open, and where it came out of.
+    pub menu: Option<ui.Rect> = .None
+    pub which: u64 = 0
+    /// Which Labs groups are open, in the order of `LAB_GROUPS`.
+    pub open: [bool; 7] = [false, false, false, false, true, false, false]
+    pub filter: u64 = 0
+    pub tab: u64 = 0
+    pub query: str = ""
+    pub typed: str = ""
+    /// What the last `Preview` made of `typed`.
+    pub preview: str = ""
+    /// Which example the prompt card shows.
+    pub prompt: u64 = 0
+    /// Whether the rules file is shown under its card.
+    pub file: bool = false
+    pub installed: bool = false
+    pub updated: bool = false
+}
+
+priv const PLACES: [(str, str); 7] = [
+    ("General", "lucide:sliders-horizontal"), ("Output", "lucide:type"), ("History", "lucide:history"), ("Meetings", "lucide:users")
+    ("Markup", "lucide:scan-line"), ("Labs", "lucide:flask-conical"), ("What's new", "lucide:book")
+]
+
+/// What each menu offers. A menu is opened by its number here.
+priv fn choices(which: u64) -> Vec<str> {
+    match which {
+        0 => ["Hold or double-tap", "Hold", "Double-tap"]
+        1 => ["Either", "Left only", "Right only"]
+        2 => ["English", "Deutsch", "Español", "Français"]
+        3 => ["Small English", "Large, every language"]
+        4 => ["USB camera", "Built-in microphone"]
+        5 => ["Do nothing", "Turn down other audio", "Pause other audio"]
+        6 => ["None", "Top", "Bottom"]
+        7 => ["Off", "Hold Shift", "Always"]
+        8 => ["Claude Code", "Codex", "OpenCode"]
+        _ => ["None", "Team names", "Product words"]
+    }
+}
+
+/// What the search can find: the place a row is on, its key, its name, and more words that mean it.
+priv const FINDABLE: [(u64, str, str, str); 16] = [
+    (0, "shortcut", "Dictation shortcut", "key hotkey"), (0, "mode", "Shortcut mode", "hold double tap"), (0, "side", "Shortcut side", "left right")
+    (0, "language", "Language", "english german"), (0, "model", "Speech model", "recognition"), (0, "teach", "Teach me about Quill", "agent skill help")
+    (0, "misheard", "Find misheard words", "agent vocabulary history"), (0, "meeting", "Summarize my last meeting", "agent"), (0, "mic", "Microphone", "audio input")
+    (0, "quiet", "Turn off the mic when not dictating", "privacy audio"), (0, "ownmic", "Use this computer's microphone", "bluetooth headset")
+    (0, "vocabulary", "Vocabulary", "words names"), (0, "screen", "Words on screen", "names context"), (0, "learn", "Learn from corrections", "names")
+    (1, "clean", "Clean up what I say", "filler output"), (1, "plain", "Dictate without processing", "raw output")
+]
+
+/// Vein, with the pages as wide as the window.
+pub fn Settings.theme(_s: Settings) -> vein.Theme {
+    let t = vein.Theme {}
+    t.space.widest = 100000.0
+    t.space.section = 20.0
+    t
+}
+
+pub fn App.settings_window(s: App, mut v: ui.View<Msg>) {
+    let w = s.settings
+    let e = s.system.env(w.theme())
+    let places = [vein.SidebarItem { words: words.clone(), symbol: symbol.clone() } for (words, symbol) in PLACES]
+    for i in 0..7u32 { v.key(ui.KeyIn.Char { ch: 49u32 + i }, ui.Mods { cmd: true }, .Settings(.Side(.Chosen(i.to_u64())))) }
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, .Settings(.AskFind))
+    let spec = vein.SidebarSpec { width: 200.0, footer: true, button_symbol: "lucide:panel-left" }
+    let narrow = spec.drawer(e, v.width())
+    vein.sidebar_view(mut v, e, "side", places, w.side, spec, { t => .Settings(.Side(t)) }) { mut v, move part =>
+        match part {
+            .Top => vein.find_field(mut v, e.with { t => t.size.search_h = t.size.place_row }, "find", "Search settings", w.find.words, w.asked) { move x => .Settings(.Find(x)) }
+            .Foot => settings_foot(mut v, e, w.updated)
+            // With no room in the header, the Labs' own page has them.
+            .Bar => if w.side.chosen == 5 && !narrow { labs_tabs(mut v, e, w.tab) }
+            .Actions => if w.side.chosen == 5 && !narrow { labs_search(mut v, e, w.query, std.num.min<f32>(226.0, v.width() * 0.3)) }
+            .Page(i) => s.settings_page(mut v, e, i)
+        }
+    }
+    let which = w.which
+    let actions = [vein.Action { words: c.clone() } for c in choices(which)]
+    vein.menu(mut v, e, "pick", actions, w.menu, { i => .Settings(.Picked(i)) }, vein.MenuSpec { checked: .Some(w.picks[which]) })
+}
+
+priv fn settings_foot(mut v: ui.View<Msg>, e: vein.Env, updated: bool) {
+    let side = e.theme.space.group * 0.5
+    v.col("about", ui.Box { pad: ui.Insets { left: side, top: e.theme.shape.line, right: side, bottom: 0.0 } }) { mut v =>
+        v.row("version", ui.Box { h: .Fixed(24.0), align: .Center }) { mut v =>
+            vein.text(mut v, e, "v", if updated { "v1.4.0 · up to date" } else { "v1.4.0" }, .Caption2, .Secondary)
+            vein.spacer(mut v)
+            vein.tooltip(mut v, e, "tip", "Check for updates", vein.TipSpec { side: .Above, lean: 1.0 }) { mut v =>
+                vein.icon_button(mut v, e.with { t => t.size.icon_button = if e.look.mouse { 24.0 } else { 44.0 } }, "update", "Check for updates", "lucide:refresh-cw", .Settings(.Update), vein.IconSpec { points: .Some(11.0), color: .Some(e.color(.Secondary)) })
+            }
+        }
+        v.row("made", ui.Box { h: .Fixed(24.0), align: .Center }) { mut v => vein.text(mut v, e, "words", "Made with Vein", .Caption2, .Secondary) }
+    }
+}
+
+priv fn labs_tabs(mut v: ui.View<Msg>, e: vein.Env, tab: u64) {
+    v.row("tabs", ui.Box { w: .Fixed(179.0), h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                vein.picker(mut v, e, "pick", ["Discover", "Enabled"], tab, { i => .Settings(.Tab(i)) })
+    }
+}
+
+priv fn labs_search(mut v: ui.View<Msg>, e: vein.Env, query: str, wide: f32) {
+        v.col("search", ui.Box { w: .Fixed(wide), h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        vein.find_field(mut v, e, "field", "Search labs", query, 0, { move x => .Settings(.Query(x)) }, "")
+    }
+}
+
+priv fn App.settings_page(s: App, mut v: ui.View<Msg>, e: vein.Env, page: u64) {
+    let w = s.settings
+    if w.find.words != "" { found_page(mut v, e, w.find.words); return }
+    match page {
+        0 => s.general_page(mut v, e)
+        1 => s.output_page(mut v, e)
+        5 => s.labs_page(mut v, e)
+        6 => settings_scroll(mut v, e, "new", 0.625) { mut v =>
+            vein.content_unavailable(mut v, e, "later", "What's new", "lucide:book", "This window is new.")
+            v.row("leave", ui.Box { justify: .Center }) { mut v => vein.button(mut v, e, "close", "Back to the Gallery", .Settings(.Close), vein.ButtonSpec { style: .Bordered }) }
+        }
+        _ => vein.content_unavailable(mut v, e, "later", PLACES[page].0, PLACES[page].1, "Nothing to set here yet.")
+    }
+}
+
+/// What a search found. A tap goes to the row, which is shaded for a moment.
+priv fn found_page(mut v: ui.View<Msg>, e: vein.Env, words: str) {
+    settings_scroll(mut v, e, "found", 0.625) { mut v =>
+        let hits = [(page, key.clone(), name.clone()) for (page, key, name, more) in FINDABLE if vein.found("${name} ${more} ${PLACES[page].0}", words)]
+        if hits.len() == 0 {
+            vein.content_unavailable(mut v, e, "none", "No settings found", "magnifyingglass", "Try other words.")
+        } else {
+            v.key(.Enter, ui.Mods {}, .Settings(.Go(hits[0].0, hits[0].1.clone())))
+            vein.section(mut v, e, "hits", "", "") { mut v =>
+                for (page, key, name) in hits {
+                    vein.row(mut v, e, key, vein.Row { title: name.clone(), picture: .Symbol(PLACES[page].1.clone()), value: PLACES[page].0.clone(), tap: .Some(.Settings(.Go(page, key.clone()))), ends: .Arrow })
+                }
+            }
+        }
+    }
+}
+
+/// A page of cards, with the margins of the screen around it.
+@inline
+priv fn settings_scroll(mut v: ui.View<Msg>, e: vein.Env, key: str, top: f32, body: |mut ui.View<Msg>| -> ()) {
+    let m = e.theme.space.margin
+    let st = v.style(ui.Style { pad: ui.Insets { left: m, top: m * top, right: m, bottom: m * 1.5 + e.look.safe.bottom } })
+    v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st }) { mut v => body(mut v) }
+}
+
+/// A row that a search can find.
+priv fn Settings.row(w: Settings, title: str, symbol: str, key: str) -> vein.Row<Msg> { vein.Row { title: title.clone(), picture: .Symbol(symbol.clone()), flash: w.find.flash(key) } }
+
+priv fn Settings.said(w: Settings, which: u64) -> str { choices(which)[w.picks[which]].clone() }
+
+priv fn pick_row(mut v: ui.View<Msg>, e: vein.Env, w: Settings, key: str, title: str, symbol: str, which: u64, choose: bool) {
+    vein.row(mut v, e, key, vein.Row { value: w.said(which), tap: .Some(.Settings(.Open(which))), ends: if choose { .Menu } else { .Arrow }, ..w.row(title, symbol, key) })
+}
+
+priv fn switch_row(mut v: ui.View<Msg>, e: vein.Env, w: Settings, key: str, title: str, symbol: str, caption: str, which: u64) {
+    vein.row_with(mut v, e, key, vein.Row { caption: caption.clone(), ..w.row(title, symbol, key) }) { mut v =>
+        vein.toggle(mut v, e, "switch", title, w.on[which], { _on => .Settings(.Flip(which)) }, true)
+    }
+}
+
+priv fn agent_row(mut v: ui.View<Msg>, e: vein.Env, w: Settings, key: str, title: str, symbol: str, caption: str, command: str) {
+    vein.row_with(mut v, e, key, vein.Row { caption: caption.clone(), detail: [.Code(command.clone())], ends: .Button, ..w.row(title, symbol, key) }) { mut v =>
+        // Its picture, not its box, stands where the other controls end.
+        v.row("end", ui.Box { w: .Hug }) { mut v =>
+            v.shift(e.theme.space.group * 0.375, 0.0)
+            vein.tooltip(mut v, e, "tip", "Copy for your agent", vein.TipSpec { side: .Before }) { mut v =>
+                vein.copy_button(mut v, e, "copy", "Copy: ${title}", w.copied.at(key), .Settings(.Copy(key.clone(), if command == "" { caption.clone() } else { command.clone() })))
+            }
+        }
+    }
+}
+
+priv fn App.general_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.settings
+    settings_scroll(mut v, e, "general", 0.625) { mut v =>
+        vein.section(mut v, e, "keys", "", "") { mut v =>
+            vein.row_with(mut v, e, "shortcut", w.row("Dictation shortcut", "lucide:keyboard", "shortcut")) { mut v =>
+                vein.key_hint(mut v, e, "keys", "opt")
+            }
+            pick_row(mut v, e, w, "mode", "Shortcut mode", "lucide:hand", 0, false)
+            pick_row(mut v, e, w, "side", "Shortcut side", "lucide:arrow-left-right", 1, true)
+            pick_row(mut v, e, w, "language", "Language", "lucide:languages", 2, true)
+            pick_row(mut v, e, w, "model", "Speech model", "lucide:audio-lines", 3, false)
+        }
+        vein.heading_with(mut v, e, "agent", "Control with an agent") { mut v =>
+            // A button in the words' own gray.
+            vein.button(mut v, e.words_in(.Secondary), "manage", "Manage…", .Settings(.Open(8)), vein.ButtonSpec { size: .Small })
+            vein.button(mut v, e, "install", if w.installed { "Installed" } else { "Install skill" }, .Settings(.Install), vein.ButtonSpec { style: .Bordered, size: .Small })
+        }
+        vein.section(mut v, e, "agent_rows", "", "") { mut v =>
+            agent_row(mut v, e, w, "teach", "Teach me about Quill and help me set it up", "lucide:sparkles", "Copies agent instructions with example.com/quill/skill.md", "")
+            agent_row(mut v, e, w, "misheard", "Find misheard words in my history and add them to Vocabulary", "lucide:book-a", "", "quill history --since 7d · quill vocabulary add")
+            agent_row(mut v, e, w, "meeting", "Summarize my last meeting", "lucide:list", "", "quill meetings show latest")
+        }
+        vein.heading(mut v, e, "audio", "Audio")
+        vein.section(mut v, e, "audio_rows", "", "") { mut v =>
+            vein.row(mut v, e, "mic", vein.Row { caption: "The built-in microphone is off while the lid is closed, so Quill listens to the USB camera", value: w.said(4), tap: .Some(.Settings(.Open(4))), ends: .Menu, ..w.row("Microphone", "lucide:mic", "mic") })
+            switch_row(mut v, e, w, "quiet", "Turn off the mic when not dictating", "lucide:mic-off", "The mic stays ready so dictation starts instantly. Your system shows it in use.", QUIET_MIC)
+            switch_row(mut v, e, w, "ownmic", "Use this computer's microphone instead of Bluetooth", "lucide:bluetooth", "Keeps wireless headsets out of call-quality audio", OWN_MIC)
+            pick_row(mut v, e, w, "while", "While dictating", "lucide:volume-x", 5, true)
+        }
+        vein.heading(mut v, e, "dictation", "Dictation")
+        vein.section(mut v, e, "dictation_rows", "", "") { mut v =>
+            pick_row(mut v, e, w, "vocabulary", "Vocabulary", "lucide:book-a", 9, false)
+            switch_row(mut v, e, w, "screen", "Words on screen", "lucide:app-window", "Names in the window you're dictating into help Quill spell them", SCREEN_WORDS)
+            switch_row(mut v, e, w, "learn", "Learn from corrections", "lucide:pencil", "When you fix a name in text Quill just pasted, Quill remembers it", LEARN)
+            pick_row(mut v, e, w, "indicator", "Recording indicator", "lucide:panel-top", 6, true)
+        }
+    }
+}
+
+/// What the prompt card types, one after the other.
+priv const PROMPTS: [str; 3] = ["write numbers as digits", "use all lowercase", "answer like a pirate on Fridays"]
+
+priv fn App.output_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.settings
+    settings_scroll(mut v, e, "output", 0.625) { mut v =>
+        vein.section(mut v, e, "prompt_card", "", "") { mut v =>
+            vein.cell(mut v, e, "prompt", vein.Cell {}) { mut v => prompt_row(mut v, e, w) }
+            if w.file {
+                vein.cell(mut v, e, "file", vein.Cell {}) { mut v =>
+                    v.col("lines", ui.Box { gap: e.space(.Near) }) { mut v =>
+                        vein.text(mut v, e, "name", "~/.quill/rules.md", .Caption2, .Secondary)
+                        vein.text(mut v, e, "rule", "- ${PROMPTS[w.prompt % 3]}", .Footnote, .Primary)
+                        vein.text(mut v, e, "rule2", "- keep names as they are written in Vocabulary", .Footnote, .Primary)
+                    }
+                }
+            }
+        }
+        vein.heading(mut v, e, "cleanup", "Cleanup")
+        vein.section(mut v, e, "cleanup_rows", "", "") { mut v =>
+            switch_row(mut v, e, w, "clean", "Clean up what I say", "lucide:eraser", "Removes ums and repeats, and writes numbers, emails, and links as text", CLEAN)
+        }
+        vein.heading(mut v, e, "every", "Every dictation")
+        vein.section(mut v, e, "every_rows", "", "") { mut v =>
+            vein.cell(mut v, e, "steps", vein.Cell {}) { mut v => vein.text(mut v, e, "words", "No steps yet. Quill pastes your words as it heard them", .Footnote, .Secondary) }
+            vein.cell(mut v, e, "try", vein.Cell {}) { mut v => v.col("try", ui.Box { gap: e.space(.Near) }) { mut v => try_row(mut v, e, w) } }
+        }
+        vein.heading(mut v, e, "raw", "Without processing")
+        vein.section(mut v, e, "raw_rows", "", "") { mut v =>
+            vein.row_with(mut v, e, "plain", vein.Row { caption: "Pastes your words as Quill heard them", ..w.row("Dictate without processing", "lucide:mic", "plain") }) { mut v =>
+                v.row("end", ui.Box { w: .Hug }) { mut v =>
+                    v.shift(e.theme.space.group * 0.5, 0.0)
+                    // A short word needs room about it to be pressed.
+                    vein.button(mut v, if e.look.mouse { e.words_in(.Secondary) } else { e.words_in(.Secondary).with { t => t.size.plain_pad = 14.0 } }, "off", w.said(7), .Settings(.Open(7)), vein.ButtonSpec { size: if e.look.mouse { .Small } else { .Regular } })
+                }
+            }
+        }
+    }
+}
+
+/// The card that asks an agent to change how the words are written: a title, the words being typed, and two buttons.
+priv fn prompt_row(mut v: ui.View<Msg>, e: vein.Env, w: Settings) {
+    let narrow = v.room(ui.Size { w: v.width(), h: 60.0 }).w < 520.0
+    let b = ui.Box { h: .Hug, align: .Center, gap: e.theme.space.group * 0.75 }
+    if narrow {
+        v.col("all", ui.Box { h: .Hug, gap: e.theme.space.group }) { mut v =>
+            prompt_words(mut v, e, w)
+            v.row("buttons", b) { mut v => prompt_buttons(mut v, e, w) }
+        }
+    } else {
+        v.row("all", b) { mut v =>
+            v.col("words", ui.Box { h: .Hug }) { mut v => prompt_words(mut v, e, w) }
+            prompt_buttons(mut v, e, w)
+        }
+    }
+}
+
+priv fn prompt_words(mut v: ui.View<Msg>, e: vein.Env, w: Settings) {
+    let gap = e.theme.space.group * 0.5
+    v.col("words", ui.Box { h: .Hug, gap }) { mut v =>
+        vein.text(mut v, e, "title", "Tell your agent how Quill should write", .Headline, .Primary)
+        prompt_chip(mut v, e, w.prompt)
+    }
+}
+
+priv fn prompt_buttons(mut v: ui.View<Msg>, e: vein.Env, w: Settings) {
+    vein.button(mut v, e.words_in(.Primary), "open", if w.file { "Hide file" } else { "Open file" }, .Settings(.File))
+    vein.copy_button(mut v, e, "copy", "Copy agent prompt", w.copied.at("prompt"), .Settings(.Copy("prompt", "Change how Quill writes: ${PROMPTS[w.prompt % 3]}")), vein.CopySpec { words: true })
+}
+
+/// The example, typed over the one before it, once. A press types the next.
+priv fn prompt_chip(mut v: ui.View<Msg>, e: vein.Env, which: u64) {
+    let new = PROMPTS[which % 3]
+    let old = PROMPTS[(which + 2) % 3]
+    let font = e.type_of(.Mono, e.pt(e.theme.text.footnote), ui.FACE_REGULAR, .Left)
+    let pad = e.theme.space.group * 0.625
+    let longest: f32 = 0.0
+    for p in PROMPTS { longest = std.num.max<f32>(longest, v.measure_text("› ${p}", font)) }
+    let c = e.theme.colors
+    let back = v.style(e.outlined(ui.Style { bg: .Some(e.of(c.field)), pad: ui.Insets.zero() }, e.theme.shape.inner))
+    // A finger's height on a phone, with room for the words in the middle.
+    v.stack("chip", ui.Box { w: .Fixed(std.num.min<f32>(longest + pad * 2.0, v.width())), h: .Fixed(std.num.max<f32>(e.pt(24.0), e.theme.size.touch)), style: back }) { mut v =>
+        v.button_box("next", "Show another example", .Fill, .Fill, v.style(ui.Style { font: e.type_of(.Mono, 0.0, ui.FACE_REGULAR, .Left), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }), .Settings(.Prompt))
+        v.describe(0u8, new)
+        let count: u64 = 0
+        for _ in new.chars() { count += 1 }
+        let done = v.slide("typed.${which}", 0.0)
+        let t = vein.clock(mut v, "typing.${which}", done.x < 0.5)
+        let n = if done.x > 0.5 { count } else { std.num.min<u64>((std.num.max<f32>(t - 0.3, 0.0) * 28.0).to_u64(), count) }
+        if n >= count { v.slide_set(done, 1.0) }
+        let finished = n >= count
+        let (typed, rest) = ("› ", "")
+        let i: u64 = 0
+        for ch in new.chars() { if i < n { typed.push_char(ch) }; i += 1 }
+        i = 0
+        // What is left of the one before goes once the new one is all there.
+        for ch in old.chars() { if i >= n && !finished { rest.push_char(ch) }; i += 1 }
+        v.row("line", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(pad, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.decorative()
+            v.text_box("typed", typed, .Hug, .Hug, v.style(ui.Style { font, color: .Some(e.color(.Tint)), pad: ui.Insets.zero() }))
+            v.text_box("rest", rest, .Hug, .Hug, v.style(ui.Style { font, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+        }
+    }
+}
+
+/// A line to try the cleaning on.
+priv fn try_row(mut v: ui.View<Msg>, e: vein.Env, w: Settings) {
+    let gap = e.theme.space.group * 0.625
+    v.row("line", ui.Box { h: .Hug, align: .Center, gap }) { mut v =>
+        v.row("try", ui.Box { w: .Hug, h: .Hug }) { mut v => vein.text(mut v, e, "words", "Try", .Body, .Secondary) }
+        v.col("field", ui.Box { w: .Fill, max_w: 625.0, h: .Hug }) { mut v =>
+            vein.text_field(mut v, if e.look.mouse { e.with { t => t.size.field_h = 28.0 } } else { e }, "say", if e.look.mouse { "Type what you might say" } else { "Type something" }, w.typed) { move x => .Settings(.Try(x)) }
+        }
+        vein.button(mut v, e.words_in(.Secondary), "preview", "→ Preview", .Settings(.Preview))
+    }
+    vein.text(mut v, e, "note", if w.preview == "" { "The preview only applies word replacements and built-in steps" } else { w.preview.clone() }, .Footnote, .Secondary)
+}
+
+/// What cleaning up leaves of a line: no ums, and no word said twice in a row.
+priv fn cleaned(words: str) -> str {
+    let out = ""
+    let last = ""
+    for word in std.text.split(words.clone(), " ") {
+        if word == "" || word == "um" || word == "uh" || word == "Um" || word == "Uh" || word == last { continue }
+        out = if out == "" { word.clone() } else { "$out $word" }
+        last = word.clone()
+    }
+    out
+}
+
+/// The groups of the Labs. A Lab of group 0 is new, and a group's number is one more than its place here.
+priv const LAB_GROUPS: [str; 7] = ["Dictation", "Output", "History", "Meetings", "Markup", "Shortcuts", "Models"]
+
+/// Each Lab: its group, its picture, its name and what it does.
+priv const LAB_LIST: [(u64, str, str, str); 20] = [
+    (0, "lucide:users", "Import audio from the command line", "Adds quill meetings import, so scripts can turn an audio file into a meeting, as Import audio does.")
+    (0, "lucide:users", "Pause meeting recordings", "Adds Pause to the recording pill. While paused, Quill leaves out your microphone and the call, and Resume carries on in the same meeting.")
+    (1, "lucide:mic", "Speak punctuation", "Say comma, period or new line to get the mark itself")
+    (1, "lucide:languages", "Switch language mid-sentence", "Quill follows you from one language into another")
+    (2, "lucide:type", "Paste as Markdown", "Lists and headings come out as Markdown where the field takes it")
+    (3, "lucide:history", "Search by meaning", "Finds a dictation by what it was about, on this computer")
+    (4, "lucide:users", "Name the speakers", "Puts a name to each voice it has heard before")
+    (4, "lucide:list", "Action items", "Lists who agreed to do what at the end of a meeting")
+    (5, "lucide:camera", "Screenshots", "Press ⌘⇧4 to capture an area, or Space for a window. The shot goes on the clipboard and into a folder")
+    (5, "lucide:camera", "Auto-close screenshot cards", "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it")
+    (5, "lucide:camera", "Unified capture", "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a trash target for cards")
+    (5, "lucide:scan-line", "Annotate the last 15 seconds", "Saves the last 15 seconds of your screen. The system shows its recording dot the whole time it's on")
+    (5, "lucide:keyboard", "Shortcut pastes a capture", "Press the Markup shortcut again to paste a finished capture when its pill shows Paste")
+    (5, "lucide:keyboard", "Arrow keys pick a session", "Opens a finished capture's top five sessions so the arrow keys and Return send it")
+    (5, "lucide:camera", "Screen recording", "Record an area, a window or an entire screen with optional audio")
+    (5, "lucide:folder", "Copy a capture as one file", "A finished capture copies as one zip file, without the video or audio")
+    (5, "lucide:terminal", "Agent tools for captures", "Adds quill markup zoom, inspect, frames and skill so coding agents can read a capture closely")
+    (5, "lucide:terminal", "Install agent skill from Markup", "Adds an Agents section that writes the quill-markup skill where your agents look for it")
+    (6, "lucide:keyboard", "Hold a second key to translate", "Hold Shift with the dictation key and Quill writes it in English")
+    (7, "lucide:audio-lines", "Try the streaming model", "Words appear while you are still talking")
+]
+
+priv fn lab_row(mut v: ui.View<Msg>, e: vein.Env, w: Settings, i: u64) {
+    let (_, symbol, title, caption) = LAB_LIST[i]
+    switch_row(mut v, e, w, "lab${i}", title, symbol, caption, LABS + i)
+}
+
+/// A card of the Labs that `pick` takes, or nothing when it takes none.
+@inline
+priv fn lab_card(mut v: ui.View<Msg>, e: vein.Env, w: Settings, key: str, pick: |u64| -> bool) {
+    let these: Vec<u64> = []
+    for i in 0..LAB_LIST.len() { if pick(i) { these.push(i) } }
+    if these.len() == 0 { return }
+    vein.section(mut v, e, key, "", "") { mut v => for i in these { lab_row(mut v, e, w, i) } }
+}
+
+priv fn App.labs_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.settings
+    let narrow = v.room(ui.Size { w: v.width(), h: 600.0 }).w < 600.0
+    settings_scroll(mut v, e, "labs", 0.4375) { mut v =>
+        if narrow {
+            v.col("top", ui.Box { h: .Hug, gap: e.theme.space.group * 0.5, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: e.theme.space.group * 0.5 } }) { mut v =>
+                labs_search(mut v, e, w.query, v.room(ui.Size { w: v.width(), h: 40.0 }).w)
+                labs_tabs(mut v, e, w.tab)
+            }
+        }
+        if w.query != "" {
+            let any = false
+            for i in 0..LAB_LIST.len() { if vein.found("${LAB_LIST[i].2} ${LAB_LIST[i].3}", w.query) { any = true } }
+            if !any { vein.content_unavailable(mut v, e, "none", "No labs found", "magnifyingglass", "Try other words.") }
+            lab_card(mut v, e, w, "found") { i => vein.found("${LAB_LIST[i].2} ${LAB_LIST[i].3}", w.query) }
+        } else if w.tab == 1 {
+            let any = false
+            for i in 0..LAB_LIST.len() { if w.on[LABS + i] { any = true } }
+            if !any { vein.content_unavailable(mut v, e, "none", "Nothing enabled yet", "lucide:flask-conical", "Switch a Lab on under Discover.") }
+            lab_card(mut v, e, w, "enabled") { i => w.on[LABS + i] }
+        } else {
+            lab_filters(mut v, e, w.filter)
+            v.spacer("under", .Fill, .Fixed(5.0))
+            if w.filter == 0 {
+                vein.heading(mut v, e, "new", "New in Labs")
+                lab_card(mut v, e, w, "new_rows") { i => LAB_LIST[i].0 == 0 }
+                for g in 0..LAB_GROUPS.len() {
+                    // A heading that opens and closes what is under it, with more room above the words than under.
+                    v.spacer("above${g}", .Fill, .Fixed(e.theme.space.group * 0.5))
+                    vein.cell(mut v, e, "group${g}", vein.Cell { tap: .Some(.Settings(.Fold(g))), ends: .Open(w.open[g]) }) { mut v =>
+                        vein.heading(mut v, e, "words", LAB_GROUPS[g])
+                    }
+                    vein.unfold(mut v, e, "group${g}.inside", w.open[g]) { mut v =>
+                        lab_card(mut v, e, w, "rows") { i => LAB_LIST[i].0 == g + 1 }
+                    }
+                }
+            } else {
+                let g = w.filter - 1
+                vein.heading(mut v, e, "one", LAB_GROUPS[g])
+                lab_card(mut v, e, w, "one_rows") { i => LAB_LIST[i].0 == g + 1 }
+            }
+        }
+    }
+}
+
+/// The row of chips that shows one group alone, moved sideways where there is no room for all.
+priv fn lab_filters(mut v: ui.View<Msg>, e: vein.Env, chosen: u64) {
+    let names: Vec<str> = ["All"]
+    for g in LAB_GROUPS { names.push(g.clone()) }
+    let gap = 4.0
+    let font = e.type_at(e.pt(e.theme.size.chip_text), ui.FACE_MEDIUM, .Left)
+    let wide: f32 = 0.0
+    for n in names { wide += v.measure_text(n, font) + e.theme.size.chip_pad * 2.0 + gap }
+    let h = e.pt(e.theme.size.chip_h)
+    v.col("filters", ui.Box { h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let room = v.room(ui.Size { w: v.width(), h }).w
+        vein.side_scroll(mut v, e, "row", wide, h, { mut v =>
+            for i in 0..names.len() { vein.chip(mut v, e, "filter${i}", names[i], i == chosen, .Settings(.Filter(i))) }
+        }, room, gap, 0.0, .None, .Some(e.of(e.theme.colors.background)))
+    }
+}
+
+pub fn Settings.on(mut s: Settings, msg: SettingsMsg, pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Side(t) => {
+            s.side.follow(t)
+            if t is .Chosen(_) { s.find = vein.Find { jumps: s.find.jumps } }
+        }
+        .Find(words) => s.find.words = words.clone()
+        .AskFind => { s.side.open = true; s.side.out = true; s.asked += 1 }
+        .Go(page, key) => { s.side.chosen = page; s.side.out = false; s.find.jump(key) }
+        .Flip(i) => s.on[i] = !s.on[i]
+        .Open(which) => { s.which = which; s.menu = .Some(pressed) }
+        .Picked(i) => {
+            if i is .Some(n) { let k = s.which; s.picks[k] = n }
+            s.menu = .None
+        }
+        .Fold(i) => s.open[i] = !s.open[i]
+        .Copy(key, words) => { clipboard.copy(mut cmds, words); s.copied.mark(key) }
+        .Filter(i) => s.filter = i
+        .Tab(i) => s.tab = i
+        .Query(words) => s.query = words.clone()
+        .Try(words) => s.typed = words.clone()
+        .Install => s.installed = true
+        .Update => s.updated = true
+        .File => s.file = !s.file
+        .Preview => s.preview = if s.typed == "" { "" } else if s.on[CLEAN] { "Pastes: ${cleaned(s.typed)}" } else { "Pastes: ${s.typed}" }
+        .Prompt => s.prompt += 1
+        .Close => ()
+    }
+}

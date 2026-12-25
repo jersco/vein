@@ -1,0 +1,321 @@
+/// Fields that are typed in.
+namespace vein
+
+/// One line of text. `send` gets the whole new text on every change.
+pub fn text_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg) {
+    field(mut v, around, key, FieldOptions { hint: hint.clone() }, value) { move x => send(move x) }
+}
+
+/// What a `field` shows and asks for. Everything left out is as `text_field` has it.
+pub struct FieldOptions {
+    /// Shown in grey while the field is empty.
+    pub hint: str = ""
+    /// What VoiceOver and tests call the field. Empty is the hint.
+    pub name: str = ""
+    /// What it holds: the keyboard it gets, and what the phone or browser fills in. A password is drawn as dots, with a
+    /// button that shows it.
+    pub holds: ui.Content = .Text
+    /// Of the box and of its words, in points at the default text size. The words stay in the middle. 0 is the theme's.
+    pub height: f32 = 0.0
+    pub size: f32 = 0.0
+    pub weight: u8 = ui.FACE_REGULAR
+    /// The words stand on the right, as a number in a column does.
+    pub right: bool = false
+    // Around a field that stands alone:
+    /// Over the box.
+    pub label: str = ""
+    /// Under the box.
+    pub note: str = ""
+    /// What is wrong with what is written, as a plain function of your data says it: "" while nothing is. It stands
+    /// under the box, red, once somebody has typed there and left, or has tried to send, and while a form's field is
+    /// wrong its button sends nothing. So only say what typing can put right: what a server refused is words of its own.
+    pub wrong: str = ""
+    /// In the box: an SF Symbol before the words, and what they count after them, such as "kg".
+    pub symbol: str = ""
+    pub unit: str = ""
+    /// Room kept clear at the right end of a field that stands alone, for a control of yours laid over it.
+    pub keeps: f32 = 0.0
+}
+
+/// `text_field` with a name of its own, words around it, what it holds, or another height and size.
+///
+/// ```blood
+/// vein.field(mut v, e, "weight", vein.FieldOptions { label: "Weight", hint: "0", unit: "kg", holds: .Decimal, wrong: weight_wrong(s.weight) }, s.weight) { move x => .Weight(move x) }
+/// ```
+///
+/// Fields and a button with `sends:` make a form: Return goes from field to field and the last one presses the button.
+///
+/// ```blood
+/// vein.field(mut v, e, "email", vein.FieldOptions { hint: "Email", holds: .Email, wrong: email_wrong(s.email) }, s.email) { move x => .Email(move x) }
+/// vein.field(mut v, e, "password", vein.FieldOptions { hint: "Password", holds: .Password }, s.password) { move x => .Password(move x) }
+/// vein.button(mut v, e, "go", "Sign in", .SignIn, vein.ButtonSpec { style: .Prominent, sends: .Go })
+/// ```
+pub fn field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg) {
+    field_leaving(mut v, around, key, o, value, false, { move x => send(move x) }, { => .None })
+}
+
+/// `field`, which with `tells` also sends what `left` makes when the keyboard goes from it: somebody tapped elsewhere,
+/// or went on to something else.
+fn field_leaving<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
+    let e = around.tuned(.Field)
+    let points = if o.size > 0.0 { o.size } else { e.theme.text.body }
+    let font = e.type_at(e.pt(points), o.weight, if o.right { .Right } else { .Left })
+    let text_h = e.pt(points) * e.theme.text.scale
+    let (rows, _) = row_place(v)
+    let color = Option.Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary }))
+    let caret_ink = Option.Some(e.color(.Tint))
+    let name = if o.name == "" { o.label.clone() } else { o.name.clone() }
+    if rows {
+        let tall = if o.height > 0.0 { e.pt(o.height) } else { e.row_h() - e.theme.shape.line }
+        let st = v.style(ui.Style { font, color, caret_ink, bg: .Some(ui.Color.clear()), pad: centered(e.theme.space.group, tall, text_h) })
+        // The field fills its row, so a tap anywhere in the row starts typing.
+        let (_, lined) = row_place(v)
+        let place = v.style(moving(true))
+        v.col(key, ui.Box { style: place }) { mut v =>
+            if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
+            let id = v.scope_id().child(if o.holds.hidden() { "held" } else { "field" })
+            if o.holds.hidden() {
+                v.stack("held", ui.Box {}) { mut v =>
+                    let st = v.style(ui.Style { pad: ui.Insets { right: eye_room(e), ..centered(e.theme.space.group, tall, text_h) }, ..v.lookup_style(st) })
+                    declared(mut v, e, "field", o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
+                    if !e.is_disabled() { eye(mut v, e, v.scope_id().child("field")) }
+                }
+            } else { declared(mut v, e, "field", o, name, value, tall, st, tells, { move x => send(move x) }, { => left() }) }
+            let field = if o.holds.hidden() { id.child("field") } else { id }
+            if o.wrong != "" && v.field_state(field).tells { said_under(mut v, e, o.wrong, .Red, ui.Insets { left: e.theme.space.group, right: e.theme.space.group, bottom: e.theme.space.tight }) }
+        }
+        return
+    }
+    // Always the same box around it, whatever is said under it: the field keeps its place, and so its caret. The box
+    // has the field's key, so that `v.caret(key)` and `v.claim_keys(key, …)` find the field in it.
+    v.col(key, ui.Box { gap: e.space(.Near) }) { mut v =>
+        if o.label != "" {
+            v.text_box("label", o.label, .Fill, .Hug, v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.footnote), ui.FACE_MEDIUM, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.xy(e.space(.Lines), 0.0) }))
+            v.decorative()
+        }
+        let tells_now = boxed_field(mut v, e, key, o, name, value, font, text_h, tells, { move x => send(move x) }, { => left() })
+        if tells_now || o.note != "" { said_under(mut v, e, if tells_now { o.wrong } else { o.note }, if tells_now { .Red } else { .Secondary }, ui.Insets.xy(e.space(.Lines), 0.0)) }
+    }
+}
+
+/// The line of words under a field: its note, or what is wrong with it.
+priv fn said_under<Msg>(mut v: ui.View<Msg>, e: Env, words: str, ink: Ink, pad: ui.Insets) {
+    v.text_box("note", words, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(ink)), pad }))
+}
+
+/// The field itself, or while it is disabled what it holds.
+priv fn declared<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, name: str, value: str, h: f32, st: ui.StyleId, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
+    if e.is_disabled() {
+        let held: str = if o.holds.hidden() && value != "" { "••••••" } else { value }
+        resting(mut v, key, name, o.hint, held, h, st)
+        return
+    }
+    v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(h), style: st, holds: o.holds }) { move x => send(move x) }
+    v.name_field(name)
+    v.wrong_field(o.wrong)
+    if tells { leaving(mut v, { => left() }) }
+}
+
+/// The room the button that shows a password takes at the end of its field.
+priv fn eye_room(e: Env) -> f32 { std.num.max<f32>(e.theme.size.touch, e.theme.size.icon_button) }
+
+/// The button at the end of a password field that shows what is typed.
+priv fn eye<Msg>(mut v: ui.View<Msg>, e: Env, field: ui.Id) {
+    let shown = v.field_state(field).shown
+    v.row("eye", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.stack("slot", ui.Box { w: .Fixed(eye_room(e)), h: .Fill }) { mut v =>
+            v.keeps_focus()
+            v.reveals("action", e.say(if shown { "Hide password" } else { "Show password" }), field, v.style(e.unseen()))
+            v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.system_symbol("icon", if shown { "eye.slash" } else { "eye" }, e.pt(24.0), e.pt(17.0), ui.FACE_REGULAR, .Color { color: e.color(.Secondary) })
+            }
+        }
+    }
+}
+
+/// Sends what `left` makes when the field declared last loses the keyboard.
+priv fn leaving<Msg>(mut v: ui.View<Msg>, left: || -> Option<Msg>) {
+    v.on_input({ move ev => if ev.kind is .Blur && left() is .Some(msg) { .Send(msg) } else { .Pass } })
+}
+
+/// The field itself in its box, with its symbol and unit. Gives back whether it tells what is wrong with it.
+priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, name: str, value: str, font: ui.Font, text_h: f32, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) -> bool {
+    let tall = e.pt(if o.height > 0.0 { o.height } else { e.theme.size.field_h })
+    let side = e.theme.size.field_pad
+    let mark = e.pt(20.0)
+    let unit = v.style(ui.Style { font, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+    let before = if o.symbol == "" { side } else { side + mark + 8.0 }
+    let eyed = o.holds.hidden() && !e.is_disabled()
+    let after = o.keeps + (if eyed { eye_room(e) } else if o.unit == "" { side } else { side + 8.0 + v.measure_text(o.unit, font) })
+    let painter = e.theme.parts.field
+    let plain = painter == 0u32 && o.symbol == "" && o.unit == "" && !o.holds.hidden()
+    let around = "${key}.box"
+    let id = if plain { v.scope_id().child(key) } else { v.scope_id().child(around).child(key) }
+    let wrong = o.wrong != "" && v.field_state(id).tells
+    let base = ui.Style {
+        font, color: .Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary })), caret_ink: .Some(e.color(.Tint))
+        pad: ui.Insets { left: before, right: after, ..centered(side, tall, text_h) }, opacity: e.faint(), ..e.field_box(e.focused == id, wrong)
+    }
+    let st = v.style(if painter == 0u32 { base } else { bare(base) })
+    if plain {
+        declared(mut v, e, key, o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
+        return wrong
+    }
+    v.stack(around, ui.Box { h: .Fixed(tall) }) { mut v =>
+        if painter != 0u32 { backing(mut v, base, e.told(painter, .Field, base, Doing {})) }
+        declared(mut v, e, key, o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
+        v.row("beside", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            v.decorative()
+            if o.symbol != "" { v.system_symbol("symbol", o.symbol, mark, mark * 0.86, ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) }) }
+            spacer(mut v)
+            if o.unit != "" { v.text("unit", o.unit, unit) }
+        }
+        if eyed { eye(mut v, e, id) }
+    }
+    wrong
+}
+
+/// The box of a field that stands alone: a soft fill, and in it a line that comes with the keyboard.
+pub fn Env.field_box(e: Env, typed_in: bool, wrong: bool) -> ui.Style {
+    let c = e.theme.colors
+    let r = e.theme.shape.inner
+    let at = typed_in && !e.is_disabled()
+    let hair = e.picked(c.field_edge, if e.theme.shape.outline > 0.5 { e.of(c.outline) } else { e.color(.Tertiary) })
+    let ring = if wrong { e.color(.Red) } else if at { e.of(c.field_focus ?? ring_of(c)) } else { hair }
+    ui.Style { bg: .Some(e.of(if at { c.background } else { c.field })), corners: e.corners(r), radius: r, border_w: if at || wrong { 2.0 } else { 1.0 }, border: .Some(ring), focus_ink: if wrong { .None } else { .Some(ui.Color.clear()) } }
+}
+
+/// SwiftUI's `TextEditor`: many lines, `lines` of them before it scrolls. `send` gets the whole new text.
+pub fn text_editor<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg) {
+    let e = around.tuned(.Field)
+    let size = e.pt(e.theme.text.body) * e.theme.text.scale
+    v.takes_lines()
+    typed(mut v, e, key, hint, value, size * 1.21 * lines.to_f32() + 24.0) { move x => send(move x) }
+}
+
+/// How many lines `value` wraps to in `width` points, in the body font: at least one, at most `most`.
+pub fn growing_lines<Msg>(mut v: ui.View<Msg>, e: Env, value: str, width: f32, most: u64) -> u64 {
+    let font = e.type_at(e.pt(e.theme.text.body), ui.FACE_REGULAR, .Left)
+    let space = v.measure_text(" ", font)
+    let lines = 0u64
+    for paragraph in std.text.split(value, "\n") {
+        lines += 1
+        let used = 0.0f32
+        for word in std.text.split(paragraph, " ") {
+            let w = v.measure_text(word, font)
+            let next = if used == 0.0 { w } else { used + space + w }
+            if next <= width { used = next; continue }
+            // A word that is wider than the line is cut where the line ends.
+            if used > 0.0 { lines += 1 }
+            let rest = w
+            while rest > width && width > 0.0 { rest -= width; lines += 1 }
+            used = rest
+            if lines >= most { return most }
+        }
+    }
+    std.num.max<u64>(std.num.min<u64>(lines, most), 1)
+}
+
+/// How high a `growing_field` of `lines` lines is: the lines and 12 points above and below them.
+pub fn growing_height(e: Env, lines: u64) -> f32 { e.pt(e.theme.text.body) * e.theme.text.scale * 1.193 * lines.to_f32() + 24.0 }
+
+/// SwiftUI's `TextField(axis: .vertical)`, as a chat's box has it: words with no box behind them, `lines` lines high
+/// (`growing_lines` says how many the words need), which scrolls past that. Return starts a new line. The words reach the
+/// sides of the field and stand 12 points under its top. `send` gets the whole new text. On a card give `behind`,
+/// the color under the words: then what Blood draws there shows through, and the color is only for the first frame. Left out,
+/// what is under the screen shows. With `begins` the keyboard comes up with the field.
+/// `sends` names the Return key Send, for a box that takes a line break as sending.
+///
+/// ```blood
+/// let n = vein.growing_lines(mut v, e, s.draft, w, 5)
+/// vein.growing_field(mut v, e, "say", "Reply", s.draft, n) { move x => .Draft(move x) }
+/// // On a card:
+/// vein.growing_field(mut v, e, "note", "Add a note", s.note, n, { move x => .Note(move x) }, .Some(e.theme.colors.card))
+/// ```
+pub fn growing_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg, behind: Option<Tone> = .None, begins: bool = false, sends: bool = false) {
+    let e = around.tuned(.Field)
+    editor_box(mut v, e, key, hint, value, .Fixed(growing_height(e, lines)), 0.0, behind, begins, sends) { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }
+}
+
+@inline
+priv fn typed<Msg>(mut v: ui.View<Msg>, e: Env, key: str, hint: str, value: str, h: f32, send: |move str| -> Msg) {
+    let c = e.theme.colors
+    let (rows, lined) = row_place(v)
+    let a = native.Args.new().text(value).text(hint).num((e.pt(e.theme.text.body) * e.theme.text.scale).to_f64())
+    a = e.pack(e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint), c.card)
+    let side = if rows { e.theme.space.group } else { e.theme.size.field_pad }
+    a = a.num(side.to_f64()).flag(false).flag(false).flag(false)
+    let place = v.style(moving(rows))
+    v.col(key, ui.Box { style: place }) { mut v =>
+        if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
+        if e.is_disabled() {
+            let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tertiary)), pad: ui.Insets.xy(side, e.theme.space.item), opacity: e.theme.state.disabled })
+            v.text_box("field", if value.len() == 0 { hint } else { value }, .Fill, .Fixed(h), st)
+            v.describe_disabled_field(hint, value)
+            return
+        }
+        native.view(mut v, "field", "text.editor", move a, .Fill, .Fixed(h), if rows { 0.0 } else { e.theme.shape.inner }) { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }
+    }
+}
+
+/// A button at the end of a `search_field`, such as one that scans a barcode. `words` is what VoiceOver says.
+pub struct FieldButton<Msg> { pub symbol: str, pub words: str, pub msg: Msg }
+
+/// SwiftUI's `.searchable` field: a box with a magnifying glass, a clear button, and a button of your own at its `end`:
+///
+/// ```blood
+/// vein.search_field(mut v, e, "search", "Foods", s.search, { move x => .Search(move x) }, .Some(vein.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Scan }))
+/// ```
+pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg, end: Option<FieldButton<Msg>> = .None) {
+    let e = around.tuned(.Search)
+    let h = e.pt(e.theme.size.search_h)
+    let id = v.scope_id().child(key).child("type").child("field")
+    let base = ui.Style { pad: ui.Insets.zero(), ..e.field_box(e.focused == id, false) }
+    let painter = e.theme.parts.field
+    // The symbol starts where a field's words do, and the words after it.
+    let (side, glass) = (e.theme.size.field_pad, e.pt(18.0))
+    // What one of the buttons at the end takes.
+    let slot = std.num.max<f32>(e.theme.size.touch, e.theme.size.icon_button)
+    let held: f32 = if end is .Some(_) { slot } else { 0.0 }
+    let back = v.style(ui.Style { opacity: e.faint(), ..base })
+    v.stack(key, ui.Box { h: .Fixed(h), style: back }) { mut v =>
+        v.painted(e.told(painter, .Field, base, Doing {}))
+        let ink: Ink = if value.len() == 0 { .Tertiary } else { .Primary }
+        let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), focus_ink: .Some(ui.Color.clear()), pad: ui.Insets { left: side + glass + e.theme.space.near, right: e.theme.space.near, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
+        // The field stops short of the clear button, so that VoiceOver can find both.
+        v.row("type", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: held + (if value.len() > 0 { slot } else { 0.0 }), bottom: 0.0 } }) { mut v =>
+            if e.is_disabled() { resting(mut v, "field", hint, hint, value, h, st) }
+            else { v.field("field", hint, value, ui.FieldSpec { h: .Fixed(h), style: st, holds: .Search }) { move x => send(move x) } }
+        }
+        v.row("glass", ui.Box { w: .Fixed(side + glass), h: .Fill, align: .Center, justify: .End }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", "magnifyingglass", glass, e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+        }
+        v.row("end", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.stack("clear", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
+                v.keeps_focus()
+                if value.len() > 0 && !e.is_disabled() { v.button_box("action", e.say("Clear text"), .Fill, .Fill, v.style(e.unseen()), send("")) }
+                v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    pop_symbol(mut v, e, "icon", value.len() > 0 && !e.is_disabled(), "xmark.circle.fill", e.pt(24.0), e.pt(17.0), ui.FACE_REGULAR, e.color(.Secondary))
+                }
+            }
+            if end is .Some(b) {
+                v.stack("own", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
+                    v.keeps_focus()
+                    if !e.is_disabled() { v.button_box("action", b.words, .Fill, .Fill, v.style(e.unseen()), b.msg.clone()) }
+                    v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.system_symbol("icon", b.symbol, e.pt(24.0), e.pt(18.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a disabled field shows: its words, or the hint, where the field would be. A screen reader calls it `name`.
+priv fn resting<Msg>(mut v: ui.View<Msg>, key: str, name: str, hint: str, value: str, h: f32, style: ui.StyleId) {
+    v.text_box(key, if value.len() == 0 { hint } else { value }, .Fill, .Fixed(h), style)
+    v.describe_disabled_field(if name.len() == 0 { hint } else { name }, value)
+}

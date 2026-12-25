@@ -1,0 +1,455 @@
+/// What `vein` does to text. Everything that starts other programs is tried by hand.
+namespace tool.cli_tests
+
+const PACK: str = "/// Notes. deps: [none]\nPackage {\n    name: \"notes\"\n    deps: [Dep { name: \"ui\", allow_ffi: true }, Dep { name: \"vein\", allow_ffi: true }]\n}\n"
+
+fn deps(blood: str) -> str { std.text.join(tool.read_pack(blood, "").deps, " ") }
+
+test "a plugin goes into package.blood and out again" {
+    let more = tool.with_dep(PACK, "health") ?? ""
+    assert tool.read_pack(more, "").name == "notes" && deps(more) == "ui vein health"
+    let most = tool.with_dep(more, "camera") ?? ""
+    assert deps(most) == "ui vein health camera"
+    assert deps(tool.without_dep(most, "health") ?? "") == "ui vein camera"
+    assert deps(tool.without_dep(most, "ui") ?? "") == "vein health camera"
+    assert deps(tool.without_dep(tool.without_dep(PACK, "ui") ?? "", "vein") ?? "") == ""
+    assert tool.without_dep(PACK, "health") is .None && tool.with_dep("Package { name: \"x\" }", "ui") is .None
+}
+
+test "a starter gets another name, and its fields keep theirs" {
+    let old = "namespace tasks\nnamespace tasks.app_tests\nlet a = tasks.App {}\ns.tasks.len()\nmy_tasks.x\ntasks: 1\nname: \"tasks\""
+    assert tool.renamed(old, "tasks", "notes") == "namespace notes\nnamespace notes.app_tests\nlet a = notes.App {}\ns.tasks.len()\nmy_tasks.x\ntasks: 1\nname: \"notes\""
+}
+
+test "names Blood would not take are refused, with one it would" {
+    assert tool.wrong_name("notes") == "" && tool.wrong_name("my_notes2") == ""
+    assert tool.wrong_name("My-Notes").ends_with("Try: my_notes") && tool.wrong_name("2do").ends_with("Try: do") && tool.wrong_name("") != "" && tool.wrong_name("notes!").ends_with("Try: notes")
+    // A word of Blood's own would not compile where it is used.
+    assert tool.wrong_name("try").ends_with("Try: my_try") && tool.wrong_name("return") != "" && tool.wrong_name("tryout") == ""
+    assert tool.titled("my_notes") == "My Notes"
+}
+
+test "what someone types is read, and mistakes are said" {
+    let q = tool.ask(["notes", "--device", "My Phone", "--json=a=b", "--register"], ["--register"], ["--device", "--json"])?
+    assert q.words.len() == 1 && q.words[0] == "notes" && q.value("--device") == "My Phone" && q.value("--json") == "a=b" && q.flag("--register") && !q.flag("--lan")
+    assert (try tool.ask(["--nope"], [], [])).ok() is .None && (try tool.ask(["--device"], [], ["--device"])).ok() is .None
+}
+
+test "app.json becomes what Apple reads" {
+    let d = tool.parse("{\"a\": \"x & y\", \"b\": [1, true], \"c\": {}}", "it")?
+    assert d.json() == "{\"a\":\"x & y\",\"b\":[1,true],\"c\":{}}" && d.word("a", "") == "x & y"
+    let plist = d.plist()
+    assert plist.contains("<string>x &amp; y</string>") && plist.contains("<integer>1</integer>") && plist.contains("<true/>")
+    assert (try tool.parse("{", "it")).ok() is .None
+}
+
+test "base64 and numbers for the table" {
+    assert tool.base64(std.bytes.of_str("Man")) == "TWFu" && tool.base64(std.bytes.of_str("Ma")) == "TWE=" && tool.base64(std.bytes.of_str("M")) == "TQ==" && tool.base64([]) == ""
+    assert tool.tenths(8.34, 5) == "  8.3" && tool.tenths(0.96, 0) == "1.0"
+}
+
+test "the repair bytes of the example in the QR standard" {
+    let data: Vec<u64> = [16, 32, 12, 86, 97, 128, 236, 17, 236, 17, 236, 17, 236, 17, 236, 17]
+    let want: Vec<u64> = [165, 36, 212, 193, 237, 54, 199, 135, 44, 85]
+    assert tool.repair(data, 10) == want
+}
+
+test "a QR code is as big as its words need" {
+    let short = tool.qr("http://10.0.0.2:8400/") ?? []
+    assert short.len() == 25 && short[0].len() == 25 && short[0][0] && !short[7][7]
+    assert tool.qr(std.text.repeat("x", 107)) is .None && (tool.qr(std.text.repeat("x", 106)) ?? []).len() == 37
+}
+
+test "an SVG file becomes what to fill and what to stroke" {
+    let stroked = tool.svg_shape("<?xml version=\"1.0\"?><!-- a --><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><title>x</title><path d=\"m4 4 3 3\"/><line x1=\"1\" y1=\"2\" x2=\"3\" y2=\"4\"/></svg>", "it")?
+    assert stroked.view == "0,0,24,24" && stroked.fill == "" && stroked.width == "2"
+    // A small m after another path would start where that one ended.
+    assert stroked.line == "M4 4l3 3M1 2L3 4"
+    let filled = tool.svg_shape("<svg width=\"16\" height=\"16\"><g fill-rule=\"evenodd\"><rect x=\"1\" y=\"1\" width=\"4\" height=\"4\"/></g><polygon points=\"0,0 4,0 2,3\" style=\"fill: none; stroke: #000\"/></svg>", "it")?
+    assert filled.view == "0,0,16,16" && filled.evenodd && filled.fill.starts_with("M1 1H5V5H1Z") && filled.line == "M0 0L4 0 2 3Z"
+    assert filled.json().starts_with("{\"view\":[0,0,16,16],\"fill\":")
+    assert (try tool.svg_shape("<svg viewBox=\"0 0 1 1\"><g transform=\"scale(2)\"><path d=\"M0 0\"/></g></svg>", "it")).ok() is .None
+    assert (try tool.svg_shape("<svg viewBox=\"0 0 1 1\"></svg>", "it")).ok() is .None
+}
+
+test "icon names in code are found, with those that stand where an icon goes" {
+    let names = tool.Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
+    tool.scan_icons("""
+        vein.image(mut v, e, "key", "tray", 20.0, .Tint)
+        vein.label(mut v, e, "row", "Heart, (filled)", "heart.fill") // "not.this"
+        vein.Swipe { words: "Delete", symbol: "lucide:trash-2" }
+        vein.image(mut v, e, "like", vein.Icon { apple: "hand.thumbsup", android: "thumb_up" }.name(), 20.0, .Tint)
+        const LIST: [str; 1] = ["list.bullet"]
+        vein.Tab { words: "Home", symbol: "house", badge: "2" }
+        """, mut names)
+    for n in ["tray", "heart.fill", "lucide:trash-2", "hand.thumbsup|thumb_up|"] { assert names.meant.contains(n) }
+    assert names.meant.contains("house") && names.filled.contains("house.fill") && names.filled.items().len() == 1
+    assert !names.meant.contains("key") && !names.meant.contains("row")
+    assert names.seen.contains("list.bullet") && !names.seen.contains("not.this") && !names.seen.contains("thumb_up")
+}
+
+test "each platform takes its own part of a name" {
+    for (platform, want) in [("apple", "a.b"), ("android", "c_d"), ("web", "a.b")] { assert tool.icon_part("a.b|c_d|", platform) == want }
+    assert tool.icon_part("gear", "web") == "gear" && tool.icon_part("x||lucide:y", "web") == "lucide:y"
+}
+
+test "SF names have a Material Symbol, filled ones too" {
+    let t = tool.Tables { material: Map.new(), phosphor: Map.new(), marks: Map.new(), known: Map.new(), commit: "" }
+    t.material.insert("heart", "favorite")
+    t.known.insert("thumb_up", "x")
+    assert t.material_of("heart", false) == "favorite" && t.material_of("heart.fill", false) == "favorite.fill"
+    assert t.material_of("thumb_up.fill", true) == "thumb_up.fill" && t.material_of("thumb_up", false) == "" && t.material_of("nope", true) == ""
+}
+
+test "font families named in code, and files that are no fonts" {
+    let found = tool.families_named("vein.family(\"Inter\") // vein.family(\"No\")\nvein.family(\"Brand New\")")
+    assert found.len() == 2 && found[0] == "Inter" && found[1] == "Brand New"
+    assert tool.face(std.bytes.of_str("not a font at all").view_of()) is .None
+}
+
+test "what a failed test said is shown without its pictures and where it was printed" {
+    assert (tool.told_line("pkg/testing/steps.blood:19: step: tap \"Add\"") ?? "") == "step: tap \"Add\""
+    assert tool.told_line("a.blood:1: VEINSTEP 402 874 0 1,2|x|AAAA|") is .None
+    assert tool.told_line("a.blood:1: VEINDO tap|Add|0|") is .None
+    assert tool.plain_name("app.app_tests.saves a.b file") == "saves a.b file"
+}
+
+test "a launch picture keeps its size in Android's frame" {
+    assert tool.beside(480) == "22.22%" && tool.beside(432) == "25.00%" && tool.beside(863) == "0.05%" && tool.beside(2000) == "0.00%"
+}
+
+test "colors for the launch screen are one or two, and mistakes are said" {
+    assert tool.launch_colors(tool.parse("\"#f1f2f0\"", "it")?) == .Some(("F1F2F0", "F1F2F0"))
+    assert tool.launch_colors(tool.parse("[\"#F1F2F0\", \"#121413\"]", "it")?) == .Some(("F1F2F0", "121413"))
+    assert tool.launch_colors(.Null) == .Some(("FFFFFF", "000000"))
+    for bad in ["\"red\"", "\"#fff\"", "[\"#F1F2F0\"]", "7", "[\"#F1F2F0\", 3]"] { assert tool.launch_colors(tool.parse(bad, "it")?) is .None }
+    assert tool.picture_size([137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8, 0u8, 0u8, 1u8, 224u8, 0u8, 0u8, 1u8, 176u8]) == .Some((480, 432))
+    assert tool.picture_size([1u8, 2u8]) is .None
+}
+
+test "the launch screen is held for whole seconds, ten at most" {
+    assert tool.launch_seconds(tool.parse("1", "it")?) == .Some(1u64) && tool.launch_seconds(tool.parse("10", "it")?) == .Some(10u64)
+    for bad in ["0", "11", "2.5", "-1", "\"5\"", "true"] { assert tool.launch_seconds(tool.parse(bad, "it")?) is .None }
+}
+
+test "an app that receives is in the manifest's share target, with the files it takes" {
+    assert tool.share_target(["text", "link"]).json() == "{\"action\":\"./share-target\",\"method\":\"POST\",\"enctype\":\"multipart/form-data\",\"params\":{\"text\":\"text\",\"url\":\"url\"}}"
+    assert tool.share_target(["image", "video"]).json().contains("\"accept\":[\"image/*\",\"video/*\"]")
+    assert tool.share_target(["image", "file"]).json().contains("\"accept\":[\"*/*\"]")
+}
+
+test "what a plugin keeps for later is not fetched as the service worker is installed" {
+    let later: Vec<str> = ["code/plugins/camera/web/codes.js"]
+    assert tool.precached(["index.html", "code/app.wasm", "code/plugins/camera/web/codes.js"], later) == ["./", "code/app.wasm"]
+    assert tool.web_files(tool.parse("{\"web\": [\"a.js\"], \"web_later\": [\"b.wasm\"]}", "it")?) == ["a.js", "b.wasm"]
+}
+
+test "a launch screen that nothing can end is refused" {
+    assert tool.hold_fault(6, [tool.parse("{}", "it")?], "app.json").contains("vein add screen")
+    assert tool.hold_fault(6, [tool.parse("{}", "it")?, tool.parse("{\"ends_launch_hold\": true}", "it")?], "app.json") == ""
+    assert tool.hold_fault(0, [], "app.json") == ""
+}
+
+test "a save of many files is told in a few words" {
+    assert tool.names_of(["/a/b.blood", "/a/a.blood"]) == "a.blood, b.blood"
+    let many = ["/p/$i.png" for i in 0..20]
+    many.push("/a/app.blood")
+    assert tool.names_of(many) == "app.blood and 20 more"
+}
+
+test "what Siri runs is written from app.json, and a domain is a name" {
+    let code = tool.action_code(tool.parse("[{\"id\": \"add\", \"title\": \"Add \\\"one\\\"\"}]", "it"), "Shortcuts.pick")?
+    assert code.contains("Shortcuts.pick(\"add\")") && code.contains("phrases: [\"Add \\\"one\\\" in \\(.applicationName)\"]")
+    assert (try tool.action_code(tool.parse("[{\"id\": \"add\"}]", "it")?, "Shortcuts.pick")).ok() is .None
+    let ok = tool.web_domains(tool.parse("{\"domains\": [\"example.com\"]}", "it")?)?
+    assert ok.len() == 1u64
+    assert (try tool.web_domains(tool.parse("{\"domains\": [\"https://example.com/x\"]}", "it")?)).ok() is .None
+}
+
+test "what can be shared into the app becomes Android's filters, and only words are not sent in numbers" {
+    let kinds = tool.receives(tool.parse("{\"receives\": [\"text\", \"link\", \"image\"]}", "it")?)?
+    let all = tool.share_filters(kinds)
+    assert all.contains("android.intent.action.SEND\"") && all.contains("android.intent.action.SEND_MULTIPLE") && all.contains("image/*")
+    let words = tool.share_filters(["text"])
+    assert words.contains("text/plain") && !words.contains("SEND_MULTIPLE")
+    assert tool.share_filters([]) == ""
+    assert (try tool.receives(tool.parse("{\"receives\": [\"pdf\"]}", "it")?)).ok() is .None
+}
+
+test "a recording goes on in the background only for an app that records and asks" {
+    let sound: Vec<tool.Plugin> = []
+    sound.push(tool.Plugin { name: "dictaphone", folder: "", info: tool.parse("{\"background_recording\": \"Holds\"}", "it")? })
+    let asks = tool.parse("{\"background_recording\": true}", "it")?
+    assert tool.recording_away(asks, sound) == .Some("Recording")
+    assert tool.recording_away(tool.parse("{\"background_recording\": \"Your walk\"}", "it")?, sound) == .Some("Your walk")
+    assert tool.recording_away(tool.parse("{}", "it")?, sound) == .None
+    let none: Vec<tool.Plugin> = []
+    assert tool.recording_away(asks, none) == .None
+}
+
+test "a package is given what another provides, and the app is told when nothing does" {
+    let camera = tool.Plugin { name: "camera", folder: "", info: tool.parse("{\"android\": {\"wants\": {\"codes\": {\"when\": \"codes: true\", \"say\": \"Add a reader.\"}}}}", "it")? }
+    let reader = tool.Plugin { name: "reader", folder: "", info: tool.parse("{\"android\": {\"provides\": {\"codes\": \"CodeReader\"}}}", "it")? }
+    let alone: Vec<tool.Plugin> = []
+    alone.push(camera.clone())
+    assert tool.unmet(alone).len() == 1 && tool.unmet(alone)[0].0 == "codes: true" && tool.unmet(alone)[0].1 == "Add a reader."
+    let both: Vec<tool.Plugin> = []
+    both.push(camera.clone())
+    both.push(reader.clone())
+    assert tool.unmet(both).len() == 0
+    let given = tool.provided(both)?
+    assert given.len() == 1 && given[0].0 == "codes" && given[0].1 == "CodeReader"
+    assert tool.made_kotlin(tool.Typed {}, [], [], given).contains("override fun provided(what: String): Any? = when (what) {\n        \"codes\" -> CodeReader()\n")
+    assert !tool.made_kotlin(tool.Typed {}, [], [], []).contains("fun provided")
+    both.push(tool.Plugin { name: "other", folder: "", info: reader.info.clone() })
+    assert (try tool.provided(both)).ok() is .None
+}
+
+test "a save that the device runs nothing of builds nothing" {
+    assert !tool.built_for(.Simulator, "plugins/torch/Torch.kt") && !tool.built_for(.Android, "plugins/torch/Torch.swift")
+    assert tool.built_for(.Phone, "Torch.swift") && tool.built_for(.Android, "Torch.kt") && tool.built_for(.Mac, "app.blood") && tool.built_for(.Android, "plugin.json")
+}
+
+test "a compiler's error is its file, line and words" {
+    let kotlin = "Hello.kt:12:9: error: unresolved reference 'shake'.\n        shake()\n        ^^^^^\n"
+    assert tool.what_went_wrong(tool.Ran { ok: false, out: "", err: kotlin }) == "Hello.kt:12:9: error: unresolved reference 'shake'."
+    let xcode = "CompileSwift normal arm64\n/a/Hello.swift:3:5: error: cannot find 'x' in scope\n** BUILD FAILED **"
+    assert tool.what_went_wrong(tool.Ran { ok: false, out: xcode, err: "" }) == "/a/Hello.swift:3:5: error: cannot find 'x' in scope"
+    let linker = "Undefined symbols for architecture arm64:\n  \"_torch\", referenced from:\n      _light in Torch.o\nld: symbol(s) not found\nclang: error: linker command failed"
+    let said = tool.what_went_wrong(tool.Ran { ok: false, out: linker, err: "" })
+    assert said.contains("\"_torch\"") && !said.contains("Torch.o") && said.contains("linker command failed")
+}
+
+test "shortcuts that cannot work are found, and commands that share keys only within one list" {
+    let found = tool.scan_keys("""
+        fn commands() -> Vec<vein.Command<Msg>> {
+            [
+                vein.Command<Msg> { name: "New", send: .New, keys: "cmd+n" },
+                vein.Command<Msg> { name: "Also new", send: .New, keys: "CMD+n" }, // keys: "cmd+q"
+                vein.Command { name: "Quit", send: .Quit, keys: "cmd+q" },
+                vein.Command<Msg> { name: "Find", send: .Find, keys: "cmd+k" },
+            ]
+        }
+        fn other() -> Vec<vein.Command<Msg>> {
+            if done { [vein.Command<Msg> { name: "Done", send: .A, keys: "cmd+n" }] } else { [vein.Command<Msg> { name: "Not done", send: .B, keys: "cmd+n" }] }
+        }
+        let k = Shortcut { keys: "cmd+w" }
+        """, "app.blood", true)
+    assert found.len() == 3
+    assert found[0].starts_with("app.blood:4: two commands") && found[1].starts_with("app.blood:5: \"cmd+q\"") && found[2].starts_with("app.blood:6: \"cmd+k\"")
+}
+
+test "tests that never ran do not look like tests that passed" {
+    // What is left of a program that the system stopped.
+    assert tool.no_report(tool.Ran { ok: false, out: "", err: "" }).contains("out of memory")
+    let oom = tool.no_report(tool.ran(std.sys.Output { status: .Signal { number: 9u8 }, stdout: "", stderr: "" }))
+    assert oom.contains("probably ran out of memory") && oom.contains("--part 1/4")
+    assert tool.no_report(tool.Ran { ok: false, out: "", err: "no such file" }).starts_with("no such file")
+    // Its report is for the tool, not for a person.
+    assert !tool.no_report(tool.Ran { ok: false, out: "{\"choices\":[]}", err: "" }).contains("choices")
+}
+
+test "how long Android says a start took" {
+    assert tool.android_time("Fully drawn com.x/blood.BloodActivity: +2s30ms") == 2030
+    assert tool.android_time("Displayed com.x/blood.BloodActivity for user 0: +987ms") == 987
+    assert tool.android_time("nothing") == 0
+    assert tool.android_memory("           TOTAL PSS:    90112            TOTAL RSS:   180000\n") == 88 && tool.android_memory("No process found") == 0
+    assert tool.middle([5u64, 1u64, 9u64]) == 5
+}
+
+test "what a frame took is read from the app's log, Blood's part beside the painting's" {
+    let log = "--------- beginning of main\n90 frames, own ms: mid 9.10 p95 12.00\n90 frames, whole ms: mid 0.80 p95 1.20\n90 frames, processor ms: mid 0.50 p95 0.90\n120 frames, own ms: mid 3.10 p95 5.00\n120 frames, whole ms: mid 9.00 p95 12.00\n120 frames, processor ms: mid 4.00 p95 6.00\n"
+    let rows = tool.frame_rows([log, "nothing"])
+    assert rows.len() == 3
+    assert rows[0].starts_with("Blood's part of a frame, ms") && rows[0].contains("mid 3.10 p95 5.00") && rows[0].ends_with("-")
+    assert rows[1].starts_with("Processor time of a frame, ms") && rows[1].contains("mid 4.00 p95 6.00")
+    assert rows[2].starts_with("Until a frame is handed over, ms") && rows[2].contains("mid 9.00 p95 12.00")
+}
+
+test "a start without a first frame is said, with what the app said last" {
+    let said = tool.no_first_frame("iPhone 16 Pro", "launching\nfatal: no such symbol")
+    assert said.starts_with("The app drew no first frame on iPhone 16 Pro.") && said.contains("fatal: no such symbol")
+    assert tool.no_first_frame("Sim", "  ").contains("DiagnosticReports")
+}
+
+test "vein add shows the lines a plugin's README says to write, and nothing that drives the terminal" {
+    let readme = "# A\n\n## Use it\n\n```sh\nvein add x\n```\n\n```blood\n.Greet => x\n\nb\u{1b}[2J()\n```\n\n## Work on it\n"
+    assert tool.to_write(readme) == "    .Greet => x\n\n    b[2J()\n"
+    assert tool.to_write("## Use it\n```blood\na\n```\n") == ""
+    assert tool.to_write("# A\n\n## Use it\n\nNothing.\n\n## More\n\n```blood\na\n```\n") == ""
+}
+
+test "a path into a plugin's copy names the folder it was copied from" {
+    let copy = tool.Pack { name: "confetti", folder: ".vein/plugins/confetti", deps: [], source: "/tmp/w/vein-confetti" }
+    let p = tool.Project { home: "/h", root: "/private/tmp/w/notes", pkg: "x", apps: [], packs: [copy] }
+    assert p.short("/tmp/w/notes/.vein/plugins/confetti/Confetti.swift:36:19: error: no") == "/tmp/w/vein-confetti/Confetti.swift:36:19: error: no"
+    assert p.short("/private/tmp/w/notes/.vein/plugins/confetti/confetti.blood:3") == "/tmp/w/vein-confetti/confetti.blood:3"
+    assert p.short("/private/tmp/w/notes/app.blood:1") == "app.blood:1"
+}
+
+test "a plugin's example runs its own tests, and the plugin around it does not run them again" {
+    for root in [".", ""] {
+        let own = tool.Pack { name: "confetti", folder: root.clone(), deps: [] }
+        let shown = tool.Pack { name: "example", folder: "example", deps: [] }
+        let p = tool.Project { home: "/h", root: "/w", pkg: "x", apps: [], packs: [own, shown] }
+        assert p.own_file(root, "confetti_tests.blood") && p.own_file(root, "parts/a_tests.blood")
+        assert !p.own_file(root, "example/app_tests.blood") && p.own_file("example", "app_tests.blood")
+    }
+}
+
+test "the tool's tests are looked for in its folders too, all but those of `live` beside them" {
+    let p = tool.Project { home: "/w", root: "/w", pkg: "x", apps: [], packs: [] }
+    assert p.searched("cli") && p.own_file("cli", "plugins/add_tests.blood") && !p.own_file("cli", "live/reader_tests.blood")
+    assert !p.searched("docs")
+}
+
+test "a test run is as large as the computer's memory allows, and never cuts a file" {
+    // A GitHub Mac has 7 GB, their Linux 16.
+    assert tool.tests_at_once(0) == 40u64 && tool.tests_at_once(7_168) == 120u64 && tool.tests_at_once(15_000) == 240u64
+    let files: Vec<tool.TestFile> = []
+    for n in [30u64, 30, 90, 10, 5] { files.push(tool.TestFile { folder: "a", file: "a/$n", tests: n }) }
+    let runs = tool.in_runs(files, 60)
+    assert runs.map({ r => r.len() }) == [2, 1, 2] && runs[1][0] == "a/90"
+}
+
+test "the parts of a test run hold every file once, and only a big package is cut" {
+    let files: Vec<tool.TestFile> = []
+    for i in 0..20 { files.push(tool.TestFile { folder: "big", file: "big/$i", tests: 10 }) }
+    for i in 0..9 { files.push(tool.TestFile { folder: "small$i", file: "small$i/a", tests: 5 }); files.push(tool.TestFile { folder: "small$i", file: "small$i/b", tests: 5 }) }
+    let all: Vec<str> = []
+    for n in 1..4 {
+        let part = tool.part_of(files, n, 3u64)
+        assert part.len() >= 8
+        for x in part { all.push(x.clone()) }
+        for i in 0..9 { assert part.any({ x => x == "small$i/a" }) == part.any({ x => x == "small$i/b" }) }
+    }
+    assert all.len() == files.len() && tool.part_of(files, 1u64, 1u64).len() == files.len()
+    for f in files { assert all.any { x => x == f.file } }
+    assert (tool.part_from("2/3")?).0 == 2u64
+    for bad in ["", "2", "0/3", "4/3", "a/b"] { assert (try { tool.part_from(bad.clone())? }).ok() is .None }
+}
+
+test "an android start never hands the run's token to the launcher activity" {
+    let steps = tool.android_start("com.example.tasks", ["-BLOOD_HOT", "5000:0123456789abcdef0123456789abcdef"])
+    assert steps.len() == 2
+    assert steps[0].contains("run-as") && std.text.join(steps[0], " ").contains("0123456789abcdef0123456789abcdef > files/vein.token")
+    let start = std.text.join(steps[1], " ")
+    assert start == "shell am start -n com.example.tasks/blood.BloodActivity"
+    // A token that is more than letters and digits would be read by the phone's shell: it is not written.
+    assert tool.android_start("com.example.tasks", ["-BLOOD_HOT", "5000:a; reboot"]).len() == 1
+    // Measuring a start passes nothing.
+    assert tool.android_start("com.example.tasks", []).len() == 1
+}
+
+test "a simulator is an iPhone by what it is, whatever it is called" {
+    assert tool.is_iphone("My test phone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro")
+    assert tool.is_iphone("iPhone 17 Pro", "")
+    assert !tool.is_iphone("iPad Air", "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4")
+}
+
+test "Android starts the plugins that are early, and no list of names of its own" {
+    assert tool.made_kotlin(tool.Typed {}, [], ["shared", "taps"], []).contains("override val early = listOf<String>(\"shared\", \"taps\")\n")
+    assert tool.made_kotlin(tool.Typed {}, [], [], []).contains("override val early = listOf<String>()\n")
+}
+
+test "a plugin with \"early\" is made as the app starts, on Android and the web" {
+    let plugins: Vec<tool.Plugin> = [
+        tool.Plugin { name: "shared".clone(), folder: "a".clone(), info: tool.parse("{\"js\": \"a.js\", \"kotlin\": \"A.kt\", \"early\": true}", "it")? },
+        tool.Plugin { name: "taps".clone(), folder: "b".clone(), info: tool.parse("{\"js\": \"b.js\", \"kotlin\": \"B.kt\"}", "it")? },
+        tool.Plugin { name: "page".clone(), folder: "c".clone(), info: tool.parse("{\"js\": \"c.js\", \"early\": true}", "it")? },
+    ]
+    assert tool.early_kotlin(plugins.clone()) == ["shared"]
+    let script = tool.plugin_script(plugins)
+    assert script.contains("\"shared\": Object.assign(bound(m0, declared[\"shared\"]), { early: true })")
+    assert script.contains("\"taps\": bound(m1, declared[\"taps\"]),")
+}
+
+test "an event of which only the newest counts says so to all three hosts" {
+    let at = tool.Variant { name: "At", wire: "at", doc: "", positional: false, silent: false, stays: false, newest: true, fields: [] }
+    let done = tool.Variant { name: "Done", wire: "done", doc: "", positional: false, silent: false, stays: false, newest: false, fields: [] }
+    let events = tool.Listing { kind: "events", path: "torch.Event", doc: "", cases: [at, done] }
+    let t = tool.Typed { plugins: [tool.Declared { name: "torch", folder: "torch", events: [events] }] }
+    assert tool.made_swift(t, []).contains("var newest: Bool {\n        switch self {\n        case .at: true\n        default: false")
+    assert tool.made_kotlin(t, [], [], []).contains("override val eventNewest: Boolean get() = this is At\n")
+    assert tool.made_js(t, []).contains("at: { name: 'at', newest: true, write:")
+    assert tool.made_js(t, []).contains("done: { name: 'done', write:")
+}
+
+test "a plugin with no file for a platform has its `here` answered there: this device has none" {
+    let call = tool.Variant { name: "Here", wire: "here", doc: "", positional: false, silent: false, stays: false, newest: false, fields: [] }
+    let each = tool.Given { name: "0", type_: "lamp.Here", doc: "" }
+    let answer = tool.Variant { name: "Here", wire: "here", doc: "", positional: true, silent: false, stays: false, newest: false, fields: [each] }
+    let both: Vec<tool.Given> = [tool.Given { name: "red", type_: "native.Here", doc: "" }, tool.Given { name: "far_red", type_: "native.Here", doc: "" }]
+    let t = tool.Typed {
+        plugins: [tool.Declared {
+            name: "lamp", folder: "lamp",
+            calls: [tool.Listing { kind: "calls", path: "lamp.Call", doc: "", cases: [call] }],
+            events: [tool.Listing { kind: "events", path: "lamp.Event", doc: "", cases: [answer] }],
+        }],
+        types: [tool.Travels { path: "lamp.Here", doc: "", fields: both, cases: [] }],
+    }
+    assert tool.made_kotlin(t, [], [], []).contains("override fun absent(name: String): PluginEvent? = when (name) {\n        \"lamp\" -> LampEvent.Here(LampHere(NativeHere.NoneHere, NativeHere.NoneHere))\n")
+    assert tool.made_swift(t, []).contains("case \"lamp\": return LampEvent.here(LampHere(red: .noneHere, farRed: .noneHere))\n")
+    assert tool.made_js(t, []).contains("lamp: { here: () => ({ here: { red: 'noneHere', farRed: 'noneHere' } }) },\n")
+    assert tool.plugin_script([]).contains("for (const name in absent) plugins[name] = bound(absent[name], declared[name])\n")
+    // With a file of its own, the plugin answers itself.
+    assert !tool.made_kotlin(t, [("lamp".clone(), "LampPlugin".clone())], [], []).contains("fun absent")
+    assert !tool.made_swift(t, ["lamp"]).contains("case \"lamp\"")
+    assert !tool.made_js(t, ["lamp"]).contains("lamp: { here:")
+}
+
+/// Whether the build says no to app.json asking for `word`.
+fn painter_refused(word: str) -> bool {
+    let android = tool.Data.Dict([])
+    android.set("painter", tool.text(word))
+    let json = tool.Data.Dict([])
+    json.set("android", android)
+    try { tool.android_painter_known(json.clone())?; false } catch { tool.Stop { words, .. } => words.contains("\"opengl\" or \"auto\"") }
+}
+
+test "an app.json that says dev opens no door in an Android app for people" {
+    let written = tool.Data.Dict([])
+    written.set("dev", .Flag(true))
+    written.set("name", tool.text("X"))
+    assert !tool.android_app_json(written.clone(), false).has("dev") && tool.android_app_json(written.clone(), false).has("name")
+    assert tool.android_app_json(written.clone(), true).has("dev")
+    // Only a painter that app.json asks for goes into the app: the rest of "android" stays behind.
+    let android = tool.Data.Dict([])
+    android.set("painter", tool.text("opengl"))
+    let json = tool.Data.Dict([])
+    json.set("android", android)
+    let asked = tool.android_app_json(json, false)
+    assert asked.word("painter", "") == "opengl" && !asked.has("android") && !tool.android_app_json(written.clone(), false).has("painter")
+    // Forcing Vulkan is a developer's property, so the build says no to it.
+    assert !painter_refused("auto") && !painter_refused("opengl") && painter_refused("vulkan")
+    // What a plugin says is for practice is not in a release.
+    written.set("store", tool.Data.Dict([]))
+    assert !tool.android_app_json(written.clone(), false, ["store"]).has("store") && tool.android_app_json(written, true, ["store"]).has("store")
+}
+
+test "a build for people has nothing of drive in its bridge" {
+    for w in tool.driven_words(false) { assert !w.1.contains("drive") }
+    assert !std.text.join(tool.bridge_deps("tasks", false), " ").contains("drive")
+    assert std.text.join(tool.bridge_deps("tasks", true), " ").contains("drive")
+}
+
+test "a name we changed is said, and only when the compiler does not know it" {
+    assert tool.moved("error: package.blood: dependency 'home' is not a workspace member").len() == 1u64
+    assert tool.moved("rejected unbound_name: home is not bound (app.blood)")[0].contains("widgets")
+    assert tool.moved("rejected unbound_name: phone.ask_review (app.blood)")[0].contains("review")
+    // A call that went to another plugin says which to add.
+    assert tool.moved("rejected unbound_name: web.outside (app.blood)")[0].contains("vein add application")
+    assert !tool.moved("rejected unbound_name: sound.say (app.blood)")[0].contains("vein add")
+    assert tool.moved("rejected unbound_name: vein.unseen is not bound (app.blood)")[0] == "`vein.unseen` is now `e.unseen`."
+    assert tool.moved("rejected unbound_name: homes is not bound (app.blood) .Home(e) => home").len() == 0u64
+    let .Some(now) = tool.now_called("home") else { assert false }
+    assert now == "widgets" && tool.now_called("camera") is .None
+    assert tool.moved("rejected unbound_name: background.download (app.blood)")[0].contains("vein add transfers")
+    assert tool.moved("error: package.blood: dependency 'people' is not a workspace member")[0].contains("contacts or calendar")
+}
+
+test "a JUnit file asked for by a whole path is written there, not under the project" {
+    let p = tool.Project { home: "/h", root: "/w/app", pkg: "x", apps: [], packs: [] }
+    assert p.given("/tmp/report.xml") == "/tmp/report.xml"
+    assert p.given("out/report.xml") == "/w/app/out/report.xml"
+}

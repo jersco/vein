@@ -1,0 +1,33 @@
+// A key that presses or opens something does it once, however long it is held: a held Return opens a menu and does not
+// press its first line, which may be Delete. Arrows, Backspace and what is typed go on repeating.
+
+namespace ui
+
+fn presses_once(key: ui.KeyIn) -> bool { key is .Enter || key is .Space || key is .F { n: 10u8 } }
+
+/// Notes a key going down or coming up, before anything is done with it. A host says which press is a repeat; where it
+/// does not, a key that has not come up since is one.
+fn Scene.note_key<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+    w.eph.repeats = false
+    if ev.kind == ui.engine.EV_KEY_UP { if ev.a == 0 || ev.a == w.eph.held { w.eph.held = 0 } }
+    if ev.kind == ui.engine.EV_BLUR { w.eph.held = 0 }
+    let code = if ev.kind == ui.engine.EV_KEY { ev.a } else if ev.kind == ui.engine.EV_TEXT { ev.b } else { return }
+    if code <= 0 || !ui.presses_once(ui.engine.mac_key(code)) { return }
+    w.eph.repeats = (ev.mods & 16u32) != 0u32 || code == w.eph.held
+    // A Mac says nothing of a key that comes up while Command is down.
+    w.eph.held = if ui.engine.mac_mods(ev.mods).cmd { 0 } else { code }
+}
+
+/// Whether this event is a press still held, with nothing to do. An editor of several lines goes on taking new ones, a
+/// field its spaces, and a box with `on_input` hears the key, marked as a repeat.
+fn Scene.drops_repeat<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
+    if !w.eph.repeats { return false }
+    let key = ui.engine.mac_key(if ev.kind == ui.engine.EV_KEY { ev.a } else { ev.b })
+    if w.eph.input_focused is .Some(_) && ui.bound_owned_key_slot(w, key, ui.engine.mac_mods(ev.mods)) is .None { return false }
+    if w.slab.v.decl.find(w.eph.focus) is .Some(node) {
+        let (lines, field) = ui.engine.field_flags(w.slab.v.decl, node.to_u64())
+        if (key is .Enter && lines) || (key is .Space && field) { return false }
+    }
+    w.key_handled = true
+    true
+}

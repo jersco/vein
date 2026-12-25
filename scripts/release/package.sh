@@ -1,0 +1,18 @@
+# Packs what people install, for the system this runs on: the tool, compiled, with the framework and the starters.
+# Usage: scripts/release/package.sh FOLDER
+set -eu
+cd "$(dirname "$0")/../.."
+out=$1
+mkdir -p "$out"; out=$(cd "$out" && pwd)
+case $(uname -sm) in "Darwin arm64") system=macos-arm64 ;; "Linux x86_64") system=linux-x86_64 ;; "Linux aarch64") system=linux-arm64 ;; *) echo "not a system vein runs on" >&2; exit 1 ;; esac
+# Zig makes a program that older Linuxes run too.
+VEIN_ZIG=1 ./vein version
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' cli/project.blood)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+to=$tmp/vein-$version
+mkdir -p "$to/bin"
+# Only what is in git. The framework's own tests stay here, and the starters keep theirs.
+git ls-files vein LICENSE README.md GLOSSARY.md install.sh docs pkg templates gallery/widget apps/go | grep -v -e '^pkg/.*_tests\.blood$' -e '^apps/go/.*_tests\.blood$' | tar cf - -T - | tar xf - -C "$to"
+cp .toolchain/bin/vein "$to/bin/vein"
+COPYFILE_DISABLE=1 tar czf "$out/vein-$system.tar.gz" -C "$tmp" "vein-$version"
+ls -l "$out/vein-$system.tar.gz"

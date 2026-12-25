@@ -1,0 +1,78 @@
+/// The keys of app.json. vein reads some itself; a package names its own in plugin.json: "config" for what it reads in
+/// the finished app, "practice" for what only builds made for development carry. A key that nobody reads is a mistake,
+/// so it stops the build.
+namespace tool
+
+/// What vein and its hosts read themselves.
+pub const APP_KEYS: [str; 31] = ["about", "actions", "android", "apple_team", "build", "bundle", "domains", "entitlements", "font", "fonts",
+    "github_pages", "guest", "ios", "ipad", "launch", "launch_hold", "links", "live_activities", "macos", "manifest", "name",
+    "plist", "plugins", "privacy", "receives", "sign_in", "symbols", "target", "version", "web_base", "widgets"]
+
+pub fn own_key(key: str) -> bool {
+    for i in 0..APP_KEYS.len() { if key == APP_KEYS[i] { return true } }
+    false
+}
+
+/// What the plugins of an app name under "config" or "practice", each word once.
+pub fn keys_in(used: Vec<Plugin>, list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in used { for k in m.info.words(list) { if !has(out, k) { out.push(k.clone()) } } }
+    out
+}
+
+/// A package there is, with what its plugin.json says: the app may not use it.
+priv struct Said { name: str, info: Data }
+
+fn Project.all_said(p: Project) -> Vec<Said> needs { std.sys.Fs } fails { Stop } {
+    let out: Vec<Said> = []
+    for k in p.packs {
+        let info = p.manifest_data(k.folder)?
+        if info is .Dict(_) { out.push(Said { name: k.name.clone(), info }) }
+    }
+    out
+}
+
+/// The build setting of Xcode's that carries a practice key's value.
+pub fn practice_setting(key: str) -> str { "VEIN_PRACTICE_${std.text.upper(key)}" }
+
+/// What to do to have a plugin in an app.
+fn add_it(plugin: str) -> str { "add it (vein add $plugin)" }
+
+/// Refuses an app.json with a key that nothing reads, or with a list that needs a plugin the app does not use.
+pub fn Project.check_settings(p: Project, a: App) needs { std.sys.Fs } fails { Stop } {
+    // `vein add` writes app.json before the plugin is there.
+    if p.adding { return }
+    // The compiler refuses a link in a package, but not one under a name that begins with a dot, and Xcode copies that
+    // into the app as a link. A cloned project's app would carry a way to a file of the person who builds it.
+    if link_out(p.path(a.path("assets")), p.path(".")) is .Some(at) {
+        fail Stop { words: "$at is a link that leads out of the project. Put the file itself there." }
+    }
+    let used = p.plugins(a.name)?
+    let file = a.path("app.json")
+    let theirs = keys_in(used, "config")
+    for k in keys_in(used, "practice") { theirs.push(k.clone()) }
+    // A package that records reads this one: it is where the app asks for the recording to go on.
+    if recording_service(used) is .Some(_) { theirs.push("background_recording") }
+    for f in a.config.fields() {
+        if own_key(f.key) || has(theirs, f.key) { continue }
+        if now_called(f.key) is .Some(now) { fail Stop { words: "$file has \"${f.key}\", which is now \"$now\"." } }
+        let all = p.all_said()?
+        let near: Vec<str> = []
+        for i in 0..APP_KEYS.len() { near.push(APP_KEYS[i].clone()) }
+        for s in all {
+            let named = s.info.words("config")
+            for k in s.info.words("practice") { named.push(k.clone()) }
+            if s.info.word("background_recording", "") != "" { named.push("background_recording") }
+            if has(named, f.key) { fail Stop { words: "$file has \"${f.key}\", which the ${s.name} plugin reads: ${add_it(s.name)} or take the key out." } }
+            for k in named { near.push(k.clone()) }
+        }
+        fail Stop { words: "$file has \"${f.key}\", which nothing reads.${meant(f.key, near)}" }
+    }
+    // Lists that a plugin has to carry out: (app.json's key, the plugin.json key of the plugin that does).
+    for need in [("actions", "actions"), ("receives", "share_page")] {
+        if a.config.at(need.0).items().len() == 0 || used.any({ m => m.info.has(need.1) }) { continue }
+        let which = p.all_said()?.filter { s => s.info.has(need.1) }
+        let how = if which.len() > 0 { add_it(which[0].name) } else { "add a plugin that has \"${need.1}\" in its plugin.json" }
+        fail Stop { words: "$file has \"${need.0}\", which takes a plugin the app does not use: $how." }
+    }
+}

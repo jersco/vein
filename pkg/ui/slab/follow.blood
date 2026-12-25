@@ -1,0 +1,178 @@
+/// What `View.follow` declared, and what it comes to at the number's value: `commit` reads it while painting.
+namespace ui.engine
+
+/// A node bound to a live number. `x` is the number as of the frame being painted. `ax`, `ay` name the point of the
+/// box it grows about.
+@derive(Copy)
+pub struct FollowAt {
+    node: u32
+    of: ui.Id
+    x: f32
+    stops: [ui.Stop; 3]
+    count: u64
+    ax: f32
+    ay: f32
+    /// Laid on the page behind a layer: its radius rounds off a box that fills the window, and no other.
+    page: bool = false
+}
+
+/// Puts the numbers as they are at `t_ns` into what follows them, and moves, scales and turns their entries.
+@budget(max_heap_allocs: 0)
+fn place_follows(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64) {
+    let slide: u64 = 0
+    for f in mut d.follows {
+        if book.slide_near(f.of, slide) is .Some(i) { slide = i; f.x = book.slides[i].track.sample(t_ns).x }
+    }
+    // Zooms, turns and follows are all in tree order.
+    let next: u64 = 0
+    for z in mut d.zooms {
+        if z.of == ui.Id.none() { continue }
+        if follow_of(d.follows, z.node, z.of, mut next) is .Some(k) {
+            let (a, b, t) = d.follows[k].between()
+            z.s = std.num.max<f32>(lerp(a.scale, b.scale, t), 0.01)
+            z.x = lerp(a.x, b.x, t)
+            z.y = lerp(a.y, b.y, t)
+        }
+    }
+    next = 0
+    for r in mut d.turns {
+        if r.of == ui.Id.none() { continue }
+        if follow_of(d.follows, r.node, r.of, mut next) is .Some(k) {
+            let (a, b, t) = d.follows[k].between()
+            r.degrees = lerp(a.turn, b.turn, t)
+        }
+    }
+}
+
+/// The follow that binds `node` to `of`. `next` is the first one that is not of an earlier node.
+@budget(max_heap_allocs: 0)
+priv fn follow_of(follows: Vec<ui.engine.FollowAt>, node: u32, of: ui.Id, mut next: u64) -> Option<u64> {
+    while next < follows.len() && follows[next].node < node { next += 1 }
+    let k = next
+    while k < follows.len() && follows[k].node == node {
+        if follows[k].of == of { return .Some(k) }
+        k += 1
+    }
+    .None
+}
+
+/// The two stops the number is between, or nearest to, and how far it is from the first to the second.
+@budget(max_heap_allocs: 0)
+priv fn FollowAt.between(f: ui.engine.FollowAt) -> (ui.Stop, ui.Stop, f32) {
+    let a = f.stops[0u64]
+    let b = f.stops[1u64]
+    if f.count == 3 && f.x > b.at { a = b; b = f.stops[2u64] }
+    let span = b.at - a.at
+    let t = if span == 0.0 { 1.0 } else { (f.x - a.at) / span }
+    (a, b, if std.f32.is_finite(t) { t } else { 0.0 })
+}
+
+priv fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Points it is wider and taller than laid out.
+@budget(max_heap_allocs: 0)
+fn FollowAt.grown(f: ui.engine.FollowAt) -> (f32, f32) {
+    let (a, b, t) = f.between()
+    (lerp(a.wider, b.wider, t), lerp(a.taller, b.taller, t))
+}
+
+/// How far a follow that made node `i` wider or taller moved its left and top. What is in it stays where it was laid.
+@budget(max_heap_allocs: 0)
+fn Decl.grown_from(d: ui.engine.Decl, i: u64) -> (f32, f32) {
+    // Follows are in the order of their nodes: find the first of `i`.
+    let (low, high) = (0u64, d.follows.len())
+    while low < high {
+        let mid = (low + high) / 2u64
+        if d.follows[mid].node.to_u64() < i { low = mid + 1u64 } else { high = mid }
+    }
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    while low < d.follows.len() && d.follows[low].node.to_u64() == i {
+        let f = d.follows[low]
+        low += 1u64
+        let (wider, taller) = f.grown()
+        x += wider * f.ax
+        y += taller * f.ay
+    }
+    (x, y)
+}
+
+/// Writes opacity, corner, colors and shadow into `st` and returns the opacity it multiplied by.
+@budget(max_heap_allocs: 0)
+fn FollowAt.dress(f: ui.engine.FollowAt, mut st: ui.Style, whole: bool) -> f32 {
+    let (a, b, t) = f.between()
+    let held = ui.clamp01(t)
+    let faded = ui.clamp01(lerp(a.opacity, b.opacity, held))
+    st.opacity = st.opacity * faded
+    if (a.radius is .Some(_) || b.radius is .Some(_)) && (!f.page || whole) {
+        st.radius = ui.nonneg_f32(lerp(a.radius ?? st.radius, b.radius ?? st.radius, held))
+        st.radii = .None
+        // A page is cut to its corners only while it has some: at home it costs nothing.
+        if f.page && st.radius > 0.0 {
+            st.corners = .Rounded
+            st.clip_children = true
+        }
+    }
+    if a.fill is .Some(_) || b.fill is .Some(_) {
+        let was = st.bg
+        let now = blend(a.fill, b.fill, was, held)
+        // A box that looks the same under a pointer and a finger as at rest goes on doing so.
+        if st.hover_bg == was { st.hover_bg = .Some(now) }
+        if st.pressed_bg == was { st.pressed_bg = .Some(now) }
+        st.bg = .Some(now)
+    }
+    if a.ink is .Some(_) || b.ink is .Some(_) { st.color = .Some(blend(a.ink, b.ink, st.color, held)) }
+    if a.shadow is .Some(_) || b.shadow is .Some(_) {
+        st.shadow_alpha = ui.clamp01(lerp(a.shadow ?? st.shadow_alpha, b.shadow ?? st.shadow_alpha, held))
+    }
+    faded
+}
+
+/// Between `a` and `b`, one of which is set; an unset one is the style's `own`, or the other one, gone clear.
+@budget(max_heap_allocs: 0)
+priv fn blend(a: Option<ui.Color>, b: Option<ui.Color>, own: Option<ui.Color>, t: f32) -> ui.Color {
+    let other = a ?? b ?? ui.Color.clear()
+    let unset = own ?? other.with_alpha(0.0)
+    ui.Color.mix_srgb(a ?? unset, b ?? unset, t)
+}
+
+/// Puts what follows a number at node `i` into `shown`, and returns the opacity it multiplies by. `next` is the first
+/// follow not seen yet: nodes come in order.
+@budget(max_heap_allocs: 0)
+fn Decl.follow_into(d: ui.engine.Decl, mut shown: ui.engine.Shown, i: u64, mut next: u64) -> f32 {
+    let op: f32 = 1.0
+    while next < d.follows.len() && d.follows[next].node.to_u64() <= i {
+        let f = d.follows[next]
+        next = next + 1u64
+        if f.node.to_u64() != i { continue }
+        let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
+        let window = shown.presented[0u64]
+        op = op * f.dress(mut st[0u64], shown.presented[i].w >= window.w - 0.5 && shown.presented[i].h >= window.h - 0.5)
+        let (wider, taller) = f.grown()
+        if wider != 0.0 || taller != 0.0 {
+            let at = shown.presented[i]
+            shown.presented[i] = ui.Rect { x: at.x - wider * f.ax, y: at.y - taller * f.ay, w: ui.nonneg_f32(at.w + wider), h: ui.nonneg_f32(at.h + taller) }
+        }
+    }
+    op
+}
+
+/// Whether `View.place` put node `i` somewhere: a new layout does not slide it there. `next` as in `follow_into`.
+@budget(max_heap_allocs: 0)
+fn Decl.placed_at(d: ui.engine.Decl, i: u64, mut next: u64) -> bool {
+    let placed = false
+    while next < d.shifts.len() && d.shifts[next].node.to_u64() <= i {
+        if d.shifts[next].node.to_u64() == i && d.shifts[next].placed { placed = true }
+        next += 1u64
+    }
+    placed
+}
+
+/// What a zoom does to a node that was laid out at `r`.
+@budget(max_heap_allocs: 0)
+fn ZoomAt.step(z: ui.engine.ZoomAt, r: ui.Rect) -> ui.engine.Zoomed {
+    ui.engine.Zoomed { rest: r, s: z.s, tx: (r.x + r.w * z.ax) * (1.0 - z.s) + z.x, ty: (r.y + r.h * z.ay) * (1.0 - z.s) + z.y }
+}
+
+/// Whether it changes nothing: what follows a number may be at rest just now.
+@budget(max_heap_allocs: 0)
+fn ZoomAt.rests(z: ui.engine.ZoomAt) -> bool { z.s == 1.0 && z.x == 0.0 && z.y == 0.0 }

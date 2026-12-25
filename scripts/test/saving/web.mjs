@@ -1,0 +1,289 @@
+// What Vein's web host keeps when a page is closed, reloaded or killed, in real browsers. `sh scripts/test/saving/run.sh web`
+// builds the app and runs this; name engines after it for more than Chromium.
+import http from 'node:http'
+import { execFileSync, execSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { extname, join, resolve } from 'node:path'
+
+const require = createRequire(join(process.cwd(), 'x.js'))
+let playwright
+try { playwright = require(process.env.PLAYWRIGHT ?? 'playwright') } catch { playwright = require(join(execSync('npm root -g', { encoding: 'utf8' }).trim(), 'playwright')) }
+
+const root = resolve(process.argv[2] ?? 'build/web/savingapp')
+const engines = process.argv.length > 3 ? process.argv.slice(3) : ['chromium']
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml' }
+const server = http.createServer((q, r) => {
+    if (q.url.startsWith('/blank')) { r.writeHead(200, { 'content-type': 'text/html' }); return r.end('<!doctype html>blank') }
+    let file = join(root, decodeURIComponent(q.url.split(/[?#]/)[0]))
+    if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, 'index.html')
+    r.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' })
+    r.end(readFileSync(file))
+}).listen(0)
+const site = `http://localhost:${server.address().port}`
+const OLD = 'blood:com.example.saving', DB = `${OLD}:state`
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const failed = []
+let engine
+const check = (what, ok, but) => { if (!ok) failed.push(`${engine}: ${what}`); console.log(ok ? `✓ ${engine}: ${what}` : `✗ ${engine}: ${what}: ${but}`) }
+
+/** Notes every write of the app's state. */
+const watch = (OLD) => {
+    window.writes = []
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (value, key) { if (key === 'data') window.writes.push(performance.now()); return put.call(this, value, key) }
+    const set = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) { if (key === OLD) window.writes.push(performance.now()); return set.call(this, key, value) }
+}
+
+for (engine of engines) {
+    const dir = mkdtempSync(join(tmpdir(), 'saving-'))
+    let context
+    const launch = async () => {
+        context = await playwright[engine].launchPersistentContext(dir, { viewport: { width: 390, height: 844 } })
+        await context.addInitScript(watch, OLD)
+    }
+    await launch()
+    /** A page of the same address with nothing of the app on it, to read and write what is kept. */
+    const beside = async (body, arg) => {
+        const page = await context.newPage()
+        await page.goto(`${site}/blank`)
+        const got = await page.evaluate(body, arg)
+        await page.close()
+        return got
+    }
+    const clear = () => beside(async ([OLD, DB]) => {
+        localStorage.clear()
+        await new Promise((ok) => { const r = indexedDB.deleteDatabase(DB); r.onsuccess = r.onerror = ok })
+    }, [OLD, DB])
+    const seedOld = (kept) => beside(([OLD, text]) => localStorage.setItem(OLD, btoa(text)), [OLD, JSON.stringify(kept)])
+    const seed = (kept) => beside(async ([DB, text]) => {
+        const db = await new Promise((ok) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore('state'); r.onsuccess = () => ok(r.result) })
+        await new Promise((ok) => { const t = db.transaction('state', 'readwrite'), s = t.objectStore('state'); s.put(new TextEncoder().encode(text), 'data'); s.put(Date.now(), 'at'); t.oncomplete = ok })
+        db.close()
+    }, [DB, JSON.stringify(kept)])
+    /** What is on disk now: the count, and whether the old place still holds something. */
+    const stored = () => beside(async ([OLD, DB]) => {
+        const names = (await indexedDB.databases?.())?.map((d) => d.name)
+        let data
+        if (!names || names.includes(DB)) {
+            const db = await new Promise((ok) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore('state'); r.onsuccess = () => ok(r.result) })
+            data = await new Promise((ok) => { const r = db.transaction('state').objectStore('state').get('data'); r.onsuccess = () => ok(r.result) })
+            db.close()
+        }
+        const old = localStorage.getItem(OLD)
+        const text = old !== null ? atob(old) : data ? new TextDecoder().decode(data) : '{}'
+        const kept = JSON.parse(text || '{}')
+        return { n: kept.n ?? 0, left: kept.left ?? 0, old: old !== null }
+    }, [OLD, DB])
+    const open = async ({ before, wait = 60000 } = {}) => {
+        const page = await context.newPage()
+        page.errors = []
+        page.on('pageerror', (e) => page.errors.push(e.message))
+        if (before) await page.addInitScript(before, OLD)
+        await page.goto(`${site}/`)
+        await page.waitForFunction(() => window.blood && performance.getEntriesByName('blood:frame').length, null, { timeout: wait })
+        // The app has heard that it started.
+        await page.waitForTimeout(200)
+        return page
+    }
+    const has = (page) => page.evaluate(() => { const s = JSON.parse(new TextDecoder().decode(window.blood.saved())); return { n: s.n, filler: s.filler.length } })
+    const reopened = async () => { const page = await open(); const got = await has(page); await page.close(); return got }
+    const tap = (page, times = 1) => (async () => { for (let i = 0; i < times; i++) await page.keyboard.press('Enter') })()
+    // How a page goes. A plain close runs no handlers in Chromium and Firefox. WebKit's runs them, and it never says that
+    // a page closed the other way is gone.
+    const silent = engine !== 'webkit'
+    const goes = {
+        'closed': silent ? async (page) => { const gone = page.waitForEvent('close'); await page.close({ runBeforeUnload: true }); await gone } : (page) => page.close(),
+        ...(silent && { 'closed without a word': (page) => page.close() }),
+        'reloaded': async (page) => { await page.reload(); await page.close() },
+        'left for another page': async (page) => { await page.goto(`${site}/blank`); await page.close() },
+    }
+
+    try {
+        await clear()
+        await seedOld({ n: 7 })
+        let page = await open()
+        check('what was kept before is taken over', (await has(page)).n === 7, JSON.stringify(await has(page)))
+        await page.waitForTimeout(500)
+        await page.close()
+        let at = await stored()
+        check('and removed from where it was', !at.old && at.n === 7, JSON.stringify(at))
+        check('and is there the next time', (await reopened()).n === 7)
+
+        await clear()
+        await seedOld({ n: 7 })
+        page = await open({ before: () => { IDBObjectStore.prototype.put = () => { throw new Error('cut off') } } })
+        await page.close()
+        at = await stored()
+        check('cut off while taking over, the old place keeps it', at.old && at.n === 7, JSON.stringify(at))
+        check('and it is taken over the next time', (await reopened()).n === 7)
+
+        await clear()
+        await seed({ n: 3 })
+        await seedOld({ n: 9 })
+        const newest = (await reopened()).n
+        check('a tab of an older build wrote after: that is the newest', newest === 9, `n=${newest}`)
+
+        for (const [how, go] of Object.entries(goes)) {
+            await clear()
+            page = await open()
+            await tap(page)
+            await go(page)
+            check(`a tap, and the page ${how} at once`, (await reopened()).n === 1, JSON.stringify(await stored()))
+            await clear()
+            page = await open()
+            await tap(page, 2)
+            await go(page)
+            check(`two taps, and the page ${how} before the second write was due`, (await reopened()).n === 2, JSON.stringify(await stored()))
+        }
+
+        // Left, but not gone.
+        const leaves = {
+            'the page is hidden': () => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')) },
+            'another window comes to the front': () => window.dispatchEvent(new Event('blur')),
+        }
+        for (const [how, leave] of Object.entries(leaves)) {
+            await clear()
+            page = await open()
+            await page.waitForTimeout(1200)
+            await tap(page, 2)
+            await page.evaluate(leave)
+            await page.waitForTimeout(200)
+            at = await stored()
+            check(`when ${how}, what waits is written at once`, at.n === 2, JSON.stringify(at))
+            if (how === 'the page is hidden') check('and what the app changes as it is left', at.left === 1, JSON.stringify(at))
+            await page.close()
+        }
+
+        await clear()
+        page = await open()
+        await page.waitForTimeout(1200)
+        await page.evaluate(() => { window.writes.length = 0 })
+        const began = Date.now()
+        for (let i = 0; Date.now() - began < 4000; i++) { await tap(page); await page.waitForTimeout(30) }
+        const times = await page.evaluate(() => window.writes), seconds = (Date.now() - began) / 1000
+        const gaps = times.slice(1).map((t, i) => t - times[i])
+        const during = await stored(), count = (await has(page)).n
+        check('a busy app writes once a second', times.length >= 3 && times.length <= seconds + 1.5 && Math.min(...gaps) > 950, `${times.length} writes in ${seconds.toFixed(1)} s, ${Math.min(...gaps).toFixed(0)} ms apart at least`)
+        check('and is never more than about that behind', during.n > 0 && count - during.n <= count / seconds * 1.6, `${during.n} of ${count} on disk`)
+        await page.waitForTimeout(1500)
+        at = await stored()
+        check('and writes the last change when it stops', at.n === (await has(page)).n, `${at.n} of ${(await has(page)).n}`)
+        // Left while it is busy: what it changes on and on is not written on and on. At once, three more, then as before.
+        // Behind another window it still hears taps, which a hidden page does not.
+        const had = (await has(page)).n
+        await page.evaluate(() => { window.writes.length = 0 })
+        await page.evaluate(leaves['another window comes to the front'])
+        for (let i = 0; i < 12; i++) { await tap(page); await page.waitForTimeout(60) }
+        const since = await page.evaluate(() => window.writes.length), made = (await has(page)).n - had
+        check('left while busy, it does not write at every change', made === 12 && since <= 7, `${since} writes for ${made} changes`)
+        await page.close()
+
+        await clear()
+        page = await open()
+        await page.waitForTimeout(1200)
+        // Neither timers nor the browser's "written" reach it, as on a page that draws and is typed at without a pause.
+        await page.evaluate(() => {
+            window.writes.length = 0
+            window.setTimeout = () => 0
+            const db = window.blood.store.db, begin = db.transaction.bind(db)
+            db.transaction = (...a) => Object.defineProperty(begin(...a), 'oncomplete', { set() {} })
+        })
+        for (let i = 0; i < 40; i++) { await tap(page); await page.waitForTimeout(100) }
+        const unhelped = await page.evaluate(() => window.writes.length)
+        check('also when the page keeps its timers and answers waiting', unhelped >= 3, `${unhelped} writes in 4 s`)
+        await page.close()
+
+        // The browser itself is killed, as by a crash or a phone short of memory.
+        await clear()
+        page = await open()
+        await tap(page)
+        await page.waitForTimeout(700)
+        execFileSync('pkill', ['-9', '-f', dir])
+        await sleep(1000)
+        await context.close().catch(() => {})
+        await launch()
+        const after = (await reopened()).n
+        check('a browser killed a moment after a tap has it', after === 1, `n=${after}`)
+
+        // Two tabs: the one left writes what it holds before the other can change anything.
+        await clear()
+        const first = await open()
+        await first.waitForTimeout(1200)
+        await tap(first, 2)
+        await first.evaluate(() => window.dispatchEvent(new Event('blur')))
+        const second = await open()
+        check('a second tab reads what the first holds', (await has(second)).n === 2, JSON.stringify(await has(second)))
+        await tap(second)
+        await second.waitForTimeout(1500)
+        at = await stored()
+        check('and the newest change stays', at.n === 3, JSON.stringify(at))
+        await first.close()
+        await second.close()
+        const both = (await reopened()).n
+        check('also after both are closed', both === 3, `n=${both}`)
+
+        await clear()
+        await seed({ n: 0, filler: 'x'.repeat(5_000_000) })
+        page = await open()
+        await tap(page)
+        await page.waitForTimeout(1500)
+        await page.close()
+        const big = await reopened()
+        check('5 MB of state is kept', big.n === 1 && big.filler === 5_000_000, JSON.stringify(big))
+
+        // The browser does not finish the write of a page that goes: the last word is what is left.
+        await clear()
+        page = await open()
+        await tap(page)
+        await page.waitForTimeout(300)
+        await page.evaluate(() => { IDBTransaction.prototype.commit = function () { this.abort() } })
+        await tap(page)
+        await goes.closed(page)
+        check('a write the browser did not finish is made up for', (await reopened()).n === 2, JSON.stringify(await stored()))
+
+        await clear()
+        page = await open()
+        await page.evaluate(() => window.blood.store.db?.close())
+        await tap(page)
+        await page.waitForTimeout(500)
+        at = await stored()
+        check('a connection the browser lost is made again', at.n === 1, JSON.stringify(at))
+        await page.close()
+
+        // Storage that is refused never stops the app.
+        await clear()
+        page = await open({ wait: 15000, before: () => {
+            indexedDB.open = () => { throw new DOMException('refused', 'SecurityError') }
+            Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('refused', 'SecurityError') } })
+        } }).catch(() => null)
+        if (page) { await tap(page, 2); await page.waitForTimeout(1500) }
+        check('with all storage refused the app runs', page && (await has(page)).n === 2 && !page.errors.length, page ? page.errors.join('; ') : 'it did not start')
+        await page?.close()
+
+        await clear()
+        const without = () => { indexedDB.open = () => { throw new DOMException('refused', 'InvalidStateError') } }
+        page = await open({ before: without })
+        await tap(page)
+        await goes.closed(page)
+        page = await open({ before: without })
+        check('without IndexedDB it is kept as before', (await has(page)).n === 1, JSON.stringify(await has(page)))
+        await page.close()
+
+        await clear()
+        await seed({ n: 5 })
+        page = await open({ before: () => { indexedDB.open = () => ({}) }, wait: 20000 })
+        await tap(page)
+        await page.waitForTimeout(1500)
+        await page.close()
+        check('a store that does not answer does not stop the app', true)
+        check('and what it holds is not written over', (await reopened()).n === 5, JSON.stringify(await stored()))
+    } catch (e) { check('ran to the end', false, e.message.split('\n')[0]) }
+    await context.close().catch(() => {})
+    rmSync(dir, { recursive: true, force: true })
+}
+server.close()
+if (failed.length) { console.log(`${failed.length} failed`); process.exit(1) }
+console.log('all passed')

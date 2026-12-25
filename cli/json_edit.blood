@@ -1,0 +1,144 @@
+/// One member put into a JSON file that a person keeps, with every other byte of it as it was.
+namespace tool
+
+/// Where a member of an object is in the text.
+struct Span { key: str, from: u64, to: u64, at: u64 }
+
+fn json_space(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
+
+fn json_after_space(s: str, i: u64) -> u64 {
+    let at = i
+    while at < s.len() && json_space(s.byte(at)) { at += 1 }
+    at
+}
+
+/// After the string that opens at `i`.
+fn json_after_string(s: str, i: u64) -> u64 {
+    let at = i + 1
+    while at < s.len() && s.byte(at) != '"' { at += if s.byte(at) == '\\' { 2 } else { 1 } }
+    at + 1
+}
+
+/// After the value that starts at `i`.
+fn json_after_value(s: str, i: u64) -> u64 {
+    if i >= s.len() { return i }
+    let first = s.byte(i)
+    if first == '"' { return json_after_string(s, i) }
+    if first != '{' && first != '[' {
+        let at = i
+        while at < s.len() && !json_space(s.byte(at)) && s.byte(at) != ',' && s.byte(at) != '}' && s.byte(at) != ']' { at += 1 }
+        return at
+    }
+    let deep: u64 = 0
+    let at = i
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == '"' { at = json_after_string(s, at); continue }
+        if b == '{' || b == '[' { deep += 1 }
+        else if b == '}' || b == ']' { deep -= 1; if deep == 0 { return at + 1 } }
+        at += 1
+    }
+    at
+}
+
+/// The members of the object that opens at `open`, in a text that is known to be JSON.
+fn members_at(s: str, open: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let at = json_after_space(s, open + 1)
+    while at < s.len() && s.byte(at) == '"' {
+        let named = json_after_string(s, at)
+        let key = ""
+        try { key = parse(s[at..named].clone(), "a name")?.str_or("") } catch { Stop { .. } => () }
+        let from = json_after_space(s, json_after_space(s, named) + 1)
+        let to = json_after_value(s, from)
+        out.push(Span { key, from, to, at })
+        at = json_after_space(s, to)
+        if at >= s.len() || s.byte(at) != ',' { break }
+        at = json_after_space(s, at + 1)
+    }
+    out
+}
+
+/// The blanks before `at` on its line, or none when something else stands there.
+fn indent_at(s: str, at: u64) -> Option<str> {
+    let from = at
+    while from > 0 && (s.byte(from - 1) == 32 || s.byte(from - 1) == 9) { from -= 1 }
+    if from == 0 || s.byte(from - 1) == 10 { .Some(s[from..at].clone()) } else { .None }
+}
+
+/// A value as it is written under `indent`: an object on lines of its own, anything else on one. With no indent, all of
+/// it on one line.
+fn json_laid(d: Data, indent: Option<str>, unit: str) -> str {
+    if !(d is .Dict(_)) { return d.json() }
+    let fields = d.fields()
+    match indent {
+        .Some(i) => {
+            let lines = fields.map { f => "$i$unit${quoted(f.key)}: ${json_laid(f.value.clone(), .Some("$i$unit"), unit)}" }
+            "{\n${std.text.join(lines, ",\n")}\n$i}"
+        },
+        .None => "{${std.text.join(fields.map { f => "${quoted(f.key)}: ${json_laid(f.value.clone(), .None, unit)}" }, ", ")}}",
+    }
+}
+
+/// `value` under the names of `path` from the one numbered `from` on: what is put where they are not there yet.
+fn json_under(path: Vec<str>, from: u64, value: Data) -> Data {
+    let d = value.clone()
+    for k in 0..path.len() - from { d = make([(path[path.len() - 1u64 - k].clone(), d)]) }
+    d
+}
+
+/// What an edit of a JSON file comes to: its new text, and what changes, "" when nothing does.
+pub struct Edited { pub text: str, pub change: str }
+
+/// `had`, a JSON object or nothing yet, with `value` under the names of `path`: added, or put in place of what was there.
+/// Everything else is left as it was. `file` is what it is called when it cannot be changed.
+pub fn with_member(had: str, path: Vec<str>, value: Data, file: str) -> Edited fails { Stop } {
+    if had.trim() == "" {
+        let text = "${json_laid(json_under(path.clone(), 0, value.clone()), .Some(""), "  ")}\n"
+        return Edited { change: "It is new:\n$text", text }
+    }
+    if !(parse(had, file)? is .Dict(_)) { fail Stop { words: "$file is not a JSON object. Nothing was written." } }
+    let open = json_after_space(had, if had.starts_with("\u{feff}") { 3u64 } else { 0u64 })
+    let top = members_at(had, open)
+    let unit: str = if top.len() > 0 { indent_at(had, top[0].at) ?? "  " } else { "  " }
+    // The blanks before the name of the object that is open.
+    let above: Option<str> = .Some("")
+    for k in 0..path.len() {
+        let held = members_at(had, open)
+        let found: Option<u64> = .None
+        for i in 0..held.len() { if held[i].key == path[k] { found = .Some(i) } }
+        let .Some(i) = found else {
+            let indent: Option<str> = if held.len() > 0 { indent_at(had, held[0].at) } else if above is .Some(a) { .Some(if k == 0u64 { unit.clone() } else { "$a$unit" }) } else { .None }
+            let member = "${quoted(path[k])}: ${json_laid(json_under(path.clone(), k + 1u64, value.clone()), indent.clone(), unit)}"
+            let change = if k == 0u64 { "Adds:\n$member" } else { "Adds to \"${path[k - 1u64]}\":\n$member" }
+            return Edited { text: put_first(had, open, held.len() == 0, indent, member), change }
+        }
+        let m_at = held[i].at
+        let from = held[i].from
+        let to = held[i].to
+        if k + 1u64 == path.len() {
+            let next = json_laid(value.clone(), indent_at(had, m_at), unit)
+            let old = had[from..to].clone()
+            if old == next { break }
+            return Edited { text: "${had[0..from]}$next${had[to..]}", change: "\"${path[k]}\" was:\n$old\nand becomes:\n$next" }
+        }
+        if had.byte(from) != '{' { fail Stop { words: "\"${path[k]}\" in $file is not an object. Nothing was written." } }
+        above = indent_at(had, m_at)
+        open = from
+    }
+    Edited { text: had.clone(), change: "" }
+}
+
+/// `member` as the first of the object that opens at `open`.
+fn put_first(had: str, open: u64, empty: bool, indent: Option<str>, member: str) -> str {
+    let after = open + 1
+    match indent {
+        // An empty object closes on a line of its own, one step back.
+        .Some(i) => if empty {
+            let close = json_after_space(had, after)
+            let back = if i.len() >= 2 { i[0..i.len() - 2].clone() } else { "" }
+            "${had[0..after]}\n$i$member\n$back${had[close..]}"
+        } else { "${had[0..after]}\n$i$member,${had[after..]}" },
+        .None => "${had[0..after]}$member${if empty { "" } else { ", " }}${had[after..]}",
+    }
+}

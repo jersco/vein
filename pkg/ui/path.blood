@@ -1,0 +1,273 @@
+/// Shapes of your own, filled: an outline of lines and curves, and the triangles that fill it.
+namespace ui.canvas
+
+/// The outline of a shape. It closes by itself.
+///
+/// ```blood
+/// let drop = ui.canvas.Path.at(12.0, 0.0).curve(12.0, 0.0, 24.0, 14.0, 24.0, 22.0).curve(24.0, 34.0, 0.0, 34.0, 0.0, 22.0).curve(0.0, 14.0, 12.0, 0.0, 12.0, 0.0)
+/// v.canvas_static("drop", ui.Size { w: 24.0, h: 32.0 }) { mut g => g.fill(drop, ink) }
+/// ```
+///
+/// Curves become short lines, few for a small shape. One canvas has room for `CTX_TRIS` triangles, about as many as its
+/// shapes have lines: a disc 100 points across takes 55. What does not fit is left out, and `Ctx.missed` counts it.
+pub struct Path { pub points: Vec<Pt> = [], holes: Vec<Vec<Pt>> = [] }
+
+/// A path that begins at `x`, `y`.
+pub fn Path.at(x: f32, y: f32) -> Path { Path { points: [Pt { x, y }] } }
+
+pub fn Path.line(move p: Path, x: f32, y: f32) -> Path { p.points.push(Pt { x, y }); p }
+
+/// A curve to `x`, `y` with a handle for each end, as in SVG's `C` and SwiftUI's `addCurve`.
+pub fn Path.curve(move p: Path, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) -> Path {
+    let from = p.last()
+    // How far the handles are from an even straight line says how much it bends.
+    let bend = std.num.max<f32>(length(from.x - 2.0 * x1 + x2, from.y - 2.0 * y1 + y2), length(x1 - 2.0 * x2 + x, y1 - 2.0 * y2 + y))
+    let n = std.num.min<u64>(std.num.max<u64>(std.f32.ceil(std.f32.sqrt(0.75 * bend / FLAT)).to_u64(), 1), 32)
+    for i in 1..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        p.points.push(Pt { x: a * from.x + b * x1 + c * x2 + d * x, y: a * from.y + b * y1 + c * y2 + d * y })
+    }
+    p
+}
+
+/// An oval, `w` by `h`, around `x`, `y`.
+pub fn Path.oval(x: f32, y: f32, w: f32, h: f32) -> Path {
+    let n = std.num.min<u64>(std.num.max<u64>((3.2 * std.f32.sqrt(std.num.max<f32>(w, h) / FLAT * 0.25)).to_u64(), 8), 48)
+    let p = Path {}
+    for i in 0..n {
+        let a = i.to_f32() * ui.motion.TAU / n.to_f32()
+        p.points.push(Pt { x: x + w * 0.5 * std.f32.cos(a), y: y + h * 0.5 * std.f32.sin(a) })
+    }
+    p
+}
+
+/// The same shape with each point moved: turned, stretched, bent. Its holes go along.
+@inline
+pub fn Path.map(p: Path, to: |Pt| -> Pt) -> Path {
+    // The outline is number 0 and the holes follow, so that `to` is called in one place.
+    let all: Vec<Vec<Pt>> = []
+    for k in 0..p.rims() {
+        let moved: Vec<Pt> = []
+        for i in 0..p.rim_len(k) { moved.push(to(p.rim_at(k, i))) }
+        all.push(moved)
+    }
+    Path.of_rims(all)
+}
+
+/// The shape with `hole` cut out of it, so that what is behind shows through. A round or square hole may also reach over
+/// the edge, and takes a bite out of it. Holes do not touch each other.
+pub fn Path.cut(move p: Path, hole: Path) -> Path { p.holes.push(hole.points.clone()); p }
+
+pub fn Path.rims(p: Path) -> u64 { 1 + p.holes.len() }
+pub fn Path.rim_len(p: Path, k: u64) -> u64 { if k == 0 { p.points.len() } else { p.holes[k - 1].len() } }
+pub fn Path.rim_at(p: Path, k: u64, i: u64) -> Pt { if k == 0 { p.points[i] } else { p.holes[k - 1][i] } }
+pub fn Path.of_rims(all: Vec<Vec<Pt>>) -> Path {
+    let out = Path {}
+    for k in 0..all.len() { if k == 0 { out.points = all[k].clone() } else { out.holes.push(all[k].clone()) } }
+    out
+}
+
+/// How far a line may be from the curve it stands for, in points. A quarter of a pixel cannot be seen.
+priv const FLAT: f32 = 0.08
+
+priv fn Path.last(p: Path) -> Pt { if p.points.len() > 0 { p.points[p.points.len() - 1] } else { Pt { x: 0.0, y: 0.0 } } }
+priv fn length(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+/// Twice the area of `a`, `b`, `c`, below zero when they turn the other way.
+priv fn turn(a: Pt, b: Pt, c: Pt) -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+/// `points` without those on top of the one before, which make no edge.
+priv fn tidy(points: [Pt]) -> Vec<Pt> {
+    let rim: Vec<Pt> = []
+    for x in points { if rim.len() == 0 || length(x.x - rim[rim.len() - 1].x, x.y - rim[rim.len() - 1].y) > 0.001 { rim.push(x) } }
+    while rim.len() > 1 && length(rim[0].x - rim[rim.len() - 1].x, rim[0].y - rim[rim.len() - 1].y) <= 0.001 { rim.truncate(rim.len() - 1) }
+    rim
+}
+
+/// Twice the area inside, below zero when the outline goes round the other way, and the middle of it.
+priv fn weigh(rim: [Pt]) -> (f32, Pt) {
+    let n = rim.len()
+    let area: f32 = 0.0
+    let (cx, cy): (f32, f32) = (0.0, 0.0)
+    for i in 0..n {
+        let k = turn(rim[0], rim[i], rim[(i + 1) % n])
+        area += k
+        cx += k * (rim[0].x + rim[i].x + rim[(i + 1) % n].x) / 3.0
+        cy += k * (rim[0].y + rim[i].y + rim[(i + 1) % n].y) / 3.0
+    }
+    (area, if area == 0.0 { rim[0] } else { Pt { x: cx / area, y: cy / area } })
+}
+
+priv fn same(a: Pt, b: Pt) -> bool { a.x == b.x && a.y == b.y }
+
+/// Whether the lines `a` to `b` and `c` to `d` cross each other between their ends.
+priv fn cross(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
+    if same(a, c) || same(a, d) || same(b, c) || same(b, d) { return false }
+    turn(a, b, c) * turn(a, b, d) <= 0.0 && turn(c, d, a) * turn(c, d, b) <= 0.0
+}
+
+priv fn crosses(a: Pt, b: Pt, rim: [Pt]) -> bool {
+    for i in 0..rim.len() { if cross(a, b, rim[i], rim[(i + 1) % rim.len()]) { return true } }
+    false
+}
+
+/// Whether `p` is inside `rim`.
+priv fn holds(rim: [Pt], p: Pt) -> bool {
+    let within = false
+    for i in 0..rim.len() {
+        let (a, b) = (rim[i], rim[(i + 1) % rim.len()])
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { within = !within }
+    }
+    within
+}
+
+/// Where the edges of `rim` and `hole` cross: the number of each edge and how far along it.
+@derive(Copy)
+priv struct Meet { i: u64, t: f32, j: u64, u: f32, at: Pt }
+priv fn meets(rim: [Pt], hole: [Pt]) -> Vec<Meet> {
+    let out: Vec<Meet> = []
+    for i in 0..rim.len() {
+        let (a, b) = (rim[i], rim[(i + 1) % rim.len()])
+        let first = out.len()
+        for j in 0..hole.len() {
+            let (c, d) = (hole[j], hole[(j + 1) % hole.len()])
+            let k = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)
+            if k == 0.0 { continue }
+            let t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / k
+            let u = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / k
+            if t < 0.0 || t >= 1.0 || u < 0.0 || u >= 1.0 { continue }
+            let m = Meet { i, t, j, u, at: Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+            out.push(m)
+            // In order along the edge.
+            if out.len() - first == 2 && out[first].t > t { out[first + 1] = out[first]; out[first] = m }
+        }
+    }
+    out
+}
+
+/// `rim` without what `hole` covers, when it reaches over the edge in one place.
+priv fn bitten(rim: [Pt], hole: [Pt], one: Meet, two: Meet) -> Vec<Pt> {
+    let (n, m) = (rim.len(), hole.len())
+    // The part of the outline between the two is either in the hole or what stays.
+    let probe = if two.i > one.i { rim[one.i + 1] } else { Pt { x: (one.at.x + two.at.x) * 0.5, y: (one.at.y + two.at.y) * 0.5 } }
+    let (from, to) = if holds(hole, probe) { (two, one) } else { (one, two) }
+    let out: Vec<Pt> = [from.at]
+    let steps = if from.i == to.i && from.t < to.t { 0 } else if from.i == to.i { n } else { (to.i + n - from.i) % n }
+    for k in 1..steps + 1 { out.push(rim[(from.i + k) % n]) }
+    out.push(to.at)
+    // Back along the hole's edge, on the side that is within the outline.
+    let ahead = if from.j == to.j && from.u > to.u { 0 } else if from.j == to.j { m } else { (from.j + m - to.j) % m }
+    let forward = if ahead > 0 { holds(rim, hole[(to.j + 1) % m]) } else { !holds(rim, hole[to.j]) }
+    if forward { for k in 1..ahead + 1 { out.push(hole[(to.j + k) % m]) } }
+    else { for k in 0..m - ahead { out.push(hole[(to.j + m - k) % m]) } }
+    out
+}
+
+/// Fills `p` with `ink`. The outline must not cross itself.
+pub fn Ctx.fill(mut g: Ctx, p: Path, ink: ui.Color) {
+    let rim = tidy(p.points)
+    if rim.len() < 3 { return }
+    let holes: Vec<Vec<Pt>> = []
+    for h in p.holes {
+        let hole = tidy(h)
+        if hole.len() < 3 { continue }
+        let at = meets(rim, hole)
+        if at.len() == 2 { rim = tidy(bitten(rim, hole, at[0], at[1])) } else if at.len() == 0 && holds(rim, hole[0]) { holes.push(hole) }
+    }
+    if rim.len() < 3 { return }
+    let (area, mid) = weigh(rim)
+    if area == 0.0 || !std.f32.is_finite(area) { return }
+    let way: f32 = if area > 0.0 { 1.0 } else { -1.0 }
+    let n = rim.len()
+    // Seen whole from its middle, it is a fan: each triangle has one edge outside, and only that one is softened.
+    let open = holes.len() == 0
+    for i in 0..n { if open && turn(mid, rim[i], rim[(i + 1) % n]) * way <= 0.0 { open = false } }
+    if open {
+        for i in 0..n { g.tri_solid(mid, rim[i], rim[(i + 1) % n], ink, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA) }
+        return
+    }
+    // A hole becomes a bay, through a cut without width from the outline to it. `cuts` says which edges are such a cut.
+    let cuts: Vec<bool> = [false for _ in 0..n]
+    for h in 0..holes.len() {
+        let hole = holes[h].clone()
+        let best: Option<(u64, u64)> = .None
+        let near = std.f32.INFINITY
+        for i in 0..rim.len() {
+            for j in 0..hole.len() {
+                let far = length(rim[i].x - hole[j].x, rim[i].y - hole[j].y)
+                if far >= near || crosses(rim[i], hole[j], rim) || crosses(rim[i], hole[j], hole) { continue }
+                let clear = true
+                for k in h + 1..holes.len() { if crosses(rim[i], hole[j], holes[k]) { clear = false } }
+                if clear { near = far; best = .Some((i, j)) }
+            }
+        }
+        let (at, from) = best ?? { continue }
+        // Round it the other way than the outline goes.
+        let back = weigh(hole).0 * way > 0.0
+        let (joined, marks): (Vec<Pt>, Vec<bool>) = ([], [])
+        for i in 0..rim.len() {
+            joined.push(rim[i])
+            marks.push(if i == at { true } else { cuts[i] })
+            if i != at { continue }
+            let m = hole.len()
+            for j in 0..m + 1 { joined.push(hole[if back { (from + m - j % m) % m } else { (from + j) % m }]); marks.push(j == m) }
+            joined.push(rim[at])
+            marks.push(cuts[at])
+        }
+        rim = joined
+        cuts = marks
+    }
+    // Corner by corner is cut off until three are left.
+    let left: Vec<u64> = []
+    for i in 0..rim.len() { left.push(i) }
+    while left.len() > 3 {
+        let m = left.len()
+        let cut: Option<u64> = .None
+        for k in 0..m {
+            let (a, b, c) = (left[(k + m - 1) % m], left[k], left[(k + 1) % m])
+            if turn(rim[a], rim[b], rim[c]) * way <= 0.0 { continue }
+            let clear = true
+            for j in left {
+                if j == a || j == b || j == c || same(rim[j], rim[a]) || same(rim[j], rim[b]) || same(rim[j], rim[c]) { continue }
+                if turn(rim[a], rim[b], rim[j]) * way >= 0.0 && turn(rim[b], rim[c], rim[j]) * way >= 0.0 && turn(rim[c], rim[a], rim[j]) * way >= 0.0 { clear = false; break }
+            }
+            if clear { cut = .Some(k); break }
+        }
+        let k = cut ?? 0
+        g.piece(rim, cuts, left[(k + m - 1) % m], left[k], left[(k + 1) % m], ink)
+        let _ = left.remove(k) ?? 0
+    }
+    g.piece(rim, cuts, left[0], left[1], left[2], ink)
+}
+
+/// How many strokes and triangles found no room.
+pub fn Ctx.missed(g: Ctx) -> u64 { g.dropped }
+/// The triangle emitted as number `i`, below `Ctx.tri_len`.
+pub fn Ctx.tri_at(g: Ctx, i: u64) -> ui.engine.TriInst { g.tris[i] }
+
+/// One triangle of the shape. An edge that is not part of the outline is cut sharp: another triangle goes on there.
+priv fn Ctx.piece(mut g: Ctx, rim: Vec<Pt>, cuts: Vec<bool>, a: u64, b: u64, c: u64, ink: ui.Color) {
+    let n = rim.len()
+    let flags: u32 = 0
+    if (a + 1) % n != b || cuts[a] { flags = flags | ui.engine.TRI_SHARP_AB }
+    if (b + 1) % n != c || cuts[b] { flags = flags | ui.engine.TRI_SHARP_BC }
+    if (c + 1) % n != a || cuts[c] { flags = flags | ui.engine.TRI_SHARP_CA }
+    g.tri_solid(rim[a], rim[b], rim[c], ink, flags)
+}
+
+/// True when `st` may paint outside a box `w` by `h` at the canvas's origin.
+@budget(max_heap_allocs: 0)
+pub fn sticks_out(st: ui.engine.StrokeInst, w: f32, h: f32) -> bool {
+    let (lx, ly, hx, hy) = stroke_bounds(st, 0.0, 0.0)
+    lx < -0.5 || ly < -0.5 || hx > w + 0.5 || hy > h + 0.5
+}
+
+/// `clip` cut further to a canvas's own box, or to the part of it the painter clipped to.
+@budget(max_heap_allocs: 0)
+pub fn boxed_clip(clip: ui.Rect, radii: [f32; 4], local: ui.Rect, at: ui.Rect) -> (ui.Rect, [f32; 4]) {
+    let whole = ui.Rect { x: at.x - 0.5, y: at.y - 0.5, w: at.w + 1.0, h: at.h + 1.0 }
+    let (boxed, r) = ui.engine.clip_rounded_to(clip, radii, whole, [0.0, 0.0, 0.0, 0.0])
+    if ui.engine.is_no_clip(local) { return (boxed, r) }
+    ui.engine.clip_rounded_to(boxed, r, ui.Rect { x: local.x + at.x, y: local.y + at.y, w: local.w, h: local.h }, [0.0, 0.0, 0.0, 0.0])
+}

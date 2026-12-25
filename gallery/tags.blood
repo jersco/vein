@@ -1,0 +1,75 @@
+/// The NFC page: reading a tag and writing one. It needs a phone and a tag.
+namespace gallery
+
+pub enum TagAct { Check, Read, Link, Words, Stop }
+
+pub struct Tags {
+    waiting: Option<u64> = .None
+    records: Vec<str> = []
+    note: str = ""
+    able: str = ""
+}
+
+pub fn Tags.act(mut s: Tags, a: TagAct, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Check => { let _ = nfc.here(mut c) }
+        .Read => {
+            s.records = []
+            s.waiting = .Some(nfc.read(mut c))
+            s.note = "Hold a tag to the phone."
+        }
+        .Link => {
+            s.waiting = .Some(nfc.write(mut c, [nfc.link("https://blood-lang.org")]))
+            s.note = "Hold the tag to write to."
+        }
+        .Words => {
+            s.waiting = .Some(nfc.write(mut c, [nfc.text("Written by the Gallery")]))
+            s.note = "Hold the tag to write to."
+        }
+        .Stop => {
+            if s.waiting is .Some(id) { nfc.cancel(mut c, id) }
+            s.waiting = .None
+            s.note = ""
+        }
+    }
+}
+
+pub fn Tags.hear(mut s: Tags, e: nfc.Event) {
+    match e {
+        .Here(here) => s.able = gallery.here_words(here)
+        .Read(tag) => {
+            s.waiting = .None
+            s.records = []
+            for r in tag.records { s.records.push(match r.kind { .Text => "Words: ${r.text}", .Link => "Link: ${r.text}", .Data => "${r.mime}, ${gallery.counted(r.bytes.len(), "byte")}" }) }
+            s.note = if tag.records.len() == 0u64 { "The tag is blank." } else if tag.writable { "Read. The tag can be written." } else { "Read. The tag cannot be written." }
+        }
+        .Written => {
+            s.waiting = .None
+            s.note = "Written."
+        }
+        .Failed(x) => {
+            s.waiting = .None
+            s.note = x.words.clone()
+        }
+    }
+}
+
+fn App.tags_screen(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let tags = s.device.tags
+    vein.section(mut v, e, "tags", "", if tags.note != "" { tags.note } else { "Needs a phone and an NFC tag." }) { mut v =>
+        vein.button_row(mut v, e, "check", "This device reaches tags", tags.able, .Act(.Tags(.Check)))
+        if tags.waiting is .Some(_) { vein.button_row(mut v, e, "stop", "Stop waiting", "", .Act(.Tags(.Stop))) }
+        else {
+            vein.button_row(mut v, e, "read", "Read a tag", "", .Act(.Tags(.Read)))
+            vein.button_row(mut v, e, "link", "Write a link", "", .Act(.Tags(.Link)))
+            vein.button_row(mut v, e, "words", "Write words", "", .Act(.Tags(.Words)))
+        }
+    }
+    if tags.records.len() > 0u64 {
+        vein.section(mut v, e, "records", "On the tag", "") { mut v =>
+            for i in 0..tags.records.len() {
+                vein.row(mut v, e, "record ${i}", vein.Row { title: "Record ${i + 1u64}", value: tags.records[i].clone() })
+            }
+        }
+    }
+}

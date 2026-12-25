@@ -1,0 +1,126 @@
+/// An app's whole page is written in the closure of a `sidebar_view` or a `split_view`: containers in containers, and a
+/// card with a foot.
+namespace testing.shell_body_tests
+
+pub enum Msg { Open, Side(vein.SidebarTap), Split(vein.SplitTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    split: bool = false
+    side: vein.Sidebar = vein.Sidebar {}
+    path: vein.Split<u64> = vein.Split {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        if s.split {
+            vein.split_view(mut v, e, "split", s.path, vein.SplitSpec {}, { t => .Split(t) }) { mut v, move e, column =>
+                v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+                    v.col("inner", ui.Box { h: .Hug }) { mut v => v.label(if column == 0 { "List" } else { "Letter" }) }
+                    if column == 0 {
+                        vein.card(mut v, e, "plan", vein.CardSpec { title: "This week" }) { mut v =>
+                            vein.foot(mut v) { mut v => vein.button(mut v, e, "open", "Open", .Open, vein.ButtonSpec {}) }
+                        }
+                    }
+                }
+            }
+        } else {
+            let places: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox" }, vein.SidebarItem { words: "Sent" }]
+            vein.sidebar_view(mut v, e, "side", places, s.side, vein.SidebarSpec { footer: true }, { t => .Side(t) }) { mut v, move part =>
+                if part is .Page(i) {
+                    v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+                        v.col("inner", ui.Box { h: .Hug }) { mut v => v.label(if i == 0 { "Letters in" } else { "Letters out" }) }
+                        vein.card(mut v, e, "plan", vein.CardSpec { title: "This week" }) { mut v =>
+                            vein.foot(mut v) { mut v => vein.button(mut v, e, "open", "Open", .Open, vein.ButtonSpec {}) }
+                        }
+                    }
+                } else if part is .Top {
+                    v.label("Over")
+                } else if part is .Foot {
+                    v.label("Under")
+                } else if part is .Actions {
+                    v.label("Act")
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => { if s.split { s.path.show(1, 7u64) } }
+            .Side(t) => s.side.follow(t)
+            .Split(t) => s.path.follow(t)
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "shell body: a sidebar's page holds containers and a card with a foot, and its places are chosen" {
+    let p = testing.phone_of<Msg>(1100, 760)
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    let over = p.rect("Over")
+    let under = p.rect("Under")
+    assert over.y < p.rect("Sent").y && under.y > p.rect("Sent").y
+    // The page's header says "Inbox" too: "Sent" is only the row.
+    assert p.rect("Letters in").x > p.rect("Sent").x + p.rect("Sent").w
+    assert p.rect("Act").y < p.rect("Letters in").y && p.rect("Act").x > 600.0
+    assert p.rect("Open").y > p.rect("This week").y
+    assert p.tap(mut app, "Sent")
+    assert app.side.chosen == 1
+    let _ = p.settle(mut app)
+    let _ = p.rect("Letters out")
+}
+
+test "shell body: in a narrow window the sidebar comes over the page, and a press beside it puts it away" {
+    let p = testing.phone_of<Msg>(402, 780)
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Show or hide the sidebar")
+    let _ = p.settle(mut app)
+    assert app.side.out
+    assert p.rect("Over").y < p.rect("Sent").y && p.rect("Under").y > p.rect("Sent").y
+    assert p.tap(mut app, "Sent")
+    let _ = p.settle(mut app)
+    assert !app.side.out && app.side.chosen == 1
+    let _ = p.rect("Letters out")
+}
+
+test "shell body: side by side, a split view's columns hold containers and a card with a foot" {
+    let p = testing.phone_of<Msg>(1100, 760)
+    let app = App { system: p.system, split: true }
+    let _ = p.settle(mut app)
+    assert p.rect("Letter").x > p.rect("List").x + 200.0
+    assert p.tap(mut app, "Open")
+    assert app.path.path.len() == 1
+}
+
+test "shell body: without the room a split view pushes, and back comes back" {
+    let p = testing.phone_of<Msg>(402, 780)
+    let app = App { system: p.system, split: true }
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Open")
+    let _ = p.settle(mut app)
+    assert app.path.path.len() == 1
+    let _ = p.rect("Letter")
+    assert p.key(mut app, "escape")
+    let _ = p.settle(mut app)
+    assert app.path.path.len() == 0
+    let _ = p.rect("List")
+}
+
+test "looks: a sidebar grows with the text up to 1.35, and a window too narrow for that has a drawer" {
+    let p = testing.phone_of<Msg>(1100, 760)
+    let app = App { system: p.system }
+    p.text_size(1.6)
+    let _ = p.settle(mut app)
+    // 220 as written times 1.35, the line beside it and the page's own 16 of padding.
+    let x = p.rect("Letters in").x
+    assert x > 312.0 && x < 315.0
+    // 700 is beside the page at the usual size. With large text a sidebar there needs 810.
+    let q = testing.phone_of<Msg>(700, 760)
+    let other = App { system: q.system }
+    q.text_size(1.6)
+    let _ = q.settle(mut other)
+    assert q.rect("Letters in").x < 17.0
+}
