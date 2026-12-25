@@ -303,7 +303,8 @@ vein.disclosure_group(mut v, e, "more", "More", s.open, .Open(!s.open)) { mut v 
 
 A scroll view can also be moved from inside it, for a drag held near the edge of a page. `v.autoscroll(speed)` moves
 it by `speed` points a second for as long as draws ask, and says how far down it is, so the dragged thing can be
-kept under the finger.
+kept under the finger. A scroll view that moved is drawn again, so that what you keep there follows it; where nothing
+does, pass `false` last, `v.autoscroll(speed, false)`, and its moving costs no draw.
 
 For a number from a finger, see "Gestures of your own" in [components.md](components.md).
 

@@ -2,6 +2,13 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+- A kanban board or a grid with hundreds of cards scrolls many times faster: `board.columns` and `board.grid` are drawn
+  again for a scroll only while a card is carried. A grid of more than about a thousand cards no longer redraws without
+  end while nothing happens. `v.where_is` and `v.autoscroll` take `false` last where you make nothing of what moved,
+  and then a scroll that moves it costs no draw.
+
 ## 0.2.5
 
 **Speed**
