@@ -1,0 +1,54 @@
+/// A name for a control that is made of other parts.
+namespace ui
+
+/// For a button declared as node `button`, with its content declared after it: a screen reader calls it `said`, or when
+/// that is empty by the words of the content. Either way the content's words are not read on their own, and buttons
+/// among the content stay buttons of their own.
+///
+/// ```blood
+/// let button = v.node_count()
+/// v.button_box("open", said, .Fill, .Fill, style, msg)
+/// v.col("in", ui.Box {}) { mut v => body(mut v) }
+/// v.name_by_content(button, said)
+/// ```
+pub fn View.name_by_content<Msg>(mut v: ui.View<Msg>, button: u64, said: str) {
+    if button >= v.decl.len() { return }
+    let from = v.decl.bytes.len()
+    let j = button + 1
+    while j < v.decl.len() {
+        if v.decl.kind[j] is ui.engine.Kind.Button { j += 1 }
+        else if left_out(v.decl.marks, j) { j = std.num.max<u64>(v.decl.end[j].to_u64(), j + 1) }
+        else {
+            if v.decl.kind[j] is ui.engine.Kind.Text && v.decl.text_len[j] > 0 {
+                if said == "" {
+                    if v.decl.bytes.len() > from { std.buf.push_str(mut v.decl.bytes.items, ", ") }
+                    let at = v.decl.text_at[j].to_u64()
+                    for k in at..at + v.decl.text_len[j].to_u64() { let byte = v.decl.bytes[k]; v.decl.bytes.push(byte) }
+                }
+                add_mark(mut v.decl.marks, ui.engine.Mark { node: j.to_u32(), decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+            }
+            j += 1
+        }
+    }
+    let len = v.decl.bytes.len() - from
+    // The words become the button's own, which its font keeps out of sight. A label mark would make it a text field.
+    if len > 0 { v.decl.text_at[button] = from.to_u32(); v.decl.text_len[button] = len.to_u32() }
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    v.memo_edit(button)
+}
+
+/// Whether a screen reader already passes node `i` by.
+priv fn left_out(marks: Vec<ui.engine.Mark>, i: u64) -> bool {
+    for m in marks { if m.node.to_u64() == i && m.decorative { break true } } else { false }
+}
+
+/// Marks are read in the order of their nodes, so one for an earlier node goes before those of later ones.
+priv fn add_mark(mut marks: Vec<ui.engine.Mark>, mark: ui.engine.Mark) {
+    marks.push(mark)
+    let k = marks.len() - 1
+    while k > 0 && marks[k - 1].node > mark.node {
+        marks[k] = marks[k - 1]
+        k -= 1
+    }
+    marks[k] = mark
+}

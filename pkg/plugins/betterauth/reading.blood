@@ -1,0 +1,148 @@
+/// Reading and writing what travels: `Set-Cookie` lines, addresses and JSON.
+namespace betterauth
+
+priv struct Cookie { name: str, value: str }
+priv struct SetCookie { name: str, value: str, gone: bool }
+
+/// A cookie that is the session itself, whatever prefix the server gives its names.
+fn is_session(name: str) -> bool { name.ends_with("session_token") || name.ends_with("session_data") }
+
+/// Every cookie of a `Set-Cookie` header. Phones join several into one with commas, which a date in it has too: a comma
+/// parts two cookies only when a name and `=` follow.
+fn set_cookies(header: str) -> Vec<SetCookie> {
+    let lines: Vec<str> = []
+    let from = 0u64
+    for i in 0..header.len() {
+        if header.byte(i) != ',' { continue }
+        let j = i + 1
+        while j < header.len() && header.byte(j) == ' ' { j += 1 }
+        let start = j
+        while j < header.len() && header.byte(j) != '=' && header.byte(j) != ' ' && header.byte(j) != ';' && header.byte(j) != ',' { j += 1 }
+        if j > start && j < header.len() && header.byte(j) == '=' {
+            lines.push(header[from..i].clone())
+            from = start
+        }
+    }
+    lines.push(header[from..header.len()].clone())
+    let out: Vec<SetCookie> = []
+    for line in lines {
+        let parts = line.split(";")
+        if parts.len() == 0 { continue }
+        let first = std.text.trim(parts[0])
+        let at = std.text.find_byte_in(first, 0u64, first.len(), '=')
+        if at == 0 || at >= first.len() { continue }
+        let gone = false
+        for i in 1..parts.len() {
+            let attribute = std.text.ascii_lower_str(std.text.trim(parts[i]))
+            if attribute == "max-age=0" || attribute.starts_with("max-age=-") { gone = true }
+        }
+        out.push(SetCookie { name: first[0..at].clone(), value: first[at + 1..first.len()].clone(), gone })
+    }
+    out
+}
+
+/// The names and values after the `?` of an address.
+fn query_of(link: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let end = std.text.find_byte_in(link, 0u64, link.len(), '#')
+    let at = std.text.find_byte_in(link, 0u64, end, '?')
+    if at >= end { return out }
+    let query: str = link[at + 1..end].clone()
+    for pair in query.split("&") {
+        let cut = std.text.find_byte_in(pair, 0u64, pair.len(), '=')
+        let name: str = pair[0..cut].clone()
+        let value: str = if cut < pair.len() { pair[cut + 1..pair.len()].clone() } else { "" }
+        out.push((from_form(name), from_form(value)))
+    }
+    out
+}
+
+fn value_of(query: Vec<(str, str)>, name: str) -> str {
+    for (had, value) in query { if had == name { return value.clone() } }
+    ""
+}
+
+fn from_form(s: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_form_lossy(mut out, s)
+    out
+}
+
+fn decoded(s: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, s)
+    out
+}
+
+/// As a part of an address is written.
+fn escaped(s: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' { out.push(s[i..i + 1]) }
+        else {
+            let high = (b >> 4u8).to_u64()
+            let low = (b & 15u8).to_u64()
+            out.push("%")
+            out.push(digits[high..high + 1])
+            out.push(digits[low..low + 1])
+        }
+    }
+    out
+}
+
+fn quoted(s: str) -> str { std.json.encode(s.clone()) }
+fn raw(name: str, json: str) -> str { "${quoted(name)}:$json" }
+fn text(name: str, value: str) -> str { raw(name, quoted(value)) }
+fn object(parts: [str]) -> str {
+    let out = "{"
+    for i in 0..parts.len() {
+        if i > 0 { out.push(",") }
+        out.push(parts[i])
+    }
+    out.push("}")
+    out
+}
+fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+/// The JSON object `words` holds, if it holds one.
+fn object_in(words: str) -> Option<std.json.Value> {
+    try {
+        let v = std.json.Value.parse(words)?
+        if v.is_object() { .Some(v) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+fn text_of(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn flag_of(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+fn strings_of(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(all) {
+        for i in 0..all.len() { if all.at_view(i) is .Some(x) { if x.as_str() is .Some(s) { out.push(s.clone()) } } }
+    }
+    out
+}
+
+/// The `user` of an answer.
+fn user_in(v: std.json.Value) -> Option<betterauth.User> {
+    let .Some(u) = v.get_view("user") else { return .None }
+    if !u.is_object() { return .None }
+    let user = u.clone()
+    let id = text_of(user, "id")
+    if id == "" { return .None }
+    .Some(betterauth.User {
+        id, email: text_of(user, "email"), name: text_of(user, "name"), email_verified: flag_of(user, "emailVerified"),
+        image: text_of(user, "image"), json: user.encode(),
+    })
+}
+
+/// Better Auth's own code and words for what it refused.
+fn error_in(status: i64, body: str) -> native.Error {
+    let code = ""
+    let words = ""
+    if object_in(body) is .Some(v) { code = text_of(v, "code"); words = text_of(v, "message") }
+    let kind = match status { 401 | 403 => "denied", 404 => "missing", 429 | 502 | 503 => "unavailable", _ => "failed" }
+    if words == "" { words = "The server said $status." }
+    native.Error { code: kind, words, their_code: code }
+}

@@ -1,0 +1,280 @@
+/// What an Android library needs: a plugin names "group:name:version", and this reads the descriptions Google's and
+/// Maven Central's servers have of it and of all it needs. Where two ask for different versions of one library, the
+/// newest is taken, as Android's own tools do.
+namespace tool
+
+const GOOGLE: str = "https://dl.google.com/dl/android/maven2"
+const CENTRAL: str = "https://repo1.maven.org/maven2"
+
+/// The servers, and what has been read from them already.
+pub struct Repo {
+    /// Where descriptions are kept between runs.
+    folder: str
+    read: Map<str, str>
+    known: Map<str, About>
+}
+
+pub fn Repo.new(folder: str) -> Repo { Repo { folder: folder.clone(), read: Map.new(), known: Map.new() } }
+
+/// A description that has not been read yet. Working out what is needed stops here until it has been fetched.
+pub struct Missing { group: str, name: str, version: str, kind: str }
+
+/// The library's file of that kind, as the servers have it: "group/name/version/name-version.kind".
+pub fn library_path(group: str, name: str, version: str, kind: str) -> str { "${group.replace(".", "/")}/$name/$version/$name-$version.$kind" }
+
+/// The servers in the order they are likely to have `group`.
+pub fn servers(group: str) -> [str; 2] {
+    let google = group.starts_with("androidx.") || group.starts_with("com.google.android") || group.starts_with("com.google.firebase") || group.starts_with("com.google.mlkit") || group.starts_with("com.android")
+    if google { [GOOGLE, CENTRAL] } else { [CENTRAL, GOOGLE] }
+}
+
+/// Downloads the library's file of that kind to `to` from the first server that has it, waiting out a passing fault. False
+/// when none has it.
+pub fn took(group: str, name: str, version: str, kind: str, to: str) -> bool needs { Mac } fails { Stop } {
+    let path = library_path(group, name, version, kind)
+    for server in servers(group) {
+        // No words are what this server does not have.
+        try { fetch_file("$server/$path", to, "$group:$name $version", "")?; return true } catch { Stop { words } => if words != "" { fail Stop { words } } }
+    }
+    false
+}
+
+fn Repo.text(r: Repo, group: str, name: str, version: str, kind: str) -> str fails { Missing } {
+    r.read.lookup(library_path(group, name, version, kind)) ?? fail Missing { group: group.clone(), name: name.clone(), version: version.clone(), kind: kind.clone() }
+}
+
+/// Reads a description from the folder they are kept in, or asks the servers.
+fn Repo.fetch(mut r: Repo, group: str, name: str, version: str, kind: str) needs { Mac } fails { Stop } {
+    let path = library_path(group, name, version, kind)
+    let kept = "${r.folder}/$path"
+    if !exists(kept) {
+        if !took(group, name, version, kind, kept)? { fail Stop { words: "There is no Android library $group:$name $version at Google or on Maven Central." } }
+    }
+    r.read.insert(path.clone(), read_text(kept)?)
+}
+
+/// `resolve`, fetching what it has not read yet.
+pub fn Repo.work_out(mut r: Repo, roots: Vec<Need>) -> Vec<Artifact> needs { Mac } fails { Stop } {
+    loop {
+        try { return r.resolve(roots.clone())? } catch {
+            Missing { group, name, version, kind } => r.fetch(group, name, version, kind)?
+            Stop { words } => fail Stop { words }
+        }
+    }
+}
+
+/// One library and version that another needs, and what it wants left out below it.
+pub struct Need { group: str, name: str, version: str, without: Vec<str> = [] }
+
+/// What a description says: the kind of file it is, what it needs, and versions it insists on for what others need.
+pub struct About { kind: str, needs: Vec<Need> = [], at_least: Vec<Need> = [] }
+
+/// A word from a description that goes into an address and a folder's name.
+fn checked(s: str) -> str fails { Stop } {
+    if s == "" || s.contains("..") { fail Stop { words: "A library's description has \"$s\" where a name or version belongs." } }
+    for i in 0..s.len() { let c = s.byte(i); if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' && c != '.' && c != '+' { fail Stop { words: "A library's description has \"$s\" where a name or version belongs." } } }
+    s.clone()
+}
+
+/// "[1.2.0]", "[1.0,2.0)" and the like become the one version Android's tools would start from.
+pub fn exact_version(v: str) -> str {
+    let s = v.trim().clone()
+    if !s.starts_with("[") && !s.starts_with("(") { return s }
+    let inside = s[1..if s.len() > 1 { s.len() - 1 } else { 1 }].clone()
+    let parts = inside.split(",")
+    if parts[0].trim() != "" { return parts[0].trim().clone() }
+    if parts.len() > 1 { parts[1].trim().clone() } else { "" }
+}
+
+/// The pieces of a POM that say what is needed, with its parents' and those of the lists it imports.
+struct Pom {
+    group: str = ""
+    version: str = ""
+    kind: str = "jar"
+    values: Map<str, str>
+    /// "group:name" -> the version a list of versions gives it.
+    managed: Map<str, str>
+    needs: Vec<Node> = []
+}
+
+fn with_values(values: Map<str, str>, s: str) -> str {
+    let out = s.trim().clone()
+    let turns: u64 = 0
+    while turns < 5 {
+        turns += 1
+        let .Some(open) = found_at(out, "$${", 0) else { break }
+        let .Some(close) = found_at(out, "}", open) else { break }
+        let key = out[open + 2..close].clone()
+        let .Some(v) = values.lookup(key) else { break }
+        out = "${out[0..open]}$v${out[close + 1..]}"
+    }
+    out
+}
+
+fn Repo.pom(r: Repo, group: str, name: str, version: str, depth: u64) -> Pom fails { Stop, Missing } {
+    if depth > 8 { fail Stop { words: "The description of $group:$name $version has parents without end." } }
+    let tree = xml_parse(r.text(group, name, version, "pom")?, "the description of $group:$name $version")?
+    let own = Pom { values: Map.new(), managed: Map.new() }
+    let parent = tree.child("parent")
+    if parent is .Some(up) {
+        let above = r.pom(checked(up.said("groupId"))?, checked(up.said("artifactId"))?, checked(up.said("version"))?, depth + 1)?
+        for k in above.values.keys() { own.values.insert(k.clone(), above.values.lookup(k) ?? "") }
+        for k in above.managed.keys() { own.managed.insert(k.clone(), above.managed.lookup(k) ?? "") }
+        for d in above.needs { own.needs.push(d.clone()) }
+        own.group = above.group.clone()
+        own.version = above.version.clone()
+    }
+    if tree.said("groupId") != "" { own.group = tree.said("groupId") }
+    if tree.said("version") != "" { own.version = tree.said("version") }
+    if tree.said("packaging") != "" { own.kind = tree.said("packaging") }
+    if tree.child("properties") is .Some(all) { for p in all.children { own.values.insert(p.name.clone(), p.text.trim().clone()) } }
+    for key in ["project.version", "pom.version", "version"] { own.values.insert(key.clone(), own.version.clone()) }
+    for key in ["project.groupId", "pom.groupId", "groupId"] { own.values.insert(key.clone(), own.group.clone()) }
+    if tree.child("dependencyManagement") is .Some(m) {
+        if m.child("dependencies") is .Some(list_) {
+            for d in list_.every("dependency") {
+                let g = with_values(own.values, d.said("groupId"))
+                let n = with_values(own.values, d.said("artifactId"))
+                let v = with_values(own.values, d.said("version"))
+                if d.said("scope") == "import" {
+                    let other = r.pom(checked(g)?, checked(n)?, checked(exact_version(v))?, depth + 1)?
+                    for k in other.managed.keys() { if !own.managed.contains(k) { own.managed.insert(k.clone(), other.managed.lookup(k) ?? "") } }
+                } else { own.managed.insert("$g:$n", v) }
+            }
+        }
+    }
+    if tree.child("dependencies") is .Some(list_) { for d in list_.every("dependency") { own.needs.push(d.clone()) } }
+    own
+}
+
+fn about_pom(pom: Pom) -> About fails { Stop } {
+    let out = About { kind: if pom.kind == "aar" { "aar" } else if pom.kind == "pom" { "" } else { "jar" } }
+    for d in pom.needs {
+        let scope = d.said("scope")
+        if d.said("optional") == "true" || (scope != "" && scope != "compile" && scope != "runtime") { continue }
+        let group = with_values(pom.values, d.said("groupId"))
+        let name = with_values(pom.values, d.said("artifactId"))
+        let version = with_values(pom.values, d.said("version"))
+        if version == "" { version = with_values(pom.values, pom.managed.lookup("$group:$name") ?? "") }
+        let without: Vec<str> = []
+        if d.child("exclusions") is .Some(all) { for x in all.every("exclusion") { without.push("${x.said("groupId")}:${x.said("artifactId")}") } }
+        out.needs.push(Need { group: checked(group)?, name: checked(name)?, version: checked(exact_version(version))?, without })
+    }
+    out
+}
+
+/// The version a Gradle description asks for.
+fn asked(v: Data) -> str {
+    for key in ["strictly", "requires", "prefers"] { if v.word(key, "") != "" { return v.word(key, "") } }
+    ""
+}
+
+/// Gradle's own description, which the libraries written for several platforms need: it says which file is Android's.
+/// None when it says nothing for Android, and then the POM is what counts.
+pub fn about_module(module: Data, kind: str) -> Option<About> fails { Stop } {
+    let best: Option<Data> = .None
+    let rank: i64 = 0
+    for v in module.at("variants").items() {
+        let attrs = v.at("attributes")
+        if attrs.word("org.gradle.usage", "") != "java-runtime" || attrs.word("org.gradle.category", "library") != "library" { continue }
+        let platform = attrs.word("org.jetbrains.kotlin.platform.type", "")
+        let place = attrs.word("org.gradle.jvm.environment", "")
+        let score = if platform == "androidJvm" { 4 } else if place == "android" { 3 } else if platform == "jvm" { 2 } else if platform == "" { 1 } else { 0 }
+        if score > rank { rank = score; best = .Some(v.clone()) }
+    }
+    let .Some(v) = best else { return .None }
+    let at = v.at("available-at")
+    if at.word("module", "") != "" {
+        return .Some(About { kind: "", needs: [Need { group: checked(at.word("group", ""))?, name: checked(at.word("module", ""))?, version: checked(at.word("version", ""))? }] })
+    }
+    let out = About { kind: kind.clone() }
+    for d in v.at("dependencies").items() {
+        let version = asked(d.at("version"))
+        if version == "" { continue }
+        let without = d.at("excludes").items().map { x => "${x.word("group", "*")}:${x.word("module", "*")}" }
+        out.needs.push(Need { group: checked(d.word("group", ""))?, name: checked(d.word("module", ""))?, version: checked(exact_version(version))?, without })
+    }
+    for d in v.at("dependencyConstraints").items() {
+        let version = asked(d.at("version"))
+        if version != "" { out.at_least.push(Need { group: d.word("group", ""), name: d.word("module", ""), version: exact_version(version) }) }
+    }
+    .Some(out)
+}
+
+fn Repo.about(r: Repo, group: str, name: str, version: str) -> About fails { Stop, Missing } {
+    let words = r.text(group, name, version, "pom")?
+    let pom = r.pom(group, name, version, 0)?
+    if words.contains("published-with-gradle-metadata") {
+        let module = parse(r.text(group, name, version, "module")?, "the description of $group:$name $version")?
+        if about_module(module, if pom.kind == "aar" { "aar" } else { "jar" })? is .Some(a) { return a.clone() }
+    }
+    about_pom(pom)?
+}
+
+/// Kotlin's own library comes with Kotlin, once, and the notes it has for the compiler are not for the phone.
+fn comes_with_kotlin(group: str, name: str) -> bool {
+    (group == "org.jetbrains.kotlin" && (name == "kotlin-stdlib" || name == "kotlin-stdlib-jdk7" || name == "kotlin-stdlib-jdk8" || name == "kotlin-stdlib-common")) || (group == "org.jetbrains" && name == "annotations")
+}
+
+fn left_out(without: Vec<str>, group: str, name: str) -> bool {
+    has(without, "$group:$name") || has(without, "$group:*") || has(without, "*:$name") || has(without, "*:*")
+}
+
+/// A library that is needed, and the kind of file it is.
+pub struct Artifact { group: str, name: str, version: str, kind: str }
+
+/// Every library `roots` need, themselves included, one version of each, sorted by name.
+pub fn Repo.resolve(mut r: Repo, roots: Vec<Need>) -> Vec<Artifact> fails { Stop, Missing } {
+    let chosen: Map<str, str> = Map.new()
+    let floor: Map<str, str> = Map.new()
+    for x in roots {
+        let key = "${x.group}:${x.name}"
+        if !chosen.contains(key) || newer(x.version, chosen.lookup(key) ?? "") { chosen.insert(key, x.version.clone()) }
+    }
+    loop {
+        let changed = false
+        let seen: Set<str> = Set.new()
+        let found: Vec<Artifact> = []
+        let todo: Vec<Need> = roots.clone()
+        let next = 0u64
+        while next < todo.len() {
+            let n = todo[next].clone()
+            next += 1
+            let key = "${n.group}:${n.name}"
+            if seen.contains(key) { continue }
+            seen.insert(key.clone())
+            let version = chosen.lookup(key) ?? n.version.clone()
+            let id = "$key:$version"
+            if !r.known.contains(id) {
+                let a = r.about(n.group, n.name, version)?
+                r.known.insert(id.clone(), a)
+            }
+            let said = r.known.lookup(id) ?? About { kind: "" }
+            if said.kind != "" { found.push(Artifact { group: n.group.clone(), name: n.name.clone(), version: version.clone(), kind: said.kind.clone() }) }
+            for c in said.at_least {
+                let k = "${c.group}:${c.name}"
+                if !floor.contains(k) || newer(c.version, floor.lookup(k) ?? "") {
+                    floor.insert(k.clone(), c.version.clone())
+                    if chosen.contains(k) && newer(c.version, chosen.lookup(k) ?? "") { chosen.insert(k.clone(), c.version.clone()); changed = true }
+                }
+            }
+            for d in said.needs {
+                if comes_with_kotlin(d.group, d.name) || left_out(n.without, d.group, d.name) { continue }
+                let k = "${d.group}:${d.name}"
+                let want = d.version.clone()
+                if floor.lookup(k) is .Some(least) && newer(least, want) { want = least.clone() }
+                if !chosen.contains(k) || newer(want, chosen.lookup(k) ?? "") {
+                    chosen.insert(k.clone(), want)
+                    changed = true
+                }
+                let without = d.without.clone()
+                for w in n.without { without.push(w.clone()) }
+                todo.push(Need { group: d.group.clone(), name: d.name.clone(), version: d.version.clone(), without })
+            }
+        }
+        if !changed {
+            found.sort_by { a, b => "${a.group}:${a.name}".cmp("${b.group}:${b.name}") }
+            return found
+        }
+    }
+}

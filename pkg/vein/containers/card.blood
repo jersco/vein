@@ -1,0 +1,211 @@
+/// Cards, the tiles with one number on them, and tiles in as many columns as fit. A card and a tile are one look: the
+/// card's ground, `theme.shape.card` and `theme.shape.outline`, and `theme.space.group` inside.
+namespace vein
+
+/// The head of a card. With all of it empty the card has no head.
+pub struct CardSpec {
+    pub title: str = ""
+    /// A quieter line under the title.
+    pub detail: str = ""
+    /// A symbol before the title.
+    pub symbol: str = ""
+}
+
+/// What a card lies on. A `board.grid` with `bare` cards takes these as they are.
+fn Env.card_ground<Msg>(e: Env, v: ui.View<Msg>) -> ui.Style {
+    e.outlined(ui.Style { bg: .Some(e.card(v)), pad: ui.Insets.zero() }, e.theme.shape.card)
+}
+
+/// Something that belongs together on a ground of its own: a head, if `spec` has one, and whatever `body` draws.
+///
+/// ```blood
+/// vein.card(mut v, e, "plan", vein.CardSpec { title: "This week", symbol: "calendar" }) { mut v =>
+///     vein.text(mut v, e, "about", "Three runs and a long ride.", .Body, .Secondary)
+/// }
+/// ```
+@inline
+pub fn card<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: CardSpec, body: |mut ui.View<Msg>| -> ()) {
+    let ground = v.style(e.card_ground(v))
+    v.col(key, ui.Box { w: .Fill, style: ground }) { mut v =>
+        card_inside(mut v, e, spec) { mut v => body(mut v) }
+    }
+}
+
+/// The head of a card with `actions` at its end, such as a button for more: call it first in a `card` whose spec is
+/// `CardSpec {}`. A card whose spec has a title, a detail or a symbol already has its head, which stays the only one:
+/// this then draws its `actions` alone.
+///
+/// ```blood
+/// vein.card(mut v, e, "plan", vein.CardSpec {}) { mut v =>
+///     vein.card_head(mut v, e, vein.CardSpec { title: "This week" }) { mut v => vein.icon_button(mut v, e, "more", "More", "ellipsis", .More) }
+///     vein.text(mut v, e, "about", "Three runs and a long ride.", .Body, .Secondary)
+/// }
+/// ```
+@inline
+pub fn card_head<Msg>(mut v: ui.View<Msg>, e: Env, spec: CardSpec, actions: |mut ui.View<Msg>| -> ()) {
+    let second = v.springs.hosting & HEADED != 0u32
+    let lift = if second || (spec.title == "" && spec.detail == "") { 0.0 } else { e.over_caps(if spec.title != "" { .Headline } else { .Footnote }) }
+    v.row("card_head", ui.Box { align: .Center, gap: e.space(.Near) }) { mut v =>
+        // As high as a head from the spec stands, whose card has that much less room over it.
+        v.shift(0.0, 0.0 - lift)
+        if second { spacer(mut v) } else { card_words(mut v, e, spec) }
+        actions(mut v)
+    }
+}
+
+/// The card around has its head from its spec. It shares `hosting` with the parts, which lie in the low bits.
+priv const HEADED: u32 = 0x100u32
+
+priv fn card_words<Msg>(mut v: ui.View<Msg>, e: Env, spec: CardSpec) {
+    if spec.symbol != "" {
+        v.system_symbol("symbol", spec.symbol, e.pt(20.0), e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+        v.decorative()
+    }
+    v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+        if spec.title != "" {
+            v.text_box("title", spec.title, .Fill, .Hug, v.style(ui.Style { font: e.font(.Headline), color: .Some(e.color(.Primary)) }))
+        }
+        if spec.detail != "" { v.text_box("detail", spec.detail, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)) })) }
+    }
+}
+
+/// A card that is one button, such as a summary that opens its page. `words` is what a screen reader calls it. It goes
+/// down under a finger, and a mouse over it lights it.
+///
+/// ```blood
+/// vein.card_link(mut v, e, "run", "Open the morning run", vein.CardSpec { title: "Morning run" }, .Open) { mut v => ... }
+/// ```
+@inline
+pub fn card_link<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, spec: CardSpec, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let ground = v.style(e.card_ground(v))
+    let inside = e
+    pressable(mut v, e, key, words, ui.Box { w: .Fill, style: ground }, move msg) { mut v, _down =>
+        card_inside(mut v, inside, spec) { mut v => body(mut v) }
+    }
+}
+
+// Drawn in place, so that a card can hold a part with closures of its own.
+@inline
+priv fn card_inside<Msg>(mut v: ui.View<Msg>, e: Env, spec: CardSpec, body: |mut ui.View<Msg>| -> ()) {
+    let inset = e.theme.space.group
+    let headed = spec.title != "" || spec.symbol != "" || spec.detail != ""
+    let pad = ui.Insets.all(inset)
+    if spec.title != "" || spec.detail != "" { pad.top = inset - e.over_caps(if spec.title != "" { .Headline } else { .Footnote }) }
+    v.col("card", ui.Box { w: .Fill, gap: e.space(.Item), pad }) { mut v =>
+        if headed {
+            v.row("head", ui.Box { align: .Center, gap: e.space(.Near) }) { mut v => card_words(mut v, e, spec) }
+        }
+        v.host_parts([.Foot], false, 0.0, e.space(.Near), true)
+        v.springs.hosting = (v.springs.hosting & (HEADED ^ 0xffffffffu32)) | if headed { HEADED } else { 0u32 }
+        body(mut v)
+        if v.has_part(.Foot) { card_foot(mut v, e, "said_foot") { mut v => v.place_part(.Foot) } }
+        v.parts_done()
+    }
+}
+
+/// The foot of a card: a hairline and, under it, what was said, side by side, at the end.
+priv fn card_foot<Msg>(mut v: ui.View<Msg>, e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, gap: e.space(.Item) }) { mut v =>
+        shape(mut v, "line", .Fill, .Fixed(e.theme.shape.line), e.of(e.theme.colors.line), .Sharp, 0.0)
+        v.col("parts", ui.Box { gap: e.space(.Near) }) { mut v => body(mut v) }
+    }
+}
+
+/// Whether the change on a tile is good news. Its sign says the direction: the color only says how to take it.
+pub enum News { Plain, Good, Bad }
+
+/// One number and what it means.
+pub struct Stat {
+    /// What it counts, over the number.
+    pub name: str
+    /// The number as it is shown, such as `e.whole(steps)`. It rolls to a new one.
+    pub value: str
+    pub unit: str = ""
+    pub symbol: str = ""
+    /// How it changed, with its sign: "+12%".
+    pub change: str = ""
+    pub news: News = .Plain
+    /// What the change is against: "than last week".
+    pub note: str = ""
+}
+
+/// A tile with one number: its name, the number, how it changed, and under that what `body` draws, such as a small
+/// chart. `body` is told how wide it can be.
+///
+/// ```blood
+/// vein.stat(mut v, e, "steps", vein.Stat { name: "Steps", value: e.whole(8240.0), change: "+12%", news: .Good }) { mut v, wide =>
+///     chart.plot(mut v, e, "week", chart.sparkline([4.0, 6.0, 5.0, 8.0], wide, 32.0))
+/// }
+/// ```
+@inline
+pub fn stat<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Stat, body: |mut ui.View<Msg>, f32| -> ()) {
+    let ground = v.style(e.card_ground(v))
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        stat_inside(mut v, e, spec) { mut v, wide => body(mut v, wide) }
+    }
+}
+
+/// A `stat` that is one button, such as the number that opens its history.
+@inline
+pub fn stat_link<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Stat, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
+    let ground = v.style(e.card_ground(v))
+    let words = if spec.unit == "" { "${spec.name}, ${spec.value}" } else { "${spec.name}, ${spec.value} ${spec.unit}" }
+    let tile = ui.Box { w: .Fill, h: .Fill, style: ground }
+    let within = e
+    pressable(mut v, e, key, words, tile, move msg) { mut v, _down =>
+        stat_inside(mut v, within, spec) { mut v, wide => body(mut v, wide) }
+    }
+}
+
+@inline
+priv fn stat_inside<Msg>(mut v: ui.View<Msg>, e: Env, spec: Stat, body: |mut ui.View<Msg>, f32| -> ()) {
+    let inset = e.theme.space.group
+    let pad = ui.Insets { top: inset - e.over_caps(.Footnote), ..ui.Insets.all(inset) }
+    v.col("stat", ui.Box { w: .Fill, gap: e.space(.Tight), pad }) { mut v =>
+        let quiet = v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)) })
+        let label = v.style(ui.Style { font: e.font(.Footnote).shrinks(e.theme.text.label_least), color: .Some(e.color(.Secondary)) })
+        v.row("name", ui.Box { align: .Center, gap: e.space(.Tight) }) { mut v =>
+            if spec.symbol != "" {
+                v.system_symbol("symbol", spec.symbol, e.pt(16.0), e.pt(13.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+                v.decorative()
+            }
+            // The number is read with its name, so the name is not read on its own.
+            v.text_box("words", spec.name, .Fill, .Hug, label)
+            v.decorative()
+        }
+        v.row("number", ui.Box {}) { mut v =>
+            reading(mut v, e, "value", spec.value, ReadingSpec { unit: spec.unit.clone(), words: spec.name.clone(), size: 28.0 })
+        }
+        if spec.change != "" || spec.note != "" {
+            let ink: Ink = match spec.news { .Good => .Green, .Bad => .Red, .Plain => .Secondary }
+            v.row("change", ui.Box { align: .Start, gap: e.space(.Tight) }) { mut v =>
+                if spec.change != "" { v.text("by", spec.change, v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.footnote), ui.FACE_SEMIBOLD, .Left), color: .Some(e.color(ink)) })) }
+                if spec.note != "" { v.text_box("note", spec.note, .Fill, .Hug, quiet) }
+            }
+        }
+        // The room is the whole tile's: what is drawn gets what lies inside its padding.
+        let wide = std.num.max<f32>(v.room(ui.Size { w: 150.0, h: 0.0 }).w - inset * 2.0, 0.0)
+        body(mut v, wide)
+    }
+}
+
+/// `count` things in as many columns as fit where they are, each at least `narrowest` points at the standard text size:
+/// one column on a narrow phone with large text, more where there is room, and never more columns than things.
+///
+/// ```blood
+/// vein.tiles(mut v, e, "today", 4, 150.0) { mut v, i => vein.stat(mut v, e, "stat", stats[i].clone()) { mut _v, _w => () } }
+/// ```
+@inline
+pub fn tiles<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, narrowest: f32, body: |mut ui.View<Msg>, u64| -> ()) {
+    if count == 0 { return }
+    let gap = e.space(.Item)
+    v.col(key, ui.Box { w: .Fill }) { mut v =>
+        let wide = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+        let fit = ((wide + gap) / (e.pt(narrowest) + gap)).to_u64()
+        let columns = std.num.min<u64>(std.num.max<u64>(fit, 1), count)
+        let tracks: Vec<ui.GridTrack> = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..columns]
+        v.grid("grid", ui.Box { gap }, tracks) { mut v =>
+            for i in 0..count { v.col_ix(i, ui.Box { w: .Fill, h: .Fill }) { mut v => body(mut v, i) } }
+        }
+    }
+}

@@ -1,0 +1,96 @@
+/// How `HostText` breaks text into lines, on a host that measures nothing: every letter is as wide as the next. The
+/// cases of clusters and spaces are Blood's own tests of the code this stands on.
+namespace ui.text_wrap_tests
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..s.len { out.push(s.byte(i)) }
+    out
+}
+
+priv fn host() -> ui.engine.HostText { ui.engine.HostText { handle: 0u64, fallback_adv: 10.0 } }
+
+priv fn wrapped(font: ui.Font, words: str, width: f32) -> ui.engine.GlyphMetrics needs { ui.WindowHost } {
+    let b = bytes_of(words)
+    host().wrap(font, b, 0u32, b.len().to_u32(), width)
+}
+
+test "words go to the next line whole, and the lines a text has itself stay" {
+    provide { ui.WindowHost } {
+        let font = ui.Font.body()
+        let one = wrapped(font, "aaaa bbbb", 90.0)
+        assert one.w == 90.0 && one.h == 16.0
+        let two = wrapped(font, "aaaa bbbb", 80.0)
+        assert two.w == 40.0 && two.h == 32.0
+        assert wrapped(font, "a\nb\n", 80.0).h == 48.0
+        // A return before the line end is part of it, not a letter.
+        assert wrapped(font, "aaaa\r\nbbbb", 40.0).h == 32.0
+        assert wrapped(font, "", 80.0).h == 16.0
+    }
+}
+
+test "leading and doubled spaces keep their room" {
+    provide { ui.WindowHost } {
+        let font = ui.Font.body()
+        assert wrapped(font, "    ab", 60.0).h == 16.0 && wrapped(font, "    ab", 50.0).h == 32.0
+        assert wrapped(font, "ab   cd", 70.0).h == 16.0 && wrapped(font, "ab   cd", 60.0).h == 32.0
+        assert wrapped(font, "ab   cdef", 40.0).h == 48.0
+        assert wrapped(font, "        ", 40.0).h == 32.0
+    }
+}
+
+test "letter spacing counts, and so wraps sooner" {
+    provide { ui.WindowHost } {
+        let font = ui.Font.body().tracked(2.0)
+        let wide = wrapped(font, "aaaa bbbb", 108.0)
+        assert wide.w == 108.0 && wide.h == 16.0
+        let two = wrapped(font, "aaaa bbbb", 100.0)
+        assert two.w == 48.0 && two.h == 32.0
+        assert host().line(font, bytes_of("aaaa"), 0u32, 4u32).w == 48.0
+    }
+}
+
+test "a settled text does not leave one short word alone, and its points between lines count" {
+    provide { ui.WindowHost } {
+        let loose = ui.Font.body()
+        let settled = loose.lines(0.0, true)
+        // "aaaa bb cccc" fits the first line and "dd" would stand alone: "cccc" comes down to it.
+        let text = "aaaa bb cccc dd"
+        assert wrapped(loose, text, 120.0).w == 120.0
+        let w = wrapped(settled, text, 120.0)
+        assert w.w == 70.0 && w.h == 32.0
+        // In a second paragraph too, where the first is the wider one.
+        let both = wrapped(settled, "eeeeeeeeeee\naaaa bb cccc dd", 120.0)
+        assert both.w == 110.0 && both.h == 48.0
+        // Three lines, one word on the first line, or a long last word: as they were.
+        assert wrapped(settled, "aaaaaaaaaaaa dd", 120.0).w == 120.0
+        assert wrapped(settled, "aaaa bb cccc ddddddddddd", 120.0).w == 120.0
+        assert wrapped(loose.lines(4.0, false), text, 120.0).h == 36.0
+    }
+}
+
+test "letters that belong together are never split" {
+    provide { ui.WindowHost } {
+        let font = ui.Font.body()
+        // A mark stays with its letter, a family of emoji and a flag are one piece each.
+        let comb = wrapped(font, "cafe\u{301}", 45.0)
+        assert comb.w == 30.0 && comb.h == 32.0
+        let family = wrapped(font, "a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}b", 50.0)
+        assert family.w == 50.0 && family.h == 48.0
+        let flag = wrapped(font, "a\u{1F1FA}\u{1F1F8}b", 20.0)
+        assert flag.w == 20.0 && flag.h == 48.0
+    }
+}
+
+test "a word of a hundred thousand letters wraps, without taking memory" {
+    provide { ui.WindowHost } {
+        let font = ui.Font.body().lines(0.0, true)
+        let long: Vec<u8> = Vec.with_capacity(100_000u64)
+        for _i in 0u64..100_000u64 { long.push('a') }
+        let ht = host()
+        let before = std.perf.heap_allocs()
+        let m = ht.wrap(font, long, 0u32, 100_000u32, 80.0)
+        assert std.perf.heap_allocs() == before
+        assert m.w == 80.0 && m.h == 16.0 * 12_500.0
+    }
+}

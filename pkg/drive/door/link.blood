@@ -1,0 +1,120 @@
+/// One end of the door's talk: bytes from the network go in, whole frames that were signed come out. No socket here, so
+/// every way a talk can go wrong is tried by `vein test`.
+namespace drive.door
+
+/// One connection, from either end. After it has ended, nothing more is read and nothing is said.
+pub struct Link {
+    pub key: Vec<u8>
+    side: Side
+    nonce: str
+    talk: Talk
+    greeted: bool = false
+    /// The first line of the frame whose body is on its way.
+    head: Option<Head> = .None
+    held: Vec<u8> = []
+    pub ended: bool = false
+}
+
+pub enum Heard {
+    /// The other end holds the same key. From here on frames go both ways. The computer's answer is to be sent first; a
+    /// phone has nothing to send.
+    Greeted(Vec<u8>)
+    /// A frame whose signature and number are right. Nothing else ever comes out as one.
+    Frame { kind: str, body: Vec<u8> }
+    /// The talk is over: what arrived was not what the other end signed, or not in order, or too long.
+    Broken(str)
+}
+
+/// `nonce` is 16 bytes of true randomness, as `door_nonce` writes them: never twice the same.
+pub fn door_link(key: [u8], side: Side, nonce: str) -> Link {
+    Link { key: key.to_vec(), side, nonce: nonce.clone(), talk: door_talk(key, side, "", "") }
+}
+
+/// The longest greeting line a computer reads from somebody who has not shown the key.
+pub const DOOR_GREETING: u64 = 128
+
+fn add(mut to: Vec<u8>, bytes: [u8]) { for b in bytes { to.push(b) } }
+
+fn bytes_of(words: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(words) { out.push(b) }
+    out
+}
+
+/// The first thing a phone sends.
+pub fn Link.greeting(l: Link) -> Vec<u8> { bytes_of("${door_greeting(l.key.view_of(), l.nonce)}\n") }
+
+/// The bytes of one frame to send, or nothing before the greeting, after the end, or for what this end does not say.
+pub fn Link.say(mut l: Link, kind: str, body: [u8]) -> Option<Vec<u8>> {
+    if l.ended || !l.greeted { return .None }
+    let line = l.talk.head(kind, body)?
+    let out = bytes_of("$line\n")
+    add(mut out, body)
+    .Some(out)
+}
+
+fn Link.broke(mut l: Link, why: str, mut out: Vec<Heard>) {
+    l.ended = true
+    l.held = []
+    l.head = .None
+    out.push(.Broken(why.clone()))
+}
+
+/// Takes what arrived, in pieces of any size.
+pub fn Link.take(mut l: Link, bytes: [u8]) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    if l.ended { return out }
+    add(mut l.held, bytes)
+    let at = 0u64
+    while !l.ended {
+        if l.head.clone() is .Some(head) {
+            if l.held.len() - at < head.length { break }
+            let body = l.held[at..at + head.length].to_vec()
+            at += head.length
+            l.head = .None
+            let kind = head.kind.clone()
+            let check = l.talk.check(move head)
+            check.add(body.view_of())
+            // Only now may anything look at the body.
+            if !l.talk.take(move check) { l.broke("What ${l.them()} sent was changed on the way.", mut out) }
+            else { out.push(.Frame { kind, body: body.clone() }) }
+            continue
+        }
+        let longest = if l.side == .Computer && !l.greeted { DOOR_GREETING } else { DOOR_LINE }
+        let most = std.num.min<u64>(l.held.len(), at + longest + 1)
+        let end: Option<u64> = .None
+        for i in at..most { if l.held[i] == '\n' { end = .Some(i); break } }
+        let .Some(stop) = end else {
+            if l.held.len() - at > longest { l.broke("${l.them()} does not speak ${DOOR}.", mut out) }
+            break
+        }
+        let line = std.text.from_utf8_slice(l.held[at..stop]) ?? ""
+        at = stop + 1
+        if !l.greeted {
+            if l.greet(line) is .Some(answer) { out.push(.Greeted(answer.clone())) }
+            else { l.broke("${l.them()} does not know this code.", mut out) }
+        } else if l.talk.heard(line) is .Some(head) { l.head = .Some(head) }
+        else { l.broke("${l.them()} sent something out of order or too large.", mut out) }
+    }
+    if at > 0 && !l.ended { l.held = l.held[at..l.held.len()].to_vec() }
+    out
+}
+
+fn Link.them(l: Link) -> str { if l.side == .Phone { "The computer" } else { "The phone" } }
+
+/// Takes the other end's first line. What to send back, when it shows the key.
+fn Link.greet(mut l: Link, line: str) -> Option<Vec<u8>> {
+    let key = l.key.clone()
+    let theirs: str = ""
+    let answer: Vec<u8> = []
+    if l.side == .Phone {
+        theirs = door_welcomed(key.view_of(), l.nonce, line)?
+        l.talk = door_talk(key.view_of(), .Phone, l.nonce, theirs)
+    } else {
+        theirs = door_greeted(key.view_of(), line)?
+        l.talk = door_talk(key.view_of(), .Computer, theirs, l.nonce)
+        answer = bytes_of("${door_welcoming(key.view_of(), theirs, l.nonce)}\n")
+    }
+    l.greeted = true
+    .Some(answer)
+}

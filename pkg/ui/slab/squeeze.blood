@@ -1,0 +1,354 @@
+/// What happens where there is not room for everything, so that nothing comes out of its box and nobody has to
+/// write anything for it:
+///
+/// - a row never narrows a child under its widest word while another child can give way, and the children with the
+///   longest words give way first, so a short value keeps its width beside a long name
+/// - where even the widest words do not fit side by side, the widest child breaks and short ones stay whole
+/// - a height given in points around text is the least height: the box grows when its words need more
+/// - a width given in points is no wider than the column or row it is in
+/// - a card with a ground cuts off what still sticks out of it, at its corners
+///
+/// A box that cuts its children off on purpose (`clip_children`, a scroll, a list) is left as declared.
+namespace ui.engine
+
+/// Half a point more than a word is wide, so that a line given exactly that does not break it.
+priv const HAIR: f32 = 0.5
+
+/// Where the stretch that starts at `from` ends: at the next space a line may break at, or `to`. A number and the
+/// short unit after it ("12,345 kcal", "8 fl oz") stay together.
+@budget(max_heap_allocs: 0)
+fn unit_end(bytes: Vec<u8>, from: u64, to: u64) -> u64 {
+    loop (k: u64 = from) {
+        if k >= to { break to }
+        let b = bytes[k]
+        if b == '\n' { break k }
+        if b == ' ' {
+            let after_figure = k > from && bytes[k - 1u64] >= '0' && bytes[k - 1u64] <= '9'
+            if !after_figure || !is_unit(bytes, k + 1u64, to) { break k }
+        }
+        continue(k + 1u64)
+    }
+}
+
+/// True when what follows a figure reads as its unit: up to four bytes that start no number, or "fl oz".
+@budget(max_heap_allocs: 0)
+priv fn is_unit(bytes: Vec<u8>, from: u64, to: u64) -> bool {
+    let end = loop (k: u64 = from) {
+        if k >= to || bytes[k] == ' ' || bytes[k] == '\n' { break k }
+        continue(k + 1u64)
+    }
+    let n = end - from
+    if n == 0u64 || n > 4u64 || (bytes[from] >= '0' && bytes[from] <= '9') { return false }
+    if n == 2u64 && bytes[from] == 'f' && bytes[from + 1u64] == 'l' && end + 3u64 <= to {
+        return bytes[end] == ' ' && bytes[end + 1u64] == 'o' && bytes[end + 2u64] == 'z'
+    }
+    true
+}
+
+/// The widest stretch of text `j` that a line may not be broken in. Only the longer stretches are measured.
+fn widest_word<T: ui.engine.TextSystem>(decl: ui.engine.Decl, j: u64, t: T) -> f32 needs { HostTextOps } {
+    let from = decl.text_at[j].to_u64()
+    let to = from + decl.text_len[j].to_u64()
+    if to > decl.bytes.len() { return 0.0 }
+    let longest: u64 = 0
+    loop (a: u64 = from) {
+        let b = unit_end(decl.bytes, a, to)
+        if b - a > longest { longest = b - a }
+        if b >= to { break () }
+        continue(b + 1u64)
+    }
+    let font = layout_font(decl, j)
+    let w: f32 = 0.0
+    loop (a: u64 = from) {
+        let b = unit_end(decl.bytes, a, to)
+        if b > a && (b - a) * 5u64 >= longest * 3u64 {
+            w = more(w, text_line(t, font, decl.bytes, a.to_u32(), (b - a).to_u32()).w)
+        }
+        if b >= to { break () }
+        continue(b + 1u64)
+    }
+    w
+}
+
+/// The narrowest text `j` can be and take two lines at most: it breaks where the longer of the two is shortest.
+fn two_lines_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, j: u64, t: T) -> f32 needs { HostTextOps } {
+    let from = decl.text_at[j].to_u64()
+    let to = from + decl.text_len[j].to_u64()
+    let word = widest_word(decl, j, t)
+    if to > decl.bytes.len() { return word }
+    let best: u64 = to - from
+    let cut: u64 = to
+    loop (a: u64 = from) {
+        let b = unit_end(decl.bytes, a, to)
+        if b >= to { break () }
+        let longer = std.num.max<u64>(b - from, to - (b + 1))
+        if longer < best { best = longer; cut = b }
+        continue(b + 1u64)
+    }
+    if cut == to { return word }
+    let font = layout_font(decl, j)
+    let first = text_line(t, font, decl.bytes, from.to_u32(), (cut - from).to_u32()).w
+    let second = text_line(t, font, decl.bytes, (cut + 1u64).to_u32(), (to - cut - 1u64).to_u32()).w
+    more(word, more(first, second))
+}
+
+/// The narrowest child `j` of a row may be. `split` is the child that takes the room in a row that folds
+/// (`split_of`): before it the words may take two lines, and after it nothing gives way.
+fn row_floor<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, split: Option<u64>, j: u64, t: T, laid: ui.engine.Laid) -> f32 needs { HostTextOps } {
+    match split {
+        .Some(s) => if j > s { match widths[j] { ui.Sizing.Fixed { pt } => clamp_w(decl, j, pt), _ => laid.nat[j].w } }
+            else { floor_w(decl, widths, j, 2u32, t, laid) }
+        .None => floor_w(decl, widths, j, 1u32, t, laid)
+    }
+}
+
+/// The narrowest node `j` can be without breaking a word in it: what `min-content` is in a browser. With `lines` 2, no
+/// text in it is narrowed to take more than two lines.
+fn floor_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, j: u64, lines: u32, t: T, laid: ui.engine.Laid) -> f32 needs { HostTextOps } {
+    if widths[j] is ui.Sizing.Fixed { pt } { return clamp_w(decl, j, pt) }
+    let nat = laid.nat[j].w
+    let end = decl.end[j].to_u64()
+    let pad = pad_x(pad_of(decl, j))
+    let w: f32 = match decl.kind[j] {
+        ui.engine.Kind.Text => if decl.text_len[j] == 0u32 || laid.line[j] <= 0.0 { nat }
+            else { (if lines == 2u32 { two_lines_w(decl, j, t) } else { widest_word(decl, j, t) }) * decl.font[j].least() + HAIR + pad }
+        ui.engine.Kind.Icon => nat
+        ui.engine.Kind.Spacer | ui.engine.Kind.Surface { slot: _ } => 0.0
+        ui.engine.Kind.Button => if end > j + 1u64 { widest_floor(decl, widths, j, lines, t, laid) + pad }
+            // A label stays on its line; a field gives way, its words move along under the caret.
+            else if field_flags(decl, j).1 { std.num.min<f32>(nat, 64.0) }
+            // Unless it may be set smaller.
+            else { nat - ui.nonneg_f32(laid.line[j] * (1.0 - decl.font[j].least())) }
+        // One that may stack asks only for its widest child: side by side is up to the room.
+        ui.engine.Kind.Row { align: _, full: .Give } => {
+            let sum: f32 = 0.0
+            let count: u64 = 0
+            loop (k: u64 = j + 1u64) {
+                if k >= end { break () }
+                sum = sum + floor_w(decl, widths, k, lines, t, laid)
+                count = count + 1u64
+                continue(decl.end[k].to_u64())
+            }
+            sum + gaps(decl, j, count) + pad
+        }
+        _ => widest_floor(decl, widths, j, lines, t, laid) + pad
+    }
+    clamp_w(decl, j, std.num.min<f32>(w, nat))
+}
+
+priv fn widest_floor<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, j: u64, lines: u32, t: T, laid: ui.engine.Laid) -> f32 needs { HostTextOps } {
+    let end = decl.end[j].to_u64()
+    let w: f32 = 0.0
+    loop (k: u64 = j + 1u64) {
+        if k >= end { break () }
+        w = more(w, floor_w(decl, widths, k, lines, t, laid))
+        continue(decl.end[k].to_u64())
+    }
+    w
+}
+
+/// Which children of a row share what is left, and between which widths each may be.
+priv enum RowShare {
+    /// Hug children, between their floor and their natural width.
+    Hugs
+    /// Fill children, at their floor or wider, in equal shares.
+    Fills
+    /// Both, at their natural width or narrower: for a row where even the floors do not fit. Some word is broken
+    /// then, in the widest, and what else there is room for goes to the others, so a short name keeps its line.
+    Floors
+}
+
+/// What child `j` takes at level `level`, or `.None` when it does not share in this round. Its floor waits in
+/// `laid.target[j].x`.
+@budget(max_heap_allocs: 0)
+priv fn taken(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, j: u64, laid: ui.engine.Laid, share: RowShare, level: f32) -> Option<f32> {
+    let floor = laid.target[j].x
+    match share {
+        RowShare.Hugs => if widths[j] is ui.Sizing.Hug { Option<f32>.Some { value: std.num.max<f32>(floor, std.num.min<f32>(level, laid.nat[j].w)) } } else { Option<f32>.None }
+        RowShare.Fills => if widths[j] is ui.Sizing.Fill { Option<f32>.Some { value: std.num.max<f32>(floor, level) } } else { Option<f32>.None }
+        RowShare.Floors => if widths[j] is ui.Sizing.Fixed { pt: _ } { Option<f32>.None } else { Option<f32>.Some { value: std.num.min<f32>(laid.nat[j].w, level) } }
+    }
+}
+
+/// Gives the children of `share` `room` in all, the widest of them giving way first, and returns what they took.
+@budget(max_heap_allocs: 0)
+priv fn level_out(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, i: u64, end: u64, share: RowShare, room: f32, mut laid: ui.engine.Laid) -> f32 {
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    loop (j: u64 = i + 1u64) {
+        if j >= end { break () }
+        hi = more(hi, more(laid.nat[j].w, more(laid.target[j].x, room)))
+        continue(decl.end[j].to_u64())
+    }
+    for _ in 0..28u64 {
+        let mid = (lo + hi) * 0.5
+        let sum: f32 = 0.0
+        loop (j: u64 = i + 1u64) {
+            if j >= end { break () }
+            if taken(decl, widths, j, laid, share, mid) is .Some(w) { sum = sum + w }
+            continue(decl.end[j].to_u64())
+        }
+        if sum > room { hi = mid } else { lo = mid }
+    }
+    let used: f32 = 0.0
+    loop (j: u64 = i + 1u64) {
+        if j >= end { break () }
+        if taken(decl, widths, j, laid, share, lo) is .Some(w) {
+            laid.target[j].w = clamp_w(decl, j, w)
+            used = used + laid.target[j].w
+        }
+        continue(decl.end[j].to_u64())
+    }
+    used
+}
+
+/// A row too narrow for its Hug and Fill children at their natural widths: writes each one's width to
+/// `laid.target[j].w`, out of the `room` the fixed children and the gaps leave.
+fn squeeze_row<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, i: u64, room: f32, split: Option<u64>, t: T, mut laid: ui.engine.Laid) needs { HostTextOps } {
+    let end = decl.end[i].to_u64()
+    let want: f32 = 0.0
+    let low_hugs: f32 = 0.0
+    let low_fills: f32 = 0.0
+    loop (j: u64 = i + 1u64) {
+        if j >= end { break () }
+        if !(widths[j] is ui.Sizing.Fixed { pt: _ }) {
+            let floor = row_floor(decl, widths, split, j, t, laid)
+            laid.target[j].x = floor
+            if widths[j] is ui.Sizing.Hug {
+                low_hugs = low_hugs + floor
+                want = want + laid.nat[j].w
+            } else {
+                low_fills = low_fills + floor
+            }
+        }
+        continue(decl.end[j].to_u64())
+    }
+    if low_hugs + low_fills > room {
+        let _ = level_out(decl, widths, i, end, .Floors, room, mut laid)
+        return
+    }
+    let hug_room = std.num.min<f32>(want, ui.nonneg_f32(room - low_fills))
+    let used = level_out(decl, widths, i, end, .Hugs, hug_room, mut laid)
+    let _ = level_out(decl, widths, i, end, .Fills, ui.nonneg_f32(room - used), mut laid)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn holds_text(decl: ui.engine.Decl, j: u64) -> bool {
+    let end = decl.end[j].to_u64()
+    for k in j..end {
+        if decl.text_len[k] != 0u32 && decl.kind[k] is ui.engine.Kind.Text | ui.engine.Kind.Button { return true }
+    }
+    false
+}
+
+/// The width of child `j` of `i`, which asked for `pt` where there is `room`.
+@budget(max_heap_allocs: 0)
+fn held_w(decl: ui.engine.Decl, i: u64, j: u64, pt: f32, room: f32) -> f32 {
+    // A width in motion is what the motion says, and a box that cuts off or floats over others may be wider.
+    if pt <= room || room <= 0.0 || !(decl.w[j] is ui.Sizing.Fixed { pt: said }) || said != pt { return pt }
+    let own = decl.styles[decl.style[j].to_u64()]
+    if decl.clips_children(i) || own.overlay || own.bleed || !holds_text(decl, j) { return pt }
+    room
+}
+
+/// The height the words in `j` need: a part that scrolls or is cut off needs none.
+@budget(max_heap_allocs: 0)
+priv fn needed_h(decl: ui.engine.Decl, j: u64, laid: ui.engine.Laid, box: f32) -> f32 {
+    // A part said to be taller than the box it is in is room to spread out in, on purpose, and asks for nothing.
+    if decl.h[j] is ui.Sizing.Fixed { pt } { return if pt > box + HAIR { 0.0 } else { laid.nat[j].h } }
+    if decl.styles[decl.style[j].to_u64()].overlay || decl.clips_children(j) { return 0.0 }
+    match decl.kind[j] {
+        ui.engine.Kind.Text | ui.engine.Kind.Button => laid.nat[j].h
+        ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } => 0.0
+        ui.engine.Kind.Icon | ui.engine.Kind.Spacer | ui.engine.Kind.Surface { slot: _ } =>
+            if decl.h[j] is ui.Sizing.Fill { 0.0 } else { laid.nat[j].h }
+        ui.engine.Kind.Row { align: _, full: _ } if wraps(decl, laid, j) => laid.nat[j].h
+        ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Row { align: _, full: _ } | ui.engine.Kind.Stack => content_needed(decl, j, laid, box)
+        ui.engine.Kind.Grid { at: _, cols: _ } => laid.nat[j].h
+        // `fit_rows` leaves out what does not fit, as a scroll does.
+        ui.engine.Kind.Fit { mode, align: _ } => if mode is ui.engine.Fit.Rows { 0.0 } else { laid.nat[j].h }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn content_needed(decl: ui.engine.Decl, j: u64, laid: ui.engine.Laid, box: f32) -> f32 {
+    let end = decl.end[j].to_u64()
+    // Children one over the other add up: a column, or a row that had to stack.
+    let down = decl.kind[j] is ui.engine.Kind.Col { align: _ } || stands(decl, decl.w, laid, j)
+    let total: f32 = 0.0
+    let count: u64 = 0
+    loop (k: u64 = j + 1u64) {
+        if k >= end { break () }
+        let h = needed_h(decl, k, laid, box)
+        total = if down { total + h } else { more(total, h) }
+        count = count + 1u64
+        continue(decl.end[k].to_u64())
+    }
+    total + (if down { gaps(decl, j, count) } else { 0.0 }) + pad_y(pad_of(decl, j))
+}
+
+/// The height of box `i`, which asked for `pt` points and whose children come to `natural`.
+@budget(max_heap_allocs: 0)
+fn held_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, pt: f32, natural: f32, laid: ui.engine.Laid) -> f32 {
+    // Nothing to hold, a box that is hidden at zero, a height in motion, or a part that cuts off what does not fit.
+    if natural <= pt + HAIR || pt <= 0.0 || !(decl.h[i] is ui.Sizing.Fixed { pt: said }) || !(heights[i] is ui.Sizing.Fixed { pt: now }) || said != now { return pt }
+    if decl.kind[i] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } || decl.clips_children(i) { return pt }
+    if decl.kind[i] is ui.engine.Kind.Fit { mode, align: _ } && mode is ui.engine.Fit.Rows { return pt }
+    let parent = decl.parent[i]
+    if parent != ui.NO_NODE && decl.kind[parent.to_u64()] is ui.engine.Kind.List { at: _ } { return pt }
+    if !holds_text(decl, i) { return pt }
+    more(pt, content_needed(decl, i, laid, pt))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn has_ground(style: ui.Style) -> bool {
+    (style.bg is .Some(c) && c.a > 0.0) || style.gradient is .Some(_)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn inside(a: ui.Rect, b: ui.Rect) -> bool {
+    a.x >= b.x - HAIR && a.y >= b.y - HAIR && a.x + a.w <= b.x + b.w + HAIR && a.y + a.h <= b.y + b.h + HAIR
+}
+
+/// After layout: marks each card that something sticks out of, so that only those are cut at their edge.
+@budget(max_heap_allocs: 0)
+fn mark_sticks(decl: ui.engine.Decl, mut laid: ui.engine.Laid) {
+    for j in 1..decl.len() {
+        let parent = decl.parent[j]
+        if parent == ui.NO_NODE || inside(laid.target[j], laid.target[parent.to_u64()]) { continue }
+        let own = decl.styles[decl.style[j].to_u64()]
+        if own.overlay || own.bleed { continue }
+        // The nearest ground up from here, unless something that scrolls or floats comes first.
+        loop (g: u32 = parent) {
+            if g == ui.NO_NODE { break () }
+            let at = g.to_u64()
+            if decl.kind[at] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } { break () }
+            // What `fit_rows` leaves out is not drawn at all.
+            if decl.kind[at] is ui.engine.Kind.Fit { mode, align: _ } && mode is ui.engine.Fit.Rows { break () }
+            let style = decl.styles[decl.style[at].to_u64()]
+            if has_ground(style) {
+                if !style.bleed && !inside(laid.target[j], laid.target[at]) { laid.sticks[at] = true }
+                break ()
+            }
+            if style.overlay { break () }
+            continue(decl.parent[at])
+        }
+    }
+}
+
+/// Holds the widths column `i`'s children gave in points to its own, where `stretch_w` has just placed them.
+@budget(max_heap_allocs: 0)
+fn hold_across(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, i: u64, x0: f32, room: f32, mut laid: ui.engine.Laid) {
+    let end = decl.end[i].to_u64()
+    loop (j: u64 = i + 1u64) {
+        if j >= end { break () }
+        if widths[j] is ui.Sizing.Fixed { pt: _ } {
+            let w = held_w(decl, i, j, laid.target[j].w, room)
+            if w != laid.target[j].w {
+                laid.target[j].x = x0
+                laid.target[j].w = w
+            }
+        }
+        continue(decl.end[j].to_u64())
+    }
+}

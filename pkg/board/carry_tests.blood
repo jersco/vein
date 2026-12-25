@@ -1,0 +1,158 @@
+/// Carrying a card on `board.columns`: it goes by where the other cards are, so these look at the places in the moments
+/// when they could be unknown or out of date.
+namespace board.carry_tests
+
+priv enum Msg { Plan(board.Tap) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    columns: Vec<board.Column> = []
+    plan: board.Board = board.Board {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            board.columns(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => "Card $id" }, { mut v, e, id => card(mut v, e, id) })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Plan(t) => { let _ = s.plan.follow(t, mut s.columns) } }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Every third card has three lines and every third two, so that no two neighbours are as tall.
+priv fn card(mut v: ui.View<Msg>, e: vein.Env, id: u64) {
+    vein.text(mut v, e, "words", "Card $id", .Body, .Primary)
+    for i in 0..id % 3 { vein.text(mut v, e, "more $i", "and more about it", .Footnote, .Secondary) }
+}
+
+priv fn column(id: u64, title: str, move cards: Vec<u64>) -> board.Column { board.Column { id, title: title.clone(), cards } }
+
+priv fn started(mut p: testing.Phone<Msg>, move first: Vec<u64>) -> App {
+    let columns: Vec<board.Column> = [column(1u64, "To do", first), column(2u64, "Doing", [101u64, 102u64, 103u64]), column(3u64, "Done", [201u64])]
+    let app = App { system: p.system, columns }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+priv fn cards(app: App, at: u64) -> str {
+    let out: str = ""
+    for c in app.columns[at].cards { out.push("$c ") }
+    out
+}
+
+priv fn hold(mut p: testing.Phone<Msg>, mut app: App, id: u64) {
+    let r = p.rect("Card $id")
+    p.finger_down(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+test "board: a card that is lifted leaves no gap anywhere else, in any frame" {
+    let p = testing.phone_of<Msg>(900, 600)
+    let app = started(mut p, [1u64, 2u64, 4u64, 5u64, 7u64])
+    let before: Vec<f32> = [p.rect("Card $id").y for id in [1u64, 2u64, 5u64, 7u64]]
+    hold(mut p, mut app, 4u64)
+    // Frame by frame, over the moment it lifts: with a place that was not known the gap would open at the top for a
+    // frame and push the first cards down. Those below keep the column's own gap around the emptied slot.
+    for frame in 0..120u64 {
+        p.wait(mut app, 0.008)
+        let i = 0u64
+        for id in [1u64, 2u64, 5u64, 7u64] {
+            let moved = p.rect("Card $id").y - before[i]
+            let most: f32 = if i < 2 { 0.5 } else { 8.5 }
+            assert p.check(moved > -0.5 && moved < most, "frame $frame: card $id moved by $moved")
+            i += 1
+        }
+    }
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert cards(app, 0) == "1 2 4 5 7 "
+}
+
+test "board: cards of different heights, and the card lands by the middles it has passed" {
+    // Just above and just below the middle of the second card of another column, which is not as tall as its neighbours.
+    let sides: [(f32, str); 2] = [(-3.0, "101 1 102 103 "), (3.0, "101 102 1 103 ")]
+    for (below, expected) in sides {
+        let p = testing.phone_of<Msg>(900, 600)
+        let app = started(mut p, [1u64, 2u64])
+        let middle = p.rect("Card 102")
+        hold(mut p, mut app, 1u64)
+        p.wait(mut app, 0.6)
+        // One frame to get there, and let go in it.
+        p.move_to(mut app, middle.x + middle.w * 0.5, middle.y + middle.h * 0.5 + below, 0.0)
+        p.lift(mut app)
+        assert p.settle(mut app)
+        assert p.check(cards(app, 1) == expected, cards(app, 1))
+        assert cards(app, 0) == "2 "
+    }
+}
+
+test "board: a card is carried right after its column scrolled, and right after one was put above it" {
+    let p = testing.phone_of<Msg>(900, 600)
+    let app = started(mut p, [i + 1 for i in 0..30u64])
+    let start = p.rect("Card 1")
+    p.wheel(mut app, start.x + start.w * 0.5, 300.0, 240.0)
+    // Not a moment to settle: the places have to be the ones after the scroll.
+    let from = p.rect("Card 8")
+    let to = p.rect("Card 6")
+    assert p.check(from.y > 0.0 && from.y < 500.0, "card 8 is in sight")
+    assert p.check(p.rect("Card 1").y < start.y - 100.0, "the column scrolled")
+    hold(mut p, mut app, 8u64)
+    p.wait(mut app, 0.6)
+    p.move_to(mut app, to.x + to.w * 0.5, to.y + to.h * 0.5 - 3.0)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    let order = cards(app, 0)
+    assert p.check(order.starts_with("1 2 3 4 5 8 6 7 9 "), order)
+
+    let with_new: Vec<u64> = [500u64]
+    for c in app.columns[0].cards { with_new.push(c) }
+    app.columns[0].cards = with_new
+    p.show(mut app)
+    // The new card pushed every other one down, and the next thing that happens is a finger.
+    let from = p.rect("Card 9")
+    let to = p.rect("Card 8")
+    hold(mut p, mut app, 9u64)
+    p.wait(mut app, 0.6)
+    p.move_to(mut app, to.x + to.w * 0.5, to.y + to.h * 0.5 - 3.0)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    let order = cards(app, 0)
+    assert p.check(order.starts_with("500 1 2 3 4 5 9 8 6 7 "), order)
+}
+
+test "board: held by the side of a narrow screen the next column comes, and the card lands in it" {
+    let p = testing.phone_of<Msg>(320, 640)
+    let app = started(mut p, [1u64, 2u64])
+    hold(mut p, mut app, 1u64)
+    p.wait(mut app, 0.6)
+    p.move_to(mut app, 312.0, 300.0)
+    p.wait(mut app, 0.9)
+    assert p.check(app.plan.at == 1u64, "the next column came: ${app.plan.at}")
+    p.move_to(mut app, 160.0, 600.0)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(cards(app, 1) == "101 102 103 1 ", cards(app, 1))
+}
+
+test "board: a column scrolls without the board being drawn again, and after a card was carried too" {
+    let p = testing.phone_of<Msg>(900, 600)
+    let app = started(mut p, [i + 1 for i in 0..30u64])
+    let x = p.rect("Card 1").x + p.rect("Card 1").w * 0.5
+    for round in 0..2u64 {
+        let top = p.rect("Card 1").y
+        let drawn = p.w.work().draws()
+        p.wheel(mut app, x, 300.0, if round == 0 { 120.0 } else { -60.0 })
+        assert p.settle(mut app)
+        assert p.check(std.f32.abs(p.rect("Card 1").y - top) > 40.0, "the column scrolled")
+        assert p.check(p.w.work().draws() == drawn, "round $round: ${p.w.work().draws() - drawn} draws")
+        // A carry asks where every card is, and lets go of that when it ends.
+        hold(mut p, mut app, 6u64)
+        p.wait(mut app, 0.6)
+        p.lift(mut app)
+        assert p.settle(mut app)
+    }
+}

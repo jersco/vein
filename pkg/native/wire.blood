@@ -1,0 +1,213 @@
+/// What travels between Blood and a plugin's Swift, Kotlin and JavaScript, and the typed calls and events made from a
+/// plugin's two enums. An author writes the enums; nobody counts bytes.
+///
+/// ```blood
+/// namespace torch
+///
+/// @derive(native.Calls)
+/// pub enum Call {
+///     /// Turns the light on or off. `level` goes from 0 to 1.
+///     Set { on: bool, level: f64 = 1.0 }
+/// }
+///
+/// @derive(native.Events)
+/// pub enum Event { Changed { on: bool }, Failed(native.Error) }
+///
+/// pub fn set<Msg>(mut c: ui.Cmds<Msg>, on: bool, level: f64 = 1.0) -> u64 { native.send(mut c, Call.Set { on, level }) }
+/// pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+/// ```
+///
+/// Numbers are 8 bytes, little-endian. A flag is one byte. Text, bytes and lists start with their length. An option is a
+/// flag and then the value, a struct is its fields in order, and an enum is the number of its variant and then its
+/// fields. Those numbers are made from the declaration on both sides, so no one types them.
+namespace native
+
+/// A value that can travel. `bool`, `i64`, `u64`, `i32`, `u32`, `f64`, `f32`, `str`, `Vec<T>` and `Option<T>` can, and a
+/// struct or enum of your own can with `@derive(native.Data)`. Bytes are `Vec<u8>`, or `[u8]` in a call.
+@deriver(native.derive_data)
+pub trait Data {
+    fn put(x: Self, move a: native.Args) -> native.Args
+    fn get(mut r: native.Reply) -> Self
+}
+
+impl native.Data for bool {
+    fn put(x: bool, move a: native.Args) -> native.Args { a.flag(x) }
+    fn get(mut r: native.Reply) -> bool { r.flag() }
+}
+
+impl native.Data for i64 {
+    fn put(x: i64, move a: native.Args) -> native.Args { a.int(x) }
+    fn get(mut r: native.Reply) -> i64 { r.int() }
+}
+
+impl native.Data for u64 {
+    fn put(x: u64, move a: native.Args) -> native.Args { a.word(x) }
+    fn get(mut r: native.Reply) -> u64 { r.int().to_u64() }
+}
+
+impl native.Data for i32 {
+    fn put(x: i32, move a: native.Args) -> native.Args { a.int(x.to_i64()) }
+    fn get(mut r: native.Reply) -> i32 { r.int().to_i32() }
+}
+
+impl native.Data for u32 {
+    fn put(x: u32, move a: native.Args) -> native.Args { a.int(x.to_i64()) }
+    fn get(mut r: native.Reply) -> u32 { r.int().to_u32() }
+}
+
+impl native.Data for f64 {
+    fn put(x: f64, move a: native.Args) -> native.Args { a.num(x) }
+    fn get(mut r: native.Reply) -> f64 { r.num() }
+}
+
+impl native.Data for f32 {
+    fn put(x: f32, move a: native.Args) -> native.Args { a.num(x.to_f64()) }
+    fn get(mut r: native.Reply) -> f32 { r.num().to_f32() }
+}
+
+impl native.Data for str {
+    fn put(x: str, move a: native.Args) -> native.Args { a.text(x) }
+    fn get(mut r: native.Reply) -> str { r.text() }
+}
+
+impl<T: native.Data> native.Data for Vec<T> {
+    fn put(x: Vec<T>, move a: native.Args) -> native.Args { native.put_list(x, move a) }
+    fn get(mut r: native.Reply) -> Vec<T> {
+        let n = r.count()
+        let all: Vec<T> = Vec.with_capacity(n)
+        for _ in 0..n { all.push(native.Data.get(mut r)) }
+        all
+    }
+}
+
+impl<T: native.Data> native.Data for Option<T> {
+    fn put(x: Option<T>, move a: native.Args) -> native.Args {
+        match x {
+            .Some(v) => native.Data.put(v, a.flag(true))
+            .None => a.flag(false)
+        }
+    }
+    fn get(mut r: native.Reply) -> Option<T> { if r.flag() { .Some(native.Data.get(mut r)) } else { .None } }
+}
+
+/// What a derived type calls for each of its fields.
+pub fn put_one<T: native.Data>(x: T, move a: native.Args) -> native.Args { native.Data.put(x, move a) }
+pub fn get_one<T: native.Data>(mut r: native.Reply) -> T { native.Data.get(mut r) }
+
+/// A list that a call only borrows.
+pub fn put_list<T: native.Data>(x: [T], move a: native.Args) -> native.Args {
+    a = a.int(x.len.to_i64())
+    for item in x { a = native.Data.put(item, move a) }
+    a
+}
+
+impl native.Data for native.Error {
+    fn put(x: native.Error, move a: native.Args) -> native.Args { a.text(x.code).text(x.words).text(x.their_code) }
+    fn get(mut r: native.Reply) -> native.Error { native.Error { code: r.text(), words: r.text(), their_code: r.text() } }
+}
+
+/// Derive on a plugin's `enum Call`: one variant for each thing an app can ask for. A variant is answered once with an
+/// `Event`. `@native.Calls(silent: true)` is never answered, and `@native.Calls(stays: true)` is answered again and
+/// again until the app stops it.
+@deriver(native.derive_calls)
+@attrs(native.CallMarks)
+pub trait Calls {
+    /// "torch.set"
+    fn name(c: Self) -> str
+    fn put(c: Self, move a: native.Args) -> native.Args
+    /// What the declaration says, for `vein`, which writes the other languages' side from it.
+    fn declaration(probe: Option<Self>) -> str
+}
+
+pub struct EventMarks {
+    pub newest: bool = false
+}
+
+pub struct CallMarks {
+    pub silent: bool = false
+    pub stays: bool = false
+}
+
+/// Asks the plugin. Returns the id its answers carry, and `native.stop` takes.
+pub fn send<C: native.Calls, Msg>(mut c: ui.Cmds<Msg>, what: C) -> u64 {
+    c.native(C.name(what), C.put(what, native.Args.new()).packed())
+}
+
+/// Derive on what `native.show` puts in the screen: one variant for each view, with what sets it up. What a view says
+/// is the plugin's `ViewEvent`, or its `Event` when it has no `ViewEvent`.
+@deriver(native.derive_views)
+pub trait Views {
+    /// "maps.map"
+    fn name(v: Self) -> str
+    fn put(v: Self, move a: native.Args) -> native.Args
+    fn declaration(probe: Option<Self>) -> str
+}
+
+/// Puts a plugin's view in the screen. See `native.view`; `send` gets what the view says, as the plugin's event.
+@inline
+pub fn show<V: native.Views, E: native.Events, Msg>(mut v: ui.View<Msg>, key: str, what: V, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |E| -> Option<Msg>, over: bool = false) {
+    native.view(mut v, key, V.name(what), V.put(what, native.Args.new()), w, h, radius, { mut r => if native.told<E>(mut r) is .Some(e) { send(e) } else { .None } }, over)
+}
+
+/// Derive on a plugin's `enum Event`: one variant for each thing it can tell the app. A variant `Failed(native.Error)`
+/// gets what could not be done. `@native.Events(newest: true)` marks one of which only the newest counts: while the app is
+/// not on screen, the one still waiting is replaced by the next of the same call.
+@deriver(native.derive_events)
+@attrs(native.EventMarks)
+pub trait Events {
+    /// "torch"
+    fn plugin(probe: Option<Self>) -> str
+    /// The same, asked of one event.
+    fn sender(e: Self) -> str
+    /// "changed"
+    fn name(e: Self) -> str
+    /// The fields, without the name.
+    fn put(e: Self, move a: native.Args) -> native.Args
+    fn get(name: str, mut r: native.Reply) -> Option<Self>
+    /// The event for something that could not be done, if this enum has one.
+    fn failed(error: native.Error) -> Option<Self>
+    fn error(e: Self) -> Option<native.Error>
+    /// Seconds a test waits before it arrives.
+    fn delay(e: Self) -> f32
+    fn declaration(probe: Option<Self>) -> str
+}
+
+/// What `r` says, as an event of `E`, whoever sent it.
+pub fn told<E: native.Events>(mut r: native.Reply) -> Option<E> {
+    if r.error is .Some(e) { return E.failed(e.clone()) }
+    let event = r.event.clone()
+    E.get(event, mut r)
+}
+
+/// The event `r` carries, if it is from the plugin that declares `E`.
+pub fn heard<E: native.Events>(mut r: native.Reply) -> Option<E> {
+    if r.plugin != E.plugin(.None) { return .None }
+    native.told(mut r)
+}
+
+/// An event as a phone would send it: for a test.
+pub fn answered<E: native.Events>(e: E) -> native.Answer {
+    let why = E.error(e)
+    let failed = why is .Some(_)
+    let body: Vec<u8> = if failed { [] } else { E.put(e, native.Args.new()).packed() }
+    native.Answer { plugin: E.sender(e), event: if failed { "failed" } else { E.name(e) }, error: why, body, after: E.delay(e) }
+}
+
+/// The reply an app reads for `e`: `torch.heard(mut native.reply(torch.Event.Changed { on: true }))`.
+pub fn reply<E: native.Events>(e: E) -> native.Reply { native.answered(e).reply() }
+
+/// An answer made by hand, where an event is wanted.
+impl native.Events for native.Answer {
+    fn plugin(probe: Option<native.Answer>) -> str { "" }
+    fn sender(e: native.Answer) -> str { e.plugin.clone() }
+    fn name(e: native.Answer) -> str { e.event.clone() }
+    fn put(e: native.Answer, move a: native.Args) -> native.Args {
+        for b in e.body { a = a.byte(b) }
+        a
+    }
+    fn get(name: str, mut r: native.Reply) -> Option<native.Answer> { .None }
+    fn failed(error: native.Error) -> Option<native.Answer> { .None }
+    fn error(e: native.Answer) -> Option<native.Error> { e.error.clone() }
+    fn delay(e: native.Answer) -> f32 { e.after }
+    fn declaration(probe: Option<native.Answer>) -> str { "" }
+}

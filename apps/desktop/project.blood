@@ -1,0 +1,485 @@
+/// One project's own view: what runs where with a picture of each place, what can be said to its `vein dev`, Vein Go's
+/// code and the app's log. All of it is `vein` words run in the project's folder, and only while the window is in front.
+namespace desktop
+
+/// A line of `vein logs --json`: what one app said at one place.
+@derive(std.Json)
+pub struct Said { pub app: str = "", pub place: str = "", pub lines: Vec<str> = [] }
+
+/// What `vein session code --json` prints.
+@derive(std.Json)
+pub struct Code { pub link: str = "", pub mark: str = "", pub qr: Vec<str> = [] }
+
+/// The picture of an app at one place. `taken` is 0 until one has come.
+pub struct Shot {
+    pub app: str
+    pub place: str
+    pub taken: u64 = 0
+    pub wanted: bool = true
+    pub asking: bool = false
+    pub failed: bool = false
+    /// It failed because no page of the web place is open.
+    pub no_page: bool = false
+}
+
+/// The project whose view is open. `folder` is "" when none is.
+pub struct Inside {
+    folder: str = ""
+    said: Vec<Said> = []
+    /// Why there is no log, when there is none.
+    no_log: str = ""
+    read: bool = false
+    asking_log: bool = false
+    /// Which of `said` is shown.
+    reading: u64 = 0
+    shots: Vec<Shot> = []
+    /// What was said to its `vein dev` and has not been answered, as the tags it was asked with.
+    busy: Vec<str> = []
+    /// The app a code is shown or was asked for, and the code once it has come.
+    code_of: str = ""
+    code: Option<Code> = .None
+    /// The app another place is added to, and where its menu hangs.
+    adding_to: str = ""
+    adding: Option<ui.Rect> = .None
+    taken: u64 = 0
+}
+
+/// The places `vein dev` can serve, as `vein session open` takes them.
+const PLACES: [str; 5] = ["web", "sim", "phone", "android", "mac"]
+
+fn place_name(place: str) -> str {
+    if place == "web" { "A browser" } else if place == "sim" { "A simulator" } else if place == "phone" { "An iPhone" } else if place == "android" { "Android" } else { "This Mac" }
+}
+
+/// A place in one word, as the choice of logs says it.
+fn short_place(place: str) -> str {
+    if place == "web" { "Browser" } else if place == "sim" { "Simulator" } else if place == "android" { "Android" } else if place == "mac" { "Mac" } else { "Vein Go" }
+}
+
+/// Whether `vein do picture` reaches an app there: not on an iPhone, and not in Vein Go.
+pub fn can_picture(place: str) -> bool { place == "web" || place == "sim" || place == "android" || place == "mac" }
+
+/// Where the picture of an app at one place is written: in the folder `vein` keeps for itself, one file for each.
+pub fn picture_file(folder: str, app: str, place: str) -> str { "$folder/.vein/drive/desktop-$app-$place.png" }
+
+/// The apps of the open project that run, in the order `vein ps` gives them.
+fn App.apps(s: App, folder: str) -> Vec<str> {
+    let apps: Vec<str> = []
+    for r in s.runs { if r.project == folder && r.pid is .Some(_) && !apps.any({ a => a == r.app }) { apps.push(r.app.clone()) } }
+    apps
+}
+
+fn App.places_of(s: App, folder: str, app: str) -> Vec<Run> {
+    [Run { app: r.app.clone(), place: r.place.clone(), what: r.what.clone(), pid: r.pid, project: r.project.clone(), wrong: r.wrong.clone() } for r in s.runs if r.project == folder && r.app == app && r.pid is .Some(_) && r.place != ""]
+}
+
+/// Keeps a picture for each place that runs and none for one that has gone.
+fn App.match_shots(mut s: App) {
+    let folder = s.inside.folder.clone()
+    let there: Vec<(str, str)> = []
+    for r in s.runs { if r.project == folder && r.pid is .Some(_) && can_picture(r.place) { there.push((r.app.clone(), r.place.clone())) } }
+    s.inside.shots.retain { x => there.any({ t => t.0 == x.app && t.1 == x.place }) }
+    for t in there {
+        if !s.inside.shots.any({ x => x.app == t.0 && x.place == t.1 }) { s.inside.shots.push(Shot { app: t.0.clone(), place: t.1.clone() }) }
+    }
+}
+
+/// Asks for the pictures that are wanted and not on their way.
+fn App.take_shots(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let folder = s.inside.folder.clone()
+    for i in 0..s.inside.shots.len() {
+        let x = s.inside.shots[i]
+        if !x.wanted || x.asking { continue }
+        let app = x.app.clone()
+        let place = x.place.clone()
+        s.inside.shots[i].asking = true
+        s.inside.shots[i].wanted = false
+        ask(mut cmds, "shot:$app|$place|$folder", ["do", "picture", "--app", app.clone(), "--on", place.clone(), "--out", picture_file(folder, app, place), "--json"], folder.clone())
+    }
+}
+
+/// Reading a Mac's or a simulator's log takes `vein` two seconds of the machine's work: it is read a third as often.
+fn App.slow_log(s: App) -> bool { s.runs.any({ r => r.project == s.inside.folder && r.pid is .Some(_) && (r.place == "mac" || r.place == "sim") }) }
+
+fn App.ask_log(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let folder = s.inside.folder.clone()
+    if folder == "" || s.inside.asking_log || s.apps(folder).len() == 0 { return }
+    s.inside.asking_log = true
+    ask(mut cmds, "log:$folder", ["logs", "--json"], folder.clone())
+}
+
+/// What the open project asks at a tick, and when the window is back in front.
+fn App.look_inside(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.inside.folder == "" || !s.front { return }
+    s.match_shots()
+    s.take_shots(mut cmds)
+    if !s.slow_log() || s.ticks % 3 == 0 { s.ask_log(mut cmds) }
+}
+
+fn App.open_project(mut s: App, folder: str, mut cmds: ui.Cmds<Msg>) {
+    s.inside = Inside { folder: folder.clone(), taken: s.inside.taken }
+    s.note = .None
+    s.match_shots()
+    s.take_shots(mut cmds)
+    s.ask_log(mut cmds)
+    s.tick_on(mut cmds)
+}
+
+/// Says one word to the `vein dev` of one app, and remembers that it was said until the answer comes.
+fn App.say_to(mut s: App, tag: str, move words: Vec<str>, app: str, mut cmds: ui.Cmds<Msg>) {
+    if s.inside.busy.any({ b => b == tag }) { return }
+    s.inside.busy.push(tag.clone())
+    s.note = .None
+    words.push("--app")
+    words.push(app.clone())
+    words.push("--json")
+    ask(mut cmds, "$tag|${s.inside.folder}", words, s.inside.folder.clone())
+}
+
+fn App.again(mut s: App, app: str, restart: bool, mut cmds: ui.Cmds<Msg>) {
+    let words: Vec<str> = ["session", "again"]
+    if restart { words.push("restart") }
+    s.say_to("${if restart { "restart" } else { "again" }}:$app", words, app, mut cmds)
+}
+
+/// The place, on the device picked beside the title when that is one of its kind.
+fn App.add_place(mut s: App, place: str, mut cmds: ui.Cmds<Msg>) {
+    let words: Vec<str> = ["session", "open", place.clone()]
+    if s.device(s.chosen) is .Some(d) && d.place == place && place != "web" && place != "mac" { words.push(if d.id == "" { d.name.clone() } else { d.id.clone() }) }
+    let app = s.inside.adding_to.clone()
+    s.inside.adding = .None
+    s.say_to("place:$app", words, app, mut cmds)
+}
+
+fn App.show_code(mut s: App, app: str, mut cmds: ui.Cmds<Msg>) {
+    s.inside.code_of = app.clone()
+    s.inside.code = .None
+    let words: Vec<str> = ["session", "code"]
+    s.say_to("code:$app", words, app, mut cmds)
+}
+
+/// The answer to a word of the open project's own. `rest` is the tag after its first word, and ends in the folder it was
+/// asked for: one that comes after the project was left is dropped.
+fn App.heard_inside(mut s: App, word: str, rest: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
+    let parts: Vec<str> = [p.clone() for p in rest.split("|")]
+    // What stands before the folder: nothing, an app, or an app and a place. A folder's name may have a `|` of its own.
+    let before: u64 = if word == "log" { 0 } else if word == "shot" { 2 } else { 1 }
+    if parts.len() <= before { return }
+    let folder = std.text.join([parts[i].clone() for i in before..parts.len()], "|")
+    if folder != s.inside.folder || folder == "" { return }
+    if word == "log" {
+        s.inside.asking_log = false
+        s.inside.read = true
+        if code != 0 { s.inside.no_log = for_window(out); s.inside.said = []; return }
+        s.inside.no_log = ""
+        s.inside.said = std.json.decode<Vec<Said>>(listed_line(out)) ?? []
+        return
+    }
+    if word == "shot" {
+        for i in 0..s.inside.shots.len() {
+            let x = s.inside.shots[i]
+            if x.app != parts[0] || x.place != parts[1] { continue }
+            s.inside.shots[i].asking = false
+            s.inside.shots[i].failed = code != 0
+            s.inside.shots[i].no_page = code != 0 && no_page(out)
+            if code == 0 { s.inside.taken += 1; s.inside.shots[i].taken = s.inside.taken }
+        }
+        return
+    }
+    let tag = "$word:${parts[0]}"
+    s.inside.busy.retain { b => b != tag }
+    if word == "code" {
+        if parts[0] != s.inside.code_of { return }
+        if code == 0 { s.inside.code = code_in(object_line(out)) }
+        if s.inside.code is .None { s.inside.code_of = ""; s.note = .Some(Note { good: false, title: "No code", words: last_lines(out) }) }
+        return
+    }
+    if code != 0 { s.note = .Some(Note { good: false, title: "vein dev did not do it", words: for_window(out) }); return }
+    // What it runs has changed: new pictures once it is there, and what it says from the start.
+    for i in 0..s.inside.shots.len() { if s.inside.shots[i].app == parts[0] { s.inside.shots[i].wanted = true } }
+    s.ask_runs(mut cmds)
+    s.tick_on(mut cmds)
+}
+
+/// Whether `vein` says that no page of the web place can be reached: what `vein dev` answers from `cli/page.blood`.
+fn no_page(out: str) -> bool { out.contains("No page is open") || out.contains("open pages may not be used") }
+
+/// What the window shows of a failure's words. What `vein` says to do in a terminal is left out: there is a button.
+fn for_window(out: str) -> str { if no_page(out) { "No page is open." } else { last_lines(out, 2) } }
+
+fn code_in(line: str) -> Option<Code> {
+    try { .Some(std.json.decode<Code>(line)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The line of `out` that is the one thing `--json` prints.
+fn object_line(out: str) -> str {
+    let found = ""
+    for l in out.lines() { if l.starts_with("{") { found = l.clone() } }
+    found
+}
+
+/// The time of a line, which stands from `from` to `to`, and what follows the first `mark`.
+fn after_mark(line: str, mark: str, from: u64, to: u64) -> Option<str> {
+    let parts: Vec<str> = [p.clone() for p in line.split(mark)]
+    if parts.len() < 2 || line.len() < to { return .None }
+    let rest = std.text.join([parts[i].clone() for i in 1..parts.len()], mark)
+    .Some("${line[from..to]}  ${without_subsystem(rest)}")
+}
+
+/// What follows the `[subsystem:category] ` or the `(Library) ` a line of the system's log may start with.
+fn without_subsystem(words: str) -> str {
+    let named: Vec<str> = [p.clone() for p in words.split(") ")]
+    if named.len() > 1 && named[0].starts_with("(") && !named[0].contains(" ") { return std.text.join([named[i].clone() for i in 1..named.len()], ") ") }
+    let parts: Vec<str> = [p.clone() for p in words.split("] ")]
+    if parts.len() < 2 || !parts[0].starts_with("[") || !parts[0].contains(":") || parts[0].contains(" ") { return words.clone() }
+    std.text.join([parts[i].clone() for i in 1..parts.len()], "] ")
+}
+
+/// A line of a log as the window shows it: the time and the words, without the process and its numbers.
+pub fn line_words(place: str, line: str) -> str {
+    // `2026-12-25 10:00:00.123 Df Notes[1:2] words` on a Mac and a simulator, `12-25 10:00:00.123 I/Blood ( 1): words` on
+    // Android. A browser's lines are the app's words alone.
+    let shown: Option<str> = if place == "mac" || place == "sim" { after_mark(line, "] ", 11, 19) } else if place == "android" { after_mark(line, "): ", 6, 14) } else { .None }
+    shown ?? line.clone()
+}
+
+// The view
+
+fn App.project_view(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let folder = s.inside.folder.clone()
+    let apps = s.apps(folder)
+    vein.text(mut v, e, "where", where_of(folder), .Footnote, .Secondary, 1)
+    if apps.len() == 0 {
+        s.idle_project(mut v, e, folder)
+        return
+    }
+    let own = std.text.ascii_lower_str(name_of(folder))
+    for i in 0..apps.len() {
+        let app = apps[i].clone()
+        s.running_app(mut v, e, "app$i", app, if apps.len() == 1 && std.text.ascii_lower_str(app) == own { "Running" } else { app.clone() })
+    }
+    // Before an app runs there is no log to read.
+    if s.runs.any({ r => r.project == folder && r.pid is .Some(_) && r.place != "" }) { s.log_section(mut v, e) }
+}
+
+/// The last line of what `vein dev` said, when the window started it in `folder`.
+fn App.last_said(s: App, folder: str) -> Option<str> {
+    for x in s.started { if x.folder == folder { return .Some(if x.said.len() > 0 { x.said[x.said.len() - 1].clone() } else { "Starting..." }) } }
+    .None
+}
+
+fn App.idle_project(s: App, mut v: ui.View<Msg>, e: vein.Env, folder: str) {
+    let said = s.last_said(folder)
+    vein.section(mut v, e, "idle", "", "") { mut v =>
+        if said is .Some(words) {
+            vein.row_with(mut v, e, "starting", vein.Row { title: "Starting", caption: words.clone() }) { mut v => vein.activity(mut v, e, "wait") }
+        } else {
+            vein.row_with(mut v, e, "off", vein.Row { title: "Nothing runs", ends: .Button }) { mut v =>
+                vein.button(mut v, e, "run", "Run", .Run(folder.clone()), vein.ButtonSpec { size: .Small })
+            }
+        }
+    }
+}
+
+/// One app that runs: a picture of each place, and what can be said to its `vein dev`.
+fn App.running_app(s: App, mut v: ui.View<Msg>, e: vein.Env, key: str, app: str, head: str) {
+    let places = s.places_of(s.inside.folder, app)
+    let busy = s.inside.busy.any({ b => b.ends_with(":$app") })
+    let coded = s.inside.code_of == app && s.inside.code is .Some(_)
+    vein.section(mut v, e, key, head, "") { mut v =>
+        if coded { s.code_rows(mut v, e) }
+        else if places.len() == 0 {
+            // With what `vein dev` said last, such as "Unlock your iPhone to open the app...".
+            let said = s.last_said(s.inside.folder) ?? ""
+            vein.row_with(mut v, e, "building", vein.Row { title: "Building...", caption: said }) { mut v => vein.activity(mut v, e, "wait") }
+        }
+        else {
+            // Not a row: the pictures stand as far from the card's top and foot as from its sides.
+            v.col("places", ui.Box { w: .Fill, pad: ui.Insets.all(e.theme.space.group) }) { mut v => s.pictures(mut v, e, places) }
+        }
+        // The pictures are of what was built before: say why they are not of what was saved.
+        if places.len() > 0 && places[0].wrong != "" {
+            vein.row(mut v, e, "wrong", vein.Row { title: "The last save did not build", caption: places[0].wrong.clone(), picture: .Symbol("exclamationmark.triangle") })
+        }
+        vein.cell(mut v, e, "words", vein.Cell { ends: .Button }) { mut v =>
+            v.row("row", ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+                let small = vein.ButtonSpec { style: .Bordered, size: .Small, disabled: busy }
+                vein.button(mut v, e, "again", "Reload", .Again(app.clone(), false), small)
+                vein.button(mut v, e, "restart", "Restart", .Again(app.clone(), true), small)
+                vein.button(mut v, e, "add", "Add a place", .AddTo(app.clone()), small)
+                vein.button(mut v, e, "code", if coded { "Hide the code" } else { "Vein Go code" }, if coded { .HideCode } else { .ShowCode(app.clone()) }, small)
+                v.spacer("room", .Fill, .Fixed(0.0))
+                if busy { vein.activity(mut v, e, "wait") }
+            }
+        }
+    }
+    if s.inside.adding_to == app {
+        let there = [p.place.clone() for p in places]
+        let offered: Vec<str> = []
+        for p in PLACES { if !there.any({ x => x == p }) { offered.push(p.clone()) } }
+        let actions: Vec<vein.Action> = [vein.Action { words: place_name(p), symbol: symbol_of(Device { place: p.clone() }) } for p in offered]
+        vein.menu(mut v, e, "add-menu", actions.view_of(), s.inside.adding, { i => if i is .Some(k) && k < offered.len() { .Add(offered[k].clone()) } else { .CloseAdd } })
+    }
+}
+
+/// The picture of `at`, when one has been asked for.
+fn App.shot(s: App, at: Run) -> Option<Shot> {
+    for x in s.inside.shots { if x.app == at.app && x.place == at.place { return .Some(Shot { app: x.app.clone(), place: x.place.clone(), taken: x.taken, wanted: x.wanted, asking: x.asking, failed: x.failed, no_page: x.no_page }) } }
+    .None
+}
+
+fn App.source(s: App, x: Shot) -> str { "plugin:desk:${x.taken}:${picture_file(s.inside.folder, x.app, x.place)}" }
+
+/// A place's name under its picture.
+fn under(at: Run) -> str {
+    if at.place == "mac" { return "This Mac" }
+    if at.place == "web" { return "A${place_words(at)[1..].clone()}" }
+    place_words(at)
+}
+
+/// Every place's picture in its own shape, side by side and all of one height: as high as lets all of them fit the card,
+/// down to about 110 points, below which the strip is moved sideways.
+fn App.pictures(s: App, mut v: ui.View<Msg>, e: vein.Env, places: Vec<Run>) {
+    let side = e.theme.space.group
+    // The card's own width, inside its sides: `v.width()` is the window's.
+    let wide = v.room_in("around", ui.Size { w: v.width() - side * 4.0, h: 0.0 }).w
+    let gap = e.space(.Item)
+    let camera = e.tuned(.IconButton).theme.size.icon_button
+    let beside = e.space(.Near) + camera
+    // Width over height of each, and how wide its name is.
+    let (shapes, names): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..places.len() {
+        let at = places[i]
+        let shape: Option<ui.Size> = .None
+        if s.shot(at) is .Some(x) && x.taken > 0 { shape = v.picture_shape(s.source(x)) }
+        shapes.push(if shape is .Some(z) && z.h > 0.0 { z.w / z.h } else if !can_picture(at.place) { 0.75 } else if at.place == "mac" || at.place == "web" { 1.4 } else { 0.47 })
+        names.push(v.measure_text(under(at), e.font(.Footnote)).floor() + 1.0)
+    }
+    let h = e.pt(180.0)
+    let least = e.pt(110.0)
+    let all = 0f32
+    loop {
+        all = 0.0 - gap
+        // A name is cut at its picture's width, so a column is never wider than the picture and the camera.
+        for i in 0..places.len() {
+            let w = (shapes[i] * h).floor()
+            all += gap + std.num.max<f32>(w, std.num.min<f32>(names[i], w) + if can_picture(places[i].place) { beside } else { 0.0 })
+        }
+        if all <= wide || h <= least { break }
+        h = std.num.max<f32>(h - 2.0, least)
+    }
+    v.col("around", ui.Box { w: .Fill }) { mut v =>
+        vein.side_scroll(mut v, e, "strip", all, h.floor() + e.space(.Near) + camera, { mut v =>
+            for i in 0..places.len() {
+                let w = (shapes[i] * h).floor()
+                s.tile(mut v, e, places[i], ui.Size { w, h: h.floor() }, std.num.min<f32>(names[i], w))
+            }
+        }, wide, gap)
+    }
+}
+
+/// The picture of one place, `size` large, with its name under its left edge in `words` points.
+fn App.tile(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Run, size: ui.Size, words_wide: f32) {
+    let words = place_words(at)
+    let found = s.shot(at)
+    v.col("tile:${at.place}", ui.Box { w: .Hug, gap: e.space(.Near) }) { mut v =>
+        let edge = v.style(ui.Style { radius: e.theme.shape.control * 0.5, corners: e.corners(e.theme.shape.control * 0.5), border_w: e.theme.shape.line, border: .Some(e.of(e.theme.colors.line)), clip_children: true, pad: ui.Insets.zero() })
+        v.col("frame", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), align: .Center, justify: .Center, gap: e.space(.Near), style: edge }) { mut v =>
+            if found is .Some(x) && x.taken > 0 {
+                v.picture("shot", size, s.source(x), .Contain)
+                v.describe(0u8, "The app on $words")
+            } else if found is .Some(x) && x.no_page {
+                vein.span(mut v, e, "none", "No page is open", .Footnote, .Secondary, 0.7)
+                let small = vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.inside.busy.any({ b => b.ends_with(":${x.app}") }) }
+                vein.button(mut v, e, "page", "Open the page", .OpenPage(x.app.clone()), small)
+            } else if found is .Some(x) && x.failed { vein.span(mut v, e, "none", "No picture yet", .Footnote, .Secondary, 0.7) }
+            else if found is .Some(_) { vein.activity(mut v, e, "wait") }
+            else { vein.span(mut v, e, "none", "No picture", .Footnote, .Secondary, 0.7) }
+        }
+        v.row("under", ui.Box { w: .Hug, align: .Center, gap: e.space(.Near) }) { mut v =>
+            let ink = v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)) })
+            v.text_box("words", under(at), .Fixed(words_wide), .Hug, ink, 1)
+            if found is .Some(x) && !x.asking { vein.icon_button(mut v, e, "retake", "Take the picture of $words again", "camera", .Retake(x.app.clone(), x.place.clone()), vein.IconSpec { color: .Some(e.color(.Secondary)) }) }
+        }
+    }
+}
+
+/// A row of the code's squares. A canvas holds 128 triangles, fewer than a whole code takes, so each row has its own.
+fn code_row(mut v: ui.View<Msg>, key: str, row: str, step: f32) {
+    let wide = step * row.len().to_f32()
+    v.canvas_static(key, ui.Size { w: wide, h: step }) { mut g =>
+        let black = ui.Color.from_rgb(0x000000u32, 1.0)
+        let (x, from): (u64, u64) = (0, 0)
+        // Squares side by side are drawn as one, with no seam between them.
+        for c in row.chars() {
+            if c != 49 {
+                if x > from { g.fill(slab(from.to_f32() * step, (x - from).to_f32() * step, step), black) }
+                from = x + 1
+            }
+            x += 1
+        }
+        if x > from { g.fill(slab(from.to_f32() * step, (x - from).to_f32() * step, step), black) }
+    }
+}
+
+fn slab(x: f32, w: f32, h: f32) -> ui.canvas.Path { ui.canvas.Path.at(x, 0.0).line(x + w, 0.0).line(x + w, h).line(x, h) }
+
+/// Vein Go's code, drawn from the rows `vein session code` gives, on white in the dark too: a camera reads that.
+fn App.code_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let .Some(code) = s.inside.code else { return }
+    vein.cell(mut v, e, "qr", vein.Cell {}) { mut v =>
+        v.col("code", ui.Box { w: .Fill, gap: e.space(.Near), align: .Center, pad: ui.Insets.xy(0.0, e.space(.Item)) }) { mut v =>
+            let count = code.qr.len()
+            if count > 0 {
+                // Four squares of white around it, as a reader asks.
+                let step = std.num.max<f32>((e.pt(200.0) / (count + 8).to_f32()).floor(), 2.0)
+                let white = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), pad: ui.Insets.zero() })
+                v.col("squares", ui.Box { w: .Fixed(step * (count + 8).to_f32() + 1.0), style: white }) { mut v =>
+                    // An edge between two pixels is drawn pale, and a reader takes the line for a square: the first
+                    // square starts on a whole point, which is a whole number of pixels on every Mac's screen.
+                    let at = v.where_is(v.scope_id(), ui.Rect.zero())
+                    let (x, y) = (at.x.floor() + 1.0 - at.x, at.y.floor() + 1.0 - at.y)
+                    let (x, y) = (if x < 1.0 { x } else { 0.0 }, if y < 1.0 { y } else { 0.0 })
+                    let edge = step * 4.0
+                    v.col("on-pixels", ui.Box { pad: ui.Insets { left: edge + x, top: edge + y, right: edge + 1.0 - x, bottom: edge + 1.0 - y } }) { mut v =>
+                        for y in 0..count { code_row(mut v, "r$y", code.qr[y].clone(), step) }
+                    }
+                }
+                v.describe(0u8, "The code Vein Go scans")
+            }
+            vein.text(mut v, e, "scan", "Scan it with Vein Go, then type ${code.mark}", .Body, .Primary)
+            vein.text(mut v, e, "link", code.link, .Footnote, .Secondary, 2)
+            vein.text(mut v, e, "open", "Phones on your network can reach this vein dev until it ends.", .Footnote, .Secondary, 2)
+        }
+    }
+}
+
+/// How many lines of a log the window keeps on screen, the newest last.
+const LOG_LINES: u64 = 40
+
+fn App.log_section(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let said = s.inside.said.view_of()
+    let at = if s.inside.reading < said.len() { s.inside.reading } else { 0u64 }
+    vein.section(mut v, e, "log", "Log", "") { mut v =>
+        if said.len() > 1 {
+            vein.cell(mut v, e, "which", vein.Cell {}) { mut v =>
+                let apps = said.any({ x => x.app != said[0].app })
+                let choices: Vec<str> = [if apps { "${x.app}, ${short_place(x.place)}" } else { short_place(x.place) } for x in said]
+                vein.picker(mut v, e, "picker", choices.view_of(), at, { i => .Reading(i) })
+            }
+        }
+        vein.cell(mut v, e, "lines", vein.Cell {}) { mut v =>
+            v.col("text", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets.xy(0.0, e.space(.Item)) }) { mut v =>
+                let lines: u64 = if said.len() == 0 { 0 } else { said[at].lines.len() }
+                if s.inside.no_log != "" { vein.text(mut v, e, "why", s.inside.no_log, .Footnote, .Secondary, 3) }
+                else if !s.inside.read { vein.text(mut v, e, "why", "Reading...", .Footnote, .Secondary) }
+                else if lines == 0 { vein.text(mut v, e, "why", "The app has said nothing of its own.", .Footnote, .Secondary) }
+                else {
+                    let st = v.style(ui.Style { font: ui.Font.sized(e.pt(e.theme.text.footnote), ui.FACE_MONO), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+                    let from = if lines > LOG_LINES { lines - LOG_LINES } else { 0u64 }
+                    for i in from..lines { v.text_box("l${i - from}", line_words(said[at].place, said[at].lines[i]), .Fill, .Hug, st, 0) }
+                }
+            }
+        }
+    }
+}

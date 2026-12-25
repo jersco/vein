@@ -1,0 +1,167 @@
+/// `posthog` in an app, with the phone and the server played.
+namespace posthog.try.app_tests
+
+/// Every answer `start` asks for, one by one, as a phone gives them.
+priv fn phone(dev: bool = false, saved: str = "", allowed: bool = true) -> testing.Phone<posthog.try.Msg> {
+    let p = testing.phone_of<posthog.try.Msg>(402, 1400)
+    if saved == "" { p.fake("files.read", files.Event.Failed(native.Error { code: "missing", words: "There is no such file." })) }
+    else { p.fake("files.read", files.Event.Data { path: "posthog-state.json", bytes: std.bytes.of_str(saved) }) }
+    p.fake("secure.seed", secure.Event.Seed(secure.Dice.new([1u8, 2u8, 3u8])))
+    p.fake("application.about", application.fake.about("store", dev))
+    p.fake("application.locale", application.fake.locale())
+    p.fake("application.clock", application.Event.Time(application.Clock { now: 1798194600, place: "Europe/Paris" }))
+    p.fake("device.about", device.fake.about())
+    p.fake("report.allowed", report.Event.Allowed(allowed))
+    p
+}
+
+priv fn open(mut p: testing.Phone<posthog.try.Msg>, flags: bool = true) -> posthog.try.App {
+    let app = posthog.try.App { system: p.system }
+    app.ph.load_flags = flags
+    p.says(mut app, native.Life.Started)
+    let _ = p.wait(mut app, 0.1)
+    app
+}
+
+test "nothing is captured before the phone has answered, and nothing ever without it" {
+    let p = testing.phone<posthog.try.Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Buy") && p.asked("report.add") == 0 && p.asked("http.send") == 0
+}
+
+test "an app's events go into the queue under PostHog's names" {
+    let p = phone()
+    let app = open(mut p)
+    assert p.asked("report.add", "Application Installed") == 1 && p.asked("report.add", "Application Opened") == 1
+    assert p.tap(mut app, "Buy")
+    assert p.asked("report.add", "checkout") == 1
+    for part in ["\"seats\":3", "\"plan\":\"a \\\"big\\\" one\"", "\"$$is_identified\":false", "\"$$process_person_profile\":false"] { assert p.asked("report.add", part) >= 1 }
+    assert p.tap(mut app, "Twice") && p.asked("report.add", "tap") == 2
+    assert p.tap(mut app, "Open") && p.asked("report.add", "\"$$screen_name\":\"Cart\"") == 1
+    assert p.tap(mut app, "Buy") && p.asked("report.add", "\"$$screen_name\":\"Cart\"") == 2
+    assert p.tap(mut app, "Fail") && p.asked("report.add", "\"$$exception_list\":[{\"type\":\"upload\",\"value\":\"offline\"") == 1
+    assert p.asked("report.add", "\"their_code\":\"card_declined\"") == 1
+}
+
+test "what is captured while the phone has not answered is kept until it has" {
+    let p = testing.phone<posthog.try.Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Buy")
+    p.says(mut app, posthog.fake.ready())
+    assert p.asked("report.add", "checkout") == 1
+}
+
+test "a development build and an opted-out person send nothing" {
+    let p = phone(true)
+    let app = open(mut p)
+    assert p.tap(mut app, "Buy") && p.tap(mut app, "Sign in") && p.asked("report.add") == 0 && p.asked("http.send") == 0
+    // What the app's own `report.event` left in the queue is dropped, not sent.
+    p.says(mut app, report.fake.batch([report.Entry { name: "own", number: 1u64, at: 1798194600000u64 }]))
+    assert p.asked("report.sent") == 1 && p.asked("http.send") == 0
+
+    let q = phone(false, "", false)
+    let no = open(mut q)
+    assert q.tap(mut no, "Buy") && q.asked("report.add") == 0 && q.asked("http.send") == 0 && no.ph.opted_out()
+}
+
+test "a no holds at once, deletes what waits and stops what is on the way" {
+    let p = phone()
+    let app = open(mut p)
+    p.says(mut app, report.fake.batch([report.Entry { name: "own", number: 1u64, at: 1798194600000u64 }]))
+    assert p.asked("http.send", "/batch/") == 1
+    assert p.asked("http.send", "/flags/") == 1
+    assert p.tap(mut app, "Out")
+    // The request for the flags and the batch are both given up.
+    assert app.ph.opted_out() && p.asked("report.allow") == 1 && p.asked("http.send") == 0
+    assert p.tap(mut app, "Buy") && p.tap(mut app, "Sign in") && p.tap(mut app, "Fail") && p.asked("report.add", "checkout") == 0 && p.asked("report.add", "$$identify") == 0
+    assert p.asked("http.send") == 0
+    assert p.asked("files.write", "\"opted_out\":true") >= 1
+    assert p.tap(mut app, "In") && p.tap(mut app, "Buy") && p.asked("report.add", "checkout") == 1 && !app.ph.opted_out()
+}
+
+test "a batch goes to the server, and only a taken one is forgotten" {
+    let p = phone()
+    p.fake("http.send", http.fake.got(200, "{}"), "/batch/")
+    // Without flags, whose request says the app and the phone too.
+    let app = open(mut p, false)
+    let own = report.Entry { name: "own", number: 7u64, at: 1798194600000u64, version: "1.0", fields: [report.field("items", "3")] }
+    let boom = report.Entry { name: "bounds_check", kind: .Crash, number: 8u64, at: 1798194601000u64, version: "0.9",
+        fields: [report.field("words", "trap: bounds_check in app:app.update at app.blood:42: index 9"), report.field("file", "app.blood"), report.field("line", "42")] }
+    p.says(mut app, report.fake.batch([own.clone(), boom]))
+    for part in ["\"api_key\":\"phc_test\"", "\"event\":\"own\"", "\"items\":\"3\"", "\"timestamp\":\"2026-12-25T10:30:00.000Z\"", "\"$$lib\":\"posthog-vein\"", "\"$$app_version\":\"1.0\"",
+        "\"$$os_name\":\"iOS\"", "\"$$os_version\":\"26.0\"", "\"$$device_type\":\"Mobile\"", "\"$$device_name\":\"iPhone18,2\"", "\"$$timezone\":\"Europe/Paris\"", "\"$$session_id\":\"01a2", "\"$$exception_level\":\"fatal\"",
+        "\"function\":\"app:app.update\"", "\"filename\":\"app.blood\",\"lineno\":42"] { assert p.asked("http.send", part) == 1 }
+    assert p.asked("report.sent") == 1
+    // A server that is down, refuses the key or asks to wait: the entries stay, and `report` gives them again.
+    for status in [500i64, 401, 429, 503] {
+        p.fake("http.send", http.fake.got(status, ""), "/batch/")
+        p.says(mut app, report.fake.batch([own.clone()]))
+        assert p.asked("report.sent") == 1
+    }
+    p.fake("http.send", http.fake.offline(), "/batch/")
+    p.says(mut app, report.fake.batch([own.clone()]))
+    assert p.asked("report.sent") == 1
+    // One it will never take is dropped.
+    p.fake("http.send", http.fake.got(400, ""), "/batch/")
+    p.says(mut app, report.fake.batch([own.clone()]))
+    assert p.asked("report.sent") == 2
+}
+
+test "signing in keeps the anonymous id as PostHog's libraries do, and signing out makes a new one" {
+    let p = phone()
+    let app = open(mut p)
+    let anonymous = app.ph.distinct_id()
+    assert anonymous.len() == 36u64
+    assert p.tap(mut app, "Sign in") && app.ph.distinct_id() == "user-7"
+    assert p.asked("report.add", "$$identify") == 1 && p.asked("report.add", "\"$$anon_distinct_id\":\"$anonymous\"") == 1
+    assert p.asked("report.add", "\"$$set\":{\"plan\":\"pro\"}") == 1 && p.asked("report.add", "\"$$set_once\":{\"first\":\"today\"}") == 1
+    // The same again says nothing again.
+    assert p.tap(mut app, "Sign in") && p.asked("report.add", "$$identify") == 1 && p.asked("report.add", "$$set") == 1
+    assert p.tap(mut app, "Buy") && p.asked("report.add", "\"$$process_person_profile\":true") >= 1
+    assert p.tap(mut app, "Sign out") && app.ph.distinct_id() != "user-7" && app.ph.distinct_id() != anonymous && app.ph.distinct_id().len() == 36u64
+}
+
+test "groups, aliases and registered properties go with what follows" {
+    let p = phone()
+    let app = open(mut p)
+    assert p.tap(mut app, "Team") && p.asked("report.add", "$$groupidentify") == 1
+    for part in ["\"$$group_type\":\"company\"", "\"$$group_key\":\"id7\"", "\"$$group_set\":{\"name\":\"Acme\"}"] { assert p.asked("report.add", part) == 1 }
+    assert p.tap(mut app, "Register") && p.tap(mut app, "Buy")
+    assert p.asked("report.add", "\"$$groups\":{\"company\":\"id7\"}") >= 1 && p.asked("report.add", "\"tier\":2") == 1
+    assert p.tap(mut app, "Alias") && p.asked("report.add", "\"alias\":\"other-7\"") == 1
+}
+
+test "flags are loaded, shown, said once when read, and kept for the next start" {
+    let p = phone()
+    p.fake("http.send", posthog.fake.flags("{\"beta\":true,\"color\":\"red\"}"), "/flags/")
+    let app = open(mut p)
+    assert p.wait_for(mut app, "red")
+    assert p.asked("http.send", "\"token\":\"phc_test\"") == 1
+    assert p.tap(mut app, "Read") && p.sees("on")
+    assert p.tap(mut app, "Read")
+    assert p.asked("report.add", "$$feature_flag_called") == 1 && p.asked("report.add", "\"$$feature_flag_response\":true") == 1
+    assert p.tap(mut app, "Buy") && p.asked("report.add", "\"$$feature/color\":\"red\"") >= 1 && p.asked("report.add", "\"$$active_feature_flags\":[\"beta\",\"color\"]") >= 1
+    // Another person: asked again, with the anonymous id.
+    assert p.tap(mut app, "Sign in") && p.asked("http.send", "$$anon_distinct_id") == 1
+
+    let kept = "{\"anonymous\":\"a\",\"distinct\":\"a\",\"identified\":false,\"person\":false,\"opted_out\":false,\"supers\":[],\"groups\":[],\"person_props\":[],\"group_props\":[],\"last_set\":\"\",\"flags\":[{\"key\":\"color\",\"on\":true,\"variant\":\"green\",\"payload\":\"\",\"id\":1,\"version\":1,\"reason\":\"\",\"experiment\":false}],\"flags_request\":\"r\",\"flags_at\":\"\",\"flags_errors\":false,\"told\":[],\"session\":\"\",\"session_start\":0,\"session_last\":0,\"version\":\"1.0\",\"build\":\"1\"}"
+    let q = phone(false, kept)
+    q.fake("http.send", http.fake.offline(), "/flags/")
+    let later = open(mut q)
+    assert q.wait_for(mut later, "green") && later.ph.distinct_id() == "a" && q.asked("report.add", "Application Installed") == 0
+}
+
+test "an update is said, and the app's life" {
+    let p = phone(false, "{\"anonymous\":\"a\",\"distinct\":\"a\",\"identified\":false,\"person\":false,\"opted_out\":false,\"supers\":[],\"groups\":[],\"person_props\":[],\"group_props\":[],\"last_set\":\"\",\"flags\":[],\"flags_request\":\"\",\"flags_at\":\"\",\"flags_errors\":false,\"told\":[],\"session\":\"\",\"session_start\":0,\"session_last\":0,\"version\":\"0.9\",\"build\":\"4\"}")
+    let app = open(mut p)
+    assert p.asked("report.add", "Application Updated") == 1 && p.asked("report.add", "\"previous_version\":\"0.9\"") == 1
+    p.says(mut app, application.Event.Inactive)
+    p.says(mut app, application.Event.Active)
+    assert p.asked("report.add", "Application Backgrounded") == 1 && p.asked("report.add", "\"from_background\":true") == 1 && p.sees("back")
+}
+
+test "an app's own questions are still answered to it" {
+    let p = phone()
+    let app = open(mut p)
+    assert p.tap(mut app, "Source") && p.wait_for(mut app, "store")
+}

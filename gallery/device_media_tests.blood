@@ -1,0 +1,261 @@
+namespace gallery
+
+test "the screen rows show only what the phone can do, and ask the phone for it" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.asked("screen.here") == 1u64 && p.asked("compose.here") == 1u64
+    assert p.tap(mut app, "Device")
+    assert !p.sees("Turn it sideways")
+    assert p.answer(mut app, "screen.here", screen.fake.here())
+    assert p.scroll_to(mut app, "Turn it sideways") && p.tap(mut app, "Turn it sideways") && p.asked("screen.lock") == 1u64
+    assert p.scroll_to(mut app, "No screenshots") && p.tap(mut app, "No screenshots") && p.asked("screen.protect") == 1u64
+    p.fake("screen.brightness", screen.fake.brightness(0.3))
+    assert p.scroll_to(mut app, "Dim") && p.tap(mut app, "Dim") && p.wait_for(mut app, "Undim") && p.value("Undim") == "30%"
+    assert p.scroll_to(mut app, "Watch for screenshots") && p.tap(mut app, "Watch for screenshots")
+    assert p.answer(mut app, "screen.capture", screen.fake.screenshot())
+    assert p.value("Watch for screenshots") == "You took a screenshot"
+}
+
+test "the launch screen is let go of as the app starts" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    // app.json's "launch_hold" keeps it up until the app says it is ready.
+    assert p.asked("screen.ready") == 0u64
+    p.says(mut app, native.Life.Started)
+    assert p.asked("screen.ready") == 1u64
+}
+
+test "a PDF is made and said so, and what cannot send mail has no button" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    assert p.answer(mut app, "compose.here", compose.Event.Here(compose.Here { message: .Yes }))
+    assert p.scroll_to(mut app, "Write a message") && !p.sees("Write an email")
+    p.fake("printing.pdf", printing.Event.Made { path: "tmp:gallery.pdf", pages: 2 })
+    assert p.scroll_to(mut app, "Make a PDF") && p.tap(mut app, "Make a PDF")
+    p.wait(mut app, 0.5)
+    assert p.value("Make a PDF") == "A PDF of 2 pages"
+}
+
+test "a sensor the device has can be read, and a second tap stops it" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.asked("motion.here") == 1u64
+    assert p.tap(mut app, "Device")
+    assert !p.sees("Gyroscope")
+    assert p.answer(mut app, "motion.here", motion.fake.here())
+    assert p.scroll_to(mut app, "Gyroscope") && p.tap(mut app, "Gyroscope") && p.asked("motion.sense") == 1u64
+    assert p.answer(mut app, "motion.sense", motion.fake.reading(.Gyroscope, 0.25, -1.04, 0.0))
+    assert p.value("Gyroscope") == "0.3 -1.0 0.0"
+    // Stopped, it is no longer asked for.
+    assert p.tap(mut app, "Gyroscope") && p.asked("motion.sense") == 0u64 && p.value("Gyroscope") == ""
+    assert p.scroll_to(mut app, "Pitch, roll, yaw") && p.tap(mut app, "Pitch, roll, yaw") && p.asked("motion.attitude") == 1u64
+    assert p.answer(mut app, "motion.attitude", motion.fake.attitude(1.5708, -0.5236, 0.0))
+    assert p.value("Pitch, roll, yaw") == "90° -30° 0°"
+    assert p.tap(mut app, "Pitch, roll, yaw") && p.asked("motion.attitude") == 0u64
+}
+
+test "the voices are counted, and reading slowly asks for it" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    assert p.scroll_to(mut app, "Read it slowly") && p.tap(mut app, "Read it slowly") && p.asked("sound.speak") == 1u64
+    p.fake("sound.voices", sound.fake.voices(["Ava", "Daniel"]))
+    assert p.scroll_to(mut app, "Voices") && p.tap(mut app, "Voices")
+    p.wait(mut app, 0.5)
+    assert p.value("Voices") == "2 voices"
+}
+
+test "the phone says where its person is and what it is" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    p.fake("application.locale", application.fake.locale())
+    p.fake("device.about", device.fake.about(true))
+    assert p.scroll_to(mut app, "Language and place") && p.tap(mut app, "Language and place")
+    p.wait(mut app, 0.5)
+    assert p.value("Language and place") == "fr-FR; EUR 24h"
+    assert p.scroll_to(mut app, "What it is") && p.tap(mut app, "What it is")
+    p.wait(mut app, 0.5)
+    assert p.value("What it is") == "Tablet, 9 GB, 6 cores"
+}
+
+test "a tune is played, paused and stopped, and says where it is" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    p.fake("player.play", player.fake.at(65.0, 180.0))
+    assert p.scroll_to(mut app, "Play a tune") && p.tap(mut app, "Play a tune")
+    p.wait(mut app, 0.5)
+    assert p.value("Stop the tune") == "1:05 of 3:00"
+    assert p.scroll_to(mut app, "Pause") && p.tap(mut app, "Pause") && p.asked("player.pause") == 1u64
+    assert p.scroll_to(mut app, "Play it round") && p.tap(mut app, "Play it round") && p.asked("player.set_loops") == 1u64
+    assert p.scroll_to(mut app, "Play it quieter") && p.tap(mut app, "Play it quieter") && p.asked("player.set_volume") == 1u64
+    assert p.scroll_to(mut app, "Stop the tune") && p.tap(mut app, "Stop the tune")
+    assert p.sees("Play a tune") && !p.sees("Pause")
+}
+
+test "a device with a scanner gets a row for it, and says how many pages came back" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    assert !p.sees("Scan a document")
+    assert p.answer(mut app, "scanner.here", scanner.fake.here())
+    p.fake("scanner.scan", scanner.fake.pages(["tmp:1.jpg", "tmp:2.jpg"]))
+    assert p.scroll_to(mut app, "Scan a document") && p.tap(mut app, "Scan a document")
+    p.wait(mut app, 0.5)
+    assert p.value("Scan a document") == "2 pages"
+}
+
+test "the words in a picture are read and shown, and why not is said" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    assert !p.sees("Read the sample")
+    assert p.answer(mut app, "ocr.here", ocr.fake.here())
+    p.fake("ocr.read", ocr.fake.read(["Two eggs", "Open daily"]))
+    assert p.scroll_to(mut app, "Read the sample") && p.tap(mut app, "Read the sample")
+    p.wait(mut app, 0.5)
+    assert p.value("Read the sample") == "2 lines" && p.sees("Two eggs") && p.sees("Open daily")
+    p.fake("ocr.read", ocr.Event.Failed(native.Error { code: "failed", words: "That picture can't be read." }))
+    assert p.scroll_to(mut app, "Read the sample") && p.tap(mut app, "Read the sample")
+    p.wait(mut app, 0.5)
+    assert p.value("Read the sample") == "That picture can't be read." && !p.sees("Two eggs")
+}
+
+test "a Live Photo is picked where there are Live Photos, and shown" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    assert p.answer(mut app, "livephoto.here", livephoto.fake.here())
+    p.fake("livephoto.pick", livephoto.fake.picked())
+    assert p.scroll_to(mut app, "Pick a Live Photo") && p.tap(mut app, "Pick a Live Photo")
+    p.wait(mut app, 0.5)
+    assert p.value("Pick a Live Photo") == "Press it"
+}
+
+test "the picked photo is cut on the crop screen: pinched, dragged by a corner, turned, and asked for once" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    p.fake("photos.pick", photos.fake.picked(["tmp:photos/a.jpg"]))
+    assert p.scroll_to(mut app, "Pick a photo") && p.tap(mut app, "Pick a photo")
+    assert p.scroll_to(mut app, "Crop the photo") && p.tap(mut app, "Crop the photo")
+    p.wait(mut app, 0.6)
+    assert p.sees("Turn") && p.sees("Square")
+
+    // The frame lies in the middle of the picture's stage, with a corner to take at each of its four.
+    let (stage, tl, br) = (p.rect("Picture"), p.rect("Top left corner"), p.rect("Bottom right corner"))
+    assert std.f32.abs((tl.x + br.x + br.w) / 2.0 - (stage.x + stage.w / 2.0)) < 1.0
+    assert std.f32.abs((tl.y + br.y + br.h) / 2.0 - (stage.y + stage.h / 2.0)) < 1.0
+    assert br.x - tl.x > 300.0 && br.y - tl.y > 200.0
+
+    assert p.pinch(mut app, "Picture", 2.0)
+    let close = app.device.more.crop.area()
+    assert close.width > 560 && close.width < 640 && close.height > 420 && close.height < 480
+    assert p.drag_by(mut app, "Picture", 60.0, 0.0)
+    assert app.device.more.crop.area().x < close.x
+
+    assert p.tap(mut app, "Square")
+    let square = app.device.more.crop.area()
+    assert square.width == square.height
+    assert p.drag_by(mut app, "Bottom right corner", -60.0, -60.0)
+    let small = app.device.more.crop.area()
+    assert small.width < square.width && small.width == small.height && small.x == square.x && small.y == square.y
+
+    assert p.tap(mut app, "Turn") && app.device.more.crop.turns == 1
+    assert p.tap(mut app, "Done") && p.asked("photos.edit") == 1u64
+}
+
+test "a voice note is recorded, kept and played, and the camera app's photo is shown" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    assert p.scroll_to(mut app, "Record a note") && p.tap(mut app, "Record a note") && p.asked("recorder.start") == 1u64
+    assert p.tap(mut app, "Pause the note") && p.asked("recorder.pause") == 1u64 && p.value("Stop and keep it") == "Paused"
+    assert p.tap(mut app, "Resume the note") && p.asked("recorder.resume") == 1u64
+    assert p.tap(mut app, "Stop and keep it") && p.asked("recorder.finish") == 1u64
+    p.says(mut app, recorder.Event.Recorded("tmp:note.m4a"))
+    assert p.tap(mut app, "Play the note") && p.asked("sound.play") == 1u64
+    p.fake("camera.take", camera.fake.photo("tmp:camera-a.jpg"))
+    assert p.scroll_to(mut app, "Take a photo") && p.tap(mut app, "Take a photo")
+    p.wait(mut app, 0.5)
+    assert app.device.photo == "tmp:camera-a.jpg" && app.device.more.across == 1200
+}
+
+test "the phone's model is asked, and its answer shows as it is written" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    p.fake("ai.write", ai.Event.Writing("Tomato"))
+    assert p.scroll_to(mut app, "Ask the phone's model") && p.tap(mut app, "Ask the phone's model")
+    assert p.asked("ai.write") == 1
+    p.wait(mut app, 0.5)
+    assert p.value("Ask the phone's model") == "Tomato"
+}
+
+test "a picture from the library is kept, marked, moved and deleted" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    let item = library.Item { id: "1-7", video: false, width: 40, height: 30, taken: 0, seconds: 0.0 }
+    p.fake("library.ask", library.Event.Access(.Allowed))
+    p.fake("library.albums", library.Event.Albums([library.Album { id: "12", title: "Trips", count: 1, cover: "1-7" }]))
+    p.fake("library.page", library.Event.Page { album: "", from: 0, items: [item], more: false })
+    p.fake("library.copy", library.Event.Copied { id: "1-7", path: "tmp:library/a.jpg" })
+    p.fake("library.delete", library.Event.Deleted(["1-7"]))
+    assert p.tap(mut app, "Lists") && p.scroll_to(mut app, "Photo library") && p.tap(mut app, "Photo library")
+    assert p.tap(mut app, "Show my pictures")
+    assert p.scroll_to(mut app, "A photo") && p.tap(mut app, "A photo")
+    assert p.scroll_to(mut app, "Keep a copy in an album") && p.tap(mut app, "Keep a copy in an album")
+    assert p.asked("library.save", "Vein Gallery") == 1u64
+    // What the page says after it is marked: a heart on the picture, and the way back.
+    p.fake("library.page", library.Event.Page { album: "", from: 0, items: [library.Item { id: "1-7", video: false, width: 40, height: 30, taken: 0, seconds: 0.0, favorite: true }], more: false })
+    p.fake("library.favorite", library.Event.Changed)
+    assert p.scroll_to(mut app, "Mark as a favorite") && p.tap(mut app, "Mark as a favorite")
+    assert p.scroll_to(mut app, "Not a favorite any more") && p.scroll_to(mut app, "A favorite photo")
+    assert p.scroll_to(mut app, "Not a favorite any more") && p.tap(mut app, "Not a favorite any more")
+    assert p.scroll_to(mut app, "Put it in Trips") && p.tap(mut app, "Put it in Trips")
+    assert p.asked("library.favorite") == 2u64 && p.asked("library.add_to") == 1u64
+    assert p.scroll_to(mut app, "Delete it") && p.tap(mut app, "Delete it")
+    assert p.asked("library.delete") == 1u64 && app.device.shelf.note == "Deleted."
+}
+
+test "pictures and videos are picked together, and the first is told of" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device")
+    p.fake("photos.pick", photos.fake.picked(["tmp:photos/a.mp4", "tmp:photos/b.jpg"]))
+    assert p.scroll_to(mut app, "Pick pictures or videos") && p.tap(mut app, "Pick pictures or videos")
+    p.wait(mut app, 0.5)
+    assert p.value("Pick pictures or videos") == "2 chosen, video/mp4, 250 kB, 12 s"
+}
+
+test "closing the photo picker says nothing, and a real refusal is said" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, native.Life.Started)
+    assert p.tap(mut app, "Device") && p.scroll_to(mut app, "Pick a photo")
+    let before = p.value("Pick a photo")
+    p.fake("photos.pick", photos.Event.Failed(native.Error { code: "cancelled", words: "Nothing was picked." }))
+    assert p.tap(mut app, "Pick a photo")
+    p.wait(mut app, 0.5)
+    assert p.value("Pick a photo") == before
+    p.fake("photos.pick", photos.Event.Failed(native.Error { code: "denied", words: "The app may not see photos." }))
+    assert p.tap(mut app, "Pick a photo")
+    p.wait(mut app, 0.5)
+    assert p.value("Pick a photo") == "The app may not see photos."
+}

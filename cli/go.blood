@@ -1,0 +1,61 @@
+/// `vein go`: puts Vein Go on a simulator or a connected iPhone and, in a project, serves that project to it.
+namespace tool
+
+/// Where this version's Vein Go is built: apart from the framework and from any project, so that an installed `vein` can
+/// build it too.
+pub fn go_folder() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.vein/go/$VERSION" }
+
+/// Copies one of the framework's own apps (`apps/`) to `to`, and leaves there what an earlier build of it made.
+fn own_app(home: str, folder: str, name: str, to: str) -> str needs { Mac } fails { Stop } {
+    let from = "$home/apps/$folder"
+    if !exists("$from/app.json") { fail Stop { words: "This copy of vein has no $name in it ($from). Install vein again." } }
+    make_dir(to)?
+    for f in list(to) { if f.name != ".vein" { let _ = run(["rm", "-rf", "$to/${f.name}"]) } }
+    for f in list(from) { if f.name != ".vein" { let _ = or_stop(run(["cp", "-R", "$from/${f.name}", "$to/${f.name}"]))? } }
+    to.clone()
+}
+
+/// What stands in the way on an iPhone, said plainly, from what Apple's tools said. "" when it is something else.
+pub fn phone_trouble(said: str) -> str {
+    let words = std.text.ascii_lower_str(said)
+    if has_any(words, ["developer mode"]) { "The iPhone is not in Developer Mode. On it: Settings > Privacy & Security > Developer Mode, turn it on, and restart it." }
+    else if has_any(words, ["not been explicitly trusted", "untrusted developer", "invalid code signature, inadequate entitlements"]) {
+        "The iPhone does not trust your certificate yet. On it: Settings > General > VPN & Device Management, tap your Apple ID, then Trust. Then run this again."
+    } else if has_any(words, ["not paired", "must be paired", "pairing", "trust this computer"]) { "The iPhone has not let this Mac in. Unlock it, tap Trust on the question it shows, and run this again." }
+    else if has_any(words, ["was not, or could not be, unlocked", "device is locked", "unlock your"]) { "The iPhone is locked. Unlock it and run this again." }
+    else if has_any(words, ["requires a development team", "no signing certificate", "no apple development certificate", "no account"]) { "There is no certificate to sign with. Add your Apple account in Xcode > Settings > Accounts." }
+    else if has_any(words, ["no profiles for", "provisioning profile"]) { "There is no provisioning profile for Vein Go. `vein go phone --register` has Xcode make one, which registers the app with your Apple team." }
+    else { "" }
+}
+
+fn has_any(words: str, some: Vec<str>) -> bool { some.any({ w => words.contains(w) }) }
+
+/// Builds Vein Go and opens it on a simulator or an iPhone. Where it went.
+pub fn put_go(place: str, name: str, register: bool) -> Device needs { Mac, Wires } fails { Stop } {
+    let home = home()?
+    let d = device(place, name)?
+    try {
+        let p = open_at(own_app(home, "go", "Vein Go", go_folder())?)?
+        let a = p.app("go")?
+        say("Building Vein Go for ${d.name}. The first time takes some minutes...")
+        p.generate()?
+        let app = p.xcode(a, d, true, p.work("xcode/run-${d.platform()}"), p.destination(a, d, register)?)?
+        d.start(app, a.bundle(), [])?
+    } catch { Stop { words, code } => {
+        let plain = if d.kind == .Phone { phone_trouble(words) } else { "" }
+        fail Stop { words: if plain == "" { words.clone() } else { "$plain\n\n${dim(words)}" }, code }
+    } }
+    say(green("Vein Go is on ${d.name}."))
+    d
+}
+
+/// Serves the project to Vein Go until `q`: the code to scan, and on a simulator the link opened for it.
+pub fn Project.serve_go(p: Project, a: App, d: Device, new_key: bool) needs { Mac, Wires } fails { Stop } {
+    let s = p.session(a, native_kinds())?
+    s.new_key = new_key
+    s.open_own()
+    s.show_code()?
+    if d.kind == .Simulator { let _ = run(["xcrun", "simctl", "openurl", d.id.clone(), s.near_link()?]) }
+    say(dim("Waiting for Vein Go. ? lists the keys, q quits."))
+    s.run()?
+}

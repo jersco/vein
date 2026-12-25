@@ -1,0 +1,125 @@
+/// `View.on_visible`: the app hears of what comes into view and of what goes.
+namespace testing.visible_tests
+
+pub enum Msg { Seen(u64), Gone(u64), Open, Sheet(vein.SheetTap), Other }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    open: bool = false
+    /// Added to the number every row stands for: its place stays, what is in it does not.
+    from: u64 = 0
+    after: f32 = 0.0
+    /// The height of a row, and how many there are.
+    high: f32 = 100.0
+    rows: u64 = 30
+    heard: Vec<str> = []
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Seen(k) => s.heard.push("seen $k")
+        .Gone(k) => s.heard.push("gone $k")
+        .Open => s.open = true
+        .Sheet(_) => s.open = false
+        .Other => s.from += 100
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        vein.button(mut v, e, "open", "Open", .Open)
+        vein.button(mut v, e, "other", "Other", .Other)
+        v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..s.rows {
+                let k = s.from + i
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    v.text_box("row", "Row $k", .Fill, .Fixed(s.high), v.style(ui.Style {}))
+                    v.on_visible(seen: .Seen(k), after: s.after, gone: .Some(.Gone(k)), of: k)
+                }
+            }
+        }
+        vein.sheet(mut v, e, "sheet", s.open, vein.SheetBar { title: "Ask", cancel: "Close", detent: .Large }, { t => .Sheet(t) }) { mut v =>
+            v.spacer("body", .Fill, .Fixed(100.0))
+        }
+    }
+}
+
+fn ready(move given: App) -> (testing.Phone<Msg>, App) {
+    let app = move given
+    let p = testing.phone<Msg>()
+    app.system = p.system
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+fn count(app: App, what: str) -> u64 {
+    let n: u64 = 0
+    for h in app.heard { if h == what { n += 1 } }
+    n
+}
+
+fn all(app: App) -> str {
+    let said = ""
+    for h in app.heard { said = "$said$h, " }
+    said
+}
+
+test "what is on screen is seen once, and what scrolls out is gone" {
+    let (p, app) = ready(App {})
+    assert p.check(count(app, "seen 0") == 1 && count(app, "seen 5") == 1 && count(app, "seen 20") == 0, all(app))
+    app.heard.clear()
+    p.scroll(mut app, 500.0)
+    let _ = p.settle(mut app)
+    assert p.check(count(app, "gone 0") == 1 && count(app, "seen 10") == 1 && count(app, "seen 5") == 0 && count(app, "gone 5") == 0, all(app))
+    app.heard.clear()
+    p.scroll(mut app, -500.0)
+    let _ = p.settle(mut app)
+    assert p.check(count(app, "seen 0") == 1 && count(app, "gone 10") == 1, all(app))
+}
+
+test "after says how long it has to stay in view" {
+    let (p, app) = ready(App { after: 1.0 })
+    assert p.check(app.heard.len() == 0, all(app))
+    p.wait(mut app, 1.2)
+    assert p.check(count(app, "seen 0") == 1, all(app))
+}
+
+test "what is taller than what it scrolls in is seen by its share of that" {
+    let (p, app) = ready(App { high: 3000.0, rows: 1 })
+    assert p.check(count(app, "seen 0") == 1, all(app))
+}
+
+test "under a sheet it is gone, and seen again when the sheet leaves" {
+    let (p, app) = ready(App {})
+    app.heard.clear()
+    assert p.tap(mut app, "Open")
+    let _ = p.settle(mut app)
+    assert p.check(count(app, "gone 0") == 1 && count(app, "seen 0") == 0, all(app))
+    app.heard.clear()
+    assert p.tap(mut app, "Close")
+    let _ = p.settle(mut app)
+    assert p.check(count(app, "seen 0") == 1 && count(app, "gone 0") == 0, all(app))
+}
+
+test "an app in the background shows nothing" {
+    let (p, app) = ready(App {})
+    app.heard.clear()
+    p.away(mut app, 5.0)
+    let _ = p.settle(mut app)
+    assert p.check(count(app, "gone 0") == 1 && count(app, "seen 0") == 1, all(app))
+}
+
+test "a place used again says the old one is gone and the new one seen" {
+    let (p, app) = ready(App {})
+    app.heard.clear()
+    assert p.tap(mut app, "Other")
+    let _ = p.settle(mut app)
+    assert p.check(count(app, "gone 0") == 1 && count(app, "seen 100") == 1 && count(app, "seen 0") == 0, all(app))
+}

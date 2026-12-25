@@ -1,0 +1,328 @@
+/// From the start to ready, what the phone answers, and what each call of the app does.
+namespace posthog
+
+/// What the phone and the server answer, for `take`. An app looks at `.Flags`, and may look at `.Active` and
+/// `.Inactive`, which it would otherwise not hear.
+@derive(native.Events)
+pub enum Event {
+    /// The server's answer to the flags: after `take`, `peek` says the new ones.
+    Flags { status: i64, body: Vec<u8> }
+    /// The person looks at the app again, or no longer does: as `application.heard` says it, which this package takes.
+    Active, Inactive
+    /// A test's: the phone has answered everything, for a build that is not one for development.
+    Ready
+    Saved(str)
+    Seed(secure.Dice)
+    About(application.About)
+    Device(device.About)
+    Locale(application.Locale)
+    Zone(str)
+    Consent(bool)
+    Batch(Vec<report.Entry>)
+    Sent(i64)
+    Written(u64)
+}
+
+/// Reads the answers that are this package's, in `App.heard`, before the app's own `application`, `report`, `http`,
+/// `files`, `secure` and `device`. An answer to a call of the app's own is left for them.
+pub fn Client.heard(c: posthog.Client, mut r: native.Reply) -> Option<posthog.Event> {
+    if r.plugin == "posthog" { return native.heard(mut r) }
+    let calls = c.state.calls
+    let asked = r.id != 0
+    if r.plugin == "report" {
+        if r.event == "batch" { if report.heard(mut r) is .Some(.Batch(all)) { return .Some(.Batch(all)) } }
+        else if asked && r.id == calls.allowed { return .Some(.Consent(if report.heard(mut r) is .Some(.Allowed(yes)) { yes } else { true })) }
+        return .None
+    }
+    if r.plugin == "application" {
+        if !asked {
+            if !c.app_events { return .None }
+            if r.event == "active" { return .Some(.Active) }
+            if r.event == "inactive" { return .Some(.Inactive) }
+            return .None
+        }
+        if r.id != calls.about && r.id != calls.locale && r.id != calls.zone { return .None }
+        return match application.heard(mut r) {
+            .Some(.About(x)) => .Some(.About(x)),
+            .Some(.Locale(x)) => .Some(.Locale(x)),
+            .Some(.Time(x)) => .Some(.Zone(x.place.clone())),
+            _ => .Some(.Zone("")),
+        }
+    }
+    if !asked { return .None }
+    if r.plugin == "files" {
+        for i in 0u64..c.state.writes.len() { if c.state.writes[i] == r.id { return .Some(.Written(r.id)) } }
+        if r.id != calls.saved { return .None }
+        return match files.heard(mut r) {
+            .Some(.Data { bytes, .. }) => .Some(.Saved(std.text.from_utf8(bytes.clone()) ?? "")),
+            _ => .Some(.Saved("")),
+        }
+    }
+    if r.plugin == "secure" && r.id == calls.seed { return if secure.heard(mut r) is .Some(.Seed(d)) { .Some(.Seed(d.clone())) } else { .None } }
+    if r.plugin == "device" && r.id == calls.device { return if device.heard(mut r) is .Some(.About(x)) { .Some(.Device(x)) } else { .None } }
+    if r.plugin == "http" {
+        let sending = if c.state.sending is .Some(s) { s.id } else { 0u64 }
+        if r.id != sending && r.id != calls.flags { return .None }
+        let flags = r.id == calls.flags
+        let status: i64 = 0
+        let body: Vec<u8> = []
+        if http.heard(mut r) is .Some(.Got(res)) { status = res.status; if flags { body = res.body.clone() } }
+        return .Some(if flags { .Flags { status, body } } else { .Sent(status) })
+    }
+    .None
+}
+
+/// Takes what `heard` gave, in `App.update`.
+pub fn Client.take<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, e: posthog.Event) {
+    match e {
+        .Flags { status, body } => c.flags_came(mut cmds, status, body),
+        .Active => c.front(mut cmds, true),
+        .Inactive => c.front(mut cmds, false),
+        .Ready => {
+            c.begin(mut cmds)
+            c.state.loaded = true
+            c.state.dice = secure.Dice.new([7u8, 7u8, 7u8, 7u8])
+            c.state.about = .Some(application.About { name: "App", id: "com.example.app", version: "1.0", build: "1", installed: 0 })
+            c.state.device = .Some(device.About { maker: "Apple", model: "iPhone17,1", system: "iOS 27.0", tablet: false, simulator: true, memory: 0, cores: 6 })
+            c.state.locale = .Some(application.Locale { languages: ["en-US"], country: "US", currency: "USD", decimal: ".", grouping: ",", hours24: false, right_to_left: false, calendar: "gregory" })
+            c.state.allowed = .Some(true)
+        },
+        .Saved(text) => {
+            if !c.state.loaded {
+                c.state.kept = try { std.json.decode<posthog.Kept>(text)? } catch { _ => posthog.Kept {} }
+                c.state.loaded = true
+            }
+        },
+        .Seed(d) => c.state.dice = d.clone(),
+        .About(x) => c.state.about = .Some(x.clone()),
+        .Device(x) => c.state.device = .Some(x.clone()),
+        .Locale(x) => c.state.locale = .Some(x.clone()),
+        .Zone(place) => {
+            if place != "" { c.state.zone = place.clone() }
+            if c.state.calls.zone != 0 { application.unwatch(mut cmds, c.state.calls.zone) }
+        },
+        .Consent(yes) => c.state.allowed = .Some(yes),
+        .Batch(entries) => {
+            c.begin(mut cmds)
+            c.batch(mut cmds, entries.clone())
+        },
+        .Sent(status) => c.answered(mut cmds, status),
+        .Written(id) => c.state.writes.retain { w => w != id },
+    }
+    c.check_ready(mut cmds)
+}
+
+fn Client.begin<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) {
+    if c.state.started { return }
+    c.state.started = true
+    c.state.calls.saved = files.read(mut cmds, FILE)
+    c.state.calls.seed = secure.seed(mut cmds)
+    c.state.calls.about = application.about(mut cmds)
+    c.state.calls.locale = application.locale(mut cmds)
+    c.state.calls.zone = application.watch_clock(mut cmds)
+    c.state.calls.device = device.about(mut cmds)
+    c.state.calls.allowed = report.allowed(mut cmds)
+}
+
+/// Does what a call of the app asks, or keeps it until the phone has answered.
+fn Client.run<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, todo: posthog.Todo) {
+    c.begin(mut cmds)
+    // Signing out forgets the person also while they have said no, so that a later yes is not theirs.
+    let out = c.state.choice == .Some(false) || (c.state.ready && (c.state.quiet || c.state.out()))
+    if out && !(todo is .Reset) { return }
+    if c.state.ready { c.apply(mut cmds, todo); return }
+    // Never without end, should the phone never answer.
+    if c.state.waiting.len() < 1000u64 { c.state.waiting.push(todo.clone()) }
+}
+
+fn Client.check_ready<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) {
+    if c.state.ready || !c.state.loaded || !c.state.dice.ready() { return }
+    let .Some(about) = c.state.about else { return }
+    if c.state.device is .None || c.state.locale is .None { return }
+    let .Some(allowed) = c.state.allowed else { return }
+    c.state.ready = true
+    c.state.quiet = about.dev && !c.in_dev
+    c.state.kept.opted_out = match c.state.choice { .Some(yes) => !yes, .None => c.state.kept.opted_out || !allowed }
+    if c.state.kept.anonymous == "" {
+        c.state.kept.anonymous = c.state.dice.uuid()
+        c.state.kept.distinct = c.state.kept.anonymous.clone()
+    }
+    if c.state.quiet {
+        c.state.waiting = []
+    } else {
+        if c.app_events && !c.state.out() { c.launched(mut cmds, about) }
+    }
+    c.state.kept.version = about.version.clone()
+    c.state.kept.build = about.build.clone()
+    let waiting: Vec<posthog.Todo> = []
+    std.mem.swap(mut waiting, mut c.state.waiting)
+    if !c.state.quiet {
+        for i in 0u64..waiting.len() { if !c.state.out() || waiting[i] is .Reset { c.apply(mut cmds, waiting[i].clone()) } }
+        if c.load_flags { c.ask_flags(mut cmds, false) }
+    }
+    c.save(mut cmds)
+    let held: Vec<report.Entry> = []
+    std.mem.swap(mut held, mut c.state.held)
+    if held.len() > 0u64 { c.batch(mut cmds, held) }
+}
+
+/// Whether this runs in a browser, which says its system as "Safari 26 on iOS".
+fn Client.web(c: posthog.Client) -> bool {
+    let .Some(d) = c.state.device else { return false }
+    let system = d.system.clone()
+    std.text.find_sub_in(system, 0u64, system.len(), " on ") is .Some(_)
+}
+
+/// The events of an app's life at its start, as PostHog's own libraries name them.
+fn Client.launched<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, about: application.About) {
+    let was_version = c.state.kept.version.clone()
+    let was_build = c.state.kept.build.clone()
+    // The events say the version and build the app has now, so those are not said again in the properties.
+    if was_build == "" { c.record(mut cmds, "Application Installed", []) }
+    else if was_build != about.build || was_version != about.version {
+        c.record(mut cmds, "Application Updated", [prop("previous_version", was_version), prop("previous_build", was_build)])
+    }
+    c.record(mut cmds, "Application Opened", [prop("from_background", false)])
+}
+
+fn Client.front<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, front: bool) {
+    // A browser says it at every click into another window, and PostHog's own kit for the web says neither.
+    if c.web() || c.state.away != front { return }
+    c.state.away = !front
+    if !c.state.ready { return }
+    if front { c.run(mut cmds, .Capture { name: "Application Opened", props: [prop("from_background", true)] }) }
+    else { c.run(mut cmds, .Capture { name: "Application Backgrounded", props: [] }) }
+}
+
+fn Client.choose<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, yes: bool) {
+    c.begin(mut cmds)
+    let was = c.opted_out()
+    c.state.choice = .Some(yes)
+    c.state.kept.opted_out = !yes
+    // The queue forgets what waits and keeps nothing more, crashes neither; with a yes it starts again.
+    let _ = report.allow(mut cmds, yes)
+    if !yes {
+        c.state.waiting.retain { t => t is .Reset }
+        c.state.held = []
+        if c.state.sending is .Some(s) { http.cancel(mut cmds, s.id) }
+        c.state.sending = .None
+        if c.state.calls.flags != 0 { http.cancel(mut cmds, c.state.calls.flags) }
+        c.state.calls.flags = 0
+        c.state.again = false
+        c.state.epoch += 1
+    }
+    if c.state.ready {
+        c.save(mut cmds)
+        if yes && was && !c.state.quiet && c.load_flags { c.ask_flags(mut cmds, false) }
+    }
+}
+
+fn Client.save<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) {
+    if !c.state.loaded || !c.state.ready { return }
+    c.state.writes.push(files.write(mut cmds, FILE, std.bytes.of_str(std.json.encode(c.state.kept)).view_of()))
+}
+
+fn Client.apply<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, todo: posthog.Todo) {
+    match todo {
+        .Capture { name, props } => c.record(mut cmds, name, props),
+        .Screen { name, props } => {
+            c.state.screen = name.clone()
+            c.record(mut cmds, "$$screen", merged(props, [prop("$$screen_name", name)]))
+        },
+        .Exception { name, error, props } => {
+            let all = merged(props, [prop("code", error.code), posthog.Prop { name: "$$exception_list", json: exception_list(name, error.words, true, "") },
+                prop("$$exception_level", "error")])
+            if error.their_code != "" { all = merged(all, [prop("their_code", error.their_code)]) }
+            c.record(mut cmds, "$$exception", all)
+        },
+        .Identify { id, set, set_once } => c.identified(mut cmds, id, set, set_once),
+        .Alias(alias) => {
+            if c.profiles is .Never || alias == "" { return }
+            c.state.kept.person = true
+            c.identity(mut cmds, "$$create_alias", [prop("distinct_id", c.state.kept.distinct.clone()), prop("alias", alias)])
+            c.save(mut cmds)
+        },
+        .Group { kind, key, props } => c.grouped(mut cmds, kind, key, props),
+        .Register(props) => {
+            c.state.kept.supers = merged(c.state.kept.supers, props)
+            c.save(mut cmds)
+        },
+        .Unregister(name) => {
+            c.state.kept.supers.retain { p => p.name != name }
+            c.save(mut cmds)
+        },
+        .Reset => {
+            let version = c.state.kept.version.clone()
+            let build = c.state.kept.build.clone()
+            let anonymous = c.state.dice.uuid()
+            let opted_out = c.state.kept.opted_out
+            c.state.kept = posthog.Kept { distinct: anonymous.clone(), anonymous, version, build, opted_out }
+            c.state.screen = ""
+            c.changed_person(mut cmds, false)
+            c.save(mut cmds)
+        },
+        .Reload => c.ask_flags(mut cmds, false),
+        .Read(key) => c.read_flag(mut cmds, key),
+        // While a batch is on the way there is nothing to hurry: the next one follows it.
+        .Flush => if c.state.sending is .None { let _ = report.flush(mut cmds) },
+    }
+}
+
+fn Client.identified<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, id: str, set: Vec<posthog.Prop>, set_once: Vec<posthog.Prop>) {
+    if c.profiles is .Never || blank(id) { return }
+    let before = c.state.kept.distinct.clone()
+    let given: Vec<posthog.Prop> = []
+    if set.len() > 0u64 { given.push(posthog.Prop { name: "$$set", json: object(set) }) }
+    if set_once.len() > 0u64 { given.push(posthog.Prop { name: "$$set_once", json: object(set_once) }) }
+    let hash = "$id ${object(set)} ${object(set_once)}"
+    c.state.kept.person = true
+    c.state.kept.person_props = merged(c.state.kept.person_props, set)
+    if id != before {
+        let anonymous = c.state.kept.anonymous.clone()
+        c.state.kept.anonymous = before
+        c.state.kept.distinct = id.clone()
+        c.state.kept.identified = true
+        c.state.kept.last_set = hash
+        // The flags that were told of were told of for someone else.
+        c.state.kept.told = []
+        c.identity(mut cmds, "$$identify", merged([prop("$$anon_distinct_id", anonymous)], given))
+        c.changed_person(mut cmds, true)
+    } else if !c.state.kept.identified {
+        c.state.kept.identified = true
+        c.state.kept.last_set = hash
+        c.identity(mut cmds, "$$set", given)
+        if given.len() > 0u64 { c.changed_person(mut cmds, false) }
+    } else if given.len() > 0u64 && c.state.kept.last_set != hash {
+        c.state.kept.last_set = hash
+        c.identity(mut cmds, "$$set", given)
+        c.changed_person(mut cmds, false)
+    }
+    c.save(mut cmds)
+}
+
+fn Client.grouped<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, kind: str, key: str, props: Vec<posthog.Prop>) {
+    if c.profiles is .Never || kind == "" || key == "" { return }
+    let quoted = std.json.encode(key)
+    let new = true
+    for i in 0u64..c.state.kept.groups.len() { if c.state.kept.groups[i].name == kind && c.state.kept.groups[i].json == quoted { new = false } }
+    c.state.kept.person = true
+    c.state.kept.groups = merged(c.state.kept.groups, [posthog.Prop { name: kind.clone(), json: quoted }])
+    if props.len() > 0u64 {
+        let before = "{}"
+        for i in 0u64..c.state.kept.group_props.len() { if c.state.kept.group_props[i].name == kind && !new { before = c.state.kept.group_props[i].json.clone() } }
+        c.state.kept.group_props = merged(c.state.kept.group_props, [posthog.Prop { name: kind.clone(), json: object(merged(members(before), props)) }])
+    } else if new { c.state.kept.group_props.retain { p => p.name != kind } }
+    if new || props.len() > 0u64 {
+        let said: Vec<posthog.Prop> = [prop("$$group_type", kind), prop("$$group_key", key)]
+        if props.len() > 0u64 { said.push(posthog.Prop { name: "$$group_set", json: object(props) }) }
+        c.identity(mut cmds, "$$groupidentify", said)
+        c.changed_person(mut cmds, false)
+    }
+    c.save(mut cmds)
+}
+
+/// The flags of before are another's now.
+fn Client.changed_person<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, link: bool) {
+    c.state.epoch += 1
+    if c.load_flags { c.ask_flags(mut cmds, link) }
+}

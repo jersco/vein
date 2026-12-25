@@ -1,0 +1,302 @@
+import Darwin
+import UIKit
+import UniformTypeIdentifiers
+
+/// Vein Desktop's own plugin: it runs `vein`, and nothing else, takes what is dropped on the window and keeps the item
+/// in the menu bar.
+final class DeskPlugin: Plugin, DeskCalls {
+    private var vein = ""
+    private var dropper: Dropper?
+    private var watching: [NSObjectProtocol] = []
+    private var item: MenuBarItem?
+    private var held: Int?
+
+    /// The pictures of running apps that `vein do picture` wrote: the key is which taking it was, then the file. Nothing
+    /// else is read.
+    override func picture(_ key: String, covering size: CGSize) async -> Data? {
+        guard let mark = key.firstIndex(of: ":") else { return nil }
+        let file = URL(fileURLWithPath: String(key[key.index(after: mark)...])).standardizedFileURL
+        guard file.lastPathComponent.hasPrefix("desktop-"), file.pathExtension == "png",
+              file.deletingLastPathComponent().path.hasSuffix("/.vein/drive") else { return nil }
+        return try? Data(contentsOf: file)
+    }
+
+    func find() async throws -> DeskEvent {
+        let home = NSHomeDirectory()
+        var places = [String]()
+        // `vein desktop` writes down the one that built this app.
+        if let said = UserDefaults.standard.string(forKey: "vein") { places.append(said) }
+        places += ["\(home)/.local/bin/vein", "\(home)/bin/vein"]
+        guard let found = places.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            vein = ""
+            return .missing(places.joined(separator: "\n"))
+        }
+        vein = found
+        return .found(found)
+    }
+
+    func run(tag: String, args: [String], folder: String) async throws -> DeskEvent {
+        let file = try output("run-\(UUID().uuidString)")
+        defer { unlink(file) }
+        let pid = try spawn(args, in: folder, to: file)
+        let code = await Task.detached { Self.wait(pid) }.value
+        let said = (try? Data(contentsOf: URL(fileURLWithPath: file))) ?? Data()
+        return .ran(tag: tag, code: code, out: String(decoding: said.suffix(200_000), as: UTF8.self))
+    }
+
+    func start(tag: String, args: [String], folder: String, answers: Answers<DeskEvent>) async throws {
+        // To a file and no pipe: it goes on writing when the app has quit.
+        let file = try output("start-\(UUID().uuidString)")
+        let pid = try spawn(args, in: folder, to: file)
+        guard let read = FileHandle(forReadingAtPath: file) else { throw Failure(.failed, "What vein says cannot be read.") }
+        Task { @MainActor in
+            var rest = Data()
+            var ended: Int?
+            while ended == nil {
+                try? await Task.sleep(for: .milliseconds(250))
+                var status: Int32 = 0
+                if waitpid(pid, &status, WNOHANG) == pid { ended = Self.code(status) }
+                rest.append((try? read.readToEnd()) ?? Data())
+                while let end = rest.firstIndex(of: 10) {
+                    answers.send(.line(tag: tag, words: String(decoding: rest[rest.startIndex..<end], as: UTF8.self)))
+                    rest.removeSubrange(rest.startIndex...end)
+                }
+            }
+            answers.send(.ended(tag: tag, code: ended ?? 1))
+            answers.end()
+            unlink(file)
+        }
+    }
+
+    func drops(answers: Answers<DeskEvent>) async throws {
+        guard let view = screen?.view else { throw Failure(.unavailable, "The app is not on screen.") }
+        if let old = dropper, let interaction = old.interaction { interaction.view?.removeInteraction(interaction) }
+        let taker = Dropper { path in answers.send(.dropped(path)) }
+        let interaction = UIDropInteraction(delegate: taker)
+        taker.interaction = interaction
+        view.addInteraction(interaction)
+        dropper = taker
+    }
+
+    func front(answers: Answers<DeskEvent>) async throws {
+        watching.forEach(NotificationCenter.default.removeObserver)
+        // The host says these, once each time.
+        watching = [("BloodBack", true), ("BloodLeft", false)].map { name, now in
+            NotificationCenter.default.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { answers.send(.front(now)) }
+            }
+        }
+        // Opened behind another app it hears neither. AppKit knows: to UIKit a Mac app is active all the same.
+        let app = (NSClassFromString("NSApplication") as AnyObject?)?.value(forKey: "sharedApplication") as? NSObject
+        answers.send(.front(app?.value(forKey: "isActive") as? Bool ?? true))
+    }
+
+    func bar(answers: Answers<DeskEvent>) async throws {
+        let item = try self.item ?? MenuBarItem()
+        self.item = item
+        item.opened = { [weak self] in
+            // The window may be closed or put away: what the app is told and answers must reach it all the same.
+            guard let self else { return }
+            if let old = held { finish(old) }
+            held = hold()
+            answers.send(.menuOpened)
+        }
+        item.chose = { answers.send(.chose($0)) }
+    }
+
+    func menu(rows: [String]) async throws -> DeskEvent {
+        item?.list(rows)
+        return .done
+    }
+
+    func show() async throws -> DeskEvent {
+        MenuBarItem.show()
+        return .done
+    }
+
+    /// A file of this user's alone for what a program prints.
+    private func output(_ name: String) throws -> String {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vein-desktop")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = folder.appendingPathComponent(name).path
+        guard FileManager.default.createFile(atPath: file, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw Failure(.failed, "\(file) cannot be written.")
+        }
+        return file
+    }
+
+    /// Starts `vein` in `folder`. Catalyst cannot say which folder a program starts in, so the app goes there itself just
+    /// before: everything here is on the main thread, one program at a time.
+    private func spawn(_ args: [String], in folder: String, to file: String) throws -> pid_t {
+        guard !vein.isEmpty else { throw Failure(.missing, "vein has not been found.") }
+        let at = folder.isEmpty ? NSHomeDirectory() : folder
+        guard chdir(at) == 0 else { throw Failure(.failed, "There is no folder \(at).") }
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 1, file, O_WRONLY | O_APPEND, 0o600)
+        posix_spawn_file_actions_adddup2(&actions, 1, 2)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        // Nothing else the app has open reaches it, and it is in a group of its own.
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attributes, 0)
+        let words: [UnsafeMutablePointer<CChar>?] = ([vein] + args).map { strdup($0) } + [nil]
+        defer { words.forEach { free($0) } }
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, vein, &actions, &attributes, words, environ)
+        guard code == 0 else { throw Failure(.failed, "vein did not start: \(String(cString: strerror(code)))") }
+        return pid
+    }
+
+    nonisolated private static func wait(_ pid: pid_t) -> Int {
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 { if errno != EINTR { return 1 } }
+        return code(status)
+    }
+
+    /// The number a program ended with, or 128 and the signal that ended it.
+    nonisolated private static func code(_ status: Int32) -> Int { Int(status & 0x7f == 0 ? status >> 8 : 128 + (status & 0x7f)) }
+
+}
+
+private final class Dropper: NSObject, UIDropInteractionDelegate {
+    weak var interaction: UIDropInteraction?
+    private let dropped: @MainActor (String) -> Void
+
+    init(dropped: @escaping @MainActor (String) -> Void) { self.dropped = dropped }
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        session.hasItemsConforming(toTypeIdentifiers: [UTType.fileURL.identifier])
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        UIDropProposal(operation: .copy)
+    }
+
+    /// Its place on the disk is all that is asked for: an app need not be copied to be installed.
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        for item in session.items {
+            item.itemProvider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { [dropped] value, _ in
+                guard let url = (value as? URL) ?? (value as? Data).flatMap({ URL(dataRepresentation: $0, relativeTo: nil) }), url.isFileURL else { return }
+                let path = url.path
+                Task { @MainActor in dropped(path) }
+            }
+        }
+    }
+}
+
+/// The item in the Mac's menu bar. UIKit has no word for it, so AppKit is asked by name.
+@MainActor
+private final class MenuBarItem: NSObject {
+    var opened: () -> Void = {}
+    var chose: (String) -> Void = { _ in }
+    /// Kept: an item nothing holds leaves the bar.
+    private let status: NSObject
+    private let list: NSObject
+    private var rows: [String] = []
+    private var keyed: NSObjectProtocol?
+
+    override init() {
+        let bar = (NSClassFromString("NSStatusBar") as AnyObject?)?.value(forKey: "systemStatusBar") as! NSObject
+        // As wide as what it shows.
+        let make = Selector(("statusItemWithLength:"))
+        typealias Make = @convention(c) (NSObject, Selector, CGFloat) -> Unmanaged<NSObject>
+        status = unsafeBitCast(bar.method(for: make), to: Make.self)(bar, make, -1).takeUnretainedValue()
+        list = (NSClassFromString("NSMenu") as! NSObject.Type).init()
+        super.init()
+        let button = status.value(forKey: "button") as? NSObject
+        let drawn = (NSClassFromString("NSImage") as AnyObject?)?
+            .perform(Selector(("imageWithSystemSymbolName:accessibilityDescription:")), with: "waveform.path.ecg", with: "Vein Desktop")?
+            .takeUnretainedValue() as? NSObject
+        if let drawn { button?.setValue(drawn, forKey: "image") } else { button?.setValue("Vein", forKey: "title") }
+        list.setValue(false, forKey: "autoenablesItems")
+        list.setValue(self, forKey: "delegate")
+        status.setValue(list, forKey: "menu")
+        fill()
+        keep()
+        // A window made or brought back later is given the same.
+        keyed = NotificationCenter.default.addObserver(forName: Notification.Name("NSWindowDidBecomeKeyNotification"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keep() }
+        }
+    }
+
+    /// The window's close button puts the app away instead. Closing the one window of an app like this ends it, and the
+    /// item in the menu bar with it.
+    private func keep() {
+        let get = Selector(("standardWindowButton:"))
+        typealias Get = @convention(c) (NSObject, Selector, Int) -> Unmanaged<NSObject>?
+        typealias Act = @convention(c) (NSObject, Selector, Selector) -> Void
+        let act = Selector(("setAction:"))
+        for window in Self.app?.value(forKey: "windows") as? [NSObject] ?? [] where window.responds(to: get) {
+            // 0 is the close button. The bar's own windows have none.
+            guard let button = unsafeBitCast(window.method(for: get), to: Get.self)(window, get, 0)?.takeUnretainedValue() else { continue }
+            button.setValue(self, forKey: "target")
+            unsafeBitCast(button.method(for: act), to: Act.self)(button, act, #selector(putAway(_:)))
+        }
+    }
+
+    @objc private func putAway(_ button: NSObject) { Self.app?.perform(Selector(("hide:")), with: nil) }
+
+    func list(_ rows: [String]) {
+        self.rows = rows
+        fill()
+    }
+
+    @objc(menuWillOpen:) private func willOpen(_ menu: NSObject) { opened() }
+
+    private func fill() {
+        list.perform(Selector(("removeAllItems")))
+        for row in rows {
+            let parts = row.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 3 else { continue }
+            let line = add(parts[0], #selector(picked(_:)))
+            if !parts[1].isEmpty && line.responds(to: Selector(("setSubtitle:"))) { line.setValue(parts[1], forKey: "subtitle") }
+            if parts[2].isEmpty {
+                line.setValue(false, forKey: "enabled")
+            } else {
+                line.setValue(parts[2], forKey: "representedObject")
+                line.setValue(1, forKey: "indentationLevel")
+            }
+        }
+        if let line = (NSClassFromString("NSMenuItem") as AnyObject?)?.value(forKey: "separatorItem") {
+            list.perform(Selector(("addItem:")), with: line)
+        }
+        _ = add("Open Vein Desktop", #selector(open(_:)))
+        _ = add("Quit Vein Desktop", #selector(quit(_:)))
+    }
+
+    private func add(_ title: String, _ action: Selector) -> NSObject {
+        let selector = Selector(("addItemWithTitle:action:keyEquivalent:"))
+        typealias Add = @convention(c) (NSObject, Selector, NSString, Selector, NSString) -> Unmanaged<NSObject>
+        let line = unsafeBitCast(list.method(for: selector), to: Add.self)(list, selector, title as NSString, action, "").takeUnretainedValue()
+        line.setValue(self, forKey: "target")
+        return line
+    }
+
+    @objc private func picked(_ line: NSObject) {
+        if let tag = line.value(forKey: "representedObject") as? String { chose(tag) }
+    }
+
+    @objc private func open(_ line: NSObject) { Self.show() }
+
+    /// `vein dev` is in a group of its own and goes on.
+    @objc private func quit(_ line: NSObject) { Self.app?.perform(Selector(("terminate:")), with: nil) }
+
+    private static var app: NSObject? {
+        (NSClassFromString("NSApplication") as AnyObject?)?.value(forKey: "sharedApplication") as? NSObject
+    }
+
+    static func show() {
+        guard let app else { return }
+        app.perform(Selector(("unhide:")), with: nil)
+        let activate = Selector(("activateIgnoringOtherApps:"))
+        typealias Activate = @convention(c) (NSObject, Selector, Bool) -> Void
+        unsafeBitCast(app.method(for: activate), to: Activate.self)(app, activate, true)
+        for window in app.value(forKey: "windows") as? [NSObject] ?? [] where window.value(forKey: "isMiniaturized") as? Bool == true {
+            window.perform(Selector(("deminiaturize:")), with: nil)
+        }
+    }
+}

@@ -1,0 +1,101 @@
+/// How far something is, and that it is going on: the bar and the wait.
+namespace vein
+
+/// A track `wide` points long and `h` high, filled from the left to `at`.
+priv fn bar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, h: f32, track: u32, track_part: PartKind, fill: u32, fill_part: PartKind) {
+    let r = inside(e.theme.shape.control, 0.0)
+    let base = ui.Style { corners: e.corners(r), radius: r, bg: .Some(e.of(e.theme.colors.track)), clip_children: true, pad: ui.Insets.zero() }
+    let st = v.style(base)
+    let cols: [ui.GridTrack; 2] = [.Fr { n: at + 0.0001 }, .Fr { n: 1.0001 - at }]
+    v.grid(key, ui.Box { h: .Fixed(h), style: st }, cols) { mut v =>
+        v.painted(e.told(track, track_part, base, Doing { on: at }))
+        if fill == 0u32 { shape(mut v, "done", .Fill, .Fixed(h), e.accent(), e.corners(r), r) } else {
+            piece(mut v, e, "done", ui.Box { h: .Fixed(h) }, fill, fill_part, ui.Style { bg: .Some(e.accent()), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }, Doing { on: at })
+            v.decorative()
+        }
+        v.spacer("left", .Fill, .Fixed(0.0))
+    }
+}
+
+/// Progress as a field of dots in a recessed capsule, after the Dot Scope of Hex (see THIRD-PARTY-NOTICES.md): the
+/// middle row is lit up to `at`, and the dots rise around its head. Nothing in it moves by itself.
+priv fn dot_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, h: f32) {
+    let wide = v.room(ui.Size { w: v.width() - 64.0, h }).w
+    let r = h * 0.5
+    let well = v.style(ui.Style {
+        bg: .Some(e.of(e.theme.colors.track)), corners: .Capsule, radius: r, border_w: 0.75, border: .Some(e.of(e.theme.colors.line))
+        border_fade: h * 0.4, pad: ui.Insets.zero()
+    })
+    let (ink, speck) = (e.accent(), e.color(.Tertiary).with_alpha(0.32))
+    // Across, as many as fit inside the round ends; down, up to five.
+    let pitch: f32 = 5.8
+    let cols = ui.nonneg_f32((wide - r) / pitch).to_u64()
+    let lead = (wide - cols.to_f32() * pitch) * 0.5 + pitch * 0.5
+    let step = std.num.min<f32>(5.5, h / 6.5)
+    let head = (at * cols.to_f32() + 0.5).to_u64()
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(h), style: well }) { mut v =>
+        v.canvas_static("dots", ui.Size { w: wide, h }) { mut g =>
+            let rise: [u64; 9] = [1, 0, 2, 1, 2, 2, 1, 1, 0]
+            for row in 0..5u64 {
+                let off = if row >= 2 { row - 2 } else { 2 - row }
+                let y = r + (row.to_f32() - 2.0) * step
+                // The capsule's ends are round: only the middle row reaches them.
+                let (first, end) = if off == 0 { (0u64, cols) } else { (1u64, if cols > 1 { cols - 1 } else { 1u64 }) }
+                dots(mut g, lead, y, pitch, first, end, speck)
+                if off == 0 { dots(mut g, lead, y, pitch, 0, std.num.min<u64>(head, cols), ink); continue }
+                // Around the head the lit dots rise: each run of them is one mark.
+                let from: u64 = 0
+                let running = false
+                for i in 0..10u64 {
+                    let col = head + i
+                    let lit = i < 9 && col >= 9 + first && col < end + 9 && rise[i] >= off
+                    if lit && !running { from = col - 9; running = true }
+                    if !lit && running { dots(mut g, lead, y, pitch, from, col - 9, ink); running = false }
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// The dots of columns `from` to `to`, `pitch` apart, as one dashed line: hundreds of round marks of their own would
+/// cost a millisecond in every frame that is drawn.
+priv fn dots(mut g: ui.canvas.Ctx, lead: f32, y: f32, pitch: f32, from: u64, to: u64, ink: ui.Color) {
+    if to <= from { return }
+    let side: f32 = 2.3
+    let (a, b) = (lead + from.to_f32() * pitch - side * 0.5, lead + (to - 1).to_f32() * pitch + side * 0.5)
+    g.line(ui.canvas.Pt.new(a, y), ui.canvas.Pt.new(b, y), ui.canvas.StrokeStyle { width: side, ink, dash_period: pitch, dash_duty: side / pitch, caps: ui.CAP_DASH })
+}
+
+/// `ProgressView(value:)`, from 0 to 1. Leave `words` empty for the bar alone.
+pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32) {
+    let e = around.tuned(.Progress)
+    let row = e
+    inset(mut v, row, key, 0.0, 15.0) { mut v =>
+        v.col("stack", ui.Box { gap: e.space(.Near) }) { mut v =>
+            if words != "" { span(mut v, e, "label", words, .Body, .Primary) }
+            let s = e.theme.size
+            let dots = e.theme.forms.progress is .Dots
+            let line_only = !dots && e.theme.parts.progress_track == 0u32 && e.theme.parts.progress_fill == 0u32
+            // The other forms are laid out again as their value moves.
+            let at = if line_only { value } else { v.spring("at", ui.clamp01(value), e.theme.motion.reflow) }
+            if dots { dot_field(mut v, e, "dots", ui.clamp01(at), s.progress_h) }
+            else if line_only {
+                let wide = v.room(ui.Size { w: v.width() - 64.0, h: s.progress_h }).w
+                let (ink, off, line) = (e.accent(), e.of(e.theme.colors.tick), e.theme.pulse)
+                let high = std.num.max<f32>(line.crest, s.progress_h)
+                v.canvas_static("pulse", ui.Size { w: wide, h: high }) { mut g => line.draw(mut g, line.width * 0.5, wide - line.width, high, line, 0, ink, off, ink) }
+                // A new value on its way runs no `draw`: the line follows it.
+                v.follow_last(v.live("to", ui.clamp01(value), e.theme.motion.reflow), [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0 }])
+            } else { bar(mut v, e, "bar", at, s.progress_h, e.theme.parts.progress_track, .ProgressTrack, e.theme.parts.progress_fill, .ProgressFill) }
+            v.describe(0u8, e.percent(ui.clamp01(value).to_f64()))
+        }
+    }
+}
+
+/// `ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length. `size` is its side in points,
+/// or the theme's with 0.
+pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str, size: f32 = 0.0) {
+    let e = around.tuned(.Activity)
+    waiting(mut v, key, e.color(.Tint), if size > 0.0 { size } else { e.theme.size.activity })
+}

@@ -1,0 +1,133 @@
+/// Text set smaller so that it fits (`ui.Font.shrinks`): the size a line takes, the size equals share, and the size
+/// held while something moves.
+namespace ui.engine
+
+/// Sets node `i`'s line smaller so that it fits `room`: in steps of a 64th, which nobody sees, and never below what
+/// its font allows. Letters do not all narrow by their size, so the line is measured at what was picked, once, and
+/// takes one step more when it is still too wide. While something moves it does not grow back: a size that went down
+/// and up with a spring would flicker, so it takes the size that fits once everything stands (`owed_by_fits`).
+fn shrink_line<T: ui.engine.TextSystem>(decl: ui.engine.Decl, i: u64, room: f32, t: T, mut laid: ui.engine.Laid) needs { HostTextOps } {
+    let least = decl.font[i].least()
+    let by = std.num.max<f32>((room / laid.line[i] * 64.0).floor() / 64.0, least)
+    if laid.moving { by = std.num.min<f32>(by, held_fit(laid.held, decl.id[i])) }
+    if !(by < 1.0) { return }
+    laid.fit[i] = by
+    if by <= least { return }
+    let line = probe(decl, i, t, mut laid, .None).w
+    if line > room { laid.fit[i] = std.num.max<f32>((by * room / line * 64.0).floor() / 64.0, least) }
+}
+
+/// A line that was set smaller, and the share of its size it took. `Laid.held` is a table of these that an id is looked
+/// up in: a power of two of slots, at most half of them taken, and a slot whose `fit` is 0 is free.
+@derive(Copy)
+pub struct Held { id: ui.Id, fit: f32 }
+
+/// How many slots the table takes for `count` lines: a power of two, at least twice as many.
+@budget(max_heap_allocs: 0)
+fn held_slots(count: u64) -> u64 {
+    let slots: u64 = 8
+    loop {
+        if slots >= count * 2u64 { break () }
+        slots = slots * 2u64
+    }
+    slots
+}
+
+/// The size the last layout held `id` at; 1 when it was not set smaller.
+@budget(max_heap_allocs: 0)
+priv fn held_fit(held: Vec<Held>, id: ui.Id) -> f32 {
+    if held.len() == 0u64 { return 1.0 }
+    let mask = held.len() - 1u64
+    let at = id.bits & mask
+    loop {
+        let slot = held[at]
+        if !(slot.fit > 0.0) { return 1.0 }
+        if slot.id == id { return slot.fit }
+        at = (at + 1u64) & mask
+    }
+}
+
+/// Keeps what this layout set smaller for the next one: see `shrink_line`.
+@budget(max_heap_allocs: 0)
+pub fn hold_fits(decl: ui.engine.Decl, mut laid: ui.engine.Laid) {
+    laid.held.clear()
+    let small: u64 = 0
+    for i in 0..decl.len() { if laid.fit[i] < 1.0 { small = small + 1u64 } }
+    if small == 0u64 { return }
+    let slots = held_slots(small)
+    for _ in 0..slots { laid.held.push(ui.engine.Held { id: decl.id[0u64], fit: 0.0 }) }
+    for i in 0..decl.len() {
+        if !(laid.fit[i] < 1.0) { continue }
+        let at = decl.id[i].bits & (slots - 1u64)
+        loop {
+            if !(laid.held[at].fit > 0.0) { break () }
+            at = (at + 1u64) & (slots - 1u64)
+        }
+        laid.held[at] = ui.engine.Held { id: decl.id[i], fit: laid.fit[i] }
+    }
+}
+
+/// What the next frame still owes a line that held its size: a size on its way ends with a frame that only paints.
+@budget(max_heap_allocs: 0)
+pub fn owed_by_fits(laid: ui.engine.Laid, motion: ui.engine.Tracks) -> ui.engine.FrameKind {
+    if laid.moving && !motion.sizing && laid.held.len() > 0u64 { .Relayout } else { .Idle }
+}
+
+/// Gives the texts that may shrink in a box made `one_size` the size of the smallest of them. Once, when every width
+/// is known: a box's lines can lie in regions laid out after it.
+@budget(max_heap_allocs: 0)
+pub fn share_fits(decl: ui.engine.Decl, mut laid: ui.engine.Laid) {
+    for g in 0..decl.len() {
+        if !decl.font[g].one_size { continue }
+        let past = decl.end[g].to_u64()
+        let least: f32 = 1.0
+        for j in g + 1..past { if decl.font[j].min_scale > 0u8 { least = std.num.min<f32>(least, laid.fit[j]) } }
+        for j in g + 1..past { if decl.font[j].min_scale > 0u8 { laid.fit[j] = least } }
+    }
+}
+
+/// Whether a line in `first..end` was set smaller. A region with one is not kept (`solve_regions_source`): its size may
+/// be a neighbour's, or one held for a movement, and neither is the region's own.
+@budget(max_heap_allocs: 0)
+fn set_smaller(laid: ui.engine.Laid, first: u64, end: u64) -> bool {
+    for i in first..end { if laid.fit[i] < 1.0 { return true } }
+    false
+}
+
+/// Longer than any word of a label: an address or a code, which may break.
+const LONGEST_WORD: u64 = 30
+
+/// Whether wrapping text `i` into `room` would break a label's word between letters: at most three words, one of them
+/// wider than the room even at the size picked. Writing that sets no spaces between words, such as Chinese or Thai,
+/// breaks between its letters, and a sentence may break a word wider than its whole line.
+fn splits_word<T: ui.engine.TextSystem>(decl: ui.engine.Decl, i: u64, room: f32, t: T, laid: ui.engine.Laid) -> bool needs { HostTextOps } {
+    let from = decl.text_at[i].to_u64()
+    let to = from + decl.text_len[i].to_u64()
+    if to > decl.bytes.len() { return false }
+    let words: u64 = 0
+    let length: u64 = 0
+    let longest: u64 = 0
+    for k in from..to {
+        let c = decl.bytes[k]
+        // The first byte of a letter of an unspaced writing, in UTF-8.
+        if c == 0xE0u8 || (c >= 0xE3u8 && c <= 0xF0u8) { return false }
+        if c == ' ' || c == '\n' { length = 0u64; continue }
+        if length == 0u64 {
+            words = words + 1u64
+            if words > 3u64 { return false }
+        }
+        length = length + 1u64
+        longest = std.num.max<u64>(longest, length)
+    }
+    if longest > LONGEST_WORD { return false }
+    let widest = if words == 1u64 { laid.line[i] } else { widest_word(decl, i, t) }
+    // Half a point is rounding.
+    widest * laid.fit[i] > room + 0.5
+}
+
+namespace ui
+
+/// The share of its size row `i`'s text is set at: 1 unless it did not fit and may shrink.
+@inline(always)
+@budget(max_heap_allocs: 0)
+pub fn ui.engine.Shown.fit_at(s: ui.engine.Shown, i: u64) -> f32 { if i < s.fit.len() { s.fit[i] } else { 1.0 } }

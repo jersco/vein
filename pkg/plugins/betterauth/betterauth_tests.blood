@@ -1,0 +1,318 @@
+namespace betterauth.betterauth_tests
+
+pub enum Msg {
+    Start, Refresh, SignUp, SignIn, SignOut, Google, Apple, Magic, Code, Forgot, Reset, Totp, Keys, KeyAnswer
+    Fetch, Post, Mine, Elsewhere, Path
+    Auth(betterauth.Step)
+}
+
+struct App {
+    auth: betterauth.Auth = betterauth.client("https://api.example.com", "myapp")
+    /// What `take` told, one line each.
+    told: Vec<str> = []
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.navigation(mut v, e, "home", vein.Bar { title: "Account" }, { _t => .Start }) { mut v =>
+            vein.section(mut v, e, "all", "", "") { mut v =>
+                for (name, msg) in [("Start", Msg.Start), ("Refresh", .Refresh), ("Sign up", .SignUp), ("Sign in", .SignIn), ("Sign out", .SignOut), ("Google", .Google), ("Apple", .Apple), ("Magic", .Magic), ("Code", .Code), ("Forgot", .Forgot), ("Reset", .Reset), ("Totp", .Totp), ("Keys", .Keys), ("Key answer", .KeyAnswer), ("Fetch", .Fetch), ("Post", .Post), ("Mine", .Mine), ("Elsewhere", .Elsewhere), ("Path", .Path)] {
+                    vein.button(mut v, e, name, name, msg.clone())
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Start => s.auth.start(mut cmds),
+            .Refresh => s.auth.refresh(mut cmds),
+            .SignUp => s.auth.sign_up(mut cmds, "ada@example.com", "made-up-password", "Ada"),
+            .SignIn => s.auth.sign_in(mut cmds, "ada@example.com", "made-up-password"),
+            .SignOut => s.auth.sign_out(mut cmds),
+            .Google => s.auth.social(mut cmds, "google"),
+            .Apple => s.auth.id_token(mut cmds, "apple", "eyJ.apple.token", "nonce-1"),
+            .Magic => s.auth.magic_link(mut cmds, "ada@example.com"),
+            .Code => s.auth.email_otp(mut cmds, "ada@example.com", "123456"),
+            .Forgot => s.auth.request_password_reset(mut cmds, "ada@example.com"),
+            .Reset => s.auth.reset_password(mut cmds, "reset-token", "another-password"),
+            .Totp => s.auth.verify_two_factor(mut cmds, .Totp("654321"), true),
+            .Keys => s.auth.passkey_options(mut cmds),
+            .KeyAnswer => s.auth.passkey(mut cmds, "{\"id\":\"key-1\"}"),
+            .Fetch => { let _ = s.auth.fetch(mut cmds, "/organization/list") }
+            .Post => { let _ = s.auth.post(mut cmds, "/organization/create", "Acme") }
+            .Mine => { let _ = s.auth.send_to_server(mut cmds, http.Request { url: "/api/notes" }) }
+            .Elsewhere => { let _ = s.auth.send_to_server(mut cmds, http.Request { url: "https://api.example.com.evil.test/notes" }) }
+            .Path => { let _ = s.auth.send_to_server(mut cmds, http.Request { url: "@evil.test/notes" }) }
+            .Auth(step) => if s.auth.take(step, mut cmds) is .Some(e) { s.told.push(said(e)) }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        if s.auth.heard(mut r) is .Some(step) { return .Some(.Auth(step)) }
+        .None
+    }
+}
+
+fn said(e: betterauth.Event) -> str {
+    match e {
+        .Session(u) => if u is .Some(user) { "in ${user.email}" } else { "out" },
+        .TwoFactor(methods) => "two factor ${std.text.join(methods, " ")}",
+        .Sent => "sent",
+        .Done => "done",
+        .ResetPassword(token) => "reset $token",
+        .Passkey(options) => "passkey $options",
+        .Answer { response, .. } => "answer ${response.status} ${response.text()}",
+        .Failed(why) => "failed ${why.code} ${why.their_code}: ${why.words}",
+    }
+}
+
+/// Scrolls to a button and taps it.
+fn press(mut p: testing.Phone<Msg>, mut app: App, name: str) -> bool { p.scroll_to(mut app, name) && p.tap(mut app, name) }
+
+fn last(app: App) -> str { if app.told.len() == 0 { "" } else { app.told[app.told.len() - 1].clone() } }
+
+/// The phone's randomness in these tests, and the first secret made of it.
+fn dice() -> secure.Event { .Seed(secure.Dice.new([1u8, 2u8, 3u8])) }
+fn state() -> str {
+    let d = secure.Dice.new([1u8, 2u8, 3u8])
+    d.secret()
+}
+
+/// A phone where nobody signed in yet, started.
+fn started(kept: secure.Event, server: http.Event) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.fake("secure.get", kept)
+    p.fake("secure.seed", dice())
+    p.fake("http.send", server)
+    assert press(mut p, mut app, "Start")
+    p.wait(mut app, 0.1)
+    (move p, move app)
+}
+
+test "a session kept from last time is there at once, and the server is asked whether it holds" {
+    let (p, app) = started(betterauth.fake.kept(), betterauth.fake.session())
+    assert app.told[0] == "in ada@example.com" && app.told.len() == 1
+    assert !app.auth.loading() && (app.auth.user().map { move u => u.name.clone() }) == .Some("Ada")
+    assert p.asked("http.send", "/api/auth/get-session") == 1
+    assert p.asked("http.send", "better-auth.session_token=session-1.sig") == 1
+}
+
+test "a session that ended is told, and forgotten" {
+    let (p, app) = started(betterauth.fake.kept(), betterauth.fake.ended())
+    assert app.told[0] == "in ada@example.com" && last(app) == "out"
+    assert app.auth.user().is_none()
+    // What is kept now holds no session.
+    assert p.asked("secure.put", "session-1") == 0 && p.asked("secure.put", "betterauth.https://api.example.com") == 1
+}
+
+test "nobody signed in: told so, and the server is not asked" {
+    let (p, app) = started(betterauth.fake.signed_out(), betterauth.fake.ended())
+    assert app.told == ["out"] && p.asked("http.send") == 0
+}
+
+test "signing in keeps the session in secure, and requests carry it" {
+    let (p, app) = started(betterauth.fake.signed_out(), betterauth.fake.signed_in())
+    assert press(mut p, mut app, "Sign in")
+    p.wait(mut app, 0.1)
+    assert last(app) == "in ada@example.com"
+    assert p.asked("secure.put", "session-1.sig") == 1
+    // As the Expo client: its origin, no cookie before there is one.
+    assert p.asked("http.send", "expo-origin") == 1 && p.asked("http.send", "myapp://") == 1 && p.asked("http.send", "Cookie") == 0
+    p.fake("http.send", http.fake.got(200, "[]"))
+    assert press(mut p, mut app, "Mine")
+    p.wait(mut app, 0.1)
+    assert p.asked("http.send", "https://api.example.com/api/notes") == 1 && p.asked("http.send", "session_token=session-1.sig") == 1
+    assert last(app) == "answer 200 []"
+}
+
+test "the session goes to the server's own host and no other" {
+    let (p, app) = started(betterauth.fake.kept(), betterauth.fake.session())
+    assert press(mut p, mut app, "Elsewhere")
+    p.wait(mut app, 0.1)
+    assert last(app) == "failed denied : Only https://api.example.com is sent the session."
+    assert press(mut p, mut app, "Path")
+    p.wait(mut app, 0.1)
+    assert p.asked("http.send", "evil") == 0
+}
+
+test "signing out is done at once, also without a network, and a late answer brings nothing back" {
+    let (p, app) = started(betterauth.fake.kept(), betterauth.fake.session())
+    p.fake("http.send", betterauth.fake.session(), "", 0.5)
+    assert press(mut p, mut app, "Refresh")
+    p.fake("http.send", http.fake.offline())
+    assert press(mut p, mut app, "Sign out")
+    assert app.auth.user().is_none()
+    p.wait(mut app, 1.0)
+    assert last(app) == "out" && app.auth.user().is_none()
+    assert p.asked("http.send", "/sign-out") == 1
+}
+
+test "Better Auth's code and words come through" {
+    let (p, app) = started(betterauth.fake.signed_out(), betterauth.fake.error(401, "INVALID_EMAIL_OR_PASSWORD", "Invalid email or password"))
+    assert press(mut p, mut app, "Sign in")
+    p.wait(mut app, 0.1)
+    assert last(app) == "failed denied INVALID_EMAIL_OR_PASSWORD: Invalid email or password"
+}
+
+test "the second step comes with the cookie of the first" {
+    let (p, app) = started(betterauth.fake.signed_out(), betterauth.fake.two_factor())
+    assert press(mut p, mut app, "Sign in")
+    p.wait(mut app, 0.1)
+    assert last(app) == "two factor totp otp"
+    assert app.auth.user().is_none()
+    p.fake("http.send", betterauth.fake.signed_in())
+    assert press(mut p, mut app, "Totp")
+    p.wait(mut app, 0.1)
+    assert p.asked("http.send", "better-auth.two_factor=first-step") == 1 && p.asked("http.send", "/two-factor/verify-totp") == 1
+    assert p.asked("http.send", "\"trustDevice\":true") == 1
+    assert last(app) == "in ada@example.com"
+}
+
+test "a server with bearer() is answered with its token, not with the session cookie" {
+    let answer = http.Event.Got(http.Response {
+        status: 200,
+        headers: [http.Header { name: "set-cookie", value: "better-auth.session_token=abc.sig; Max-Age=604800; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/, lb=7; Path=/" }, http.Header { name: "set-auth-token", value: "abc.sig" }],
+        body: std.bytes.of_str("{\"token\":\"abc\",\"user\":${betterauth.fake.user()}}"),
+    })
+    let (p, app) = started(betterauth.fake.signed_out(), answer)
+    assert press(mut p, mut app, "Sign in")
+    p.wait(mut app, 0.1)
+    p.fake("http.send", http.fake.got(200, "[]"))
+    assert press(mut p, mut app, "Fetch")
+    p.wait(mut app, 0.1)
+    assert p.asked("http.send", "Bearer abc.sig") == 1 && p.asked("http.send", "lb=7") == 1
+    assert p.asked("http.send", "session_token=abc.sig") == 0
+}
+
+test "signing in on a provider's page goes by way of expo() and comes back with the session" {
+    let started_at = http.Event.Got(http.Response {
+        status: 200,
+        headers: [http.Header { name: "set-cookie", value: "__Secure-better-auth.oauth_state=st%3D1.sig; Max-Age=600; Path=/" }],
+        body: std.bytes.of_str("{\"url\":\"https://accounts.example.net/o/auth?client_id=a&state=s\",\"redirect\":true}"),
+    })
+    let (p, app) = started(betterauth.fake.signed_out(), started_at)
+    p.fake("web.sign_in", web.Event.Back("myapp://sign-in?state=${state()}&cookie=better-auth.session_token%3Dg.sig%3B+Max-Age%3D604800"))
+    // What `/get-session` says once the cookie is there.
+    p.fake("http.send", betterauth.fake.session("gmail@example.com"), "/get-session")
+    assert press(mut p, mut app, "Google")
+    p.wait(mut app, 0.1)
+    assert last(app) == "in gmail@example.com"
+    assert p.asked("web.sign_in", "/api/auth/expo-authorization-proxy?authorizationURL=https%3A%2F%2Faccounts.example.net%2Fo%2Fauth%3Fclient_id%3Da%26state%3Ds&oauthState=st%3D1.sig") == 1
+    assert p.asked("http.send", "\"callbackURL\":\"myapp://sign-in?state=${state()}\"") == 1
+    assert p.asked("secure.put", "g.sig") >= 1
+}
+
+test "a link that does not bring this app's own secret signs nobody in" {
+    let (p, app) = started(betterauth.fake.signed_out(), betterauth.fake.done())
+    let theirs = "myapp://sign-in?cookie=better-auth.session_token%3Devil.sig"
+    p.says(mut app, native.Life.Opened(theirs.clone()))
+    p.says(mut app, native.Life.Opened("${theirs}&state=guess"))
+    p.wait(mut app, 0.1)
+    assert app.told == ["out"] && p.asked("secure.put", "evil") == 0 && p.asked("http.send") == 0
+}
+
+test "a link from an email signs in, once, also when it opened the app" {
+    let (p, app) = started(betterauth.fake.signed_out(), betterauth.fake.done())
+    assert press(mut p, mut app, "Magic")
+    p.wait(mut app, 0.1)
+    assert last(app) == "sent" && p.asked("secure.put", state()) == 1
+    // The app is closed, then opened by the link: the link comes before the kept state is read.
+    let again = testing.phone<Msg>()
+    let fresh = App { system: again.system }
+    again.fake("secure.get", secure.Event.Value { key: "betterauth", value: .Some("{\"cookies\":[],\"states\":[\"${state()}\"]}") }, "", 0.2)
+    again.fake("secure.get", secure.Event.Value { key: "none", value: .None }, "betterauth.none")
+    again.fake("http.send", betterauth.fake.session())
+    assert press(mut again, mut fresh, "Start")
+    let link = "myapp://sign-in?state=${state()}&cookie=better-auth.session_token%3Dm.sig"
+    again.says(mut fresh, native.Life.Opened(link.clone()))
+    again.wait(mut fresh, 1.0)
+    assert last(fresh) == "in ada@example.com"
+    assert again.asked("secure.put", "m.sig") >= 1
+    let before = fresh.told.len()
+    again.says(mut fresh, native.Life.Opened(link.clone()))
+    again.wait(mut fresh, 0.1)
+    assert fresh.told.len() == before
+}
+
+test "a reset link gives the token, and an error link its words" {
+    let (p, app) = started(betterauth.fake.signed_out(), betterauth.fake.done())
+    assert press(mut p, mut app, "Forgot")
+    p.wait(mut app, 0.1)
+    p.says(mut app, native.Life.Opened("myapp://sign-in?state=${state()}&token=r-123"))
+    p.wait(mut app, 0.1)
+    assert last(app) == "reset r-123"
+    assert press(mut p, mut app, "Reset")
+    p.wait(mut app, 0.1)
+    assert last(app) == "done" && p.asked("http.send", "\"newPassword\":\"another-password\"") == 1
+    assert press(mut p, mut app, "Magic")
+    p.wait(mut app, 0.1)
+    p.says(mut app, native.Life.Opened("myapp://sign-in?state=${state()}&error=EXPIRED_TOKEN&error_description=The+link+expired"))
+    p.wait(mut app, 0.1)
+    assert last(app) == "failed failed EXPIRED_TOKEN: The link expired"
+}
+
+test "a provider's token and a passkey" {
+    let (p, app) = started(betterauth.fake.signed_out(), betterauth.fake.signed_in())
+    assert press(mut p, mut app, "Apple")
+    p.wait(mut app, 0.1)
+    assert last(app) == "in ada@example.com"
+    assert p.asked("http.send", "\"idToken\":{\"token\":\"eyJ.apple.token\",\"nonce\":\"nonce-1\"}") == 1
+    // Sent as the Expo client sends it: without the app's origin.
+    assert p.asked("http.send", "expo-origin") == 0
+    p.fake("http.send", http.fake.got(200, "{\"challenge\":\"c\"}"))
+    assert press(mut p, mut app, "Keys")
+    p.wait(mut app, 0.1)
+    assert last(app) == "passkey {\"challenge\":\"c\"}"
+    p.fake("http.send", betterauth.fake.signed_in())
+    assert press(mut p, mut app, "Key answer")
+    p.wait(mut app, 0.1)
+    assert p.asked("http.send", "{\"response\":{\"id\":\"key-1\"}}") == 1 && last(app) == "in ada@example.com"
+}
+
+test "an account that must verify its email first is made, and nobody is signed in" {
+    let (p, app) = started(betterauth.fake.signed_out(), http.fake.got(200, "{\"token\":null,\"user\":${betterauth.fake.user()}}"))
+    assert press(mut p, mut app, "Sign up")
+    p.wait(mut app, 0.1)
+    assert last(app) == "done" && app.auth.user().is_none()
+    p.fake("http.send", betterauth.fake.signed_in())
+    assert press(mut p, mut app, "Code")
+    p.wait(mut app, 0.1)
+    assert last(app) == "in ada@example.com" && p.asked("http.send", "\"otp\":\"123456\"") == 1
+}
+
+test "any other endpoint, with and without a body" {
+    let (p, app) = started(betterauth.fake.kept(), betterauth.fake.session())
+    p.fake("http.send", http.fake.got(200, "[]"))
+    assert press(mut p, mut app, "Fetch") && press(mut p, mut app, "Post")
+    p.wait(mut app, 0.1)
+    assert p.asked("http.send", "/api/auth/organization/list") == 1 && p.asked("http.send", "\"Acme\"") == 1
+    p.fake("http.send", betterauth.fake.error(403, "FORBIDDEN_ORG", "Not yours"))
+    assert press(mut p, mut app, "Fetch")
+    p.wait(mut app, 0.1)
+    assert last(app) == "failed denied FORBIDDEN_ORG: Not yours"
+}
+
+test "what is sent and kept reads hidden to the tools that look" {
+    let (p, app) = started(betterauth.fake.kept(), betterauth.fake.session())
+    assert press(mut p, mut app, "Sign in") && press(mut p, mut app, "Totp") && press(mut p, mut app, "Apple")
+    p.wait(mut app, 0.1)
+    let requests = 0u64
+    for call in p.calls {
+        let .Some(asked) = http.asked(call.name, call.args.view_of()) else { continue }
+        requests += 1
+        for h in asked.request.headers {
+            let shown = drive.wire.hide_header(h.name, h.value.clone())
+            assert !shown.contains("session-1")
+        }
+        let body = drive.wire.hide_body(asked.request.body.view_of(), false)
+        for secret in ["made-up-password", "654321", "eyJ.apple"] { assert !body.contains(secret) }
+    }
+    assert requests >= 4
+    // And what comes back.
+    let body = drive.wire.hide_body(std.bytes.of_str("{\"token\":\"session-1\",\"session\":{\"token\":\"session-1\"}}").view_of(), false)
+    assert !body.contains("session-1")
+}

@@ -1,0 +1,115 @@
+/// `vein add`, `vein remove` and `vein plugins`: what an app can use besides the components.
+namespace tool
+
+/// Reads as the code does: `vein add health camera`. A word can also be a git address or a folder.
+pub fn Project.add(mut p: Project, a: App, words: Vec<str>) needs { Mac } fails { Stop } {
+    p.adding = true
+    if words.len() == 0 { fail Stop { words: "Add what? A plugin (see: vein plugins), a git address such as github.com/you/vein-torch, or a folder." } }
+    let name = a.name.clone()
+    for word in words {
+        if word == "widget" { p.add_widget(p.app(name)?)?; continue }
+        match spec(word, is_dir(word)) {
+            .Git { url, pin } => p.add_git(p.app(name)?, url, pin)?,
+            .Folder(path) => p.add_folder(p.app(name)?, path)?,
+            .Name(plugin) => p.add_named(p.app(name)?, plugin)?,
+        }
+    }
+    p.generate()?
+}
+
+/// A plugin of vein's, or a package in this project.
+fn Project.add_named(mut p: Project, a: App, name: str) needs { Mac } fails { Stop } {
+    let .Some(_) = p.pack(name) else {
+        if now_called(name) is .Some(now) { fail Stop { words: "\"$name\" is now $now: vein add ${before(before(now, ","), " or ")}" } }
+        fail Stop { words: "There is no plugin \"$name\". See: vein plugins\nSomebody's plugin is added by its address: vein add github.com/you/vein-$name\nOne in a folder by the folder: vein add ../$name" }
+    }
+    if name == a.name || wishes(read_text(p.path(a.path("package.blood")))?).any({ w => w.name == name }) { say("${a.title()} already uses $name."); return }
+    let file = p.path(a.path("package.blood"))
+    let back = p.snapshot(a)?
+    write(file, with_dep(read_text(file)?, name) ?? fail Stop { words: "There is no list of deps in ${p.short(file)}." })?
+    let asked: Vec<str> = []
+    try {
+        p.look()?
+        asked = p.take(p.app(a.name)?)?
+        p.say_added(a, [name.clone()], asked)?
+        p.generate()?
+        p.resolve_swift(a)?
+    } catch { Stop { words } => { p.restore(back)?; fail Stop { words } } }
+    say(green("Added $name."))
+}
+
+pub fn Project.drop(mut p: Project, a: App, names: Vec<str>) needs { Mac } fails { Stop } {
+    p.adding = true
+    let app = a.name.clone()
+    for name in names { p.drop_plugin(p.app(app)?, name)?; p.look()? }
+    // Libraries that only those asked for leave the lock too.
+    let _ = p.take(p.app(app)?)?
+    p.generate()?
+    p.resolve_swift(p.app(app)?)?
+}
+
+/// Something `vein add` brings by its name, with what its package file says it is.
+pub struct Offer { name: str, about: str }
+
+/// What there is to add.
+pub struct Offers { parts: Vec<Offer>, features: Vec<Offer> }
+
+/// The features of the device are the packages in `pkg/plugins`. A package of `pkg` itself is a part for the screen when
+/// its package file says how it is added, in a line with `vein add NAME` in backquotes; the others come with every app.
+pub fn offers(pkg: str) -> Offers needs { std.sys.Fs } fails { Stop } {
+    Offers { parts: offered_in(pkg, true)?, features: offered_in("$pkg/plugins", false)? }
+}
+
+fn offered_in(folder: str, only_said: bool) -> Vec<Offer> needs { std.sys.Fs } fails { Stop } {
+    let found: Vec<Offer> = []
+    for f in list(folder) {
+        let file = "$folder/${f.name}/package.blood"
+        if !exists(file) { continue }
+        let said = read_text(file)?
+        if only_said && !said.lines().any({ l => l.starts_with("///") && l.contains("`vein add ${f.name}`") }) { continue }
+        found.push(Offer { name: f.name.clone(), about: about(said).clone() })
+    }
+    found.sort_by { a, b => a.name.cmp(b.name) }
+    found
+}
+
+/// What `--json` says: both lists, and of each whether `mine` uses it.
+pub fn offers_data(all: Offers, mine: Vec<str>) -> Data {
+    make([("parts", offer_list(all.parts, mine)), ("features", offer_list(all.features, mine))])
+}
+
+fn offer_list(of: Vec<Offer>, mine: Vec<str>) -> Data {
+    .List(of.map { o => make([("name", text(o.name)), ("about", text(o.about)), ("used", .Flag(has(mine, o.name)))]) })
+}
+
+/// The list under its two headings, with a mark at what `mine` uses.
+pub fn offer_lines(all: Offers, mine: Vec<str>) -> str needs { std.sys.Stdio } {
+    let lines: Vec<str> = [bold("Parts for the screen")]
+    for o in all.parts { lines.push(offer_line(o, mine)) }
+    lines.push("")
+    lines.push(bold("Features of the device"))
+    for o in all.features { lines.push(offer_line(o, mine)) }
+    lines.push("  ${bold("widget")}      A widget for the home screen, to start from.")
+    std.text.join(lines, "\n")
+}
+
+fn offer_line(o: Offer, mine: Vec<str>) -> str needs { std.sys.Stdio } {
+    let space = "            "
+    "${if has(mine, o.name) { green("✓") } else { " " }} ${bold(o.name)}${space[std.num.min(o.name.len(), 11)..]}${o.about}"
+}
+
+/// `vein plugins`, and `vein add` without a name. It works outside a project too, to see what there is.
+pub fn list_plugins(json: bool) needs { Mac } fails { Stop } {
+    let pkg = "${home()?}/pkg"
+    let mine: Vec<str> = []
+    try {
+        let p = open_project()?
+        let a = p.app("")?
+        mine = p.used(a.name).map { k => k.name.clone() }
+    } catch { Stop { .. } => () }
+    let all = offers(pkg)?
+    if json { say(offers_data(all, mine).json()); return }
+    say(offer_lines(all, mine))
+    say(dim("\nvein add NAME adds one. Each feature has its functions and an example in $pkg/plugins/NAME/NAME.blood."))
+    say(dim("Other people's: vein add github.com/you/vein-torch. Your own: vein new plugin torch."))
+}

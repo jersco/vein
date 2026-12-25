@@ -1,0 +1,156 @@
+#!/bin/sh
+# Starts `vein`, the tool in cli/. The first time, this downloads the Blood compiler, checks it, and compiles the tool.
+# An installed vein (install.sh) has the tool compiled in bin/, and no cli/.
+set -eu
+here=$0
+while [ -L "$here" ]; do to=$(readlink "$here"); case $to in /*) here=$to ;; *) here=$(dirname "$here")/$to ;; esac; done
+VEIN_HOME=$(cd "$(dirname "$here")" && pwd -P)
+export VEIN_HOME
+version=0.0.22
+machine=$(uname -sm)
+# A terminal that runs for Intel on an Apple chip.
+if [ "$machine" = "Darwin x86_64" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then machine="Darwin arm64"; fi
+case $machine in
+  "Darwin arm64") system=macos-arm64 sha=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+    zig=aarch64-macos zigsha=75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d ;;
+  # For Android and web apps. Apple's need a Mac.
+  "Linux x86_64") system=linux-x86_64 sha=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+    zig=x86_64-linux zigsha=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
+  # Google has no Android tools for this one.
+  "Linux aarch64" | "Linux arm64") system=linux-arm64 sha=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+    zig=aarch64-linux zigsha=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
+  *) echo "vein runs on a Mac with an Apple chip, and on Linux." >&2; exit 1 ;;
+esac
+blood=$VEIN_HOME/.toolchain/blood-$version
+tool=$VEIN_HOME/.toolchain/bin/vein
+[ ! -x "$VEIN_HOME/bin/vein" ] || tool=$VEIN_HOME/bin/vein
+
+checked() { echo "$1  $2" | { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; } >/dev/null; }
+
+# Downloads $1 to $3, whose checksum must be $2. With VEIN_DOWNLOADS, a folder, it keeps the file there for the next time;
+# one from there must have the same checksum.
+bring() {
+  kept=${VEIN_DOWNLOADS:+$VEIN_DOWNLOADS/${1##*/}}
+  if [ -n "$kept" ] && [ -f "$kept" ] && checked "$2" "$kept" 2>/dev/null; then cp "$kept" "$3"; return; fi
+  curl -fsSL --retry 5 --retry-delay 2 --proto '=https' -o "$3" "$1"
+  checked "$2" "$3"
+  [ -z "$kept" ] || { mkdir -p "$VEIN_DOWNLOADS" && cp "$3" "$kept"; } 2>/dev/null || true
+}
+
+if [ ! -x "$blood/blood" ]; then
+  echo "Downloading the Blood $version compiler (about 120 MB)..." >&2
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  bring "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz" "$sha" "$tmp/blood.tgz"
+  mkdir -p "$tmp/blood" "$VEIN_HOME/.toolchain"
+  tar xzf "$tmp/blood.tgz" -C "$tmp/blood"
+  # Another vein may have been faster.
+  [ -x "$blood/blood" ] || mv "$tmp/blood" "$blood"
+  rm -rf "$tmp"; trap - EXIT
+fi
+
+# Zig is a compiler for C and a linker in one file that needs nothing else.
+zigversion=0.17.1
+zigat=$VEIN_HOME/.toolchain/zig-$zig-$zigversion
+get_zig() {
+  [ ! -x "$zigat/zig" ] || return 0
+  # A Mac's tar unpacks it by itself.
+  [ "$system" = macos-arm64 ] || command -v xz >/dev/null || { echo "vein needs xz to unpack a download: sudo apt install xz-utils, or as your Linux has it." >&2; exit 1; }
+  echo "Downloading Zig $zigversion, a compiler and linker (about 55 MB)..." >&2
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  bring "https://ziglang.org/download/$zigversion/zig-$zig-$zigversion.tar.xz" "$zigsha" "$tmp/zig.tar.xz"
+  tar xJf "$tmp/zig.tar.xz" -C "$tmp"
+  [ -x "$zigat/zig" ] || mv "$tmp/zig-$zig-$zigversion" "$zigat"
+  rm -rf "$tmp"; trap - EXIT
+}
+# For the tool itself, when web apps need a compiler or a linker.
+if [ "${1:-}" = get-zig ]; then get_zig; echo "$zigat/zig"; exit; fi
+
+# Blood hands its work to clang 16 or later. Xcode has one. A Linux without gets Zig in its place, which also makes programs
+# that run on a Linux as old as 2020, and so does a Mac that has none of Apple's tools, where web apps can still be made.
+# VEIN_ZIG=1 takes Zig in any case on Linux.
+if [ -z "${BLOOD_CC:-}" ]; then
+  # Blood looks at the name.
+  cc=$VEIN_HOME/.toolchain/zig-cc/clang
+  case $system in
+    linux-*)
+      has=0
+      if [ -z "${VEIN_ZIG:-}" ] && [ ! -x "$cc" ]; then
+        has=$(clang -dumpversion 2>/dev/null || true); has=${has%%.*}
+        case $has in ''|*[!0-9]*) has=0 ;; esac
+      fi ;;
+    # Asking `clang` itself would open a window that offers to install them.
+    macos-*) has=16; tools=$(xcode-select -p 2>/dev/null) && [ -d "$tools" ] || has=0 ;;
+  esac
+  if [ "$has" -lt 16 ]; then
+    get_zig
+    mkdir -p "${cc%/*}"
+    cat >"$cc.$$" <<'CC'
+#!/bin/sh
+# Blood calls this as clang. Zig knows other names for a few things, and does what it is told here without the rest.
+zig=$(ls "$(dirname "$0")"/../zig-*-*-[0-9]*/zig | tail -1)
+case "$*" in *.ll) exec "$zig" clang "$@" ;; esac
+left=$#
+while [ $left -gt 0 ]; do
+  one=$1; shift; left=$((left - 1))
+  case $one in
+    --|--target=*|-march=*|-mcpu=apple-*|-Wl,-no_deduplicate|-Wl,--push-state|-Wl,--pop-state|-Wl,--no-dependent-libraries|-Wl,--icf=*|-Wl,-z,*pack-relative-relocs) ;;
+    *) set -- "$@" "$one" ;;
+  esac
+done
+case $(uname -s) in Darwin) for=aarch64-macos ;; *) for="$(uname -m)-linux-gnu.2.31" ;; esac
+exec "$zig" cc -target "$for" "$@"
+CC
+    # Also in place of one an older `vein` wrote, which may let a flag through that Zig refuses.
+    if [ "$(cat "$cc" 2>/dev/null)" = "$(cat "$cc.$$")" ]; then rm "$cc.$$"; else chmod +x "$cc.$$"; mv "$cc.$$" "$cc"; fi
+    export BLOOD_CC="$cc"
+  fi
+fi
+
+# What the tool is made of, as one number: git gives a file a new time when it brings back the same one.
+source_sum() { (cd "$VEIN_HOME" && cat vein $(ls cli/*.blood cli/android/*.blood cli/plugins/*.blood cli/live/*.blood pkg/drive/wire/*.blood pkg/drive/door/*.blood | grep -v '_tests\.blood$')) | { if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi; } | cut -c1-64; }
+stale() {
+  [ -d "$VEIN_HOME/cli" ] || return 1
+  [ -x "$tool" ] || return 0
+  [ -n "$(find "$VEIN_HOME/cli" "$VEIN_HOME/pkg/drive/wire" "$VEIN_HOME/pkg/drive/door" "$VEIN_HOME/vein" -newer "$tool" \( -name '*.blood' -o -name vein \) ! -name '*_tests.blood' -type f | head -1)" ] || return 1
+  [ "$(cat "$tool.of" 2>/dev/null || true)" = "$(source_sum)" ] || return 0
+  touch "$tool"; return 1
+}
+if stale; then
+  mkdir -p "$VEIN_HOME/.toolchain/bin"
+  # Several commands can start at once. One compiles and the others wait for it.
+  lock=$tool.lock
+  until mkdir "$lock" 2>/dev/null; do
+    holder=$(cat "$lock/pid" 2>/dev/null || true)
+    # Whoever held it was stopped halfway.
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$lock"; continue; fi
+    sleep 0.2
+  done
+  echo $$ >"$lock/pid"
+  trap 'rm -rf "$lock"' EXIT
+  trap 'exit 130' INT TERM HUP
+fi
+if stale; then
+  echo "Compiling vein..." >&2
+  # The tool shares `pkg/drive/wire` with the apps. It is built from a workspace of its own packages and that one: the
+  # framework's own lists packages that the tool itself writes.
+  from=$VEIN_HOME/.toolchain/tool-src
+  rm -rf "$from"; mkdir -p "$from/cli/android" "$from/cli/plugins" "$from/live" "$from/wire" "$from/door"
+  sum=$(source_sum)
+  cp "$VEIN_HOME"/cli/*.blood "$from/cli/"
+  cp "$VEIN_HOME"/cli/android/*.blood "$from/cli/android/"
+  cp "$VEIN_HOME"/cli/plugins/*.blood "$from/cli/plugins/"
+  cp "$VEIN_HOME"/cli/live/*.blood "$from/live/"
+  cp "$VEIN_HOME"/pkg/drive/wire/*.blood "$from/wire/"
+  cp "$VEIN_HOME"/pkg/drive/door/*.blood "$from/door/"
+  printf 'Workspace { members: ["cli", "live", "wire", "door"] }\n' >"$from/workspace.blood"
+  # Xcode's settings, when it runs this, would confuse Blood's compiler.
+  (cd "$from" && env -u SDKROOT -u LIBRARY_PATH -u CPATH BLOOD_CACHE_DIR="$VEIN_HOME/.toolchain/cache" \
+    "$blood/blood" build tool.main -o "$tool.new" >"$tool.log" 2>&1) || { cat "$tool.log" >&2; exit 1; }
+  mv "$tool.new" "$tool"; echo "$sum" >"$tool.of"
+fi
+# `exec` below would skip the trap.
+[ -z "${lock:-}" ] || { rm -rf "$lock"; trap - EXIT INT TERM HUP; }
+
+# `vein dev` watches every file of the app, more than a shell allows a program to open.
+ulimit -n 10240 2>/dev/null || true
+exec "$tool" "$@"
