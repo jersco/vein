@@ -281,6 +281,24 @@ priv fn md_token_color(e: Env, t: markdown.Token) -> ui.Color {
     }
 }
 
+/// A block of code of at most this many lines is made whole.
+const MD_MANY_LINES: u64 = 100
+
+/// The lines `which` of a part of `text` that starts at byte `at`, where the colors stand at `state`. The lines before
+/// them are read for their colors alone.
+priv fn md_code_lines<Msg>(mut v: ui.View<Msg>, e: Env, text: str, lang: markdown.Language, at: u64, state: markdown.Carried, which: (u64, u64), font: ui.Font, high: f32) {
+    let at = at
+    let state = state
+    for n in 0..which.1 {
+        let end = md_line_end(text, at)
+        let line: str = text[at..end].clone()
+        let (lexemes, next) = markdown.highlight(line, lang, state, n >= which.0)
+        if n >= which.0 { md_code_line(mut v, e, n, line, lexemes, font, high) }
+        state = next
+        at = end + 1
+    }
+}
+
 priv fn md_code<Msg>(mut v: ui.View<Msg>, e: Env, row: markdown.PageRow, b: markdown.Block, room: f32, set: MdSet, spec: MarkdownSpec, slides: Vec<(u64, ui.Slide)>, send: |move MarkdownEvent| -> Msg) {
     let info: str = if b.kind is .Code { info, .. } { info.clone() } else { "" }
     let lang = markdown.language(info)
@@ -311,7 +329,7 @@ priv fn md_code<Msg>(mut v: ui.View<Msg>, e: Env, row: markdown.PageRow, b: mark
         let state = markdown.Carried.Nothing
         for _ in 0..row.from {
             let end = md_line_end(b.text, at)
-            let (_, next) = markdown.highlight(b.text[at..end].clone(), lang, state)
+            let (_, next) = markdown.highlight(b.text[at..end].clone(), lang, state, false)
             state = next
             at = end + 1
         }
@@ -325,15 +343,16 @@ priv fn md_code<Msg>(mut v: ui.View<Msg>, e: Env, row: markdown.PageRow, b: mark
         let inside = e
         side_scroll(mut v, e, "lines", wide, tall, { mut v =>
             v.col("col", ui.Box { w: .Fixed(wide), h: .Fixed(tall), pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
-                let at = at
-                let state = state
-                for n in 0..count {
-                    let end = md_line_end(b.text, at)
-                    let line: str = b.text[at..end].clone()
-                    let (lexemes, next) = markdown.highlight(line, lang, state)
-                    md_code_line(mut v, inside, n, line, lexemes, font, high)
-                    state = next
-                    at = end + 1
+                if count <= MD_MANY_LINES {
+                    md_code_lines(mut v, inside, b.text, lang, at, state, (0, count), font, high)
+                    return
+                }
+                // Of a long block only the lines near the screen are made. The spacers are exact: each line is `high`.
+                let (first, end, _, _) = v.lazy_open("many", count, high)
+                v.col("many", ui.Box {}) { mut v =>
+                    v.spacer("above", .Fill, .Fixed(high * first.to_f64().to_f32()))
+                    md_code_lines(mut v, inside, b.text, lang, at, state, (first, end), font, high)
+                    v.spacer("below", .Fill, .Fixed(high * (count - end).to_f64().to_f32()))
                 }
             }
         }, room, 0.0, 0.0, slide, .Some(md_blend(md_ground(v, e, row, spec), e.of(e.theme.colors.field))))

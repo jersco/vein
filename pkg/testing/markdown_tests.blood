@@ -7,6 +7,8 @@ struct App {
     sent: Vec<str> = []
     lazy: bool = false
     streaming: bool = false
+    /// Set where nothing scrolls.
+    bare: bool = false
 }
 
 enum Msg { Md(vein.MarkdownEvent) }
@@ -14,9 +16,12 @@ enum Msg { Md(vein.MarkdownEvent) }
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(vein.Theme {})
-        v.scroll("page", ui.Box { pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
-            vein.markdown_of(mut v, e, "doc", s.doc, { move x => .Md(x) }, vein.MarkdownSpec { lazy: s.lazy, streaming: s.streaming, tick: true, schemes: ["app"] })
+        let spec = vein.MarkdownSpec { lazy: s.lazy, streaming: s.streaming, tick: true, schemes: ["app"] }
+        if s.bare {
+            v.col("page", ui.Box { pad: ui.Insets.xy(16.0, 16.0) }) { mut v => vein.markdown_of(mut v, e, "doc", s.doc, { move x => .Md(x) }, spec) }
+            return
         }
+        v.scroll("page", ui.Box { pad: ui.Insets.xy(16.0, 16.0) }) { mut v => vein.markdown_of(mut v, e, "doc", s.doc, { move x => .Md(x) }, spec) }
     }
     fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
@@ -111,6 +116,22 @@ test "markdown: of ten thousand lines only what is seen is built" {
     assert p.all().len() < 400
 }
 
+test "markdown: of a long block of code only the lines near the screen are made, each where it was" {
+    let text = "```python\n\"\"\"start\n"
+    for i in 0..3000u64 { text.push("line_$i = 1\n") }
+    text.push("\"\"\"\n```\n\nAfter the block.\n")
+    let p = testing.phone<Msg>()
+    let app = started(mut p, text)
+    assert p.sees(testing.containing("line_0 "))
+    assert p.check(p.all().len() < 400, "${p.all().len()} things built")
+    assert !p.words().contains("line_2999")
+    for _ in 0..3 { p.scroll(mut app, 700.0) }
+    assert p.check(p.all().len() < 400, "${p.all().len()} things built after scrolling")
+    assert p.check(!p.words().contains("line_0 "), "scrolled past the start")
+    assert p.scroll_to(mut app, "After the block.")
+    assert p.sees(testing.containing("line_2999"))
+}
+
 test "markdown: a reply that streams in never moves what is already read" {
     let p = testing.phone<Msg>()
     let app = started(mut p, "", false, true)
@@ -133,6 +154,86 @@ test "markdown: a reply that streams in never moves what is already read" {
         }
     }
     assert p.sees("Done.") && first > 0.0
+}
+
+test "markdown: of a reply that is still streaming only what is near the screen is made, and all of it once it ends" {
+    let text = ""
+    for i in 0..400u64 { text.push("Paragraph $i with **some** words.\n\n- item $i\n\n") }
+    let p = testing.phone<Msg>()
+    let app = started(mut p, text, false, true)
+    assert p.sees(testing.containing("Paragraph 0 ")) && !p.words().contains("Paragraph 399 ")
+    assert p.check(p.all().len() < 400, "${p.all().len()} things built")
+    // Read some way down, then more words come in under what is read.
+    assert p.scroll_to(mut app, testing.containing("Paragraph 30 "))
+    let y = p.rect(testing.containing("Paragraph 30 ")).y
+    app.doc.append("And a last one.")
+    p.show(mut app)
+    assert p.check(p.rect(testing.containing("Paragraph 30 ")).y == y, "more words moved what is read")
+    assert p.all().len() < 400
+    // The end of the reply: a screen reader can go through all of it, and nothing moves.
+    app.streaming = false
+    p.show(mut app)
+    assert p.words().contains("And a last one.") && p.words().contains("Paragraph 399 ")
+    // A lazy list keeps row heights in 64ths of a point, so what it left out can be off by a fraction of a pixel.
+    assert p.check(std.f32.abs(p.rect(testing.containing("Paragraph 30 ")).y - y) < 0.5, "moved from $y to ${p.rect(testing.containing("Paragraph 30 ")).y} at the end")
+}
+
+test "markdown: when a reply ends, rows that were jumped over do not push what is read" {
+    // Rows of many heights, so that no guess at one is right.
+    let text = ""
+    for i in 0..200u64 {
+        text.push("Paragraph $i.")
+        for _ in 0..(i % 7) { text.push(" More words to fill out the lines of it.") }
+        text.push("\n\n")
+    }
+    let p = testing.phone<Msg>()
+    let app = started(mut p, text, false, true)
+    p.scroll(mut app, 1000000.0)
+    // A row that is on the screen now.
+    let read = for f in p.all() { if f.rect.y > 200.0 && f.rect.y < 500.0 && f.words.starts_with("Paragraph ") { break f.words.clone() } } else { "" }
+    assert p.check(read != "", "no paragraph on the screen")
+    let y = p.rect(testing.containing(read.clone())).y
+    app.streaming = false
+    p.show(mut app)
+    let now = p.rect(testing.containing(read.clone())).y
+    assert p.check(std.f32.abs(now - y) < 0.5, "moved from $y to $now")
+    assert p.words().contains("Paragraph 90.")
+    // And back again: more of the same reply comes.
+    app.streaming = true
+    app.doc.append("Still more.")
+    p.show(mut app)
+    assert p.check(p.all().len() < 200, "${p.all().len()} things built")
+    let then = p.rect(testing.containing(read.clone())).y
+    assert p.check(std.f32.abs(then - y) < 0.5, "moved from $y to $then")
+}
+
+test "markdown: words selected in a reply that streams are still selected after their row was left and made again" {
+    let text = "Alpha bravo charlie.\n\n"
+    for i in 0..200u64 { text.push("Paragraph $i with **some** words.\n\n") }
+    let p = testing.phone<Msg>()
+    let app = started(mut p, text, false, true)
+    let line = p.rect("Alpha bravo charlie.")
+    p.finger_down(mut app, line.x + 70.0, line.y + line.h * 0.5)
+    p.rest(mut app, 0.7)
+    p.lift(mut app)
+    for _ in 0..4 { p.scroll(mut app, 700.0) }
+    assert !p.words().contains("Alpha bravo")
+    app.doc.append("And a last one.")
+    p.show(mut app)
+    for _ in 0..4 { p.scroll(mut app, -700.0) }
+    assert p.tap(mut app, "Copy")
+    assert p.check(app.sent.len() == 1 && app.sent[0] == "copy md.selection: bravo", "${app.sent}")
+}
+
+test "markdown: a reply that streams where nothing scrolls is all there" {
+    let text = ""
+    for i in 0..60u64 { text.push("Paragraph $i with **some** words.\n\n") }
+    let p = testing.phone<Msg>()
+    let app = started(mut p, "", false, true)
+    app.bare = true
+    app.doc.append(text)
+    p.show(mut app)
+    assert p.words().contains("Paragraph 59 ")
 }
 
 test "markdown: holding a word selects it, and its key copies it" {

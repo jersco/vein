@@ -2,6 +2,14 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+- A reply that streams into `vein.markdown` inside a `scroll` costs what a screenful does, however long it gets
+  (`streaming: true`): only what is near the screen is built until it ends.
+- A long block of code in `vein.markdown` costs what a screenful does: only the lines near the screen are made.
+- A long `v.lazy` list no longer lets what you read move when several rows above the screen turn out taller than
+  guessed at once: not all of them were counted.
+
 ## 0.2.6
 
 - A long `vein.list` (some hundreds of rows) no longer scrolls on past its last row: a fast flick or a hard wheel spin

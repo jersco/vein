@@ -736,8 +736,8 @@ pub fn pressed(event: vein.MarkdownEvent, mut copied: vein.Copied, mut cmds: ui.
 ```
 
 Keep the `markdown.Document` in your app and `append` to it as a reply streams in: only its last block is read again.
-Set `streaming` meanwhile, so that half written marks do not show. `lazy` builds only what is seen, for long texts in a
-`scroll`. `markdown_with` hands your closure a copy of every block first (`{ mut v, move block => … }`), so a fenced
+Set `streaming` meanwhile, so that half written marks do not show; inside a `scroll` only what is near the screen is
+then built, however long the reply, and all of it once it ends. `lazy` keeps it so, for long texts that have ended. `markdown_with` hands your closure a copy of every block first (`{ mut v, move block => … }`), so a fenced
 ` ```chart ` can be your chart.
 
 Only `http`, `https`, `mailto` and your `schemes` are links; the rest are words, and HTML shows as text.

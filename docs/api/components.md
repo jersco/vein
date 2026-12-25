@@ -3181,7 +3181,8 @@ pub struct MarkdownSpec {
     pub schemes: Vec<str> = []
     /// Pictures from the web and from the app are shown; without, only the words that stand for them.
     pub pictures: bool = true
-    /// The text is still coming in, as a reply does: marks that are half written are not shown.
+    /// The text is still coming in, as a reply does: marks that are half written are not shown, and inside a `scroll`
+    /// only what is near the screen is made, until it ends.
     pub streaming: bool = false
     /// The copies your app made, for the check mark on code blocks.
     pub copied: Copied = Copied {}

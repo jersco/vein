@@ -25,7 +25,8 @@ pub struct MarkdownSpec {
     pub schemes: Vec<str> = []
     /// Pictures from the web and from the app are shown; without, only the words that stand for them.
     pub pictures: bool = true
-    /// The text is still coming in, as a reply does: marks that are half written are not shown.
+    /// The text is still coming in, as a reply does: marks that are half written are not shown, and inside a `scroll`
+    /// only what is near the screen is made, until it ends.
     pub streaming: bool = false
     /// The copies your app made, for the check mark on code blocks.
     pub copied: Copied = Copied {}
@@ -84,21 +85,27 @@ priv fn md_draw<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document
         let slides: Vec<(u64, ui.Slide)> = []
         for from in d.long { slides.push((from, v.slide("x$from", 0.0))) }
         let sel = if spec.select { md_selection(mut v, e) } else { MdSelection {} }
-        if spec.lazy {
-            v.lazy("rows", d.groups.len(), e.pt(36.0)) { mut v, g =>
-                md_group(mut v, e, d, d.groups[g], set, spec, sel, slides, send, asks, own)
-            }
-        } else {
-            v.col("rows", ui.Box {}) { mut v =>
-                for g in 0..d.groups.len() {
-                    v.col_ix(g, ui.Box {}) { mut v =>
-                        md_group(mut v, e, d, d.groups[g], set, spec, sel, slides, send, asks, own)
-                    }
+        // A reply that streams in is drawn again at every piece, so inside a scroll only the rows near the screen are made.
+        // Once it has ended all of them are, for a screen reader to go through.
+        let near = spec.lazy || (spec.streaming && md_in_scroll(v))
+        let (first, end, above, below) = v.lazy_open("rows", d.groups.len(), e.pt(36.0), !near)
+        v.col("rows", ui.Box {}) { mut v =>
+            v.spacer("above", .Fill, .Fixed(above))
+            for g in first..end {
+                v.col_ix(g, ui.Box {}) { mut v =>
+                    md_group(mut v, e, d, d.groups[g], set, spec, sel, slides, send, asks, own)
                 }
             }
+            v.spacer("below", .Fill, .Fixed(below))
         }
         if spec.select { md_copy_keys(mut v, e, d, set, spec, sel, send) }
     }
+}
+
+/// Whether a scroll is around what is being made. A lazy list makes its later rows only as one brings them into view.
+priv fn md_in_scroll<Msg>(v: ui.View<Msg>) -> bool {
+    for k in 0..v.open.len() { if v.decl.kind[v.open[k].to_u64()] is ui.engine.Kind.Scroll { return true } }
+    false
 }
 
 /// What every row of one draw shares.
