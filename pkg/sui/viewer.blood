@@ -1,0 +1,129 @@
+/// Something looked at full screen: pictures, a chart, a page of a document.
+namespace sui
+
+/// What a `viewer` shows.
+pub struct Viewer {
+    /// The one that shows, `.None` while it is closed.
+    pub open: Option<u64>
+    pub count: u64
+    /// The name of each one's place on the screen (`View.shared`), for it to open out of and go back into. Without, it
+    /// only fades and can be pulled away.
+    pub from: Vec<str> = []
+    /// Each one's width and height, in any unit, such as a picture's pixels (`View.picture_shape`): it is drawn in a box
+    /// of that shape. Without, or 0 by 0, its box is the whole window.
+    pub shapes: Vec<ui.Size> = []
+}
+
+/// Full screen on the theme's dark ground, a swipe apart, over the whole window: pinch or tap twice to look closer, pull down or press
+/// Escape to leave. `body` is told which one to draw, and the width and height of the box it has for it. `send` gets the one swiped to, or `.None`
+/// to close. Draw it after what it opens out of.
+///
+/// ```blood
+/// sui.viewer(mut v, e, "look", sui.Viewer { open: s.open, count: s.paths.len(), from: s.paths.clone() }, { at => .Look(at) }) { mut v, i, w, h =>
+///     v.picture("p", ui.Size { w, h }, s.paths[i].clone(), .Contain)
+/// }
+/// ```
+@inline
+pub fn viewer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, what: Viewer, send: |Option<u64>| -> Msg, body: |mut ui.View<Msg>, u64, f32, f32| -> ()) {
+    let count = what.count
+    let at = what.open ?? 0u64
+    let showing = what.open is .Some(i) && i < count
+    // Looked at in the dark.
+    let night = Env { look: ui.ios.Look { dark: true, ..around.look }, ..around }
+    let motion = night.theme.motion.sheet
+    // Each one's message, and the one that closes after them: `send` is called in one place.
+    let turns: Vec<Msg> = [send(if i < count { .Some(i) } else { .None }) for i in 0..count + 1]
+    let shut = turns[count].clone()
+    let layer = ui.Layer { open: showing, motion, fades: true }
+    let .Some(over) = v.open_layer(key, layer) else { return }
+    let stands = over.stands
+    looking(mut v, night, what, at, stands, shut.clone(), turns) { mut v, n, w, h => body(mut v, n, w, h) }
+    if v.close_layer(move over) is .Some(_) { v.answer(shut.clone()) }
+}
+
+@inline
+priv fn looking<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, what: Viewer, at: u64, stands: ui.Stands, move shut: Msg, turns: Vec<Msg>, body: |mut ui.View<Msg>, u64, f32, f32| -> ()) {
+    let count = what.count
+    let (wide, high) = (stands.window.w, stands.window.h)
+    let motion = e.theme.motion.sheet
+    let calm = e.look.calm
+    // How far it is pulled down, in windows' heights.
+    let pull = v.live("pull", 0.0, motion)
+    v.leaves(pull, 0.0)
+    // Where what shows stands on the screen underneath, to open out of it and go back into it.
+    let from: Option<ui.Rect> = .None
+    if !calm && at < what.from.len() {
+        if v.shared_node(what.from[at]) is .Some(id) {
+            let guess = ui.Rect { x: wide * 0.5 - 40.0, y: high * 0.5 - 40.0, w: 80.0, h: 80.0 }
+            from = .Some(v.where_is(id, guess))
+        }
+    }
+    v.stack("viewer", ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+        v.describe_dialog()
+        v.col("ground_in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.follow(stands.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            let ground = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), corners: .Sharp, pad: ui.Insets.zero() })
+            v.rect("ground", ui.Box { w: .Fill, h: .Fill, style: ground })
+            v.follow_last(pull, [ui.Stop { at: 0.0 }, ui.Stop { at: 0.5, opacity: 0.2 }])
+            v.decorative()
+        }
+        v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.follow(pull, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: high, scale: 0.6 }])
+            // With nowhere to come out of, it fades.
+            if from is .None { v.follow_last(stands.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]) }
+            let pulled = v.drag(pull, .Down, high, [0.0, 1.0], motion)
+            if pulled is .Some(.LetGo { rest }) {
+                if rest == 1.0 { v.answer(shut.clone()) }
+            } else if !v.slide_now(pull).held { v.slide_to(pull, 0.0, motion) }
+            // The pager has its own: the closure below reads `e` while it runs.
+            let turning = Env { look: e.look, ..e }
+            pager(mut v, turning, "pages", count, at, Pages { height: high, gap: 0.0, dots: false }, { i => turns[i].clone() }) { mut v, i =>
+                viewed(mut v, e, i, if i < what.shapes.len() { what.shapes[i] } else { ui.Size { w: 0.0, h: 0.0 } }, if i == at { from } else { .None }, stands) { mut v, n, w, h => body(mut v, n, w, h) }
+            }
+        }
+        v.col("chrome_in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.follow(stands.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            v.col("chrome", ui.Box { w: .Fill }) { mut v =>
+                v.follow(pull, [ui.Stop { at: 0.0 }, ui.Stop { at: 0.15, opacity: 0.0 }])
+                let safe = e.look.safe
+                let edge = e.space(.Item)
+                v.stack("bar", ui.Box { w: .Fill, pad: ui.Insets { left: safe.left + edge, top: safe.top, right: safe.right + edge, bottom: 0.0 } }) { mut v =>
+                    v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        if count > 1 {
+                            let says = v.style(ui.Style { font: e.font(.Headline), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+                            v.text_box("where", e.fill("{n} of {total}", [("n", "${at + 1}"), ("total", "$count")]), .Hug, .Hug, says)
+                        }
+                    }
+                    v.row("end", ui.Box { justify: .End }) { mut v => icon_button(mut v, e, "close", e.say("Close"), "xmark", shut.clone()) }
+                }
+            }
+        }
+    }
+}
+
+/// Number `at`: a box of its shape as large as the window takes it, in the middle, to pinch. With `from`, what is seen
+/// of it goes from that rect to all of it as the layer comes, and what is in it from covering that rect to its own size.
+@inline
+priv fn viewed<Msg>(mut v: ui.View<Msg>, e: Env, at: u64, shape: ui.Size, from: Option<ui.Rect>, stands: ui.Stands, body: |mut ui.View<Msg>, u64, f32, f32| -> ()) {
+    let (wide, high) = (stands.window.w, stands.window.h)
+    let given = shape.w > 0.0 && shape.h > 0.0
+    let k = if given { std.num.min<f32>(wide / shape.w, high / shape.h) } else { 1.0 }
+    let size = if given { ui.Size { w: shape.w * k, h: shape.h * k } } else { ui.Size { w: wide, h: high } }
+    let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+    zoomable(mut v, e, "zoom", Zoomable { w: wide, h: high }) { mut v =>
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.stack("frame", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: cut }) { mut v =>
+                if from is .Some(r) {
+                    let dx = r.x + r.w * 0.5 - wide * 0.5
+                    let dy = r.y + r.h * 0.5 - high * 0.5
+                    let corner: Option<f32> = .Some(e.theme.shape.inner)
+                    v.follow(stands.shown, [ui.Stop { at: 0.0, x: dx, y: dy, wider: r.w - size.w, taller: r.h - size.h, radius: corner }, ui.Stop { at: 1.0 }])
+                }
+                v.col("content", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+                    if from is .Some(r) { v.follow(stands.shown, [ui.Stop { at: 0.0, scale: std.num.max<f32>(r.w / size.w, r.h / size.h) }, ui.Stop { at: 1.0 }]) }
+                    body(mut v, at, size.w, size.h)
+                }
+            }
+        }
+    }
+}

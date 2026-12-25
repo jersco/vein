@@ -1,0 +1,42 @@
+/// `vein do record`: the test it writes from the app's steps.
+namespace vein
+
+priv fn as_record(fields: Vec<str>) -> str { drive.wire.pack(fields) }
+
+test "what the app wrote down becomes a test of the app's own words" {
+    let records: Vec<str> = [
+        as_record(["screen", "402", "874", "0"]), as_record(["tap", "Save", ""]), as_record(["tap", "Row", "1"]), as_record(["write", "Ada"])
+        as_record(["secret", "Password"]), as_record(["swipe", "Row", "", "Left"]), as_record(["open", "/list"]), as_record(["see", "Saved"])
+    ]
+    try {
+        let out = test_of("adds one", "tasks", "    let app = tasks.App.load(saved)\n    let app = tasks.App { system: p.system }\n", records)?
+        assert out.starts_with("test \"adds one\" ")
+        assert out.contains("let p = testing.phone<tasks.Msg>()\n    let app = tasks.App { system: p.system }\n    p.replayable()\n    p.show(mut app)\n")
+        assert out.contains("    assert p.tap(mut app, \"Save\")\n")
+        assert out.contains("assert p.tap(mut app, testing.words(\"Row\").nth(1))")
+        assert out.contains("p.write(mut app, \"Ada\")")
+        assert out.contains("A secret was typed into \"Password\" here, and is not kept.")
+        assert out.contains("assert p.swipe(mut app, \"Row\", .Left)")
+        assert out.contains("p.open_address(mut app, \"/list\")")
+        assert out.contains("assert p.sees(\"Saved\")")
+    } catch { Stop { .. } => assert false }
+}
+
+test "nothing the app shows is read as code" {
+    // What the app shows ends up in a source file: it has to stay a string, or a comment of one line.
+    let records: Vec<str> = [as_record(["screen", "1200", "800", "1"]), as_record(["note", "one\nassert false"]), as_record(["hold", "Row", "", "1); boom("])]
+    try {
+        let out = test_of("odd", "tasks", "", records)?
+        assert out.contains("testing.phone_of<tasks.Msg>(1200, 800)\n    p.dark()\n")
+        assert out.contains("    // one assert false\n")
+        assert out.contains("assert p.hold(mut app, \"Row\", 0)")
+    } catch { Stop { .. } => assert false }
+    // A quote cannot close the string, and a dollar sign is not Blood's.
+    assert blood_string("a\"b") == "\"a\\\"b\""
+    // In the app's words a dollar would start code: it has to come out doubled. (In this file "$$" is one dollar.)
+    assert blood_string("$${x}") == "\"$$$${x}\""
+    try {
+        let _ = test_of("empty", "tasks", "", [as_record(["screen", "402", "874", "0"])])?
+        assert false
+    } catch { Stop { words } => assert words.contains("Nothing was done") }
+}

@@ -1,0 +1,135 @@
+/// The pulse line: a quantity, or work going on, as a row of fine strokes. They rise around the value like a voice in a
+/// recorder. Sliders, progress and waiting are all drawn with it.
+namespace sui
+
+/// How a pulse line looks. Lengths in points.
+@derive(Copy)
+pub struct Pulse {
+    /// From stroke to stroke at most, and how wide one is.
+    pub pitch: f32 = 6.0
+    pub width: f32 = 2.0
+    /// How high a stroke is far from the value, and how high the ones beside it are.
+    pub rest: f32 = 8.0
+    pub crest: f32 = 14.0
+    /// How many strokes to each side the rise takes.
+    pub reach: f32 = 3.0
+    /// How high the needle at the value is. 0 draws none.
+    pub needle: f32 = 0.0
+}
+
+/// How many strokes fit into `wide` points: with steps, one on each of them, and more between when they are far apart.
+/// The second number is how many strokes one step takes.
+fn Pulse.count(p: Pulse, wide: f32, steps: u64) -> (u64, u64) {
+    let fit = std.num.max<f32>(wide / std.num.max<f32>(p.pitch, 1.0), 1.0).to_u64()
+    if steps == 0 || steps > fit { return (fit, 0) }
+    let each = std.num.max<u64>(fit / steps, 1)
+    (steps * each, each)
+}
+
+/// How far the rise reaches `off` strokes from the value: 1 at it, 0 from `reach` on, round at both ends. A `Near`
+/// stroke of a line rises the same way.
+pub fn Pulse.rise(p: Pulse, off: f32) -> f32 {
+    let x = ui.clamp01(1.0 - std.f32.abs(off) / std.num.max<f32>(p.reach + 1.0, 0.01))
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Draws the line `wide` points long into a canvas `high` points high, with `x0` before it, for a value of 0: the canvas
+/// follows the value and the swell (see `ui.canvas.Drift`), and the graphics chip is handed the strokes of each moment
+/// with no `draw`. What is before the value is in `ink`, the rest in `off`. `full` is how the line is with the whole
+/// swell; only its `crest`, `reach` and `needle` are read.
+fn Pulse.draw(p: Pulse, mut g: ui.canvas.Ctx, x0: f32, wide: f32, high: f32, full: Pulse, steps: u64, ink: ui.Color, off: ui.Color, needle: ui.Color) {
+    let (count, each) = p.count(wide, steps)
+    let gap = wide / count.to_f32()
+    let y = high * 0.5
+    let scale = ui.canvas.Scale { places: count.to_f32(), pitch: gap, reach: p.reach + 1.0, more_reach: full.reach - p.reach }
+    // Those the rise does not reach are two dashed lines: one mark each, however many strokes.
+    p.dashed(mut g, x0, y, gap, x0 + p.width * 0.5, ink, .Ride { scale, rides: .Behind, more_grow: 0.0 })
+    p.dashed(mut g, x0, y, gap, x0 + count.to_f32() * gap + p.width * 0.5, off, .Ride { scale, rides: .Ahead, more_grow: 0.0 })
+    // Under the needle there is none.
+    let hide: f32 = if p.needle > 0.0 { p.width + 1.5 } else { 0.0 }
+    // As many as can ever be within reach at once.
+    let raised = std.num.min<u64>(((scale.reach + scale.more_reach) * 2.0).to_u64(), count) + 1
+    for j in 0..raised {
+        let near: ui.canvas.Drift = .Near { scale, at: j.to_f32(), stands: .Within, grow: p.crest - p.rest, more_grow: full.crest - p.crest, past: ink, ahead: off, hide }
+        p.stroke(mut g, x0 + j.to_f32() * gap, y, p.rest, off, near)
+    }
+    // Between the steps the strokes are quieter: a longer one stands on each.
+    if each > 2 {
+        for k in 0..count / each + 1 {
+            let at = (k * each).to_f32()
+            let near: ui.canvas.Drift = .Near { scale, at, stands: .Beyond, grow: 0.0, more_grow: 0.0, past: ink, ahead: off, hide: 0.0 }
+            p.stroke(mut g, x0 + at * gap, y, p.rest + 5.0, off, near)
+        }
+    }
+    if p.needle > 0.0 {
+        let half = (p.needle - 3.0) * 0.5
+        let ride: ui.canvas.Drift = .Ride { scale, rides: .Whole, more_grow: full.needle - p.needle }
+        g.line(ui.canvas.Pt.new(x0, y - half), ui.canvas.Pt.new(x0, y + half), ui.canvas.StrokeStyle { width: 3.5, ink: needle, caps: ui.CAP_ROUND, drift: ride })
+    }
+}
+
+/// The strokes out of the rise's reach, all as high as at rest, from `x0` to `to`.
+priv fn Pulse.dashed(p: Pulse, mut g: ui.canvas.Ctx, x0: f32, y: f32, gap: f32, to: f32, ink: ui.Color, ride: ui.canvas.Drift) {
+    let style = ui.canvas.StrokeStyle { width: p.rest, ink, dash_period: gap, dash_duty: p.width / gap, caps: ui.CAP_DASH, drift: ride }
+    g.line(ui.canvas.Pt.new(x0 - p.width * 0.5, y), ui.canvas.Pt.new(to, y), style)
+}
+
+/// One upright stroke `high` points high.
+priv fn Pulse.stroke(p: Pulse, mut g: ui.canvas.Ctx, x: f32, y: f32, high: f32, ink: ui.Color, near: ui.canvas.Drift) {
+    g.line(ui.canvas.Pt.new(x, y - high * 0.5), ui.canvas.Pt.new(x, y + high * 0.5), ui.canvas.StrokeStyle { width: p.width, ink, drift: near })
+}
+
+/// Four strokes that rise and fall after each other, for a wait of unknown length. The graphics chip's clock moves them:
+/// they cost no `draw`.
+fn waiting<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, side: f32) {
+    let k = side / 20.0
+    v.canvas(key, ui.Size { w: side, h: side }) { mut g, _t =>
+        for i in 0..4u64 {
+            let x = (2.5 + i.to_f32() * 5.0) * k
+            let moving: ui.canvas.Drift = .Swell { period_ns: 1_100_000_000, low: 0.28, phase: 1.0 - i.to_f32() * 0.16 }
+            g.line(ui.canvas.Pt.new(x, 2.0 * k), ui.canvas.Pt.new(x, 18.0 * k), ui.canvas.StrokeStyle { width: 2.4 * k, ink: c, caps: ui.CAP_ROUND, drift: moving })
+        }
+    }
+    v.decorative()
+}
+
+/// The line a page is pulled down to: strokes light from the middle out as far as it is pulled (`f`, 1 is far enough),
+/// and while it loads a wave runs through them. The wave is the graphics chip's: it costs no `draw`.
+fn pull_line<Msg>(mut v: ui.View<Msg>, around: Env, key: str, f: f32, busy: bool) {
+    let e = around.tuned(.Activity)
+    let p = e.theme.pulse
+    let lit = e.color(.Tint)
+    let unlit = e.of(e.theme.colors.tick)
+    let wide = p.pitch * 16.0 + p.width
+    let size = ui.Size { w: wide, h: p.crest }
+    if busy {
+        v.canvas(key, size) { mut g, _t =>
+            for i in 0..17u64 {
+                let x = p.width * 0.5 + i.to_f32() * p.pitch
+                let wave: ui.canvas.Drift = .Swell { period_ns: 1_100_000_000, low: p.rest / std.num.max<f32>(p.crest, 1.0), phase: 1.0 - i.to_f32() / 17.0 }
+                g.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, p.crest), ui.canvas.StrokeStyle { width: p.width, ink: lit, drift: wave })
+            }
+        }
+    } else {
+        v.canvas_static(key, size) { mut g =>
+            for i in 0..17u64 {
+                let x = p.width * 0.5 + i.to_f32() * p.pitch
+                let on = ui.clamp01(f * 9.0 - std.f32.abs(i.to_f32() - 8.0))
+                let half = (p.rest + (p.crest - p.rest) * on) * 0.5
+                g.line(ui.canvas.Pt.new(x, p.crest * 0.5 - half), ui.canvas.Pt.new(x, p.crest * 0.5 + half), ui.canvas.StrokeStyle { width: p.width, ink: mix(unlit, lit, on) })
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// Ticks `from` to `to` of a dial about `mid`, one every `step` radians on from `start`, each from `inner` points out
+/// by `long`: one dashed arc, however many.
+pub fn Pulse.ticks(p: Pulse, mut g: ui.canvas.Ctx, mid: ui.canvas.Pt, inner: f32, long: f32, start: f32, step: f32, from: u64, to: u64, ink: ui.Color) {
+    if to <= from || !(long > 0.0) { return }
+    let r = inner + long * 0.5
+    let half = p.width * 0.5 / std.num.max<f32>(r, 1.0)
+    let (a, b) = (start + from.to_f32() * step - half, start + (to - 1).to_f32() * step + half)
+    let every = std.num.max<f32>(step * r, p.width)
+    g.arc(mid, r, a, b, ui.canvas.StrokeStyle { width: long, ink, dash_period: every, dash_duty: ui.clamp01(p.width / every), caps: ui.CAP_DASH })
+}

@@ -1,0 +1,100 @@
+/// Text that stops after a number of lines: `lines` of `View.text_box` and `sui.text`, and `View.cut_off`.
+namespace testing.text_lines_tests
+
+priv enum Msg { More }
+
+priv const LONG: str = "Oats with a spoon of peanut butter, a sliced banana and a little honey, with milk on the side and a coffee that went cold while the porridge was still too hot to eat."
+
+priv struct Page {
+    system: sui.System = sui.System {}
+    words: str = LONG
+    lines: u64 = 2
+    high: f32 = 0.0
+    open: bool = false
+    large: f32 = 1.0
+}
+
+impl ui.App<Msg> for Page {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        let body = v.style(ui.Style { font: e.type_at(17.0 * s.large, ui.FACE_REGULAR, .Left), pad: ui.Insets.zero() })
+        v.col("page", ui.Box { h: .Fill, align: .Start }) { mut v =>
+            let h: ui.Sizing = if s.high > 0.0 { .Fixed(s.high) } else { .Hug }
+            v.text_box("about", s.words.clone(), .Fixed(300.0), h, body, if s.open { 0 } else { s.lines })
+            let cut = v.cut_off("about")
+            if cut || s.open { v.button("more", if s.open { "Less" } else { "More" }, .More) }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .More => s.open = !s.open } }
+
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// How high the box of the text is.
+priv fn high(p: testing.Phone<Msg>) -> f32 {
+    for t in ui.ios.letterings(p.w) { if t.words.starts_with("Oats") || t.words.starts_with("Supercali") || t.words.starts_with("First") { return t.rect.h } }
+    0.0
+}
+
+priv fn shown(words: str, lines: u64, large: f32) -> (testing.Phone<Msg>, Page) {
+    let p = testing.phone<Msg>()
+    let app = Page { system: p.system, words: words.clone(), lines, large }
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+test "text takes no more lines than it may, says that it was cut, and can be opened" {
+    let (all, _) = shown(LONG, 0, 1.0)
+    let full = high(all)
+    for lines in [1u64, 2, 3] {
+        let (p, app) = shown(LONG, lines, 1.0)
+        let one = high(p) / lines.to_f32()
+        assert one > 17.0 && one < 30.0 && full > high(p)
+        assert p.sees("More")
+        // A screen reader has it all, cut or not.
+        assert p.sees(LONG)
+        assert p.tap(mut app, "More") && high(p) == full && p.sees("Less")
+        assert p.tap(mut app, "Less") && high(p) < full && p.sees("More")
+    }
+}
+
+test "text that fits its lines is not cut, at any size" {
+    for large in [1.0f32, 2.5] {
+        let (p, _) = shown("Oats and milk", 2, large)
+        assert !p.sees("More")
+        let (q, _) = shown(LONG, 3, large)
+        assert q.sees("More") && high(q) > 3.0 * 17.0 * large && high(q) < 3.0 * 30.0 * large
+    }
+}
+
+test "a word longer than a line, an emoji at the cut, and lines of the app's own are cut too" {
+    let long = "Supercalifragilisticexpialidociousandthensomemorelettersthatnobodywilleverreadtotheveryend"
+    let emoji = "Supercali 🍎🍌🍇🍓🍒🍑🥝🍍🥥🥑🍆🥔🥕🌽🌶🥒🥬🥦🍄🥜🌰🍞🥐🥖🥨🥯🥞🧇🧀🍖🍗🥩🥓🍔🍟🍕🌭🥪🌮🌯🥙🧆🥚🍳🥘🍲🥣🥗"
+    for words in [long, emoji] {
+        for lines in [1u64, 2] {
+            let (p, _) = shown(words, lines, 1.0)
+            assert p.sees("More") && high(p) < 30.0 * lines.to_f32()
+        }
+    }
+    let (p, _) = shown("First line\nSecond line\nThird line", 1, 1.0)
+    assert p.sees("More") && high(p) < 30.0
+    let (q, _) = shown("First line\nSecond line", 2, 1.0)
+    assert !q.sees("More")
+}
+
+/// How many texts the audit finds cut off. The bare button here is small for a finger, which is not what is asked.
+priv fn cut_off(mut p: testing.Phone<Msg>, mut app: Page) -> u64 {
+    let n = 0u64
+    for found in p.problems(mut app) { if found.kind == "cut off" { n += 1 } }
+    n
+}
+
+test "the audit lets a text cut on purpose be, and still finds one cut by accident" {
+    let p = testing.phone<Msg>()
+    let app = Page { system: p.system }
+    assert cut_off(mut p, mut app) == 0
+    let q = testing.phone<Msg>()
+    let app = Page { system: q.system, high: 20.0 }
+    assert cut_off(mut q, mut app) == 1
+}

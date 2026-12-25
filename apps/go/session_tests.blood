@@ -1,0 +1,95 @@
+/// The computer played by the test: what Go keeps, shows and refuses.
+namespace go
+
+fn phone() -> Phone { Phone { name: "Test", system: "iOS 27", version: "0.2.4", target: "ios-sim-arm64", modules: ["camera", "secure"] } }
+fn hash(words: str) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha256(std.bytes.of_str(words)), 32)
+    hex
+}
+/// A project of one file, as the computer lists it.
+fn toy(version: str) -> str {
+    drive.wire.Welcome { name: "toy", bundle: "com.example.toy", title: "Toy", version: version.clone(),
+        files: [drive.wire.Listed { path: "app.json", sha: hash("{}"), size: 2 }] }.write()
+}
+
+/// Go, let in by a computer.
+fn met() -> (Session, drive.wire.Talk) {
+    let go_ = session(key().view_of(), number(1), phone())
+    let (computer_, answer) = computer(key().view_of())
+    let _ = go_.take(answer.view_of())
+    (go_, computer_)
+}
+
+/// A word for each thing to do.
+fn done(all: Vec<Do>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in all {
+        out.push(match d {
+            .Send(bytes) => "send ${std.text.from_utf8_lossy(bytes.view_of()).split(" ")[1]}",
+            .Keep { path, bytes } => "keep $path ${bytes.len()}",
+            .Run { number, library } => "run $number ${library.len()}",
+            .Refuse(r) => "refuse ${std.text.join(r.things.map({ t => t.name.clone() }), ",")}",
+            .Say(_) => "say", .Tell(_) => "tell", .Menu(_) => "menu", .End(_) => "end",
+        })
+    }
+    out
+}
+
+test "greeted, Go says who it is, takes the files it lacks and runs the code" {
+    let go_ = session(key().view_of(), number(1), phone())
+    let (computer_, answer) = computer(key().view_of())
+    assert done(go_.take(answer.view_of())) == ["send hello"]
+    assert done(go_.take(frame(mut computer_, "welcome", toy("0.2.4")).view_of())) == ["send want"]
+    assert done(go_.take(frame(mut computer_, "file", "app.json\n{}").view_of())) == ["keep app.json 2"]
+    assert done(go_.take(frame(mut computer_, "code", "1\nlibrary").view_of())) == ["run 1 7"]
+    assert done(go_.ran("1", "")) == ["send ran"]
+    // The next time, what is here is not asked for again.
+    let again = session(key().view_of(), number(1), phone())
+    for f in go_.have { again.earlier.push(Held { folder: folder(key().view_of(), "com.example.toy"), path: f.path.clone(), sha: f.sha.clone(), size: f.size }) }
+    let (next, hello) = computer(key().view_of())
+    let _ = again.take(hello.view_of())
+    let _ = again.take(frame(mut next, "welcome", toy("0.2.4")).view_of())
+    assert again.missing.len() == 0 && done(again.take(frame(mut next, "code", "1\nlibrary").view_of())) == ["run 1 7"]
+}
+
+test "another version of Vein is refused by name before anything is taken" {
+    let (go_, computer_) = met()
+    assert done(go_.take(frame(mut computer_, "welcome", toy("0.3.0")).view_of())) == ["refuse 0.3.0", "end"]
+    assert go_.take(frame(mut computer_, "code", "1\nlibrary").view_of()).len() == 0
+}
+
+test "a file that is not the one listed, or not listed, ends the talk" {
+    for bad in ["app.json\n{ }", "other.json\n{}", "../app.json\n{}"] {
+        let (go_, computer_) = met()
+        let _ = go_.take(frame(mut computer_, "welcome", toy("0.2.4")).view_of())
+        assert done(go_.take(frame(mut computer_, "file", bad).view_of())) == ["end"]
+    }
+    let (go_, computer_) = met()
+    let outside = drive.wire.Welcome { name: "n", bundle: "b", title: "t", version: "0.2.4", files: [drive.wire.Listed { path: "../../x", sha: hash("x"), size: 1 }] }.write()
+    assert done(go_.take(frame(mut computer_, "welcome", outside).view_of())) == ["end"]
+}
+
+test "code that comes early, or changed on the way, is not run" {
+    let (early, computer_) = met()
+    assert done(early.take(frame(mut computer_, "code", "1\nlibrary").view_of())) == ["end"]
+    let (short, computer_) = met()
+    let _ = short.take(frame(mut computer_, "welcome", toy("0.2.4")).view_of())
+    assert done(short.take(frame(mut computer_, "code", "1\nlibrary").view_of())) == ["end"]
+    let (go_, computer_) = met()
+    let _ = go_.take(frame(mut computer_, "welcome", toy("0.2.4")).view_of())
+    let _ = go_.take(frame(mut computer_, "file", "app.json\n{}").view_of())
+    let code = frame(mut computer_, "code", "1\nlibrary")
+    code[code.len() - 2] = 'R'
+    assert done(go_.take(code.view_of())) == ["end"]
+}
+
+test "what the computer cannot run here comes with each thing by name" {
+    let (go_, computer_) = met()
+    let body = "Go cannot run this project.\n${drive.wire.pack(["plugin", "acme.confetti", "It has its own Swift."])}\n${drive.wire.pack(["module", "health", "Go has no health."])}"
+    assert done(go_.take(frame(mut computer_, "no", body).view_of())) == ["refuse acme.confetti,health"]
+}
+
+test "two computers' projects with one bundle have two folders" {
+    assert folder(key().view_of(), "com.a.b") != folder([8u8; 16], "com.a.b") && folder(key().view_of(), "com.a.b").starts_with("projects/")
+}

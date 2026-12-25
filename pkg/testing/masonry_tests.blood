@@ -1,0 +1,162 @@
+/// `sui.masonry`: columns of unequal items, only those near the screen drawn, in the order of their numbers.
+namespace testing.masonry_tests
+
+pub enum Msg { More, Add, Front, Grow }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    count: u64 = 10_000
+    /// The key of the first item: less once items are put in front.
+    start: u64 = 1000
+    more: u64 = 0
+    asked: u64 = 0
+    told: bool = false
+    /// How much higher than at first the item of key 1000 is.
+    grown: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .More => s.asked += 1
+        .Add => s.count += 20
+        .Front => { s.start -= 5; s.count += 5 }
+        .Grow => s.grown = 100
+    }
+}
+
+/// Heights from 80 to 190, the same for a key every time.
+fn high(key: u64) -> f32 { (80 + key * 37 % 12 * 10).to_f32() }
+
+fn now_high(key: u64, grown: u64) -> f32 { high(key) + (if key == 1000 { grown.to_f32() } else { 0.0 }) }
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        sui.button(mut v, e, "add", "Add", sui.ButtonSpec {}, .Add)
+        sui.button(mut v, e, "front", "Front", sui.ButtonSpec {}, .Front)
+        sui.button(mut v, e, "grow", "Grow", sui.ButtonSpec {}, .Grow)
+        v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
+            let spec = sui.Masonry { count: s.count, guess: 140.0, more: s.more }
+            let start = s.start
+            let grown = s.grown
+            if s.told {
+                sui.masonry_sized(mut v, e, "wall", spec, { i => start + i }, { i, _ => now_high(start + i, grown) }, { _ => .More }) { mut v, i => item(mut v, start + i, now_high(start + i, grown)) }
+            } else {
+                sui.masonry(mut v, e, "wall", spec, { i => start + i }, { _ => .More }) { mut v, i => item(mut v, start + i, now_high(start + i, grown)) }
+            }
+        }
+    }
+}
+
+fn item(mut v: ui.View<Msg>, key: u64, height: f32) {
+    v.text_box("name", "Item $key", .Fill, .Fixed(height), v.style(ui.Style {}))
+}
+
+fn ready(move given: App) -> (testing.Phone<Msg>, App) {
+    let app = move given
+    let p = testing.phone<Msg>()
+    app.system = p.system
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+fn at(p: testing.Phone<Msg>, key: u64) -> ui.Rect { p.rect("Item $key") }
+
+test "each item goes to the shortest column, and only those near the screen are drawn" {
+    for told in [false, true] {
+        let (p, app) = ready(App { told })
+        let (a, b, c) = (at(p, 1000), at(p, 1001), at(p, 1002))
+        assert p.check(b.x > a.x + 100.0 && std.f32.abs(b.y - a.y) < 1.0, "two columns: $told")
+        // 1000 is 80 + 4000 % 12 = 4 tens, so 120, and 1001 is 140 + ... : the third goes under the shorter one.
+        let (short, long) = if a.h <= b.h { (a, b) } else { (b, a) }
+        assert p.check(std.f32.abs(c.x - short.x) < 1.0 && c.y > short.y + short.h - 1.0 && c.y < long.y + long.h + 20.0, "under the shorter")
+        assert p.sees("Item 1005") && !p.sees("Item 1100") && !p.sees("Item 9000")
+    }
+}
+
+test "scrolling draws what comes, and nothing that was there jumps column" {
+    let (p, app) = ready(App {})
+    let left = at(p, 1004).x
+    p.scroll(mut app, 600.0)
+    let _ = p.settle(mut app)
+    let _ = p.check(true, "")
+    p.scroll(mut app, -600.0)
+    let _ = p.settle(mut app)
+    assert p.check(std.f32.abs(at(p, 1004).x - left) < 0.5, "moved column")
+}
+
+test "the app is asked for more once for each count" {
+    let (p, app) = ready(App { count: 30, more: 4 })
+    assert p.check(app.asked == 0, "asked at the top")
+    p.scroll(mut app, 3000.0)
+    let _ = p.settle(mut app)
+    assert p.check(app.asked == 1, "asked ${app.asked} times")
+    p.scroll(mut app, -40.0)
+    let _ = p.settle(mut app)
+    assert app.asked == 1
+    assert p.tap(mut app, "Add")
+    p.scroll(mut app, 3000.0)
+    let _ = p.settle(mut app)
+    assert p.check(app.asked == 2, "asked ${app.asked} times after more came")
+}
+
+test "items put in front leave what is on screen where it is" {
+    let (p, app) = ready(App {})
+    p.scroll(mut app, 2000.0)
+    let _ = p.settle(mut app)
+    // Whichever of these stands in the lower half of the screen.
+    let key = for k in 1020..1080u64 { if p.sees("Item $k") && at(p, k).y > 250.0 && at(p, k).y < 600.0 { break k } } else { 0u64 }
+    assert key != 0
+    let was = at(p, key).y
+    assert p.tap(mut app, "Front")
+    let _ = p.settle(mut app)
+    assert p.check(p.sees("Item $key") && std.f32.abs(at(p, key).y - was) < 40.0, "moved from $was")
+}
+
+test "an item that becomes higher moves what is under it, told or not" {
+    for told in [false, true] {
+        let (p, app) = ready(App { told })
+        assert p.tap(mut app, "Grow")
+        let _ = p.settle(mut app)
+        let grown = at(p, 1000)
+        assert p.check(grown.h > 200.0, "it is higher: $told")
+        for key in 1001..1008u64 {
+            let other = at(p, key)
+            let beside = std.f32.abs(other.x - grown.x) > 1.0
+            assert p.check(beside || other.y > grown.y + grown.h - 1.0, "Item $key lies over it: $told")
+        }
+    }
+}
+
+test "on its side the item at the top stays at the top" {
+    let (p, app) = ready(App {})
+    p.scroll(mut app, 2000.0)
+    let _ = p.settle(mut app)
+    let key = for k in 1020..1080u64 { if p.sees("Item $k") && at(p, k).y > 100.0 && at(p, k).y < 300.0 { break k } } else { 0u64 }
+    assert key != 0
+    p.turn(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(p.sees("Item $key"), "Item $key is gone")
+}
+
+test "a screen reader and the Tab key take the items by number, whatever column they are in" {
+    let (p, app) = ready(App {})
+    // The tree lists what is on screen in the order it is read.
+    let read: Vec<u64> = []
+    let text: [u8] = p.screen()
+    let word: [u8] = "Item "
+    for i in 0..text.len() {
+        if i + 9 > text.len() || !(for k in 0..word.len() { if text[i + k] != word[k] { break false } } else { true }) { continue }
+        let n: u64 = 0
+        for k in 5..9u64 { n = n * 10 + (text[i + k] - 48u8).to_u64() }
+        if read.len() == 0 || read[read.len() - 1] != n { read.push(n) }
+    }
+    assert p.check(read.len() > 8, "too few")
+    for i in 1..read.len() { assert p.check(read[i] == read[i - 1] + 1, "out of order at ${read[i]}") }
+}

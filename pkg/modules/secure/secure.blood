@@ -1,0 +1,73 @@
+/// The Keychain: passwords, tokens and keys, encrypted by the phone. They stay when the app is deleted.
+namespace secure
+
+@derive(native.Events)
+pub enum Event {
+    /// `value` is `.None` when nothing is kept under `key`.
+    Value { key: str, value: Option<str> }
+    Kept(str)
+    /// What `seed` asked for.
+    Seed(Dice)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    Put { key: str, value: str }
+    Get { key: str }
+    @native.Calls(silent: true)
+    Remove { key: str }
+    /// Asks the phone once for true randomness, answered with `Seed`.
+    Seed
+}
+
+/// Keeps `value` under `key`, where the system keeps secrets. Answered with `Kept`.
+pub fn put<Msg>(mut c: ui.Cmds<Msg>, key: str, value: str) -> u64 { native.send(mut c, Call.Put { key: key.clone(), value: value.clone() }) }
+/// What is kept under `key`, answered with `Value`.
+pub fn get<Msg>(mut c: ui.Cmds<Msg>, key: str) -> u64 { native.send(mut c, Call.Get { key: key.clone() }) }
+/// Forgets what is kept under `key`.
+pub fn remove<Msg>(mut c: ui.Cmds<Msg>, key: str) { let _ = native.send(mut c, Call.Remove { key: key.clone() }) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+
+/// Asks the phone once for true randomness, answered with `Seed`. Keep the `Dice` in your app: it gives ids and
+/// secrets at once from then on. A test makes its own with `Dice.new([1, 2, 3])`, and gets the same ones each time.
+pub fn seed<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Seed) }
+
+/// Random ids and secrets that nobody can guess: SHA-256 over the phone's seed and a counter.
+///
+/// `seed` is what the phone gave. Keep it to yourself: with it, the ids and secrets can be worked out.
+@derive(native.Data)
+pub struct Dice { pub seed: Vec<u8> = [], priv turn: u64 = 0 }
+
+pub fn Dice.new(seed: [u8]) -> Dice {
+    let d = Dice {}
+    for b in seed { d.seed.push(b) }
+    d
+}
+/// Dice before the phone has answered.
+pub fn Dice.unset() -> Dice { Dice {} }
+/// False until the phone has answered `seed`. Do not make secrets before.
+pub fn Dice.ready(d: Dice) -> bool { d.seed.len() > 0 }
+
+/// 32 random bytes.
+pub fn Dice.roll(mut d: Dice) -> [u8; 32] {
+    d.turn += 1
+    let from = d.seed.clone()
+    from.push_u64_le(d.turn)
+    std.crypto.sha256(from.view_of())
+}
+/// 32 random bytes as text for a link or a header: 43 letters, digits, "-" and "_".
+pub fn Dice.secret(mut d: Dice) -> str { std.enc.base64_str(d.roll(), .UrlNoPad) }
+
+/// A random id such as "3f0a9c52-6d1e-4b7a-9c11-0e5d2f8a7b64" (UUID version 4).
+pub fn Dice.uuid(mut d: Dice) -> str {
+    let b = d.roll()
+    b[6] = b[6] & 0x0Fu8 | 0x40u8
+    b[8] = b[8] & 0x3Fu8 | 0x80u8
+    let hex = std.enc.hex_str(b)
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+/// What a sign-in page is given of a secret, so that only the app that asked can use the answer (PKCE, S256).
+pub fn challenge(secret: str) -> str { std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(secret).view_of()), .UrlNoPad) }

@@ -1,0 +1,130 @@
+/// `vein open` hands a file or an address to a place, and `vein run` puts the finished app there. Nothing given on the
+/// command line goes through a shell: an argument is one argument.
+namespace vein
+
+/// What a thing to open is.
+@derive(Eq)
+pub enum Thing {
+    Address
+    /// An app for a simulator, this Mac or an iPhone.
+    AppFolder
+    Ipa
+    Apk
+}
+
+/// Which of those `what` is, or nothing when vein cannot open it. An address has a scheme in front of `://`.
+pub fn thing(what: str) -> Option<Thing> {
+    if what.starts_with("-") { return .None }
+    let at = (try what.find("://")).ok()
+    if at is .Some(i) {
+        if i == 0 { return .None }
+        for c in what[0..i].chars() { if !(c < 128 && (std.text.is_ascii_alnum(c.to_u8()) || c == '+' || c == '-' || c == '.')) { return .None } }
+        // A space or a line end would be two things to whoever reads it next.
+        for c in what.chars() { if c <= 32 || c == 127 { return .None } }
+        return .Some(.Address)
+    }
+    let kind = std.text.ascii_lower_str(kind_of(if what.ends_with("/") { what[0..what.len() - 1].clone() } else { what.clone() }))
+    if kind == ".app" { .Some(.AppFolder) } else if kind == ".ipa" { .Some(.Ipa) } else if kind == ".apk" { .Some(.Apk) } else { .None }
+}
+
+/// The places `vein open` can put each kind of thing.
+pub fn opens_on(t: Thing) -> Vec<str> {
+    match t {
+        .Address => ["sim", "android", "mac", "phone", "web"],
+        .AppFolder => ["sim", "mac", "phone"],
+        .Ipa => ["phone"],
+        .Apk => ["android"],
+    }
+}
+
+/// Where a thing goes when nobody says: the one place it can, or for an address the browser.
+pub fn default_place(t: Thing) -> str {
+    match t { .Address => "web", .AppFolder => "sim", .Ipa => "phone", .Apk => "android" }
+}
+
+/// A word for Android's shell, which gets the words of `adb shell` as one line: kept whole by single quotes.
+pub fn android_word(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// The program that opens an address or a file the way a double click does.
+fn opener() -> str { if on_mac() { "open" } else { "xdg-open" } }
+
+/// `vein open WHAT [--on PLACE]`.
+pub fn open_thing(home: str, what: str, on: str, name: str) needs { Mac } fails { Stop } {
+    let .Some(t) = thing(what) else {
+        fail Stop { words: "vein opens an address such as https://example.com or myapp://page, and an .app, .apk or .ipa file. \"$what\" is none of those.", code: 2 }
+    }
+    let place = if on == "" { default_place(t) } else { on.clone() }
+    if !has(opens_on(t), place) {
+        let places = std.text.join(opens_on(t), ", ")
+        fail Stop { words: "That goes on $places, not on $place. Say which with --on.", code: 2 }
+    }
+    let target = if t is .Address { what.clone() } else {
+        if !exists(what) { fail Stop { words: "There is no file $what.", code: 3 } }
+        let full = std.sys.Fs.resolve(what) ?? fail Stop { words: "There is no file $what.", code: 3 }
+        full
+    }
+    if place == "web" { let _ = or_stop(run([opener(), target]))?; return }
+    let d = device(place, name)?
+    match t {
+        .Address => open_address(d, target)?,
+        .Apk => {
+            let bundle = apk_name(home, target)?
+            d.start_android(target, bundle, [])?
+        },
+        .AppFolder => {
+            let bundle = plist_name("$target/${if d.kind == .Mac { "Contents/" } else { "" }}Info.plist")?
+            d.start(target, bundle, [])?
+        },
+        .Ipa => { let _ = or_stop(run(["xcrun", "devicectl", "device", "install", "app", "--device", d.id.clone(), target]))? },
+    }
+    say("${green("Opened")} on ${d.name}.")
+}
+
+fn open_address(d: Device, address: str) needs { Mac } fails { Stop } {
+    match d.kind {
+        .Mac => { let _ = or_stop(run(["open", address.clone()]))? },
+        .Simulator => { d.boot(); let _ = or_stop(run(["xcrun", "simctl", "openurl", d.id.clone(), address.clone()]))? },
+        .Android => {
+            let r = d.adb(["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", android_word(address)])
+            let _ = or_stop(r)?
+        },
+        .Phone => {
+            let p = open_project()?
+            let a = p.app("")?
+            let _ = or_stop(run(["xcrun", "devicectl", "device", "process", "launch", "--payload-url", address.clone(), "--device", d.id.clone(), a.bundle()]))?
+        },
+    }
+}
+
+/// The identifier inside an app folder.
+fn plist_name(file: str) -> str needs { Mac } fails { Stop } {
+    let r = run(["plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-", file.clone()])
+    if !r.ok { fail Stop { words: "$file does not say which app this is. Is it a whole .app?" } }
+    r.out.trim().clone()
+}
+
+/// The package name inside an .apk.
+fn apk_name(home: str, apk: str) -> str needs { Mac } fails { Stop } {
+    let k = kit(home)
+    if k.tools == "" { fail Stop { words: "Reading an .apk needs Android's tools. Get them with: vein setup android", code: 3 } }
+    let r = run(["${k.tools}/aapt2", "dump", "packagename", apk.clone()])
+    if !r.ok { fail Stop { words: "$apk is not an Android app that can be read." } }
+    r.out.trim().clone()
+}
+
+/// `vein run PLACE`: the app as people get it, without hot reload, built and opened there.
+pub fn Project.run_app(p: Project, a: App, place: str, name: str, register: bool) needs { Mac, Wires } fails { Stop } {
+    if place == "web" {
+        p.build_web(a)?
+        p.serve(a, false, false)?
+        return
+    }
+    let d = device(place, name)?
+    say("Building ${a.title()} for ${d.name}...")
+    let app = if d.kind == .Android { p.android(a, false, false)? } else {
+        p.generate()?
+        p.xcode(a, d, true, p.work("xcode/run-${d.platform()}"), p.destination(a, d, register)?)?
+    }
+    d.start(app, a.bundle(), [])?
+    say("${green("Running on ${d.name}.")} This is the finished app: it does not change as you save. For that: vein dev ${place}")
+}

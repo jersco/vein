@@ -1,0 +1,71 @@
+/// Tells the app when the phone enters or leaves a place, and where it goes while the app is away.
+///
+/// Both need the person's "Always" permission to work with the app closed: ask with `ask`, after saying why in your own
+/// words. What wakes the app runs `update` without drawing: say `native.done(cmds, job)` when you have finished.
+namespace geofence
+
+/// A circle on the ground. `radius` is in meters, and phones are not sure of less than about 100.
+@derive(native.Data)
+pub struct Fence { pub id: str, pub latitude: f64, pub longitude: f64, pub radius: f64 = 150.0 }
+
+/// How `follow` follows.
+@derive(native.Data)
+pub struct Follow {
+    /// Says where the phone is whenever it has moved about this far.
+    pub meters: f64 = 50.0
+    /// Android shows a notification for as long as it follows. These are its words.
+    pub title: str = "Using your location"
+    pub body: str = ""
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// Whether this phone can watch fences.
+    Here(bool)
+    /// What the person allowed, after `ask`. `always` is needed for the app to hear anything while it is closed.
+    Allowed { while_open: bool, always: bool }
+    /// The phone went into the fence `id`, or out of it.
+    Crossed { id: str, inside: bool, job: u64 }
+    /// Where the phone is now, after `follow`.
+    Moved { place: location.Place, job: u64 }
+    /// The fences being watched, after `list`.
+    Fences(Vec<Fence>)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Here`.
+    Here
+    /// Answered with `Allowed`.
+    Ask
+    @native.Calls(silent: true)
+    Add { fence: Fence }
+    @native.Calls(silent: true)
+    Remove { id: str }
+    /// Answered with `Fences`.
+    List
+    @native.Calls(silent: true)
+    Follow { how: Follow }
+    @native.Calls(silent: true)
+    Unfollow
+}
+
+/// Asks whether this phone can watch fences, answered with `Here`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Asks for the location, then for it at all times. Android opens its settings page for the second.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+/// Watches a fence, also after the app is closed and the phone restarted. One with the same `id` is replaced. An iPhone
+/// watches 20 at most.
+pub fn add<Msg>(mut c: ui.Cmds<Msg>, f: Fence) -> u64 { native.send(mut c, Call.Add { fence: f.clone() }) }
+/// Stops watching the fence `id`.
+pub fn remove<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.send(mut c, Call.Remove { id: id.clone() }) }
+/// The fences being watched, answered with `Fences`.
+pub fn list<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.List) }
+/// Sends `Moved` as the phone moves, on screen or not, until `unfollow`. It takes a lot of battery. Start it while the
+/// app is on screen.
+pub fn follow<Msg>(mut c: ui.Cmds<Msg>, f: Follow) -> u64 { native.send(mut c, Call.Follow { how: f.clone() }) }
+/// Ends what `follow` began.
+pub fn unfollow<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Unfollow) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

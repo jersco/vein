@@ -1,0 +1,104 @@
+/// How Vein Go looks.
+namespace go
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "go", sui.Bar { title: "Vein Go" }, { _t => .None }) { mut v =>
+        if s.problem != "" {
+            sui.section(mut v, e, "problem", "", "") { mut v =>
+                sui.text(mut v, e, "words", s.problem, .Body, .Red)
+                v.announce(s.problem, true)
+            }
+        }
+        match s.stage {
+            .Connecting => s.connecting(mut v, e),
+            .Refused(r) => s.refused(mut v, e, r),
+            .Home | .Running => s.home(mut v, e),
+        }
+    }
+    s.sheets(mut v, e)
+    s.questions(mut v, e)
+}
+
+fn App.connecting(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let name = if s.at is .Some(c) { c.name.clone() } else { "" }
+    sui.section(mut v, e, "connecting", "", "") { mut v =>
+        sui.progress_view(mut v, e, "wait", "Opening from $name…", -1.0)
+        sui.button(mut v, e, "cancel", "Cancel", sui.ButtonSpec { fill: true }, .Cancel)
+    }
+}
+
+fn App.refused(_s: App, mut v: ui.View<Msg>, e: sui.Env, r: Refusal) {
+    sui.section(mut v, e, "why", "Cannot run here", "") { mut v => sui.text(mut v, e, "why", r.why, .Body, .Primary) }
+    if r.things.len() > 0 {
+        sui.section(mut v, e, "things", "What it needs", "") { mut v =>
+            for i in 0..r.things.len() {
+                let t = r.things[i]
+                sui.row(mut v, e, "$i") { mut v =>
+                    v.stack("t", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
+                        sui.text(mut v, e, "name", t.name, .Headline, .Primary)
+                        sui.text(mut v, e, "words", t.words, .Subheadline, .Secondary)
+                    }
+                }
+            }
+        }
+    }
+    sui.section(mut v, e, "done", "", "") { mut v => sui.button(mut v, e, "done", "Done", sui.ButtonSpec { fill: true }, .Cancel) }
+}
+
+fn App.home(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.section(mut v, e, "open", "Open a project", "Run vein dev on your computer and scan the code it shows. Phone and computer have to be on the same network.") { mut v =>
+        sui.navigation_link(mut v, e, "scan", "Scan a code", "qrcode.viewfinder", "", .Scan)
+        sui.navigation_link(mut v, e, "type", "Enter an address", "keyboard", "", .Type)
+    }
+    if s.kept.computers.len() == 0 { return }
+    sui.section(mut v, e, "recent", "Recent", "") { mut v =>
+        for i in 0..s.kept.computers.len() {
+            let c = s.kept.computers[i]
+            let words = if c.project == "" { c.name.clone() } else { c.project.clone() }
+            let detail = if c.project == "" { "" } else { c.name.clone() }
+            sui.navigation_link(mut v, e, c.id, words, "desktopcomputer", detail, .Pick(i))
+        }
+    }
+    sui.section(mut v, e, "trusted", "Trusted computers", "A project from a trusted computer can read and send everything Vein Go can.") { mut v =>
+        for i in 0..s.kept.computers.len() {
+            let c = s.kept.computers[i]
+            sui.button(mut v, e, c.id, "Forget ${c.name}", sui.ButtonSpec { role: .Destructive }, .Forget(i))
+        }
+    }
+}
+
+fn App.sheets(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    sui.sheet(mut v, e, "scan", s.scanning, sui.SheetBar { title: "Scan a code", cancel: "Cancel" }, { _t => .Close }) { mut v =>
+        if s.scanning {
+            camera.preview(mut v, "camera", camera.Spec { codes: true }, .Fill, .Fixed(320.0), 16.0) { x =>
+                match x {
+                    .Code(words) => .Some(.Scanned(words.clone())),
+                    _ => .None,
+                }
+            }
+        }
+        sui.text(mut v, e, "hint", "Point the camera at the code vein dev shows.", .Subheadline, .Secondary)
+    }
+    sui.sheet(mut v, e, "address", s.typing, sui.SheetBar { title: "Enter an address", cancel: "Cancel", done: "Open" }, { t => if t is .Done { .Submit } else { .Close } }) { mut v =>
+        sui.section(mut v, e, "field", "", "The address is under the code vein dev shows.") { mut v =>
+            sui.text_field(mut v, e, "address", "veingo://…", s.draft) { move x => .Draft(move x) }
+            v.takes_focus()
+        }
+        v.key(.Enter, ui.Mods {}, .Submit)
+    }
+}
+
+fn App.questions(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let asked = ""
+    let message = ""
+    if s.asking is .Some(c) {
+        asked = c.name.clone()
+        let mark = drive.wire.door_mark(key_bytes(s.key).view_of())
+        message = "“$asked” should be showing the code $mark.\n\nA project from it runs as part of Vein Go: it can read and send everything Vein Go can, other projects' files too. Trust only a computer you control."
+    }
+    sui.alert(mut v, e, "trust", s.asking is .Some(_), "Trust this computer?", message, [sui.Action { words: "Cancel", role: .Cancel }, sui.Action { words: "Trust" }]) { i => .Trust(i) }
+    let name = ""
+    if s.forgetting is .Some(i) && i < s.kept.computers.len() { name = s.kept.computers[i].name.clone() }
+    sui.alert(mut v, e, "forget", s.forgetting is .Some(_), "Forget $name?", "Vein Go asks again before it runs anything from it.", [sui.Action { words: "Cancel", role: .Cancel }, sui.Action { words: "Forget", role: .Destructive }]) { i => .Forgotten(i) }
+}

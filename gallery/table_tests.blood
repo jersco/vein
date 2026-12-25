@@ -1,0 +1,93 @@
+/// The gallery's invoices as a table, wide and narrow.
+namespace gallery.table_tests
+
+priv enum Msg { Table(sui.TableTap) }
+
+priv struct App {
+    system: sui.System = sui.System {}
+    table: sui.Table = sui.Table {}
+    invoices: gallery.Invoices = gallery.Invoices {}
+    narrow: sui.TableNarrow = .Scroll
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+            sui.table_with(mut v, e, "invoices", gallery.table_spec(s.narrow), s.table, s.invoices, { move t => .Table(move t) }) { mut v, at =>
+                if s.invoices.row_cell(at.row, at.col) is .Value(words, _) { sui.status(mut v, e, "state", words, gallery.state_ink(words), if at.small { .Footnote } else { .Body }) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Table(t) => { let _ = s.table.follow(t, gallery.table_spec(s.narrow), s.invoices) }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "the table as it looks at four widths" {
+    let widths: [(i32, i32, bool, sui.TableNarrow, str); 6] = [
+        (320, 640, false, .Rows, "320"), (320, 640, false, .Scroll, "320-large"), (402, 720, false, .Scroll, "402"), (402, 720, false, .Rows, "402-list")
+        (768, 640, true, .Scroll, "768"), (1440, 720, true, .Scroll, "1440")
+    ]
+    for dark in 0..2u64 {
+        for (wide, high, mouse, narrow, name) in widths {
+            let p = testing.phone_of<Msg>(wide, high)
+            if mouse { p.mouse() }
+            if dark == 1 { p.dark() }
+            if name == "320-large" { p.text_size(1.35) }
+            let app = App { narrow }
+            p.show(mut app)
+            // A list has its columns to sort by in a menu.
+            if p.sees("Sort by") { assert p.tap(mut app, "Sort by") }
+            assert p.tap(mut app, "Amount")
+            // With a mouse and nothing chosen, the rows show no boxes.
+            if name == "768" { p.settle(mut app); p.picture(mut app, "table-768-rest-${if dark == 1 { "dark" } else { "light" }}") }
+            // A mouse's click chooses a row, a finger its box. The first box of all is over the head.
+            if mouse { assert p.tap(mut app, testing.containing("Client: ").nth(1)) }
+            else { assert p.tap(mut app, testing.containing("Select ").nth(2)) && p.tap(mut app, testing.containing("Select ").nth(4)) }
+            p.settle(mut app)
+            p.picture(mut app, "table-${name}-${if dark == 1 { "dark" } else { "light" }}")
+            // The keyboard at a cell, where there is one: Amount, two along.
+            if name == "768" {
+                assert p.key(mut app, "right") && p.key(mut app, "right")
+                assert p.check(app.table.across == .Some(1), "across")
+                p.settle(mut app)
+                p.picture(mut app, "table-768-cell-${if dark == 1 { "dark" } else { "light" }}")
+            }
+            if name == "402" {
+                // A cell being typed in, then dropped.
+                assert p.tap(mut app, testing.containing("Amount: ").nth(5))
+                p.settle(mut app)
+                p.picture(mut app, "table-402-edit-${if dark == 1 { "dark" } else { "light" }}")
+                assert p.key(mut app, "escape")
+                assert p.hold(mut app, testing.containing("Client: ").nth(4))
+                p.settle(mut app)
+                p.picture(mut app, "table-402-menu-${if dark == 1 { "dark" } else { "light" }}")
+                // Away from the menu, then the head's own, and the handle that "Resize" gives a finger.
+                p.tap_at(mut app, 6.0, 6.0)
+                p.settle(mut app)
+                assert p.hold(mut app, "Due")
+                p.settle(mut app)
+                p.picture(mut app, "table-402-head-${if dark == 1 { "dark" } else { "light" }}")
+                assert p.tap(mut app, "Resize")
+                p.settle(mut app)
+                p.picture(mut app, "table-402-resize-${if dark == 1 { "dark" } else { "light" }}")
+            }
+        }
+    }
+}
+
+test "the table has a page of its own, with 100,000 invoices to try it on" {
+    let p = testing.phone_of<gallery.Msg>(402, 874)
+    let app = gallery.App {}
+    p.show(mut app)
+    assert p.tap(mut app, "Lists") && p.scroll_to(mut app, "Table") && p.tap(mut app, "Table")
+    assert p.sees("100,000 rows")
+    assert p.hold(mut app, testing.containing("Client: ").nth(2)) && p.tap(mut app, "Delete")
+    assert p.sees("Delete 1 chosen")
+    p.settle(mut app)
+    p.picture(mut app, "table-page")
+}

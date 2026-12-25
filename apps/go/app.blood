@@ -1,0 +1,385 @@
+/// Vein Go: run a project from your computer. Scan the code `vein dev` shows, trust the computer once, and the project
+/// is on the screen, at full speed. The talk itself is `Session`; this file is the screens and what the phone is asked.
+namespace go
+
+/// A computer the person said yes to, and the project it showed last. `id` is `drive.wire.door_seen` of its key: the
+/// key itself is in the Keychain (`secure`), under `slot(id)`, and never in what `save` writes.
+@derive(std.Json)
+pub struct Computer { pub id: str, pub name: str, pub hosts: Vec<str>, pub port: u64, pub project: str = "" }
+
+/// A project file that is on this phone already, in the folder `folder`.
+@derive(std.Json)
+pub struct Held { pub folder: str, pub path: str, pub sha: str, pub size: u64 }
+
+/// What is kept on the phone. Nothing is in `computers` that the person did not say yes to.
+@derive(std.Json)
+pub struct Kept { computers: Vec<Computer> = [], held: Vec<Held> = [] }
+
+pub enum Stage {
+    Home
+    /// From the tap on a computer until its project is on the screen.
+    Connecting
+    Running
+    /// The project needs what this Go does not carry.
+    Refused(Refusal)
+}
+
+pub enum Msg {
+    Scan
+    Type
+    Close
+    Draft(str)
+    Submit
+    /// What a code said.
+    Scanned(str)
+    /// A computer of the list, by its place.
+    Pick(u64)
+    /// The answer to "Trust this computer?": 1 is yes.
+    Trust(u64)
+    Forget(u64)
+    /// The answer to "Forget?": 1 is yes.
+    Forgotten(u64)
+    Cancel
+    Gohost(gohost.Event)
+    Secure(secure.Event)
+    None
+}
+
+pub struct App {
+    kept: Kept = Kept {}
+    stage: Stage = .Home
+    scanning: bool = false
+    typing: bool = false
+    draft: str = ""
+    /// What went wrong, in words for the person. "" when nothing did.
+    problem: str = ""
+    /// The computer the question "Trust this computer?" is about.
+    asking: Option<Computer> = .None
+    /// The one the question "Forget?" is about, by its place.
+    forgetting: Option<u64> = .None
+    /// The computer connected to, or being connected to.
+    at: Option<Computer> = .None
+    /// The key of `asking` or of `at`, held only while it is needed.
+    key: str = ""
+    session: Option<Session> = .None
+    /// What this phone is, from the last time it was asked: `target` picks the kind of library.
+    target: str = ""
+    /// The build on its way to the screen, by the computer's number.
+    build: str = ""
+    system: sui.System = sui.System {}
+    dirty: bool = false
+}
+
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+pub fn App.load(data: str) -> App { App { kept: std.json.decode<Kept>(data) ?? Kept {} } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if gohost.heard(mut r) is .Some(e) { return .Some(.Gohost(e)) }
+    if secure.heard(mut r) is .Some(e) { return .Some(.Secure(e)) }
+    // The camera app's scan of the code, or a link: the same way in as Go's own scan, question and all.
+    if phone.heard(mut r) is .Some(.Opened(link)) { return .Some(.Scanned(link.clone())) }
+    .None
+}
+
+fn key_bytes(hex: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    try { for b in std.text.from_hex(hex)? { out.push(b) } } catch { std.Malformed { .. } => () }
+    out
+}
+
+/// Where the Keychain has a computer's key.
+fn slot(id: str) -> str { "computer.$id" }
+
+/// `c` first, and no other with its id.
+fn first(all: Vec<Computer>, c: Computer) -> Vec<Computer> {
+    let out: Vec<Computer> = [c.clone()]
+    for x in all { if x.id != c.id { out.push(x.clone()) } }
+    out
+}
+
+/// The computer a scanned code or a typed address names, and its key, or nothing when it is not one of `vein dev`'s.
+fn read(address: str) -> Option<(Computer, str)> {
+    let i = drive.wire.read_door_address(address)?
+    let name = if i.name == "" { i.hosts[0].clone() } else { i.name.clone() }
+    let id = drive.wire.door_seen(key_bytes(i.key).view_of())
+    .Some((Computer { id, name, hosts: i.hosts.clone(), port: i.port }, i.key.clone()))
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Scan => { s.scanning = true; s.problem = "" }
+        .Type => { s.typing = true; s.problem = "" }
+        .Close => { s.scanning = false; s.typing = false }
+        .Draft(x) => s.draft = x.clone()
+        .Submit => s.invited(s.draft.clone(), "That is not an address from vein dev. It starts with veingo://", mut cmds)
+        .Scanned(words) => s.invited(words.clone(), "That code is not one from vein dev.", mut cmds)
+        .Pick(i) => {
+            if i >= s.kept.computers.len() { return }
+            // Its key first: `Secure` opens it.
+            let c = s.kept.computers[i].clone()
+            s.problem = ""
+            s.stage = .Connecting
+            let _ = secure.get(mut cmds, slot(c.id))
+            s.key = ""
+            s.at = .Some(c)
+        }
+        .Secure(e) => s.unlocked(e.clone(), mut cmds)
+        .Trust(yes) => {
+            let asked = s.asking.clone()
+            s.asking = .None
+            if yes == 1 {
+                if asked is .Some(c) {
+                    s.kept.computers = first(s.kept.computers.clone(), c.clone())
+                    s.dirty = true
+                    let _ = secure.put(mut cmds, slot(c.id), s.key)
+                    s.open(c.clone(), mut cmds)
+                }
+            } else { s.key = "" }
+        }
+        .Forget(i) => s.forgetting = .Some(i)
+        .Forgotten(yes) => {
+            if yes == 1 && s.forgetting is .Some(i) && i < s.kept.computers.len() {
+                let gone = s.kept.computers[i].id.clone()
+                let _ = s.kept.computers.retain { x => x.id != gone }
+                secure.remove(mut cmds, slot(gone))
+                // Its projects go with it: what they were sent, what they wrote and what they kept secret.
+                let theirs = projects_of(gone)
+                gohost.Remove(mut cmds, theirs.clone())
+                let _ = s.kept.held.retain { x => !x.folder.starts_with("$theirs/") }
+                s.dirty = true
+            }
+            s.forgetting = .None
+        }
+        .Cancel => s.leave(mut cmds)
+        .Gohost(e) => s.told(e.clone(), mut cmds)
+        .None => ()
+    }
+}
+
+/// An address came in, from a code or the keyboard. A computer not yet trusted is asked about first: nothing is
+/// connected to before the yes.
+fn App.invited(mut s: App, address: str, otherwise: str, mut cmds: ui.Cmds<Msg>) {
+    s.scanning = false
+    s.typing = false
+    // One project at a time: another address ends the one on the screen.
+    if !(s.stage is .Home) { s.leave(mut cmds) }
+    let .Some(found) = read(address) else { s.problem = otherwise.clone(); return }
+    let c = found.0.clone()
+    s.draft = ""
+    s.key = found.1.clone()
+    for i in 0..s.kept.computers.len() {
+        if s.kept.computers[i].id != c.id { continue }
+        // The same computer at a new place: a network or a port can change, its key does not.
+        let known = c.clone()
+        known.project = s.kept.computers[i].project.clone()
+        s.kept.computers = first(s.kept.computers.clone(), known.clone())
+        s.dirty = true
+        let _ = secure.put(mut cmds, slot(known.id), s.key)
+        s.open(known, mut cmds)
+        return
+    }
+    s.asking = .Some(c)
+}
+
+fn App.open(mut s: App, c: Computer, mut cmds: ui.Cmds<Msg>) {
+    s.at = .Some(c.clone())
+    s.session = .None
+    s.problem = ""
+    s.stage = .Connecting
+    let _ = native.send(mut cmds, gohost.Call.About)
+}
+
+/// What the Keychain answered.
+fn App.unlocked(mut s: App, event: secure.Event, mut cmds: ui.Cmds<Msg>) {
+    match event {
+        .Value { key, value } => {
+            if !(s.stage is .Connecting) || s.key != "" { return }
+            let .Some(c) = s.at.clone() else { return }
+            if key != slot(c.id) { return }
+            if value is .Some(v) {
+                s.key = v.clone()
+                s.open(c, mut cmds)
+            } else { s.failed("Vein Go no longer has this computer's key. Scan its code again.", mut cmds) }
+        }
+        .Failed(e) => s.failed(e.words, mut cmds)
+        _ => ()
+    }
+}
+
+/// Ends the talk and whatever is on the screen of it.
+fn App.leave(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let _ = native.send(mut cmds, gohost.Call.Hang)
+    if s.stage is .Running { let _ = native.send(mut cmds, gohost.Call.Close) }
+    s.session = .None
+    s.at = .None
+    s.key = ""
+    s.stage = .Home
+}
+
+/// Something went wrong. With a project on the screen it is said over it and the project stays.
+fn App.failed(mut s: App, words: str, mut cmds: ui.Cmds<Msg>) {
+    if s.stage is .Running { let _ = native.send(mut cmds, gohost.Call.Note { words: words.clone() }); return }
+    let _ = native.send(mut cmds, gohost.Call.Hang)
+    s.session = .None
+    s.stage = .Home
+    s.problem = words.clone()
+}
+
+fn App.told(mut s: App, event: gohost.Event, mut cmds: ui.Cmds<Msg>) {
+    match event {
+        .About { name, system, version, target, team, modules, nonce } => {
+            if !(s.stage is .Connecting) { return }
+            let .Some(c) = s.at.clone() else { return }
+            s.target = target.clone()
+            let phone = Phone { name: name.clone(), system: system.clone(), version: version.clone(), target: target.clone(), team: team.clone(), modules: modules.clone() }
+            let talk = session(key_bytes(s.key).view_of(), nonce, move phone)
+            talk.earlier = s.kept.held.clone()
+            s.session = .Some(talk)
+            let _ = native.send(mut cmds, gohost.Call.Connect { hosts: c.hosts.clone(), port: c.port.to_i64() })
+        }
+        .Opened => {
+            if s.session is .Some(talk) { let _ = native.send(mut cmds, gohost.Call.Send { bytes: talk.greeting() }) }
+        }
+        .Received(bytes) => {
+            // Taken out and put back: what the talk learns from these bytes has to stay.
+            let .Some(x) = s.session.take() else { return }
+            let talk = x
+            let acts = talk.take(bytes.view_of())
+            s.session = .Some(talk)
+            s.act(acts, mut cmds)
+        }
+        .Shown(problem) => {
+            if s.session.take() is .Some(x) {
+                let talk = x
+                let acts = talk.ran(s.build, problem)
+                s.session = .Some(talk)
+                s.act(acts, mut cmds)
+            }
+            if problem != "" { s.failed(problem, mut cmds); return }
+            // What differs from this project's own app is said once, when it first shows.
+            let notes = s.notes()
+            if !(s.stage is .Running) && notes != "" { let _ = native.send(mut cmds, gohost.Call.Note { words: notes }) }
+            s.stage = .Running
+        }
+        .Chose(what) => {
+            if what == "back" { s.leave(mut cmds) }
+            else if s.session.take() is .Some(x) {
+                let talk = x
+                let acts = talk.again(what)
+                s.session = .Some(talk)
+                s.act(acts, mut cmds)
+            }
+        }
+        .Closed(why) => {
+            if s.session is .None { return }
+            let words = if why == "" { "The computer stopped answering." } else { "The computer stopped answering: $why" }
+            s.session = .None
+            s.failed(words, mut cmds)
+        }
+        .Kept(_) => ()
+        .Failed(e) => {
+            // A file that could not be written is not on the phone, whatever the list says.
+            s.kept.held = []
+            s.dirty = true
+            s.failed(e.words, mut cmds)
+        }
+    }
+}
+
+fn number_ok(n: str) -> bool {
+    if n.len() == 0 || n.len() > 12 { return false }
+    for i in 0..n.len() { if !std.text.is_ascii_digit(n.byte(i)) { return false } }
+    true
+}
+
+/// Does what the talk asked for, in order.
+fn App.act(mut s: App, acts: Vec<Do>, mut cmds: ui.Cmds<Msg>) {
+    let key = key_bytes(s.key)
+    for a in acts {
+        match a {
+            .Send(bytes) => { let _ = native.send(mut cmds, gohost.Call.Send { bytes: bytes.clone() }) }
+            .Keep { path, bytes } => {
+                let .Some(at) = s.project_folder(key.view_of()) else { continue }
+                s.hold(at, path)
+                let _ = native.send(mut cmds, gohost.Call.Keep { path: "$at/app/$path", bytes: bytes.clone() })
+            }
+            .Run { number, library } => {
+                let .Some(at) = s.project_folder(key.view_of()) else { continue }
+                if !number_ok(number) { s.failed("The computer numbered a build wrongly.", mut cmds); return }
+                s.build = number.clone()
+                // Named by what is in it: a build is never taken for an older one of the same number.
+                let name = sha(library.view_of())
+                let end = if s.target.starts_with("android") { "so" } else { "dylib" }
+                let path = "$at/code/${name[0..16]}.$end"
+                let _ = native.send(mut cmds, gohost.Call.Note { words: "" })
+                let _ = native.send(mut cmds, gohost.Call.Keep { path: path.clone(), bytes: library.clone() })
+                let _ = native.send(mut cmds, gohost.Call.Show { library: path, folder: at })
+            }
+            .Refuse(refusal) => {
+                if s.stage is .Running { s.failed(refusal.why, mut cmds) }
+                else {
+                    let _ = native.send(mut cmds, gohost.Call.Hang)
+                    s.session = .None
+                    s.stage = .Refused(refusal.clone())
+                }
+            }
+            .Say(words) => s.say(words, mut cmds)
+            .Tell(_) => ()
+            .Menu(_) => { let _ = native.send(mut cmds, gohost.Call.Menu) }
+            .End(why) => { s.session = .None; s.failed(why, mut cmds); return }
+        }
+    }
+    s.named(mut cmds)
+}
+
+/// What the computer says is different in Go from the project's own app, "" when nothing is.
+fn App.notes(s: App) -> str {
+    let .Some(talk) = s.session else { return "" }
+    let .Some(w) = talk.project else { return "" }
+    std.text.join(w.notes.clone(), "\n")
+}
+
+/// What the compiler on the computer said: over the project, or on Go's own screen before there is one.
+fn App.say(mut s: App, words: str, mut cmds: ui.Cmds<Msg>) {
+    if s.stage is .Running { let _ = native.send(mut cmds, gohost.Call.Note { words: words.clone() }) }
+    else { s.problem = words.clone() }
+}
+
+fn App.project_folder(s: App, key: [u8]) -> Option<str> {
+    let .Some(talk) = s.session else { return .None }
+    let .Some(w) = talk.project else { return .None }
+    .Some(folder(key, w.bundle))
+}
+
+/// Remembers that a file is here, as the computer listed it.
+fn App.hold(mut s: App, at: str, path: str) {
+    let listed: Option<Held> = .None
+    if s.session is .Some(talk) {
+        for f in talk.have { if f.path == path { listed = .Some(Held { folder: at.clone(), path: path.clone(), sha: f.sha.clone(), size: f.size }) } }
+    }
+    let .Some(h) = listed else { return }
+    let _ = s.kept.held.retain { x => !(x.folder == at && x.path == path) }
+    s.kept.held.push(h)
+    s.dirty = true
+}
+
+/// Puts the project's name on the computer it came from.
+fn App.named(mut s: App, mut _cmds: ui.Cmds<Msg>) {
+    let title = ""
+    if s.session is .Some(talk) { if talk.project is .Some(w) { title = w.title.clone() } }
+    if title == "" { return }
+    let .Some(c) = s.at.clone() else { return }
+    for x in mut s.kept.computers {
+        if x.id == c.id && x.project != title { x.project = title.clone(); s.dirty = true }
+    }
+}

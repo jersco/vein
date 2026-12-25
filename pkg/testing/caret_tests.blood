@@ -1,0 +1,154 @@
+/// Where the caret is, keys an app takes from a field, and a caret it sets: `v.caret`, `v.claim_keys`, `v.place_caret`.
+namespace testing.caret_tests
+
+pub enum Msg { Words(str), Named(str), Listed(ui.ListKey), Pick, Open(bool) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    words: str = ""
+    name: str = ""
+    listening: bool = true
+    open: bool = false
+    heard: Vec<u64> = []
+    picked: bool = false
+    /// Ask about the engine's own field too.
+    named: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { gap: 8.0 }) { mut v =>
+            sui.text_field(mut v, e, "name", "Name", s.name) { move w => .Named(move w) }
+            if s.named {
+                if s.picked { v.place_caret("name", 5) }
+                if v.caret("name") is .Some(c) { sui.text(mut v, e, "name at", "name ${c.at}", .Body, .Primary) }
+                if s.open { v.claim_keys("name", { k => .Listed(k) }) }
+            }
+            sui.growing_field(mut v, e, "note", "Write a note", s.words, 5, { move w => .Words(move w) })
+            if s.picked { v.place_caret("note", 5) }
+            if s.listening {
+                if v.caret("note") is .Some(c) { sui.text(mut v, e, "at", "caret ${c.at}", .Body, .Primary) }
+            }
+            if s.open { v.claim_keys("note", { k => .Listed(k) }) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Words(w) => { s.words = w.clone(); s.picked = false }
+            .Named(w) => { s.name = w.clone(); s.picked = false }
+            .Listed(k) => {
+                s.heard.push(match k { .Up => 0, .Down => 1, .Accept => 2, .Dismiss => 3 })
+                if k is .Dismiss { s.open = false }
+            }
+            .Pick => { s.words = "@Ada  done"; s.picked = true }
+            .Open(x) => s.open = x
+        }
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+test "the phone's editor says where its caret is, only when it is asked" {
+    let (p, app) = start()
+    assert p.gone("caret 0")
+    assert p.tap(mut app, "Write a note") && p.sees("caret 0")
+    p.write(mut app, "héllo 🙂 you")
+    assert p.sees("caret 15")
+    // Behind the é and the face: two bytes and four, one unit and two.
+    p.caret(mut app, 11)
+    assert p.sees("caret 11")
+    // In the middle of the face and past the end: to the nearest whole place before.
+    p.caret(mut app, 8)
+    assert p.sees("caret 7")
+    p.caret(mut app, 900)
+    assert p.sees("caret 15")
+    assert p.tap(mut app, "Name") && p.gone("caret 15")
+    app.listening = false
+    assert p.tap(mut app, "Write a note") && p.gone("caret 15")
+}
+
+test "keys are taken from the editor only while the app claims them" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Write a note")
+    p.write(mut app, "hi")
+    app.open = true
+    p.show(mut app)
+    assert p.key(mut app, "down") && p.key(mut app, "up") && p.key(mut app, "enter") && p.key(mut app, "tab")
+    assert p.check(app.heard.len() == 4 && app.heard[0] == 1 && app.heard[1] == 0 && app.heard[2] == 2 && app.heard[3] == 2, "four keys heard")
+    assert p.check(app.words == "hi", "none reached the words")
+    assert p.key(mut app, "escape") && p.check(!app.open, "closed")
+    // With the list gone the next Return is a new line again.
+    assert p.key(mut app, "enter") && p.check(app.words == "hi\n" && app.heard.len() == 5, "a new line")
+}
+
+test "a caret set with new words is where the next letter goes" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Write a note")
+    app.words = "@Ada  done"
+    app.picked = true
+    p.show(mut app)
+    p.insert(mut app, "ok")
+    assert p.check(app.words == "@Ada ok done", "typed after the name, not at the end")
+    // A call that stands moves the caret once, not in every draw.
+    p.caret(mut app, 0)
+    p.show(mut app)
+    p.insert(mut app, ">")
+    assert p.check(app.words == ">@Ada ok done", "the finger's caret stays")
+}
+
+test "the engine's own field says where its caret is, gives up keys and takes a caret" {
+    let (p, app) = start()
+    app.listening = false
+    app.named = true
+    assert p.tap(mut app, "Name")
+    p.write(mut app, "abc")
+    assert p.sees("name 3")
+    p.caret(mut app, 2)
+    assert p.sees("name 2")
+    app.open = true
+    p.show(mut app)
+    assert p.key(mut app, "down") && p.key(mut app, "enter")
+    assert p.key(mut app, "tab")
+    assert p.check(app.heard.len() == 3 && app.heard[0] == 1 && app.heard[1] == 2 && app.heard[2] == 2 && app.name == "abc", "the list's keys")
+    app.name = "@Ada  done"
+    app.picked = true
+    p.show(mut app)
+    assert p.sees("name 5")
+    // The call still stands, and the caret is the person's again.
+    p.caret(mut app, 4)
+    assert p.check(p.sees("name 4"), "after the tap")
+    assert p.key(mut app, "escape") && p.check(!app.open && app.heard.len() == 4, "closed")
+    assert p.check(p.sees("name 4"), "after escape")
+    // The list is gone, and the keys are the field's again.
+    assert p.key(mut app, "tab") && p.check(app.heard.len() == 4, "no longer taken")
+}
+
+test "a caret nobody asks about draws nothing" {
+    let (p, app) = start()
+    app.listening = false
+    assert p.tap(mut app, "Write a note")
+    p.write(mut app, "abc")
+    p.animations()
+    p.exactly()
+    p.wait(mut app, 1.0)
+    let before = p.w.work()
+    p.caret(mut app, 1)
+    p.caret(mut app, 2)
+    p.wait(mut app, 0.5)
+    assert p.check(p.w.work().since(before).draws() == 0, "the phone's editor says nothing")
+    // The same for the engine's own field: its caret only paints.
+    assert p.tap(mut app, "Name")
+    p.write(mut app, "abc")
+    p.wait(mut app, 1.0)
+    let typed = p.w.work()
+    p.caret(mut app, 1)
+    p.caret(mut app, 2)
+    p.wait(mut app, 0.5)
+    assert p.check(p.w.work().since(typed).draws() == 0, "nor the engine's field")
+}

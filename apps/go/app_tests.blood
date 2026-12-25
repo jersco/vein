@@ -1,0 +1,141 @@
+/// The launcher, with a phone the test plays and `link_tests`' stand-in computer.
+namespace go
+
+fn address(name: str) -> str { drive.wire.door_address(drive.wire.Invite { hosts: ["192.168.1.20"], port: 7001, key: "07".repeat(16), name: name.clone() }) }
+
+fn carried() -> gohost.Event {
+    gohost.Event.About { name: "Test", system: "iOS 27", version: "0.2.4", target: "ios-sim-arm64", team: "", modules: ["camera"], nonce: number(1) }
+}
+
+/// Puts an address into Go by hand, as far as the question about the computer.
+fn enter(mut p: testing.Phone<Msg>, mut app: App, words: str) {
+    assert p.tap(mut app, "Enter an address")
+    let _ = p.settle(mut app)
+    p.insert(mut app, words)
+    assert p.tap(mut app, "Open")
+    let _ = p.settle(mut app)
+}
+
+test "nothing is connected to before the person says yes, and the code to compare is shown" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.fake("gohost.about", carried())
+    enter(mut p, mut app, address("Studio"))
+    assert p.sees("Trust this computer?") && p.sees(testing.containing(drive.wire.door_mark([7u8; 16])))
+    assert p.asked("gohost.about") == 0 && p.asked("gohost.connect") == 0
+    assert p.tap(mut app, "Cancel")
+    let _ = p.settle(mut app)
+    assert app.kept.computers.len() == 0 && p.asked("gohost.about") == 0 && p.gone("Recent")
+}
+
+test "a yes opens the project, the menu's Back returns, and the computer is remembered and can be forgotten" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.fake("gohost.about", carried())
+    p.fake("gohost.connect", gohost.Event.Opened)
+    p.fake("gohost.show", gohost.Event.Shown(""))
+    enter(mut p, mut app, address("Studio"))
+    assert p.tap(mut app, "Trust")
+    let _ = p.settle(mut app)
+    assert p.asked("gohost.connect") == 1 && p.asked("gohost.send") == 1 && p.sees("Opening from Studio…")
+    let (computer_, answer) = computer(key().view_of())
+    p.says(mut app, gohost.Event.Received(answer))
+    p.says(mut app, gohost.Event.Received(frame(mut computer_, "welcome", toy("0.2.4"))))
+    p.says(mut app, gohost.Event.Received(frame(mut computer_, "file", "app.json\n{}")))
+    assert p.asked("gohost.keep") == 1 && p.asked("gohost.show") == 0
+    p.says(mut app, gohost.Event.Received(frame(mut computer_, "code", "1\nlibrary")))
+    let _ = p.settle(mut app)
+    // The library is kept, then shown, and the computer hears that it shows.
+    assert p.asked("gohost.keep") == 2 && p.asked("gohost.show") == 1 && app.stage is .Running
+    assert p.asked("gohost.send") == 4
+    p.says(mut app, gohost.Event.Chose("back"))
+    let _ = p.settle(mut app)
+    assert p.asked("gohost.close") == 1 && app.stage is .Home && p.sees("Toy, Studio") && p.sees("Recent")
+    let kept = App.load(app.save())
+    assert kept.kept.computers.len() == 1 && kept.kept.computers[0].project == "Toy" && kept.kept.held.len() == 1
+    // The key went to the Keychain, and is in nothing that is saved.
+    assert p.asked("secure.put", "07".repeat(16)) == 1 && !app.save().contains("07".repeat(16))
+    assert p.tap(mut app, "Forget Studio")
+    let _ = p.settle(mut app)
+    assert p.sees("Forget Studio?") && p.tap(mut app, testing.button("Forget"))
+    let _ = p.settle(mut app)
+    // Its projects' files go with it.
+    assert app.kept.computers.len() == 0 && app.kept.held.len() == 0 && p.asked("gohost.remove", "projects/") == 1
+}
+
+test "what differs from the project's own app is said when it first shows, and not again" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.fake("gohost.about", carried())
+    p.fake("gohost.connect", gohost.Event.Opened)
+    p.fake("gohost.show", gohost.Event.Shown(""))
+    enter(mut p, mut app, address("Studio"))
+    assert p.tap(mut app, "Trust")
+    let _ = p.settle(mut app)
+    let (computer_, answer) = computer(key().view_of())
+    p.says(mut app, gohost.Event.Received(answer))
+    let w = drive.wire.Welcome { name: "toy", bundle: "com.example.toy", title: "Toy", version: "0.2.4", files: [], notes: ["The name under the icon is Go's."] }.write()
+    p.says(mut app, gohost.Event.Received(frame(mut computer_, "welcome", w)))
+    // The code's Note "" comes first, then the notes once.
+    p.says(mut app, gohost.Event.Received(frame(mut computer_, "code", "1\nlibrary")))
+    let _ = p.settle(mut app)
+    assert p.asked("gohost.note", "differs") == 0 && p.asked("gohost.note", "icon") == 1
+    p.says(mut app, gohost.Event.Received(frame(mut computer_, "code", "2\nlibrary two")))
+    let _ = p.settle(mut app)
+    assert p.asked("gohost.show") == 2 && p.asked("gohost.note", "icon") == 1
+}
+
+test "a recent computer is opened with the key from the Keychain, and said so when it is gone" {
+    let p = testing.phone<Msg>()
+    let id = drive.wire.door_seen([7u8; 16])
+    let app = App { system: p.system, kept: Kept { computers: [Computer { id: id.clone(), name: "Studio", hosts: ["192.168.1.20"], port: 7001 }] } }
+    p.fake("secure.get", secure.Event.Value { key: "computer.$id", value: .None })
+    assert p.tap(mut app, "Studio")
+    let _ = p.settle(mut app)
+    assert p.sees(testing.containing("Scan its code again")) && p.asked("gohost.about") == 0
+    p.fake("secure.get", secure.Event.Value { key: "computer.$id", value: .Some("07".repeat(16)) })
+    p.fake("gohost.about", carried())
+    assert p.tap(mut app, "Studio")
+    let _ = p.settle(mut app)
+    assert p.asked("gohost.connect") == 1
+}
+
+test "a code that is not vein dev's is said so, and nothing happens" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    enter(mut p, mut app, "https://example.com")
+    assert p.sees("That is not an address from vein dev. It starts with veingo://") && p.asked("gohost.about") == 0
+}
+
+test "a veingo link asks the same question as a scan, and while a project runs it ends that one first" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.says(mut app, phone.Event.Opened(address("Studio")))
+    assert p.sees("Trust this computer?") && p.asked("gohost.connect") == 0
+}
+
+test "what the project needs and Go has not is named" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.fake("gohost.about", carried())
+    p.fake("gohost.connect", gohost.Event.Opened)
+    enter(mut p, mut app, address("Studio"))
+    assert p.tap(mut app, "Trust")
+    let _ = p.settle(mut app)
+    let (computer_, answer) = computer(key().view_of())
+    p.says(mut app, gohost.Event.Received(answer))
+    let thing = drive.wire.pack(["plugin", "maps", "Go does not carry the plugin maps."])
+    p.says(mut app, gohost.Event.Received(frame(mut computer_, "no", "This project needs more than Go has.\n$thing")))
+    let _ = p.settle(mut app)
+    assert p.sees("Cannot run here") && p.sees("maps") && p.sees("Go does not carry the plugin maps.")
+    assert p.tap(mut app, "Done")
+    let _ = p.settle(mut app)
+    assert app.stage is .Home
+}
+
+test "the launcher fits a small phone with large text, and every control has a name" {
+    let p = testing.phone_of<Msg>(320, 640)
+    let app = App { system: p.system, kept: Kept { computers: [Computer { id: "0123456789abcdef", name: "A computer with a long name, upstairs", hosts: ["192.168.1.20"], port: 7001, project: "A project with a long name too" }] } }
+    p.text_size(1.35)
+    assert p.fits(mut app) && p.accessible(mut app)
+}

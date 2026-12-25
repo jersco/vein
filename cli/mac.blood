@@ -1,0 +1,62 @@
+/// The Mac app, to give to people.
+namespace vein
+
+/// `vein build mac`. `profile` is one made with `xcrun notarytool store-credentials`, or "".
+pub fn Project.build_mac(p: Project, a: App, profile: str) needs { Mac } fails { Stop } {
+    say("Building ${a.title()} for the Mac...")
+    let identity = ""
+    for l in run(["security", "find-identity", "-v", "-p", "codesigning"]).out.lines() {
+        if identity == "" && next_quoted(l, "", 0) is .Some(name) { if name.0.starts_with("Developer ID Application: ") { identity = name.0.clone() } }
+    }
+    // Built without a signature and signed afterwards: signing with a team would need a profile made for this app.
+    let made = p.xcode(a, this_mac(), true, p.work("xcode/mac"), ["-destination", "generic/platform=macOS,variant=Mac Catalyst", "CODE_SIGNING_ALLOWED=NO"])?
+    let app = p.build("mac/${p.file_name(a)}.app")
+    remove(app)
+    let _ = or_stop(run(["ditto", made, app.clone()]))?
+    // Widgets share data through an app group, which only a profile allows. Without one the system would not start them.
+    remove("$app/Contents/PlugIns")
+    let sign: Vec<str> = ["codesign", "--force", "--options", "runtime", "--entitlements", p.path("${p.pkg}/native/ios/mac.entitlements"), "-s", if identity == "" { "-" } else { identity.clone() }]
+    if identity != "" { sign.push("--timestamp") }
+    sign.push(app.clone())
+    let _ = or_stop(run(sign))?
+    let archive = p.build("mac/${p.file_name(a)}.zip")
+    remove(archive)
+    let _ = or_stop(run(["ditto", "-c", "-k", "--keepParent", app.clone(), archive.clone()]))?
+    if profile != "" {
+        if identity == "" { fail Stop { words: "Notarizing needs a Developer ID certificate." } }
+        if !show(["xcrun", "notarytool", "submit", archive.clone(), "--keychain-profile", profile.clone(), "--wait"]) { fail Stop { words: "Apple did not notarize the app." } }
+        let _ = or_stop(run(["xcrun", "stapler", "staple", app.clone()]))?
+        remove(archive)
+        let _ = or_stop(run(["ditto", "-c", "-k", "--keepParent", app.clone(), archive.clone()]))?
+    }
+    let size: u64 = 0
+    for f in walk(app) { size += try { std.sys.Fs.stat("$app/$f")?.len } catch { std.sys.IoError { .. } => 0 } }
+    let signed = if identity == "" { "signed for this Mac only" } else if profile == "" { "signed by $identity" } else { "signed by $identity and notarized" }
+    say("${green(p.short(app))}  ${size / 1_000_000}.${size / 100_000 % 10} MB, $signed.")
+}
+
+/// `vein build ios`: the archive that Xcode sends to TestFlight or the App Store.
+/// The app for a simulator, without opening one and with no Apple team: what shows that a plugin's Swift compiles.
+pub fn Project.build_sim(p: Project, a: App) needs { Mac } fails { Stop } {
+    say("Building ${a.title()} for the simulator...")
+    let made = p.xcode(a, Device { kind: .Simulator, id: "", name: "" }, false, p.work("xcode/sim"), ["-destination", "generic/platform=iOS Simulator"])?
+    let app = p.build("sim/${p.file_name(a)}.app")
+    remove(app)
+    let _ = or_stop(run(["ditto", made, app.clone()]))?
+    say("${green(p.short(app))}  For simulators only. `vein dev sim` opens it in one.")
+}
+
+pub fn Project.archive(p: Project, a: App, register: bool) needs { Mac } fails { Stop } {
+    let .Some(team) = team() else { fail Stop { words: "No Apple Development certificate found. Add your account in Xcode > Settings > Accounts." } }
+    say("Building ${a.title()} for iPhone and iPad...")
+    let out = p.build("ios/${p.file_name(a)}.xcarchive")
+    remove(out)
+    let args: Vec<str> = ["xcodebuild", "archive", "-project", p.path(p.xcodeproj()), "-scheme", a.target(), "-configuration", "Release", "-destination", "generic/platform=iOS",
+        "-derivedDataPath", p.work("xcode/ios"), "-archivePath", out.clone(), "DEVELOPMENT_TEAM=$team"]
+    for x in p.permits(a, register)? { args.push(x.clone()) }
+    for x in p.package_args()? { args.push(x.clone()) }
+    p.said(run(args))?
+    p.keep_resolved()?
+    say("${green(p.short(out))}  To send it to TestFlight or the App Store: open it, then choose Distribute App.")
+    if std.sys.Stdio.is_tty(1) { let _ = run(["open", out]) }
+}
