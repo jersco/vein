@@ -34,8 +34,10 @@ async function take(file, sum, held) {
         const page = !file.endsWith('/') && !file.endsWith('.html') && r.headers.get('content-type')?.startsWith('text/html')
         if (!r.ok || page || !(await (await fetch('./', { cache: 'reload' })).text()).includes(build)) throw new Error(`${file} is not of this build.`)
     }
-    // A host may answer "back.html" with a redirect to "back", which a browser takes for no page.
-    return r.redirected ? new Response(r.body, r) : r
+    // Without the address it came from. A script is run as from the address its answer carries: one out of an earlier
+    // copy would load that build's files, not this one's. And a host may answer "back.html" with a redirect to "back",
+    // which a browser takes for no page.
+    return new Response(r.body, r)
 }
 
 addEventListener('install', (e) => e.waitUntil((async () => {

@@ -8,8 +8,10 @@ const EVERY = 1000
  * an app that changes all the time does not write at every change. */
 const LEAVING = 1000
 const HURRIED = 3
-/** How long the browser may take to hand over what it keeps, before the app starts without it. */
+/** How long the browser may take to hand over what it keeps, before the app starts without it. It is waited for in
+ * steps: a page that stands still for seconds, on a slow phone, is late itself, and one step late is all it counts. */
 const PATIENCE = 4000
+const STEP = 500
 
 const text = (data) => {
     if (data.toBase64) return data.toBase64()
@@ -37,6 +39,9 @@ export class Saved {
         // When the newest change was made, how new what is known to be written is, and when the last write began. The first
         // two only ever rise, as the newest of what is kept is found by them: see `changed`.
         this.changedAt = this.writtenAt = 0
+        // Which of them the app started with, and the browser's answer while it is overdue.
+        this.startedAt = 0
+        this.late = null
         this.began = -EVERY
         this.left = -LEAVING
         this.hurried = 0
@@ -58,15 +63,16 @@ export class Saved {
     async read() {
         const before = small.get(this.before), word = small.get(this.word)
         const kept = await this.open()
+        this.late?.then((found) => this.answered(found, before, word), () => { /* Refused after all. */ })
         // What an older build wrote, or a tab that still runs one, is the newest there is.
         if (before !== null) {
             const data = this.decode(before)
-            this.changedAt = Date.now()
+            this.startedAt = this.changedAt = Date.now()
             if (kept && await this.put(data, this.changedAt)) small.drop(this.before, before)
             return data
         }
         const at = parseInt(word, 10) || 0
-        this.changedAt = this.writtenAt = Math.max(at, kept?.at ?? 0)
+        this.startedAt = this.changedAt = this.writtenAt = Math.max(at, kept?.at ?? 0)
         if (at > (kept?.at ?? 0)) {
             const data = this.decode(word.slice(word.indexOf(' ') + 1))
             if (kept && await this.put(data, at)) small.drop(this.word, word)
@@ -80,8 +86,11 @@ export class Saved {
 
     /** Opens the store and reads it. Null where the browser has none, refuses it or does not answer. */
     async open() {
-        let late
-        const patience = new Promise((ok) => { late = setTimeout(() => ok('late'), PATIENCE) })
+        let step
+        const patience = (async () => {
+            for (let i = 0; i < PATIENCE; i += STEP) await new Promise((ok) => { step = setTimeout(ok, STEP) })
+            return 'late'
+        })()
         const read = async () => {
             const db = await this.connect()
             const t = db.transaction('state'), data = t.objectStore('state').get('data'), at = t.objectStore('state').get('at')
@@ -90,13 +99,29 @@ export class Saved {
             return { data: data.result, at: at.result ?? 0 }
         }
         try {
-            const got = await Promise.race([read(), patience])
+            const reading = read()
+            const got = await Promise.race([reading, patience])
             if (got !== 'late') return got
             // Something is kept there, perhaps. Writing over it without having read it could lose it.
             this.shut = true
-            console.warn('Blood: the browser did not hand over what was saved. Nothing is saved until the page is loaded again.')
-        } catch (error) { console.warn('Blood: no IndexedDB.', error) } finally { clearTimeout(late) }
+            this.late = reading
+            console.warn('Blood: the browser has not handed over what was saved. Nothing is saved until it does.')
+        } catch (error) { console.warn('Blood: no IndexedDB.', error) } finally { clearTimeout(step) }
         return null
+    }
+
+    /** The browser handed over `kept` after the app had started without it, with what `before` or `word` held. */
+    async answered(kept, before, word) {
+        const at = before === null ? parseInt(word, 10) || 0 : Infinity
+        if (kept.data && (at === 0 || kept.at > at)) {
+            console.warn('Blood: what was saved came too late for this visit. It is kept as it is, and nothing is saved until the page is loaded again.')
+            return
+        }
+        // The app has the newest there was, so it may write.
+        this.shut = false
+        if (before !== null && await this.put(this.decode(before), this.startedAt)) small.drop(this.before, before)
+        // What was changed meanwhile had nowhere to go.
+        if (this.changedAt > this.startedAt) { this.dirty = true; this.write() }
     }
 
     async connect() {

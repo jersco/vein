@@ -313,6 +313,51 @@ for (engine of engines) {
         await page.close()
         check('a store that does not answer does not stop the app', true)
         check('and what it holds is not written over', (await reopened()).n === 5, JSON.stringify(await stored()))
+
+        // A slow phone, or a computer that is short of time: the page stands still for longer than the browser may take.
+        await clear()
+        await seed({ n: 5 })
+        page = await open({ before: () => {
+            const open = indexedDB.open.bind(indexedDB)
+            indexedDB.open = (...a) => {
+                const r = open(...a)
+                if (a[0].endsWith(':state')) setTimeout(() => { const from = performance.now(); while (performance.now() - from < 5000); })
+                return r
+            }
+        } })
+        check('a page that stood still for five seconds has what was kept', (await has(page)).n === 5, JSON.stringify(await has(page)))
+        await page.close()
+
+        // The browser itself takes six seconds, and the app starts without it.
+        const slow = () => {
+            const open = indexedDB.open.bind(indexedDB)
+            indexedDB.open = (...a) => {
+                const asked = {}
+                setTimeout(() => {
+                    const r = open(...a)
+                    r.onupgradeneeded = () => { asked.result = r.result; asked.onupgradeneeded() }
+                    r.onsuccess = () => { asked.result = r.result; asked.onsuccess() }
+                }, 6000)
+                return asked
+            }
+        }
+        const late = async (what, taps, right) => {
+            page = await open({ before: slow })
+            await tap(page, taps)
+            // Nothing is tapped after the answer: what was changed before it is kept too.
+            await page.waitForTimeout(3500)
+            await page.close()
+            const got = await reopened()
+            check(what, got.n === right, JSON.stringify({ got, stored: await stored() }))
+        }
+        await clear()
+        await late('a store that answers late and holds nothing keeps what was changed meanwhile', 2, 2)
+        await clear()
+        await seed({ n: 5 })
+        await late('one that answers late and holds something is not written over', 1, 5)
+        await clear()
+        await seedOld({ n: 7 })
+        await late('one that answers late gets what an older build kept, and what was changed since', 1, 8)
     } catch (e) { check('ran to the end', false, e.message.split('\n')[0]) }
     await context.close().catch(() => {})
     rmSync(dir, { recursive: true, force: true })

@@ -141,9 +141,11 @@ export class BloodView {
         const half = new Uint16Array(this.memory.buffer, quads + 56, 4), rect = new Float32Array(this.memory.buffer, quads, 4), key = half.join()
         if (half[3] !== 0x3C00 || rect[2] < this.width || rect[3] < this.height || key === this.grounded) return
         this.grounded = key
-        const value = (h) => { const e = h >> 10 & 31, m = h & 1023, l = e ? (1 + m / 1024) * 2 ** (e - 15) : m * 2 ** -24; return Math.round(255 * Math.min(1, l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055)) }
+        // Half floats, already as a screen shows them.
+        const value = (h) => { const e = h >> 10 & 31, m = h & 1023; return Math.round(255 * Math.min(1, e ? (1 + m / 1024) * 2 ** (e - 15) : m * 2 ** -24)) }
         const css = `rgb(${value(half[0])} ${value(half[1])} ${value(half[2])})`
-        if (this.whole) document.documentElement.style.background = css
+        // The body lies over the document, and is what Safari colors the edges of an iPhone's screen by.
+        if (this.whole) document.documentElement.style.background = document.body.style.background = css
         else { this.box.style.background = css; return }
         let meta = document.querySelector('meta[name=theme-color]:not([media])')
         if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.append(meta) }

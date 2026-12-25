@@ -90,13 +90,13 @@ const checks = [], check = (what, ok, but = '') => { checks.push(ok); console.lo
 /** A page that has drawn nothing may never answer. */
 const soon = (asked) => Promise.race([asked.catch((e) => e.message.split('\n')[0]), new Promise((ok) => setTimeout(ok, 8000, 'no answer'))])
 const frame = (page, timeout) => page.waitForFunction(() => performance.getEntriesByName('blood:frame').length, null, { timeout, polling: 50 }).then(() => true, () => false)
-/** Opens the app and says which build's page came, or "nothing" when none was drawn in time. */
+/** Opens the app and says which build came, its page and every file of code it ran, or "nothing" when none was drawn in time. */
 async function open(page, { within = 15000, path = '' } = {}) {
     const from = Date.now()
     try { await page.goto(site + path, { waitUntil: 'commit', timeout: within }) } catch { return 'nothing' }
     if (!await frame(page, Math.max(1, within - (Date.now() - from)))) return 'nothing'
-    const code = await page.evaluate(() => document.querySelector('script[type=module]').src.match(/code-\w+/)[0])
-    return code === codeOf(A) ? 'A' : code === codeOf(B) ? 'B' : code
+    const codes = await page.evaluate(() => [...new Set([document.querySelector('script[type=module]').src, ...performance.getEntriesByType('resource').map((e) => e.name)].flatMap((u) => u.match(/code-\w+/) ?? []))])
+    return codes.map((code) => code === codeOf(A) ? 'A' : code === codeOf(B) ? 'B' : code).join(' with files of ')
 }
 /** The file of the assets that differs between the builds, as the app itself reads it. */
 const note = (page) => soon(page.evaluate(() => blood.native.files.read('asset:note.txt').then((b) => new TextDecoder().decode(b))))
@@ -146,6 +146,25 @@ await test('a first visit', async (context) => {
     const twice = Object.entries(Object.groupBy(host.log.filter((x) => x.status === 200), (x) => x.path)).filter(([path, all]) => path !== '/' && all.length > 1).map(([path]) => path)
     check('downloads each file of the build once', twice.length === 0, `twice: ${twice.join(' ')}`)
 }, { saved: true })
+
+await test('the edges of the screen, which the browser colors', async (context) => {
+    for (const colorScheme of ['dark', 'light']) {
+        const page = await context.newPage()
+        await page.emulateMedia({ colorScheme })
+        await open(page, { within: 60000 })
+        const shot = (await page.screenshot({ clip: { x: 4, y: 600, width: 1, height: 1 } })).toString('base64')
+        const [drawn, ...around] = await page.evaluate(async (shot) => {
+            const picture = Object.assign(new Image(), { src: `data:image/png;base64,${shot}` }), g = document.createElement('canvas').getContext('2d')
+            await picture.decode()
+            g.drawImage(picture, 0, 0)
+            const parts = (color) => color.match(/\d+/g).slice(0, 3).map(Number)
+            // Safari takes the body's color, others the document's or the one named for them.
+            return [[...g.getImageData(0, 0, 1, 1).data].slice(0, 3), parts(getComputedStyle(document.documentElement).backgroundColor), parts(getComputedStyle(document.body).backgroundColor), parts(document.querySelector('meta[name=theme-color]').content)]
+        }, shot)
+        check(`are the app's own color, ${colorScheme}`, around.every((color) => color.every((v, i) => Math.abs(v - drawn[i]) <= 2)), `drawn ${drawn}, the document, the body and the name ${around.join(' | ')}`)
+        await page.close()
+    }
+})
 
 await test('a server that never answers', async (context) => {
     await visited(context)

@@ -120,6 +120,9 @@ iPhone, iPad, Mac, Android and the web keep the same rule:
   is hidden or closed, another window comes in front of it, and before `vein dev` puts new code in. What the app changes
   as it hears that it was left is written too.
 - It is written in one step: an app killed in the middle still has the one before.
+- On the web the app waits up to four seconds for the browser to hand over what was saved. When it comes later than that,
+  the app has started without it. If nothing was kept, saving goes on, with what was changed meanwhile. If something was,
+  it is left as it is, and nothing is saved until the page is loaded again.
 - `App.save` runs on the app's own thread, so keep it quick. The writing happens beside it.
 - An app woken with nothing on screen writes before it goes back to sleep.
 

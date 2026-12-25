@@ -4,6 +4,19 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.2.9
+
+Three faults of web apps put right. If you have built one with 0.2.7 or 0.2.8, build it again with this and put it on
+your server.
+
+- **A new build of a web app could keep running the old one's code.** Files that did not change were taken from the copy
+  of the build before, and the browser then went on in that build's folder. Put a new build on your server: it puts
+  right what the copies in people's browsers hold.
+- In Safari on an iPhone, the strips above and below a web app have the app's own color, also in the dark.
+- On the web, a page that stood still for four seconds while it started, on a slow phone or a busy computer, came up
+  empty and saved nothing for as long as it was open. It now has what was kept. Where the browser itself is that slow
+  and had nothing kept, what is changed is saved as soon as it answers.
+
 ## 0.2.8
 
 Reads the words in a picture, brings Vein Desktop, a small Mac app for your projects and devices, and puts right what went
