@@ -2,6 +2,14 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+- Shift choosing many rows of a `vein.table` (a shift-click, or shift with the arrows, Page Down or End) is quick however
+  many it takes. At 10,000 rows it could hold the app for a third of a second, at 100,000 for half a minute.
+- A closed `vein.combobox` no longer looks at its options, and an open one looks through them once in each drawing and
+  copies only the ones it shows. With 100,000 options a typed letter took some 65 ms and takes under 7.
+- A `vein.table` no longer stops the app when shift and an arrow are pressed after rows have gone from it.
+
 ## 0.2.5
 
 **Speed**

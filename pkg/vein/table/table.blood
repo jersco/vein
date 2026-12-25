@@ -99,7 +99,7 @@ pub struct Chosen {
     version: u64 = 0
 }
 
-pub fn Chosen.has(c: Chosen, key: u64) -> bool { c.all != (chosen_at(c.keys, key) < c.keys.len() && c.keys[chosen_at(c.keys, key)] == key) }
+pub fn Chosen.has(c: Chosen, key: u64) -> bool { c.all != among(c.keys, key) }
 
 /// How many of `rows` rows are chosen.
 pub fn Chosen.count(c: Chosen, rows: u64) -> u64 { if c.all { rows - std.num.min<u64>(c.keys.len(), rows) } else { c.keys.len() } }
@@ -114,6 +114,31 @@ pub fn Chosen.set(mut c: Chosen, key: u64, on: bool) {
     if want != there { c.version += 1 }
     if want && !there { c.keys.insert(i, key) catch { NotFound {} => {} } }
     if !want && there { let _ = c.keys.remove(i) catch { NotFound {} => key } }
+}
+
+/// `set(key, true)` for many keys at once. One at a time, each would move the rest of the list along.
+priv fn Chosen.set_many(mut c: Chosen, more: [u64]) {
+    // Those that have to change, in order and once each. As in `set`: with `all` they leave `keys`.
+    let changes: Vec<u64> = [k for k in more if among(c.keys, k) == c.all]
+    if changes.len() == 0 { return }
+    changes.sort()
+    changes.dedup()
+    c.version += changes.len()
+    if c.all { c.keys.retain { k => !among(changes, k) }; return }
+    // Merged from the end, in place: only what stands after a new key moves.
+    let old = c.keys.len()
+    for k in changes { c.keys.push(k) }
+    let left = changes.len()
+    let to = c.keys.len()
+    while left > 0 {
+        to -= 1
+        if old > 0 && c.keys[old - 1] > changes[left - 1] { old -= 1; c.keys[to] = c.keys[old] } else { left -= 1; c.keys[to] = changes[left] }
+    }
+}
+
+priv fn among(keys: [u64], key: u64) -> bool {
+    let i = chosen_at(keys, key)
+    i < keys.len() && keys[i] == key
 }
 
 /// Where `key` is or would be in `keys`, which are in order.
@@ -360,10 +385,7 @@ priv fn Table.take<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableSp
             match how {
                 .Only | .Open => { t.chosen.clear(); t.chosen.set(key, true); t.anchor = at }
                 .Also => { t.chosen.set(key, !t.chosen.has(key)); t.anchor = at }
-                .Range => {
-                    let from = std.num.min<u64>(t.anchor, rows - 1)
-                    for p in std.num.min<u64>(from, at)..std.num.max<u64>(from, at) + 1 { t.chosen.set(data.row_key(t.row(p, rows)), true) }
-                }
+                .Range => t.choose_span(t.anchor, at, data)
             }
             return .Some(.Chose)
         }
@@ -383,7 +405,7 @@ priv fn Table.take<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableSp
             t.moves += 1
             if spec.select == .None { return .None }
             if range && spec.select == .Many {
-                for p in std.num.min<u64>(from, next)..std.num.max<u64>(from, next) + 1 { t.chosen.set(data.row_key(t.row(p, rows)), true) }
+                t.choose_span(from, next, data)
             } else {
                 t.chosen.clear()
                 t.chosen.set(data.row_key(t.row(next, rows)), true)
@@ -437,6 +459,16 @@ priv fn Table.take<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableSp
         }
     }
     .None
+}
+
+/// Chooses every row from one place on screen to another, either way round. A place that the rows no longer reach
+/// counts as the last one.
+priv fn Table.choose_span<R: vein.TableRows>(mut t: Table, a: u64, b: u64, data: R) {
+    let rows = data.row_count()
+    let first = std.num.min<u64>(std.num.min<u64>(a, b), rows - 1)
+    let last = std.num.min<u64>(std.num.max<u64>(a, b), rows - 1)
+    let keys: Vec<u64> = [data.row_key(t.row(p, rows)) for p in first..last + 1]
+    t.chosen.set_many(keys)
 }
 
 /// Opens the menu of the row at a place, which is chosen for it where it was not among the chosen.
