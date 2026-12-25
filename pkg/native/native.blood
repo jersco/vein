@@ -1,0 +1,245 @@
+/// What modules use to talk to the phone. An app only needs `Reply` and `Error`.
+///
+/// A module's functions queue a call and return its id. The phone answers with events, which the app's
+/// `heard` turns into messages:
+///
+/// ```blood
+/// .Refresh => { health.today(mut cmds, .Steps) }
+/// .Health(.Today { value, .. }) => s.steps = value
+/// ```
+///
+/// Arguments and answers are packed bytes, handed over by pointer. Integers are 8 bytes, little-endian. Text
+/// and lists start with their length. `Packet.swift` reads and writes the same thing.
+namespace native
+
+pub struct Args { priv w: Vec<u8> = [] }
+
+pub fn Args.new() -> Args { Args {} }
+pub fn Args.int(move a: Args, x: i64) -> Args { a.w.push_u64_le(x.to_u64()); a }
+pub fn Args.num(move a: Args, x: f64) -> Args { a.w.push_u64_le(x.to_bits()); a }
+pub fn Args.flag(move a: Args, on: bool) -> Args { a.w.push(if on { 1u8 } else { 0u8 }); a }
+pub fn Args.text(move a: Args, s: str) -> Args { a.data(s) }
+pub fn Args.word(move a: Args, x: u64) -> Args { a.w.push_u64_le(x); a }
+pub fn Args.byte(move a: Args, b: u8) -> Args { a.w.push(b); a }
+pub fn Args.data(move a: Args, b: [u8]) -> Args {
+    a.w.push_u64_le(b.len())
+    for x in b { a.w.push(x) }
+    a
+}
+
+/// The packed bytes.
+pub fn Args.packed(move a: Args) -> Vec<u8> { move a.w }
+
+/// Ends a running call, such as a location watch.
+pub fn stop<Msg>(mut c: ui.Cmds<Msg>, id: u64) { let _ = c.native("native.stop", Args.new().int(id.to_i64()).packed()) }
+
+/// Why the phone could not do something. `code` is short and stable: "denied", "missing", "cancelled",
+/// "unavailable" or "failed". `words` is for people.
+@derive(Eq)
+pub struct Error { pub code: str, pub words: str }
+
+/// One answer or event from the phone.
+pub struct Reply {
+    /// The call it answers, or 0 for something that happened by itself.
+    pub id: u64
+    pub module: str
+    pub event: str
+    pub error: Option<Error>
+    priv body: Vec<u8>
+    priv at: u64 = 0
+}
+
+/// Reads what the host sent.
+pub fn Reply.read(id: u64, bytes: [u8]) -> Reply {
+    let r = Reply { id, module: "", event: "", error: .None, body: copy(bytes, 0, bytes.len()) }
+    r.module = r.text()
+    r.event = r.text()
+    if !r.flag() { r.error = .Some(Error { code: r.text(), words: r.text() }) }
+    r
+}
+
+priv fn copy(b: [u8], from: u64, n: u64) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(n)
+    for i in from..from + n { v.push(b[i]) }
+    v
+}
+
+priv fn Reply.word(mut r: Reply) -> u64 {
+    if r.at + 8 > r.body.len() { r.at = r.body.len(); return 0 }
+    r.at += 8
+    std.bytes.load_u64_le(r.body, r.at - 8)
+}
+/// Reads the next value. A value that is not there reads as 0, false or "".
+pub fn Reply.int(mut r: Reply) -> i64 { r.word().to_i64() }
+pub fn Reply.num(mut r: Reply) -> f64 { std.f64.from_bits(r.word()) }
+pub fn Reply.flag(mut r: Reply) -> bool {
+    if r.at >= r.body.len() { return false }
+    r.at += 1
+    r.body[r.at - 1] != 0u8
+}
+pub fn Reply.data(mut r: Reply) -> Vec<u8> {
+    let n = r.word()
+    if n > r.body.len() - r.at { r.at = r.body.len(); return [] }
+    let from = r.at
+    r.at += n
+    copy(r.body, from, n)
+}
+pub fn Reply.text(mut r: Reply) -> str { std.text.from_utf8(r.data()) ?? "" }
+/// How many entries of a list follow.
+pub fn Reply.count(mut r: Reply) -> u64 { std.num.min<u64>(r.word(), r.body.len()) }
+
+/// What a test says the phone answers: from which module, what happened, and what comes with it. A feature's `fake` makes
+/// these from its declaration, and `testing.Phone` delivers them.
+pub struct Answer {
+    pub module: str
+    pub event: str
+    /// What went wrong, if it did.
+    pub error: Option<native.Error> = .None
+    /// What comes with it, packed as the module reads it.
+    pub body: Vec<u8> = []
+    /// Seconds until it arrives.
+    pub after: f32 = 0.0
+}
+
+pub fn answer(module: str, event: str, move body: native.Args) -> Answer { Answer { module: module.clone(), event: event.clone(), body: body.packed() } }
+
+/// A call that could not be done. `code` is "denied", "missing", "cancelled", "unavailable" or "failed".
+pub fn failure(module: str, code: str, words: str) -> Answer {
+    Answer { module: module.clone(), event: "failed", error: .Some(native.Error { code: code.clone(), words: words.clone() }) }
+}
+
+/// The same answer, `secs` seconds later.
+pub fn Answer.slowly(move a: Answer, secs: f32) -> Answer { a.after = secs; a }
+
+/// The bytes a host would send.
+pub fn Answer.packet(a: Answer) -> Vec<u8> {
+    let head = native.Args.new().text(a.module).text(a.event).flag(a.error is .None)
+    if a.error is .Some(e) { head = head.text(e.code).text(e.words) }
+    let bytes = head.packed()
+    for b in a.body { bytes.push(b) }
+    bytes
+}
+
+/// As the app would get it, for a test of a module's reader: `let r = health.fake.here(true).reply()`.
+pub fn Answer.reply(a: Answer) -> Reply { Reply.read(1u64, a.packet()) }
+
+/// The host's side, in `BloodViewController.m`.
+pub extern service Phone {
+    fn call(host: u64, id: u64, name: [u8], args: [u8]) = "blood_native_call"
+    /// Seconds since 1970, and how many of them the time zone is ahead of UTC.
+    fn now() -> f64 = "blood_native_now"
+    fn zone() -> f64 = "blood_native_zone"
+    /// Whether this host can put its views on top of Blood's drawing: 0 not, 1 it can, 2 it draws them into the picture.
+    fn over() -> u32 = "blood_native_over"
+}
+
+/// The event that carries an answer. `a` and `b` are the low and high half of the id.
+pub const EV_NATIVE: u32 = 258u32
+
+pub fn id_of(a: i32, b: i32) -> u64 { a.to_i64().to_u64() & 0xFFFFFFFFu64 | (b.to_i64().to_u64() << 32u64) }
+
+/// An answer or event for an app that is not on screen: `update` runs and its calls are made, and nothing is drawn.
+pub const EV_WAKE: u32 = 270u32
+
+/// Says that the app has finished what an event with a `job` asked of it: a push that came, a task that came due. The
+/// system gives only seconds, and gives less to an app that takes them all. An `update` that asks the phone for nothing
+/// is done by itself when it returns.
+pub fn done<Msg>(mut c: ui.Cmds<Msg>, job: u64, ok: bool = true) { let _ = c.native("native.done", Args.new().int(job.to_i64()).flag(ok).packed()) }
+
+/// Hands `call` the pictures to load, where the native views are and the calls `on` asked for. The app loop does this
+/// after each frame. `over` says what the host can put on top of Blood's drawing: see `Phone.over`.
+pub fn flush<Msg>(mut w: ui.Scene<Msg>, over: || -> u32, call: |u64, str, [u8]|) {
+    w.settle_caret()
+    for p in w.pictures.calls { call(0, "picture.load", Args.new().int(p.slot.to_i64()).text(p.source).num(p.w.to_f64()).num(p.h.to_f64()).packed()) }
+    w.pictures.calls.clear()
+    let all = w.native_places()
+    if all.len() > 0 { let can = over(); w.settle_natives(all, can > 0u32, can == 2u32) }
+    let views = places(w, all)
+    w.carets_sent()
+    if views != w.native_told {
+        call(0, "view.place", views)
+        w.native_told = move views
+    }
+    if w.native.is_empty() { return }
+    for c in w.native { call(c.id, c.name, c.args) }
+    w.native.clear()
+}
+
+/// Gives the app an answer or event. `heard` is the app's own; what a native view says goes to its `send` instead.
+@inline
+pub fn deliver<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], heard: |mut A, mut Reply| -> Option<Msg>) {
+    let r = Reply.read(id, bytes)
+    // The wake asked for with "@clock.wake". No module of an app can be named so. This event draws nothing, so a frame is asked for: it writes the words that
+    // are due, and asks for the next wake.
+    if r.module == "@clock" { w.woke(); w.repaint(); return }
+    // Said by a Mac or an iPad. The next event's end tells it what to list.
+    if r.module == "@menu" { w.has_menu_bar(); w.repaint(); return }
+    if r.module == "view" && r.event == "focus" { ui.drop_focus(mut w); w.typing_in(id); return }
+    if r.module == "view" && r.event == "blur" { w.stopped_typing(id); return }
+    if r.module == "view" && r.event == "caret" { let has = r.flag(); let words = r.text(); let units = r.int().to_u64(); w.editor_caret(id, has, words, units, r.num().to_f32(), r.num().to_f32(), r.num().to_f32()); return }
+    if r.module == "view" && r.event == "key" { ui.editor_key(mut w, mut app, id, r.int()); return }
+    if r.module == "view" { ui.native_said(mut w, mut app, id, copy(bytes, 0, bytes.len())); return }
+    if heard(mut app, mut r) is .Some(msg) { ui.dispatch(mut w, mut app, msg) }
+}
+
+/// The same as `deliver` for an app that may not be on screen: it draws nothing, so what `update` starts with `cmds.after`
+/// does not run. What `update` asks the phone for joins the calls still waiting in `w.native`, and the answer is true
+/// when there is any.
+@inline
+pub fn wake<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: u64, bytes: [u8], heard: |mut A, mut Reply| -> Option<Msg>) -> bool {
+    let r = Reply.read(id, bytes)
+    if r.module == "@clock" { return false }
+    if r.module == "@menu" { w.has_menu_bar(); return false }
+    if heard(mut app, mut r) is .Some(msg) { return native.asleep(mut w, mut app, msg) }
+    false
+}
+
+/// `update` for a message that came while nothing is drawn. True when it asked the phone for something.
+@inline
+pub fn asleep<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, msg: Msg) -> bool {
+    let c = ui.Cmds.new<Msg>()
+    c.serial = w.native_serial
+    c.wall = w.wall.now
+    ui.App.on(mut app, msg, mut c)
+    w.native_serial = c.serial
+    let asked = false
+    for x in c.calls { w.native.push(ui.NativeCall { id: x.id, name: x.name.clone(), args: x.args.clone() }); asked = true }
+    w.keep_moments(mut c)
+    asked
+}
+
+/// Puts a UIKit view in the screen. `kind` is `module.view`, like "map.map"; the module makes it in its Swift
+/// `view(_:)`. `args` set it up and are sent again when they change. `send` turns what it says into a message. It shows
+/// through a hole in Blood's drawing. With `over` it lies on top, so that what Blood draws there, such as a panel, shows where
+/// the view is clear. On Android that is for views that stand still between changes, such as text: Blood shows a picture of
+/// it. While something covers such a view nothing of it shows: draw what stands in for it when `v.native_covered(key)`.
+@inline
+pub fn view<Msg>(mut v: ui.View<Msg>, key: str, kind: str, move args: Args, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |mut Reply| -> Option<Msg>, over: bool = false) {
+    if v.native_box(key, kind, args.packed(), w, h, radius, over) is .Some(bytes) {
+        let r = Reply.read(0, bytes)
+        if send(mut r) is .Some(msg) { v.native_reply(move msg) }
+    }
+}
+
+priv fn Args.rect(move a: Args, r: ui.Rect) -> Args { a.num(r.x.to_f64()).num(r.y.to_f64()).num(r.w.to_f64()).num(r.h.to_f64()) }
+
+/// An editor's arguments with what it is told of its caret and keys after them.
+priv fn editor_args<Msg>(w: ui.Scene<Msg>, id: u64, args: Vec<u8>) -> Vec<u8> {
+    let r = Reply { id: 0, module: "", event: "", error: .None, body: args.clone() }
+    let (asked, claimed, serial, units) = w.editor_talk(id, r.text())
+    let out = args.clone()
+    for b in Args.new().flag(asked).flag(claimed).int(serial.to_i64()).int(units.to_i64()).packed() { out.push(b) }
+    out
+}
+
+priv fn places<Msg>(w: ui.Scene<Msg>, all: Vec<ui.NativePlace>) -> Vec<u8> {
+    if all.len() == 0 { return [] }
+    let a = Args.new().int(all.len().to_i64())
+    for p in all {
+        let n = w.slab.v.natives[p.view]
+        let s = p.at
+        a = a.int(n.key.to_i64()).text(n.kind).data(if n.kind == "text.editor" { editor_args(w, n.key, n.args) } else { n.args.clone() }).rect(s.rect).rect(s.clip).num(s.radii.tl.to_f64()).num(s.turn.to_f64()).flag(s.visible).flag(n.over).int(p.covers.len().to_i64())
+        for r in p.covers { a = a.rect(r) }
+    }
+    a.packed()
+}

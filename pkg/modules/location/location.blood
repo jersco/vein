@@ -1,0 +1,63 @@
+/// Where the phone is, and what addresses places have.
+namespace location
+
+/// Degrees, meters, meters per second and seconds since 1970. `speed` and `course` are negative when unknown.
+@derive(Copy, native.Data)
+pub struct Place { pub latitude: f64, pub longitude: f64, pub accuracy: f64, pub altitude: f64, pub speed: f64, pub course: f64, pub time: f64 }
+
+/// What stands at a place, as far as the map knows. Any part may be "". `area` is the state, province or county.
+@derive(native.Data)
+pub struct Address { pub name: str = "", pub street: str = "", pub city: str = "", pub area: str = "", pub postcode: str = "", pub country: str = "", pub country_code: str = "" }
+
+/// A place found by words.
+@derive(native.Data)
+pub struct Spot { pub latitude: f64, pub longitude: f64, pub address: Address }
+
+@derive(native.Events)
+pub enum Event {
+    At(Place)
+    /// The address that `address_of` asked for.
+    Named(Address)
+    /// The places `find` knows by those words, the likeliest first. Empty where it knows none.
+    Found(Vec<Spot>)
+    /// Where the top of the phone points, in degrees from north.
+    Heading(f64)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// One answer. Asks for permission the first time.
+    Once
+    /// Sends `At` whenever the phone moved about `meters`, until `native.stop`.
+    @native.Calls(stays: true)
+    Watch { meters: f64 }
+    /// Sends `Heading`, until `native.stop`.
+    @native.Calls(stays: true)
+    Compass
+    AddressOf { latitude: f64, longitude: f64 }
+    Find { words: str }
+}
+
+/// One answer. Asks for permission the first time.
+pub fn once<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Once) }
+/// Sends `At` whenever the phone moved about `meters`, until `native.stop`.
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>, meters: f64) -> u64 { native.send(mut c, Call.Watch { meters }) }
+/// Sends `Heading`, until `native.stop`.
+pub fn compass<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Compass) }
+/// The address at a place, answered with `Named`. It asks the maps of Apple or Google, so it needs a connection, and no
+/// permission.
+pub fn address_of<Msg>(mut c: ui.Cmds<Msg>, latitude: f64, longitude: f64) -> u64 { native.send(mut c, Call.AddressOf { latitude, longitude }) }
+/// Where an address or a place's name is, answered with `Found`. The same maps, so the same needs.
+pub fn find<Msg>(mut c: ui.Cmds<Msg>, words: str) -> u64 { native.send(mut c, Call.Find { words: words.clone() }) }
+
+/// Meters between two places, along the ground.
+pub fn Place.distance(a: Place, b: Place) -> f64 {
+    let rad = 0.017453292519943295
+    let x = std.f64.sin((b.latitude - a.latitude) * rad / 2.0)
+    let y = std.f64.sin((b.longitude - a.longitude) * rad / 2.0)
+    let h = x * x + std.f64.cos(a.latitude * rad) * std.f64.cos(b.latitude * rad) * y * y
+    2.0 * 6371008.8 * std.f64.asin(std.f64.sqrt(h))
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

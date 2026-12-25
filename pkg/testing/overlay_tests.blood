@@ -1,0 +1,398 @@
+/// `View.present`: one life for every overlay. Asked for from deep in the app, it is over the whole window; `draw`
+/// does not run while it comes and goes; the way out needs nobody to keep asking, and answers to nothing.
+namespace testing.overlay_tests
+
+pub enum Part { Go }
+pub enum Msg { Open, Close, Under, Left(ui.Left), Second(ui.Left), Draft(str), Find(str), Alert(u64), Dialog(Option<u64>), Ask, Part(Part), Inner, Shut }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    open: bool = false
+    second: bool = false
+    /// The app no longer asks for the card at all.
+    forgets: bool = false
+    /// What the card shows, which the app can lose.
+    name: Option<str> = .None
+    writes: bool = false
+    alerts: bool = false
+    asks: bool = false
+    under: u64 = 0u64
+    closes: u64 = 0u64
+    said: Vec<ui.Left> = []
+    seconds: Vec<ui.Left> = []
+    picked: u64 = 9u64
+    /// A component of its own with an overlay, an overlay over that, and one that hangs from a box.
+    parts: bool = false
+    inner: bool = false
+    went: u64 = 0u64
+    hangs: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Open => s.open = true
+        .Close => { s.open = false; s.closes += 1 }
+        .Under => s.under += 1
+        .Left(l) => { s.said.push(l); s.open = false }
+        .Second(l) => { s.seconds.push(l); s.second = false }
+        .Draft(x) => { let _ = x }
+        .Find(x) => { let _ = x }
+        .Alert(i) => { s.picked = i; s.alerts = false }
+        .Dialog(i) => { s.picked = i ?? 7u64; s.asks = false }
+        .Ask => s.alerts = true
+        .Part(_) => { s.went += 1; s.parts = false }
+        .Inner => s.inner = true
+        .Shut => s.inner = false
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("app", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        sui.button(mut v, e, "open", "Open", sui.ButtonSpec {}, .Open)
+        sui.text_field(mut v, e, "find", "Find", "") { move x => .Find(move x) }
+        v.scroll("list", ui.Box { h: .Fixed(120.0) }) { mut v =>
+            v.row("row", ui.Box {}) { mut v => s.card(mut v, e) }
+        }
+        v.col("low", ui.Box { h: .Fill, justify: .Center }) { mut v => sui.button(mut v, e, "under", "Under", sui.ButtonSpec {}, .Under) }
+        sui.alert(mut v, e, "sure", s.alerts, "Sure?", "It cannot be undone.", [sui.Action { words: "No", role: .Cancel }, sui.Action { words: "Yes" }]) { i => .Alert(i) }
+        if s.parts {
+            v.scope("part", |move m: Part| -> Msg { .Part(m) }) { mut v => part(mut v) }
+        }
+        s.hanging(mut v, e)
+        sui.confirmation_dialog(mut v, e, "which", if s.asks { .Some(ui.Rect { x: 10.0, y: 10.0, w: 10.0, h: 10.0 }) } else { Option<ui.Rect>.None }, "Which?", [sui.Action { words: "This" }]) { i => .Dialog(i) }
+    }
+}
+
+/// An overlay an app makes itself, asked for from inside a row of a short list.
+pub fn App.card(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    if !s.forgets {
+        let left = v.present("card", ui.Layer { open: s.open }) { mut v, move at =>
+            v.col("place", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.sheet)), blocks_input: true })
+                v.col("panel", ui.Box { w: .Fixed(280.0), gap: 8.0, style: st }) { mut v =>
+                    v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                    sui.text(mut v, e, "words", s.name ?? "Card", .Body, .Primary)
+                    if s.writes {
+                        sui.text_field(mut v, e, "say", "Reply", "") { move x => .Draft(move x) }
+                        v.takes_focus()
+                    }
+                    sui.button(mut v, e, "done", "Done", sui.ButtonSpec {}, .Close)
+                }
+            }
+        }
+        if left is .Some(l) { v.answer(.Left(l)) }
+    }
+    let second = v.present("second", ui.Layer { open: s.second }) { mut v, move at =>
+        v.col("place", ui.Box { h: .Fill, justify: .End, align: .Center }) { mut v =>
+            v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            sui.text(mut v, e, "words", "On top", .Body, .Primary)
+        }
+    }
+    if second is .Some(l) { v.answer(.Second(l)) }
+}
+
+/// A component that knows nothing of the app: what its overlay sends goes through `View.scope`'s wrapping.
+fn part(mut v: ui.View<Part>) {
+    v.button("own", "Own", .Go)
+    let _ = v.present("parts", ui.Layer { open: true }) { mut v, move at =>
+        v.col("place", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            v.button("go", "Go on", .Go)
+        }
+    }
+}
+
+/// An overlay that opens one over itself, and hangs from the box beside its call.
+pub fn App.hanging(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    v.col("anchor", ui.Box { h: .Fixed(40.0) }) { mut v => sui.text(mut v, e, "words", "Anchor", .Body, .Primary) }
+    let _ = v.present("hung", ui.Layer { open: s.hangs, near: ui.Near.Key("anchor") }) { mut v, move at =>
+        v.col("place", ui.Box { h: .Fill }) { mut v =>
+            v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            sui.text(mut v, e, "where", "Hangs at ${at.from.y.to_i32()}", .Body, .Primary)
+            sui.button(mut v, e, "more", "More", sui.ButtonSpec {}, .Inner)
+            let left = v.present("inner", ui.Layer { open: s.inner }) { mut v, move at =>
+                v.col("card", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                    v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                    sui.button(mut v, e, "shut", "Shut", sui.ButtonSpec {}, .Close)
+                }
+            }
+            if left is .Some(_) { v.answer(.Shut) }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// How much of the words `words` the last frame shows, or `.None` when nothing draws them: VoiceOver is not asked.
+fn drawn(p: testing.Phone<Msg>, words: str) -> Option<f32> {
+    let n = p.w.slab.v.decl.len()
+    for i in 0..n {
+        let at = p.w.slab.v.decl.text_at[i].to_u64()
+        let len = p.w.slab.v.decl.text_len[i].to_u64()
+        if len != words.len { continue }
+        if std.bytes.eq(p.w.slab.v.decl.bytes[at..at + len], words) { return .Some(p.w.slab.shown.alpha[i]) }
+    }
+    .None
+}
+
+/// The app changed by itself, as when something arrives from outside.
+fn redraw(mut p: testing.Phone<Msg>, mut app: App) {
+    p.w.invalidate()
+    p.show(mut app)
+}
+
+test "asked for inside a short list it is over the whole window, and draw does not run while it comes or goes" {
+    let (p, app) = ready()
+    p.exactly()
+    let before = p.work()
+    assert p.tap(mut app, "Open")
+    assert p.settle(mut app)
+    let came = p.work().since(before)
+    assert p.check(came.motions == 0 && came.draws() <= 4, "opening drew ${came.draws()} times, ${came.motions} to move, in ${came.frames} frames")
+    let card = p.rect("Card")
+    assert p.check(card.y > 300.0, "in the middle of the window, not of the list: ${card.y}")
+    let mid = p.work()
+    p.tap_at(mut app, 20.0, 700.0)
+    assert p.check(app.said.len() == 1u64 && app.said[0u64] == ui.Left.Outside && !app.open, "a touch outside says so")
+    assert p.check(app.under == 0u64, "and reaches nothing under it")
+    assert p.settle(mut app)
+    let went = p.work().since(mid)
+    assert p.check(went.motions == 0 && went.draws() <= 5, "closing drew ${went.draws()} times, ${went.motions} to move, in ${went.frames} frames")
+    assert drawn(p, "Card") is .None
+}
+
+test "Escape and a screen reader's Dismiss close only the one on top" {
+    let (p, app) = ready()
+    assert p.tap(mut app, "Open")
+    assert p.settle(mut app)
+    app.second = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.check(!p.sees("Card"), "VoiceOver stays in the top one")
+    assert p.key(mut app, "escape")
+    assert p.settle(mut app)
+    assert p.check(app.seconds.len() == 1u64 && app.seconds[0u64] == ui.Left.Escape && app.open && app.said.len() == 0u64, "Escape closed the top one only")
+    assert p.back(mut app)
+    assert p.settle(mut app)
+    assert p.check(app.said.len() == 1u64 && app.said[0u64] == ui.Left.Reader && !app.open, "Dismiss closed the other")
+}
+
+test "the app stops asking while it closes: it goes on its way, deaf to touches and unknown to VoiceOver" {
+    let (p, app) = ready()
+    let low = p.rect("Under")
+    assert p.tap(mut app, "Open")
+    assert p.settle(mut app)
+    let done = p.rect("Done")
+    p.exactly()
+    app.open = false
+    app.forgets = true
+    redraw(mut p, mut app)
+    p.wait(mut app, 0.05)
+    let part = drawn(p, "Card") ?? -1.0
+    assert p.check(part > 0.05 && part < 0.95, "on its way out: $part")
+    assert p.check(!p.sees("Card"), "VoiceOver no longer finds it")
+    p.tap_at(mut app, done.x + done.w / 2.0, done.y + done.h / 2.0)
+    assert p.check(app.closes == 0u64, "its button is dead")
+    p.tap_at(mut app, low.x + low.w / 2.0, low.y + low.h / 2.0)
+    assert p.check(app.under == 1u64, "what is under it answers at once")
+    assert p.settle(mut app)
+    assert p.check(drawn(p, "Card") is .None, "and then it is gone")
+}
+
+test "opened again while it closes with something else in it, only the new is there" {
+    let (p, app) = ready()
+    app.name = .Some("Ann")
+    assert p.tap(mut app, "Open")
+    assert p.settle(mut app)
+    p.exactly()
+    app.open = false
+    redraw(mut p, mut app)
+    p.wait(mut app, 0.05)
+    let part = drawn(p, "Ann") ?? -1.0
+    assert p.check(part > 0.05 && part < 0.95, "on its way out: $part")
+    app.name = .Some("Bo")
+    app.open = true
+    redraw(mut p, mut app)
+    let again = drawn(p, "Bo") ?? -1.0
+    assert p.check(drawn(p, "Ann") is .None, "the old is dropped at once")
+    assert p.check(again > part - 0.2, "and it turns round from where it was: $part then $again")
+    assert p.settle(mut app)
+    assert p.check(p.sees("Bo") && (drawn(p, "Bo") ?? 0.0) > 0.99, "there")
+}
+
+test "what it showed is gone from the app, and is still seen going" {
+    let (p, app) = ready()
+    app.name = .Some("Ann")
+    assert p.tap(mut app, "Open")
+    assert p.settle(mut app)
+    p.exactly()
+    app.name = .None
+    app.open = false
+    redraw(mut p, mut app)
+    p.wait(mut app, 0.05)
+    assert p.check(drawn(p, "Card") is .None && (drawn(p, "Ann") ?? 0.0) > 0.05, "Ann leaves, not a card with nobody in it")
+    assert p.settle(mut app)
+    assert p.check(drawn(p, "Ann") is .None, "gone")
+}
+
+priv enum Hung { Press }
+
+priv struct Posed { zoom: bool = false }
+
+impl ui.App<Hung> for Posed {
+    fn draw(s: Self, mut v: ui.View<Hung>) {
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 80.0, top: 300.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("posed", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }) { mut v =>
+                v.button_box("here", "Here", .Fill, .Fill, v.style(ui.Style {}), .Press)
+                if s.zoom { v.zoom(0.5, 0.5, 0.5) } else { v.turn(90.0) }
+                let _ = v.present("over", ui.Layer { open: true, near: .Key("here"), holds: .Nothing }) { mut v, move at =>
+                    v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: at.from.x, top: at.from.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.button_box("mark", "Mark", .Fixed(at.from.w), .Fixed(at.from.h), v.style(ui.Style {}), .Press)
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: Hung, mut _cmds: ui.Cmds<Hung>) {}
+}
+
+test "an overlay hangs from a turned or zoomed box as it is seen, and stands upright itself" {
+    for zoom in [false, true] {
+        let p = testing.phone<Hung>()
+        let app = Posed { zoom }
+        p.show(mut app)
+        p.wait(mut app, 1.0)
+        let (here, mark) = (p.rect("Here"), p.rect("Mark"))
+        assert p.check(std.f32.abs(here.w - (if zoom { 100.0 } else { 40.0 })) < 1.0, "as seen, ${here.w} by ${here.h}")
+        assert p.check(std.f32.abs(mark.x - here.x) + std.f32.abs(mark.y - here.y) + std.f32.abs(mark.w - here.w) + std.f32.abs(mark.h - here.h) < 2.0, "hangs at ${mark.x}, ${mark.y}, ${mark.w} by ${mark.h} from ${here.x}, ${here.y}, ${here.w} by ${here.h}")
+    }
+}
+
+test "a field of an overlay is read by its label" {
+    let (p, app) = ready()
+    app.writes = true
+    app.open = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.sees("Reply")
+}
+
+test "the keyboard goes back to the field that had it" {
+    let (p, app) = ready()
+    assert p.tap(mut app, "Find")
+    assert p.settle(mut app)
+    let had = p.w.eph.focus
+    assert ui.engine.current_field(p.w, had) is .Some(_)
+    app.writes = true
+    app.open = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.check(p.w.eph.focus != had && ui.engine.current_field(p.w, p.w.eph.focus) is .Some(_), "the overlay's field takes it")
+    app.open = false
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.check(p.w.eph.focus == had, "back where it was")
+}
+
+test "an alert comes and goes without draw, is left only by its buttons or Escape, and turns round halfway" {
+    let (p, app) = ready()
+    p.exactly()
+    let before = p.work()
+    app.alerts = true
+    redraw(mut p, mut app)
+    p.wait(mut app, 0.06)
+    let part = drawn(p, "Sure?") ?? -1.0
+    assert p.check(part > 0.05 && part < 1.0, "on its way in: $part")
+    assert p.settle(mut app)
+    p.tap_at(mut app, 20.0, 30.0)
+    assert p.check(app.alerts, "a touch outside does nothing")
+    assert p.check(app.under == 0u64 && !p.sees("Under"), "and nothing under it can be reached")
+    assert p.tap(mut app, "Yes")
+    assert p.check(app.picked == 1u64, "Yes")
+    assert p.settle(mut app)
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0 && spent.draws() <= 8, "draw ran ${spent.draws()} times, ${spent.motions} to move, in ${spent.frames} frames")
+    app.alerts = true
+    redraw(mut p, mut app)
+    p.wait(mut app, 0.05)
+    assert p.key(mut app, "escape")
+    assert p.check(app.picked == 0u64 && !app.alerts, "Escape is No, on the way in too")
+    p.wait(mut app, 0.03)
+    app.alerts = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.check((drawn(p, "Sure?") ?? 0.0) > 0.99, "and back again")
+}
+
+test "a confirmation dialog is left by a touch outside, Escape or Dismiss" {
+    let (p, app) = ready()
+    app.asks = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    p.tap_at(mut app, 20.0, 30.0)
+    assert p.check(app.picked == 7u64 && !app.asks, "outside sends none")
+    assert p.settle(mut app)
+    app.picked = 9u64
+    app.asks = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.key(mut app, "escape")
+    assert p.check(app.picked == 7u64 && !app.asks, "so does Escape")
+    assert p.settle(mut app)
+    app.picked = 9u64
+    app.asks = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.back(mut app)
+    assert p.check(app.picked == 7u64 && !app.asks, "and Dismiss")
+}
+
+test "with less motion it is there at once and gone at once" {
+    let (p, app) = ready()
+    p.less_motion()
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Open")
+    assert p.check((drawn(p, "Card") ?? 0.0) > 0.99, "there")
+    app.open = false
+    redraw(mut p, mut app)
+    assert p.check(drawn(p, "Card") is .None, "gone")
+}
+
+test "a component inside View.scope presents too, and what its overlay sends is wrapped" {
+    let (p, app) = ready()
+    app.parts = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Go on")
+    assert p.check(app.went == 1u64 && !app.parts, "went ${app.went}")
+    assert p.settle(mut app)
+    assert p.check(drawn(p, "Go on") is .None, "and the component gone with its overlay")
+}
+
+test "one over another hangs from the box it names" {
+    let (p, app) = ready()
+    let anchor = p.rect("Anchor")
+    app.hangs = true
+    redraw(mut p, mut app)
+    assert p.settle(mut app)
+    assert p.check(drawn(p, "Hangs at ${anchor.y.to_i32()}") is .Some(_), "where the anchor is: ${anchor.y}")
+    assert p.tap(mut app, "More")
+    assert p.settle(mut app)
+    assert p.check(!p.sees("More") && p.sees("Shut"), "the newer one is on top")
+    assert p.key(mut app, "escape")
+    assert p.settle(mut app)
+    assert p.check(p.sees("More") && !p.sees("Shut"), "Escape shuts it first")
+}

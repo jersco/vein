@@ -1,0 +1,109 @@
+/// What `vein add` and `vein new plugin` do to text. Git and blood pkg are tried by hand.
+namespace vein.brought_tests
+
+fn git_of(word: str) -> str {
+    match vein.spec(word, false) { .Git { url, pin } => "$url | $pin", .Folder(path) => "folder $path", .Name(n) => "name $n" }
+}
+
+test "what follows vein add is a module, a git address or a folder" {
+    assert git_of("camera") == "name camera" && git_of("../torch") == "folder ../torch" && git_of("~/torch") == "folder ~/torch"
+    assert git_of("github.com/you/vein-torch") == "https://github.com/you/vein-torch | "
+    assert git_of("github.com/you/vein-torch@v1.2.0") == "https://github.com/you/vein-torch | v1.2.0"
+    assert git_of("git@github.com:you/vein-torch.git@main") == "git@github.com:you/vein-torch.git | main"
+    assert git_of("ssh://git@host.example/torch") == "ssh://git@host.example/torch | "
+    assert git_of("file:///tmp/torch/@v1.0.0") == "file:///tmp/torch | v1.0.0"
+    assert vein.likely_name("https://github.com/you/vein-torch.git") == "torch" && vein.likely_name("git@host.example:Flash-Light") == "flash_light"
+}
+
+test "the newest version is found, and the newest that changes nothing an app uses" {
+    assert (vein.version_of("v1.2.3") ?? "") == "1.2.3" && vein.version_of("2.0.0-beta") is .None && vein.version_of("main") is .None
+    let tags: Vec<str> = ["v1.0.0", "v1.10.0", "v1.9.0", "v2.0.0", "nightly"]
+    let big = vein.newest_of(tags, "v1.0.0")
+    assert big.0 == "v2.0.0" && big.1 == "v1.10.0"
+    let small = vein.newest_of(["0.1.0", "0.1.4", "0.2.0"], "0.1.0")
+    assert small.0 == "0.2.0" && small.1 == "0.1.4"
+    let r = vein.read_remote("ref: refs/heads/main\tHEAD\nabc\tHEAD\nabc\trefs/heads/main\ndef\trefs/tags/v1.0.0\nghi\trefs/tags/v1.0.0^{}\n")
+    assert r.main == "main" && r.branches.len() == 1 && r.tags.len() == 1 && r.tags[0] == "v1.0.0"
+}
+
+const PACK: str = "Package {\n    name: \"shop\"\n    deps: [Dep { name: \"ui\" }, // Dep { name: \"no\" }\n        Dep { name: \"torch\", source: .Git { url: \"https://host.example/torch\", tag: \"v1.0.0\" }, allow_ffi: true }]\n}\n"
+
+test "a plugin from git is read from package.blood and taken out whole" {
+    let all = vein.wishes(PACK)
+    assert all.len() == 2 && all[1].name == "torch" && all[1].url == "https://host.example/torch" && all[1].pin == "v1.0.0" && all[0].url == ""
+    let less = vein.without_dep(PACK, "torch") ?? ""
+    assert vein.wishes(less).len() == 1 && !less.contains("host.example") && less.contains("name: \"shop\"")
+}
+
+test "package.lock is read, and a checksum that is no folder's name is left out" {
+    let lock = "Lock {\n  deps: [\n    LockedDep {\n      name: \"torch\"\n      url: \"https://host.example/torch\"\n      version: \"0.1.0\"\n      ref: \"refs/tags/v1.0.0\"\n      commit: \"b9a4\"\n      hash: \"blake3:eeb0\"\n    }\n    LockedDep {\n      name: \"bad\"\n      hash: \"blake3:../../x\"\n    }\n  ]\n}\n"
+    let all = vein.read_lock(lock)
+    assert all.len() == 1 && all[0].name == "torch" && all[0].pin == "refs/tags/v1.0.0" && all[0].commit == "b9a4" && all[0].hash == "eeb0"
+}
+
+fn fault(json: str) -> str fails { vein.Stop } { vein.manifest_fault(vein.parse(json, "module.json")?) }
+
+test "what a plugin says is taken only when it is what it may say" {
+    assert fault("{\"swift\": [\"Torch.swift\"], \"js\": \"torch.js\", \"frameworks\": [\"AVFoundation\", \"-lz\", \"-weak_framework\", \"ARKit\"], \"android\": {\"permissions\": [\"android.permission.CAMERA\"], \"libraries\": [\"com.example:torch:1.0\"]}}")? == ""
+    assert fault("{\"android\": {\"permissions\": [\"BLUETOOTH maxSdkVersion=30\", \"BLUETOOTH_SCAN usesPermissionFlags=neverForLocation\"]}}")? == ""
+    assert fault("{\"android\": {\"permissions\": [\"CAMERA android:exported=true\"]}}")? != ""
+    for limit in ["maxSdkVersion=", "maxSdkVersion=thirty", "maxSdkVersion=3O"] { assert fault("{\"android\": {\"permissions\": [\"BLUETOOTH $limit\"]}}")? != "" }
+    for bad in [
+        "[]", "{\"swift\": [\"run.sh\"]}", "{\"kotlin\": \"Torch.kt\"}", "{\"frameworks\": [\"-load_hidden\"]}", "{\"frameworks\": [\"-lazy_library\"]}", "{\"frameworks\": [\"-weak_framework\", \"-x\"]}",
+        "{\"android\": {\"permissions\": [\"a\\\"/><x\"]}}", "{\"android\": {\"libraries\": [\"com.example:..:1\"]}}",
+        "{\"android\": {\"application\": \"<manifest/>\"}}", "{\"android\": {\"application\": \"<!DOCTYPE x><service/>\"}}",
+        "{\"android\": {\"application\": \"</application><uses-permission/>\"}}", "{\"uses\": [\"../x\"]}",
+    ] { assert fault(bad.clone())? != "" }
+}
+
+test "a plugin's files stay inside its folder" {
+    assert vein.safe_path("ios/Torch.swift") && vein.safe_path("Torch+Light.swift")
+    for bad in ["../x.swift", "/etc/x.swift", "~/x.swift", "a//b.swift", "a/./b.swift", "a\"b.swift", "a\nb.swift", ""] { assert !vein.safe_path(bad.clone()) }
+}
+
+test "a piece of a manifest is written again from what was read" {
+    let out = vein.manifest_part("<service android:name='.Torch' android:label='a &amp; \"b\"'><!-- x --><meta-data android:name=\"k\"/></service>", false)?
+    assert out.starts_with("<service android:name=\".Torch\" android:label=\"a &amp; &quot;b&quot;\">") && out.contains("<meta-data android:name=\"k\"") && !out.contains("<!--")
+    assert (try vein.manifest_part("<uses-permission android:name=\"x\"/>", false)).ok() is .None
+    assert (try vein.manifest_part("<service xmlns:android=\"x\"/>", false)).ok() is .None
+}
+
+test "a template takes the new plugin's names" {
+    let text = "namespace myplugin\nfinal class MypluginModule // My Plugin, com.example.myplugin"
+    assert vein.named_for(text, "plugin", "flash_light") == "namespace flash_light\nfinal class FlashLightModule // Flash Light, com.example.flashlight"
+    assert vein.plugin_name("/x/vein-torch") == "torch" && vein.plugin_name("torch") == "torch"
+    assert vein.platforms_named("")? == (true, true, true) && vein.platforms_named("ios, web")? == (true, false, true)
+    assert (try vein.platforms_named("windows")).ok() is .None
+}
+
+test "what a plugin brings is said before it is used" {
+    let info = vein.parse("{\"swift\": [\"T.swift\"], \"plist\": {\"NSCameraUsageDescription\": \"For light.\"}, \"android\": {\"permissions\": [\"CAMERA\"]}}", "it")?
+    let said = std.text.join(vein.brings(info).map { l => "${l.0}: ${l.1}" }, "; ")
+    assert said == "Native code: T.swift; Asks to: NSCameraUsageDescription: \"For light.\"; Android may: CAMERA"
+    assert vein.platforms_of(info) == (true, false, false) && vein.platforms_of(vein.parse("{}", "it")?) == (true, true, true)
+}
+
+test "background modes, entitlements and permissions are each a line, so that a new one shows as new" {
+    let info = vein.parse("{\"plist\": {\"UIBackgroundModes\": [\"location\", \"audio\"]}, \"entitlements\": {\"com.apple.developer.healthkit\": true, \"com.apple.developer.associated-domains\": [\"applinks:x.example\"]}, \"android\": {\"permissions\": [\"android.permission.CAMERA\", \"RECORD_AUDIO\"]}}", "it")?
+    let said = std.text.join(vein.brings(info).map { l => "${l.0}: ${l.1}" }, "; ")
+    assert said == "In the background: location; In the background: audio; Entitlement: com.apple.developer.healthkit; Entitlement: com.apple.developer.associated-domains: applinks:x.example; Android may: CAMERA; Android may: RECORD_AUDIO"
+}
+
+test "a library's name and version cannot walk out of the folder they become" {
+    assert vein.coordinate("org.example:thing:1.2.0") is .Some(_)
+    for bad in ["..:thing:1", "org.example:..:1", "org.example:thing:..", "a..b:thing:1", "org/example:thing:1", "org.example:../thing:1", "org.example:thing:1/../2", "org.example:thing:", "org.example:thing"] {
+        assert vein.coordinate(bad) is .None
+    }
+}
+
+test "a library's rules for R8 may not read or write files" {
+    assert vein.rules_fault("-keep class a.B { *; }\n-keepclassmembers class * { @a.Keep *; }\n# -printmapping out.txt\n-dontwarn a.**\n") == ""
+    assert vein.rules_fault("-keep class a.B\n-printconfiguration /etc/hosts\n") == "-printconfiguration"
+    assert vein.rules_fault("-dontwarn a.** -include other.pro") == "-include"
+    assert vein.rules_fault("-dump\t/tmp/x") == "-dump"
+}
+
+test "a repository without a plugin is said to be one" {
+    let said = vein.refused("Hello-World", "https://github.com/octocat/Hello-World", "pkg: manifest missing: /home/me/.cache/blood/pkgs/bec0/package.blood")
+    assert said == "There is no plugin at https://github.com/octocat/Hello-World: it has no package.blood at its top. Is the address right?"
+}

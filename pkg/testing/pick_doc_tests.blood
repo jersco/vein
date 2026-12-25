@@ -1,0 +1,62 @@
+/// The examples of docs/components.md for dates and times, codes, pages and boards: they have to stay ones that compile.
+namespace testing.pick_doc_tests
+
+priv enum Msg { Stay(std.time.Date), Weeks(sui.RangeTap), Starts(sui.TimeTap), Code(str), Tip(u64), Plan(sui.BoardTap), Ink(sui.ColorTap), Files(sui.TreeEdit) }
+
+priv struct App {
+    system: sui.System = sui.System {}
+    weeks: sui.DateRange = sui.DateRange {}
+    starts: sui.TimeField = sui.TimeField {}
+    minutes: i64 = 870
+    code: str = ""
+    tip: u64 = 0
+    columns: Vec<sui.BoardColumn> = []
+    plan: sui.Board = sui.Board {}
+    opened: u64 = 0
+    files: sui.Tree = sui.Tree {}
+    items: Vec<sui.TreeItem> = []
+    ink: sui.ColorPanel = sui.ColorPanel { rgb: 0x3b82f6 }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+            sui.date_range(mut v, e, "weeks", s.weeks, { t => .Weeks(t) }, sui.RangeSpec { spans: true })
+            sui.time_field(mut v, e, "starts", "Starts", s.minutes, s.starts, { move t => .Starts(t) })
+            sui.code_field(mut v, e, "code", s.code, { move x => .Code(x) })
+            sui.pager(mut v, e, "tips", 4, s.tip, sui.Pages { height: 160.0, peek: 24.0 }, { i => .Tip(i) }) { mut v, i => tip(mut v, e, i) }
+            sui.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, sui.ColorSpec { opacity: true })
+            v.col("tree", ui.Box { h: .Fixed(120.0) }) { mut v => sui.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) }) }
+            v.col("board", ui.Box { h: .Fixed(200.0) }) { mut v =>
+                sui.board(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => title(id) }, { mut v, e, id => card(mut v, e, id) })
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Stay(_) => {}
+            .Weeks(t) => { let _ = s.weeks.follow(t) }
+            .Starts(t) => if s.starts.follow(t) is .Some(m) { s.minutes = m }
+            .Code(x) => s.code = x.clone()
+            .Tip(i) => s.tip = i
+            .Ink(t) => s.ink.follow(t)
+            .Files(t) => if s.files.edit(t, mut s.items) is .Some(_) { s.opened += 1 }
+            .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { s.opened = id }
+        }
+    }
+}
+
+priv fn title(id: u64) -> str { "Card $id" }
+
+priv fn card(mut v: ui.View<Msg>, e: sui.Env, id: u64) { sui.text(mut v, e, "words", title(id), .Body, .Primary) }
+
+priv fn tip(mut v: ui.View<Msg>, e: sui.Env, i: u64) { sui.text(mut v, e, "words", "Tip $i", .Body, .Primary) }
+
+test "parts3: the examples of dates, codes, pages and boards draw" {
+    let p = testing.phone_of<Msg>(402, 1600)
+    let app = App { system: p.system, columns: [sui.BoardColumn { id: 1u64, title: "To do", cards: [1u64] }] }
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.sees("Last 7 days") && p.sees("Tip 0") && p.sees("Card 1")
+}

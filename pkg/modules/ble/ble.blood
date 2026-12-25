@@ -1,0 +1,116 @@
+/// Bluetooth Low Energy: finding devices near the phone, such as a heart rate strap or a sensor of your own, and talking
+/// to them. A device offers services, a service holds characteristics, and a characteristic holds bytes to read, write or
+/// hear changes of. Each has a UUID: write the short ones that the Bluetooth standard gives out as they are, "180d".
+///
+/// ```blood
+/// .Look => { s.found = []; s.looking = ble.scan(mut cmds, ["180d"]) }
+/// .Pick(id) => { native.stop(mut cmds, s.looking); let _ = ble.connect(mut cmds, id) }
+/// .Ble(.Found(device)) => s.found.push(device.clone())
+/// .Ble(.Connected { id, .. }) => { let _ = ble.watch(mut cmds, id, "180d", "2a37") }
+/// .Ble(.Value { bytes, .. }) => s.beats = if bytes.len() > 1 { bytes[1].to_i64() } else { 0 }
+/// ```
+namespace ble
+
+/// A device that is advertising.
+@derive(native.Data)
+pub struct Device {
+    /// What `connect` takes. It stays the same on this phone, so it can be kept, but another phone names it differently.
+    pub id: str
+    /// "" when it does not say.
+    pub name: str
+    /// How strong it is heard, in dBm: -40 is close, -90 far.
+    pub signal: i64
+    /// The services it says it has, as full UUIDs. It may have more.
+    pub services: Vec<str>
+}
+
+/// A value a connected device offers, and what it allows.
+@derive(native.Data)
+pub struct Characteristic {
+    pub service: str
+    pub id: str
+    pub read: bool
+    pub write: bool
+    /// `watch` works on it.
+    pub watch: bool
+}
+
+/// What the phone says.
+@derive(native.Events)
+pub enum Event {
+    /// From `here`: whether this device has Bluetooth Low Energy that the app can reach.
+    Here(bool)
+    /// From `scan`, once for each device.
+    Found(Device)
+    Connected { id: str, characteristics: Vec<Characteristic> }
+    /// From `disconnect`, and by itself when the device goes out of reach or turns off.
+    Disconnected(str)
+    /// From `read` once, and from `watch` each time the device sends.
+    Value { id: str, service: str, characteristic: str, bytes: Vec<u8> }
+    Written { id: str, service: str, characteristic: str }
+    Failed(native.Error)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    Here
+    @native.Calls(stays: true)
+    Scan { services: Vec<str> }
+    Connect { id: str }
+    Disconnect { id: str }
+    Read { id: str, service: str, characteristic: str }
+    Write { id: str, service: str, characteristic: str, bytes: Vec<u8>, confirm: bool }
+    @native.Calls(stays: true)
+    Watch { id: str, service: str, characteristic: str }
+}
+
+/// Asks whether this device has Bluetooth at all, and answers `Here`, without asking the person anything. Ask before you
+/// show a button for it.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+
+/// Listens for devices until `native.stop` of the number this returns, and answers `Found` for each. With `services`,
+/// only devices that advertise one of them. Scanning costs battery, so stop when you have what you need. A browser shows
+/// its own list to pick one device from instead, and lets the page reach only the services named here.
+pub fn scan<Msg>(mut c: ui.Cmds<Msg>, services: Vec<str> = []) -> u64 {
+    let all: Vec<str> = []
+    for s in services { all.push(uuid(s)) }
+    native.send(mut c, Call.Scan { services: all })
+}
+
+/// Connects to a device that was found, now or on an earlier day, and answers `Connected` with what it offers. It gives
+/// up after 15 seconds.
+pub fn connect<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.send(mut c, Call.Connect { id: id.clone() }) }
+/// Lets the device go, and answers `Disconnected`.
+pub fn disconnect<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.send(mut c, Call.Disconnect { id: id.clone() }) }
+
+/// Asks a connected device for a value, and answers `Value`.
+pub fn read<Msg>(mut c: ui.Cmds<Msg>, id: str, service: str, characteristic: str) -> u64 {
+    native.send(mut c, Call.Read { id: id.clone(), service: uuid(service), characteristic: uuid(characteristic) })
+}
+
+/// Sends bytes to a connected device, and answers `Written`. With `confirm` the device says that it got them; without,
+/// it goes faster and nothing says so. A characteristic allows one, the other or both. A phone takes about 180 bytes at
+/// a time, and more on newer ones: cut longer messages up.
+pub fn write<Msg>(mut c: ui.Cmds<Msg>, id: str, service: str, characteristic: str, bytes: [u8], confirm: bool = true) -> u64 {
+    let all: Vec<u8> = []
+    for b in bytes { all.push(b) }
+    native.send(mut c, Call.Write { id: id.clone(), service: uuid(service), characteristic: uuid(characteristic), bytes: all, confirm })
+}
+
+/// Answers `Value` each time the device sends a new one, until `native.stop` of the number this returns or until the
+/// device is gone.
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>, id: str, service: str, characteristic: str) -> u64 {
+    native.send(mut c, Call.Watch { id: id.clone(), service: uuid(service), characteristic: uuid(characteristic) })
+}
+
+/// A UUID as `Device`, `Characteristic` and `Value` give it: in full and in small letters. "180D" and "180d" are the
+/// standard's "0000180d-0000-1000-8000-00805f9b34fb".
+pub fn uuid(s: str) -> str {
+    let small = std.text.lower(s)
+    if small.len() == 4u64 { "0000${small}-0000-1000-8000-00805f9b34fb" }
+    else if small.len() == 8u64 { "${small}-0000-1000-8000-00805f9b34fb" }
+    else { small }
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

@@ -1,0 +1,151 @@
+/// What a held press and the change it makes cost: `draw` runs for the change, not for the way there.
+namespace testing.draw_cost_tests
+
+@derive(Copy)
+pub enum Part { Choices, Chip, Color, Stepper, Calendar, Copy, Accordion, Folding, Disclosure, SettingLink, ValueButton, Checkbox, Progress, Gauge, Rows }
+
+pub enum Msg { Pick(u64), Flip, Day(sui.DateTap), Nothing }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    part: Part = .Choices
+    on: bool = false
+    pick: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Pick(i) => s.pick = i
+        .Flip => s.on = !s.on
+        .Day(_) => s.pick += 1
+        .Nothing => {}
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        sui.button(mut v, e, "flip", "Flip", sui.ButtonSpec {}, .Flip)
+        match s.part {
+            .Choices => {
+                let options: Vec<sui.Choice> = [sui.Choice { title: "Oat" }, sui.Choice { title: "Soy" }]
+                let picked: Vec<u64> = [s.pick]
+                sui.choices(mut v, e, "milk", sui.Choices { options, picked }, { i => .Pick(i) })
+            }
+            .Chip => sui.chip(mut v, e, "open", "Open", s.on, .Flip)
+            .Color => sui.color_picker(mut v, e, "tint", "Tint", [0x2060e0u32, 0xe04040u32], ["Blue", "Red"], s.pick) { i => .Pick(i) }
+            .Stepper => sui.stepper(mut v, e, "qty", "Cups", s.pick.to_i64(), 0, 9) { n => .Pick(n.to_u64()) }
+            .Calendar => sui.date_picker(mut v, e, "due", std.time.civil_from_days(20_810), sui.Month { year: 2026, month: 12u8 }) { d => .Day(d) }
+            .Copy => sui.copy_words_button(mut v, e, "copy", "Copy", s.pick, .Pick(s.pick + 1))
+            .Accordion => {
+                let folds: Vec<sui.Fold> = [sui.Fold { title: "Shipping" }, sui.Fold { title: "Returns" }]
+                sui.accordion(mut v, e, "faq", folds, if s.on { .Some(0) } else { .None }, { _ => .Flip }) { mut v, _ => v.spacer("body", .Fill, .Fixed(40.0)) }
+            }
+            .Folding => sui.folding(mut v, e, "more", "More", s.on, .Flip) { mut v => v.spacer("body", .Fill, .Fixed(40.0)) }
+            .Disclosure => sui.disclosure_group(mut v, e, "more", "More", s.on, .Flip) { mut v => v.spacer("body", .Fill, .Fixed(40.0)) }
+            .SettingLink => sui.setting_link(mut v, e, "about", "About", sui.SettingSpec {}, "", false, .Nothing)
+            .ValueButton => sui.value_button(mut v, e, "size", "Size", "Large", true, .Nothing)
+            .Checkbox => sui.toggle(mut v, e, "agree", "Agree", s.on) { _ => .Flip }
+            .Progress => sui.progress_view(mut v, e, "up", "Upload", if s.on { 0.9 } else { 0.1 })
+            .Gauge => sui.gauge(mut v, e, "cpu", "Load", "9", if s.on { 0.9 } else { 0.1 })
+            .Rows => sui.list(mut v, e, "list", sui.ListSpec { count: 3, tap: true }, { i => i }, { _ => .Nothing }) { mut v, row => v.spacer("t", .Fill, .Fixed(44.0)) }
+        }
+    }
+}
+
+/// Taps `on` and waits until nothing moves: how often `draw` ran only to move something.
+fn motions(part: Part, on: str) -> (testing.Phone<Msg>, u64) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, part }
+    let _ = p.settle(mut app)
+    let before = p.work()
+    assert p.check(p.hold(mut app, on, 0.2), "nothing called $on")
+    assert p.settle(mut app)
+    let n = p.work().since(before).motions
+    (move p, n)
+}
+
+test "a press and a pick among choices run draw for the change only" {
+    let (p, n) = motions(.Choices, "Soy")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+test "a chip turning on runs draw for the change only" {
+    let (p, n) = motions(.Chip, "Open")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+test "picking a color runs draw for the change only" {
+    let (p, n) = motions(.Color, "Red")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+test "a step up runs draw for the change only" {
+    let (p, n) = motions(.Stepper, "Increment Cups")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+test "picking a day runs draw for the change only" {
+    let (p, n) = motions(.Calendar, "15")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+test "copying runs draw for the change only" {
+    let (p, n) = motions(.Copy, "Copy")
+    // One more, once: the button remembers which copy its check mark is for.
+    assert p.check(n <= 1, "draw ran $n times to move")
+}
+
+// What opens moves all below it, which is layout: a draw a frame until it has opened.
+test "an accordion draws its way open, and no more" {
+    let (p, n) = motions(.Accordion, "Shipping")
+    assert p.check(n <= 80, "draw ran $n times to move")
+}
+
+test "a folding row draws its way open, and no more" {
+    let (p, n) = motions(.Folding, "More")
+    assert p.check(n <= 80, "draw ran $n times to move")
+}
+
+test "a disclosure draws its way open, and no more" {
+    let (p, n) = motions(.Disclosure, "More")
+    assert p.check(n <= 80, "draw ran $n times to move")
+}
+
+test "a pressed setting link runs draw for the change only" {
+    let (p, n) = motions(.SettingLink, "About")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+test "a pressed value button runs draw for the change only" {
+    let (p, n) = motions(.ValueButton, "Size, Large")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+test "a switch thrown runs draw for the change only" {
+    let (p, n) = motions(.Checkbox, "Agree")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+test "a progress bar on its way runs draw for the change only" {
+    let (p, n) = motions(.Progress, "Flip")
+    assert p.check(n == 0, "draw ran $n times to move")
+}
+
+// A gauge is a canvas drawn from its spring, on a change of data only.
+test "a gauge draws its way to a new value, and no more" {
+    let (p, n) = motions(.Gauge, "Flip")
+    assert p.check(n <= 80, "draw ran $n times to move")
+}
+
+test "a tapped list row runs draw for the change only" {
+    let (p, n) = motions(.Rows, "Row 1")
+    assert p.check(n == 0, "draw ran $n times to move")
+}

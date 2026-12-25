@@ -1,0 +1,176 @@
+/// The list screens of the gallery, used the way a person uses them.
+namespace gallery.list_tests
+
+priv const ADA: str = "Ada 1, Notes on the engine"
+priv const GRACE: str = "Grace 2, A moth in the relay"
+priv const ALAN: str = "Alan 3, Can it think?"
+
+/// A phone with the screen `name` open. The list screens are at the end of the Lists tab.
+priv fn open(name: str) -> (testing.Phone<gallery.Msg>, gallery.App) {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App { system: p.system }
+    let _ = p.tap(mut app, "Lists")
+    p.scroll(mut app, 3000.0)
+    let _ = p.tap(mut app, name)
+    (p, app)
+}
+
+/// The same with animations on.
+priv fn lively(name: str) -> (testing.Phone<gallery.Msg>, gallery.App) {
+    let (p, app) = open(name)
+    p.animations()
+    p.wait(mut app, 1.0)
+    (p, app)
+}
+
+/// Where the middle of the thing with these words is, down the screen.
+priv fn y_of(p: testing.Phone<gallery.Msg>, words: str) -> f32 { let r = p.rect(words); r.y + r.h / 2.0 }
+
+priv fn drag_on(mut p: testing.Phone<gallery.Msg>, mut app: gallery.App, x: f32, y: f32, dx: f32, dy: f32) {
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + dx, y + dy, 0.25)
+    p.lift(mut app)
+}
+
+test "a swipe opens one row at a time, and a scroll closes it" {
+    let (p, app) = open("Inbox")
+    assert p.swipe(mut app, GRACE, .Left, 130.0)
+    assert p.sees("Delete") && p.sees("Flag")
+    // A swipe on another row closes the first.
+    assert p.swipe(mut app, ALAN, .Left, 130.0)
+    assert p.check(y_of(p, "Delete") > y_of(p, GRACE) + 20.0, "the buttons are behind the other row")
+    assert p.tap(mut app, "Flag")
+    assert app.lists.inbox[2].flag && p.gone("Delete")
+    assert p.swipe(mut app, GRACE, .Left, 130.0)
+    p.scroll(mut app, 40.0)
+    p.show(mut app)
+    assert p.gone("Delete")
+}
+
+test "a long swipe deletes, and the row leaves before it is taken out" {
+    let (p, app) = lively("Inbox")
+    let below = y_of(p, ALAN)
+    let gone = y_of(p, GRACE)
+    drag_on(mut p, mut app, 380.0, gone, -350.0, 0.0)
+    assert app.lists.inbox[1].leaving
+    p.wait(mut app, 0.05)
+    // On its way: the row below is between where it was and where it goes.
+    assert p.check(y_of(p, ALAN) < below && y_of(p, ALAN) > gone, "the row below is moving up")
+    p.wait(mut app, 1.0)
+    assert app.lists.inbox.len() == 29 && p.gone(GRACE)
+    assert p.check(std.f32.abs(y_of(p, ALAN) - gone) < 1.5, "the row below took its place")
+}
+
+test "the other side reads a message, and too short a pull does nothing" {
+    let (p, app) = open("Inbox")
+    assert p.swipe(mut app, ADA, .Right)
+    assert p.tap(mut app, "Read")
+    assert !app.lists.inbox[0].unread && p.gone("Read")
+    assert p.swipe(mut app, ADA, .Right, 20.0)
+    assert p.gone("Read")
+}
+
+test "a held row moves, and the others make room" {
+    let (p, app) = lively("Inbox")
+    let y = y_of(p, ADA)
+    let step = y_of(p, GRACE) - y
+    let third = y_of(p, ALAN)
+    assert p.touch(mut app, ADA)
+    p.rest(mut app, 0.6)
+    p.move_by(mut app, 0.0, step * 2.0)
+    p.wait(mut app, 0.5)
+    // Held over the third place: the rows it passed have moved up, and the data is as it was.
+    assert p.check(std.f32.abs(y_of(p, ALAN) - (third - step)) < 2.0, "the third row moved up")
+    assert app.lists.inbox[0].id == 0 && app.lists.inbox[1].id == 1
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert app.lists.inbox[0].id == 1 && app.lists.inbox[1].id == 2 && app.lists.inbox[2].id == 0
+    assert p.check(std.f32.abs(y_of(p, ADA) - third) < 2.0, "the row lies in the third place")
+}
+
+test "a new row pushes the others down smoothly, also when a second one comes before the first has arrived" {
+    let (p, app) = lively("Inbox")
+    let first = y_of(p, ADA)
+    let step = y_of(p, GRACE) - first
+    assert p.tap(mut app, "New message")
+    p.wait(mut app, 0.03)
+    let mid = y_of(p, ADA)
+    assert p.check(mid > first + 1.0 && mid < first + step - 1.0, "on the way down")
+    assert p.tap(mut app, "New message")
+    // It goes on from where it was, not back to where it began and not at once to where it ends.
+    assert p.check(y_of(p, ADA) > mid && y_of(p, ADA) < first + step * 2.0 - 2.0, "still on the way")
+    let way = p.watch(mut app, ADA)
+    assert p.check(way.smooth(), "no jump and nothing past its end")
+    assert p.check(std.f32.abs(y_of(p, ADA) - (first + step * 2.0)) < 1.5, "two places down")
+}
+
+test "edit mode chooses many rows and deletes them" {
+    let (p, app) = open("Inbox")
+    assert p.tap(mut app, "Edit")
+    assert p.tap(mut app, "Select ${ADA}")
+    assert p.tap(mut app, "Select ${ALAN}")
+    assert p.chosen("Select ${ADA}") && !p.chosen("Select ${GRACE}")
+    assert p.tap(mut app, "Delete 2 chosen")
+    assert app.lists.inbox.len() == 28 && p.gone(ADA) && p.sees(GRACE) && !app.lists.editing
+}
+
+test "a screen reader deletes and moves rows, and each stage of a swipe is heard" {
+    let (p, app) = open("Inbox")
+    assert p.gone("Move down ${ADA}")
+    assert p.activate(mut app, "Move down ${ADA}")
+    assert app.lists.inbox[0].id == 1
+    // Nothing on the screen reader's side says where the row went.
+    assert p.check(p.heard("2 of 30") == 1u64, "the new place was said ${p.heard("2 of 30")} times")
+    assert p.activate(mut app, "Delete ${ADA}")
+    p.wait(mut app, 1.0)
+    assert app.lists.inbox.len() == 29 && p.gone(ADA)
+    assert p.swipe(mut app, GRACE, .Left, 130.0)
+    p.wait(mut app, 1.0)
+    assert p.check(app.lists.heard.contains("swipe started") && app.lists.heard.contains("swipe released") && app.lists.heard.contains("swipe settled"), app.lists.heard)
+}
+
+test "handles move rows within and between groups" {
+    let (p, app) = open("Groups")
+    assert p.sees("To do") && p.sees("Doing")
+    let from = y_of(p, "Task 1")
+    drag_on(mut p, mut app, 372.0, from, 0.0, y_of(p, "Task 3") - from)
+    assert app.lists.groups[0][0] == 1 && app.lists.groups[0][2] == 0
+    let start = y_of(p, "Task 2")
+    drag_on(mut p, mut app, 372.0, start, 0.0, y_of(p, "Task 5") - start)
+    assert app.lists.groups[0].len() == 2 && app.lists.groups[1].len() == 5 && app.lists.groups[1].contains(1)
+}
+
+test "a hundred thousand rows jump, move, delete and scroll under a dragged row" {
+    let (p, app) = open("Big list")
+    assert p.sees("Row 1")
+    assert p.tap(mut app, "Jump")
+    p.wait(mut app, 1.0)
+    assert p.sees("Row 50001") && p.gone("Row 1")
+    let y = y_of(p, "Row 50003")
+    drag_on(mut p, mut app, 380.0, y, 0.0, y_of(p, "Row 50006") - y)
+    assert app.lists.big[50002] == 50003 && app.lists.big[50005] == 50002
+    drag_on(mut p, mut app, 330.0, y_of(p, "Row 50001"), -320.0, 0.0)
+    p.wait(mut app, 1.0)
+    assert app.lists.big.len() == 99999 && p.gone("Row 50001")
+    // Holding a row by the bottom edge scrolls the list under it.
+    p.animations()
+    p.finger_down(mut app, 380.0, y_of(p, "Row 50002"))
+    p.move_to(mut app, 380.0, 770.0, 0.3)
+    p.rest(mut app, 1.0)
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    let at = [i for i in 49990..50200u64 if app.lists.big[i] == 50001]
+    assert at.len() == 1 && p.check(at[0] > 50015, "it went far past what was on screen")
+}
+
+test "more rows load near the end, and pulling down refreshes" {
+    let (p, app) = open("Inbox")
+    assert app.lists.inbox.len() == 30
+    for _ in 0..8 { p.scroll(mut app, 500.0) }
+    assert app.lists.inbox.len() > 30
+    for _ in 0..20 { p.scroll(mut app, -600.0) }
+    assert p.drag_by(mut app, ADA, 0.0, 300.0)
+    assert app.lists.loading && p.heard("Refreshed") == 0u64
+    p.wait(mut app, 2.0)
+    assert !app.lists.loading && p.check(p.heard("Refreshed") == 1u64, "said ${p.heard("Refreshed")} times")
+}

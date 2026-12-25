@@ -1,0 +1,42 @@
+/// `View.announce` and `Phone.heard`: what a screen reader is told when something changes.
+namespace testing.announce_tests
+
+pub enum Msg { Save, Close, Redraw }
+
+priv struct App { system: sui.System = sui.System {}, saved: u64 = 0, open: bool = false, redraws: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.form(mut v, e, "page") { mut v =>
+            sui.button(mut v, e, "save", "Save", sui.ButtonSpec {}, .Save)
+            sui.button(mut v, e, "close", "Close", sui.ButtonSpec {}, .Close)
+            sui.button(mut v, e, "redraw", "Redraw ${s.redraws}", sui.ButtonSpec {}, .Redraw)
+            if s.open { v.announce("Saved"); v.announce("${s.saved} in the list") }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Save => { s.saved += 1; s.open = true }
+            .Close => s.open = false
+            .Redraw => s.redraws += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "what is announced is heard once, again when its words change, and again when it comes back" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.heard("Saved") == 0u64
+    assert p.tap(mut app, "Save")
+    // Two at once are both heard.
+    assert p.heard("Saved") == 1u64 && p.heard("1 in the list") == 1u64
+    assert p.tap(mut app, "Redraw 0") && p.tap(mut app, "Redraw 1")
+    assert p.check(p.heard("Saved") == 1u64, "drawing again said it ${p.heard("Saved")} times")
+    assert p.tap(mut app, "Save")
+    assert p.heard("Saved") == 1u64 && p.heard("2 in the list") == 1u64
+    assert p.tap(mut app, "Close") && p.tap(mut app, "Save")
+    assert p.heard("Saved") == 2u64
+}

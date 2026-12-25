@@ -1,0 +1,60 @@
+/// The Device tab's rows for signing in. `device.blood` calls them.
+namespace gallery
+
+pub enum AccountAct { Apple, MakeKey, UseKey }
+pub enum AccountHeard { Apple(appleid.Event), Keys(passkeys.Event) }
+
+pub struct AccountRows { apple: bool = false, keys: bool = false, who: str = "", key: str = "" }
+
+pub fn account_heard(mut r: native.Reply) -> Option<AccountHeard> {
+    if appleid.heard(mut r) is .Some(e) { return .Some(.Apple(e)) }
+    if passkeys.heard(mut r) is .Some(e) { return .Some(.Keys(e)) }
+    .None
+}
+
+pub fn account_start(mut c: ui.Cmds<Msg>) {
+    let _ = appleid.here(mut c)
+    let _ = passkeys.here(mut c)
+}
+
+// A real app gets these from its server, with a new challenge each time and the site it has proved to be its own.
+const MAKE: str = "{\"rp\":{\"id\":\"localhost\",\"name\":\"Gallery\"},\"user\":{\"id\":\"YWRh\",\"name\":\"ada@example.com\",\"displayName\":\"Ada\"},\"challenge\":\"Z2FsbGVyeS1jaGFsbGVuZ2U\",\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":-7},{\"type\":\"public-key\",\"alg\":-257}],\"authenticatorSelection\":{\"residentKey\":\"required\",\"userVerification\":\"preferred\"}}"
+const USE: str = "{\"rpId\":\"localhost\",\"challenge\":\"Z2FsbGVyeS1jaGFsbGVuZ2U\",\"userVerification\":\"preferred\"}"
+
+pub fn AccountRows.act(mut m: AccountRows, a: AccountAct, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Apple => { let _ = appleid.sign_in(mut c, appleid.Ask {}) }
+        .MakeKey => { let _ = passkeys.create(mut c, MAKE) }
+        .UseKey => { let _ = passkeys.sign_in(mut c, USE) }
+    }
+}
+
+pub fn AccountRows.hear(mut m: AccountRows, h: AccountHeard) {
+    match h {
+        .Apple(e) => match e {
+            .Here(yes) => m.apple = yes
+            .SignedIn(p) => m.who = if p.name == "" { "Signed in" } else { "Signed in as ${p.name}" }
+            .Checked(_, _) => ()
+            .Failed(e) => m.who = e.words.clone()
+        }
+        .Keys(e) => match e {
+            .Here(yes) => m.keys = yes
+            .Made(_) => m.key = "Made"
+            .SignedIn(_) => m.key = "Signed in"
+            .Failed(e) => m.key = e.words.clone()
+        }
+    }
+}
+
+/// The rows. Those for what this device lacks are left out.
+pub fn App.account_rows(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    let m = s.device.account
+    if !m.apple && !m.keys { return }
+    sui.section(mut v, e, "account", "Signing in", "") { mut v =>
+        if m.apple { ask(mut v, e, "Sign in with Apple", m.who, .Account(.Apple)) }
+        if m.keys {
+            ask(mut v, e, "Make a passkey", m.key, .Account(.MakeKey))
+            ask(mut v, e, "Use a passkey", "", .Account(.UseKey))
+        }
+    }
+}

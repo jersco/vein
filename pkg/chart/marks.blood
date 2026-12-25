@@ -1,0 +1,189 @@
+/// The marks of a chart that are not smooth lines or bars: candles, ranges from low to high, lines in steps and sized
+/// points.
+namespace chart
+
+/// What the steps come to, `per` of them to a candle: every first open, then every highest high, every lowest low and
+/// every last close.
+fn candle_groups(open: [f32], high: [f32], low: [f32], close: [f32], per: u64) -> Vec<f32> {
+    let n = std.num.min<u64>(std.num.min<u64>(open.len(), close.len()), std.num.min<u64>(high.len(), low.len()))
+    let m = (n + per - 1) / per
+    let out: Vec<f32> = [open[j * per] for j in 0..m]
+    for j in 0..m {
+        let top = high[j * per]
+        for i in j * per..std.num.min<u64>(j * per + per, n) { top = std.num.max<f32>(top, high[i]) }
+        out.push(top)
+    }
+    for j in 0..m {
+        let foot = low[j * per]
+        for i in j * per..std.num.min<u64>(j * per + per, n) { foot = std.num.min<f32>(foot, low[i]) }
+        out.push(foot)
+    }
+    for j in 0..m { out.push(close[std.num.min<u64>(j * per + per, n) - 1]) }
+    out
+}
+
+/// Where a part of the way up stands, kept in the plot.
+fn stood(up: Upright, part: f32) -> f32 { up.of(std.num.max<f32>(std.num.min<f32>(part, 1.0), 0.0)) }
+
+/// The most points a canvas draws; past it every so many of them are.
+const POINTS_MOST: u64 = 200
+
+/// What a mark of these draws, as blocks of one value a place, and how many blocks: candles their four, ranges their
+/// lows and highs, a line in steps one, points their values. `per` steps make one place.
+fn mark_values(m: chart.Mark, per: u64) -> (Vec<f32>, u64) {
+    match m {
+        .Candles { open, high, low, close, .. } => (candle_groups(open, high, low, close, per), 4u64)
+        .Ranges { low, high, .. } => {
+            let n = std.num.min<u64>(low.len(), high.len())
+            let places = (n + per - 1) / per
+            let out: Vec<f32> = []
+            for j in 0..places {
+                let foot = low[j * per]
+                for i in j * per..std.num.min<u64>(j * per + per, n) { foot = std.num.min<f32>(foot, low[i]) }
+                out.push(foot)
+            }
+            for j in 0..places {
+                let top = high[j * per]
+                for i in j * per..std.num.min<u64>(j * per + per, n) { top = std.num.max<f32>(top, high[i]) }
+                out.push(top)
+            }
+            (move out, 2u64)
+        }
+        .Line { values, .. } => {
+            let out: Vec<f32> = []
+            for j in 0..(values.len() + per - 1) / per {
+                let (sum, held) = (0.0f32, 0u64)
+                for i in j * per..std.num.min<u64>(j * per + per, values.len()) { sum += values[i]; held += 1 }
+                out.push(sum / std.num.max<u64>(held, 1).to_f32())
+            }
+            (move out, 1u64)
+        }
+        .Points { values, .. } => {
+            let every = values.len() / POINTS_MOST + 1
+            ([values[j * every] for j in 0..(values.len() + every - 1) / every], 1u64)
+        }
+        _ => ([], 1u64)
+    }
+}
+
+/// What the scale must hold of these marks.
+fn mark_reach(m: chart.Mark, xs: [f32], from: f32, to: f32, mut seen: Vec<f32>) {
+    match m {
+        .Candles { high, low, .. } => { seen_into(high, xs, from, to, mut seen); seen_into(low, xs, from, to, mut seen) }
+        .Ranges { high, low, .. } => { seen_into(high, xs, from, to, mut seen); seen_into(low, xs, from, to, mut seen) }
+        .Points { values, .. } => seen_into(values, xs, from, to, mut seen)
+        _ => {}
+    }
+}
+
+priv fn seen_into(values: [f32], xs: [f32], from: f32, to: f32, mut seen: Vec<f32>) {
+    for i in 0..values.len() { if seen_at(xs, i, from, to) { seen.push(values[i]) } }
+}
+
+/// How wide a point of size `size` is from its middle, when `most` is the largest: its area follows the size.
+fn point_radius(size: f32, most: f32) -> f32 {
+    if !(most > 0.0) { return 4.0 }
+    3.0 + 9.0 * std.f32.sqrt(std.num.max<f32>(std.num.min<f32>(size / most, 1.0), 0.0))
+}
+
+/// The straight line that lies nearest the points, `every` steps apart, from the first to the last of them.
+fn trend_line(mut g: ui.canvas.Ctx, up: Upright, xs: [f32], values: [f32], every: u64, laid: f32, total: f32, ink: ui.Color) {
+    let (count, sx, sy) = (0.0f32, 0.0f32, 0.0f32)
+    let (first, last) = (1.0f32, 0.0f32)
+    for j in 0..values.len() {
+        if j * every >= xs.len() { break }
+        let x = xs[j * every]
+        count += 1.0; sx += x; sy += values[j]
+        first = std.num.min<f32>(first, x); last = std.num.max<f32>(last, x)
+    }
+    if count < 2.0 { return }
+    let (mx, my) = (sx / count, sy / count)
+    let (over, spread) = (0.0f32, 0.0f32)
+    for j in 0..values.len() {
+        if j * every >= xs.len() { break }
+        let dx = xs[j * every] - mx
+        over += dx * (values[j] - my); spread += dx * dx
+    }
+    let slope = if spread > 0.0 { over / spread } else { 0.0 }
+    let from = ui.canvas.Pt.new(across(first, laid, total), stood(up, up.part(my + slope * (first - mx))))
+    let to = ui.canvas.Pt.new(across(last, laid, total), stood(up, up.part(my + slope * (last - mx))))
+    g.line(from, to, ui.canvas.StrokeStyle { width: 1.5, ink, dash_period: 7.0, dash_duty: 0.55, caps: ui.CAP_DASH })
+}
+
+/// Draws every mark of these. `heights` are each mark's blocks as `mark_values` lays them out, in parts of the way up
+/// the plot, and `held` what they stand for.
+fn mark_series(mut g: ui.canvas.Ctx, e: sui.Env, up: Upright, marks: [chart.Mark], colors: [ui.Color], heights: [Vec<f32>], held: [Vec<f32>], xs: [f32], inner: f32, laid: f32, total: f32, per: u64, at: Option<u64>, ground: ui.Color) {
+    for k in 0..marks.len() {
+        match marks[k] {
+            // One that closed higher than it opened is hollow and one that closed lower solid, so that they are told
+            // apart without colour. At most three strokes a candle.
+            .Candles { .. } => {
+                let m = heights[k].len() / 4
+                if m == 0 || held[k].len() < 4 * m { continue }
+                let slot = inner / m.to_f32()
+                let wide = std.num.max<f32>(std.num.min<f32>(slot * 0.62, 22.0), 1.0)
+                for j in 0..m {
+                    let x = across((j.to_f32() + 0.5) / m.to_f32(), laid, inner)
+                    let color = if at is .Some(i) && i / per != j { ui.Color.mix_srgb(ground, colors[k], 0.35) } else { colors[k] }
+                    let (opened, high, low, closed) = (stood(up, heights[k][j]), stood(up, heights[k][m + j]), stood(up, heights[k][2 * m + j]), stood(up, heights[k][3 * m + j]))
+                    g.line(ui.canvas.Pt.new(x, high), ui.canvas.Pt.new(x, low), ui.canvas.StrokeStyle { width: if slot < 4.0 { 1.0 } else { 1.5 }, ink: color })
+                    let top = std.num.min<f32>(opened, closed)
+                    let foot = std.num.max<f32>(std.num.max<f32>(opened, closed), top + 1.5)
+                    g.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, foot), ui.canvas.StrokeStyle { width: wide, ink: color })
+                    if held[k][3 * m + j] >= held[k][j] && wide > 5.0 && foot - top > 4.0 {
+                        g.line(ui.canvas.Pt.new(x, top + 1.5), ui.canvas.Pt.new(x, foot - 1.5), ui.canvas.StrokeStyle { width: wide - 3.0, ink: ground })
+                    }
+                }
+            }
+            // A bar from the low to the high, its ends round: one stroke each.
+            .Ranges { .. } => {
+                let m = heights[k].len() / 2
+                let slot = inner / std.num.max<u64>(m, 1).to_f32()
+                let wide = std.num.max<f32>(std.num.min<f32>(slot * 0.5, 16.0), 1.0)
+                for j in 0..m {
+                    let x = across((j.to_f32() + 0.5) / m.to_f32(), laid, inner)
+                    let color = if at is .Some(i) && i / per != j { ui.Color.mix_srgb(ground, colors[k], 0.35) } else { colors[k] }
+                    let (low, high) = (stood(up, heights[k][j]), stood(up, heights[k][m + j]))
+                    // The round ends reach half the width past the line's, so it is drawn that much shorter.
+                    let half = std.num.min<f32>(wide * 0.5, std.f32.abs(low - high) * 0.5)
+                    let (from, to) = (low - half, high + half)
+                    g.line(ui.canvas.Pt.new(x, from), ui.canvas.Pt.new(x, std.num.min<f32>(to, from - 0.1)), ui.canvas.StrokeStyle { width: wide, ink: color, caps: ui.CAP_ROUND })
+                }
+            }
+            // Level across each step's room, then straight up or down to the next.
+            .Line { shape, fill, .. } => {
+                if !(shape is .Steps) { continue }
+                let m = heights[k].len()
+                let line = ui.canvas.StrokeStyle { width: 2.5, ink: colors[k], caps: ui.CAP_ROUND }
+                for j in 0..m {
+                    let y = stood(up, heights[k][j])
+                    let (left, right) = (across(j.to_f32() / m.to_f32(), laid, inner), across((j.to_f32() + 1.0) / m.to_f32(), laid, inner))
+                    if fill {
+                        let x = (left + right) * 0.5
+                        g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x, up.of(0.0)), ui.canvas.StrokeStyle { width: right - left, ink: colors[k].with_alpha(0.14) })
+                    }
+                    g.line(ui.canvas.Pt.new(left, y), ui.canvas.Pt.new(right, y), line)
+                    if j + 1 < m { g.line(ui.canvas.Pt.new(right, y), ui.canvas.Pt.new(right, stood(up, heights[k][j + 1])), line) }
+                    if at is .Some(i) && i / per == j { g.circle(ui.canvas.Pt.new((left + right) * 0.5, y), 4.5, colors[k]) }
+                }
+            }
+            .Points { values, sizes, groups, trend, .. } => {
+                if trend { trend_line(mut g, up, xs, held[k], values.len() / POINTS_MOST + 1, laid, total, ui.Color.mix_srgb(ground, colors[k], 0.6)) }
+                let every = values.len() / POINTS_MOST + 1
+                let most = 0.0f32
+                for x in sizes { most = std.num.max<f32>(most, x) }
+                for j in 0..heights[k].len() {
+                    let i = j * every
+                    if i >= xs.len() { break }
+                    let radius = point_radius(if i < sizes.len() { sizes[i] } else { 0.0 }, most)
+                    let ink = if i < groups.len() { series_shade(ground, colors[k], groups[i]) } else { colors[k] }
+                    let color = if at is .Some(t) && t != i { ui.Color.mix_srgb(ground, ink, 0.35) } else { ink }
+                    let p = ui.canvas.Pt.new(across(xs[i], laid, total), stood(up, heights[k][j]))
+                    // Points of sizes are thinned, so that what lies under one still shows.
+                    g.circle(p, radius, if most > 0.0 { color.with_alpha(0.7) } else { color })
+                }
+            }
+            _ => {}
+        }
+    }
+}

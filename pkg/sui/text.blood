@@ -1,0 +1,170 @@
+/// Text, Label, Image, LabeledContent, GroupBox, Badge, Divider and ContentUnavailableView.
+namespace sui
+
+/// Words in one of the theme's styles. With `lines`, no more than that many: the last ends in "…" where there is
+/// more. `v.cut_off(key)` then says whether there is.
+pub fn text<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink, lines: u64 = 0) {
+    let st = v.style(ui.Style { font: e.font(style), color: .Some(e.color(ink)) })
+    cell(mut v, e, key, 0.0, 15.0) { mut v => v.text_box("text", words, .Fill, .Hug, st, lines) }
+}
+
+/// Text only as wide as its words, for use inside a row or stack.
+pub fn span<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, style: TextStyle, ink: Ink) {
+    let st = v.style(ui.Style { font: e.font(style), color: .Some(e.color(ink)) })
+    v.text(key, words, st)
+}
+
+/// Text that counts by itself: a countdown, a stopwatch or "3 min ago". `draw` does not run for it, and only what can be
+/// seen wakes the app. Moments are seconds since 1970, as `Cmds.now` and `System.now` give them.
+///
+/// ```blood
+/// sui.ticking(mut v, e, "rest", .Down(s.ends), .Title, .Primary)     // 1:30 down to 0:00
+/// sui.ticking(mut v, e, "run", .Up(s.started), .Body, .Secondary)    // 0:00 and up
+/// sui.ticking(mut v, e, "sent", .Ago(sent), .Footnote, .Secondary)   // now, 3 min ago
+/// ```
+pub fn ticking<Msg>(mut v: ui.View<Msg>, e: Env, key: str, t: ui.Ticking, style: TextStyle, ink: Ink) {
+    let st = v.style(ui.Style { font: e.font(style).tabular(), color: .Some(e.color(ink)) })
+    v.ticking(key, t, st)
+}
+
+/// SwiftUI's `Image(systemName:)`: any SF Symbol, `size` points high.
+pub fn image<Msg>(mut v: ui.View<Msg>, e: Env, key: str, symbol: str, size: f32, ink: Ink) {
+    let pt = e.pt(size)
+    v.system_symbol(key, symbol, pt * 1.1, pt, ui.FACE_REGULAR, .Color { color: e.color(ink) })
+    v.decorative()
+}
+
+/// A symbol as large as fits `size`, like `Image(systemName:).resizable().scaledToFit()`.
+pub fn image_in<Msg>(mut v: ui.View<Msg>, e: Env, key: str, symbol: str, size: ui.Size, weight: u8, ink: Ink) {
+    v.icon(key, symbol, size, ui.IconSpec { weight, tint: .Color { color: e.color(ink) } })
+    v.decorative()
+}
+
+/// How far text moves right to make room for a row's icon.
+priv const ICON_LEAD: f32 = 40.0
+
+/// An icon in the tint color, then text.
+priv fn label_body<Msg>(mut v: ui.View<Msg>, e: Env, words: str, symbol: str) {
+    if symbol != "" {
+        lead_icon(mut v, e, symbol)
+    }
+    span(mut v, e, "label", words, .Body, .Primary)
+}
+
+/// A symbol centred where the icons of a list are, as wide as `ICON_LEAD` less the gap after it.
+priv fn lead_icon<Msg>(mut v: ui.View<Msg>, e: Env, symbol: str) {
+    v.row("lead", ui.Box { w: .Fixed(ICON_LEAD - 12.0), h: .Hug, align: .Center, justify: .Center }) { mut v =>
+        v.shift(-1.7, 0.0)
+        v.system_symbol("icon", symbol, e.pt(34.0), e.pt(21.0), ui.FACE_REGULAR, .Color { color: e.color(.Tertiary) })
+        v.decorative()
+    }
+}
+
+priv fn lead_of(symbol: str) -> f32 { if symbol == "" { 0.0 } else { ICON_LEAD } }
+
+/// A symbol and words in one line.
+pub fn label<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str) {
+    cell(mut v, e, key, lead_of(symbol), 8.5) { mut v => label_body(mut v, e, words, symbol) }
+}
+
+/// A name on the left and its value on the right, or under the name where both do not fit in a line.
+pub fn labeled_content<Msg>(mut v: ui.View<Msg>, e: Env, key: str, name: str, value: str) {
+    cell(mut v, e, key, 0.0, 15.0) { mut v =>
+        // The name gives way first, down to two lines; where that is not enough, the value stands under it, whole.
+        v.row("pair", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item), full: .Wrap }) { mut v =>
+            span(mut v, e, "label", name, .Body, .Primary)
+            spacer(mut v)
+            span(mut v, e, "value", value, .Body, .Secondary)
+            rolls(mut v, e, value)
+        }
+    }
+}
+
+/// Has the text declared last move its digits when they change, if it has any: see `View.transition`.
+fn rolls<Msg>(mut v: ui.View<Msg>, e: Env, words: str) {
+    for i in 0..words.len() {
+        let c = words.byte(i)
+        if c >= 48u8 && c <= 57u8 { v.transition(e.theme.text_motion.numbers); return }
+    }
+}
+
+/// A count in a red capsule.
+pub fn badge<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str) {
+    let e = around.tuned(.Badge)
+    let font = e.type_at(e.pt(e.theme.size.badge_text), ui.FACE_MEDIUM, .Center)
+    let c = e.theme.colors
+    let side = e.pt(e.theme.size.badge)
+    let round = std.num.min<f32>(e.theme.shape.badge, side)
+    let base = ui.Style { font, color: .Some(e.picked(c.on_badge, e.color(.White))), bg: .Some(e.picked(c.badge, e.color(.Red))), corners: e.corners(round), radius: round, pad: ui.Insets.xy(if side < 18.0 { 4.0 } else { 7.0 }, if side < 18.0 { 1.0 } else { 2.0 }) }
+    let painter = e.theme.parts.badge
+    let st = v.style(base)
+    v.row(key, ui.Box { w: .Hug, min_w: e.pt(e.theme.size.badge), h: .Hug, justify: .Center, style: st }) { mut v =>
+        v.painted(e.told(painter, .Badge, base, Doing { on: 1.0 }))
+        v.text("count", words, v.style(ui.Style { font: base.font, color: base.color }))
+        rolls(mut v, e, words)
+    }
+}
+
+/// A state as a dot of its colour and its word: paid, late, running. The word says it, the colour is for the eye.
+pub fn status<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, ink: Ink, size: TextStyle = .Body) {
+    let dot = e.pt(8.0)
+    let st = v.style(ui.Style { bg: .Some(e.color(ink)), corners: e.corners(dot * 0.5), radius: dot * 0.5, pad: ui.Insets.zero() })
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: e.pt(7.0) }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed(dot), h: .Fixed(dot), style: st })
+        v.decorative()
+        v.text("words", words, v.style(ui.Style { font: e.font(size), color: .Some(e.color(if size is .Body { .Primary } else { .Secondary })), pad: ui.Insets.zero() }))
+    }
+}
+
+/// A hairline across, in the color of lines.
+pub fn divider<Msg>(mut v: ui.View<Msg>, e: Env, key: str) { shape(mut v, key, .Fill, .Fixed(e.theme.shape.line), e.of(e.theme.colors.line), .Sharp, 0.0) }
+
+/// A titled box around what belongs together, on a ground of its own.
+@inline
+pub fn group_box<Msg>(mut v: ui.View<Msg>, e: Env, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let (rows, _) = row_place(v)
+    // In the dark it is as light as the card around it.
+    let bg = if rows && !e.look.dark { e.of(e.theme.colors.background) } else { e.card(v) }
+    cell(mut v, e, key, 0.0, 15.0) { mut v =>
+        let st = v.style(e.outlined(ui.Style { bg: .Some(bg), pad: ui.Insets.all(e.theme.space.group) }, e.theme.shape.inner))
+        v.col("box", ui.Box { gap: e.space(.Lines), style: st }) { mut v =>
+            if title != "" { span(mut v, e, "title", title, .Headline, .Primary) }
+            body(mut v)
+        }
+    }
+}
+
+/// An icon, a title and a line of detail, for a screen with nothing to show.
+pub fn content_unavailable<Msg>(mut v: ui.View<Msg>, e: Env, key: str, title: str, symbol: str, detail: str) {
+    content_unavailable_with(mut v, e, key, title, symbol, detail) { mut _v => () }
+}
+
+/// The same with whatever `actions` draws under the words, one under the other, such as a button that makes the first one. In a narrow or
+/// low place, such as a card, `small` draws it with less around it.
+///
+/// ```blood
+/// sui.content_unavailable_with(mut v, e, "none", "No runs yet", "figure.run", "Your runs show up here.") { mut v =>
+///     sui.button(mut v, e, "start", "Start a run", sui.ButtonSpec { style: .Prominent }, .Start)
+/// }
+/// ```
+pub fn content_unavailable_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, title: str, symbol: str, detail: str, actions: |mut ui.View<Msg>| -> (), small: bool = false) {
+    let size = if small { e.theme.text.body } else { e.theme.text.headline }
+    let big = v.style(ui.Style { font: e.heading_at(e.pt(size), e.theme.text.headline_weight, .Center), color: .Some(e.color(.Primary)) })
+    let quiet = v.style(ui.Style { font: e.type_at(e.pt(if small { e.theme.text.footnote } else { e.theme.text.subheadline }), ui.FACE_REGULAR, .Center), color: .Some(e.color(.Secondary)) })
+    cell(mut v, e, key, 0.0, 15.0) { mut v =>
+        // The words keep to a narrow measure where there is room for more, and to the whole of a narrow place.
+        let room = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+        let side = std.num.min<f32>(56.0, std.num.max<f32>(8.0, (room - 280.0) * 0.5))
+        v.col("stack", ui.Box { w: .Fill, gap: e.space(.Near), align: .Center, pad: ui.Insets.xy(side, if small { e.theme.space.tight } else { e.theme.space.item }) }) { mut v =>
+            v.row("top", ui.Box { justify: .Center }) { mut v =>
+                let mark = e.pt(e.theme.size.empty_symbol) * (if small { 0.6 } else { 1.0 })
+                v.system_symbol("icon", symbol, mark * 1.3, mark, ui.FACE_REGULAR, .Color { color: e.color(.Tertiary) })
+                v.decorative()
+            }
+            v.text_box("title", title, .Fill, .Hug, big)
+            if detail != "" { v.text_box("detail", detail, .Fill, .Hug, quiet) }
+            // In the column itself: a row for them would add its gap under the words of every empty state with none.
+            actions(mut v)
+        }
+    }
+}

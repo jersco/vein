@@ -1,0 +1,226 @@
+/// Answers in the phone's place. A test says what the server, the camera or the location answers, so a screen that asks
+/// for them is as easy to test as any other, also when the answer is slow or fails.
+///
+/// ```blood
+/// p.fake("http.send", testing.http(200, "[\"Milk\"]"))
+/// assert p.tap(mut app, "Load") && p.wait_for(mut app, "Milk")
+/// ```
+///
+/// The app hears the answers through `fn reply` of its `ui.App`:
+/// `fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }`
+namespace testing
+
+/// What the module `module` says when something happened: `testing.answer("notify", "allowed", native.Args.new().flag(true))`.
+/// A feature's own `fake`, such as `health.fake`, makes these from its declaration.
+pub fn answer(module: str, event: str, move body: native.Args) -> native.Answer { native.answer(module, event, move body) }
+
+/// A call that could not be done. `code` is "denied", "missing", "cancelled", "unavailable" or "failed".
+pub fn failure(module: str, code: str, words: str) -> native.Answer { native.failure(module, code, words) }
+
+/// A server's answer to `http.send`.
+pub fn http(status: i64, body: str) -> native.Answer { answer("http", "got", native.Args.new().int(status).int(0).data(std.bytes.of_str(body))) }
+/// No answer from a server: no network.
+pub fn offline() -> native.Answer { failure("http", "failed", "The Internet connection appears to be offline.") }
+/// Where `location.once` or `location.watch` finds the phone.
+pub fn place(latitude: f64, longitude: f64) -> native.Answer {
+    answer("location", "at", native.Args.new().num(latitude).num(longitude).num(5.0).num(0.0).num(-1.0).num(-1.0).num(0.0))
+}
+/// Whether the app may show notes: what `notify.access` and `notify.ask` answer. `notifications(.SettingsOnly)` is
+/// a person who said no.
+pub fn notifications(access: native.Access = .Allowed) -> native.Answer { answer("notify", "access", native.Data.put(access, native.Args.new())) }
+/// The address a server would send to, after `push.register`.
+pub fn push_token(token: str, service: str = "apns") -> native.Answer { answer("push", "token", native.Args.new().text(service).text(token)) }
+/// A message from a server with something for the app, for `Phone.says`. One that comes while the app is not on screen
+/// has a `job` to finish with `native.done`.
+pub fn push_message(data: str, front: bool = true, job: u64 = 0) -> native.Answer { answer("push", "message", native.Args.new().text(data).flag(front).int(job.to_i64())) }
+/// The time `background.schedule` asked for has come, for `Phone.says`.
+pub fn due(job: u64 = 1) -> native.Answer { answer("background", "due", native.Args.new().int(job.to_i64())) }
+/// A background download or upload called `name` is done, with what the server answered.
+pub fn transferred(name: str, status: i64 = 200, body: str = "", job: u64 = 0) -> native.Answer {
+    answer("background", "finished", native.Args.new().text(name).int(status).data(std.bytes.of_str(body)).int(job.to_i64()))
+}
+/// It did not work out: `code` is "unavailable", "failed" or "cancelled".
+pub fn transfer_failed(name: str, code: str = "unavailable", job: u64 = 0) -> native.Answer {
+    answer("background", "transfer_failed", native.Args.new().text(name).text(code).text("").int(job.to_i64()))
+}
+/// The phone went into the `geofence` called `id`, or out of it.
+pub fn crossed(id: str, inside: bool = true, job: u64 = 1) -> native.Answer { answer("geofence", "crossed", native.Args.new().text(id).flag(inside).int(job.to_i64())) }
+/// Where the phone is after `geofence.follow`.
+pub fn moved(latitude: f64, longitude: f64, job: u64 = 1) -> native.Answer {
+    answer("geofence", "moved", native.Args.new().num(latitude).num(longitude).num(10.0).num(0.0).num(-1.0).num(-1.0).num(0.0).int(job.to_i64()))
+}
+/// Who `appleid.sign_in` brings back. Apple gives the name and email only the first time: pass "" for later ones.
+pub fn apple_person(user: str = "001.test", name: str = "Ada Lovelace", email: str = "ada@example.com") -> native.Answer {
+    answer("appleid", "signed_in", native.Args.new().text(user).text(name).text(email).text("test-token").text("test-code"))
+}
+/// What `passkeys.create` brings back, to send to a server.
+pub fn passkey_made(json: str = "{\"id\":\"test\"}") -> native.Answer { answer("passkeys", "made", native.Args.new().text(json)) }
+/// What `passkeys.sign_in` brings back.
+pub fn passkey_used(json: str = "{\"id\":\"test\"}") -> native.Answer { answer("passkeys", "signed_in", native.Args.new().text(json)) }
+/// How loud it is while `speech.listen` listens, in decibels. The first one means that the microphone is on.
+pub fn loud(decibels: f64) -> native.Answer { answer("speech", "level", native.Args.new().num(decibels)) }
+/// Everything the person said so far: what stays, and what the recognizer may still change.
+pub fn spoken(settled: str, unsure: str = "") -> native.Answer { answer("speech", "words", native.Args.new().text(settled).text(unsure).text("en-US")) }
+/// The last words are in, after `speech.finish`.
+pub fn silent() -> native.Answer { answer("speech", "ended", native.Args.new()) }
+/// What the person picks in `photos.pick` or `photos.take`.
+pub fn picked(paths: Vec<str>) -> native.Answer {
+    let a = native.Args.new().int(paths.len().to_i64())
+    for path in paths { a = a.text(path).int(1200).int(900) }
+    answer("photos", "picked", a)
+}
+
+struct Fake { call: str, holding: str, answer: native.Answer }
+
+/// A call the app made to the phone.
+struct Asked {
+    id: u64
+    name: str
+    args: Vec<u8>
+    /// When its answer arrives, and which one.
+    due: Option<u64> = .None
+    reply: Option<u64> = .None
+}
+
+fn Phone.take_calls<Msg>(mut p: Phone<Msg>, move calls: Vec<ui.NativeCall>) {
+    for c in calls {
+        // Pictures and native views are drawn by a real phone only.
+        if c.name == "view.place" { p.place_editors(c.args.clone()); continue }
+        if c.name == "picture.load" { continue }
+        if c.name == "@clock.wake" {
+            p.wake = .Some(p.time() + std.f64.from_bits(std.bytes.load_u64_le(c.args.view_of(), 0)))
+            continue
+        }
+        if c.name == "native.stop" {
+            let r = native.Args.new().data(c.args).packed()
+            let stopped = std.bytes.load_u64_le(r, 8)
+            p.calls.retain { a => a.id != stopped }
+            continue
+        }
+        p.calls.push(testing.Asked { id: c.id, name: c.name.clone(), args: c.args.clone() })
+        p.plan(p.calls.len() - 1)
+    }
+}
+
+priv fn holds(bytes: Vec<u8>, part: str) -> bool {
+    let n = part.len()
+    if n == 0 { return true }
+    if n > bytes.len() { return false }
+    for i in 0..=bytes.len() - n {
+        let same = true
+        for k in 0..n { if bytes[i + k] != part.byte(k) { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// Sets when and with what the call `i` is answered: the newest fake that fits.
+priv fn Phone.plan<Msg>(mut p: Phone<Msg>, i: u64) {
+    let k = p.fakes.len()
+    while k > 0 {
+        k -= 1
+        if p.fakes[k].call != p.calls[i].name || !holds(p.calls[i].args, p.fakes[k].holding) { continue }
+        p.calls[i].due = .Some(p.w.now_ns + (ui.nonneg_f32(p.fakes[k].answer.after).to_f64() * 1_000_000_000.0).to_u64())
+        p.calls[i].reply = .Some(k)
+        return
+    }
+}
+
+/// From now on every call `name`, such as "torch.set", gets this answer: the plugin's own event, such as
+/// `torch.Event.Changed { on: true }`. With `holding`, only the calls with that text in what they ask for, such as a
+/// part of an address. The newest fake that fits wins.
+pub fn Phone.fake<E: native.Events, Msg>(mut p: Phone<Msg>, name: str, event: E, holding: str = "", after: f32 = 0.0) {
+    let answer = native.answered(event)
+    if after > 0.0 { answer.after = after }
+    p.fakes.push(testing.Fake { call: name.clone(), holding: holding.clone(), answer: move answer })
+    for i in 0..p.calls.len() { if p.calls[i].reply is .None && p.calls[i].due is .None { p.plan(i) } }
+}
+
+/// How often the app called `name` so far.
+pub fn Phone.asked<Msg>(p: Phone<Msg>, name: str, holding: str = "") -> u64 {
+    let n: u64 = 0
+    for c in p.calls { if c.name == name && holds(c.args, holding) { n += 1 } }
+    n
+}
+
+fn Phone.next_answer<Msg>(p: Phone<Msg>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for c in p.calls { if c.due is .Some(t) && (best is .None || t < (best ?? 0)) { best = .Some(t) } }
+    best
+}
+
+fn Phone.answer_due<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    let i: u64 = 0
+    while i < p.calls.len() {
+        if p.calls[i].due is .Some(t) && t <= p.w.now_ns && p.calls[i].reply is .Some(k) {
+            p.calls[i].due = .None
+            let a = p.fakes[k].answer
+            p.deliver(mut app, p.calls[i].id, a.module, a.event, a.error, a.body)
+        }
+        i += 1
+    }
+}
+
+fn Phone.deliver<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, id: u64, module: str, event: str, error: Option<native.Error>, body: Vec<u8>, mods: u32 = 0u32) {
+    let head = native.Args.new().text(module).text(event).flag(error is .None)
+    if error is .Some(e) { head = head.text(e.code).text(e.words) }
+    let bytes = head.packed()
+    for b in body { bytes.push(b) }
+    // `a` and `b` of the event are the low and high half of the call's id.
+    let _ = p.happen(mut app, p.event(native.EV_NATIVE, mods, half(id), half(id >> 32u64)), bytes.view_of())
+}
+
+/// One of the phone's own views says something to the app.
+fn Phone.view_said<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: u64, event: str, move body: native.Args) {
+    p.deliver(mut app, view, "view", event, .None, body.packed())
+}
+
+/// The phone says something by itself: a plugin's event that nobody asked for, such as `phone.Event.Started`.
+pub fn Phone.says<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, event: E) {
+    let what = native.answered(event)
+    if !p.shown { p.show(mut app) }
+    p.deliver(mut app, 0, what.module, what.event, what.error, what.body)
+    p.show(mut app)
+}
+
+/// A plugin's view in the screen says something: `p.view_says(mut app, "maps.map", maps.Event.Pinned(2))`. With several
+/// of one kind, `nth` picks, counted from 0 in the order they are drawn. False when the app shows no such view.
+pub fn Phone.view_says<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: str, event: E, nth: u64 = 0) -> bool {
+    let what = native.answered(event)
+    if !p.shown { p.show(mut app) }
+    let keys: Vec<u64> = []
+    let there: Vec<str> = []
+    for n in p.w.slab.v.natives {
+        if n.kind == view { keys.push(n.key) }
+        there.push(n.kind.clone())
+    }
+    if nth >= keys.len() {
+        p.note("view_says: the screen has ${keys.len()} of $view. Its views are: ${if there.len() == 0 { "none" } else { std.text.join(there, ", ") }}")
+        return false
+    }
+    p.view_said_event(mut app, keys[nth], what)
+    true
+}
+
+priv fn Phone.view_said_event<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: u64, what: native.Answer) {
+    p.deliver(mut app, view, "view", what.event, what.error, what.body)
+    p.show(mut app)
+}
+
+/// Answers the newest call `name` now, for an answer at a moment of the test's choosing. False when the app has not
+/// made that call.
+pub fn Phone.answer<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, name: str, event: E) -> bool {
+    let answer = native.answered(event)
+    if !p.shown { p.show(mut app) }
+    let k = p.calls.len()
+    while k > 0 {
+        k -= 1
+        if p.calls[k].name != name { continue }
+        p.deliver(mut app, p.calls[k].id, answer.module, answer.event, answer.error, answer.body)
+        p.show(mut app)
+        return true
+    }
+    let made = std.text.join(p.calls.map { c => c.name.clone() }, ", ")
+    p.note("answer: the app has not called ${name}. It called: ${if made == "" { "nothing" } else { made }}")
+    false
+}

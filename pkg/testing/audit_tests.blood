@@ -1,0 +1,126 @@
+/// Tests of the accessibility checks: a screen with one of each thing that is wrong.
+namespace testing.audit_tests
+
+enum Msg { Tap }
+struct App { faults: bool = true }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Tap => () } }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let white = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), pad: ui.Insets.zero() })
+    let black = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x000000u32, 1.0)) })
+    let faint = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xddddddu32, 1.0)) })
+    v.col("page", ui.Box { h: .Fill, gap: 8.0, style: white }) { mut v =>
+        v.button_box("good", "Fine", .Fixed(100.0), .Fixed(50.0), black, .Tap)
+        v.text_box("plain", "Read me", .Hug, .Hug, black)
+        if s.faults {
+            v.button_box("blank", "", .Fixed(60.0), .Fixed(60.0), black, .Tap)
+            v.button_box("tiny", "Tiny", .Fixed(30.0), .Fixed(20.0), black, .Tap)
+            v.text_box("narrow", "A long line of words that cannot fit", .Fixed(60.0), .Fixed(20.0), black)
+            v.text_box("split", "Unbreakable", .Fixed(36.0), .Fixed(80.0), black)
+            v.canvas_static("full", ui.Size { w: 90.0, h: 90.0 }) { mut g => for i in 0..3u64 { g.fill(ui.canvas.Path.oval(45.0, 45.0, 90.0, 80.0 - i.to_f32()), ui.Color.from_rgb(0x000000u32, 1.0)) } }
+            v.text_box("pale", "Barely there", .Hug, .Hug, faint)
+            v.col("card", ui.Box { w: .Fixed(100.0), style: white }) { mut v =>
+                v.canvas_static("wide", ui.Size { w: 140.0, h: 10.0 }) { mut g => g.fill(ui.canvas.Path.oval(5.0, 5.0, 10.0, 10.0), ui.Color.from_rgb(0x000000u32, 1.0)) }
+            }
+            v.stack("pile", ui.Box { h: .Fixed(30.0) }) { mut v =>
+                v.text_box("one", "Over", .Hug, .Hug, black)
+                v.text_box("two", "Under", .Hug, .Hug, black)
+            }
+        }
+    }
+}
+
+priv fn kinds(found: Vec<testing.Problem>) -> str { std.text.join(found.map { x => "${x.kind}: ${x.words}" }, "\n") }
+
+test "each fault is found, and said" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    let found = kinds(p.problems(mut app))
+    let _ = dbg(found.clone())
+    assert found.contains("no name: the button at") && found.contains("too small: Tiny")
+    assert found.contains("broken: Unbreakable") && found.contains("sticks out: a drawing at") && found.contains("on top of each other: Over")
+    assert found.contains("cut off: A long line of words that cannot fit") && found.contains("hard to read: Barely there") && found.contains("too full: the canvas at")
+    assert !found.contains("Fine") && !found.contains("Read me")
+    assert !p.accessible(mut app) && !p.accessible(mut app, ["Tiny"])
+}
+
+test "a good screen passes, a fault can be excused, and the limits can be set" {
+    let p = testing.phone<Msg>()
+    let app = App { faults: false }
+    assert p.accessible(mut app)
+    let q = testing.phone<Msg>()
+    let bad = App {}
+    q.smallest_target(20.0)
+    q.least_contrast(1.0)
+    let found = kinds(q.problems(mut bad))
+    assert !found.contains("too small") && !found.contains("hard to read")
+}
+
+priv struct Sentence {}
+
+impl ui.App<Msg> for Sentence {
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        let black = v.style(ui.Style { font: ui.Font.sized(17.0, 0u8), color: .Some(ui.Color.from_rgb(0x000000u32, 1.0)), bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), pad: ui.Insets.zero() })
+        v.col("page", ui.Box { pad: ui.Insets.xy(16.0, 16.0), gap: 40.0 }) { mut v =>
+            v.row("line", ui.Box { gap: 4.0 }) { mut v =>
+                v.text_box("before", "Read", .Hug, .Hug, black)
+                v.button_box("link", "the guide", .Hug, .Fixed(20.0), black, .Tap)
+            }
+            v.button_box("alone", "Edit", .Hug, .Fixed(20.0), black, .Tap)
+        }
+    }
+    fn on(mut _s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Tap => () } }
+}
+
+test "a link in a sentence may be a line high, and a word alone may not" {
+    let p = testing.phone<Msg>()
+    let app = Sentence {}
+    let found = kinds(p.problems(mut app))
+    assert p.check(!found.contains("too small: the guide") && found.contains("too small: Edit"), found)
+}
+
+test "contrast is counted as WCAG counts it" {
+    let black = ui.Color.from_rgb(0x000000u32, 1.0)
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let grey = ui.Color.from_rgb(0x767676u32, 1.0)
+    assert testing.contrast(black, white) > 20.9 && testing.contrast(white, black) > 20.9
+    assert testing.contrast(grey, white) > 4.4 && testing.contrast(grey, white) < 4.7
+}
+
+priv struct Strip {}
+
+impl ui.App<Msg> for Strip {
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        let e = sui.System {}.env(sui.Theme {})
+        let white = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), pad: ui.Insets.zero() })
+        v.col("card", ui.Box { w: .Fixed(200.0), style: white }) { mut v =>
+            sui.side_scroll(mut v, e, "strip", 500.0, 30.0, { mut v => for i in 0..5 { v.text_box("w$i", "Word $i", .Fixed(92.0), .Fixed(20.0), v.style(ui.Style {})) } })
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+priv struct Chips {}
+
+impl ui.App<Msg> for Chips {
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        sui.scroll_row(mut v, "chips", 30.0, 8.0) { mut v => for i in 0..9 { v.text_box("w$i", "Word $i", .Fixed(92.0), .Fixed(20.0), v.style(ui.Style {})) } }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "nor what a scroll row holds past the screen" {
+    let p = testing.phone<Msg>()
+    let app = Chips {}
+    assert !kinds(p.problems(mut app)).contains("sticks out")
+}
+
+test "what a sideways strip holds past its edge is out of nobody's place" {
+    let p = testing.phone<Msg>()
+    let app = Strip {}
+    assert !kinds(p.problems(mut app)).contains("sticks out")
+}

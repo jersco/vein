@@ -1,0 +1,207 @@
+/// A list beside its detail, on a phone, a tablet and a wide window, and across changes between them.
+namespace gallery.split_tests
+
+pub enum Msg { Open(u64, u64), Mail(sui.SplitTap), Reply(str) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    mail: sui.Split<u64> = sui.Split<u64> {}
+    columns: u64 = 2
+    reply: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open(column, n) => s.mail.show(column, n)
+            .Mail(t) => s.mail.follow(t)
+            .Reply(words) => s.reply = words.clone()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Folders, their letters and one letter. With two columns the letters are the first.
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.split_view(mut v, e, "mail", s.mail, sui.SplitSpec { columns: s.columns }, { t => .Mail(t) }) { mut v, move e, column => s.column(mut v, e, column) }
+}
+
+priv fn App.column(s: App, mut v: ui.View<Msg>, e: sui.Env, column: u64) {
+    let chosen = s.mail.shown(column)
+    if column == 0 && s.columns == 3 {
+        sui.navigation(mut v, e, "folders", sui.Bar { title: "Folders" }, { _t => .Mail(.Back) }) { mut v =>
+            for n in 1..4u64 { sui.navigation_link(mut v, e.chosen(s.mail.chosen(1) == .Some(n)), "f$n", "Folder $n", "", "", .Open(1, n)) }
+        }
+    } else if column + 1 < s.columns {
+        sui.navigation(mut v, e, "letters", sui.Bar { title: "Letters" }, { _t => .Mail(.Back) }) { mut v =>
+            for n in 1..41u64 { sui.navigation_link(mut v, e.chosen(s.mail.chosen(column + 1) == .Some(n)), "l$n", "Letter $n", "", "", .Open(column + 1, n)) }
+        }
+    } else {
+        let title = if chosen is .Some(n) { "Reading $n" } else { "Nothing chosen" }
+        // `screen` says nothing: the split view answers its back button.
+        sui.screen(mut v, e, "letter", sui.Bar { title, large: false }) { mut v =>
+            if chosen is .Some(n) {
+                sui.text(mut v, e, "body", "The words of letter $n", .Body, .Primary)
+                sui.find_field(mut v, e, "reply", "Reply", s.reply, 0, { move words => .Reply(words) })
+            }
+        }
+    }
+}
+
+priv fn start(wide: i32, high: i32, columns: u64) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(wide, high)
+    let app = App { system: p.system, columns }
+    p.show(mut app)
+    (p, app)
+}
+
+priv fn animated(wide: i32, high: i32) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(wide, high)
+    let app = App { system: p.system }
+    p.animations()
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+test "how many columns there are goes by their least widths, and which by what is chosen" {
+    let two = sui.SplitSpec {}
+    let none = [0.0f32, 0.0]
+    assert sui.split_columns(579.0, two, none, 0).count == 1 && sui.split_columns(580.0, two, none, 0).count == 2
+    let three = sui.SplitSpec { columns: 3 }
+    // Two of three: the wider pair has to fit, so that choosing never changes how many there are.
+    assert sui.split_columns(599.0, three, none, 0).count == 1 && sui.split_columns(600.0, three, none, 2).count == 2
+    assert sui.split_columns(700.0, three, none, 1).first == 0 && sui.split_columns(700.0, three, none, 2).first == 1
+    let all = sui.split_columns(1200.0, three, none, 2)
+    assert all.count == 3 && all.widths[0] == 300.0 && all.widths[1] == 300.0 && all.widths[2] == 600.0
+    // A kept width gives way when the window has less, and never below the least.
+    let narrowed = sui.split_columns(820.0, two, [700.0, 0.0], 0)
+    assert narrowed.widths[0] == 460.0 && narrowed.widths[1] == 360.0
+}
+
+test "on a phone a letter is pushed, and comes back by its button, by Escape and by a finger from the edge" {
+    let (p, app) = start(402, 874, 2)
+    assert p.sees("Letter 1") && p.gone("Nothing chosen")
+    assert p.tap(mut app, "Letter 3")
+    assert p.sees("The words of letter 3") && p.gone("Letter 1")
+    assert p.tap(mut app, "Back")
+    assert p.sees("Letter 1") && p.gone("The words of letter 3")
+    assert p.tap(mut app, "Letter 4")
+    let _ = p.key(mut app, "escape")
+    assert p.sees("Letter 1") && p.gone("The words of letter 4")
+    assert p.tap(mut app, "Letter 5")
+    p.finger_down(mut app, 2.0, 400.0)
+    p.move_to(mut app, 330.0, 400.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.sees("Letter 1") && app.mail.path.len() == 0
+}
+
+test "what is leaving keeps its words, also when a swipe back is let go halfway" {
+    let (p, app) = animated(402, 874)
+    assert p.tap(mut app, "Letter 3")
+    let _ = p.settle(mut app)
+    p.finger_down(mut app, 2.0, 400.0)
+    p.move_to(mut app, 150.0, 400.0)
+    assert p.sees("The words of letter 3") && p.sees("Letter 1")
+    p.move_to(mut app, 60.0, 400.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.sees("The words of letter 3") && p.gone("Letter 1")
+    assert p.tap(mut app, "Back")
+    p.wait(mut app, 0.08)
+    assert p.sees("The words of letter 3")
+    let _ = p.settle(mut app)
+    assert p.gone("The words of letter 3") && !p.moving()
+}
+
+test "with room the letters stay beside the one that is chosen, which stays lit" {
+    let (p, app) = start(900, 700, 2)
+    assert p.sees("Letter 1") && p.sees("Nothing chosen")
+    assert p.tap(mut app, "Letter 3")
+    assert p.sees("The words of letter 3") && p.sees("Letter 1") && p.gone("Back")
+    assert p.chosen("Letter 3") && !p.chosen("Letter 4")
+    assert p.tap(mut app, "Letter 4")
+    assert p.sees("The words of letter 4") && p.chosen("Letter 4") && !p.chosen("Letter 3")
+    assert app.mail.path.len() == 1
+    let _ = p.key(mut app, "escape")
+    assert p.sees("Nothing chosen") && !p.chosen("Letter 4")
+}
+
+test "three columns are all there in a wide window, and the last two where only two fit" {
+    let (p, app) = start(1200, 800, 3)
+    assert p.sees("Folder 1") && p.sees("Letter 1") && p.sees("Nothing chosen")
+    assert p.tap(mut app, "Folder 2")
+    assert p.tap(mut app, "Letter 3")
+    assert p.sees("Folder 1") && p.sees("The words of letter 3") && p.chosen("Folder 2") && p.chosen("Letter 3")
+    p.resize(mut app, 700, 800)
+    assert p.gone("Folder 1") && p.sees("Letter 1") && p.sees("The words of letter 3")
+    // What led here is out of sight, so there is a way to it.
+    assert p.tap(mut app, "Back")
+    assert p.sees("Folder 1") && p.sees("Letter 1") && p.gone("The words of letter 3")
+}
+
+/// Where the letters' column ends: its rows stand as far in from that edge as from the window's.
+priv fn column_end(p: testing.Phone<Msg>) -> f32 {
+    let row = p.rect("Letter 3")
+    row.x * 2.0 + row.w
+}
+
+test "a column's edge is dragged, and keeps its least width and the other's" {
+    let (p, app) = start(900, 700, 2)
+    assert p.tap(mut app, "Letter 3")
+    let was = column_end(p)
+    p.finger_down(mut app, was, 400.0)
+    p.move_to(mut app, was + 80.0, 400.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(std.f32.abs(column_end(p) - was - 80.0) < 12.0, "moved ${column_end(p) - was}")
+    p.finger_down(mut app, column_end(p), 400.0)
+    p.move_to(mut app, 20.0, 400.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(std.f32.abs(column_end(p) - (was - 80.0)) < 2.0, "at ${column_end(p)}")
+    // A narrower window takes from a wide column before it gives up the two.
+    p.finger_down(mut app, was - 80.0, 400.0)
+    p.move_to(mut app, 700.0, 400.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    p.resize(mut app, 620, 700)
+    let _ = p.settle(mut app)
+    assert p.check(std.f32.abs(column_end(p) - (was - 40.0)) < 2.0, "narrowed ${column_end(p)}")
+}
+
+test "a change of size keeps what was chosen, how far it was scrolled and what was typed" {
+    let (p, app) = start(402, 874, 2)
+    p.scroll(mut app, 500.0)
+    let _ = p.settle(mut app)
+    let row = p.rect("Letter 20").y
+    assert p.tap(mut app, "Letter 20")
+    assert p.tap(mut app, "Reply")
+    p.write(mut app, "yes")
+    p.resize(mut app, 900, 874)
+    let _ = p.settle(mut app)
+    assert p.sees("The words of letter 20") && p.chosen("Letter 20")
+    assert p.check(std.f32.abs(p.rect("Letter 20").y - row) < 2.0, "the list moved from $row to ${p.rect("Letter 20").y}")
+    // The field still has the keyboard. A test's `write` puts its words for what the field held.
+    p.write(mut app, "yes, today")
+    assert p.check(app.reply == "yes, today", app.reply.clone())
+    p.resize(mut app, 402, 874)
+    let _ = p.settle(mut app)
+    p.write(mut app, "tomorrow")
+    assert p.check(app.reply == "tomorrow" && p.gone("Letter 1"), app.reply.clone())
+}
+
+test "a window that changes in the middle of a push ends where it was going" {
+    let (p, app) = animated(402, 874)
+    assert p.tap(mut app, "Letter 3")
+    p.wait(mut app, 0.1)
+    p.resize(mut app, 900, 874)
+    let _ = p.settle(mut app)
+    assert p.sees("The words of letter 3") && p.sees("Letter 1") && !p.moving()
+    p.resize(mut app, 402, 874)
+    let _ = p.settle(mut app)
+    assert p.sees("The words of letter 3") && p.gone("Letter 1") && !p.moving()
+}

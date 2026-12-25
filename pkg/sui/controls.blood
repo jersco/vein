@@ -1,0 +1,772 @@
+/// Toggle, Stepper, Picker, TextField and ProgressView.
+namespace sui
+
+/// `send` gets the new setting. Tap the row, or drag the switch. With `labels_hidden` the switch is drawn alone, no
+/// wider than itself, for a row that has its own words; `words` is still what VoiceOver says.
+pub fn toggle<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool = false) {
+    let e = around.tuned(.Toggle)
+    if !labels_hidden { switch_cell(mut v, e, key, words, on, send, false) }
+    // Alone it is as wide as a finger needs, with the switch at its end, which stays where it was.
+    else { v.col(key, ui.Box { w: .Fixed(std.num.max<f32>(e.theme.size.switch_w, e.theme.size.touch)) }) { mut v => switch_cell(mut v, e, "bare", words, on, send, true) } }
+}
+
+priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool) {
+    let id = v.scope_id().child(key).child("row").child("action")
+    let dragged: Option<bool> = .None
+    let row = e
+    tap_cell(mut v, row, key, words, 0.0, .Switch(on), send(!on)) { mut v =>
+        if !labels_hidden {
+            span(mut v, e, "label", words, .Body, .Primary)
+            spacer(mut v)
+        }
+        let room = if labels_hidden { std.num.max<f32>(e.theme.size.switch_w, e.theme.size.touch) } else { e.theme.size.switch_w }
+        v.col("switch", ui.Box { w: .Fixed(room), h: .Fill, justify: .Center, align: .End }) { mut v =>
+            let s = e.theme.size
+            // How far the knob goes, between margins that are the same all around it.
+            let margin = (s.switch_h - s.switch_knob_h) * 0.5
+            let travel = std.num.max<f32>(s.switch_w - s.switch_knob_w - margin * 2.0, 1.0)
+            // Parts that are painted are told where the knob is, so `draw` runs while it moves. The others follow a
+            // live number: `draw` runs for the news of it.
+            let told = e.theme.parts.toggle_track != 0u32 || e.theme.parts.toggle_knob != 0u32
+            let target = if on { 1.0 } else { 0.0 }
+            let at = if told { v.slide("at", target) } else { v.live("at", target, e.theme.motion.travel) }
+            let held = at.held
+            if !told && !e.is_disabled() {
+                match v.drag(at, .Sideways, travel, [0.0, 1.0], e.theme.motion.slide, 0.1, 0.06) {
+                    .Some(.Began) => held = true
+                    .Some(.Crossed { .. }) => v.feel(.Tick)
+                    .Some(.LetGo { rest }) => if (rest > 0.5) != on { dragged = .Some(rest > 0.5) }
+                    .None => {}
+                }
+            }
+            if told && !e.is_disabled() && v.pan(.Sideways) is .Some(ev) {
+                let x = std.num.max<f32>(-0.06, std.num.min<f32>(at.x + ev.mx / travel, 1.06))
+                if (x > 0.5) != (at.x > 0.5) { v.feel(.Tick) }
+                v.slide_hold(at, x, ev.vx / travel)
+                held = !(ev.kind is .End | .Cancel)
+                if !held {
+                    let to = if ev.kind is .Cancel { on } else { x + ev.vx / travel * 0.06 > 0.5 }
+                    v.slide_to(at, if to { 1.0 } else { 0.0 }, e.theme.motion.slide)
+                    if to != on { dragged = .Some(to) }
+                }
+            } else if told && !held { v.slide_to(at, target, e.theme.motion.travel) }
+            // Where the knob is declared: at its place when told, else at "off", and it follows from there.
+            let here: f32 = if told { at.x } else { 0.0 }
+            let r = e.theme.shape.switch_track
+            let c = e.theme.colors
+            let own = e.theme.parts.toggle_track
+            let off = e.outlined(ui.Style { bg: .Some(e.of(c.switch_off)), pad: ui.Insets.zero() }, r)
+            if c.switch_edge is .Some(tone) {
+                let ink = e.of(tone)
+                off = ui.Style { border_w: e.theme.shape.line, border: .Some(ink.with_alpha(ink.a * (1.0 - ui.clamp01(here)))), ..off }
+            }
+            let look = if own != 0u32 { ui.Style { bg: .Some(mix(e.of(c.switch_off), e.of(c.switch_on ?? c.tint), ui.clamp01(here))), ..off } } else { off }
+            let mine = own != 0u32 && own < OVER
+            let track = v.style(if mine { look } else { off })
+            let drawn = Doing { on: ui.clamp01(at.x) }
+            v.stack("track", ui.Box { w: .Fixed(s.switch_w), h: .Fixed(s.switch_h), style: track }) { mut v =>
+                if mine { v.painted(e.told(own, .ToggleTrack, look, drawn)) }
+                if !mine {
+                    let green = v.style(ui.Style { corners: e.corners(r), radius: r, bg: .Some(e.of(c.switch_on ?? c.tint)), opacity: if told { ui.clamp01(here) } else { 1.0 }, transition: .Snap })
+                    v.col("on", ui.Box { h: .Fill, style: green }) { mut v => if !told { v.follow(at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]) } }
+                    if own != 0u32 {
+                        let over = v.open_col("over", ui.Box { h: .Fill })
+                        v.painted(e.told(own, .ToggleTrack, look, drawn))
+                        v.end(move over)
+                        v.decorative()
+                    }
+                }
+                // The thumb stretches toward where it is going.
+                let press = if !told { 0.0 } else { e.touch(mut v, id, held) }
+                let long = press * 5.0
+                v.col("rail", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, margin) }) { mut v =>
+                    let (kw, kh) = (s.switch_knob_w + long, s.switch_knob_h)
+                    v.shift(margin + travel * here - long * ui.clamp01(here), 0.0)
+                    if !told { v.follow(at, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: travel }]) }
+                    let lip = e.theme.shadows.button
+                    let thumb = ui.Style { transition: .Snap, shadow_blur: lip.blur, shadow_dy: lip.dy, shadow_alpha: if e.is_disabled() { 0.0 } else { lip.alpha }, ..e.knob(e.theme.shape.switch_knob) }
+                    let lit = e.picked(c.switch_knob, e.of(c.knob))
+                    let unlit = e.picked(c.knob_off, lit)
+                    let colored = c.switch_knob is .Some(_) || c.knob_off is .Some(_)
+                    if colored { thumb = ui.Style { bg: .Some(mix(unlit, lit, ui.clamp01(here))), ..thumb } }
+                    piece(mut v, e, "thumb", ui.Box { w: .Fixed(kw), h: .Fixed(kh) }, e.theme.parts.toggle_knob, .ToggleKnob, thumb, Doing { on: ui.clamp01(here), press })
+                    if !told {
+                        if colored { v.follow_last(at, [ui.Stop { at: 0.0, fill: .Some(unlit) }, ui.Stop { at: 1.0, fill: .Some(lit) }]) }
+                        // Under a finger it stretches toward the other side.
+                        v.follow_last(e.pressing(mut v, id, held), [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, wider: 5.0 }], if on { 1.0 } else { 0.0 })
+                    }
+                }
+            }
+        }
+    }
+    if dragged is .Some(to) { v.answer(send(to)) }
+}
+
+/// A radius that runs parallel to `r`, `gap` points further in.
+priv fn inside(r: f32, gap: f32) -> f32 { if r >= CAPSULE { r } else { ui.nonneg_f32(r - gap) } }
+
+/// The moving part of a control.
+fn Env.knob(e: Env, r: f32) -> ui.Style { e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.knob)) }, r) }
+
+/// A track `wide` points long and `h` high, filled from the left to `at`.
+priv fn bar<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, h: f32, track: u32, track_part: PartKind, fill: u32, fill_part: PartKind) {
+    let r = inside(e.theme.shape.control, 0.0)
+    let base = ui.Style { corners: e.corners(r), radius: r, bg: .Some(e.of(e.theme.colors.track)), clip_children: true, pad: ui.Insets.zero() }
+    let st = v.style(base)
+    let cols: [ui.GridTrack; 2] = [.Fr { n: at + 0.0001 }, .Fr { n: 1.0001 - at }]
+    v.grid(key, ui.Box { h: .Fixed(h), style: st }, cols) { mut v =>
+        v.painted(e.told(track, track_part, base, Doing { on: at }))
+        if fill == 0u32 { shape(mut v, "done", .Fill, .Fixed(h), e.accent(), e.corners(r), r) } else {
+            piece(mut v, e, "done", ui.Box { h: .Fixed(h) }, fill, fill_part, ui.Style { bg: .Some(e.accent()), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }, Doing { on: at })
+            v.decorative()
+        }
+        v.spacer("left", .Fill, .Fixed(1.0))
+    }
+}
+
+/// Progress as a field of dots in a recessed capsule, after the Dot Scope of Hex (see THIRD-PARTY-NOTICES.md): the
+/// middle row is lit up to `at`, and the dots rise around its head. Nothing in it moves by itself.
+priv fn dot_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: f32, h: f32) {
+    let wide = v.room(ui.Size { w: v.width() - 64.0, h }).w
+    let r = h * 0.5
+    let well = v.style(ui.Style {
+        bg: .Some(e.of(e.theme.colors.track)), corners: .Capsule, radius: r, border_w: 0.75, border: .Some(e.of(e.theme.colors.line))
+        border_fade: h * 0.4, pad: ui.Insets.zero()
+    })
+    let (ink, speck) = (e.accent(), e.color(.Tertiary).with_alpha(0.32))
+    // Across, as many as fit inside the round ends; down, up to five.
+    let pitch: f32 = 5.8
+    let cols = ui.nonneg_f32((wide - r) / pitch).to_u64()
+    let lead = (wide - cols.to_f32() * pitch) * 0.5 + pitch * 0.5
+    let step = std.num.min<f32>(5.5, h / 6.5)
+    let head = (at * cols.to_f32() + 0.5).to_u64()
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(h), style: well }) { mut v =>
+        v.canvas_static("dots", ui.Size { w: wide, h }) { mut g =>
+            let rise: [u64; 9] = [1, 0, 2, 1, 2, 2, 1, 1, 0]
+            for row in 0..5u64 {
+                let off = if row >= 2 { row - 2 } else { 2 - row }
+                let y = r + (row.to_f32() - 2.0) * step
+                // The capsule's ends are round: only the middle row reaches them.
+                let (first, end) = if off == 0 { (0u64, cols) } else { (1u64, if cols > 1 { cols - 1 } else { 1u64 }) }
+                dots(mut g, lead, y, pitch, first, end, speck)
+                if off == 0 { dots(mut g, lead, y, pitch, 0, std.num.min<u64>(head, cols), ink); continue }
+                // Around the head the lit dots rise: each run of them is one mark.
+                let from: u64 = 0
+                let running = false
+                for i in 0..10u64 {
+                    let col = head + i
+                    let lit = i < 9 && col >= 9 + first && col < end + 9 && rise[i] >= off
+                    if lit && !running { from = col - 9; running = true }
+                    if !lit && running { dots(mut g, lead, y, pitch, from, col - 9, ink); running = false }
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// The dots of columns `from` to `to`, `pitch` apart, as one dashed line: hundreds of round marks of their own would
+/// cost a millisecond in every frame that is drawn.
+priv fn dots(mut g: ui.canvas.Ctx, lead: f32, y: f32, pitch: f32, from: u64, to: u64, ink: ui.Color) {
+    if to <= from { return }
+    let side: f32 = 2.3
+    let (a, b) = (lead + from.to_f32() * pitch - side * 0.5, lead + (to - 1).to_f32() * pitch + side * 0.5)
+    g.line(ui.canvas.Pt.new(a, y), ui.canvas.Pt.new(b, y), ui.canvas.StrokeStyle { width: side, ink, dash_period: pitch, dash_duty: side / pitch, caps: ui.CAP_DASH })
+}
+
+/// A label with minus and plus. `send` gets the new value, always between `min` and `max`. Holding one repeats it.
+pub fn stepper<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, min: i64, max: i64, send: |i64| -> Msg) {
+    stepper_with(mut v, around, key, words, value, min, max, StepSpec {}, { n => send(n) })
+}
+
+/// `by` is how far one press goes. `name` is what VoiceOver calls the value, when `words` also shows it: with
+/// `name: "Calories"` the buttons are "Decrement Calories" and "Increment Calories".
+pub struct StepSpec {
+    pub by: i64 = 1
+    pub name: str = ""
+}
+
+/// `stepper` in other steps, or with a name of its own. With no `words` it is the minus and plus alone, to stand
+/// after a value of your own.
+pub fn stepper_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, min: i64, max: i64, spec: StepSpec, send: |i64| -> Msg) {
+    let e = around.tuned(.Stepper)
+    let by = std.num.max<i64>(spec.by, 1)
+    let less = if value - by > min { value - by } else { min }
+    let more = if value + by < max { value + by } else { max }
+    let said: str = if spec.name == "" { words.clone() } else { spec.name.clone() }
+    let row = e
+    cell(mut v, row, key, 0.0, 4.0) { mut v =>
+        if words != "" {
+            span(mut v, e, "label", words, .Body, .Primary)
+            rolls(mut v, e, words)
+            spacer(mut v)
+        }
+        let s = e.theme.size
+        let base = e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.groove)), clip_children: true, pad: ui.Insets.zero() }, e.theme.shape.control)
+        let groove = e.theme.parts.groove
+        let st = v.style(ui.Style { opacity: e.faint(), ..base })
+        let half = (s.stepper_w - 1.0) * 0.5
+        let reach = e.reach(s.stepper_h)
+        let tall = reach > s.stepper_h
+        v.stack("stepper", ui.Box { w: .Fixed(s.stepper_w), h: .Fixed(reach) }) { mut v =>
+        if tall { shown_ground(mut v, s.stepper_h, ui.Style { opacity: e.faint(), ..base }) }
+        let holds = if tall { ui.StyleId.none() } else { st }
+        v.row("halves", ui.Box { h: .Fill, align: .Center, style: holds }) { mut v =>
+            v.painted(e.told(groove, .Groove, base, Doing {}))
+            step_half(mut v, e, "less", e.fill("Decrement {name}", [("name", said.clone())]), "minus", half, value > min && !e.is_disabled(), send(if value > min { less } else { value }))
+            shape(mut v, "line", .Fixed(1.0), .Fixed(s.stepper_h * 0.75), ui.Color.over_srgb(e.of(e.theme.colors.groove), e.color(.Primary), if e.look.dark { 0.275 } else { 0.22 }), .Sharp, 0.0)
+            step_half(mut v, e, "more", e.fill("Increment {name}", [("name", said.clone())]), "plus", half, value < max && !e.is_disabled(), send(if value < max { more } else { value }))
+        }
+        }
+    }
+}
+
+priv fn step_half<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str, w: f32, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        let sent = v.slide("sent", 0.0)
+        let held = sent.held
+        let go = false
+        if v.pan(.Repeat) is .Some(ev) {
+            held = !(ev.kind is .End | .Cancel)
+            // Nine a second, and thirty from the second second on.
+            let due = 1.0 + (if ev.secs < 1.5 { ev.secs * 9.0 } else { 13.5 + (ev.secs - 1.5) * 30.0 })
+            go = held && on && due >= sent.x + 1.0
+            if held { v.slide_hold(sent, if go { sent.x + 1.0 } else { sent.x }, 0.0) } else { v.slide_set(sent, 0.0) }
+            if go { v.feel(.Tick) }
+        }
+        if held { v.keep_drawing() }
+        let p = e.pressing(mut v, v.scope_id().child("action"), held && on)
+        let full = e.of(e.theme.colors.fill_pressed)
+        let hovered = e.hovered(mut v, v.scope_id().child("action"))
+        let rest = e.under_mouse(full.with_alpha(0.0), hovered)
+        let bg = v.style(ui.Style { bg: .Some(rest), transition: .Snap, pad: ui.Insets.zero() })
+        v.rect("down", ui.Box { h: .Fill, style: bg })
+        v.decorative()
+        v.follow_last(p, [ui.Stop { at: 0.0, fill: .Some(rest) }, ui.Stop { at: 1.0, fill: .Some(e.under_mouse(full, hovered)) }])
+        if go { v.answer(move msg) }
+        else if on { v.button_box("action", words, .Fill, .Fill, v.style(unseen()), move msg) }
+        else {
+            let _ = move msg
+            v.text_box("action", words, .Fill, .Fill, v.style(ui.Style { font: silent() }))
+            v.describe_disabled()
+        }
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.follow(p, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.86 }])
+            let dim = v.live("on", if on { 1.0 } else { 0.0 }, e.theme.motion.settle)
+            // The sign that can be pressed comes up over the grey one.
+            v.stack("sign", ui.Box.fixed(20.0, 20.0)) { mut v =>
+                v.system_symbol("off", symbol, 20.0, 16.0, ui.FACE_MEDIUM, .Color { color: e.color(.Tertiary) })
+                v.follow_last(dim, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0 }])
+                v.system_symbol("icon", symbol, 20.0, 16.0, ui.FACE_MEDIUM, .Color { color: e.color(.Primary) })
+                v.follow_last(dim, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            }
+        }
+    }
+}
+
+/// `Picker` with `.segmented`: every choice side by side. `send` gets the index. Tap one, or slide the plate to it.
+pub fn picker_segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg) {
+    let size = around.tuned(.Segmented).theme.size
+    picker_segmented_sized(mut v, around, key, choices, chosen, size.segmented_h, size.segmented_text, send)
+}
+
+/// `picker_segmented` at a height and text size of its own: a small one beside a card's title is 26 with 15.
+pub fn picker_segmented_sized<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, height: f32, text: f32, send: |u64| -> Msg) {
+    if choices.len() == 0 { return }
+    let e = around.tuned(.Segmented)
+    let h = e.tall(height)
+    let groove = e.theme.colors.segment_groove ?? e.theme.colors.groove
+    let edge = e.theme.colors.segment_edge
+    let unpicked = e.theme.colors.segment_rest
+    let row = e
+    cell(mut v, row, key, 0.0, 8.0) { mut v =>
+        let track = e.outlined(ui.Style { bg: .Some(e.of(groove)), pad: ui.Insets.xy(0.0, e.space(.Lines)) }, e.theme.shape.control)
+        let base = if edge is .Some(line) { ui.Style { border_w: 0.67, border: .Some(e.of(line)), ..track } } else { track }
+        let painter = e.theme.parts.groove
+        let st = v.style(ui.Style { opacity: e.faint(), ..base })
+        v.stack("segments", ui.Box { h: .Fixed(h), style: st }) { mut v =>
+            v.painted(e.told(painter, .Groove, base, Doing {}))
+            let wide = v.room(ui.Size { w: v.width() - 64.0, h }).w
+            let w = ui.nonneg_f32(wide) / choices.len().to_f32()
+            let pressed = false
+            for i in 0..choices.len() { if e.held == v.scope_id().child("choices").index(i).child("choice") { pressed = true } }
+            let p = plate(mut v, e, choices.len(), chosen, pressed, false)
+            if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
+            let r = inside(e.theme.shape.control, 2.0)
+            let under = e.theme.shadows.plate
+            let rest = ui.Style { bg: .Some(e.picked(e.theme.colors.segment_chosen, e.picked(e.theme.colors.chosen, e.of(e.theme.colors.plate)))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha }
+            let own = e.theme.parts.segment
+            draw_plate(mut v, e, p, w, h - 4.0, -2.5, r, rest, own, .Segment)
+            // In a look whose targets reach past what shows, a choice takes the whole height of the track.
+            let whole = e.theme.size.touch > 0.0
+            v.row("choices", ui.Box { h: if whole { .Fixed(h) } else { .Fill } }) { mut v =>
+                if whole { v.shift(0.0, -2.0) }
+                for i in 0..choices.len() {
+                    v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                        let face = if i == p.lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+                        let ink = if i == p.lit { e.picked(e.theme.colors.on_chosen, e.color(.Primary)) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
+                        let item = v.style(ui.Style {
+                            font: e.control_font(e.pt(text), face), color: .Some(ink), corners: .Capsule, pad: centered(0.0, h - 4.0, e.pt(text) * e.theme.text.scale)
+                            bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+                        })
+                        if e.is_disabled() {
+                            v.text_box("choice", choices[i], .Fill, .Fill, item)
+                            v.describe_disabled()
+                        } else {
+                            v.button_box("choice", choices[i], .Fill, .Fill, item, send(i))
+                        }
+                        v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `Picker` with `.menu`: a row showing the choice. Open a `menu` of the choices on `msg`.
+pub fn picker_menu<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, choice: str, move msg: Msg) {
+    let e = around.tuned(.Picker)
+    let row = e
+    tap_cell(mut v, row, key, "${words}, ${choice}", 0.0, .Button, move msg) { mut v =>
+        span(mut v, e, "label", words, .Body, .Primary)
+        spacer(mut v)
+        v.row("value", ui.Box { w: .Hug, align: .Center, gap: e.space(.Tight) }) { mut v =>
+            span(mut v, e, "choice", choice, .Body, .Primary)
+            v.system_symbol("arrows", "chevron.up.chevron.down", e.pt(18.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Secondary) })
+        }
+    }
+}
+
+/// `Picker` with `.inline`: one row per choice, with a checkmark on the chosen one.
+pub fn picker_inline<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg) {
+    let e = around.tuned(.Picker)
+    for i in 0..choices.len() {
+        tap_cell(mut v, e, "${key}.${i}", choices[i], 0.0, .Choice(i == chosen), send(i)) { mut v =>
+            span(mut v, e, "label", choices[i], .Body, .Primary)
+            spacer(mut v)
+            pop_symbol(mut v, e, "check", i == chosen, "checkmark", e.pt(22.0), e.pt(17.0), ui.FACE_SEMIBOLD, e.color(.Tint))
+        }
+    }
+}
+
+/// `ColorPicker`, as a row of swatches to tap or slide over. Colors are `0xRRGGBB`; `names` are for VoiceOver.
+pub fn color_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, colors: [u32], names: [str], chosen: u64, send: |u64| -> Msg) {
+    let e = around.tuned(.Swatches)
+    let row = e
+    cell(mut v, row, key, 0.0, 9.0) { mut v =>
+        span(mut v, e, "label", words, .Body, .Primary)
+        spacer(mut v)
+        let dim = faded(mut v, e)
+        v.row("swatches", ui.Box { w: .Hug, gap: e.space(.Lines), align: .Center, style: dim }) { mut v =>
+            if !e.is_disabled() && slid_over(mut v, colors.len(), chosen) is .Some(i) { v.answer(send(i)) }
+            for i in 0..colors.len() {
+                v.stack_ix(i, ui.Box.fixed(e.theme.size.swatch, e.theme.size.swatch)) { mut v =>
+                    let name = if i < names.len() { names[i].clone() } else { e.say("Color") }
+                    swatch_dot(mut v, e, colors[i], name, i == chosen, send(i))
+                }
+            }
+        }
+    }
+}
+
+/// A round sample of a color to press, with a ring while it is the one. Fills the container it is in.
+fn swatch_dot<Msg>(mut v: ui.View<Msg>, e: Env, rgb: u32, name: str, on: bool, move msg: Msg) {
+    let c = ui.Color.from_rgb(rgb, 1.0)
+    let st = v.style(unseen())
+    if e.is_disabled() {
+        let _ = move msg
+        v.text_box("action", name, .Fill, .Fill, st)
+        v.describe_disabled()
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    } else {
+        v.button_box("action", name, .Fill, .Fill, st, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+    let picked = v.live("on", if on { 1.0 } else { 0.0 }, e.theme.motion.mark)
+    let ring = v.style(ui.Style { corners: .Circle, border_w: 2.5, border: .Some(c), transition: .Snap, pad: ui.Insets.zero() })
+    v.col("ring", ui.Box { h: .Fill }) { mut v =>
+        v.follow(picked, [ui.Stop { at: 0.0, scale: 0.6, opacity: 0.0 }, ui.Stop { at: 0.67, scale: 0.868 }, ui.Stop { at: 1.0 }])
+        v.rect("line", ui.Box { h: .Fill, style: ring })
+    }
+    v.decorative()
+    let down = e.pressing(mut v, v.scope_id().child("action"), false)
+    let ring_room = ui.Insets.all(5.0)
+    v.col("dot", ui.Box { h: .Fill, pad: ring_room }) { mut v =>
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.88 }])
+        shape(mut v, "ink", .Fill, .Fill, c, .Circle, 0.0)
+    }
+    // Black on a dark ground and white on a light one would be lost without a line round them.
+    let bright = c.r * 0.3 + c.g * 0.6 + c.b * 0.1
+    if bright < 0.15 || bright > 0.9 {
+        let line = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(e.of(e.theme.colors.outline)), pad: ui.Insets.zero() })
+        v.col("edge", ui.Box { h: .Fill, pad: ring_room }) { mut v =>
+            v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.88 }])
+            v.rect("line", ui.Box { h: .Fill, style: line })
+        }
+        v.decorative()
+    }
+}
+
+/// One line of text. `send` gets the whole new text on every change.
+pub fn text_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg) {
+    field(mut v, around, key, FieldOptions { hint: hint.clone() }, value) { move x => send(move x) }
+}
+
+/// What a `field` shows and asks for. Everything left out is as `text_field` has it.
+pub struct FieldOptions {
+    /// Shown in grey while the field is empty.
+    pub hint: str = ""
+    /// What VoiceOver and tests call the field. Empty is the hint.
+    pub name: str = ""
+    pub keyboard: ui.Keyboard = .Text
+    /// Of the box and of its words, in points at the default text size. The words stay in the middle. 0 is the theme's.
+    pub height: f32 = 0.0
+    pub size: f32 = 0.0
+    pub weight: u8 = ui.FACE_REGULAR
+    /// The words stand on the right, as a number in a column does.
+    pub right: bool = false
+    // Around a field that stands alone:
+    /// Over the box.
+    pub label: str = ""
+    /// Under the box, and what is wrong with what is written, which takes its place and turns the box red.
+    pub note: str = ""
+    pub wrong: str = ""
+    /// In the box: an SF Symbol before the words, and what they count after them, such as "kg".
+    pub symbol: str = ""
+    pub unit: str = ""
+    /// Room kept clear at the right end of a field that stands alone, for a control of yours laid over it.
+    pub keeps: f32 = 0.0
+}
+
+/// `text_field` with a name of its own, a keyboard, words around it, or another height and size.
+///
+/// ```blood
+/// sui.field(mut v, e, "weight", sui.FieldOptions { label: "Weight", hint: "0", unit: "kg", keyboard: .Decimal, wrong: s.wrong }, s.weight) { move x => .Weight(move x) }
+/// ```
+pub fn field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, send: |move str| -> Msg) {
+    field_leaving(mut v, around, key, o, value, false, { move x => send(move x) }, { => .None })
+}
+
+/// `field`, which with `tells` also sends what `left` makes when the keyboard goes from it: somebody tapped elsewhere,
+/// or went on to something else.
+fn field_leaving<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOptions, value: str, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
+    let e = around.tuned(.Field)
+    let points = if o.size > 0.0 { o.size } else { e.theme.text.body }
+    let font = e.type_at(e.pt(points), o.weight, if o.right { .Right } else { .Left })
+    let text_h = e.pt(points) * e.theme.text.scale
+    let (rows, _) = row_place(v)
+    let color = Option.Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary }))
+    let caret_ink = Option.Some(e.color(.Tint))
+    let name = if o.name == "" { o.label.clone() } else { o.name.clone() }
+    if rows {
+        let tall = if o.height > 0.0 { e.pt(o.height) } else { e.row_h() - e.theme.shape.line }
+        let st = v.style(ui.Style { font, color, caret_ink, bg: .Some(ui.Color.clear()), pad: centered(e.theme.space.group, tall, text_h) })
+        // The field fills its row, so a tap anywhere in the row starts typing.
+        let (_, lined) = row_place(v)
+        let place = v.style(moving(true))
+        v.col(key, ui.Box { style: place }) { mut v =>
+            if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
+            if e.is_disabled() { resting(mut v, "field", name, o.hint, value, tall, st) }
+            else { v.field("field", o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
+        }
+        return
+    }
+    if o.label == "" && o.note == "" && o.wrong == "" { boxed_field(mut v, e, key, o, name, value, font, text_h, tells, { move x => send(move x) }, { => left() }); return }
+    v.col("${key}.around", ui.Box { gap: e.space(.Near) }) { mut v =>
+        if o.label != "" {
+            v.text_box("label", o.label, .Fill, .Hug, v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.footnote), ui.FACE_MEDIUM, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.xy(e.space(.Lines), 0.0) }))
+            v.decorative()
+        }
+        boxed_field(mut v, e, key, o, name, value, font, text_h, tells, { move x => send(move x) }, { => left() })
+        if o.wrong != "" || o.note != "" {
+            v.text_box("note", if o.wrong != "" { o.wrong } else { o.note }, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(if o.wrong != "" { .Red } else { .Secondary })), pad: ui.Insets.xy(e.space(.Lines), 0.0) }))
+        }
+    }
+}
+
+/// Sends what `left` makes when the field declared last loses the keyboard.
+priv fn leaving<Msg>(mut v: ui.View<Msg>, left: || -> Option<Msg>) {
+    v.on_input({ move ev => if ev.kind is .Blur && left() is .Some(msg) { .Send(msg) } else { .Pass } })
+}
+
+/// The field itself in its box, with its symbol and unit.
+priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, name: str, value: str, font: ui.Font, text_h: f32, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
+    let tall = e.pt(if o.height > 0.0 { o.height } else { e.theme.size.field_h })
+    let side = e.theme.size.field_pad
+    let mark = e.pt(20.0)
+    let unit = v.style(ui.Style { font, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+    let before = if o.symbol == "" { side } else { side + mark + 8.0 }
+    let after = o.keeps + (if o.unit == "" { side } else { side + 8.0 + v.measure_text(o.unit, font) })
+    let painter = e.theme.parts.field
+    let plain = painter == 0u32 && o.symbol == "" && o.unit == ""
+    let around = "${key}.box"
+    let id = if plain { v.scope_id().child(key) } else { v.scope_id().child(around).child(key) }
+    let base = ui.Style {
+        font, color: .Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary })), caret_ink: .Some(e.color(.Tint))
+        pad: ui.Insets { left: before, right: after, ..centered(side, tall, text_h) }, opacity: e.faint(), ..e.field_box(e.focused == id, o.wrong != "")
+    }
+    let st = v.style(if painter == 0u32 { base } else { bare(base) })
+    if plain {
+        if e.is_disabled() { resting(mut v, key, name, o.hint, value, tall, st) }
+        else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
+        return
+    }
+    v.stack(around, ui.Box { h: .Fixed(tall) }) { mut v =>
+        if painter != 0u32 { backing(mut v, base, e.told(painter, .Field, base, Doing {})) }
+        if e.is_disabled() { resting(mut v, key, name, o.hint, value, tall, st) }
+        else { v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(tall), style: st, keyboard: o.keyboard }) { move x => send(move x) }; v.name_field(name); if tells { leaving(mut v, { => left() }) } }
+        v.row("beside", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            v.decorative()
+            if o.symbol != "" { v.system_symbol("symbol", o.symbol, mark, mark * 0.86, ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) }) }
+            spacer(mut v)
+            if o.unit != "" { v.text("unit", o.unit, unit) }
+        }
+    }
+}
+
+/// The box of a field that stands alone: a soft fill, and in it a line that comes with the keyboard.
+fn Env.field_box(e: Env, typed_in: bool, wrong: bool) -> ui.Style {
+    let c = e.theme.colors
+    let r = e.theme.shape.inner
+    let at = typed_in && !e.is_disabled()
+    let hair = e.picked(c.field_edge, if e.theme.shape.outline > 0.5 { e.of(c.outline) } else { e.color(.Tertiary) })
+    let ring = if wrong { e.color(.Red) } else if at { e.of(c.field_focus ?? ring_of(c)) } else { hair }
+    ui.Style { bg: .Some(e.of(if at { c.background } else { c.field })), corners: e.corners(r), radius: r, border_w: if at || wrong { 2.0 } else { 1.0 }, border: .Some(ring) }
+}
+
+/// SwiftUI's `TextEditor`: many lines, `lines` of them before it scrolls. `send` gets the whole new text.
+pub fn text_editor<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg) {
+    let e = around.tuned(.Field)
+    let size = e.pt(e.theme.text.body) * e.theme.text.scale
+    typed(mut v, e, key, "text.editor", hint, value, size * 1.21 * lines.to_f32() + 24.0, false) { move x => send(move x) }
+}
+
+/// How many lines `value` wraps to in `width` points, in the body font: at least one, at most `most`.
+pub fn growing_lines<Msg>(mut v: ui.View<Msg>, e: Env, value: str, width: f32, most: u64) -> u64 {
+    let font = e.type_at(e.pt(e.theme.text.body), ui.FACE_REGULAR, .Left)
+    let space = v.measure_text(" ", font)
+    let lines = 0u64
+    for paragraph in std.text.split(value, "\n") {
+        lines += 1
+        let used = 0.0f32
+        for word in std.text.split(paragraph, " ") {
+            let w = v.measure_text(word, font)
+            let next = if used == 0.0 { w } else { used + space + w }
+            if next <= width { used = next; continue }
+            // A word that is wider than the line is cut where the line ends.
+            if used > 0.0 { lines += 1 }
+            let rest = w
+            while rest > width && width > 0.0 { rest -= width; lines += 1 }
+            used = rest
+            if lines >= most { return most }
+        }
+    }
+    std.num.max<u64>(std.num.min<u64>(lines, most), 1)
+}
+
+/// How high a `growing_field` of `lines` lines is: the lines and 12 points above and below them.
+pub fn growing_height(e: Env, lines: u64) -> f32 { e.pt(e.theme.text.body) * e.theme.text.scale * 1.193 * lines.to_f32() + 24.0 }
+
+/// SwiftUI's `TextField(axis: .vertical)`, as a chat's box has it: words with no box behind them, `lines` lines high
+/// (`growing_lines` says how many the words need), which scrolls past that. Return starts a new line. The words reach the
+/// sides of the field and stand 12 points under its top. `send` gets the whole new text. On a card give `behind`,
+/// the color under the words: then what Blood draws there shows through, and the color is only for the first frame. Left out,
+/// what is under the screen shows. With `begins` the keyboard comes up with the field.
+/// `sends` names the Return key Send, for a box that takes a line break as sending.
+///
+/// ```blood
+/// let n = sui.growing_lines(mut v, e, s.draft, w, 5)
+/// sui.growing_field(mut v, e, "say", "Reply", s.draft, n) { move x => .Draft(move x) }
+/// // On a card:
+/// sui.growing_field(mut v, e, "note", "Add a note", s.note, n, { move x => .Note(move x) }, .Some(e.theme.colors.card))
+/// ```
+pub fn growing_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, lines: u64, send: |move str| -> Msg, behind: Option<Tone> = .None, begins: bool = false, sends: bool = false) {
+    let e = around.tuned(.Field)
+    let c = e.theme.colors
+    let a = native.Args.new().text(value).text(hint).num((e.pt(e.theme.text.body) * e.theme.text.scale).to_f64())
+    a = e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint)
+    a = e.pack(move a, behind ?? Tone { light: 0u32, dark: 0u32, light_a: 0.0, dark_a: 0.0 }).num(0.0).flag(e.is_disabled()).flag(begins).flag(sends)
+    let h = growing_height(e, lines)
+    v.stack(key, ui.Box { h: .Fixed(h) }) { mut v =>
+        native.view(mut v, "editor", "text.editor", move a, .Fill, .Fixed(h), 0.0, { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }, behind is .Some(_))
+        // Under a menu or a sheet the words are Blood's own, so that what covers them lies over them.
+        if !v.native_covered("editor") { return }
+        let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+        v.col("shown", ui.Box { h: .Fixed(h), style: cut, pad: ui.Insets { left: 0.0, top: e.theme.space.item, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            let ink = v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.body) * e.theme.text.scale, ui.FACE_REGULAR, .Left), color: .Some(e.of(if value == "" { c.tertiary } else { c.primary })) })
+            v.text_box("words", if value == "" { hint } else { value }, .Fill, .Hug, ink)
+        }
+    }
+}
+
+/// SwiftUI's `SecureField`. The password manager can fill it in, or suggest a strong password when it is `new`.
+pub fn secure_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, new: bool, send: |move str| -> Msg) {
+    let e = around.tuned(.Field)
+    typed(mut v, e, key, "text.secure", hint, value, e.row_h() - e.theme.shape.line, new) { move x => send(move x) }
+}
+
+@inline
+priv fn typed<Msg>(mut v: ui.View<Msg>, e: Env, key: str, kind: str, hint: str, value: str, h: f32, flag: bool, send: |move str| -> Msg) {
+    let c = e.theme.colors
+    let (rows, lined) = row_place(v)
+    let a = native.Args.new().text(value).text(hint).num((e.pt(e.theme.text.body) * e.theme.text.scale).to_f64())
+    a = e.pack(e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint), c.card)
+    let side = if rows { e.theme.space.group } else { e.theme.size.field_pad }
+    a = a.num(side.to_f64()).flag(flag).flag(false).flag(false)
+    let place = v.style(moving(rows))
+    v.col(key, ui.Box { style: place }) { mut v =>
+        if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
+        if e.is_disabled() {
+            let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tertiary)), pad: ui.Insets.xy(side, 10.0), opacity: e.theme.state.disabled })
+            let held = if value.len() == 0 { "" } else if kind == "text.secure" { "••••••" } else { value }
+            v.text_box("field", if value.len() == 0 { hint } else { held }, .Fill, .Fixed(h), st)
+            v.describe_disabled_field(hint, held)
+            return
+        }
+        native.view(mut v, "field", kind, move a, .Fill, .Fixed(h), if rows { 0.0 } else { e.theme.shape.inner }) { mut r => if r.event == "text" { .Some(send(r.text())) } else { .None } }
+    }
+}
+
+/// A button at the end of a `search_field`, such as one that scans a barcode. `words` is what VoiceOver says.
+pub struct FieldButton<Msg> { pub symbol: str, pub words: str, pub msg: Msg }
+
+/// SwiftUI's `.searchable` field: a box with a magnifying glass, a clear button, and a button of your own at its `end`:
+///
+/// ```blood
+/// sui.search_field(mut v, e, "search", "Foods", s.search, { move x => .Search(move x) }, .Some(sui.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Scan }))
+/// ```
+pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg, end: Option<FieldButton<Msg>> = .None) {
+    let e = around.tuned(.Search)
+    let h = e.pt(e.theme.size.search_h)
+    let id = v.scope_id().child(key).child("type").child("field")
+    let base = ui.Style { pad: ui.Insets.zero(), ..e.field_box(e.focused == id, false) }
+    let painter = e.theme.parts.field
+    // The symbol starts where a field's words do, and the words after it.
+    let (side, glass) = (e.theme.size.field_pad, e.pt(18.0))
+    // What one of the buttons at the end takes.
+    let slot = std.num.max<f32>(e.theme.size.touch, e.theme.size.icon_button)
+    let held: f32 = if end is .Some(_) { slot } else { 0.0 }
+    let back = v.style(ui.Style { opacity: e.faint(), ..base })
+    v.stack(key, ui.Box { h: .Fixed(h), style: back }) { mut v =>
+        v.painted(e.told(painter, .Field, base, Doing {}))
+        let ink: Ink = if value.len() == 0 { .Tertiary } else { .Primary }
+        let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: side + glass + e.theme.space.near, right: e.theme.space.near, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
+        // The field stops short of the clear button, so that VoiceOver can find both.
+        v.row("type", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: held + (if value.len() > 0 { slot } else { 0.0 }), bottom: 0.0 } }) { mut v =>
+            if e.is_disabled() { resting(mut v, "field", hint, hint, value, h, st) }
+            else { v.field("field", hint, value, ui.FieldSpec { h: .Fixed(h), style: st }) { move x => send(move x) } }
+        }
+        v.row("glass", ui.Box { w: .Fixed(side + glass), h: .Fill, align: .Center, justify: .End }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", "magnifyingglass", glass, e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+        }
+        v.row("end", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.stack("clear", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
+                v.keeps_focus()
+                if value.len() > 0 && !e.is_disabled() { v.button_box("action", e.say("Clear text"), .Fill, .Fill, v.style(unseen()), send("")) }
+                v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    pop_symbol(mut v, e, "icon", value.len() > 0 && !e.is_disabled(), "xmark.circle.fill", e.pt(24.0), e.pt(17.0), ui.FACE_REGULAR, e.color(.Secondary))
+                }
+            }
+            if end is .Some(b) {
+                v.stack("own", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
+                    v.keeps_focus()
+                    if !e.is_disabled() { v.button_box("action", b.words, .Fill, .Fill, v.style(unseen()), b.msg.clone()) }
+                    v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.system_symbol("icon", b.symbol, e.pt(24.0), e.pt(18.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `ProgressView(value:)`, from 0 to 1. Leave `words` empty for the bar alone.
+pub fn progress_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32) {
+    let e = around.tuned(.Progress)
+    let row = e
+    cell(mut v, row, key, 0.0, 15.0) { mut v =>
+        v.col("stack", ui.Box { gap: e.space(.Near) }) { mut v =>
+            if words != "" { span(mut v, e, "label", words, .Body, .Primary) }
+            let s = e.theme.size
+            let dots = e.theme.forms.progress is .Dots
+            let line_only = !dots && e.theme.parts.progress_track == 0u32 && e.theme.parts.progress_fill == 0u32
+            // The other forms are laid out again as their value moves.
+            let at = if line_only { value } else { v.spring("at", ui.clamp01(value), e.theme.motion.reflow) }
+            if dots { dot_field(mut v, e, "dots", ui.clamp01(at), s.progress_h) }
+            else if line_only {
+                let wide = v.room(ui.Size { w: v.width() - 64.0, h: s.progress_h }).w
+                let (ink, off, line) = (e.accent(), e.of(e.theme.colors.tick), e.theme.pulse)
+                let high = std.num.max<f32>(line.crest, s.progress_h)
+                v.canvas_static("pulse", ui.Size { w: wide, h: high }) { mut g => line.draw(mut g, line.width * 0.5, wide - line.width, high, line, 0, ink, off, ink) }
+                // A new value on its way runs no `draw`: the line follows it.
+                v.follow_last(v.live("to", ui.clamp01(value), e.theme.motion.reflow), [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0 }])
+            } else { bar(mut v, e, "bar", at, s.progress_h, e.theme.parts.progress_track, .ProgressTrack, e.theme.parts.progress_fill, .ProgressFill) }
+            v.describe(0u8, e.percent(ui.clamp01(value).to_f64()))
+        }
+    }
+}
+
+/// `ProgressView()`: a short pulse line that rises and falls, for a wait of unknown length.
+pub fn activity<Msg>(mut v: ui.View<Msg>, around: Env, key: str) {
+    let e = around.tuned(.Activity)
+    waiting(mut v, key, e.color(.Tint), e.theme.size.activity)
+}
+
+/// A row with a round box to tick, as in Reminders.
+pub fn check<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, move msg: Msg) {
+    let e = around.tuned(.Check)
+    let row = e
+    tap_cell(mut v, row, key, words, 34.0, .Choice(on), move msg) { mut v =>
+        ticked_box(mut v, e, "box", on, false, 2.0)
+        span(mut v, e, "label", words, .Body, if on { .Secondary } else { .Primary })
+    }
+}
+
+/// How wide a box that is ticked stands.
+/// What lies under a mark that fades in: there until the mark has arrived, then gone, so that its edge does not show
+/// round the soft pixels of the one over it.
+const UNDER: [ui.Stop; 3] = [ui.Stop { at: 0.0 }, ui.Stop { at: 0.98 }, ui.Stop { at: 1.0, opacity: 0.0 }]
+
+priv fn ticked_side(e: Env) -> f32 { e.pt(e.theme.size.check) * 1.1 }
+
+/// The box of a `check` and of a table's rows: empty, ticked, or with a dash where only some of what it stands for is.
+/// `line` is how thick its edge is while it is empty.
+priv fn ticked_box<Msg>(mut v: ui.View<Msg>, e: Env, key: str, on: bool, some: bool, line: f32) {
+    let side = ticked_side(e)
+    let mark = e.pt(e.theme.size.check * 0.6)
+    let square = e.theme.shape.check
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        let ticked = v.live("ticked", if on || some { 1.0 } else { 0.0 }, e.theme.motion.mark)
+        let edge = ui.Style { bg: .Some(ui.Color.clear()), corners: e.corners(square), radius: square, border_w: line, border: .Some(e.color(.Secondary)), pad: ui.Insets.zero(), transition: .Snap }
+        let empty = v.style(edge)
+        let full = v.style(ui.Style { bg: .Some(e.accent()), border: .Some(e.accent()), ..edge })
+        v.col("square", ui.Box { h: .Fill, pad: ui.Insets.all(side * 0.09) }) { mut v =>
+            v.follow(ticked, UNDER)
+            v.rect("edge", ui.Box { h: .Fill, style: empty })
+        }
+        v.decorative()
+        v.col("full", ui.Box { h: .Fill, pad: ui.Insets.all(side * 0.09) }) { mut v =>
+            v.follow(ticked, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            v.rect("edge", ui.Box { h: .Fill, style: full })
+        }
+        v.decorative()
+        pop_symbol(mut v, e, "mark", on, "checkmark", side, mark, ui.FACE_BOLD, e.color(.OnTint))
+        if some && !on { pop_symbol(mut v, e, "some", true, "minus", side, mark, ui.FACE_BOLD, e.color(.OnTint)) }
+    }
+}
+
+/// What a disabled field shows: its words, or the hint, where the field would be. A screen reader calls it `name`.
+priv fn resting<Msg>(mut v: ui.View<Msg>, key: str, name: str, hint: str, value: str, h: f32, style: ui.StyleId) {
+    v.text_box(key, if value.len() == 0 { hint } else { value }, .Fill, .Fixed(h), style)
+    v.describe_disabled_field(if name.len() == 0 { hint } else { name }, value)
+}
+
+/// A style that only fades, for a disabled control, and none for any other.
+priv fn faded<Msg>(mut v: ui.View<Msg>, e: Env) -> ui.StyleId {
+    if !e.is_disabled() { return ui.StyleId.none() }
+    v.style(ui.Style { opacity: e.theme.state.disabled })
+}

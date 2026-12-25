@@ -1,0 +1,142 @@
+/// The combobox, the toast queue, the skeletons, the breadcrumb, the pagination and the avatar group, used as a person
+/// uses them.
+namespace testing.choose_tests
+
+priv enum Msg { City(sui.ComboTap), Toasts(sui.ToastTap), Page(u64), Path(sui.CrumbTap) }
+
+priv struct App {
+    system: sui.System = sui.System {}
+    city: sui.Combobox = sui.Combobox {}
+    toasts: sui.Toasts = sui.Toasts {}
+    back: u64 = 0
+    path: sui.Breadcrumb = sui.Breadcrumb {}
+    page: u64 = 9
+    up: u64 = 9
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+            sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City" }, s.city, ["Barcelona", "Lisbon", "London", "Porto"], { move t => .City(t) })
+            let trail: Vec<str> = ["Library", "Recipes from home", "Soups and stews", "Lentil soup"]
+            sui.breadcrumb(mut v, e, "path", trail, s.path, { move t => .Path(t) })
+            sui.pagination(mut v, e, "pages", s.page, 20, { i => .Page(i) })
+            sui.avatar_group(mut v, e, "team", [sui.Member { name: "Ann Lee" }, sui.Member { name: "Bo Cruz" }, sui.Member { name: "Cam Diaz" }, sui.Member { name: "Dee Kim" }, sui.Member { name: "Eli Fox" }, sui.Member { name: "Fay Ng" }], 32.0, 3)
+            sui.section(mut v, e, "coming", "", "") { mut v => sui.skeleton_row(mut v, e, "row") }
+            sui.skeleton_card(mut v, e, "card")
+            sui.toasts(mut v, e, "toasts", s.toasts, { move t => .Toasts(t) })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .City(t) => s.city.follow(t)
+            .Toasts(t) => if s.toasts.follow(t) is .Some(n) { s.back = n }
+            .Page(i) => s.page = i
+            .Path(t) => if s.path.follow(t, s.system.pressed) is .Some(i) { s.up = i }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn started(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+test "parts2: a combobox narrows as you type, and a press, the arrows and Return pick" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p)
+    let below = p.rect("Next page")
+    assert p.tap(mut app, "City")
+    p.write(mut app, "lo")
+    assert p.settle(mut app)
+    // Words that begin with what was typed come first, and the list lies over the page.
+    assert p.rect("London").y < p.rect("Barcelona").y && !p.sees("Porto") && !p.sees("Lisbon")
+    assert p.rect("Next page").y == below.y
+    assert p.key(mut app, "up")
+    assert p.key(mut app, "return")
+    assert p.settle(mut app)
+    assert app.city.text == "Barcelona" && !app.city.open
+    assert p.tap(mut app, "Show suggestions")
+    assert p.settle(mut app)
+    // A box that holds a whole option offers them all.
+    assert p.tap(mut app, "Porto")
+    assert p.settle(mut app)
+    assert app.city.text == "Porto" && !app.city.open
+    assert p.tap(mut app, "Show suggestions")
+    assert p.key(mut app, "escape")
+    assert p.settle(mut app)
+    assert !app.city.open
+    // A press beside the list only closes it: what is there is not pressed.
+    let beside = p.rect("Next page")
+    assert p.tap(mut app, "Show suggestions")
+    assert p.settle(mut app)
+    p.tap_at(mut app, beside.x + beside.w * 0.5, beside.y + 300.0)
+    assert p.settle(mut app)
+    assert !app.city.open && app.page == 9
+}
+
+test "parts2: toasts wait their turn, and Undo hands back what to put back" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p)
+    app.toasts.add(sui.Notice { words: "First deleted", undo: .Some(7) })
+    app.toasts.add(sui.Notice { words: "Saved" })
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.sees("First deleted") && !p.sees("Saved")
+    assert p.tap(mut app, "Undo")
+    assert p.settle(mut app)
+    assert app.back == 7 && app.toasts.len() == 1
+    assert p.sees("Saved")
+    p.wait(mut app, 5.0)
+    assert p.settle(mut app)
+    assert app.toasts.len() == 0
+}
+
+test "parts2: a breadcrumb that does not fit goes up a step, and pages say where you are" {
+    let small = testing.phone_of<Msg>(320, 900)
+    small.text_size(1.35)
+    let app = started(mut small)
+    assert !small.sees("Library")
+    assert small.tap(mut app, "Back to Soups and stews")
+    assert small.settle(mut app)
+    assert app.up == 2
+    assert small.sees("Page 10 of 20")
+    assert small.tap(mut app, "Next page")
+    assert small.settle(mut app)
+    assert app.page == 10
+    let wide = testing.phone_of<Msg>(1000, 900)
+    wide.mouse()
+    let other = started(mut wide)
+    assert wide.sees("Library") && wide.sees("Recipes from home")
+    assert wide.tap(mut other, "Library")
+    assert wide.tap(mut other, "20")
+    assert wide.settle(mut other)
+    assert other.up == 0 && other.page == 19
+}
+
+test "parts2: a breadcrumb keeps the steps that fit, and its dots open the rest" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p)
+    assert p.sees("Soups and stews") && !p.sees("Library")
+    assert p.tap(mut app, "Earlier steps")
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Library")
+    assert p.settle(mut app)
+    assert app.up == 0 && app.path.menu is .None
+}
+
+test "parts2: faces and what is on its way are read once, and all of it fits a small phone with large words" {
+    let p = testing.phone_of<Msg>(320, 1100)
+    p.text_size(1.35)
+    p.dark()
+    let app = started(mut p)
+    assert p.sees("Ann Lee, Bo Cruz, Cam Diaz and 3 more")
+    assert p.sees("Loading")
+    assert p.tap(mut app, "Show suggestions")
+    assert p.settle(mut app)
+    assert p.accessible(mut app)
+}

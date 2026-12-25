@@ -1,0 +1,149 @@
+/// The split button, the panes and the tree, used as a person uses them.
+namespace testing.divide_tests
+
+priv enum Msg { Save, SaveMenu(sui.SplitButtonTap), Divide(sui.PaneTap), Files(sui.TreeTap) }
+
+priv struct App {
+    system: sui.System = sui.System {}
+    saved: u64 = 0
+    other: u64 = 9
+    save: sui.SplitButton = sui.SplitButton {}
+    divide: sui.Panes = sui.Panes {}
+    files: sui.Tree = sui.Tree {}
+    opened: u64 = 0
+    /// How many files the folder "Many" holds.
+    many: u64 = 3
+}
+
+priv fn files(many: u64) -> Vec<sui.TreeItem> {
+    let out: Vec<sui.TreeItem> = [
+        sui.TreeItem { id: 1u64, words: "Sources", folder: true }
+        sui.TreeItem { id: 2u64, words: "Screens", depth: 1u64, folder: true }
+        sui.TreeItem { id: 3u64, words: "Home.blood", depth: 2u64 }
+        sui.TreeItem { id: 4u64, words: "App.blood", depth: 1u64 }
+        sui.TreeItem { id: 5u64, words: "Many", folder: true }
+    ]
+    for i in 0..many { out.push(sui.TreeItem { id: 100u64 + i, words: "File $i", depth: 1u64 }) }
+    out
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+            let others: Vec<sui.Action> = [sui.Action { words: "Save as…" }, sui.Action { words: "Save a copy" }]
+            sui.split_button(mut v, e, "save", "Save", sui.ButtonSpec { style: .Prominent }, .Save, s.save, others, { move t => .SaveMenu(t) })
+            v.col("split", ui.Box { h: .Fixed(160.0) }) { mut v =>
+                sui.panes(mut v, e, "divided", sui.PanesSpec { start: 200.0, min: 120.0, other: 160.0 }, s.divide, { t => .Divide(t) }, { mut v, e => left(mut v, e) }, { mut v, e => right(mut v, e) })
+            }
+            sui.tree(mut v, e, "files", files(s.many), s.files, { t => .Files(t) })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Save => s.saved += 1
+            .SaveMenu(t) => if s.save.follow(t, s.system.pressed) is .Some(i) { s.other = i }
+            .Divide(t) => s.divide.follow(t)
+            .Files(t) => if s.files.follow(t, files(s.many)) is .Some(id) { s.opened = id }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn left(mut v: ui.View<Msg>, e: sui.Env) { sui.text(mut v, e, "words", "Left pane", .Body, .Primary) }
+priv fn right(mut v: ui.View<Msg>, e: sui.Env) { sui.text(mut v, e, "words", "Right pane", .Body, .Primary) }
+
+priv fn started(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+test "parts2: a split button does its own thing, and its arrow offers the others" {
+    let p = testing.phone_of<Msg>(320, 700)
+    p.text_size(1.35)
+    let app = started(mut p)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Save")
+    assert app.saved == 1
+    assert p.tap(mut app, "More choices")
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Save a copy")
+    assert p.settle(mut app)
+    assert app.other == 1 && app.saved == 1 && !p.sees("Save as…")
+}
+
+test "parts2: panes resize by a drag and by the arrow keys, and two presses put them back" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = started(mut p)
+    let start = p.rect("Right pane").x
+    assert p.drag_by(mut app, "Divider", 120.0, 0.0)
+    assert p.settle(mut app)
+    assert std.f32.abs(app.divide.size - 312.0) < 10.0
+    assert std.f32.abs(p.rect("Right pane").x - start - (app.divide.size - 200.0)) < 2.0
+    let dragged = app.divide.size
+    assert p.tap(mut app, "Divider")
+    p.wait(mut app, 1.0)
+    assert app.divide.size > 0.0
+    assert p.key(mut app, "right")
+    assert p.settle(mut app)
+    assert std.f32.abs(app.divide.size - dragged - 24.0) < 2.0
+    p.wait(mut app, 1.0)
+    assert p.double_tap(mut app, "Divider")
+    assert p.settle(mut app)
+    assert app.divide.size == 0.0 && std.f32.abs(p.rect("Right pane").x - start) < 2.0
+    // A mouse can do both anywhere along the line, away from the handle.
+    p.wait(mut app, 1.0)
+    assert p.drag_by(mut app, "Divider", 80.0, 0.0)
+    assert p.settle(mut app)
+    assert app.divide.size > 250.0
+    let line = p.rect("Right pane").x - 1.0
+    p.tap_at(mut app, line, 60.0)
+    p.tap_at(mut app, line, 60.0)
+    assert p.settle(mut app)
+    assert app.divide.size == 0.0
+}
+
+test "parts2: panes with no room for both lie one over the other" {
+    let p = testing.phone_of<Msg>(260, 700)
+    let app = started(mut p)
+    assert p.rect("Right pane").y > p.rect("Left pane").y + 60.0 && !p.sees("Divider")
+}
+
+test "parts2: a tree opens, closes and moves with the arrows, and ten thousand lines stay quick" {
+    let p = testing.phone_of<Msg>(320, 900)
+    p.text_size(1.35)
+    let app = started(mut p)
+    assert !p.sees("App.blood")
+    assert p.tap(mut app, "Sources, folder, closed")
+    assert p.settle(mut app)
+    assert p.sees("App.blood") && app.files.chosen == .Some(1u64)
+    assert p.key(mut app, "right")
+    assert app.files.chosen == .Some(2u64)
+    assert p.key(mut app, "right")
+    assert p.key(mut app, "down")
+    assert app.files.chosen == .Some(3u64)
+    assert p.key(mut app, "return")
+    assert app.opened == 3u64
+    // Left goes to the folder around a file, then closes it.
+    assert p.key(mut app, "left")
+    assert app.files.chosen == .Some(2u64)
+    assert p.key(mut app, "left")
+    assert p.settle(mut app)
+    assert !p.sees("Home.blood") && app.files.chosen == .Some(2u64)
+    app.many = 10000u64
+    app.files.set_open(1u64, false)
+    p.show(mut app)
+    assert p.tap(mut app, "Many, folder, closed")
+    assert p.settle(mut app)
+    assert p.sees("File 0") && !p.sees("File 100")
+    for _ in 0..30 { assert p.key(mut app, "down") }
+    assert p.settle(mut app)
+    assert app.files.chosen == .Some(129u64) && p.sees("File 29")
+    assert p.key(mut app, "left")
+    assert p.settle(mut app)
+    assert app.files.chosen == .Some(5u64) && p.sees("Many, folder, open")
+    assert p.accessible(mut app)
+}

@@ -1,0 +1,393 @@
+/// The derivers behind `native.Data`, `native.Calls`, `native.Views` and `native.Events`.
+namespace native
+
+/// "SignedIn" -> "signed_in". What the variant is called on the way.
+priv fn wire_name(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            if i > 0 { out.push_byte('_') }
+            out.push_byte(c + 32u8)
+        } else { out.push_byte(c) }
+    }
+    out
+}
+
+/// "torch.Call" -> "torch".
+priv fn plugin_of(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != '.' { end -= 1 }
+    if end == 0 { return path.clone() }
+    let out: str = path[0..end - 1]
+    out
+}
+
+/// A JSON string. It is cut and joined only at ASCII bytes, so that any other letter in a doc comment stays whole.
+priv fn quoted(s: str) -> str {
+    let out = "\""
+    let from = 0u64
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != '"' && c != '\\' && c >= 32u8 { continue }
+        let plain: str = s[from..i]
+        out.push(plain)
+        from = i + 1
+        if c == '\n' { out.push("\\n") }
+        else if c < 32u8 { out.push(" ") }
+        else {
+            out.push("\\")
+            out.push_byte(c)
+        }
+    }
+    let rest: str = s[from..s.len()]
+    out.push(rest)
+    out.push("\"")
+    out
+}
+
+priv fn refused(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
+
+priv fn mark(attrs: Vec<std.meta.AttrArg>, key: str) -> bool {
+    try { std.meta.attr_bool(attrs, key)? } catch { std.meta.Refused { .. } => false }
+}
+
+priv fn variants_of(s: std.meta.Schema, what: str) -> Vec<std.meta.Variant> fails { std.meta.Refused } {
+    match std.meta.def_info(s, s.target).shape {
+        std.meta.DefShape.Enum { linear: false, variants } => variants
+        _ => fail refused("", "${what} is derived for an enum")
+    }
+}
+
+/// Fields that travel: a private one with a default is the type's own business and takes that default again.
+priv fn sent(fields: Vec<std.meta.Field>) -> Vec<std.meta.Field> {
+    let out: Vec<std.meta.Field> = []
+    for f in fields {
+        if f.private && !(f.default is .Required) { continue }
+        out.push(f.clone())
+    }
+    out
+}
+
+priv fn is_byte(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    s.types[ty.id] is std.meta.TyNode.Scalar { kind: .U8 }
+}
+
+/// How a type is written in a declaration: "flag", "int", "num", "text", "bytes", "error", "[T]", "T?" or the path of
+/// a struct or enum, which is then described in `defs`.
+priv fn shape(s: std.meta.Schema, ty: std.meta.Ty, field: str, mut seen: Vec<str>, mut defs: Vec<str>) -> str fails { std.meta.Refused } {
+    match s.types[ty.id] {
+        .Bool => "flag"
+        .Str => "text"
+        .Text { .. } => "text"
+        .Scalar { kind } => match kind {
+            .F32 | .F64 => "num"
+            .I32 | .I64 | .U32 | .U64 => "int"
+            .Bool => "flag"
+            _ => fail refused(field, "a number travels as i32, i64, u32, u64, f32 or f64, and bytes as Vec<u8>")
+        }
+        .Slice { elem } => if is_byte(s, elem) { "bytes" } else { "[${shape(s, elem, field, mut seen, mut defs)?}]" }
+        .View { elem } => shape(s, elem, field, mut seen, mut defs)?
+        .Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            if info.path == "std.Vec" && args.len() == 1 {
+                if is_byte(s, args[0]) { "bytes" } else { "[${shape(s, args[0], field, mut seen, mut defs)?}]" }
+            } else if info.path == "std.Option" && args.len() == 1 {
+                "${shape(s, args[0], field, mut seen, mut defs)?}?"
+            } else if info.path == "native.Error" {
+                "error"
+            } else {
+                if args.len() != 0 { fail refused(field, "`${info.name}` is generic, and what travels is not") }
+                describe(s, def, mut seen, mut defs)?
+                info.path.clone()
+            }
+        }
+        _ => fail refused(field, "this type cannot travel")
+    }
+}
+
+priv fn fields_json(s: std.meta.Schema, fields: Vec<std.meta.Field>, mut seen: Vec<str>, mut defs: Vec<str>) -> str fails { std.meta.Refused } {
+    let out = "["
+    let first = true
+    for f in sent(fields) {
+        if !first { out.push(",") }
+        first = false
+        let t = shape(s, f.ty, f.name, mut seen, mut defs)?
+        out.push("{\"name\":${quoted(f.name)},\"type\":${quoted(t)},\"doc\":${quoted(f.doc)}}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn variants_json(s: std.meta.Schema, variants: Vec<std.meta.Variant>, marks: bool, mut seen: Vec<str>, mut defs: Vec<str>) -> str fails { std.meta.Refused } {
+    let out = "["
+    let first = true
+    for v in variants {
+        if !first { out.push(",") }
+        first = false
+        let fields = fields_json(s, v.fields, mut seen, mut defs)?
+        out.push("{\"name\":${quoted(v.name)},\"wire\":${quoted(wire_name(v.name))},\"doc\":${quoted(v.doc)},\"positional\":${v.positional},")
+        if marks { out.push("\"silent\":${mark(v.attrs, "silent")},\"stays\":${mark(v.attrs, "stays")},") }
+        out.push("\"fields\":${fields}}")
+    }
+    out.push("]")
+    out
+}
+
+/// Puts the struct or enum `def` in `defs`, once.
+priv fn describe(s: std.meta.Schema, def: std.meta.Def, mut seen: Vec<str>, mut defs: Vec<str>) -> () fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, def)
+    for n in seen { if n == info.path { return } }
+    seen.push(info.path.clone())
+    let head = "{\"path\":${quoted(info.path)},\"doc\":${quoted(info.doc)},"
+    let body: str = match info.shape {
+        std.meta.DefShape.Struct { fields, .. } => "\"fields\":${fields_json(s, fields, mut seen, mut defs)?}}"
+        std.meta.DefShape.Enum { variants, .. } => "\"variants\":${variants_json(s, variants, false, mut seen, mut defs)?}}"
+        _ => fail refused("", "`${info.name}` is not a struct or an enum")
+    }
+    defs.push("${head}${body}")
+}
+
+/// {"kind":…,"path":…,"doc":…,"variants":[…],"types":[…]}
+priv fn declaration_of(s: std.meta.Schema, kind: str) -> str fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let seen: Vec<str> = []
+    let defs: Vec<str> = []
+    let variants = variants_of(s, kind)?
+    let body = variants_json(s, variants, kind == "calls", mut seen, mut defs)?
+    "{\"kind\":${quoted(kind)},\"path\":${quoted(info.path)},\"doc\":${quoted(info.doc)},\"variants\":${body},\"types\":[${std.text.join(defs, ",")}]}"
+}
+
+/// One value onto what has been written so far.
+priv fn put_value(mut b: std.meta.Builder, s: std.meta.Schema, ty: std.meta.Ty, value: std.meta.Expr, sofar: std.meta.Expr) -> std.meta.Expr {
+    let bytes = is_bytes(s, ty)
+    let borrowed = s.types[ty.id] is .Slice { .. }
+    if bytes {
+        let out = quote { native.Args.data(move $sofar, $value) }
+        return out
+    }
+    if borrowed {
+        let out = quote { native.put_list($value, move $sofar) }
+        return out
+    }
+    let out = quote { native.put_one($value, move $sofar) }
+    out
+}
+
+priv fn is_bytes(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    match s.types[ty.id] {
+        .Slice { elem } => is_byte(s, elem)
+        .Named { def, args } => args.len() == 1 && std.meta.def_info(s, def).path == "std.Vec" && is_byte(s, args[0])
+        _ => false
+    }
+}
+
+priv fn get_value(mut b: std.meta.Builder, s: std.meta.Schema, ty: std.meta.Ty, reply: std.meta.Expr) -> std.meta.Expr {
+    if is_bytes(s, ty) {
+        let out = quote { native.Reply.data(mut $reply) }
+        return out
+    }
+    let out = quote { native.get_one(mut $reply) }
+    out
+}
+
+/// The variant `v` holding `values`, in order. One with unnamed fields is made by calling it: the compiler takes no
+/// such initializer from a deriver.
+priv fn variant_of(mut b: std.meta.Builder, s: std.meta.Schema, v: std.meta.Variant, values: Vec<std.meta.Expr>) -> std.meta.Expr {
+    if v.positional {
+        let args: Vec<std.meta.CallArg> = []
+        for x in values { args.push(std.meta.read_arg(x)) }
+        return std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: s.target, type_args: [], has_member: true, member: v.name.clone(), args })
+    }
+    let fields: Vec<std.meta.FieldInit> = []
+    for k in 0..v.fields.len() { fields.push(std.meta.FieldInit { name: v.fields[k].name.clone(), value: values[k] }) }
+    std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: s.target, type_args: [], variant: v.name.clone(), fields })
+}
+
+/// The variant `v` with its fields read from `reply`, in order.
+priv fn made(mut b: std.meta.Builder, s: std.meta.Schema, v: std.meta.Variant, reply: std.meta.Expr) -> std.meta.Expr {
+    let values: Vec<std.meta.Expr> = []
+    for f in v.fields { values.push(get_value(mut b, s, f.ty, reply)) }
+    variant_of(mut b, s, v, values)
+}
+
+/// A match on `value` with one arm for each variant: `arm` builds it from the fields, bound to `f0`, `f1`, …
+priv fn put_variant(mut b: std.meta.Builder, s: std.meta.Schema, v: std.meta.Variant, mut arms: Vec<std.meta.MatchArm>, start: std.meta.Expr) {
+    let pats: Vec<std.meta.PatField> = []
+    let acc = start
+    for k in 0..v.fields.len() {
+        let f = v.fields[k]
+        let bound = std.meta.numbered("f", k)
+        pats.push(std.meta.PatField { name: f.name.clone(), pat: std.meta.push_pat(mut b, std.meta.PatNode.Bind { name: bound.clone() }) })
+        let value = std.meta.local(mut b, bound)
+        acc = put_value(mut b, s, f.ty, value, acc)
+    }
+    let pat = std.meta.push_pat(mut b, std.meta.PatNode.Variant { ty: s.target, variant: v.name.clone(), fields: pats })
+    arms.push(std.meta.arm(mut b, pat, acc))
+}
+
+/// `match value { … => text }`, one text for each variant.
+priv fn names(mut b: std.meta.Builder, s: std.meta.Schema, variants: Vec<std.meta.Variant>, prefix: str) -> std.meta.Expr {
+    let arms: Vec<std.meta.MatchArm> = []
+    for v in variants {
+        let pats: Vec<std.meta.PatField> = []
+        for f in v.fields { pats.push(std.meta.PatField { name: f.name.clone(), pat: std.meta.push_pat(mut b, std.meta.PatNode.Wildcard) }) }
+        let pat = std.meta.push_pat(mut b, std.meta.PatNode.Variant { ty: s.target, variant: v.name.clone(), fields: pats })
+        arms.push(std.meta.arm(mut b, pat, std.meta.str_lit(mut b, "${prefix}${wire_name(v.name)}")))
+    }
+    let value = std.meta.param(mut b, 0u32)
+    std.meta.match_expr(mut b, value, arms)
+}
+
+/// `put` of a calls enum: the fields of the variant, in order.
+priv fn fields_of(mut b: std.meta.Builder, s: std.meta.Schema, variants: Vec<std.meta.Variant>) -> std.meta.Expr {
+    let arms: Vec<std.meta.MatchArm> = []
+    let start = std.meta.param(mut b, 1u32)
+    for v in variants { put_variant(mut b, s, v, mut arms, start) }
+    let value = std.meta.param(mut b, 0u32)
+    std.meta.match_expr(mut b, value, arms)
+}
+
+priv fn method(name: str, body: std.meta.Expr) -> std.meta.ImplFn {
+    std.meta.ImplFn { name: name.clone(), overflow: std.meta.OverflowMode.Default, body }
+}
+
+priv fn asking(s: std.meta.Schema, kind: str) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let variants = variants_of(s, kind)?
+    let declaration = declaration_of(s, kind)?
+    let plugin = plugin_of(std.meta.def_info(s, s.target).path)
+    let b = std.meta.builder(s)
+    let name = names(mut b, s, variants, "${plugin}.")
+    let put = fields_of(mut b, s, variants)
+    let said = std.meta.str_lit(mut b, declaration)
+    std.meta.emit(b, [method("name", name), method("put", put), method("declaration", said)])
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_calls(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { asking(s, "calls")? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_views(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { asking(s, "views")? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+priv fn telling(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let variants = variants_of(s, "events")?
+    let declaration = declaration_of(s, "events")?
+    let plugin = plugin_of(std.meta.def_info(s, s.target).path)
+    let b = std.meta.builder(s)
+    let target = s.target
+
+    let plugin_name = std.meta.str_lit(mut b, plugin.clone())
+    let name = names(mut b, s, variants, "")
+    let put = fields_of(mut b, s, variants)
+
+    // get(name, r)
+    let get_arms: Vec<std.meta.MatchArm> = []
+    let reply = std.meta.param(mut b, 1u32)
+    for v in variants {
+        if v.name == "Failed" && v.positional && v.fields.len() == 1 && shape_is_error(s, v.fields[0].ty) { continue }
+        let one = made(mut b, s, v, reply)
+        let pat = std.meta.push_pat(mut b, std.meta.PatNode.Str { value: wire_name(v.name) })
+        get_arms.push(std.meta.arm(mut b, pat, quote { std.Option.Some { value: $one } }))
+    }
+    let other = std.meta.push_pat(mut b, std.meta.PatNode.Wildcard)
+    get_arms.push(std.meta.arm(mut b, other, quote { std.Option.None }))
+    let which = std.meta.param(mut b, 0u32)
+    let get = std.meta.match_expr(mut b, which, get_arms)
+
+    // failed(error), error(e)
+    let failed: std.meta.Expr = quote { std.Option.None }
+    let error: std.meta.Expr = quote { std.Option.None }
+    for v in variants {
+        if !(v.name == "Failed" && v.positional && v.fields.len() == 1 && shape_is_error(s, v.fields[0].ty)) { continue }
+        let given = std.meta.param(mut b, 0u32)
+        let copy: std.meta.Expr = quote { $given.clone() }
+        let whole = variant_of(mut b, s, v, [copy])
+        failed = quote { std.Option.Some { value: $whole } }
+        let bound = std.meta.push_pat(mut b, std.meta.PatNode.Bind { name: "why" })
+        let pat = std.meta.push_pat(mut b, std.meta.PatNode.Variant { ty: target, variant: v.name.clone(), fields: [std.meta.PatField { name: v.fields[0].name.clone(), pat: bound }] })
+        let why = std.meta.local(mut b, "why")
+        let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, pat, quote { std.Option.Some { value: $why.clone() } })]
+        if variants.len() > 1 {
+            let rest = std.meta.push_pat(mut b, std.meta.PatNode.Wildcard)
+            arms.push(std.meta.arm(mut b, rest, quote { std.Option.None }))
+        }
+        let e = std.meta.param(mut b, 0u32)
+        error = std.meta.match_expr(mut b, e, arms)
+    }
+    let said = std.meta.str_lit(mut b, declaration)
+    let module_name = std.meta.str_lit(mut b, plugin.clone())
+    let wait: std.meta.Expr = quote { 0.0 }
+    std.meta.emit(b, [method("plugin", plugin_name), method("module", module_name), method("delay", wait), method("name", name), method("put", put), method("get", get), method("failed", failed), method("error", error), method("declaration", said)])
+}
+
+priv fn shape_is_error(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    s.types[ty.id] is .Named { def, .. } && std.meta.def_info(s, def).path == "native.Error"
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_events(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { telling(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+priv fn packing(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let b = std.meta.builder(s)
+    let value = std.meta.param(mut b, 0u32)
+    let start = std.meta.param(mut b, 1u32)
+    let reply = std.meta.param(mut b, 0u32)
+    match info.shape {
+        std.meta.DefShape.Struct { linear: false, fields } => {
+            let acc = start
+            let init: Vec<std.meta.FieldInit> = []
+            for f in sent(fields) {
+                let field = std.meta.field_expr(mut b, value, f.name)
+                acc = put_value(mut b, s, f.ty, field, acc)
+                init.push(std.meta.FieldInit { name: f.name.clone(), value: get_value(mut b, s, f.ty, reply) })
+            }
+            let get = std.meta.push_expr(mut b, std.meta.ExprNode.StructInit { ty: s.target, type_args: [], fields: init })
+            std.meta.emit(b, [method("put", acc), method("get", get)])
+        }
+        std.meta.DefShape.Enum { linear: false, variants } => {
+            if variants.len() == 0 { fail refused("", "an enum without variants cannot travel") }
+            let put_arms: Vec<std.meta.MatchArm> = []
+            let get_arms: Vec<std.meta.MatchArm> = []
+            for k in 0..variants.len() {
+                let v = variants[k]
+                let number = std.meta.push_expr(mut b, std.meta.ExprNode.LitI64 { value: k.to_i64() })
+                put_variant(mut b, s, v, mut put_arms, quote { native.Args.int(move $start, $number) })
+                // The last variant is also what a number that means nothing reads as.
+                let pat = if k + 1 == variants.len() { std.meta.push_pat(mut b, std.meta.PatNode.Wildcard) } else { std.meta.push_pat(mut b, std.meta.PatNode.I64 { value: k.to_i64() }) }
+                get_arms.push(std.meta.arm(mut b, pat, made(mut b, s, v, reply)))
+            }
+            let put = std.meta.match_expr(mut b, value, put_arms)
+            let get = std.meta.match_expr(mut b, quote { native.Reply.int(mut $reply) }, get_arms)
+            std.meta.emit(b, [method("put", put), method("get", get)])
+        }
+        _ => fail refused("", "`${info.name}` is not a struct or an enum")
+    }
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { packing(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+priv fn describing(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let seen: Vec<str> = []
+    let defs: Vec<str> = []
+    describe(s, s.target, mut seen, mut defs)?
+    let b = std.meta.builder(s)
+    let said = std.meta.str_lit(mut b, "{\"of\":${quoted(info.path)},\"types\":[${std.text.join(defs, ",")}]}")
+    std.meta.emit(b, [method("shape", said)])
+}
+
+/// What `model.Answer` is derived with: the struct or enum and every type in it, as the calls of a plugin are declared.
+@budget(max_steps: 4000000)
+pub fn derive_shape(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { describing(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

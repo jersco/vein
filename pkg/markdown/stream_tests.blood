@@ -1,0 +1,63 @@
+/// A text that grows a piece at a time reads as the whole text does, and only its end is read again.
+namespace markdown
+
+/// Every block's place and kind, which a renderer keys what it draws by.
+fn shape_of(blocks: Vec<Block>) -> str {
+    let out = ""
+    for b in blocks {
+        out.push("(${b.from}-${b.to}:${b.line}")
+        out.push(shape_of(b.kids))
+        out.push(")")
+    }
+    out
+}
+
+fn streams_as_whole(text: str, step: u64) -> bool {
+    let d = parse("")
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at + step
+        if end >= text.len() { end = text.len() } else { while !text.is_char_boundary(end) { end += 1 } }
+        d.append(text[at..end])
+        at = end
+        let whole = parse(text[..end])
+        if to_html(d) != to_html(whole) || shape_of(d.blocks) != shape_of(whole.blocks) {
+            dbg("differs after: ${text[..end]}")
+            dbg("streamed: ${to_html(d)} ${shape_of(d.blocks)}")
+            dbg("whole: ${to_html(whole)} ${shape_of(whole.blocks)}")
+            return false
+        }
+    }
+    true
+}
+
+const REPLY: str = "# Plan\n\nHere is what I *would* do, step by step:\n\n1. Look at [the docs][d].\n2. Try `vein new`.\n\n   ```sh\n   vein new app\n\n   cd app\n   ```\n- [ ] not the same list\n\n> [!TIP]\n> Quotes go on\nwithout their mark.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nfoo\na|b\n-|-\n1|2\n\nSetext\n===\nText[^1] and www.example.com.\n\n[d]: https://example.com \"Docs\"\n[^1]: The note.\n\n<div>\nraw\n</div>\n\n    code\n\n    more code\n\nThe end.\n***\n"
+
+test "a reply streamed a byte at a time" { assert streams_as_whole(REPLY, 1) }
+test "a reply streamed in small pieces" { assert streams_as_whole(REPLY, 3) && streams_as_whole(REPLY, 7) && streams_as_whole(REPLY, 31) }
+
+test "what is above the last block is not read again" {
+    let d = parse("# one\n\ntwo\n\nthree")
+    d.blocks[0].revision = 7
+    d.blocks[1].revision = 7
+    d.append(" and more\n\nfour")
+    assert d.blocks[0].revision == 7 && d.blocks[1].revision == 7
+    assert d.blocks.len() == 4
+    assert words_of(d.blocks[2].spans) == "three and more"
+}
+
+test "a definition that arrives later makes the words above it a link" {
+    let d = parse("see [it]\n\n# then\n\n")
+    d.append("[it]: /u\n")
+    assert d.blocks[0].revision == 1
+    assert to_html(d) == "<p>see <a href=\"/u\">it</a></p>\n<h1>then</h1>\n"
+}
+
+test "setting a text that only grew appends; any other reads it all" {
+    let d = parse("a\n\nb\n\nc")
+    d.blocks[0].revision = 3
+    d.set("a\n\nb\n\ncd")
+    assert d.blocks[0].revision == 3
+    d.set("x\n\nb\n\ncd")
+    assert d.blocks[0].revision == 0 && to_html(d) == "<p>x</p>\n<p>b</p>\n<p>cd</p>\n"
+}

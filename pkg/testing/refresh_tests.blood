@@ -1,0 +1,78 @@
+/// A page pulled down to refresh: the line of strokes, and what a screen reader hears.
+namespace testing.refresh_tests
+
+pub enum Msg { Tap(sui.BarTap) }
+pub struct App { system: sui.System = sui.System {}, loading: bool = false, asked: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.navigation(mut v, e, "page", sui.Bar { title: "Inbox", refresh: if s.loading { .Busy } else { .Ready } }, { t => .Tap(t) }) { mut v =>
+            sui.section(mut v, e, "mail", "", "") { mut v => sui.text(mut v, e, "one", "A message", .Body, .Primary) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        if msg is .Tap(.Refresh) {
+            s.loading = true
+            s.asked += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// The heights of the line's strokes: upright ones as wide as a stroke of a pulse line.
+priv fn line(p: testing.Phone<Msg>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let half = sui.Theme {}.pulse.width * 0.5
+    for s in p.w.slab.v.decl.strokes {
+        let from = std.simd.f32x4.to_array(s.ctrl)
+        let to = std.simd.f32x4.to_array(s.end_w)
+        if to[2u64] == half && from[0u64] == to[0u64] { out.push(to[1u64] - from[1u64]) }
+    }
+    out
+}
+
+priv fn total(heights: Vec<f32>) -> f32 {
+    let sum: f32 = 0.0
+    for h in heights { sum += h }
+    sum
+}
+
+test "the line of a pulled page grows with the finger, stays while loading and is gone after" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let title = p.rect("Inbox").y
+    assert line(p).len() == 0
+    p.finger_down(mut app, 200.0, 300.0)
+    p.move_to(mut app, 200.0, 350.0)
+    let little = total(line(p))
+    assert p.check(line(p).len() == 17, "${line(p).len()} strokes")
+    p.move_to(mut app, 200.0, 400.0)
+    let more = total(line(p))
+    p.move_to(mut app, 200.0, 560.0)
+    let all = total(line(p))
+    assert p.check(little < more && more < all, "$little $more $all")
+    // Far enough, it asks while the finger is still there, as iOS does.
+    assert app.asked == 1
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert app.asked == 1 && line(p).len() == 17 && p.rect("Inbox").y > title + 40.0
+    assert p.check(p.heard("Refreshing") == 1u64 && p.heard("Refreshed") == 0u64, "said ${p.heard("Refreshing")} and ${p.heard("Refreshed")}")
+    app.loading = false
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert line(p).len() == 0 && p.rect("Inbox").y == title
+    assert p.check(p.heard("Refreshing") == 1u64 && p.heard("Refreshed") == 1u64, "said ${p.heard("Refreshing")} and ${p.heard("Refreshed")}")
+}
+
+test "a page let go too soon goes back and loads nothing" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.finger_down(mut app, 200.0, 300.0)
+    p.move_to(mut app, 200.0, 360.0)
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert app.asked == 0 && line(p).len() == 0 && p.heard("Refreshing") == 0u64
+}

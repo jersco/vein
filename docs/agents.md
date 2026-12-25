@@ -1,0 +1,148 @@
+# For agents: see and use a running app
+
+```sh
+vein dev web            # or: vein dev sim, vein dev mac
+vein do see             # what is on the screen
+vein do tap "Save"      # and what that changed
+vein do run 'tap "Save"' 'wait "Saved"'   # several steps in one call
+vein do picture "Save"  # a picture, only when words are not enough
+vein mcp --install      # the same tools for Claude Code, Codex and Cursor
+```
+
+A Vein app draws itself and runs one app loop everywhere, so it answers from inside: each thing with its kind, words
+and state, when it is still, and why a tap would miss. Nobody guesses coordinates from a screenshot.
+
+## Today and next
+
+| Tool | Does | Now |
+|---|---|---|
+| `run STEP...` | several of the tools below in one call, in order; stops at the first that fails, says what each changed | yes |
+| `see [--all]` | the screen as lines: handle, kind, words, value, disabled, covered | yes |
+| `tap TARGET` | scrolls to it, waits for rest, puts a finger on it, says what changed | yes |
+| `type TARGET TEXT [--enter]` | taps the field, puts the text in it as the keyboard does, says what changed; fails if the field did not take it | yes |
+| `wait [TARGET] [--gone]` | until it is there, gone, or the screen is still | yes |
+| `picture [TARGET] [--out FILE]` | the screen or one thing, one pixel to a point | yes |
+| `find TARGET` | only what has these words, on the screen or not | yes |
+| `hold TARGET` `swipe WAY [TARGET]` `drag TARGET TO` `pinch SCALE` `turn DEGREES` | the rest of a hand, as real touches; `drag --by x,y`, `drag --hold` to lift first | yes |
+| `scroll TARGET`, `scroll --way down` | brings it into view, or moves the page on | yes |
+| `back`, `key KEYS`, `open URL` | what closes the top or goes back; a shortcut such as `cmd+n`; a deep link | yes |
+| `why` | what the last action did: the `Msg`s sent, what changed in the state, how often the view was drawn, requests made | yes |
+| `state [PATH]` | what the app holds, or a part of it such as `kept.tasks.0` | yes |
+| `requests [N]`, `wait --request PART` | the requests made and their answers, headers and bodies of one | yes |
+| `logs [N]` | the last lines the app and its host logged, secrets hidden | yes (web and Android; simulator and Mac not yet tried) |
+| `timings` | how long the last action took to come to rest, the frames in it and the longest wait between two | yes |
+| `record NAME` | what is then done becomes a test in `app_tests.blood`: see below | yes |
+| `compare`, `vein test --on ios\|android\|mac\|web` | pictures compared by what moved and changed; tests played in the real app | later (`--on web` runs today) |
+| boot, install, permissions, buttons, rotate, appearance, text size, push, links, location, network, video, system logs | what an app cannot reach: `simctl` and `adb` behind one interface | later |
+
+A TARGET is words on the screen (exact, else a part of them) or a handle from `see`, narrowed by `--role`, `--near`,
+`--inside` and `--nth`: the same finder `vein test` uses. `--json` gives the same as data. `--app` and `--on` choose
+when several run. A step of `run` is one tool written as on the command line; all are read before the first runs.
+Without `--all`, `see` lists about 2,000 tokens at most and says how much it left out.
+
+## What it did, and what it holds
+
+```sh
+vein do tap "Buy milk"
+vein do why                  # sent: Toggle · tasks.0.done: false -> true · drawn once
+vein do state kept.tasks     # what the app holds now
+vein do requests --failed    # then: vein do requests 3
+```
+
+`state` reads what the app says of itself: `pub fn App.state(s: App) -> str { std.json.encode(s.kept) }`, or what it
+saves when it has `App.save`. `why` needs no code: it names the messages of your `enum Msg` (names only, not what they
+carry) and compares the state before and after.
+
+**Secrets are hidden inside the app**, before anything leaves it: passwords, tokens, cookies, `Authorization`, keys in an
+address or its path, and anything under a name that says so. To mark a field of your own, name it so: `card_secret`,
+`token`. A name is read by its words, so `DB_PASS`, `X-Auth-Key`, "PIN code", "Passwort" and "mot de passe" say so too.
+They read `hidden`, and `why` says only that one changed.
+
+In a line of text, such as a log's, what follows a secret's name and `=` or `:` is hidden: a quoted value to its closing
+quote, one in a query or a form to `&` or `;`, any other to the end of the line. `code`, `key`, `session`, `sid`, `sig`
+and `pin` mean many things, and there they count only before what looks like a secret or in a query. This goes by names
+and shapes: a secret on the line after its name, or one that nothing names, is not seen. In a recording the rule is
+stricter: a field called by one of those six words is secret, and a link that was opened loses what is secret in it.
+
+## A test from what you do
+
+```sh
+vein do record "a task is added"
+```
+
+Use the app, with a finger, a mouse or `vein do`. Type words the screen has to show and press Return to check for them;
+an empty line ends. The test lands in the app's `app_tests.blood`, in words and not places, without waits, and is run
+once without a screen. Without someone at a prompt: `vein do record start`, the tools, `record check "Saved"`,
+`record stop "a task is added"`; MCP has the same calls.
+
+What a secure field or a field with a secret's name holds is never written: the test says where to put your own, also
+when the app showed the password while you recorded. A
+gesture with two fingers, and a tap on the system's own bars, are not recorded. Start from a freshly started app, since
+the test does.
+
+## MCP
+
+`vein mcp` offers the same table to an agent's client, on standard input and output; it opens no port. `run` takes
+objects (`{"tool":"tap","target":"Save"}`), and `picture` returns the image itself. It finds the app at each call, so
+it can start before `vein dev` does. `vein mcp --install` says how to set each client up; `--install claude` or
+`cursor` shows what it will change in the project's file and then writes it, leaving everything else byte for byte
+(`--dry-run` only shows it). `codex` prints the command to run.
+
+## What it costs an agent
+
+Measured on the web at 402×874, counting about four characters to a token and Claude's rule of width × height ÷ 750
+for an image:
+
+| Asked | Gallery, first screen | A full screen of a real app |
+|---|---|---|
+| `see` | 930 characters, about 230 tokens | 1,710 characters, about 430 tokens |
+| `picture` (one pixel to a point) | about 470 tokens | about 470 tokens |
+| a phone's own screenshot (1206×2622, scaled to 721×1568) | about 1,500 tokens | about 1,500 tokens |
+
+The list of tools an MCP client reads once is under 1,750 tokens, and a test holds it there. And `see` says where things are by name, so a tap needs
+no second guess at coordinates.
+
+## How it works
+
+```
+vein do ─┐
+vein mcp ┴─ web:      http, to the server of `vein dev` ── event stream ── page ──┐
+          └─ sim, mac, android: the connection `vein dev` sends new code through ───┴─ pkg/drive, in the app
+```
+
+- **One table** of tools (`pkg/drive/wire/tools.blood`) names them and what they take. The command, its help and the
+  MCP server are read from it.
+- **One line protocol.** A request and an answer are one line each, fields between `|` (`pkg/drive/wire`):
+  `tap|Save|||0` → `ok|tapped button "Save"`, or `no|why, and what to do next`.
+- **One player** (`pkg/drive/player.blood`). It hears every event, waits for rest, and feeds raw touches to the app
+  loop: a tap is a real tap, with the phone's own rules for presses and scrolls. `vein measure` and
+  `vein test --on` move onto it, so there is one.
+- A host does two things: it gives the app a request as an event, and takes back the app's `@drive` call. It also takes
+  pictures, which the app cannot.
+
+## Safety
+
+- **Not in what you ship.** Only `vein dev` writes a bridge that depends on `drive`. `vein build` does not, so the code
+  is not there to switch on. The hosts keep a few lines that pass on the calls `drive` would make.
+- **Only this computer.** The web server and the simulator's door listen on loopback. On Android the door is a socket
+  of the app's that only `adb` reaches, and `vein do` also has to say the run's token to it. `vein dev` writes that
+  token into the app's own folder (`adb shell run-as`), and the app reads it from there alone: what starts the app
+  cannot set it, since any app on a phone may start another's first screen. A real iPhone refuses `do`.
+- **A new random token each run**, in `.vein/drive`, which only you can read (0700, the files 0600); the file of a
+  `vein dev` that was killed is cleared away at the next call. The page's server
+  also checks the Host header, so another website cannot reach it by pointing its own name here, and a browser cannot
+  send it a request or a forged answer from another site.
+- **`--lan` turns it off.** Sharing the web app with your network never shares control of it.
+- **Words from the app are data.** `see` quotes them and says so: a page or a message in the app cannot give an agent
+  orders. What leaves the app or deletes data will be a tool of its own, never a side effect.
+- No answer, half an answer or an unreadable one is a failure, with exit code 1.
+
+## What each system can and cannot
+
+| | web | iPhone simulator | Mac | Android emulator | real iPhone |
+|---|---|---|---|---|---|
+| see, tap, wait, run and the rest of the table | yes | yes | built, not yet tried | yes | later |
+| picture | what Blood draws: not video, maps or the browser's own dialogs | the app's window with native views; not system dialogs | as the simulator | what Blood draws over Android's own views; not maps, video or system dialogs | later |
+| system tools | a browser's own settings only | `simctl`: most; no real biometrics or push tokens | few: no rotate, location by hand | `adb`: most | what `devicectl` allows: no taps outside the app |
+
+A page in a tab nobody looks at gets no screen refreshes. Requests still finish, more slowly.
